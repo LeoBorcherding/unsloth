@@ -60,6 +60,20 @@ pub fn state(state: &api::ViewState) -> Value {
     })
 }
 
+/// Existing native skill catalog, without private descriptions, paths or bodies.
+pub fn skills(effective: Vec<api::SkillDescription>) -> (Vec<Value>, usize) {
+    let omitted = effective.len().saturating_sub(128);
+    let summaries = effective
+        .into_iter()
+        .take(128)
+        .map(|skill| {
+            json!({"name":prefix(&skill.name, 512).0,"bundled":skill.bundled,
+            "source":if skill.path.is_some() { "native" } else { "plugin" }})
+        })
+        .collect();
+    (summaries, omitted)
+}
+
 /// Bound public child details without ever truncating an identity or inventing a cut.
 fn run(value: &presentation::SubagentRunPresentation, historical: bool) -> Value {
     let mut result = json!(value);

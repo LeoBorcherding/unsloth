@@ -792,7 +792,7 @@ async fn plugin_release_records_parent_cancelled() {
         .reserve(&config.id)
         .unwrap()
         .attach(live.clone());
-    let session: Arc<dyn PluginSession> = Arc::new(SessionAccess::Owned(owner));
+    let session: Arc<dyn PluginSession> = Arc::new(SessionAccess::owned(owner));
     live.submit(
         mimir_agent::RunInput::new("wait for the plugin"),
         super::super::InputDelivery::Start,

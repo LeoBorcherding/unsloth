@@ -136,6 +136,12 @@ impl api::PluginMcpEdit for Edit {
         json: &str,
     ) -> Result<(api::McpDraft, String, api::McpInventory), api::McpError> {
         let controller = self.controller()?;
+        // Persistent saves are native activity, including rejected or inter-poll
+        // attempts. Retain admission through persistence and its acknowledgment;
+        // the non-owning edit itself must not pin retirement between commands.
+        let _activity = controller
+            .begin_command_activity()
+            .map_err(|_| api::McpError::Closed)?;
         let mut state = self.state.lock().expect("MCP edit mutex poisoned");
         if revision != state.revision {
             return Err(api::McpError::Conflict(

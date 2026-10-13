@@ -166,6 +166,12 @@ impl PluginSession for InspectionSession {
     ) -> Result<Arc<dyn crate::session_control::PluginMcpEdit>, wit::McpError> {
         unreachable!("not exercised")
     }
+    fn quiescence(&self) -> Result<wit::Quiescence, SessionError> {
+        unreachable!("not exercised")
+    }
+    async fn close_if_quiescent(&self, _: u64) -> Result<wit::Retirement, SessionError> {
+        unreachable!("not exercised")
+    }
     async fn state(&self) -> Result<wit::ViewState, SessionError> {
         tokio::task::yield_now().await;
         Ok(self.view_state())
@@ -222,6 +228,15 @@ impl PluginSession for InspectionSession {
         unreachable!("not exercised")
     }
     fn skills(&self) -> Result<Vec<wit::SkillDescription>, SessionError> {
+        unreachable!("not exercised")
+    }
+    async fn inspect_extensions(
+        &self,
+        _: Option<String>,
+    ) -> Result<wit::ExtensionInspection, SessionError> {
+        unreachable!("not exercised")
+    }
+    async fn reload_plugins(&self, _: String) -> Result<wit::PluginReloadStatus, SessionError> {
         unreachable!("not exercised")
     }
     async fn plan(&self) -> Result<Option<wit::PlanArtifact>, SessionError> {

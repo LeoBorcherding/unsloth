@@ -147,6 +147,49 @@ async fn saved_revision_keeps_native_snapshot_and_never_applies_or_cancels() {
 }
 
 #[tokio::test]
+async fn persistence_activity_invalidates_idle_retirement_without_pinning_edit_lifetime() {
+    let (_temp, controller) = fixture(true);
+    // Source discovery observes the MCP management boundary; baseline after it.
+    let target = workspace(&controller);
+    let initial = controller.quiescence().unwrap();
+    assert!(initial.quiescent);
+    let edit = begin(&controller, &target, "docs").unwrap();
+    let (original, _) = edit.read().unwrap();
+    let inspected = controller.quiescence().unwrap();
+    assert!(inspected.quiescent);
+    assert_eq!(
+        inspected.epoch, initial.epoch,
+        "read-only edits are not native work"
+    );
+
+    edit.save(&original.revision, r#"{"enabled":false}"#)
+        .unwrap();
+    let saved = controller.quiescence().unwrap();
+    assert!(
+        saved.quiescent,
+        "the retained edit must not own command activity"
+    );
+    assert!(
+        saved.epoch > initial.epoch,
+        "a save between idle reads must reset retention"
+    );
+    assert!(!controller.retire_if_quiescent(initial.epoch));
+
+    assert!(matches!(
+        edit.save(&original.revision, "null"),
+        Err(api::McpError::Conflict(_))
+    ));
+    let refused = controller.quiescence().unwrap();
+    assert!(
+        refused.quiescent,
+        "refused saves must release command activity"
+    );
+    assert!(refused.epoch > saved.epoch);
+    assert!(!controller.retire_if_quiescent(saved.epoch));
+    controller.runtime.shutdown().await.unwrap();
+}
+
+#[tokio::test]
 async fn oversized_normalized_and_encoded_drafts_are_rejected_before_persistence() {
     let (_temp, controller) = fixture(true);
     write(

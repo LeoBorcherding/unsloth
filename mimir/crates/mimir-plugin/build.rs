@@ -51,6 +51,7 @@ fn main() {
         ("session-control", "view-state"),
         ("session-control", "mcp-inventory"),
         ("session-control", "mcp-draft"),
+        ("session-control", "extension-inspection"),
     ] {
         let interface = resolve
             .interfaces

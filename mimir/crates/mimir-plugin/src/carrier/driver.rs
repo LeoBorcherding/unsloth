@@ -30,6 +30,7 @@ type Action = Box<
 pub(super) struct Endpoint {
     sender: mpsc::UnboundedSender<Call>,
     admission: Arc<Semaphore>,
+    gate: Option<mimir_runtime::UseGate>,
     terminal: watch::Receiver<Option<Result<(), String>>>,
 }
 
@@ -55,6 +56,7 @@ pub(super) struct Invocation {
 }
 
 struct Call {
+    _use: Option<mimir_runtime::UseLease>,
     _admission: OwnedSemaphorePermit,
     invocation: Invocation,
     action: Action,
@@ -76,6 +78,7 @@ impl Driver {
         let stopped = stop.clone();
         let bindings = instance.bindings.clone();
         let gate = instance.store.data().activation().gate.clone();
+        let endpoint_gate = gate.clone();
         let task = tokio::spawn(async move {
             // Cancellation must surround run_concurrent: a guest holding the
             // store can prevent selects inside an AccessorTask from advancing.
@@ -103,6 +106,7 @@ impl Driver {
             endpoint: Endpoint {
                 sender,
                 admission,
+                gate: Some(endpoint_gate),
                 terminal,
             },
             stop,
@@ -206,6 +210,7 @@ impl Driver {
             endpoint: Endpoint {
                 sender,
                 admission: Arc::new(Semaphore::new(0)),
+                gate: None,
                 terminal,
             },
             stop: CancellationToken::new(),
@@ -248,12 +253,19 @@ impl Endpoint {
         let cancel = invocation.cancel.clone();
         let cancel_on_drop = cancel.clone().drop_guard();
         let receive = async {
+            let use_lease = self
+                .gate
+                .as_ref()
+                .map(mimir_runtime::UseGate::acquire)
+                .transpose()
+                .map_err(|_| "guest activation is not accepting work".to_string())?;
             let admission = tokio::select! {
                 biased;
                 () = cancel.cancelled() => return Err(format!("guest {point} cancelled")),
                 permit = self.admission.clone().acquire_owned() => permit.map_err(|_| "guest activation has retired".to_string())?,
             };
             let call = Call {
+                _use: use_lease,
                 _admission: admission,
                 invocation,
                 action: Box::new(move |bindings, accessor, context| {
@@ -314,6 +326,7 @@ impl AccessorTask<GuestStore> for Task {
             stop,
         } = self;
         let Call {
+            _use,
             _admission,
             invocation: call,
             action,
