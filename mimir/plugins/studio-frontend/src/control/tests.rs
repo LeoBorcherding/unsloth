@@ -261,7 +261,7 @@ fn receipts_reconcile_lost_replies_without_replaying_or_eviction() {
         "other-1",
         &Err(Error {
             code: "busy",
-            message: "Native conversation is busy.",
+            message: "Native conversation is busy.".into(),
             overlap: None,
         }),
     );

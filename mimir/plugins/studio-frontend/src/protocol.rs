@@ -10,7 +10,7 @@ pub const MAX_SESSIONS: usize = 32;
 pub const MAX_VIEWS: usize = 64;
 pub type RequestId = u64;
 
-#[derive(Debug, Deserialize)]
+#[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Request {
     pub id: RequestId,
@@ -26,7 +26,7 @@ fn empty_params() -> Value {
 #[derive(Clone, Debug, Serialize)]
 pub struct Error {
     pub code: &'static str,
-    pub message: &'static str,
+    pub message: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub overlap: Option<crate::admission::Overlap>,
 }
@@ -35,21 +35,21 @@ impl Error {
     pub fn invalid() -> Self {
         Self {
             code: "invalid",
-            message: "Invalid request.",
+            message: "Invalid request.".into(),
             overlap: None,
         }
     }
     pub fn limit() -> Self {
         Self {
             code: "limit",
-            message: "Frontend resource or response limit exceeded.",
+            message: "Frontend resource or response limit exceeded.".into(),
             overlap: None,
         }
     }
     pub fn not_found() -> Self {
         Self {
             code: "not_found",
-            message: "Conversation or view is not open.",
+            message: "Conversation or view is not open.".into(),
             overlap: None,
         }
     }
@@ -71,7 +71,6 @@ pub enum Mode {
     Plan,
 }
 
-#[derive(Debug)]
 pub enum Command {
     Ping,
     Catalog(String),
@@ -117,6 +116,22 @@ pub enum Command {
     View(String),
     CloseView(String),
     Close(String),
+    McpInventory(String),
+    McpEdit {
+        conversation_id: String,
+        source: String,
+        name: String,
+    },
+    McpSave {
+        conversation_id: String,
+        edit_id: String,
+        revision: String,
+        json: String,
+    },
+    McpRelease {
+        conversation_id: String,
+        edit_id: String,
+    },
     #[cfg(feature = "retirement-fixtures")]
     RetentionFixture {
         advance_ns: u64,
@@ -140,6 +155,21 @@ pub enum Command {
         handle: String,
         attempt: u32,
     },
+}
+
+// A command may contain raw configuration secrets. Never derive field Debug.
+impl std::fmt::Debug for Command {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Command(<redacted>)")
+    }
+}
+impl std::fmt::Debug for Request {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Request")
+            .field("id", &self.id)
+            .field("method", &self.method)
+            .finish_non_exhaustive()
+    }
 }
 
 #[derive(Deserialize)]
@@ -216,6 +246,27 @@ struct RetentionFixture {
     advance_ns: u64,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct McpEdit {
+    conversation_id: String,
+    source: String,
+    name: String,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct McpSave {
+    conversation_id: String,
+    edit_id: String,
+    revision: String,
+    json: String,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct McpRelease {
+    conversation_id: String,
+    edit_id: String,
+}
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Prompt {
@@ -356,6 +407,39 @@ impl Request {
                         cursor: params.cursor,
                     }
                 }
+                "mcp_release_edit" => {
+                    let p: McpRelease = decode(self.params)?;
+                    bounded(&p.conversation_id, MAX_ID)?;
+                    bounded(&p.edit_id, MAX_ID)?;
+                    Command::McpRelease {
+                        conversation_id: p.conversation_id,
+                        edit_id: p.edit_id,
+                    }
+                }
+                "mcp_edit" => {
+                    let p: McpEdit = decode(self.params)?;
+                    bounded(&p.conversation_id, MAX_ID)?;
+                    bounded(&p.source, MAX_ID)?;
+                    bounded(&p.name, MAX_ID)?;
+                    Command::McpEdit {
+                        conversation_id: p.conversation_id,
+                        source: p.source,
+                        name: p.name,
+                    }
+                }
+                "mcp_save" => {
+                    let p: McpSave = decode(self.params)?;
+                    bounded(&p.conversation_id, MAX_ID)?;
+                    bounded(&p.edit_id, MAX_ID)?;
+                    bounded(&p.revision, MAX_ID)?;
+                    bounded(&p.json, 512 * 1024)?;
+                    Command::McpSave {
+                        conversation_id: p.conversation_id,
+                        edit_id: p.edit_id,
+                        revision: p.revision,
+                        json: p.json,
+                    }
+                }
                 "command" => {
                     let params: NativeCommand = decode(self.params)?;
                     bounded(&params.conversation_id, MAX_ID)?;
@@ -392,7 +476,8 @@ impl Request {
                         kind: params.kind,
                     }
                 }
-                "open" | "state" | "overlap" | "skills" | "view" | "close" | "commands" => {
+                "open" | "state" | "overlap" | "skills" | "view" | "close" | "commands"
+                | "mcp_inventory" => {
                     let params: Conversation = decode(self.params)?;
                     bounded(&params.conversation_id, MAX_ID)?;
                     match self.method.as_str() {
@@ -401,6 +486,7 @@ impl Request {
                         "overlap" => Command::Overlap(params.conversation_id),
                         "skills" => Command::Skills(params.conversation_id),
                         "view" => Command::View(params.conversation_id),
+                        "mcp_inventory" => Command::McpInventory(params.conversation_id),
                         "commands" => Command::Commands(params.conversation_id),
                         _ => Command::Close(params.conversation_id),
                     }
@@ -454,7 +540,7 @@ impl Request {
                     if params.text.trim_start().starts_with('/') {
                         return Err(Error {
                             code: "command_required",
-                            message: "Slash commands must use native command dispatch, not model prompts.",
+                            message: "Slash commands must use native command dispatch, not model prompts.".into(),
                             overlap: None,
                         });
                     }
@@ -600,9 +686,54 @@ pub fn encode<T: Serialize>(value: &T) -> Result<Vec<u8>, Error> {
     Ok(frame)
 }
 
+/// A committed save must remain a success even when ancillary metadata is too
+/// large. Native precommit bounds reserve at least half the frame for this ack.
+pub fn saved_result(draft: Value, configured_state: Value, inventory: Value) -> Value {
+    let mut result = json!({"draft":draft,"configured_state":configured_state,"inventory":inventory,"inventory_error":null});
+    // Use the largest permitted request ID so every actual response envelope fits.
+    if encode(&json!({"id":9_007_199_254_740_991u64,"result":&result})).is_err() {
+        result["inventory"] = Value::Null;
+        result["inventory_error"] = json!(
+            "Configuration saved, but MCP inventory exceeds the response limit. Refresh after reducing oversized configuration metadata."
+        );
+    }
+    result
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn committed_save_ack_survives_oversized_inventory_without_clipping_draft() {
+        let draft = json!({"edit_id":"e".repeat(MAX_ID),"source":"s".repeat(MAX_ID),"name":"n".repeat(MAX_ID),"revision":"r".repeat(MAX_ID),"json":"\\\"".repeat(100_000)});
+        assert!(serde_json::to_vec(&draft["json"]).unwrap().len() <= 512 * 1024);
+        let normal = saved_result(draft.clone(), json!("disabled"), json!({"entries":[]}));
+        assert!(normal["inventory_error"].is_null());
+        assert!(normal["inventory"].is_object());
+        let oversized = saved_result(
+            draft.clone(),
+            json!("disabled"),
+            json!({"entries":[{"definition_json":"x".repeat(MAX_FRAME)}]}),
+        );
+        assert_eq!(oversized["draft"], draft);
+        assert_eq!(oversized["configured_state"], "disabled");
+        assert!(oversized["inventory"].is_null());
+        assert!(
+            oversized["inventory_error"]
+                .as_str()
+                .unwrap()
+                .contains("saved")
+        );
+        assert!(
+            !oversized["inventory_error"]
+                .as_str()
+                .unwrap()
+                .contains(&"x".repeat(100))
+        );
+        let frame = encode(&json!({"id":9_007_199_254_740_991u64,"result":oversized})).unwrap();
+        assert!(frame.len() <= MAX_FRAME + 4);
+    }
     #[test]
     fn retirement_clock_is_compile_gated_not_a_production_control() {
         let request: Request = serde_json::from_value(
@@ -685,6 +816,33 @@ mod tests {
                 .is_err()
         );
     }
+    #[test]
+    fn mcp_contract_is_bounded_exact_and_debug_redacted() {
+        let request: Request = serde_json::from_value(json!({"id":1,"method":"mcp_save","params":{"conversation_id":"native","edit_id":"edit-1","revision":"r","json":"raw-secret"}})).unwrap();
+        assert!(!format!("{request:?}").contains("raw-secret"));
+        let (_, command) = request.command().unwrap();
+        assert!(!format!("{command:?}").contains("raw-secret"));
+        assert!(matches!(command, Command::McpSave { .. }));
+        for (method, params) in [
+            (
+                "mcp_inventory",
+                json!({"conversation_id":"native","path":"arbitrary"}),
+            ),
+            (
+                "mcp_edit",
+                json!({"conversation_id":"native","source":"s","name":"docs","scope":"workspace"}),
+            ),
+            (
+                "mcp_save",
+                json!({"conversation_id":"native","edit_id":"e","revision":"r","json":"x".repeat(512*1024+1)}),
+            ),
+        ] {
+            let request: Request =
+                serde_json::from_value(json!({"id":1,"method":method,"params":params})).unwrap();
+            assert_eq!(request.command().unwrap_err().1.code, "invalid");
+        }
+    }
+
     #[test]
     fn native_commands_and_diagnostics_have_exact_bounded_inputs() {
         for (method, params) in [
@@ -906,6 +1064,10 @@ mod tests {
                 assert_eq!(selection.max_bytes, 128 * 1024);
             }
             Command::Ping
+            | Command::McpInventory(_)
+            | Command::McpEdit { .. }
+            | Command::McpSave { .. }
+            | Command::McpRelease { .. }
             | Command::Commands(_)
             | Command::Invoke { .. }
             | Command::Receipt { .. }

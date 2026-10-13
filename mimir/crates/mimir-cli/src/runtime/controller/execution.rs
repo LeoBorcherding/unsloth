@@ -12,7 +12,7 @@ use tokio_util::sync::CancellationToken;
 /// must fail without fallback and retain its protection through request settlement.
 pub(super) struct ExecutionBoundary<'a> {
     pub(super) configuration: SessionConfiguration,
-    _admission: tokio::sync::MutexGuard<'a, ()>,
+    _admission: crate::runtime::activity::OperationGuard<'a>,
 }
 
 impl SessionController {

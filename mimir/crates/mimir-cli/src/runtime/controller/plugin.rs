@@ -14,6 +14,7 @@ mod context;
 mod entries;
 pub(super) use entries::EntryCache;
 mod mcp;
+mod mcp_config;
 #[cfg(test)]
 mod skill_tests;
 #[cfg(test)]
@@ -148,6 +149,22 @@ impl SessionAccess {
 
 #[async_trait]
 impl PluginSession for SessionAccess {
+    fn mcp_inventory(&self) -> Result<api::McpInventory, api::McpError> {
+        let controller = self.controller().map_err(|_| api::McpError::Closed)?;
+        Ok(mcp_config::inventory(&controller))
+    }
+    fn mcp_edit(
+        &self,
+        source: &str,
+        name: &str,
+    ) -> Result<Arc<dyn api::PluginMcpEdit>, api::McpError> {
+        mcp_config::begin(
+            &self.controller().map_err(|_| api::McpError::Closed)?,
+            source,
+            name,
+        )
+    }
+
     fn quiescence(&self) -> Result<api::Quiescence, SessionError> {
         self.controller()?.quiescence()
     }
@@ -192,7 +209,6 @@ impl PluginSession for SessionAccess {
             lease_released,
         })
     }
-
     fn commands(&self) -> Result<Vec<mimir_plugin::human_commands::Descriptor>, SessionError> {
         use crate::commands::{CommandArgument, CommandAvailability};
         use mimir_plugin::human_commands::{Argument, Availability, Descriptor};

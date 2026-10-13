@@ -145,6 +145,24 @@ fn native_error(error: api::SessionError) -> Error {
     };
     Error {
         code,
+        message: message.into(),
+        overlap: None,
+    }
+}
+
+fn mcp_error(error: api::McpError) -> Error {
+    // The dedicated native MCP boundary guarantees sanitized actionable text.
+    let (code, message) = match error {
+        api::McpError::Closed => ("closed", "Conversation or MCP edit has closed.".into()),
+        api::McpError::NotFound(message) => ("not_found", message),
+        api::McpError::Conflict(message) => ("conflict", message),
+        api::McpError::Invalid(message) => ("invalid", message),
+        api::McpError::Denied(message) => ("denied", message),
+        api::McpError::Busy(message) => ("busy", message),
+        api::McpError::Failed(message) => ("failed", message),
+    };
+    Error {
+        code,
         message,
         overlap: None,
     }
@@ -154,11 +172,18 @@ fn prompt_error(error: api::SessionError) -> Error {
     match error {
         api::SessionError::Busy(_) => Error {
             code: "busy",
-            message: "Conversation cannot accept another prompt while native work is active. Wait for it to finish or stop its exact request, then retry.",
+            message: "Conversation cannot accept another prompt while native work is active. Wait for it to finish or stop its exact request, then retry.".into(),
             overlap: None,
         },
         error => native_error(error),
     }
+}
+fn draft(id: &str, draft: api::McpDraft, json: String) -> Value {
+    json!({"edit_id":id,"source":draft.source,"name":draft.name,"revision":draft.revision,"json":json})
+}
+struct Edit {
+    conversation: String,
+    native: api::McpEdit,
 }
 
 impl From<ConfigurationChange> for api::ConfigurationChange {
@@ -193,6 +218,8 @@ struct Runtime {
     receipts: HashMap<String, control::Receipts>,
     views: HashMap<String, View>,
     next_subscription: u64,
+    edits: HashMap<String, Edit>,
+    next_edit: u64,
     #[cfg(feature = "retirement-fixtures")]
     fixture_now: u64,
 }
@@ -200,7 +227,7 @@ struct Runtime {
 fn cleanup_error() -> Error {
     Error {
         code: "failed",
-        message: "Idle cleanup failed. Resources may still be owned; inspect native diagnostics before retrying.",
+        message: "Idle cleanup failed. Resources may still be owned; inspect native diagnostics before retrying.".into(),
         overlap: None,
     }
 }
@@ -210,7 +237,7 @@ impl Runtime {
         if self.closing.contains(id) {
             return Err(Error {
                 code: "closed",
-                message: "Conversation is closing; await native cleanup.",
+                message: "Conversation is closing; await native cleanup.".into(),
                 overlap: None,
             });
         }
@@ -281,6 +308,7 @@ impl Runtime {
         }
         for id in released {
             self.sessions.remove(&id);
+            self.edits.retain(|_, edit| edit.conversation != id);
             self.diagnostics.remove(&id);
             self.receipts.remove(&id);
         }
@@ -303,12 +331,21 @@ impl Runtime {
         self.interrupt(&conversation);
         // Discovery is presentation only. Native still owns generation pinning and
         // every admission check when the retained future is polled.
-        let descriptor = session.commands().map_err(native_error).and_then(|descriptors| {
-            descriptors.into_iter().find(|d| d.name == name || d.aliases.contains(&name)).ok_or(Error {
-                code: "unsupported_command", message: "Unknown or terminal-only command. Choose an effective native command.",
-                overlap: None,
-            })
-        });
+        let descriptor = session
+            .commands()
+            .map_err(native_error)
+            .and_then(|descriptors| {
+                descriptors
+                    .into_iter()
+                    .find(|d| d.name == name || d.aliases.contains(&name))
+                    .ok_or(Error {
+                        code: "unsupported_command",
+                        message:
+                            "Unknown or terminal-only command. Choose an effective native command."
+                                .into(),
+                        overlap: None,
+                    })
+            });
         Ok(async move {
             let compression = descriptor.as_ref().is_ok_and(|d| d.name == "compress");
             let result = match descriptor {
@@ -405,6 +442,8 @@ impl Runtime {
                     self.closing.remove(&conversation);
                     if result.is_ok() {
                         self.sessions.remove(&conversation);
+                        self.edits
+                            .retain(|_, edit| edit.conversation != conversation);
                         self.diagnostics.remove(&conversation);
                         self.receipts.remove(&conversation);
                     } else {
@@ -614,6 +653,7 @@ impl Runtime {
                         return Err(cleanup_error());
                     }
                     self.sessions.remove(&id);
+                    self.edits.retain(|_, edit| edit.conversation != id);
                     self.diagnostics.remove(&id);
                     self.receipts.remove(&id);
                 }
@@ -771,6 +811,75 @@ impl Runtime {
                 let children = session.children(context).await.map_err(native_error)?;
                 projection::child_detail(&children, outcome.as_ref(), &handle, attempt)
             }
+            Command::McpRelease {
+                conversation_id,
+                edit_id,
+            } => {
+                self.session(&conversation_id)?;
+                self.edits
+                    .get(&edit_id)
+                    .filter(|edit| edit.conversation == conversation_id)
+                    .ok_or_else(Error::not_found)?;
+                self.edits.remove(&edit_id);
+                json!({"released":true})
+            }
+            Command::McpInventory(id) => {
+                json!(self.session(&id)?.mcp_inventory().map_err(mcp_error)?)
+            }
+            Command::McpEdit {
+                conversation_id,
+                source,
+                name,
+            } => {
+                // Independent writers retain independent native revisions, even for
+                // the same target. Never evict a still-open browser draft silently.
+                if self.edits.len() >= 128 {
+                    return Err(Error::limit());
+                }
+                let native = self
+                    .session(&conversation_id)?
+                    .mcp_edit(&source, &name)
+                    .map_err(mcp_error)?;
+                let (metadata, json) = native.read().map_err(mcp_error)?;
+                self.next_edit = self.next_edit.checked_add(1).ok_or_else(Error::limit)?;
+                let id = format!("edit-{}", self.next_edit);
+                let result = draft(&id, metadata, json);
+                // Do not retain a resource if the browser cannot receive its ID.
+                protocol::encode(&json!({"id":9_007_199_254_740_991u64,"result":&result}))
+                    .map_err(|_| Error::limit())?;
+                self.edits.insert(
+                    id,
+                    Edit {
+                        conversation: conversation_id,
+                        native,
+                    },
+                );
+                result
+            }
+            Command::McpSave {
+                conversation_id,
+                edit_id,
+                revision,
+                json,
+            } => {
+                self.interrupt(&conversation_id);
+                self.session(&conversation_id)?;
+                let edit = self
+                    .edits
+                    .get(&edit_id)
+                    .filter(|edit| edit.conversation == conversation_id)
+                    .ok_or_else(Error::not_found)?;
+                let (metadata, json, inventory) = edit
+                    .native
+                    .save(context, &revision, &json)
+                    .map_err(mcp_error)?;
+                let configured_state = json!(metadata.configured_state);
+                protocol::saved_result(
+                    draft(&edit_id, metadata, json),
+                    configured_state,
+                    json!(inventory),
+                )
+            }
             Command::Overlap(id) => {
                 let target = self
                     .session(&id)?
@@ -795,13 +904,13 @@ impl Runtime {
                 .boxed_local();
                 let start = reader.next().await.ok_or(Error {
                     code: "closed",
-                    message: "Native view ended before its initial capture.",
+                    message: "Native view ended before its initial capture.".into(),
                     overlap: None,
                 })?;
                 if !matches!(start.item, api::ViewItem::Start(_)) {
                     return Err(Error {
                         code: "failed",
-                        message: "Native view did not return its initial capture.",
+                        message: "Native view did not return its initial capture.".into(),
                         overlap: None,
                     });
                 }
@@ -891,7 +1000,7 @@ impl Runtime {
                         {
                             return Err(Error {
                                 code: "failed",
-                                message: "Native saved entry read was inconsistent.",
+                                message: "Native saved entry read was inconsistent.".into(),
                                 overlap: None,
                             });
                         }
@@ -900,7 +1009,7 @@ impl Runtime {
                     let entry: api::DisplayEntry =
                         serde_json::from_slice(&buffer).map_err(|_| Error {
                             code: "failed",
-                            message: "Native saved entry could not be projected.",
+                            message: "Native saved entry could not be projected.".into(),
                             overlap: None,
                         })?;
                     if entry.id != header.id {
@@ -916,6 +1025,7 @@ impl Runtime {
     }
     async fn close_all(&mut self, context: &CallContext) -> Result<(), String> {
         self.views.clear();
+        self.edits.clear();
         let mut failed = false;
         for (_, owner) in self.sessions.drain() {
             // Attempt every owner even if one native close reports failure.

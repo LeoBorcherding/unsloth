@@ -157,6 +157,16 @@ impl InspectionSession {
 /// fails the test.
 #[async_trait::async_trait]
 impl PluginSession for InspectionSession {
+    fn mcp_inventory(&self) -> Result<wit::McpInventory, wit::McpError> {
+        unreachable!("not exercised")
+    }
+    fn mcp_edit(
+        &self,
+        _: &str,
+        _: &str,
+    ) -> Result<Arc<dyn crate::session_control::PluginMcpEdit>, wit::McpError> {
+        unreachable!("not exercised")
+    }
     fn quiescence(&self) -> Result<wit::Quiescence, SessionError> {
         unreachable!("not exercised")
     }

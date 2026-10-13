@@ -58,11 +58,37 @@ impl DocumentSnapshot {
                 format!("{} is not a JSON object", path.display()),
             ));
         }
+        #[cfg(test)]
+        AFTER_READ.with(|slot| {
+            let observer = if slot
+                .borrow()
+                .as_ref()
+                .is_some_and(|(target, _)| target == &path)
+            {
+                slot.borrow_mut().take()
+            } else {
+                None
+            };
+            if let Some((_, observer)) = observer {
+                observer();
+            }
+        });
         Ok(Self {
             path,
             revision,
             value,
         })
+    }
+
+    /// Coordinate a single read in a native persistence race regression.
+    #[cfg(test)]
+    pub(crate) fn after_read_for_test(path: PathBuf, observer: impl FnOnce() + 'static) {
+        AFTER_READ.with(|slot| *slot.borrow_mut() = Some((path, Box::new(observer))));
+    }
+
+    #[cfg(test)]
+    pub(crate) fn lock_for_test(&self) -> io::Result<fs::File> {
+        document_writer(&self.path)
     }
 
     pub(crate) fn path(&self) -> &Path {
@@ -83,9 +109,30 @@ impl DocumentSnapshot {
         &self,
         edit: impl FnOnce(&mut Map<String, Value>) -> io::Result<()>,
     ) -> io::Result<Self> {
+        self.update_with_inputs(&[], edit)
+    }
+
+    /// Protect retained semantic validation inputs and the exact target revision
+    /// together. All native writers use these same stable OS lock identities;
+    /// sorted, deduplicated paths prevent alias/reentrant locks and lock inversion.
+    /// Input formatting changes alone do not invalidate semantic validation.
+    pub(crate) fn update_with_inputs(
+        &self,
+        inputs: &[Self],
+        edit: impl FnOnce(&mut Map<String, Value>) -> io::Result<()>,
+    ) -> io::Result<Self> {
         let _writer = WRITERS
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _documents = document_writers(
+            std::iter::once(self.path.as_path()).chain(inputs.iter().map(Self::path)),
+        )?;
+        for input in inputs {
+            let current = Self::read(input.path())?;
+            if current.path != input.path || current.value != input.value {
+                return Err(stale(input.path()));
+            }
+        }
         let mut current = Self::read(&self.path)?;
         self.check_revision(&current)?;
         edit(
@@ -95,7 +142,7 @@ impl DocumentSnapshot {
                 .expect("validated object document"),
         )?;
         let bytes = json_bytes(&current.value)?;
-        commit(&self.path, self.revision.as_deref(), &bytes)?;
+        commit_locked(&self.path, self.revision.as_deref(), &bytes)?;
         current.revision = Some(bytes);
         Ok(current)
     }
@@ -118,21 +165,24 @@ impl DocumentSnapshot {
     }
 
     fn check_revision(&self, current: &Self) -> io::Result<()> {
-        if self.revision != current.revision {
-            return Err(io::Error::new(
-                io::ErrorKind::WouldBlock,
-                format!(
-                    "{} changed since it was read; refresh before saving",
-                    self.path.display()
-                ),
-            ));
+        if self.path != current.path || self.revision != current.revision {
+            return Err(stale(&self.path));
         }
         Ok(())
     }
 }
 
-/// In-process writers are serialized; other processes are caught by the
-/// revision recheck in [`replace_if_unchanged`].
+#[cfg(test)]
+type ReadObserver = (PathBuf, Box<dyn FnOnce()>);
+
+#[cfg(test)]
+thread_local! {
+    static AFTER_READ: std::cell::RefCell<Option<ReadObserver>> = const { std::cell::RefCell::new(None) };
+}
+
+/// In-process writers serialize before validation. A per-document OS writer
+/// lock also orders native writers in other processes through the final revision
+/// check and replacement; noncooperating external editors are revision-rechecked.
 static WRITERS: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 /// Atomically replace `path` with `bytes` if it still holds exactly `expected`
@@ -147,47 +197,149 @@ pub(crate) fn replace_if_unchanged(
     let _writer = WRITERS
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    commit(path, expected, bytes)
+    let path = resolve_document_path(&std::path::absolute(path)?)?;
+    let _documents = document_writers(std::iter::once(path.as_path()))?;
+    commit_locked(&path, expected, bytes)
 }
 
-fn commit(path: &Path, expected: Option<&[u8]>, bytes: &[u8]) -> io::Result<()> {
-    let path = std::path::absolute(path)?;
+fn stale(path: &Path) -> io::Error {
+    io::Error::new(
+        io::ErrorKind::WouldBlock,
+        format!(
+            "{} changed since it was read; refresh before saving",
+            path.display()
+        ),
+    )
+}
+
+fn document_writers<'a>(paths: impl Iterator<Item = &'a Path>) -> io::Result<Vec<fs::File>> {
+    paths
+        .collect::<std::collections::BTreeSet<_>>()
+        .into_iter()
+        // Absent/read-only inputs also participate, without creating anything
+        // in their directories. Only the actual commit target needs write access.
+        .map(document_writer)
+        .collect()
+}
+
+/// Caller holds WRITERS and every participating document's OS writer lock.
+/// Never reacquire a lock here: `update_with_inputs` may include the target itself.
+fn commit_locked(path: &Path, expected: Option<&[u8]>, bytes: &[u8]) -> io::Result<()> {
     let parent = path.parent().expect("absolute document path has parent");
-    let stale = || {
-        io::Error::new(
-            io::ErrorKind::WouldBlock,
-            format!(
-                "{} changed since it was read; refresh before saving",
-                path.display()
-            ),
-        )
-    };
-    let current = || match fs::read(&path) {
+    let current = || match fs::read(path) {
         Ok(bytes) => Ok(Some(bytes)),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
         Err(error) => Err(error),
     };
+    // Another native writer may have committed before acquisition of all locks.
     if current()?.as_deref() != expected {
-        return Err(stale());
+        return Err(stale(path));
     }
     fs::create_dir_all(parent)?;
     let mut temporary = tempfile::NamedTempFile::new_in(parent)?;
     temporary.write_all(bytes)?;
-    if let Ok(metadata) = fs::metadata(&path) {
+    if let Ok(metadata) = fs::metadata(path) {
         temporary
             .as_file()
             .set_permissions(metadata.permissions())?;
     }
     temporary.as_file().sync_all()?;
-    // Recheck immediately before committing to catch edits made meanwhile.
+    // Recheck immediately before committing to catch noncooperating edits.
     if current()?.as_deref() != expected {
-        return Err(stale());
+        return Err(stale(path));
     }
-    mimir_memory::atomic_file::replace(temporary.path(), &path)?;
+    mimir_memory::atomic_file::replace(temporary.path(), path)?;
     if let Err(error) = mimir_memory::atomic_file::sync_parent(parent) {
         tracing::warn!(path = %path.display(), %error, "file committed but directory sync failed");
     }
     Ok(())
+}
+
+/// One private registry per OS user, independent of configurable HOME/TMPDIR/
+/// XDG/agent profiles. Input directories may be read-only or absent. Lock files
+/// must never be unlinked on release: another process can already hold that inode.
+fn writer_registry() -> io::Result<PathBuf> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{DirBuilderExt as _, MetadataExt as _};
+        // SAFETY: geteuid has no arguments or memory preconditions.
+        let uid = unsafe { nix::libc::geteuid() };
+        let root = PathBuf::from(format!("/tmp/mimir-config-write-locks-{uid}"));
+        match fs::DirBuilder::new().mode(0o700).create(&root) {
+            Ok(()) => {}
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+            Err(error) => return Err(error),
+        }
+        let metadata = fs::symlink_metadata(&root)?;
+        if !metadata.is_dir() || metadata.uid() != uid || metadata.mode() & 0o077 != 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "configuration writer registry is not a private user-owned directory",
+            ));
+        }
+        Ok(root)
+    }
+    #[cfg(not(unix))]
+    {
+        // On Windows dirs uses the OS LocalAppData known folder, not HOME/TMPDIR.
+        let root = dirs::cache_dir()
+            .ok_or_else(|| io::Error::other("OS user cache directory is unavailable"))?
+            .join("mimir/config-write-locks");
+        fs::create_dir_all(&root)?;
+        if !fs::symlink_metadata(&root)?.is_dir() {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "configuration writer registry is not a user directory",
+            ));
+        }
+        Ok(root)
+    }
+}
+
+/// All callers supply the canonical absolute snapshot path (including retained
+/// missing tails). SHA-256 is stable across native processes/toolchain versions;
+/// aliases resolve to the same identity, even when another profile uses them.
+fn document_writer_path(path: &Path) -> io::Result<PathBuf> {
+    use sha2::Digest as _;
+    use std::fmt::Write as _;
+    let mut hash = sha2::Sha256::new();
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStrExt as _;
+        for unit in path.as_os_str().encode_wide() {
+            hash.update(unit.to_le_bytes());
+        }
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt as _;
+        hash.update(path.as_os_str().as_bytes());
+    }
+    let mut name = String::with_capacity(69);
+    for byte in &hash.finalize() {
+        write!(name, "{byte:02x}").expect("formatting into a String cannot fail");
+    }
+    name.push_str(".lock");
+    Ok(writer_registry()?.join(name))
+}
+
+fn document_writer(path: &Path) -> io::Result<fs::File> {
+    let mut options = OpenOptions::new();
+    options.create(true).truncate(false).read(true).write(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        options.mode(0o600).custom_flags(nix::libc::O_NOFOLLOW);
+    }
+    let lock = options.open(document_writer_path(path)?)?;
+    match lock.try_lock() {
+        Ok(()) => Ok(lock),
+        Err(fs::TryLockError::WouldBlock) => Err(io::Error::new(
+            io::ErrorKind::ResourceBusy,
+            "configuration document is being saved; retry after the other writer finishes",
+        )),
+        Err(fs::TryLockError::Error(error)) => Err(error),
+    }
 }
 
 /// Reject links (including dangling links) and non-file destinations before any

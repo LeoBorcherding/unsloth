@@ -46,7 +46,7 @@ impl Overlap {
         } else {
             Err(Error {
                 code: "overlap_required",
-                message: "Another conversation is working in this project folder. Confirm overlap before starting.",
+                message: "Another conversation is working in this project folder. Confirm overlap before starting.".into(),
                 overlap: Some(self),
             })
         }
