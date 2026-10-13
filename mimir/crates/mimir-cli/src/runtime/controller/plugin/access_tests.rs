@@ -30,7 +30,10 @@ async fn ambient_handles_views_and_tools_do_not_own_the_session() {
     ));
     let first_controller = controller(&runtime, config.clone());
     let owner = opening.attach(first_controller.clone());
-    let another_owner = runtime.open(config.id.clone()).await.unwrap();
+    let another_owner = runtime
+        .open(config.id.clone(), Some(config.project_trusted))
+        .await
+        .unwrap();
     let ambient = runtime.current(&config.id).unwrap();
     let view = ambient.open_view(api::ViewDetail::Full).unwrap();
     let tools = ambient

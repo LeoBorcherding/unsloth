@@ -14,6 +14,8 @@ pub(super) use entries::EntryCache;
 mod mcp;
 #[cfg(test)]
 mod skill_tests;
+#[cfg(test)]
+mod trust_tests;
 use api::PluginMcpAttachment as _;
 
 use std::{path::PathBuf, sync::Arc};
@@ -717,15 +719,14 @@ impl SessionControl for RuntimeHost {
         Ok(Arc::new(SessionAccess::Ambient(self.sessions.current(id)?)))
     }
 
-    async fn catalog(&self, cwd: String) -> Result<Vec<api::ProviderChoice>, SessionError> {
-        let cwd = session_directory(cwd.into()).await?;
-        let (mut config, _) = SessionConfig::for_cwd_with_launch_options(
-            self.config_store(),
-            cwd,
-            None,
-            crate::trust::ProjectTrustInteraction::Headless,
-        );
-        config.model_catalog.0 = self.model_catalog().clone();
+    async fn catalog(
+        &self,
+        cwd: String,
+        project_trust: Option<bool>,
+    ) -> Result<Vec<api::ProviderChoice>, SessionError> {
+        let config = self
+            .plugin_session_config(cwd.into(), project_trust, false)
+            .await?;
         // Session-control clients need the same usable choices as the native
         // picker, not the registry's complete login/configuration inventory.
         let (credentials, _) = self.config_store().load_auth();
@@ -819,14 +820,23 @@ impl SessionControl for RuntimeHost {
         &self,
         cwd: String,
         change: api::ConfigurationChange,
+        project_trust: Option<bool>,
     ) -> Result<Arc<dyn PluginSession>, SessionError> {
         let change = configuration_change(change).map_err(SessionError::Invalid)?;
-        self.plugin_session(None, cwd.into(), change).await
+        self.plugin_session(None, cwd.into(), change, project_trust)
+            .await
     }
 
-    async fn open(&self, id: String) -> Result<Arc<dyn PluginSession>, SessionError> {
+    async fn open(
+        &self,
+        id: String,
+        project_trust: Option<bool>,
+    ) -> Result<Arc<dyn PluginSession>, SessionError> {
         if let Some(attachment) = self.sessions.get(&id) {
-            return Ok(Arc::new(SessionAccess::Owned(attachment)));
+            let cwd = attachment.controller.cwd.clone();
+            return self
+                .plugin_session(Some(id), cwd, SessionConfigChange::default(), project_trust)
+                .await;
         }
         let info = JsonlSessionStore::discover_session(mimir_memory::sessions_root(), &id, None)
             .await
@@ -835,34 +845,63 @@ impl SessionControl for RuntimeHost {
         let cwd = info
             .cwd
             .ok_or_else(|| SessionError::Failed("saved session has no working directory".into()))?;
-        self.plugin_session(Some(id), cwd, SessionConfigChange::default())
+        self.plugin_session(Some(id), cwd, SessionConfigChange::default(), project_trust)
             .await
     }
 }
 
 impl RuntimeHost {
+    /// Catalog and executable opens share native directory admission and exactly
+    /// one effective configuration/trust resolver before loading project resources.
+    async fn plugin_session_config(
+        &self,
+        cwd: PathBuf,
+        project_trust: Option<bool>,
+        restore: bool,
+    ) -> Result<SessionConfig, SessionError> {
+        let directory = session_directory(cwd.clone()).await?;
+        // Saved headers already contain the canonical folder identity. A path
+        // replaced by a symlink must not retarget that saved session, including
+        // live reuse, or load the replacement folder's trusted resources.
+        if restore && directory != cwd {
+            return Err(SessionError::Invalid(
+                "saved session working directory resolves to a different folder".into(),
+            ));
+        }
+        let (mut config, warnings) = SessionConfig::for_cwd_with_launch_options(
+            self.config_store(),
+            directory,
+            project_trust,
+            crate::trust::ProjectTrustInteraction::Headless,
+        );
+        config.model_catalog.0 = self.model_catalog().clone();
+        for warning in warnings {
+            tracing::warn!(%warning, "plugin session configuration");
+        }
+        Ok(config)
+    }
+
     fn plugin_session(
         &self,
         id: Option<String>,
         cwd: PathBuf,
         change: SessionConfigChange,
+        project_trust: Option<bool>,
     ) -> futures::future::BoxFuture<'_, Result<Arc<dyn PluginSession>, SessionError>> {
         Box::pin(async move {
-            let cwd = session_directory(cwd).await?;
-            let (mut config, warnings) = SessionConfig::for_cwd_with_launch_options(
-                self.config_store(),
-                &cwd,
-                None,
-                crate::trust::ProjectTrustInteraction::Headless,
-            );
-
-            config.model_catalog.0 = self.model_catalog().clone();
-            for warning in warnings {
-                tracing::warn!(%warning, "plugin session configuration");
-            }
             let restore = id.is_some();
+            let mut config = self
+                .plugin_session_config(cwd, project_trust, restore)
+                .await?;
             if let Some(id) = id {
                 config.id = id;
+                if let Some(attachment) = self.sessions.get(&config.id) {
+                    attachment
+                        .controller
+                        .check_project_trust(config.project_trusted)
+                        .map_err(SessionError::Invalid)?;
+                    return Ok(Arc::new(SessionAccess::Owned(attachment)) as Arc<dyn PluginSession>);
+                }
             }
             if let Some(provider) = &change.provider {
                 config.default_provider = Some(provider.clone());
@@ -951,19 +990,32 @@ async fn session_cwd(cwd: PathBuf) -> Result<PathBuf, SessionError> {
         .map_err(|error| SessionError::Failed(format!("folder lookup failed: {error}")))
 }
 
-/// The existing folder a session runs in, under the shared folder identity.
+/// Native OS access, not a frontend allowlist or project-trust grant, decides
+/// whether a folder can be used. Listings alone may retain removed folders.
 async fn session_directory(cwd: PathBuf) -> Result<PathBuf, SessionError> {
-    let cwd = session_cwd(cwd).await?;
-    if !tokio::fs::metadata(&cwd)
-        .await
-        .is_ok_and(|metadata| metadata.is_dir())
-    {
-        return Err(SessionError::Invalid(format!(
-            "session directory is not an existing folder: {}",
-            cwd.display()
-        )));
-    }
-    Ok(cwd)
+    tokio::task::spawn_blocking(move || {
+        let invalid = |error: std::io::Error| {
+            SessionError::Invalid(format!(
+                "session directory must be an existing readable/searchable folder: {}: {error}",
+                cwd.display()
+            ))
+        };
+        let canonical = std::fs::canonicalize(&cwd).map_err(invalid)?;
+        if !std::fs::metadata(&canonical).map_err(invalid)?.is_dir() {
+            return Err(SessionError::Invalid(format!(
+                "session directory is not an existing folder: {}",
+                cwd.display()
+            )));
+        }
+        // Opening an iterator checks directory read access without reading any
+        // project files. Looking up `.` requires search access to the directory
+        // itself on Unix, which metadata of the directory alone does not prove.
+        let _reader = std::fs::read_dir(&canonical).map_err(invalid)?;
+        std::fs::metadata(canonical.join(".")).map_err(invalid)?;
+        Ok(mimir_memory::session_cwd(&canonical))
+    })
+    .await
+    .map_err(|error| SessionError::Failed(format!("folder lookup failed: {error}")))?
 }
 
 /// A closed session already failed `controller()`, so an invalid state is a

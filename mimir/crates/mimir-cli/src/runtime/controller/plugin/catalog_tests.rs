@@ -65,11 +65,7 @@ fn session_catalog_matches_picker_availability_without_exposing_credentials() {
     if std::env::var_os(CHILD).is_none() {
         // Keep HOME, auth, models and ambient keys isolated without mutating the
         // parallel test process, or rebuilding/replacing the CLI executable.
-        let target = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../target")
-            .canonicalize()
-            .unwrap();
-        let temp = tempfile::tempdir_in(target).unwrap();
+        let temp = tempfile::tempdir().unwrap();
         let output = Command::new(std::env::current_exe().unwrap())
             .args([
                 "--exact",
@@ -128,7 +124,7 @@ async fn exercise() {
         .unwrap();
     let cwd = root.display().to_string();
     let guest = runtime
-        .catalog(cwd.clone())
+        .catalog(cwd.clone(), None)
         .await
         .unwrap()
         .into_iter()
@@ -170,6 +166,7 @@ async fn exercise() {
                 reasoning: Some("high".into()),
                 mode: Some(mimir_plugin::session_control::Mode::Build),
             },
+            None,
         )
         .await
         .expect("Session Control must create a session with the contributed selection");
@@ -201,7 +198,7 @@ async fn exercise() {
     ];
     registration.refresh().await.unwrap();
     let refreshed = runtime
-        .catalog(cwd.clone())
+        .catalog(cwd.clone(), None)
         .await
         .unwrap()
         .into_iter()
@@ -225,7 +222,7 @@ async fn exercise() {
     registration.retire().await.unwrap();
     assert!(
         runtime
-            .catalog(cwd.clone())
+            .catalog(cwd.clone(), None)
             .await
             .unwrap()
             .iter()
@@ -240,6 +237,7 @@ async fn exercise() {
                 reasoning: None,
                 mode: None,
             },
+            None,
         )
         .await
         .unwrap();
@@ -335,7 +333,7 @@ async fn exercise() {
         let runtime = &runtime;
         async move {
             runtime
-                .catalog(cwd.display().to_string())
+                .catalog(cwd.display().to_string(), None)
                 .await
                 .unwrap()
                 .into_iter()
@@ -348,7 +346,7 @@ async fn exercise() {
     assert!(visible.contains("fixture-local"), "{visible:?}");
     assert!(matches!(
         runtime
-            .catalog(root.join("missing").display().to_string())
+            .catalog(root.join("missing").display().to_string(), None)
             .await,
         Err(mimir_plugin::session_control::SessionError::Invalid(_))
     ));
@@ -361,7 +359,10 @@ async fn assert_catalog(
     url: &str,
     extra: &[&str],
 ) {
-    let catalog = runtime.catalog(root.display().to_string()).await.unwrap();
+    let catalog = runtime
+        .catalog(root.display().to_string(), None)
+        .await
+        .unwrap();
     let ids = catalog
         .iter()
         .map(|p| p.id.as_str())

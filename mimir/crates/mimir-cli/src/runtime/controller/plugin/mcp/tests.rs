@@ -25,10 +25,15 @@ fn session_mcp_attachments_are_isolated_and_transient() {
         // Real create/open use the canonical saved-session root. Isolate HOME
         // in a subprocess rather than mutating the parallel test process.
         let temp = tempfile::tempdir().unwrap();
+        let target = std::env::var_os("CARGO_TARGET_DIR").map_or_else(
+            || std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target"),
+            std::path::PathBuf::from,
+        );
         let output = std::process::Command::new(std::env::current_exe().unwrap())
             .args(["--exact", "runtime::controller::plugin::mcp::tests::session_mcp_attachments_are_isolated_and_transient", "--nocapture"])
             .env_clear().env("HOME", temp.path()).env(CHILD, "1")
             .env("MIMIR_CODING_AGENT_DIR", temp.path().join("agent"))
+            .env("CARGO_TARGET_DIR", target)
             .env("MIMIR_MODELS_PATH", temp.path().join("catalog.json"))
             .env("MIMIR_DISABLE_MODELS_FETCH", "1")
             .current_dir(temp.path()).output().unwrap();
@@ -76,18 +81,18 @@ async fn exercise() {
         mode: None,
     };
     let first = runtime
-        .create(cwd.display().to_string(), change())
+        .create(cwd.display().to_string(), change(), None)
         .await
         .unwrap();
     let second = runtime
-        .create(cwd.display().to_string(), change())
+        .create(cwd.display().to_string(), change(), None)
         .await
         .unwrap();
     let first_id = first.state().await.unwrap().info.id;
     let second_id = second.state().await.unwrap().info.id;
     let first_controller = runtime.sessions.get(&first_id).unwrap().controller.clone();
     let second_controller = runtime.sessions.get(&second_id).unwrap().controller.clone();
-    let reopened = runtime.open(first_id.clone()).await.unwrap();
+    let reopened = runtime.open(first_id.clone(), None).await.unwrap();
 
     guest::retirement_joins_pending_admission(runtime.clone(), &first_id).await;
 
@@ -388,7 +393,7 @@ async fn assert_grant_retains_session(
 
 async fn assert_disk_reopen(runtime: &RuntimeHost, first_id: &str, fixture: &HttpFixture) {
     // Reopen from disk, not just the live registry, and attach again.
-    let restored = runtime.open(first_id.to_string()).await.unwrap();
+    let restored = runtime.open(first_id.to_string(), None).await.unwrap();
     let restored_controller = runtime.sessions.get(first_id).unwrap().controller.clone();
     assert_names(&restored_controller.mcp, &["configured"]);
     let restored_grant = restored

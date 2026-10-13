@@ -117,9 +117,10 @@ impl wit::HostWithStore<GuestStore> for HasSelf<GuestStore> {
         accessor: &Accessor<GuestStore>,
         context: CallContext,
         cwd: String,
+        project_trust: Option<bool>,
     ) -> Result<Vec<wit::ProviderChoice>, SessionError> {
         let service = accessor.with(|mut access| service(access.get(), &context))?;
-        service.0.catalog(cwd).await
+        service.0.catalog(cwd, project_trust).await
     }
 
     async fn list(
@@ -137,6 +138,7 @@ impl wit::HostWithStore<GuestStore> for HasSelf<GuestStore> {
         context: CallContext,
         cwd: String,
         configuration: wit::ConfigurationChange,
+        project_trust: Option<bool>,
     ) -> Result<Resource<wit::Session>, SessionError> {
         let (service, operation) = accessor.with(|mut access| {
             let store = access.get();
@@ -151,7 +153,7 @@ impl wit::HostWithStore<GuestStore> for HasSelf<GuestStore> {
                 operation,
             ))
         })?;
-        let session = service.0.create(cwd, configuration).await?;
+        let session = service.0.create(cwd, configuration, project_trust).await?;
         if operation.is_cancelled() {
             return Err(SessionError::Cancelled);
         }
@@ -162,6 +164,7 @@ impl wit::HostWithStore<GuestStore> for HasSelf<GuestStore> {
         accessor: &Accessor<GuestStore>,
         context: CallContext,
         id: String,
+        project_trust: Option<bool>,
     ) -> Result<Resource<wit::Session>, SessionError> {
         let (service, operation) = accessor.with(|mut access| {
             let store = access.get();
@@ -176,7 +179,7 @@ impl wit::HostWithStore<GuestStore> for HasSelf<GuestStore> {
                 operation,
             ))
         })?;
-        let session = service.0.open(id).await?;
+        let session = service.0.open(id, project_trust).await?;
         if operation.is_cancelled() {
             return Err(SessionError::Cancelled);
         }

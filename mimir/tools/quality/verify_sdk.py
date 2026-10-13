@@ -12,7 +12,10 @@ import tarfile
 import tomllib
 
 ROOT = Path(__file__).resolve().parents[2]
-WORK = ROOT / "target/sdk-verification"
+TARGET = Path(os.environ.get("CARGO_TARGET_DIR", ROOT / "target"))
+if not TARGET.is_absolute():
+    TARGET = ROOT / TARGET
+WORK = TARGET / "sdk-verification"
 SDK_VERSION = tomllib.loads(
     (ROOT / "crates/mimir-plugin-sdk/Cargo.toml").read_text()
 )["package"]["version"]

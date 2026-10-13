@@ -167,8 +167,13 @@ pub trait SessionControl: Send + Sync {
     /// Returns an error if the requested incarnation is unavailable, not ready,
     /// or retiring.
     fn current(&self, id: &str) -> Result<Arc<dyn PluginSession>, SessionError>;
-    /// Selectable choices under `cwd`'s effective settings.
-    async fn catalog(&self, cwd: String) -> Result<Vec<ProviderChoice>, SessionError>;
+    /// Selectable choices under `cwd`'s effective settings and nonpersisting trust.
+    /// An explicit trust overrides saved path/ancestor policy.
+    async fn catalog(
+        &self,
+        cwd: String,
+        project_trust: Option<bool>,
+    ) -> Result<Vec<ProviderChoice>, SessionError>;
     async fn list(
         &self,
         cwd: Option<String>,
@@ -178,8 +183,14 @@ pub trait SessionControl: Send + Sync {
         &self,
         cwd: String,
         configuration: ConfigurationChange,
+        project_trust: Option<bool>,
     ) -> Result<Arc<dyn PluginSession>, SessionError>;
-    async fn open(&self, id: String) -> Result<Arc<dyn PluginSession>, SessionError>;
+    /// Reuse a live controller only with matching effective trust.
+    async fn open(
+        &self,
+        id: String,
+        project_trust: Option<bool>,
+    ) -> Result<Arc<dyn PluginSession>, SessionError>;
 }
 
 impl SessionError {

@@ -10,7 +10,7 @@ use provider::ProviderServer;
 use serde_json::{Value, json};
 #[cfg(unix)]
 use std::path::PathBuf;
-use std::{fs, path::Path};
+use std::{fs, path::Path, process::Command, sync::OnceLock};
 
 fn agent_request(provider: &ProviderServer) -> provider::ProviderRequest {
     let request = provider.request();
@@ -71,10 +71,36 @@ fn assert_mode_observation(frontend: &mut FrontendProcess, request: &str, expect
 
 fn install(sandbox: &ProcessSandbox) {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let fixture = root.join("target/sdk-verification/external-frontend");
+    static PREPARED: OnceLock<()> = OnceLock::new();
+    PREPARED.get_or_init(|| {
+        // This suite must work standalone, with a cold target directory and
+        // after source commits. Rebuild current guests and the extracted-SDK
+        // consumer rather than accepting any cached Wasm merely because it
+        // exists. OnceLock gates preparation only, not concurrent scenarios.
+        for (program, argument) in [
+            ("cargo", "guests"),
+            ("python3", "tools/quality/verify_sdk.py"),
+        ] {
+            let output = Command::new(program)
+                .arg(argument)
+                .current_dir(&root)
+                .output()
+                .expect("prepare current packaged SDK consumers");
+            assert!(
+                output.status.success(),
+                "consumer preparation failed ({}):\n{}\n{}",
+                output.status,
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+        }
+    });
+    let target = std::env::var_os("CARGO_TARGET_DIR")
+        .map_or_else(|| root.join("target"), |target| root.join(target));
+    let fixture = target.join("sdk-verification/external-frontend");
     assert!(
         fixture.join("plugin.wasm").is_file(),
-        "run python3 tools/quality/verify_sdk.py first; acceptance must use the extracted SDK consumer"
+        "packaged SDK verification must produce the current extracted-SDK consumer"
     );
     let result = sandbox.run(&["plugin", "install", fixture.to_str().unwrap()], None);
     assert!(
@@ -343,6 +369,112 @@ fn plan_mode_keeps_write_tools_visible_but_refuses_their_execution() {
 }
 
 #[test]
+fn packaged_frontend_preserves_input_while_native_views_are_ready() {
+    let provider = ProviderServer::start();
+    let sandbox = ProcessSandbox::offline(provider.base_url());
+    install(&sandbox);
+    let mut frontend = FrontendProcess::spawn(&sandbox);
+    let first = create(&mut frontend, 1, "one", sandbox.project());
+    let second = create(&mut frontend, 2, "two", sandbox.project());
+    frontend.call(3, "view", json!({"handle":"one"}));
+    frontend.call(4, "view", json!({"handle":"two"}));
+    // The initial view captures can win selection while stdin has already
+    // consumed command bytes. Every pipelined command must still be answered;
+    // retries would conceal the cancellation-unsafe StreamRead regression.
+    for index in 0..32 {
+        let handle = if index % 2 == 0 { "one" } else { "two" };
+        frontend.send(5 + index, "state", json!({"handle":handle}));
+    }
+    for index in 0..32 {
+        let response = frontend.response(5 + index);
+        assert!(response.get("error").is_none(), "{response}");
+        let expected = if index % 2 == 0 { &first } else { &second };
+        assert_eq!(response["result"]["info"]["id"], expected.as_str());
+    }
+    provider.assert_no_request();
+    frontend.finish();
+}
+
+#[test]
+fn packaged_sdk_effective_trust_overrides_saved_distrust_without_persisting() {
+    let provider = ProviderServer::start();
+    let sandbox = ProcessSandbox::offline(provider.base_url());
+    install(&sandbox);
+    fs::create_dir(sandbox.project().join(".mimir")).unwrap();
+    fs::write(
+        sandbox.project().join(".mimir/settings.json"),
+        json!({"hiddenModels":{"process-test":["offline"]}}).to_string(),
+    )
+    .unwrap();
+    let trust =
+        json!({sandbox.project().display().to_string().replace('\\', "/"): false}).to_string();
+    fs::write(sandbox.agent_dir().join("trust.json"), &trust).unwrap();
+    let saved_settings = fs::read(sandbox.agent_dir().join("settings.json")).unwrap();
+    let mut frontend = FrontendProcess::spawn(&sandbox);
+    let untrusted = frontend.call(1, "catalog", json!({"cwd":sandbox.project()}));
+    assert!(
+        untrusted
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|provider| provider["id"] == "process-test")
+    );
+    let trusted = frontend.call(
+        2,
+        "catalog",
+        json!({"cwd":sandbox.project(),"project_trust":true}),
+    );
+    assert!(
+        !trusted
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|provider| provider["id"] == "process-test")
+    );
+    let state = frontend.call(
+        3,
+        "create",
+        json!({"handle":"one","cwd":sandbox.project(),"configuration":{},"project_trust":true}),
+    );
+    let id = state["info"]["id"].as_str().unwrap();
+    frontend.call(
+        4,
+        "open",
+        json!({"handle":"two","session":id,"project_trust":true}),
+    );
+    frontend.send(
+        5,
+        "open",
+        json!({"handle":"wrong","session":id,"project_trust":false}),
+    );
+    let refused = frontend.response(5);
+    assert!(
+        refused["error"]
+            .as_str()
+            .is_some_and(|error| error.contains("project trust conflicts")),
+        "{refused}"
+    );
+    frontend.call(6, "close", json!({"handle":"one"}));
+    frontend.call(7, "close", json!({"handle":"two"}));
+    frontend.call(
+        8,
+        "open",
+        json!({"handle":"fresh-policy","session":id,"project_trust":false}),
+    );
+    frontend.call(9, "close", json!({"handle":"fresh-policy"}));
+    provider.assert_no_request();
+    frontend.finish();
+    assert_eq!(
+        fs::read_to_string(sandbox.agent_dir().join("trust.json")).unwrap(),
+        trust
+    );
+    assert_eq!(
+        fs::read(sandbox.agent_dir().join("settings.json")).unwrap(),
+        saved_settings
+    );
+}
+
+#[test]
 fn a_second_process_opens_a_conversation_only_after_its_owner_closes_it() {
     let provider = ProviderServer::start();
     let sandbox = ProcessSandbox::offline(provider.base_url());
@@ -355,7 +487,11 @@ fn a_second_process_opens_a_conversation_only_after_its_owner_closes_it() {
     owner.completed(&request);
 
     let mut second = FrontendProcess::spawn(&sandbox);
-    second.send(1, "open", json!({"handle":"one","session":session}));
+    second.send(
+        1,
+        "open",
+        json!({"handle":"one","session":session,"project_trust":true}),
+    );
     let refused = second.response(1);
     assert!(
         refused["error"]

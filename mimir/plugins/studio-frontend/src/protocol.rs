@@ -1,0 +1,381 @@
+//! Bounded transport and command DTOs. No public SDK model context is accepted.
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::io::{self, Write};
+
+pub const MAX_FRAME: usize = 1024 * 1024;
+pub const MAX_ID: usize = 128;
+pub const MAX_PATH: usize = 16 * 1024;
+pub const MAX_SESSIONS: usize = 32;
+pub const MAX_VIEWS: usize = 64;
+pub type RequestId = u64;
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Request {
+    pub id: RequestId,
+    pub method: String,
+    #[serde(default = "empty_params")]
+    pub params: Value,
+}
+
+fn empty_params() -> Value {
+    json!({})
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct Error {
+    pub code: &'static str,
+    pub message: &'static str,
+}
+
+impl Error {
+    pub fn invalid() -> Self {
+        Self {
+            code: "invalid",
+            message: "Invalid request.",
+        }
+    }
+    pub fn limit() -> Self {
+        Self {
+            code: "limit",
+            message: "Frontend resource or response limit exceeded.",
+        }
+    }
+    pub fn not_found() -> Self {
+        Self {
+            code: "not_found",
+            message: "Conversation or view is not open.",
+        }
+    }
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ConfigurationChange {
+    pub provider: Option<String>,
+    pub model: Option<String>,
+    pub reasoning: Option<String>,
+    pub mode: Option<Mode>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Mode {
+    Build,
+    Plan,
+}
+
+#[derive(Debug)]
+pub enum Command {
+    Ping,
+    Catalog(String),
+    Create {
+        cwd: String,
+        configuration: ConfigurationChange,
+    },
+    List {
+        cwd: Option<String>,
+        cursor: Option<String>,
+    },
+    Open(String),
+    State(String),
+    View(String),
+    CloseView(String),
+    Close(String),
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Empty {}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Folder {
+    cwd: String,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Create {
+    cwd: String,
+    #[serde(default)]
+    configuration: ConfigurationChange,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct List {
+    cwd: Option<String>,
+    cursor: Option<String>,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Conversation {
+    conversation_id: String,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Subscription {
+    subscription: String,
+}
+
+fn bounded(value: &str, max: usize) -> Result<(), Error> {
+    if value.is_empty() || value.len() > max || value.contains('\0') {
+        Err(Error::invalid())
+    } else {
+        Ok(())
+    }
+}
+
+fn decode<T: serde::de::DeserializeOwned>(value: Value) -> Result<T, Error> {
+    serde_json::from_value(value).map_err(|_| Error::invalid())
+}
+
+impl Request {
+    pub fn command(self) -> Result<(RequestId, Command), (RequestId, Error)> {
+        let id = self.id;
+        let parsed = (|| {
+            if self.id > 9_007_199_254_740_991 {
+                return Err(Error::invalid());
+            }
+            let command = match self.method.as_str() {
+                "ping" => {
+                    decode::<Empty>(self.params)?;
+                    Command::Ping
+                }
+                "catalog" => {
+                    let params: Folder = decode(self.params)?;
+                    bounded(&params.cwd, MAX_PATH)?;
+                    Command::Catalog(params.cwd)
+                }
+                "create" => {
+                    let params: Create = decode(self.params)?;
+                    bounded(&params.cwd, MAX_PATH)?;
+                    for field in [
+                        &params.configuration.provider,
+                        &params.configuration.model,
+                        &params.configuration.reasoning,
+                    ]
+                    .into_iter()
+                    .flatten()
+                    {
+                        bounded(field, 1024)?;
+                    }
+                    Command::Create {
+                        cwd: params.cwd,
+                        configuration: params.configuration,
+                    }
+                }
+                "list" => {
+                    let params: List = decode(self.params)?;
+                    if let Some(cwd) = &params.cwd {
+                        bounded(cwd, MAX_PATH)?;
+                    }
+                    if let Some(cursor) = &params.cursor {
+                        bounded(cursor, MAX_PATH)?;
+                    }
+                    Command::List {
+                        cwd: params.cwd,
+                        cursor: params.cursor,
+                    }
+                }
+                "open" | "state" | "view" | "close" => {
+                    let params: Conversation = decode(self.params)?;
+                    bounded(&params.conversation_id, MAX_ID)?;
+                    match self.method.as_str() {
+                        "open" => Command::Open(params.conversation_id),
+                        "state" => Command::State(params.conversation_id),
+                        "view" => Command::View(params.conversation_id),
+                        _ => Command::Close(params.conversation_id),
+                    }
+                }
+                "close_view" => {
+                    let params: Subscription = decode(self.params)?;
+                    bounded(&params.subscription, MAX_ID)?;
+                    Command::CloseView(params.subscription)
+                }
+                _ => return Err(Error::invalid()),
+            };
+            Ok(command)
+        })();
+        parsed
+            .map(|command| (id, command))
+            .map_err(|error| (id, error))
+    }
+}
+
+/// The buffer holds at most one maximum frame plus a single native read chunk.
+#[derive(Default)]
+pub struct Decoder {
+    bytes: Vec<u8>,
+}
+impl Decoder {
+    pub fn push(&mut self, chunk: &[u8]) -> Result<(), String> {
+        if self.bytes.len().saturating_add(chunk.len()) > MAX_FRAME + 4 + 8192 {
+            return Err("frontend input buffer exceeded its bound".into());
+        }
+        self.bytes.extend_from_slice(chunk);
+        Ok(())
+    }
+    pub fn take(&mut self) -> Result<Option<Vec<u8>>, String> {
+        if self.bytes.len() < 4 {
+            return Ok(None);
+        }
+        let len =
+            u32::from_be_bytes(self.bytes[..4].try_into().expect("four-byte header")) as usize;
+        if len == 0 || len > MAX_FRAME {
+            return Err("invalid frontend frame length".into());
+        }
+        if self.bytes.len() < 4 + len {
+            return Ok(None);
+        }
+        let body = self.bytes[4..4 + len].to_vec();
+        self.bytes.drain(..4 + len);
+        Ok(Some(body))
+    }
+    pub fn finish(&self) -> Result<(), String> {
+        if self.bytes.is_empty() {
+            Ok(())
+        } else {
+            Err("incomplete frontend frame at EOF".into())
+        }
+    }
+}
+
+struct BoundedWriter(Vec<u8>);
+impl Write for BoundedWriter {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        if self.0.len().saturating_add(bytes.len()) > MAX_FRAME {
+            return Err(io::Error::other("frontend response exceeded frame bound"));
+        }
+        self.0.extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+pub fn encode<T: Serialize>(value: &T) -> Result<Vec<u8>, Error> {
+    let mut writer = BoundedWriter(Vec::new());
+    serde_json::to_writer(&mut writer, value).map_err(|_| Error::limit())?;
+    let mut frame = (writer.0.len() as u32).to_be_bytes().to_vec();
+    frame.extend(writer.0);
+    Ok(frame)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn partial_and_multiple_frames_round_trip() {
+        let first = encode(&json!({"id":1,"method":"ping","params":{}})).unwrap();
+        let second = encode(&json!({"id":2,"method":"list","params":{}})).unwrap();
+        let mut decoder = Decoder::default();
+        decoder.push(&first[..2]).unwrap();
+        assert!(decoder.take().unwrap().is_none());
+        decoder.push(&first[2..]).unwrap();
+        decoder.push(&second).unwrap();
+        let request: Request = serde_json::from_slice(&decoder.take().unwrap().unwrap()).unwrap();
+        assert!(matches!(request.command().unwrap().1, Command::Ping));
+        let request: Request = serde_json::from_slice(&decoder.take().unwrap().unwrap()).unwrap();
+        assert!(matches!(request.command().unwrap().1, Command::List { .. }));
+        assert!(decoder.take().unwrap().is_none());
+        decoder.finish().unwrap();
+    }
+    #[test]
+    fn invalid_lengths_and_partial_eof_fail() {
+        for len in [0, (MAX_FRAME + 1) as u32, u32::MAX] {
+            let mut decoder = Decoder::default();
+            decoder.push(&len.to_be_bytes()).unwrap();
+            assert!(decoder.take().is_err());
+        }
+        for bytes in [&[0, 0][..], &[0, 0, 0, 2, b'{'][..]] {
+            let mut decoder = Decoder::default();
+            decoder.push(bytes).unwrap();
+            assert!(decoder.finish().is_err());
+        }
+    }
+    #[test]
+    fn resource_bounds_do_not_clip_output() {
+        assert!(encode(&json!({"data":"x".repeat(MAX_FRAME)})).is_err());
+        let mut decoder = Decoder::default();
+        assert!(decoder.push(&vec![0; MAX_FRAME + 8197]).is_err());
+    }
+    #[test]
+    fn only_initial_slice_methods_and_exact_fields_are_accepted() {
+        for value in [
+            json!({"id":1,"method":"prompt","params":{"input":"secret"}}),
+            json!({"id":1,"method":"create","params":{"cwd":"/p","trust":true}}),
+            json!({"id":1,"method":"create","params":{"cwd":"/p","configuration":{"api_key":"secret"}}}),
+            json!({"id":9_007_199_254_740_992u64,"method":"ping","params":{}}),
+            json!({"id":1,"method":"state","params":{"conversation_id":"x".repeat(129)}}),
+            json!({"id":1,"method":"catalog","params":{"cwd":"/p\0"}}),
+            json!({"id":1,"method":"ping","params":null}),
+        ] {
+            let request: Request = serde_json::from_value(value).unwrap();
+            assert_eq!(request.command().unwrap_err().1.code, "invalid");
+        }
+        assert!(
+            serde_json::from_value::<Request>(json!({"id":1,"method":"ping","extra":true}))
+                .is_err()
+        );
+    }
+    #[test]
+    fn create_without_configuration_uses_native_defaults() {
+        let request: Request =
+            serde_json::from_value(json!({"id":1,"method":"create","params":{"cwd":"/project"}}))
+                .unwrap();
+        let (_, Command::Create { configuration, .. }) = request.command().unwrap() else {
+            panic!("create")
+        };
+        assert!(configuration.provider.is_none());
+        assert!(configuration.mode.is_none());
+    }
+
+    #[test]
+    fn all_public_methods_decode_exact_fields_and_numeric_ids() {
+        assert_eq!(MAX_SESSIONS, 32);
+        assert_eq!(MAX_VIEWS, 64);
+        assert_eq!(Error::not_found().code, "not_found");
+        for (method, params, expected) in [
+            ("catalog", json!({"cwd":"/project"}), "/project"),
+            ("create", json!({"cwd":"/project"}), "/project"),
+            (
+                "list",
+                json!({"cwd":"/project","cursor":"page-2"}),
+                "/project",
+            ),
+            ("open", json!({"conversation_id":"native-id"}), "native-id"),
+            ("state", json!({"conversation_id":"native-id"}), "native-id"),
+            ("view", json!({"conversation_id":"native-id"}), "native-id"),
+            ("close", json!({"conversation_id":"native-id"}), "native-id"),
+            ("close_view", json!({"subscription":"view-1"}), "view-1"),
+        ] {
+            let request: Request =
+                serde_json::from_value(json!({"id":1,"method":method,"params":params})).unwrap();
+            let (id, command) = request.command().unwrap();
+            assert_eq!(id, 1);
+            match command {
+                Command::Catalog(value)
+                | Command::Open(value)
+                | Command::State(value)
+                | Command::View(value)
+                | Command::Close(value)
+                | Command::CloseView(value) => assert_eq!(value, expected),
+                Command::Create { cwd, .. } => assert_eq!(cwd, expected),
+                Command::List { cwd, cursor } => {
+                    assert_eq!(cwd.as_deref(), Some(expected));
+                    assert_eq!(cursor.as_deref(), Some("page-2"));
+                }
+                Command::Ping => panic!("unexpected ping"),
+            }
+        }
+        for id in [json!("1"), json!(-1), json!(1.5), json!(null), json!(true)] {
+            assert!(serde_json::from_value::<Request>(json!({"id":id,"method":"ping"})).is_err());
+        }
+        let request: Request = serde_json::from_value(
+            json!({"id":1,"method":"catalog","params":{"cwd":"/project","project_trust":true}}),
+        )
+        .unwrap();
+        assert_eq!(request.command().unwrap_err().1.code, "invalid");
+    }
+}
