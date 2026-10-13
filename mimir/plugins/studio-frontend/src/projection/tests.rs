@@ -1,0 +1,418 @@
+use super::*;
+
+fn style() -> presentation::ToolPresentation {
+    serde_json::from_value(json!({"title":"Execute","running_title":"Writing file","display_kind":"shell","summary":null,
+        "locations":[],"result_state":"normal","preview":"full","subagent":null,"semantic_content":"report_markdown",
+        "quiet":true,"group":{"key":"changes","label":"Writes","item":"file"}})).unwrap()
+}
+fn native_state() -> api::ViewState {
+    serde_json::from_value(json!({
+        "info":{"id":"conversation","cwd":"/project","title":null,"live":true},
+        "configuration":{"provider":"external","model":"model","reasoning":null,"mode":"build"},
+        "active_request":"request",
+        "requests":[{"id":"request","status":"running","submission_key":"submission"}],
+        "plan":{"id":"plan","name":"PRIVATE_PLAN_NAME","status":"completed"},
+        "goal":null,"user_request":null
+    }))
+    .unwrap()
+}
+fn live(event: observed::Event, position: u64) -> api::ViewEvent {
+    api::ViewEvent {
+        position,
+        item: api::ViewItem::Observation(api::ViewObservation {
+            request_id: Some("request".into()),
+            child_attempt: None,
+            observation: observed::Observation {
+                sequence: position,
+                source: observed::Source {
+                    session_id: "conversation".into(),
+                    run_id: "run".into(),
+                    agent_id: "root".into(),
+                    parent_agent_id: None,
+                    turn: Some(1),
+                    model_attempt: Some(1),
+                    tool_call_id: None,
+                },
+                event,
+            },
+        }),
+    }
+}
+#[test]
+fn atomic_cut_reset_and_submission_identity_are_retained_without_private_state() {
+    let mut projection = Projection::default();
+    for reset in [false, true] {
+        let start = api::ViewStart {
+            state: native_state(),
+            children: vec![],
+            recovering: true,
+            root: api::ViewCheckpoint {
+                cut: api::JournalCut {
+                    journal: api::JournalRef::Root,
+                    leaf: Some("leaf".into()),
+                },
+                live_invocations: vec!["invocation".into()],
+            },
+        };
+        let public = projection
+            .event(&api::ViewEvent {
+                position: 7,
+                item: if reset {
+                    api::ViewItem::Reset(start)
+                } else {
+                    api::ViewItem::Start(start)
+                },
+            })
+            .unwrap();
+        assert_eq!(public["root"]["cut"]["leaf"], "leaf");
+        assert_eq!(public["root"]["live_invocations"], json!(["invocation"]));
+        assert_eq!(public["recovering"], true);
+        assert_eq!(
+            public["state"]["requests"][0]["submission_key"],
+            "submission"
+        );
+        assert!(!public.to_string().contains("PRIVATE_"));
+        assert!(public.get("children").is_none());
+    }
+}
+#[test]
+fn streaming_text_is_a_bounded_utf8_upsert_and_checkpoint_releases_cache() {
+    let mut projection = Projection::default();
+    let first = projection
+        .event(&live(
+            observed::Event::TextDelta(observed::IndexedValue {
+                index: 0,
+                value: "Hello ".into(),
+            }),
+            1,
+        ))
+        .unwrap();
+    let second = projection
+        .event(&live(
+            observed::Event::TextDelta(observed::IndexedValue {
+                index: 0,
+                value: "世界".into(),
+            }),
+            2,
+        ))
+        .unwrap();
+    assert_eq!(first["rows"][0]["id"], second["rows"][0]["id"]);
+    assert_eq!(second["rows"][0]["text"], "Hello 世界");
+    let clipped = projection
+        .event(&live(
+            observed::Event::TextDelta(observed::IndexedValue {
+                index: 0,
+                value: "🦀".repeat(MAX_TEXT),
+            }),
+            3,
+        ))
+        .unwrap();
+    assert!(clipped["rows"][0]["text"].as_str().unwrap().len() <= MAX_TEXT);
+    assert_eq!(clipped["rows"][0]["clipped"], true);
+    let checkpoint = api::ViewCheckpoint {
+        cut: api::JournalCut {
+            journal: api::JournalRef::Root,
+            leaf: Some("leaf".into()),
+        },
+        live_invocations: vec!["running".into()],
+    };
+    let public = projection
+        .event(&api::ViewEvent {
+            position: 4,
+            item: api::ViewItem::Checkpoint(checkpoint),
+        })
+        .unwrap();
+    assert_eq!(public["live_invocations"], json!(["running"]));
+    assert!(projection.blocks.is_empty());
+}
+#[test]
+fn public_content_order_binary_metadata_and_no_model_fallback() {
+    let content = vec![
+        presentation::DisplayContent::Text("public".into()),
+        presentation::DisplayContent::ResourceText(presentation::DisplayResourceText {
+            uri: "file:///readme".into(),
+            mime_type: None,
+            text: "resource text".into(),
+        }),
+        presentation::DisplayContent::ResourceLink(presentation::DisplayResourceLink {
+            uri: "file:///result".into(),
+            name: "result".into(),
+            title: None,
+            description: None,
+            mime_type: None,
+            size: None,
+        }),
+        presentation::DisplayContent::Audio(presentation::DisplayAudio {
+            mime_type: "audio/wav".into(),
+            data: "PRIVATE_BINARY".into(),
+        }),
+    ];
+    let public = output(&content, "PRIVATE_MODEL");
+    assert_eq!(
+        public.value,
+        "public\nresource text\nresult\nfile:///result\n[Audio: audio/wav]"
+    );
+    assert!(!public.value.contains("PRIVATE_"));
+    assert_eq!(output(&[], "fallback").value, "fallback");
+}
+#[test]
+fn actual_tool_result_and_identity_not_model_report_or_private_profiles() {
+    let event = observed::Event::ToolFinished(observed::ToolFinished {
+        name: "shell".into(),
+        id: "call".into(),
+        invocation_id: "invocation".into(),
+        input_json: "PRIVATE_INPUT".into(),
+        output: "PRIVATE_FALLBACK".into(),
+        model_output: "PRIVATE_MODEL".into(),
+        is_error: true,
+        details_json: "PRIVATE_DETAILS".into(),
+        output_profile: observed::ToolOutputProfile::Generic,
+        presentation: style(),
+        display_content: vec![presentation::DisplayContent::Text(
+            "actual public failure".into(),
+        )],
+        duration_ms: 1,
+    });
+    let public = Projection::default().event(&live(event, 1)).unwrap();
+    let tool = &public["rows"][0]["tool"];
+    assert_eq!(public["rows"][0]["id"], "tool:invocation");
+    assert_eq!(tool["invocation_id"], "invocation");
+    assert_eq!(tool["call_id"], "call");
+    assert_eq!(tool["request_id"], "request");
+    assert_eq!(tool["status"], "failed");
+    assert_eq!(tool["output"], "actual public failure");
+    assert_eq!(tool["quiet"], true);
+    assert_eq!(tool["row_group"]["key"], "changes");
+    assert!(!public.to_string().contains("PRIVATE_"));
+}
+#[test]
+fn private_observations_and_child_activity_are_withheld() {
+    let mut projection = Projection::default();
+    assert!(
+        projection
+            .event(&live(
+                observed::Event::InputJsonDelta(observed::IndexedValue {
+                    index: 0,
+                    value: "PRIVATE_INPUT".into()
+                }),
+                1
+            ))
+            .is_none()
+    );
+    assert!(
+        projection
+            .event(&live(
+                observed::Event::ToolOutputDelta(observed::ToolOutput {
+                    tool_call_id: "call".into(),
+                    output_stream: "stdout".into(),
+                    bytes: b"PRIVATE_UNCOMMITTED".to_vec()
+                }),
+                2
+            ))
+            .is_none()
+    );
+    let mut child = live(
+        observed::Event::InputAccepted(observed::InputAccepted {
+            text: "PRIVATE_CHILD_PROMPT".into(),
+        }),
+        3,
+    );
+    if let api::ViewItem::Observation(value) = &mut child.item {
+        value.child_attempt = Some(1);
+    }
+    assert!(projection.event(&child).is_none());
+}
+#[test]
+fn terminal_failure_is_truthful_and_diagnostics_are_static() {
+    let mut projection = Projection::default();
+    for (reason, error, failed) in [
+        ("cancelled", None, false),
+        ("cancelled", Some("PRIVATE_CLEANUP"), true),
+        ("error", None, true),
+    ] {
+        let event = api::ViewEvent {
+            position: 1,
+            item: api::ViewItem::Completed(api::Completion {
+                request_id: "request".into(),
+                stop_reason: reason.into(),
+                error: error.map(str::to_owned),
+            }),
+        };
+        let public = projection.event(&event).unwrap();
+        assert_eq!(public["request_id"], "request");
+        assert_eq!(public["failed"], failed);
+        assert!(!public.to_string().contains("PRIVATE_"));
+        assert_eq!(public["error"].is_null(), !failed);
+    }
+}
+#[test]
+fn saved_blocks_preserve_display_text_and_drop_thinking_and_model_context() {
+    let blocks = vec![
+        agent::ContentBlock::DisplayText("visible".into()),
+        agent::ContentBlock::ModelContext("PRIVATE_CONTEXT".into()),
+        agent::ContentBlock::RedactedThinking("PRIVATE_THINKING".into()),
+    ];
+    assert_eq!(public_blocks(&blocks).value, "visible");
+    let item = api::DisplayEntry {
+        id: "entry".into(),
+        item: api::DisplayItem::Message(agent::Message::User(agent::UserMessage {
+            content: agent::MessageContent::Blocks(blocks),
+            details: mimir_plugin_sdk::json::encode(Value::Null),
+        })),
+    };
+    let rows = entry(&item);
+    assert_eq!(rows[0]["id"], "entry");
+    assert_eq!(rows[0]["entry_id"], "entry");
+    assert!(!serde_json::to_string(&rows).unwrap().contains("PRIVATE_"));
+}
+#[test]
+fn saved_compactions_do_not_leak_model_messages_and_large_entries_disclose_clipping() {
+    let item = api::DisplayEntry {
+        id: "entry".into(),
+        item: api::DisplayItem::BranchSummary("\0".repeat(MAX_TEXT)),
+    };
+    let rows = entry(&item);
+    assert!(serde_json::to_vec(&rows).unwrap().len() <= MAX_ENTRY_BYTES);
+    assert_eq!(rows[0]["clipped"], true);
+    assert_eq!(oversized("huge")[0]["entry_id"], "huge");
+    let compacted = api::DisplayEntry {
+        id: "compaction".into(),
+        item: api::DisplayItem::Compaction(api::Compaction {
+            trigger: api::CompactionTrigger::Automatic,
+            checkpoint_id: "checkpoint".into(),
+            measurement: None,
+            messages: vec![agent::Message::User(agent::UserMessage {
+                content: agent::MessageContent::Text("PRIVATE_COMPACTION_MODEL_MESSAGES".into()),
+                details: mimir_plugin_sdk::json::encode(Value::Null),
+            })],
+        }),
+    };
+    assert!(
+        !serde_json::to_string(&entry(&compacted))
+            .unwrap()
+            .contains("PRIVATE_")
+    );
+}
+
+#[test]
+fn tool_restyle_preserves_exact_invocation_and_checkpoint_retains_only_live_tools() {
+    let mut projection = Projection::default();
+    let started = observed::Event::ToolStarted(observed::ToolStarted {
+        name: "shell".into(),
+        id: "call".into(),
+        invocation_id: "invocation".into(),
+        input_json: "PRIVATE_INPUT".into(),
+        presentation: style(),
+    });
+    let public = projection.event(&live(started, 1)).unwrap();
+    assert_eq!(public["rows"][0]["tool"]["title"], "Writing file");
+    let checkpoint = api::ViewCheckpoint {
+        cut: api::JournalCut {
+            journal: api::JournalRef::Root,
+            leaf: Some("leaf".into()),
+        },
+        live_invocations: vec!["invocation".into()],
+    };
+    projection.event(&api::ViewEvent {
+        position: 2,
+        item: api::ViewItem::Checkpoint(checkpoint),
+    });
+    let restyled = observed::Event::ToolStyled(observed::ToolStyled {
+        id: "call".into(),
+        style: presentation::ToolRowStyle {
+            title: Some("Verifying".into()),
+            quiet: false,
+            group: None,
+        },
+    });
+    let public = projection.event(&live(restyled.clone(), 3)).unwrap();
+    assert_eq!(public["rows"][0]["tool"]["invocation_id"], "invocation");
+    assert_eq!(public["rows"][0]["tool"]["title"], "Verifying");
+    assert_eq!(public["rows"][0]["tool"]["quiet"], false);
+    assert_eq!(public["rows"][0]["tool"]["row_group"], Value::Null);
+    let checkpoint = api::ViewCheckpoint {
+        cut: api::JournalCut {
+            journal: api::JournalRef::Root,
+            leaf: Some("new-leaf".into()),
+        },
+        live_invocations: vec![],
+    };
+    projection.event(&api::ViewEvent {
+        position: 4,
+        item: api::ViewItem::Checkpoint(checkpoint),
+    });
+    assert!(projection.event(&live(restyled, 5)).is_none());
+}
+
+#[test]
+fn saved_assistant_blocks_keep_chronology_and_tool_generation_without_arguments() {
+    let null = || mimir_plugin_sdk::json::encode(Value::Null);
+    let call = agent::ToolCallBlock {
+        invocation: Some(presentation::ToolInvocation {
+            id: "invocation".into(),
+            start: style(),
+        }),
+        id: "call".into(),
+        name: "shell".into(),
+        arguments: mimir_plugin_sdk::json::encode(json!({"secret":"PRIVATE_ARGUMENT"})),
+        raw_arguments: Some("PRIVATE_RAW_ARGUMENT".into()),
+        provider_data: null(),
+        provider_metadata: agent::ProviderMetadata {
+            openai_responses: None,
+        },
+    };
+    let item = api::DisplayEntry {
+        id: "entry".into(),
+        item: api::DisplayItem::Message(agent::Message::Assistant(agent::AssistantMessage {
+            content: agent::MessageContent::Blocks(vec![
+                agent::ContentBlock::DisplayText("before".into()),
+                agent::ContentBlock::ToolCall(call),
+                agent::ContentBlock::DisplayText("after".into()),
+            ]),
+            model: None,
+            usage: None,
+            request_token_anchor: None,
+            stop_reason: None,
+            provider_data: null(),
+        })),
+    };
+    let rows = entry(&item);
+    assert_eq!(
+        rows.iter()
+            .map(|row| row["kind"].as_str().unwrap())
+            .collect::<Vec<_>>(),
+        vec!["assistant", "tool", "assistant"]
+    );
+    assert_eq!(rows[0]["text"], "before");
+    assert_eq!(rows[2]["text"], "after");
+    assert_eq!(rows[1]["tool"]["invocation_id"], "invocation");
+    assert!(!serde_json::to_string(&rows).unwrap().contains("PRIVATE_"));
+}
+
+#[test]
+fn maximum_public_page_fits_transport_and_fallback_clipping_is_disclosed() {
+    let mut rows = Vec::new();
+    for index in 0..128 {
+        rows.extend(entry(&api::DisplayEntry {
+            id: format!("entry-{index}"),
+            item: api::DisplayItem::BranchSummary("\0".repeat(MAX_TEXT)),
+        }));
+    }
+    assert!(crate::protocol::encode(&json!({"id":1,"result":{"rows":rows}})).is_ok());
+    let item = api::DisplayEntry {
+        id: "result".into(),
+        item: api::DisplayItem::Message(agent::Message::ToolResult(agent::ToolResultMessage {
+            invocation_id: Some("invocation".into()),
+            presentation: Some(style()),
+            display_content: vec![],
+            tool_call_id: "call".into(),
+            tool_name: "shell".into(),
+            content: agent::ToolResultContent::Text("fallback".repeat(MAX_TEXT)),
+            is_error: false,
+            details: mimir_plugin_sdk::json::encode(json!({"private_profile":"PRIVATE_PROFILE"})),
+        })),
+    };
+    let rows = entry(&item);
+    assert_eq!(rows[0]["tool"]["clipped"], true);
+    assert!(!serde_json::to_string(&rows).unwrap().contains("PRIVATE_"));
+}

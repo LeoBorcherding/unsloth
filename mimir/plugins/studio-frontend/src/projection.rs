@@ -1,6 +1,46 @@
-//! Allowlist projection for the Studio initial slice; never serialize raw views.
-use mimir_plugin_sdk::raw::session_control as api;
+//! Public presentation allowlist. Transient accumulators are view-local, never history.
+use mimir_plugin_sdk::raw::{
+    agent_types as agent, presentation, session_control as api, session_observation as observed,
+};
 use serde_json::{Value, json};
+use std::collections::HashMap;
+
+pub const MAX_TEXT: usize = 16 * 1024;
+const MAX_LIVE_BLOCKS: usize = 128;
+const MAX_ENTRY_ROWS: usize = 16;
+const MAX_ENTRY_BYTES: usize = 4096;
+
+fn prefix(text: &str, limit: usize) -> (&str, bool) {
+    let mut end = text.len().min(limit);
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    (&text[..end], end < text.len())
+}
+
+#[derive(Default)]
+struct Text {
+    value: String,
+    clipped: bool,
+}
+impl Text {
+    fn append(&mut self, text: &str) {
+        let (part, clipped) = prefix(text, MAX_TEXT.saturating_sub(self.value.len()));
+        self.value.push_str(part);
+        self.clipped |= clipped;
+    }
+    fn line(&mut self, text: &str) {
+        if !self.value.is_empty() {
+            self.append("\n");
+        }
+        self.append(text);
+    }
+}
+
+fn row(id: &str, kind: &str, text: &str, entry: Option<&str>, request: Option<&str>) -> Value {
+    let (text, clipped) = prefix(text, MAX_TEXT);
+    json!({"id":id,"entry_id":entry,"request_id":request,"kind":kind,"text":text,"clipped":clipped})
+}
 
 pub fn state(state: &api::ViewState) -> Value {
     json!({
@@ -8,7 +48,7 @@ pub fn state(state: &api::ViewState) -> Value {
         "configuration": state.configuration,
         "active_request": state.active_request,
         "requests": state.requests.iter().map(|request| json!({
-            "id": request.id, "status": request.status
+            "id": request.id, "status": request.status, "submission_key":request.submission_key
         })).collect::<Vec<_>>(),
         "plan": state.plan.as_ref().map(|plan| json!({"id": plan.id, "status": plan.status})),
         "goal": state.goal.as_ref().map(|goal| json!({
@@ -18,102 +58,478 @@ pub fn state(state: &api::ViewState) -> Value {
     })
 }
 
-pub fn event(event: &api::ViewEvent) -> Option<Value> {
-    match &event.item {
-        api::ViewItem::Start(start) => Some(json!({
-            "type": "start", "state": state(&start.state), "recovering": start.recovering
-        })),
-        api::ViewItem::Reset(start) => Some(json!({
-            "type": "reset", "state": state(&start.state), "recovering": start.recovering
-        })),
-        api::ViewItem::State(current) => Some(json!({"type": "state", "state": state(current)})),
-        // Even lifecycle observations can contain submitted input or private payloads.
-        // History, child details and all observations are outside this initial slice.
-        _ => None,
+// Public display_content is authoritative even if it contains only binary metadata.
+// No fallback to model_output/details/output_profile when public content exists.
+fn output(content: &[presentation::DisplayContent], fallback: &str) -> Text {
+    let mut text = Text::default();
+    if content.is_empty() {
+        text.append(fallback);
+        return text;
+    }
+    for item in content {
+        match item {
+            presentation::DisplayContent::Text(value) => text.line(value),
+            presentation::DisplayContent::ResourceText(value) => text.line(&value.text),
+            presentation::DisplayContent::ResourceLink(value) => {
+                text.line(value.title.as_deref().unwrap_or(&value.name));
+                text.line(&value.uri);
+            }
+            presentation::DisplayContent::Image(value) => text.line(&format!(
+                "[Image: {}]",
+                value.media_type.as_deref().unwrap_or("unknown media type")
+            )),
+            presentation::DisplayContent::Audio(value) => {
+                text.line(&format!("[Audio: {}]", value.mime_type))
+            }
+            presentation::DisplayContent::ResourceBlob(value) => {
+                text.line("[Binary resource]");
+                text.line(&value.uri);
+            }
+        }
+    }
+    text
+}
+
+/// Preserve provider call and host invocation identities together; never retarget by name.
+struct ToolIdentity<'a> {
+    invocation: Option<&'a str>,
+    call: &'a str,
+    name: &'a str,
+}
+fn tool_row(
+    id: &str,
+    entry: Option<&str>,
+    request: Option<&str>,
+    identity: ToolIdentity<'_>,
+    style: Option<&presentation::ToolPresentation>,
+    status: &str,
+    output: Text,
+) -> Value {
+    let (title, _) = prefix(
+        style
+            .map(|p| {
+                if status == "running" {
+                    p.running_title.as_deref().unwrap_or(&p.title)
+                } else {
+                    &p.title
+                }
+            })
+            .unwrap_or(identity.name),
+        256,
+    );
+    let group = style.and_then(|p| p.group.as_ref()).map(|g| {
+        json!({
+            "key":prefix(&g.key,128).0,"label":prefix(&g.label,256).0,"item":prefix(&g.item,256).0
+        })
+    });
+    json!({"id":id,"entry_id":entry,"request_id":request,"kind":"tool","tool":{
+        "invocation_id":identity.invocation,"call_id":identity.call,"request_id":request,"name":identity.name,"title":title,
+        "status":status,"output":output.value,"clipped":output.clipped,
+        "quiet":style.is_some_and(|p| p.quiet),"row_group":group,
+        "semantic_content":style.and_then(|p| p.semantic_content),
+        "display_kind":style.map(|p| p.display_kind)
+    }})
+}
+
+fn public_blocks(blocks: &[agent::ContentBlock]) -> Text {
+    let mut text = Text::default();
+    for block in blocks {
+        match block {
+            agent::ContentBlock::Text(value) => text.line(&value.text),
+            agent::ContentBlock::DisplayText(value) => text.line(value),
+            agent::ContentBlock::Image(value) => text.line(&format!(
+                "[Image: {}]",
+                value.media_type.as_deref().unwrap_or("unknown media type")
+            )),
+            // Thinking, model context, signatures, arguments and provider metadata are private.
+            _ => {}
+        }
+    }
+    text
+}
+fn message_text(content: &agent::MessageContent) -> Text {
+    match content {
+        agent::MessageContent::Text(value) => {
+            let mut text = Text::default();
+            text.append(value);
+            text
+        }
+        agent::MessageContent::Blocks(blocks) => public_blocks(blocks),
+    }
+}
+fn text_row(id: &str, kind: &str, text: Text, entry: Option<&str>, request: Option<&str>) -> Value {
+    let mut row = row(id, kind, &text.value, entry, request);
+    row["clipped"] = json!(text.clipped);
+    row
+}
+fn message(
+    id: &str,
+    entry: Option<&str>,
+    request: Option<&str>,
+    message: &agent::Message,
+) -> Vec<Value> {
+    match message {
+        agent::Message::User(value) => vec![text_row(
+            id,
+            "user",
+            message_text(&value.content),
+            entry,
+            request,
+        )],
+        agent::Message::Assistant(value) => {
+            let agent::MessageContent::Blocks(blocks) = &value.content else {
+                return vec![text_row(
+                    id,
+                    "assistant",
+                    message_text(&value.content),
+                    entry,
+                    request,
+                )];
+            };
+            let mut rows = Vec::new();
+            for (index, block) in blocks.iter().enumerate() {
+                let block_id = format!("{id}:{index}");
+                let next = if let agent::ContentBlock::ToolCall(call) = block {
+                    let invocation = call.invocation.as_ref();
+                    Some(tool_row(
+                        &block_id,
+                        entry,
+                        request,
+                        ToolIdentity {
+                            invocation: invocation.map(|v| v.id.as_str()),
+                            call: &call.id,
+                            name: &call.name,
+                        },
+                        invocation.map(|v| &v.start),
+                        "saved",
+                        Text::default(),
+                    ))
+                } else {
+                    let text = public_blocks(std::slice::from_ref(block));
+                    if text.value.is_empty() {
+                        None
+                    } else {
+                        Some(text_row(&block_id, "assistant", text, entry, request))
+                    }
+                };
+                if let Some(next) = next {
+                    if rows.len() == MAX_ENTRY_ROWS {
+                        let mut notice = row(
+                            &format!("{id}:clipped"),
+                            "notice",
+                            "Additional public blocks omitted by the display bound.",
+                            entry,
+                            request,
+                        );
+                        notice["clipped"] = json!(true);
+                        rows[MAX_ENTRY_ROWS - 1] = notice;
+                        break;
+                    }
+                    rows.push(next);
+                }
+            }
+            rows
+        }
+        agent::Message::ToolResult(value) => {
+            let fallback = match &value.content {
+                agent::ToolResultContent::Text(value) => {
+                    let mut text = Text::default();
+                    text.append(value);
+                    text
+                }
+                agent::ToolResultContent::Blocks(blocks) => public_blocks(blocks),
+            };
+            let public = if value.display_content.is_empty() {
+                fallback
+            } else {
+                output(&value.display_content, "")
+            };
+            vec![tool_row(
+                id,
+                entry,
+                request,
+                ToolIdentity {
+                    invocation: value.invocation_id.as_deref(),
+                    call: &value.tool_call_id,
+                    name: &value.tool_name,
+                },
+                value.presentation.as_ref(),
+                if value.is_error {
+                    "failed"
+                } else {
+                    "completed"
+                },
+                public,
+            )]
+        }
+        agent::Message::System(_) => Vec::new(),
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    fn native_state() -> api::ViewState {
-        serde_json::from_value(json!({
-            "info":{"id":"conversation","cwd":"/project","title":null,"live":true},
-            "configuration":{"provider":"provider","model":"model","reasoning":null,"mode":"build"},
-            "active_request":null,
-            "requests":[{"id":"request","status":"completed","submission_key":"PRIVATE_KEY"}],
-            "plan":{"id":"plan","name":"PRIVATE_PLAN_NAME","status":"completed"},
-            "goal":{"id":"goal","objective":"PRIVATE_OBJECTIVE","phase":"paused","cause":"manual",
-                "reason":"PRIVATE_REASON","review_gap":"PRIVATE_REVIEW","work_turns":1,"started_at":"PRIVATE_DATE","completion":null},
-            "user_request":null
-        })).unwrap()
-    }
-    #[test]
-    fn state_is_an_allowlist_not_raw_sdk_serialization() {
-        let native = native_state();
-        assert!(serde_json::to_string(&native).unwrap().contains("PRIVATE_"));
-        let public = state(&native);
-        assert!(!public.to_string().contains("PRIVATE_"));
-        assert_eq!(
-            public["requests"],
-            json!([{"id":"request","status":"completed"}])
-        );
-        assert_eq!(public["plan"], json!({"id":"plan","status":"completed"}));
-        assert_eq!(
-            public["goal"],
-            json!({"id":"goal","phase":"paused","cause":"manual","work_turns":1})
-        );
-    }
-    #[test]
-    fn display_and_completion_errors_are_never_forwarded() {
-        assert!(
-            event(&api::ViewEvent {
-                position: 1,
-                item: api::ViewItem::Display("PRIVATE_DISPLAY".into())
+pub fn oversized(id: &str) -> Vec<Value> {
+    let mut row = row(
+        id,
+        "notice",
+        "Saved entry exceeds the bounded public read; output not loaded.",
+        Some(id),
+        None,
+    );
+    row["clipped"] = json!(true);
+    vec![row]
+}
+pub fn entry(entry: &api::DisplayEntry) -> Vec<Value> {
+    let id = &entry.id;
+    let mut rows = match &entry.item {
+        api::DisplayItem::Message(value) => message(id, Some(id), None, value),
+        api::DisplayItem::BranchSummary(value) => vec![row(id, "notice", value, Some(id), None)],
+        api::DisplayItem::PluginSnapshot(value) => {
+            vec![row(id, "notice", &value.fallback, Some(id), None)]
+        }
+        api::DisplayItem::PlanLifecycle(value) => vec![row(
+            id,
+            "notice",
+            &format!(
+                "Plan {}: {}",
+                value.name,
+                serde_json::to_value(value.status)
+                    .unwrap()
+                    .as_str()
+                    .unwrap()
+            ),
+            Some(id),
+            None,
+        )],
+        // Compaction's messages are model context, not public output.
+        api::DisplayItem::Compaction(_) => vec![row(
+            id,
+            "notice",
+            "Conversation context compacted.",
+            Some(id),
+            None,
+        )],
+        api::DisplayItem::SubagentCompletions(values) => values
+            .iter()
+            .take(MAX_ENTRY_ROWS)
+            .enumerate()
+            .map(|(index, value)| {
+                let mut row = row(
+                    &format!("{id}:{index}"),
+                    "notice",
+                    &value.result_preview,
+                    Some(id),
+                    None,
+                );
+                row["clipped"] = json!(
+                    value.result_truncated
+                        || values.len() > MAX_ENTRY_ROWS
+                        || row["clipped"] == true
+                );
+                row
             })
-            .is_none()
-        );
-        assert!(
-            event(&api::ViewEvent {
-                position: 2,
-                item: api::ViewItem::Completed(api::Completion {
-                    request_id: "request".into(),
-                    stop_reason: "error".into(),
-                    error: Some("PRIVATE_ERROR".into())
-                })
-            })
-            .is_none()
-        );
-    }
-    #[test]
-    fn native_start_and_reset_keep_atomic_state_without_child_details() {
-        for reset in [false, true] {
-            let start = api::ViewStart {
-                state: native_state(),
-                children: Vec::new(),
-                recovering: true,
-                root: api::ViewCheckpoint {
-                    cut: api::JournalCut {
-                        journal: api::JournalRef::Root,
-                        leaf: None,
-                    },
-                    live_invocations: vec!["PRIVATE_INVOCATION".into()],
-                },
-            };
-            let projected = event(&api::ViewEvent {
-                position: 7,
-                item: if reset {
-                    api::ViewItem::Reset(start)
+            .collect(),
+    };
+    // Bound each entry's JSON representation, including worst-case escaped text.
+    // Paging still advances over every native entry; omitted output is explicit.
+    if serde_json::to_vec(&rows).unwrap().len() > MAX_ENTRY_BYTES {
+        for row in &mut rows {
+            for (field, container) in [("text", false), ("output", true)] {
+                if container && row.get("tool").is_none() {
+                    continue;
+                }
+                let target = if container {
+                    &mut row["tool"]
                 } else {
-                    api::ViewItem::Start(start)
-                },
-            })
-            .unwrap();
-            assert_eq!(projected["recovering"], true);
-            assert_eq!(projected["type"], if reset { "reset" } else { "start" });
-            assert!(!projected.to_string().contains("PRIVATE_"));
-            assert!(projected.get("root").is_none());
-            assert!(projected.get("children").is_none());
+                    &mut *row
+                };
+                if let Some(value) = target.get(field).and_then(Value::as_str) {
+                    let (value, clipped) = prefix(value, 512);
+                    let value = value.to_string();
+                    target[field] = json!(value);
+                    if clipped {
+                        target["clipped"] = json!(true);
+                    }
+                }
+            }
+        }
+        if serde_json::to_vec(&rows).unwrap().len() > MAX_ENTRY_BYTES {
+            return oversized(id);
         }
     }
+    rows
 }
+
+#[derive(Default)]
+pub struct Projection {
+    blocks: HashMap<String, Text>,
+    // Only running tool presentation: native identity and final output remain authoritative.
+    tools: HashMap<String, (Value, String)>,
+}
+impl Projection {
+    pub fn event(&mut self, event: &api::ViewEvent) -> Option<Value> {
+        match &event.item {
+            api::ViewItem::Start(start) | api::ViewItem::Reset(start) => {
+                self.blocks.clear();
+                self.tools.clear();
+                Some(
+                    json!({"type":if matches!(event.item,api::ViewItem::Start(_)) {"start"} else {"reset"},"state":state(&start.state),"recovering":start.recovering,"root":start.root}),
+                )
+            }
+            api::ViewItem::Checkpoint(checkpoint) => {
+                if !matches!(checkpoint.cut.journal, api::JournalRef::Root) {
+                    return None;
+                }
+                self.blocks.clear();
+                self.tools.retain(|_, (row, _)| {
+                    row["tool"]["invocation_id"]
+                        .as_str()
+                        .is_some_and(|id| checkpoint.live_invocations.iter().any(|live| live == id))
+                });
+                Some(
+                    json!({"type":"checkpoint","cut":checkpoint.cut,"live_invocations":checkpoint.live_invocations}),
+                )
+            }
+            api::ViewItem::State(value) => Some(json!({"type":"state","state":state(value)})),
+            api::ViewItem::Completed(value) => {
+                let failed = value.error.is_some()
+                    || matches!(
+                        value.stop_reason.as_str(),
+                        "error" | "deadline" | "content_filter"
+                    );
+                Some(
+                    json!({"type":"completed","request_id":value.request_id,"stop_reason":value.stop_reason,"failed":failed,
+                    "error":if failed {Some("Mimir request or terminal cleanup failed. Check host runtime diagnostics; work may not have stopped cleanly.")} else {None}}),
+                )
+            }
+            api::ViewItem::Observation(value) => self.observation(event.position, value),
+            // Child controls/payloads and transient command displays are later slices.
+            _ => None,
+        }
+    }
+    fn observation(&mut self, position: u64, value: &api::ViewObservation) -> Option<Value> {
+        let source = &value.observation.source;
+        if source.parent_agent_id.is_some() || value.child_attempt.is_some() {
+            return None;
+        }
+        let request = value.request_id.as_deref();
+        let id = format!("live:{position}");
+        let rows = match &value.observation.event {
+            observed::Event::InputAccepted(value) => {
+                vec![row(&id, "user", &value.text, None, request)]
+            }
+            observed::Event::TextDelta(value) => {
+                let id = format!(
+                    "assistant:{}:{}:{}:{}",
+                    source.run_id,
+                    source.turn.unwrap_or(0),
+                    source.model_attempt.unwrap_or(0),
+                    value.index
+                );
+                if !self.blocks.contains_key(&id) && self.blocks.len() >= MAX_LIVE_BLOCKS {
+                    let mut notice = row(
+                        "live:clipped",
+                        "notice",
+                        "Live text limit reached; saved output follows at the next checkpoint.",
+                        None,
+                        request,
+                    );
+                    notice["clipped"] = json!(true);
+                    vec![notice]
+                } else {
+                    let text = self.blocks.entry(id.clone()).or_default();
+                    text.append(&value.value);
+                    vec![row_with_clipping(&id, text, None, request)]
+                }
+            }
+            observed::Event::ToolStarted(value) => {
+                let public = tool_row(
+                    &format!("tool:{}", value.invocation_id),
+                    None,
+                    request,
+                    ToolIdentity {
+                        invocation: Some(&value.invocation_id),
+                        call: &value.id,
+                        name: &value.name,
+                    },
+                    Some(&value.presentation),
+                    "running",
+                    Text::default(),
+                );
+                if self.tools.len() < MAX_LIVE_BLOCKS {
+                    self.tools.insert(
+                        tool_key(source, &value.id),
+                        (
+                            public.clone(),
+                            prefix(&value.presentation.title, 256).0.to_owned(),
+                        ),
+                    );
+                    vec![public]
+                } else {
+                    let mut notice = row(
+                        "live:tool-style-limit",
+                        "notice",
+                        "Live tool styling limit reached; final public results remain available.",
+                        None,
+                        request,
+                    );
+                    notice["clipped"] = json!(true);
+                    vec![public, notice]
+                }
+            }
+            observed::Event::ToolFinished(value) => {
+                self.tools.remove(&tool_key(source, &value.id));
+                vec![tool_row(
+                    &format!("tool:{}", value.invocation_id),
+                    None,
+                    request,
+                    ToolIdentity {
+                        invocation: Some(&value.invocation_id),
+                        call: &value.id,
+                        name: &value.name,
+                    },
+                    Some(&value.presentation),
+                    if value.is_error {
+                        "failed"
+                    } else {
+                        "completed"
+                    },
+                    output(&value.display_content, &value.output),
+                )]
+            }
+            observed::Event::ToolStyled(value) => {
+                let (row, base_title) = self.tools.get_mut(&tool_key(source, &value.id))?;
+                row["tool"]["title"] =
+                    json!(prefix(value.style.title.as_deref().unwrap_or(base_title), 256).0);
+                row["tool"]["quiet"] = json!(value.style.quiet);
+                row["tool"]["row_group"] = json!(value.style.group.as_ref().map(|group|json!({"key":prefix(&group.key,128).0,"label":prefix(&group.label,256).0,"item":prefix(&group.item,256).0})));
+                vec![row.clone()]
+            }
+            observed::Event::RunError(_) => vec![row(
+                &id,
+                "notice",
+                "Mimir reported a runtime interruption. Awaiting terminal cleanup.",
+                None,
+                request,
+            )],
+            // Tool output deltas have no display_content authority; wait for ToolFinished.
+            // Thinking, context projections, provider data and error diagnostics never leak.
+            _ => return None,
+        };
+        Some(json!({"type":"activity","rows":rows}))
+    }
+}
+fn tool_key(source: &observed::Source, call: &str) -> String {
+    format!(
+        "{}:{}:{}:{call}",
+        source.run_id,
+        source.turn.unwrap_or(0),
+        source.model_attempt.unwrap_or(0)
+    )
+}
+fn row_with_clipping(id: &str, text: &Text, entry: Option<&str>, request: Option<&str>) -> Value {
+    let mut row = row(id, "assistant", &text.value, entry, request);
+    row["clipped"] = json!(text.clipped);
+    row
+}
+
+#[cfg(test)]
+mod tests;

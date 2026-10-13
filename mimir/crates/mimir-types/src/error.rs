@@ -64,10 +64,14 @@ pub enum MimirError {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum FailureDiagnostic {
+    /// Native cancellation, distinct from a runtime failure during cancellation.
+    Cancelled,
     Authentication,
     RateLimit,
     ContextOverflow,
-    ProviderHttp { status: u16 },
+    ProviderHttp {
+        status: u16,
+    },
     ProviderStream,
     Provider,
     Timeout,
@@ -98,9 +102,9 @@ impl From<&MimirError> for FailureDiagnostic {
             }
             MimirError::Config(_) => Self::Configuration,
             MimirError::Io(_) => Self::Io,
+            MimirError::Cancelled => Self::Cancelled,
             MimirError::Tool(_)
             | MimirError::Permission(_)
-            | MimirError::Cancelled
             | MimirError::AlreadyRunning
             | MimirError::Json(_)
             | MimirError::Other(_) => Self::Internal,
