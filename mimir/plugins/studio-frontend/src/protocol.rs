@@ -98,6 +98,19 @@ pub enum Command {
         conversation_id: String,
         edit_id: String,
     },
+    Prompt {
+        conversation_id: String,
+        submission_key: String,
+        text: String,
+    },
+    Cancel {
+        conversation_id: String,
+        request_id: String,
+    },
+    ReadEntries {
+        conversation_id: String,
+        selection: mimir_plugin_sdk::raw::session_control::EntrySelection,
+    },
 }
 
 // A command may contain raw configuration secrets. Never derive field Debug.
@@ -167,6 +180,34 @@ struct McpSave {
 struct McpRelease {
     conversation_id: String,
     edit_id: String,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Prompt {
+    conversation_id: String,
+    submission_key: String,
+    text: String,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Cancel {
+    conversation_id: String,
+    request_id: String,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Cut {
+    journal: String,
+    leaf: Option<String>,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ReadEntries {
+    conversation_id: String,
+    cut: Cut,
+    anchor: Option<mimir_plugin_sdk::raw::session_control::EntryAnchor>,
+    max_entries: Option<u32>,
+    max_bytes: Option<u32>,
 }
 
 fn bounded(value: &str, max: usize) -> Result<(), Error> {
@@ -271,6 +312,63 @@ impl Request {
                         "view" => Command::View(params.conversation_id),
                         "mcp_inventory" => Command::McpInventory(params.conversation_id),
                         _ => Command::Close(params.conversation_id),
+                    }
+                }
+                "prompt" => {
+                    let params: Prompt = decode(self.params)?;
+                    bounded(&params.conversation_id, MAX_ID)?;
+                    bounded(&params.submission_key, MAX_ID)?;
+                    bounded(&params.text, 64 * 1024)?;
+                    if params.text.trim().is_empty() {
+                        return Err(Error::invalid());
+                    }
+                    Command::Prompt {
+                        conversation_id: params.conversation_id,
+                        submission_key: params.submission_key,
+                        text: params.text,
+                    }
+                }
+                "cancel" => {
+                    let params: Cancel = decode(self.params)?;
+                    bounded(&params.conversation_id, MAX_ID)?;
+                    bounded(&params.request_id, MAX_ID)?;
+                    Command::Cancel {
+                        conversation_id: params.conversation_id,
+                        request_id: params.request_id,
+                    }
+                }
+                "read_entries" => {
+                    use mimir_plugin_sdk::raw::session_control as api;
+                    let params: ReadEntries = decode(self.params)?;
+                    bounded(&params.conversation_id, MAX_ID)?;
+                    if params.cut.journal != "root" {
+                        return Err(Error::invalid());
+                    }
+                    if let Some(leaf) = &params.cut.leaf {
+                        bounded(leaf, MAX_ID)?;
+                    }
+                    let anchor = params.anchor.unwrap_or(api::EntryAnchor::Latest);
+                    if let api::EntryAnchor::Before(id) | api::EntryAnchor::After(id) = &anchor {
+                        bounded(id, MAX_ID)?;
+                    }
+                    let max_entries = params.max_entries.unwrap_or(32);
+                    let max_bytes = params.max_bytes.unwrap_or(128 * 1024);
+                    if !(1..=128).contains(&max_entries)
+                        || !(1024..=256 * 1024).contains(&max_bytes)
+                    {
+                        return Err(Error::invalid());
+                    }
+                    Command::ReadEntries {
+                        conversation_id: params.conversation_id,
+                        selection: api::EntrySelection {
+                            cut: api::JournalCut {
+                                journal: api::JournalRef::Root,
+                                leaf: params.cut.leaf,
+                            },
+                            anchor,
+                            max_entries,
+                            max_bytes,
+                        },
                     }
                 }
                 "close_view" => {
@@ -432,9 +530,16 @@ mod tests {
         assert!(decoder.push(&vec![0; MAX_FRAME + 8197]).is_err());
     }
     #[test]
-    fn only_initial_slice_methods_and_exact_fields_are_accepted() {
+    fn only_public_methods_and_exact_fields_are_accepted() {
         for value in [
             json!({"id":1,"method":"prompt","params":{"input":"secret"}}),
+            json!({"id":1,"method":"prompt","params":{"conversation_id":"c","submission_key":"k","text":"  "}}),
+            json!({"id":1,"method":"prompt","params":{"conversation_id":"c","submission_key":"k","text":"x".repeat(65537)}}),
+            json!({"id":1,"method":"cancel","params":{"conversation_id":"c","request_id":"r","cancel_all":true}}),
+            json!({"id":1,"method":"read_entries","params":{"conversation_id":"c","cut":{"journal":"child","leaf":null}}}),
+            json!({"id":1,"method":"read_entries","params":{"conversation_id":"c","cut":{"journal":"root","leaf":null},"max_entries":129}}),
+            json!({"id":1,"method":"read_entries","params":{"conversation_id":"c","cut":{"journal":"root","leaf":null},"max_bytes":262145}}),
+            json!({"id":1,"method":"read_entries","params":{"conversation_id":"c","cut":{"journal":"root","leaf":null,"private":true}}}),
             json!({"id":1,"method":"create","params":{"cwd":"/p","trust":true}}),
             json!({"id":1,"method":"create","params":{"cwd":"/p","configuration":{"api_key":"secret"}}}),
             json!({"id":9_007_199_254_740_992u64,"method":"ping","params":{}}),
@@ -507,6 +612,21 @@ mod tests {
             ("view", json!({"conversation_id":"native-id"}), "native-id"),
             ("close", json!({"conversation_id":"native-id"}), "native-id"),
             ("close_view", json!({"subscription":"view-1"}), "view-1"),
+            (
+                "prompt",
+                json!({"conversation_id":"native-id","submission_key":"submission","text":"write a file"}),
+                "native-id",
+            ),
+            (
+                "cancel",
+                json!({"conversation_id":"native-id","request_id":"request"}),
+                "native-id",
+            ),
+            (
+                "read_entries",
+                json!({"conversation_id":"native-id","cut":{"journal":"root","leaf":null}}),
+                "native-id",
+            ),
         ] {
             let request: Request =
                 serde_json::from_value(json!({"id":1,"method":method,"params":params})).unwrap();
@@ -523,6 +643,30 @@ mod tests {
                 Command::List { cwd, cursor } => {
                     assert_eq!(cwd.as_deref(), Some(expected));
                     assert_eq!(cursor.as_deref(), Some("page-2"));
+                }
+                Command::Prompt {
+                    conversation_id,
+                    submission_key,
+                    text,
+                } => {
+                    assert_eq!(conversation_id, expected);
+                    assert_eq!(submission_key, "submission");
+                    assert_eq!(text, "write a file");
+                }
+                Command::Cancel {
+                    conversation_id,
+                    request_id,
+                } => {
+                    assert_eq!(conversation_id, expected);
+                    assert_eq!(request_id, "request");
+                }
+                Command::ReadEntries {
+                    conversation_id,
+                    selection,
+                } => {
+                    assert_eq!(conversation_id, expected);
+                    assert_eq!(selection.max_entries, 32);
+                    assert_eq!(selection.max_bytes, 128 * 1024);
                 }
                 Command::Ping
                 | Command::McpInventory(_)

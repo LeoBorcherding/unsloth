@@ -149,7 +149,11 @@ def main() -> None:
     parser.add_argument("--mimir", type = Path, required = True)
     parser.add_argument("--package", type = Path, required = True)
     parser.add_argument("--out", type = Path, required = True)
+    parser.add_argument("--install-timeout", type = int, default = TIMEOUT,
+                        help = "Cold component compilation setup deadline; protocol deadlines remain unchanged.")
     args = parser.parse_args()
+    if not 1 <= args.install_timeout <= 600:
+        parser.error("--install-timeout must be between 1 and 600 seconds")
     binary, package = args.mimir.resolve(), args.package.resolve()
     workload = "studio-plugin-" + uuid.uuid4().hex[:12]
     out = args.out.resolve() / workload
@@ -163,7 +167,7 @@ def main() -> None:
     report = {"workload_id": workload, "binary": str(binary), "package": str(package),
               "artifacts": {name: hashlib.sha256((package / name).read_bytes()).hexdigest()
                             for name in ["mimir-plugin.toml", "plugin.wasm"]},
-              "timeout_seconds": TIMEOUT, "shutdown_timeout_seconds": 30,
+              "timeout_seconds": TIMEOUT, "install_timeout_seconds": args.install_timeout, "shutdown_timeout_seconds": 30,
               "trace": str(out / "stdio.json"), "checks": [], "status": "running"}
 
     class NoInference(BaseHTTPRequestHandler):
@@ -227,7 +231,7 @@ def main() -> None:
 
     try:
         install = subprocess.run([str(binary), "plugin", "install", str(package)],
-                                 cwd = first, env = env, capture_output = True, timeout = TIMEOUT)
+                                 cwd = first, env = env, capture_output = True, timeout = args.install_timeout)
         (out / "install.stdout.log").write_bytes(install.stdout)
         (out / "install.stderr.log").write_bytes(install.stderr)
         assert install.returncode == 0, install.stderr.decode(errors = "replace")
@@ -442,7 +446,7 @@ def main() -> None:
         empty_env = dict(env, HOME = str(empty_home), MIMIR_CODING_AGENT_DIR = str(empty_agent),
                          MIMIR_MODELS_PATH = str(empty_agent / "no-models.json"))
         install = subprocess.run([str(binary), "plugin", "install", str(package)],
-                                 cwd = second, env = empty_env, capture_output = True, timeout = TIMEOUT)
+                                 cwd = second, env = empty_env, capture_output = True, timeout = args.install_timeout)
         assert install.returncode == 0, install.stderr.decode(errors = "replace")
         disconnected = launch("no-configured-model", empty_env)
         assert disconnected.call("catalog", {"cwd": str(second)}) == []

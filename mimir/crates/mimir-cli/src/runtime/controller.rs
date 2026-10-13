@@ -1106,11 +1106,8 @@ impl SessionController {
                 host.session_mut().clear_if_stream_finished(event.as_ref());
                 if host.session().active_stream_kind().is_none() { self.publish_presentation(host); }
                 let Some(event) = event else {
-                    return if cancel_deadline.is_some() {
-                        Ok(PromptOutcome::new(StopReason::Cancelled))
-                    } else {
-                        Err(PromptError::Failed("Mimir event stream ended without completion".into()))
-                    };
+                    // A dropped/failed driver is not proof that cancellation settled.
+                    return Err(PromptError::Failed("Mimir event stream ended without completion".into()));
                 };
                 let plan = if let SessionEvent::Plan(mimir_agent::events::PlanEvent::Proposed { id, .. }) = &event
                 {
@@ -1126,6 +1123,8 @@ impl SessionController {
                     SessionEvent::Run(RunEvent::Complete(output)) => {
                         self.stream_control.lock().expect("session stream control mutex poisoned").take();
                         if cancel_deadline.is_some() {
+                            // Validate native terminal failure before applying a Stop race.
+                            terminal_reason(&output.stop_reason)?;
                             return Ok(PromptOutcome::new(StopReason::Cancelled));
                         }
 
@@ -1212,11 +1211,7 @@ impl SessionController {
                         }
                     }
                     SessionEvent::Run(RunEvent::Error { message, diagnostic }) => {
-                        return if cancel_deadline.is_some() {
-                            Ok(PromptOutcome::new(StopReason::Cancelled))
-                        } else {
-                            Err(PromptError::RunFailed { message, diagnostic })
-                        };
+                        return run_failure_outcome(cancel_deadline.is_some(), message, diagnostic);
                     }
                     _ => {}
                 }
@@ -1371,6 +1366,24 @@ fn interaction_required_response(record: &mimir_types::GoalRecord) -> PromptOutc
     PromptOutcome {
         stop_reason: StopReason::EndTurn,
         interaction: Some(record.clone()),
+    }
+}
+
+fn run_failure_outcome(
+    cancel_requested: bool,
+    message: String,
+    diagnostic: mimir_types::FailureDiagnostic,
+) -> Result<PromptOutcome, PromptError> {
+    // Early native admission can emit Cancelled rather than a completed output.
+    // Classify that typed outcome, never private error text: requesting Stop must
+    // not erase concurrent provider, persistence or terminal-cleanup failures.
+    if cancel_requested && diagnostic == mimir_types::FailureDiagnostic::Cancelled {
+        Ok(PromptOutcome::new(StopReason::Cancelled))
+    } else {
+        Err(PromptError::RunFailed {
+            message,
+            diagnostic,
+        })
     }
 }
 

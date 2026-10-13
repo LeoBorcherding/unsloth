@@ -115,6 +115,7 @@ impl From<ConfigurationChange> for api::ConfigurationChange {
 struct View {
     conversation: String,
     reader: LocalBoxStream<'static, api::ViewEvent>,
+    projection: projection::Projection,
 }
 #[derive(Default)]
 struct Runtime {
@@ -205,6 +206,46 @@ impl Runtime {
                     .map_err(native_error)?;
                 self.attach(context, session).await?
             }
+            Command::Prompt {
+                conversation_id,
+                submission_key,
+                text,
+            } => {
+                use mimir_plugin_sdk::raw::input;
+                let request_id = self
+                    .session(&conversation_id)?
+                    .prompt(
+                        context,
+                        input::Input {
+                            text,
+                            images: Vec::new(),
+                            skills: Vec::new(),
+                        },
+                        input::Delivery::Start,
+                        Some(submission_key.clone()),
+                    )
+                    .await
+                    .map_err(native_error)?;
+                json!({"conversation_id":conversation_id,"submission_key":submission_key,"request_id":request_id})
+            }
+            Command::Cancel {
+                conversation_id,
+                request_id,
+            } => {
+                let cancelled = self
+                    .session(&conversation_id)?
+                    .cancel_request(context, request_id.clone())
+                    .await
+                    .map_err(native_error)?;
+                json!({"conversation_id":conversation_id,"request_id":request_id,"cancel_requested":cancelled})
+            }
+            Command::ReadEntries {
+                conversation_id,
+                selection,
+            } => {
+                self.read_entries(context, &conversation_id, selection)
+                    .await?
+            }
             Command::State(id) => projection::state(
                 &self
                     .session(&id)?
@@ -287,7 +328,7 @@ impl Runtime {
                 }
                 let reader = self
                     .session(&id)?
-                    .open_view(api::ViewDetail::Lifecycle)
+                    .open_view(api::ViewDetail::Full)
                     .map_err(native_error)?;
                 let mut reader = futures::stream::unfold(reader, |mut reader| async move {
                     reader.next().await.map(|event| (event, reader))
@@ -308,12 +349,16 @@ impl Runtime {
                     .checked_add(1)
                     .ok_or_else(Error::limit)?;
                 let subscription = format!("view-{}", self.next_subscription);
-                let event = projection::event(&start).expect("start has a safe projection");
+                let mut projection = projection::Projection::default();
+                let event = projection
+                    .event(&start)
+                    .expect("start has a safe projection");
                 self.views.insert(
                     subscription.clone(),
                     View {
                         conversation: id,
                         reader,
+                        projection,
                     },
                 );
                 json!({"subscription":subscription,"position":start.position,"event":event})
@@ -335,6 +380,79 @@ impl Runtime {
                 json!({"closed":true})
             }
         })
+    }
+    async fn read_entries(
+        &self,
+        context: &CallContext,
+        id: &str,
+        selection: api::EntrySelection,
+    ) -> Result<Value, Error> {
+        let session = self.session(id)?;
+        let page = session
+            .read_entries(context, selection)
+            .await
+            .map_err(native_error)?;
+        let mut rows = Vec::new();
+        let mut ids = Vec::new();
+        // Even oversized SDK JSON is decoded only as the current public entry;
+        // never reinterpret historical profiles/details as public content.
+        let mut read_budget = 2 * 1024 * 1024usize;
+        for item in page.entries {
+            match item {
+                api::PageEntry::Entry(entry) => {
+                    ids.push(entry.id.clone());
+                    rows.extend(projection::entry(&entry));
+                }
+                api::PageEntry::Oversized(header) => {
+                    ids.push(header.id.clone());
+                    let bytes = usize::try_from(header.bytes).unwrap_or(usize::MAX);
+                    if bytes > 1024 * 1024 || bytes > read_budget {
+                        rows.extend(projection::oversized(&header.id));
+                        continue;
+                    }
+                    read_budget -= bytes;
+                    let mut buffer = Vec::with_capacity(bytes);
+                    while buffer.len() < bytes {
+                        let chunk = session
+                            .read_entry_chunk(
+                                context,
+                                api::ChunkSelection {
+                                    cut: page.cut.clone(),
+                                    id: header.id.clone(),
+                                    offset: buffer.len() as u64,
+                                    max_bytes: ((bytes - buffer.len()).min(64 * 1024)) as u32,
+                                },
+                            )
+                            .await
+                            .map_err(native_error)?;
+                        if chunk.offset != buffer.len() as u64
+                            || chunk.total != header.bytes
+                            || chunk.id != header.id
+                            || chunk.bytes.is_empty()
+                            || chunk.bytes.len() > bytes - buffer.len()
+                        {
+                            return Err(Error {
+                                code: "failed",
+                                message: "Native saved entry read was inconsistent.".into(),
+                            });
+                        }
+                        buffer.extend(chunk.bytes);
+                    }
+                    let entry: api::DisplayEntry =
+                        serde_json::from_slice(&buffer).map_err(|_| Error {
+                            code: "failed",
+                            message: "Native saved entry could not be projected.".into(),
+                        })?;
+                    if entry.id != header.id {
+                        return Err(Error::invalid());
+                    }
+                    rows.extend(projection::entry(&entry));
+                }
+            }
+        }
+        Ok(
+            json!({"cut":page.cut,"rows":rows,"older":page.older,"newer":page.newer,"first_id":ids.first(),"last_id":ids.last()}),
+        )
     }
     async fn close_all(&mut self, context: &CallContext) -> Result<(), String> {
         self.views.clear();
@@ -407,7 +525,7 @@ impl Frontend for StudioFrontend {
                         let (subscription, event) = event;
                         let frame = match event {
                             Some(event) => {
-                                let Some(projected) = projection::event(&event) else { continue; };
+                                let Some(projected) = runtime.views.get_mut(&subscription).expect("selected view exists").projection.event(&event) else { continue; };
                                 json!({"subscription":subscription,"position":event.position,"event":projected})
                             },
                             None => {
