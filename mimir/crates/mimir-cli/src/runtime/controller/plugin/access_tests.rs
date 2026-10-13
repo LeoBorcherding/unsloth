@@ -456,7 +456,8 @@ async fn a_repeated_submission_key_returns_the_original_request_after_reopening(
     );
     session.shutdown().await;
 
-    // A new process reads the saved key and still does not run it again.
+    // A new controller reads the saved key and still does not run it again.
+    // Actual process restarts: plugins/studio-frontend/tests/reconnect.py.
     let reopened = live_session(&temp, "keyed-admission");
     let after_restart = reopened
         .access

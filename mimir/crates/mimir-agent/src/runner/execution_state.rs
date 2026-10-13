@@ -214,8 +214,18 @@ pub(super) fn observation_from_tool_result(
             )
         }
         ToolOutputProfile::FileChange(profile) => {
-            let additions = profile.files.iter().map(|file| file.additions).sum::<u64>();
-            let deletions = profile.files.iter().map(|file| file.deletions).sum::<u64>();
+            let additions = profile
+                .files
+                .iter()
+                .map(|file| file.additions)
+                .sum::<Option<u64>>()
+                .map_or_else(|| "unknown".to_string(), |n| n.to_string());
+            let deletions = profile
+                .files
+                .iter()
+                .map(|file| file.deletions)
+                .sum::<Option<u64>>()
+                .map_or_else(|| "unknown".to_string(), |n| n.to_string());
             (
                 RuntimeObservationKind::FileChange,
                 format!(
