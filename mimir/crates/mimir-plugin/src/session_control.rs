@@ -17,7 +17,7 @@ pub use crate::carrier::bindings::mimir::sessions::session_control::{
     McpDocument, McpDraft, McpEffective, McpError, McpFieldOrigin, McpInventory, McpLive,
     McpLiveStatus, McpOwnership, McpRemote, McpScope, McpServer, McpStdio, McpTransport, Mode,
     ModelChoice, Notice, PageEntry, PlanArtifact, PlanDecision, PlanLifecycle, PlanStatus,
-    PlanSummary, PluginInventoryEntry, PluginReloadError, PluginReloadPhase, PluginReloadStatus,
+    PluginInventoryEntry, PluginReloadError, PluginReloadPhase, PluginReloadStatus,
     PluginSnapshot, ProviderChoice, Question, QuestionOption, Quiescence, ReasoningControl,
     RequestInfo, RequestStatus, Retirement, SessionError, SessionInfo, SessionPage,
     SkillDescription, SnapshotEmphasis, SnapshotSpan, SnapshotTone, SubagentCompletion,
