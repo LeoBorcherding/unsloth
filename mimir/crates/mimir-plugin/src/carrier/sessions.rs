@@ -188,6 +188,14 @@ impl wit::HostWithStore<GuestStore> for HasSelf<GuestStore> {
 }
 
 impl wit::HostSession for GuestStore {
+    fn quiescence(
+        &mut self,
+        handle: Resource<wit::Session>,
+        context: CallContext,
+    ) -> Result<wit::Quiescence, SessionError> {
+        operation(self, &context)?;
+        session(self, &handle)?.quiescence()
+    }
     fn commands(
         &mut self,
         handle: Resource<wit::Session>,
@@ -264,6 +272,44 @@ impl wit::HostSession for GuestStore {
 }
 
 impl wit::HostSessionWithStore<GuestStore> for HasSelf<GuestStore> {
+    async fn close_if_quiescent(
+        accessor: &Accessor<GuestStore>,
+        handle: Resource<wit::Session>,
+        context: CallContext,
+        epoch: u64,
+    ) -> Result<wit::Retirement, SessionError> {
+        let mut completed = accessor.with(|mut access| {
+            let store = access.get();
+            operation(store, &context)?;
+            let session = session(store, &handle)?;
+            let (sender, completed) = tokio::sync::watch::channel(None);
+            // The store retains the actual conditional close through cancellation
+            // of a guest waiter. A refusal/error keeps its resource retry-owned.
+            store.track_retirement(async move {
+                let result = session.close_if_quiescent(epoch).await;
+                sender.send_replace(Some(result));
+                Ok(())
+            });
+            Ok::<_, SessionError>(completed)
+        })?;
+        let result = completed
+            .wait_for(Option::is_some)
+            .await
+            .map_err(|_| SessionError::Failed("conditional retirement completion was lost".into()))?
+            .clone()
+            .expect("waited for conditional retirement");
+        if result.as_ref().is_ok_and(|result| result.released) {
+            accessor.with(|mut access| {
+                let (sender, completed) = tokio::sync::watch::channel(Some(Ok(())));
+                drop(sender);
+                access
+                    .get()
+                    .session_handles
+                    .insert(handle.rep(), SessionHandle::Closed(completed));
+            });
+        }
+        result
+    }
     async fn command(
         accessor: &Accessor<GuestStore>,
         handle: Resource<wit::Session>,

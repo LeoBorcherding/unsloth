@@ -469,7 +469,23 @@ interface session-control {
     }
 
 
+    /// Authoritative native eligibility, not transcript or inference silence.
+    /// The incarnation-local monotonic epoch advances on every native admission,
+    /// including work that starts and finishes entirely between reads. A changed
+    /// epoch interrupts an idle interval even if both reads are quiescent.
+    record quiescence { epoch: u64, quiescent: bool }
+    /// Releasing this attachment is distinct from releasing the execution lease.
+    record retirement { released: bool, lease-released: bool }
+
     resource session {
+        quiescence: func(context: borrow<call-context>) -> result<quiescence, session-error>;
+        /// Atomically refuses unless native state is quiescent at the same epoch.
+        /// Refusal returns false/false and retains this owning attachment. Other
+        /// owners return true/false; last-owner success awaits cleanup and returns
+        /// true/true. Failed cleanup retains retry-only ownership: repeating this
+        /// operation retries that retirement, never cancels newly admitted work.
+        /// Non-owning current handles cannot conditionally retire a session.
+        close-if-quiescent: async func(context: borrow<call-context>, epoch: u64) -> result<retirement, session-error>;
         /// Effective session registry, including resolved names and availability.
         /// Commands that need the native terminal UI are omitted.
         commands: func() -> result<list<descriptor>, session-error>;

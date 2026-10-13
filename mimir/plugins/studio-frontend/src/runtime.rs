@@ -2,6 +2,7 @@
 use crate::{
     projection,
     protocol::{self, Command, ConfigurationChange, Error, Mode, Request},
+    retention::Retention,
 };
 use futures::{FutureExt as _, StreamExt as _, stream::LocalBoxStream};
 use mimir_plugin_sdk::{CallContext, Frontend, Plugin, raw::session_control as api};
@@ -93,16 +94,85 @@ struct View {
     reader: LocalBoxStream<'static, api::ViewEvent>,
     projection: projection::Projection,
 }
+struct Owner {
+    session: api::Session,
+    retention: Retention,
+    failed_epoch: Option<u64>,
+}
 #[derive(Default)]
 struct Runtime {
-    sessions: HashMap<String, api::Session>,
+    sessions: HashMap<String, Owner>,
     views: HashMap<String, View>,
     next_subscription: u64,
+    #[cfg(feature = "retirement-fixtures")]
+    fixture_now: u64,
+}
+
+fn cleanup_error() -> Error {
+    Error {
+        code: "failed",
+        message: "Idle cleanup failed. Resources may still be owned; inspect native diagnostics before retrying.",
+    }
 }
 
 impl Runtime {
     fn session(&self, id: &str) -> Result<&api::Session, Error> {
-        self.sessions.get(id).ok_or_else(Error::not_found)
+        let owner = self.sessions.get(id).ok_or_else(Error::not_found)?;
+        if owner.retention.cleanup_failed {
+            return Err(cleanup_error());
+        }
+        Ok(&owner.session)
+    }
+    fn interrupt(&mut self, id: &str) {
+        if let Some(owner) = self.sessions.get_mut(id) {
+            owner.retention.interrupt();
+        }
+    }
+    async fn maintain(&mut self, context: &CallContext) -> Vec<Value> {
+        #[cfg(feature = "retirement-fixtures")]
+        let clock = || self.fixture_now;
+        #[cfg(not(feature = "retirement-fixtures"))]
+        let clock = wasip3::clocks::monotonic_clock::now;
+        let mut retired = Vec::new();
+        let mut released = Vec::new();
+        for (id, owner) in &mut self.sessions {
+            let viewed = self.views.values().any(|view| view.conversation == *id);
+            if viewed || owner.retention.cleanup_failed {
+                owner.retention.interrupt();
+                continue;
+            }
+            let status = match owner.session.quiescence(context) {
+                Ok(status) => status,
+                Err(_) => {
+                    // Unknown is not quiescent; no elapsed eligibility survives.
+                    owner.retention.interrupt();
+                    continue;
+                }
+            };
+            let epoch = status.quiescent.then_some(status.epoch);
+            let Some(epoch) = owner.retention.observe(clock, viewed, epoch) else {
+                continue;
+            };
+            // Native linearizes work/owner admission with this conditional close.
+            // The plugin loop serializes view commands with maintenance, retaining
+            // the owner until awaited native confirmation (including failures).
+            match owner.session.close_if_quiescent(context, epoch).await {
+                Ok(result) if result.released => {
+                    retired.push(json!({"conversation_id":id,"released":true,"lease_released":result.lease_released}));
+                    released.push(id.clone());
+                }
+                Ok(_) => owner.retention.interrupt(),
+                Err(_) => {
+                    owner.retention.cleanup_failed = true;
+                    owner.failed_epoch = Some(epoch);
+                    retired.push(json!({"conversation_id":id,"released":false,"lease_released":false,"error":cleanup_error()}));
+                }
+            }
+        }
+        for id in released {
+            self.sessions.remove(&id);
+        }
+        retired
     }
     async fn next_event(&mut self) -> (String, Option<api::ViewEvent>) {
         // Empty views must not spin/starve stdin. Pending reads live inside each
@@ -136,8 +206,13 @@ impl Runtime {
             }
         };
         let id = state.info.id.clone();
+        self.interrupt(&id);
         if let std::collections::hash_map::Entry::Vacant(owner) = self.sessions.entry(id) {
-            owner.insert(session);
+            owner.insert(Owner {
+                session,
+                retention: Retention::default(),
+                failed_epoch: None,
+            });
         } else {
             // Native open checked effective-trust compatibility. Keep the original
             // owner and await release of this extra attachment rather than leak it.
@@ -148,6 +223,24 @@ impl Runtime {
     async fn command(&mut self, context: &CallContext, command: Command) -> Result<Value, Error> {
         Ok(match command {
             Command::Ping => json!({"protocol":1,"plugin":"studio.frontend"}),
+            #[cfg(feature = "retirement-fixtures")]
+            Command::RetentionFixture { advance_ns } => {
+                // Freeze real elapsed time only in the separately built acceptance
+                // component. Native eligibility/ownership/close remain real.
+                let mut retired = self.maintain(context).await;
+                self.fixture_now = self
+                    .fixture_now
+                    .checked_add(advance_ns)
+                    .ok_or_else(Error::limit)?;
+                retired.extend(self.maintain(context).await);
+                let owners = self.sessions.iter().map(|(id, owner)| {
+                    let status = owner.session.quiescence(context).ok();
+                    json!({"conversation_id":id,"viewed":self.views.values().any(|view| view.conversation == *id),
+                        "quiescent":status.as_ref().is_some_and(|value| value.quiescent),
+                        "epoch":status.map(|value| value.epoch),"cleanup_failed":owner.retention.cleanup_failed})
+                }).collect::<Vec<_>>();
+                json!({"now_ns":self.fixture_now,"retired":retired,"owners":owners})
+            }
             Command::Catalog(cwd) => json!(
                 api::catalog(context, cwd, Some(true))
                     .await
@@ -170,6 +263,20 @@ impl Runtime {
                 self.attach(context, session).await?
             }
             Command::Open(id) => {
+                if let Some(epoch) = self.sessions.get(&id).and_then(|owner| owner.failed_epoch) {
+                    // Deliberate reopening may retry only the failed retirement;
+                    // native cannot reinterpret it as cancellation of new work.
+                    let result = self.sessions[&id]
+                        .session
+                        .close_if_quiescent(context, epoch)
+                        .await
+                        .map_err(|_| cleanup_error())?;
+                    if !result.released {
+                        return Err(cleanup_error());
+                    }
+                    self.sessions.remove(&id);
+                }
+                self.interrupt(&id);
                 if !self.sessions.contains_key(&id) && self.sessions.len() >= protocol::MAX_SESSIONS
                 {
                     return Err(Error::limit());
@@ -185,6 +292,7 @@ impl Runtime {
                 submission_key,
                 text,
             } => {
+                self.interrupt(&conversation_id);
                 use mimir_plugin_sdk::raw::input;
                 let request_id = self
                     .session(&conversation_id)?
@@ -228,6 +336,7 @@ impl Runtime {
                     .map_err(native_error)?,
             ),
             Command::View(id) => {
+                self.interrupt(&id);
                 // A view never opens an owner or grants project trust.
                 if self.views.len() >= protocol::MAX_VIEWS {
                     return Err(Error::limit());
@@ -277,7 +386,10 @@ impl Runtime {
             }
             Command::Close(id) => {
                 self.views.retain(|_, view| view.conversation != id);
-                self.session(&id)?
+                self.sessions
+                    .get(&id)
+                    .ok_or_else(Error::not_found)?
+                    .session
                     .close(context)
                     .await
                     .map_err(native_error)?;
@@ -362,9 +474,9 @@ impl Runtime {
     async fn close_all(&mut self, context: &CallContext) -> Result<(), String> {
         self.views.clear();
         let mut failed = false;
-        for (_, session) in self.sessions.drain() {
+        for (_, owner) in self.sessions.drain() {
             // Attempt every owner even if one native close reports failure.
-            if session.close(context).await.is_err() {
+            if owner.session.close(context).await.is_err() {
                 failed = true;
             }
         }
@@ -391,6 +503,9 @@ impl Frontend for StudioFrontend {
         let output_done = wasip3::cli::stdout::write_via_stream(bytes);
         let mut runtime = Runtime::default();
         let mut decoder = protocol::Decoder::default();
+        // Retain the timer across stream/command selections, so a busy stream
+        // cannot indefinitely defer maintenance of a different idle conversation.
+        let mut tick = wasip3::clocks::monotonic_clock::wait_for(1_000_000_000).boxed_local();
         let mut eof = false;
         let result = async {
             loop {
@@ -416,6 +531,7 @@ impl Frontend for StudioFrontend {
                         }
                     };
                     if !output.write_all(frame).await.is_empty() { return Err("frontend output closed".into()); }
+                    runtime.maintain(context).await;
                     continue;
                 }
                 if eof { decoder.finish()?; return Ok(()); }
@@ -424,6 +540,10 @@ impl Frontend for StudioFrontend {
                         let chunk = chunk.expect("retained stdin stream always yields a read result");
                         eof = matches!(chunk.0, mimir_plugin_sdk::wit_bindgen::StreamResult::Dropped);
                         decoder.push(&chunk.1)?;
+                    },
+                    () = tick.as_mut().fuse() => {
+                        runtime.maintain(context).await;
+                        tick = wasip3::clocks::monotonic_clock::wait_for(1_000_000_000).boxed_local();
                     },
                     event = runtime.next_event().fuse() => {
                         let (subscription, event) = event;

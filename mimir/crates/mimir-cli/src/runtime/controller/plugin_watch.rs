@@ -27,8 +27,10 @@ impl SessionController {
             Ok(outcome) => Ok(super::reload_message(&outcome)),
             Err(error) if is_busy(&error) && !self.is_retiring() => {
                 if !self.reload_deferred.swap(true, Ordering::AcqRel) {
+                    let activity = self.begin_command_activity()?;
                     let controller = Arc::downgrade(self);
                     tokio::spawn(async move {
+                        let _activity = activity;
                         let outcome = reconcile_when_idle(&controller).await;
                         let Some(session) = controller.upgrade() else {
                             return;
@@ -58,6 +60,7 @@ impl SessionController {
         }
         let (notify_change, mut changes) = tokio::sync::mpsc::unbounded_channel();
         let relevant = catalog.clone();
+        let change_owner = Arc::downgrade(self);
         let Ok(mut watcher) =
             notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
                 if let Ok(event) = event
@@ -66,8 +69,10 @@ impl SessionController {
                         path.starts_with(&relevant)
                             || path.file_name().is_some_and(|name| name == "settings.json")
                     })
+                    && let Some(session) = change_owner.upgrade()
+                    && let Ok(activity) = session.begin_command_activity()
                 {
-                    let _ = notify_change.send(());
+                    let _ = notify_change.send(activity);
                 }
             })
         else {
@@ -97,7 +102,7 @@ impl SessionController {
                     .unwrap_or_default(),
                 None => return,
             };
-            while changes.recv().await.is_some() {
+            while let Some(_activity) = changes.recv().await {
                 tokio::time::sleep(DEBOUNCE).await;
                 while changes.try_recv().is_ok() {}
                 let Some(outcome) = reconcile_when_idle(&controller).await else {

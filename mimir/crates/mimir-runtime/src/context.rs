@@ -4,7 +4,7 @@ use std::ops::Deref;
 use std::panic::AssertUnwindSafe;
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -210,15 +210,28 @@ struct UseState {
     accepting: AtomicBool,
     active: AtomicUsize,
     changed: Notify,
+    admission: std::sync::Mutex<()>,
+    frozen: AtomicBool,
+    epoch: Arc<AtomicU64>,
+}
+
+struct UseFreeze(UseGate);
+impl Drop for UseFreeze {
+    fn drop(&mut self) {
+        self.0.inner.frozen.store(false, Ordering::SeqCst);
+    }
 }
 
 impl UseGate {
-    fn new() -> Self {
+    fn new(epoch: Arc<AtomicU64>) -> Self {
         Self {
             inner: Arc::new(UseState {
                 accepting: AtomicBool::new(true),
                 active: AtomicUsize::new(0),
                 changed: Notify::new(),
+                admission: std::sync::Mutex::new(()),
+                frozen: AtomicBool::new(false),
+                epoch,
             }),
         }
     }
@@ -228,10 +241,21 @@ impl UseGate {
     /// # Errors
     ///
     /// Returns `UseRejected` after this activation stops accepting new uses.
+    ///
+    /// # Panics
+    ///
+    /// Panics if another thread poisoned the activation's admission mutex.
     pub fn acquire(&self) -> Result<UseLease, UseRejected> {
-        if !self.inner.accepting.load(Ordering::SeqCst) {
+        let _admission = self
+            .inner
+            .admission
+            .lock()
+            .expect("use admission mutex poisoned");
+        if !self.inner.accepting.load(Ordering::SeqCst) || self.inner.frozen.load(Ordering::SeqCst)
+        {
             return Err(UseRejected);
         }
+        self.inner.epoch.fetch_add(1, Ordering::SeqCst);
         self.inner.active.fetch_add(1, Ordering::SeqCst);
         if self.inner.accepting.load(Ordering::SeqCst) {
             Ok(UseLease {
@@ -259,7 +283,27 @@ impl UseGate {
         }
     }
 
+    fn try_freeze(&self) -> Option<UseFreeze> {
+        let _admission = self
+            .inner
+            .admission
+            .lock()
+            .expect("use admission mutex poisoned");
+        if !self.is_quiescent()
+            || !self.is_accepting()
+            || self.inner.frozen.swap(true, Ordering::SeqCst)
+        {
+            return None;
+        }
+        Some(UseFreeze(self.clone()))
+    }
+
     fn close(&self) {
+        let _admission = self
+            .inner
+            .admission
+            .lock()
+            .expect("use admission mutex poisoned");
         if self.inner.accepting.swap(false, Ordering::SeqCst) {
             self.inner.changed.notify_waiters();
         }
@@ -327,6 +371,32 @@ pub struct Context {
     inner: Arc<ContextInner>,
 }
 
+/// Temporary native retirement fence. It holds composition state and every
+/// activation admission gate, so a new mount/use cannot escape the expiry check.
+pub struct ContextQuiescenceGuard<'a> {
+    state: tokio::sync::MutexGuard<'a, ContextState>,
+    uses: Vec<UseFreeze>,
+}
+impl ContextQuiescenceGuard<'_> {
+    /// Permanently close only after the caller has validated its owning attachment.
+    pub fn close_admission(&mut self) {
+        if !self.state.closed {
+            self.state.closed = true;
+            let roots = self
+                .state
+                .mounts
+                .iter()
+                .filter(|(_, record)| record.parent.is_none())
+                .map(|(id, record)| (*id, record.completion.clone()))
+                .collect::<Vec<_>>();
+            self.state.reported.extend(roots);
+        }
+        for uses in &self.uses {
+            uses.0.close();
+        }
+    }
+}
+
 impl Context {
     #[must_use]
     pub fn new() -> Self {
@@ -336,9 +406,12 @@ impl Context {
     /// Creates a Context with one host-wide outer deadline for retirement.
     #[must_use]
     pub fn with_retirement_timeout(retirement_timeout: Duration) -> Self {
+        let epoch = Arc::new(AtomicU64::new(0));
         Self {
             inner: Arc::new(ContextInner {
+                epoch: epoch.clone(),
                 state: Mutex::new(ContextState {
+                    epoch,
                     next_mount_id: 1,
                     mounts: HashMap::new(),
                     published: HashMap::new(),
@@ -349,6 +422,51 @@ impl Context {
                 retirement_timeout,
             }),
         }
+    }
+
+    /// Monotonic composition activity across activation generations and removals.
+    #[must_use]
+    pub fn activity_epoch(&self) -> u64 {
+        self.inner.epoch.load(Ordering::SeqCst)
+    }
+
+    /// Inspection does not close admission or interrupt a callback.
+    #[must_use]
+    pub fn is_quiescent(&self) -> bool {
+        let Ok(state) = self.inner.state.try_lock() else {
+            return false;
+        };
+        !state.closed
+            && state.mounts.values().all(|record| {
+                !record.retiring
+                    && match &record.state {
+                        MountState::Active(activation) => activation.uses.is_quiescent(),
+                        MountState::Inactive | MountState::Failed(_) => true,
+                        _ => false,
+                    }
+            })
+    }
+
+    /// Fence all activation uses and composition changes without cancelling work.
+    /// None means admitted callbacks/services or lifecycle/recovery are unfinished.
+    #[must_use]
+    pub fn try_quiescence_guard(&self) -> Option<ContextQuiescenceGuard<'_>> {
+        let state = self.inner.state.try_lock().ok()?;
+        if state.closed {
+            return None;
+        }
+        let mut uses = Vec::new();
+        for record in state.mounts.values() {
+            if record.retiring {
+                return None;
+            }
+            match &record.state {
+                MountState::Active(activation) => uses.push(activation.uses.try_freeze()?),
+                MountState::Inactive | MountState::Failed(_) => {}
+                _ => return None,
+            }
+        }
+        Some(ContextQuiescenceGuard { state, uses })
     }
 
     /// Inserts a durable mount.
@@ -793,6 +911,7 @@ impl MountHandle {
 }
 
 struct ContextInner {
+    epoch: Arc<AtomicU64>,
     state: Mutex<ContextState>,
     changed: Notify,
 
@@ -800,6 +919,7 @@ struct ContextInner {
 }
 
 struct ContextState {
+    epoch: Arc<AtomicU64>,
     next_mount_id: u64,
     mounts: HashMap<MountId, MountRecord>,
     published: HashMap<ServiceId, ProviderBinding>,
@@ -1107,7 +1227,11 @@ impl ContextInner {
         loop {
             let action = {
                 let mut state = self.state.lock().await;
-                state.next_action()
+                let action = state.next_action();
+                if !matches!(action, Action::Done | Action::WaitForUses(_)) {
+                    state.epoch.fetch_add(1, Ordering::SeqCst);
+                }
+                action
             };
             self.changed.notify_waiters();
 
@@ -1363,7 +1487,7 @@ impl ContextState {
             .expect("selected inactive mount remains under the same lock");
         let generation = record.next_activation_generation;
         record.next_activation_generation += 1;
-        let uses = UseGate::new();
+        let uses = UseGate::new(self.epoch.clone());
         record.state = MountState::Activating(ActivationRecord {
             generation,
             target: resolved.target,

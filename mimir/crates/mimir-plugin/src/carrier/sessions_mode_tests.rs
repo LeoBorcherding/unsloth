@@ -156,6 +156,12 @@ impl InspectionSession {
 /// fails the test.
 #[async_trait::async_trait]
 impl PluginSession for InspectionSession {
+    fn quiescence(&self) -> Result<wit::Quiescence, SessionError> {
+        unreachable!("not exercised")
+    }
+    async fn close_if_quiescent(&self, _: u64) -> Result<wit::Retirement, SessionError> {
+        unreachable!("not exercised")
+    }
     async fn state(&self) -> Result<wit::ViewState, SessionError> {
         tokio::task::yield_now().await;
         Ok(self.view_state())

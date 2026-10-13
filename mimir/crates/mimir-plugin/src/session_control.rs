@@ -13,10 +13,10 @@ pub use crate::carrier::bindings::mimir::sessions::session_control::{
     EntrySelection, GoalCause, GoalChange, GoalInfo, GoalPhase, GoalStart, Input, JournalCut,
     JournalRef, McpRemote, McpServer, McpStdio, McpTransport, Mode, ModelChoice, Notice, PageEntry,
     PlanArtifact, PlanDecision, PlanLifecycle, PlanStatus, PlanSummary, PluginSnapshot,
-    ProviderChoice, Question, QuestionOption, ReasoningControl, RequestInfo, RequestStatus,
-    SessionError, SessionInfo, SessionPage, SkillDescription, SnapshotEmphasis, SnapshotSpan,
-    SnapshotTone, SubagentCompletion, UserRequest, ViewCheckpoint, ViewChild, ViewDetail,
-    ViewEvent, ViewItem, ViewObservation, ViewStart, ViewState,
+    ProviderChoice, Question, QuestionOption, Quiescence, ReasoningControl, RequestInfo,
+    RequestStatus, Retirement, SessionError, SessionInfo, SessionPage, SkillDescription,
+    SnapshotEmphasis, SnapshotSpan, SnapshotTone, SubagentCompletion, UserRequest, ViewCheckpoint,
+    ViewChild, ViewDetail, ViewEvent, ViewItem, ViewObservation, ViewStart, ViewState,
 };
 pub use crate::input_types::{Image, SkillSelection, TextRange};
 
@@ -41,6 +41,16 @@ pub trait SessionView: Send {
 /// Only dropping the last owning attachment retires its runtime resources.
 #[async_trait]
 pub trait PluginSession: Send + Sync {
+    /// Native admission epoch and comprehensive idle eligibility.
+    ///
+    /// # Errors
+    /// Returns an error when the session is closed or its native state is unavailable.
+    fn quiescence(&self) -> Result<Quiescence, SessionError>;
+    /// Conditional owning-attachment retirement; failed cleanup remains retry-owned.
+    ///
+    /// # Errors
+    /// Returns an error when awaited retirement cleanup fails or the attachment is closed.
+    async fn close_if_quiescent(&self, epoch: u64) -> Result<Retirement, SessionError>;
     /// List the session's host-resolved human commands, omitting those that
     /// need the native terminal UI.
     ///

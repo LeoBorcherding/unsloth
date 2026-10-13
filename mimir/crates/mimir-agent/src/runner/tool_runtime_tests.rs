@@ -2709,6 +2709,63 @@ mod tests {
         );
     }
 
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn retirement_rechecks_escaped_tool_admission_after_cleanup() {
+        let executions = Arc::new(AtomicUsize::new(0));
+        let agent = Agent::builder()
+            .provider(mimir_test_support::NoopProvider::new())
+            .tool(AvailabilityTool {
+                available: Arc::new(AtomicBool::new(true)),
+                executions: executions.clone(),
+            })
+            .build()
+            .unwrap();
+        let runtime = agent.runtime.tools.clone();
+        let broker = session_broker(&agent);
+        let context = tool_state(&agent).tool_ctx;
+        let independent_cancellation = context.cancel_token.clone();
+        let tool = broker.snapshot().get("AvailabilityTool").unwrap().clone();
+        let (arrived, arrival) = tokio::sync::oneshot::channel();
+        let (resume, resumed) = std::sync::mpsc::channel();
+        *runtime.before_call_admission_once.lock() = Some(Box::new(move || {
+            arrived.send(()).unwrap();
+            resumed
+                .recv_timeout(std::time::Duration::from_secs(5))
+                .unwrap();
+        }));
+        // The escaped invocation pauses before taking the reader fence. Its
+        // caller token remains live even after the session's permanent closure.
+        let invocation =
+            tokio::spawn(async move { Box::pin(broker.invoke(tool, json!({}), context)).await });
+        tokio::time::timeout(std::time::Duration::from_secs(2), arrival)
+            .await
+            .expect("admission reached its controlled boundary")
+            .unwrap();
+        let fence = runtime.try_configuration_guard().unwrap();
+        runtime.close_admission();
+        drop(fence);
+        runtime.shutdown().await;
+        assert!(!independent_cancellation.is_cancelled());
+        let epoch = runtime.activity_epoch();
+        resume.send(()).unwrap();
+        let result = tokio::time::timeout(std::time::Duration::from_secs(2), invocation)
+            .await
+            .expect("late admission rejects promptly")
+            .unwrap();
+        assert_eq!(
+            runtime.activity_epoch(),
+            epoch,
+            "retired runtime admitted a late call"
+        );
+        assert_eq!(runtime.active_calls.load(Ordering::SeqCst), 0);
+        assert_eq!(executions.load(Ordering::SeqCst), 0);
+        assert!(
+            result.is_error && result.content.contains("retiring"),
+            "{}",
+            result.content
+        );
+    }
+
     #[tokio::test]
     async fn configuration_guard_blocks_existing_invocation_and_reopens_on_drop() {
         let executions = Arc::new(AtomicUsize::new(0));

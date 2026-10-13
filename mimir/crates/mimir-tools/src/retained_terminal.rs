@@ -153,6 +153,19 @@ impl Drop for RetainedTerminalStore {
 }
 
 impl ToolRuntimeState {
+    /// Retained processes and their settlement remain native busy work after a tool returns.
+    #[must_use]
+    pub fn has_unsettled_shell(&self) -> bool {
+        let registry = self.retained_terminals.registry.lock();
+        !registry.reserved_ids.is_empty()
+            || registry.entries.iter().any(|entry| {
+                entry.terminal.status == RetainedTerminalStatus::Running
+                    || entry
+                        .supervisor
+                        .as_ref()
+                        .is_some_and(|task| !task.is_finished())
+            })
+    }
     /// Reserves a short process session ID that is unique among retained entries.
     pub(crate) fn allocate_terminal_session_id(&self) -> Option<u32> {
         use rand::Rng as _;
