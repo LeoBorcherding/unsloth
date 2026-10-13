@@ -1,7 +1,7 @@
 /// Immutable event currently being delivered to a guest observer.
 interface session-observation {
-    use mimir:agent/agent-types@5.0.0.{message, usage, thinking-kind};
-    use mimir:presentation/types@3.0.0.{tool-presentation, tool-row-style, display-content};
+    use mimir:agent/agent-types@6.0.0.{message, usage, thinking-kind};
+    use mimir:presentation/types@4.0.0.{tool-presentation, tool-row-style, display-content, tool-output-profile};
 
     record question-option {
         label: string,
@@ -47,54 +47,6 @@ interface session-observation {
     record approval-choice { label: string, description: string }
     record approval-question { id: string, prompt: string, choices: list<approval-choice> }
     record tool-approval { id: string, name: string, questions: list<approval-question> }
-    record retrieval-anchor {
-        label: option<string>,
-        read-path: option<string>,
-        start-line: option<u64>,
-        end-line: option<u64>,
-    }
-    record retrieval-profile {
-        subject: string,
-        total: option<u64>,
-        shown: option<u64>,
-        anchors: list<retrieval-anchor>,
-    }
-    record file-read-entry {
-        path: string,
-        start-line: option<u64>,
-        end-line: option<u64>,
-        total-lines: u64,
-        lines-returned: u64,
-        requested-start-line: option<u64>,
-        requested-end-line: option<u64>,
-        content-fingerprint: string,
-    }
-    record file-read-profile { files: list<file-read-entry>, content-fingerprint: string }
-    record file-change-contents { old-text: option<string>, new-text: string }
-    record file-change-line {
-        old-line: option<u64>,
-        new-line: option<u64>,
-        kind: string,
-        content: string,
-    }
-    record file-change-hunk { lines: list<file-change-line> }
-    record file-change-file {
-        path: string,
-        status: string,
-        additions: u64,
-        deletions: u64,
-        replacements: option<u64>,
-        complete: option<file-change-contents>,
-        hunks: list<file-change-hunk>,
-    }
-    record file-change-profile { files: list<file-change-file> }
-    variant tool-output-profile {
-        generic,
-        file-read(file-read-profile),
-        file-change(file-change-profile),
-        retrieval(retrieval-profile),
-    }
-
     record tool-finished {
         name: string,
         id: string,
