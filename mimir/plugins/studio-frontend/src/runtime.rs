@@ -62,6 +62,14 @@ fn native_error(error: api::SessionError) -> Error {
         {
             ("invalid", "Choose a host directory, not a file.")
         }
+        api::SessionError::Invalid(message)
+            if message == "selected model does not accept image input" =>
+        {
+            (
+                "image_unsupported",
+                "The selected model does not accept image input. Choose a vision-capable model or remove the attachments.",
+            )
+        }
         api::SessionError::Invalid(_) => (
             "invalid",
             "Project directory or configuration is invalid or inaccessible. Check host permissions and model choices.",
@@ -215,13 +223,15 @@ impl Runtime {
                     .map_err(native_error)?;
                 self.attach(context, session).await?
             }
+            Command::Skills(id) => {
+                crate::inputs::skills(self.session(&id)?.skills().map_err(native_error)?)
+            }
             Command::Prompt {
                 conversation_id,
                 submission_key,
-                text,
+                input,
                 overlap_confirmed,
             } => {
-                use mimir_plugin_sdk::raw::input;
                 let session = self.session(&conversation_id)?;
                 if !overlap_confirmed
                     && session
@@ -238,12 +248,8 @@ impl Runtime {
                 let request_id = session
                     .prompt(
                         context,
-                        input::Input {
-                            text,
-                            images: Vec::new(),
-                            skills: Vec::new(),
-                        },
-                        input::Delivery::Start,
+                        input,
+                        mimir_plugin_sdk::raw::input::Delivery::Start,
                         Some(submission_key.clone()),
                     )
                     .await

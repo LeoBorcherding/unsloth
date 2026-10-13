@@ -3,6 +3,104 @@
 use mimir_plugin::presentation_types as wit;
 use mimir_types as host;
 
+pub(crate) fn output_profile_to_wit(
+    profile: &mimir_tools::ToolOutputProfile,
+) -> wit::ToolOutputProfile {
+    use mimir_plugin::presentation_types as guest;
+    use mimir_tools::ToolOutputProfile;
+
+    match profile {
+        ToolOutputProfile::Generic => guest::ToolOutputProfile::Generic,
+        ToolOutputProfile::FileRead(profile) => {
+            guest::ToolOutputProfile::FileRead(guest::FileReadProfile {
+                files: profile
+                    .files
+                    .iter()
+                    .map(|file| guest::FileReadEntry {
+                        path: file.path.clone(),
+                        start_line: file.start_line,
+                        end_line: file.end_line,
+                        total_lines: file.total_lines,
+                        lines_returned: file.lines_returned,
+                        requested_start_line: file.requested_start_line,
+                        requested_end_line: file.requested_end_line,
+                        content_fingerprint: file.content_fingerprint.clone(),
+                    })
+                    .collect(),
+                content_fingerprint: profile.content_fingerprint.clone(),
+            })
+        }
+        ToolOutputProfile::FileChange(profile) => {
+            guest::ToolOutputProfile::FileChange(guest::FileChangeProfile {
+                files: profile
+                    .files
+                    .iter()
+                    .map(|file| guest::FileChangeFile {
+                        path: file.path.clone(),
+                        status: match file.status {
+                            mimir_tools::FileChangeStatus::Created => "created",
+                            mimir_tools::FileChangeStatus::Updated => "updated",
+                            mimir_tools::FileChangeStatus::Deleted => "deleted",
+                        }
+                        .to_string(),
+                        additions: file.additions,
+                        deletions: file.deletions,
+                        binary: file.binary,
+                        partial: file.partial,
+                        truncated: file.truncated,
+                        unavailable: file.unavailable,
+                        replacements: file.replacements,
+                        complete: file.complete.as_ref().map(|complete| {
+                            guest::FileChangeContents {
+                                old_text: complete.old_text.clone(),
+                                new_text: complete.new_text.clone(),
+                            }
+                        }),
+                        hunks: file
+                            .hunks
+                            .iter()
+                            .map(|hunk| guest::FileChangeHunk {
+                                lines: hunk
+                                    .lines
+                                    .iter()
+                                    .map(|line| guest::FileChangeLine {
+                                        old_line: line.old_line,
+                                        new_line: line.new_line,
+                                        kind: match line.kind {
+                                            mimir_tools::FileChangeLineKind::Context => "context",
+                                            mimir_tools::FileChangeLineKind::Added => "added",
+                                            mimir_tools::FileChangeLineKind::Removed => "removed",
+                                        }
+                                        .to_string(),
+                                        content: line.content.clone(),
+                                    })
+                                    .collect(),
+                            })
+                            .collect(),
+                    })
+                    .collect(),
+            })
+        }
+        ToolOutputProfile::Retrieval(profile) => {
+            guest::ToolOutputProfile::Retrieval(guest::RetrievalProfile {
+                subject: profile.subject.clone(),
+                total: profile.total,
+                shown: profile.shown,
+                anchors: profile
+                    .anchors
+                    .iter()
+                    .map(|anchor| guest::RetrievalAnchor {
+                        label: anchor.label.clone(),
+                        read_path: anchor.read_path.clone(),
+                        start_line: anchor.start_line,
+                        end_line: anchor.end_line,
+                    })
+                    .collect(),
+            })
+        }
+    }
+}
+
 macro_rules! enum_codec {
     ($to_vis:vis $to:ident, $from:ident, $host:ident, $wire:ident, [$($variant:ident),+]) => {
         $to_vis fn $to(value: host::$host) -> wit::$wire {
