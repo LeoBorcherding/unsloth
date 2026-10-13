@@ -274,6 +274,19 @@ impl Runtime {
                 self.read_entries(context, &conversation_id, selection)
                     .await?
             }
+            Command::ChildDetail {
+                conversation_id,
+                handle,
+                attempt,
+            } => {
+                let session = self.session(&conversation_id)?;
+                // Both SDK reads are inspection-only: neither claims a completion.
+                let outcome = session
+                    .child_outcome(&handle, attempt)
+                    .map_err(native_error)?;
+                let children = session.children(context).await.map_err(native_error)?;
+                projection::child_detail(&children, outcome.as_ref(), &handle, attempt)
+            }
             Command::State(id) => projection::state(
                 &self
                     .session(&id)?
@@ -422,7 +435,7 @@ impl Runtime {
             }
         }
         Ok(
-            json!({"cut":page.cut,"rows":rows,"older":page.older,"newer":page.newer,"first_id":ids.first(),"last_id":ids.last()}),
+            json!({"cut":page.cut,"rows":rows,"bytes":page.bytes,"older":page.older,"newer":page.newer,"first_id":ids.first(),"last_id":ids.last()}),
         )
     }
     async fn close_all(&mut self, context: &CallContext) -> Result<(), String> {
