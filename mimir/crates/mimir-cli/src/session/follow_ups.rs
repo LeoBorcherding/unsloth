@@ -7,6 +7,8 @@ use std::{collections::VecDeque, sync::Arc};
 pub(crate) struct QueuedFollowUp {
     command_id: String,
     input: RunInput,
+    /// Guidance belongs to this exact root and cannot become successor work.
+    root_owner: Option<String>,
     persisted: bool,
     applied: bool,
     /// Classification survives a terminal append that commits before reporting
@@ -20,10 +22,20 @@ impl QueuedFollowUp {
         Self {
             command_id,
             input,
+            root_owner: None,
             persisted: false,
             applied: false,
             replay_on_interrupt: None,
         }
+    }
+
+    pub(crate) fn with_root_owner(mut self, request: String) -> Self {
+        self.root_owner = Some(request);
+        self
+    }
+
+    pub(crate) fn is_root_owned(&self) -> bool {
+        self.root_owner.is_some()
     }
 
     pub(crate) fn command_id(&self) -> &str {
@@ -108,7 +120,11 @@ impl FollowUpQueue {
     ) -> Vec<RunInput> {
         let mut state = self.state.lock();
         let pending = state.pending.drain(..).collect::<Vec<_>>();
-        let inputs = pending.iter().map(|item| item.input.clone()).collect();
+        let inputs = pending
+            .iter()
+            .filter(|item| !item.is_root_owned())
+            .map(|item| item.input.clone())
+            .collect();
         state.late_cancelled.extend(pending);
         cancellation.cancel();
         self.ready.notify_waiters();
@@ -207,6 +223,20 @@ impl FollowUpQueue {
         state.late_cancelled.push_back(follow_up);
         self.ready.notify_waiters();
         true
+    }
+
+    pub(crate) fn cancel_root_guidance(&self, request: &str) {
+        let mut state = self.state.lock();
+        let mut index = 0;
+        while index < state.pending.len() {
+            if state.pending[index].root_owner.as_deref() == Some(request) {
+                let item = state.pending.remove(index).expect("known queue index");
+                state.late_cancelled.push_back(item);
+            } else {
+                index += 1;
+            }
+        }
+        self.ready.notify_waiters();
     }
 
     pub(crate) fn cancel_goal_guidance(&self, goal_id: &mimir_types::GoalId) {
@@ -353,6 +383,43 @@ fn follow_up_index(follow_ups: &VecDeque<QueuedFollowUp>, command_id: &str) -> O
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn root_owned_guidance_is_withdrawn_without_successor_or_interrupt_replay() {
+        for interrupt in [false, true] {
+            let queue = FollowUpQueue::default();
+            for id in ["owned", "ordinary"] {
+                let mut input = QueuedFollowUp::new(
+                    id.into(),
+                    RunInput::new(id)
+                        .with_prompt_command_id(id)
+                        .realtime_follow_up(),
+                );
+                if id == "owned" {
+                    input = input.with_root_owner("original-root".into());
+                }
+                queue.push(input);
+            }
+            if interrupt {
+                let taken = queue.interrupt_pending(&tokio_util::sync::CancellationToken::new());
+                assert_eq!(
+                    taken.iter().map(RunInput::visible_text).collect::<Vec<_>>(),
+                    ["ordinary"]
+                );
+            } else {
+                queue.cancel_root_guidance("original-root");
+                assert_eq!(queue.ids(), ["ordinary"]);
+            }
+            assert!(matches!(
+                queue.mark_persisted("owned"),
+                Some(QueuedFollowUpPersistence::CancelAfterPersist)
+            ));
+            assert!(
+                queue.claim_realtime().is_empty(),
+                "late persistence cannot make owned guidance runnable"
+            );
+        }
+    }
 
     #[test]
     fn interruption_never_takes_claimed_or_applied_steers() {

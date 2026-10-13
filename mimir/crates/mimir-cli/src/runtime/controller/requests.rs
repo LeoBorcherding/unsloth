@@ -39,7 +39,7 @@ impl SessionController {
     }
 
     // The caller holds lifecycle admission until the cancellation token is installed.
-    fn prompt_lease(self: &Arc<Self>, id: String) -> PromptLease {
+    pub(super) fn prompt_lease(self: &Arc<Self>, id: String) -> PromptLease {
         self.updates.begin_request(&id);
         let token = CancellationToken::new();
         *self
@@ -77,6 +77,70 @@ impl SessionController {
         self.prepare_submission(input, delivery, id)?
             .persist()
             .await
+    }
+
+    /// Goal edits are guidance for one exact live root, never fallback prompts.
+    pub(super) async fn submit_goal_edit_guidance(
+        self: &Arc<Self>,
+        root: &str,
+        record: &mimir_types::GoalRecord,
+    ) -> Result<(), SessionError> {
+        let submission = {
+            let locked = self.host.lock().await;
+            let Some(host) = locked.as_ref() else {
+                return Ok(());
+            };
+            let lifecycle = self
+                .lifecycle
+                .lock()
+                .expect("session lifecycle mutex poisoned");
+            let current = host.session().goal_record();
+            if lifecycle.retiring
+                || lifecycle.user_cancellation.is_pending()
+                || lifecycle.active_request.as_deref() != Some(root)
+                || host.session().active_stream_goal_id() != Some(&record.id)
+                || !current.as_ref().is_some_and(|goal| {
+                    goal.id == record.id
+                        && goal.revision == record.revision
+                        && goal.phase == mimir_types::GoalPhase::Active
+                })
+                || self
+                    .prompt_cancel
+                    .lock()
+                    .expect("prompt cancellation mutex poisoned")
+                    .is_cancelled()
+            {
+                return Ok(());
+            }
+            let goal = host
+                .session()
+                .goal_context()
+                .expect("active goal has context");
+            let id = format!("prompt-{}", mimir_memory::new_session_id());
+            let input = RunInput::new(format!(
+                "The user explicitly edited this Goal. Continue only with the new objective: {}",
+                record.objective
+            ))
+            .with_prompt_command_id(&id)
+            .realtime_follow_up()
+            .with_task_intent(mimir_types::TaskIntent::Goal { goal });
+            let completion = self.observe_request_completion(&id);
+            // Registration shares lifecycle admission with root settlement. Its
+            // queue owner survives the persistence await and is withdrawn at exit.
+            self.follow_ups.push(
+                QueuedFollowUp::new(id.clone(), input.clone()).with_root_owner(root.to_string()),
+            );
+            InputSubmission {
+                actor: self.clone(),
+                id,
+                input,
+                delivery: InputDelivery::Realtime,
+                completion,
+                pending: true,
+                lease: None,
+            }
+        };
+        submission.persist().await.map(|_| ())
     }
 
     /// Register an input before yielding to persistence. Frontends use this at
@@ -231,7 +295,8 @@ impl SessionController {
             // A hard cancellation can end observation after journal insertion
             // but before SteeringApplied is consumed. The durable Started receipt
             // is authoritative too; never replay guidance already inserted.
-            let return_unapplied = if user_interrupted && !input.applied() {
+            let return_unapplied = if user_interrupted && !input.applied() && !input.is_root_owned()
+            {
                 if let Some(replay) = input.replay_on_interrupt() {
                     replay
                 } else {
@@ -530,6 +595,11 @@ impl SessionController {
             ),
             Err(error) => ("error", Some(error.to_string())),
         };
+        // Settled guidance changes queue admission and durable request state
+        // without ending its root. Earlier native observations may already have
+        // been read. Root completion holds lifecycle admission, so publish this
+        // session-wide wakeup directly rather than reacquiring that lock.
+        let _ = self.updates.send((None, SessionUpdate::State));
         self.updates.completed(Completion {
             request_id: id.to_string(),
             stop_reason: reason.to_string(),
@@ -645,24 +715,30 @@ impl PromptLease {
             if cancelled {
                 subagents.stop_all();
             }
+            self.actor.follow_ups.cancel_root_guidance(&self.id);
             self.token.cancel();
             cancelled
         };
         // This also runs after provider errors, early admission failures and
         // cancellation. Withdraw before waiting, so goal children enter the drain.
         let settlement = self.actor.settle_goal_children().await;
+        // Persisted, unclaimed guidance has no late-persistence callback left.
+        // Settle its receipts here, without relying on a later projection flush.
+        let cancellations = self.actor.flush_cancelled_requests().await;
 
-        let outcome = match self.actor.subagents().wait_for_stopped().await {
+        let mut outcome = match self.actor.subagents().wait_for_stopped().await {
             Ok(()) => outcome,
             Err(error) => Err(PromptError::Failed(error)),
         };
-        let outcome = match settlement {
-            Ok(()) => outcome,
-            Err(error) => Err(PromptError::Failed(match outcome {
-                Ok(_) => error,
-                Err(prior) => format!("{prior}; {error}"),
-            })),
-        };
+        for result in [settlement, cancellations] {
+            outcome = match result {
+                Ok(()) => outcome,
+                Err(error) => Err(PromptError::Failed(match outcome {
+                    Ok(_) => error,
+                    Err(prior) => format!("{prior}; {error}"),
+                })),
+            };
+        }
         match outcome {
             Ok(_) if cancelled => Ok(PromptOutcome::new(mimir_types::StopReason::Cancelled)),
             other => other,
@@ -744,6 +820,7 @@ impl Drop for PromptLease {
                 .lock()
                 .expect("session stream control mutex poisoned")
                 .take();
+            self.actor.follow_ups.cancel_root_guidance(&self.id);
             lifecycle.finish_prompt();
             self.actor.updates.end_request();
         }
@@ -1122,6 +1199,7 @@ mod tests {
                 },
                 Some(RunInput::new("expired goal")),
                 Some(std::time::Duration::from_millis(10)),
+                None,
             )
             .unwrap()
         else {
@@ -1246,6 +1324,379 @@ mod tests {
         assert!(requests.try_recv().is_err());
         controller.shutdown().await.unwrap();
         runtime.shutdown().await.unwrap();
+    }
+
+    async fn persist_root_owned_guidance(
+        controller: &Arc<SessionController>,
+        root: &str,
+    ) -> InputReceipt {
+        let id = "root-owned-guidance".to_string();
+        let input = RunInput::new("edited objective")
+            .with_prompt_command_id(&id)
+            .realtime_follow_up();
+        let completion = controller.observe_request_completion(&id);
+        controller
+            .follow_ups
+            .push(QueuedFollowUp::new(id.clone(), input.clone()).with_root_owner(root.to_string()));
+        InputSubmission {
+            actor: controller.clone(),
+            id,
+            input,
+            delivery: InputDelivery::Realtime,
+            completion,
+            lease: None,
+            pending: true,
+        }
+        .persist()
+        .await
+        .unwrap()
+    }
+
+    async fn assert_cancelled_root_guidance(
+        controller: &SessionController,
+        receipt: &mut InputReceipt,
+        events: &mut Completions,
+    ) {
+        // Neither a projection (which itself flushes) nor another command may
+        // supply the missing cancellation settlement.
+        let outcome = tokio::time::timeout(
+            std::time::Duration::from_secs(2),
+            receipt.completion.outcome(),
+        )
+        .await
+        .expect("root drain must settle persisted unclaimed guidance")
+        .unwrap()
+        .unwrap();
+        assert_eq!(outcome.stop_reason, mimir_types::StopReason::Cancelled);
+        let notification = events.try_recv().unwrap();
+        assert_eq!(notification.request_id, receipt.id);
+        assert_eq!(notification.stop_reason, "cancelled");
+        assert!(events.try_recv().is_err(), "one terminal notification");
+        let target = controller
+            .memory
+            .active_leaf_target(&controller.session_id)
+            .await
+            .unwrap();
+        let projection = controller.projection_at(target).await.unwrap();
+        assert_eq!(
+            projection
+                .prompt_commands
+                .iter()
+                .rev()
+                .find(|entry| entry.command_id == receipt.id)
+                .unwrap()
+                .status,
+            PromptCommandStatus::Cancelled
+        );
+        assert!(controller.follow_ups.ids().is_empty());
+    }
+
+    #[tokio::test]
+    async fn root_drain_settles_persisted_unclaimed_guidance_without_another_command() {
+        for stop in ["normal", "cancelled", "error"] {
+            let temp = tempfile::tempdir().unwrap();
+            let (controller, runtime) = child_drain_controller(temp.path());
+            let lease = controller.acquire_prompt().unwrap();
+            let mut events = Completions::new(&controller);
+            let mut receipt = persist_root_owned_guidance(&controller, lease.id()).await;
+            assert!(futures::poll!(Box::pin(receipt.completion.outcome())).is_pending());
+            assert_eq!(controller.follow_ups.ids(), vec![receipt.id.clone()]);
+            let outcome = if stop == "error" {
+                Err(PromptError::Failed("original provider failure".into()))
+            } else {
+                Ok(PromptOutcome::new(mimir_types::StopReason::EndTurn))
+            };
+            if stop == "cancelled" {
+                lease.cancellation_token().cancel();
+            }
+            let outcome = lease.drain_outcome(outcome).await;
+            match stop {
+                "error" => assert!(
+                    outcome
+                        .unwrap_err()
+                        .to_string()
+                        .contains("original provider failure")
+                ),
+                "cancelled" => assert_eq!(
+                    outcome.unwrap().stop_reason,
+                    mimir_types::StopReason::Cancelled
+                ),
+                _ => assert_eq!(
+                    outcome.unwrap().stop_reason,
+                    mimir_types::StopReason::EndTurn
+                ),
+            }
+            assert_cancelled_root_guidance(&controller, &mut receipt, &mut events).await;
+            drop(lease);
+            controller.shutdown().await.unwrap();
+            runtime.shutdown().await.unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn root_drain_retains_failed_guidance_settlement_and_prior_error_for_recovery() {
+        let temp = tempfile::tempdir().unwrap();
+        let (controller, runtime) = child_drain_controller(temp.path());
+        let lease = controller.acquire_prompt().unwrap();
+        let mut events = Completions::new(&controller);
+        let mut receipt = persist_root_owned_guidance(&controller, lease.id()).await;
+        let sessions = temp.path().join("sessions");
+        let saved = temp.path().join("saved-sessions");
+        std::fs::rename(&sessions, &saved).unwrap();
+        std::fs::write(&sessions, "not a directory").unwrap();
+        lease.cancellation_token().cancel();
+        let outcome = lease
+            .drain_outcome(Err(PromptError::Failed("original provider failure".into())))
+            .await;
+        let error = outcome.unwrap_err().to_string();
+        assert!(error.contains("original provider failure"));
+        assert!(error.contains("failed to persist cancelled requests"));
+        assert!(futures::poll!(Box::pin(receipt.completion.outcome())).is_pending());
+        assert!(
+            events.try_recv().is_err(),
+            "no terminal before durable cancellation"
+        );
+        assert_eq!(controller.follow_ups.cancelled_ready().len(), 1);
+        std::fs::remove_file(&sessions).unwrap();
+        std::fs::rename(saved, &sessions).unwrap();
+        controller.flush_cancelled_requests().await.unwrap();
+        assert_cancelled_root_guidance(&controller, &mut receipt, &mut events).await;
+        drop(lease);
+        controller.shutdown().await.unwrap();
+        runtime.shutdown().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn root_driver_settles_persisted_unclaimed_guidance_before_completion() {
+        tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            let temp = tempfile::tempdir().unwrap();
+            let (controller, runtime) = child_drain_controller(temp.path());
+            let (entered, mut requests) = tokio::sync::mpsc::unbounded_channel();
+            let agent = mimir_agent::Agent::builder()
+                .provider(GatedAnswerProvider {
+                    entered,
+                    release: Arc::new(tokio::sync::Semaphore::new(0)),
+                    drained: CancellationToken::new(),
+                })
+                .session_id(&controller.session_id)
+                .shared_memory(Arc::new(controller.memory.clone()))
+                .build()
+                .unwrap();
+            controller.attach_test_agent(Arc::new(agent));
+            let lease = controller.acquire_prompt().unwrap();
+            let root = lease.id().to_string();
+            let cancel = lease.cancellation_token();
+            let run = lease.spawn(RunInput::new("original"), None, None);
+            requests.recv().await.unwrap();
+            let mut events = Completions::new(&controller);
+            let mut receipt = persist_root_owned_guidance(&controller, &root).await;
+            assert!(futures::poll!(Box::pin(receipt.completion.outcome())).is_pending());
+            cancel.cancel();
+            let completion = run.await.unwrap();
+            assert_eq!(
+                completion.outcome.as_ref().unwrap().stop_reason,
+                mimir_types::StopReason::Cancelled
+            );
+            assert_cancelled_root_guidance(&controller, &mut receipt, &mut events).await;
+            drop(completion);
+            controller.shutdown().await.unwrap();
+            runtime.shutdown().await.unwrap();
+        })
+        .await
+        .unwrap();
+    }
+
+    async fn state_before_guidance_completion(
+        view: &mut Box<dyn mimir_plugin::session_control::SessionView>,
+        guidance: &str,
+    ) -> mimir_plugin::session_control::ViewState {
+        use mimir_plugin::session_control as api;
+
+        tokio::time::timeout(std::time::Duration::from_secs(2), async {
+            let mut latest = None;
+            loop {
+                match view.next().await.unwrap().item {
+                    api::ViewItem::State(state) => latest = Some(state),
+                    api::ViewItem::Completed(done) if done.request_id == guidance => {
+                        return latest.expect("settled guidance must publish fresh controls before its terminal notification");
+                    }
+                    _ => {}
+                }
+            }
+        })
+        .await
+        .unwrap()
+    }
+
+    async fn pending_goal_controller(
+        temp: &std::path::Path,
+    ) -> (Arc<SessionController>, crate::runtime::RuntimeHost, String) {
+        let (controller, runtime) = child_drain_controller(temp);
+        let (entered, mut requests) = tokio::sync::mpsc::unbounded_channel();
+        controller.attach_test_agent(Arc::new(
+            mimir_agent::Agent::builder()
+                .provider(GatedAnswerProvider {
+                    entered,
+                    release: Arc::new(tokio::sync::Semaphore::new(0)),
+                    drained: CancellationToken::new(),
+                })
+                .session_id(&controller.session_id)
+                .shared_memory(Arc::new(controller.memory.clone()))
+                .build()
+                .unwrap(),
+        ));
+        let started = controller
+            .execute_goal(
+                crate::commands::GoalCommand::Start {
+                    objective: "original objective".into(),
+                    duration: None,
+                },
+                Some(RunInput::new("original objective")),
+                None,
+            )
+            .await
+            .unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(5), requests.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        (controller, runtime, started.request_id.unwrap())
+    }
+
+    #[tokio::test]
+    async fn existing_view_refreshes_goal_controls_after_edit_guidance_consumption() {
+        use mimir_plugin::session_control as api;
+
+        let temp = tempfile::tempdir().unwrap();
+        let (controller, runtime, root) = pending_goal_controller(temp.path()).await;
+        let mut completion = controller.observe_request_completion(&root);
+        let before = controller.view_state().await.unwrap();
+        controller
+            .execute_goal(
+                crate::commands::GoalCommand::Edit {
+                    objective: "edited objective".into(),
+                },
+                None,
+                Some(&before.goal_controls.revision),
+            )
+            .await
+            .unwrap();
+        let guidance = controller.follow_ups.ids().pop().unwrap();
+        let mut view = controller.open_view(api::ViewDetail::Lifecycle).unwrap();
+        let api::ViewItem::Start(start) = view.next().await.unwrap().item else {
+            panic!("existing view starts with queued edit guidance");
+        };
+        let queued = start.state;
+        assert_eq!(queued.active_request.as_deref(), Some(root.as_str()));
+        assert_eq!(queued.goal.as_ref().unwrap().objective, "edited objective");
+        assert!(
+            queued
+                .requests
+                .iter()
+                .any(|request| request.id == guidance
+                    && request.status == api::RequestStatus::Queued)
+        );
+        // Reproduce the observation/host-consumer race: the preceding model
+        // boundary's state has already been read before SteeringApplied settles.
+        controller.publish_update(SessionUpdate::State);
+        assert!(matches!(
+            view.next().await.unwrap().item,
+            api::ViewItem::State(_)
+        ));
+        assert_eq!(controller.follow_ups.claim_realtime().len(), 1);
+        controller.settle_steering(&guidance).await.unwrap();
+        let fresh = controller.view_state().await.unwrap();
+        assert_ne!(fresh.goal_controls.revision, queued.goal_controls.revision);
+        assert_eq!(fresh.active_request, queued.active_request);
+        assert_eq!(
+            fresh.goal.as_ref().unwrap().id,
+            queued.goal.as_ref().unwrap().id
+        );
+        let state = state_before_guidance_completion(&mut view, &guidance).await;
+        assert_eq!(state.goal_controls.revision, fresh.goal_controls.revision);
+        assert_eq!(state.active_request.as_deref(), Some(root.as_str()));
+        for action in [api::GoalAction::Start, api::GoalAction::Resume] {
+            let admission = state
+                .goal_controls
+                .actions
+                .iter()
+                .find(|item| item.action == action)
+                .unwrap();
+            assert!(
+                !admission.admitted,
+                "consumption must not relax busy admission"
+            );
+            assert_eq!(
+                admission.reason.as_deref(),
+                Some("A request is active or stopping; wait for awaited cleanup")
+            );
+        }
+        assert!(state.requests.iter().any(
+            |request| request.id == guidance && request.status == api::RequestStatus::Completed
+        ));
+        assert!(
+            matches!(controller.execute_goal(crate::commands::GoalCommand::Pause, None, Some(&queued.goal_controls.revision)).await, Err(super::super::goals::GoalCommandError::Invalid(message)) if message.contains("stale"))
+        );
+        controller
+            .execute_goal(
+                crate::commands::GoalCommand::Pause,
+                None,
+                Some(&fresh.goal_controls.revision),
+            )
+            .await
+            .unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(5), completion.outcome())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        controller.shutdown().await.unwrap();
+        runtime.shutdown().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn existing_view_refreshes_consumed_guidance_on_each_terminal_outcome() {
+        use mimir_plugin::session_control as api;
+
+        for expected in [
+            api::RequestStatus::Completed,
+            api::RequestStatus::Cancelled,
+            api::RequestStatus::Failed,
+        ] {
+            let temp = tempfile::tempdir().unwrap();
+            let (controller, runtime, root) = pending_goal_controller(temp.path()).await;
+            let receipt = persist_root_owned_guidance(&controller, &root).await;
+            let mut view = controller.open_view(api::ViewDetail::Lifecycle).unwrap();
+            let api::ViewItem::Start(start) = view.next().await.unwrap().item else {
+                panic!("view starts with queued guidance");
+            };
+            let queued = start.state.goal_controls.revision;
+            assert_eq!(controller.follow_ups.claim_realtime().len(), 1);
+            let outcome = match expected {
+                api::RequestStatus::Completed => {
+                    controller.follow_ups.mark_applied(&receipt.id).unwrap();
+                    Ok(PromptOutcome::new(mimir_types::StopReason::EndTurn))
+                }
+                api::RequestStatus::Cancelled => {
+                    Ok(PromptOutcome::new(mimir_types::StopReason::Cancelled))
+                }
+                _ => Err(PromptError::Failed("guidance delivery failed".into())),
+            };
+            controller.settle_claimed_steering(&outcome).await.unwrap();
+            let fresh = controller.view_state().await.unwrap();
+            assert_ne!(queued, fresh.goal_controls.revision);
+            let state = state_before_guidance_completion(&mut view, &receipt.id).await;
+            assert_eq!(state.goal_controls.revision, fresh.goal_controls.revision);
+            assert_eq!(state.active_request.as_deref(), Some(root.as_str()));
+            assert!(
+                state
+                    .requests
+                    .iter()
+                    .any(|request| request.id == receipt.id && request.status == expected)
+            );
+            controller.shutdown().await.unwrap();
+            runtime.shutdown().await.unwrap();
+        }
     }
 
     #[tokio::test]

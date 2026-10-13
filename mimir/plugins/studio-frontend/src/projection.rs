@@ -44,6 +44,52 @@ fn row(id: &str, kind: &str, text: &str, entry: Option<&str>, request: Option<&s
     json!({"id":id,"entry_id":entry,"request_id":request,"kind":kind,"text":text,"clipped":clipped})
 }
 
+// JSON escaping can expand each byte sixfold. This aggregate text budget plus
+// bounded checklist cardinality leaves room for native state and view envelopes.
+const MAX_GOAL_TEXT: usize = 64 * 1024;
+const MAX_GOAL_REQUIREMENTS: usize = 128;
+
+fn goal_text(value: &mut Value, remaining: &mut usize, clipped: &mut bool) {
+    if let Some(text) = value.as_str() {
+        let (shown, omitted) = prefix(text, MAX_TEXT.min(*remaining));
+        *remaining -= shown.len();
+        *clipped |= omitted;
+        if omitted {
+            *value = Value::String(shown.to_string());
+        }
+    }
+}
+
+fn goal(goal: &api::GoalInfo) -> Value {
+    let mut value = serde_json::to_value(goal).expect("native goal serializes");
+    let mut remaining = MAX_GOAL_TEXT;
+    let mut clipped = false;
+    for field in ["objective", "reason", "review_gap"] {
+        goal_text(&mut value[field], &mut remaining, &mut clipped);
+    }
+    if let Some(completion) = value["completion"].as_object_mut() {
+        let checklist = completion["checklist"]
+            .as_array_mut()
+            .expect("native checklist");
+        let omitted = checklist.len().saturating_sub(MAX_GOAL_REQUIREMENTS);
+        checklist.truncate(MAX_GOAL_REQUIREMENTS);
+        clipped |= omitted > 0;
+        for entry in checklist {
+            for field in ["requirement", "evidence"] {
+                goal_text(&mut entry[field], &mut remaining, &mut clipped);
+            }
+        }
+        goal_text(&mut completion["limitations"], &mut remaining, &mut clipped);
+        if omitted > 0 {
+            completion.insert("omitted_checklist_entries".into(), json!(omitted));
+        }
+    }
+    if clipped {
+        value["display_clipped"] = json!(true);
+    }
+    value
+}
+
 pub fn state(state: &api::ViewState) -> Value {
     json!({
         "info": state.info,
@@ -54,9 +100,8 @@ pub fn state(state: &api::ViewState) -> Value {
             "id": request.id, "status": request.status, "submission_key":request.submission_key
         })).collect::<Vec<_>>(),
         "plan": state.plan.as_ref().map(|plan| json!({"id": plan.id, "status": plan.status})),
-        "goal": state.goal.as_ref().map(|goal| json!({
-            "id": goal.id, "phase": goal.phase, "cause": goal.cause, "work_turns": goal.work_turns
-        })),
+        "goal": state.goal.as_ref().map(goal),
+        "goal_controls": state.goal_controls,
         "pending_user_request": state.user_request.is_some(),
         "user_request": state.user_request,
     })

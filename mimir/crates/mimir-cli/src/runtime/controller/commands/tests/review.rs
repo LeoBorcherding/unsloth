@@ -141,6 +141,7 @@ fn prepare_goal_agent(controller: &SessionController, resume: bool) -> Arc<tokio
                     },
                     Some(RunInput::new("finish safely")),
                     None,
+                    None,
                 )
                 .unwrap()
             else {
@@ -148,9 +149,10 @@ fn prepare_goal_agent(controller: &SessionController, resume: bool) -> Arc<tokio
             };
             host.session.commit_goal(goal);
             host.session
-                .lower_goal(crate::commands::GoalCommand::Pause, None, None)
+                .lower_goal(crate::commands::GoalCommand::Pause, None, None, None)
                 .unwrap();
         }
+        controller.publish_presentation(&host);
     }
     started
 }
@@ -239,27 +241,40 @@ async fn plugin_goal_control_matches_the_goal_command() {
         })
     };
     assert!(matches!(
-        session.change_goal(start("ship it", None)).await,
-        Err(api::SessionError::Invalid(message)) if message.contains("connect a model")
+        session.change_goal(session.state().await.unwrap().goal_controls.revision, start("ship it", None)).await,
+        Err(api::SessionError::Invalid(message)) if message.to_lowercase().contains("connect a model")
     ));
     let started = prepare_goal_agent(&controller, false);
     assert!(matches!(
-        session.change_goal(start("  ", None)).await,
+        session
+            .change_goal(
+                session.state().await.unwrap().goal_controls.revision,
+                start("  ", None)
+            )
+            .await,
         Err(api::SessionError::Invalid(_))
     ));
     for too_short in [0, 60, 1_799] {
         assert!(matches!(
-            session.change_goal(start("ship it", Some(too_short))).await,
+            session.change_goal(session.state().await.unwrap().goal_controls.revision, start("ship it", Some(too_short))).await,
             Err(api::SessionError::Invalid(message)) if message.contains("at least 30 minutes")
         ));
     }
     assert!(matches!(
-        session.change_goal(api::GoalChange::Pause).await,
+        session
+            .change_goal(
+                session.state().await.unwrap().goal_controls.revision,
+                api::GoalChange::Pause
+            )
+            .await,
         Err(api::SessionError::Invalid(_))
     ));
 
     let id = session
-        .change_goal(start("old objective", Some(1_800)))
+        .change_goal(
+            session.state().await.unwrap().goal_controls.revision,
+            start("old objective", Some(1_800)),
+        )
         .await
         .unwrap()
         .expect("starting a goal admits a request");
@@ -268,18 +283,32 @@ async fn plugin_goal_control_matches_the_goal_command() {
         .await
         .unwrap();
     assert!(matches!(
-        session.change_goal(start("another", None)).await,
+        session
+            .change_goal(
+                session.state().await.unwrap().goal_controls.revision,
+                start("another", None)
+            )
+            .await,
         Err(api::SessionError::Busy(_))
     ));
     assert_eq!(
         session
-            .change_goal(api::GoalChange::Edit("new objective".into()))
+            .change_goal(
+                session.state().await.unwrap().goal_controls.revision,
+                api::GoalChange::Edit("new objective".into())
+            )
             .await
             .unwrap(),
         None
     );
     assert_eq!(
-        session.change_goal(api::GoalChange::Pause).await.unwrap(),
+        session
+            .change_goal(
+                session.state().await.unwrap().goal_controls.revision,
+                api::GoalChange::Pause
+            )
+            .await
+            .unwrap(),
         None
     );
     tokio::time::timeout(Duration::from_secs(3), completion.outcome())
@@ -294,4 +323,293 @@ async fn plugin_goal_control_matches_the_goal_command() {
     assert_eq!(goal.cause, api::GoalCause::UserPaused);
     assert!(goal.completion.is_none());
     controller.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn delayed_goal_edit_never_starts_or_steers_successor_work() {
+    for stop in ["cancel", "pause", "clear"] {
+        for successor in [false, true] {
+            tokio::time::timeout(
+                Duration::from_secs(5),
+                delayed_edit_after_stop(stop, successor),
+            )
+            .await
+            .unwrap();
+        }
+    }
+}
+
+async fn delayed_edit_after_stop(stop: &str, successor: bool) {
+    let (_temp, controller) = controller(crate::runtime::SessionFrontend::Headless);
+    let started = prepare_goal_agent(&controller, false);
+    let session =
+        crate::runtime::controller::plugin::SessionAccess::Ambient(Arc::downgrade(&controller));
+    let root_id = session
+        .change_goal(
+            session.state().await.unwrap().goal_controls.revision,
+            api::GoalChange::Start(api::GoalStart {
+                objective: "original".into(),
+                duration_seconds: None,
+            }),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    started.notified().await;
+    let mut completion = controller.observe_request_completion(&root_id);
+    let entered = CancellationToken::new();
+    let release = CancellationToken::new();
+    *controller.goal_edit_steering_barrier.lock().unwrap() =
+        Some((entered.clone(), release.clone()));
+    let revision = session.state().await.unwrap().goal_controls.revision;
+    let edit = tokio::spawn({
+        let owner = controller.clone();
+        async move {
+            crate::runtime::controller::plugin::SessionAccess::Ambient(Arc::downgrade(&owner))
+                .change_goal(revision, api::GoalChange::Edit("new objective".into()))
+                .await
+        }
+    });
+    entered.cancelled().await;
+    // Native mutation/persistence finished, but steering has not been registered.
+    assert_eq!(
+        session.state().await.unwrap().goal.unwrap().objective,
+        "new objective"
+    );
+    match stop {
+        "cancel" => assert!(controller.cancel_request(&root_id).await.unwrap()),
+        "pause" | "clear" => {
+            session
+                .change_goal(
+                    session.state().await.unwrap().goal_controls.revision,
+                    if stop == "pause" {
+                        api::GoalChange::Pause
+                    } else {
+                        api::GoalChange::Clear
+                    },
+                )
+                .await
+                .unwrap();
+        }
+        _ => unreachable!(),
+    }
+    assert_eq!(
+        completion.outcome().await.unwrap().unwrap().stop_reason,
+        mimir_types::StopReason::Cancelled
+    );
+    assert!(!controller.is_busy(), "original root is fully settled");
+    let next = successor.then(|| controller.acquire_prompt().unwrap());
+    release.cancel();
+    assert_eq!(edit.await.unwrap().unwrap(), None);
+    assert!(
+        controller.follow_ups.ids().is_empty(),
+        "{stop}: old edit must not steer successor"
+    );
+    assert_eq!(
+        controller.is_busy(),
+        successor,
+        "{stop}: old edit must not start a new root"
+    );
+    assert!(
+        !controller
+            .projection()
+            .await
+            .unwrap()
+            .prompt_commands
+            .iter()
+            .any(|command| command
+                .text
+                .contains("The user explicitly edited this Goal")),
+        "omitted guidance has no durable prompt acceptance"
+    );
+    drop(next);
+    controller.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "One contract flow exercises stale goal, activity ABA, and reopened owner identities"
+)]
+async fn plugin_goal_controls_reject_stale_goal_activity_and_owner_identities() {
+    let (_temp, controller) = controller(crate::runtime::SessionFrontend::Headless);
+    let started = prepare_goal_agent(&controller, false);
+    let session =
+        crate::runtime::controller::plugin::SessionAccess::Ambient(Arc::downgrade(&controller));
+    let idle = session.state().await.unwrap().goal_controls;
+    let id = session
+        .change_goal(
+            idle.revision.clone(),
+            api::GoalChange::Start(api::GoalStart {
+                objective: "deliver".into(),
+                duration_seconds: None,
+            }),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(3), started.notified())
+        .await
+        .unwrap();
+    let mut completion = controller.observe_request_completion(&id);
+    assert!(
+        matches!(session.change_goal(idle.revision, api::GoalChange::Clear).await, Err(api::SessionError::Invalid(message)) if message.contains("stale"))
+    );
+    let running = session.state().await.unwrap();
+    assert!(
+        running
+            .goal_controls
+            .actions
+            .iter()
+            .filter(|entry| matches!(
+                entry.action,
+                api::GoalAction::Edit | api::GoalAction::Pause | api::GoalAction::Clear
+            ))
+            .all(|entry| entry.admitted && entry.reason.is_none())
+    );
+    assert!(
+        !running
+            .goal_controls
+            .actions
+            .iter()
+            .find(|entry| entry.action == api::GoalAction::Start)
+            .unwrap()
+            .admitted
+    );
+    session
+        .change_goal(
+            running.goal_controls.revision.clone(),
+            api::GoalChange::Edit("edited".into()),
+        )
+        .await
+        .unwrap();
+    assert!(
+        matches!(session.change_goal(running.goal_controls.revision, api::GoalChange::Pause).await, Err(api::SessionError::Invalid(message)) if message.contains("stale"))
+    );
+    let edited = session.state().await.unwrap();
+    {
+        let host = controller.host_for_test_async().await;
+        let context = host.session.goal_context().unwrap();
+        let record = context.controller.snapshot().unwrap();
+        context
+            .controller
+            .request_more_work(record.revision, "exercise entry point".into())
+            .unwrap();
+    }
+    controller.persist_goal_changes().await.unwrap();
+    assert!(
+        matches!(session.change_goal(edited.goal_controls.revision, api::GoalChange::Clear).await, Err(api::SessionError::Invalid(message)) if message.contains("stale"))
+    );
+    let gap = session.state().await.unwrap();
+    assert_eq!(
+        gap.goal.as_ref().unwrap().review_gap.as_deref(),
+        Some("exercise entry point")
+    );
+    assert!(gap.goal.as_ref().unwrap().completion.is_none());
+    session
+        .change_goal(gap.goal_controls.revision, api::GoalChange::Pause)
+        .await
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(3), completion.outcome())
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    let paused = session.state().await.unwrap();
+    let active = controller.acquire_prompt().unwrap();
+    let busy = session.state().await.unwrap();
+    assert_ne!(paused.goal_controls.revision, busy.goal_controls.revision);
+    assert!(
+        matches!(session.change_goal(paused.goal_controls.revision.clone(), api::GoalChange::Edit("wrong".into())).await, Err(api::SessionError::Invalid(message)) if message.contains("stale"))
+    );
+    drop(active);
+    let settled = session.state().await.unwrap();
+    assert_ne!(
+        paused.goal_controls.revision, settled.goal_controls.revision,
+        "idle -> busy -> idle cannot reuse controls"
+    );
+    assert!(
+        matches!(session.change_goal(paused.goal_controls.revision, api::GoalChange::Resume(None)).await, Err(api::SessionError::Invalid(message)) if message.contains("stale"))
+    );
+    // A replacement native owner cannot accept the previous owner's identity.
+    let old = settled.goal_controls.revision;
+    controller.shutdown().await.unwrap();
+    let (_other_temp, successor) = super::controller(crate::runtime::SessionFrontend::Headless);
+    let other =
+        crate::runtime::controller::plugin::SessionAccess::Ambient(Arc::downgrade(&successor));
+    assert_ne!(old, other.state().await.unwrap().goal_controls.revision);
+    assert!(
+        matches!(other.change_goal(old, api::GoalChange::Clear).await, Err(api::SessionError::Invalid(message)) if message.contains("stale"))
+    );
+    successor.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn native_goal_admission_matrix_preserves_busy_and_model_guards() {
+    use mimir_types::{GoalCause, GoalId, GoalPhase, GoalRecord};
+
+    let (_temp, owner) = controller(crate::runtime::SessionFrontend::Headless);
+    for (phase, expected) in [
+        (None, [true, false, false, false, false]),
+        (Some(GoalPhase::Active), [false, true, true, false, true]),
+        (Some(GoalPhase::Paused), [false, true, false, true, true]),
+        (Some(GoalPhase::Blocked), [false, true, false, true, true]),
+        (Some(GoalPhase::Complete), [true, false, false, false, true]),
+        (Some(GoalPhase::Cleared), [true, false, false, false, false]),
+    ] {
+        let record = phase.map(|phase| GoalRecord {
+            id: GoalId::new("goal-matrix"),
+            revision: 1,
+            objective: "deliver".into(),
+            phase,
+            cause: GoalCause::Started,
+            reason: None,
+            review_gap: None,
+            work_rounds_started: 1,
+            completion: None,
+            requested_duration: None,
+            started_at: "2026-10-13T05:00:00Z".into(),
+        });
+        for connected in [false, true] {
+            for busy in [false, true] {
+                for related in [false, true] {
+                    let lease = busy.then(|| owner.acquire_prompt().unwrap());
+                    let lifecycle = owner.lifecycle.lock().unwrap();
+                    let controls = owner.goal_controls(
+                        record.as_ref(),
+                        &lifecycle,
+                        connected,
+                        record.as_ref().filter(|_| related).map(|record| &record.id),
+                    );
+                    for (index, action) in controls.actions.iter().enumerate() {
+                        let starts = matches!(
+                            action.action,
+                            api::GoalAction::Start | api::GoalAction::Resume
+                        );
+                        assert_eq!(
+                            action.admitted,
+                            expected[index] && (!starts || (connected && !busy)),
+                            "{phase:?} {:?}, model={connected} busy={busy} related={related}",
+                            action.action
+                        );
+                        assert_eq!(action.reason.is_none(), action.admitted);
+                    }
+                    drop(lifecycle);
+                    drop(lease);
+                }
+            }
+        }
+    }
+    let before = owner.view_state().await.unwrap().goal_controls.revision;
+    let application = owner.begin_extension_application().unwrap();
+    assert_ne!(
+        before,
+        owner.view_state().await.unwrap().goal_controls.revision
+    );
+    drop(application);
+    assert_ne!(
+        before,
+        owner.view_state().await.unwrap().goal_controls.revision
+    );
+    owner.shutdown().await.unwrap();
 }
