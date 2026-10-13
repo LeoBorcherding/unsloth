@@ -19,6 +19,7 @@ pub(crate) fn lower(
     command: GoalCommand,
     start_input: Option<RunInput>,
     outer_timeout: Option<Duration>,
+    expected_revision: Option<u64>,
 ) -> Result<GoalAction, &'static str> {
     match command {
         GoalCommand::Start { duration, .. } => runtime
@@ -30,10 +31,14 @@ pub(crate) fn lower(
             .map(GoalAction::Start),
         GoalCommand::Show => Ok(GoalAction::Show(runtime.record())),
         GoalCommand::Resume { duration } => runtime
-            .resume(duration, outer_timeout)
+            .resume(duration, outer_timeout, expected_revision)
             .map(GoalAction::Resume),
-        GoalCommand::Edit { objective } => runtime.edit(objective).map(GoalAction::Changed),
-        GoalCommand::Pause => runtime.pause().map(GoalAction::Changed),
-        GoalCommand::Clear => runtime.clear_record().map(GoalAction::Cleared),
+        GoalCommand::Edit { objective } => runtime
+            .edit(objective, expected_revision)
+            .map(GoalAction::Changed),
+        GoalCommand::Pause => runtime.pause(expected_revision).map(GoalAction::Changed),
+        GoalCommand::Clear => runtime
+            .clear_record(expected_revision)
+            .map(GoalAction::Cleared),
     }
 }

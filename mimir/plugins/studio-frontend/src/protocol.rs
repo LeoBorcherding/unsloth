@@ -157,6 +157,11 @@ pub enum Command {
         conversation_id: String,
         request_id: String,
     },
+    ChangeGoal {
+        conversation_id: String,
+        revision: String,
+        change: mimir_plugin_sdk::raw::session_control::GoalChange,
+    },
     Answer {
         conversation_id: String,
         subscription: String,
@@ -317,6 +322,15 @@ struct Prompt {
 struct Cancel {
     conversation_id: String,
     request_id: String,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ChangeGoal {
+    conversation_id: String,
+    revision: String,
+    action: mimir_plugin_sdk::raw::session_control::GoalAction,
+    objective: Option<String>,
+    duration_seconds: Option<u64>,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -539,6 +553,44 @@ impl Request {
                         "mcp_inventory" => Command::McpInventory(params.conversation_id),
                         "commands" => Command::Commands(params.conversation_id),
                         _ => Command::Close(params.conversation_id),
+                    }
+                }
+                "change_goal" => {
+                    use mimir_plugin_sdk::raw::session_control::{
+                        GoalAction, GoalChange, GoalStart,
+                    };
+                    let params: ChangeGoal = decode(self.params)?;
+                    bounded(&params.conversation_id, MAX_ID)?;
+                    bounded(&params.revision, MAX_ID)?;
+                    if let Some(objective) = &params.objective {
+                        bounded(objective, 64 * 1024)?;
+                        if objective.trim().is_empty() {
+                            return Err(Error::invalid());
+                        }
+                    }
+                    if params
+                        .duration_seconds
+                        .is_some_and(|seconds| !(1800..=9_007_199_254_740_991).contains(&seconds))
+                    {
+                        return Err(Error::invalid());
+                    }
+                    let change = match (params.action, params.objective, params.duration_seconds) {
+                        (GoalAction::Start, Some(objective), duration_seconds) => {
+                            GoalChange::Start(GoalStart {
+                                objective,
+                                duration_seconds,
+                            })
+                        }
+                        (GoalAction::Edit, Some(objective), None) => GoalChange::Edit(objective),
+                        (GoalAction::Pause, None, None) => GoalChange::Pause,
+                        (GoalAction::Resume, None, duration) => GoalChange::Resume(duration),
+                        (GoalAction::Clear, None, None) => GoalChange::Clear,
+                        _ => return Err(Error::invalid()),
+                    };
+                    Command::ChangeGoal {
+                        conversation_id: params.conversation_id,
+                        revision: params.revision,
+                        change,
                     }
                 }
                 "configure" => {
@@ -1009,6 +1061,68 @@ mod tests {
     }
 
     #[test]
+    fn goal_controls_require_exact_revision_and_action_inputs() {
+        use mimir_plugin_sdk::raw::session_control::GoalChange;
+        for (action, extra) in [
+            (
+                "start",
+                json!({"objective":"deliver","duration_seconds":1800}),
+            ),
+            ("edit", json!({"objective":"changed"})),
+            ("pause", json!({})),
+            ("resume", json!({"duration_seconds":3600})),
+            ("clear", json!({})),
+        ] {
+            let mut params =
+                json!({"conversation_id":"c","revision":"native-revision","action":action});
+            params
+                .as_object_mut()
+                .unwrap()
+                .extend(extra.as_object().unwrap().clone());
+            let request: Request =
+                serde_json::from_value(json!({"id":1,"method":"change_goal","params":params}))
+                    .unwrap();
+            let Command::ChangeGoal {
+                conversation_id,
+                revision,
+                change,
+            } = request.command().unwrap().1
+            else {
+                panic!("goal command")
+            };
+            assert_eq!(conversation_id, "c");
+            assert_eq!(revision, "native-revision");
+            match (action, change) {
+                ("start", GoalChange::Start(value)) => {
+                    assert_eq!(value.objective, "deliver");
+                    assert_eq!(value.duration_seconds, Some(1800));
+                }
+                ("edit", GoalChange::Edit(value)) => assert_eq!(value, "changed"),
+                ("pause", GoalChange::Pause) | ("clear", GoalChange::Clear) => {}
+                ("resume", GoalChange::Resume(value)) => assert_eq!(value, Some(3600)),
+                _ => panic!("action payload changed"),
+            }
+        }
+        for params in [
+            json!({"conversation_id":"c","action":"pause"}),
+            json!({"conversation_id":"c","revision":"","action":"pause"}),
+            json!({"conversation_id":"c","revision":"r","action":"start"}),
+            json!({"conversation_id":"c","revision":"r","action":"edit","objective":"  "}),
+            json!({"conversation_id":"c","revision":"r","action":"pause","objective":"hidden"}),
+            json!({"conversation_id":"c","revision":"r","action":"clear","duration_seconds":1800}),
+            json!({"conversation_id":"c","revision":"r","action":"resume","duration_seconds":1799}),
+            json!({"conversation_id":"c","revision":"r","action":"resume","duration_seconds":9_007_199_254_740_992_u64}),
+            json!({"conversation_id":"c","revision":"r","action":"complete"}),
+            json!({"conversation_id":"c","revision":"r","action":"pause","force":true}),
+        ] {
+            let request: Request =
+                serde_json::from_value(json!({"id":1,"method":"change_goal","params":params}))
+                    .unwrap();
+            assert_eq!(request.command().unwrap_err().1.code, "invalid");
+        }
+    }
+
+    #[test]
     fn answer_requires_exact_bounded_target_and_controls() {
         let valid = json!({"conversation_id":"conversation","subscription":"view-1","request_id":"request","user_request_id":"question","answers":[{"question_id":"path","selected_options":[],"freeform_text":"src"}]});
         let decode = |params| {
@@ -1303,6 +1417,7 @@ mod tests {
             Command::Ping
             | Command::SetMode { .. }
             | Command::DecidePlan { .. }
+            | Command::ChangeGoal { .. }
             | Command::McpInventory(_)
             | Command::McpEdit { .. }
             | Command::McpSave { .. }

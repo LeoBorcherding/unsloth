@@ -98,6 +98,7 @@ async fn automatic_completion_follow_up_keeps_goal_context_and_status() {
             },
             Some(mimir_agent::RunInput::new("integrate delegated work")),
             None,
+            None,
         )
         .expect("goal should prepare");
     let crate::goal::GoalAction::Start(goal) = action else {
@@ -144,6 +145,7 @@ async fn paused_goal_never_auto_starts_a_subagent_completion_follow_up() {
             },
             Some(mimir_agent::RunInput::new("integrate safely")),
             None,
+            None,
         )
         .unwrap()
     else {
@@ -153,7 +155,7 @@ async fn paused_goal_never_auto_starts_a_subagent_completion_follow_up() {
     app.controller()
         .host_for_test()
         .session
-        .lower_goal(crate::commands::GoalCommand::Pause, None, None)
+        .lower_goal(crate::commands::GoalCommand::Pause, None, None, None)
         .unwrap();
     app.subagents
         .insert_snapshot_for_test(completed_subagent_snapshot("agent-paused", "Inspect auth"));

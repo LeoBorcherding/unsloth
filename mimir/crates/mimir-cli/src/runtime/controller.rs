@@ -137,6 +137,7 @@ const CANCEL_DRAIN_TIMEOUT: Duration = Duration::from_secs(5);
 
 #[derive(Default)]
 struct ControllerLifecycle {
+    goal_control_epoch: u64,
     epoch: u64,
     active_commands: usize,
     retiring: bool,
@@ -160,6 +161,7 @@ impl ControllerLifecycle {
         }
         self.epoch = self.epoch.saturating_add(1);
         self.active_request = Some(id);
+        self.goal_control_epoch += 1;
         Ok(())
     }
     fn ensure_active(&self) -> Result<(), String> {
@@ -180,10 +182,12 @@ impl ControllerLifecycle {
 
     fn retire(&mut self) {
         self.retiring = true;
+        self.goal_control_epoch += 1;
     }
 
     fn finish_prompt(&mut self) {
         self.active_request = None;
+        self.goal_control_epoch += 1;
         self.running_configuration = None;
     }
 }
@@ -197,6 +201,8 @@ pub(crate) struct SessionController {
     host_operation: super::activity::OperationBoundary,
     cancelled_flush: super::activity::OperationBoundary,
     keyed_admission: super::activity::OperationBoundary,
+    #[cfg(test)]
+    goal_edit_steering_barrier: StdMutex<Option<(CancellationToken, CancellationToken)>>,
     prompt_cancel: Arc<StdMutex<CancellationToken>>,
     command_lifetime: StdMutex<CancellationToken>,
     request_completions: StdMutex<commands::RequestCompletions>,
@@ -206,6 +212,7 @@ pub(crate) struct SessionController {
     memory: mimir_memory::JsonlSessionStore,
     entry_cache: plugin::EntryCache,
     session_id: String,
+    goal_control_owner: uuid::Uuid,
     cwd: std::path::PathBuf,
     frontend: crate::runtime::SessionFrontend,
     child_journal_dir: std::path::PathBuf,
@@ -359,6 +366,8 @@ impl SessionController {
             host_operation: super::activity::OperationBoundary::default(),
             cancelled_flush: super::activity::OperationBoundary::default(),
             keyed_admission: super::activity::OperationBoundary::default(),
+            #[cfg(test)]
+            goal_edit_steering_barrier: StdMutex::new(None),
             prompt_cancel,
             command_lifetime: StdMutex::new(CancellationToken::new()),
             request_completions: StdMutex::new(commands::RequestCompletions::default()),
@@ -368,6 +377,7 @@ impl SessionController {
             memory,
             entry_cache: plugin::EntryCache::default(),
             session_id,
+            goal_control_owner: uuid::Uuid::new_v4(),
             cwd,
             frontend,
             child_journal_dir,
@@ -941,6 +951,7 @@ impl SessionController {
                                 execution_window
                                     .as_ref()
                                     .map(mimir_agent::ExecutionWindow::remaining),
+                                None,
                             )
                             .map_err(|message| PromptError::InvalidState(message.into()))?;
                         match action {

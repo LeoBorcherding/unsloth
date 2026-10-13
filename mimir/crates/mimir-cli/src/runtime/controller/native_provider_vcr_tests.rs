@@ -645,6 +645,7 @@ async fn exercise_goal(
                 duration: None,
             },
             Some(RunInput::new(GOAL)),
+            None,
         )
         .await?;
     let request_id = started.request_id.ok_or("the goal did not start a run")?;

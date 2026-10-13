@@ -148,6 +148,10 @@ impl InspectionSession {
             requests: vec![],
             plan: None,
             goal: None,
+            goal_controls: wit::GoalControls {
+                revision: "test".into(),
+                actions: vec![],
+            },
             user_request: None,
         }
     }
@@ -275,7 +279,11 @@ impl PluginSession for InspectionSession {
     ) -> Result<Option<String>, SessionError> {
         unreachable!("not exercised")
     }
-    async fn change_goal(&self, _: wit::GoalChange) -> Result<Option<String>, SessionError> {
+    async fn change_goal(
+        &self,
+        _: String,
+        _: wit::GoalChange,
+    ) -> Result<Option<String>, SessionError> {
         unreachable!("not exercised")
     }
     fn answer(&self, _: &str, _: &str, _: Vec<wit::Answer>) -> Result<(), SessionError> {

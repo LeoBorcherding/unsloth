@@ -404,7 +404,11 @@ impl PluginSession for SessionAccess {
             })
     }
 
-    async fn change_goal(&self, change: api::GoalChange) -> Result<Option<String>, SessionError> {
+    async fn change_goal(
+        &self,
+        revision: String,
+        change: api::GoalChange,
+    ) -> Result<Option<String>, SessionError> {
         use super::goals::GoalCommandError;
         use crate::commands::GoalCommand;
         let duration = |seconds: Option<u64>| {
@@ -446,23 +450,15 @@ impl PluginSession for SessionAccess {
             api::GoalChange::Clear => (GoalCommand::Clear, None),
         };
         let controller = self.controller()?;
-        if matches!(
-            command,
-            GoalCommand::Start { .. } | GoalCommand::Resume { .. }
-        ) && !controller.has_agent().await
-        {
-            return Err(SessionError::Invalid(
-                "connect a model before running a goal".into(),
-            ));
-        }
         controller
-            .execute_goal(command, input)
+            .execute_goal(command, input, Some(&revision))
             .await
             .map(|result| result.request_id)
             .map_err(|error| match error {
                 GoalCommandError::Busy(message) => SessionError::Busy(message),
                 GoalCommandError::Closed => SessionError::Closed,
                 GoalCommandError::Invalid(message) => SessionError::Invalid(message.into()),
+                GoalCommandError::Refused(message) => SessionError::Invalid(message),
                 GoalCommandError::Failed(message) => SessionError::Failed(message),
             })
     }
@@ -840,6 +836,15 @@ pub(super) fn view_state(
             snapshot
         }),
         goal: projection.goal.as_ref().map(goal_info),
+        goal_controls: {
+            let presentation = controller.presentation();
+            controller.goal_controls(
+                projection.goal.as_ref(),
+                &lifecycle,
+                presentation.runtime_state.is_some(),
+                presentation.stream_goal.as_ref(),
+            )
+        },
         user_request: user_request
             .as_ref()
             .map(crate::runtime::host::observation::guest_user_request),
@@ -884,7 +889,11 @@ fn goal_info(record: &mimir_types::GoalRecord) -> api::GoalInfo {
     use mimir_types::GoalPhase as Phase;
     api::GoalInfo {
         id: record.id.as_str().to_string(),
+        revision: record.revision,
         objective: record.objective.clone(),
+        requested_duration_seconds: record
+            .requested_duration
+            .map(mimir_types::GoalDuration::seconds),
         phase: match record.phase {
             Phase::Active => api::GoalPhase::Active,
             Phase::Paused => api::GoalPhase::Paused,
