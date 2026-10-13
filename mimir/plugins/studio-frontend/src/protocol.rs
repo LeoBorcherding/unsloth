@@ -85,6 +85,14 @@ pub enum Command {
     },
     Open(String),
     State(String),
+    InspectExtensions {
+        conversation_id: String,
+        operation_id: Option<String>,
+    },
+    ReloadPlugins {
+        conversation_id: String,
+        operation_id: String,
+    },
     Overlap(String),
     Skills(String),
     View(String),
@@ -185,6 +193,34 @@ struct ReadEntries {
     max_bytes: Option<u32>,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct InspectExtensions {
+    conversation_id: String,
+    operation_id: Option<String>,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ReloadPlugins {
+    conversation_id: String,
+    operation_id: String,
+}
+
+fn operation_id(value: &str) -> Result<(), Error> {
+    if value.len() != 36
+        || !value.bytes().enumerate().all(|(index, byte)| {
+            if [8, 13, 18, 23].contains(&index) {
+                byte == b'-'
+            } else {
+                byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte)
+            }
+        })
+    {
+        return Err(Error::invalid());
+    }
+    Ok(())
+}
+
 fn bounded(value: &str, max: usize) -> Result<(), Error> {
     if value.is_empty() || value.len() > max || value.contains('\0') {
         Err(Error::invalid())
@@ -255,6 +291,26 @@ impl Request {
                         "skills" => Command::Skills(params.conversation_id),
                         "view" => Command::View(params.conversation_id),
                         _ => Command::Close(params.conversation_id),
+                    }
+                }
+                "extensions.inspect" => {
+                    let params: InspectExtensions = decode(self.params)?;
+                    bounded(&params.conversation_id, MAX_ID)?;
+                    if let Some(id) = &params.operation_id {
+                        operation_id(id)?;
+                    }
+                    Command::InspectExtensions {
+                        conversation_id: params.conversation_id,
+                        operation_id: params.operation_id,
+                    }
+                }
+                "plugins.reload" => {
+                    let params: ReloadPlugins = decode(self.params)?;
+                    bounded(&params.conversation_id, MAX_ID)?;
+                    operation_id(&params.operation_id)?;
+                    Command::ReloadPlugins {
+                        conversation_id: params.conversation_id,
+                        operation_id: params.operation_id,
                     }
                 }
                 "prompt" => {
@@ -472,6 +528,38 @@ mod tests {
         );
     }
     #[test]
+    fn maintenance_commands_have_exact_scope_and_canonical_operation_identity() {
+        let operation = "84c1b18e-61dc-4bc1-b366-dc80e6db9c37";
+        for params in [
+            json!({"conversation_id":"target"}),
+            json!({"conversation_id":"target","operation_id":operation}),
+        ] {
+            let request: Request = serde_json::from_value(
+                json!({"id":1,"method":"extensions.inspect","params":params}),
+            )
+            .unwrap();
+            assert!(
+                matches!(request.command().unwrap().1, Command::InspectExtensions { conversation_id, .. } if conversation_id == "target")
+            );
+        }
+        let request: Request = serde_json::from_value(json!({"id":1,"method":"plugins.reload","params":{"conversation_id":"target","operation_id":operation}})).unwrap();
+        assert!(
+            matches!(request.command().unwrap().1, Command::ReloadPlugins { conversation_id, operation_id } if conversation_id == "target" && operation_id == operation)
+        );
+        for params in [
+            json!({"conversation_id":"target"}),
+            json!({"conversation_id":"target","operation_id":"not-a-uuid"}),
+            json!({"conversation_id":"target","operation_id":operation,"all_sessions":true}),
+            json!({"conversation_id":"target","operation_id":operation.to_uppercase()}),
+        ] {
+            let request: Request =
+                serde_json::from_value(json!({"id":1,"method":"plugins.reload","params":params}))
+                    .unwrap();
+            assert_eq!(request.command().unwrap_err().1.code, "invalid");
+        }
+    }
+
+    #[test]
     fn overlap_confirmation_is_a_strict_optional_boolean() {
         for confirmed in [false, true] {
             let request: Request = serde_json::from_value(json!({"id":1,"method":"prompt","params":{
@@ -507,6 +595,66 @@ mod tests {
         assert!(configuration.mode.is_none());
     }
 
+    fn assert_decoded_fields(command: Command, expected: &str) {
+        match command {
+            Command::Catalog(value)
+            | Command::Open(value)
+            | Command::State(value)
+            | Command::Overlap(value)
+            | Command::Skills(value)
+            | Command::View(value)
+            | Command::Close(value)
+            | Command::CloseView(value) => assert_eq!(value, expected),
+            Command::Create { cwd, .. } => assert_eq!(cwd, expected),
+            Command::InspectExtensions {
+                conversation_id,
+                operation_id,
+            } => {
+                assert_eq!(conversation_id, expected);
+                assert!(operation_id.is_none());
+            }
+            Command::ReloadPlugins {
+                conversation_id,
+                operation_id,
+            } => {
+                assert_eq!(conversation_id, expected);
+                assert_eq!(operation_id, "84c1b18e-61dc-4bc1-b366-dc80e6db9c37");
+            }
+            Command::List { cwd, cursor } => {
+                assert_eq!(cwd.as_deref(), Some(expected));
+                assert_eq!(cursor.as_deref(), Some("page-2"));
+            }
+            Command::Prompt {
+                conversation_id,
+                submission_key,
+                input,
+                overlap_confirmed,
+            } => {
+                assert!(!overlap_confirmed);
+                assert_eq!(conversation_id, expected);
+                assert_eq!(submission_key, "submission");
+                assert_eq!(input.text, "write a file");
+                assert!(input.skills.is_empty() && input.images.is_empty());
+            }
+            Command::Cancel {
+                conversation_id,
+                request_id,
+            } => {
+                assert_eq!(conversation_id, expected);
+                assert_eq!(request_id, "request");
+            }
+            Command::ReadEntries {
+                conversation_id,
+                selection,
+            } => {
+                assert_eq!(conversation_id, expected);
+                assert_eq!(selection.max_entries, 32);
+                assert_eq!(selection.max_bytes, 128 * 1024);
+            }
+            Command::Ping | Command::ChildDetail { .. } => panic!("unexpected method"),
+        }
+    }
+
     #[test]
     fn all_public_methods_decode_exact_fields_and_numeric_ids() {
         assert_eq!(MAX_SESSIONS, 32);
@@ -523,8 +671,18 @@ mod tests {
             ("open", json!({"conversation_id":"native-id"}), "native-id"),
             ("state", json!({"conversation_id":"native-id"}), "native-id"),
             (
+                "extensions.inspect",
+                json!({"conversation_id":"native-id"}),
+                "native-id",
+            ),
+            (
                 "overlap",
                 json!({"conversation_id":"native-id"}),
+                "native-id",
+            ),
+            (
+                "plugins.reload",
+                json!({"conversation_id":"native-id","operation_id":"84c1b18e-61dc-4bc1-b366-dc80e6db9c37"}),
                 "native-id",
             ),
             (
@@ -555,49 +713,7 @@ mod tests {
                 serde_json::from_value(json!({"id":1,"method":method,"params":params})).unwrap();
             let (id, command) = request.command().unwrap();
             assert_eq!(id, 1);
-            match command {
-                Command::Catalog(value)
-                | Command::Open(value)
-                | Command::State(value)
-                | Command::Overlap(value)
-                | Command::Skills(value)
-                | Command::View(value)
-                | Command::Close(value)
-                | Command::CloseView(value) => assert_eq!(value, expected),
-                Command::Create { cwd, .. } => assert_eq!(cwd, expected),
-                Command::List { cwd, cursor } => {
-                    assert_eq!(cwd.as_deref(), Some(expected));
-                    assert_eq!(cursor.as_deref(), Some("page-2"));
-                }
-                Command::Prompt {
-                    conversation_id,
-                    submission_key,
-                    input,
-                    overlap_confirmed,
-                } => {
-                    assert!(!overlap_confirmed);
-                    assert_eq!(conversation_id, expected);
-                    assert_eq!(submission_key, "submission");
-                    assert_eq!(input.text, "write a file");
-                    assert!(input.skills.is_empty() && input.images.is_empty());
-                }
-                Command::Cancel {
-                    conversation_id,
-                    request_id,
-                } => {
-                    assert_eq!(conversation_id, expected);
-                    assert_eq!(request_id, "request");
-                }
-                Command::ReadEntries {
-                    conversation_id,
-                    selection,
-                } => {
-                    assert_eq!(conversation_id, expected);
-                    assert_eq!(selection.max_entries, 32);
-                    assert_eq!(selection.max_bytes, 128 * 1024);
-                }
-                Command::Ping | Command::ChildDetail { .. } => panic!("unexpected method"),
-            }
+            assert_decoded_fields(command, expected);
         }
         for id in [json!("1"), json!(-1), json!(1.5), json!(null), json!(true)] {
             assert!(serde_json::from_value::<Request>(json!({"id":id,"method":"ping"})).is_err());

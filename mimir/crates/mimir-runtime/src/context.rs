@@ -769,6 +769,23 @@ impl MountHandle {
             })
     }
 
+    /// The currently published, accepting activation generation. A mount with
+    /// satisfied requirements may still be activating or recovering, not live.
+    pub async fn active_generation(&self) -> Option<u64> {
+        let state = self.context.state.lock().await;
+        state.mounts.get(&self.id).and_then(|record| {
+            if record.retiring {
+                return None;
+            }
+            match &record.state {
+                MountState::Active(activation) if activation.uses.is_accepting() => {
+                    Some(activation.generation)
+                }
+                _ => None,
+            }
+        })
+    }
+
     /// Returns semantic Service names that currently keep this mount inactive.
     /// The list is stable and empty once all declared requirements resolve.
     pub async fn missing_requirements(&self) -> Vec<&'static str> {
