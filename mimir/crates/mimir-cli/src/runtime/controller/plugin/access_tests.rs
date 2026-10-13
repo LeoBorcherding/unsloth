@@ -166,6 +166,295 @@ async fn receive_completion(
 }
 
 #[tokio::test]
+async fn pending_command_does_not_own_attachment_or_block_last_owner_close() {
+    use crate::commands::{CommandArgument, CommandDescriptor, CommandOutcome, CommandOwner};
+    let temp = tempfile::tempdir().unwrap();
+    let LiveSession {
+        runtime,
+        live,
+        owner,
+        access,
+    } = live_session(&temp, "command-close");
+    drop(access);
+    let access = Arc::new(SessionAccess::Owned(owner));
+    let entered = CancellationToken::new();
+    let dropped = CancellationToken::new();
+    let _registration = live
+        .commands
+        .add(
+            CommandOwner::guest("close.test", "activation"),
+            CommandDescriptor::new("held", "held", CommandArgument::None, 0),
+            {
+                let entered = entered.clone();
+                let dropped = dropped.clone();
+                move |_| {
+                    let entered = entered.clone();
+                    let dropped = dropped.clone();
+                    async move {
+                        let _guard = dropped.drop_guard();
+                        entered.cancel();
+                        std::future::pending::<Result<CommandOutcome, String>>().await
+                    }
+                }
+            },
+        )
+        .unwrap();
+    let mut invocation = access.command("held".into(), String::new(), CancellationToken::new());
+    assert!(futures::poll!(invocation.as_mut()).is_pending());
+    assert!(entered.is_cancelled());
+    assert_eq!(
+        Arc::strong_count(&access),
+        1,
+        "execution must not own the attachment"
+    );
+    let (closed, outcome) = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        futures::join!(access.release(), invocation)
+    })
+    .await
+    .unwrap();
+    closed.unwrap();
+    assert!(
+        matches!(outcome, Err(api::SessionError::Failed(message)) if message == "command cancelled")
+    );
+    assert!(
+        dropped.is_cancelled(),
+        "native close actually drained the callback"
+    );
+    assert!(live.host.lock().await.is_none());
+    runtime.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn effective_commands_include_contributors_aliases_and_reject_negative_and_busy_work() {
+    use crate::commands::{
+        CommandArgument, CommandAvailability, CommandDescriptor, CommandOutcome, CommandOwner,
+    };
+    let temp = tempfile::tempdir().unwrap();
+    let session = live_session(&temp, "effective-commands");
+    let registration = session
+        .live
+        .commands
+        .add(
+            CommandOwner::guest("test.contribution", "generation"),
+            CommandDescriptor::new(
+                "inspect",
+                "Contributed inspection",
+                CommandArgument::None,
+                0,
+            )
+            .aliases(["look"])
+            .availability(CommandAvailability::IdleOnly),
+            |_| async { Ok(CommandOutcome::Display("public inspection".into())) },
+        )
+        .unwrap();
+    let commands = session.access.commands().unwrap();
+    let contributed = commands.iter().find(|d| d.name == "inspect").unwrap();
+    assert_eq!(contributed.aliases, ["look"]);
+    assert_eq!(contributed.description, "Contributed inspection");
+    assert!(matches!(
+        contributed.availability,
+        mimir_plugin::human_commands::Availability::IdleOnly
+    ));
+    assert!(
+        !commands
+            .iter()
+            .any(|d| ["quit", "sessions", "model"].contains(&d.name.as_str()))
+    );
+    assert!(commands.iter().any(|d| d.name == "compress"));
+    assert!(
+        matches!(session.access.command("look".into(), String::new(), CancellationToken::new()).await.unwrap(), api::CommandResult::Display(text) if text == "public inspection")
+    );
+    let before = session.live.projection().await.unwrap();
+    let active = session.live.acquire_prompt().unwrap();
+    for name in ["inspect", "missing", "quit"] {
+        assert!(
+            session
+                .access
+                .command(name.into(), String::new(), CancellationToken::new())
+                .await
+                .is_err()
+        );
+    }
+    assert!(session.live.follow_ups.ids().is_empty());
+    assert_eq!(
+        format!("{:?}", before.model_messages),
+        format!(
+            "{:?}",
+            session.live.projection().await.unwrap().model_messages
+        )
+    );
+    assert!(!active.cancellation_token().is_cancelled());
+    drop(active);
+    session
+        .live
+        .commands
+        .withdraw(
+            &CommandOwner::guest("test.contribution", "generation"),
+            registration.generation(),
+        )
+        .await
+        .unwrap();
+    assert!(
+        !session
+            .access
+            .commands()
+            .unwrap()
+            .iter()
+            .any(|d| d.name == "inspect")
+    );
+    session.shutdown().await;
+}
+
+#[tokio::test]
+async fn native_compression_preserves_public_entry_ids_and_content_at_the_new_cut() {
+    let temp = tempfile::tempdir().unwrap();
+    let session = live_session(&temp, "compression-public-history");
+    let id = &session.live.session_id;
+    session
+        .live
+        .memory
+        .append_entries(
+            id,
+            mimir_memory::SessionAppendParent::Active,
+            &[
+                mimir_memory::SessionAppendItem::Message(mimir_types::Message::user(
+                    "original public user",
+                )),
+                mimir_memory::SessionAppendItem::Message(mimir_types::Message::assistant(
+                    "original public assistant",
+                )),
+                mimir_memory::SessionAppendItem::RunLifecycle(mimir_memory::SessionRunLifecycle {
+                    run_id: "completed-run".into(),
+                    status: mimir_memory::RunLifecycleStatus::Completed,
+                    prompt_command_id: "original".into(),
+                    budget_source: mimir_types::ExecutionBudgetSource::InteractiveUnbounded,
+                    budget_limit_ms: None,
+                    started_at: "2026-07-11T00:00:00.000Z".into(),
+                    deadline_at: None,
+                    finished_at: Some("2026-07-11T00:00:01.000Z".into()),
+                    terminal_cause: Some(mimir_types::ExecutionTerminalCause::Completed),
+                    consumed_ms: 1000,
+                    model_calls: 1,
+                    tool_calls: 0,
+                    auxiliary_usage: mimir_types::Usage::default(),
+                }),
+            ],
+        )
+        .await
+        .unwrap();
+    let agent = Arc::new(
+        mimir_agent::Agent::builder()
+            .provider(mimir_test_support::NoopProvider::new())
+            .session_id(id)
+            .shared_memory(Arc::new(session.live.memory.clone()))
+            .build()
+            .unwrap(),
+    );
+    let _delivery = session
+        .live
+        .updates
+        .attach_native(agent.observation_broker(), id);
+    session.live.attach_test_agent(agent);
+    let mut view = session.access.open_view(api::ViewDetail::Full).unwrap();
+    let api::ViewItem::Start(start) = view.next().await.unwrap().item else {
+        panic!("atomic start")
+    };
+    let before = session
+        .access
+        .read_entries(api::EntrySelection {
+            cut: start.root.cut.clone(),
+            anchor: api::EntryAnchor::Latest,
+            max_entries: 128,
+            max_bytes: 256 * 1024,
+        })
+        .await
+        .unwrap();
+    let api::CommandResult::Submitted(request) = session
+        .access
+        .command("compress".into(), String::new(), CancellationToken::new())
+        .await
+        .unwrap()
+    else {
+        panic!("exact compression receipt")
+    };
+    let mut applied = false;
+    let mut cut = start.root.cut;
+    let completion = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        loop {
+            match view.next().await.unwrap().item {
+                api::ViewItem::Observation(v) => {
+                    if let mimir_plugin::session_observation::Event::HistoryCheckpoint(checkpoint) =
+                        v.observation.event
+                    {
+                        if checkpoint.trigger == "manual" && checkpoint.phase == "applied" {
+                            applied = true;
+                        }
+                    }
+                }
+                api::ViewItem::Checkpoint(checkpoint)
+                    if matches!(checkpoint.cut.journal, api::JournalRef::Root) =>
+                {
+                    cut = checkpoint.cut
+                }
+                api::ViewItem::Completed(completion) if completion.request_id == request => {
+                    break completion;
+                }
+                _ => {}
+            }
+        }
+    })
+    .await
+    .unwrap();
+    assert!(applied, "real native checkpoint must have applied");
+    assert!(completion.error.is_none());
+    assert_eq!(completion.stop_reason, "end_turn");
+    let after = session
+        .access
+        .read_entries(api::EntrySelection {
+            cut,
+            anchor: api::EntryAnchor::Latest,
+            max_entries: 128,
+            max_bytes: 256 * 1024,
+        })
+        .await
+        .unwrap();
+    for original in before.entries {
+        let api::PageEntry::Entry(original) = original else {
+            panic!("small original entry")
+        };
+        let preserved = after
+            .entries
+            .iter()
+            .find_map(|e| match e {
+                api::PageEntry::Entry(e) if e.id == original.id => Some(e),
+                _ => None,
+            })
+            .expect("compression retains every original public entry ID");
+        assert_eq!(
+            format!("{:?}", preserved.item),
+            format!("{:?}", original.item)
+        );
+    }
+    assert!(after.entries.iter().any(|e| matches!(
+        e,
+        api::PageEntry::Entry(api::DisplayEntry {
+            item: api::DisplayItem::Compaction(_),
+            ..
+        })
+    )));
+    assert!(
+        session
+            .access
+            .state()
+            .await
+            .unwrap()
+            .active_request
+            .is_none()
+    );
+    session.shutdown().await;
+}
+
+#[tokio::test]
 async fn a_lagging_view_resets_with_the_completion_it_missed() {
     let temp = tempfile::tempdir().unwrap();
     let session = live_session(&temp, "compression-status");

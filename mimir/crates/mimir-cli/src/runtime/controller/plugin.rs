@@ -149,17 +149,19 @@ impl PluginSession for SessionAccess {
             .collect())
     }
 
-    async fn command(
+    fn command(
         &self,
         name: String,
         tail: String,
         cancel: tokio_util::sync::CancellationToken,
-    ) -> Result<api::CommandResult, SessionError> {
-        Ok(self
-            .controller()?
-            .invoke_command(&name, &tail, &cancel)
-            .await
-            .map_err(SessionError::Failed)?)
+    ) -> futures::future::BoxFuture<'static, Result<api::CommandResult, SessionError>> {
+        let controller = self.controller();
+        Box::pin(async move {
+            controller?
+                .invoke_command(&name, &tail, &cancel)
+                .await
+                .map_err(SessionError::Failed)
+        })
     }
 
     async fn tools(

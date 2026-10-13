@@ -29,6 +29,7 @@ class Frontend:
         self.trace = trace
         self.label = label
         self.events = []
+        self.responses = {}
         trace.append({"process": label, "pid": self.process.pid, "operation": "launch"})
 
     def exact(self, size: int) -> bytes:
@@ -72,7 +73,12 @@ class Frontend:
             if "subscription" in response:
                 self.events.append(response)
                 continue
-            assert response["id"] == self.sequence, response
+            if response["id"] != self.sequence:
+                # A retained native invocation can finish after later read/Stop
+                # replies. Correlate by ID rather than assuming response order.
+                assert 0 < response["id"] < self.sequence and response["id"] not in self.responses, response
+                self.responses[response["id"]] = response
+                continue
             self.trace.append({"process": self.label, "request": request})
             if error:
                 assert response["error"]["code"] == error, response
