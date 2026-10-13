@@ -45,6 +45,12 @@ enum Action {
         cwd: String,
         project_trust: Option<bool>,
     },
+    Models {
+        handle: String,
+    },
+    RefreshModels {
+        handle: String,
+    },
     /// Public history at the latest saved cut, oversized entries rebuilt from chunks.
     History {
         handle: String,
@@ -220,6 +226,8 @@ impl Fixture {
                 }
                 Action::List { cwd, cursor } => json!(api::list(context, cwd, cursor).await?),
                 Action::Catalog { cwd, project_trust } => json!(api::catalog(context, cwd, project_trust).await?),
+                Action::Models { handle } => json!(self.session(&handle)?.models(context).await?),
+                Action::RefreshModels { handle } => json!(self.session(&handle)?.refresh_models(context).await?),
                 Action::History { handle } => self.history(context, &handle).await?,
                 Action::ProfileContract => {
                     use mimir_plugin_sdk::raw::{agent_types, presentation, session_observation};

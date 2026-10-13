@@ -546,6 +546,14 @@ impl Drop for StreamCloseGuard {
 }
 
 impl Agent {
+    /// Whether this generation's coding and summary execution snapshots are
+    /// current. Hosts check only at refresh/retry/next-request boundaries; an
+    /// admitted run or summary call keeps its pin through metadata-only updates.
+    #[must_use]
+    pub fn execution_models_are_current(&self) -> bool {
+        self.model_runtime.primary_is_current() && self.runtime.summary.is_current()
+    }
+
     fn first_appended_entry_id(outcome: SessionAppendOutcome) -> mimir_types::Result<String> {
         outcome
             .entry_ids

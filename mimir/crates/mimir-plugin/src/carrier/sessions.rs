@@ -315,6 +315,34 @@ impl wit::HostSession for GuestStore {
 }
 
 impl wit::HostSessionWithStore<GuestStore> for HasSelf<GuestStore> {
+    async fn models(
+        accessor: &Accessor<GuestStore>,
+        handle: Resource<wit::Session>,
+        context: CallContext,
+    ) -> Result<Vec<wit::ProviderChoice>, SessionError> {
+        let session = accessor.with(|mut access| {
+            operation(access.get(), &context)?;
+            session(access.get(), &handle)
+        })?;
+        session.models().await
+    }
+
+    async fn refresh_models(
+        accessor: &Accessor<GuestStore>,
+        handle: Resource<wit::Session>,
+        context: CallContext,
+    ) -> Result<Vec<wit::ProviderChoice>, SessionError> {
+        let (session, operation) = accessor.with(|mut access| {
+            let store = access.get();
+            Ok::<_, SessionError>((session(store, &handle)?, operation(store, &context)?))
+        })?;
+        tokio::select! {
+            biased;
+            () = operation.cancelled() => Err(SessionError::Cancelled),
+            result = session.refresh_models() => result,
+        }
+    }
+
     async fn close_if_quiescent(
         accessor: &Accessor<GuestStore>,
         handle: Resource<wit::Session>,

@@ -116,6 +116,13 @@ def frontend_counter_smoke(cli: Path, cwd: Path, env: dict[str, str]) -> None:
         ):
             raise RuntimeError(f"packaged profile contract changed: {profiles}")
         session = call("create", handle="one", cwd=str(cwd), configuration={})
+        models = call("models", handle="one")
+        if call("refresh_models", handle="one") != models:
+            raise RuntimeError("unchanged model discovery changed the live inventory")
+        refreshed = call("state", handle="one")
+        if (refreshed["configuration"] != session["configuration"]
+                or refreshed["selection_unavailable"] != session["selection_unavailable"]):
+            raise RuntimeError("model refresh changed the session's explicit selection")
         inspection = call("inspect_extensions", handle="one")
         if inspection["frontend"] != "headless" or not inspection["session_live_available"]:
             raise RuntimeError(f"native headless inventory unavailable: {inspection}")

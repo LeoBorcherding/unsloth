@@ -542,7 +542,8 @@ impl AgentBuilder {
         );
 
         Ok(Agent {
-            model_runtime: crate::model_runtime::ModelRuntime::new(model_catalog),
+            model_runtime: crate::model_runtime::ModelRuntime::new(model_catalog)
+                .pin_primary(&execution_model)?,
             _model_registrations: model_registrations,
             tools: self.tools,
             interception: self.interception,

@@ -74,6 +74,8 @@ pub enum Mode {
 pub enum Command {
     Ping,
     Catalog(String),
+    Models(String),
+    RefreshModels(String),
     Create {
         cwd: String,
         configuration: ConfigurationChange,
@@ -591,12 +593,14 @@ impl Request {
                     }
                 }
                 "open" | "state" | "overlap" | "skills" | "view" | "close" | "commands"
-                | "mcp_inventory" => {
+                | "mcp_inventory" | "models" | "models.refresh" => {
                     let params: Conversation = decode(self.params)?;
                     bounded(&params.conversation_id, MAX_ID)?;
                     match self.method.as_str() {
                         "open" => Command::Open(params.conversation_id),
                         "state" => Command::State(params.conversation_id),
+                        "models" => Command::Models(params.conversation_id),
+                        "models.refresh" => Command::RefreshModels(params.conversation_id),
                         "overlap" => Command::Overlap(params.conversation_id),
                         "skills" => Command::Skills(params.conversation_id),
                         "view" => Command::View(params.conversation_id),
@@ -1024,6 +1028,9 @@ mod tests {
             json!({"id":1,"method":"create","params":{"cwd":"/p","trust":true}}),
             json!({"id":1,"method":"create","params":{"cwd":"/p","configuration":{"api_key":"secret"}}}),
             json!({"id":1,"method":"configure","params":{"conversation_id":"c","configuration":{"api_key":"secret"}}}),
+            json!({"id":1,"method":"models.refresh","params":{"conversation_id":"c","cwd":"/other"}}),
+            json!({"id":1,"method":"models.refresh","params":{"conversation_id":"c","api_key":"secret"}}),
+            json!({"id":1,"method":"models","params":{"conversation_id":""}}),
             json!({"id":1,"method":"configure","params":{"conversation_id":"c","configuration":{"model":""}}}),
             json!({"id":1,"method":"configure","params":{"conversation_id":"c","configuration":{"model":"x".repeat(1025)}}}),
             json!({"id":1,"method":"configure","params":{"conversation_id":"c","configuration":{"mode":"fast"}}}),
@@ -1419,6 +1426,8 @@ mod tests {
     fn assert_decoded_fields(command: Command, expected: &str) {
         match command {
             Command::Catalog(value)
+            | Command::Models(value)
+            | Command::RefreshModels(value)
             | Command::Open(value)
             | Command::State(value)
             | Command::Overlap(value)
@@ -1530,6 +1539,16 @@ mod tests {
             ),
             ("open", json!({"conversation_id":"native-id"}), "native-id"),
             ("state", json!({"conversation_id":"native-id"}), "native-id"),
+            (
+                "models",
+                json!({"conversation_id":"native-id"}),
+                "native-id",
+            ),
+            (
+                "models.refresh",
+                json!({"conversation_id":"native-id"}),
+                "native-id",
+            ),
             (
                 "configure",
                 json!({"conversation_id":"native-id","configuration":{"provider":"p","model":"alias/path","reasoning":"high"}}),

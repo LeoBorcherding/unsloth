@@ -1,0 +1,188 @@
+//! Live-session model inventory. Discovery never owns or replaces an engine.
+
+#[cfg(test)]
+mod tests;
+
+use super::{SessionController, SessionUpdate};
+use crate::runtime::config::{self, SessionConfiguration};
+use mimir_plugin::session_control::{self as api, SessionError};
+
+const UNAVAILABLE: &str =
+    "Selected model is unavailable. Refresh models, then retry or select a replacement.";
+
+fn inventory(
+    controller: &SessionController,
+    configuration: &SessionConfiguration,
+) -> Vec<config::ProviderChoice> {
+    let (credentials, _) = controller.runtime.config_store().load_auth();
+    // Local inventory/auth availability, not a network health probe. In particular,
+    // do not certify a listed endpoint as healthy or compatible with coding tools.
+    let rows =
+        crate::llm::connection::authenticated_model_rows(&configuration.settings, &credentials);
+    configuration
+        .providers
+        .iter()
+        .cloned()
+        .filter_map(|mut provider| {
+            provider.models.retain(|model| {
+                !model.id.trim().is_empty()
+                    && !crate::llm::connection::model_is_hidden(
+                        &configuration.settings,
+                        &provider.id,
+                        &model.id,
+                    )
+                    && rows
+                        .iter()
+                        .any(|row| row.provider_id == provider.id && row.model_id == model.id)
+            });
+            (!provider.models.is_empty()).then_some(provider)
+        })
+        .collect()
+}
+
+pub(super) fn wire_choices(providers: Vec<config::ProviderChoice>) -> Vec<api::ProviderChoice> {
+    providers
+        .into_iter()
+        .map(|provider| api::ProviderChoice {
+            id: provider.id,
+            name: provider.name,
+            models: provider
+                .models
+                .into_iter()
+                .map(|model| api::ModelChoice {
+                    id: model.id,
+                    name: model.name,
+                    api_model: model.api_model,
+                    default_reasoning: model.default_reasoning.map(|effort| effort.as_str().into()),
+                    reasoning: if model.reasoning.is_empty() {
+                        api::ReasoningControl::Unsupported
+                    } else {
+                        api::ReasoningControl::Levels(
+                            model
+                                .reasoning
+                                .iter()
+                                .map(|effort| effort.as_str().into())
+                                .collect(),
+                        )
+                    },
+                })
+                .collect(),
+        })
+        .collect()
+}
+
+impl SessionController {
+    pub(super) async fn execution_models_are_stale(&self) -> bool {
+        self.host
+            .lock()
+            .await
+            .as_ref()
+            .and_then(|host| host.session().agent())
+            .is_some_and(|agent| !agent.execution_models_are_current())
+    }
+
+    pub(super) async fn models(&self) -> Result<Vec<api::ProviderChoice>, SessionError> {
+        let _serialized = self.host_operation.lock().await;
+        self.lifecycle
+            .lock()
+            .expect("session lifecycle mutex poisoned")
+            .ensure_active()
+            .map_err(|_| SessionError::Closed)?;
+        Ok(wire_choices(inventory(self, &self.configuration())))
+    }
+
+    pub(super) async fn refresh_models(&self) -> Result<Vec<api::ProviderChoice>, SessionError> {
+        let _serialized = self.host_operation.lock().await;
+        self.lifecycle
+            .lock()
+            .expect("session lifecycle mutex poisoned")
+            .ensure_active()
+            .map_err(|_| SessionError::Closed)?;
+        let mut next = self.configuration();
+        let store = self.runtime.config_store();
+        let cancellation = tokio_util::sync::CancellationToken::new();
+        let snapshot = store
+            .refresh_models_dev_catalog(&cancellation)
+            .await
+            .map_err(|_| {
+                SessionError::Failed(
+                    "Model discovery refresh failed; previous choices retained.".into(),
+                )
+            })?;
+        let (loaded, warnings) = if let Some(snapshot) = snapshot {
+            store.load_settings_with_snapshot(&self.cwd, next.settings.project_trusted, &snapshot)
+        } else {
+            store.load_settings_with_project(&self.cwd, next.settings.project_trusted)
+        };
+        if !warnings.is_empty() {
+            return Err(SessionError::Failed(
+                "Model settings could not be refreshed; previous choices retained.".into(),
+            ));
+        }
+        // Reload only inventory policy/metadata. Effective project trust, prompts,
+        // tools, launch context and the exact request override remain unchanged.
+        next.settings.custom_providers = loaded.custom_providers;
+        next.settings.hidden_models = loaded.hidden_models;
+        next.settings.default_thinking_effort = loaded.thinking_effort;
+        tokio::time::timeout(
+            std::time::Duration::from_secs(15),
+            next.settings.model_catalog.0.refresh_discovery(),
+        )
+        .await
+        .map_err(|_| {
+            SessionError::Failed(
+                "Model discovery refresh timed out; previous choices retained.".into(),
+            )
+        })?
+        .map_err(|_| {
+            SessionError::Failed(
+                "Model discovery refresh failed; previous choices retained.".into(),
+            )
+        })?;
+        let execution_stale = self.execution_models_are_stale().await;
+        let lifecycle = self
+            .lifecycle
+            .lock()
+            .expect("session lifecycle mutex poisoned");
+        lifecycle
+            .ensure_active()
+            .map_err(|_| SessionError::Closed)?;
+        if execution_stale {
+            // The existing agent retains its primary factory/metadata pin through
+            // tool continuation. Re-resolve only at the next native boundary.
+            self.refresh_capabilities();
+        }
+        next.providers = config::provider_choices(&next.settings);
+        // Discovery may explain a withdrawal but never implicitly retries a
+        // previously unavailable selection, even if it has reappeared.
+        let inventory = inventory(self, &next);
+        if let Some((provider, model)) = next
+            .selected
+            .provider
+            .as_ref()
+            .zip(next.selected.model.as_ref())
+        {
+            if !inventory.iter().any(|choice| {
+                &choice.id == provider && choice.models.iter().any(|choice| &choice.id == model)
+            }) {
+                next.unavailable = Some(UNAVAILABLE.into());
+            }
+        }
+        let choices = wire_choices(inventory);
+        let mut pending = self
+            .config_pending
+            .lock()
+            .expect("session pending config mutex poisoned");
+        let mut current = self.config.lock().expect("session config mutex poisoned");
+        if pending.is_some() || next.settings != current.settings {
+            *pending = Some(next);
+        } else {
+            *current = next;
+        }
+        drop(current);
+        drop(pending);
+        drop(lifecycle);
+        self.publish_update(SessionUpdate::State);
+        Ok(choices)
+    }
+}

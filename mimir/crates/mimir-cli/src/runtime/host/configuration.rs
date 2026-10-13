@@ -36,6 +36,7 @@ impl SessionHost {
         let mut comparable = settings.clone();
         comparable.thinking_effort = self.session_config.thinking_effort;
         if comparable != self.session_config
+            || !agent.execution_models_are_current()
             || effective.provider.as_deref() != Some(connection.provider_id())
             || effective.model.as_deref() != Some(connection.model())
             || runtime

@@ -268,6 +268,17 @@ pub fn registry_for_session(session_config: &crate::session::SessionConfig) -> P
     ProviderRegistry::with_configured(session_config.custom_providers.values().cloned())
 }
 
+pub(crate) fn provider_is_externally_registered(
+    session_config: &crate::session::SessionConfig,
+    provider_id: &str,
+) -> bool {
+    session_config
+        .model_catalog
+        .0
+        .provider_owner(provider_id)
+        .is_some_and(|owner| !owner.starts_with("native-session:"))
+}
+
 const PERPLEXITY_PROVIDER_ID: &str = "perplexity";
 
 pub(crate) fn model_provider_is_enabled<S: BuildHasher>(
@@ -362,7 +373,10 @@ pub fn first_available_connection<S: BuildHasher>(
     let auth = AuthStore::with_credentials(credentials);
     let mut rows = registry.available_model_rows(&auth);
 
-    rows.retain(|row| model_provider_is_enabled(&row.provider_id, credentials));
+    rows.retain(|row| {
+        !provider_is_externally_registered(session_config, &row.provider_id)
+            && model_provider_is_enabled(&row.provider_id, credentials)
+    });
     rows.sort_by_key(|row| {
         (
             !row.is_default,
@@ -405,6 +419,11 @@ pub fn connection_for_saved_model<SAuth: BuildHasher>(
     {
         return Ok(Connection::contributed(descriptor));
     }
+    if provider_is_externally_registered(session_config, provider_id) {
+        return Err(MimirError::Provider(
+            "selected external model is unavailable".into(),
+        ));
+    }
     let registry = registry_for_session(session_config);
     let auth = AuthStore::with_credentials(credentials);
     registry
@@ -424,19 +443,22 @@ pub async fn prepare_session_catalog<SAuth: BuildHasher>(
     credentials: &HashMap<String, ProviderCredential, SAuth>,
     selected: Option<(&str, &str)>,
 ) -> mimir_types::Result<Vec<mimir_provider::catalog::ProviderRegistration>> {
+    let external_catalog = runtime_catalog.clone();
     let catalog = ModelProviderCatalog::scoped(runtime_catalog);
     let registry = registry_for_session(session_config);
     let auth = AuthStore::with_credentials(credentials);
     let mut providers: HashMap<String, ProviderModels> = HashMap::new();
     let mut rows = registry.available_model_rows(&auth);
     rows.retain(|row| {
-        model_provider_is_enabled(&row.provider_id, credentials)
+        external_catalog.provider_owner(&row.provider_id).is_none()
+            && model_provider_is_enabled(&row.provider_id, credentials)
             && !model_is_hidden(session_config, &row.provider_id, &row.model_id)
     });
     // Explicit selection requires valid local metadata/auth, not a reachable
     // endpoint. Rebuild native registrations in the destination session instead
     // of trying to reuse a source session's catalog-backed connection.
     if let Some((provider, model)) = selected
+        && external_catalog.provider_owner(provider).is_none()
         && catalog.model(&format!("{provider}/{model}")).is_none()
         && !rows
             .iter()
@@ -520,11 +542,15 @@ fn model_rows<SAuth: BuildHasher>(
     let native_provider_ids = registry
         .providers()
         .iter()
+        .filter(|provider| !provider_is_externally_registered(session_config, &provider.id))
         .map(|provider| provider.id.as_str())
         .collect::<std::collections::HashSet<_>>();
     let mut rows = native_rows(&registry, &auth)
         .into_iter()
-        .filter(|row| model_provider_is_enabled(&row.provider_id, credentials))
+        .filter(|row| {
+            !provider_is_externally_registered(session_config, &row.provider_id)
+                && model_provider_is_enabled(&row.provider_id, credentials)
+        })
         .collect::<Vec<_>>();
     rows.extend(
         session_config
@@ -532,7 +558,10 @@ fn model_rows<SAuth: BuildHasher>(
             .0
             .models()
             .into_iter()
-            .filter(|model| !native_provider_ids.contains(model.provider_id.as_str()))
+            .filter(|model| {
+                !model.owner.starts_with("native-session:")
+                    && !native_provider_ids.contains(model.provider_id.as_str())
+            })
             .map(|model| ModelRow {
                 provider_name: model.provider_id.clone(),
                 provider_id: model.provider_id,

@@ -80,6 +80,22 @@ pub(super) fn native_state() -> api::ViewState {
     .unwrap()
 }
 #[test]
+fn unavailable_selection_projection_retains_exact_choice_and_running_model() {
+    let mut native = native_state();
+    native.selection_unavailable =
+        Some("Selected identity is absent from inventory; retry or replace explicitly.".into());
+    let public = state(&native);
+    assert_eq!(public["configuration"]["provider"], "external");
+    assert_eq!(public["configuration"]["model"], "next");
+    assert_eq!(public["running_configuration"]["model"], "model");
+    assert_eq!(
+        public["selection_unavailable"],
+        native.selection_unavailable.unwrap()
+    );
+    assert_eq!(public["active_request"], "request");
+}
+
+#[test]
 fn native_goal_lifecycle_and_reviewed_evidence_are_not_inferred_from_turns() {
     let mut native = native_state();
     native.goal = Some(serde_json::from_value(json!({

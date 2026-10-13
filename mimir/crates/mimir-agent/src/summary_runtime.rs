@@ -93,7 +93,8 @@ impl SummaryRuntime {
         session_id: String,
         workspace: PathBuf,
     ) -> Result<Self> {
-        let runtime = crate::model_runtime::ModelRuntime::new(catalog);
+        let runtime =
+            crate::model_runtime::ModelRuntime::new(catalog).pin_primary(qualified_model)?;
         let selection = runtime.resolve(qualified_model)?;
         Ok(Self {
             max_output_tokens: match (
@@ -117,6 +118,10 @@ impl SummaryRuntime {
             #[cfg(test)]
             usage_observation_handshake: None,
         })
+    }
+
+    pub(crate) fn is_current(&self) -> bool {
+        self.runtime.primary_is_current()
     }
 
     /// Bounds summary input by known model limits and the summary size cap.
@@ -609,6 +614,64 @@ mod tests {
         assert_eq!(records[0].provider, "noop");
         assert_eq!(records[0].model, "summary-model");
         assert_eq!(records[0].usage, mimir_types::Usage::default());
+    }
+
+    #[tokio::test]
+    async fn summary_refresh_retains_admitted_call_and_new_generation_uses_latest_limits() {
+        use crate::catalog_test_support::ControlledFactory;
+        use mimir_provider::{CompletionOutcome, ProviderCacheHintPolicy};
+        use mimir_types::StopReason;
+        let catalog = ModelProviderCatalog::new();
+        let (factory, mut calls) = ControlledFactory::new(ProviderCacheHintPolicy::disabled());
+        let registration = catalog
+            .register("summary-owner", "summary", factory)
+            .await
+            .unwrap();
+        let make = || {
+            SummaryRuntime::new_catalog(
+                catalog.clone(),
+                "summary/model",
+                None,
+                ProviderOptions::default(),
+                "cache".into(),
+                "session".into(),
+                PathBuf::from("."),
+            )
+            .unwrap()
+        };
+        let runtime = make();
+        let mut request = CompletionRequest::new("ignored");
+        request.max_tokens = 512;
+        let running = runtime.complete(request.clone());
+        tokio::pin!(running);
+        assert!(futures::poll!(running.as_mut()).is_pending());
+        let call = calls.recv().await.unwrap();
+        assert_eq!(call.request.max_tokens, 512);
+        let mut changed = catalog.model("summary/model").unwrap().model;
+        changed.max_output_tokens = Some(128);
+        registration.replace_models(vec![changed]).unwrap();
+        assert!(!runtime.is_current());
+        assert!(
+            !call.cancellation.is_cancelled(),
+            "metadata refresh must not disrupt an admitted summary"
+        );
+        drop(call.events);
+        call.finished
+            .finish(CompletionOutcome::end(StopReason::EndTurn, None));
+        running.await.unwrap();
+        let next = make();
+        assert!(next.is_current());
+        let completing = next.complete(request);
+        tokio::pin!(completing);
+        assert!(futures::poll!(completing.as_mut()).is_pending());
+        let call = calls.recv().await.unwrap();
+        assert_eq!(call.request.max_tokens, 128);
+        drop(call.events);
+        call.finished
+            .finish(CompletionOutcome::end(StopReason::EndTurn, None));
+        completing.await.unwrap();
+        registration.retire().await.unwrap();
+        assert!(!next.is_current());
     }
 
     #[tokio::test]

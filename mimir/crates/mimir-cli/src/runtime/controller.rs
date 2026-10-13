@@ -10,6 +10,7 @@ mod goals;
 mod mcp_operations;
 pub(crate) use goals::UserCancellationFailure;
 mod execution;
+mod models;
 mod open;
 mod plan;
 mod plugin;
@@ -697,7 +698,8 @@ impl SessionController {
             .expect("Session lifecycle mutex poisoned")
             .check_config()
             .map_err(ConfigurationError::InvalidState)?;
-        let mut next = self.configuration();
+        let current = self.configuration();
+        let mut next = current.clone();
         next.apply(&change)
             .map_err(ConfigurationError::InvalidSelection)?;
         if prompt_active {
@@ -726,7 +728,31 @@ impl SessionController {
             self.publish_update(SessionUpdate::State);
             return Ok(next);
         }
-        self.update_host(&next, true, None, false).await?;
+        if let Err(error) = self.update_host(&next, true, None, false).await {
+            // A failed replacement leaves the original selection alone. A failed
+            // exact retry retains that selection with an actionable explanation.
+            if matches!(&error, ConfigurationError::Setup(_))
+                && current.selected.provider == next.selected.provider
+                && current.selected.model == next.selected.model
+            {
+                let mut retained = current;
+                retained.unavailable = Some(
+                    "Selected model cannot be configured. Retry it or select a replacement.".into(),
+                );
+                let mut pending = self
+                    .config_pending
+                    .lock()
+                    .expect("session pending config mutex poisoned");
+                if pending.is_some() {
+                    *pending = Some(retained);
+                } else {
+                    *self.config.lock().expect("session config mutex poisoned") = retained;
+                }
+                drop(pending);
+                self.publish_update(SessionUpdate::State);
+            }
+            return Err(error);
+        }
         *self
             .config_pending
             .lock()

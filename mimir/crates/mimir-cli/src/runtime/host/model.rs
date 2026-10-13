@@ -246,16 +246,19 @@ pub(super) fn model_runtime_classified_failure(
     }
 }
 
-#[derive(Clone)]
 struct GuestCatalogFactory {
-    models: Vec<mimir_provider::catalog::ModelDescriptor>,
+    models: std::sync::RwLock<Vec<mimir_provider::catalog::ModelDescriptor>>,
     provider: mimir_plugin::GuestProvider,
 }
 
 #[async_trait::async_trait]
 impl mimir_provider::catalog::ProviderFactory for GuestCatalogFactory {
     async fn discover(&self) -> mimir_types::Result<Vec<mimir_provider::catalog::ModelDescriptor>> {
-        Ok(self.models.clone())
+        Ok(self
+            .models
+            .read()
+            .expect("guest model metadata lock poisoned")
+            .clone())
     }
 
     async fn start(
@@ -431,11 +434,15 @@ pub(super) fn provider_catalog_service(
             async move {
                 let models = models.into_iter().map(provider_model_from_wit).collect();
                 let factory = Arc::new(GuestCatalogFactory {
-                    models,
-                    provider: provider.clone(),
+                    models: std::sync::RwLock::new(models),
+                    provider,
                 });
                 let registration = catalog
-                    .register(format!("{plugin_id}:{activation_id}"), provider_id, factory)
+                    .register(
+                        format!("{plugin_id}:{activation_id}"),
+                        provider_id,
+                        factory.clone(),
+                    )
                     .await
                     .map_err(|error| error.to_string())?;
                 let generation = registration.generation();
@@ -444,19 +451,27 @@ pub(super) fn provider_catalog_service(
                 Ok(mimir_plugin::ProviderContributionRegistration::new(
                     generation,
                     move |next| {
-                        let provider = provider.clone();
+                        let factory = Arc::clone(&factory);
                         let registration = Arc::clone(&replacement);
                         async move {
-                            let models = next.into_iter().map(provider_model_from_wit).collect();
-                            registration
-                                .lock()
-                                .await
+                            let models: Vec<_> =
+                                next.into_iter().map(provider_model_from_wit).collect();
+                            let registration = registration.lock().await;
+                            let registration = registration
                                 .as_ref()
-                                .ok_or_else(|| "provider registration is closed".to_string())?
-                                .replace_factory(Arc::new(GuestCatalogFactory { models, provider }))
-                                .await
-                                .map(|_| ())
-                                .map_err(|error| error.to_string())
+                                .ok_or_else(|| "provider registration is closed".to_string())?;
+                            // Keep discovery's source and publication coherent without
+                            // changing the callback's executable Arc or awaiting while
+                            // holding the metadata lock. Validation failure changes neither.
+                            let mut source = factory
+                                .models
+                                .write()
+                                .expect("guest model metadata lock poisoned");
+                            registration
+                                .replace_models(models.clone())
+                                .map_err(|error| error.to_string())?;
+                            *source = models;
+                            Ok(())
                         }
                     },
                     move || async move {

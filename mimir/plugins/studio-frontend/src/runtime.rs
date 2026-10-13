@@ -729,6 +729,21 @@ impl Runtime {
                         .map_err(native_error)?
                 )
             }
+            Command::Models(id) => json!(
+                self.session(&id)?
+                    .models(context)
+                    .await
+                    .map_err(native_error)?
+            ),
+            Command::RefreshModels(id) => {
+                self.interrupt(&id);
+                json!(
+                    self.session(&id)?
+                        .refresh_models(context)
+                        .await
+                        .map_err(native_error)?
+                )
+            }
             Command::Catalog(cwd) => json!(
                 api::catalog(context, cwd, Some(true))
                     .await
