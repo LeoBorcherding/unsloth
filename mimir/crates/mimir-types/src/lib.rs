@@ -62,7 +62,7 @@ pub use message::{
     MessageMetadata, OpenAiResponsesMetadata, OpenAiResponsesPhase, ProviderMetadata,
     RequestTokenAnchor, Role, SystemMessage, TOOL_RESULT_MODEL_GUIDANCE_KEY, ThinkingKind,
     ToolResultContent, ToolResultMessage, USER_PLUGIN_NOTICES_KEY,
-    USER_SELECTED_MENTION_RANGES_KEY, UserMessage,
+    USER_SELECTED_MENTION_RANGES_KEY, USER_SUBAGENT_COMPLETIONS_KEY, UserMessage,
 };
 #[doc(inline)]
 pub use mode::SessionMode;
