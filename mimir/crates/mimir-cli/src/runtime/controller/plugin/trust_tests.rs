@@ -348,6 +348,20 @@ async fn assert_native_access(runtime: &RuntimeHost, project: &Path, live_id: &s
             super::session_directory(alias).await.unwrap(),
             project.canonicalize().unwrap()
         );
+        let moved = project.parent().unwrap().join("repo-unavailable");
+        std::fs::rename(project, &moved).unwrap();
+        let missing_open = runtime.open(live_id.into(), Some(true)).await;
+        std::fs::rename(&moved, project).unwrap();
+        assert!(
+            matches!(missing_open, Err(api::SessionError::Invalid(message))
+                if message.starts_with("session directory must be an existing readable/searchable folder:")
+                    && message.contains("(os error 2)")),
+            "a retained compatible owner cannot bypass missing-folder validation"
+        );
+        assert!(
+            runtime.sessions.get(live_id).is_some(),
+            "a refused deliberate reopen must preserve the existing owner"
+        );
         let original = std::fs::metadata(project).unwrap().permissions();
         // Read-only (no search) and search-only (no read) must both fail. The
         // access operations inspect real OS policy, not a permission-bit guess.
