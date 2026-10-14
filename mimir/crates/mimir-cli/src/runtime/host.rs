@@ -2,6 +2,7 @@ mod attachments;
 mod configuration;
 mod plan;
 mod process;
+pub(crate) mod studio_local;
 
 mod configured_hooks;
 pub(crate) use configured_hooks::ConfiguredHooksSnapshot;
@@ -71,6 +72,7 @@ pub(crate) struct RuntimeHost {
     pub(crate) frontend: super::SessionFrontend,
     pub(crate) sessions: Arc<super::session_registry::LiveSessions>,
 
+    pub(crate) studio_local: Result<Option<studio_local::StudioLocal>, String>,
     model_catalog: mimir_provider::catalog::ModelProviderCatalog,
     agent_profiles: mimir_agent::profiles::AgentProfileCatalog,
 
@@ -595,6 +597,10 @@ impl SessionHost {
         crate::commands::register_session_commands(&commands).map_err(|error| eyre!(error))?;
 
         let (credentials, mut warnings) = config_store.load_auth();
+        runtime
+            .refresh_studio_catalog(&mut request.session_config)
+            .await
+            .map_err(|error| eyre!(error))?;
         let requested_connection = request.connection.take();
         let mut model_provider_registrations = crate::llm::connection::prepare_session_catalog(
             &mut request.session_config,
@@ -603,6 +609,7 @@ impl SessionHost {
             requested_connection
                 .as_ref()
                 .and_then(Connection::native_selection),
+            runtime.studio_local.as_ref().ok().and_then(Option::as_ref),
         )
         .await?;
         if let Some(connection) = &requested_connection
@@ -1450,6 +1457,29 @@ impl SessionHost {
         }
         let _ = self.stop_active_subagents();
         Ok(completions)
+    }
+
+    pub(crate) async fn settle_local_request_producers(&mut self) -> Result<(), String> {
+        let timeout = std::time::Duration::from_secs(5);
+        if let Some(agent) = self.session.agent()
+            && !agent.quiesce_for_host(timeout).await.cleanup_completed()
+        {
+            return Err(
+                "Native request cleanup did not settle; Studio protection remains owned.".into(),
+            );
+        }
+        if !self.retry_retired_agent_generations(timeout).await {
+            return Err(
+                "Retired native agent cleanup did not settle; Studio protection remains owned."
+                    .into(),
+            );
+        }
+        if !self.tool_runtime.settle_request(timeout).await {
+            return Err(
+                "Native tool cleanup did not settle; Studio protection remains owned.".into(),
+            );
+        }
+        Ok(())
     }
 
     async fn quiesce_observation_producers(

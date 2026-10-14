@@ -122,6 +122,7 @@ fn state_with_plan(plan: Option<&str>) -> api::ViewState {
         },
         selection_unavailable: None,
         running_configuration: None,
+        execution_preparation: None,
         active_request: None,
         requests: Vec::new(),
         plan: plan.map(|plan| api::PlanArtifact {

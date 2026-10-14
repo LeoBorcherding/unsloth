@@ -39,7 +39,17 @@ impl OpenAiChatCompletions {
             thinking_level_map: resolved.model.thinking_level_map.clone(),
             thinking_toggle: resolved.model.thinking_toggle,
             body_params: resolved.model.body_params.clone(),
-            client: reqwest::Client::new(),
+            // Studio's internal workflow key is scoped to one trusted loopback
+            // origin, never an ambient proxy or redirect destination.
+            client: if resolved.provider_id() == "studio-local" {
+                reqwest::Client::builder()
+                    .no_proxy()
+                    .redirect(reqwest::redirect::Policy::none())
+                    .build()
+                    .expect("native Studio HTTP client")
+            } else {
+                reqwest::Client::new()
+            },
         }
     }
 

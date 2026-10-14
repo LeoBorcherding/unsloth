@@ -208,6 +208,15 @@ fn spawn_process(
         .checked_add(1)
         .ok_or(wit::ProcessError::LimitExhausted)?;
     let mut command = Command::new(options.program);
+    // Strip private capabilities even if this library is embedded by an ambient launcher.
+    for (name, _) in std::env::vars_os() {
+        if name
+            .to_str()
+            .is_some_and(mimir_types::is_host_private_environment_key)
+        {
+            command.env_remove(name);
+        }
+    }
     command
         .args(options.arguments)
         .current_dir(
@@ -220,6 +229,7 @@ fn spawn_process(
             options
                 .environment
                 .into_iter()
+                .filter(|variable| !mimir_types::is_host_private_environment_key(&variable.name))
                 .map(|variable| (variable.name, variable.value)),
         )
         .stdin(if piped_stdin {

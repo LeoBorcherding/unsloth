@@ -402,11 +402,22 @@ async fn session_retirement_retains_child_until_cleanup_retry() {
         "failed cleanup must retain its session owner"
     );
     assert!(!runs.session_runtime_is_retired());
+    assert!(
+        runs.settle_protected_request().await.is_err(),
+        "terminal child status is not completed cleanup"
+    );
+    assert!(
+        agent.upgrade().is_some(),
+        "request cleanup must retain the failed child owner"
+    );
     drop(held);
     assert!(
         tools.try_configuration_guard().is_err(),
         "failed retirement is sticky"
     );
+    let request_boundary = runs.settle_protected_request().await.unwrap();
+    assert!(agent.upgrade().is_none());
+    drop(request_boundary);
     runs.retire_session_runtime().await.unwrap();
     assert!(agent.upgrade().is_none());
     assert!(runs.session_runtime_is_retired());

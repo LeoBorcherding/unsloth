@@ -430,6 +430,16 @@ interface session-control {
     /// Requests, plan and goal come from the journal branch of the reader's
     /// root cut; they may include saved changes that a later checkpoint makes
     /// readable, never another branch's.
+    /// Host-owned preparation/protection for one exact native request. No secrets.
+    enum execution-preparation-phase { loading, busy, failed, cleanup-pending }
+    record execution-preparation {
+        request-id: string,
+        configuration: configuration,
+        phase: execution-preparation-phase,
+        error-code: option<string>,
+        message: option<string>,
+        retryable: bool,
+    }
     record view-state {
         info: session-info,
         /// Authoritative next-request selection, including queued prompts.
@@ -441,6 +451,7 @@ interface session-control {
         /// Pinned at the native execution boundary; absent before commitment
         /// and after settlement. Later selection never mutates this request.
         running-configuration: option<configuration>,
+        execution-preparation: option<execution-preparation>,
         active-request: option<string>,
         requests: list<request-info>,
         plan: option<plan-artifact>,

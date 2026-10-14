@@ -236,6 +236,7 @@ fn environment_snapshot(
 ) -> Vec<(String, String)> {
     environment
         .into_iter()
+        .filter(|(name, _)| !mimir_types::is_host_private_environment_key(name))
         .collect::<BTreeMap<_, _>>()
         .into_iter()
         .collect()

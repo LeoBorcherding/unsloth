@@ -14,6 +14,10 @@ impl SessionController {
         &self,
         token: &CancellationToken,
     ) -> mimir_types::Result<HistoryCompressionOutcome> {
+        let execution = self
+            .prepare_summary_execution(token)
+            .await
+            .map_err(|error| MimirError::Config(error.to_string()))?;
         let agent = {
             let locked = self.host.lock().await;
             let host = locked
@@ -26,6 +30,14 @@ impl SessionController {
                 .agent()
                 .ok_or_else(|| MimirError::Config("no agent is connected".into()))?
         };
+        if token.is_cancelled() {
+            return Err(MimirError::Cancelled);
+        }
+        if let Some(execution) = execution.as_ref() {
+            self.commit_summary_execution(execution);
+        }
+        // The active request pins this captured agent/configuration through settlement.
+        drop(execution);
         let registration = self.forward_checkpoint_events(&agent, "manual-compression");
         let result = agent.compress_history(token).await;
         registration.retire().await;

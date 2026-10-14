@@ -37,6 +37,14 @@ mod ui;
 const MAX_WORKER_THREADS: usize = 8;
 
 fn main() {
+    // Consume the one-use private pipe before Tokio, guest snapshots or subprocesses exist.
+    let bootstrap = match runtime::studio_local::Bootstrap::from_env() {
+        Ok(bootstrap) => bootstrap,
+        Err(error) => {
+            eprintln!("Error: {error}");
+            std::process::exit(1);
+        }
+    };
     rustls::crypto::ring::default_provider()
         .install_default()
         .expect("rustls crypto provider should be installed exactly once");
@@ -48,19 +56,19 @@ fn main() {
         .enable_all()
         .build()
         .expect("the async runtime should start");
-    if let Err(error) = runtime.block_on(run()) {
+    if let Err(error) = runtime.block_on(run(bootstrap)) {
         eprintln!("Error: {error}");
         std::process::exit(1);
     }
 }
 
-async fn run() -> color_eyre::Result<()> {
+async fn run(bootstrap: Option<runtime::studio_local::Bootstrap>) -> color_eyre::Result<()> {
     let command = headless::parse_env()?;
     let frontend = match &command {
         headless::Command::Tui { .. } => runtime::SessionFrontend::Tui,
         _ => runtime::SessionFrontend::Headless,
     };
-    let runtime = crate::runtime::RuntimeHost::from_env(frontend);
+    let runtime = crate::runtime::RuntimeHost::from_env(frontend, bootstrap);
     observability::install_host_log(runtime.config_store().agent_dir());
     let result = match command {
         headless::Command::Tui {

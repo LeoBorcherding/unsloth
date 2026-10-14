@@ -1368,6 +1368,30 @@ impl SubagentRuns {
         }
     }
 
+    /// Fence child admission and await both live cancellation and retained failed
+    /// child generations before a request-owned resource may be released.
+    pub(crate) async fn settle_protected_request(
+        &self,
+    ) -> Result<SubagentConfigurationGuard, String> {
+        self.stop_all();
+        self.wait_for_stopped().await?;
+        let guard = {
+            let mut state = self
+                .inner
+                .state
+                .lock()
+                .expect("subagent state lock poisoned");
+            if state.has_active_work() || state.configuration_guard {
+                return Err("Native child work has not settled.".into());
+            }
+            // Recovery also runs after permanent session admission closure.
+            state.configuration_guard = true;
+            SubagentConfigurationGuard { runs: self.clone() }
+        };
+        self.settle_retired_agents().await?;
+        Ok(guard)
+    }
+
     /// Join cancellation already requested by this session without stopping
     /// unrelated work. Terminal publication follows each child's resource cleanup.
     pub(crate) async fn wait_for_stopped(&self) -> Result<(), String> {

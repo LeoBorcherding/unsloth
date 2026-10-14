@@ -227,6 +227,11 @@ impl Connection {
         if catalog.models().iter().any(|model| model.id == qualified) {
             return Ok(None);
         }
+        if self.provider_id() == crate::runtime::studio_local::PROVIDER {
+            return Err(MimirError::Provider(
+                "Studio local model is unavailable in the native protected catalog.".into(),
+            ));
+        }
         let ConnectionModel::Native { resolved } = &self.model else {
             return Err(MimirError::Provider(format!(
                 "selected model `{qualified}` is no longer registered"
@@ -374,7 +379,8 @@ pub fn first_available_connection<S: BuildHasher>(
     let mut rows = registry.available_model_rows(&auth);
 
     rows.retain(|row| {
-        !provider_is_externally_registered(session_config, &row.provider_id)
+        row.provider_id != crate::runtime::studio_local::PROVIDER
+            && !provider_is_externally_registered(session_config, &row.provider_id)
             && model_provider_is_enabled(&row.provider_id, credentials)
     });
     rows.sort_by_key(|row| {
@@ -425,6 +431,11 @@ pub fn connection_for_saved_model<SAuth: BuildHasher>(
         ));
     }
     let registry = registry_for_session(session_config);
+    if provider_id == crate::runtime::studio_local::PROVIDER {
+        return Err(MimirError::Provider(
+            "Selected Studio local model is unavailable; refresh and explicitly retry.".into(),
+        ));
+    }
     let auth = AuthStore::with_credentials(credentials);
     registry
         .resolve_model(provider_id, model, &auth)
@@ -442,11 +453,26 @@ pub async fn prepare_session_catalog<SAuth: BuildHasher>(
     runtime_catalog: ModelProviderCatalog,
     credentials: &HashMap<String, ProviderCredential, SAuth>,
     selected: Option<(&str, &str)>,
+    studio: Option<&crate::runtime::studio_local::StudioLocal>,
 ) -> mimir_types::Result<Vec<mimir_provider::catalog::ProviderRegistration>> {
     let external_catalog = runtime_catalog.clone();
+    if external_catalog
+        .provider_owner(crate::runtime::studio_local::PROVIDER)
+        .is_some()
+    {
+        return Err(MimirError::Provider(
+            "Studio local is reserved for native host admission.".into(),
+        ));
+    }
     let catalog = ModelProviderCatalog::scoped(runtime_catalog);
     let registry = registry_for_session(session_config);
-    let auth = AuthStore::with_credentials(credentials);
+    let mut auth = AuthStore::with_credentials(credentials);
+    if let Some(provider) = registry.provider(crate::runtime::studio_local::PROVIDER) {
+        studio
+            .ok_or_else(|| MimirError::Provider("Studio local host setup is unavailable.".into()))?
+            .authenticate_native(provider, &mut auth)
+            .map_err(MimirError::Provider)?;
+    }
     let mut providers: HashMap<String, ProviderModels> = HashMap::new();
     let mut rows = registry.available_model_rows(&auth);
     rows.retain(|row| {
@@ -490,14 +516,30 @@ pub async fn prepare_session_catalog<SAuth: BuildHasher>(
     }
     let mut registrations = Vec::new();
     for (provider_id, models) in providers {
+        let native: Arc<dyn mimir_provider::catalog::ProviderFactory> = Arc::new(
+            mimir_provider::catalog::NativeProviderFactory::from_models(models),
+        );
+        let factory = if provider_id == crate::runtime::studio_local::PROVIDER {
+            studio
+                .ok_or_else(|| {
+                    MimirError::Provider("Studio local host admission is unavailable.".into())
+                })?
+                .guard(
+                    native,
+                    session_config.id.clone(),
+                    registry
+                        .provider(&provider_id)
+                        .expect("native provider resolved"),
+                )
+        } else {
+            native
+        };
         registrations.push(
             catalog
                 .register(
                     format!("native-session:{}", session_config.id),
                     provider_id,
-                    Arc::new(mimir_provider::catalog::NativeProviderFactory::from_models(
-                        models,
-                    )),
+                    factory,
                 )
                 .await?,
         );
@@ -552,6 +594,19 @@ fn model_rows<SAuth: BuildHasher>(
                 && model_provider_is_enabled(&row.provider_id, credentials)
         })
         .collect::<Vec<_>>();
+    // Studio inventory is validated host metadata, not an ambient credential probe.
+    // Only prepare_session_catalog can inject its private key into the guarded factory.
+    for row in registry
+        .model_rows()
+        .into_iter()
+        .filter(|row| row.provider_id == crate::runtime::studio_local::PROVIDER)
+    {
+        if !rows.iter().any(|existing| {
+            existing.provider_id == row.provider_id && existing.model_id == row.model_id
+        }) {
+            rows.push(row);
+        }
+    }
     rows.extend(
         session_config
             .model_catalog
@@ -595,6 +650,12 @@ pub async fn saved_default_connection_with_discovery<S: BuildHasher>(
     if has_saved_default {
         match saved_default_connection(session_config, credentials) {
             Ok(Some(connection)) => return Ok((Some(connection), Vec::new())),
+            Err(error)
+                if session_config.default_provider.as_deref()
+                    == Some(crate::runtime::studio_local::PROVIDER) =>
+            {
+                return Err(error);
+            }
             Err(error @ MimirError::Auth(_)) => return Err(error),
             _ => {}
         }
@@ -870,6 +931,7 @@ mod tests {
             ModelProviderCatalog::new(),
             &HashMap::new(),
             Some(("offline-native", "custom-default")),
+            None,
         )
         .await
         .unwrap();
@@ -904,7 +966,8 @@ mod tests {
                 &mut config,
                 ModelProviderCatalog::new(),
                 &HashMap::new(),
-                Some(("requires-auth", "custom-default"))
+                Some(("requires-auth", "custom-default")),
+                None,
             )
             .await
             .is_err()
@@ -940,6 +1003,7 @@ mod tests {
             catalog.clone(),
             &HashMap::new(),
             Some(("contributed", "only-model")),
+            None,
         )
         .await
         .unwrap();
@@ -959,6 +1023,7 @@ mod tests {
             catalog,
             &HashMap::new(),
             connection.native_selection(),
+            None,
         )
         .await
         .unwrap();
