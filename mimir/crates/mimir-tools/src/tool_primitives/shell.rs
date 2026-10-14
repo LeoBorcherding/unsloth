@@ -290,20 +290,29 @@ exit $__mimir_exit"#
 }
 
 fn wrap_powershell(command: &str) -> String {
+    // Native completion writes LASTEXITCODE. Snapshot errors at that write, not
+    // block entry, so earlier handled/cmdlet errors cannot taint a final native exit.
+    // The observer is owned by this invocation and removed without touching others.
     format!(
         r"{POWERSHELL_UTF8_PREFIX}$__mimir_state_file = [string]$env:{STATE_FILE_ENV}
 Remove-Item Env:{STATE_FILE_ENV} -ErrorAction SilentlyContinue
 $__mimir_exit = 0
+$__mimir_success = $true
+$__mimir_status_watch = $null
 try {{
-    $__mimir_error_count = $global:Error.Count
-    $__mimir_error_head = if ($global:Error.Count -gt 0) {{ $global:Error[0] }} else {{ $null }}
+    $global:__mimir_error_count = $global:Error.Count
+    $global:__mimir_error_head = if ($global:Error.Count -gt 0) {{ $global:Error[0] }} else {{ $null }}
     $global:LASTEXITCODE = $null
+    $__mimir_status_watch = Set-PSBreakpoint -Variable LASTEXITCODE -Mode Write -Action {{
+        $global:__mimir_error_count = $global:Error.Count
+        $global:__mimir_error_head = if ($global:Error.Count -gt 0) {{ $global:Error[0] }} else {{ $null }}
+    }}
     & {{
 {command}
+        Set-Variable -Name __mimir_success -Scope 1 -Value $?
     }}
-    $__mimir_success = $?
     $__mimir_native_exit = $global:LASTEXITCODE
-    $__mimir_powershell_error = ($global:Error.Count -gt $__mimir_error_count) -or ($global:Error.Count -gt 0 -and -not [object]::ReferenceEquals($global:Error[0], $__mimir_error_head))
+    $__mimir_powershell_error = ($global:Error.Count -gt $global:__mimir_error_count) -or ($global:Error.Count -gt 0 -and -not [object]::ReferenceEquals($global:Error[0], $global:__mimir_error_head))
     if (-not $__mimir_success -and -not $__mimir_powershell_error -and $null -ne $__mimir_native_exit) {{
         $__mimir_exit = [int]$__mimir_native_exit
     }} elseif (-not $__mimir_success) {{
@@ -314,6 +323,10 @@ try {{
 }} catch {{
     Write-Error $_
     $__mimir_exit = 1
+}} finally {{
+    if ($null -ne $__mimir_status_watch) {{
+        Remove-PSBreakpoint -Breakpoint $__mimir_status_watch -ErrorAction SilentlyContinue
+    }}
 }}
 $__mimir_env = @(Get-ChildItem Env: | Sort-Object Name | ForEach-Object {{ ,@($_.Name, [string]$_.Value) }})
 $__mimir_state = [ordered]@{{ version = 1; cwd = (Get-Location).ProviderPath; env = $__mimir_env; exitCode = $__mimir_exit }}
@@ -434,6 +447,101 @@ mod tests {
             1
         );
         assert_eq!(output.status.code(), Some(1));
+    }
+
+    #[tokio::test]
+    async fn powershell_reports_the_last_command_without_stale_native_failures_when_available() {
+        let Some(shell) = powershell_for_test() else {
+            return;
+        };
+        let native_failure = if cfg!(windows) {
+            "cmd /c exit 7"
+        } else {
+            "/bin/sh -c 'exit 7'"
+        };
+        let mut results = Vec::new();
+        for (command, expected) in [
+            (native_failure.to_string(), 7),
+            (
+                format!("{native_failure}\nGet-Item MIMIR_MISSING_FILE_FOR_EXIT_TEST"),
+                1,
+            ),
+            (format!("{native_failure}\nWrite-Output recovered"), 0),
+            (format!("{native_failure}\nreturn"), 0),
+            (
+                format!(
+                    "{native_failure}\nGet-Item MIMIR_MISSING_FILE_FOR_EXIT_TEST\nWrite-Output recovered"
+                ),
+                0,
+            ),
+            (
+                format!(
+                    "{native_failure}\ntry {{ throw 'handled' }} catch {{ Write-Output recovered }}"
+                ),
+                0,
+            ),
+            (
+                format!("Get-Item MIMIR_MISSING_FILE_FOR_EXIT_TEST\n{native_failure}"),
+                7,
+            ),
+            (
+                format!(
+                    "try {{ throw 'handled' }} catch {{ Write-Output recovered }}\n{native_failure}"
+                ),
+                7,
+            ),
+        ] {
+            let temp = tempfile::tempdir().unwrap();
+            let state_path = temp.path().join("shell-state.txt");
+            let output = tokio::process::Command::new(shell)
+                .args(["-NoProfile", "-NonInteractive", "-Command"])
+                .arg(wrap_powershell(&command))
+                .env(STATE_FILE_ENV, &state_path)
+                .output()
+                .await
+                .unwrap();
+            let state =
+                parse_state_payload(&std::fs::read_to_string(&state_path).unwrap()).unwrap();
+            results.push((command, state.exit_code, output.status.code(), expected));
+        }
+        // Execute every ordering before asserting, so both review cases have
+        // command-backed process and state evidence even when one fails.
+        for (command, state, process, expected) in &results {
+            assert_eq!(
+                (*state, *process),
+                (*expected, Some(*expected)),
+                "process/state exit for {command:?}; complete matrix: {results:?}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn powershell_status_observer_releases_only_its_own_breakpoint_when_available() {
+        let Some(shell) = powershell_for_test() else {
+            return;
+        };
+        let temp = tempfile::tempdir().unwrap();
+        let state_path = temp.path().join("shell-state.txt");
+        let command = "$global:__mimir_test_user_watch = Set-PSBreakpoint -Variable MIMIR_USER_VARIABLE -Mode Write -Action {}; Write-Output retained";
+        let script = wrap_powershell(command).replace(
+            "exit $__mimir_exit",
+            "Write-Output ('MIMIR_WATCH_COUNT=' + @(Get-PSBreakpoint).Count); Remove-PSBreakpoint -Breakpoint $global:__mimir_test_user_watch; exit $__mimir_exit",
+        );
+        let output = tokio::process::Command::new(shell)
+            .args(["-NoProfile", "-NonInteractive", "-Command"])
+            .arg(script)
+            .env(STATE_FILE_ENV, &state_path)
+            .output()
+            .await
+            .unwrap();
+        let state = parse_state_payload(&std::fs::read_to_string(&state_path).unwrap()).unwrap();
+        assert_eq!(state.exit_code, 0);
+        assert_eq!(output.status.code(), Some(0));
+        assert!(
+            String::from_utf8(output.stdout)
+                .unwrap()
+                .contains("MIMIR_WATCH_COUNT=1")
+        );
     }
 
     fn powershell_for_test() -> Option<&'static str> {

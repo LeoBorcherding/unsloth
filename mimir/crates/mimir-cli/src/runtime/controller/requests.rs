@@ -3510,12 +3510,15 @@ mod tests {
                         saw_destination,
                         "the committed branch must arrive before its configuration error"
                     );
-                    assert!(
-                        result
-                            .unwrap_err()
-                            .to_string()
-                            .contains("provider is unavailable")
+                    let state = controller.view_state().await.unwrap();
+                    assert_eq!(
+                        state.configuration.provider.as_deref(),
+                        Some("removed-provider")
                     );
+                    assert_eq!(state.configuration.model.as_deref(), Some("removed-model"));
+                    assert!(state.selection_unavailable.is_some());
+                    let error = result.unwrap_err().to_string();
+                    assert!(error.contains("provider is unavailable"), "{error}");
                     break;
                 }
                 _ => {}
@@ -3532,6 +3535,16 @@ mod tests {
                 .display_text(),
             "destination"
         );
+        for input in ["Do not fall back to the source model", "/compress"] {
+            let completion = controller
+                .acquire_prompt()
+                .unwrap()
+                .run(RunInput::new(input))
+                .await
+                .unwrap();
+            let error = completion.outcome.as_ref().unwrap_err().to_string();
+            assert!(error.contains("unavailable"), "{error}");
+        }
         assert_eq!(calls.load(Ordering::SeqCst), 0);
         controller.shutdown().await.unwrap();
     }

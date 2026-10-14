@@ -69,6 +69,9 @@ impl SessionController {
         token: &CancellationToken,
     ) -> Result<Option<ExecutionBoundary<'_>>, ConfigurationError> {
         let admission = self.host_operation.lock().await;
+        if let Some(reason) = self.configuration().unavailable {
+            return Err(ConfigurationError::InvalidSelection(reason));
+        }
         let local = self.configuration().selected.provider.as_deref()
             == Some(crate::runtime::studio_local::PROVIDER)
             || self.has_local_protection()
@@ -350,10 +353,15 @@ impl SessionController {
             selected.selected.mode = mode;
         }
         if pending.is_some() || refresh || mode_changed {
-            // Busy configure already persisted its choice. Only a command's newly
-            // imposed mode needs persistence; never write a model snapshot at enqueue.
+            // Persist accepted next-turn intent on the branch where it executes:
+            // navigation may have moved since busy configure wrote its source branch.
             if let Err(error) = self
-                .update_host(&selected, mode_changed, Some(token), refresh)
+                .update_host(
+                    &selected,
+                    pending.is_some() || mode_changed,
+                    Some(token),
+                    refresh,
+                )
                 .await
             {
                 if refresh {

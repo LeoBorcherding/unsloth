@@ -827,6 +827,74 @@ async fn separate_summary_provider_changes_reconcile_on_retry_and_next_request()
 }
 
 #[tokio::test]
+async fn withdrawn_active_selection_uses_pending_native_replacement_and_latest_api_mapping() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    tokio::time::timeout(std::time::Duration::from_secs(20), async {
+        let temp = tempfile::tempdir().unwrap();
+        let mut fixture = fixture(temp.path()).await;
+        let controller = &fixture.attachment.controller;
+        let session = fixture.runtime.current(&fixture.config.id).unwrap();
+        let mut active = controller.submit(RunInput::new("pinned old request"), super::super::InputDelivery::Start).await.unwrap();
+        assert_eq!(fixture.requests.recv().await.unwrap().model, "old");
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/v1", listener.local_addr().unwrap());
+        let path = fixture.config.agent_dir.join("models.json");
+        std::fs::create_dir_all(&fixture.config.agent_dir).unwrap();
+        let settings = |mapping: &str| serde_json::json!({"providers":{"native-live":{
+            "name":"Native replacement", "api":"openai-chat-completions", "baseUrl":url, "auth":"none", "defaultModel":"replacement",
+            "models":{"replacement":{"apiModel":mapping,"input":["text"],"limit":{"context":32768}}}
+        }}}).to_string();
+        *fixture.factory.models.lock().unwrap() = Ok(vec![]);
+        std::fs::write(&path, settings("wire-v1")).unwrap();
+        session.refresh_models().await.unwrap();
+        assert!(session.state().await.unwrap().selection_unavailable.is_some());
+        session.configure(api::ConfigurationChange {
+            provider: Some("native-live".into()), model: Some("replacement".into()), reasoning: None, mode: None,
+        }).await.unwrap();
+        std::fs::write(&path, settings("wire-v2")).unwrap();
+        session.refresh_models().await.unwrap();
+        let state = session.state().await.unwrap();
+        assert_eq!(state.configuration.model.as_deref(), Some("replacement"));
+        assert!(state.selection_unavailable.is_none());
+        assert_eq!(state.running_configuration.as_ref().unwrap().model.as_deref(), Some("old"));
+        fixture.factory.release.add_permits(1);
+        assert!(active.completion.outcome().await.unwrap().is_ok());
+        let server = tokio::spawn(async move {
+            let (mut stream, _) = mimir_test_support::accept_request(&listener).await;
+            let mut request = Vec::new();
+            let body = loop {
+                let mut buffer = [0; 4096];
+                let count = stream.read(&mut buffer).await.unwrap();
+                assert!(count > 0, "native request must send its complete body");
+                request.extend_from_slice(&buffer[..count]);
+                if let Some(end) = request.windows(4).position(|bytes| bytes == b"\r\n\r\n") {
+                    let headers = std::str::from_utf8(&request[..end]).unwrap();
+                    let length: usize = headers.lines().find_map(|line| {
+                        let (name, value) = line.split_once(':')?;
+                        name.eq_ignore_ascii_case("content-length").then(|| value.trim().parse().unwrap())
+                    }).unwrap();
+                    if request.len() >= end + 4 + length {
+                        break serde_json::from_slice::<serde_json::Value>(&request[end + 4..end + 4 + length]).unwrap();
+                    }
+                }
+            };
+            assert_eq!(body["model"], "wire-v2", "latest API mapping must win at native execution");
+            let events = "data: {\"id\":\"replacement\",\"model\":\"wire-v2\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"Replaced\"},\"finish_reason\":null}]}\n\ndata: {\"id\":\"replacement\",\"model\":\"wire-v2\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n";
+            stream.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{events}",events.len()).as_bytes()).await.unwrap();
+        });
+        let completion = controller.acquire_prompt().unwrap().run(RunInput::new("use the explicit replacement")).await.unwrap();
+        assert!(completion.outcome.is_ok(), "{:?}", completion.outcome);
+        drop(completion);
+        server.await.unwrap();
+        assert!(fixture.requests.try_recv().is_err(), "the withdrawn factory cannot receive another request");
+        drop(session);
+        fixture.attachment.release().await.unwrap();
+        fixture.registration.retire().await.unwrap();
+        fixture.runtime.shutdown().await.unwrap();
+    }).await.unwrap();
+}
+
+#[tokio::test]
 async fn native_settings_refresh_preserves_history_owner_and_applies_latest_api_mapping_at_boundary()
  {
     let temp = tempfile::tempdir().unwrap();
