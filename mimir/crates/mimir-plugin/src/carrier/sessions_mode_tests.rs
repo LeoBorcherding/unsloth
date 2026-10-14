@@ -145,6 +145,7 @@ impl InspectionSession {
             configuration: self.queued.clone(),
             selection_unavailable: None,
             running_configuration: None,
+            execution_preparation: None,
             active_request: Some("executing-request".into()),
             requests: vec![],
             plan: None,

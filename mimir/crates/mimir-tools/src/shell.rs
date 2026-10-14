@@ -986,6 +986,7 @@ fn shell_state_snapshot(
     ctx: &ToolContext,
 ) -> (PathBuf, HashMap<String, String>, Vec<String>) {
     let mut env_vars = shell_state.env_vars.clone();
+    env_vars.retain(|name, _| !mimir_types::is_host_private_environment_key(name));
     apply_non_interactive_env(&mut env_vars);
     if cfg!(windows)
         && shell.kind == ShellKind::PowerShell
@@ -1006,6 +1007,11 @@ fn shell_state_snapshot(
         .iter()
         .filter(|key| !is_host_owned_env_key(key, cfg!(windows)))
         .cloned()
+        .chain(std::env::vars_os().filter_map(|(key, _)| {
+            key.into_string()
+                .ok()
+                .filter(|key| mimir_types::is_host_private_environment_key(key))
+        }))
         .collect();
     (
         shell_state
@@ -1088,6 +1094,9 @@ const SHELL_MANAGED_ENV: &[&str] = &["PWD", "OLDPWD", "SHLVL", "_"];
 /// Keys the host sets on every launch or the shell manages itself, so they
 /// are never persisted as exported or removed session variables.
 fn is_host_owned_env_key(key: &str, case_insensitive: bool) -> bool {
+    if mimir_types::is_host_private_environment_key(key) {
+        return true;
+    }
     let matches = |candidate: &str| {
         if case_insensitive {
             candidate.eq_ignore_ascii_case(key)
@@ -1136,6 +1145,35 @@ fn retained_log_path(runtime_session_id: &str, process_session_id: u32) -> PathB
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn studio_local_private_key_does_not_reach_native_shell() {
+        const CHILD: &str = "MIMIR_PRIVATE_SHELL_TEST_CHILD";
+        if std::env::var_os(CHILD).is_none() {
+            let status = tokio::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "shell::tests::studio_local_private_key_does_not_reach_native_shell",
+                ])
+                .env(CHILD, "1")
+                .env("MIMIR_STUDIO_LOCAL_KEY", "bounded-private-fixture")
+                .status()
+                .await
+                .unwrap();
+            assert!(status.success());
+            return;
+        }
+        let ctx = test_ctx("private-studio-shell");
+        let result = ShellTool.execute(serde_json::json!({
+            "command": "if [ -z \"${MIMIR_STUDIO_LOCAL_KEY-}\" ]; then printf absent; else printf exposed; fi"
+        }), &ctx).await;
+        assert!(
+            result.content.contains("absent"),
+            "native shell inherited the private host credential"
+        );
+        assert!(!result.content.contains("exposed"));
+    }
 
     #[tokio::test]
     async fn streamed_batches_preserve_bytes_through_deadline_eof_and_log_truncation() {

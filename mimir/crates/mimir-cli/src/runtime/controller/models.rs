@@ -124,6 +124,10 @@ impl SessionController {
         next.settings.custom_providers = loaded.custom_providers;
         next.settings.hidden_models = loaded.hidden_models;
         next.settings.default_thinking_effort = loaded.thinking_effort;
+        self.runtime
+            .refresh_studio_catalog(&mut next.settings)
+            .await
+            .map_err(SessionError::Failed)?;
         tokio::time::timeout(
             std::time::Duration::from_secs(15),
             next.settings.model_catalog.0.refresh_discovery(),

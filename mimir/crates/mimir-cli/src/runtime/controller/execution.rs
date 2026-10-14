@@ -1,15 +1,16 @@
 //! Native next-request commitment. Admission/queue payloads contain no model snapshot.
 #[cfg(test)]
+mod studio_tests;
+#[cfg(test)]
 mod tests;
 use super::SessionController;
 use crate::runtime::config::{ConfigurationError, SessionConfiguration};
 use mimir_agent::SessionMode;
 use tokio_util::sync::CancellationToken;
 
-/// Holds selection serialization through native start. Future host-local preparation
-/// and protection belongs here, after exact configuration resolution and before
-/// start, not in frontend prompt payloads or a competing scheduler. Any preparation
-/// must fail without fallback and retain its protection through request settlement.
+/// Holds selection serialization through host-local admission and native start.
+/// Request protection stays with the `RuntimeHost` until awaited native settlement;
+/// dropping this short boundary guard releases selection serialization only.
 pub(super) struct ExecutionBoundary<'a> {
     pub(super) configuration: SessionConfiguration,
     _admission: crate::runtime::activity::OperationGuard<'a>,
@@ -25,16 +26,272 @@ impl SessionController {
         command_mode: Option<SessionMode>,
     ) -> Result<ExecutionBoundary<'_>, ConfigurationError> {
         let admission = self.host_operation.lock().await;
+        self.prepare_execution_locked(admission, token, command_mode)
+            .await
+    }
+
+    async fn prepare_execution_locked<'a>(
+        &'a self,
+        admission: crate::runtime::activity::OperationGuard<'a>,
+        token: &CancellationToken,
+        command_mode: Option<SessionMode>,
+    ) -> Result<ExecutionBoundary<'a>, ConfigurationError> {
+        {
+            let lifecycle = self
+                .lifecycle
+                .lock()
+                .expect("session lifecycle mutex poisoned");
+            if lifecycle.protection_cleanup_pending || lifecycle.execution_preparation.is_some() {
+                return Err(ConfigurationError::InvalidState("Studio local preparation failed or cleanup is pending; explicitly retry configuration.".into()));
+            }
+        }
         if let Some(reason) = self.configuration().unavailable {
             return Err(ConfigurationError::InvalidSelection(reason));
         }
         let configuration = self
             .resolve_execution_configuration(token, command_mode)
             .await?;
+        if configuration.selected.provider.as_deref()
+            == Some(crate::runtime::host::studio_local::PROVIDER)
+        {
+            self.prepare_local_execution(&configuration, token).await?;
+        }
         Ok(ExecutionBoundary {
             configuration,
             _admission: admission,
         })
+    }
+
+    /// Summary operations retain ordinary provider behavior, but any transition
+    /// to/from local inference uses the same serialized boundary as coding turns.
+    pub(super) async fn prepare_summary_execution(
+        &self,
+        token: &CancellationToken,
+    ) -> Result<Option<ExecutionBoundary<'_>>, ConfigurationError> {
+        let admission = self.host_operation.lock().await;
+        let local = self.configuration().selected.provider.as_deref()
+            == Some(crate::runtime::studio_local::PROVIDER)
+            || self.has_local_protection()
+            || self.host.lock().await.as_ref().is_some_and(|host| {
+                host.connected_provider.as_ref().is_some_and(|provider| {
+                    provider.provider_id() == crate::runtime::studio_local::PROVIDER
+                })
+            });
+        if local {
+            self.prepare_execution_locked(admission, token, None)
+                .await
+                .map(Some)
+        } else {
+            Ok(None)
+        }
+    }
+
+    pub(super) fn commit_summary_execution(&self, execution: &ExecutionBoundary<'_>) {
+        let mut lifecycle = self
+            .lifecycle
+            .lock()
+            .expect("session lifecycle mutex poisoned");
+        lifecycle.running_configuration = Some(execution.configuration.clone());
+        lifecycle.execution_preparation = None;
+        drop(lifecycle);
+        self.publish_update(super::SessionUpdate::State);
+    }
+
+    /// Publishes and admits the exact local identity while the caller serializes selection.
+    async fn prepare_local_execution(
+        &self,
+        configuration: &SessionConfiguration,
+        token: &CancellationToken,
+    ) -> Result<(), ConfigurationError> {
+        use mimir_plugin::session_control::{ExecutionPreparation, ExecutionPreparationPhase};
+        let model = configuration.selected.model.as_deref().ok_or_else(|| {
+            ConfigurationError::InvalidSelection("Studio local model is not selected.".into())
+        })?;
+        let api_model = configuration
+            .providers
+            .iter()
+            .find(|provider| provider.id == crate::runtime::host::studio_local::PROVIDER)
+            .and_then(|provider| provider.models.iter().find(|choice| choice.id == model))
+            .map(|choice| choice.api_model.clone())
+            .ok_or_else(|| {
+                ConfigurationError::InvalidSelection("Studio local model is unavailable.".into())
+            })?;
+        let request = self
+            .lifecycle
+            .lock()
+            .expect("session lifecycle mutex poisoned")
+            .active_request
+            .clone()
+            .ok_or_else(|| {
+                ConfigurationError::InvalidState(
+                    "Studio local admission requires an active native request.".into(),
+                )
+            })?;
+        if token.is_cancelled() {
+            return Err(ConfigurationError::InvalidState(
+                "Request cancelled before Studio local admission.".into(),
+            ));
+        }
+        self.lifecycle
+            .lock()
+            .expect("session lifecycle mutex poisoned")
+            .execution_preparation = Some(ExecutionPreparation {
+            request_id: request.clone(),
+            configuration: super::plugin::configuration(configuration),
+            phase: ExecutionPreparationPhase::Loading,
+            error_code: None,
+            message: None,
+            retryable: false,
+        });
+        self.publish_update(super::SessionUpdate::State);
+        let result = match &self.runtime.studio_local {
+            Ok(Some(studio)) => {
+                studio
+                    .acquire(&self.session_id, &request, model, &api_model)
+                    .await
+            }
+            _ => Err("Studio local host setup is unavailable.".into()),
+        };
+        let mut lifecycle = self
+            .lifecycle
+            .lock()
+            .expect("session lifecycle mutex poisoned");
+        if let Err(error) = result {
+            let preparation = lifecycle
+                .execution_preparation
+                .as_mut()
+                .expect("preparation retained");
+            let busy = error == "Studio local is busy; wait for the existing workload, then retry.";
+            preparation.phase = if busy {
+                ExecutionPreparationPhase::Busy
+            } else {
+                ExecutionPreparationPhase::Failed
+            };
+            preparation.error_code = Some(
+                if busy {
+                    "local_model_busy"
+                } else {
+                    "local_model_unavailable"
+                }
+                .into(),
+            );
+            preparation.message = Some(error.clone());
+            preparation.retryable = true;
+            drop(lifecycle);
+            self.publish_update(super::SessionUpdate::State);
+            return Err(ConfigurationError::InvalidState(error));
+        }
+        // Retain the exact preparation snapshot until native start commits
+        // running_configuration, including cancellation before that start.
+        drop(lifecycle);
+        self.publish_update(super::SessionUpdate::State);
+        Ok(())
+    }
+
+    pub(super) fn has_local_protection(&self) -> bool {
+        self.runtime
+            .studio_local
+            .as_ref()
+            .ok()
+            .and_then(Option::as_ref)
+            .is_some_and(|studio| studio.protection(&self.session_id).is_some())
+    }
+
+    /// The request driver and explicit retry/shutdown await this same owner.
+    /// Failure retains protection and prevents native successors from starting.
+    pub(super) async fn finish_local_protection(
+        &self,
+        expected_request: Option<&str>,
+    ) -> Result<(), String> {
+        use mimir_plugin::session_control::{ExecutionPreparation, ExecutionPreparationPhase};
+        let Some(studio) = self
+            .runtime
+            .studio_local
+            .as_ref()
+            .ok()
+            .and_then(Option::as_ref)
+        else {
+            return Ok(());
+        };
+        let Some(operation) = studio.protection(&self.session_id) else {
+            return Ok(());
+        };
+        if expected_request.is_some_and(|request| request != operation.request_id) {
+            return Err("Studio local cleanup for a prior request remains pending; explicitly retry configuration.".into());
+        }
+        studio.close_inference_admission(&self.session_id);
+        let current = self.configuration();
+        let previous = {
+            let mut lifecycle = self
+                .lifecycle
+                .lock()
+                .expect("session lifecycle mutex poisoned");
+            let previous = lifecycle
+                .execution_preparation
+                .clone()
+                .filter(|preparation| {
+                    matches!(
+                        preparation.phase,
+                        ExecutionPreparationPhase::Busy | ExecutionPreparationPhase::Failed
+                    )
+                });
+            let configuration = lifecycle.execution_preparation.as_ref().map_or_else(
+                || {
+                    super::plugin::configuration(
+                        lifecycle.running_configuration.as_ref().unwrap_or(&current),
+                    )
+                },
+                |preparation| preparation.configuration.clone(),
+            );
+            let pending = ExecutionPreparation {
+                request_id: operation.request_id.clone(),
+                configuration,
+                phase: ExecutionPreparationPhase::CleanupPending,
+                error_code: None,
+                message: Some(
+                    "Awaiting native request cleanup and Studio protection release.".into(),
+                ),
+                retryable: false,
+            };
+            lifecycle.protection_cleanup_pending = true;
+            lifecycle.execution_preparation = Some(pending);
+            previous
+        };
+        self.publish_update(super::SessionUpdate::State);
+        let result = async {
+            let children = self.subagents();
+            let _children = children.settle_protected_request().await.map_err(|_| {
+                "Native child cleanup did not settle; Studio protection remains owned.".to_string()
+            })?;
+            let mut locked = self.host.lock().await;
+            if let Some(host) = locked.as_mut() {
+                host.settle_local_request_producers().await?;
+            }
+            drop(locked);
+            self.observation_broker.drain().await;
+            studio.release(&self.session_id).await
+        }
+        .await;
+        let mut lifecycle = self
+            .lifecycle
+            .lock()
+            .expect("session lifecycle mutex poisoned");
+        match &result {
+            Ok(()) => {
+                lifecycle.protection_cleanup_pending = false;
+                lifecycle.execution_preparation = previous;
+            }
+            Err(error) => {
+                if let Some(preparation) = lifecycle.execution_preparation.as_mut() {
+                    preparation.error_code = Some("local_model_cleanup_pending".into());
+                    preparation.message = Some(error.clone());
+                    preparation.retryable = true;
+                }
+            }
+        }
+        drop(lifecycle);
+        self.publish_update(super::SessionUpdate::State);
+        result
     }
 
     /// Pure commands still observe native settings/capability reloads. This is

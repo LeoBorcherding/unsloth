@@ -662,7 +662,8 @@ impl CompletionStream {
         }
     }
 
-    pub(crate) fn cancellation_token(&self) -> Option<CancellationToken> {
+    /// Native transport cancellation for an awaited host-owned cleanup boundary.
+    pub fn cancellation_token(&self) -> Option<CancellationToken> {
         self.cancellations.first().cloned()
     }
 
@@ -679,7 +680,8 @@ impl CompletionStream {
         self.lifecycle_guard = Some(Box::new(guard));
     }
 
-    pub(crate) fn settlement(&self) -> Option<CompletionSettlement> {
+    /// A cloneable transport-cleanup witness for host-owned request resources.
+    pub fn settlement(&self) -> Option<CompletionSettlement> {
         match &self.completion {
             CompletionState::Events => None,
             CompletionState::Spawned(settled) => {
@@ -740,13 +742,14 @@ impl CompletionStream {
 
 #[derive(Clone)]
 
-pub(crate) enum CompletionSettlement {
+pub enum CompletionSettlement {
     Spawned(tokio::sync::watch::Receiver<bool>),
     Explicit(tokio::sync::watch::Receiver<Option<CompletionOutcome>>),
 }
 
 impl CompletionSettlement {
-    pub(crate) async fn wait(mut self) {
+    /// Await terminal transport cleanup, independently of stream consumption.
+    pub async fn wait(mut self) {
         match &mut self {
             Self::Spawned(settled) => {
                 while !*settled.borrow_and_update() && settled.changed().await.is_ok() {}

@@ -830,6 +830,7 @@ pub(super) fn view_state(
         configuration: configuration(&controller.configuration()),
         selection_unavailable: controller.configuration().unavailable,
         running_configuration: lifecycle.running_configuration.as_ref().map(configuration),
+        execution_preparation: lifecycle.execution_preparation.clone(),
         active_request: lifecycle.active_request.clone(),
         requests: projection
             .prompt_commands
@@ -1185,10 +1186,56 @@ impl RuntimeHost {
             crate::trust::ProjectTrustInteraction::Headless,
         );
         config.model_catalog.0 = self.model_catalog().clone();
+        self.refresh_studio_catalog(&mut config)
+            .await
+            .map_err(SessionError::Failed)?;
         for warning in warnings {
             tracing::warn!(%warning, "plugin session configuration");
         }
         Ok(config)
+    }
+
+    /// Resolve an initial selection without ambient access to native credentials.
+    /// Setup registrations survive until assembly owns the replacement catalog;
+    /// they admit no inference or model protection.
+    async fn plugin_initial_connection(
+        &self,
+        config: &mut SessionConfig,
+    ) -> Result<
+        (
+            Option<crate::llm::connection::Connection>,
+            Vec<mimir_provider::catalog::ProviderRegistration>,
+        ),
+        SessionError,
+    > {
+        let (credentials, _) = self.config_store().load_auth();
+        let registrations =
+            if config.default_provider.as_deref() == Some(crate::runtime::studio_local::PROVIDER) {
+                crate::llm::connection::prepare_session_catalog(
+                    config,
+                    self.model_catalog().clone(),
+                    &credentials,
+                    None,
+                    self.studio_local.as_ref().ok().and_then(Option::as_ref),
+                )
+                .await
+                .map_err(|_| SessionError::Failed("Model configuration failed.".into()))?
+            } else {
+                Vec::new()
+            };
+        let (connection, warnings) =
+            crate::llm::connection::saved_default_connection_with_discovery(
+                self.config_store(),
+                config,
+                &credentials,
+                &tokio_util::sync::CancellationToken::new(),
+            )
+            .await
+            .map_err(|_| SessionError::Failed("Model configuration failed.".into()))?;
+        for warning in warnings {
+            tracing::warn!(%warning, "plugin session connection");
+        }
+        Ok((connection, registrations))
     }
 
     fn plugin_session(
@@ -1222,24 +1269,13 @@ impl RuntimeHost {
             if let Some(reasoning) = change.reasoning {
                 config.thinking_effort = reasoning;
             }
-            let (credentials, _) = self.config_store().load_auth();
-            let (connection, warnings) = if restore {
+            let (connection, _selection_registrations) = if restore {
                 // The journal's exact saved selection is resolved under the
                 // execution lease by open_controller, not today's default.
                 (None, Vec::new())
             } else {
-                crate::llm::connection::saved_default_connection_with_discovery(
-                    self.config_store(),
-                    &mut config,
-                    &credentials,
-                    &tokio_util::sync::CancellationToken::new(),
-                )
-                .await
-                .map_err(|_| SessionError::Failed("Model configuration failed.".into()))?
+                self.plugin_initial_connection(&mut config).await?
             };
-            for warning in warnings {
-                tracing::warn!(%warning, "plugin session connection");
-            }
             if change.provider.as_ref().is_some_and(|id| {
                 connection
                     .as_ref()
