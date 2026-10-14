@@ -1,4 +1,6 @@
 mod attachments;
+#[cfg(test)]
+mod cleanup_tests;
 mod http;
 mod management;
 
@@ -116,6 +118,9 @@ struct RuntimeInner {
     direct_requests: Arc<tokio::sync::RwLock<()>>,
     servers: RwLock<BTreeMap<String, Arc<ServerState>>>,
     startup: Mutex<Option<StartupConnections>>,
+    revisions: Mutex<management::McpRevisions>,
+    // Replaced configured generations remain session-owned until cleanup succeeds.
+    retiring_servers: RwLock<Vec<Arc<ServerState>>>,
 }
 
 struct StartupConnections {
@@ -159,6 +164,8 @@ impl McpRuntime {
                 direct_requests: Arc::new(tokio::sync::RwLock::new(())),
                 servers: RwLock::new(BTreeMap::new()),
                 startup: Mutex::new(None),
+                revisions: Mutex::new(management::McpRevisions::default()),
+                retiring_servers: RwLock::new(Vec::new()),
             }),
         }
     }
@@ -223,6 +230,8 @@ impl McpRuntime {
                 direct_requests: Arc::new(tokio::sync::RwLock::new(())),
                 servers: RwLock::new(servers),
                 startup: Mutex::new(None),
+                revisions: Mutex::new(management::McpRevisions::default()),
+                retiring_servers: RwLock::new(Vec::new()),
             }),
         }
     }
@@ -304,17 +313,86 @@ impl McpRuntime {
     pub(crate) async fn reload(&self) -> Vec<String> {
         let _configuration = self.inner.configuration.lock().await;
         let clients = read_lock(&self.inner.session_servers).clone();
-        self.reconfigure(clients)
+        self.reconfigure(clients, true)
             .await
             .unwrap_or_else(|error| vec![error])
+    }
+
+    /// Explicit Settings apply awaits configured connection attempts. Independent
+    /// session and SDK grants are retained unchanged, never reconnected here.
+    pub(crate) async fn apply_configured(
+        &self,
+        context: &mimir_tools::ToolContext,
+    ) -> Result<Vec<String>, String> {
+        // Caller holds try_management_guard through the entire native operation.
+        let clients = read_lock(&self.inner.session_servers).clone();
+        let mut diagnostics = self.reconfigure(clients, false).await?;
+        let servers = self.configured_servers();
+        connect_all(servers.clone(), CancellationToken::new()).await;
+        if servers
+            .iter()
+            .any(|server| server.status().state != McpConnectionState::Connected)
+        {
+            diagnostics.push("Configured MCP connection failed; check the saved definition and retry reconnect (transport details redacted)".into());
+        }
+        if !discover_configured_tools(servers, context).await {
+            diagnostics.push("Configured MCP tool discovery failed; reconnect after checking the server (details redacted)".into());
+        }
+        Ok(diagnostics)
+    }
+
+    fn configured_servers(&self) -> Vec<Arc<ServerState>> {
+        let sessions = read_lock(&self.inner.session_servers);
+        let attachments = read_lock(&self.inner.owned_servers)
+            .values()
+            .flatten()
+            .cloned()
+            .collect::<BTreeSet<_>>();
+        read_lock(&self.inner.servers)
+            .iter()
+            .filter(|(name, _)| !sessions.contains_key(*name) && !attachments.contains(*name))
+            .map(|(_, server)| server.clone())
+            .collect()
+    }
+
+    pub(crate) async fn reconnect_configured(
+        &self,
+        name: Option<&str>,
+        context: &mimir_tools::ToolContext,
+    ) -> Result<(), String> {
+        // Caller holds try_management_guard; configured owners cannot change here.
+        let mut servers = self.configured_servers();
+        if let Some(name) = name {
+            servers.retain(|server| server.name == name);
+            if servers.is_empty() {
+                return Err("MCP reconnect target is not an applied configured server; apply saved configuration first. Transient servers cannot be reconnected by Settings".into());
+            }
+        }
+        // Each native server has its own bounded deadline and awaited cleanup.
+        // Do not drop lifecycle futures at a transport's response timeout.
+        let reconnect = reconnect_all(&servers).await;
+        let discovered = discover_configured_tools(servers, context).await;
+        reconnect?;
+        if !discovered {
+            return Err("Configured MCP tool discovery failed (details redacted)".into());
+        }
+        Ok(())
     }
 
     async fn reconfigure(
         &self,
         clients: BTreeMap<String, ServerConfig>,
+        background_connect: bool,
     ) -> Result<Vec<String>, String> {
         if self.inner.closed.load(Ordering::Acquire) {
             return Err("MCP runtime is closing".into());
+        }
+        // Failed cleanup must settle before another generation can accumulate.
+        if !self.retire_configured(Vec::new()).await {
+            return Err(
+                "Previous configured MCP cleanup is still pending; its session owner is retained"
+                    .into(),
+            );
         }
 
         let source = self
@@ -322,7 +400,11 @@ impl McpRuntime {
             .source
             .as_ref()
             .ok_or("This MCP runtime has no configuration source")?;
-        let mut loaded = config::load(source);
+        let inventory =
+            config::inventory::load(&source.agent_dir, &source.cwd, source.project_trusted);
+        let installed_revision = self.desired_revision(&inventory);
+        let mut loaded = inventory.into_loaded();
+        let complete_definitions = loaded.warnings.is_empty();
         for (name, config) in &clients {
             if loaded
                 .servers
@@ -352,7 +434,9 @@ impl McpRuntime {
             .map(|(name, config)| {
                 let server = current
                     .get(&name)
-                    .filter(|server| server.config == config)
+                    .filter(|server| {
+                        server.config == config && !server.retired.load(Ordering::Acquire)
+                    })
                     .cloned()
                     .unwrap_or_else(|| Arc::new(ServerState::new(name.clone(), config)));
                 (name, server)
@@ -368,14 +452,19 @@ impl McpRuntime {
                 .then_some(server)
             })
             .collect();
+        // Do not publish or connect a replacement while an old generation still
+        // owns unfinished native cleanup. A failed pass retains its exact owner.
+        if !self.retire_configured(removed).await {
+            return Err("MCP reload cleanup is still pending; its configured generation is retained until awaited settlement".into());
+        }
         *write_lock(&self.inner.servers) = next;
         *write_lock(&self.inner.session_servers) = clients;
-        if !retire_all(removed).await {
-            loaded
-                .warnings
-                .push("MCP reload cleanup did not settle before its deadline".to_string());
+        // Bind evidence to the exact loaded snapshot, even if a save occurs
+        // while connecting. Invalid partial installs cannot claim a full revision.
+        lock(&self.inner.revisions).applied = complete_definitions.then_some(installed_revision);
+        if background_connect {
+            self.start_connecting();
         }
-        self.start_connecting();
         Ok(loaded.warnings)
     }
 
@@ -400,6 +489,38 @@ impl McpRuntime {
         self.inner.closed.store(true, Ordering::SeqCst);
     }
 
+    async fn retire_configured(&self, removed: Vec<Arc<ServerState>>) -> bool {
+        {
+            let mut retained = write_lock(&self.inner.retiring_servers);
+            for server in removed {
+                server.retired.store(true, Ordering::Release);
+                if !retained.iter().any(|current| Arc::ptr_eq(current, &server)) {
+                    retained.push(server);
+                }
+            }
+        }
+        let servers = read_lock(&self.inner.retiring_servers).clone();
+        let settled = Arc::new(AtomicBool::new(true));
+        let cleanup = settled.clone();
+        // Each connection has bounded awaited native cleanup. A transport-level
+        // timeout must not drop a batch of cleanup futures and their owners.
+        run_lifecycle_tasks(servers, move |server| {
+            let cleanup = cleanup.clone();
+            async move {
+                if !server.disconnect().await {
+                    cleanup.store(false, Ordering::Release);
+                }
+            }
+        })
+        .await;
+        if settled.load(Ordering::Acquire) {
+            write_lock(&self.inner.retiring_servers).clear();
+            true
+        } else {
+            false // exact old generations remain retry-owned by this session
+        }
+    }
+
     pub(crate) async fn shutdown(&self) -> bool {
         self.close_admission();
         let _configuration = self.inner.configuration.lock().await;
@@ -411,7 +532,10 @@ impl McpRuntime {
             server.retired.store(true, Ordering::Release);
         }
         self.stop_connecting().await;
-        retire_all(servers).await
+        // Each server bounds and awaits its own cleanup. An aggregate timeout
+        // would abort the JoinSet after disconnect took its client out of the
+        // retained server, losing cleanup authority and allowing an early retry.
+        self.retire_configured(servers).await
     }
 
     async fn stop_connecting(&self) {
@@ -461,6 +585,12 @@ impl McpRuntime {
             return Err("MCP runtime is closing".into());
         }
         Ok(guard)
+    }
+
+    pub(crate) fn try_management_guard(
+        &self,
+    ) -> Result<crate::runtime::activity::OperationGuard<'_>, String> {
+        self.inner.configuration.try_lock().map_err(|_| "MCP attachment or configuration work is active; wait for its awaited cleanup before applying".into())
     }
 
     pub(crate) fn try_retirement_guard(&self) -> Result<McpConfigurationGuard<'_>, String> {
@@ -803,7 +933,7 @@ impl ServerState {
             .try_lock()
             .ok()
             .and_then(|connection| connection.clone())
-            .filter(|connection| !connection.peer.is_transport_closed());
+            .filter(|connection| connection.is_connected());
         let capabilities = connection
             .as_ref()
             .and_then(|connection| connection.peer.peer_info())
@@ -821,7 +951,7 @@ impl ServerState {
             .try_lock()
             .ok()
             .and_then(|connection| connection.clone())
-            .is_some_and(|connection| !connection.peer.is_transport_closed());
+            .is_some_and(|connection| connection.is_connected());
         let connecting = self.connect_lock.try_lock().is_err();
         let failure = lock(&self.failure);
         let (state, error) = if connected {
@@ -915,6 +1045,17 @@ impl ServerState {
         cancel: &CancellationToken,
         deadline: tokio::time::Instant,
     ) -> Result<Arc<Connected>, String> {
+        // A closed peer may still own an unfinished transport close. Never
+        // discard that client or open a replacement until its retained task joins.
+        let previous = self.connection.lock().await.clone();
+        if let Some(previous) = previous
+            && !previous.close().await
+        {
+            return Err(format!(
+                "MCP server `{}` previous cleanup is still pending",
+                self.name
+            ));
+        }
         let lifetime = CancellationToken::new();
         let progress = Arc::new(Mutex::new(HashMap::new()));
         let events = ClientEvents::new(Arc::clone(&self.tools), Arc::clone(&progress));
@@ -982,10 +1123,12 @@ impl ServerState {
                 self.name
             ));
         }
-        if let Some(client) = self.connection.lock().await.take()
+        // Keep cleanup authority in the server even if a close waiter is
+        // cancelled. Drop the slot guard before awaiting the retained completion.
+        let client = self.connection.lock().await.clone();
+        if let Some(client) = client
             && !client.close().await
         {
-            *self.connection.lock().await = Some(client);
             return Err(format!(
                 "MCP server `{}` reconnect cleanup exceeded its deadline",
                 self.name
@@ -1080,56 +1223,44 @@ impl ServerState {
     }
 
     async fn connected(&self) -> Option<Arc<Connected>> {
-        let mut connection = self.connection.lock().await;
-        if connection
+        self.connection
+            .lock()
+            .await
             .as_ref()
-            .is_some_and(|client| client.peer.is_transport_closed())
-        {
-            connection.take();
-        }
-        connection.clone()
+            .filter(|client| client.is_connected())
+            .cloned()
     }
 
     async fn disconnect(&self) -> bool {
         let _connect = self.connect_lock.lock().await;
-        let client = self.connection.lock().await.take();
-        let settled = if let Some(client) = client {
-            if client.close().await {
-                true
-            } else {
-                *self.connection.lock().await = Some(client);
-                false
-            }
-        } else {
-            true
+        let client = self.connection.lock().await.clone();
+        let settled = match client {
+            Some(client) => client.close().await,
+            None => true,
         };
         if settled {
+            self.connection.lock().await.take();
             *lock(&self.tools) = None;
         }
         settled && !self.cleanup_failed.load(Ordering::Acquire)
     }
 
     async fn evict_if_closed(&self, client: &Arc<Connected>) {
-        if !client.peer.is_transport_closed() {
+        if client.is_connected() {
             return;
         }
         self.evict(client).await;
     }
 
     async fn evict(&self, client: &Arc<Connected>) {
-        let removed = {
+        if client.close().await {
             let mut connection = self.connection.lock().await;
             if connection
                 .as_ref()
                 .is_some_and(|current| Arc::ptr_eq(current, client))
             {
-                connection.take()
-            } else {
-                None
+                connection.take();
             }
-        };
-        if let Some(client) = removed {
-            let _ = client.close().await;
         }
     }
 
@@ -1262,9 +1393,14 @@ impl ServerState {
     }
 }
 
+enum ConnectionLifetime {
+    Running(RunningService<RoleClient, ClientEvents>),
+    Closing(tokio::sync::watch::Receiver<Option<bool>>),
+}
+
 struct Connected {
     peer: rmcp::Peer<RoleClient>,
-    running: tokio::sync::Mutex<Option<RunningService<RoleClient, ClientEvents>>>,
+    lifetime: tokio::sync::Mutex<ConnectionLifetime>,
     progress: ProgressTargets,
     http: Option<http::OwnedHttpClient>,
 }
@@ -1277,24 +1413,47 @@ impl Connected {
     ) -> Self {
         Self {
             peer: running.peer().clone(),
-            running: tokio::sync::Mutex::new(Some(running)),
+            lifetime: tokio::sync::Mutex::new(ConnectionLifetime::Running(running)),
             progress,
             http,
         }
     }
 
+    fn is_connected(&self) -> bool {
+        !self.peer.is_transport_closed()
+            && self
+                .lifetime
+                .try_lock()
+                .is_ok_and(|lifetime| matches!(*lifetime, ConnectionLifetime::Running(_)))
+    }
+
     async fn close(&self) -> bool {
-        let mut slot = self.running.lock().await;
-        let settled = if let Some(mut running) = slot.take() {
-            if running.close_with_timeout(SHUTDOWN_TIMEOUT).await.is_ok() {
-                true
-            } else {
-                *slot = Some(running);
-                false
+        let mut completion = {
+            let mut lifetime = self.lifetime.lock().await;
+            match &*lifetime {
+                ConnectionLifetime::Closing(completion) => completion.clone(),
+                ConnectionLifetime::Running(_) => {
+                    let (sender, completion) = tokio::sync::watch::channel(None);
+                    let ConnectionLifetime::Running(mut running) = std::mem::replace(
+                        &mut *lifetime,
+                        ConnectionLifetime::Closing(completion.clone()),
+                    ) else {
+                        unreachable!("the running service is taken exactly once")
+                    };
+                    // RMCP's timed close consumes its JoinHandle even on timeout.
+                    // This native task owns the untimed close to actual completion;
+                    // every timed/cancelled waiter can later join the same authority.
+                    tokio::spawn(async move {
+                        sender.send_replace(Some(running.close().await.is_ok()));
+                    });
+                    completion
+                }
             }
-        } else {
-            true
         };
+        let settled = matches!(
+            tokio::time::timeout(SHUTDOWN_TIMEOUT, completion.wait_for(Option::is_some)).await,
+            Ok(Ok(result)) if *result == Some(true)
+        );
         let http_settled = match &self.http {
             Some(http) => http.cleanup().await.is_ok(),
             None => true,
@@ -1591,6 +1750,32 @@ async fn connect_all(servers: Vec<Arc<ServerState>>, cancel: CancellationToken) 
     .await;
 }
 
+async fn discover_configured_tools(
+    servers: Vec<Arc<ServerState>>,
+    context: &mimir_tools::ToolContext,
+) -> bool {
+    let failed = Arc::new(AtomicBool::new(false));
+    let failure = failed.clone();
+    let context = context.clone();
+    run_lifecycle_tasks(servers, move |server| {
+        let failure = failure.clone();
+        let context = context.clone();
+        async move {
+            let snapshot = server.snapshot();
+            if snapshot.connected
+                && snapshot
+                    .capabilities
+                    .is_some_and(|caps| caps.tools.is_some())
+                && server.tools(&context).await.is_err()
+            {
+                failure.store(true, Ordering::Release);
+            }
+        }
+    })
+    .await;
+    !failed.load(Ordering::Acquire)
+}
+
 async fn reconnect_all(servers: &[Arc<ServerState>]) -> Result<(), String> {
     let mut pending = servers.iter().cloned();
     let mut tasks = tokio::task::JoinSet::new();
@@ -1651,6 +1836,45 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn failed_configured_retirement_keeps_exact_owner_until_awaited_recovery() {
+        let runtime = McpRuntime::empty();
+        let server = Arc::new(ServerState::new(
+            "retained".into(),
+            ServerConfig {
+                transport: TransportConfig::Stdio {
+                    command: "unused".into(),
+                    args: vec![],
+                    env: BTreeMap::new(),
+                    cwd: None,
+                },
+                connect_timeout: Duration::from_secs(1),
+                request_timeout: Duration::from_secs(1),
+                serialize_requests: false,
+            },
+        ));
+        let identity = Arc::downgrade(&server);
+        server.cleanup_failed.store(true, Ordering::Release);
+        assert!(!runtime.retire_configured(vec![server.clone()]).await);
+        drop(server);
+        assert!(
+            identity.upgrade().is_some(),
+            "replaced configuration must not orphan failed cleanup"
+        );
+        assert_eq!(read_lock(&runtime.inner.retiring_servers).len(), 1);
+        assert!(!runtime.retire_configured(vec![]).await);
+        identity
+            .upgrade()
+            .unwrap()
+            .cleanup_failed
+            .store(false, Ordering::Release);
+        assert!(runtime.retire_configured(vec![]).await);
+        assert!(
+            identity.upgrade().is_none(),
+            "only successful awaited cleanup releases its owner"
+        );
+    }
 
     #[cfg(target_os = "linux")]
     #[tokio::test]
@@ -1933,6 +2157,8 @@ mod tests {
                 direct_requests: Arc::new(tokio::sync::RwLock::new(())),
                 servers: RwLock::new(servers),
                 startup: Mutex::new(None),
+                revisions: Mutex::new(management::McpRevisions::default()),
+                retiring_servers: RwLock::new(Vec::new()),
             }),
         };
 
@@ -2015,6 +2241,8 @@ mod tests {
                 direct_requests: Arc::new(tokio::sync::RwLock::new(())),
                 servers: RwLock::new(BTreeMap::from([("hung".to_string(), Arc::clone(&server))])),
                 startup: Mutex::new(None),
+                revisions: Mutex::new(management::McpRevisions::default()),
+                retiring_servers: RwLock::new(Vec::new()),
             }),
         };
 

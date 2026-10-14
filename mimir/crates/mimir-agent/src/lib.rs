@@ -479,6 +479,12 @@ impl ToolExecutionRuntime {
         self.settle().await;
     }
 
+    /// Await request-owned tools and retained processes without retiring this session.
+    /// A timeout leaves ownership with the caller; it is not completed cleanup.
+    pub async fn settle_request(&self, timeout: std::time::Duration) -> bool {
+        tokio::time::timeout(timeout, self.settle()).await.is_ok()
+    }
+
     async fn settle(&self) {
         let _calls = self.calls.write().await;
         runner::tool_output::release_session_artifact_publications(self).await;
@@ -547,6 +553,14 @@ impl Drop for StreamCloseGuard {
 }
 
 impl Agent {
+    /// Whether this generation's coding and summary execution snapshots are
+    /// current. Hosts check only at refresh/retry/next-request boundaries; an
+    /// admitted run or summary call keeps its pin through metadata-only updates.
+    #[must_use]
+    pub fn execution_models_are_current(&self) -> bool {
+        self.model_runtime.primary_is_current() && self.runtime.summary.is_current()
+    }
+
     fn first_appended_entry_id(outcome: SessionAppendOutcome) -> mimir_types::Result<String> {
         outcome
             .entry_ids

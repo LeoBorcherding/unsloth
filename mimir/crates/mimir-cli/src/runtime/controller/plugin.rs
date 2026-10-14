@@ -16,7 +16,7 @@ mod context;
 mod entries;
 pub(super) use entries::EntryCache;
 mod mcp;
-mod mcp_config;
+pub(super) mod mcp_config;
 #[cfg(test)]
 mod skill_tests;
 #[cfg(test)]
@@ -151,9 +151,44 @@ impl SessionAccess {
 
 #[async_trait]
 impl PluginSession for SessionAccess {
+    async fn models(&self) -> Result<Vec<api::ProviderChoice>, SessionError> {
+        self.controller()?.models().await
+    }
+
+    async fn refresh_models(&self) -> Result<Vec<api::ProviderChoice>, SessionError> {
+        self.controller()?.refresh_models().await
+    }
+
     fn mcp_inventory(&self) -> Result<api::McpInventory, api::McpError> {
         let controller = self.controller().map_err(|_| api::McpError::Closed)?;
         Ok(mcp_config::inventory(&controller))
+    }
+    async fn mcp_apply(&self, operation_id: String) -> Result<api::McpOperation, api::McpError> {
+        self.controller()
+            .map_err(|_| api::McpError::Closed)?
+            .request_mcp_operation(operation_id, api::McpOperationKind::Apply, None)
+            .await
+    }
+    async fn mcp_reconnect(
+        &self,
+        operation_id: String,
+        name: Option<String>,
+    ) -> Result<api::McpOperation, api::McpError> {
+        self.controller()
+            .map_err(|_| api::McpError::Closed)?
+            .request_mcp_operation(operation_id, api::McpOperationKind::Reconnect, name)
+            .await
+    }
+    fn mcp_inspect_operation(
+        &self,
+        operation_id: String,
+    ) -> Result<api::McpOperationInspection, api::McpError> {
+        let controller = self.controller().map_err(|_| api::McpError::Closed)?;
+        super::mcp_operations::validate_id(&operation_id)?;
+        Ok(api::McpOperationInspection {
+            operation: controller.mcp_operation(&operation_id),
+            inventory: mcp_config::inventory(&controller),
+        })
     }
     fn mcp_edit(
         &self,
@@ -793,7 +828,9 @@ pub(super) fn view_state(
             live: !lifecycle.retiring,
         },
         configuration: configuration(&controller.configuration()),
+        selection_unavailable: controller.configuration().unavailable,
         running_configuration: lifecycle.running_configuration.as_ref().map(configuration),
+        execution_preparation: lifecycle.execution_preparation.clone(),
         active_request: lifecycle.active_request.clone(),
         requests: projection
             .prompt_commands
@@ -1153,10 +1190,56 @@ impl RuntimeHost {
             crate::trust::ProjectTrustInteraction::Headless,
         );
         config.model_catalog.0 = self.model_catalog().clone();
+        self.refresh_studio_catalog(&mut config)
+            .await
+            .map_err(SessionError::Failed)?;
         for warning in warnings {
             tracing::warn!(%warning, "plugin session configuration");
         }
         Ok(config)
+    }
+
+    /// Resolve an initial selection without ambient access to native credentials.
+    /// Setup registrations survive until assembly owns the replacement catalog;
+    /// they admit no inference or model protection.
+    async fn plugin_initial_connection(
+        &self,
+        config: &mut SessionConfig,
+    ) -> Result<
+        (
+            Option<crate::llm::connection::Connection>,
+            Vec<mimir_provider::catalog::ProviderRegistration>,
+        ),
+        SessionError,
+    > {
+        let (credentials, _) = self.config_store().load_auth();
+        let registrations =
+            if config.default_provider.as_deref() == Some(crate::runtime::studio_local::PROVIDER) {
+                crate::llm::connection::prepare_session_catalog(
+                    config,
+                    self.model_catalog().clone(),
+                    &credentials,
+                    None,
+                    self.studio_local.as_ref().ok().and_then(Option::as_ref),
+                )
+                .await
+                .map_err(|_| SessionError::Failed("Model configuration failed.".into()))?
+            } else {
+                Vec::new()
+            };
+        let (connection, warnings) =
+            crate::llm::connection::saved_default_connection_with_discovery(
+                self.config_store(),
+                config,
+                &credentials,
+                &tokio_util::sync::CancellationToken::new(),
+            )
+            .await
+            .map_err(|_| SessionError::Failed("Model configuration failed.".into()))?;
+        for warning in warnings {
+            tracing::warn!(%warning, "plugin session connection");
+        }
+        Ok((connection, registrations))
     }
 
     fn plugin_session(
@@ -1190,25 +1273,13 @@ impl RuntimeHost {
             if let Some(reasoning) = change.reasoning {
                 config.thinking_effort = reasoning;
             }
-            let (credentials, _) = self.config_store().load_auth();
-            let (connection, warnings) = if restore {
-                // Restore reads the journal under its execution lease before
-                // resolving exactly its saved selection. Current defaults may
-                // be missing, changed, or usable only by another conversation.
+            let (connection, _selection_registrations) = if restore {
+                // The journal's exact saved selection is resolved under the
+                // execution lease by open_controller, not today's default.
                 (None, Vec::new())
             } else {
-                crate::llm::connection::saved_default_connection_with_discovery(
-                    self.config_store(),
-                    &mut config,
-                    &credentials,
-                    &tokio_util::sync::CancellationToken::new(),
-                )
-                .await
-                .map_err(|error| SessionError::Failed(error.to_string()))?
+                self.plugin_initial_connection(&mut config).await?
             };
-            for warning in warnings {
-                tracing::warn!(%warning, "plugin session connection");
-            }
             if change.provider.as_ref().is_some_and(|id| {
                 connection
                     .as_ref()
@@ -1223,6 +1294,7 @@ impl RuntimeHost {
                 ));
             }
             let mut selected = SessionConfiguration {
+                unavailable: None,
                 settings: config.clone(),
                 selected: config::EffectiveConfig {
                     // Resolve the implicit selection through select_model below

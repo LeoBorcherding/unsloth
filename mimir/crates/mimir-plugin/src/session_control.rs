@@ -6,23 +6,23 @@ use async_trait::async_trait;
 use mimir_runtime::ServiceKey;
 
 pub use crate::carrier::bindings::mimir::sessions::session_control::{
-    AcceptedAnswer,
-    Answer, ChildControl, ChildHeader, ChildInfo, ChildOutcome, ChunkSelection, CommandResult,
-    Compaction, CompactionBasis, CompactionMeasurement, CompactionTrigger, Completion,
-    Configuration, ConfigurationChange, ContextRevision, ContextSelection, ContextSnapshot,
-    Delivery, DisplayEntry, DisplayItem, EntryAnchor, EntryChunk, EntryHeader, EntryPage,
-    EntrySelection, ExtensionDiagnostics, ExtensionFrontend, ExtensionInspection,
-    ExtensionLifetime, GoalAction, GoalAdmission, GoalCause, GoalChange, GoalControls, GoalInfo,
-    GoalPhase, GoalStart, Input, JournalCut, JournalRef, McpConfigEntry, McpConfigState,
-    McpDocument, McpDraft, McpEffective, McpError, McpFieldOrigin, McpInventory, McpLive,
-    McpLiveStatus, McpOwnership, McpRemote, McpScope, McpServer, McpStdio, McpTransport, Mode,
-    ModelChoice, Notice, PageEntry, PlanArtifact, PlanDecision, PlanLifecycle, PlanStatus,
-    PluginInventoryEntry, PluginReloadError, PluginReloadPhase, PluginReloadStatus,
-    PluginSnapshot, ProviderChoice, Question, QuestionOption, Quiescence, ReasoningControl,
-    RequestInfo, RequestStatus, Retirement, SessionError, SessionInfo, SessionPage,
-    SkillDescription, SnapshotEmphasis, SnapshotSpan, SnapshotTone, SubagentCompletion,
-    UserRequest, ViewCheckpoint, ViewChild, ViewDetail, ViewEvent, ViewItem, ViewObservation,
-    ViewStart, ViewState,
+    AcceptedAnswer, Answer, ChildControl, ChildHeader, ChildInfo, ChildOutcome, ChunkSelection,
+    CommandResult, Compaction, CompactionBasis, CompactionMeasurement, CompactionTrigger,
+    Completion, Configuration, ConfigurationChange, ContextRevision, ContextSelection,
+    ContextSnapshot, Delivery, DisplayEntry, DisplayItem, EntryAnchor, EntryChunk, EntryHeader,
+    EntryPage, EntrySelection, ExecutionPreparation, ExecutionPreparationPhase,
+    ExtensionDiagnostics, ExtensionFrontend, ExtensionInspection, ExtensionLifetime, GoalAction,
+    GoalAdmission, GoalCause, GoalChange, GoalControls, GoalInfo, GoalPhase, GoalStart, Input,
+    JournalCut, JournalRef, McpConfigEntry, McpConfigState, McpDocument, McpDraft, McpEffective,
+    McpError, McpFieldOrigin, McpInventory, McpLive, McpLiveStatus, McpOperation,
+    McpOperationInspection, McpOperationKind, McpOperationStatus, McpOwnership, McpRemote,
+    McpScope, McpServer, McpStdio, McpTransport, Mode, ModelChoice, Notice, PageEntry,
+    PlanArtifact, PlanDecision, PlanLifecycle, PlanStatus, PluginInventoryEntry, PluginReloadError,
+    PluginReloadPhase, PluginReloadStatus, PluginSnapshot, ProviderChoice, Question,
+    QuestionOption, Quiescence, ReasoningControl, RequestInfo, RequestStatus, Retirement,
+    SessionError, SessionInfo, SessionPage, SkillDescription, SnapshotEmphasis, SnapshotSpan,
+    SnapshotTone, SubagentCompletion, UserRequest, ViewCheckpoint, ViewChild, ViewDetail,
+    ViewEvent, ViewItem, ViewObservation, ViewStart, ViewState,
 };
 pub use crate::input_types::{Image, SkillSelection, TextRange};
 
@@ -59,7 +59,21 @@ pub trait SessionView: Send {
 /// Only dropping the last owning attachment retires its runtime resources.
 #[async_trait]
 pub trait PluginSession: Send + Sync {
+    /// Inventory usable by this live controller; never probes provider health.
+    async fn models(&self) -> Result<Vec<ProviderChoice>, SessionError>;
+    /// Rediscover without replacing provider owners or changing a running request.
+    async fn refresh_models(&self) -> Result<Vec<ProviderChoice>, SessionError>;
     fn mcp_inventory(&self) -> Result<McpInventory, McpError>;
+    async fn mcp_apply(&self, operation_id: String) -> Result<McpOperation, McpError>;
+    async fn mcp_reconnect(
+        &self,
+        operation_id: String,
+        name: Option<String>,
+    ) -> Result<McpOperation, McpError>;
+    fn mcp_inspect_operation(
+        &self,
+        operation_id: String,
+    ) -> Result<McpOperationInspection, McpError>;
     fn mcp_edit(&self, source: &str, name: &str) -> Result<Arc<dyn PluginMcpEdit>, McpError>;
     /// Native admission epoch and comprehensive idle eligibility.
     ///

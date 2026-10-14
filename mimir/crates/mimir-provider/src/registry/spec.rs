@@ -450,12 +450,15 @@ impl ProviderSpec {
     /// Try to read an API key from this provider's environment keys.
     #[must_use]
     pub fn api_key_from_env(&self) -> Option<String> {
-        self.env_keys.iter().find_map(|key| {
-            std::env::var(key)
-                .ok()
-                .map(|value| value.trim().to_string())
-                .filter(|value| !value.is_empty())
-        })
+        self.env_keys
+            .iter()
+            .filter(|key| !mimir_types::is_host_private_environment_key(key))
+            .find_map(|key| {
+                std::env::var(key)
+                    .ok()
+                    .map(|value| value.trim().to_string())
+                    .filter(|value| !value.is_empty())
+            })
     }
 
     /// Whether this provider requires authentication material.

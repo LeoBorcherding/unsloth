@@ -56,6 +56,12 @@ enum Action {
     Status {
         name: Option<String>,
     },
+    Models {
+        name: Option<String>,
+    },
+    RefreshModels {
+        name: Option<String>,
+    },
     ReadEntries {
         name: Option<String>,
         selection: api::EntrySelection,
@@ -166,6 +172,16 @@ impl Commands for Probe {
                 }
             }
             Action::List { cwd, cursor } => json!(api::list(context, cwd, cursor).await?),
+            Action::Models { name } => json!(
+                self.named_or_current(context, name)?
+                    .models(context)
+                    .await?
+            ),
+            Action::RefreshModels { name } => json!(
+                self.named_or_current(context, name)?
+                    .refresh_models(context)
+                    .await?
+            ),
             Action::Create {
                 name,
                 cwd,

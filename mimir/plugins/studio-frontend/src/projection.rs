@@ -129,7 +129,21 @@ pub fn state(state: &api::ViewState) -> Value {
     json!({
         "info": state.info,
         "configuration": state.configuration,
+        "selection_unavailable": state.selection_unavailable,
         "running_configuration": state.running_configuration,
+        "execution_preparation": state.execution_preparation.as_ref().map(|preparation| json!({
+            "request_id": preparation.request_id,
+            "configuration": preparation.configuration,
+            "phase": match preparation.phase {
+                api::ExecutionPreparationPhase::Loading => "loading",
+                api::ExecutionPreparationPhase::Busy => "busy",
+                api::ExecutionPreparationPhase::Failed => "failed",
+                api::ExecutionPreparationPhase::CleanupPending => "cleanup_pending",
+            },
+            "error_code": preparation.error_code,
+            "message": preparation.message,
+            "retryable": preparation.retryable,
+        })),
         "active_request": state.active_request,
         "requests": state.requests.iter().map(|request| json!({
             "id": request.id, "status": request.status, "submission_key":request.submission_key

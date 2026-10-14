@@ -73,6 +73,7 @@ impl SessionController {
             && lifecycle.active_request.is_none()
             && lifecycle.failed_terminal_settlement.is_none()
             && !lifecycle.user_cancellation.is_pending()
+            && !lifecycle.protection_cleanup_pending
             && lifecycle.active_commands == 0
             && self.host_operation.is_idle()
             && self.keyed_admission.is_idle()
@@ -126,6 +127,7 @@ impl SessionController {
             || lifecycle.active_request.is_some()
             || lifecycle.failed_terminal_settlement.is_some()
             || lifecycle.user_cancellation.is_pending()
+            || lifecycle.protection_cleanup_pending
             || lifecycle.active_commands != 0
             || self.follow_ups.has_unsettled()
             || self

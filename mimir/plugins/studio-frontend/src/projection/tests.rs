@@ -80,6 +80,55 @@ pub(super) fn native_state() -> api::ViewState {
     .unwrap()
 }
 #[test]
+fn execution_preparation_projects_exact_native_request_and_retry_state() {
+    let mut native = native_state();
+    native.execution_preparation = Some(api::ExecutionPreparation {
+        request_id: "protected-request".into(),
+        configuration: api::Configuration {
+            provider: Some("studio-local".into()),
+            model: Some("opaque-id".into()),
+            reasoning: None,
+            mode: api::Mode::Build,
+        },
+        phase: api::ExecutionPreparationPhase::CleanupPending,
+        error_code: Some("local_model_cleanup_pending".into()),
+        message: Some("Retry cleanup before another request.".into()),
+        retryable: true,
+    });
+    let public = state(&native);
+    assert_eq!(
+        public["execution_preparation"]["request_id"],
+        "protected-request"
+    );
+    assert_eq!(
+        public["execution_preparation"]["configuration"]["model"],
+        "opaque-id"
+    );
+    assert_eq!(public["execution_preparation"]["phase"], "cleanup_pending");
+    assert_eq!(public["execution_preparation"]["retryable"], true);
+    assert_eq!(
+        public["execution_preparation"].as_object().unwrap().len(),
+        6
+    );
+}
+
+#[test]
+fn unavailable_selection_projection_retains_exact_choice_and_running_model() {
+    let mut native = native_state();
+    native.selection_unavailable =
+        Some("Selected identity is absent from inventory; retry or replace explicitly.".into());
+    let public = state(&native);
+    assert_eq!(public["configuration"]["provider"], "external");
+    assert_eq!(public["configuration"]["model"], "next");
+    assert_eq!(public["running_configuration"]["model"], "model");
+    assert_eq!(
+        public["selection_unavailable"],
+        native.selection_unavailable.unwrap()
+    );
+    assert_eq!(public["active_request"], "request");
+}
+
+#[test]
 fn native_goal_lifecycle_and_reviewed_evidence_are_not_inferred_from_turns() {
     let mut native = native_state();
     native.goal = Some(serde_json::from_value(json!({

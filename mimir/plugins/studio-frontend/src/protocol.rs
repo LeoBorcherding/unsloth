@@ -77,6 +77,8 @@ pub enum Command {
     Shutdown,
     MaintenanceStatus,
     Catalog(String),
+    Models(String),
+    RefreshModels(String),
     Create {
         cwd: String,
         configuration: ConfigurationChange,
@@ -131,6 +133,16 @@ pub enum Command {
     CloseView(String),
     Close(String),
     McpInventory(String),
+    McpRun {
+        conversation_id: String,
+        operation_id: String,
+        name: Option<String>,
+        reconnect: bool,
+    },
+    McpInspectOperation {
+        conversation_id: String,
+        operation_id: String,
+    },
     McpEdit {
         conversation_id: String,
         source: String,
@@ -284,6 +296,14 @@ struct CommandReceipt {
 #[serde(deny_unknown_fields)]
 struct RetentionFixture {
     advance_ns: u64,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct McpReconnect {
+    conversation_id: String,
+    operation_id: String,
+    name: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -486,6 +506,38 @@ impl Request {
                         cursor: params.cursor,
                     }
                 }
+                "mcp_apply" | "mcp_inspect_operation" => {
+                    let p: ReloadPlugins = decode(self.params)?;
+                    bounded(&p.conversation_id, MAX_ID)?;
+                    operation_id(&p.operation_id)?;
+                    if self.method == "mcp_apply" {
+                        Command::McpRun {
+                            conversation_id: p.conversation_id,
+                            operation_id: p.operation_id,
+                            name: None,
+                            reconnect: false,
+                        }
+                    } else {
+                        Command::McpInspectOperation {
+                            conversation_id: p.conversation_id,
+                            operation_id: p.operation_id,
+                        }
+                    }
+                }
+                "mcp_reconnect" => {
+                    let p: McpReconnect = decode(self.params)?;
+                    bounded(&p.conversation_id, MAX_ID)?;
+                    operation_id(&p.operation_id)?;
+                    if let Some(name) = &p.name {
+                        bounded(name, MAX_ID)?;
+                    }
+                    Command::McpRun {
+                        conversation_id: p.conversation_id,
+                        operation_id: p.operation_id,
+                        name: p.name,
+                        reconnect: true,
+                    }
+                }
                 "mcp_release_edit" => {
                     let p: McpRelease = decode(self.params)?;
                     bounded(&p.conversation_id, MAX_ID)?;
@@ -556,12 +608,14 @@ impl Request {
                     }
                 }
                 "open" | "state" | "overlap" | "skills" | "view" | "close" | "commands"
-                | "mcp_inventory" => {
+                | "mcp_inventory" | "models" | "models.refresh" => {
                     let params: Conversation = decode(self.params)?;
                     bounded(&params.conversation_id, MAX_ID)?;
                     match self.method.as_str() {
                         "open" => Command::Open(params.conversation_id),
                         "state" => Command::State(params.conversation_id),
+                        "models" => Command::Models(params.conversation_id),
+                        "models.refresh" => Command::RefreshModels(params.conversation_id),
                         "overlap" => Command::Overlap(params.conversation_id),
                         "skills" => Command::Skills(params.conversation_id),
                         "view" => Command::View(params.conversation_id),
@@ -989,6 +1043,9 @@ mod tests {
             json!({"id":1,"method":"create","params":{"cwd":"/p","trust":true}}),
             json!({"id":1,"method":"create","params":{"cwd":"/p","configuration":{"api_key":"secret"}}}),
             json!({"id":1,"method":"configure","params":{"conversation_id":"c","configuration":{"api_key":"secret"}}}),
+            json!({"id":1,"method":"models.refresh","params":{"conversation_id":"c","cwd":"/other"}}),
+            json!({"id":1,"method":"models.refresh","params":{"conversation_id":"c","api_key":"secret"}}),
+            json!({"id":1,"method":"models","params":{"conversation_id":""}}),
             json!({"id":1,"method":"configure","params":{"conversation_id":"c","configuration":{"model":""}}}),
             json!({"id":1,"method":"configure","params":{"conversation_id":"c","configuration":{"model":"x".repeat(1025)}}}),
             json!({"id":1,"method":"configure","params":{"conversation_id":"c","configuration":{"mode":"fast"}}}),
@@ -1020,6 +1077,37 @@ mod tests {
             .unwrap();
             assert_eq!(request.command().unwrap_err().1.code, "invalid");
         }
+    }
+
+    #[test]
+    fn mcp_operation_contract_requires_exact_native_identity_and_target() {
+        let op = "46550724-37e6-494e-895d-cfb10f1f55a9";
+        for method in ["mcp_apply", "mcp_reconnect", "mcp_inspect_operation"] {
+            let request: Request = serde_json::from_value(json!({"id":1,"method":method,"params":{"conversation_id":"native","operation_id":op}})).unwrap();
+            assert!(request.command().is_ok());
+            for params in [
+                json!({"conversation_id":"native","operation_id":"not-a-uuid"}),
+                json!({"conversation_id":"native","operation_id":op,"restart":true}),
+                json!({"conversation_id":"native","operation_id":op,"cancel_all":true}),
+            ] {
+                let request: Request =
+                    serde_json::from_value(json!({"id":1,"method":method,"params":params}))
+                        .unwrap();
+                assert_eq!(request.command().unwrap_err().1.code, "invalid");
+            }
+        }
+        for name in [None, Some("configured")] {
+            let request: Request = serde_json::from_value(json!({"id":1,"method":"mcp_reconnect","params":{"conversation_id":"native","operation_id":op,"name":name}})).unwrap();
+            assert!(matches!(
+                request.command().unwrap().1,
+                Command::McpRun {
+                    reconnect: true,
+                    ..
+                }
+            ));
+        }
+        let request: Request = serde_json::from_value(json!({"id":1,"method":"mcp_apply","params":{"conversation_id":"native","operation_id":op,"name":"configured"}})).unwrap();
+        assert!(request.command().is_err());
     }
 
     #[test]
@@ -1369,6 +1457,8 @@ mod tests {
     fn assert_decoded_fields(command: Command, expected: &str) {
         match command {
             Command::Catalog(value)
+            | Command::Models(value)
+            | Command::RefreshModels(value)
             | Command::Open(value)
             | Command::State(value)
             | Command::Overlap(value)
@@ -1453,6 +1543,8 @@ mod tests {
             | Command::DecidePlan { .. }
             | Command::ChangeGoal { .. }
             | Command::McpInventory(_)
+            | Command::McpRun { .. }
+            | Command::McpInspectOperation { .. }
             | Command::McpEdit { .. }
             | Command::McpSave { .. }
             | Command::McpRelease { .. }
@@ -1481,6 +1573,16 @@ mod tests {
             ),
             ("open", json!({"conversation_id":"native-id"}), "native-id"),
             ("state", json!({"conversation_id":"native-id"}), "native-id"),
+            (
+                "models",
+                json!({"conversation_id":"native-id"}),
+                "native-id",
+            ),
+            (
+                "models.refresh",
+                json!({"conversation_id":"native-id"}),
+                "native-id",
+            ),
             (
                 "configure",
                 json!({"conversation_id":"native-id","configuration":{"provider":"p","model":"alias/path","reasoning":"high"}}),

@@ -7,8 +7,10 @@ pub(crate) use commands::{
 mod extension_inspection;
 mod extensions;
 mod goals;
+mod mcp_operations;
 pub(crate) use goals::UserCancellationFailure;
 mod execution;
+mod models;
 mod open;
 mod plan;
 mod plugin;
@@ -150,6 +152,8 @@ struct ControllerLifecycle {
     /// An ended root whose terminal journal classification still needs recovery.
     failed_terminal_settlement: Option<(RunInput, String)>,
     running_configuration: Option<SessionConfiguration>,
+    execution_preparation: Option<mimir_plugin::session_control::ExecutionPreparation>,
+    protection_cleanup_pending: bool,
     /// User interruption owns a cleanup/replay barrier independent of root execution.
     user_cancellation: goals::UserCancellationState,
 }
@@ -258,6 +262,7 @@ pub(crate) struct SessionController {
     lease: StdMutex<Option<mimir_memory::SessionLease>>,
     /// Native operation evidence, including the existing deferred idle retry.
     plugin_reloads: StdMutex<plugin_watch::PluginReloads>,
+    mcp_operations: StdMutex<mcp_operations::McpOperations>,
 }
 
 fn reload_message(outcome: &super::host::ReconcileOutcome) -> String {
@@ -413,6 +418,7 @@ impl SessionController {
             plugin_watch: StdMutex::new(None),
             lease: StdMutex::new(None),
             plugin_reloads: StdMutex::new(plugin_watch::PluginReloads::default()),
+            mcp_operations: StdMutex::new(mcp_operations::McpOperations::default()),
         }
     }
 
@@ -697,7 +703,7 @@ impl SessionController {
 
     pub(crate) async fn configure(
         &self,
-        change: SessionConfigChange,
+        mut change: SessionConfigChange,
     ) -> Result<SessionConfiguration, super::config::ConfigurationError> {
         use super::config::ConfigurationError;
         let _serialized = self.host_operation.lock().await;
@@ -707,7 +713,19 @@ impl SessionController {
             .expect("Session lifecycle mutex poisoned")
             .check_config()
             .map_err(ConfigurationError::InvalidState)?;
-        let mut next = self.configuration();
+        if !prompt_active && self.has_local_protection() {
+            self.finish_local_protection(None)
+                .await
+                .map_err(ConfigurationError::InvalidState)?;
+        }
+        if let Some(settings) = change.settings.as_mut() {
+            self.runtime
+                .refresh_studio_catalog(settings)
+                .await
+                .map_err(ConfigurationError::InvalidState)?;
+        }
+        let current = self.configuration();
+        let mut next = current.clone();
         next.apply(&change)
             .map_err(ConfigurationError::InvalidSelection)?;
         if prompt_active {
@@ -736,11 +754,39 @@ impl SessionController {
             self.publish_update(SessionUpdate::State);
             return Ok(next);
         }
-        self.update_host(&next, true, None, false).await?;
+        if let Err(error) = self.update_host(&next, true, None, false).await {
+            // A failed replacement leaves the original selection alone. A failed
+            // exact retry retains that selection with an actionable explanation.
+            if matches!(&error, ConfigurationError::Setup(_))
+                && current.selected.provider == next.selected.provider
+                && current.selected.model == next.selected.model
+            {
+                let mut retained = current;
+                retained.unavailable = Some(
+                    "Selected model cannot be configured. Retry it or select a replacement.".into(),
+                );
+                let mut pending = self
+                    .config_pending
+                    .lock()
+                    .expect("session pending config mutex poisoned");
+                if pending.is_some() {
+                    *pending = Some(retained);
+                } else {
+                    *self.config.lock().expect("session config mutex poisoned") = retained;
+                }
+                drop(pending);
+                self.publish_update(SessionUpdate::State);
+            }
+            return Err(error);
+        }
         *self
             .config_pending
             .lock()
             .expect("Session pending config mutex poisoned") = None;
+        self.lifecycle
+            .lock()
+            .expect("session lifecycle mutex poisoned")
+            .execution_preparation = None;
         self.publish_update(SessionUpdate::State);
         Ok(next)
     }
@@ -1089,6 +1135,7 @@ impl SessionController {
                 )
                 .map_err(|error| format!("prompt could not start: {error}"))?;
             lifecycle.running_configuration = Some(execution.configuration.clone());
+            lifecycle.execution_preparation = None;
             *self
                 .stream_control
                 .lock()
@@ -1392,6 +1439,7 @@ impl SessionController {
                 locked.take();
             }
         }
+        self.finish_local_protection(None).await?;
         // Another process may execute this conversation only now that this
         // one, its children and its tools have settled.
         self.lease

@@ -767,6 +767,13 @@ impl PromptLease {
             }
             .await;
             let outcome = self.drain_outcome(outcome).await;
+            let outcome = match self.actor.finish_local_protection(Some(&self.id)).await {
+                Ok(()) => outcome,
+                Err(error) => Err(PromptError::Failed(match outcome {
+                    Ok(_) => error,
+                    Err(prior) => format!("{prior}; {error}"),
+                })),
+            };
             let outcome = match self.actor.settle_claimed_steering(&outcome).await {
                 Ok(()) => outcome,
                 Err(error) => Err(PromptError::Failed(error)),
@@ -810,11 +817,51 @@ impl Drop for PromptLease {
     fn drop(&mut self) {
         self.token.cancel();
         if !self.settled {
+            let retained = self
+                .actor
+                .runtime
+                .studio_local
+                .as_ref()
+                .ok()
+                .and_then(Option::as_ref)
+                .and_then(|studio| {
+                    let operation = studio.protection(&self.actor.session_id)?;
+                    if operation.request_id != self.id {
+                        return None;
+                    }
+                    studio.close_inference_admission(&self.actor.session_id);
+                    Some(operation)
+                });
+            let current = self.actor.configuration();
             let mut lifecycle = self
                 .actor
                 .lifecycle
                 .lock()
                 .expect("session lifecycle mutex poisoned");
+            if let Some(operation) = retained {
+                lifecycle.protection_cleanup_pending = true;
+                lifecycle.execution_preparation = Some(
+                    mimir_plugin::session_control::ExecutionPreparation {
+                        request_id: operation.request_id,
+                        configuration: lifecycle.execution_preparation.as_ref().map_or_else(
+                            || {
+                                super::plugin::configuration(
+                                    lifecycle.running_configuration.as_ref().unwrap_or(&current),
+                                )
+                            },
+                            |preparation| preparation.configuration.clone(),
+                        ),
+                        phase:
+                            mimir_plugin::session_control::ExecutionPreparationPhase::CleanupPending,
+                        error_code: Some("local_model_cleanup_pending".into()),
+                        message: Some(
+                            "Native request driver ended without confirmed cleanup; retry cleanup."
+                                .into(),
+                        ),
+                        retryable: true,
+                    },
+                );
+            }
             self.actor
                 .stream_control
                 .lock()

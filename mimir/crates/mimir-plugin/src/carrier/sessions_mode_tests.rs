@@ -143,7 +143,9 @@ impl InspectionSession {
                 live: true,
             },
             configuration: self.queued.clone(),
+            selection_unavailable: None,
             running_configuration: None,
+            execution_preparation: None,
             active_request: Some("executing-request".into()),
             requests: vec![],
             plan: None,
@@ -161,7 +163,29 @@ impl InspectionSession {
 /// fails the test.
 #[async_trait::async_trait]
 impl PluginSession for InspectionSession {
+    async fn models(&self) -> Result<Vec<wit::ProviderChoice>, SessionError> {
+        unreachable!("not exercised")
+    }
+    async fn refresh_models(&self) -> Result<Vec<wit::ProviderChoice>, SessionError> {
+        unreachable!("not exercised")
+    }
     fn mcp_inventory(&self) -> Result<wit::McpInventory, wit::McpError> {
+        unreachable!("not exercised")
+    }
+    async fn mcp_apply(&self, _: String) -> Result<wit::McpOperation, wit::McpError> {
+        unreachable!("not exercised")
+    }
+    async fn mcp_reconnect(
+        &self,
+        _: String,
+        _: Option<String>,
+    ) -> Result<wit::McpOperation, wit::McpError> {
+        unreachable!("not exercised")
+    }
+    fn mcp_inspect_operation(
+        &self,
+        _: String,
+    ) -> Result<wit::McpOperationInspection, wit::McpError> {
         unreachable!("not exercised")
     }
     fn mcp_edit(

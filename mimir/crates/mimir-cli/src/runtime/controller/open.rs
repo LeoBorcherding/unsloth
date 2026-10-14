@@ -53,22 +53,17 @@ impl RuntimeHost {
                 &request.session_config.dir,
                 &request.session_config.cwd,
             ));
-            let projection = if restore {
+            let (projection, restored_selection) = if restore {
                 let projection = memory
                     .resume_session(&request.session_config.id)
                     .await
                     .map_err(|error| ConfigurationError::from(Report::new(error)))?;
-                let (credentials, _) = runtime.config_store().load_auth();
-                request
-                    .restore_selection(&projection, &credentials)
-                    .map_err(|error| {
-                        ConfigurationError::InvalidSelection(format!(
-                            "saved model unavailable: {error}"
-                        ))
-                    })?;
-                Some(projection)
+                let selected = request
+                    .restore_selection(&projection, &runtime)
+                    .map_err(ConfigurationError::InvalidSelection)?;
+                (Some(projection), Some(selected))
             } else {
-                None
+                (None, None)
             };
             // Headless sessions, including ones plugins open, reload explicitly.
             let watch_plugins = request.frontend != crate::runtime::SessionFrontend::Headless;
@@ -83,12 +78,18 @@ impl RuntimeHost {
             if let Some(saved) = projection
                 .as_ref()
                 .and_then(|projection| projection.branch_state.as_ref())
-                && host.connected_provider.as_ref().is_none_or(|connection| {
-                    connection.provider_id() != saved.provider || connection.model() != saved.model
-                })
+                && match host.connected_provider.as_ref() {
+                    Some(connection) => {
+                        connection.provider_id() != saved.provider
+                            || connection.model() != saved.model
+                    }
+                    None => restored_selection
+                        .as_ref()
+                        .is_none_or(|selected| selected.unavailable.is_none()),
+                }
             {
-                // Composition must retain the exact restored connection. Never
-                // publish an incarnation under a different saved model identity.
+                // Preserve readable history for an explicitly unavailable saved
+                // selection, but never publish a different connected model.
                 let controller = controller(&runtime, host, lease);
                 return Err(abandon(
                     opening,
@@ -105,6 +106,14 @@ impl RuntimeHost {
             // reads its own exact delivery cut; do not retain another history copy.
             drop(projection);
             let controller = controller(&runtime, host, lease);
+            if let Some(mut selected) = restored_selection {
+                selected.settings = controller.configuration().settings;
+                selected.providers = crate::runtime::config::provider_choices(&selected.settings);
+                *controller
+                    .config
+                    .lock()
+                    .expect("session config mutex poisoned") = selected;
+            }
             if let Err(error) = initialized {
                 return Err(abandon(opening, controller, error).await);
             }
@@ -214,12 +223,10 @@ impl SessionHostOpen {
     fn restore_selection(
         &mut self,
         projection: &mimir_memory::SessionProjectionSnapshot,
-        credentials: &std::collections::HashMap<
-            String,
-            mimir_provider::registry::ProviderCredential,
-        >,
-    ) -> Result<(), String> {
+        runtime: &RuntimeHost,
+    ) -> Result<SessionConfiguration, String> {
         let mut selected = SessionConfiguration {
+            unavailable: None,
             providers: crate::runtime::config::provider_choices(&self.session_config),
             settings: self.session_config.clone(),
             selected: crate::runtime::config::EffectiveConfig {
@@ -243,24 +250,26 @@ impl SessionHostOpen {
         {
             self.session_config.default_provider = Some(provider.clone());
             self.session_config.default_model = Some(model.clone());
-            if self.connection.as_ref().is_none_or(|connection| {
-                connection.provider_id() != provider || connection.model() != model
-            }) {
-                self.connection = Some(
-                    crate::llm::connection::connection_for_saved_model(
-                        provider,
-                        model,
-                        &self.session_config,
-                        credentials,
-                    )
-                    .map_err(|error| error.to_string())?,
-                );
+            // Saved identity is authoritative. Never resolve an unrelated current
+            // default before reopening history, even when credentials disappeared.
+            let (credentials, _) = runtime.config_store().load_auth();
+            match crate::llm::connection::connection_for_saved_model(
+                provider,
+                model,
+                &self.session_config,
+                &credentials,
+            ) {
+                Ok(connection) if selected.unavailable.is_none() => {
+                    self.connection = Some(connection)
+                }
+                _ => {
+                    self.connection = None;
+                    selected.unavailable = Some("Saved model is unavailable or cannot be configured. Refresh models, then retry or select a replacement.".into());
+                }
             }
-            // Exact restore never asks current-default discovery to pick a
-            // fallback or mutate shared model metadata while reopening history.
             self.resolve_default = false;
         }
-        Ok(())
+        Ok(selected)
     }
 }
 

@@ -92,6 +92,8 @@ pub(crate) struct McpConfigInventory {
     /// Includes disabled, invalid, and tombstoned names, not just runtime servers.
     pub(crate) effective: BTreeMap<String, McpEffectiveConfig>,
     loaded: LoadedConfig,
+    /// Private exact-document fingerprint; public revision tokens are random UUIDs.
+    pub(in crate::mcp) revision: [u8; 32],
 }
 
 impl fmt::Debug for McpConfigInventory {
@@ -120,6 +122,9 @@ impl McpConfigInventory {
             })
     }
 
+    pub(in crate::mcp) fn loaded(&self) -> &LoadedConfig {
+        &self.loaded
+    }
     pub(in crate::mcp) fn into_loaded(self) -> LoadedConfig {
         self.loaded
     }
@@ -180,6 +185,8 @@ struct MergedServer {
 }
 
 pub(super) fn load_documents(documents: Vec<McpConfigDocument>) -> McpConfigInventory {
+    use sha2::{Digest, Sha256};
+    let mut fingerprint = Sha256::new();
     let mut inventory = McpConfigInventory {
         documents,
         entries: Vec::new(),
@@ -188,11 +195,14 @@ pub(super) fn load_documents(documents: Vec<McpConfigDocument>) -> McpConfigInve
             servers: BTreeMap::new(),
             warnings: Vec::new(),
         },
+        revision: [0; 32],
     };
     let mut merged = BTreeMap::<String, MergedServer>::new();
     for index in 0..inventory.documents.len() {
         let document = &mut inventory.documents[index];
-        let entries = read_document(document);
+        fingerprint.update(document.path.to_string_lossy().as_bytes());
+        fingerprint.update([u8::from(document.trusted)]);
+        let entries = read_document(document, &mut fingerprint);
         if document.trusted {
             inventory
                 .loaded
@@ -253,6 +263,7 @@ pub(super) fn load_documents(documents: Vec<McpConfigDocument>) -> McpConfigInve
             },
         );
     }
+    inventory.revision = fingerprint.finalize().into();
     inventory
 }
 
@@ -319,14 +330,26 @@ pub(super) fn merge_definition(target: &mut Map<String, Value>, definition: &Val
     }
 }
 
-fn read_document(document: &mut McpConfigDocument) -> Map<String, Value> {
+fn read_document(
+    document: &mut McpConfigDocument,
+    fingerprint: &mut sha2::Sha256,
+) -> Map<String, Value> {
+    use sha2::Digest;
     let text = match std::fs::read_to_string(&document.path) {
         Ok(text) => {
             document.exists = true;
+            fingerprint.update([1]);
+            fingerprint.update((text.len() as u64).to_le_bytes());
+            fingerprint.update(text.as_bytes());
             text
         }
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Map::new(),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            fingerprint.update([0]);
+            return Map::new();
+        }
         Err(error) => {
+            fingerprint.update([2]);
+            fingerprint.update(error.to_string().as_bytes());
             document.diagnostics.push(format!(
                 "Could not read MCP config {}: {error}",
                 document.path.display()

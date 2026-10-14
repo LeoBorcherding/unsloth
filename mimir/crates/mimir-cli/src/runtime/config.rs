@@ -41,6 +41,8 @@ pub(crate) struct SessionConfiguration {
     pub(crate) settings: crate::session::SessionConfig,
     pub(crate) selected: EffectiveConfig,
     pub(crate) providers: Vec<ProviderChoice>,
+    /// Exact selection retained for explicit recovery, not a fallback identity.
+    pub(crate) unavailable: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -112,6 +114,7 @@ impl SessionConfiguration {
                 reasoning: host.config().thinking_effort,
             },
             providers,
+            unavailable: None,
         };
         if state.selected.model.is_some() {
             state.selected.reasoning = state
@@ -136,7 +139,14 @@ impl SessionConfiguration {
             restored.selected.mode = mode;
         }
         if let Some(branch) = &projection.branch_state {
-            restored.select_model(&branch.provider, Some(&branch.model))?;
+            if restored
+                .select_model(&branch.provider, Some(&branch.model))
+                .is_err()
+            {
+                restored.selected.provider = Some(branch.provider.clone());
+                restored.selected.model = Some(branch.model.clone());
+                restored.unavailable = Some("Selected model is unavailable. Refresh models, then retry or select a replacement.".into());
+            }
             if let Some(value) = branch.reasoning.as_deref() {
                 let requested = ThinkingEffort::parse(value)
                     .ok_or_else(|| "saved reasoning level is invalid".to_string())?;
@@ -209,6 +219,7 @@ impl SessionConfiguration {
             return Err("selected reasoning level is unavailable for this model".into());
         }
         self.selected = selected;
+        self.unavailable = None;
         Ok(())
     }
 
@@ -259,6 +270,9 @@ pub(crate) fn provider_choices(config: &crate::session::SessionConfig) -> Vec<Pr
     let mut providers = registry
         .providers()
         .iter()
+        .filter(|provider| {
+            !crate::llm::connection::provider_is_externally_registered(config, &provider.id)
+        })
         .cloned()
         .map(|provider| {
             let mut models = provider.models;
@@ -296,6 +310,12 @@ pub(crate) fn provider_choices(config: &crate::session::SessionConfig) -> Vec<Pr
         .collect::<Vec<_>>();
 
     for contributed in config.model_catalog.0.models() {
+        // Session-native registrations are execution generations, not a second
+        // source of configuration inventory. Retained generations must not
+        // resurrect removed models after a native settings refresh.
+        if contributed.owner.starts_with("native-session:") {
+            continue;
+        }
         let provider = if let Some(provider) = providers
             .iter_mut()
             .find(|provider| provider.id == contributed.provider_id)
@@ -598,6 +618,7 @@ mod tests {
             reasoning: ThinkingEffort::High,
         };
         let mut state = SessionConfiguration {
+            unavailable: None,
             settings: crate::session::SessionConfig::with_id(".", "configuration"),
             selected: selected.clone(),
             providers: vec![ProviderChoice {

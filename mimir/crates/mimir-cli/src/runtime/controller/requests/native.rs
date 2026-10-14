@@ -49,20 +49,37 @@ impl PromptLease {
                 Err(error) => Err(PromptError::Failed(error.to_string())),
             };
             let outcome = self.drain_outcome(outcome).await;
+            let outcome = match self.actor.finish_local_protection(Some(&self.id)).await {
+                Ok(()) => outcome,
+                Err(error) => Err(PromptError::Failed(match outcome {
+                    Ok(_) => error,
+                    Err(prior) => format!("{prior}; {error}"),
+                })),
+            };
             // Compression returns a public request ID, so its terminal status must
             // be durable under the same publication fence as ordinary prompts.
             self.actor.observation_broker.drain().await;
             let projection_commit = self.actor.observation_broker.projection_commit().await;
             let (outcome, checkpoint) = match self.actor.settle_request(&input, &outcome).await {
                 Ok(target) => (outcome, Some(target)),
-                Err(error) => (Err(PromptError::Failed(error)), None),
+                Err(error) => (
+                    Err(PromptError::Failed(match outcome {
+                        Ok(_) => error,
+                        Err(prior) => format!("{prior}; {error}"),
+                    })),
+                    None,
+                ),
+            };
+            // An explicit terminal replaces Finished(outcome), so it must carry
+            // cleanup/persistence failures too, not just the compression result.
+            let terminal_result = match &outcome {
+                Ok(_) => result.map_err(|error| error.to_string()),
+                Err(error) => Err(error.to_string()),
             };
             drop(PromptCompletion {
                 lease: self,
                 outcome,
-                terminal_update: Some(SessionUpdate::CompressionFinished(
-                    result.map_err(|error| error.to_string()),
-                )),
+                terminal_update: Some(SessionUpdate::CompressionFinished(terminal_result)),
                 checkpoint,
                 projection_commit: Some(projection_commit),
             });
@@ -72,6 +89,11 @@ impl PromptLease {
     pub(crate) fn spawn_navigation(self, request: mimir_agent::TreeNavigationRequest) {
         tokio::spawn(async move {
             let result = self.actor.run_navigation(request, &self.token).await;
+            let result = self.drain_outcome(result).await;
+            let result = match self.actor.finish_local_protection(Some(&self.id)).await {
+                Ok(()) => result,
+                Err(error) => Err(PromptError::Failed(error)),
+            };
             let (result, checkpoint, projection_commit) = match self.native_delivery_cut().await {
                 Ok((target, guard)) => (result, Some(target), Some(guard)),
                 Err(error) => (Err(PromptError::Failed(error)), None, None),
@@ -162,14 +184,29 @@ impl super::SessionController {
         token: &CancellationToken,
         change: &mut Option<crate::runtime::controller::delivery::BranchChange>,
     ) -> Result<PromptOutcome, PromptError> {
+        let execution = if matches!(
+            &request.summary,
+            mimir_agent::TreeSummaryMode::Summarize { .. }
+        ) {
+            self.prepare_summary_execution(token).await?
+        } else {
+            None
+        };
+        if token.is_cancelled() {
+            return Ok(PromptOutcome::new(mimir_types::StopReason::Cancelled));
+        }
         let mut locked = self.host.lock().await;
         let host = locked.as_mut().ok_or("session is closed".to_string())?;
         let mut stream = host
             .session_mut()
             .navigate_tree(request)
             .map_err(|error| error.to_string())?;
+        if let Some(execution) = execution.as_ref() {
+            self.commit_summary_execution(execution);
+        }
         self.publish_presentation(host);
         drop(locked);
+        drop(execution);
         let mut cancel_deadline = None;
         loop {
             let event = if let Some(deadline) = cancel_deadline {
