@@ -1022,6 +1022,10 @@ fn recorded_plan(
 
 #[async_trait]
 impl SessionControl for RuntimeHost {
+    async fn drain(&self, idle_only: bool) -> Result<Vec<String>, SessionError> {
+        self.sessions.drain(idle_only).await
+    }
+
     fn current(&self, id: &str) -> Result<Arc<dyn PluginSession>, SessionError> {
         Ok(Arc::new(SessionAccess::Ambient(self.sessions.current(id)?)))
     }

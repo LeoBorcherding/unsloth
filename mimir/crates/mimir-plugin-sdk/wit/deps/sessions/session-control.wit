@@ -784,6 +784,15 @@ interface session-control {
     /// retargets a reopened ID; initial activation returns a not-ready error.
     current: func(context: borrow<call-context>) -> result<option<session>, session-error>;
 
+    /// Only the selected process frontend may call this. Atomically seal all
+    /// hosted session admission and await native session/child/tool/MCP cleanup
+    /// and execution-lease release, returning the affected conversation IDs.
+    /// Idle-only refuses busy, opening or retiring sessions without cancelling
+    /// anything. Otherwise cancel/drain all sessions, including other plugin
+    /// owners. Admission stays closed even after cleanup failure. Does not prove
+    /// calling frontend/runtime activation recovery: await successful process exit.
+    drain: async func(context: borrow<call-context>, idle-only: bool) -> result<list<string>, session-error>;
+
     /// Selectable providers and models under a folder's effective settings.
     /// All catalog/create/open folders must exist and be readable/searchable
     /// under native OS access policy, and are canonicalized by the host.

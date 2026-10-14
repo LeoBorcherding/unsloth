@@ -3,6 +3,44 @@
 use super::*;
 
 #[tokio::test]
+async fn permanently_closed_admission_survives_guard_drop_before_runtime_cleanup() {
+    let (runs, mut starts) = controlled_runs(1);
+    let id = runs
+        .launch(launch("completed attempt", true, 60))
+        .unwrap()
+        .id;
+    let (_, _, release) = next_build_start(&mut starts).await;
+    release.send(()).unwrap();
+    wait_outcome(&runs, &id).await;
+    let guard = runs.try_configuration_guard().unwrap();
+    runs.close_admission();
+    drop(guard);
+    assert!(
+        runs.try_configuration_guard()
+            .unwrap_err()
+            .contains("retiring")
+    );
+    assert!(
+        runs.launch(launch("late launch", false, 60))
+            .unwrap_err()
+            .contains("retiring")
+    );
+    assert!(
+        runs.continue_handle(
+            &id,
+            continuation_request(launch("late continuation", false, 60))
+        )
+        .unwrap_err()
+        .contains("retiring")
+    );
+    assert!(matches!(
+        starts.try_recv(),
+        Err(mpsc::error::TryRecvError::Empty)
+    ));
+    runs.retire_session_runtime().await.unwrap();
+}
+
+#[tokio::test]
 async fn idle_retirement_refuses_owed_completions_and_tracks_entire_between_poll_child() {
     let (runs, mut starts) = controlled_runs(1);
     let initial = runs.activity_epoch();

@@ -75,33 +75,33 @@ impl RuntimeHost {
                     return Err(abandon(opening, controller, error.into()).await);
                 }
             };
-            let id = host.config().id.clone();
-            let initialized = if let Some(projection) = &projection {
-                if let Some(agent) = host.session().agent() {
-                    agent.restore_session_projection(projection);
+            if let Some(saved) = projection
+                .as_ref()
+                .and_then(|projection| projection.branch_state.as_ref())
+                && match host.connected_provider.as_ref() {
+                    Some(connection) => {
+                        connection.provider_id() != saved.provider
+                            || connection.model() != saved.model
+                    }
+                    None => restored_selection
+                        .as_ref()
+                        .is_none_or(|selected| selected.unavailable.is_none()),
                 }
-                host.session_mut()
-                    .restore_goal_projection(projection.goal.clone());
-                Ok(())
-            } else {
-                let entries = SessionConfiguration::from_host(&host, host.mode)
-                    .effective()
-                    .persistence_entries();
-                let persisted = async {
-                    host.memory().checkpoint(&id, &[], &[]).await?;
-                    host.memory()
-                        .append_entries(&id, mimir_memory::SessionAppendParent::Active, &entries)
-                        .await?;
-                    Ok::<_, mimir_types::MimirError>(())
-                }
-                .await;
-                if persisted.is_err()
-                    && let Err(error) = host.memory().delete_session(&id).await
-                {
-                    tracing::warn!(%error, "failed to remove partial session creation");
-                }
-                persisted.map_err(|error| ConfigurationError::from(Report::new(error)))
-            };
+            {
+                // Preserve readable history for an explicitly unavailable saved
+                // selection, but never publish a different connected model.
+                let controller = controller(&runtime, host, lease);
+                return Err(abandon(
+                    opening,
+                    controller,
+                    ConfigurationError::InvalidSelection(
+                        "saved model unavailable: exact saved provider/model did not connect"
+                            .into(),
+                    ),
+                )
+                .await);
+            }
+            let initialized = initialize_session(&mut host, projection.as_deref()).await;
             // The restored model/goal state is installed. Frontend attachment
             // reads its own exact delivery cut; do not retain another history copy.
             drop(projection);
@@ -144,6 +144,38 @@ impl RuntimeHost {
         .await
         .map_err(|error| ConfigurationError::from(Report::new(error)))?
     }
+}
+
+async fn initialize_session(
+    host: &mut SessionHost,
+    projection: Option<&mimir_memory::SessionProjectionSnapshot>,
+) -> Result<(), ConfigurationError> {
+    if let Some(projection) = projection {
+        if let Some(agent) = host.session().agent() {
+            agent.restore_session_projection(projection);
+        }
+        host.session_mut()
+            .restore_goal_projection(projection.goal.clone());
+        return Ok(());
+    }
+    let id = &host.config().id;
+    let entries = SessionConfiguration::from_host(host, host.mode)
+        .effective()
+        .persistence_entries();
+    let persisted = async {
+        host.memory().checkpoint(id, &[], &[]).await?;
+        host.memory()
+            .append_entries(id, mimir_memory::SessionAppendParent::Active, &entries)
+            .await?;
+        Ok::<_, mimir_types::MimirError>(())
+    }
+    .await;
+    if persisted.is_err()
+        && let Err(error) = host.memory().delete_session(id).await
+    {
+        tracing::warn!(%error, "failed to remove partial session creation");
+    }
+    persisted.map_err(|error| ConfigurationError::from(Report::new(error)))
 }
 
 fn controller(

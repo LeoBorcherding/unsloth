@@ -71,6 +71,7 @@ impl SessionController {
         let quiescent = !lifecycle.retiring
             && !lifecycle.configuring
             && lifecycle.active_request.is_none()
+            && lifecycle.failed_terminal_settlement.is_none()
             && !lifecycle.user_cancellation.is_pending()
             && !lifecycle.protection_cleanup_pending
             && lifecycle.active_commands == 0
@@ -124,6 +125,7 @@ impl SessionController {
         if lifecycle.retiring
             || lifecycle.configuring
             || lifecycle.active_request.is_some()
+            || lifecycle.failed_terminal_settlement.is_some()
             || lifecycle.user_cancellation.is_pending()
             || lifecycle.protection_cleanup_pending
             || lifecycle.active_commands != 0

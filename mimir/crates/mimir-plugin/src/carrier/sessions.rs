@@ -113,6 +113,23 @@ impl wit::Host for GuestStore {
 }
 
 impl wit::HostWithStore<GuestStore> for HasSelf<GuestStore> {
+    async fn drain(
+        accessor: &Accessor<GuestStore>,
+        context: CallContext,
+        idle_only: bool,
+    ) -> Result<Vec<String>, SessionError> {
+        let service = accessor.with(|mut access| {
+            let store = access.get();
+            if !store.process_frontend {
+                return Err(SessionError::Invalid(
+                    "runtime drain requires the selected process frontend".into(),
+                ));
+            }
+            service(store, &context)
+        })?;
+        service.0.drain(idle_only).await
+    }
+
     async fn catalog(
         accessor: &Accessor<GuestStore>,
         context: CallContext,

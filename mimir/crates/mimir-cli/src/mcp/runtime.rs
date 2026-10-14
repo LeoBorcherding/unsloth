@@ -483,6 +483,12 @@ impl McpRuntime {
         Ok(servers.into_iter().map(|server| server.status()).collect())
     }
 
+    /// Permanently seal direct admission, independently of temporary configuration
+    /// guards. Transport retirement still belongs to awaited shutdown.
+    pub(crate) fn close_admission(&self) {
+        self.inner.closed.store(true, Ordering::SeqCst);
+    }
+
     async fn retire_configured(&self, removed: Vec<Arc<ServerState>>) -> bool {
         {
             let mut retained = write_lock(&self.inner.retiring_servers);
@@ -516,8 +522,8 @@ impl McpRuntime {
     }
 
     pub(crate) async fn shutdown(&self) -> bool {
+        self.close_admission();
         let _configuration = self.inner.configuration.lock().await;
-        self.inner.closed.store(true, Ordering::Release);
         let servers = read_lock(&self.inner.servers)
             .values()
             .cloned()
@@ -565,9 +571,6 @@ impl McpRuntime {
             .activity_epoch
             .load(Ordering::SeqCst)
             .saturating_add(self.inner.configuration.activity_epoch())
-    }
-    pub(crate) fn close_admission(&self) {
-        self.inner.closed.store(true, Ordering::SeqCst);
     }
 
     pub(crate) fn try_configuration_guard(

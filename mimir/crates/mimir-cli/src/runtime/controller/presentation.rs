@@ -85,7 +85,9 @@ impl SessionController {
             .lifecycle
             .lock()
             .expect("session lifecycle mutex poisoned");
-        lifecycle.active_request.is_some() || lifecycle.user_cancellation.is_pending()
+        lifecycle.active_request.is_some()
+            || lifecycle.user_cancellation.is_pending()
+            || lifecycle.failed_terminal_settlement.is_some()
     }
 
     /// Failed recovery remains owned here after its frontend task has finished.

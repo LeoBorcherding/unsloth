@@ -90,6 +90,10 @@ fn native_error(error: api::SessionError) -> Error {
             "busy",
             "Conversation is busy with native work or another owner. Wait for authoritative idle state before acting.",
         ),
+        api::SessionError::Invalid(message) if message.starts_with("saved model unavailable:") => (
+            "model_unavailable",
+            "The saved provider/model is unavailable. Restore that exact model's configuration or credentials before reopening; saved identity and history were not changed.",
+        ),
         api::SessionError::Failed(message)
             if matches!(
                 message.as_str(),
@@ -289,6 +293,8 @@ struct Runtime {
     receipts: HashMap<String, control::Receipts>,
     views: HashMap<String, View>,
     next_subscription: u64,
+    maintenance_admitted: bool,
+    cleanup_failed: bool,
     edits: HashMap<String, Edit>,
     next_edit: u64,
     #[cfg(feature = "retirement-fixtures")]
@@ -305,6 +311,13 @@ fn cleanup_error() -> Error {
 
 impl Runtime {
     fn owner(&self, id: &str) -> Result<&Owner, Error> {
+        if self.maintenance_admitted {
+            return Err(Error {
+                code: "closed",
+                message: "Runtime admission is closed for maintenance. Await process cleanup before reopening.".into(),
+                overlap: None,
+            });
+        }
         if self.closing.contains(id) {
             return Err(Error {
                 code: "closed",
@@ -327,6 +340,9 @@ impl Runtime {
         }
     }
     async fn maintain(&mut self, context: &CallContext) -> Vec<Value> {
+        if self.maintenance_admitted {
+            return Vec::new();
+        }
         #[cfg(feature = "retirement-fixtures")]
         let clock = || self.fixture_now;
         #[cfg(not(feature = "retirement-fixtures"))]
@@ -684,8 +700,51 @@ impl Runtime {
     }
 
     async fn command(&mut self, context: &CallContext, command: Command) -> Result<Value, Error> {
+        if self.maintenance_admitted
+            && !matches!(command, Command::Ping | Command::MaintenanceStatus)
+        {
+            return Err(Error {
+                code: "closed",
+                message: "Runtime admission is closed for maintenance. Await process cleanup before reopening.".into(),
+                overlap: None,
+            });
+        }
         Ok(match command {
             Command::Ping => json!({"protocol":1,"plugin":"studio.frontend"}),
+            Command::MaintenanceStatus => {
+                json!({"admitted":self.maintenance_admitted,"cleanup_failed":self.cleanup_failed})
+            }
+            Command::PrepareRestart | Command::Shutdown => {
+                let idle_only = matches!(command, Command::PrepareRestart);
+                let ids = match api::drain(context, idle_only).await {
+                    Ok(ids) => ids,
+                    Err(api::SessionError::Busy(_)) => {
+                        return Err(Error {
+                            code: "busy",
+                            message: "Whole-runtime restart refused: a hosted conversation has active, queued, question, child, tool, MCP, opening or cleanup work. Stop it explicitly and await cleanup first.".into(),
+                            overlap: None,
+                        });
+                    }
+                    Err(api::SessionError::Failed(_)) => {
+                        self.maintenance_admitted = true;
+                        self.cleanup_failed = true;
+                        return Err(Error {
+                            code: "cleanup_failed",
+                            message: "Native conversation cleanup is incomplete. Runtime admission is closed; do not replace this process or report clean shutdown.".into(),
+                            overlap: None,
+                        });
+                    }
+                    Err(error) => return Err(native_error(error)),
+                };
+                self.maintenance_admitted = true;
+                self.views.clear();
+                self.sessions.clear();
+                self.edits.clear();
+                self.closing.clear();
+                self.diagnostics.clear();
+                self.receipts.clear();
+                json!({"cleanup_confirmed":true,"scope":"all_hosted_conversations","conversation_ids":ids,"runtime_cleanup":"pending_process_exit"})
+            }
             #[cfg(feature = "retirement-fixtures")]
             Command::RetentionFixture { advance_ns } => {
                 // Freeze real elapsed time only in the separately built acceptance
@@ -1366,6 +1425,11 @@ impl Frontend for StudioFrontend {
         let (cleanup, ()) = futures::join!(runtime.close_all(context), async {
             while pending.next().await.is_some() {}
         });
+        let cleanup = if runtime.cleanup_failed {
+            Err("native maintenance cleanup failed; shutdown was not clean".into())
+        } else {
+            cleanup
+        };
         drop(output);
         let flushed = output_done
             .await

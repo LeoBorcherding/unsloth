@@ -248,6 +248,9 @@ fn tool_callback_context() -> mimir_tools::ToolContext {
 struct InheritedToolsOnly;
 #[async_trait]
 impl crate::session_control::SessionControl for InheritedToolsOnly {
+    async fn drain(&self, _: bool) -> Result<Vec<String>, crate::session_control::SessionError> {
+        panic!("fixture does not grant process frontend maintenance")
+    }
     fn current(
         &self,
         _: &str,

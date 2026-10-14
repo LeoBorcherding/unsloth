@@ -428,6 +428,10 @@ impl ToolExecutionRuntime {
     pub fn try_configuration_guard(
         &self,
     ) -> Result<tokio::sync::OwnedRwLockWriteGuard<()>, String> {
+        let guard = Arc::clone(&self.calls).try_write_owned().map_err(|_| {
+            "Tool calls must finish before changing configuration, and configuration changes cannot overlap"
+                .to_string()
+        })?;
         if self.cancellation.is_cancelled() {
             return Err("tool session is retiring".to_string());
         }
@@ -436,10 +440,7 @@ impl ToolExecutionRuntime {
         {
             return Err("tool session has unanswered questions or retained process work".into());
         }
-        Arc::clone(&self.calls).try_write_owned().map_err(|_| {
-            "Tool calls must finish before changing configuration, and configuration changes cannot overlap"
-                .to_string()
-        })
+        Ok(guard)
     }
 
     fn try_call_guard(&self) -> Result<ToolCallGuard<'_>, String> {

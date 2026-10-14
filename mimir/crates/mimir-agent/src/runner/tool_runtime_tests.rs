@@ -2771,6 +2771,38 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn permanent_seal_rejects_prebuilt_invocation_after_configuration_guard_drops() {
+        let executions = Arc::new(AtomicUsize::new(0));
+        let agent = Agent::builder()
+            .provider(mimir_test_support::NoopProvider::new())
+            .tool(AvailabilityTool {
+                available: Arc::new(AtomicBool::new(true)),
+                executions: executions.clone(),
+            })
+            .build()
+            .unwrap();
+        let broker = session_broker(&agent);
+        let state = tool_state(&agent);
+        let tool = broker.snapshot().get("AvailabilityTool").unwrap().clone();
+        let invocation = broker.invoke(tool, json!({}), state.tool_ctx.clone());
+        let guard = agent.runtime.tools.try_configuration_guard().unwrap();
+        agent.runtime.tools.close_admission();
+        drop(guard);
+        let result = Box::pin(invocation).await;
+        assert!(
+            result.is_error && result.content.contains("retiring"),
+            "{}",
+            result.content
+        );
+        assert_eq!(executions.load(Ordering::SeqCst), 0);
+        assert!(
+            !state.tool_ctx.cancel_token.is_cancelled(),
+            "caller token is not the permanent gate"
+        );
+        agent.runtime.tools.shutdown().await;
+    }
+
+    #[tokio::test]
     async fn configuration_guard_blocks_existing_invocation_and_reopens_on_drop() {
         let executions = Arc::new(AtomicUsize::new(0));
         let agent = Agent::builder()

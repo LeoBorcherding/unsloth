@@ -485,6 +485,20 @@ async fn studio_local_native_dequeue_and_no_idle_protection() {
                 .unwrap()
                 .protected
         );
+        assert!(matches!(
+            runtime.sessions.drain(true).await,
+            Err(mimir_plugin::session_control::SessionError::Busy(_))
+        ));
+        assert_eq!(
+            controller
+                .view_state()
+                .await
+                .unwrap()
+                .active_request
+                .as_deref(),
+            Some(first.id.as_str())
+        );
+        assert!(server.evidence.lock().unwrap().releases.is_empty());
         let mut second = controller
             .submit(
                 mimir_agent::RunInput::new("queued"),
@@ -558,6 +572,11 @@ async fn studio_local_preparation_serializes_selection_and_cancel_never_infers()
             state.execution_preparation.unwrap().phase,
             mimir_plugin::session_control::ExecutionPreparationPhase::Loading
         );
+        assert!(matches!(
+            runtime.sessions.drain(true).await,
+            Err(mimir_plugin::session_control::SessionError::Busy(_))
+        ));
+        assert!(!controller.is_retiring());
         let configure_controller = controller.clone();
         let configure = tokio::spawn(async move {
             configure_controller
@@ -606,6 +625,15 @@ async fn studio_local_release_failure_blocks_successor_and_explicit_retry_only_c
             state.execution_preparation.unwrap().phase,
             mimir_plugin::session_control::ExecutionPreparationPhase::CleanupPending
         );
+        assert!(
+            !controller.is_busy(),
+            "the root settled but protection cleanup remains owned"
+        );
+        assert!(matches!(
+            runtime.sessions.drain(true).await,
+            Err(mimir_plugin::session_control::SessionError::Busy(_))
+        ));
+        assert!(!controller.is_retiring());
         let mut successor = controller
             .submit(
                 mimir_agent::RunInput::new("must not start"),
@@ -630,6 +658,10 @@ async fn studio_local_release_failure_blocks_successor_and_explicit_retry_only_c
             server.evidence.lock().unwrap().acquires.len(),
             1,
             "retry never loads or replays"
+        );
+        assert_eq!(
+            runtime.sessions.drain(true).await.unwrap(),
+            ["local-boundary"]
         );
         attachment.release().await.unwrap();
         runtime.shutdown().await.unwrap();
@@ -758,8 +790,13 @@ async fn studio_local_child_inference_and_cleanup_retains_root_protection() {
         assert!(server.studio.protection("local-boundary").is_some());
         assert!(server.evidence.lock().unwrap().releases.is_empty());
         assert!(!runs.snapshot(&child).unwrap().status.is_terminal());
+        let mut drain = Box::pin(runtime.sessions.drain(false));
+        assert!(futures::poll!(drain.as_mut()).is_pending());
+        assert!(server.studio.protection("local-boundary").is_some());
+        assert!(server.evidence.lock().unwrap().releases.is_empty());
         barrier.release.cancel();
         assert!(request.completion.outcome().await.unwrap().is_ok());
+        assert_eq!(drain.await.unwrap(), ["local-boundary"]);
         assert!(server.studio.protection("local-boundary").is_none());
         assert_eq!(server.evidence.lock().unwrap().releases.len(), 1);
         attachment.release().await.unwrap();

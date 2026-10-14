@@ -253,6 +253,14 @@ impl SessionController {
         cancel: &CancellationToken,
     ) -> Result<api::CommandResult, String> {
         let _activity = self.begin_command_activity()?;
+        if self
+            .lifecycle
+            .lock()
+            .expect("session lifecycle mutex poisoned")
+            .configuring
+        {
+            return Err("session admission is reserved for configuration or maintenance".into());
+        }
         let token = self.command_token();
         let invocation = async {
             if name.is_empty() || name.contains(char::is_whitespace) || name.starts_with('/') {

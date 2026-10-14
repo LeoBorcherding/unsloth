@@ -233,6 +233,10 @@ pub trait PluginSession: Send + Sync {
 /// controller per session identity, including sessions attached by a frontend.
 #[async_trait]
 pub trait SessionControl: Send + Sync {
+    /// Seal all hosted session admission and await session/lease cleanup.
+    /// Idle-only refuses any busy/opening/retiring incarnation without cancellation.
+    /// Does not retire the calling process frontend or runtime activation root.
+    async fn drain(&self, idle_only: bool) -> Result<Vec<String>, SessionError>;
     /// Live-only access; implementations must not acquire an owning attachment.
     ///
     /// # Errors

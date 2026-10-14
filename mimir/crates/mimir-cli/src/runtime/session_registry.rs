@@ -153,15 +153,27 @@ impl SessionOpening {
             attachment: Arc::downgrade(&attachment),
             completed,
         };
-        assert!(
-            self.registry
+        let closing = {
+            let mut state = self
+                .registry
                 .state
                 .lock()
-                .expect("session registry mutex poisoned")
-                .activate(self.id.clone(), entry)
-                .is_ok(),
-            "opening retains its exclusive reservation"
-        );
+                .expect("session registry mutex poisoned");
+            let closing = state.closed;
+            if closing {
+                attachment.controller.seal_runtime_admission();
+            }
+            assert!(
+                state.activate(self.id.clone(), entry).is_ok(),
+                "opening retains its exclusive reservation"
+            );
+            closing
+        };
+        if closing {
+            // An open reserved before shutdown remains tracked, but its returned
+            // attachment must never admit work while the drain wakes to retire it.
+            attachment.controller.retire();
+        }
         attachment
     }
 
@@ -277,6 +289,71 @@ impl LiveSessions {
                 .map(|(completed, _)| completed),
         )
         .await
+    }
+
+    /// A runtime frontend's all-hosted-conversation maintenance boundary.
+    /// Retain every idle guard until all incarnations pass: a failed admission
+    /// releases the guards without cancelling or retiring any owner. The same
+    /// registry lock excludes new opens while we inspect and seal controllers.
+    pub(crate) async fn drain(
+        self: &Arc<Self>,
+        idle_only: bool,
+    ) -> Result<Vec<String>, mimir_plugin::session_control::SessionError> {
+        use mimir_plugin::session_control::SessionError;
+        let (mut ids, controllers) = {
+            let mut state = self.state.lock().expect("session registry mutex poisoned");
+            if idle_only && state.closed {
+                return Err(SessionError::Closed);
+            }
+            if idle_only && (!state.opening.is_empty() || !state.retiring.is_empty()) {
+                return Err(SessionError::Busy(
+                    "runtime sessions are opening or retiring".into(),
+                ));
+            }
+            let controllers = state
+                .active
+                .values()
+                .map(|entry| entry.controller.clone())
+                .collect::<Vec<_>>();
+            if idle_only {
+                let mut guards = Vec::new();
+                for controller in &controllers {
+                    guards.push(
+                        controller
+                            .reserve_runtime_idle()
+                            .map_err(SessionError::Busy)?,
+                    );
+                }
+                // No await, cancellation, or partial retirement before every
+                // native root/queue/child/tool/MCP owner has reserved idle.
+                state.closed = true;
+                for (_, guard) in &guards {
+                    guard.seal();
+                }
+            } else {
+                state.closed = true;
+                for controller in &controllers {
+                    controller.seal_runtime_admission();
+                }
+            }
+            let ids = state
+                .active
+                .keys()
+                .chain(state.opening.iter())
+                .chain(state.retiring.keys())
+                .cloned()
+                .collect::<Vec<_>>();
+            (ids, controllers)
+        };
+        // Cancel existing hosted work before waiting on opening reservations.
+        // Admission was sealed under the registry lock, so retained adapters
+        // cannot queue successor work in this gap. Cancellation runs outside it.
+        for controller in controllers {
+            controller.retire();
+        }
+        ids.sort();
+        self.shutdown().await.map_err(SessionError::Failed)?;
+        Ok(ids)
     }
 
     pub(crate) async fn shutdown(self: &Arc<Self>) -> Result<(), String> {

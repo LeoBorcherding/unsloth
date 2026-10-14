@@ -73,6 +73,9 @@ pub enum Mode {
 
 pub enum Command {
     Ping,
+    PrepareRestart,
+    Shutdown,
+    MaintenanceStatus,
     Catalog(String),
     Models(String),
     RefreshModels(String),
@@ -444,6 +447,18 @@ impl Request {
                 "ping" => {
                     decode::<Empty>(self.params)?;
                     Command::Ping
+                }
+                "maintenance_status" => {
+                    decode::<Empty>(self.params)?;
+                    Command::MaintenanceStatus
+                }
+                "prepare_restart" | "shutdown" => {
+                    decode::<Empty>(self.params)?;
+                    if self.method == "prepare_restart" {
+                        Command::PrepareRestart
+                    } else {
+                        Command::Shutdown
+                    }
                 }
                 #[cfg(feature = "retirement-fixtures")]
                 "retention_fixture" => {
@@ -1049,6 +1064,22 @@ mod tests {
         );
     }
     #[test]
+    fn maintenance_is_explicit_whole_runtime_and_has_no_per_conversation_params() {
+        for method in ["prepare_restart", "shutdown", "maintenance_status"] {
+            let request: Request = serde_json::from_value(json!({"id":1,"method":method})).unwrap();
+            assert!(matches!(
+                request.command().unwrap().1,
+                Command::PrepareRestart | Command::Shutdown | Command::MaintenanceStatus
+            ));
+            let request: Request = serde_json::from_value(
+                json!({"id":1,"method":method,"params":{"conversation_id":"c"}}),
+            )
+            .unwrap();
+            assert_eq!(request.command().unwrap_err().1.code, "invalid");
+        }
+    }
+
+    #[test]
     fn mcp_operation_contract_requires_exact_native_identity_and_target() {
         let op = "46550724-37e6-494e-895d-cfb10f1f55a9";
         for method in ["mcp_apply", "mcp_reconnect", "mcp_inspect_operation"] {
@@ -1505,6 +1536,9 @@ mod tests {
                 assert_eq!(selection.max_bytes, 128 * 1024);
             }
             Command::Ping
+            | Command::PrepareRestart
+            | Command::Shutdown
+            | Command::MaintenanceStatus
             | Command::SetMode { .. }
             | Command::DecidePlan { .. }
             | Command::ChangeGoal { .. }

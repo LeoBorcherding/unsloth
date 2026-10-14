@@ -357,6 +357,7 @@ impl SessionController {
             if lifecycle.retiring
                 || lifecycle.active_request.is_some()
                 || lifecycle.user_cancellation.is_pending()
+                || lifecycle.failed_terminal_settlement.is_some()
             {
                 return;
             }
@@ -498,6 +499,29 @@ impl SessionController {
             );
         }
         self.publish_update(SessionUpdate::State);
+        Ok(())
+    }
+
+    /// Recover only terminal journal classification, never provider execution.
+    pub(super) async fn retry_failed_terminal_settlement(&self) -> Result<(), String> {
+        let failed = self
+            .lifecycle
+            .lock()
+            .expect("session lifecycle mutex poisoned")
+            .failed_terminal_settlement
+            .clone();
+        let Some((input, error)) = failed else {
+            return Ok(());
+        };
+        let _commit = self.observation_broker.projection_commit().await;
+        let target = self
+            .settle_request(&input, &Err(PromptError::Failed(error)))
+            .await?;
+        self.lifecycle
+            .lock()
+            .expect("session lifecycle mutex poisoned")
+            .failed_terminal_settlement = None;
+        self.updates.checkpoint(target);
         Ok(())
     }
 
@@ -761,7 +785,17 @@ impl PromptLease {
             let projection_commit = self.actor.observation_broker.projection_commit().await;
             let (outcome, checkpoint) = match self.actor.settle_request(&input, &outcome).await {
                 Ok(target) => (outcome, Some(target)),
-                Err(error) => (Err(PromptError::Failed(error)), None),
+                Err(error) => {
+                    // Keep ownership of terminal persistence after the driver
+                    // releases root admission. Awaited recovery retries only
+                    // classification, never execution; restart remains busy.
+                    self.actor
+                        .lifecycle
+                        .lock()
+                        .expect("session lifecycle mutex poisoned")
+                        .failed_terminal_settlement = Some((input.clone(), error.clone()));
+                    (Err(PromptError::Failed(error)), None)
+                }
             };
             // The durable plan lifecycle transition must reach frontends before
             // this request's completion releases admission for successor work.
@@ -1107,6 +1141,70 @@ mod tests {
             Arc::new(std::sync::Mutex::new(CancellationToken::new())),
         ));
         (controller, runtime)
+    }
+
+    #[tokio::test]
+    async fn failed_terminal_persistence_remains_owned_until_shutdown_classifies_it() {
+        let temp = tempfile::tempdir().unwrap();
+        let (controller, runtime) = child_drain_controller(temp.path());
+        let (entered, mut requests) = tokio::sync::mpsc::unbounded_channel();
+        let agent = mimir_agent::Agent::builder()
+            .provider(GatedAnswerProvider {
+                entered,
+                release: Arc::new(tokio::sync::Semaphore::new(0)),
+                drained: CancellationToken::new(),
+            })
+            .session_id(&controller.session_id)
+            .shared_memory(Arc::new(controller.memory.clone()))
+            .build()
+            .unwrap();
+        controller.attach_test_agent(Arc::new(agent));
+        let mut receipt = controller
+            .submit(RunInput::new("interrupted root"), InputDelivery::Start)
+            .await
+            .unwrap();
+        requests.recv().await.unwrap();
+        let journal = controller.memory.session_path(&controller.session_id);
+        let retained = journal.with_extension("retained.jsonl");
+        std::fs::rename(&journal, &retained).unwrap();
+        std::fs::create_dir(&journal).unwrap();
+        assert!(controller.cancel_request(&receipt.id).await.unwrap());
+        assert!(
+            tokio::time::timeout(
+                std::time::Duration::from_secs(5),
+                receipt.completion.outcome(),
+            )
+            .await
+            .unwrap()
+            .unwrap()
+            .is_err()
+        );
+        assert!(
+            controller.is_busy(),
+            "failed settlement outlives the root driver"
+        );
+        assert!(controller.acquire_prompt().is_err());
+        assert!(controller.reserve_runtime_idle().is_err());
+        assert!(controller.shutdown().await.is_err());
+        std::fs::remove_dir(&journal).unwrap();
+        std::fs::rename(&retained, &journal).unwrap();
+        controller.shutdown().await.unwrap();
+        let projection = controller.projection().await.unwrap();
+        assert_eq!(
+            projection
+                .prompt_commands
+                .iter()
+                .rev()
+                .find(|command| command.command_id == receipt.id)
+                .unwrap()
+                .status,
+            PromptCommandStatus::Errored
+        );
+        assert!(
+            requests.try_recv().is_err(),
+            "classification cannot replay inference"
+        );
+        runtime.shutdown().await.unwrap();
     }
 
     async fn assert_completed_guidance(

@@ -722,6 +722,7 @@ impl SubagentRuns {
     /// owning session is dropped, but live catalog captures, builders, and warm
     /// agents must not outlive a completed host shutdown.
     pub(crate) async fn retire_session_runtime(&self) -> Result<(), String> {
+        self.close_admission();
         let inner = Arc::clone(&self.inner);
         tokio::task::spawn_blocking(move || {
             let builder = inner
@@ -1841,6 +1842,16 @@ impl SubagentRuns {
             })
     }
 
+    /// Permanently seal launch/continuation admission before temporary guards
+    /// are released. Existing children still require cancellation and awaited drain.
+    pub(crate) fn close_admission(&self) {
+        self.inner
+            .state
+            .lock()
+            .expect("subagent state lock poisoned")
+            .admission_closed = true;
+    }
+
     /// Atomically refuses active (including finalizing) or queued children and
     /// closes launch/continuation admission until the returned guard is dropped.
     /// Existing work is never cancelled to obtain quiescence.
@@ -1878,13 +1889,6 @@ impl SubagentRuns {
             .lock()
             .expect("subagent state lock poisoned")
             .activity_epoch
-    }
-    pub(crate) fn close_admission(&self) {
-        self.inner
-            .state
-            .lock()
-            .expect("subagent state lock poisoned")
-            .admission_closed = true;
     }
     pub(crate) fn try_retirement_guard(&self) -> Result<SubagentConfigurationGuard, String> {
         let mut state = self
@@ -3151,7 +3155,10 @@ impl RunsState {
     }
 
     fn ensure_admission_open(&self) -> Result<(), String> {
-        if self.admission_closed || self.configuration_guard {
+        if self.admission_closed {
+            return Err("Subagent session is retiring; admission is closed".to_string());
+        }
+        if self.configuration_guard {
             return Err(
                 "Subagent admission is closed while extension configuration changes".to_string(),
             );
