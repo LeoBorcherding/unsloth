@@ -13,11 +13,12 @@ use super::{Result, TransportError};
 
 pub(crate) const CASSETTE_VERSION: u32 = 1;
 
-// The manifest uses the canonical fixture location. At runtime this one
-// recognizer is rooted at env::temp_dir(), preserving its fixture families and
-// bijective identity policy without normalizing other directories or content.
+// Manifests use canonical fixture locations. Only these exact named rules are
+// relocated to env::temp_dir(), preserving their fixture families and identity
+// or replacement policies without normalizing unrelated directories or content.
 const SANDBOX_ROOT_PATTERN: &str =
     r"/tmp/mimir-(?:repository|recording|replay)(?:-[A-Za-z0-9._-]+)?";
+const WORKFLOW_TEMP_PATTERN: &str = r"/tmp/mimir-vcr-(?:plan|delegation)-[A-Za-z0-9]+";
 
 /// Matching and sanitization policy shared by recording and replay.
 #[derive(Clone, Debug)]
@@ -262,18 +263,40 @@ impl Normalizer {
         let rules = rules
             .iter()
             .map(|rule| {
-                let pattern = if rule.name == "sandbox-root"
-                    && rule.pattern == SANDBOX_ROOT_PATTERN
-                    && rule.replacement.is_none()
-                {
+                let canonical_temp_rule = matches!(
+                    (
+                        rule.name.as_str(),
+                        rule.pattern.as_str(),
+                        rule.replacement.as_deref(),
+                    ),
+                    ("sandbox-root", SANDBOX_ROOT_PATTERN, None)
+                        | (
+                            "workflow-temp-dir",
+                            WORKFLOW_TEMP_PATTERN,
+                            Some("/tmp/<workflow-temp>")
+                        )
+                );
+                let (pattern, replacement) = if canonical_temp_rule {
                     let root = temp_dir.to_string_lossy();
-                    format!(
+                    let relocated = format!(
                         "{}/{}",
                         regex::escape(root.trim_end_matches('/')),
-                        SANDBOX_ROOT_PATTERN.strip_prefix("/tmp/").unwrap(),
-                    )
+                        rule.pattern.strip_prefix("/tmp/").unwrap(),
+                    );
+                    if let Some(replacement) = &rule.replacement {
+                        // Streaming replies can echo capture paths split across
+                        // chunks. Keep the original workflow recognizer too, but
+                        // require and preserve a text boundary so /tmp inside an
+                        // unrelated absolute path is not treated as the root.
+                        (
+                            format!(r#"(^|[\s"'`=:(]|\\+n)(?:{}|{relocated})"#, rule.pattern),
+                            Some(format!("${{1}}{replacement}")),
+                        )
+                    } else {
+                        (relocated, None)
+                    }
                 } else {
-                    rule.pattern.clone()
+                    (rule.pattern.clone(), rule.replacement.clone())
                 };
                 Ok(CompiledRule {
                     name: rule.name.clone(),
@@ -285,7 +308,7 @@ impl Normalizer {
                             rule.name
                         ))
                     })?,
-                    replacement: rule.replacement.clone(),
+                    replacement,
                 })
             })
             .collect::<Result<Vec<_>>>()?;
@@ -981,6 +1004,59 @@ mod tests {
         assert_eq!(
             String::from_utf8(other_lane).unwrap(),
             "<sandbox-root:1>/file"
+        );
+    }
+
+    #[test]
+    fn workflow_temp_rule_relocates_only_its_canonical_fixture_family() {
+        let options = TransportOptions {
+            normalization_rules: vec![NormalizationRule::replace(
+                "workflow-temp-dir",
+                r"/tmp/mimir-vcr-(?:plan|delegation)-[A-Za-z0-9]+",
+                "/tmp/<workflow-temp>",
+            )],
+            ..TransportOptions::default()
+        };
+        assert_eq!(
+            manifests(&options)[0].pattern,
+            r"/tmp/mimir-vcr-(?:plan|delegation)-[A-Za-z0-9]+"
+        );
+        let root = std::path::Path::new("/mnt/storage/task[254]+/tmp/");
+        let mut normalizer = Normalizer::with_temp_dir(&options.normalization_rules, root).unwrap();
+        assert_eq!(
+            normalizer
+                .scrub_request(
+                    "lane",
+                    br#"{"cwd":"/mnt/storage/task[254]+/tmp/mimir-vcr-plan-Ab12","child":"/mnt/storage/task[254]+/tmp/mimir-vcr-delegation-Cd34/file","recorded":"/tmp/mimir-vcr-plan-Z8DDMI"}"#,
+                )
+                .unwrap(),
+            br#"{"child":"/tmp/<workflow-temp>/file","cwd":"/tmp/<workflow-temp>","recorded":"/tmp/<workflow-temp>"}"#
+        );
+        assert_eq!(
+            normalizer
+                .scrub(
+                    "lane",
+                    br"first\n/tmp/mimir-vcr-plan-Ab12 next:/mnt/storage/task[254]+/tmp/mimir-vcr-delegation-Cd34",
+                )
+                .unwrap(),
+            br"first\n/tmp/<workflow-temp> next:/tmp/<workflow-temp>"
+        );
+        let unchanged = b"/mnt/storage/task[254]+/tmp/mimir-vcr-other-Ab12 /mnt/storage/task254/tmp/mimir-vcr-plan-Ab12 /mnt/storage/other/tmp/mimir-vcr-plan-Ab12 /tmp/mimir-vcr-other-Ab12";
+        assert_eq!(normalizer.scrub("lane", unchanged).unwrap(), unchanged);
+        let custom = [NormalizationRule::replace(
+            "workflow-temp-dir",
+            r"/explicit/workflow-[0-9]+",
+            "<custom>",
+        )];
+        let mut normalizer = Normalizer::with_temp_dir(&custom, root).unwrap();
+        assert_eq!(
+            normalizer
+                .scrub(
+                    "lane",
+                    b"/explicit/workflow-17 /mnt/storage/task[254]+/tmp/mimir-vcr-plan-Ab12"
+                )
+                .unwrap(),
+            b"<custom> /mnt/storage/task[254]+/tmp/mimir-vcr-plan-Ab12"
         );
     }
 

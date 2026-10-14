@@ -283,7 +283,16 @@ impl PluginSession for SessionAccess {
             controller?
                 .invoke_command(&name, &tail, &cancel)
                 .await
-                .map_err(SessionError::Failed)
+                .map_err(|error| {
+                    if error.contains("already active")
+                        || error.contains("already queued")
+                        || error == "session admission is reserved for configuration or maintenance"
+                    {
+                        SessionError::Busy(error)
+                    } else {
+                        SessionError::Failed(error)
+                    }
+                })
         })
     }
 

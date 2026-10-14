@@ -171,7 +171,7 @@ impl ControllerLifecycle {
             || self.failed_terminal_settlement.is_some()
         {
             return Err(String::from(
-                "a prompt or terminal persistence recovery is active for this session",
+                "a prompt or terminal persistence recovery is already active for this session",
             ));
         }
         self.epoch = self.epoch.saturating_add(1);
@@ -445,7 +445,29 @@ impl SessionController {
                 .expect("session config mutex poisoned")
                 .clone();
             selected.restore_projection(projection)?;
-            self.update_host(&selected, false, None, false).await?;
+            let applied = if let Some(reason) = selected.unavailable.as_ref() {
+                let error = selected
+                    .clone()
+                    .set(selected.effective())
+                    .err()
+                    .unwrap_or_else(|| reason.clone());
+                Err(super::config::ConfigurationError::InvalidSelection(error))
+            } else {
+                self.update_host(&selected, false, None, false).await
+            };
+            if let Err(error) = applied {
+                // Navigation has already committed. Retain that branch's exact
+                // identity and block model work, not the previous branch's agent.
+                selected.unavailable.get_or_insert_with(|| {
+                    "Selected model cannot be configured. Retry it or select a replacement.".into()
+                });
+                *self.config.lock().expect("session config mutex poisoned") = selected;
+                let host = self.host.lock().await;
+                if let Some(host) = host.as_ref() {
+                    self.publish_presentation(host);
+                }
+                return Err(error.to_string());
+            }
             Ok::<_, String>(())
         }
         .await;
@@ -578,8 +600,19 @@ impl SessionController {
     pub(crate) async fn reconcile_plugins(&self) -> Result<super::host::ReconcileOutcome, String> {
         // Runtime reconciliation is always the outer boundary. Process shutdown
         // takes the same boundary before asking controllers to close.
-        let _plugin_operation = self.runtime.begin_plugin_operation().await;
-        let _host_operation = self.host_operation.lock().await;
+        let cancellation = self.command_token();
+        // Retirement must release a reload waiting for either boundary. Once
+        // application starts, however, its activation/recovery remains awaited.
+        let _plugin_operation = tokio::select! {
+            biased;
+            () = cancellation.cancelled() => return Err("session is closed".into()),
+            operation = self.runtime.begin_plugin_operation() => operation,
+        };
+        let _host_operation = tokio::select! {
+            biased;
+            () = cancellation.cancelled() => return Err("session is closed".into()),
+            operation = self.host_operation.lock() => operation,
+        };
         let _admission = self.begin_extension_application()?;
         let mut host = self.host.lock().await;
         let host = host.as_mut().ok_or("session is closed")?;

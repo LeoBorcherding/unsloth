@@ -543,6 +543,44 @@ async fn a_lagging_view_resets_with_the_completion_it_missed() {
 }
 
 #[tokio::test]
+async fn explicit_compression_reports_typed_busy_without_disturbing_the_active_request() {
+    let temp = tempfile::tempdir().unwrap();
+    let session = live_session(&temp, "compression-busy");
+    session.live.attach_test_agent(Arc::new(
+        mimir_agent::Agent::builder()
+            .provider(mimir_test_support::NoopProvider::unreachable(
+                "busy compression must not call a model",
+            ))
+            .session_id("compression-busy")
+            .build()
+            .unwrap(),
+    ));
+    let occupied = session.live.acquire_prompt().unwrap();
+    let id = occupied.id().to_string();
+    let error = session
+        .access
+        .command("compress".into(), String::new(), CancellationToken::new())
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(error, SessionError::Busy(ref reason) if reason.contains("already active")),
+        "{error:?}"
+    );
+    assert_eq!(
+        session
+            .access
+            .state()
+            .await
+            .unwrap()
+            .active_request
+            .as_deref(),
+        Some(id.as_str())
+    );
+    drop(occupied);
+    session.shutdown().await;
+}
+
+#[tokio::test]
 async fn compression_cancellation_and_failure_reach_views_and_state() {
     for cancelled in [true, false] {
         let temp = tempfile::tempdir().unwrap();

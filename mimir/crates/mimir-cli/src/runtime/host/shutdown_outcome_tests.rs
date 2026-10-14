@@ -3446,11 +3446,15 @@ async fn shared_resolver_discovers_live_explicit_default() {
 async fn saved_branch_configuration_is_restored_before_use_and_follows_pending_intent() {
     use crate::runtime::{config::SessionConfigChange, controller::SessionUpdate};
     use mimir_memory::{SessionAppendItem, SessionAppendParent};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let endpoint = format!("http://{}/v1", listener.local_addr().unwrap());
     let temp = tempfile::tempdir().unwrap();
     let mut config = SessionConfig::with_id(temp.path(), "branch-configuration");
     config.dir = temp.path().join("sessions");
     config.agent_dir = temp.path().join("agent");
     let mut provider = test_provider("model-a");
+    provider.base_url = endpoint;
     provider.models[0].context_window = Some(32_768);
     provider.models[0].capabilities.thinking = true;
     provider.models[0].thinking_level_map =
@@ -3633,6 +3637,66 @@ async fn saved_branch_configuration_is_restored_before_use_and_follows_pending_i
         .unwrap();
     assert!(completion.outcome.is_ok());
     drop(completion);
+    assert_eq!(
+        controller
+            .presentation()
+            .connection
+            .as_ref()
+            .unwrap()
+            .model(),
+        "model-a",
+        "settings refresh applies accepted pending intent without model execution"
+    );
+    assert_eq!(
+        controller.configuration().selected.model.as_deref(),
+        Some("model-a")
+    );
+    let server = tokio::spawn(async move {
+        let (mut stream, _) = mimir_test_support::accept_request(&listener).await;
+        let mut request = Vec::new();
+        let body = loop {
+            let mut buffer = [0; 4096];
+            let count = stream.read(&mut buffer).await.unwrap();
+            assert!(count > 0, "native request ended before its body arrived");
+            request.extend_from_slice(&buffer[..count]);
+            if let Some(end) = request.windows(4).position(|bytes| bytes == b"\r\n\r\n") {
+                let headers = std::str::from_utf8(&request[..end]).unwrap();
+                let length: usize = headers
+                    .lines()
+                    .find_map(|line| {
+                        let (name, value) = line.split_once(':')?;
+                        name.eq_ignore_ascii_case("content-length")
+                            .then(|| value.trim().parse().unwrap())
+                    })
+                    .unwrap();
+                if request.len() >= end + 4 + length {
+                    break serde_json::from_slice::<serde_json::Value>(
+                        &request[end + 4..end + 4 + length],
+                    )
+                    .unwrap();
+                }
+            }
+        };
+        assert_eq!(
+            body["model"], "model-a",
+            "execution uses the pending exact identity"
+        );
+        let events = "data: {\"id\":\"pending-selection\",\"model\":\"model-a\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"Done\"},\"finish_reason\":null}]}\n\ndata: {\"id\":\"pending-selection\",\"model\":\"model-a\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n";
+        let response = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{events}",
+            events.len()
+        );
+        stream.write_all(response.as_bytes()).await.unwrap();
+    });
+    let completion = controller
+        .acquire_prompt()
+        .unwrap()
+        .run(RunInput::new("Apply the pending exact selection"))
+        .await
+        .unwrap();
+    assert!(completion.outcome.is_ok(), "{:?}", completion.outcome);
+    drop(completion);
+    server.await.unwrap();
     assert_eq!(
         controller
             .presentation()

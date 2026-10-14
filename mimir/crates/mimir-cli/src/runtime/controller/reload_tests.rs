@@ -52,6 +52,34 @@ async fn controller_close_does_not_deadlock_behind_a_waiting_reload() {
 }
 
 #[tokio::test]
+async fn retirement_releases_reload_waiting_for_a_session_operation() {
+    let (runtime, controller, _temp) = controller_fixture(
+        "reload-session-operation",
+        crate::runtime::SessionFrontend::Headless,
+    );
+    let host_operation = controller.host_operation.lock().await;
+    let reload_controller = controller.clone();
+    let reload = tokio::spawn(async move { reload_controller.reload_plugins().await });
+    let_reload_reach_its_first_lock().await;
+
+    controller.retire();
+    let outcome = tokio::time::timeout(Duration::from_millis(200), reload)
+        .await
+        .expect("retirement releases the waiting reload")
+        .expect("reload task");
+    assert_eq!(outcome.unwrap_err(), "session is closed");
+    assert_eq!(controller.lifecycle.lock().unwrap().active_commands, 0);
+    // Waiting cancellation must release the outer runtime boundary as well.
+    let plugin_operation =
+        tokio::time::timeout(Duration::from_millis(200), runtime.begin_plugin_operation())
+            .await
+            .expect("cancelled reload releases the runtime operation");
+    drop(plugin_operation);
+    drop(host_operation);
+    controller.shutdown().await.unwrap();
+}
+
+#[tokio::test]
 async fn process_shutdown_does_not_deadlock_behind_a_waiting_reload() {
     let (runtime, controller, _temp) = controller_fixture(
         "reload-process-shutdown",

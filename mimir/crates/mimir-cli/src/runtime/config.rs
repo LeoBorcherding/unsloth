@@ -139,6 +139,7 @@ impl SessionConfiguration {
             restored.selected.mode = mode;
         }
         if let Some(branch) = &projection.branch_state {
+            restored.unavailable = None;
             if restored
                 .select_model(&branch.provider, Some(&branch.model))
                 .is_err()
@@ -669,5 +670,11 @@ mod tests {
             state.restore_projection(&projection).unwrap();
             assert_eq!(state.effective().reasoning, ThinkingEffort::High);
         }
+        // A deliberate navigation to an offered saved identity must not inherit
+        // an unavailable marker from the branch being left.
+        state.unavailable = Some("Previous branch is unavailable".into());
+        state.restore_projection(&projection).unwrap();
+        assert!(state.unavailable.is_none());
+        assert_eq!(state.effective(), selected);
     }
 }

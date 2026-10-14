@@ -647,7 +647,28 @@ async fn entries_retain_up_to_the_cache_budget_and_larger_ones_stay_exact() {
         .chunk(&cut, &ids[1], over.total - 4, 4 * 1024 * 1024)
         .await
         .unwrap();
-    assert_eq!(tail.bytes, b"}}}}");
+    // Encode the public entry contract, including its optional answer field,
+    // rather than assuming that the nested message ends the JSON object.
+    let expected = serde_json::to_vec(&api::DisplayEntry {
+        id: ids[1].clone(),
+        item: api::DisplayItem::Message(
+            crate::agent::guest_interception_codec::message_to_wit(&Message::user(
+                "x".repeat(at_budget + 1),
+            ))
+            .unwrap(),
+        ),
+        answer: None,
+    })
+    .unwrap();
+    assert_eq!(tail.offset, over.total - 4);
+    assert_eq!(tail.total, expected.len() as u64);
+    assert_eq!(tail.bytes, expected[expected.len() - 4..]);
+    assert_eq!(
+        fixture.rebuild(&cut, &ids[1], 4 * 1024 * 1024).await,
+        expected,
+        "uncached chunks rebuild every byte of the public entry"
+    );
+    assert!(fixture.cached(&cut, &ids[1]).is_none());
     fixture.close().await;
 }
 
