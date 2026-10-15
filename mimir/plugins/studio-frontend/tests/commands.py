@@ -187,16 +187,28 @@ def main():
         checked("real-native-compression-completion-and-public-history-preservation")
         # Reattach a fresh atomic view before inspecting a deliberately discarded
         # display acknowledgment: lookup is read-only and contains the exact result.
-        call("view")
+        receipt_view = call("view")
         receipt = call("command_receipt", {"operation_id":"display-operation"})
         assert receipt["result"] == shown
         checked("fresh-view-and-lost-command-response-read-only-recovery")
+        independent = owner.call("create", {"cwd":str(project)})["info"]["id"]
+        independent_view = owner.call("view", {"conversation_id":independent})["subscription"]
         (project / "held-command.release").unlink()
         (project / "held-command.started").unlink()
         held_close = send_held("held-close")
         assert call("command_receipt", {"operation_id":"held-close"})["status"] == "pending"
         close_pid = wait_held()
+        close_request = owner.sequence + 1
         call("close")
+        closed = [frame for frame in owner.events if frame.get("event", {}).get("type") == "closed"]
+        expected = [*subscriptions, view["subscription"], refreshed["subscription"], receipt_view["subscription"]]
+        assert sorted(closed, key=lambda frame: frame["subscription"]) == sorted(
+            [{"subscription": subscription, "event": {"type": "closed"}} for subscription in expected],
+            key=lambda frame: frame["subscription"]), closed
+        response_order = [entry["response"] for entry in trace if "response" in entry]
+        acknowledged = next(index for index, frame in enumerate(response_order) if frame.get("id") == close_request)
+        assert all(response_order.index(frame) < acknowledged for frame in closed), "view termination is separate from awaited close acknowledgement"
+        report["close_notifications"] = closed
         # Native close cancels the callback, and both futures must settle without
         # blocking the pipe pump or leaving its host process running.
         if held_close not in owner.responses:
@@ -204,6 +216,12 @@ def main():
             assert frame["id"] == held_close, frame
             owner.responses[held_close] = frame
         assert owner.responses[held_close]["error"]["code"] in ["failed", "cancelled"]
+        # The unrelated owner/view remains usable; close is not runtime shutdown.
+        owner.call("set_mode", {"conversation_id":independent, "mode":"plan"})
+        owner.event(lambda frame: frame.get("subscription") == independent_view
+                    and frame.get("event", {}).get("type") == "state"
+                    and frame["event"]["state"]["configuration"]["mode"] == "plan")
+        checked("explicit-close-terminates-all-five-views-before-cleanup-ack-without-ending-independent-view")
         owner.finish()
         assert not Path(f"/proc/{close_pid}").exists()
         checked("explicit-close-drains-held-native-command-and-owned-process")

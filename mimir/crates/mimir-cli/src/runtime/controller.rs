@@ -496,11 +496,23 @@ impl SessionController {
             .lock()
             .expect("session lifecycle mutex poisoned")
             .ensure_active()?;
-        Ok((
-            self.cwd.clone(),
-            self.supports_images
-                .load(std::sync::atomic::Ordering::Acquire),
-        ))
+        // Busy configuration is next-turn intent. Validate new input against
+        // that selection without changing the running generation's tool support.
+        let pending = self
+            .config_pending
+            .lock()
+            .expect("session pending config mutex poisoned");
+        let supports_images = pending.as_ref().map_or_else(
+            || {
+                self.supports_images
+                    .load(std::sync::atomic::Ordering::Acquire)
+            },
+            |next| {
+                next.current_model()
+                    .is_some_and(|model| model.supports_images)
+            },
+        );
+        Ok((self.cwd.clone(), supports_images))
     }
 
     pub(crate) fn answer_user_request(

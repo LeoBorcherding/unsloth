@@ -57,6 +57,31 @@ mod tests {
     }
 
     #[test]
+    fn retained_attachments_interrupt_retirement_until_every_completion_is_reconciled() {
+        use std::rc::Rc;
+
+        // The pump retains the same Rc for every command, not just commands
+        // with delivery receipts. Moving it into a completion still owns work.
+        let attachment = Rc::new(());
+        let pending = || Rc::strong_count(&attachment) > 1;
+        let mut retention = Retention::default();
+        assert!(!pending());
+        assert_eq!(retention.at(0, pending(), Some(7)), None);
+        let unpolled = attachment.clone();
+        let other = attachment.clone();
+        assert_eq!(retention.at(RETENTION_NS, pending(), Some(7)), None);
+        let completed = unpolled;
+        assert!(pending(), "a native result still needs reconciliation");
+        drop(completed);
+        assert!(pending(), "another completion is still owed");
+        drop(other);
+        assert!(!pending());
+        assert_eq!(retention.at(RETENTION_NS, pending(), Some(7)), None);
+        assert_eq!(retention.at(2 * RETENTION_NS - 1, pending(), Some(7)), None);
+        assert_eq!(retention.at(2 * RETENTION_NS, pending(), Some(7)), Some(7));
+    }
+
+    #[test]
     fn awaited_cleanup_does_not_backdate_another_owners_new_idle_interval() {
         use std::cell::Cell;
         let clock = Cell::new(0);

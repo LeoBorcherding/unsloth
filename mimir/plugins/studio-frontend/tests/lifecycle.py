@@ -212,30 +212,40 @@ def main():
         saved = next((agent / "sessions").rglob(question + ".jsonl"))
         history = saved.read_bytes()
         replacement = {"providers":{"replacement":dict(models["providers"]["lifecycle-test"])}}
-        (agent / "models.json").write_text(json.dumps(replacement))
-        owner = launch("unavailable-model")
-        before = len(provider.calls)
-        owner.call("open", {"conversation_id":question}, error="model_unavailable")
-        provider.unchanged(before)
-        assert saved.read_bytes() == history, "unavailable identity cannot rewrite saved history"
-        owner.finish()
         required = json.loads(json.dumps(models))
         required["providers"]["lifecycle-test"]["auth"] = "required"
-        (agent / "models.json").write_text(json.dumps(required))
-        owner = launch("unavailable-model-credentials")
-        before = len(provider.calls)
-        owner.call("open", {"conversation_id":question}, error="model_unavailable")
-        provider.unchanged(before)
-        assert saved.read_bytes() == history, "unavailable credentials cannot rewrite saved history"
-        owner.finish()
-        report["checks"].append("missing exact saved credentials returns model_unavailable without fallback, inference or journal mutation")
+        for label, unavailable_models in [("unavailable-model", replacement),
+                                          ("unavailable-model-credentials", required)]:
+            (agent / "models.json").write_text(json.dumps(unavailable_models))
+            owner = launch(label)
+            before = len(provider.calls)
+            # Unavailable selection must remain readable/recoverable, not turn
+            # into a different default or prevent opening saved history.
+            state = owner.call("open", {"conversation_id":question})
+            assert state["configuration"]["provider"] == "lifecycle-test", state
+            assert state["configuration"]["model"] == "offline", state
+            assert state["running_configuration"] is None, state
+            assert state["selection_unavailable"], state
+            view = owner.call("view", {"conversation_id":question})
+            assert view["event"]["state"]["selection_unavailable"], view
+            provider.unchanged(before)
+            assert saved.read_bytes() == history, "unavailable selection cannot rewrite saved history"
+            owner.finish()
+            report["checks"].append(label + ": readable exact saved identity, actionable unavailable state, no fallback/inference or journal mutation")
         (agent / "models.json").write_text(json.dumps(models))
         owner = launch("restored-model")
         state = owner.call("open", {"conversation_id":question})
         assert state["configuration"]["provider"] == "lifecycle-test", state
         assert state["configuration"]["model"] == "offline", state
+        assert state["selection_unavailable"] is None, state
+        before = len(provider.calls)
+        request, stream = start(owner, question, "restored-exact-model")
+        assert len(provider.calls) == before + 1, provider.calls
+        assert provider.calls[-1]["body"]["model"] == "offline", provider.calls[-1]
+        provider.complete(stream, "Restored exact model completed.")
+        owner.completed(request)
         drain(owner, [question], "prepare_restart")
-        report["checks"].append("unavailable saved identity returns actionable reopen failure without fallback/inference; restored exact configuration reopens")
+        report["checks"].append("restoring the exact saved configuration executes that identity without fallback")
 
         owner = launch("shutdown-persistence-fault")
         conversation = create(owner)

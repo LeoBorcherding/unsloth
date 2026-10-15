@@ -13,7 +13,7 @@ use futures::{
 use mimir_plugin_sdk::{CallContext, Frontend, Plugin, raw::session_control as api};
 use serde_json::{Value, json};
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{HashMap, HashSet, VecDeque},
     rc::Rc,
 };
 
@@ -22,6 +22,11 @@ const MAX_PENDING_COMMANDS: usize = 64;
 // These futures never escape Frontend::run. They borrow its live callback authority
 // and retain their exact SDK attachment; no task or borrowed context is detached.
 enum Completion {
+    Reply {
+        id: protocol::RequestId,
+        attachment: Option<(String, Rc<api::Session>)>,
+        result: Result<Value, Error>,
+    },
     Mcp {
         id: protocol::RequestId,
         conversation: String,
@@ -86,6 +91,15 @@ fn native_error(error: api::SessionError) -> Error {
             "busy",
             "Conversation has active work. Wait for terminal cleanup or stop the exact request.",
         ),
+        api::SessionError::Busy(message)
+            if message
+                == "this conversation is open in another Mimir process; close it there first" =>
+        {
+            (
+                "busy",
+                "Conversation is in use by another process. Close that owner before reopening.",
+            )
+        }
         api::SessionError::Busy(_) => (
             "busy",
             "Conversation is busy with native work or another owner. Wait for authoritative idle state before acting.",
@@ -292,6 +306,7 @@ struct Runtime {
     diagnostics: HashMap<String, control::Diagnostics>,
     receipts: HashMap<String, control::Receipts>,
     views: HashMap<String, View>,
+    notifications: VecDeque<Value>,
     next_subscription: u64,
     maintenance_admitted: bool,
     cleanup_failed: bool,
@@ -310,7 +325,7 @@ fn cleanup_error() -> Error {
 }
 
 impl Runtime {
-    fn owner(&self, id: &str) -> Result<&Owner, Error> {
+    fn check_admission(&self) -> Result<(), Error> {
         if self.maintenance_admitted {
             return Err(Error {
                 code: "closed",
@@ -318,6 +333,10 @@ impl Runtime {
                 overlap: None,
             });
         }
+        Ok(())
+    }
+    fn owner(&self, id: &str) -> Result<&Owner, Error> {
+        self.check_admission()?;
         if self.closing.contains(id) {
             return Err(Error {
                 code: "closed",
@@ -351,16 +370,13 @@ impl Runtime {
         let mut released = Vec::new();
         for (id, owner) in &mut self.sessions {
             let viewed = self.views.values().any(|view| view.conversation == *id);
-            // A retained command is locally admitted before its native future
-            // is polled, and remains owed until completion reconciles its receipt.
-            // Never retire that attachment or race an explicit owning close.
+            // Retained work clones the exact attachment before its native future
+            // is polled, and holds it through completion reconciliation. Never
+            // retire that attachment or race an explicit owning close.
             if viewed
+                || Rc::strong_count(&owner.session) > 1
                 || owner.retention.cleanup_failed
                 || self.closing.contains(id)
-                || self
-                    .receipts
-                    .get(id)
-                    .is_some_and(control::Receipts::has_pending)
             {
                 owner.retention.interrupt();
                 continue;
@@ -400,6 +416,67 @@ impl Runtime {
             self.receipts.remove(&id);
         }
         retired
+    }
+    fn retain<'a>(
+        &mut self,
+        context: &'a CallContext,
+        id: protocol::RequestId,
+        command: Command,
+    ) -> Result<LocalBoxFuture<'a, Completion>, Error> {
+        self.check_admission()?;
+        let conversation = match &command {
+            Command::Configure {
+                conversation_id, ..
+            }
+            | Command::SetMode {
+                conversation_id, ..
+            }
+            | Command::InspectExtensions {
+                conversation_id, ..
+            }
+            | Command::ReloadPlugins {
+                conversation_id, ..
+            } => Some(conversation_id),
+            Command::Models(id) | Command::RefreshModels(id) => Some(id),
+            Command::Catalog(_) | Command::List { .. } => None,
+            _ => unreachable!("only independent native waits are retained here"),
+        };
+        let attachment = conversation
+            .map(|conversation| {
+                let session = self.session(conversation)?.clone();
+                self.interrupt(conversation);
+                Ok((conversation.clone(), session))
+            })
+            .transpose()?;
+        Ok(async move {
+            let result = async {
+                let session = attachment.as_ref().map(|(_, session)| session);
+                Ok(match command {
+                    Command::Configure { configuration, .. } => json!(session.unwrap()
+                        .configure(context, configuration.into()).await.map_err(native_error)?),
+                    Command::SetMode { conversation_id, mode } => {
+                        let configuration = session.unwrap().configure(context, api::ConfigurationChange {
+                            mode: Some(match mode { Mode::Build => api::Mode::Build, Mode::Plan => api::Mode::Plan }),
+                            provider: None, model: None, reasoning: None,
+                        }).await.map_err(native_error)?;
+                        json!({"conversation_id":conversation_id,"mode":configuration.mode})
+                    }
+                    Command::Models(_) => json!(session.unwrap().models(context).await.map_err(native_error)?),
+                    Command::RefreshModels(_) => json!(session.unwrap().refresh_models(context).await.map_err(native_error)?),
+                    Command::InspectExtensions { conversation_id, operation_id } => {
+                        let session = session.unwrap();
+                        let inventory = session.inspect_extensions(context, operation_id).await.map_err(native_error)?;
+                        let (skills, omitted_skills) = projection::skills(session.skills().map_err(native_error)?);
+                        json!({"conversation_id":conversation_id,"inventory":inventory,"skills":skills,"omitted_skills":omitted_skills})
+                    }
+                    Command::ReloadPlugins { operation_id, .. } => json!(session.unwrap().reload_plugins(context, operation_id).await.map_err(native_error)?),
+                    Command::Catalog(cwd) => json!(api::catalog(context, cwd, Some(true)).await.map_err(native_error)?),
+                    Command::List { cwd, cursor } => json!(api::list(context, cwd, cursor).await.map_err(native_error)?),
+                    _ => unreachable!("retained command was validated before polling"),
+                })
+            }.await;
+            Completion::Reply { id, attachment, result }
+        }.boxed_local())
     }
     fn invoke<'a>(
         &mut self,
@@ -480,6 +557,16 @@ impl Runtime {
         }
         .boxed_local())
     }
+    fn end_views(&mut self, conversation: &str, event: Value) {
+        self.views.retain(|subscription, view| {
+            if view.conversation != conversation {
+                return true;
+            }
+            self.notifications
+                .push_back(json!({"subscription":subscription,"event":event}));
+            false
+        });
+    }
     fn close<'a>(
         &mut self,
         context: &'a CallContext,
@@ -490,8 +577,9 @@ impl Runtime {
         let session = self.owner(&conversation)?.session.clone();
         self.interrupt(&conversation);
         self.closing.insert(conversation.clone());
-        self.views
-            .retain(|_, view| view.conversation != conversation);
+        // This ends read/answer authority immediately, not native cleanup. Only
+        // the retained close completion below may acknowledge owning release.
+        self.end_views(&conversation, json!({"type":"closed"}));
         Ok(async move {
             let result = session.close(context).await.map_err(native_error);
             Completion::Closed {
@@ -505,6 +593,21 @@ impl Runtime {
     }
     fn completed(&mut self, completed: Completion) -> (protocol::RequestId, Result<Value, Error>) {
         match completed {
+            Completion::Reply {
+                id,
+                attachment,
+                result,
+            } => {
+                if let Some((conversation, session)) = attachment
+                    && self
+                        .sessions
+                        .get(&conversation)
+                        .is_some_and(|owner| Rc::ptr_eq(&owner.session, &session))
+                {
+                    self.interrupt(&conversation);
+                }
+                (id, result)
+            }
             Completion::Mcp {
                 id,
                 conversation,
@@ -700,14 +803,8 @@ impl Runtime {
     }
 
     async fn command(&mut self, context: &CallContext, command: Command) -> Result<Value, Error> {
-        if self.maintenance_admitted
-            && !matches!(command, Command::Ping | Command::MaintenanceStatus)
-        {
-            return Err(Error {
-                code: "closed",
-                message: "Runtime admission is closed for maintenance. Await process cleanup before reopening.".into(),
-                overlap: None,
-            });
+        if !matches!(command, Command::Ping | Command::MaintenanceStatus) {
+            self.check_admission()?;
         }
         Ok(match command {
             Command::Ping => json!({"protocol":1,"plugin":"studio.frontend"}),
@@ -763,56 +860,6 @@ impl Runtime {
                 }).collect::<Vec<_>>();
                 json!({"now_ns":self.fixture_now,"retired":retired,"owners":owners})
             }
-            Command::InspectExtensions {
-                conversation_id,
-                operation_id,
-            } => {
-                let session = self.session(&conversation_id)?;
-                let inventory = session
-                    .inspect_extensions(context, operation_id)
-                    .await
-                    .map_err(native_error)?;
-                let effective = session.skills().map_err(native_error)?;
-                let (skills, omitted_skills) = projection::skills(effective);
-                json!({"conversation_id":conversation_id,"inventory":inventory,"skills":skills,"omitted_skills":omitted_skills})
-            }
-            Command::ReloadPlugins {
-                conversation_id,
-                operation_id,
-            } => {
-                self.interrupt(&conversation_id);
-                json!(
-                    self.session(&conversation_id)?
-                        .reload_plugins(context, operation_id)
-                        .await
-                        .map_err(native_error)?
-                )
-            }
-            Command::Models(id) => json!(
-                self.session(&id)?
-                    .models(context)
-                    .await
-                    .map_err(native_error)?
-            ),
-            Command::RefreshModels(id) => {
-                self.interrupt(&id);
-                json!(
-                    self.session(&id)?
-                        .refresh_models(context)
-                        .await
-                        .map_err(native_error)?
-                )
-            }
-            Command::Catalog(cwd) => json!(
-                api::catalog(context, cwd, Some(true))
-                    .await
-                    .map_err(native_error)?
-            ),
-            Command::List { cwd, cursor } => json!(
-                api::list(context, cwd, cursor)
-                    .await
-                    .map_err(native_error)?
-            ),
             Command::Create { cwd, configuration } => {
                 if self.sessions.len() >= protocol::MAX_SESSIONS {
                     return Err(Error::limit());
@@ -854,20 +901,12 @@ impl Runtime {
                     .await
                     .map_err(native_error)?;
                 let state = self.attach(context, session).await?;
-                // Deliberate same-ID reopen revokes old answer capabilities even
-                // when the old client's unsubscribe is delayed or lost.
-                self.views.retain(|_, view| view.conversation != id);
+                // Revoke old answer capabilities, but do not strand other tabs on
+                // heartbeat-only streams. They may resubscribe read-only; this is
+                // not owner loss, permission to reacquire, or mutation replay.
+                self.end_views(&id, json!({"type":"invalidated","reason":"reopened"}));
                 state
             }
-            Command::Configure {
-                conversation_id,
-                configuration,
-            } => json!(
-                self.session(&conversation_id)?
-                    .configure(context, configuration.into())
-                    .await
-                    .map_err(native_error)?
-            ),
             Command::Skills(id) => {
                 crate::inputs::skills(self.session(&id)?.skills().map_err(native_error)?)
             }
@@ -925,28 +964,6 @@ impl Runtime {
                     .await
                     .map_err(native_error)?;
                 json!({"conversation_id":conversation_id,"request_id":request_id,"cancel_requested":cancelled})
-            }
-            Command::SetMode {
-                conversation_id,
-                mode,
-            } => {
-                let configuration = self
-                    .session(&conversation_id)?
-                    .configure(
-                        context,
-                        api::ConfigurationChange {
-                            mode: Some(match mode {
-                                Mode::Build => api::Mode::Build,
-                                Mode::Plan => api::Mode::Plan,
-                            }),
-                            provider: None,
-                            model: None,
-                            reasoning: None,
-                        },
-                    )
-                    .await
-                    .map_err(native_error)?;
-                json!({"conversation_id":conversation_id,"mode":configuration.mode})
             }
             Command::DecidePlan {
                 conversation_id,
@@ -1233,7 +1250,16 @@ impl Runtime {
                     .ok_or_else(Error::not_found)?;
                 json!({"closed":true})
             }
-            Command::Invoke { .. } | Command::Close(_) => {
+            Command::Invoke { .. }
+            | Command::Close(_)
+            | Command::Configure { .. }
+            | Command::SetMode { .. }
+            | Command::Models(_)
+            | Command::RefreshModels(_)
+            | Command::InspectExtensions { .. }
+            | Command::ReloadPlugins { .. }
+            | Command::Catalog(_)
+            | Command::List { .. } => {
                 unreachable!("long-lived operations are retained by the frontend pump")
             }
         })
@@ -1353,6 +1379,11 @@ impl Frontend for StudioFrontend {
         let mut eof = false;
         let result = async {
             loop {
+                if let Some(notification) = runtime.notifications.pop_front() {
+                    let frame = protocol::encode(&notification).expect("bounded view invalidation");
+                    if !output.write_all(frame).await.is_empty() { return Err("frontend output closed".into()); }
+                    continue;
+                }
                 // Poll retained invocations even during a burst of buffered input.
                 // Dropping Next never drops the futures owned by FuturesUnordered.
                 if let Some(Some(completed)) = pending.next().now_or_never() {
@@ -1376,6 +1407,13 @@ impl Frontend for StudioFrontend {
                         Ok((id, Command::Close(conversation))) => {
                             let admission = if pending.len() >= MAX_PENDING_COMMANDS { Err(Error::limit()) }
                                 else { runtime.close(context, id, conversation) };
+                            match admission { Ok(future) => { pending.push(future); continue; }, Err(error) => (id, Err(error)) }
+                        },
+                        Ok((id, command @ (Command::Configure { .. } | Command::SetMode { .. }
+                            | Command::Models(_) | Command::RefreshModels(_) | Command::InspectExtensions { .. }
+                            | Command::ReloadPlugins { .. } | Command::Catalog(_) | Command::List { .. }))) => {
+                            let admission = if pending.len() >= MAX_PENDING_COMMANDS { Err(Error::limit()) }
+                                else { runtime.retain(context, id, command) };
                             match admission { Ok(future) => { pending.push(future); continue; }, Err(error) => (id, Err(error)) }
                         },
                         Ok((id, command)) => (id, runtime.command(context, command).await),

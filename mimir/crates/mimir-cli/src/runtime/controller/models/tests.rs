@@ -339,6 +339,83 @@ async fn failed_refresh_is_sanitized_and_preserves_last_good_inventory_and_selec
     fixture.runtime.shutdown().await.unwrap();
 }
 
+async fn queued_image_admission(initial_vision: bool) {
+    tokio::time::timeout(std::time::Duration::from_secs(20), async {
+        let temp = tempfile::tempdir().unwrap();
+        let mut fixture = fixture(temp.path()).await;
+        let controller = &fixture.attachment.controller;
+        let session = fixture.runtime.current(&fixture.config.id).unwrap();
+        let mut vision = model("vision");
+        vision.capabilities.vision = true;
+        *fixture.factory.models.lock().unwrap() = Ok(vec![model("old"), vision]);
+        session.refresh_models().await.unwrap();
+        let (initial, next) = if initial_vision {
+            ("vision", "old")
+        } else {
+            ("old", "vision")
+        };
+        session.configure(api::ConfigurationChange {
+            provider: None, model: Some(initial.into()), reasoning: None, mode: None,
+        }).await.unwrap();
+        let mut active = controller
+            .submit(RunInput::new("running"), super::super::InputDelivery::Start)
+            .await.unwrap();
+        assert_eq!(fixture.requests.recv().await.unwrap().model, initial);
+        session.configure(api::ConfigurationChange {
+            provider: None, model: Some(next.into()), reasoning: None, mode: None,
+        }).await.unwrap();
+        let state = session.state().await.unwrap();
+        assert_eq!(state.configuration.model.as_deref(), Some(next));
+        assert_eq!(state.running_configuration.unwrap().model.as_deref(), Some(initial));
+        let mut png = std::io::Cursor::new(Vec::new());
+        image::DynamicImage::new_rgb8(1, 1)
+            .write_to(&mut png, image::ImageFormat::Png).unwrap();
+        let admission = session.prompt(api::Input {
+            text: "describe this".into(),
+            images: vec![api::Image { media_type: "image/png".into(), data: png.into_inner() }],
+            skills: Vec::new(),
+        }, api::Delivery::FollowUp, Some("queued-image".into())).await;
+        if initial_vision {
+            assert!(matches!(admission, Err(SessionError::Invalid(_))),
+                "queued image must use next text-only model, not running vision model: {admission:?}");
+            assert_eq!(session.submitted_request("queued-image".into()).await.unwrap(), None);
+        } else {
+            let id = admission.expect("queued image must use next vision model, not running text-only model");
+            let state = session.state().await.unwrap();
+            assert!(state.requests.iter().any(|request| request.id == id
+                && request.status == api::RequestStatus::Queued));
+            let mut completed = controller.observe_request_completion(&id);
+            fixture.factory.release.add_permits(1);
+            active.completion.outcome().await.unwrap().unwrap();
+            let request = fixture.requests.recv().await.unwrap();
+            assert_eq!(request.model, "vision");
+            assert!(request.messages.iter().flat_map(mimir_types::Message::content_blocks)
+                .any(|block| matches!(block, mimir_types::ContentBlock::Image { .. })));
+            fixture.factory.release.add_permits(1);
+            completed.outcome().await.unwrap().unwrap();
+        }
+        if initial_vision {
+            fixture.factory.release.add_permits(1);
+            active.completion.outcome().await.unwrap().unwrap();
+        }
+        assert!(fixture.requests.try_recv().is_err());
+        drop(session);
+        fixture.attachment.release().await.unwrap();
+        fixture.registration.retire().await.unwrap();
+        fixture.runtime.shutdown().await.unwrap();
+    }).await.unwrap();
+}
+
+#[tokio::test]
+async fn queued_image_is_accepted_after_selecting_vision_during_text_only_run() {
+    queued_image_admission(false).await;
+}
+
+#[tokio::test]
+async fn queued_image_is_rejected_after_selecting_text_only_during_vision_run() {
+    queued_image_admission(true).await;
+}
+
 #[tokio::test]
 async fn withdrawal_during_active_request_preserves_running_model_and_fails_queued_without_fallback()
  {
@@ -426,7 +503,13 @@ async fn unavailable_saved_identity_reopens_readable_history_and_requires_explic
         fixture.requests.recv().await.unwrap();
         fixture.factory.release.add_permits(1);
         completed.completion.outcome().await.unwrap().unwrap();
+        let journal = fixture
+            .attachment
+            .controller
+            .memory
+            .session_path(&fixture.config.id);
         fixture.attachment.release().await.unwrap();
+        let saved = std::fs::read(&journal).unwrap();
         *fixture.factory.models.lock().unwrap() = Ok(vec![model("other")]);
         fixture.registration.refresh().await.unwrap();
         let mut different_default = fixture.config.clone();
@@ -444,6 +527,12 @@ async fn unavailable_saved_identity_reopens_readable_history_and_requires_explic
         );
         assert_eq!(state.configuration.model.as_deref(), Some("old"));
         assert!(state.selection_unavailable.is_some());
+        assert_eq!(
+            std::fs::read(&journal).unwrap(),
+            saved,
+            "reopening an unavailable selection must not rewrite saved history"
+        );
+        assert!(fixture.requests.try_recv().is_err(), "open must not infer");
         assert!(
             reopened
                 .controller
@@ -507,6 +596,26 @@ async fn unavailable_saved_identity_reopens_readable_history_and_requires_explic
                 .unwrap()
                 .contains("Readable saved answer")
         );
+        assert!(
+            fixture.requests.try_recv().is_err(),
+            "configure must not infer"
+        );
+        let mut recovered_request = reopened
+            .controller
+            .submit(
+                RunInput::new("use explicit replacement"),
+                super::super::InputDelivery::Start,
+            )
+            .await
+            .unwrap();
+        assert_eq!(fixture.requests.recv().await.unwrap().model, "other");
+        fixture.factory.release.add_permits(1);
+        recovered_request
+            .completion
+            .outcome()
+            .await
+            .unwrap()
+            .unwrap();
         drop(session);
         reopened.release().await.unwrap();
         fixture.registration.retire().await.unwrap();

@@ -75,7 +75,12 @@ def main():
         request = owner.call("prompt", {"conversation_id": conversation, "submission_key": "question",
                                        "text": "Ask the deterministic fixture question."})["request_id"]
         stream = provider.request()
-        question = {"questions": [{"id": "path", "prompt": "Which path?"}]}
+        boundaries = [(128, 1024, 16 * 1024), (129, 1025, 16 * 1024 + 1), (4096, 8192, 32 * 1024)]
+        question = {"questions": [{"id": "q" * id_bytes, "prompt": "Choose the exact fixture label.",
+                     "allow_multiple": False, "options": [{"label": "l" * label_bytes, "description": "Exact offered value"},
+                                 {"label": "alternative", "description": "Do not choose"}]}
+                    for id_bytes, label_bytes, _ in boundaries]}
+        report["answer_control_bytes"] = boundaries
         tool = {"choices": [{"delta": {"tool_calls": [{"index": 0, "id": "call_question_fixture",
                     "type": "function", "function": {"name": "ask_user", "arguments": json.dumps(question)}}]},
                              "finish_reason": None}]}
@@ -88,9 +93,12 @@ def main():
         pending = waiting["event"]["state"]["user_request"]["id"]
         report.update(conversation_id=conversation, subscription=live, request_id=request,
                       user_request_id=pending, waiting_position=waiting["position"])
+        assert waiting["event"]["state"]["user_request"]["questions"] == question["questions"], waiting
         answer = {"conversation_id": conversation, "subscription": live, "request_id": request,
-                  "user_request_id": pending, "answers": [{"question_id": "path", "selected_options": [],
-                  "freeform_text": "accepted while continuation waits", "none_of_above": False}]}
+                  "user_request_id": pending, "answers": [
+                      {"question_id": "q" * id_bytes, "selected_options": ["l" * label_bytes],
+                       "freeform_text": "t" * text_bytes, "none_of_above": False}
+                      for id_bytes, label_bytes, text_bytes in boundaries]}
         # Match Studio's disposable authoritative-state captures. These readers
         # compete with the retained subscription and are then physically dropped.
         for index in range(12):
@@ -99,6 +107,36 @@ def main():
             owner.call("close_view", {"subscription": probe["subscription"]})
             owner.call("answer", dict(answer, request_id="stale-" + str(index)), error="stale_answer")
         checked("12 transient views and stale commands preserve the waiting question")
+        # A compatible reopen keeps the native request, but revokes every old
+        # answer capability. Each displaced tab must be told to resubscribe.
+        old_views = [live, *peers]
+        before = len(provider.calls)
+        reopened = owner.call("open", {"conversation_id": conversation})
+        assert reopened["active_request"] == request
+        assert reopened["user_request"]["id"] == pending
+        owner.call("ping")  # Drain invalidation frames before checking the set.
+        invalidations = [frame for frame in owner.events
+                         if frame.get("event", {}).get("type") == "invalidated"]
+        assert sorted(invalidations, key=lambda frame: frame["subscription"]) == sorted(
+            [{"subscription": subscription, "event": {"type": "invalidated", "reason": "reopened"}}
+             for subscription in old_views], key=lambda frame: frame["subscription"]), invalidations
+        for subscription in old_views:
+            owner.call("answer", dict(answer, subscription=subscription), error="stale_answer")
+        renewed = [owner.call("view", {"conversation_id": conversation}) for _ in old_views]
+        for view in renewed:
+            assert view["event"]["state"]["active_request"] == request
+            assert view["event"]["state"]["user_request"]["id"] == pending
+            assert view["subscription"] not in old_views
+        live, *peers = [view["subscription"] for view in renewed]
+        answer["subscription"] = live
+        waiting = {"position": renewed[0]["position"]}
+        provider.unchanged(before)
+        report["reopen_invalidations"] = invalidations
+        report["renewed_subscriptions"] = [live, *peers]
+        checked("same-ID reopen notifies all three views, revokes old answers, and read-only resubscription preserves exact request without inference")
+        wrong_label = json.loads(json.dumps(answer))
+        wrong_label["answers"][2]["selected_options"] = ["not-an-offered-label"]
+        owner.call("answer", wrong_label, error="invalid_answer")
         ack = owner.call("answer", answer)
         assert ack == {key: answer[key] for key in ["conversation_id", "subscription", "request_id", "user_request_id"]} | {"accepted": True}, ack
         continuation = provider.request()  # Intentionally withhold all response bytes.
@@ -118,6 +156,8 @@ def main():
         assert len(answers) == 1 and answers[0]["kind"] == "user", answers
         assert answers[0]["answer"]["request_id"] == request
         assert answers[0]["answer"]["user_request_id"] == pending
+        assert answers[0]["answer"]["answers"] == answer["answers"]
+        checked("native controls and saved answers preserve IDs 128/129/4096, labels 1024/1025/8192 and freeform 16384/16385/32768 bytes; wrong label is rejected natively")
         report.update(cleared_position=cleared["position"], accepted_position=accepted["position"],
                       checkpoint_position=checkpoint["position"], saved_answer=answers[0])
         for peer in peers:

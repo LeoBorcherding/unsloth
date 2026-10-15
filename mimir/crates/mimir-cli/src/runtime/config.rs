@@ -58,6 +58,7 @@ pub(crate) struct ModelChoice {
     pub(crate) id: String,
     pub(crate) name: String,
     pub(crate) api_model: String,
+    pub(crate) supports_images: bool,
     pub(crate) default_reasoning: Option<ThinkingEffort>,
     pub(crate) reasoning: Vec<ThinkingEffort>,
 }
@@ -258,10 +259,14 @@ impl SessionConfiguration {
             .map_or(&[], |provider| provider.models.as_slice())
     }
 
-    pub(crate) fn current_reasoning(&self) -> &[ThinkingEffort] {
+    pub(crate) fn current_model(&self) -> Option<&ModelChoice> {
         self.current_models()
             .iter()
             .find(|model| Some(model.id.as_str()) == self.selected.model.as_deref())
+    }
+
+    pub(crate) fn current_reasoning(&self) -> &[ThinkingEffort] {
+        self.current_model()
             .map_or(&[], |model| model.reasoning.as_slice())
     }
 }
@@ -295,6 +300,7 @@ pub(crate) fn provider_choices(config: &crate::session::SessionConfig) -> Vec<Pr
                     ModelChoice {
                         name: model.name.unwrap_or_else(|| model.id.clone()),
                         api_model: model.api_model_id.unwrap_or_else(|| model.id.clone()),
+                        supports_images: model.capabilities.vision,
                         id: model.id,
                         default_reasoning: config.default_thinking_effort.clamp_to(&reasoning),
                         reasoning,
@@ -348,6 +354,7 @@ pub(crate) fn provider_choices(config: &crate::session::SessionConfig) -> Vec<Pr
         provider.models.push(ModelChoice {
             name: model.name.unwrap_or_else(|| model.id.clone()),
             api_model: model.id.clone(),
+            supports_images: model.capabilities.vision,
             id: model.id,
             default_reasoning: config.default_thinking_effort.clamp_to(&reasoning),
             reasoning,
@@ -630,6 +637,7 @@ mod tests {
                     id: "model-a".into(),
                     name: "Model".into(),
                     api_model: "model-a".into(),
+                    supports_images: false,
                     default_reasoning: Some(ThinkingEffort::High),
                     reasoning: vec![ThinkingEffort::Off, ThinkingEffort::High],
                 }],

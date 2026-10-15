@@ -71,11 +71,6 @@ pub struct Receipts {
     values: HashMap<String, Option<Result<Value, Error>>>,
 }
 impl Receipts {
-    /// Covers retained invocations before native admission and until their exact
-    /// completion is reconciled, including a reply that has not been delivered.
-    pub fn has_pending(&self) -> bool {
-        self.values.values().any(Option::is_none)
-    }
     pub fn reserve(&mut self, operation: &str) -> Result<(), Error> {
         if self.values.contains_key(operation) {
             return Err(Error {

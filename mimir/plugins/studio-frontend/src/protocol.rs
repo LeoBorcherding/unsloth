@@ -781,18 +781,12 @@ impl Request {
                     }
                     let mut answers = Vec::new();
                     for answer in params.answers {
-                        bounded(&answer.question_id, MAX_ID)?;
                         if answer.selected_options.len() > 4 {
                             return Err(Error::invalid());
                         }
-                        for label in &answer.selected_options {
-                            bounded(label, 1024)?;
-                        }
-                        if let Some(text) = &answer.freeform_text
-                            && (text.len() > 16 * 1024 || text.contains('\0'))
-                        {
-                            return Err(Error::invalid());
-                        }
+                        // Native question IDs/labels and verbatim freeform text
+                        // have no smaller field-length limits. The frame bounds
+                        // transport size; native validates the exact live controls.
                         answers.push(mimir_plugin_sdk::raw::session_control::Answer {
                             question_id: answer.question_id,
                             selected_options: answer.selected_options,
@@ -1242,6 +1236,40 @@ mod tests {
     }
 
     #[test]
+    fn answer_preserves_native_control_lengths_within_transport_envelope() {
+        for (id_bytes, label_bytes, text_bytes) in [
+            (128, 1024, 16 * 1024),
+            (129, 1025, 16 * 1024 + 1),
+            (4096, 8192, 32 * 1024),
+        ] {
+            let question = "q".repeat(id_bytes);
+            let label = "l".repeat(label_bytes);
+            let text = "t".repeat(text_bytes);
+            let wire = json!({"id":1,"method":"answer","params":{
+                "conversation_id":"conversation","subscription":"view-1",
+                "request_id":"request","user_request_id":"question",
+                "answers":[{"question_id":question,"selected_options":[label],"freeform_text":text}]
+            }});
+            let frame = encode(&wire).unwrap();
+            let mut decoder = Decoder::default();
+            decoder.push(&frame).unwrap();
+            let request: Request =
+                serde_json::from_slice(&decoder.take().unwrap().unwrap()).unwrap();
+            let Command::Answer { answers, .. } = request.command().unwrap().1 else {
+                panic!("expected exact answer");
+            };
+            assert_eq!(answers[0].question_id, question);
+            assert_eq!(answers[0].selected_options, vec![label]);
+            assert_eq!(answers[0].freeform_text.as_deref(), Some(text.as_str()));
+        }
+        assert!(encode(&json!({"id":1,"method":"answer","params":{
+            "conversation_id":"conversation","subscription":"view-1",
+            "request_id":"request","user_request_id":"question",
+            "answers":[{"question_id":"path","selected_options":[],"freeform_text":"x".repeat(MAX_FRAME)}]
+        }})).is_err(), "the transport envelope remains bounded");
+    }
+
+    #[test]
     fn answer_requires_exact_bounded_target_and_controls() {
         let valid = json!({"conversation_id":"conversation","subscription":"view-1","request_id":"request","user_request_id":"question","answers":[{"question_id":"path","selected_options":[],"freeform_text":"src"}]});
         let decode = |params| {
@@ -1264,9 +1292,9 @@ mod tests {
         let mut unknown = valid.clone();
         unknown["answers"][0]["private_details"] = json!(true);
         assert!(decode(unknown).is_err());
-        let mut oversized = valid.clone();
-        oversized["answers"][0]["freeform_text"] = json!("x".repeat(16 * 1024 + 1));
-        assert!(decode(oversized).is_err());
+        let mut too_many_selections = valid.clone();
+        too_many_selections["answers"][0]["selected_options"] = json!(["a", "b", "c", "d", "e"]);
+        assert!(decode(too_many_selections).is_err());
         let mut no_questions = valid;
         no_questions["answers"] = json!([]);
         assert!(decode(no_questions).is_err());

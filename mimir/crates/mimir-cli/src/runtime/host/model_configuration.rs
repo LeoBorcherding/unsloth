@@ -234,7 +234,19 @@ mod tests {
                 .context_window(),
             65_536
         );
-        assert!(controller.input_context().unwrap().1);
+        assert!(
+            controller
+                .presentation()
+                .connection
+                .as_ref()
+                .unwrap()
+                .model_supports_image_input(),
+            "the running generation retains its original capabilities"
+        );
+        assert!(
+            !controller.input_context().unwrap().1,
+            "new input uses the pending text-only configuration"
+        );
         assert_eq!(
             controller.configuration().settings.custom_providers["fixture"]
                 .model("model")
