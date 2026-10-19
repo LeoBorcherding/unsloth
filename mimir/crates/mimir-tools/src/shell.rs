@@ -288,12 +288,14 @@ fn register_retained_terminal(
     log_path: PathBuf,
     pid: u32,
     timeout: RetainedTerminalTimeout,
+    retirement: Option<process_control::ShellRetirement>,
 ) -> Result<RetainedTerminal, Box<ToolResult>> {
     let terminal = RetainedTerminal {
         session_id,
         launch_id: uuid::Uuid::new_v4(),
         started_at_ms: unix_time_millis(),
         pid,
+        retirement,
         drain_lock: std::sync::Arc::default(),
         cwd: prepared.cwd.display().to_string(),
         command: input.command.clone(),
@@ -386,7 +388,9 @@ async fn run_command(input: &ShellInput, ctx: &ToolContext) -> ToolResult {
         tokio::select! {
             () = tokio::time::sleep(Duration::from_millis(20)) => {}
             () = ctx.cancel_token.cancelled() => {
-                process_control::terminate_process_tree(terminal.pid).await;
+                if let Err(error) = terminal.terminate().await {
+                    return ToolResult::error(format!("Shell retirement failed: {error}"));
+                }
                 ctx.tool_runtime.finish_retained_terminal(
                     &terminal,
                     RetainedTerminalStatus::Terminated,
@@ -437,7 +441,16 @@ fn start_retained_command(
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    process_control::configure_shell_command(&mut command);
+    let mut ownership = match process_control::configure_shell_command(&mut command) {
+        Ok(ownership) => ownership,
+        Err(error) => {
+            ctx.tool_runtime.release_terminal_session_id(session_id);
+            let _ = std::fs::remove_file(&log_path);
+            return Err(Box::new(ToolResult::error(format!(
+                "Failed to configure shell process ownership: {error}"
+            ))));
+        }
+    };
     let mut child = match command.spawn() {
         Ok(child) => child,
         Err(error) => {
@@ -448,6 +461,9 @@ fn start_retained_command(
             ))));
         }
     };
+    // Release the parent's pre-exec socket endpoint so failed guardian startup
+    // produces EOF rather than leaving identity admission blocked indefinitely.
+    drop(command);
     let Some(pid) = child.id() else {
         ctx.tool_runtime.release_terminal_session_id(session_id);
         let _ = child.start_kill();
@@ -456,10 +472,26 @@ fn start_retained_command(
             "Shell process did not expose a process ID",
         )));
     };
+    if let Err(error) = ownership.watch(pid) {
+        ctx.tool_runtime.release_terminal_session_id(session_id);
+        let _ = child.start_kill();
+        let _ = std::fs::remove_file(&log_path);
+        return Err(Box::new(ToolResult::error(format!(
+            "Failed to attach shell process ownership: {error}"
+        ))));
+    }
 
     let runtime = ctx.tool_runtime.clone();
-    let terminal =
-        register_retained_terminal(input, ctx, &prepared, session_id, log_path, pid, timeout)?;
+    let terminal = register_retained_terminal(
+        input,
+        ctx,
+        &prepared,
+        session_id,
+        log_path,
+        pid,
+        timeout,
+        ownership.retirement(),
+    )?;
 
     let log = std::sync::Arc::new(tokio::sync::Mutex::new(BoundedTerminalLog {
         file: tokio::fs::File::from_std(log_file),
@@ -506,7 +538,7 @@ fn start_retained_command(
                 Ok(Ok(exit)) => (RetainedTerminalStatus::Failed, exit.code(), "failed", true),
                 Ok(Err(_)) => (RetainedTerminalStatus::Failed, None, "wait_failed", false),
                 Err(_) => {
-                    process_control::terminate_process_tree(pid).await;
+                    let _ = monitored.terminate().await;
                     let exit = child.wait().await.ok();
                     (
                         RetainedTerminalStatus::Terminated,
@@ -530,10 +562,15 @@ fn start_retained_command(
         if !readers_drained {
             // Whatever still holds the output pipes belongs to the shell's
             // process group; the shell's own PID is not signalled once reaped.
+            #[cfg(target_os = "linux")]
+            let _ = monitored.terminate().await;
+            #[cfg(not(target_os = "linux"))]
             if reaped {
                 process_control::terminate_process_group(pid).await;
             } else {
                 process_control::terminate_process_tree(pid).await;
+            }
+            if !reaped {
                 if let Ok(exit) = child.wait().await {
                     exit_code = exit.code().or(exit_code);
                 }
@@ -544,6 +581,19 @@ fn start_retained_command(
             reason = "timeout";
         }
         drop(log);
+        // Keep descendants alive while output drains; retire the exact group only
+        // after settlement, or immediately if the native owner dies meanwhile.
+        match ownership.retire(deadline).await {
+            Ok(true) => {
+                status = RetainedTerminalStatus::Terminated;
+                reason = "timeout";
+            }
+            Ok(false) => {}
+            Err(_) => {
+                status = RetainedTerminalStatus::Failed;
+                reason = "cleanup_failed";
+            }
+        }
         complete_retained_terminal(
             &state_ctx,
             &monitored,
@@ -595,7 +645,9 @@ async fn terminate_session(input: &ShellInput, ctx: &ToolContext) -> ToolResult 
         return ToolResult::error(format!("Unknown retained session: {session_id}"));
     };
     if terminal.status == RetainedTerminalStatus::Running {
-        process_control::terminate_process_tree(terminal.pid).await;
+        if let Err(error) = terminal.terminate().await {
+            return ToolResult::error(format!("Shell retirement failed: {error}"));
+        }
         ctx.tool_runtime.finish_retained_terminal(
             &terminal,
             RetainedTerminalStatus::Terminated,
@@ -1142,6 +1194,9 @@ fn retained_log_path(runtime_session_id: &str, process_session_id: u32) -> PathB
     ))
 }
 
+#[cfg(all(test, target_os = "linux"))]
+mod owner_loss_tests;
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1484,7 +1539,7 @@ mod tests {
             serde_json::from_value(serde_json::json!({"command": "held"})).unwrap();
         let (session_id, prepared, log_path, log_file) = prepare_command(&input, &ctx).unwrap();
         let state_path = prepared.state_path.clone();
-        let mut child = crate::test_support::gated_shell().await;
+        let (mut child, _ownership) = crate::test_support::gated_shell().await;
         ctx.tool_runtime.release_terminal_session_id(session_id);
         let result = register_retained_terminal(
             &input,
@@ -1498,6 +1553,7 @@ mod tests {
                 granted_ms: 120_000,
                 deadline_limited: false,
             },
+            _ownership.retirement(),
         );
         assert!(result.is_err());
         let exit = tokio::time::timeout(Duration::from_secs(5), child.wait())

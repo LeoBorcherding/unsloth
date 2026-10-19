@@ -25,7 +25,10 @@ pub(crate) fn tool_context_with_session(
 
 /// A real process parked on an explicit input gate after acknowledging startup.
 #[cfg(unix)]
-pub(crate) async fn gated_shell() -> tokio::process::Child {
+pub(crate) async fn gated_shell() -> (
+    tokio::process::Child,
+    crate::tool_primitives::process_control::ShellOwnership,
+) {
     use tokio::io::{AsyncBufReadExt, BufReader};
 
     let mut command = tokio::process::Command::new("/bin/sh");
@@ -35,8 +38,14 @@ pub(crate) async fn gated_shell() -> tokio::process::Child {
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::null())
         .kill_on_drop(true);
-    crate::tool_primitives::process_control::configure_shell_command(&mut command);
+    let mut ownership =
+        crate::tool_primitives::process_control::configure_shell_command(&mut command)
+            .expect("configure gated native shell ownership");
     let mut child = command.spawn().expect("gated native shell");
+    drop(command);
+    ownership
+        .watch(child.id().expect("gated shell PID"))
+        .expect("attach gated native shell guardian");
     let mut stdout = BufReader::new(child.stdout.take().unwrap());
     let mut ready = String::new();
     tokio::time::timeout(
@@ -48,5 +57,20 @@ pub(crate) async fn gated_shell() -> tokio::process::Child {
     .expect("native shell acknowledgement");
     assert_eq!(ready, "ready\n");
     assert!(child.try_wait().unwrap().is_none());
-    child
+    (child, ownership)
+}
+
+/// Deterministically pauses the actual force step without replacing any signal.
+pub(crate) async fn before_shell_force() {
+    let Some(root) = std::env::var_os("MIMIR_OWNER_LOSS_FIXTURE") else {
+        return;
+    };
+    let root = PathBuf::from(root);
+    if !root.join("pause-force").exists() {
+        return;
+    }
+    std::fs::write(root.join("force-ready"), "ready").unwrap();
+    while !root.join("allow-force").exists() {
+        tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+    }
 }

@@ -64,6 +64,8 @@ pub(crate) struct RetainedTerminal {
     pub launch_id: uuid::Uuid,
     pub started_at_ms: u64,
     pub pid: u32,
+    /// Exact guardian identity remains attached across yield/inspect/cancellation.
+    pub retirement: Option<process_control::ShellRetirement>,
     /// The existing per-launch drain lock also identifies snapshots across ID reuse.
     pub drain_lock: Arc<tokio::sync::Mutex<()>>,
     pub cwd: String,
@@ -83,8 +85,29 @@ impl RetainedTerminal {
         Arc::ptr_eq(&self.drain_lock, &other.drain_lock)
     }
 
+    pub(crate) async fn terminate(&self) -> std::io::Result<()> {
+        #[cfg(target_os = "linux")]
+        {
+            self.retirement
+                .as_ref()
+                .ok_or_else(|| std::io::Error::other("shell ownership missing"))?
+                .terminate()
+                .await
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            process_control::terminate_process_tree(self.pid).await;
+            Ok(())
+        }
+    }
+
     pub(crate) fn retire(&self) {
         if self.status == RetainedTerminalStatus::Running {
+            #[cfg(target_os = "linux")]
+            if let Some(retirement) = &self.retirement {
+                let _ = retirement.force();
+            }
+            #[cfg(not(target_os = "linux"))]
             process_control::terminate_process_tree_blocking(self.pid);
         }
         let _ = std::fs::remove_file(&self.log_path);
@@ -402,17 +425,30 @@ impl ToolRuntimeState {
             .filter(|terminal| terminal.status == RetainedTerminalStatus::Running)
             .collect::<Vec<_>>();
         let mut terminations = tokio::task::JoinSet::new();
-        for terminal in &running {
-            terminations.spawn(process_control::terminate_process_tree(terminal.pid));
-        }
-        while terminations.join_next().await.is_some() {}
         for terminal in running {
+            terminations.spawn(async move {
+                let cleanup_failed = terminal.terminate().await.is_err();
+                (terminal, cleanup_failed)
+            });
+        }
+        while let Some(result) = terminations.join_next().await {
+            let Ok((terminal, cleanup_failed)) = result else {
+                continue;
+            };
             self.finish_retained_terminal(
                 &terminal,
-                RetainedTerminalStatus::Terminated,
+                if cleanup_failed {
+                    RetainedTerminalStatus::Failed
+                } else {
+                    RetainedTerminalStatus::Terminated
+                },
                 None,
                 unix_time_millis().saturating_sub(terminal.started_at_ms),
-                "session_terminated",
+                if cleanup_failed {
+                    "cleanup_failed"
+                } else {
+                    "session_terminated"
+                },
             );
         }
     }
@@ -550,6 +586,7 @@ mod tests {
             launch_id: uuid::Uuid::new_v4(),
             started_at_ms: 0,
             pid: u32::MAX,
+            retirement: None,
             drain_lock: Arc::default(),
             cwd: "/repo".into(),
             command: "completed".into(),
@@ -676,11 +713,12 @@ mod tests {
             .lock()
             .reserved_ids
             .insert(id);
-        let mut process = crate::test_support::gated_shell().await;
+        let (mut process, _ownership) = crate::test_support::gated_shell().await;
         let log = logs.path().join("successor");
         std::fs::write(&log, "successor").unwrap();
         let mut successor = completed_terminal(id, log.clone());
         successor.pid = process.id().unwrap();
+        successor.retirement = _ownership.retirement();
         successor.status = RetainedTerminalStatus::Running;
         assert!(state.track_retained_terminal(successor.clone()));
         assert!(state.remove_retained_terminal(&originals[0]).is_none());
@@ -706,11 +744,12 @@ mod tests {
         for explicit_cleanup in [false, true] {
             let state = ToolRuntimeState::new();
             let session_id = state.allocate_terminal_session_id().unwrap();
-            let mut process = crate::test_support::gated_shell().await;
+            let (mut process, _ownership) = crate::test_support::gated_shell().await;
             let log = logs.path().join(session_id.to_string());
             std::fs::write(&log, "retained output").unwrap();
             let mut terminal = completed_terminal(session_id, log.clone());
             terminal.pid = process.id().unwrap();
+            terminal.retirement = _ownership.retirement();
             terminal.status = RetainedTerminalStatus::Running;
             assert!(state.track_retained_terminal(terminal));
             if explicit_cleanup {
@@ -826,6 +865,7 @@ mod tests {
                 launch_id: uuid::Uuid::new_v4(),
                 started_at_ms: index,
                 pid: u32::MAX,
+                retirement: None,
                 drain_lock: Arc::default(),
                 cwd: "/repo".to_string(),
                 command: format!("completed {index}"),
@@ -853,6 +893,7 @@ mod tests {
             launch_id: uuid::Uuid::new_v4(),
             started_at_ms: 99,
             pid: u32::MAX,
+            retirement: None,
             drain_lock: Arc::default(),
             cwd: "/repo".to_string(),
             command: "cargo test --workspace".to_string(),

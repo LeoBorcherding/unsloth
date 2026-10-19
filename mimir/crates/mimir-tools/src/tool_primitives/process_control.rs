@@ -4,9 +4,90 @@ use std::time::Duration;
 
 const TERMINATION_GRACE: Duration = Duration::from_millis(100);
 
+#[cfg(target_os = "linux")]
+mod owner_loss;
+
+/// Keeps Linux owner-loss protection active until the shell supervisor settles.
+#[must_use = "keep shell ownership alive through process and output settlement"]
+pub struct ShellOwnership {
+    #[cfg(target_os = "linux")]
+    protection: owner_loss::Ownership,
+}
+
+/// Exact guardian retirement signal shared with retained terminal cancellation.
+#[derive(Clone)]
+pub struct ShellRetirement {
+    #[cfg(target_os = "linux")]
+    protection: owner_loss::Retirement,
+}
+
+impl ShellRetirement {
+    /// Terminates only the owned group, retaining its anchor through the grace period.
+    pub async fn terminate(&self) -> std::io::Result<()> {
+        #[cfg(target_os = "linux")]
+        self.protection.terminate().await?;
+        Ok(())
+    }
+
+    /// Coordinates synchronous teardown with every pending async force step.
+    pub fn force(&self) -> std::io::Result<()> {
+        #[cfg(target_os = "linux")]
+        self.protection.force()?;
+        Ok(())
+    }
+}
+
+impl ShellOwnership {
+    /// The launch's exact guardian, without retaining the supervisor lifetime pipe.
+    pub fn retirement(&self) -> Option<ShellRetirement> {
+        #[cfg(target_os = "linux")]
+        {
+            self.protection
+                .retirement()
+                .map(|protection| ShellRetirement { protection })
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            None
+        }
+    }
+
+    /// Attaches the exact guardian identity after successful shell spawn.
+    pub fn watch(&mut self, pid: u32) -> std::io::Result<()> {
+        #[cfg(target_os = "linux")]
+        self.protection.watch(pid)?;
+        #[cfg(not(target_os = "linux"))]
+        let _ = pid;
+        Ok(())
+    }
+
+    /// Retires the private group and awaits its exact guardian before settlement.
+    pub async fn retire(self, deadline: tokio::time::Instant) -> std::io::Result<bool> {
+        #[cfg(target_os = "linux")]
+        {
+            self.protection.retire(deadline).await
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            let _ = deadline;
+            Ok(false)
+        }
+    }
+}
+
 /// Gives a spawned shell a tree boundary when the platform supports it.
-pub fn configure_shell_command(command: &mut tokio::process::Command) {
+/// Linux also requires kernel pidfds so abrupt native-owner loss retires the group.
+pub fn configure_shell_command(
+    command: &mut tokio::process::Command,
+) -> std::io::Result<ShellOwnership> {
     configure_platform_command(command);
+    #[cfg(target_os = "linux")]
+    let ownership = ShellOwnership {
+        protection: owner_loss::configure(command)?,
+    };
+    #[cfg(not(target_os = "linux"))]
+    let ownership = ShellOwnership {};
+    Ok(ownership)
 }
 
 #[cfg(unix)]
@@ -26,24 +107,28 @@ fn configure_platform_command(command: &mut tokio::process::Command) {
 fn configure_platform_command(_command: &mut tokio::process::Command) {}
 
 /// Terminates a shell process tree and waits briefly for shutdown.
+#[cfg(not(target_os = "linux"))]
 pub async fn terminate_process_tree(pid: u32) {
     soft_terminate_process_tree_blocking(pid);
     // Keep the delay short: this is used in cancellation paths where returning promptly matters,
     // but a small grace period lets SIGTERM/taskkill reap cooperative children before fallback.
     tokio::time::sleep(TERMINATION_GRACE).await;
+    #[cfg(test)]
+    crate::test_support::before_shell_force().await;
     force_terminate_process_tree_blocking(pid);
 }
 
 /// Terminates what is left of a shell's process group after the shell itself
 /// was reaped. Only the group is signalled: the reaped PID may already name an
 /// unrelated process, but the group ID stays reserved while any member lives.
+#[cfg(not(target_os = "linux"))]
 pub async fn terminate_process_group(pid: u32) {
     signal_process_group(pid, false);
     tokio::time::sleep(TERMINATION_GRACE).await;
     signal_process_group(pid, true);
 }
 
-#[cfg(unix)]
+#[cfg(all(unix, not(target_os = "linux")))]
 fn signal_process_group(pid: u32, force: bool) {
     let Ok(pid) = i32::try_from(pid) else {
         return;
@@ -61,13 +146,14 @@ fn signal_process_group(pid: u32, force: bool) {
 fn signal_process_group(_pid: u32, _force: bool) {}
 
 /// Terminates a shell process tree from synchronous teardown paths.
+#[cfg(not(target_os = "linux"))]
 pub fn terminate_process_tree_blocking(pid: u32) {
     soft_terminate_process_tree_blocking(pid);
     std::thread::sleep(TERMINATION_GRACE);
     force_terminate_process_tree_blocking(pid);
 }
 
-#[cfg(unix)]
+#[cfg(all(unix, not(target_os = "linux")))]
 fn soft_terminate_process_tree_blocking(pid: u32) {
     let Ok(pid) = i32::try_from(pid) else {
         return;
@@ -78,7 +164,7 @@ fn soft_terminate_process_tree_blocking(pid: u32) {
     let _ = nix::sys::signal::kill(child, nix::sys::signal::Signal::SIGTERM);
 }
 
-#[cfg(unix)]
+#[cfg(all(unix, not(target_os = "linux")))]
 fn force_terminate_process_tree_blocking(pid: u32) {
     let Ok(pid) = i32::try_from(pid) else {
         return;
