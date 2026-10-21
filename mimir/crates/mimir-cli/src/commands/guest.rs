@@ -10,7 +10,10 @@ use super::{
 };
 
 /// Bridges guest descriptors and callbacks into the session's authoritative registry.
-pub(crate) fn service(registry: HumanCommandRegistry) -> HumanCommandsService {
+pub(crate) fn service(
+    registry: HumanCommandRegistry,
+    sessions: std::sync::Weak<crate::runtime::session_registry::LiveSessions>,
+) -> HumanCommandsService {
     HumanCommandsService::new(
         move |plugin_id,
               activation,
@@ -23,6 +26,7 @@ pub(crate) fn service(registry: HumanCommandRegistry) -> HumanCommandsService {
             let owner = CommandOwner::guest(plugin_id, &activation);
             let descriptor = descriptor_from_guest(descriptor);
 
+            let sessions = sessions.clone();
             let command_name = descriptor.name.clone();
             let contribution = registry
                 .register_guest(
@@ -34,8 +38,10 @@ pub(crate) fn service(registry: HumanCommandRegistry) -> HumanCommandsService {
                         let callback: GuestHumanCommandCallback = callback;
 
                         let command_name = command_name.clone();
+                        let sessions = sessions.clone();
                         async move {
-                            guest
+                            let session_id = invocation.session_id.clone();
+                            let outcome = guest
                                 .execute_accepted_command(
                                     callback,
                                     generation.get(),
@@ -43,8 +49,8 @@ pub(crate) fn service(registry: HumanCommandRegistry) -> HumanCommandsService {
                                     tail,
                                     invocation,
                                 )
-                                .await
-                                .and_then(outcome_from_guest)
+                                .await?;
+                            outcome_from_guest(outcome, &sessions, session_id.as_deref())
                         }
                     },
                     activation_gate,
@@ -78,12 +84,50 @@ fn descriptor_from_guest(descriptor: GuestDescriptor) -> CommandDescriptor {
     })
 }
 
-fn outcome_from_guest(outcome: human_command_handler::Outcome) -> Result<CommandOutcome, String> {
+fn outcome_from_guest(
+    outcome: human_command_handler::Outcome,
+    sessions: &std::sync::Weak<crate::runtime::session_registry::LiveSessions>,
+    session_id: Option<&str>,
+) -> Result<CommandOutcome, String> {
+    let (catalog, mode, cwd) = if matches!(&outcome, human_command_handler::Outcome::Submit(submission) if !submission.input.subagent_mentions.is_empty() || !submission.input.references.is_empty())
+    {
+        let controller = sessions
+            .upgrade()
+            .ok_or("session runtime is closed")?
+            .current(session_id.ok_or("subagent mentions require a live session")?)
+            .map_err(|error| error.message())?
+            .upgrade()
+            .ok_or("session is closed")?;
+        controller.input_context()?;
+        (
+            controller
+                .subagents()
+                .types()
+                .into_iter()
+                .map(
+                    |definition| mimir_plugin::session_control::SubagentDescription {
+                        name: definition.name,
+                        description: definition.description,
+                        plan_eligible: definition.plan_eligible,
+                    },
+                )
+                .collect(),
+            controller.configuration().selected.mode,
+            Some(controller.configuration().settings.cwd),
+        )
+    } else {
+        (Vec::new(), mimir_agent::SessionMode::Build, None)
+    };
     Ok(match outcome {
         human_command_handler::Outcome::Display(message) => CommandOutcome::Display(message),
         human_command_handler::Outcome::Handled => CommandOutcome::Handled,
         human_command_handler::Outcome::Submit(submission) => CommandOutcome::Submit {
-            input: Box::new(crate::runtime::controller::plugin_input(submission.input)?),
+            input: Box::new(crate::runtime::controller::plugin_input(
+                submission.input,
+                &catalog,
+                mode,
+                cwd.as_deref(),
+            )?),
             delivery: match submission.delivery {
                 mimir_plugin::session_control::Delivery::Start => {
                     crate::runtime::controller::InputDelivery::Start

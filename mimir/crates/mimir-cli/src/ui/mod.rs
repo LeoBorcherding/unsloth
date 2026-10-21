@@ -134,6 +134,10 @@ pub(crate) fn prepare_app_view(
 
     prompt_cache: &mut PromptRenderCache,
 ) -> PreparedAppFrame {
+    let switch_prepare = app
+        .prepared_transcript_cache
+        .is_some()
+        .then(std::time::Instant::now);
     if let Some(prepared) = app.prepared_transcript_cache.take() {
         *transcript_cache = *prepared;
     }
@@ -170,6 +174,7 @@ pub(crate) fn prepare_app_view(
     } else if app.state.plan.is_view_open() {
         PreparedContent::Plan(prepare_plan_view(app, areas.messages))
     } else {
+        transcript_cache.prepare_history_window(app, areas.messages.width, areas.messages.height);
         let total_height = transcript_total_height(app, areas.messages.width, transcript_cache);
         app.state
             .update_transcript_scroll_dimensions(total_height, areas.messages.height);
@@ -223,6 +228,9 @@ pub(crate) fn prepare_app_view(
     }
     app.state.view.links = scenes::visible_links(&scene, areas.root, links);
 
+    if let Some(phase) = switch_prepare {
+        tracing::debug!(target: "mimir::session_switch", phase = "first_prepare_view", elapsed_us = %phase.elapsed().as_micros());
+    }
     PreparedAppFrame {
         areas,
         scene,

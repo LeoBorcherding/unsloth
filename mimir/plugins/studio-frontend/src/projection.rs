@@ -388,6 +388,18 @@ fn message(
                         "saved",
                         Text::default(),
                     ))
+                } else if let agent::ContentBlock::Thinking(value) = block {
+                    if matches!(
+                        value.kind,
+                        agent::ThinkingKind::Summary | agent::ThinkingKind::Full
+                    ) && !value.thinking.is_empty()
+                    {
+                        let mut text = Text::default();
+                        text.append(&value.thinking);
+                        Some(text_row(&block_id, "reasoning", text, entry, request))
+                    } else {
+                        None
+                    }
                 } else {
                     let text = public_blocks(std::slice::from_ref(block));
                     if text.value.is_empty() {
@@ -714,13 +726,26 @@ impl Projection {
             observed::Event::InputAccepted(value) => {
                 vec![row(&id, "user", &value.text, None, request)]
             }
-            observed::Event::TextDelta(value) => {
+            observed::Event::TextDelta(_) | observed::Event::ThinkingDelta(_) => {
+                let (index, delta, kind) = match &value.observation.event {
+                    observed::Event::TextDelta(value) => {
+                        (value.index, value.value.as_str(), "assistant")
+                    }
+                    observed::Event::ThinkingDelta(value)
+                        if matches!(
+                            value.kind,
+                            agent::ThinkingKind::Summary | agent::ThinkingKind::Full
+                        ) =>
+                    {
+                        (value.index, value.value.as_str(), "reasoning")
+                    }
+                    _ => return None,
+                };
                 let id = format!(
-                    "{public_prefix}assistant:{}:{}:{}:{}",
+                    "{public_prefix}{kind}:{}:{}:{}:{index}",
                     source.run_id,
                     source.turn.unwrap_or(0),
                     source.model_attempt.unwrap_or(0),
-                    value.index
                 );
                 let key = format!("{scope}:{id}");
                 if !self.blocks.contains_key(&key) && self.blocks.len() >= MAX_LIVE_BLOCKS {
@@ -735,8 +760,8 @@ impl Projection {
                     vec![notice]
                 } else {
                     let text = self.blocks.entry(key).or_default();
-                    text.append(&value.value);
-                    vec![row_with_clipping(&id, text, None, request)]
+                    text.append(delta);
+                    vec![row_with_clipping(&id, kind, text, None, request)]
                 }
             }
             observed::Event::ToolStarted(value) => {
@@ -813,7 +838,7 @@ impl Projection {
                 request,
             )],
             // Tool output deltas have no display_content authority; wait for ToolFinished.
-            // Thinking, context projections, provider data and error diagnostics never leak.
+            // Hidden thinking, context, provider data and error diagnostics never leak.
             _ => return None,
         };
         let mut rows = rows;
@@ -835,8 +860,14 @@ fn tool_key(source: &observed::Source, call: &str) -> String {
         source.model_attempt.unwrap_or(0)
     )
 }
-fn row_with_clipping(id: &str, text: &Text, entry: Option<&str>, request: Option<&str>) -> Value {
-    let mut row = row(id, "assistant", &text.value, entry, request);
+fn row_with_clipping(
+    id: &str,
+    kind: &str,
+    text: &Text,
+    entry: Option<&str>,
+    request: Option<&str>,
+) -> Value {
+    let mut row = row(id, kind, &text.value, entry, request);
     row["clipped"] = json!(text.clipped);
     row
 }

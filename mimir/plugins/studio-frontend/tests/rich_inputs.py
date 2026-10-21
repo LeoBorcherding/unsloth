@@ -23,12 +23,15 @@ import zlib
 from smoke import Frontend, TIMEOUT
 
 SKILL_MARKER = "TICKET242_NATIVE_SKILL_CONTEXT"
+FILE_MARKER = "NATIVE_SELECTED_FILE_BODY"
+THINKING = "Readable provider-emitted thinking."
 
 
-def png(rgb: bytes) -> bytes:
+def png(rgb: bytes, width: int = 1, height: int = 1) -> bytes:
     def chunk(kind: bytes, data: bytes) -> bytes:
         return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
-    return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", 1, 1, 8, 2, 0, 0, 0)) + chunk(b"IDAT", zlib.compress(b"\0" + rgb)) + chunk(b"IEND", b"")
+    rows = b"".join(b"\0" + rgb[row * width * 3:(row + 1) * width * 3] for row in range(height))
+    return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0)) + chunk(b"IDAT", zlib.compress(rows)) + chunk(b"IEND", b"")
 
 
 def main() -> None:
@@ -63,10 +66,12 @@ def main() -> None:
                 assert len(images) == 1, images
                 assert images[0]["image_url"]["url"].startswith("data:image/"), images
                 assert SKILL_MARKER in json.dumps(body), "native selected skill body was not consumed"
+                assert FILE_MARKER in json.dumps(body), "native selected file body was not consumed"
+                assert "<subagent_mentions>" in json.dumps(body), "native selected subagent context was not consumed"
                 self.send_response(200)
                 self.send_header("Content-Type", "text/event-stream")
                 self.end_headers()
-                for delta, reason in [({"role": "assistant", "content": "Combined native skill and image input consumed by offline fixture."}, None), ({}, "stop")]:
+                for delta, reason in [({"role": "assistant", "reasoning_content": THINKING}, None), ({"content": "Combined native file, skill and image input consumed by offline fixture."}, None), ({}, "stop")]:
                     event = {"id": "offline-rich-input", "object": "chat.completion.chunk", "created": 1, "model": "vision-fixture",
                              "choices": [{"index": 0, "delta": delta, "finish_reason": reason}]}
                     self.wfile.write(("data: " + json.dumps(event) + "\n\n").encode())
@@ -84,7 +89,7 @@ def main() -> None:
     thread.start()
     env = {"HOME": str(home), "PATH": os.environ.get("PATH", ""), "MIMIR_CODING_AGENT_DIR": str(agent),
            "MIMIR_DISABLE_MODELS_FETCH": "1", "MIMIR_MODELS_PATH": str(agent / "no-live-models.json"),
-           "TERM": "xterm-256color", "NO_COLOR": "1"}
+           "TERM": "xterm-256color", "NO_COLOR": "1", "RAYON_NUM_THREADS": "4"}
     (agent / "settings.json").write_text(json.dumps({"defaultProvider": "offline-inputs", "defaultModel": "vision-fixture",
                                                     "defaultProjectTrust": "always", "model": {"thinkingEffort": "high"}}))
     (agent / "models.json").write_text(json.dumps({"providers": {"offline-inputs": {
@@ -116,16 +121,50 @@ def main() -> None:
         conversation = state["info"]["id"]
         descriptions = frontend.call("skills", {"conversation_id": conversation})["skills"]
         selected = next(skill for skill in descriptions if skill["qualified_name"] == "project-visual")
+        (project / "file with spaces.txt").write_text(FILE_MARKER)
+        (project / ".env").write_text("NEVER_DISCLOSE_THIS")
+        (project / ".git/info").mkdir(parents = True)
+        (project / ".git/info/exclude").write_text("ignored.txt\n")
+        (project / "ignored.txt").write_text("NEVER_DISCLOSE_IGNORED_FILE")
+        files = frontend.call("files", {"conversation_id": conversation, "query": "file with spaces", "max_results": 40})
+        assert files == {"files": [{"path": "file with spaces.txt", "kind": "file", "mention": '@"file with spaces.txt"'}], "truncated": False}, files
+        assert FILE_MARKER not in json.dumps(files)
+        frontend.call("files", {"conversation_id": conversation, "query": "", "max_results": 41}, error = "invalid")
+        frontend.call("prompt", {"conversation_id": conversation, "submission_key": "private-file", "text": "@.env",
+                                "file_mentions": [{"path": ".env", "kind": "file", "start": 0, "end": 5}]}, error = "invalid")
+        frontend.call("prompt", {"conversation_id": conversation, "submission_key": "ignored-file", "text": "@ignored.txt",
+                                "file_mentions": [{"path": "ignored.txt", "kind": "file", "start": 0, "end": 12}]}, error = "invalid")
+        report["checks"].append("bounded real native file catalog returns quoted paths without bodies and rejects private and Git-excluded files")
         assert selected["path"] == str(skill / "SKILL.md")
         assert all(skill["name"] != "project-disabled" for skill in descriptions)
         assert SKILL_MARKER not in json.dumps(descriptions)
         report["checks"].append("actual effective project catalog omits disabled skill; discovery retains exact path and no body")
+        subagents = frontend.call("subagents", {"conversation_id": conversation})["subagents"]
+        explore = next(row for row in subagents if row["name"] == "explore")
+        assert explore["plan_eligible"] and explore["description"]
+        assert set(explore) == {"name", "description", "plan_eligible"}
+        unknown = {"conversation_id": conversation, "submission_key": "unknown-subagent", "text": "@unknown",
+                   "subagent_mentions": [{"name": "unknown", "start": 0, "end": 8}]}
+        frontend.call("prompt", unknown, error = "invalid")
+        build_only = next(row for row in subagents if not row["plan_eligible"])
+        frontend.call("set_mode", {"conversation_id": conversation, "mode": "plan"})
+        frontend.call("prompt", {"conversation_id": conversation, "submission_key": "plan-ineligible", "text": "@" + build_only["name"],
+                                "subagent_mentions": [{"name": build_only["name"], "start": 0, "end": len(("@" + build_only["name"]).encode())}]}, error = "invalid")
+        frontend.call("set_mode", {"conversation_id": conversation, "mode": "build"})
+        assert not provider_requests
+        report["checks"].append("real native subagent catalog; unknown and Plan-ineligible identities rejected without inference")
         frontend.call("view", {"conversation_id": conversation})
-        text = "é @project-visual inspect this image"
+        prefix = "é @project-visual @explore inspect this image "
+        text = prefix + files["files"][0]["mention"]
         start = len("é ".encode())
+        subagent_start = len("é @project-visual ".encode())
+        image = png(hashlib.shake_256(b"studio-input-contract").digest(768 * 768 * 3), 768, 768)
+        assert 512 * 1024 < len(image) < 10 * 1024 * 1024
         original = {"conversation_id": conversation, "submission_key": "combined-native-key", "text": text,
                     "skill_mentions": [{"name": selected["qualified_name"], "path": selected["path"], "start": start, "end": start + len("@project-visual".encode())}],
-                    "images": [{"mime_type": "image/png", "data": base64.b64encode(png(b"\xff\x00\x00")).decode()}]}
+                    "subagent_mentions": [{"name": explore["name"], "start": subagent_start, "end": subagent_start + len("@explore")}],
+                    "file_mentions": [{"path": "file with spaces.txt", "kind": "file", "start": len(prefix.encode()), "end": len(text.encode())}],
+                    "images": [{"mime_type": "image/png", "data": base64.b64encode(image).decode()}]}
         receipt = frontend.call("prompt", original)
         request_id = receipt["request_id"]
         while True:
@@ -137,15 +176,19 @@ def main() -> None:
             frontend.events.append(event)
         assert completion["failed"] is False, completion
         assert len(provider_requests) == 1 and not provider_errors, (provider_requests, provider_errors)
-        report["checks"].append("completed real product-plugin/native combined skill body and image request consumed by loopback provider")
+        report["checks"].append("completed real product-plugin/native combined file body, skill body, subagent context and image request consumed by loopback provider")
+        live_rows = [row for item in frontend.events for row in item.get("event", {}).get("rows", [])]
+        assert any(row["kind"] == "reasoning" and row["text"] == THINKING for row in live_rows), live_rows
         captured = frontend.call("view", {"conversation_id": conversation})
         page = frontend.call("read_entries", {"conversation_id": conversation, "cut": captured["event"]["root"]["cut"], "max_entries": 128, "max_bytes": 262144})
         user = next(row for row in page["rows"] if row["kind"] == "user" and "@project-visual" in row["text"])
         assert user["image_count"] == 1, user
         assert all(SKILL_MARKER not in json.dumps(row) for row in page["rows"])
         assert original["images"][0]["data"] not in json.dumps(page)
-        report["checks"].append("saved public user row truthfully counts native image blocks without base64 or private skill body disclosure")
-        altered = dict(original, text = "changed @project-visual", skill_mentions = [{"name": "project-visual", "path": "/different/identity/SKILL.md", "start": 8, "end": 23}],
+        assert any(row["kind"] == "reasoning" and row["text"] == THINKING for row in page["rows"]), page
+        assert FILE_MARKER not in json.dumps(page)
+        report["checks"].append("live and saved rows expose Full thinking; saved public user row counts images without base64 or private file and skill bodies")
+        altered = dict(original, text = "changed @project-visual", file_mentions = [], subagent_mentions = [], skill_mentions = [{"name": "project-visual", "path": "/different/identity/SKILL.md", "start": 8, "end": 23}],
                        images = [{"mime_type": "image/png", "data": base64.b64encode(png(b"\x00\x00\xff")).decode()}])
         # Altered caller data must not replace an already accepted request's input.
         assert frontend.call("prompt", altered)["request_id"] == request_id

@@ -1190,6 +1190,7 @@ fn thinking_kind_to_wit(kind: ThinkingKind) -> wit::ThinkingKind {
     match kind {
         ThinkingKind::Hidden => wit::ThinkingKind::Hidden,
         ThinkingKind::Summary => wit::ThinkingKind::Summary,
+        ThinkingKind::Full => wit::ThinkingKind::Full,
     }
 }
 
@@ -1197,6 +1198,7 @@ fn thinking_kind_from_wit(kind: wit::ThinkingKind) -> ThinkingKind {
     match kind {
         wit::ThinkingKind::Hidden => ThinkingKind::Hidden,
         wit::ThinkingKind::Summary => ThinkingKind::Summary,
+        wit::ThinkingKind::Full => ThinkingKind::Full,
     }
 }
 

@@ -17,7 +17,7 @@ import time
 import uuid
 import zlib
 
-MAX_FRAME = 1024 * 1024
+MAX_FRAME = 32 * 1024 * 1024
 TIMEOUT = 60
 
 
@@ -387,7 +387,8 @@ def main() -> None:
         assert reconciled["configured_state"] == "disabled" and reconciled["inventory_error"] is None
         ordinary_document = path.read_bytes()
         oversized_document = json.loads(ordinary_document)
-        oversized_document["mcpServers"].update({f"metadata-{index}": {"enabled": False, "command": "metadata-command-sentinel"} for index in range(5_000)})
+        oversized_count = MAX_FRAME // 512 + 1
+        oversized_document["mcpServers"].update({f"metadata-{index}": {"enabled": False, "command": "metadata-command-sentinel"} for index in range(oversized_count)})
         path.write_text(json.dumps(oversized_document))
         large_edit = owner.call("mcp_edit", {"conversation_id": id1, "source": target, "name": "docs"})
         try:
@@ -406,7 +407,7 @@ def main() -> None:
             owner.call("mcp_release_edit", {"conversation_id": id1, "edit_id": large_edit["edit_id"]})
             path.write_bytes(ordinary_document)
         assert owner.call("mcp_inventory", {"conversation_id": id1})["live_available"] is True
-        checked("5000-entry oversized inventory cannot turn committed save into failure: exact draft/revision and source configured state acknowledged, explicit metadata-unavailable status, retained revision usable for retry")
+        checked(f"{oversized_count}-entry oversized inventory cannot turn committed save into failure: exact draft/revision and source configured state acknowledged, explicit metadata-unavailable status, retained revision usable for retry")
         for retained in [edit, other, latest]:
             owner.call("mcp_release_edit", {"conversation_id": id1, "edit_id": retained["edit_id"]})
         save(disabled, 'null', error = "not_found")

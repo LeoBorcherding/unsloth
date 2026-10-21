@@ -190,7 +190,7 @@ async fn offline_native_model_survives_session_switch_and_new_session() {
     destination.id = "offline-restored".into();
     // Carried selection, not an unrelated default, governs the destination.
     destination.default_model = Some("not-selected".into());
-    app.open_session_in_background(destination, true, None);
+    app.open_session_in_background(destination, true, None, "Saved session".into());
     finish_loading(&mut app).await;
     assert_eq!(app.session.config.id, "offline-restored");
     assert_eq!(app.state.transcript.turns.len(), 1);
@@ -223,7 +223,7 @@ async fn offline_native_model_survives_session_switch_and_new_session() {
     let mut fresh = app.session.config.clone();
     fresh.id = "offline-fresh".into();
     fresh.default_model = Some("not-selected".into());
-    app.open_session_in_background(fresh, false, None);
+    app.open_session_in_background(fresh, false, None, "New session".into());
     finish_loading(&mut app).await;
     assert_eq!(app.session.config.id, "offline-fresh");
     assert!(app.state.transcript.turns.is_empty());

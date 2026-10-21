@@ -26,7 +26,7 @@ pub use delegation::DelegationStore;
 #[doc(inline)]
 pub use jsonl::{
     JsonlSessionStore, SessionCheckpointError, SessionCheckpointOutcome, SessionCheckpointResult,
-    SessionFileDiagnostic, SessionListRequest, SessionListing,
+    SessionDiscovery, SessionFileDiagnostic, SessionListRequest, SessionListing,
 };
 #[doc(inline)]
 pub use lease::SessionLease;
@@ -43,10 +43,11 @@ pub use session_tree::{
     ProjectedMessage, ProjectedSessionEntry, PromptCommandImage, PromptCommandStatus,
     RunLifecycleStatus, SessionBranchSummary, SessionBranchSummaryRef, SessionCompaction,
     SessionCompactionDisplay, SessionCompactionMeasurement, SessionCompactionMeasurementBasis,
-    SessionCompactionRef, SessionCompactionTrigger, SessionDisplayCut, SessionDisplayEntry,
-    SessionDisplayItem, SessionEntry, SessionFileContextRecord, SessionFileContextSource,
-    SessionForkOrigin, SessionHeader, SessionLeafTarget, SessionMoveOutcome, SessionPlanLifecycle,
-    SessionProjectionSnapshot, SessionPromptCommand, SessionRevision, SessionRevisionLeaf,
+    SessionCompactionRef, SessionCompactionTrigger, SessionControlSnapshot, SessionDisplayCut,
+    SessionDisplayEntry, SessionDisplayEntryRef, SessionDisplayItem, SessionEntry,
+    SessionFileContextRecord, SessionFileContextSource, SessionForkOrigin, SessionHeader,
+    SessionLeafTarget, SessionMoveOutcome, SessionPlanLifecycle, SessionProjectionSnapshot,
+    SessionPromptCommand, SessionRequestState, SessionRevision, SessionRevisionLeaf,
     SessionRunLifecycle, SessionSelection, SessionTranscript, SessionTranscriptCounts,
     SessionTreeRow, SessionTreeRowContent, SessionTreeRowKind, SessionTreeSnapshot,
     SessionTreeToolInvocation, TerminalRun,

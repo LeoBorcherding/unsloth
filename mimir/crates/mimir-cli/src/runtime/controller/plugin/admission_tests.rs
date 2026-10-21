@@ -30,6 +30,8 @@ fn access(controller: &Arc<SessionController>) -> SessionAccess {
 
 fn text(text: &str) -> api::Input {
     api::Input {
+        references: Vec::new(),
+        subagent_mentions: Vec::new(),
         text: text.into(),
         images: Vec::new(),
         skills: Vec::new(),
@@ -78,6 +80,68 @@ async fn shutdown(runtime: RuntimeHost, controller: Arc<SessionController>) {
 }
 
 #[tokio::test]
+async fn selected_subagent_catalog_and_durable_input_use_native_identity() {
+    let temp = tempfile::tempdir().unwrap();
+    let (runtime, controller) = open(&temp, "selected-subagent");
+    controller
+        .subagents()
+        .set_types(vec![crate::subagents::runs::SubagentType {
+            name: "explore".into(),
+            description: "Native description".into(),
+            plan_eligible: true,
+            built_in: false,
+            source: Some("PRIVATE_SOURCE".into()),
+            effective_tools: vec!["read_file".into()],
+            warning: None,
+        }]);
+    let session = access(&controller);
+    let catalog = session.subagents().unwrap();
+    assert_eq!(catalog.len(), 1);
+    assert_eq!(catalog[0].name, "explore");
+    assert_eq!(catalog[0].description, "Native description");
+    assert!(catalog[0].plan_eligible);
+    let mut input = text("é @explore");
+    input.subagent_mentions.push(api::SubagentSelection {
+        name: "unknown".into(),
+        text_range: api::TextRange { start: 3, end: 11 },
+    });
+    assert!(matches!(
+        session
+            .prompt(input.clone(), api::Delivery::Start, Some("unknown".into()))
+            .await,
+        Err(SessionError::Invalid(_))
+    ));
+    assert!(keyed_requests(&controller, "unknown").await.is_empty());
+    input.subagent_mentions[0].name = "explore".into();
+    let id = session
+        .prompt(input, api::Delivery::Start, Some("selected".into()))
+        .await
+        .unwrap();
+    terminal(&session, &id).await;
+    let entries = controller
+        .memory
+        .session_entries(&controller.session_id)
+        .await
+        .unwrap();
+    let saved = entries
+        .iter()
+        .filter_map(|entry| entry.prompt_command())
+        .find(|entry| entry.submission_key.as_deref() == Some("selected"))
+        .unwrap();
+    assert_eq!(saved.subagents.len(), 1);
+    assert_eq!(saved.subagents[0].name, "explore");
+    assert_eq!(saved.subagents[0].description, "Native description");
+    assert_eq!(saved.subagents[0].text_range.as_ref().unwrap().start, 3);
+    assert_eq!(saved.subagents[0].text_range.as_ref().unwrap().end, 11);
+    assert!(
+        controller.subagents().snapshots().is_empty(),
+        "selection must not launch a child"
+    );
+    shutdown(runtime, controller).await;
+    assert!(session.subagents().is_err());
+}
+
+#[tokio::test]
 async fn a_saved_key_returns_its_request_before_new_input_is_checked() {
     let temp = tempfile::tempdir().unwrap();
     let (runtime, controller) = open(&temp, "keyed-images");
@@ -86,6 +150,8 @@ async fn a_saved_key_returns_its_request_before_new_input_is_checked() {
         .store(true, std::sync::atomic::Ordering::Release);
     let session = access(&controller);
     let with_image = || api::Input {
+        references: Vec::new(),
+        subagent_mentions: Vec::new(),
         text: "describe this".into(),
         images: vec![mimir_plugin::session_control::Image {
             media_type: "image/png".into(),
@@ -134,6 +200,8 @@ async fn keyed_rich_input_retains_exact_ranges_images_and_original_payload_after
         .unwrap();
     let bytes = bytes.into_inner();
     let input = || api::Input {
+        references: Vec::new(),
+        subagent_mentions: Vec::new(),
         text: "é @org.first:review".into(),
         images: vec![api::Image {
             media_type: "image/png".into(),

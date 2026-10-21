@@ -1,4 +1,4 @@
-package mimir:commands@3.0.0;
+package mimir:commands@4.0.0;
 
 /// Human Command identity is carried by the resource rather than a callback ID.
 interface command-handlers {
@@ -50,7 +50,7 @@ interface human-commands {
 interface human-command-handler {
     use mimir:plugin-core/plugin-runtime@3.0.0.{call-context};
     use command-handlers.{human-command};
-    use mimir:input/types@1.0.0.{input, delivery};
+    use mimir:input/types@2.0.0.{input, delivery};
     record command-submission { input: input, delivery: delivery }
     record command-request { name: string, tail: string }
     variant command-outcome {

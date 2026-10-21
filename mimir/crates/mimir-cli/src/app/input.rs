@@ -92,16 +92,9 @@ impl App {
         );
         let local_escape = key_event.code == KeyCode::Escape
             && match input_surface {
-                InputSurface::TranscriptExpansion | InputSurface::CommandMenu => true,
-                InputSurface::Overlay => {
-                    matches!(
-                        self.state.view.overlay,
-                        crate::state::Overlay::Commands(_)
-                            | crate::state::Overlay::Stats(_)
-                            | crate::state::Overlay::Extensions(_)
-                            | crate::state::Overlay::Warnings(_)
-                    )
-                }
+                InputSurface::TranscriptExpansion
+                | InputSurface::CommandMenu
+                | InputSurface::Overlay => true,
                 InputSurface::UserRequest => self
                     .state
                     .transcript
@@ -111,6 +104,9 @@ impl App {
                 _ => false,
             };
 
+        if key_event.code == KeyCode::Escape && !local_escape && self.revoke_session_navigation() {
+            return Ok(());
+        }
         if key_event.code == KeyCode::Escape && !local_escape && self.stream_escape_is_available() {
             self.handle_stream_escape();
             return Ok(());

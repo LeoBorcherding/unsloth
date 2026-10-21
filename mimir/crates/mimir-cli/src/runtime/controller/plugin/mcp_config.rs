@@ -145,11 +145,7 @@ impl api::PluginMcpEdit for Edit {
         let state = self.state.lock().expect("MCP edit mutex poisoned");
         Ok((self.draft(&state), state.edit.json()))
     }
-    fn save(
-        &self,
-        revision: &str,
-        json: &str,
-    ) -> Result<(api::McpDraft, String, api::McpInventory), api::McpError> {
+    fn save(&self, revision: &str, json: &str) -> Result<(api::McpDraft, String), api::McpError> {
         let controller = self.controller()?;
         // Persistent saves are native activity, including rejected or inter-poll
         // attempts. Retain admission through persistence and its acknowledgment;
@@ -178,12 +174,7 @@ impl api::PluginMcpEdit for Edit {
         state.edit = saved;
         state.revision = uuid::Uuid::new_v4().to_string();
         drop(lifecycle);
-        // Inventory cannot turn a completed persistence operation into a failure.
-        Ok((
-            self.draft(&state),
-            state.edit.json(),
-            inventory(&controller),
-        ))
+        Ok((self.draft(&state), state.edit.json()))
     }
 }
 

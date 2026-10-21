@@ -163,6 +163,14 @@ impl InspectionSession {
 /// fails the test.
 #[async_trait::async_trait]
 impl PluginSession for InspectionSession {
+    async fn files(
+        &self,
+        _: String,
+        _: u32,
+        _: tokio_util::sync::CancellationToken,
+    ) -> Result<wit::FilePage, SessionError> {
+        unreachable!("not exercised")
+    }
     async fn models(&self) -> Result<Vec<wit::ProviderChoice>, SessionError> {
         unreachable!("not exercised")
     }
@@ -257,6 +265,9 @@ impl PluginSession for InspectionSession {
         unreachable!("not exercised")
     }
     fn skills(&self) -> Result<Vec<wit::SkillDescription>, SessionError> {
+        unreachable!("not exercised")
+    }
+    fn subagents(&self) -> Result<Vec<wit::SubagentDescription>, SessionError> {
         unreachable!("not exercised")
     }
     async fn inspect_extensions(

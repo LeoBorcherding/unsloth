@@ -175,8 +175,8 @@ impl StreamAccumulator {
             .block_type
             .get_or_insert_with(|| "thinking".to_string());
         match pending.thinking_kind {
-            Some(ThinkingKind::Summary) if kind == ThinkingKind::Hidden => {}
-            Some(ThinkingKind::Hidden) if kind == ThinkingKind::Summary => {
+            Some(previous) if previous.is_visible() && kind == ThinkingKind::Hidden => {}
+            Some(ThinkingKind::Hidden) if kind.is_visible() => {
                 pending.thinking = Some(thinking.to_string());
                 pending.thinking_kind = Some(kind);
             }

@@ -627,6 +627,8 @@ async fn a_view_opened_mid_response_converges_on_native_history_without_duplicat
     let id = access
         .prompt(
             api::Input {
+                references: Vec::new(),
+                subagent_mentions: Vec::new(),
                 text: "say hello".into(),
                 images: Vec::new(),
                 skills: Vec::new(),
@@ -1081,14 +1083,15 @@ async fn a_view_never_moves_a_child_cut_backward() {
     }
     let native = controller
         .child_journals()
-        .display_cut("agent-c", SessionLeafTarget::Default)
+        .read_display_cut("agent-c", SessionLeafTarget::Default, |cut| {
+            cut.entries
+                .iter()
+                .map(|entry| entry.entry_id.to_string())
+                .collect::<Vec<_>>()
+        })
         .await
         .unwrap()
-        .unwrap()
-        .entries
-        .into_iter()
-        .map(|entry| entry.entry_id)
-        .collect::<Vec<_>>();
+        .unwrap();
     assert_eq!(
         shown
             .iter()

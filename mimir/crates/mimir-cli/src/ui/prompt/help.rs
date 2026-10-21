@@ -74,6 +74,14 @@ pub(in crate::ui) fn render_composer_help(app: &App, area: Rect, buf: &mut Buffe
         quit_hint_line()
     } else if viewing_warnings {
         item_line(&WARNINGS_VIEW, help_width)
+    } else if app.session_navigation_label().is_some() {
+        item_line(
+            &[HelpItem {
+                key: "Esc",
+                description: "cancel open",
+            }],
+            help_width,
+        )
     } else {
         help_line(
             app.state.view.is_streaming,

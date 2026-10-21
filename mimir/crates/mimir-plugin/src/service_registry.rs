@@ -101,12 +101,12 @@ const IMPORT_REGISTRY: [ImportEntry; 29] = [
         "prompt_context",
     ),
     entry(
-        "mimir:commands/human-commands@3.0.0",
+        "mimir:commands/human-commands@4.0.0",
         HostImport::HumanCommands,
         "human_command",
     ),
     entry(
-        "mimir:sessions/session-control@13.0.0",
+        "mimir:sessions/session-control@14.0.0",
         HostImport::SessionControl,
         "session_control",
     ),
@@ -126,7 +126,7 @@ const IMPORT_REGISTRY: [ImportEntry; 29] = [
         "agent_interceptor",
     ),
     entry(
-        "mimir:tools/tool-invocation@11.0.0",
+        "mimir:tools/tool-invocation@12.0.0",
         HostImport::ToolInvocation,
         "tool_catalog",
     ),
@@ -161,12 +161,12 @@ const IMPORT_REGISTRY: [ImportEntry; 29] = [
         "mcp_runtime",
     ),
     entry(
-        "mimir:tui/tui-broker@8.0.0",
+        "mimir:tui/tui-broker@9.0.0",
         HostImport::TuiBroker,
         "src/tui_broker_import.wat",
     ),
     entry(
-        "mimir:tui/composer@8.0.0",
+        "mimir:tui/composer@9.0.0",
         HostImport::Composer,
         "src/tui_broker_import.wat",
     ),
@@ -177,7 +177,7 @@ const IMPORT_REGISTRY: [ImportEntry; 29] = [
     ),
     entry("mimir:bus/bus@1.0.0", HostImport::Bus, "bus_consumer"),
     entry(
-        "mimir:commands/command-handlers@3.0.0",
+        "mimir:commands/command-handlers@4.0.0",
         HostImport::CommandHandlers,
         "human_command",
     ),
@@ -202,7 +202,7 @@ const IMPORT_REGISTRY: [ImportEntry; 29] = [
         fixture: "model_runtime",
     },
     ImportEntry {
-        interface: "mimir:input/types@1.0.0",
+        interface: "mimir:input/types@2.0.0",
         service: None,
         fixture: "human_command",
     },
@@ -524,7 +524,7 @@ mod tests {
         ] {
             let bytes = wat::parse_str(format!(
                 "(component (type $service (instance (type string) {exports})) \
-                 (import \"mimir:sessions/session-control@13.0.0\" (instance (type $service))))"
+                 (import \"mimir:sessions/session-control@14.0.0\" (instance (type $service))))"
             ))
             .unwrap();
             let component = component::Component::new(&engine, bytes).unwrap();
@@ -581,7 +581,7 @@ mod tests {
         let engine = Engine::new(&config).unwrap();
         // An empty instance has no service authority; exercise a real resource
         // and constructor so both admission and Wasmtime's type check run.
-        for version in ["8.0.1", "8.1.0"] {
+        for version in ["9.0.1", "9.1.0"] {
             let bytes = wat::parse_str(format!(
                 r#"(component
                     (type $service (instance
@@ -624,7 +624,7 @@ mod tests {
                             (result (result (error $session-error)))))
                     (export "[method]session.cancel-all"
                         (func (param "self" (borrow $session))))))
-                (import "mimir:sessions/session-control@13.0.0" (instance (type $service))))"#,
+                (import "mimir:sessions/session-control@14.0.0" (instance (type $service))))"#,
         )
         .unwrap();
         let component = component::Component::new(&engine, bytes).unwrap();
@@ -677,7 +677,7 @@ mod tests {
                     (export "report"
                         (func (param "context" $borrowed) (param "update" $update-type)
                             (result (result (error string)))))))
-                (import "mimir:tools/tool-invocation@11.0.0" (instance (type $service))))"#,
+                (import "mimir:tools/tool-invocation@12.0.0" (instance (type $service))))"#,
         )
         .unwrap();
         let component = component::Component::new(&engine, bytes).unwrap();
@@ -700,7 +700,7 @@ mod tests {
             .wasm_component_model_async(true)
             .concurrency_support(true);
         let engine = Engine::new(&config).unwrap();
-        for version in ["7.0.0", "8.0.0"] {
+        for version in ["7.0.0", "8.0.0", "9.0.0"] {
             let bytes = wat::parse_str(format!(
                 r#"(component
                     (type $service (instance
@@ -713,7 +713,7 @@ mod tests {
             ))
             .unwrap();
             let component = component::Component::new(&engine, bytes).unwrap();
-            if version != "8.0.0" {
+            if version != "9.0.0" {
                 assert!(inspect_imports(&engine, &component).is_err(), "{version}");
                 continue;
             }
@@ -741,20 +741,34 @@ mod tests {
             ),
             (
                 "mimir:sessions/session-control@9.0.0",
-                "mimir:sessions/session-control@13.0.0",
+                "mimir:sessions/session-control@14.0.0",
             ),
             (
                 "mimir:sessions/session-control@10.0.0",
-                "mimir:sessions/session-control@13.0.0",
+                "mimir:sessions/session-control@14.0.0",
             ),
             (
                 "mimir:tools/tool-invocation@7.0.0",
-                "mimir:tools/tool-invocation@11.0.0",
+                "mimir:tools/tool-invocation@12.0.0",
             ),
             (
                 "mimir:tools/tool-invocation@8.0.0",
-                "mimir:tools/tool-invocation@11.0.0",
+                "mimir:tools/tool-invocation@12.0.0",
             ),
+            ("mimir:input/types@1.0.0", "mimir:input/types@2.0.0"),
+            (
+                "mimir:sessions/session-control@13.0.0",
+                "mimir:sessions/session-control@14.0.0",
+            ),
+            (
+                "mimir:commands/human-commands@3.0.0",
+                "mimir:commands/human-commands@4.0.0",
+            ),
+            (
+                "mimir:tools/tool-invocation@11.0.0",
+                "mimir:tools/tool-invocation@12.0.0",
+            ),
+            ("mimir:tui/composer@8.0.0", "mimir:tui/composer@9.0.0"),
         ] {
             let bytes = wat::parse_str(format!(
                 "(component (type $service (instance)) (import {retired:?} (instance (type $service))))"

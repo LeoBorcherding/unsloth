@@ -130,7 +130,7 @@ async fn extensions_work_settles_before_session_switch_without_blocking_input() 
         }),
     );
     app.start_new_session();
-    assert!(app.pending_transition.is_some());
+    assert!(app.pending_session_open.is_some());
     assert_eq!(app.session_id(), previous_id);
     assert!(
         tokio::time::timeout(Duration::from_millis(20), app.events.next())

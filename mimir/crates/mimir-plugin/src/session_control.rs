@@ -21,10 +21,13 @@ pub use crate::carrier::bindings::mimir::sessions::session_control::{
     PluginReloadPhase, PluginReloadStatus, PluginSnapshot, ProviderChoice, Question,
     QuestionOption, Quiescence, ReasoningControl, RequestInfo, RequestStatus, Retirement,
     SessionError, SessionInfo, SessionPage, SkillDescription, SnapshotEmphasis, SnapshotSpan,
-    SnapshotTone, SubagentCompletion, UserRequest, ViewCheckpoint, ViewChild, ViewDetail,
-    ViewEvent, ViewItem, ViewObservation, ViewStart, ViewState,
+    SnapshotTone, SubagentCompletion, SubagentDescription, UserRequest, ViewCheckpoint, ViewChild,
+    ViewDetail, ViewEvent, ViewItem, ViewObservation, ViewStart, ViewState,
 };
-pub use crate::input_types::{Image, SkillSelection, TextRange};
+pub use crate::carrier::bindings::mimir::sessions::session_control::{FilePage, ProjectFile};
+pub use crate::input_types::{
+    FileSelection, Image, ReferenceKind, SkillSelection, SubagentSelection, TextRange,
+};
 
 pub const SESSION_CONTROL_SERVICE: ServiceKey<SessionControlService> =
     ServiceKey::new("mimir.session-control");
@@ -40,11 +43,7 @@ pub trait PluginMcpAttachment: Send + Sync {
 /// Raw JSON is separate from Debug/serializable metadata.
 pub trait PluginMcpEdit: Send + Sync {
     fn read(&self) -> Result<(McpDraft, String), McpError>;
-    fn save(
-        &self,
-        revision: &str,
-        json: &str,
-    ) -> Result<(McpDraft, String, McpInventory), McpError>;
+    fn save(&self, revision: &str, json: &str) -> Result<(McpDraft, String), McpError>;
 }
 
 /// One reader of a session's public view. Items keep coming until the session
@@ -61,6 +60,12 @@ pub trait SessionView: Send {
 pub trait PluginSession: Send + Sync {
     /// Inventory usable by this live controller; never probes provider health.
     async fn models(&self) -> Result<Vec<ProviderChoice>, SessionError>;
+    async fn files(
+        &self,
+        query: String,
+        max_results: u32,
+        cancel: tokio_util::sync::CancellationToken,
+    ) -> Result<FilePage, SessionError>;
     /// Rediscover without replacing provider owners or changing a running request.
     async fn refresh_models(&self) -> Result<Vec<ProviderChoice>, SessionError>;
     fn mcp_inventory(&self) -> Result<McpInventory, McpError>;
@@ -138,6 +143,11 @@ pub trait PluginSession: Send + Sync {
     /// # Errors
     /// Returns an error if the session has retired.
     fn skills(&self) -> Result<Vec<SkillDescription>, SessionError>;
+    /// Effective launchable native profiles. Reading these never starts a child.
+    ///
+    /// # Errors
+    /// Returns an error if the session has retired.
+    fn subagents(&self) -> Result<Vec<SubagentDescription>, SessionError>;
     /// Read-only inventory of native package, selection and live owners.
     async fn inspect_extensions(
         &self,

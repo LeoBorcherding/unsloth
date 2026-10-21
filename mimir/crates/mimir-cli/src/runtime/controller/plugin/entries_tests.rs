@@ -20,6 +20,9 @@ mod artifacts;
 #[path = "entries_answer_tests.rs"]
 mod answers;
 
+#[path = "entries_perf_tests.rs"]
+mod perf;
+
 pub(super) struct Fixture {
     pub(super) temp: tempfile::TempDir,
     runtime: RuntimeHost,
@@ -176,6 +179,94 @@ fn ids(page: &api::EntryPage) -> Vec<String> {
             api::PageEntry::Oversized(header) => header.id.clone(),
         })
         .collect()
+}
+
+#[tokio::test]
+async fn bounded_reads_do_not_materialize_the_whole_journal() {
+    const CHILD: &str = "MIMIR_BOUNDED_READ_COUNTER_CHILD";
+    if std::env::var_os(CHILD).is_none() {
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "runtime::controller::plugin::entries::tests::bounded_reads_do_not_materialize_the_whole_journal",
+                "--nocapture",
+            ])
+            .env(CHILD, "1")
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            output.status.success() && stdout.contains("1 passed;"),
+            "{stdout}\n{stderr}"
+        );
+        eprint!("{stderr}");
+        return;
+    }
+    let fixture = Fixture::new();
+    let journal = fixture
+        .messages(
+            &(0..2048)
+                .map(|i| {
+                    let text = format!("message {i} {}", "payload ".repeat(512));
+                    if i % 2 == 0 {
+                        Message::user(text)
+                    } else {
+                        Message::assistant(text)
+                    }
+                })
+                .collect::<Vec<_>>(),
+        )
+        .await;
+    if let Some(directory) = std::env::var_os("MIMIR_PERF_FIXTURE_DIR") {
+        let directory = std::path::PathBuf::from(directory);
+        std::fs::create_dir_all(&directory).unwrap();
+        std::fs::copy(
+            fixture.temp.path().join("sessions/visible-entries.jsonl"),
+            directory.join("visible-entries.jsonl"),
+        )
+        .unwrap();
+    }
+    let cut = fixture.cut().await;
+    let before = mimir_types::metrics::snapshot();
+    let page = fixture.latest(3).await;
+    assert_eq!(ids(&page), journal[2045..]);
+    assert!(page.older && !page.newer);
+    let materialized =
+        mimir_types::metrics::snapshot().jsonl_display_entries - before.jsonl_display_entries;
+    eprintln!("latest entries=3 materialized={materialized}");
+    assert_eq!(materialized, 3);
+
+    let before = mimir_types::metrics::snapshot();
+    let page = fixture
+        .page(&cut, api::EntryAnchor::Latest, 4096, 1024)
+        .await
+        .unwrap();
+    assert!(!page.entries.is_empty());
+    assert!(
+        page.entries
+            .iter()
+            .all(|entry| matches!(entry, api::PageEntry::Oversized(_)))
+    );
+    assert!(page.bytes <= 1024 && page.older && !page.newer);
+    let materialized =
+        mimir_types::metrics::snapshot().jsonl_display_entries - before.jsonl_display_entries;
+    eprintln!(
+        "byte-limited entries={} materialized={materialized}",
+        page.entries.len()
+    );
+    assert_eq!(materialized, page.entries.len() as u64 + 1);
+
+    let before = mimir_types::metrics::snapshot();
+    let chunk = fixture.chunk(&cut, &journal[128], 0, 1024).await.unwrap();
+    assert_eq!(chunk.id, journal[128]);
+    assert_eq!(chunk.bytes.len(), 1024);
+    assert!(chunk.total > 1024);
+    let materialized =
+        mimir_types::metrics::snapshot().jsonl_display_entries - before.jsonl_display_entries;
+    eprintln!("chunk entries=1 materialized={materialized}");
+    assert_eq!(materialized, 1);
+    fixture.close().await;
 }
 
 #[tokio::test]

@@ -249,6 +249,9 @@ pub(crate) struct App {
     stats_tasks: HashMap<u64, stats_flow::StatsTask>,
     extension_tasks: HashMap<u64, tokio::task::JoinHandle<()>>,
     pending_transition: Option<transition::PendingTransition>,
+    pending_session_open: Option<transition::PendingTransition>,
+    session_navigation: Option<transition::SessionNavigation>,
+    session_retirements: HashMap<String, tokio::task::JoinHandle<Result<(), String>>>,
     pub(crate) prepared_transcript_cache: Option<Box<crate::ui::TranscriptRenderCache>>,
     pending_shell_command: Option<PendingShellCommand>,
     pending_human_commands: std::collections::HashMap<String, PendingHumanCommand>,
@@ -418,6 +421,9 @@ impl App {
             stats_tasks: HashMap::new(),
             extension_tasks: HashMap::new(),
             pending_transition: None,
+            pending_session_open: None,
+            session_navigation: None,
+            session_retirements: HashMap::new(),
             prepared_transcript_cache: None,
             pending_shell_command: None,
             pending_human_commands: std::collections::HashMap::new(),
@@ -592,9 +598,7 @@ impl App {
         // Restore the user's terminal before cleanup, but still join accepted work so plan
         // persistence and newly opened attachments settle under their existing owners.
         let restore = terminal.restore().map_err(color_eyre::eyre::Error::from);
-        if let Some(pending) = self.pending_transition.take() {
-            let _ = pending.task.await;
-        }
+        let transitions = self.drain_session_transitions().await;
         if let Some(task) = self.catalog_refresh.take() {
             task.cancellation.cancel();
             let _ = task.handle.await;
@@ -611,6 +615,7 @@ impl App {
             .release()
             .await
             .map_err(color_eyre::eyre::Error::msg);
+        let shutdown = shutdown.and(transitions.map_err(color_eyre::eyre::Error::msg));
         match (result, restore, shutdown) {
             (Err(error), _, _) | (Ok(()), Err(error), _) => Err(error),
             (Ok(()), Ok(()), result) => result,

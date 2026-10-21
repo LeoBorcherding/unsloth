@@ -12,6 +12,10 @@ pub struct ReferenceToken {
 }
 
 impl ReferenceToken {
+    pub(crate) fn mention(path: &std::path::Path, kind: RunReferenceKind) -> String {
+        reference_text_for_path(&visible_path_for_reference(path, kind), false, "")
+    }
+
     pub(crate) fn new(start: usize, end: usize, raw_query: String) -> Self {
         Self::with_quote_style(start, end, raw_query, false)
     }

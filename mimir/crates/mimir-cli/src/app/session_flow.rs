@@ -286,14 +286,14 @@ impl App {
     }
 
     pub(super) fn start_new_session(&mut self) {
-        if self.transition_pending() {
+        if self.transition_pending() && self.session_navigation.is_none() {
             return;
         }
         self.cancel_pending_tree_fork_for_transition();
         self.cancel_pending_compression();
         let mut config = self.session.config.clone();
         config.id = mimir_memory::new_session_id();
-        self.open_session_in_background(config, false, None);
+        self.open_session_in_background(config, false, None, "New session".into());
     }
 
     pub(super) fn arm_quit(&mut self) {
@@ -337,8 +337,9 @@ impl App {
 
     pub(super) fn resume_session(&mut self, session: SessionListItem) {
         let notice = if session.id == self.session.config.id {
+            self.revoke_session_navigation();
             Some("This session is already open")
-        } else if self.transition_pending() {
+        } else if self.transition_pending() && self.session_navigation.is_none() {
             Some("Another session or model change is still loading.")
         } else {
             None
@@ -353,7 +354,7 @@ impl App {
         self.cancel_pending_compression();
         let mut config = self.session.config.clone();
         config.id = session.id;
-        self.open_session_in_background(config, true, None);
+        self.open_session_in_background(config, true, None, session.title);
     }
 
     pub(super) fn open_tree(&mut self) {
@@ -531,7 +532,7 @@ impl App {
         }
         match result {
             Ok(result) => {
-                self.apply_tree_fork_result(result);
+                self.apply_tree_fork_result(result).await;
                 Ok(())
             }
             Err(error) => {
@@ -555,17 +556,18 @@ impl App {
             &cancellation,
         )
         .await?;
-        self.apply_tree_fork_result(result);
+        self.apply_tree_fork_result(result).await;
         Ok(())
     }
 
-    fn apply_tree_fork_result(&mut self, result: TreeForkResult) {
-        if self.transition_pending() {
+    async fn apply_tree_fork_result(&mut self, result: TreeForkResult) {
+        if self.transition_pending() && self.session_navigation.is_none() {
+            cleanup_tree_fork_result(&self.memory, &result).await;
             return;
         }
         let mut config = self.session.config.clone();
         config.id = result.target_session_id;
-        self.open_session_in_background(config, true, result.editor_text);
+        self.open_session_in_background(config, true, result.editor_text, "Forked session".into());
     }
 
     pub(super) fn apply_session_projection(&mut self, projection: &SessionProjectionSnapshot) {

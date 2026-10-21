@@ -270,7 +270,12 @@ async fn attaching_live_session_keeps_updates_emitted_after_history_preparation(
         runtime.clone(),
         Vec::new(),
     );
-    viewer.open_session_in_background(source.session.config.clone(), true, None);
+    viewer.open_session_in_background(
+        source.session.config.clone(),
+        true,
+        None,
+        "Viewer target".into(),
+    );
     // Holding the completed preparation event is a deterministic attachment gate:
     // history is prepared, but finish_transition has not installed its receiver.
     let Event::App(transition @ AppEvent::TransitionFinished { .. }) =

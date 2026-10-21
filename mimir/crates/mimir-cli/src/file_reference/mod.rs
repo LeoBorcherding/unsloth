@@ -27,6 +27,7 @@ use self::directory::{directory_snapshot, is_directory_query};
 use self::workers::{SEARCH_THREADS, SearchInner, WorkSignal, matcher_worker, walker_worker};
 
 mod directory;
+pub(crate) mod project;
 mod workers;
 
 #[derive(Debug, Clone, PartialEq, Eq)]

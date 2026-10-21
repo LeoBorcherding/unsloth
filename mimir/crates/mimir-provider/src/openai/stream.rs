@@ -199,7 +199,7 @@ async fn handle_chunk(
             .send(StreamEvent::ThinkingDelta {
                 index,
                 thinking: thinking.to_string(),
-                kind: ThinkingKind::Hidden,
+                kind: ThinkingKind::Full,
             })
             .await;
     }
@@ -825,7 +825,8 @@ mod tests {
 
         assert!(matches!(
             &blocks[0],
-            ContentBlock::Thinking { thinking, .. } if thinking == "thinking"
+            ContentBlock::Thinking { thinking, kind, .. }
+                if thinking == "thinking" && serde_json::to_value(kind).unwrap() == serde_json::json!("full")
         ));
         assert!(matches!(
             &blocks[1],
@@ -870,7 +871,8 @@ mod tests {
 
         assert!(matches!(
             &blocks[0],
-            ContentBlock::Thinking { thinking, .. } if thinking == "thinking"
+            ContentBlock::Thinking { thinking, kind, .. }
+                if thinking == "thinking" && serde_json::to_value(kind).unwrap() == serde_json::json!("full")
         ));
         assert!(matches!(
             &blocks[1],

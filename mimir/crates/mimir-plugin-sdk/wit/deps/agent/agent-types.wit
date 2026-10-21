@@ -25,7 +25,7 @@ interface agent-types {
         deadline,
         error,
     }
-    enum thinking-kind { hidden, summary }
+    enum thinking-kind { hidden, summary, full }
     enum openai-responses-phase { commentary, final-answer }
     record openai-responses-metadata {
         item-id: string,

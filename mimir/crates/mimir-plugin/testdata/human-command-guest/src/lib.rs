@@ -7,7 +7,7 @@ wit_bindgen::generate!({
     inline: r#"package mimir:fixture;
         world fixture {
             include mimir:plugin/component@6.0.0;
-            export mimir:commands/human-command-handler@3.0.0;
+            export mimir:commands/human-command-handler@4.0.0;
         }
     "#,
     world: "fixture",
@@ -140,6 +140,8 @@ impl human_command_handler::Guest for HumanCommandGuest {
             ("ask", _) => Ok(human_command_handler::CommandOutcome::Submit(
                 human_command_handler::CommandSubmission {
                     input: mimir::sessions::session_control::Input {
+                        references: Vec::new(),
+                        subagent_mentions: Vec::new(),
                         text: format!("prompt:{}", request.tail),
                         images: vec![],
                         skills: vec![],

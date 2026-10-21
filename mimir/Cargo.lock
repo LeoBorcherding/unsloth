@@ -2694,6 +2694,7 @@ dependencies = [
  "chrono",
  "dirs",
  "fs2",
+ "futures",
  "mimir-types",
  "parking_lot",
  "ratatui-core",

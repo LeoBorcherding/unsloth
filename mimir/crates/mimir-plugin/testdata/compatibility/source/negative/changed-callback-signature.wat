@@ -12,5 +12,5 @@
   (func $get-handler (result u32) (canon lift (core func $instance "get-handler")))
   (instance $lifecycle (export "activate" (func $activate)))
   (instance $callback (export "get-handler" (func $get-handler)))
-  (export "mimir:commands/human-command-handler@3.1.0" (instance $callback))
+  (export "mimir:commands/human-command-handler@4.1.0" (instance $callback))
   (export "mimir:plugin-core/lifecycle@3.0.1" (instance $lifecycle)))

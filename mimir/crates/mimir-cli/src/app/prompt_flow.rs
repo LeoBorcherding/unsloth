@@ -26,11 +26,10 @@ impl App {
             return;
         }
 
-        if self.pending_transition.is_some() {
+        if self.transition_pending() {
             if !self.state.restore_prompt_submission(&prompt) {
                 self.restore_unused_images(Some(&prompt));
             }
-            self.transition_pending();
             return;
         }
         if !self.prompt_images_supported(&prompt) {
@@ -327,7 +326,7 @@ impl App {
             && self.session.stream_kind.is_none()
             && self.controller().is_busy()
             && self.session.runtime_state.is_some()
-            && self.pending_transition.is_none()
+            && !self.transition_pending()
             && self.pending_compression.is_none()
             && !self.controller().has_queued_inputs()
             && self

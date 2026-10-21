@@ -204,6 +204,31 @@ impl wit::HostWithStore<GuestStore> for HasSelf<GuestStore> {
     }
 }
 
+const MAX_MCP_METADATA_BYTES: usize = 1024 * 1024;
+
+fn bounded_mcp_inventory(value: wit::McpInventory) -> Result<wit::McpInventory, wit::McpError> {
+    struct Budget(usize);
+    impl std::io::Write for Budget {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0 = self
+                .0
+                .checked_sub(bytes.len())
+                .ok_or_else(|| std::io::Error::other("MCP metadata budget exceeded"))?;
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    // Check on the host before canonical ABI lowering allocates guest memory.
+    serde_json::to_writer(Budget(MAX_MCP_METADATA_BYTES), &value).map_err(|_| {
+        wit::McpError::Failed(
+            "MCP inventory exceeds the 1 MiB metadata limit; reduce configuration metadata".into(),
+        )
+    })?;
+    Ok(value)
+}
+
 impl wit::HostSession for GuestStore {
     fn mcp_inventory(
         &mut self,
@@ -212,6 +237,7 @@ impl wit::HostSession for GuestStore {
         session(self, &handle)
             .map_err(|_| wit::McpError::Closed)?
             .mcp_inventory()
+            .and_then(bounded_mcp_inventory)
     }
 
     fn mcp_inspect_operation(
@@ -219,9 +245,11 @@ impl wit::HostSession for GuestStore {
         handle: Resource<wit::Session>,
         operation_id: String,
     ) -> Result<wit::McpOperationInspection, wit::McpError> {
-        session(self, &handle)
+        let mut inspection = session(self, &handle)
             .map_err(|_| wit::McpError::Closed)?
-            .mcp_inspect_operation(operation_id)
+            .mcp_inspect_operation(operation_id)?;
+        inspection.inventory = bounded_mcp_inventory(inspection.inventory)?;
+        Ok(inspection)
     }
 
     fn mcp_edit(
@@ -292,6 +320,12 @@ impl wit::HostSession for GuestStore {
     ) -> Result<Vec<wit::SkillDescription>, SessionError> {
         session(self, &handle)?.skills()
     }
+    fn subagents(
+        &mut self,
+        handle: Resource<wit::Session>,
+    ) -> Result<Vec<wit::SubagentDescription>, SessionError> {
+        session(self, &handle)?.subagents()
+    }
     fn child_outcome(
         &mut self,
         handle: Resource<wit::Session>,
@@ -332,6 +366,24 @@ impl wit::HostSession for GuestStore {
 }
 
 impl wit::HostSessionWithStore<GuestStore> for HasSelf<GuestStore> {
+    async fn files(
+        accessor: &Accessor<GuestStore>,
+        handle: Resource<wit::Session>,
+        context: CallContext,
+        query: String,
+        max_results: u32,
+    ) -> Result<wit::FilePage, SessionError> {
+        let (session, operation) = accessor.with(|mut access| {
+            let store = access.get();
+            Ok::<_, SessionError>((session(store, &handle)?, operation(store, &context)?))
+        })?;
+        let cancel = tokio_util::sync::CancellationToken::new();
+        let mut work = Box::pin(session.files(query, max_results, cancel.clone()));
+        tokio::select! {
+            result = &mut work => result,
+            () = operation.cancelled() => { cancel.cancel(); work.await }
+        }
+    }
     async fn models(
         accessor: &Accessor<GuestStore>,
         handle: Resource<wit::Session>,
@@ -791,7 +843,7 @@ impl wit::HostMcpEdit for GuestStore {
         context: CallContext,
         revision: String,
         json: String,
-    ) -> Result<(wit::McpDraft, String, wit::McpInventory), wit::McpError> {
+    ) -> Result<(wit::McpDraft, String), wit::McpError> {
         operation(self, &context).map_err(|_| wit::McpError::Closed)?;
         if json.len() > 512 * 1024 {
             return Err(wit::McpError::Invalid(
@@ -843,3 +895,7 @@ impl wit::HostMcpAttachmentWithStore<GuestStore> for HasSelf<GuestStore> {
 #[cfg(test)]
 #[path = "sessions_mode_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "sessions_metadata_tests.rs"]
+mod metadata_tests;

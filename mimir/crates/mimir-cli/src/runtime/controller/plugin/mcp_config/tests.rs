@@ -92,9 +92,10 @@ async fn saved_revision_keeps_native_snapshot_and_never_applies_or_cancels() {
     let (original, _) = first.read().unwrap();
     let (other, _) = second.read().unwrap();
     let before = controller.mcp.status();
-    let (saved, saved_json, inventory) = first
+    let (saved, saved_json) = first
         .save(&original.revision, r#"{"command":"new-secret"}"#)
         .unwrap();
+    let inventory = inventory(&controller);
     assert_ne!(saved.revision, original.revision);
     assert!(matches!(
         saved.configured_state,
@@ -262,11 +263,11 @@ async fn validation_and_failed_persistence_retain_the_resource_revision() {
     );
     assert_eq!(edit.read().unwrap().0.revision, original.revision);
     std::fs::remove_dir(&path).unwrap();
-    let (saved, _, _) = edit
+    let (saved, _) = edit
         .save(&original.revision, r#"{"enabled":false}"#)
         .unwrap();
     assert_ne!(saved.revision, original.revision);
-    let (again, _, _) = edit.save(&saved.revision, "null").unwrap();
+    let (again, _) = edit.save(&saved.revision, "null").unwrap();
     assert_ne!(again.revision, saved.revision);
     controller.runtime.shutdown().await.unwrap();
 }
@@ -346,6 +347,8 @@ async fn saving_during_an_actual_admitted_request_keeps_it_running() {
     let request = access
         .prompt(
             api::Input {
+                references: Vec::new(),
+                subagent_mentions: Vec::new(),
                 text: "keep running".into(),
                 images: Vec::new(),
                 skills: Vec::new(),

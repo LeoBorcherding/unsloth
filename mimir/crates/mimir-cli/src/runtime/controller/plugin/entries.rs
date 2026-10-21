@@ -80,89 +80,91 @@ pub(super) async fn read(
             "entry selection requires 1..4096 entries and 1 KiB..4 MiB".into(),
         ));
     }
-    let cut = display_cut(controller, &selection.cut).await?;
     let artifacts = artifact_root(controller, &selection.cut.journal);
-    let entries = &cut.entries;
-    // Pages fill away from their anchor: newest-first before it, oldest-first after it.
-    let (range, forward) = match &selection.anchor {
-        api::EntryAnchor::Latest => (0..entries.len(), false),
-        api::EntryAnchor::Before(id) => {
-            let index = entries
-                .iter()
-                .position(|entry| entry.entry_id == *id)
-                .ok_or_else(|| {
-                    SessionError::NotFound("entry is not displayed on this cut".into())
-                })?;
-            (0..index, false)
-        }
-        api::EntryAnchor::After(id) => {
-            let positions = cut
-                .path
-                .iter()
-                .enumerate()
-                .map(|(index, id)| (id.as_str(), index))
-                .collect::<HashMap<_, _>>();
-            let anchor = *positions
-                .get(id.as_str())
-                .ok_or_else(|| SessionError::NotFound("entry is not on this cut".into()))?;
-            let first = entries
-                .iter()
-                .position(|entry| positions[entry.entry_id.as_str()] > anchor)
-                .unwrap_or(entries.len());
-            (first..entries.len(), true)
-        }
-    };
-    let indexes: Box<dyn Iterator<Item = usize>> = if forward {
-        Box::new(range.clone())
-    } else {
-        Box::new(range.clone().rev())
-    };
-    let mut selected = Vec::new();
-    let mut bytes = 0;
-    for index in indexes {
-        if selected.len() == selection.max_entries as usize {
-            break;
-        }
-        let entry = display_entry(&entries[index], artifacts.as_deref())?;
-        let size = json_size(&entry)?;
-        let (entry, size) = if size > u64::from(selection.max_bytes) {
-            let header_size = json_size(&serde_json::json!({ "id": entry.id, "bytes": size }))?;
-            let header = api::EntryHeader {
-                id: entry.id,
-                bytes: size,
-            };
-            (api::PageEntry::Oversized(header), header_size)
-        } else {
-            (api::PageEntry::Entry(entry), size)
-        };
-        if bytes + size > u64::from(selection.max_bytes) {
-            // Only an oversized header can lead a page and not fit; host
-            // entry IDs keep it far below the minimum budget.
-            if selected.is_empty() {
-                return Err(SessionError::Failed(
-                    "an entry header exceeds the page budget".into(),
-                ));
+    read_cut(controller, &selection.cut, |cut| {
+        let entries = &cut.entries;
+        // Pages fill away from their anchor: newest-first before it, oldest-first after it.
+        let (range, forward) = match &selection.anchor {
+            api::EntryAnchor::Latest => (0..entries.len(), false),
+            api::EntryAnchor::Before(id) => {
+                let index = entries
+                    .iter()
+                    .position(|entry| entry.entry_id == *id)
+                    .ok_or_else(|| {
+                        SessionError::NotFound("entry is not displayed on this cut".into())
+                    })?;
+                (0..index, false)
             }
-            break;
+            api::EntryAnchor::After(id) => {
+                let positions = cut
+                    .path
+                    .iter()
+                    .enumerate()
+                    .map(|(index, id)| (*id, index))
+                    .collect::<HashMap<_, _>>();
+                let anchor = *positions
+                    .get(id.as_str())
+                    .ok_or_else(|| SessionError::NotFound("entry is not on this cut".into()))?;
+                let first = entries
+                    .iter()
+                    .position(|entry| positions[entry.entry_id] > anchor)
+                    .unwrap_or(entries.len());
+                (first..entries.len(), true)
+            }
+        };
+        let indexes: Box<dyn Iterator<Item = usize>> = if forward {
+            Box::new(range.clone())
+        } else {
+            Box::new(range.clone().rev())
+        };
+        let mut selected = Vec::new();
+        let mut bytes = 0;
+        for index in indexes {
+            if selected.len() == selection.max_entries as usize {
+                break;
+            }
+            let entry = display_entry(&entries[index].materialize(), artifacts.as_deref())?;
+            let size = json_size(&entry)?;
+            let (entry, size) = if size > u64::from(selection.max_bytes) {
+                let header_size = json_size(&serde_json::json!({ "id": entry.id, "bytes": size }))?;
+                let header = api::EntryHeader {
+                    id: entry.id,
+                    bytes: size,
+                };
+                (api::PageEntry::Oversized(header), header_size)
+            } else {
+                (api::PageEntry::Entry(entry), size)
+            };
+            if bytes + size > u64::from(selection.max_bytes) {
+                // Only an oversized header can lead a page and not fit; host
+                // entry IDs keep it far below the minimum budget.
+                if selected.is_empty() {
+                    return Err(SessionError::Failed(
+                        "an entry header exceeds the page budget".into(),
+                    ));
+                }
+                break;
+            }
+            bytes += size;
+            selected.push((index, entry));
         }
-        bytes += size;
-        selected.push((index, entry));
-    }
-    if !forward {
-        selected.reverse();
-    }
-    let (low, high) = match (selected.first(), selected.last()) {
-        (Some((first, _)), Some((last, _))) => (*first, last + 1),
-        _ if forward => (range.start, range.start),
-        _ => (range.end, range.end),
-    };
-    Ok(api::EntryPage {
-        cut: selection.cut,
-        entries: selected.into_iter().map(|(_, entry)| entry).collect(),
-        bytes,
-        older: low > 0,
-        newer: high < entries.len(),
+        if !forward {
+            selected.reverse();
+        }
+        let (low, high) = match (selected.first(), selected.last()) {
+            (Some((first, _)), Some((last, _))) => (*first, last + 1),
+            _ if forward => (range.start, range.start),
+            _ => (range.end, range.end),
+        };
+        Ok(api::EntryPage {
+            cut: selection.cut.clone(),
+            entries: selected.into_iter().map(|(_, entry)| entry).collect(),
+            bytes,
+            older: low > 0,
+            newer: high < entries.len(),
+        })
     })
+    .await
 }
 
 pub(super) async fn chunk(
@@ -179,18 +181,20 @@ pub(super) async fn chunk(
     let encoded = if let Some(encoded) = controller.entry_cache.get(&key) {
         encoded
     } else {
-        let cut = display_cut(controller, &selection.cut).await?;
-        let entry = cut
-            .entries
-            .iter()
-            .find(|entry| entry.entry_id == selection.id)
-            .ok_or_else(|| SessionError::NotFound("entry is not displayed on this cut".into()))?;
         let artifacts = artifact_root(controller, &selection.cut.journal);
-        let encoded = Arc::new(
-            serde_json::to_vec(&display_entry(entry, artifacts.as_deref())?).map_err(|error| {
-                SessionError::Failed(format!("failed to encode entry: {error}"))
-            })?,
-        );
+        let encoded = read_cut(controller, &selection.cut, |cut| {
+            let entry = cut
+                .entries
+                .iter()
+                .find(|entry| entry.entry_id == selection.id)
+                .ok_or_else(|| {
+                    SessionError::NotFound("entry is not displayed on this cut".into())
+                })?;
+            serde_json::to_vec(&display_entry(&entry.materialize(), artifacts.as_deref())?)
+                .map(Arc::new)
+                .map_err(|error| SessionError::Failed(format!("failed to encode entry: {error}")))
+        })
+        .await?;
         retain(controller, key, &encoded);
         encoded
     };
@@ -243,23 +247,24 @@ fn ensure_readable(
 }
 
 /// Reads a cut of this session's own journals: its root, or a child it owns.
-async fn display_cut(
+async fn read_cut<T>(
     controller: &SessionController,
     cut: &api::JournalCut,
-) -> Result<SessionDisplayCut, SessionError> {
+    read: impl FnOnce(SessionDisplayCut<'_>) -> Result<T, SessionError>,
+) -> Result<T, SessionError> {
     ensure_readable(controller, &cut.journal)?;
     let target = SessionLeafTarget::from_entry_id(cut.leaf.clone());
     let read = match &cut.journal {
         api::JournalRef::Root => {
             controller
                 .memory
-                .display_cut(&controller.session_id, target)
+                .read_display_cut(&controller.session_id, target, read)
                 .await
         }
         api::JournalRef::Child(handle) => {
             controller
                 .child_journals()
-                .display_cut(handle, target)
+                .read_display_cut(handle, target, read)
                 .await
         }
     };
@@ -267,7 +272,7 @@ async fn display_cut(
         .map_err(|error| SessionError::Failed(format!("failed to read journal: {error}")))?
         .ok_or_else(|| SessionError::NotFound("cut is not an entry of this journal".into()))?;
     ensure_active(controller)?;
-    Ok(cut)
+    cut
 }
 
 /// Where tool results saved on `journal` keep their raw output artifacts.

@@ -116,6 +116,8 @@ async fn accepted_answer_and_cleared_waiting_state_arrive_before_provider_contin
     let request_id = access
         .prompt(
             api::Input {
+                references: Vec::new(),
+                subagent_mentions: Vec::new(),
                 text: "Ask which path".into(),
                 images: Vec::new(),
                 skills: Vec::new(),
@@ -276,6 +278,8 @@ async fn accepted_answer_survives_stop_in_post_execution_as_live_saved_and_resto
     let request_id = access
         .prompt(
             api::Input {
+                references: Vec::new(),
+                subagent_mentions: Vec::new(),
                 text: "Ask which path".into(),
                 images: Vec::new(),
                 skills: Vec::new(),

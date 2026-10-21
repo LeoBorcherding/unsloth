@@ -35,11 +35,12 @@ pub use schema::{
     SessionPromptCommand, SessionRunLifecycle,
 };
 pub(crate) use snapshot::SessionTotals;
-pub(crate) use snapshot::display_items_from_path;
+pub(crate) use snapshot::display_entries_from_path;
 pub use snapshot::{
-    SessionCompactionDisplay, SessionDisplayCut, SessionDisplayEntry, SessionDisplayItem,
-    SessionMoveOutcome, SessionProjectionSnapshot, SessionSelection, SessionTranscriptCounts,
-    SessionTreeSnapshot, TerminalRun,
+    SessionCompactionDisplay, SessionControlSnapshot, SessionDisplayCut, SessionDisplayEntry,
+    SessionDisplayEntryRef, SessionDisplayItem, SessionMoveOutcome, SessionProjectionSnapshot,
+    SessionRequestState, SessionSelection, SessionTranscriptCounts, SessionTreeSnapshot,
+    TerminalRun,
 };
 pub use transcript::SessionTranscript;
 pub use tree_rows::{

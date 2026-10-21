@@ -169,7 +169,7 @@ fn native_goal_lifecycle_and_reviewed_evidence_are_not_inferred_from_turns() {
 #[test]
 fn oversized_goal_display_fits_frames_without_changing_native_admission_or_completion() {
     let mut native = native_state();
-    let escaped = "\u{1}".repeat(400_000);
+    let escaped = "\u{1}".repeat(crate::protocol::MAX_FRAME / 18);
     let mut checklist = (0..1000)
         .map(|_| json!({"requirement":"delivered","evidence":"observed"}))
         .collect::<Vec<_>>();
@@ -515,6 +515,103 @@ fn terminal_failure_is_truthful_and_diagnostics_are_static() {
         assert_eq!(public["error"].is_null(), !failed);
     }
 }
+#[test]
+fn public_reasoning_preserves_live_identity_and_saved_order() {
+    for kind in [agent::ThinkingKind::Summary, agent::ThinkingKind::Full] {
+        assert_public_reasoning(kind);
+    }
+}
+
+fn assert_public_reasoning(kind: agent::ThinkingKind) {
+    let mut projection = Projection::default();
+    let delta = |value: &str, kind| {
+        observed::Event::ThinkingDelta(observed::ThinkingDelta {
+            index: 0,
+            value: value.into(),
+            kind,
+        })
+    };
+    assert!(
+        projection
+            .event(&live(
+                delta("PRIVATE_HIDDEN", agent::ThinkingKind::Hidden),
+                1
+            ))
+            .is_none()
+    );
+    let first = projection.event(&live(delta("Inspect ", kind), 2)).unwrap();
+    let second = projection
+        .event(&live(delta("the parser", kind), 3))
+        .unwrap();
+    assert_eq!(first["rows"][0]["kind"], "reasoning");
+    assert_eq!(first["rows"][0]["id"], second["rows"][0]["id"]);
+    assert_eq!(second["rows"][0]["text"], "Inspect the parser");
+    assert_eq!(second["rows"][0]["request_id"], "request");
+    let answer = projection
+        .event(&live(
+            observed::Event::TextDelta(observed::IndexedValue {
+                index: 1,
+                value: "Answer".into(),
+            }),
+            4,
+        ))
+        .unwrap();
+    assert_eq!(answer["rows"][0]["kind"], "assistant");
+    assert_ne!(answer["rows"][0]["id"], second["rows"][0]["id"]);
+    projection.event(&api::ViewEvent {
+        position: 5,
+        item: api::ViewItem::Checkpoint(api::ViewCheckpoint {
+            cut: api::JournalCut {
+                journal: api::JournalRef::Root,
+                leaf: Some("saved".into()),
+            },
+            live_invocations: vec![],
+        }),
+    });
+    let after_cut = projection.event(&live(delta("Fresh", kind), 6)).unwrap();
+    assert_eq!(after_cut["rows"][0]["text"], "Fresh");
+    let thinking = |kind, value: &str| {
+        agent::ContentBlock::Thinking(agent::ThinkingBlock {
+            thinking: value.into(),
+            signature: "PRIVATE_SIGNATURE".into(),
+            kind,
+            duration_ms: 1,
+            provider_metadata: agent::ProviderMetadata {
+                openai_responses: None,
+            },
+        })
+    };
+    let saved = api::DisplayEntry {
+        answer: None,
+        id: "saved".into(),
+        item: api::DisplayItem::Message(agent::Message::Assistant(agent::AssistantMessage {
+            content: agent::MessageContent::Blocks(vec![
+                thinking(agent::ThinkingKind::Hidden, "PRIVATE_HIDDEN"),
+                thinking(kind, "Inspect the parser"),
+                agent::ContentBlock::DisplayText("Answer".into()),
+                thinking(kind, "Check the result"),
+                agent::ContentBlock::RedactedThinking("PRIVATE_REDACTED".into()),
+            ]),
+            model: None,
+            usage: None,
+            request_token_anchor: None,
+            stop_reason: None,
+            provider_data: mimir_plugin_sdk::json::encode(Value::Null),
+        })),
+    };
+    let rows = entry(&saved);
+    assert_eq!(
+        rows.iter()
+            .map(|r| r["kind"].as_str().unwrap())
+            .collect::<Vec<_>>(),
+        ["reasoning", "assistant", "reasoning"]
+    );
+    assert_eq!(rows[0]["id"], "saved:1");
+    assert_eq!(rows[0]["entry_id"], "saved");
+    assert_eq!(rows[0]["text"], second["rows"][0]["text"]);
+    assert!(!serde_json::to_string(&rows).unwrap().contains("PRIVATE_"));
+}
+
 #[test]
 fn saved_blocks_preserve_display_text_and_drop_thinking_and_model_context() {
     let blocks = vec![

@@ -104,6 +104,12 @@ counters! {
     JSONL_PROJECTIONS => jsonl_projections;
     /// Messages cloned into those projections.
     JSONL_PROJECTED_MESSAGES => jsonl_projected_messages;
+    /// Public display payloads materialized from journal entries.
+    JSONL_DISPLAY_ENTRIES => jsonl_display_entries;
+    /// Journal entries reduced into listing summaries.
+    JSONL_SUMMARY_ENTRIES => jsonl_summary_entries;
+    /// Journal entries reduced into compact control state.
+    JSONL_CONTROL_ENTRIES => jsonl_control_entries;
     /// Whole cached transcripts cloned for a caller.
     JSONL_TRANSCRIPT_CLONES => jsonl_transcript_clones;
     /// Entries cloned by those transcript clones.
@@ -182,7 +188,7 @@ mod tests {
         assert!(line.starts_with("jsonl_cached_sessions=8 jsonl_cached_entries=0 "));
         assert!(line.ends_with(" plugin_mcp_events=2"));
         assert!(line.contains(" jsonl_summary_bytes=42 "));
-        assert_eq!(line.split(' ').count(), 27);
+        assert_eq!(line.split(' ').count(), 29);
         assert!(line.split(' ').all(|pair| {
             pair.split_once('=')
                 .is_some_and(|(key, value)| !key.is_empty() && value.parse::<u64>().is_ok())

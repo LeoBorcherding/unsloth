@@ -57,6 +57,68 @@ pub struct SessionProjectionSnapshot {
     pub usage: Usage,
 }
 
+/// Saved control state without prompt bodies, attachments, or transcript payloads.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SessionControlSnapshot {
+    pub prompt_commands: Vec<SessionRequestState>,
+    pub latest_plan_lifecycle: Option<SessionPlanLifecycle>,
+    pub goal: Option<mimir_types::GoalRecord>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SessionRequestState {
+    pub command_id: String,
+    pub status: super::PromptCommandStatus,
+    pub submission_key: Option<String>,
+}
+
+impl SessionControlSnapshot {
+    pub(crate) fn from_active_path(path: &[&SessionEntry]) -> Self {
+        mimir_types::metrics::JSONL_CONTROL_ENTRIES.add(path.len());
+        Self {
+            prompt_commands: request_states(path.iter().filter_map(|entry| entry.prompt_command())),
+            latest_plan_lifecycle: latest_plan_lifecycle_from_path(path),
+            goal: path
+                .iter()
+                .rev()
+                .find_map(|entry| entry.goal_change())
+                .map(|change| change.goal.clone()),
+        }
+    }
+}
+
+fn request_states<'a>(
+    commands: impl Iterator<Item = &'a SessionPromptCommand>,
+) -> Vec<SessionRequestState> {
+    let mut positions = std::collections::HashMap::new();
+    let mut states = Vec::new();
+    for command in commands {
+        let state = SessionRequestState {
+            command_id: command.command_id.clone(),
+            status: command.status,
+            submission_key: command.submission_key.clone(),
+        };
+        if let Some(&index) = positions.get(command.command_id.as_str()) {
+            states[index] = state;
+        } else {
+            positions.insert(command.command_id.as_str(), states.len());
+            states.push(state);
+        }
+    }
+    states
+}
+
+impl SessionProjectionSnapshot {
+    #[must_use]
+    pub fn control_state(&self) -> SessionControlSnapshot {
+        SessionControlSnapshot {
+            prompt_commands: request_states(self.prompt_commands.iter()),
+            latest_plan_lifecycle: self.latest_plan_lifecycle.clone(),
+            goal: self.goal.clone(),
+        }
+    }
+}
+
 /// Checkpoint data for the newest run with any terminal status.
 #[derive(Debug, Clone, PartialEq, serde::Serialize)]
 pub struct TerminalRun {
@@ -75,15 +137,44 @@ pub struct SessionDisplayEntry {
     pub item: SessionDisplayItem,
 }
 
-/// The public transcript of one immutable journal cut.
-#[derive(Debug, Clone, PartialEq)]
-pub struct SessionDisplayCut {
+/// A borrowed public transcript of one immutable journal cut.
+#[derive(Debug)]
+pub struct SessionDisplayCut<'a> {
     /// Normalized cut; `Root` for an empty journal.
     pub leaf: SessionLeafTarget,
     /// Journal entry IDs from the root to the cut, in order.
-    pub path: Vec<String>,
-    /// Public entries on that path, in path order.
-    pub entries: Vec<SessionDisplayEntry>,
+    pub path: Vec<&'a str>,
+    /// Public entry descriptors. Payloads are materialized only after selection.
+    pub entries: Vec<SessionDisplayEntryRef<'a>>,
+}
+
+/// A public entry's identity and borrowed source, without a cloned payload.
+#[derive(Debug)]
+pub struct SessionDisplayEntryRef<'a> {
+    pub entry_id: &'a str,
+    entry: &'a SessionEntry,
+    measurement: Option<&'a super::SessionCompactionMeasurement>,
+}
+
+impl SessionDisplayEntryRef<'_> {
+    #[must_use]
+    pub fn materialize(&self) -> SessionDisplayEntry {
+        let item = if let Some(compaction) = self.entry.compaction() {
+            SessionDisplayItem::Compaction(SessionCompactionDisplay {
+                trigger: compaction.trigger,
+                checkpoint_id: self.entry_id.to_string(),
+                messages: compaction.messages.to_vec(),
+                measurement: self.measurement.cloned(),
+            })
+        } else {
+            display_item_from_entry(self.entry).expect("a display descriptor has a public item")
+        };
+        mimir_types::metrics::JSONL_DISPLAY_ENTRIES.increment();
+        SessionDisplayEntry {
+            entry_id: self.entry_id.to_string(),
+            item,
+        }
+    }
 }
 
 /// Display item for rebuilding the active visible transcript.
@@ -474,29 +565,58 @@ impl SessionTranscriptCounts {
 }
 
 pub(crate) fn display_items_from_path(path: &[&SessionEntry]) -> Vec<SessionDisplayEntry> {
+    display_entries_from_path(path)
+        .iter()
+        .map(SessionDisplayEntryRef::materialize)
+        .collect()
+}
+
+pub(crate) fn display_entries_from_path<'a>(
+    path: &[&'a SessionEntry],
+) -> Vec<SessionDisplayEntryRef<'a>> {
     let measurements = path
         .iter()
         .filter_map(|entry| entry.compaction_measurement())
         .map(|measurement| (measurement.checkpoint_id.as_str(), measurement))
         .collect::<std::collections::HashMap<_, _>>();
     path.iter()
-        .filter_map(|entry| {
-            let item = if let Some(compaction) = entry.compaction() {
-                SessionDisplayItem::Compaction(SessionCompactionDisplay {
-                    trigger: compaction.trigger,
-                    checkpoint_id: entry.id().to_string(),
-                    messages: compaction.messages.to_vec(),
-                    measurement: measurements.get(entry.id()).map(|value| (*value).clone()),
-                })
-            } else {
-                display_item_from_entry(entry)?
-            };
-            Some(SessionDisplayEntry {
-                entry_id: entry.id().to_string(),
-                item,
-            })
+        .filter(|entry| has_display_item(entry))
+        .map(|entry| SessionDisplayEntryRef {
+            entry_id: entry.id(),
+            entry,
+            measurement: measurements.get(entry.id()).copied(),
         })
         .collect()
+}
+
+fn has_display_item(entry: &SessionEntry) -> bool {
+    if let Some(message) = entry.message() {
+        return match message {
+            Message::Assistant(assistant) => match &assistant.content {
+                mimir_types::MessageContent::Blocks(blocks) => blocks.iter().any(|block| {
+                    !matches!(
+                        block,
+                        mimir_types::ContentBlock::ToolCall {
+                            invocation: None,
+                            ..
+                        }
+                    )
+                }),
+                mimir_types::MessageContent::Text(_) => true,
+            },
+            _ => true,
+        };
+    }
+    entry.tool_started().is_some()
+        || entry.tool_finished().is_some()
+        || entry.plugin_snapshot().is_some()
+        || entry.compaction().is_some()
+        || entry.branch_summary().is_some()
+        || entry.plan_lifecycle().is_some()
+        || entry.prompt_command().is_some_and(|command| {
+            command.status == super::PromptCommandStatus::Started
+                && !command.subagent_completions.is_empty()
+        })
 }
 
 fn display_item_from_entry(entry: &SessionEntry) -> Option<SessionDisplayItem> {

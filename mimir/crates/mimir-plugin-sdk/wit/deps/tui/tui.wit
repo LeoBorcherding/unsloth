@@ -147,7 +147,7 @@ interface tui-input-handler {
 
 /// Native composer access scoped to the attached TUI session.
 interface composer {
-    use mimir:commands/human-commands@3.0.0.{registration};
+    use mimir:commands/human-commands@4.0.0.{registration};
     use tui-broker.{key, modifiers};
 
     record draft-token { session-id: string, revision: u64 }

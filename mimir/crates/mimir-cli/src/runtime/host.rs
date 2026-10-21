@@ -71,6 +71,7 @@ pub(crate) struct RuntimeHost {
     config_store: Arc<ConfigStore>,
     pub(crate) frontend: super::SessionFrontend,
     pub(crate) sessions: Arc<super::session_registry::LiveSessions>,
+    pub(crate) session_discovery: Arc<mimir_memory::SessionDiscovery>,
 
     pub(crate) studio_local: Result<Option<studio_local::StudioLocal>, String>,
     model_catalog: mimir_provider::catalog::ModelProviderCatalog,
@@ -912,7 +913,10 @@ impl SessionHost {
             )),
             Arc::new(ServiceAttachment::new(
                 mimir_plugin::HUMAN_COMMANDS_SERVICE,
-                crate::commands::guest_service(self.commands.clone()),
+                crate::commands::guest_service(
+                    self.commands.clone(),
+                    Arc::downgrade(&runtime.sessions),
+                ),
             )),
             Arc::new(ServiceAttachment::new(
                 mimir_plugin::TOOL_CATALOG_SERVICE,

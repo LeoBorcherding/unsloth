@@ -1,4 +1,4 @@
-package mimir:input@1.0.0;
+package mimir:input@2.0.0;
 
 /// Durable input and admission vocabulary shared by commands and sessions.
 interface types {
@@ -11,10 +11,23 @@ interface types {
         visible-text: string,
         text-range: option<text-range>,
     }
+    /// Selects native subagent context, never launches a child or grants permissions.
+    record subagent-selection {
+        name: string,
+        text-range: text-range,
+    }
+    enum reference-kind { file, directory }
+    record file-selection {
+        path: string,
+        kind: reference-kind,
+        text-range: text-range,
+    }
     record input {
         text: string,
+        references: list<file-selection>,
         images: list<image>,
         skills: list<skill-selection>,
+        subagent-mentions: list<subagent-selection>,
     }
     enum delivery { start, follow-up }
 }

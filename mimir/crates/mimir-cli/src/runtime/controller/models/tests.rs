@@ -371,6 +371,8 @@ async fn queued_image_admission(initial_vision: bool) {
         image::DynamicImage::new_rgb8(1, 1)
             .write_to(&mut png, image::ImageFormat::Png).unwrap();
         let admission = session.prompt(api::Input {
+references: Vec::new(),
+            subagent_mentions: Vec::new(),
             text: "describe this".into(),
             images: vec![api::Image { media_type: "image/png".into(), data: png.into_inner() }],
             skills: Vec::new(),

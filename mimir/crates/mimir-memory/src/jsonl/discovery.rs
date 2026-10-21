@@ -4,11 +4,19 @@ use super::{
     ContainedDir, HashMap, JsonlSessionStore, MimirError, Path, PathBuf, Result,
     SessionFileDiagnostic, SessionInfo, SessionListing, is_valid_session_id,
 };
-use serde::{Deserialize, Serialize};
-use std::ffi::OsString;
+use std::{
+    collections::VecDeque,
+    ffi::OsString,
+    time::{Duration, Instant},
+};
+use tokio::sync::Mutex;
+use uuid::Uuid;
 
 const DEFAULT_PAGE_SIZE: usize = 50;
 const MAX_PAGE_SIZE: usize = 500;
+const MAX_INVENTORIES: usize = 8;
+const MAX_METADATA_BYTES: usize = 32 * 1024 * 1024;
+const INVENTORY_LIFETIME: Duration = Duration::from_secs(300);
 
 /// Inputs for cross-working-directory session discovery.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -28,43 +36,83 @@ impl Default for SessionListRequest {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(deny_unknown_fields)]
-struct SessionCursor {
-    version: u8,
-    cwd: Option<String>,
-    updated_at: String,
-    path: String,
+/// Runtime-owned, bounded pagination inventories for one sessions root.
+///
+/// First pages always read durable metadata. Continuations reuse the immutable
+/// inventory for at most five minutes. Dropping this owner invalidates its cursors.
+/// Inventories contain listing facts only, never authority or journal bodies.
+#[derive(Debug)]
+pub struct SessionDiscovery {
+    root: PathBuf,
+    inventories: Mutex<VecDeque<SessionInventory>>,
+    metadata_budget: usize,
 }
 
-impl JsonlSessionStore {
-    /// Lists sessions from every cwd directory immediately below `sessions_root`.
+#[derive(Debug)]
+struct SessionInventory {
+    id: Uuid,
+    cwd: Option<PathBuf>,
+    created: Instant,
+    bytes: usize,
+    listing: SessionListing,
+}
+
+impl SessionDiscovery {
+    #[must_use]
+    pub fn new(root: impl Into<PathBuf>) -> Self {
+        Self {
+            root: root.into(),
+            inventories: Mutex::new(VecDeque::new()),
+            metadata_budget: MAX_METADATA_BYTES,
+        }
+    }
+
+    /// The filesystem root shared by discovery and fresh durable lookups.
+    #[must_use]
+    pub fn root(&self) -> &Path {
+        &self.root
+    }
+
+    /// Lists sessions across cwd directories with stable, inventory-bound cursors.
     ///
-    /// Malformed cwd roots and transcripts are isolated as deterministic diagnostics.
-    /// Duplicate ids are excluded because they cannot be looked up unambiguously.
+    /// Duplicate ids are excluded and malformed files retain deterministic diagnostics.
+    /// New inventories are serialized to bound concurrent scan memory.
     ///
     /// # Errors
-    ///
-    /// Returns an error for an invalid page size, mismatched or stale cursor, or failure to scan the sessions root.
-    pub async fn discover_sessions(
-        sessions_root: impl AsRef<Path>,
-        request: SessionListRequest,
-    ) -> Result<SessionListing> {
+    /// Returns an error for an invalid limit, mismatched, expired, or evicted cursor,
+    /// metadata exceeding the 32 MiB budget, or failure to scan the root.
+    pub async fn list(&self, request: SessionListRequest) -> Result<SessionListing> {
         if request.limit == 0 || request.limit > MAX_PAGE_SIZE {
             return Err(MimirError::Config(format!(
                 "Session page limit must be between 1 and {MAX_PAGE_SIZE}"
             )));
         }
-        let filter = request.cwd.as_deref().map(|cwd| cwd.display().to_string());
         let cursor = request.cursor.as_deref().map(decode_cursor).transpose()?;
-        if cursor.as_ref().is_some_and(|cursor| cursor.cwd != filter) {
-            return Err(MimirError::Config(
-                "Session cursor does not match the cwd filter".to_string(),
-            ));
+        let mut inventories = self.inventories.lock().await;
+        inventories.retain(|inventory| inventory.created.elapsed() < INVENTORY_LIFETIME);
+        if let Some((id, start)) = cursor {
+            let inventory = inventories
+                .iter()
+                .find(|inventory| inventory.id == id)
+                .ok_or_else(stale_cursor)?;
+            if inventory.cwd != request.cwd {
+                return Err(MimirError::Config(
+                    "Session cursor does not match the cwd filter".into(),
+                ));
+            }
+            if start == 0 || start >= inventory.listing.sessions.len() {
+                return Err(stale_cursor());
+            }
+            return Ok(inventory.page(start, request.limit));
         }
 
-        let mut listing =
-            scan_sessions_root(sessions_root.as_ref(), request.cwd.as_deref(), None).await?;
+        let mut listing = scan_sessions_root(
+            &self.root,
+            request.cwd.as_deref(),
+            None,
+            self.metadata_budget,
+        )
+        .await?;
         isolate_duplicate_ids(&mut listing);
         listing.sessions.sort_by(|left, right| {
             right
@@ -77,32 +125,122 @@ impl JsonlSessionStore {
                 .cmp(&right.path)
                 .then_with(|| left.message.cmp(&right.message))
         });
-
-        let start = if let Some(cursor) = cursor {
-            listing
-                .sessions
-                .iter()
-                .position(|session| cursor_matches(&cursor, session))
-                .map(|index| index.saturating_add(1))
-                .ok_or_else(|| {
-                    MimirError::Config("Session cursor is stale or invalid".to_string())
-                })?
-        } else {
-            0
+        let bytes = listing_bytes(&listing)
+            + request.cwd.as_ref().map_or(0, PathBuf::capacity)
+            + std::mem::size_of::<SessionInventory>();
+        if bytes > self.metadata_budget {
+            return Err(metadata_budget_error());
+        }
+        if listing.sessions.len() <= request.limit {
+            return Ok(listing);
+        }
+        let inventory = SessionInventory {
+            id: Uuid::new_v4(),
+            cwd: request.cwd,
+            created: Instant::now(),
+            bytes,
+            listing,
         };
-        let end = start
-            .saturating_add(request.limit)
-            .min(listing.sessions.len());
-        let has_more = end < listing.sessions.len();
-        listing.sessions = listing.sessions[start..end].to_vec();
-        listing.next_cursor = has_more
-            .then(|| listing.sessions.last())
-            .flatten()
-            .map(|session| encode_cursor(filter.clone(), session))
-            .transpose()?;
-        Ok(listing)
+        let page = inventory.page(0, request.limit);
+        while inventories.len() >= MAX_INVENTORIES
+            || inventories
+                .iter()
+                .map(|inventory| inventory.bytes)
+                .sum::<usize>()
+                + bytes
+                > self.metadata_budget
+        {
+            inventories.pop_front();
+        }
+        inventories.push_back(inventory);
+        Ok(page)
+    }
+}
+
+impl SessionInventory {
+    fn page(&self, start: usize, limit: usize) -> SessionListing {
+        let end = start.saturating_add(limit).min(self.listing.sessions.len());
+        SessionListing {
+            sessions: self.listing.sessions[start..end].to_vec(),
+            diagnostics: self.listing.diagnostics.clone(),
+            next_cursor: (end < self.listing.sessions.len())
+                .then(|| format!("m2:{}:{end}", self.id)),
+        }
+    }
+}
+
+fn stale_cursor() -> MimirError {
+    MimirError::Config("Session cursor is stale or invalid; restart listing".into())
+}
+
+fn decode_cursor(value: &str) -> Result<(Uuid, usize)> {
+    if value.len() > 80 {
+        return Err(stale_cursor());
+    }
+    let (id, offset) = value
+        .strip_prefix("m2:")
+        .and_then(|value| value.split_once(':'))
+        .ok_or_else(stale_cursor)?;
+    Ok((
+        Uuid::parse_str(id).map_err(|_| stale_cursor())?,
+        offset.parse().map_err(|_| stale_cursor())?,
+    ))
+}
+
+fn metadata_budget_error() -> MimirError {
+    MimirError::Config(
+        "Session inventory exceeds the 32 MiB metadata budget; use a cwd filter".into(),
+    )
+}
+
+fn session_bytes(session: &SessionInfo) -> usize {
+    session.id.capacity()
+        + session.title.capacity()
+        + session.model.as_ref().map_or(0, String::capacity)
+        + session.path.as_ref().map_or(0, PathBuf::capacity)
+        + session.cwd.as_ref().map_or(0, PathBuf::capacity)
+}
+
+fn diagnostic_bytes(diagnostic: &SessionFileDiagnostic) -> usize {
+    diagnostic.path.capacity() + diagnostic.message.capacity()
+}
+
+fn listing_bytes(listing: &SessionListing) -> usize {
+    listing.sessions.capacity() * std::mem::size_of::<SessionInfo>()
+        + listing.diagnostics.capacity() * std::mem::size_of::<SessionFileDiagnostic>()
+        + listing.sessions.iter().map(session_bytes).sum::<usize>()
+        + listing
+            .diagnostics
+            .iter()
+            .map(diagnostic_bytes)
+            .sum::<usize>()
+}
+
+struct ScanBudget(usize);
+
+impl ScanBudget {
+    fn charge(&mut self, bytes: usize) -> Result<()> {
+        self.0 = self
+            .0
+            .checked_sub(bytes)
+            .ok_or_else(metadata_budget_error)?;
+        Ok(())
     }
 
+    fn diagnostic(
+        &mut self,
+        listing: &mut SessionListing,
+        diagnostic: SessionFileDiagnostic,
+    ) -> Result<()> {
+        self.charge(
+            2 * std::mem::size_of::<SessionFileDiagnostic>() + diagnostic_bytes(&diagnostic),
+        )?;
+        listing.diagnostics.push(diagnostic);
+        Ok(())
+    }
+}
+
+impl JsonlSessionStore {
     /// Finds one session id across cwd roots, optionally constrained to one cwd.
     ///
     /// # Errors
@@ -113,7 +251,8 @@ impl JsonlSessionStore {
         cwd: Option<&Path>,
     ) -> Result<Option<SessionInfo>> {
         crate::validate_session_id(session_id)?;
-        let mut listing = scan_sessions_root(sessions_root.as_ref(), cwd, Some(session_id)).await?;
+        let mut listing =
+            scan_sessions_root(sessions_root.as_ref(), cwd, Some(session_id), usize::MAX).await?;
         listing.diagnostics.sort_by(|left, right| {
             left.path
                 .cmp(&right.path)
@@ -145,8 +284,10 @@ async fn scan_sessions_root(
     root_path: &Path,
     cwd_filter: Option<&Path>,
     id_filter: Option<&str>,
+    max_metadata_bytes: usize,
 ) -> Result<SessionListing> {
     let mut listing = SessionListing::default();
+    let mut budget = ScanBudget(max_metadata_bytes);
     let Some(root) = ContainedDir::open(root_path, false)? else {
         return Ok(listing);
     };
@@ -161,14 +302,25 @@ async fn scan_sessions_root(
             Ok(child) => child,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
             Err(error) => {
-                listing.diagnostics.push(SessionFileDiagnostic {
-                    path: display_root,
-                    message: format!("Malformed session cwd root: {error}"),
-                });
+                budget.diagnostic(
+                    &mut listing,
+                    SessionFileDiagnostic {
+                        path: display_root,
+                        message: format!("Malformed session cwd root: {error}"),
+                    },
+                )?;
                 continue;
             }
         };
-        scan_cwd_root(&child, &root_name, cwd_filter, id_filter, &mut listing).await;
+        scan_cwd_root(
+            &child,
+            &root_name,
+            cwd_filter,
+            id_filter,
+            &mut listing,
+            &mut budget,
+        )
+        .await?;
     }
     Ok(listing)
 }
@@ -179,15 +331,19 @@ async fn scan_cwd_root(
     cwd_filter: Option<&Path>,
     id_filter: Option<&str>,
     listing: &mut SessionListing,
-) {
+    budget: &mut ScanBudget,
+) -> Result<()> {
     let mut names = match root.entry_names("") {
         Ok(names) => names,
         Err(error) => {
-            listing.diagnostics.push(SessionFileDiagnostic {
-                path: root.display_path().to_path_buf(),
-                message: format!("Malformed session cwd root: {error}"),
-            });
-            return;
+            budget.diagnostic(
+                listing,
+                SessionFileDiagnostic {
+                    path: root.display_path().to_path_buf(),
+                    message: format!("Malformed session cwd root: {error}"),
+                },
+            )?;
+            return Ok(());
         }
     };
     names.sort();
@@ -208,15 +364,20 @@ async fn scan_cwd_root(
         let result = read_discovered_session(&store, id, root_name).await;
         match result {
             Ok(session) if cwd_filter.is_none_or(|cwd| session.cwd.as_deref() == Some(cwd)) => {
+                budget.charge(2 * std::mem::size_of::<SessionInfo>() + session_bytes(&session))?;
                 listing.sessions.push(session);
             }
             Ok(_) => {}
-            Err(error) => listing.diagnostics.push(SessionFileDiagnostic {
-                path,
-                message: error.to_string(),
-            }),
+            Err(error) => budget.diagnostic(
+                listing,
+                SessionFileDiagnostic {
+                    path,
+                    message: error.to_string(),
+                },
+            )?,
         }
     }
+    Ok(())
 }
 
 async fn read_discovered_session(
@@ -272,76 +433,6 @@ fn ambiguous_message(id: &str, sessions: &[SessionInfo]) -> String {
         .collect::<Vec<_>>()
         .join(", ");
     format!("Session id '{id}' is ambiguous across: {paths}")
-}
-
-fn cursor_matches(cursor: &SessionCursor, session: &SessionInfo) -> bool {
-    cursor.updated_at == session.updated_at.to_rfc3339()
-        && session
-            .path
-            .as_ref()
-            .is_some_and(|path| cursor.path == path.display().to_string())
-}
-
-fn encode_cursor(cwd: Option<String>, session: &SessionInfo) -> Result<String> {
-    let cursor = SessionCursor {
-        version: 1,
-        cwd,
-        updated_at: session.updated_at.to_rfc3339(),
-        path: session
-            .path
-            .as_ref()
-            .map(|path| path.display().to_string())
-            .unwrap_or_default(),
-    };
-    let bytes = serde_json::to_vec(&cursor)?;
-    Ok(format!("m1:{}", hex_encode(&bytes)))
-}
-
-fn decode_cursor(value: &str) -> Result<SessionCursor> {
-    let encoded = value
-        .strip_prefix("m1:")
-        .ok_or_else(|| MimirError::Config("Session cursor is invalid".to_string()))?;
-    let bytes = hex_decode(encoded)?;
-    let cursor: SessionCursor = serde_json::from_slice(&bytes)
-        .map_err(|_| MimirError::Config("Session cursor is invalid".to_string()))?;
-    if cursor.version != 1 {
-        return Err(MimirError::Config("Session cursor is invalid".to_string()));
-    }
-    Ok(cursor)
-}
-
-fn hex_encode(bytes: &[u8]) -> String {
-    const HEX: &[u8; 16] = b"0123456789abcdef";
-    let mut encoded = String::with_capacity(bytes.len() * 2);
-    for byte in bytes {
-        encoded.push(char::from(HEX[usize::from(byte >> 4)]));
-        encoded.push(char::from(HEX[usize::from(byte & 0x0f)]));
-    }
-    encoded
-}
-
-fn hex_decode(value: &str) -> Result<Vec<u8>> {
-    if !value.len().is_multiple_of(2) {
-        return Err(MimirError::Config("Session cursor is invalid".to_string()));
-    }
-    let (pairs, remainder) = value.as_bytes().as_chunks::<2>();
-    debug_assert!(remainder.is_empty(), "odd length rejected above");
-    pairs
-        .iter()
-        .map(|pair| {
-            let high = hex_digit(pair[0])?;
-            let low = hex_digit(pair[1])?;
-            Ok((high << 4) | low)
-        })
-        .collect()
-}
-
-fn hex_digit(value: u8) -> Result<u8> {
-    match value {
-        b'0'..=b'9' => Ok(value - b'0'),
-        b'a'..=b'f' => Ok(value - b'a' + 10),
-        _ => Err(MimirError::Config("Session cursor is invalid".to_string())),
-    }
 }
 
 #[cfg(test)]
@@ -414,15 +505,13 @@ mod tests {
         }
         std::fs::write(root.path().join("malformed-root"), b"not a directory").unwrap();
 
-        let complete = JsonlSessionStore::discover_sessions(
-            root.path(),
-            SessionListRequest {
+        let complete = SessionDiscovery::new(root.path())
+            .list(SessionListRequest {
                 limit: 10,
                 ..SessionListRequest::default()
-            },
-        )
-        .await
-        .unwrap();
+            })
+            .await
+            .unwrap();
         assert_eq!(complete.sessions.len(), 3);
         assert!(
             complete.diagnostics.iter().any(
@@ -436,25 +525,22 @@ mod tests {
                 .any(|item| item.message.contains("Malformed session cwd root"))
         );
 
-        let first = JsonlSessionStore::discover_sessions(
-            root.path(),
-            SessionListRequest {
+        let discovery = SessionDiscovery::new(root.path());
+        let first = discovery
+            .list(SessionListRequest {
                 limit: 2,
                 ..SessionListRequest::default()
-            },
-        )
-        .await
-        .unwrap();
-        let second = JsonlSessionStore::discover_sessions(
-            root.path(),
-            SessionListRequest {
+            })
+            .await
+            .unwrap();
+        let second = discovery
+            .list(SessionListRequest {
                 cursor: first.next_cursor.clone(),
                 limit: 2,
                 ..SessionListRequest::default()
-            },
-        )
-        .await
-        .unwrap();
+            })
+            .await
+            .unwrap();
         let paged = first
             .sessions
             .iter()
@@ -524,15 +610,13 @@ mod tests {
         .unwrap();
         let malformed = root.path().join("malformed-root");
         std::fs::write(&malformed, "not a directory").unwrap();
-        let listing = JsonlSessionStore::discover_sessions(
-            root.path(),
-            SessionListRequest {
+        let listing = SessionDiscovery::new(root.path())
+            .list(SessionListRequest {
                 cwd: Some(cwd_a.to_path_buf()),
                 ..Default::default()
-            },
-        )
-        .await
-        .unwrap();
+            })
+            .await
+            .unwrap();
         assert_eq!(listing.sessions.len(), 1);
         assert_eq!(listing.sessions[0].id, "selected");
         assert!(listing.diagnostics.is_empty());
@@ -551,16 +635,141 @@ mod tests {
                 .to_string()
                 .contains("ambiguous")
         );
-        let absent = JsonlSessionStore::discover_sessions(
-            root.path(),
-            SessionListRequest {
+        let absent = SessionDiscovery::new(root.path())
+            .list(SessionListRequest {
                 cwd: Some(PathBuf::from("/workspace/absent")),
                 ..Default::default()
-            },
-        )
-        .await
-        .unwrap();
+            })
+            .await
+            .unwrap();
         assert!(absent.sessions.is_empty());
         assert!(absent.diagnostics.is_empty());
+    }
+
+    async fn small_inventory() -> (tempfile::TempDir, SessionDiscovery) {
+        let root = tempfile::tempdir().unwrap();
+        let memory = store(root.path(), Path::new("/workspace/app"));
+        for id in ["a", "b", "c"] {
+            memory.checkpoint(id, &[], &[]).await.unwrap();
+        }
+        let discovery = SessionDiscovery::new(root.path());
+        (root, discovery)
+    }
+
+    fn small_page(cursor: Option<String>) -> SessionListRequest {
+        SessionListRequest {
+            cursor,
+            limit: 1,
+            ..Default::default()
+        }
+    }
+
+    #[tokio::test]
+    async fn expiry_is_absolute_and_does_not_silently_rescan() {
+        let (_root, discovery) = small_inventory().await;
+        let first = discovery.list(small_page(None)).await.unwrap();
+        let cursor = first.next_cursor.unwrap();
+        assert_eq!(
+            discovery
+                .list(small_page(Some(cursor.clone())))
+                .await
+                .unwrap()
+                .sessions
+                .len(),
+            1
+        );
+        discovery.inventories.lock().await[0].created =
+            Instant::now().checked_sub(INVENTORY_LIFETIME).unwrap();
+        assert!(
+            discovery
+                .list(small_page(Some(cursor)))
+                .await
+                .unwrap_err()
+                .to_string()
+                .contains("stale")
+        );
+        assert_eq!(
+            discovery
+                .list(small_page(None))
+                .await
+                .unwrap()
+                .sessions
+                .len(),
+            1
+        );
+    }
+
+    #[tokio::test]
+    async fn oldest_inventory_is_evicted_by_count_and_newest_cursor_survives() {
+        let (_root, discovery) = small_inventory().await;
+        let first = discovery.list(small_page(None)).await.unwrap();
+        let mut newest = None;
+        for _ in 0..8 {
+            newest = discovery.list(small_page(None)).await.unwrap().next_cursor;
+        }
+        assert!(
+            discovery
+                .list(small_page(first.next_cursor))
+                .await
+                .unwrap_err()
+                .to_string()
+                .contains("stale")
+        );
+        assert_eq!(
+            discovery
+                .list(small_page(newest))
+                .await
+                .unwrap()
+                .sessions
+                .len(),
+            1
+        );
+        assert_eq!(discovery.inventories.lock().await.len(), 8);
+    }
+
+    #[tokio::test]
+    async fn metadata_budget_evicts_old_inventories_and_rejects_oversized_scans() {
+        let (_root, mut discovery) = small_inventory().await;
+        let first = discovery.list(small_page(None)).await.unwrap();
+        let bytes = discovery.inventories.lock().await[0].bytes;
+        discovery.metadata_budget = bytes * 2;
+        discovery.list(small_page(None)).await.unwrap();
+        let newest = discovery.list(small_page(None)).await.unwrap();
+        assert!(
+            discovery
+                .list(small_page(first.next_cursor))
+                .await
+                .unwrap_err()
+                .to_string()
+                .contains("stale")
+        );
+        assert_eq!(
+            discovery
+                .list(small_page(newest.next_cursor))
+                .await
+                .unwrap()
+                .sessions
+                .len(),
+            1
+        );
+        assert!(
+            discovery
+                .inventories
+                .lock()
+                .await
+                .iter()
+                .map(|inventory| inventory.bytes)
+                .sum::<usize>()
+                <= bytes * 2
+        );
+        discovery.metadata_budget = 1;
+        assert!(
+            discovery
+                .list(small_page(None))
+                .await
+                .unwrap_err()
+                .to_string()
+                .contains("metadata budget")
+        );
     }
 }

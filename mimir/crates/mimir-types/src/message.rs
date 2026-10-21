@@ -127,6 +127,15 @@ pub enum ThinkingKind {
     #[default]
     Hidden,
     Summary,
+    /// Readable thinking emitted by the provider, excluding opaque replay artifacts.
+    Full,
+}
+
+impl ThinkingKind {
+    #[must_use]
+    pub const fn is_visible(self) -> bool {
+        matches!(self, Self::Summary | Self::Full)
+    }
 }
 
 impl Serialize for ContentBlock {

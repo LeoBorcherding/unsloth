@@ -370,7 +370,7 @@ optional_exports! {
     service: services::service_handler = "mimir:services/service-handler@2.0.0" {
         "run": (CallContext, String, agent_types::JsonValue) => (Result<(), String>,),
     },
-    human_command: commands::human_command_handler = "mimir:commands/human-command-handler@3.0.0" {
+    human_command: commands::human_command_handler = "mimir:commands/human-command-handler@4.0.0" {
         "get-handler": () => (CommandCallback,),
         "execute-command": (CommandCallback, CallContext, human_command_handler::Request) => (Result<human_command_handler::Outcome, String>,),
     },
@@ -406,8 +406,8 @@ optional_exports! {
 }
 const LIFECYCLE_EXPORT: &str = "mimir:plugin-core/lifecycle@3.0.0";
 const SESSION_OBSERVER_EXPORT: &str = "mimir:observations/session-observer@9.0.0";
-const TUI_INPUT_EXPORT: &str = "mimir:tui/tui-input-handler@8.0.0";
-const COMPLETION_EXPORT: &str = "mimir:tui/completion-handler@8.0.0";
+const TUI_INPUT_EXPORT: &str = "mimir:tui/tui-input-handler@9.0.0";
+const COMPLETION_EXPORT: &str = "mimir:tui/completion-handler@9.0.0";
 const BUS_PROVIDER_EXPORT: &str = "mimir:bus/bus-provider@1.0.0";
 
 fn has_export(pre: &GuestPre, name: &str) -> bool {

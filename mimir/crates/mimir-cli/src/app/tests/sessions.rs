@@ -249,14 +249,14 @@ async fn enter_on_session_resumes_active_branch_projection() {
     app.handle_key_events(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE))
         .await
         .unwrap();
-    assert!(app.pending_transition.is_some());
+    assert!(app.pending_session_open.is_some());
     let event = tokio::time::timeout(Duration::from_secs(1), app.events.next())
         .await
         .expect("resume event should arrive")
         .expect("event channel should stay open");
     app.handle_event(event).await.unwrap();
 
-    assert!(app.pending_transition.is_none());
+    assert!(app.pending_session_open.is_none());
     assert_eq!(app.session.config.id, "session-a");
     assert!(matches!(app.state.view.overlay, Overlay::None));
     let contents = app
@@ -856,4 +856,462 @@ async fn resuming_a_conversation_owned_by_another_process_waits_for_its_release(
             .unwrap()
             .contains("saved elsewhere")
     );
+}
+
+async fn next_switch_result(app: &mut App) -> Event {
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let event = app.events.next().await.unwrap();
+            if matches!(event, Event::App(AppEvent::TransitionFinished { .. })) {
+                return event;
+            }
+            app.handle_event(event).await.unwrap();
+        }
+    })
+    .await
+    .unwrap()
+}
+
+#[tokio::test]
+async fn escape_revokes_ready_session_switch_and_preserves_old_conversation() {
+    let mut app = App::new_with_events(EventHandler::new_for_test());
+    let original = app.session_id().to_string();
+    app.state.push_system("old conversation remains");
+    app.start_new_session();
+    let ready = next_switch_result(&mut app).await;
+    let (loaded_id, dir) = match &ready {
+        Event::App(AppEvent::TransitionFinished { result, .. }) => match result.as_ref() {
+            Ok(transition::TransitionResult::Session {
+                projection,
+                attachment,
+                ..
+            }) => {
+                let config = &attachment.controller.presentation().config;
+                (projection.session_id.clone(), config.dir.clone())
+            }
+            other => panic!("session result expected: {other:?}"),
+        },
+        _ => unreachable!(),
+    };
+    app.handle_key_events(KeyEvent::new(KeyCode::Escape, KeyModifiers::NONE))
+        .await
+        .unwrap();
+    app.handle_event(ready).await.unwrap();
+    assert_eq!(app.session_id(), original);
+    assert!(
+        app.state
+            .transcript
+            .turns
+            .iter()
+            .any(|turn| turn.text_content() == "old conversation remains")
+    );
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            if mimir_memory::SessionLease::try_acquire(&dir, &loaded_id)
+                .unwrap()
+                .is_some()
+            {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("revoked result must release its execution lease");
+}
+
+#[tokio::test]
+async fn completed_session_switch_keeps_a_newer_sessions_picker_and_query() {
+    let mut app = App::new_with_events(EventHandler::new_for_test());
+    app.start_new_session();
+    let ready = next_switch_result(&mut app).await;
+    app.open_sessions();
+    let request_id = app.pending_sessions_request;
+    let Overlay::Sessions(picker) = &mut app.state.view.overlay else {
+        panic!()
+    };
+    picker.filter.insert_str("keep query");
+    app.handle_event(ready).await.unwrap();
+    let Overlay::Sessions(picker) = &app.state.view.overlay else {
+        panic!("newer picker must survive")
+    };
+    assert_eq!(picker.filter.text(), "keep query");
+    assert_eq!(app.pending_sessions_request, request_id);
+    assert_eq!(picker.current_session_id, app.session_id());
+    app.drain_sessions_tasks().await;
+}
+
+#[tokio::test]
+async fn newest_session_pick_supersedes_an_open_without_switching_to_intermediate_result() {
+    let mut app = App::new_with_events(EventHandler::new_for_test());
+    let original = app.session_id().to_string();
+    app.start_new_session();
+    let first = next_switch_result(&mut app).await;
+    app.start_new_session();
+    app.handle_event(first).await.unwrap();
+    assert_eq!(
+        app.session_id(),
+        original,
+        "superseded result must never become active"
+    );
+    assert!(
+        app.pending_session_open.is_some(),
+        "latest selection must start when the first open settles"
+    );
+    finish_loading(&mut app).await;
+    assert_ne!(app.session_id(), original);
+}
+
+#[tokio::test]
+async fn navigation_escape_closes_newer_overlay_before_revoking_and_never_cancels_agent_work() {
+    let mut app = App::new_with_events(EventHandler::new_for_test());
+    app.start_new_session();
+    let ready = next_switch_result(&mut app).await;
+    let controller = app.controller().clone();
+    let lease = controller.acquire_prompt().unwrap();
+    app.state.begin_stream();
+    app.open_sessions();
+    app.handle_key_events(KeyEvent::new(KeyCode::Escape, KeyModifiers::NONE))
+        .await
+        .unwrap();
+    assert!(!app.state.view.overlay.is_open());
+    assert!(app.stream_cancellation_tasks.is_empty());
+    app.handle_key_events(KeyEvent::new(KeyCode::Escape, KeyModifiers::NONE))
+        .await
+        .unwrap();
+    assert!(
+        app.stream_cancellation_tasks.is_empty(),
+        "navigation Escape is not agent cancellation"
+    );
+    assert!(controller.is_busy());
+    app.handle_event(ready).await.unwrap();
+    assert!(Arc::ptr_eq(app.controller(), &controller));
+    drop(lease);
+    app.drain_session_transitions().await.unwrap();
+    app.drain_sessions_tasks().await;
+}
+
+#[tokio::test]
+async fn quit_during_open_drains_the_queued_result_and_releases_its_broker_and_lease() {
+    let mut app = App::new_with_events(EventHandler::new_for_test());
+    let original = app.session_id().to_string();
+    let mut config = app.session.config.clone();
+    config.id = mimir_memory::new_session_id();
+    let target = config.id.clone();
+    let dir = config.dir.clone();
+    app.open_session_in_background(config, false, None, "Target session".into());
+    app.drain_session_transitions().await.unwrap();
+    assert_eq!(app.session_id(), original);
+    assert!(app.pending_session_open.is_none());
+    assert!(app.session_retirements.is_empty());
+    assert!(
+        mimir_memory::SessionLease::try_acquire(&dir, &target)
+            .unwrap()
+            .is_some()
+    );
+}
+
+#[tokio::test]
+async fn revoked_ready_result_waiting_for_agent_recovery_is_explicitly_released() {
+    let mut app = App::new_with_events(EventHandler::new_for_test());
+    app.start_new_session();
+    let ready = next_switch_result(&mut app).await;
+    let loaded = match &ready {
+        Event::App(AppEvent::TransitionFinished { result, .. }) => match result.as_ref() {
+            Ok(transition::TransitionResult::Session { attachment, .. }) => {
+                attachment.controller.clone()
+            }
+            _ => panic!(),
+        },
+        _ => panic!(),
+    };
+    let original = app.controller().clone();
+    let lease = original.acquire_prompt().unwrap();
+    app.state.begin_stream();
+    let host = original.host_for_test_async().await;
+    app.handle_stream_escape();
+    app.handle_event(ready).await.unwrap();
+    assert!(
+        app.pending_session_open
+            .as_ref()
+            .unwrap()
+            .ready_result
+            .is_some()
+    );
+    assert!(app.revoke_session_navigation());
+    drop(host);
+    drop(lease);
+    finish_loading(&mut app).await;
+    app.drain_session_transitions().await.unwrap();
+    assert!(Arc::ptr_eq(app.controller(), &original));
+    assert!(
+        loaded.attach_tui().await.is_err(),
+        "unused broker is detached and controller retired"
+    );
+    let config = &loaded.presentation().config;
+    assert!(
+        mimir_memory::SessionLease::try_acquire(&config.dir, &config.id)
+            .unwrap()
+            .is_some()
+    );
+}
+
+#[tokio::test]
+async fn revoked_open_keeps_submit_and_active_session_management_usable_before_it_settles() {
+    let mut app = App::new_with_events(EventHandler::new_for_test());
+    let original = app.session_id().to_string();
+    let (release, held) = tokio::sync::oneshot::channel::<()>();
+    app.extension_tasks.insert(
+        900,
+        tokio::spawn(async move {
+            let _ = held.await;
+        }),
+    );
+    app.start_new_session();
+    let mut latest = app.session.config.clone();
+    latest.id = mimir_memory::new_session_id();
+    app.open_session_in_background(latest, false, None, "Latest target".into());
+    assert_eq!(app.session_navigation_label(), Some("Latest target"));
+    app.handle_key_events(KeyEvent::new(KeyCode::Escape, KeyModifiers::NONE))
+        .await
+        .unwrap();
+    assert!(!app.transition_pending());
+    assert!(app.session_navigation_label().is_none());
+    assert!(
+        !app.pending_session_open
+            .as_ref()
+            .unwrap()
+            .task
+            .is_finished()
+    );
+    app.submit_prompt(prompt_submission("/model")).await;
+    assert!(
+        matches!(app.state.view.overlay, Overlay::Model(_)),
+        "Submit still dispatches on the old conversation"
+    );
+    app.close_overlay();
+    app.configure_in_background(
+        crate::runtime::config::SessionConfigChange::default(),
+        "old session remains usable".into(),
+        true,
+    );
+    let configured = next_switch_result(&mut app).await;
+    app.handle_event(configured).await.unwrap();
+    assert!(app.pending_transition.is_none());
+    assert!(
+        !app.pending_session_open
+            .as_ref()
+            .unwrap()
+            .task
+            .is_finished()
+    );
+    assert_eq!(app.session_id(), original);
+    assert!(
+        app.state
+            .transcript
+            .turns
+            .iter()
+            .any(|turn| turn.text_content() == "old session remains usable")
+    );
+    release.send(()).unwrap();
+    finish_loading(&mut app).await;
+    app.drain_session_transitions().await.unwrap();
+    assert_eq!(app.session_id(), original);
+}
+
+#[tokio::test]
+async fn cleanup_failure_does_not_replace_the_active_session_or_block_another_pick() {
+    let mut app = App::new_with_events(EventHandler::new_for_test());
+    let original = app.session_id().to_string();
+    let mut config = app.session.config.clone();
+    config.id = "failed-cleanup-target".into();
+    app.session_retirements.insert(
+        config.id.clone(),
+        tokio::spawn(async { Err("retirement failed".into()) }),
+    );
+    app.open_session_in_background(config, false, None, "Target session".into());
+    finish_loading(&mut app).await;
+    assert_eq!(app.session_id(), original);
+    assert!(
+        app.state
+            .transcript
+            .turns
+            .iter()
+            .any(|turn| turn.text_content().contains("retirement failed"))
+    );
+    app.start_new_session();
+    finish_loading(&mut app).await;
+    assert_ne!(app.session_id(), original);
+    app.drain_session_transitions().await.unwrap();
+}
+
+#[tokio::test]
+async fn switching_back_waits_for_the_previous_sessions_owned_retirement() {
+    let mut app = App::new_with_events(EventHandler::new_for_test());
+    let previous = app.controller().clone();
+    let config = app.session.config.clone();
+    let host = previous.host_for_test_async().await;
+    app.start_new_session();
+    finish_loading(&mut app).await;
+    assert_ne!(app.session_id(), config.id);
+    app.open_session_in_background(config.clone(), false, None, "Previous session".into());
+    tokio::task::yield_now().await;
+    assert!(app.pending_session_open.is_some());
+    assert_ne!(app.session_id(), config.id);
+    drop(host);
+    finish_loading(&mut app).await;
+    assert_eq!(app.session_id(), config.id);
+    app.drain_session_transitions().await.unwrap();
+}
+
+#[tokio::test]
+async fn navigation_review_retirement_owns_extensions_started_after_revoke() {
+    let mut app = App::new_with_events(EventHandler::new_for_test());
+    let original = app.controller().clone();
+    app.start_new_session();
+    let ready = next_switch_result(&mut app).await;
+    let target = match &ready {
+        Event::App(AppEvent::TransitionFinished { result, .. }) => match result.as_ref() {
+            Ok(transition::TransitionResult::Session { attachment, .. }) => {
+                attachment.controller.presentation().config.clone()
+            }
+            other => panic!("prepared session expected: {other:?}"),
+        },
+        _ => unreachable!(),
+    };
+    assert!(app.revoke_session_navigation());
+    let (release, held) = tokio::sync::oneshot::channel::<()>();
+    let controller = original.clone();
+    let (finished, outcome) = tokio::sync::oneshot::channel();
+    app.extension_tasks.insert(
+        901,
+        tokio::spawn(async move {
+            let _ = held.await;
+            let active = controller.attach_tui().await.is_ok();
+            let _ = finished.send(active);
+        }),
+    );
+    app.open_session_in_background(target, false, None, "Same target".into());
+    app.handle_event(ready).await.unwrap();
+    let transferred = app.extension_tasks.is_empty();
+    let retirement_owned = app
+        .session_retirements
+        .contains_key(&original.presentation().config.id);
+    release.send(()).unwrap();
+    app.drain_extension_tasks().await;
+    app.drain_session_transitions().await.unwrap();
+    let extension_saw_active_controller = outcome.await.unwrap();
+    assert!(
+        transferred,
+        "late extension work belongs to the previous session's retirement"
+    );
+    assert!(retirement_owned);
+    assert!(
+        extension_saw_active_controller,
+        "retirement must await the extension before detaching"
+    );
+    assert!(original.attach_tui().await.is_err());
+}
+
+#[tokio::test]
+async fn navigation_review_unwanted_open_skips_preparation_and_same_id_can_be_reselected() {
+    let mut app = App::new_with_events(EventHandler::new_for_test());
+    let (release, held) = tokio::sync::oneshot::channel::<()>();
+    app.extension_tasks.insert(
+        902,
+        tokio::spawn(async move {
+            let _ = held.await;
+        }),
+    );
+    let mut target = app.session.config.clone();
+    target.id = mimir_memory::new_session_id();
+    app.open_session_in_background(target.clone(), false, None, "Target".into());
+    assert!(app.revoke_session_navigation());
+    release.send(()).unwrap();
+    let ready = next_switch_result(&mut app).await;
+    let prepared = matches!(&ready,
+        Event::App(AppEvent::TransitionFinished { result, .. })
+            if matches!(result.as_ref(), Ok(transition::TransitionResult::Session { .. }))
+    );
+    app.open_session_in_background(target.clone(), false, None, "Same target".into());
+    app.handle_event(ready).await.unwrap();
+    finish_loading(&mut app).await;
+    assert_eq!(app.session_id(), target.id);
+    app.drain_session_transitions().await.unwrap();
+    assert!(
+        !prepared,
+        "revoked controller opens must not prepare a delivery, projection, or render cache"
+    );
+}
+
+#[tokio::test]
+async fn navigation_review_fork_finishing_during_navigation_becomes_latest_intent() {
+    let mut app = App::new_with_events(EventHandler::new_for_test());
+    let selected = app
+        .memory
+        .append_entries(
+            app.session_id(),
+            mimir_memory::SessionAppendParent::Active,
+            &[mimir_memory::SessionAppendItem::Message(Message::user(
+                "fork prompt",
+            ))],
+        )
+        .await
+        .unwrap()
+        .entry_ids[0]
+        .clone();
+    app.start_new_session();
+    let earlier = next_switch_result(&mut app).await;
+    app.fork_tree_session(crate::state::TreeActionTarget {
+        selected_entry_id: selected,
+    })
+    .await
+    .unwrap();
+    let queued_fork = app.session_navigation_label() == Some("Forked session");
+    app.handle_event(earlier).await.unwrap();
+    finish_loading(&mut app).await;
+    app.drain_session_transitions().await.unwrap();
+    assert!(
+        queued_fork,
+        "a completed fork must not disappear behind the older navigation guard"
+    );
+    assert_eq!(app.state.prompt.text(), "fork prompt");
+}
+
+#[tokio::test]
+async fn navigation_review_closed_overlay_drops_its_palette_return() {
+    let mut app = App::new_with_events(EventHandler::new_for_test());
+    app.start_new_session();
+    let ready = next_switch_result(&mut app).await;
+    let snapshot = app.controller().command_snapshot().unwrap();
+    app.state.view.command_palette_return =
+        Some(Box::new(crate::commands::CommandPalette::dialog(snapshot)));
+    app.state.view.overlay =
+        Overlay::Extensions(Box::new(crate::state::ExtensionsOverlay::loading()));
+    app.handle_event(ready).await.unwrap();
+    assert!(matches!(app.state.view.overlay, Overlay::None));
+    assert!(app.state.view.command_palette_return.is_none());
+    app.drain_session_transitions().await.unwrap();
+}
+
+#[tokio::test]
+async fn navigation_review_footer_only_advertises_cancel_open_while_navigation_is_pending() {
+    let mut app = App::new_with_events(EventHandler::new_for_test());
+    app.start_new_session();
+    for (width, height) in [(80, 24), (120, 40)] {
+        let area = ratatui::layout::Rect::new(0, 0, width, height);
+        let mut buffer = ratatui::buffer::Buffer::empty(area);
+        crate::ui::render_app_for_test(&mut app, area, &mut buffer);
+        let text = buffer
+            .content
+            .iter()
+            .map(ratatui::buffer::Cell::symbol)
+            .collect::<String>();
+        assert!(text.contains("Esc: cancel open"), "{text}");
+        assert!(!text.contains("Enter: send"));
+        assert!(!text.contains("Shift+Tab: mode"));
+        assert!(!text.contains("Esc: interrupt"));
+    }
+    assert!(app.revoke_session_navigation());
+    app.drain_session_transitions().await.unwrap();
 }

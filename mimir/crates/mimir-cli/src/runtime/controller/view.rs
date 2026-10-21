@@ -1150,14 +1150,14 @@ impl SessionController {
     /// Current host-confirmed state. Reads saved requests without flushing or
     /// otherwise writing the journal.
     pub(crate) async fn view_state(&self) -> Result<api::ViewState, SessionError> {
-        let projection = self
+        let state = self
             .memory
-            .resume_session(&self.session_id)
+            .control_state(&self.session_id)
             .await
             .map_err(|error| {
                 SessionError::Failed(format!("failed to read session state: {error}"))
             })?;
-        Ok(super::plugin::view_state(self, &projection))
+        Ok(super::plugin::view_state(self, &state))
     }
 
     /// Every native child, current attempt and saved journal cut, without

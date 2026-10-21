@@ -2,6 +2,7 @@ mod forwarding;
 mod image_outcomes;
 mod images;
 mod review;
+mod subagent_mentions;
 
 use super::*;
 use crate::commands::{CommandArgument, CommandDescriptor, CommandOwner};

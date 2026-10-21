@@ -1,9 +1,9 @@
-package mimir:tools@11.0.0;
+package mimir:tools@12.0.0;
 
 /// Invoke the tools of an owned conversation through its normal execution path.
 interface tool-invocation {
     use mimir:plugin-core/plugin-runtime@3.0.0.{call-context};
-    use mimir:sessions/session-control@13.0.0.{session};
+    use mimir:sessions/session-control@14.0.0.{session};
     use mimir:json/types@1.0.0.{json-value};
     use mimir:agent/agent-types@6.0.0.{tool-result, tool-definition};
     use mimir:presentation/types@4.0.0.{tool-row-style, subagent-run-presentation};

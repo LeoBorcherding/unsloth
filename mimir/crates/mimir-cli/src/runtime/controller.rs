@@ -473,7 +473,7 @@ impl SessionController {
         .await;
         change.reset(
             &projection.active_leaf,
-            plugin::view_state(self, projection),
+            plugin::view_state(self, &projection.control_state()),
         );
         restored
     }

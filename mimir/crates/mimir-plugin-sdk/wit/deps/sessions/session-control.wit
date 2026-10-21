@@ -9,8 +9,8 @@ interface session-control {
     use mimir:agent/agent-types@6.0.0.{message, usage};
     use mimir:presentation/types@4.0.0.{subagent-run-status, subagent-run-presentation};
     use mimir:observations/session-observation@9.0.0.{observation, question-option, question, user-request, plan-section, goal-completion};
-    use mimir:input/types@1.0.0.{input, delivery};
-    use mimir:commands/human-commands@3.0.0.{descriptor};
+    use mimir:input/types@2.0.0.{input, delivery, reference-kind};
+    use mimir:commands/human-commands@4.0.0.{descriptor};
 
     /// Display is transient, not a saved assistant message. Submitted identifies
     /// already-admitted session work; losing the reply does not undo admission.
@@ -63,6 +63,17 @@ interface session-control {
     record session-page {
         sessions: list<session-info>,
         next-cursor: option<string>,
+    }
+    record project-file {
+        path: string,
+        kind: reference-kind,
+        mention: string,
+    }
+    record file-page { files: list<project-file>, truncated: bool }
+    record subagent-description {
+        name: string,
+        description: string,
+        plan-eligible: bool,
     }
     record skill-description {
         /// Effective catalog name, including a plugin qualifier when applicable.
@@ -643,7 +654,9 @@ interface session-control {
         /// retains it. Submitted/normalized/JSON-string-encoded JSON must each fit
         /// 512 KiB before commit. Inherited validation inputs and target are locked
         /// together. No runtime apply, prompt cancellation, or session recreation.
-        save: func(context: borrow<call-context>, revision: string, json: string) -> result<tuple<mcp-draft, string, mcp-inventory>, mcp-error>;
+        /// Returns only the committed draft. Read optional inventory separately;
+        /// an unavailable inventory must not obscure a successful save.
+        save: func(context: borrow<call-context>, revision: string, json: string) -> result<tuple<mcp-draft, string>, mcp-error>;
     }
 
     /// Authoritative native eligibility, not transcript or inference silence.
@@ -715,6 +728,11 @@ interface session-control {
         context-snapshot: async func(context: borrow<call-context>, selection: context-selection) -> result<context-snapshot, session-error>;
         /// Effective session skill catalog; reading it never loads skill bodies.
         skills: func() -> result<list<skill-description>, session-error>;
+        /// Native project-relative names only. At most 40 results; never reads contents.
+        files: async func(context: borrow<call-context>, query: string, max-results: u32) -> result<file-page, session-error>;
+        /// Effective launchable definitions under native profile and permission policy.
+        /// Plan eligibility is advisory here and enforced again during input admission.
+        subagents: func() -> result<list<subagent-description>, session-error>;
         /// Read-only native inventory; never waits for reconciliation or executes guests.
         inspect-extensions: async func(context: borrow<call-context>, operation-id: option<string>) -> result<extension-inspection, session-error>;
         /// Reconcile shared runtime and exactly this session at its native idle boundary.

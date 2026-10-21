@@ -1,10 +1,13 @@
 //! One metadata boundary for configured and discovered model identities.
 //! Catalog identity never rewrites the upstream model ID or selects a transport.
+#[cfg(test)]
+mod tests;
+
 use std::collections::HashMap;
 
 use mimir_provider::{
     DiscoveredModelMetadata,
-    registry::{ModelSpec, ProviderSpec},
+    registry::{ApiFormat, ModelSpec, ProviderSpec},
 };
 use serde_json::{Map, Value};
 
@@ -181,9 +184,12 @@ fn normalized_version(name: &str) -> String {
         .join("-")
 }
 
+type EndpointModels<'a> = HashMap<(String, ApiFormat), HashMap<&'a str, Option<&'a Value>>>;
+
 pub(in crate::config) struct MetadataCatalog<'a> {
     canonical: CanonicalModels<'a>,
     providers: &'a Map<String, Value>,
+    endpoints: EndpointModels<'a>,
 }
 
 impl<'a> MetadataCatalog<'a> {
@@ -191,9 +197,41 @@ impl<'a> MetadataCatalog<'a> {
         providers: &'a Map<String, Value>,
         models: &'a Map<String, Value>,
     ) -> Self {
+        let mut endpoints = EndpointModels::new();
+        for source in providers.values() {
+            let Some(url) = source
+                .get("api")
+                .and_then(Value::as_str)
+                .and_then(normalized_url)
+            else {
+                continue;
+            };
+            let Some(api) = source
+                .get("npm")
+                .and_then(Value::as_str)
+                .and_then(api_format_from_models_dev_npm)
+            else {
+                continue;
+            };
+            let Some(models) = source.get("models").and_then(Value::as_object) else {
+                continue;
+            };
+            let indexed = endpoints.entry((url, api)).or_default();
+            for (id, row) in models {
+                indexed
+                    .entry(id.as_str())
+                    .and_modify(|existing| {
+                        if existing.is_some_and(|previous| previous != row) {
+                            *existing = None;
+                        }
+                    })
+                    .or_insert(Some(row));
+            }
+        }
         Self {
             canonical: CanonicalModels::new(models),
             providers,
+            endpoints,
         }
     }
 
@@ -280,32 +318,11 @@ impl<'a> MetadataCatalog<'a> {
         wire_id: &str,
         api_format: mimir_provider::registry::ApiFormat,
     ) -> Option<&'a Value> {
-        let target = normalized_url(&provider.base_url)?;
-        let mut found = None;
-        for source in self.providers.values() {
-            if source
-                .get("api")
-                .and_then(Value::as_str)
-                .and_then(normalized_url)
-                .as_ref()
-                != Some(&target)
-                || source
-                    .get("npm")
-                    .and_then(Value::as_str)
-                    .and_then(api_format_from_models_dev_npm)
-                    != Some(api_format)
-            {
-                continue;
-            }
-            let Some(row) = source.get("models").and_then(|models| models.get(wire_id)) else {
-                continue;
-            };
-            if found.is_some_and(|previous| previous != row) {
-                return None;
-            }
-            found = Some(row);
-        }
-        found
+        self.endpoints
+            .get(&(normalized_url(&provider.base_url)?, api_format))?
+            .get(wire_id)
+            .copied()
+            .flatten()
     }
 }
 

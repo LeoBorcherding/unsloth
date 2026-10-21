@@ -521,8 +521,9 @@ fn malformed_optional_exports_reject_before_trapping_initializers_run() {
             _ => "agent",
         };
         let version = match package {
-            "commands" | "prompt" => "3.0.0",
-            "tui" => "8.0.0",
+            "commands" => "4.0.0",
+            "prompt" => "3.0.0",
+            "tui" => "9.0.0",
             "agent" => "6.0.0",
             _ => "2.0.0",
         };

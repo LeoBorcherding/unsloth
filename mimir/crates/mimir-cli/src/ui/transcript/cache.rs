@@ -43,6 +43,7 @@ pub(crate) struct TranscriptRenderCache {
     // A turn owns either its whole part range or its current inline-delimited slices.
     turns: HashMap<(usize, usize, usize), (u64, PartsRenderCache)>,
     inline_active: bool,
+    history_start: usize,
     live: PartsRenderCache,
     #[cfg(test)]
     committed_preview_render_key: Option<TranscriptRenderKey>,
@@ -349,8 +350,18 @@ impl TranscriptRenderCache {
             }),
             ..Self::default()
         };
-        for (index, turn) in state.transcript.turns.iter().enumerate() {
-            cache.history_turn_segments(
+        cache.history_start = state.transcript.turns.len();
+        cache.prepare_older_turns(state, width, 128);
+        cache
+    }
+
+    fn prepare_older_turns(&mut self, state: &crate::state::AppState, width: u16, rows: usize) {
+        let mut prepared_rows = 0;
+        while self.history_start > 0 && prepared_rows < rows {
+            self.history_start -= 1;
+            let index = self.history_start;
+            let turn = &state.transcript.turns[index];
+            let segments = self.history_turn_segments(
                 state.transcript.turn_render_version(index),
                 (index, 0, turn.parts.len()),
                 turn,
@@ -358,8 +369,53 @@ impl TranscriptRenderCache {
                 ToolOutputMode::Preview,
                 state.transcript.details(),
             );
+            prepared_rows += segments
+                .iter()
+                .map(|segment| segment.lines.len())
+                .sum::<usize>()
+                + 1;
         }
-        cache
+        self.current_layout = None;
+        self.committed = None;
+    }
+
+    pub(crate) fn prepare_history_window(&mut self, app: &mut App, width: u16, height: u16) {
+        self.sync_epoch(app, width);
+        if self.history_start == 0 || app.state.transcript_expansion() != TranscriptExpansion::None
+        {
+            return;
+        }
+        let top_requested = app.state.transcript.transcript_top_requested();
+        let previous_height = self.total_height(app, width);
+        app.state
+            .update_transcript_scroll_dimensions(previous_height, height);
+        let offset = app.state.transcript.transcript_scroll_offset();
+        if !top_requested
+            && offset >= usize::from(height)
+            && previous_height >= usize::from(height).saturating_mul(2)
+        {
+            return;
+        }
+        self.prepare_older_turns(
+            &app.state,
+            width,
+            if top_requested {
+                usize::MAX
+            } else {
+                usize::from(height).saturating_mul(3).max(128)
+            },
+        );
+        let total_height = self.total_height(app, width);
+        let added = total_height.saturating_sub(previous_height);
+        app.state
+            .update_transcript_scroll_dimensions(total_height, height);
+        app.state.view.text_selection.prepend_transcript_rows(added);
+        let mut remaining = if top_requested { 0 } else { added };
+        while remaining > 0 {
+            let rows = remaining.min(usize::from(u16::MAX)) as u16;
+            app.state.transcript.scroll_down(rows);
+            remaining -= usize::from(rows);
+        }
     }
 
     pub(super) fn viewport(
@@ -438,6 +494,12 @@ impl TranscriptRenderCache {
             return;
         };
 
+        if current.session_scope != next.session_scope {
+            self.history_start = 0;
+        }
+        self.history_start = self
+            .history_start
+            .min(app.state.transcript.turns.len().saturating_sub(1));
         if current.session_scope != next.session_scope
             || current.width != next.width
             || current.theme_revision != next.theme_revision
@@ -539,7 +601,9 @@ impl TranscriptRenderCache {
             self.note_committed_render_key(app, width, output_mode);
             let content = self.committed_turn_segments(app, width, output_mode);
             let content_present = !content.is_empty();
-            let mut segments = if normal {
+            let mut segments = if normal && self.history_start > 0 {
+                Vec::new()
+            } else if normal {
                 vec![self.startup_splash_segment(app, width)]
             } else {
                 let mut header = self.transcript_mode_header_segment(
@@ -551,7 +615,7 @@ impl TranscriptRenderCache {
                 header.push(self.blank_segment(1));
                 header
             };
-            if normal && content_present {
+            if normal && content_present && self.history_start == 0 {
                 segments.push(self.blank_segment(STARTUP_SPLASH_MESSAGE_GAP_ROWS));
             }
             segments.extend(content);
@@ -702,8 +766,16 @@ impl TranscriptRenderCache {
             .filter_map(|surface| surface.inline_anchor.map(|anchor| (anchor, surface)))
             .collect::<Vec<_>>();
         inline.sort_by_key(|(anchor, _)| *anchor);
+        let history_start = if full_session { 0 } else { self.history_start };
         let mut current_slices = std::collections::HashSet::new();
-        for (index, turn) in app.state.transcript.turns.iter().enumerate() {
+        for (index, turn) in app
+            .state
+            .transcript
+            .turns
+            .iter()
+            .enumerate()
+            .skip(history_start)
+        {
             let mut start = 0;
             for end in inline
                 .iter()
@@ -728,13 +800,15 @@ impl TranscriptRenderCache {
             );
             header.push(self.blank_segment(1));
             header
-        } else {
+        } else if history_start == 0 {
             vec![self.startup_splash_segment(app, width)]
+        } else {
+            Vec::new()
         };
         let mut assembly = TranscriptAssembly::new(initial, full_session);
         let turns = &app.state.transcript.turns;
 
-        for (turn_index, turn) in turns.iter().enumerate() {
+        for (turn_index, turn) in turns.iter().enumerate().skip(history_start) {
             let anchored = inline
                 .iter()
                 .filter(|(anchor, _)| anchor.turn == turn_index)
@@ -814,7 +888,7 @@ impl TranscriptRenderCache {
             );
         }
 
-        if !full_session && assembly.content_present {
+        if !full_session && history_start == 0 && assembly.content_present {
             assembly.insert_after_first(self.blank_segment(STARTUP_SPLASH_MESSAGE_GAP_ROWS));
         }
         assembly.finish()
@@ -828,7 +902,12 @@ impl TranscriptRenderCache {
     ) -> Vec<RenderedSegment> {
         let turns = &app.state.transcript.turns;
         let mut segments = Vec::new();
-        for (index, turn) in turns.iter().enumerate() {
+        let start = if output_mode == ToolOutputMode::Preview {
+            self.history_start
+        } else {
+            0
+        };
+        for (index, turn) in turns.iter().enumerate().skip(start) {
             #[cfg(test)]
             {
                 self.committed_segment_visits = self.committed_segment_visits.saturating_add(1);
@@ -1435,6 +1514,202 @@ mod restore_tests {
     }
 
     use super::*;
+
+    #[tokio::test]
+    async fn restored_history_prepares_a_bounded_exact_tail() {
+        let mut app = App::new();
+        for index in 0..1_000 {
+            app.state.push_system(format!("saved row {index}"));
+        }
+        let mut cache = TranscriptRenderCache::for_history(app.session_id(), &app.state, 80);
+        assert!(
+            cache.turns.len() < 100,
+            "restoring a viewport must not render every turn"
+        );
+        let mut eager = TranscriptRenderCache::default();
+        let expected_height = eager.total_height(&app, 80);
+        let actual_height = cache.total_height(&app, 80);
+        assert_eq!(
+            cache
+                .viewport(&app, 80, actual_height.saturating_sub(24), 24)
+                .visible_lines,
+            eager
+                .viewport(&app, 80, expected_height.saturating_sub(24), 24)
+                .visible_lines,
+        );
+    }
+
+    #[tokio::test]
+    async fn restored_history_prepends_older_rows_without_moving_the_visible_anchor() {
+        let mut app = App::new();
+        for index in 0..500 {
+            app.state.push_system(format!("saved row {index}"));
+        }
+        let mut cache = TranscriptRenderCache::for_history(app.session_id(), &app.state, 80);
+        let height = cache.total_height(&app, 80);
+        app.state.update_transcript_scroll_dimensions(height, 24);
+        app.state.transcript.scroll_up(u16::MAX);
+        let before = cache.viewport(&app, 80, 0, 24).visible_lines;
+        let previous_start = cache.history_start;
+        cache.prepare_history_window(&mut app, 80, 24);
+        assert!(cache.history_start < previous_start);
+        assert!(
+            cache.history_start > 0,
+            "one scroll must not prepare all older history"
+        );
+        assert_eq!(
+            cache
+                .viewport(
+                    &app,
+                    80,
+                    app.state.transcript.transcript_scroll_offset(),
+                    24
+                )
+                .visible_lines,
+            before
+        );
+        while cache.history_start > 0 {
+            app.state.transcript.scroll_to_top();
+            cache.prepare_history_window(&mut app, 80, 24);
+        }
+        let mut eager = TranscriptRenderCache::default();
+        let total = eager.total_height(&app, 80);
+        assert_eq!(cache.total_height(&app, 80), total);
+        for offset in (0..total).step_by(24) {
+            assert_eq!(
+                cache.viewport(&app, 80, offset, 24).visible_lines,
+                eager.viewport(&app, 80, offset, 24).visible_lines
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn restored_history_resize_and_full_expansion_keep_exact_tail_and_all_turns() {
+        let mut app = App::new();
+        for index in 0..200 {
+            app.state.push_system(format!(
+                "saved row {index} with **markdown** and content that wraps on narrow terminals"
+            ));
+        }
+        let mut cache = TranscriptRenderCache::for_history(app.session_id(), &app.state, 80);
+        for width in [20, 100, 80] {
+            let mut eager = TranscriptRenderCache::default();
+            let expected = eager.total_height(&app, width);
+            let actual = cache.total_height(&app, width);
+            assert_eq!(
+                cache.viewport(&app, width, actual - 24, 24).visible_lines,
+                eager.viewport(&app, width, expected - 24, 24).visible_lines
+            );
+        }
+        app.state.transcript.open_latest_assistant();
+        assert!(app.state.transcript.show_full_session());
+        let mut eager = TranscriptRenderCache::default();
+        assert_eq!(cache.total_height(&app, 80), eager.total_height(&app, 80));
+        assert_eq!(
+            cache.viewport(&app, 80, 0, 24).visible_lines,
+            eager.viewport(&app, 80, 0, 24).visible_lines
+        );
+        app.state.close_transcript_expansion();
+        app.state.push_system("new final history row");
+        let actual = cache.total_height(&app, 80);
+        let expected = eager.total_height(&app, 80);
+        assert_eq!(
+            cache.viewport(&app, 80, actual - 24, 24).visible_lines,
+            eager.viewport(&app, 80, expected - 24, 24).visible_lines
+        );
+    }
+
+    #[tokio::test]
+    async fn restored_history_home_and_theme_changes_keep_all_rows_reachable() {
+        let mut app = App::new();
+        for index in 0..300 {
+            app.state.push_system(format!("history {index}"));
+        }
+        let mut cache = TranscriptRenderCache::for_history(app.session_id(), &app.state, 80);
+        let previous_theme = theme::active_theme_name();
+        theme::set_active_theme("catppuccin-mocha").unwrap();
+        let mut eager = TranscriptRenderCache::default();
+        let expected = eager.total_height(&app, 80);
+        let actual = cache.total_height(&app, 80);
+        assert_eq!(
+            cache.viewport(&app, 80, actual - 24, 24).visible_lines,
+            eager.viewport(&app, 80, expected - 24, 24).visible_lines
+        );
+        assert!(cache.history_start > 0);
+        app.state.transcript.scroll_to_top();
+        cache.prepare_history_window(&mut app, 80, 24);
+        assert_eq!(cache.history_start, 0);
+        assert_eq!(app.state.transcript.transcript_scroll_offset(), 0);
+        assert_eq!(
+            cache.viewport(&app, 80, 0, 24).visible_lines,
+            eager.viewport(&app, 80, 0, 24).visible_lines
+        );
+        theme::set_active_theme(&previous_theme).unwrap();
+    }
+
+    #[tokio::test]
+    async fn restored_tail_with_inline_surface_matches_full_history_without_rendering_older_turns()
+    {
+        let mut app = App::new();
+        for index in 0..300 {
+            app.state.push_system(format!("history {index}"));
+        }
+        app.tui_broker()
+            .commit(
+                mimir_plugin::TuiOwner::guest("test.tail", "activation"),
+                vec![mimir_plugin::SurfaceContribution {
+                    stable_id: "tail-inline".into(),
+                    author_order: 0,
+                    kind: mimir_plugin::SurfaceKind::Inline {
+                        title: "Tail inline".into(),
+                        fallback: "inline marker".into(),
+                        saveable: false,
+                    },
+                    scenes: Some(mimir_plugin::ResponsiveScenes {
+                        wide: mimir_plugin::SceneSnapshot {
+                            header: Vec::new(),
+                            footer: Vec::new(),
+                            callbacks: Vec::new(),
+                            bounds: mimir_plugin::SceneBounds {
+                                min_width: 1,
+                                preferred_width: 40,
+                                min_height: 1,
+                                max_height: 1,
+                            },
+                            blocks: vec![mimir_plugin::SceneBlock::Line(mimir_plugin::SceneLine {
+                                spans: vec![mimir_plugin::SceneSpan::plain("inline marker")],
+                                callback: None,
+                            })],
+                        },
+                        narrow: None,
+                        tiny: None,
+                    }),
+                }],
+                Arc::new(std::sync::atomic::AtomicBool::new(true)),
+            )
+            .unwrap();
+        app.tui_broker().prepare(
+            80,
+            24,
+            0,
+            mimir_plugin::HostFrame {
+                transcript_turns: app.state.transcript.turns.len(),
+                ..Default::default()
+            },
+        );
+        app.state.push_system("last after inline");
+        let mut cache = TranscriptRenderCache::for_history(app.session_id(), &app.state, 80);
+        let mut eager = TranscriptRenderCache::default();
+        let expected = eager.total_height(&app, 80);
+        let actual = cache.total_height(&app, 80);
+        let viewport = cache.viewport(&app, 80, actual - 24, 24);
+        assert_eq!(
+            viewport.visible_lines,
+            eager.viewport(&app, 80, expected - 24, 24).visible_lines
+        );
+        assert_eq!(viewport.inline_placements(Rect::new(0, 0, 80, 24)).len(), 1);
+        assert!(cache.turns.len() < 100);
+    }
 
     #[tokio::test]
     async fn prepared_history_reuses_segments_and_invalidates_on_resize() {

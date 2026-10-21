@@ -315,7 +315,7 @@ impl FrontendProcess {
     }
 
     pub fn prompt(&mut self, id: u64, handle: &str, text: &str, delivery: &str) -> String {
-        self.call(id, "prompt", json!({"handle":handle,"input":{"text":text,"images":[],"skills":[]},"delivery":delivery}))
+        self.call(id, "prompt", json!({"handle":handle,"input":{"text":text,"images":[],"skills":[],"subagent_mentions":[]},"delivery":delivery}))
             .as_str().expect("accepted host request ID").to_string()
     }
 

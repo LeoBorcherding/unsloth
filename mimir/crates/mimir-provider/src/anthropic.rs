@@ -488,7 +488,7 @@ fn parse_sse_event(raw: &str, usage_state: &mut AnthropicUsageState) -> Option<S
                 "thinking_delta" => Some(StreamEvent::ThinkingDelta {
                     index,
                     thinking: delta["thinking"].as_str().unwrap_or("").to_string(),
-                    kind: ThinkingKind::Hidden,
+                    kind: ThinkingKind::Full,
                 }),
                 "signature_delta" => Some(StreamEvent::ThinkingSignatureDelta {
                     index,

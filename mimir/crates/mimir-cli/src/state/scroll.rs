@@ -5,6 +5,7 @@ pub(crate) struct TranscriptScroll {
     viewport_height: usize,
     sticky_bottom: bool,
     pending_bottom: bool,
+    top_requested: bool,
 }
 
 impl TranscriptScroll {
@@ -15,6 +16,7 @@ impl TranscriptScroll {
             viewport_height: 0,
             sticky_bottom: true,
             pending_bottom: true,
+            top_requested: false,
         }
     }
 
@@ -35,7 +37,12 @@ impl TranscriptScroll {
         self.sticky_bottom
     }
 
+    pub const fn top_requested(self) -> bool {
+        self.top_requested
+    }
+
     pub fn update_dimensions(&mut self, content_height: usize, viewport_height: u16) {
+        self.top_requested = false;
         self.content_height = content_height;
         self.viewport_height = usize::from(viewport_height);
         if self.sticky_bottom || self.pending_bottom {
@@ -73,12 +80,14 @@ impl TranscriptScroll {
     }
 
     pub const fn scroll_to_top(&mut self) {
+        self.top_requested = true;
         self.sticky_bottom = false;
         self.pending_bottom = false;
         self.offset = 0;
     }
 
     pub const fn scroll_to_bottom(&mut self) {
+        self.top_requested = false;
         self.sticky_bottom = true;
         self.pending_bottom = true;
     }

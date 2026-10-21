@@ -226,6 +226,85 @@ impl Component for CleanupBarrier {
     }
 }
 
+#[tokio::test]
+async fn explicit_release_waits_for_cleanup_despite_borrowed_access() {
+    let fixture = Fixture::new().await;
+    let entered = Arc::new(tokio::sync::Notify::new());
+    let release = CancellationToken::new();
+    fixture
+        .live
+        .composition
+        .mount(Arc::new(CleanupBarrier {
+            entered: entered.clone(),
+            release: release.clone(),
+        }))
+        .await
+        .unwrap();
+    let borrowed = fixture.session.clone();
+    let mut close = Box::pin(fixture.session.clone().release());
+    assert!(
+        futures::poll!(close.as_mut()).is_pending(),
+        "owning close must await native cleanup even with borrowed access"
+    );
+    tokio::time::timeout(std::time::Duration::from_secs(5), entered.notified())
+        .await
+        .unwrap();
+    assert!(fixture.live.lease.lock().unwrap().is_some());
+    assert!(matches!(borrowed.state().await, Err(SessionError::Closed)));
+    let mut repeated = Box::pin(borrowed.clone().release());
+    assert!(futures::poll!(repeated.as_mut()).is_pending());
+    release.cancel();
+    let (first, second) = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        futures::join!(close, repeated)
+    })
+    .await
+    .unwrap();
+    first.unwrap();
+    second.unwrap();
+    assert!(fixture.live.lease.lock().unwrap().is_none());
+    assert!(fixture.live.host.lock().await.is_none());
+    assert!(fixture.runtime.sessions.current(&fixture.id).is_err());
+    borrowed.release().await.unwrap();
+    fixture.runtime.shutdown().await.unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn explicit_failed_release_retains_error_for_queued_and_later_calls() {
+    let fixture = Fixture::new().await;
+    let entered = Arc::new(tokio::sync::Notify::new());
+    let release = CancellationToken::new();
+    fixture
+        .live
+        .composition
+        .mount(Arc::new(CleanupBarrier {
+            entered: entered.clone(),
+            release: release.clone(),
+        }))
+        .await
+        .unwrap();
+    let session = fixture.session.clone();
+    let close = tokio::spawn(async move { session.release().await });
+    entered.notified().await;
+    assert!(fixture.live.lease.lock().unwrap().is_some());
+    let mut repeated = Box::pin(fixture.session.clone().release());
+    assert!(futures::poll!(repeated.as_mut()).is_pending());
+    tokio::time::advance(std::time::Duration::from_secs(31)).await;
+    let error = close.await.unwrap().unwrap_err();
+    assert!(fixture.live.lease.lock().unwrap().is_some());
+    assert_eq!(repeated.await, Err(error.clone()));
+    assert!(fixture.live.lease.lock().unwrap().is_some());
+    assert!(fixture.live.host.lock().await.is_some());
+    assert!(fixture.runtime.sessions.reserve(&fixture.id).is_err());
+    assert_eq!(fixture.session.clone().release().await, Err(error.clone()));
+    release.cancel();
+    assert_eq!(fixture.session.clone().release().await, Err(error.clone()));
+    assert!(fixture.live.lease.lock().unwrap().is_some());
+    fixture.runtime.shutdown().await.unwrap();
+    assert!(fixture.live.lease.lock().unwrap().is_none());
+    assert!(fixture.live.host.lock().await.is_none());
+    assert_eq!(fixture.session.clone().release().await, Err(error));
+}
+
 #[tokio::test(start_paused = true)]
 async fn genuine_native_cleanup_timeout_retains_owner_and_lease_then_retries_same_retirement() {
     let fixture = Fixture::new().await;

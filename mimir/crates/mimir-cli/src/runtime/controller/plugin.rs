@@ -9,6 +9,10 @@ mod answer_tests;
 #[cfg(test)]
 mod catalog_tests;
 #[cfg(test)]
+mod discovery_tests;
+#[cfg(test)]
+mod reopen_tests;
+#[cfg(test)]
 mod retirement_tests;
 
 mod children;
@@ -96,14 +100,14 @@ pub(crate) enum SessionAccess {
 
 pub(crate) struct OwnedAccess {
     owner: std::sync::Mutex<Option<Arc<SessionAttachment>>>,
-    closing: tokio::sync::Mutex<()>,
+    closing: tokio::sync::Mutex<Option<Result<(), String>>>,
 }
 
 impl SessionAccess {
     fn owned(owner: Arc<SessionAttachment>) -> Self {
         Self::Owned(OwnedAccess {
             owner: std::sync::Mutex::new(Some(owner)),
-            closing: tokio::sync::Mutex::new(()),
+            closing: tokio::sync::Mutex::new(None),
         })
     }
     /// Only a retired or retiring session fails here, so every failure is `Closed`.
@@ -151,6 +155,25 @@ impl SessionAccess {
 
 #[async_trait]
 impl PluginSession for SessionAccess {
+    async fn files(
+        &self,
+        query: String,
+        max_results: u32,
+        cancel: tokio_util::sync::CancellationToken,
+    ) -> Result<api::FilePage, SessionError> {
+        let controller = self.controller()?;
+        let root = controller.cwd.clone();
+        let cancelled = cancel.clone();
+        let result = tokio::task::spawn_blocking(move || {
+            crate::file_reference::project::search(&root, &query, max_results, &cancelled)
+        })
+        .await
+        .map_err(|_| SessionError::Failed("project file search failed".into()))?;
+        if cancel.is_cancelled() {
+            return Err(SessionError::Cancelled);
+        }
+        result.map_err(SessionError::Invalid)
+    }
     async fn models(&self) -> Result<Vec<api::ProviderChoice>, SessionError> {
         self.controller()?.models().await
     }
@@ -507,16 +530,24 @@ impl PluginSession for SessionAccess {
             })
     }
     async fn release(self: Arc<Self>) -> Result<(), String> {
-        if let Some(Self::Owned(owner)) = Arc::into_inner(self) {
-            let attachment = owner
-                .owner
-                .into_inner()
-                .expect("session owner mutex poisoned");
-            if let Some(attachment) = attachment {
-                SessionAttachment::release_plugin(attachment).await?;
-            }
+        let Self::Owned(owner) = self.as_ref() else {
+            return Ok(());
+        };
+        let mut completed = owner.closing.lock().await;
+        if let Some(result) = completed.as_ref() {
+            return result.clone();
         }
-        Ok(())
+        let attachment = owner
+            .owner
+            .lock()
+            .expect("session owner mutex poisoned")
+            .take();
+        let result = match attachment {
+            Some(attachment) => SessionAttachment::release_plugin(attachment).await,
+            None => Ok(()),
+        };
+        *completed = Some(result.clone());
+        result
     }
 
     fn open_view(
@@ -582,6 +613,20 @@ impl PluginSession for SessionAccess {
         Ok(skill_descriptions(
             &self.controller()?.presentation().prompt_context,
         ))
+    }
+
+    fn subagents(&self) -> Result<Vec<api::SubagentDescription>, SessionError> {
+        Ok(self
+            .controller()?
+            .subagents()
+            .types()
+            .into_iter()
+            .map(|definition| api::SubagentDescription {
+                name: definition.name,
+                description: definition.description,
+                plan_eligible: definition.plan_eligible,
+            })
+            .collect())
     }
 
     async fn plan(&self) -> Result<Option<api::PlanArtifact>, SessionError> {
@@ -663,7 +708,14 @@ impl PluginSession for SessionAccess {
                         "selected model does not accept image input".into(),
                     ));
                 }
-                super::plugin_input(input).map_err(SessionError::Invalid)
+                let catalog = self.subagents()?;
+                super::plugin_input(
+                    input,
+                    &catalog,
+                    controller.configuration().selected.mode,
+                    Some(&controller.cwd),
+                )
+                .map_err(SessionError::Invalid)
             })
             .await
     }
@@ -813,10 +865,10 @@ fn validate_submission_key(key: &str) -> Result<(), SessionError> {
     }
 }
 
-/// Host-confirmed state from one saved projection plus live admission state.
+/// Host-confirmed control metadata plus live admission state.
 pub(super) fn view_state(
     controller: &super::SessionController,
-    projection: &mimir_memory::SessionProjectionSnapshot,
+    projection: &mimir_memory::SessionControlSnapshot,
 ) -> api::ViewState {
     let lifecycle = controller
         .lifecycle
@@ -1105,23 +1157,25 @@ impl SessionControl for RuntimeHost {
         cwd: Option<String>,
         cursor: Option<String>,
     ) -> Result<api::SessionPage, SessionError> {
+        let first_page = cursor.is_none();
         // The folder rule keeps listings for removed workspaces.
         let cwd = match cwd {
             Some(cwd) => Some(session_cwd(cwd.into()).await?),
             None => None,
         };
-        let listing = JsonlSessionStore::discover_sessions(
-            mimir_memory::sessions_root(),
-            mimir_memory::SessionListRequest {
+        let listing = self
+            .session_discovery
+            .list(mimir_memory::SessionListRequest {
                 cwd,
                 cursor,
                 ..Default::default()
-            },
-        )
-        .await
-        .map_err(|error| SessionError::Failed(error.to_string()))?;
-        for diagnostic in listing.diagnostics {
-            tracing::warn!(path = %diagnostic.path.display(), message = %diagnostic.message, "session discovery");
+            })
+            .await
+            .map_err(|error| SessionError::Failed(error.to_string()))?;
+        if first_page {
+            for diagnostic in listing.diagnostics {
+                tracing::warn!(path = %diagnostic.path.display(), message = %diagnostic.message, "session discovery");
+            }
         }
         Ok(api::SessionPage {
             sessions: listing
@@ -1157,12 +1211,30 @@ impl SessionControl for RuntimeHost {
         project_trust: Option<bool>,
     ) -> Result<Arc<dyn PluginSession>, SessionError> {
         if let Some(attachment) = self.sessions.get(&id) {
-            let cwd = attachment.controller.cwd.clone();
-            return self
-                .plugin_session(Some(id), cwd, SessionConfigChange::default(), project_trust)
-                .await;
+            let cwd = &attachment.controller.cwd;
+            if session_directory(cwd.clone()).await? != *cwd {
+                return Err(SessionError::Invalid(
+                    "saved session working directory resolves to a different folder".into(),
+                ));
+            }
+            let (settings, _) = self.config_store().load_global_settings();
+            let (trusted, warnings) = crate::trust::resolve_project_trust(
+                cwd,
+                &crate::trust::ProjectTrustStore::new(self.config_store().agent_dir()),
+                settings.default_project_trust,
+                project_trust,
+                crate::trust::ProjectTrustInteraction::Headless,
+            );
+            for warning in warnings {
+                tracing::warn!(%warning, "plugin session trust");
+            }
+            attachment
+                .controller
+                .check_project_trust(trusted)
+                .map_err(SessionError::Invalid)?;
+            return Ok(Arc::new(SessionAccess::owned(attachment)));
         }
-        let info = JsonlSessionStore::discover_session(mimir_memory::sessions_root(), &id, None)
+        let info = JsonlSessionStore::discover_session(self.session_discovery.root(), &id, None)
             .await
             .map_err(|error| SessionError::Failed(error.to_string()))?
             .ok_or_else(|| SessionError::NotFound("saved session does not exist".into()))?;
@@ -1198,6 +1270,10 @@ impl RuntimeHost {
             project_trust,
             crate::trust::ProjectTrustInteraction::Headless,
         );
+        config.dir = self
+            .session_discovery
+            .root()
+            .join(mimir_memory::sanitize_session_cwd(&config.cwd));
         config.model_catalog.0 = self.model_catalog().clone();
         self.refresh_studio_catalog(&mut config)
             .await

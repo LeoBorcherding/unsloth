@@ -41,6 +41,9 @@ impl RuntimeHost {
             .map(Arc::new)
             .map_err(Arc::<str>::from);
         Self {
+            session_discovery: Arc::new(mimir_memory::SessionDiscovery::new(
+                mimir_memory::sessions_root(),
+            )),
             config_store: Arc::new(config_store),
             frontend,
             sessions: Arc::new(crate::runtime::session_registry::LiveSessions::default()),
@@ -162,7 +165,10 @@ impl RuntimeHost {
             .context
             .mount(Arc::new(super::attachments::ServiceAttachment::new(
                 mimir_plugin::HUMAN_COMMANDS_SERVICE,
-                crate::commands::guest_service(self.commands.clone()),
+                crate::commands::guest_service(
+                    self.commands.clone(),
+                    Arc::downgrade(&self.sessions),
+                ),
             )))
             .await?;
         plugins

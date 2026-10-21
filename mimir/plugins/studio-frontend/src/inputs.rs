@@ -7,7 +7,8 @@ use serde_json::{Value, json};
 use std::io::Cursor;
 
 pub const MAX_IMAGES: usize = 4;
-pub const MAX_IMAGE_BYTES: usize = 512 * 1024;
+pub const MAX_IMAGE_BYTES: usize = 10 * 1024 * 1024;
+pub const MAX_TOTAL_IMAGE_BYTES: usize = 20 * 1024 * 1024;
 const MAX_MENTIONS: usize = 64;
 const MAX_IMAGE_DIMENSION: u32 = 4096;
 
@@ -16,6 +17,30 @@ const MAX_IMAGE_DIMENSION: u32 = 4096;
 pub struct SkillMention {
     pub name: String,
     pub path: Option<String>,
+    pub start: u64,
+    pub end: u64,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SubagentMention {
+    pub name: String,
+    pub start: u64,
+    pub end: u64,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FileKind {
+    File,
+    Directory,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FileMention {
+    pub path: String,
+    pub kind: FileKind,
     pub start: u64,
     pub end: u64,
 }
@@ -37,6 +62,14 @@ fn skill_error() -> Error {
     }
 }
 
+fn subagent_error() -> Error {
+    Error {
+        code: "invalid_subagent",
+        message: "Subagent mentions must use native names and nonoverlapping UTF-8 byte ranges matching the visible @name.".into(),
+        overlap: None,
+    }
+}
+
 fn image_error() -> Error {
     Error {
         code: "invalid_image",
@@ -48,7 +81,7 @@ fn image_error() -> Error {
 fn image_limit() -> Error {
     Error {
         code: "image_limit",
-        message: "Attach at most four images totaling at most 512 KiB of decoded image data. The entire request must also fit the 1 MiB frame limit.".into(),
+        message: "Attach at most four images, at most 10 MiB each and 20 MiB total decoded image data. The entire request must also fit the 32 MiB frame limit.".into(),
         overlap: None,
     }
 }
@@ -64,10 +97,21 @@ pub fn skills(descriptions: Vec<api::SkillDescription>) -> Value {
 pub fn native_input(
     text: String,
     mentions: Vec<SkillMention>,
+    subagent_mentions: Vec<SubagentMention>,
     images: Vec<Image>,
+    file_mentions: Vec<FileMention>,
 ) -> Result<input::Input, Error> {
-    if mentions.len() > MAX_MENTIONS {
-        return Err(skill_error());
+    if mentions
+        .len()
+        .saturating_add(subagent_mentions.len())
+        .saturating_add(file_mentions.len())
+        > MAX_MENTIONS
+    {
+        return Err(Error {
+            code: "mention_limit",
+            message: "Select at most 64 skill and subagent mentions in total.".into(),
+            overlap: None,
+        });
     }
     let mut ranges = Vec::with_capacity(mentions.len());
     let mut skills = Vec::with_capacity(mentions.len());
@@ -104,10 +148,66 @@ pub fn native_input(
     if ranges.windows(2).any(|pair| pair[0].end > pair[1].start) {
         return Err(skill_error());
     }
+    let mut subagents = Vec::with_capacity(subagent_mentions.len());
+    for mention in subagent_mentions {
+        if mention.name.is_empty()
+            || mention.name.len() > 1024
+            || mention.name.contains(char::is_whitespace)
+            || mention.name.contains('\0')
+        {
+            return Err(subagent_error());
+        }
+        let start = usize::try_from(mention.start).map_err(|_| subagent_error())?;
+        let end = usize::try_from(mention.end).map_err(|_| subagent_error())?;
+        if start >= end || text.get(start..end) != Some(format!("@{}", mention.name).as_str()) {
+            return Err(subagent_error());
+        }
+        ranges.push(start..end);
+        subagents.push(input::SubagentSelection {
+            name: mention.name,
+            text_range: input::TextRange {
+                start: mention.start,
+                end: mention.end,
+            },
+        });
+    }
+    ranges.sort_unstable_by_key(|range| range.start);
+    if ranges.windows(2).any(|pair| pair[0].end > pair[1].start) {
+        return Err(subagent_error());
+    }
+    let mut references = Vec::with_capacity(file_mentions.len());
+    for mention in file_mentions {
+        let start = usize::try_from(mention.start).map_err(|_| Error::invalid())?;
+        let end = usize::try_from(mention.end).map_err(|_| Error::invalid())?;
+        if mention.path.is_empty()
+            || mention.path.len() > MAX_PATH
+            || mention.path.contains('\0')
+            || start >= end
+            || text.get(start..end).is_none()
+        {
+            return Err(Error::invalid());
+        }
+        ranges.push(start..end);
+        references.push(input::FileSelection {
+            path: mention.path,
+            kind: match mention.kind {
+                FileKind::File => input::ReferenceKind::File,
+                FileKind::Directory => input::ReferenceKind::Directory,
+            },
+            text_range: input::TextRange {
+                start: mention.start,
+                end: mention.end,
+            },
+        });
+    }
+    ranges.sort_unstable_by_key(|range| range.start);
+    if ranges.windows(2).any(|pair| pair[0].end > pair[1].start) {
+        return Err(Error::invalid());
+    }
     if images.len() > MAX_IMAGES {
         return Err(image_limit());
     }
-    let mut bytes_left = MAX_IMAGE_BYTES;
+    let mut bytes_left = MAX_TOTAL_IMAGE_BYTES;
     let mut native_images = Vec::with_capacity(images.len());
     for image in images {
         if image
@@ -124,11 +224,12 @@ pub fn native_input(
             "image/webp" => image::ImageFormat::WebP,
             _ => return Err(image_error()),
         };
-        if image.data.len() > MAX_IMAGE_BYTES.div_ceil(3) * 4 {
+        let limit = bytes_left.min(MAX_IMAGE_BYTES);
+        if image.data.len() > limit.div_ceil(3) * 4 {
             return Err(image_limit());
         }
         let bytes = STANDARD.decode(&image.data).map_err(|_| image_error())?;
-        if bytes.len() > bytes_left {
+        if bytes.len() > limit {
             return Err(image_limit());
         }
         bytes_left -= bytes.len();
@@ -151,8 +252,10 @@ pub fn native_input(
     }
     Ok(input::Input {
         text,
+        references,
         images: native_images,
         skills,
+        subagent_mentions: subagents,
     })
 }
 

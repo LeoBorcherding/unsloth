@@ -27,6 +27,146 @@ fn mention(name: &str, path: Option<&str>, start: u64, end: u64) -> SkillMention
 }
 
 #[test]
+fn selected_subagents_are_a_supported_prompt_contract() {
+    let request: Request = serde_json::from_value(json!({
+        "id": 1, "method": "prompt", "params": {
+            "conversation_id": "conversation", "submission_key": "key", "text": "é @explore",
+            "subagent_mentions": [{"name": "explore", "start": 3, "end": 11}]
+        }
+    }))
+    .unwrap();
+    let (_, Command::Prompt { input, .. }) = request.command().unwrap() else {
+        panic!("expected prompt")
+    };
+    assert_eq!(input.subagent_mentions.len(), 1);
+    assert_eq!(input.subagent_mentions[0].name, "explore");
+    assert_eq!(input.subagent_mentions[0].text_range.start, 3);
+    assert_eq!(input.subagent_mentions[0].text_range.end, 11);
+    let request: Request = serde_json::from_value(json!({
+        "id": 2, "method": "subagents", "params": {"conversation_id": "conversation"}
+    }))
+    .unwrap();
+    assert!(matches!(request.command().unwrap().1, Command::Subagents(id) if id == "conversation"));
+}
+
+#[test]
+fn subagent_mentions_reject_authority_claims_bad_ranges_and_overlap() {
+    let wire = json!({"id":1,"method":"prompt","params":{
+        "conversation_id":"conversation","submission_key":"key","text":"é @explore",
+        "subagent_mentions":[{"name":"explore","start":3,"end":11}]
+    }});
+    for field in ["description", "plan_eligible", "tools", "profile"] {
+        let mut invalid = wire.clone();
+        invalid["params"]["subagent_mentions"][0][field] = json!("untrusted");
+        let request: Request = serde_json::from_value(invalid).unwrap();
+        assert_eq!(request.command().unwrap_err().1.code, "invalid");
+    }
+    for (start, end) in [(1, 11), (2, 10), (3, 10), (3, 12), (11, 3)] {
+        let mut invalid = wire.clone();
+        invalid["params"]["subagent_mentions"][0]["start"] = json!(start);
+        invalid["params"]["subagent_mentions"][0]["end"] = json!(end);
+        let request: Request = serde_json::from_value(invalid).unwrap();
+        assert_eq!(request.command().unwrap_err().1.code, "invalid_subagent");
+    }
+    let mut overlap = wire;
+    overlap["params"]["skill_mentions"] = json!([{"name":"explore","start":3,"end":11}]);
+    let request: Request = serde_json::from_value(overlap).unwrap();
+    assert_eq!(request.command().unwrap_err().1.code, "invalid_subagent");
+    let mentions = (0..65)
+        .map(|_| SubagentMention {
+            name: "explore".into(),
+            start: 3,
+            end: 11,
+        })
+        .collect();
+    assert_eq!(
+        native_input("é @explore".into(), vec![], mentions, vec![], Vec::new())
+            .unwrap_err()
+            .code,
+        "mention_limit"
+    );
+}
+
+#[test]
+fn skill_and_subagent_mentions_share_one_limit() {
+    for count in [64_u64, 65] {
+        let text = "@x ".repeat(count as usize);
+        let skills = (0..32)
+            .map(|i| mention("x", None, i * 3, i * 3 + 2))
+            .collect();
+        let subagents = (32..count)
+            .map(|i| SubagentMention {
+                name: "x".into(),
+                start: i * 3,
+                end: i * 3 + 2,
+            })
+            .collect();
+        let result = native_input(text, skills, subagents, vec![], Vec::new());
+        if count == 64 {
+            let input = result.unwrap();
+            assert_eq!(input.skills.len(), 32);
+            assert_eq!(input.subagent_mentions.len(), 32);
+        } else {
+            assert_eq!(result.unwrap_err().code, "mention_limit");
+        }
+    }
+}
+
+#[test]
+fn four_images_at_the_total_byte_limit_fit_the_frame() {
+    let mut png = picture(image::ImageFormat::Png, 1);
+    png.resize(5 * 1024 * 1024, 0);
+    let images: Vec<_> = (0..4)
+        .map(|_| json!({"mime_type":"image/png","data":STANDARD.encode(&png)}))
+        .collect();
+    let wire = json!({"id":1,"method":"prompt","params":{
+        "conversation_id":"conversation","submission_key":"key","text":"Inspect","images":images
+    }});
+    let frame = protocol::encode(&wire).unwrap();
+    assert!(frame.len() > 20 * 1024 * 1024);
+    let request: Request = serde_json::from_slice(&frame[4..]).unwrap();
+    let (_, Command::Prompt { input, .. }) = request.command().unwrap() else {
+        panic!("expected prompt")
+    };
+    assert_eq!(input.images.len(), 4);
+    assert_eq!(
+        input
+            .images
+            .iter()
+            .map(|image| image.data.len())
+            .sum::<usize>(),
+        20 * 1024 * 1024
+    );
+}
+
+#[test]
+fn valid_image_over_512_kib_is_accepted() {
+    let mut state = 1u32;
+    let pixels: Vec<u8> = (0..768 * 768 * 3)
+        .map(|_| {
+            state ^= state << 13;
+            state ^= state >> 17;
+            state ^= state << 5;
+            state as u8
+        })
+        .collect();
+    let image = image::RgbImage::from_raw(768, 768, pixels).unwrap();
+    let mut bytes = Cursor::new(Vec::new());
+    image.write_to(&mut bytes, image::ImageFormat::Png).unwrap();
+    let bytes = bytes.into_inner();
+    assert!(bytes.len() > 512 * 1024);
+    let input = native_input(
+        "inspect".into(),
+        vec![],
+        vec![],
+        vec![attachment("image/png", &bytes)],
+        Vec::new(),
+    )
+    .unwrap();
+    assert_eq!(input.images[0].data, bytes);
+}
+
+#[test]
 fn discovery_preserves_qualified_collisions_and_disk_identity() {
     let value = skills(vec![
         api::SkillDescription {
@@ -78,7 +218,7 @@ fn ranges_are_utf8_bytes_and_keep_each_selected_occurrence() {
         ));
         from = end;
     }
-    let input = native_input(text.into(), mentions, vec![]).unwrap();
+    let input = native_input(text.into(), mentions, vec![], vec![], Vec::new()).unwrap();
     assert_eq!(input.text, text);
     assert_eq!(input.skills.len(), 4);
     assert_eq!(input.skills[0].text_range.as_ref().unwrap().start, 8);
@@ -92,7 +232,14 @@ fn ranges_are_utf8_bytes_and_keep_each_selected_occurrence() {
         input.skills[2].text_range.as_ref().unwrap().start,
         input.skills[3].text_range.as_ref().unwrap().start
     );
-    let literal = native_input("@org.first:review".into(), vec![], vec![]).unwrap();
+    let literal = native_input(
+        "@org.first:review".into(),
+        vec![],
+        vec![],
+        vec![],
+        Vec::new(),
+    )
+    .unwrap();
     assert!(
         literal.skills.is_empty(),
         "plain text is not a selected skill"
@@ -116,7 +263,7 @@ fn invalid_edited_overlapping_or_non_byte_ranges_are_rejected() {
         vec![mention("review", None, u64::MAX, u64::MAX)],
     ] {
         assert_eq!(
-            native_input(text.into(), mentions, vec![])
+            native_input(text.into(), mentions, vec![], vec![], Vec::new())
                 .unwrap_err()
                 .code,
             "invalid_skill"
@@ -124,10 +271,10 @@ fn invalid_edited_overlapping_or_non_byte_ranges_are_rejected() {
     }
     let too_many = (0..65).map(|_| mention("review", None, 3, 10)).collect();
     assert_eq!(
-        native_input(text.into(), too_many, vec![])
+        native_input(text.into(), too_many, vec![], vec![], Vec::new())
             .unwrap_err()
             .code,
-        "invalid_skill"
+        "mention_limit"
     );
 }
 
@@ -140,7 +287,14 @@ fn all_supported_formats_are_decoded_without_rewriting_original_bytes() {
         ("image/webp", image::ImageFormat::WebP),
     ] {
         let bytes = picture(format, 1);
-        let input = native_input("inspect".into(), vec![], vec![attachment(mime, &bytes)]).unwrap();
+        let input = native_input(
+            "inspect".into(),
+            vec![],
+            vec![],
+            vec![attachment(mime, &bytes)],
+            Vec::new(),
+        )
+        .unwrap();
         assert_eq!(input.images.len(), 1);
         assert_eq!(input.images[0].media_type, mime);
         assert_eq!(input.images[0].data, bytes);
@@ -172,7 +326,7 @@ fn spoofed_corrupt_empty_unsupported_or_oversized_images_fail_explicitly() {
         ),
     ] {
         assert_eq!(
-            native_input("inspect".into(), vec![], vec![image])
+            native_input("inspect".into(), vec![], vec![], vec![image], Vec::new())
                 .unwrap_err()
                 .code,
             "invalid_image"
@@ -180,21 +334,24 @@ fn spoofed_corrupt_empty_unsupported_or_oversized_images_fail_explicitly() {
     }
     let images = (0..5).map(|_| attachment("image/png", &png)).collect();
     assert_eq!(
-        native_input("inspect".into(), vec![], images)
+        native_input("inspect".into(), vec![], vec![], images, Vec::new())
             .unwrap_err()
             .code,
         "image_limit"
     );
     let mut padded = png.clone();
-    padded.resize(MAX_IMAGE_BYTES / 2 + 1, 0);
+    padded.resize(MAX_TOTAL_IMAGE_BYTES / 3 + 1, 0);
     assert_eq!(
         native_input(
             "inspect".into(),
             vec![],
+            vec![],
             vec![
                 attachment("image/png", &padded),
+                attachment("image/png", &padded),
                 attachment("image/png", &padded)
-            ]
+            ],
+            Vec::new()
         )
         .unwrap_err()
         .code,
@@ -205,7 +362,9 @@ fn spoofed_corrupt_empty_unsupported_or_oversized_images_fail_explicitly() {
         native_input(
             "inspect".into(),
             vec![],
-            vec![attachment("image/png", &padded)]
+            vec![],
+            vec![attachment("image/png", &padded)],
+            Vec::new()
         )
         .is_ok()
     );
@@ -214,7 +373,9 @@ fn spoofed_corrupt_empty_unsupported_or_oversized_images_fail_explicitly() {
         native_input(
             "inspect".into(),
             vec![],
-            vec![attachment("image/png", &padded)]
+            vec![],
+            vec![attachment("image/png", &padded)],
+            Vec::new()
         )
         .unwrap_err()
         .code,

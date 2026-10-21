@@ -816,6 +816,8 @@ async fn submission_lookup_is_read_only_and_finds_inactive_branch_keys_after_reo
         .access
         .prompt(
             api::Input {
+                references: Vec::new(),
+                subagent_mentions: Vec::new(),
                 text: "retry".into(),
                 images: Vec::new(),
                 skills: Vec::new(),
@@ -850,6 +852,8 @@ async fn a_repeated_submission_key_returns_the_original_request_after_reopening(
             .unwrap(),
     ));
     let input = || api::Input {
+        references: Vec::new(),
+        subagent_mentions: Vec::new(),
         text: "build the parser".into(),
         images: Vec::new(),
         skills: Vec::new(),

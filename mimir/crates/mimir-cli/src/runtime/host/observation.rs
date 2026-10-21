@@ -67,6 +67,7 @@ pub(super) fn guest_observation_event(
                 kind: match kind {
                     mimir_types::ThinkingKind::Hidden => guest::ThinkingKind::Hidden,
                     mimir_types::ThinkingKind::Summary => guest::ThinkingKind::Summary,
+                    mimir_types::ThinkingKind::Full => guest::ThinkingKind::Full,
                 },
             }),
             StreamEvent::InputJsonDelta {

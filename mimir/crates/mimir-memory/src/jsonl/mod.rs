@@ -28,6 +28,7 @@ use crate::{
     contained_fs::ContainedDir,
     is_valid_session_id,
 };
+use futures::{StreamExt as _, stream};
 use mimir_types::{ContentBlock, Message, MimirError, Result, Role, SessionInfo, metrics};
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
@@ -38,6 +39,8 @@ use std::sync::Arc;
 use tokio::sync::Mutex as AsyncMutex;
 use tokio_util::sync::CancellationToken;
 
+const SESSION_LIST_CONCURRENCY: usize = 8;
+
 /// Valid session summaries plus per-file parse diagnostics.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct SessionListing {
@@ -45,7 +48,7 @@ pub struct SessionListing {
     pub diagnostics: Vec<SessionFileDiagnostic>,
     pub next_cursor: Option<String>,
 }
-pub use discovery::SessionListRequest;
+pub use discovery::{SessionDiscovery, SessionListRequest};
 
 /// Concise diagnostic for one valid-named malformed session file.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -339,7 +342,7 @@ impl JsonlSessionStore {
             .open_session_read(session_id)
             .await?
             .ok_or_else(|| MimirError::Config(format!("Session '{session_id}' does not exist")))?;
-        let summary = read_session_summary_file(file, None).await?;
+        let summary = read_session_summary_file(file).await?;
         validate_header_identity(&summary.header, session_id, &self.cwd)?;
         Ok(summary)
     }
@@ -602,6 +605,9 @@ impl JsonlSessionStore {
                 .collect();
             (messages, active_leaf)
         };
+        if session.active_leaf != active_leaf {
+            session.control = None;
+        }
         session.active_leaf = active_leaf;
         Ok(messages)
     }
@@ -648,6 +654,32 @@ impl JsonlSessionStore {
         self.ensure_cached(session_id).await?;
         let target = self.cached_active_leaf(session_id)?;
         self.cached_projection(session_id, target)
+    }
+
+    /// Reads saved request status, plan and goal without materializing history.
+    ///
+    /// # Errors
+    /// Returns an error if the transcript cannot be read or its active path is invalid.
+    pub async fn control_state(&self, session_id: &str) -> Result<crate::SessionControlSnapshot> {
+        crate::validate_session_id(session_id)?;
+        let session_lock = self.session_lock(session_id);
+        let _guard = session_lock.lock().await;
+        let _read_guard = self.lock_session_read(session_id).await?;
+        self.ensure_cached(session_id).await?;
+        let mut cached = self.cached.lock();
+        let session = cached
+            .get_mut(session_id)
+            .ok_or_else(|| MimirError::Config(format!("Session '{session_id}' is not loaded")))?;
+        if session.control.is_none() {
+            let path = session.active_path_entries(&session.active_leaf)?;
+            session.control = Some(ControlState::from_path(&path));
+        }
+        Ok(session
+            .control
+            .as_ref()
+            .expect("control state initialized")
+            .snapshot
+            .clone())
     }
 
     /// Builds indexed tree rows for a live session.
@@ -706,16 +738,18 @@ impl JsonlSessionStore {
         project_session_from_summary_file(session_id, hydration_file, active_leaf, summary).await
     }
 
-    /// Reads the public transcript of one exact cut without moving the active
-    /// leaf or appending. `None` means the cut is not an entry of this journal.
+    /// Lends one exact public cut to a synchronous reader under the journal's
+    /// read guards. Select descriptors before materializing bounded payloads.
+    /// `None` means the cut is not an entry of this journal.
     ///
     /// # Errors
     /// Returns an error if the transcript cannot be read or its path is invalid.
-    pub async fn display_cut(
+    pub async fn read_display_cut<T>(
         &self,
         session_id: &str,
         target: SessionLeafTarget,
-    ) -> Result<Option<SessionDisplayCut>> {
+        read: impl FnOnce(SessionDisplayCut<'_>) -> T,
+    ) -> Result<Option<T>> {
         crate::validate_session_id(session_id)?;
         let session_lock = self.session_lock(session_id);
         let _guard = session_lock.lock().await;
@@ -733,11 +767,11 @@ impl JsonlSessionStore {
         }
         let leaf = session.normalize_target(&target)?;
         let path = session.active_path_entries(&leaf)?;
-        Ok(Some(SessionDisplayCut {
-            entries: crate::session_tree::display_items_from_path(&path),
-            path: path.iter().map(|entry| entry.id().to_string()).collect(),
+        Ok(Some(read(SessionDisplayCut {
+            entries: crate::session_tree::display_entries_from_path(&path),
+            path: path.iter().map(|entry| entry.id()).collect(),
             leaf,
-        }))
+        })))
     }
 
     /// Moves the active leaf and returns the resulting live projection.
@@ -930,57 +964,74 @@ impl JsonlSessionStore {
         if cancellation.is_cancelled() {
             return Err(MimirError::Cancelled);
         }
-        let mut listing = SessionListing::default();
         let Some(root) = self.root(false)? else {
-            return Ok(listing);
+            return Ok(SessionListing::default());
         };
         let names = tokio::task::spawn_blocking(move || root.entry_names(""))
             .await
             .map_err(|error| {
                 MimirError::Config(format!("Session listing task failed: {error}"))
             })??;
-        for name in names {
-            if cancellation.is_cancelled() {
-                return Err(MimirError::Cancelled);
-            }
+        let candidates = names.into_iter().enumerate().filter_map(|(order, name)| {
             let path = PathBuf::from(&name);
             if path.extension().and_then(|extension| extension.to_str()) != Some("jsonl") {
-                continue;
+                return None;
             }
-            let id = path
-                .file_stem()
-                .and_then(|stem| stem.to_str())
-                .unwrap_or("")
-                .to_string();
-            if !is_valid_session_id(&id) {
-                continue;
-            }
-            let diagnostic_path = self.dir.join(&name);
-            let result = async {
-                let facts = self
-                    .indexed_session(&id, &cancellation)
-                    .await?
-                    .ok_or_else(|| {
-                        MimirError::Config(format!("Session '{id}' disappeared during listing"))
-                    })?;
-                validate_session_info_cwd(&facts.info, &self.cwd)?;
-                Ok(facts.has_history.then_some(facts.info))
-            }
-            .await;
+            let id = path.file_stem()?.to_str()?.to_string();
+            is_valid_session_id(&id).then(|| (order, id, self.dir.join(name)))
+        });
+        let mut queries = stream::iter(candidates)
+            .map(|(order, id, diagnostic_path)| {
+                let cancellation = &cancellation;
+                async move {
+                    let result = async {
+                        let facts =
+                            self.indexed_session(&id, cancellation)
+                                .await?
+                                .ok_or_else(|| {
+                                    MimirError::Config(format!(
+                                        "Session '{id}' disappeared during listing"
+                                    ))
+                                })?;
+                        validate_session_info_cwd(&facts.info, &self.cwd)?;
+                        Ok(facts.has_history.then_some(facts.info))
+                    }
+                    .await;
+                    (order, diagnostic_path, result)
+                }
+            })
+            .buffer_unordered(SESSION_LIST_CONCURRENCY);
+        let mut sessions = Vec::new();
+        let mut diagnostics = Vec::new();
+        // Drain admitted reads on cancellation so blocking work settles under its guards.
+        while let Some((order, diagnostic_path, result)) = queries.next().await {
             match result {
-                Ok(Some(session)) => listing.sessions.push(session),
-                Ok(None) => {}
-                Err(MimirError::Cancelled) => return Err(MimirError::Cancelled),
-                Err(error) => listing.diagnostics.push(SessionFileDiagnostic {
-                    path: diagnostic_path,
-                    message: error.to_string(),
-                }),
+                Ok(Some(session)) => sessions.push((order, session)),
+                Ok(None) | Err(MimirError::Cancelled) => {}
+                Err(error) => diagnostics.push((
+                    order,
+                    SessionFileDiagnostic {
+                        path: diagnostic_path,
+                        message: error.to_string(),
+                    },
+                )),
             }
         }
-        listing
-            .sessions
-            .sort_by_key(|session| std::cmp::Reverse(session.updated_at));
-        Ok(listing)
+        if cancellation.is_cancelled() {
+            return Err(MimirError::Cancelled);
+        }
+        sessions.sort_unstable_by_key(|(order, session)| {
+            (std::cmp::Reverse(session.updated_at), *order)
+        });
+        diagnostics.sort_unstable_by_key(|(order, _)| *order);
+        Ok(SessionListing {
+            sessions: sessions.into_iter().map(|(_, session)| session).collect(),
+            diagnostics: diagnostics
+                .into_iter()
+                .map(|(_, diagnostic)| diagnostic)
+                .collect(),
+            next_cursor: None,
+        })
     }
 }
 
@@ -1022,10 +1073,57 @@ impl Drop for SessionWriteGuard {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug)]
+struct ControlState {
+    snapshot: crate::SessionControlSnapshot,
+    requests: HashMap<String, usize>,
+}
+
+impl ControlState {
+    fn from_path(path: &[&SessionEntry]) -> Self {
+        let snapshot = crate::SessionControlSnapshot::from_active_path(path);
+        let requests = snapshot
+            .prompt_commands
+            .iter()
+            .enumerate()
+            .map(|(index, request)| (request.command_id.clone(), index))
+            .collect();
+        Self { snapshot, requests }
+    }
+
+    fn append(&mut self, entry: &SessionEntry) {
+        metrics::JSONL_CONTROL_ENTRIES.increment();
+        if let Some(command) = entry.prompt_command() {
+            let state = crate::SessionRequestState {
+                command_id: command.command_id.clone(),
+                status: command.status,
+                submission_key: command.submission_key.clone(),
+            };
+            if let Some(&index) = self.requests.get(&command.command_id) {
+                self.snapshot.prompt_commands[index] = state;
+            } else {
+                self.requests.insert(
+                    command.command_id.clone(),
+                    self.snapshot.prompt_commands.len(),
+                );
+                self.snapshot.prompt_commands.push(state);
+            }
+        }
+        if let Some(plan) = entry.plan_lifecycle() {
+            self.snapshot.latest_plan_lifecycle = Some(plan.clone());
+        }
+        if let Some(change) = entry.goal_change() {
+            self.snapshot.goal = Some(change.goal.clone());
+        }
+    }
+}
+
+#[derive(Debug)]
 struct CachedSession {
     header: Option<SessionHeader>,
     entries: Vec<SessionEntry>,
+    summary: Option<SessionSummary>,
+    control: Option<ControlState>,
     path: Option<PathBuf>,
     path_index: SessionPathIndex,
     active_leaf: SessionLeafTarget,
@@ -1054,12 +1152,6 @@ impl CacheResidency {
     }
 }
 
-impl Clone for CacheResidency {
-    fn clone(&self) -> Self {
-        Self::new(self.entries)
-    }
-}
-
 impl Drop for CacheResidency {
     fn drop(&mut self) {
         metrics::JSONL_CACHED_SESSIONS.subtract(1);
@@ -1077,8 +1169,13 @@ impl CachedSession {
         durable_stamp: Option<DurableFileStamp>,
     ) -> Result<Self> {
         let path_index = SessionPathIndex::new_owned(&entries)?;
+        let summary = header
+            .as_ref()
+            .map(|header| SessionSummary::from_entries(header.clone(), &entries));
         Ok(Self {
             residency: CacheResidency::new(entries.len()),
+            summary,
+            control: None,
             header,
             entries,
             path,
@@ -1116,6 +1213,11 @@ impl CachedSession {
     }
 
     fn set_header(&mut self, header: SessionHeader, path: PathBuf) {
+        if let Some(summary) = &mut self.summary {
+            summary.header = header.clone();
+        } else {
+            self.summary = Some(SessionSummary::from_entries(header.clone(), &self.entries));
+        }
         self.header = Some(header);
         if self.path.is_none() {
             self.path = Some(path);
@@ -1123,6 +1225,23 @@ impl CachedSession {
     }
 
     fn push_entry(&mut self, entry: SessionEntry, active_leaf: SessionLeafTarget) {
+        if self.control.is_some() {
+            if entry.active_leaf_target().is_some() {
+                if self.active_leaf != active_leaf {
+                    self.control = None;
+                }
+            } else if entry.parent_id() == self.resolved_entry_id(&self.active_leaf).as_deref() {
+                self.control
+                    .as_mut()
+                    .expect("control state exists")
+                    .append(&entry);
+            } else {
+                self.control = None;
+            }
+        }
+        if let Some(summary) = &mut self.summary {
+            summary.extend(std::slice::from_ref(&entry));
+        }
         self.path_index.insert(&entry, self.entries.len());
         self.entries.push(entry);
         self.residency.push_entry();
@@ -1413,6 +1532,7 @@ fn system_time_to_utc(time: std::time::SystemTime) -> Option<chrono::DateTime<ch
     chrono::DateTime::from_timestamp(i64::try_from(duration.as_secs()).ok()?, 0)
 }
 
+#[derive(Debug)]
 struct SessionSummary {
     header: SessionHeader,
     entries: Vec<SessionSummaryEntry>,
@@ -1421,44 +1541,43 @@ struct SessionSummary {
     totals: SessionTotals,
 }
 
-async fn read_session_summary_file(
-    file: tokio::fs::File,
-    cancellation: Option<CancellationToken>,
-) -> Result<SessionSummary> {
+async fn read_session_summary_file(file: tokio::fs::File) -> Result<SessionSummary> {
     let file = file.into_std().await;
-    tokio::task::spawn_blocking(move || {
-        use std::io::BufRead as _;
-        metrics::JSONL_SUMMARY_SCANS.increment();
-        let mut parser = SessionSummaryParser::default();
-        let mut reader = std::io::BufReader::new(file);
-        let mut line = String::new();
-        let mut line_number = 0;
-        loop {
-            if cancellation
-                .as_ref()
-                .is_some_and(CancellationToken::is_cancelled)
-            {
-                return Err(MimirError::Cancelled);
-            }
-            if reader.read_line(&mut line)? == 0 {
-                break;
-            }
-            metrics::JSONL_SUMMARY_BYTES.add(line.len());
-            line_number += 1;
-            parser.push_line(line_number, &line)?;
-            line.clear();
+    tokio::task::spawn_blocking(move || scan_session_summary_file(file, None))
+        .await
+        .map_err(|error| MimirError::Config(format!("Session summary task failed: {error}")))?
+}
+
+fn scan_session_summary_file(
+    file: std::fs::File,
+    cancellation: Option<&CancellationToken>,
+) -> Result<SessionSummary> {
+    use std::io::BufRead as _;
+    metrics::JSONL_SUMMARY_SCANS.increment();
+    let mut parser = SessionSummaryParser::default();
+    let mut reader = std::io::BufReader::new(file);
+    let mut line = String::new();
+    let mut line_number = 0;
+    loop {
+        if cancellation.is_some_and(CancellationToken::is_cancelled) {
+            return Err(MimirError::Cancelled);
         }
-        let (header, entries, active_leaf, generation, totals) = parser.finish()?;
-        Ok(SessionSummary {
-            header,
-            entries,
-            active_leaf,
-            generation,
-            totals,
-        })
+        if reader.read_line(&mut line)? == 0 {
+            break;
+        }
+        metrics::JSONL_SUMMARY_BYTES.add(line.len());
+        line_number += 1;
+        parser.push_line(line_number, &line)?;
+        line.clear();
+    }
+    let (header, entries, active_leaf, generation, totals) = parser.finish()?;
+    Ok(SessionSummary {
+        header,
+        entries,
+        active_leaf,
+        generation,
+        totals,
     })
-    .await
-    .map_err(|error| MimirError::Config(format!("Session summary task failed: {error}")))?
 }
 
 #[derive(Debug)]
@@ -1528,6 +1647,7 @@ struct SessionSummaryMessage {
 
 impl SessionSummary {
     fn from_entries(header: SessionHeader, entries: &[SessionEntry]) -> Self {
+        metrics::JSONL_SUMMARY_ENTRIES.add(entries.len());
         let mut parser = SessionSummaryParser::default();
         for entry in entries {
             parser.push_entry(entry);
@@ -1542,6 +1662,7 @@ impl SessionSummary {
     }
 
     fn extend(&mut self, entries: &[SessionEntry]) {
+        metrics::JSONL_SUMMARY_ENTRIES.add(entries.len());
         let mut parser = SessionSummaryParser {
             entries: std::mem::take(&mut self.entries),
             active_leaf: self.active_leaf.take(),

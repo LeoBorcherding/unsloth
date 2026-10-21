@@ -622,7 +622,7 @@ pub(super) fn write_test_png(path: &std::path::Path) {
 
 pub(super) async fn finish_loading(app: &mut App) {
     tokio::time::timeout(Duration::from_secs(10), async {
-        while app.pending_transition.is_some() {
+        while app.pending_transition.is_some() || app.pending_session_open.is_some() {
             let event = app.events.next().await.unwrap();
             app.handle_event(event).await.unwrap();
         }

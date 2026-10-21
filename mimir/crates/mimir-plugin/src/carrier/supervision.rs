@@ -480,7 +480,7 @@ mod tests {
         assert_eq!(bounded_cause("trap\nbacktrace"), "trap");
         assert_eq!(
             bounded_cause(
-                "guest execution failed: error while executing at wasm backtrace:\n    0:   0x1 - guest.wasm!abort\n    1:   0x2 - guest.wasm![async-lift]mimir:commands/human-command-handler@3.0.0#execute-command: wasm trap: wasm `unreachable` instruction executed"
+                "guest execution failed: error while executing at wasm backtrace:\n    0:   0x1 - guest.wasm!abort\n    1:   0x2 - guest.wasm![async-lift]mimir:commands/human-command-handler@4.0.0#execute-command: wasm trap: wasm `unreachable` instruction executed"
             ),
             "guest execution failed: wasm trap: wasm `unreachable` instruction executed"
         );

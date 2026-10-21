@@ -1,0 +1,318 @@
+use std::path::{Component, Path, PathBuf};
+
+use mimir_agent::{RunReference, RunReferenceKind};
+use mimir_plugin::session_control as api;
+use nucleo::{
+    Config, Matcher, Utf32Str,
+    pattern::{CaseMatching, Normalization, Pattern},
+};
+use tokio_util::sync::CancellationToken;
+
+const MAX_SCANNED: usize = 32_768;
+
+pub(super) fn walker(root: &Path) -> ignore::WalkBuilder {
+    let mut builder = ignore::WalkBuilder::new(root);
+    builder.hidden(false).follow_links(false).require_git(true);
+    builder
+}
+
+fn private_path(path: &Path) -> bool {
+    path.components().any(|part| {
+        let name = part.as_os_str().to_string_lossy().to_ascii_lowercase();
+        name.starts_with('.')
+            || matches!(
+                name.as_str(),
+                "node_modules" | "target" | "__pycache__" | "credentials.json" | "secrets.json"
+            )
+            || name.ends_with(".pem")
+            || name.ends_with(".key")
+            || name.contains(['"', '#'])
+            || name.chars().any(char::is_control)
+    })
+}
+
+fn allowed(root: &Path, relative: &Path) -> bool {
+    if private_path(relative) {
+        return false;
+    }
+    let full = root.join(relative);
+    let target = full.clone();
+    walker(root)
+        .max_depth(Some(relative.components().count()))
+        .filter_entry(move |entry| target.starts_with(entry.path()))
+        .build()
+        .any(|entry| entry.is_ok_and(|entry| entry.path() == full))
+}
+
+fn identity(
+    root: &Path,
+    path: &str,
+    kind: api::ReferenceKind,
+) -> Result<(PathBuf, RunReferenceKind), String> {
+    let relative = Path::new(path);
+    if path.is_empty()
+        || path.len() > 4096
+        || relative.is_absolute()
+        || relative
+            .components()
+            .any(|part| !matches!(part, Component::Normal(_)))
+    {
+        return Err("file reference must be a canonical project-relative path".into());
+    }
+    let canonical = root
+        .join(relative)
+        .canonicalize()
+        .map_err(|_| "file reference is unavailable")?;
+    let actual = canonical
+        .strip_prefix(root)
+        .map_err(|_| "file reference is outside the project")?;
+    if actual.to_str() != Some(path) || !allowed(root, relative) {
+        return Err("file reference is excluded by native project policy".into());
+    }
+    let native_kind = match kind {
+        api::ReferenceKind::File if canonical.is_file() => RunReferenceKind::File,
+        api::ReferenceKind::Directory if canonical.is_dir() => RunReferenceKind::Directory,
+        _ => return Err("file reference kind does not match the project entry".into()),
+    };
+    Ok((canonical, native_kind))
+}
+
+pub(crate) fn selection(
+    root: &Path,
+    text: &str,
+    value: api::FileSelection,
+) -> Result<(RunReference, std::ops::Range<usize>), String> {
+    let root = root
+        .canonicalize()
+        .map_err(|_| "project directory is unavailable")?;
+    let (path, kind) = identity(&root, &value.path, value.kind)?;
+    let visible = crate::state::ReferenceToken::mention(Path::new(&value.path), kind);
+    let start = usize::try_from(value.text_range.start)
+        .map_err(|_| "file selection range is outside the input")?;
+    let end = usize::try_from(value.text_range.end)
+        .map_err(|_| "file selection range is outside the input")?;
+    if start >= end || text.get(start..end) != Some(visible.as_str()) {
+        return Err("file selection range does not match the native mention".into());
+    }
+    Ok((RunReference::new(visible, path, kind), start..end))
+}
+
+pub(crate) fn search(
+    root: &Path,
+    query: &str,
+    max_results: u32,
+    cancel: &CancellationToken,
+) -> Result<api::FilePage, String> {
+    if query.len() > 1024 || query.chars().any(char::is_control) || !(1..=40).contains(&max_results)
+    {
+        return Err("invalid project file search bounds".into());
+    }
+    let root = root
+        .canonicalize()
+        .map_err(|_| "project directory is unavailable")?;
+    let mut matcher = Matcher::new(Config::DEFAULT.match_paths());
+    let pattern = Pattern::parse(query, CaseMatching::Smart, Normalization::Smart);
+    let mut buffer = Vec::new();
+    let mut matches = Vec::new();
+    let mut truncated = false;
+    let mut walk = walker(&root);
+    let policy_root = root.clone();
+    walk.filter_entry(move |entry| {
+        entry
+            .path()
+            .strip_prefix(&policy_root)
+            .is_ok_and(|relative| !private_path(relative))
+    });
+    for (index, entry) in walk.build().enumerate() {
+        if cancel.is_cancelled() {
+            return Err("project file search was cancelled".into());
+        }
+        if index >= MAX_SCANNED {
+            truncated = true;
+            break;
+        }
+        let Ok(entry) = entry else { continue };
+        let Ok(relative) = entry.path().strip_prefix(&root) else {
+            continue;
+        };
+        if relative.as_os_str().is_empty() || entry.path_is_symlink() {
+            continue;
+        }
+        let Some(path) = relative.to_str() else {
+            continue;
+        };
+        let directory = entry.file_type().is_some_and(|kind| kind.is_dir());
+        if !entry
+            .file_type()
+            .is_some_and(|kind| kind.is_file() || kind.is_dir())
+        {
+            continue;
+        }
+        let Some(score) = pattern.score(Utf32Str::new(path, &mut buffer), &mut matcher) else {
+            continue;
+        };
+        let kind = if directory {
+            api::ReferenceKind::Directory
+        } else {
+            api::ReferenceKind::File
+        };
+        matches.push((
+            score,
+            api::ProjectFile {
+                path: path.into(),
+                kind,
+                mention: crate::state::ReferenceToken::mention(
+                    relative,
+                    if directory {
+                        RunReferenceKind::Directory
+                    } else {
+                        RunReferenceKind::File
+                    },
+                ),
+            },
+        ));
+        matches.sort_by(|(a_score, a), (b_score, b)| {
+            b_score.cmp(a_score).then_with(|| a.path.cmp(&b.path))
+        });
+        if matches.len() > max_results as usize {
+            matches.pop();
+            truncated = true;
+        }
+    }
+    Ok(api::FilePage {
+        files: matches.into_iter().map(|(_, file)| file).collect(),
+        truncated,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn native_search_and_input_keep_real_references_and_exclude_private_paths() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        std::fs::create_dir(root.join(".git")).unwrap();
+        std::fs::create_dir(root.join("folder")).unwrap();
+        std::fs::create_dir(root.join("node_modules")).unwrap();
+        for file in [
+            "file with spaces.txt",
+            "é.rs",
+            ".env",
+            "private.pem",
+            "ignored.txt",
+            "node_modules/package.json",
+        ] {
+            std::fs::write(root.join(file), "fixture contents").unwrap();
+        }
+        std::fs::write(root.join(".gitignore"), "ignored.txt\n").unwrap();
+        let cancel = CancellationToken::new();
+        let page = search(&root, "", 40, &cancel).unwrap();
+        assert!(!page.truncated);
+        assert_eq!(
+            page.files
+                .iter()
+                .map(|file| file.path.as_str())
+                .collect::<Vec<_>>(),
+            ["file with spaces.txt", "folder", "é.rs"]
+        );
+        assert_eq!(page.files[0].mention, "@\"file with spaces.txt\"");
+        assert_eq!(page.files[1].mention, "@folder/");
+        let text = "é @\"file with spaces.txt\"";
+        let selected = || api::FileSelection {
+            path: "file with spaces.txt".into(),
+            kind: api::ReferenceKind::File,
+            text_range: api::TextRange {
+                start: 3,
+                end: text.len() as u64,
+            },
+        };
+        let (reference, range) = selection(&root, text, selected()).unwrap();
+        assert_eq!(reference.path(), root.join("file with spaces.txt"));
+        assert_eq!(reference.visible_text(), "@\"file with spaces.txt\"");
+        assert_eq!(range, 3..text.len());
+        let input = api::Input {
+            text: text.into(),
+            references: vec![selected()],
+            images: vec![],
+            skills: vec![],
+            subagent_mentions: vec![],
+        };
+        let lowered = crate::runtime::controller::plugin_input(
+            input,
+            &[],
+            mimir_agent::SessionMode::Build,
+            Some(&root),
+        )
+        .unwrap();
+        assert_eq!(lowered.references().len(), 1);
+        assert_eq!(
+            lowered.references()[0].path(),
+            root.join("file with spaces.txt")
+        );
+        for path in [
+            "../escape",
+            "/absolute",
+            "./é.rs",
+            ".env",
+            "private.pem",
+            "ignored.txt",
+            "node_modules/package.json",
+        ] {
+            assert!(
+                identity(&root, path, api::ReferenceKind::File).is_err(),
+                "{path}"
+            );
+        }
+        let mut bad = selected();
+        bad.text_range.start = 1;
+        assert!(selection(&root, text, bad).is_err());
+        assert!(search(&root, "", 1, &cancel).unwrap().truncated);
+        cancel.cancel();
+        assert!(search(&root, "", 40, &cancel).is_err());
+    }
+
+    #[test]
+    fn native_admission_uses_the_walkers_git_exclusions() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        std::fs::create_dir_all(root.join(".git/info")).unwrap();
+        std::fs::write(root.join(".git/info/exclude"), "excluded.txt\n").unwrap();
+        std::fs::write(root.join("excluded.txt"), "private").unwrap();
+        std::fs::write(root.join("visible.txt"), "public").unwrap();
+        let page = search(&root, "", 40, &CancellationToken::new()).unwrap();
+        assert_eq!(
+            page.files
+                .iter()
+                .map(|file| file.path.as_str())
+                .collect::<Vec<_>>(),
+            ["visible.txt"]
+        );
+        assert!(identity(&root, "visible.txt", api::ReferenceKind::File).is_ok());
+        assert!(identity(&root, "excluded.txt", api::ReferenceKind::File).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn project_files_cannot_follow_symlinks_outside_the_project() {
+        let project = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        std::fs::write(outside.path().join("outside.txt"), "private").unwrap();
+        std::os::unix::fs::symlink(outside.path(), project.path().join("escape")).unwrap();
+        assert!(
+            identity(
+                project.path(),
+                "escape/outside.txt",
+                api::ReferenceKind::File
+            )
+            .is_err()
+        );
+        assert!(
+            search(project.path(), "", 40, &CancellationToken::new())
+                .unwrap()
+                .files
+                .is_empty()
+        );
+    }
+}

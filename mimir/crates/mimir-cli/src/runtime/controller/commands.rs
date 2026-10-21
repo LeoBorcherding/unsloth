@@ -5,7 +5,7 @@ mod tests;
 use std::sync::Arc;
 
 use base64::Engine as _;
-use mimir_agent::{RunImage, RunInput};
+use mimir_agent::{RunImage, RunInput, RunSubagentMention, SessionMode};
 use mimir_plugin::session_control as api;
 use tokio_util::sync::CancellationToken;
 
@@ -219,7 +219,32 @@ impl SessionController {
     }
 }
 
-pub(crate) fn plugin_input(input: api::Input) -> Result<RunInput, String> {
+pub(crate) fn plugin_input(
+    input: api::Input,
+    subagents: &[api::SubagentDescription],
+    mode: SessionMode,
+    cwd: Option<&std::path::Path>,
+) -> Result<RunInput, String> {
+    if input
+        .references
+        .len()
+        .saturating_add(input.skills.len())
+        .saturating_add(input.subagent_mentions.len())
+        > 64
+    {
+        return Err("too many selected mentions".into());
+    }
+    let references = input
+        .references
+        .into_iter()
+        .map(|selection| {
+            crate::file_reference::project::selection(
+                cwd.ok_or("file references require a live project")?,
+                &input.text,
+                selection,
+            )
+        })
+        .collect::<Result<Vec<_>, String>>()?;
     if input.text.trim().is_empty() && input.images.is_empty() {
         return Err("prompt is empty".into());
     }
@@ -228,6 +253,49 @@ pub(crate) fn plugin_input(input: api::Input) -> Result<RunInput, String> {
         .into_iter()
         .map(|selection| super::plugin::selected_skill_from_selection(&input.text, selection))
         .collect::<Result<Vec<_>, _>>()?;
+    if input.subagent_mentions.len() > 64 {
+        return Err("too many subagent mentions".into());
+    }
+    let mut ranges = skills
+        .iter()
+        .filter_map(|skill| skill.text_range().cloned())
+        .collect::<Vec<_>>();
+    let mentions = input
+        .subagent_mentions
+        .into_iter()
+        .map(|selection| {
+            let definition = subagents
+                .iter()
+                .find(|definition| definition.name == selection.name)
+                .ok_or_else(|| format!("unknown or unavailable subagent '{}'", selection.name))?;
+            if mode == SessionMode::Plan && !definition.plan_eligible {
+                return Err(format!(
+                    "Subagent '{}' is not Plan-eligible",
+                    definition.name
+                ));
+            }
+            let start = usize::try_from(selection.text_range.start)
+                .map_err(|_| "subagent selection range is outside the input")?;
+            let end = usize::try_from(selection.text_range.end)
+                .map_err(|_| "subagent selection range is outside the input")?;
+            let visible = format!("@{}", definition.name);
+            if start >= end || input.text.get(start..end) != Some(visible.as_str()) {
+                return Err("subagent selection range does not match visible @name".into());
+            }
+            ranges.push(start..end);
+            Ok(RunSubagentMention::new(
+                visible,
+                definition.name.clone(),
+                definition.description.clone(),
+                Some(start..end),
+            ))
+        })
+        .collect::<Result<Vec<_>, String>>()?;
+    ranges.extend(references.iter().map(|(_, range)| range.clone()));
+    ranges.sort_unstable_by_key(|range| range.start);
+    if ranges.windows(2).any(|pair| pair[0].end > pair[1].start) {
+        return Err("selected mention ranges overlap".into());
+    }
     let images = input.images.into_iter().enumerate().map(|(index, image)| {
         RunImage::new(
             format!("[Image #{}]", index + 1),
@@ -239,8 +307,10 @@ pub(crate) fn plugin_input(input: api::Input) -> Result<RunInput, String> {
         )
     });
     Ok(RunInput::new(input.text)
+        .with_references(references.into_iter().map(|(reference, _)| reference))
         .with_images(images)
-        .with_skills(skills))
+        .with_skills(skills)
+        .with_subagent_mentions(mentions))
 }
 
 impl SessionController {

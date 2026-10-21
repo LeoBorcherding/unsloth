@@ -3,7 +3,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::io::{self, Write};
 
-pub const MAX_FRAME: usize = 1024 * 1024;
+pub const MAX_FRAME: usize = 32 * 1024 * 1024;
 pub const MAX_ID: usize = 128;
 pub const MAX_PATH: usize = 16 * 1024;
 pub const MAX_SESSIONS: usize = 32;
@@ -129,6 +129,12 @@ pub enum Command {
     },
     Overlap(String),
     Skills(String),
+    Files {
+        conversation_id: String,
+        query: String,
+        max_results: u32,
+    },
+    Subagents(String),
     View(String),
     CloseView(String),
     Close(String),
@@ -329,6 +335,19 @@ struct McpRelease {
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct Files {
+    conversation_id: String,
+    #[serde(default)]
+    query: String,
+    #[serde(default = "file_limit")]
+    max_results: u32,
+}
+fn file_limit() -> u32 {
+    40
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct Prompt {
     conversation_id: String,
     submission_key: String,
@@ -337,6 +356,10 @@ struct Prompt {
     overlap_confirmed: bool,
     #[serde(default)]
     skill_mentions: Vec<crate::inputs::SkillMention>,
+    #[serde(default)]
+    subagent_mentions: Vec<crate::inputs::SubagentMention>,
+    #[serde(default)]
+    file_mentions: Vec<crate::inputs::FileMention>,
     #[serde(default)]
     images: Vec<crate::inputs::Image>,
 }
@@ -607,8 +630,23 @@ impl Request {
                         kind: params.kind,
                     }
                 }
-                "open" | "state" | "overlap" | "skills" | "view" | "close" | "commands"
-                | "mcp_inventory" | "models" | "models.refresh" => {
+                "files" => {
+                    let params: Files = decode(self.params)?;
+                    bounded(&params.conversation_id, MAX_ID)?;
+                    if params.query.len() > 1024
+                        || params.query.chars().any(char::is_control)
+                        || !(1..=40).contains(&params.max_results)
+                    {
+                        return Err(Error::invalid());
+                    }
+                    Command::Files {
+                        conversation_id: params.conversation_id,
+                        query: params.query,
+                        max_results: params.max_results,
+                    }
+                }
+                "open" | "state" | "overlap" | "skills" | "subagents" | "view" | "close"
+                | "commands" | "mcp_inventory" | "models" | "models.refresh" => {
                     let params: Conversation = decode(self.params)?;
                     bounded(&params.conversation_id, MAX_ID)?;
                     match self.method.as_str() {
@@ -618,6 +656,7 @@ impl Request {
                         "models.refresh" => Command::RefreshModels(params.conversation_id),
                         "overlap" => Command::Overlap(params.conversation_id),
                         "skills" => Command::Skills(params.conversation_id),
+                        "subagents" => Command::Subagents(params.conversation_id),
                         "view" => Command::View(params.conversation_id),
                         "mcp_inventory" => Command::McpInventory(params.conversation_id),
                         "commands" => Command::Commands(params.conversation_id),
@@ -722,7 +761,9 @@ impl Request {
                         input: crate::inputs::native_input(
                             params.text,
                             params.skill_mentions,
+                            params.subagent_mentions,
                             params.images,
+                            params.file_mentions,
                         )?,
                     }
                 }
@@ -924,10 +965,22 @@ pub fn encode<T: Serialize>(value: &T) -> Result<Vec<u8>, Error> {
     Ok(frame)
 }
 
-/// A committed save must remain a success even when ancillary metadata is too
-/// large. Native precommit bounds reserve at least half the frame for this ack.
-pub fn saved_result(draft: Value, configured_state: Value, inventory: Value) -> Value {
-    let mut result = json!({"draft":draft,"configured_state":configured_state,"inventory":inventory,"inventory_error":null});
+/// Inventory is optional after native persistence has committed its exact draft.
+pub fn saved_result(
+    draft: Value,
+    configured_state: Value,
+    inventory: Result<Value, Error>,
+) -> Value {
+    let (inventory, inventory_error) = match inventory {
+        Ok(value) => (value, Value::Null),
+        Err(_) => (
+            Value::Null,
+            json!(
+                "Configuration saved, but MCP inventory is unavailable. Reduce oversized configuration metadata or refresh after the native read is available."
+            ),
+        ),
+    };
+    let mut result = json!({"draft":draft,"configured_state":configured_state,"inventory":inventory,"inventory_error":inventory_error});
     // Use the largest permitted request ID so every actual response envelope fits.
     if encode(&json!({"id":9_007_199_254_740_991u64,"result":&result})).is_err() {
         result["inventory"] = Value::Null;
@@ -946,13 +999,13 @@ mod tests {
     fn committed_save_ack_survives_oversized_inventory_without_clipping_draft() {
         let draft = json!({"edit_id":"e".repeat(MAX_ID),"source":"s".repeat(MAX_ID),"name":"n".repeat(MAX_ID),"revision":"r".repeat(MAX_ID),"json":"\\\"".repeat(100_000)});
         assert!(serde_json::to_vec(&draft["json"]).unwrap().len() <= 512 * 1024);
-        let normal = saved_result(draft.clone(), json!("disabled"), json!({"entries":[]}));
+        let normal = saved_result(draft.clone(), json!("disabled"), Ok(json!({"entries":[]})));
         assert!(normal["inventory_error"].is_null());
         assert!(normal["inventory"].is_object());
         let oversized = saved_result(
             draft.clone(),
             json!("disabled"),
-            json!({"entries":[{"definition_json":"x".repeat(MAX_FRAME)}]}),
+            Ok(json!({"entries":[{"definition_json":"x".repeat(MAX_FRAME)}]})),
         );
         assert_eq!(oversized["draft"], draft);
         assert_eq!(oversized["configured_state"], "disabled");
@@ -972,6 +1025,21 @@ mod tests {
         let frame = encode(&json!({"id":9_007_199_254_740_991u64,"result":oversized})).unwrap();
         assert!(frame.len() <= MAX_FRAME + 4);
     }
+    #[test]
+    fn committed_save_ack_preserves_revision_when_native_inventory_is_unavailable() {
+        let draft = json!({"edit_id":"edit-1","revision":"committed","json":"{\"enabled\":false}"});
+        let result = saved_result(draft.clone(), json!("disabled"), Err(Error::limit()));
+        assert_eq!(result["draft"], draft);
+        assert_eq!(result["configured_state"], "disabled");
+        assert!(result["inventory"].is_null());
+        assert!(
+            result["inventory_error"]
+                .as_str()
+                .unwrap()
+                .contains("saved")
+        );
+    }
+
     #[test]
     fn retirement_clock_is_compile_gated_not_a_production_control() {
         let request: Request = serde_json::from_value(
@@ -1491,10 +1559,20 @@ mod tests {
             | Command::State(value)
             | Command::Overlap(value)
             | Command::Skills(value)
+            | Command::Subagents(value)
             | Command::View(value)
             | Command::Close(value)
             | Command::CloseView(value) => assert_eq!(value, expected),
             Command::Create { cwd, .. } => assert_eq!(cwd, expected),
+            Command::Files {
+                conversation_id,
+                query,
+                max_results,
+            } => {
+                assert_eq!(conversation_id, expected);
+                assert_eq!(query, "path with spaces");
+                assert_eq!(max_results, 40);
+            }
             Command::Configure {
                 conversation_id,
                 configuration,
@@ -1601,6 +1679,11 @@ mod tests {
             ),
             ("open", json!({"conversation_id":"native-id"}), "native-id"),
             ("state", json!({"conversation_id":"native-id"}), "native-id"),
+            (
+                "files",
+                json!({"conversation_id":"native-id","query":"path with spaces","max_results":40}),
+                "native-id",
+            ),
             (
                 "models",
                 json!({"conversation_id":"native-id"}),

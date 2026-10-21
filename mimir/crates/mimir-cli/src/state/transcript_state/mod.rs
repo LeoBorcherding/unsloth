@@ -374,6 +374,10 @@ impl TranscriptState {
         self.active_scroll().offset()
     }
 
+    pub(crate) fn transcript_top_requested(&self) -> bool {
+        self.active_scroll().top_requested()
+    }
+
     #[cfg(test)]
     pub fn is_sticky_bottom(&self) -> bool {
         self.active_scroll().is_sticky_bottom()
@@ -1624,8 +1628,8 @@ impl ProgressingTranscript {
             return false;
         };
         match (existing.kind, kind) {
-            (ThinkingKind::Summary, ThinkingKind::Hidden) => false,
-            (ThinkingKind::Hidden, ThinkingKind::Summary) => {
+            (previous, ThinkingKind::Hidden) if previous.is_visible() => false,
+            (ThinkingKind::Hidden, visible) if visible.is_visible() => {
                 existing.content = thinking.to_string();
                 existing.kind = kind;
                 true

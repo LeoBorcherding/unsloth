@@ -131,6 +131,12 @@ fn context_meter_spans(context: &ContextMeter, width: usize) -> Vec<Span<'static
 }
 
 fn lifecycle_spans(app: &App) -> Vec<Span<'static>> {
+    if let Some(label) = app.session_navigation_label() {
+        return vec![Span::styled(
+            format!("Opening {label} · Esc cancel"),
+            Style::default().fg(subtle_color()),
+        )];
+    }
     if app.state.view.is_streaming || app.is_compressing_context() {
         return working_spans(app);
     }

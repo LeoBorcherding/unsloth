@@ -7,7 +7,6 @@ use std::{
 };
 
 use crossbeam_channel::{Receiver, Sender, after, never, select};
-use ignore::WalkBuilder;
 use nucleo::{
     Config, Injector, Matcher, Nucleo, Utf32String,
     pattern::{CaseMatching, Normalization},
@@ -54,12 +53,8 @@ pub(super) enum WorkSignal {
     reason = "thread entrypoint owns shared search handles for the worker lifetime"
 )]
 pub(super) fn walker_worker(inner: Arc<SearchInner>, injector: Injector<Arc<str>>) {
-    let mut walk_builder = WalkBuilder::new(&inner.root);
-    walk_builder
-        .threads(SEARCH_THREADS)
-        .hidden(false)
-        .follow_links(true)
-        .require_git(true);
+    let mut walk_builder = super::project::walker(&inner.root);
+    walk_builder.threads(SEARCH_THREADS);
 
     let walker = walk_builder.build_parallel();
     walker.run(|| {

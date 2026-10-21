@@ -513,10 +513,10 @@ fn a_second_process_opens_a_conversation_only_after_its_owner_closes_it() {
     let history = second.call(4, "history", json!({"handle":"one"}));
     assert!(history["entries"].to_string().contains("remembered"));
     second.call(5, "view", json!({"handle":"one"}));
-    let repeated = second.call(6, "prompt", json!({"handle":"one","input":{"text":"once","images":[],"skills":[]},"delivery":"start","key":"client-1"}));
+    let repeated = second.call(6, "prompt", json!({"handle":"one","input":{"text":"once","images":[],"skills":[],"subagent_mentions":[]},"delivery":"start","key":"client-1"}));
     agent_request(&provider).text("ran once");
     second.completed(repeated.as_str().unwrap());
-    let again = second.call(7, "prompt", json!({"handle":"one","input":{"text":"once","images":[],"skills":[]},"delivery":"start","key":"client-1"}));
+    let again = second.call(7, "prompt", json!({"handle":"one","input":{"text":"once","images":[],"skills":[],"subagent_mentions":[]},"delivery":"start","key":"client-1"}));
     assert_eq!(
         again, repeated,
         "a repeated submission key never runs again"
@@ -549,7 +549,7 @@ fn exact_cancellation_preserves_queued_and_cross_session_work() {
     frontend.call(4, "view", json!({"handle":"two"}));
     let active = frontend.prompt(5, "one", "held first", "start");
     let held = agent_request(&provider);
-    frontend.send(6, "prompt", json!({"handle":"one","input":{"text":"must reject busy","images":[],"skills":[]},"delivery":"start"}));
+    frontend.send(6, "prompt", json!({"handle":"one","input":{"text":"must reject busy","images":[],"skills":[],"subagent_mentions":[]},"delivery":"start"}));
     assert!(
         frontend.response(6)["error"]
             .as_str()
@@ -643,7 +643,7 @@ fn sdk_commands_control_shared_sessions_and_native_tools_without_model_admission
     let active = probe(
         &mut frontend,
         6,
-        &json!({"action":"prompt","name":"work","input":{"text":"held SDK prompt","images":[],"skills":[]},"delivery":"start","wait":false}),
+        &json!({"action":"prompt","name":"work","input":{"text":"held SDK prompt","images":[],"skills":[],"subagent_mentions":[]},"delivery":"start","wait":false}),
     );
     let held = agent_request(&provider);
     let written = probe(

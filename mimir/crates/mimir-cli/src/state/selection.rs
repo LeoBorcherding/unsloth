@@ -411,6 +411,15 @@ impl TextSelection {
         self.snapshot = None;
     }
 
+    pub(crate) fn prepend_transcript_rows(&mut self, rows: usize) {
+        for anchor in [&mut self.anchor, &mut self.focus] {
+            if let Some(SelectionAnchor::Transcript(point)) = anchor {
+                point.line = point.line.saturating_add(rows);
+            }
+        }
+        self.clear_snapshot();
+    }
+
     pub(crate) fn begin(&mut self, point: SelectionPoint) {
         self.begin_anchor(SelectionAnchor::Screen(point));
     }
@@ -663,6 +672,32 @@ mod tests {
             .selected_transcript_text(TranscriptPoint::new(1, 1), TranscriptPoint::new(2, 2));
 
         assert_eq!(text.as_deref(), Some("ne\ntwo"));
+    }
+
+    #[test]
+    fn prepending_rows_keeps_transcript_selection_on_the_same_text() {
+        let mut selection = TextSelection::default();
+        selection.begin_transcript(TranscriptPoint::new(0, 0));
+        selection.drag_transcript_to(TranscriptPoint::new(3, 1));
+        selection.prepend_transcript_rows(2);
+        selection.set_snapshot(SelectionSnapshot::from_transcript_sections(
+            Rect::new(0, 0, 12, 4),
+            0,
+            4,
+            Arc::from([TranscriptSelectionSection::new(
+                0,
+                Arc::from([TranscriptSelectionSegment::new(
+                    0,
+                    Arc::from([
+                        Line::from("older one"),
+                        Line::from("older two"),
+                        Line::from("selected"),
+                        Line::from("text"),
+                    ]),
+                )]),
+            )]),
+        ));
+        assert_eq!(selection.selected_text().as_deref(), Some("selected\ntext"));
     }
 
     #[test]

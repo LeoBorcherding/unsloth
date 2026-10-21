@@ -67,7 +67,7 @@ impl App {
     }
 
     pub(super) fn run_extension_action(&mut self, action: ExtensionAction) {
-        if self.pending_transition.is_some() {
+        if self.transition_pending() {
             if let Overlay::Extensions(manager) = &mut self.state.view.overlay {
                 manager.error = Some("Session transition in progress; retry when ready".into());
             }

@@ -22,6 +22,24 @@ const MAX_PENDING_COMMANDS: usize = 64;
 // These futures never escape Frontend::run. They borrow its live callback authority
 // and retain their exact SDK attachment; no task or borrowed context is detached.
 enum Completion {
+    Opened {
+        id: protocol::RequestId,
+        opening: Option<String>,
+        result: Result<(Rc<api::Session>, api::ViewState), Error>,
+    },
+    State {
+        id: protocol::RequestId,
+        conversation: String,
+        session: Rc<api::Session>,
+        result: Result<api::ViewState, Error>,
+    },
+    View {
+        id: protocol::RequestId,
+        conversation: String,
+        session: Rc<api::Session>,
+        subscription: String,
+        result: Result<(LocalBoxStream<'static, api::ViewEvent>, api::ViewEvent), Error>,
+    },
     Reply {
         id: protocol::RequestId,
         attachment: Option<(String, Rc<api::Session>)>,
@@ -302,6 +320,9 @@ struct Owner {
 #[derive(Default)]
 struct Runtime {
     sessions: HashMap<String, Owner>,
+    opening: HashSet<String>,
+    pending_opens: usize,
+    pending_views: HashSet<String>,
     closing: HashSet<String>,
     diagnostics: HashMap<String, control::Diagnostics>,
     receipts: HashMap<String, control::Receipts>,
@@ -416,6 +437,163 @@ impl Runtime {
             self.receipts.remove(&id);
         }
         retired
+    }
+    fn open<'a>(
+        &mut self,
+        context: &'a CallContext,
+        id: protocol::RequestId,
+        command: Command,
+    ) -> Result<LocalBoxFuture<'a, Completion>, Error> {
+        self.check_admission()?;
+        if self.sessions.len() + self.pending_opens >= protocol::MAX_SESSIONS {
+            return Err(Error::limit());
+        }
+        let opening = match &command {
+            Command::Open(conversation) => {
+                if self.opening.contains(conversation) || self.closing.contains(conversation) {
+                    return Err(Error {
+                        code: "busy",
+                        message: "Conversation is opening or closing. Await its completion.".into(),
+                        overlap: None,
+                    });
+                }
+                Some(conversation.clone())
+            }
+            Command::Create { .. } => None,
+            _ => unreachable!("only opens acquire attachments"),
+        };
+        let previous = opening.as_ref().and_then(|conversation| {
+            self.sessions
+                .get(conversation)
+                .map(|owner| (owner.session.clone(), owner.failed_epoch))
+        });
+        if let Some(conversation) = &opening {
+            self.opening.insert(conversation.clone());
+            self.interrupt(conversation);
+        }
+        self.pending_opens += 1;
+        Ok(async move {
+            let result = async {
+                if let Some((session, Some(epoch))) = &previous {
+                    let retired = session
+                        .close_if_quiescent(context, *epoch)
+                        .await
+                        .map_err(|_| cleanup_error())?;
+                    if !retired.released {
+                        return Err(cleanup_error());
+                    }
+                }
+                let session = match command {
+                    Command::Open(conversation) => {
+                        api::open(context, conversation, Some(true)).await
+                    }
+                    Command::Create { cwd, configuration } => {
+                        api::create(context, cwd, configuration.into(), Some(true)).await
+                    }
+                    _ => unreachable!(),
+                }
+                .map_err(native_error)?;
+                let state = match session.state(context).await {
+                    Ok(state) => state,
+                    Err(error) => {
+                        let close = session.close(context).await;
+                        return Err(native_error(close.err().unwrap_or(error)));
+                    }
+                };
+                let session = if let Some((previous, None)) = previous {
+                    session.close(context).await.map_err(native_error)?;
+                    previous
+                } else {
+                    Rc::new(session)
+                };
+                Ok((session, state))
+            }
+            .await;
+            Completion::Opened {
+                id,
+                opening,
+                result,
+            }
+        }
+        .boxed_local())
+    }
+    fn read<'a>(
+        &mut self,
+        context: &'a CallContext,
+        id: protocol::RequestId,
+        command: Command,
+    ) -> Result<LocalBoxFuture<'a, Completion>, Error> {
+        self.check_admission()?;
+        let conversation = match &command {
+            Command::State(conversation) | Command::View(conversation) => conversation,
+            Command::ReadEntries {
+                conversation_id, ..
+            }
+            | Command::Cancel {
+                conversation_id, ..
+            }
+            | Command::ChildDetail {
+                conversation_id, ..
+            }
+            | Command::Files {
+                conversation_id, ..
+            } => conversation_id,
+            _ => unreachable!("only independent session reads are retained here"),
+        }
+        .clone();
+        let session = self.session(&conversation)?.clone();
+        self.interrupt(&conversation);
+        let subscription = if matches!(command, Command::View(_)) {
+            if self.views.len() + self.pending_views.len() >= protocol::MAX_VIEWS {
+                return Err(Error::limit());
+            }
+            self.next_subscription = self
+                .next_subscription
+                .checked_add(1)
+                .ok_or_else(Error::limit)?;
+            let subscription = format!("view-{}", self.next_subscription);
+            self.pending_views.insert(subscription.clone());
+            Some(subscription)
+        } else {
+            None
+        };
+        Ok(async move {
+            if matches!(command, Command::State(_)) {
+                let result = session.state(context).await.map_err(native_error);
+                return Completion::State { id, conversation, session, result };
+            }
+            if let Some(subscription) = subscription {
+                let result = async {
+                    let reader = session.open_view(api::ViewDetail::Full).map_err(native_error)?;
+                    let mut reader = futures::stream::unfold(reader, |mut reader| async move {
+                        reader.next().await.map(|event| (event, reader))
+                    }).boxed_local();
+                    let start = reader.next().await.ok_or(Error { code: "closed", message: "Native view ended before its initial capture.".into(), overlap: None })?;
+                    if !matches!(start.item, api::ViewItem::Start(_)) {
+                        return Err(Error { code: "failed", message: "Native view did not return its initial capture.".into(), overlap: None });
+                    }
+                    Ok((reader, start))
+                }.await;
+                return Completion::View { id, conversation, session, subscription, result };
+            }
+            let result = async {
+                Ok(match command {
+                    Command::ReadEntries { selection, .. } => Self::read_entries(context, &session, selection).await?,
+                    Command::Files { query, max_results, .. } => json!(session.files(context, query, max_results).await.map_err(native_error)?),
+                    Command::Cancel { request_id, .. } => {
+                        let cancelled = session.cancel_request(context, request_id.clone()).await.map_err(native_error)?;
+                        json!({"conversation_id":conversation,"request_id":request_id,"cancel_requested":cancelled})
+                    }
+                    Command::ChildDetail { handle, attempt, .. } => {
+                        let outcome = session.child_outcome(&handle, attempt).map_err(native_error)?;
+                        let children = session.children(context).await.map_err(native_error)?;
+                        projection::child_detail(&children, outcome.as_ref(), &handle, attempt)
+                    }
+                    _ => unreachable!(),
+                })
+            }.await;
+            Completion::Reply { id, attachment: Some((conversation, session)), result }
+        }.boxed_local())
     }
     fn retain<'a>(
         &mut self,
@@ -573,6 +751,13 @@ impl Runtime {
         id: protocol::RequestId,
         conversation: String,
     ) -> Result<LocalBoxFuture<'a, Completion>, Error> {
+        if self.opening.contains(&conversation) {
+            return Err(Error {
+                code: "busy",
+                message: "Conversation is opening. Await its completion before closing.".into(),
+                overlap: None,
+            });
+        }
         // Explicit close remains a cleanup retry even after failed retirement.
         let session = self.owner(&conversation)?.session.clone();
         self.interrupt(&conversation);
@@ -593,6 +778,102 @@ impl Runtime {
     }
     fn completed(&mut self, completed: Completion) -> (protocol::RequestId, Result<Value, Error>) {
         match completed {
+            Completion::Opened {
+                id,
+                opening,
+                result,
+            } => {
+                self.pending_opens -= 1;
+                if let Some(conversation) = opening.as_ref() {
+                    self.opening.remove(conversation);
+                }
+                let result = result.map(|(session, state)| {
+                    let conversation = state.info.id.clone();
+                    let replacing = self
+                        .sessions
+                        .get(&conversation)
+                        .is_some_and(|owner| !Rc::ptr_eq(&owner.session, &session));
+                    if replacing {
+                        self.edits
+                            .retain(|_, edit| edit.conversation != conversation);
+                        self.diagnostics.remove(&conversation);
+                        self.receipts.remove(&conversation);
+                    }
+                    self.sessions.insert(
+                        conversation.clone(),
+                        Owner {
+                            session,
+                            retention: Retention::default(),
+                            failed_epoch: None,
+                        },
+                    );
+                    if opening.is_some() {
+                        self.end_views(
+                            &conversation,
+                            json!({"type":"invalidated","reason":"reopened"}),
+                        );
+                    }
+                    self.state(&state)
+                });
+                (id, result)
+            }
+            Completion::State {
+                id,
+                conversation,
+                session,
+                result,
+            } => {
+                let result = result.and_then(|state| {
+                    if !self
+                        .sessions
+                        .get(&conversation)
+                        .is_some_and(|owner| Rc::ptr_eq(&owner.session, &session))
+                        || self.closing.contains(&conversation)
+                    {
+                        return Err(native_error(api::SessionError::Closed));
+                    }
+                    self.interrupt(&conversation);
+                    Ok(self.state(&state))
+                });
+                (id, result)
+            }
+            Completion::View {
+                id,
+                conversation,
+                session,
+                subscription,
+                result,
+            } => {
+                self.pending_views.remove(&subscription);
+                let result = result.and_then(|(reader, start)| {
+                    if !self
+                        .sessions
+                        .get(&conversation)
+                        .is_some_and(|owner| Rc::ptr_eq(&owner.session, &session))
+                        || self.closing.contains(&conversation)
+                    {
+                        return Err(native_error(api::SessionError::Closed));
+                    }
+                    let mut projection = projection::Projection::default();
+                    let mut event = projection
+                        .event(&start)
+                        .expect("start has a safe projection");
+                    let diagnostics = self.diagnostics.entry(conversation.clone()).or_default();
+                    diagnostics.event(&start);
+                    event["state"]["usage"] = diagnostics.usage();
+                    event["state"]["compression"] = json!(diagnostics.compression());
+                    self.views.insert(
+                        subscription.clone(),
+                        View {
+                            conversation,
+                            reader,
+                            projection,
+                        },
+                    );
+                    Ok(json!({"subscription":subscription,"position":start.position,"event":event}))
+                });
+                (id, result)
+            }
             Completion::Reply {
                 id,
                 attachment,
@@ -721,33 +1002,6 @@ impl Runtime {
             .collect::<Vec<_>>();
         futures::future::select_all(reads).await.0
     }
-    async fn attach(
-        &mut self,
-        context: &CallContext,
-        session: api::Session,
-    ) -> Result<Value, Error> {
-        let state = match session.state(context).await {
-            Ok(state) => state,
-            Err(error) => {
-                let close = session.close(context).await;
-                return Err(native_error(close.err().unwrap_or(error)));
-            }
-        };
-        let id = state.info.id.clone();
-        self.interrupt(&id);
-        if let std::collections::hash_map::Entry::Vacant(owner) = self.sessions.entry(id) {
-            owner.insert(Owner {
-                session: Rc::new(session),
-                retention: Retention::default(),
-                failed_epoch: None,
-            });
-        } else {
-            // Native open checked effective-trust compatibility. Keep the original
-            // owner and await release of this extra attachment rather than leak it.
-            session.close(context).await.map_err(native_error)?;
-        }
-        Ok(self.state(&state))
-    }
     fn state(&mut self, state: &api::ViewState) -> Value {
         let diagnostics = self.diagnostics.entry(state.info.id.clone()).or_default();
         diagnostics.reconcile(state);
@@ -860,55 +1114,11 @@ impl Runtime {
                 }).collect::<Vec<_>>();
                 json!({"now_ns":self.fixture_now,"retired":retired,"owners":owners})
             }
-            Command::Create { cwd, configuration } => {
-                if self.sessions.len() >= protocol::MAX_SESSIONS {
-                    return Err(Error::limit());
-                }
-                // Studio's selection is the nonpersisting effective grant. Native
-                // owns canonicalization, OS checks, catalog/settings and trust.
-                let session = api::create(context, cwd, configuration.into(), Some(true))
-                    .await
-                    .map_err(native_error)?;
-                self.attach(context, session).await?
-            }
-            Command::Open(id) => {
-                if self.closing.contains(&id) {
-                    self.owner(&id)?;
-                }
-                if let Some(epoch) = self.sessions.get(&id).and_then(|owner| owner.failed_epoch) {
-                    // Deliberate reopening may retry only the failed retirement;
-                    // native cannot reinterpret it as cancellation of new work.
-                    let result = self.sessions[&id]
-                        .session
-                        .close_if_quiescent(context, epoch)
-                        .await
-                        .map_err(|_| cleanup_error())?;
-                    if !result.released {
-                        return Err(cleanup_error());
-                    }
-                    self.sessions.remove(&id);
-                    self.edits.retain(|_, edit| edit.conversation != id);
-                    self.diagnostics.remove(&id);
-                    self.receipts.remove(&id);
-                }
-                self.interrupt(&id);
-                if !self.sessions.contains_key(&id) && self.sessions.len() >= protocol::MAX_SESSIONS
-                {
-                    return Err(Error::limit());
-                }
-                // Always ask native, including for already-open IDs, to check trust.
-                let session = api::open(context, id.clone(), Some(true))
-                    .await
-                    .map_err(native_error)?;
-                let state = self.attach(context, session).await?;
-                // Revoke old answer capabilities, but do not strand other tabs on
-                // heartbeat-only streams. They may resubscribe read-only; this is
-                // not owner loss, permission to reacquire, or mutation replay.
-                self.end_views(&id, json!({"type":"invalidated","reason":"reopened"}));
-                state
-            }
             Command::Skills(id) => {
                 crate::inputs::skills(self.session(&id)?.skills().map_err(native_error)?)
+            }
+            Command::Subagents(id) => {
+                json!({"subagents": self.session(&id)?.subagents().map_err(native_error)?})
             }
             Command::Prompt {
                 conversation_id,
@@ -953,17 +1163,6 @@ impl Runtime {
                     .await
                     .map_err(native_error)?;
                 json!({"conversation_id":conversation_id,"request_id":request_id})
-            }
-            Command::Cancel {
-                conversation_id,
-                request_id,
-            } => {
-                let cancelled = self
-                    .session(&conversation_id)?
-                    .cancel_request(context, request_id.clone())
-                    .await
-                    .map_err(native_error)?;
-                json!({"conversation_id":conversation_id,"request_id":request_id,"cancel_requested":cancelled})
             }
             Command::DecidePlan {
                 conversation_id,
@@ -1018,13 +1217,6 @@ impl Runtime {
                         _ => native_error(error),
                     })?;
                 json!({"conversation_id":conversation_id,"subscription":subscription,"request_id":request_id,"user_request_id":user_request_id,"accepted":true})
-            }
-            Command::ReadEntries {
-                conversation_id,
-                selection,
-            } => {
-                self.read_entries(context, &conversation_id, selection)
-                    .await?
             }
             Command::Commands(id) => {
                 control::catalog(&id, &self.session(&id)?.commands().map_err(native_error)?)?
@@ -1085,27 +1277,6 @@ impl Runtime {
                         .and_then(Value::as_u64)
                         .is_some_and(|n| n > 0);
                 json!({"conversation_id":conversation_id,"kind":kind,"data":data,"clipped":clipped})
-            }
-            Command::State(id) => {
-                let state = self
-                    .session(&id)?
-                    .state(context)
-                    .await
-                    .map_err(native_error)?;
-                self.state(&state)
-            }
-            Command::ChildDetail {
-                conversation_id,
-                handle,
-                attempt,
-            } => {
-                let session = self.session(&conversation_id)?;
-                // Both SDK reads are inspection-only: neither claims a completion.
-                let outcome = session
-                    .child_outcome(&handle, attempt)
-                    .map_err(native_error)?;
-                let children = session.children(context).await.map_err(native_error)?;
-                projection::child_detail(&children, outcome.as_ref(), &handle, attempt)
             }
             Command::McpRelease {
                 conversation_id,
@@ -1176,16 +1347,16 @@ impl Runtime {
                     .get(&edit_id)
                     .filter(|edit| edit.conversation == conversation_id)
                     .ok_or_else(Error::not_found)?;
-                let (metadata, json, inventory) = edit
+                let (metadata, json) = edit
                     .native
                     .save(context, &revision, &json)
                     .map_err(mcp_error)?;
                 let configured_state = json!(metadata.configured_state);
-                protocol::saved_result(
-                    draft(&edit_id, metadata, json),
-                    configured_state,
-                    json!(inventory),
-                )
+                let inventory = self
+                    .session(&conversation_id)
+                    .and_then(|session| session.mcp_inventory().map_err(mcp_error))
+                    .map(|inventory| json!(inventory));
+                protocol::saved_result(draft(&edit_id, metadata, json), configured_state, inventory)
             }
             Command::Overlap(id) => {
                 let target = self
@@ -1195,55 +1366,6 @@ impl Runtime {
                     .map_err(native_error)?;
                 json!(self.overlap(context, &target).await?)
             }
-            Command::View(id) => {
-                self.interrupt(&id);
-                // A view never opens an owner or grants project trust.
-                if self.views.len() >= protocol::MAX_VIEWS {
-                    return Err(Error::limit());
-                }
-                let reader = self
-                    .session(&id)?
-                    .open_view(api::ViewDetail::Full)
-                    .map_err(native_error)?;
-                let mut reader = futures::stream::unfold(reader, |mut reader| async move {
-                    reader.next().await.map(|event| (event, reader))
-                })
-                .boxed_local();
-                let start = reader.next().await.ok_or(Error {
-                    code: "closed",
-                    message: "Native view ended before its initial capture.".into(),
-                    overlap: None,
-                })?;
-                if !matches!(start.item, api::ViewItem::Start(_)) {
-                    return Err(Error {
-                        code: "failed",
-                        message: "Native view did not return its initial capture.".into(),
-                        overlap: None,
-                    });
-                }
-                self.next_subscription = self
-                    .next_subscription
-                    .checked_add(1)
-                    .ok_or_else(Error::limit)?;
-                let subscription = format!("view-{}", self.next_subscription);
-                let mut projection = projection::Projection::default();
-                let mut event = projection
-                    .event(&start)
-                    .expect("start has a safe projection");
-                let diagnostics = self.diagnostics.entry(id.clone()).or_default();
-                diagnostics.event(&start);
-                event["state"]["usage"] = diagnostics.usage();
-                event["state"]["compression"] = json!(diagnostics.compression());
-                self.views.insert(
-                    subscription.clone(),
-                    View {
-                        conversation: id,
-                        reader,
-                        projection,
-                    },
-                );
-                json!({"subscription":subscription,"position":start.position,"event":event})
-            }
             Command::CloseView(subscription) => {
                 self.views
                     .remove(&subscription)
@@ -1251,6 +1373,14 @@ impl Runtime {
                 json!({"closed":true})
             }
             Command::Invoke { .. }
+            | Command::Create { .. }
+            | Command::Open(_)
+            | Command::State(_)
+            | Command::View(_)
+            | Command::ReadEntries { .. }
+            | Command::Cancel { .. }
+            | Command::ChildDetail { .. }
+            | Command::Files { .. }
             | Command::Close(_)
             | Command::Configure { .. }
             | Command::SetMode { .. }
@@ -1265,12 +1395,10 @@ impl Runtime {
         })
     }
     async fn read_entries(
-        &self,
         context: &CallContext,
-        id: &str,
+        session: &api::Session,
         selection: api::EntrySelection,
     ) -> Result<Value, Error> {
-        let session = self.session(id)?;
         let page = session
             .read_entries(context, selection)
             .await
@@ -1279,7 +1407,9 @@ impl Runtime {
         let mut ids = Vec::new();
         // Even oversized SDK JSON is decoded only as the current public entry;
         // never reinterpret historical profiles/details as public content.
-        let mut read_budget = 2 * 1024 * 1024usize;
+        // Native saved inputs include base64 images. Keep this bounded while
+        // allowing the same image payload accepted by the input frame.
+        let mut read_budget = protocol::MAX_FRAME;
         for item in page.entries {
             match item {
                 api::PageEntry::Entry(entry) => {
@@ -1289,7 +1419,7 @@ impl Runtime {
                 api::PageEntry::Oversized(header) => {
                     ids.push(header.id.clone());
                     let bytes = usize::try_from(header.bytes).unwrap_or(usize::MAX);
-                    if bytes > 1024 * 1024 || bytes > read_budget {
+                    if bytes > read_budget {
                         rows.extend(projection::oversized(&header.id));
                         continue;
                     }
@@ -1393,7 +1523,21 @@ impl Frontend for StudioFrontend {
                 }
                 if let Some(body) = decoder.take()? {
                     let request: Request = serde_json::from_slice(&body).map_err(|_| "invalid frontend JSON request".to_string())?;
+                    drop(body);
                     let (id, result) = match request.command() {
+                        Ok((id, command @ (Command::Open(_) | Command::Create { .. }))) => {
+                            let admission = if pending.len() >= MAX_PENDING_COMMANDS { Err(Error::limit()) }
+                                else { runtime.open(context, id, command) };
+                            match admission { Ok(future) => { pending.push(future); continue; }, Err(error) => (id, Err(error)) }
+                        },
+                        Ok((id, command @ (Command::State(_) | Command::View(_) | Command::ReadEntries { .. }
+                            | Command::ChildDetail { .. } | Command::Files { .. } | Command::Cancel { .. }))) => {
+                            // Reserve control admission even when history/discovery fills its budget.
+                            let limit = if matches!(command, Command::Cancel { .. }) { MAX_PENDING_COMMANDS + 16 } else { MAX_PENDING_COMMANDS };
+                            let admission = if pending.len() >= limit { Err(Error::limit()) }
+                                else { runtime.read(context, id, command) };
+                            match admission { Ok(future) => { pending.push(future); continue; }, Err(error) => (id, Err(error)) }
+                        },
                         Ok((id, Command::Invoke {conversation_id, operation_id, name, tail})) => {
                             let admission = if pending.len() >= MAX_PENDING_COMMANDS { Err(Error::limit()) }
                                 else { runtime.invoke(context, id, conversation_id, operation_id, name, tail) };
@@ -1460,9 +1604,24 @@ impl Frontend for StudioFrontend {
         // poll retained invocations alongside it until both have actually settled.
         // On callback cancellation/trap the host performs awaited activation recovery.
         drop(chunks);
-        let (cleanup, ()) = futures::join!(runtime.close_all(context), async {
-            while pending.next().await.is_some() {}
+        let (cleanup, opened_cleanup) = futures::join!(runtime.close_all(context), async {
+            let mut failed = false;
+            while let Some(completed) = pending.next().await {
+                if let Completion::Opened {
+                    result: Ok((session, _)),
+                    ..
+                } = completed
+                {
+                    failed |= session.close(context).await.is_err();
+                }
+            }
+            if failed {
+                Err("pending conversation close failed".to_string())
+            } else {
+                Ok(())
+            }
         });
+        let cleanup = cleanup.and(opened_cleanup);
         let cleanup = if runtime.cleanup_failed {
             Err("native maintenance cleanup failed; shutdown was not clean".into())
         } else {

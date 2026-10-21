@@ -8,7 +8,7 @@ wit_bindgen::generate!({
         world fixture {
             include mimir:plugin/component@6.0.0;
             export mimir:agent/tool-execution-handler@6.0.0;
-            export mimir:commands/human-command-handler@3.0.0;
+            export mimir:commands/human-command-handler@4.0.0;
             export mimir:prompt/lazy-skill-handler@3.0.0;
         }
     "#,
@@ -309,6 +309,8 @@ impl human_command_handler::Guest for WorkspaceScout {
         Ok(human_command_handler::CommandOutcome::Submit(
             human_command_handler::CommandSubmission {
                 input: mimir::sessions::session_control::Input {
+                    references: Vec::new(),
+                    subagent_mentions: Vec::new(),
                     text: format!(
                         "Installed command dev.mimir.workspace-scout:scout ran on {frontend}. Complete the installed workspace-scout workflow for query {query:?} with read_path \"Cargo.toml\", then report its evidence, variant, policy marker, and telemetry sequence."
                     ),
