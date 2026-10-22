@@ -10,6 +10,10 @@ mod projection;
 #[cfg(any(target_os = "wasi", test))]
 mod protocol;
 #[cfg(any(target_os = "wasi", test))]
+mod public_entry;
+#[cfg(any(target_os = "wasi", test))]
 mod retention;
 #[cfg(target_os = "wasi")]
 mod runtime;
+#[cfg(any(target_os = "wasi", test))]
+mod transfer;

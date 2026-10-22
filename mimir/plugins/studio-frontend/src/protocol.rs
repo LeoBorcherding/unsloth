@@ -194,6 +194,13 @@ pub enum Command {
         conversation_id: String,
         selection: mimir_plugin_sdk::raw::session_control::EntrySelection,
     },
+    ReadPublicEntry {
+        conversation_id: String,
+        cut: mimir_plugin_sdk::raw::session_control::JournalCut,
+        entry_id: String,
+        offset: u64,
+        max_bytes: u32,
+    },
     ChildDetail {
         conversation_id: String,
         handle: String,
@@ -416,6 +423,16 @@ struct ReadEntries {
     cut: Cut,
     anchor: Option<mimir_plugin_sdk::raw::session_control::EntryAnchor>,
     max_entries: Option<u32>,
+    max_bytes: Option<u32>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ReadPublicEntry {
+    conversation_id: String,
+    cut: Cut,
+    entry_id: String,
+    offset: u64,
     max_bytes: Option<u32>,
 }
 
@@ -841,6 +858,34 @@ impl Request {
                         request_id: params.request_id,
                         user_request_id: params.user_request_id,
                         answers,
+                    }
+                }
+                "read_public_entry" => {
+                    use mimir_plugin_sdk::raw::session_control as api;
+                    let params: ReadPublicEntry = decode(self.params)?;
+                    bounded(&params.conversation_id, MAX_ID)?;
+                    bounded(&params.entry_id, MAX_ID)?;
+                    if let api::JournalRef::Child(handle) = &params.cut.journal {
+                        bounded(handle, MAX_ID)?;
+                    }
+                    if let Some(leaf) = &params.cut.leaf {
+                        bounded(leaf, MAX_ID)?;
+                    }
+                    let max_bytes = params.max_bytes.unwrap_or(65536);
+                    if !(1024..=262144).contains(&max_bytes)
+                        || params.offset > 9_007_199_254_740_991
+                    {
+                        return Err(Error::invalid());
+                    }
+                    Command::ReadPublicEntry {
+                        conversation_id: params.conversation_id,
+                        cut: api::JournalCut {
+                            journal: params.cut.journal,
+                            leaf: params.cut.leaf,
+                        },
+                        entry_id: params.entry_id,
+                        offset: params.offset,
+                        max_bytes,
                     }
                 }
                 "read_entries" => {
@@ -1550,6 +1595,42 @@ mod tests {
         assert!(configuration.mode.is_none());
     }
 
+    #[test]
+    fn public_entry_reads_validate_exact_ids_offsets_and_encoded_budgets() {
+        let base = json!({"conversation_id":"conversation","cut":{"journal":{"child":"child"},"leaf":"cut"},"entry_id":"entry","offset":0});
+        for budget in [1024, 65536, 262144] {
+            let mut params = base.clone();
+            params["max_bytes"] = json!(budget);
+            let request: Request = serde_json::from_value(
+                json!({"id":1,"method":"read_public_entry","params":params}),
+            )
+            .unwrap();
+            let (_, Command::ReadPublicEntry { max_bytes, .. }) = request.command().unwrap() else {
+                panic!("public entry")
+            };
+            assert_eq!(max_bytes, budget);
+        }
+        for (key, value) in [
+            ("offset", json!(-1)),
+            ("offset", json!(1.5)),
+            ("offset", json!(9_007_199_254_740_992u64)),
+            ("max_bytes", json!(1023)),
+            ("max_bytes", json!(262145)),
+            ("entry_id", json!("")),
+            ("conversation_id", json!("")),
+            ("extra", json!(true)),
+            ("cut", json!({"journal":{"child":""},"leaf":"cut"})),
+        ] {
+            let mut params = base.clone();
+            params[key] = value;
+            let request: Request = serde_json::from_value(
+                json!({"id":1,"method":"read_public_entry","params":params}),
+            )
+            .unwrap();
+            assert_eq!(request.command().unwrap_err().1.code, "invalid");
+        }
+    }
+
     fn assert_decoded_fields(command: Command, expected: &str) {
         match command {
             Command::Catalog(value)
@@ -1641,6 +1722,19 @@ mod tests {
                 assert_eq!(selection.max_entries, 32);
                 assert_eq!(selection.max_bytes, 128 * 1024);
             }
+            Command::ReadPublicEntry {
+                conversation_id,
+                cut,
+                entry_id,
+                offset,
+                max_bytes,
+            } => {
+                assert_eq!(conversation_id, expected);
+                assert_eq!(cut.leaf.as_deref(), Some("cut"));
+                assert_eq!(entry_id, "entry");
+                assert_eq!(offset, 17);
+                assert_eq!(max_bytes, 65536);
+            }
             Command::Ping
             | Command::PrepareRestart
             | Command::Shutdown
@@ -1679,6 +1773,11 @@ mod tests {
             ),
             ("open", json!({"conversation_id":"native-id"}), "native-id"),
             ("state", json!({"conversation_id":"native-id"}), "native-id"),
+            (
+                "read_public_entry",
+                json!({"conversation_id":"native-id","cut":{"journal":"root","leaf":"cut"},"entry_id":"entry","offset":17}),
+                "native-id",
+            ),
             (
                 "files",
                 json!({"conversation_id":"native-id","query":"path with spaces","max_results":40}),

@@ -500,6 +500,25 @@ impl ProviderFactory for ProtectedNative {
 }
 
 impl super::RuntimeHost {
+    pub(crate) async fn prepare_studio_selection(
+        &self,
+        config: &mut crate::session::SessionConfig,
+    ) -> Result<Vec<mimir_provider::catalog::ProviderRegistration>, String> {
+        self.refresh_studio_catalog(config).await?;
+        let (credentials, _) = self.config_store().load_auth();
+        crate::llm::connection::prepare_session_catalog(
+            config,
+            self.model_catalog().clone(),
+            &credentials,
+            None,
+            self.studio_local.as_ref().ok().and_then(Option::as_ref),
+        )
+        .await
+        .map_err(|_| {
+            "Selected Studio local model cannot be configured. Refresh models, then retry.".into()
+        })
+    }
+
     pub(crate) async fn refresh_studio_catalog(
         &self,
         config: &mut crate::session::SessionConfig,

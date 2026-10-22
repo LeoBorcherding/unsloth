@@ -327,8 +327,12 @@ async fn accepted_answer_survives_stop_in_post_execution_as_live_saved_and_resto
     // not only after terminal cleanup or a subsequent provider response.
     tokio::time::timeout(std::time::Duration::from_secs(5), async {
         loop {
-            if let api::ViewItem::State(state) = view.next().await.unwrap().item
-                && state.active_request.as_deref() == Some(request_id.as_str())
+            let state = match view.next().await.unwrap().item {
+                api::ViewItem::State(state) => state,
+                api::ViewItem::Start(start) | api::ViewItem::Reset(start) => start.state,
+                _ => continue,
+            };
+            if state.active_request.as_deref() == Some(request_id.as_str())
                 && state.user_request.is_none()
             {
                 break;

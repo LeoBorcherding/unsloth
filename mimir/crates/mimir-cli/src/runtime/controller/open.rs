@@ -53,17 +53,35 @@ impl RuntimeHost {
                 &request.session_config.dir,
                 &request.session_config.cwd,
             ));
-            let (projection, restored_selection) = if restore {
+            let (projection, restored_selection, _selection_registrations) = if restore {
                 let projection = memory
                     .resume_session(&request.session_config.id)
                     .await
                     .map_err(|error| ConfigurationError::from(Report::new(error)))?;
-                let selected = request
+                let mut registrations = Vec::new();
+                let mut local_unavailable = None;
+                if projection.branch_state.as_ref().is_some_and(|branch| {
+                    branch.provider == crate::runtime::studio_local::PROVIDER
+                }) {
+                    match runtime.prepare_studio_selection(&mut request.session_config).await {
+                        Ok(prepared) => registrations = prepared,
+                        Err(error) => {
+                            request.session_config.custom_providers.remove(crate::runtime::studio_local::PROVIDER);
+                            local_unavailable = Some(format!("{error} Refresh models, then retry the saved Studio local selection."));
+                        }
+                    }
+                }
+                let mut selected = request
                     .restore_selection(&projection, &runtime)
                     .map_err(ConfigurationError::InvalidSelection)?;
-                (Some(projection), Some(selected))
+                if let Some(reason) = local_unavailable {
+                    selected.unavailable = Some(reason);
+                    request.connection = None;
+                    request.resolve_default = false;
+                }
+                (Some(projection), Some(selected), registrations)
             } else {
-                (None, None)
+                (None, None, Vec::new())
             };
             // Headless sessions, including ones plugins open, reload explicitly.
             let watch_plugins = request.frontend != crate::runtime::SessionFrontend::Headless;

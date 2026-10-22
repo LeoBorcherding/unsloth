@@ -42,6 +42,7 @@ fn question_controls_and_view_target_follow_native_state_and_terminal_cleanup() 
     projection.event(&api::ViewEvent {
         position: 2,
         item: api::ViewItem::Reset(api::ViewStart {
+            activity: vec![],
             state: replaced,
             children: vec![],
             recovering: true,

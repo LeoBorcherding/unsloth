@@ -21,8 +21,9 @@ pub use crate::carrier::bindings::mimir::sessions::session_control::{
     PluginReloadPhase, PluginReloadStatus, PluginSnapshot, ProviderChoice, Question,
     QuestionOption, Quiescence, ReasoningControl, RequestInfo, RequestStatus, Retirement,
     SessionError, SessionInfo, SessionPage, SkillDescription, SnapshotEmphasis, SnapshotSpan,
-    SnapshotTone, SubagentCompletion, SubagentDescription, UserRequest, ViewCheckpoint, ViewChild,
-    ViewDetail, ViewEvent, ViewItem, ViewObservation, ViewStart, ViewState,
+    SnapshotTone, SubagentCompletion, SubagentDescription, UserRequest, ViewActivity,
+    ViewActivityItem, ViewCheckpoint, ViewChild, ViewDetail, ViewEvent, ViewItem, ViewObservation,
+    ViewStart, ViewState,
 };
 pub use crate::carrier::bindings::mimir::sessions::session_control::{FilePage, ProjectFile};
 pub use crate::input_types::{

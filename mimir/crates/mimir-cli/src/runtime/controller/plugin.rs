@@ -1096,9 +1096,12 @@ impl SessionControl for RuntimeHost {
         cwd: String,
         project_trust: Option<bool>,
     ) -> Result<Vec<api::ProviderChoice>, SessionError> {
-        let config = self
+        let mut config = self
             .plugin_session_config(cwd.into(), project_trust, false)
             .await?;
+        self.refresh_studio_catalog(&mut config)
+            .await
+            .map_err(SessionError::Failed)?;
         // Session-control clients need the same usable choices as the native
         // picker, not the registry's complete login/configuration inventory.
         let (credentials, _) = self.config_store().load_auth();
@@ -1275,9 +1278,10 @@ impl RuntimeHost {
             .root()
             .join(mimir_memory::sanitize_session_cwd(&config.cwd));
         config.model_catalog.0 = self.model_catalog().clone();
-        self.refresh_studio_catalog(&mut config)
-            .await
-            .map_err(SessionError::Failed)?;
+        // Only explicit discovery or a selected local model may supply this host-owned provider.
+        config
+            .custom_providers
+            .remove(crate::runtime::studio_local::PROVIDER);
         for warning in warnings {
             tracing::warn!(%warning, "plugin session configuration");
         }
@@ -1300,15 +1304,9 @@ impl RuntimeHost {
         let (credentials, _) = self.config_store().load_auth();
         let registrations =
             if config.default_provider.as_deref() == Some(crate::runtime::studio_local::PROVIDER) {
-                crate::llm::connection::prepare_session_catalog(
-                    config,
-                    self.model_catalog().clone(),
-                    &credentials,
-                    None,
-                    self.studio_local.as_ref().ok().and_then(Option::as_ref),
-                )
-                .await
-                .map_err(|_| SessionError::Failed("Model configuration failed.".into()))?
+                self.prepare_studio_selection(config)
+                    .await
+                    .map_err(SessionError::Failed)?
             } else {
                 Vec::new()
             };

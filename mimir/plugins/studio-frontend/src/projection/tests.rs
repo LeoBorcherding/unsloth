@@ -301,6 +301,7 @@ fn atomic_cut_reset_and_submission_identity_are_retained_without_private_state()
     let mut projection = Projection::default();
     for reset in [false, true] {
         let start = api::ViewStart {
+            activity: vec![],
             state: native_state(),
             children: vec![],
             recovering: true,
@@ -346,7 +347,7 @@ fn atomic_cut_reset_and_submission_identity_are_retained_without_private_state()
     }
 }
 #[test]
-fn streaming_text_is_a_bounded_utf8_upsert_and_checkpoint_releases_cache() {
+fn streaming_text_is_a_complete_utf8_delta_and_checkpoint_releases_offsets() {
     let mut projection = Projection::default();
     let first = projection
         .event(&live(
@@ -366,9 +367,13 @@ fn streaming_text_is_a_bounded_utf8_upsert_and_checkpoint_releases_cache() {
             2,
         ))
         .unwrap();
-    assert_eq!(first["rows"][0]["id"], second["rows"][0]["id"]);
-    assert_eq!(second["rows"][0]["text"], "Hello 世界");
-    let clipped = projection
+    assert_eq!(first["type"], "text_delta");
+    assert_eq!(first["row"]["id"], second["row"]["id"]);
+    assert_eq!(first["offset"], 0);
+    assert_eq!(first["delta"], "Hello ");
+    assert_eq!(second["offset"], 6);
+    assert_eq!(second["delta"], "世界");
+    let complete = projection
         .event(&live(
             observed::Event::TextDelta(observed::IndexedValue {
                 index: 0,
@@ -377,8 +382,10 @@ fn streaming_text_is_a_bounded_utf8_upsert_and_checkpoint_releases_cache() {
             3,
         ))
         .unwrap();
-    assert!(clipped["rows"][0]["text"].as_str().unwrap().len() <= MAX_TEXT);
-    assert_eq!(clipped["rows"][0]["clipped"], true);
+    assert_eq!(complete["delta"], "🦀".repeat(MAX_TEXT));
+    assert_eq!(complete["offset"], "Hello 世界".len());
+    assert_eq!(complete["row"], first["row"]);
+    assert!(complete.get("rows").is_none());
     let checkpoint = api::ViewCheckpoint {
         cut: api::JournalCut {
             journal: api::JournalRef::Root,
@@ -543,10 +550,13 @@ fn assert_public_reasoning(kind: agent::ThinkingKind) {
     let second = projection
         .event(&live(delta("the parser", kind), 3))
         .unwrap();
-    assert_eq!(first["rows"][0]["kind"], "reasoning");
-    assert_eq!(first["rows"][0]["id"], second["rows"][0]["id"]);
-    assert_eq!(second["rows"][0]["text"], "Inspect the parser");
-    assert_eq!(second["rows"][0]["request_id"], "request");
+    assert_eq!(first["row"]["kind"], "reasoning");
+    assert_eq!(first["row"]["id"], second["row"]["id"]);
+    assert_eq!(first["delta"], "Inspect ");
+    assert_eq!(second["delta"], "the parser");
+    assert_eq!(first["offset"], 0);
+    assert_eq!(second["offset"], "Inspect ".len());
+    assert_eq!(second["row"]["request_id"], "request");
     let answer = projection
         .event(&live(
             observed::Event::TextDelta(observed::IndexedValue {
@@ -556,8 +566,8 @@ fn assert_public_reasoning(kind: agent::ThinkingKind) {
             4,
         ))
         .unwrap();
-    assert_eq!(answer["rows"][0]["kind"], "assistant");
-    assert_ne!(answer["rows"][0]["id"], second["rows"][0]["id"]);
+    assert_eq!(answer["row"]["kind"], "assistant");
+    assert_ne!(answer["row"]["id"], second["row"]["id"]);
     projection.event(&api::ViewEvent {
         position: 5,
         item: api::ViewItem::Checkpoint(api::ViewCheckpoint {
@@ -569,7 +579,8 @@ fn assert_public_reasoning(kind: agent::ThinkingKind) {
         }),
     });
     let after_cut = projection.event(&live(delta("Fresh", kind), 6)).unwrap();
-    assert_eq!(after_cut["rows"][0]["text"], "Fresh");
+    assert_eq!(after_cut["delta"], "Fresh");
+    assert_eq!(after_cut["offset"], 0);
     let thinking = |kind, value: &str| {
         agent::ContentBlock::Thinking(agent::ThinkingBlock {
             thinking: value.into(),
@@ -608,7 +619,14 @@ fn assert_public_reasoning(kind: agent::ThinkingKind) {
     );
     assert_eq!(rows[0]["id"], "saved:1");
     assert_eq!(rows[0]["entry_id"], "saved");
-    assert_eq!(rows[0]["text"], second["rows"][0]["text"]);
+    assert_eq!(
+        rows[0]["text"],
+        format!(
+            "{}{}",
+            first["delta"].as_str().unwrap(),
+            second["delta"].as_str().unwrap()
+        )
+    );
     assert!(!serde_json::to_string(&rows).unwrap().contains("PRIVATE_"));
 }
 
@@ -634,16 +652,16 @@ fn saved_blocks_preserve_display_text_and_drop_thinking_and_model_context() {
     assert!(!serde_json::to_string(&rows).unwrap().contains("PRIVATE_"));
 }
 #[test]
-fn saved_compactions_do_not_leak_model_messages_and_large_entries_disclose_clipping() {
+fn saved_compactions_do_not_leak_model_messages_and_large_public_entries_are_complete() {
     let item = api::DisplayEntry {
         answer: None,
         id: "entry".into(),
         item: api::DisplayItem::BranchSummary("\0".repeat(MAX_TEXT)),
     };
     let rows = entry(&item);
-    assert!(serde_json::to_vec(&rows).unwrap().len() <= MAX_ENTRY_BYTES);
-    assert_eq!(rows[0]["clipped"], true);
-    assert_eq!(oversized("huge")[0]["entry_id"], "huge");
+    assert_eq!(rows[0]["text"], "\0".repeat(MAX_TEXT));
+    assert_eq!(rows[0]["clipped"], false);
+    assert_eq!(rows[0]["entry_id"], "entry");
     let compacted = api::DisplayEntry {
         answer: None,
         id: "compaction".into(),
@@ -829,7 +847,7 @@ fn oversized_current_plan_discloses_clipping_and_disables_admission() {
 }
 
 #[test]
-fn maximum_public_page_fits_transport_and_fallback_clipping_is_disclosed() {
+fn public_page_fits_transport_and_tool_fallback_is_complete() {
     let mut rows = Vec::new();
     for index in 0..128 {
         rows.extend(entry(&api::DisplayEntry {
@@ -855,6 +873,7 @@ fn maximum_public_page_fits_transport_and_fallback_clipping_is_disclosed() {
         })),
     };
     let rows = entry(&item);
-    assert_eq!(rows[0]["tool"]["clipped"], true);
+    assert_eq!(rows[0]["tool"]["clipped"], false);
+    assert_eq!(rows[0]["tool"]["output"], "fallback".repeat(MAX_TEXT));
     assert!(!serde_json::to_string(&rows).unwrap().contains("PRIVATE_"));
 }

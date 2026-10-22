@@ -598,10 +598,28 @@ impl SessionHost {
         crate::commands::register_session_commands(&commands).map_err(|error| eyre!(error))?;
 
         let (credentials, mut warnings) = config_store.load_auth();
-        runtime
-            .refresh_studio_catalog(&mut request.session_config)
-            .await
-            .map_err(|error| eyre!(error))?;
+        let local_selection = request
+            .connection
+            .as_ref()
+            .map(Connection::provider_id)
+            .or_else(|| {
+                request
+                    .resolve_default
+                    .then_some(request.session_config.default_provider.as_deref())
+                    .flatten()
+            })
+            == Some(studio_local::PROVIDER);
+        if !local_selection {
+            request
+                .session_config
+                .custom_providers
+                .remove(studio_local::PROVIDER);
+        } else if request.connection.is_none() {
+            runtime
+                .refresh_studio_catalog(&mut request.session_config)
+                .await
+                .map_err(|error| eyre!(error))?;
+        }
         let requested_connection = request.connection.take();
         let mut model_provider_registrations = crate::llm::connection::prepare_session_catalog(
             &mut request.session_config,

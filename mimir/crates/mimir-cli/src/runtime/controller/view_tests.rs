@@ -146,6 +146,665 @@ fn state_with_plan(plan: Option<&str>) -> api::ViewState {
 }
 
 #[test]
+fn compact_capture_after_4000_chunks_does_not_replay_token_events() {
+    let delivery = SessionDelivery::default();
+    delivery.checkpoint(SessionLeafTarget::entry("before"));
+    observe(&delivery, source(ROOT, None), responding());
+    for _ in 0..4000 {
+        observe(&delivery, source(ROOT, None), text("x"));
+    }
+    let (mut reader, start) = open(&delivery);
+    assert_eq!(snapshot_text(&start), "x".repeat(4000));
+    assert_eq!(start.activity.len(), 2);
+    let replayed = drain(&mut reader).len();
+    assert_eq!(
+        replayed, 0,
+        "capture owns current activity, not token replay"
+    );
+}
+
+#[test]
+fn compact_capture_after_5000_chunks_is_live_before_provider_finishes() {
+    let delivery = SessionDelivery::default();
+    delivery.checkpoint(SessionLeafTarget::entry("before"));
+    observe(&delivery, source(ROOT, None), responding());
+    for _ in 0..5000 {
+        observe(&delivery, source(ROOT, None), text("x"));
+    }
+    let (_, start) = open(&delivery);
+    assert_eq!(snapshot_text(&start), "x".repeat(5000));
+    assert_eq!(start.activity.len(), 2);
+    let public = view_start(&start, state_with_plan(None), false).unwrap();
+    assert!(!public.recovering);
+}
+
+fn snapshot_text(start: &Start) -> String {
+    start
+        .activity
+        .iter()
+        .filter_map(|(_, record)| match record {
+            Record::Observation { observation, .. } => match &observation.event {
+                SessionEvent::Stream(StreamEvent::TextDelta { text, .. }) => Some(text.as_str()),
+                _ => None,
+            },
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn compact_snapshot_work_depends_on_content_not_chunk_count() {
+    let mut expected_bytes = None;
+    for chunks in [1, 4000, 5000, 10000] {
+        let delivery = SessionDelivery::default();
+        delivery.begin_request("exact-request");
+        observe(&delivery, source(ROOT, None), responding());
+        let total = 100_000;
+        for index in 0..chunks {
+            let bytes = total / chunks + usize::from(index < total % chunks);
+            observe(&delivery, source(ROOT, None), text(&"x".repeat(bytes)));
+        }
+        let (_, start) = open(&delivery);
+        assert_eq!(snapshot_text(&start), "x".repeat(total));
+        assert_eq!(start.activity.len(), 2);
+        let bytes = activity_bytes(&start.activity);
+        assert_eq!(*expected_bytes.get_or_insert(bytes), bytes);
+        println!(
+            "REPLAY_WORK chunks={chunks} records={} content_bytes={total} accounted_snapshot_bytes={bytes}",
+            start.activity.len()
+        );
+    }
+}
+
+#[test]
+fn compact_capture_preserves_large_content_without_enlarging_the_delta_suffix() {
+    let delivery = SessionDelivery::default();
+    observe(&delivery, source(ROOT, None), responding());
+    let chunk = "x".repeat(16 * 1024);
+    for _ in 0..4000 {
+        observe(&delivery, source(ROOT, None), text(&chunk));
+    }
+    let (mut reader, start) = open(&delivery);
+    assert_eq!(snapshot_text(&start), chunk.repeat(4000));
+    assert_eq!(start.activity.len(), 2);
+    assert_eq!(drain(&mut reader).len(), 0);
+    assert!(delivery.view_retained_payload() <= MAX_BYTES);
+    println!(
+        "REPLAY_WORK chunks=4000 records=2 content_bytes={} accounted_snapshot_bytes={}",
+        4000 * chunk.len(),
+        activity_bytes(&start.activity)
+    );
+}
+
+#[test]
+fn compact_capture_and_ongoing_readers_never_repeat_or_lose_deltas() {
+    let delivery = SessionDelivery::default();
+    let mut ongoing = delivery.view_reader_at_head();
+    let mut observed = String::new();
+    for index in 0..6000 {
+        let delta = format!("{index}é");
+        observe(&delivery, source(ROOT, None), text(&delta));
+        let (_, Record::Observation { observation, .. }) = ongoing.try_read().unwrap() else {
+            panic!("one delta")
+        };
+        let SessionEvent::Stream(StreamEvent::TextDelta { text, .. }) = &observation.event else {
+            panic!("text delta")
+        };
+        assert_eq!(text, &delta);
+        observed.push_str(text);
+        assert!(ongoing.try_read().is_none());
+    }
+    let (mut returning, snapshot) = open(&delivery);
+    assert_eq!(snapshot_text(&snapshot), observed);
+    observe(&delivery, source(ROOT, None), text("after"));
+    for reader in [&mut ongoing, &mut returning] {
+        let (position, Record::Observation { observation, .. }) = reader.try_read().unwrap() else {
+            panic!("one new delta")
+        };
+        assert_eq!(position, snapshot.next);
+        assert!(
+            matches!(&observation.event, SessionEvent::Stream(StreamEvent::TextDelta { text, .. }) if text == "after")
+        );
+        assert!(reader.try_read().is_none());
+    }
+    assert_eq!(
+        snapshot_text(&snapshot),
+        observed,
+        "a held capture is immutable"
+    );
+    let (_, current) = open(&delivery);
+    assert_eq!(snapshot_text(&current), format!("{observed}after"));
+}
+
+#[test]
+fn compact_capture_ignores_queued_steering_and_compaction_cuts_mid_block() {
+    let delivery = SessionDelivery::default();
+    delivery.checkpoint(SessionLeafTarget::entry("before"));
+    delivery.begin_request("prompt-exact");
+    observe(&delivery, source(ROOT, None), responding());
+    for _ in 0..5000 {
+        observe(&delivery, source(ROOT, None), text("é"));
+    }
+    let mut reader = delivery.view_reader_at_head();
+    for cut in ["queued-prompt", "steering-input", "compaction"] {
+        delivery.checkpoint(SessionLeafTarget::entry(cut));
+        delivery.send((None, SessionUpdate::State));
+        let (_, start) = open(&delivery);
+        assert_eq!(start.root.leaf.as_deref(), Some("before"));
+        assert_eq!(snapshot_text(&start), "é".repeat(5000));
+    }
+    assert_eq!(drain(&mut reader), ["state", "state", "state"]);
+    observe(&delivery, source(ROOT, None), text("tail"));
+    assert_eq!(
+        snapshot_text(&open(&delivery).1),
+        format!("{}tail", "é".repeat(5000))
+    );
+    observe(&delivery, source(ROOT, None), committed("response"));
+    let (_, saved) = open(&delivery);
+    assert_eq!(saved.root.leaf.as_deref(), Some("response"));
+    assert!(saved.activity.is_empty());
+}
+
+#[test]
+fn compact_capture_preserves_child_activity_and_running_tools_across_root_cuts_and_resets() {
+    let delivery = SessionDelivery::default();
+    let runs = SubagentRuns::new(ROOT, 1, |_| {});
+    child_attempt(&runs, "agent-c", 7, SubagentRunStatus::Running);
+    delivery.child_changed(&runs, "agent-c");
+    observe(&delivery, source("agent-c", Some(ROOT)), responding());
+    observe(
+        &delivery,
+        source("agent-c", Some(ROOT)),
+        text("child-prefix"),
+    );
+    delivery.begin_request("request-exact");
+    observe(&delivery, source(ROOT, None), responding());
+    observe(&delivery, source(ROOT, None), text("root-prefix"));
+    observe(
+        &delivery,
+        source("plugin", None),
+        tool_started("invocation-exact"),
+    );
+    observe(&delivery, source(ROOT, None), committed("root-saved"));
+    let (_, start) = open(&delivery);
+    assert_eq!(snapshot_text(&start), "child-prefix");
+    let public = view_start(&start, state_with_plan(None), false).unwrap();
+    assert_eq!(public.root.live_invocations, ["invocation-exact"]);
+    assert!(public.activity.iter().any(|item| matches!(&item.item, api::ViewActivityItem::Observation(value) if value.child_attempt == Some(7) && value.observation.source.agent_id == "agent-c")));
+    assert!(public.activity.iter().any(|item| matches!(&item.item, api::ViewActivityItem::Observation(value) if value.request_id.as_deref() == Some("request-exact") && matches!(&value.observation.event, mimir_plugin::session_observation::Event::ToolStarted(tool) if tool.invocation_id == "invocation-exact"))));
+    let mut reader = delivery.view_reader_at_head();
+    delivery.change_branch().reset(
+        &SessionLeafTarget::entry("other"),
+        state_with_plan(Some("reset-plan")),
+    );
+    observe(&delivery, source("agent-c", Some(ROOT)), text("-later"));
+    let Read::Reset(_, reset, state) = futures::executor::block_on(reader.read()) else {
+        panic!("branch reset")
+    };
+    assert_eq!(reset.root.leaf.as_deref(), Some("other"));
+    assert_eq!(
+        state.plan.as_ref().map(|plan| plan.id.as_str()),
+        Some("reset-plan")
+    );
+    assert_eq!(snapshot_text(&reset), "child-prefix");
+    assert_eq!(snapshot_text(&open(&delivery).1), "child-prefix-later");
+    observe(
+        &delivery,
+        source("agent-c", Some(ROOT)),
+        committed("child-saved"),
+    );
+    let (_, saved) = open(&delivery);
+    assert!(saved.activity.is_empty());
+    assert_eq!(
+        saved.children[0].1,
+        ChildCut::Saved(Some("child-saved".into()))
+    );
+}
+
+#[tokio::test]
+async fn compact_public_lag_reset_restores_complete_text_before_provider_finish() {
+    let temp = tempfile::tempdir().unwrap();
+    let (runtime, controller) = plain_controller(&temp);
+    let mut view = controller.open_view(api::ViewDetail::Full).unwrap();
+    let first = view.next().await.unwrap();
+    observe(&controller.updates, source(ROOT, None), responding());
+    for _ in 0..5000 {
+        observe(&controller.updates, source(ROOT, None), text("x"));
+    }
+    let reset = view.next().await.unwrap();
+    assert!(reset.position > first.position);
+    let api::ViewItem::Reset(start) = reset.item else {
+        panic!("lag recaptures current activity")
+    };
+    assert!(!start.recovering);
+    let texts = start
+        .activity
+        .iter()
+        .filter_map(|activity| match &activity.item {
+            api::ViewActivityItem::Observation(value) => match &value.observation.event {
+                mimir_plugin::session_observation::Event::TextDelta(text) => {
+                    Some(text.value.as_str())
+                }
+                _ => None,
+            },
+            _ => None,
+        })
+        .collect::<String>();
+    assert_eq!(texts, "x".repeat(5000));
+    observe(&controller.updates, source(ROOT, None), text("tail"));
+    let tail = view.next().await.unwrap();
+    assert!(tail.position > reset.position);
+    assert!(
+        matches!(&tail.item, api::ViewItem::Observation(value) if matches!(&value.observation.event, mimir_plugin::session_observation::Event::TextDelta(text) if text.value == "tail"))
+    );
+    controller.retire();
+    controller.shutdown().await.unwrap();
+    runtime.shutdown().await.unwrap();
+}
+
+#[test]
+fn compact_capture_keeps_tool_results_and_accepted_answers_by_exact_invocation() {
+    let delivery = SessionDelivery::default();
+    delivery.begin_request("request");
+    for invocation in ["invocation-1", "invocation-2"] {
+        let presentation =
+            mimir_types::ToolPresentation::new(mimir_types::ToolDisplayKind::FileRead, "Question");
+        observe(
+            &delivery,
+            source(ROOT, None),
+            SessionEvent::Tool(ToolEvent::Started {
+                invocation_id: invocation.into(),
+                id: "reused-call".into(),
+                name: "ask_user".into(),
+                input: serde_json::Value::Null,
+                presentation: presentation.clone(),
+            }),
+        );
+        for _ in 0..5000 {
+            observe(
+                &delivery,
+                source(ROOT, None),
+                SessionEvent::Tool(ToolEvent::Progress {
+                    id: "reused-call".into(),
+                    text: "waiting".into(),
+                }),
+            );
+        }
+        observe(
+            &delivery,
+            source(ROOT, None),
+            SessionEvent::Tool(ToolEvent::Finished(mimir_agent::FinishedTool {
+                name: "ask_user".into(),
+                id: "reused-call".into(),
+                invocation_id: invocation.into(),
+                display_content: Vec::new(),
+                input: serde_json::Value::Null,
+                result: "accepted public result".into(),
+                model_result: "private model result".into(),
+                is_error: true,
+                details: serde_json::json!({
+                    "ask_user_active_request_id":"request", "ask_user_request_id":invocation,
+                    "ask_user_response":{"answers":[{"question_id":"question", "selected_options":[], "freeform_text":"accepted", "none_of_above":false}]}
+                }),
+                output_profile: Default::default(),
+                presentation,
+                duration: std::time::Duration::ZERO,
+            })),
+        );
+    }
+    let (_, start) = open(&delivery);
+    assert_eq!(
+        start.activity.len(),
+        4,
+        "starts and final results replace progress, without merging reused calls"
+    );
+    let public = view_start(&start, state_with_plan(None), false).unwrap();
+    let results = public
+        .activity
+        .iter()
+        .filter_map(|item| match &item.item {
+            api::ViewActivityItem::Observation(value) => match &value.observation.event {
+                mimir_plugin::session_observation::Event::ToolFinished(tool) => {
+                    let answer = value
+                        .answer
+                        .as_ref()
+                        .expect("accepted answer survives a later error");
+                    assert_eq!(answer.request_id, "request");
+                    assert_eq!(answer.user_request_id, tool.invocation_id);
+                    assert_eq!(answer.answers[0].freeform_text.as_deref(), Some("accepted"));
+                    assert_eq!(tool.output, "accepted public result");
+                    Some(tool.invocation_id.as_str())
+                }
+                _ => None,
+            },
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(results, ["invocation-1", "invocation-2"]);
+    delivery.checkpoint(SessionLeafTarget::entry("saved-results"));
+    assert!(open(&delivery).1.activity.is_empty());
+}
+
+#[test]
+fn compact_capture_preserves_block_and_attempt_identities_and_lifecycle_order() {
+    let delivery = SessionDelivery::default();
+    delivery.begin_request("request");
+    let mut sources = vec![source(ROOT, None); 4];
+    sources[1].run_id = "other-run".into();
+    sources[2].turn = Some(2);
+    sources[3].model_attempt = Some(2);
+    for identity in &sources {
+        for index in [0, 1] {
+            for text in ["a", "b"] {
+                observe(
+                    &delivery,
+                    identity.clone(),
+                    SessionEvent::Stream(StreamEvent::TextDelta {
+                        index,
+                        text: text.into(),
+                    }),
+                );
+            }
+        }
+    }
+    observe(
+        &delivery,
+        source(ROOT, None),
+        SessionEvent::Run(RunEvent::Status("before".into())),
+    );
+    delivery.send((None, SessionUpdate::Display("between".into())));
+    observe(
+        &delivery,
+        source(ROOT, None),
+        SessionEvent::Run(RunEvent::Status("after".into())),
+    );
+    let (_, start) = open(&delivery);
+    assert_eq!(start.activity.len(), 10);
+    for ((_, record), expected) in start
+        .activity
+        .iter()
+        .take(8)
+        .zip(sources.iter().flat_map(|source| [source, source]))
+    {
+        let Record::Observation {
+            observation,
+            request,
+            ..
+        } = record
+        else {
+            panic!("block")
+        };
+        assert_eq!(&observation.source, expected);
+        assert_eq!(request.as_deref(), Some("request"));
+        assert!(
+            matches!(&observation.event, SessionEvent::Stream(StreamEvent::TextDelta { text, .. }) if text == "ab")
+        );
+    }
+    assert!(matches!(&start.activity[8].1, Record::Display(value) if value == "between"));
+    assert!(
+        matches!(&start.activity[9].1, Record::Observation { observation, .. } if matches!(&observation.event, SessionEvent::Run(RunEvent::Status(value)) if value == "after"))
+    );
+    assert!(start.activity.windows(2).all(|pair| pair[0].0 < pair[1].0));
+}
+
+#[test]
+fn compact_capture_keeps_raw_output_live_only_across_a_checkpoint() {
+    let delivery = SessionDelivery::default();
+    observe(&delivery, source(ROOT, None), tool_started("tool"));
+    let mut reader = delivery.view_reader_at_head();
+    for (stream, bytes) in [
+        (mimir_tools::ShellOutputStream::Stdout, "a"),
+        (mimir_tools::ShellOutputStream::Stdout, "b"),
+        (mimir_tools::ShellOutputStream::Stderr, "é"),
+        (mimir_tools::ShellOutputStream::Stdout, "c"),
+    ] {
+        observe(
+            &delivery,
+            source(ROOT, None),
+            SessionEvent::Tool(ToolEvent::OutputDelta(mimir_tools::ShellOutputDelta {
+                tool_call_id: "call-tool".into(),
+                stream,
+                bytes: bytes.as_bytes().to_vec(),
+            })),
+        );
+    }
+    delivery.checkpoint(SessionLeafTarget::entry("tool-admitted"));
+    let (_, start) = open(&delivery);
+    let output = std::iter::from_fn(|| reader.try_read())
+        .filter_map(|(_, record)| match record {
+            Record::Observation { observation, .. } => match &observation.event {
+                SessionEvent::Tool(ToolEvent::OutputDelta(value)) => {
+                    Some((value.stream, value.bytes.clone()))
+                }
+                _ => None,
+            },
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        output,
+        [
+            (mimir_tools::ShellOutputStream::Stdout, b"a".to_vec()),
+            (mimir_tools::ShellOutputStream::Stdout, b"b".to_vec()),
+            (
+                mimir_tools::ShellOutputStream::Stderr,
+                "é".as_bytes().to_vec()
+            ),
+            (mimir_tools::ShellOutputStream::Stdout, b"c".to_vec()),
+        ]
+    );
+    assert_eq!(
+        start.activity.len(),
+        1,
+        "raw output belongs only to the live suffix"
+    );
+    let lifecycle = view_start(&start, state_with_plan(None), true).unwrap();
+    assert_eq!(
+        lifecycle.activity.len(),
+        1,
+        "lifecycle captures retain tool identity but omit output"
+    );
+}
+
+fn raw_output(delta: &[u8]) -> SessionEvent {
+    SessionEvent::Tool(ToolEvent::OutputDelta(mimir_tools::ShellOutputDelta {
+        tool_call_id: "call-tool".into(),
+        stream: mimir_tools::ShellOutputStream::Stdout,
+        bytes: delta.to_vec(),
+    }))
+}
+
+fn snapshot_raw_output_bytes(start: &Start) -> usize {
+    start
+        .activity
+        .iter()
+        .map(|(_, record)| match record {
+            Record::Observation { observation, .. } => match &observation.event {
+                SessionEvent::Tool(ToolEvent::OutputDelta(output)) => output.bytes.len(),
+                _ => 0,
+            },
+            _ => 0,
+        })
+        .sum()
+}
+
+#[test]
+fn raw_output_stress_does_not_accumulate_in_compact_activity() {
+    let delivery = SessionDelivery::default();
+    observe(&delivery, source(ROOT, None), tool_started("tool"));
+    let (_, before) = open(&delivery);
+    let before_bytes = activity_bytes(&before.activity);
+    let mut reader = delivery.view_reader_at_head();
+    let chunk = vec![b'x'; 64 * 1024];
+    let chunks = 1600;
+    let mut received = 0;
+    for _ in 0..chunks {
+        observe(&delivery, source(ROOT, None), raw_output(&chunk));
+        let (_, Record::Observation { observation, .. }) = reader.try_read().unwrap() else {
+            panic!("one raw delta")
+        };
+        let SessionEvent::Tool(ToolEvent::OutputDelta(output)) = &observation.event else {
+            panic!("raw output")
+        };
+        assert_eq!(output.bytes, chunk);
+        received += output.bytes.len();
+        assert!(reader.try_read().is_none(), "the delta is delivered once");
+    }
+    let (_, after) = open(&delivery);
+    let retained = snapshot_raw_output_bytes(&after);
+    println!(
+        "RAW_OUTPUT input_bytes={} live_bytes={received} snapshot_raw_bytes={retained} snapshot_records={}",
+        chunks * chunk.len(),
+        after.activity.len()
+    );
+    assert_eq!(received, 100 * 1024 * 1024);
+    assert_eq!(
+        retained, 0,
+        "unbounded terminal output is not compact activity"
+    );
+    assert_eq!(activity_bytes(&after.activity), before_bytes);
+    assert_eq!(after.activity.len(), 1);
+    assert!(delivery.view_retained_payload() <= MAX_BYTES);
+}
+
+#[test]
+fn late_finished_raw_output_does_not_grow_activity_or_replace_public_results() {
+    let delivery = SessionDelivery::default();
+    observe(&delivery, source(ROOT, None), tool_started("tool"));
+    let result = format!("{}END", "complete public result é\n".repeat(16 * 1024));
+    observe(
+        &delivery,
+        source(ROOT, None),
+        SessionEvent::Tool(ToolEvent::Finished(mimir_agent::FinishedTool {
+            name: "read_file".into(),
+            id: "call-tool".into(),
+            invocation_id: "tool".into(),
+            display_content: Vec::new(),
+            input: serde_json::Value::Null,
+            result: result.clone(),
+            model_result: "private model excerpt".into(),
+            is_error: false,
+            details: serde_json::Value::Null,
+            output_profile: Default::default(),
+            presentation: mimir_types::ToolPresentation::new(
+                mimir_types::ToolDisplayKind::FileRead,
+                "Read",
+            ),
+            duration: std::time::Duration::ZERO,
+        })),
+    );
+    let (_, before) = open(&delivery);
+    let before_bytes = activity_bytes(&before.activity);
+    let mut reader = delivery.view_reader_at_head();
+    let chunk = vec![b'z'; 64 * 1024];
+    for _ in 0..32 {
+        observe(&delivery, source(ROOT, None), raw_output(&chunk));
+        let (_, Record::Observation { observation, .. }) = reader.try_read().unwrap() else {
+            panic!("late raw delta remains live")
+        };
+        assert!(
+            matches!(&observation.event, SessionEvent::Tool(ToolEvent::OutputDelta(value)) if value.bytes == chunk)
+        );
+    }
+    let (_, after) = open(&delivery);
+    println!(
+        "LATE_RAW_OUTPUT input_bytes={} snapshot_raw_bytes={} before_records={} after_records={}",
+        32 * chunk.len(),
+        snapshot_raw_output_bytes(&after),
+        before.activity.len(),
+        after.activity.len()
+    );
+    assert_eq!(snapshot_raw_output_bytes(&after), 0);
+    assert_eq!(activity_bytes(&after.activity), before_bytes);
+    assert_eq!(after.activity.len(), 2);
+    let public = view_start(&after, state_with_plan(None), false).unwrap();
+    let results = public
+        .activity
+        .iter()
+        .filter_map(|activity| match &activity.item {
+            api::ViewActivityItem::Observation(value) => match &value.observation.event {
+                mimir_plugin::session_observation::Event::ToolFinished(tool) => {
+                    Some(tool.output.as_str())
+                }
+                _ => None,
+            },
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(results, [result.as_str()]);
+}
+
+#[tokio::test]
+async fn compact_capture_keeps_real_retry_resets_after_their_own_attempt_text() {
+    let delivery = SessionDelivery::default();
+    let broker = mimir_agent::SessionObservationBroker::new();
+    let _native = delivery.attach_native(&broker, ROOT);
+    let emitter =
+        mimir_agent::SessionEventEmitter::activity(broker.clone(), ROOT.into(), ROOT.into());
+    emitter.emit(SessionEvent::Turn(TurnEvent::Started { turn: 1 }));
+    for (attempt, delta) in [(1, "first"), (2, "second")] {
+        emitter.emit(SessionEvent::Run(RunEvent::ModelRetryScheduled(
+            mimir_agent::events::ModelRetryScheduled {
+                attempt,
+                max_attempts: 3,
+                delay: std::time::Duration::ZERO,
+                retry_after: None,
+                reason: "retry fixture".into(),
+            },
+        )));
+        emitter.emit(text(delta));
+        emitter.emit(SessionEvent::Run(RunEvent::ModelAttemptReset(
+            mimir_agent::events::ModelAttemptReset { turn: 1 },
+        )));
+    }
+    broker.drain().await;
+    let (_, start) = open(&delivery);
+    let events = start
+        .activity
+        .iter()
+        .filter_map(|(_, record)| match record {
+            Record::Observation { observation, .. } => match &observation.event {
+                SessionEvent::Stream(StreamEvent::TextDelta { text, .. }) => {
+                    Some(("text", observation.source.clone(), text.as_str()))
+                }
+                SessionEvent::Run(RunEvent::ModelAttemptReset(_)) => {
+                    Some(("reset", observation.source.clone(), ""))
+                }
+                _ => None,
+            },
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        events
+            .iter()
+            .map(|(kind, source, text)| (*kind, source.model_attempt, *text))
+            .collect::<Vec<_>>(),
+        [
+            ("text", Some(2), "first"),
+            ("reset", Some(2), ""),
+            ("text", Some(3), "second"),
+            ("reset", Some(3), ""),
+        ]
+    );
+    assert_eq!(events[0].1, events[1].1);
+    assert_eq!(events[2].1, events[3].1);
+    assert_eq!(events[0].1.run_id, events[2].1.run_id);
+    assert_ne!(events[1].1.model_attempt, events[3].1.model_attempt);
+}
+
+#[test]
+fn compact_capture_state_revision_does_not_restart_for_token_deltas() {
+    let delivery = SessionDelivery::default();
+    let (mut reader, _) = open(&delivery);
+    let (_, revision) = futures::executor::block_on(reader.capture(None)).unwrap();
+    observe(&delivery, source(ROOT, None), text("new"));
+    assert!(reader.unchanged(revision));
+    delivery.send((None, SessionUpdate::State));
+    assert!(!reader.unchanged(revision));
+}
+
+#[test]
 fn durable_goal_start_boundary_announces_native_state_after_input_acceptance() {
     let delivery = SessionDelivery::default();
     let mut reader = delivery.view_reader_at_head();
@@ -234,7 +893,7 @@ fn drain(reader: &mut super::super::delivery::ViewReader) -> Vec<String> {
             ),
             Record::Display(text) => format!("display {text}"),
             Record::Completed(completion) => format!("completed {}", completion.request_id),
-            Record::Reset { root, state } => format!(
+            Record::Reset { root, state, .. } => format!(
                 "reset {:?} {:?}",
                 root.leaf,
                 state.plan.as_ref().map(|plan| &plan.id)
@@ -251,12 +910,12 @@ fn a_reader_starts_at_the_root_cut_with_its_complete_live_suffix() {
     delivery.send((None, SessionUpdate::Display("first".into())));
     let (mut reader, start) = open(&delivery);
     assert_eq!(start.root.leaf.as_deref(), Some("a"));
-    assert!(!start.recovering);
+    assert!(matches!(&start.activity[..], [(_, Record::Display(text))] if text == "first"));
     delivery.send((None, SessionUpdate::Display("second".into())));
     delivery.checkpoint(SessionLeafTarget::entry("b"));
     assert_eq!(
         drain(&mut reader),
-        ["display first", "display second", "cut Root Some(\"b\") []"]
+        ["display second", "cut Root Some(\"b\") []"]
     );
     let (mut late, start) = open(&delivery);
     assert_eq!(start.root.leaf.as_deref(), Some("b"));
@@ -272,7 +931,7 @@ fn a_reader_starts_at_the_root_cut_with_its_complete_live_suffix() {
 }
 
 #[test]
-fn an_evicted_suffix_opens_recovering_and_a_lagging_reader_restarts_forward() {
+fn an_evicted_suffix_opens_complete_and_a_lagging_reader_restarts_forward() {
     let delivery = SessionDelivery::default();
     delivery.checkpoint(SessionLeafTarget::entry("a"));
     let (mut lagging, start) = open(&delivery);
@@ -281,7 +940,11 @@ fn an_evicted_suffix_opens_recovering_and_a_lagging_reader_restarts_forward() {
         delivery.send((None, SessionUpdate::Display(index.to_string())));
     }
     let (_, start) = open(&delivery);
-    assert!(start.recovering, "the suffix after the cut was evicted");
+    assert_eq!(
+        start.activity.len(),
+        MAX_RECORDS + 1,
+        "distinct displays remain complete after eviction"
+    );
     assert_eq!(start.root.leaf.as_deref(), Some("a"));
     let head = delivery.view_head();
     assert_eq!(start.next, head);
@@ -290,7 +953,7 @@ fn an_evicted_suffix_opens_recovering_and_a_lagging_reader_restarts_forward() {
         "an evicted reader is restarted, never shown a gap"
     );
     let (restart, _) = futures::executor::block_on(lagging.capture(Some(first - 1))).unwrap();
-    assert!(restart.recovering);
+    assert_eq!(restart.activity.len(), MAX_RECORDS + 1);
     assert!(restart.next > first, "positions only move forward");
 
     // A cut after the lag point anchors the restart without recovery.
@@ -306,7 +969,7 @@ fn an_evicted_suffix_opens_recovering_and_a_lagging_reader_restarts_forward() {
     );
     let (restart, _) =
         futures::executor::block_on(behind.capture(Some(behind_start.next - 1))).unwrap();
-    assert!(!restart.recovering);
+    assert_eq!(restart.activity.len(), MAX_RECORDS);
     assert_eq!(restart.root.leaf.as_deref(), Some("b"));
 }
 
@@ -431,7 +1094,7 @@ fn settlement_publishes_state_then_the_final_cut_and_close_ends_readers() {
     assert_eq!(start.root.leaf.as_deref(), Some("other-branch"));
 }
 
-/// Streams "Hel", waits to be released, then finishes "lo".
+/// Streams 5000 tiny chunks, waits to be released, then finishes the response.
 struct HeldProvider {
     streaming: Arc<tokio::sync::Notify>,
     release: Arc<tokio::sync::Notify>,
@@ -477,6 +1140,15 @@ impl mimir_provider::Provider for HeldProvider {
                 },
             ] {
                 sender.send(event).await.unwrap();
+            }
+            for _ in 1..5000 {
+                sender
+                    .send(mimir_types::StreamEvent::TextDelta {
+                        index: 0,
+                        text: "Hel".into(),
+                    })
+                    .await
+                    .unwrap();
             }
             streaming.notify_one();
             release.await;
@@ -538,6 +1210,22 @@ impl Rendered {
                 self.entries = Self::read(access, &start.root.cut, api::EntryAnchor::Latest).await;
                 self.leaf = start.root.cut.leaf;
                 self.provisional.clear();
+                self.completed.clear();
+                for activity in start.activity {
+                    match activity.item {
+                        api::ViewActivityItem::Observation(observed) => {
+                            if let mimir_plugin::session_observation::Event::TextDelta(delta) =
+                                observed.observation.event
+                            {
+                                self.provisional.push_str(&delta.value);
+                            }
+                        }
+                        api::ViewActivityItem::Completed(completion) => {
+                            self.completed.push(completion.request_id)
+                        }
+                        _ => {}
+                    }
+                }
             }
             api::ViewItem::Observation(observed) => {
                 if let mimir_plugin::session_observation::Event::TextDelta(delta) =
@@ -641,20 +1329,32 @@ async fn a_view_opened_mid_response_converges_on_native_history_without_duplicat
     tokio::time::timeout(std::time::Duration::from_secs(5), streaming.notified())
         .await
         .unwrap();
-    // Wait until "Hel" has reached the public view before opening mid-response.
+    let prefix = "Hel".repeat(5000);
     let mut early = Rendered::default();
-    while !early.provisional.contains("Hel") {
+    while early.provisional.len() < prefix.len() {
         let event = tokio::time::timeout(std::time::Duration::from_secs(5), before.next())
             .await
             .unwrap()
             .unwrap();
         early.apply(&access, event.item).await;
     }
-    let during = access.open_view(api::ViewDetail::Full).unwrap();
+    assert_eq!(early.provisional, prefix);
+    let mut during = access.open_view(api::ViewDetail::Full).unwrap();
+    let mut returned = Rendered::default();
+    let start = next(&mut during).await;
+    assert!(
+        matches!(&start, api::ViewItem::Start(start) if !start.recovering && start.activity.len() < 12)
+    );
+    returned.apply(&access, start).await;
+    assert_eq!(
+        returned.provisional, prefix,
+        "the returning view is complete while the provider is still held"
+    );
+    assert!(access.state().await.unwrap().active_request.is_some());
     release.notify_one();
 
     let mut rendered = Vec::new();
-    for (mut view, mut projection) in [(before, early), (during, Rendered::default())] {
+    for (mut view, mut projection) in [(before, early), (during, returned)] {
         let mut last = 0;
         while !projection.completed.contains(&id) {
             let event = tokio::time::timeout(std::time::Duration::from_secs(5), view.next())
@@ -812,6 +1512,22 @@ fn plain_controller(
     (runtime, controller)
 }
 
+fn captured_through(activity: Vec<api::ViewActivity>, marker: &str) -> Vec<api::ViewItem> {
+    let mut items = Vec::new();
+    for activity in activity {
+        let item = match activity.item {
+            api::ViewActivityItem::Observation(value) => api::ViewItem::Observation(value),
+            api::ViewActivityItem::Display(value) => api::ViewItem::Display(value),
+            api::ViewActivityItem::Completed(value) => api::ViewItem::Completed(value),
+        };
+        if matches!(&item, api::ViewItem::Completed(value) if value.request_id == marker) {
+            return items;
+        }
+        items.push(item);
+    }
+    panic!("snapshot must contain completion {marker}");
+}
+
 /// Items up to a completion used as an ordering marker.
 async fn until_completed(view: &mut Box<dyn SessionView>, marker: &str) -> Vec<api::ViewItem> {
     let mut items = Vec::new();
@@ -856,7 +1572,7 @@ fn pending(items: &[api::ViewItem]) -> Vec<Option<String>> {
 }
 
 #[tokio::test]
-async fn a_recovering_view_announces_pending_questions_and_approvals() {
+async fn a_view_after_eviction_announces_pending_questions_and_approvals() {
     let temp = tempfile::tempdir().unwrap();
     let (runtime, controller) = plain_controller(&temp);
     controller.updates.checkpoint(SessionLeafTarget::Root);
@@ -867,7 +1583,8 @@ async fn a_recovering_view_announces_pending_questions_and_approvals() {
     let api::ViewItem::Start(start) = next(&mut view).await else {
         panic!("views begin with their capture");
     };
-    assert!(start.recovering);
+    assert!(!start.recovering);
+    assert_eq!(start.activity.len(), MAX_RECORDS + 1);
 
     let tools = controller.user_requests.lock().unwrap().clone().unwrap();
     let question = |id: &str| mimir_tools::ask_user::AskUserQuestion {
@@ -1065,7 +1782,7 @@ async fn a_view_never_moves_a_child_cut_backward() {
     let cut = child.cut.clone().expect("the restored journal is readable");
     let mut leaf = cut.leaf.clone();
     let mut shown = child_page(&access, &cut, None).await.unwrap();
-    for item in until_completed(&mut view, "after-children").await {
+    for item in captured_through(start.activity, "after-children") {
         if let api::ViewItem::Checkpoint(checkpoint) = item
             && matches!(&checkpoint.cut.journal, api::JournalRef::Child(handle) if handle == "agent-c")
         {
@@ -1106,7 +1823,7 @@ async fn a_view_never_moves_a_child_cut_backward() {
 }
 
 #[test]
-fn retained_view_payloads_stay_within_the_byte_bound() {
+fn retained_delta_suffix_payloads_stay_within_the_byte_bound() {
     let delivery = SessionDelivery::default();
     for index in 0..12 {
         observe(
@@ -1198,7 +1915,7 @@ async fn a_delayed_first_read_captures_state_with_its_cut_and_replays_children_f
     );
     let mut attempts = start.children.iter().map(attempt).collect::<Vec<_>>();
     let mut modes = vec![start.state.configuration.mode];
-    for item in until_completed(&mut view, "after-changes").await {
+    for item in captured_through(start.activity, "after-changes") {
         match item {
             api::ViewItem::Child(child) => attempts.push(attempt(&child)),
             api::ViewItem::Observation(observed) => {
@@ -1210,8 +1927,8 @@ async fn a_delayed_first_read_captures_state_with_its_cut_and_replays_children_f
     }
     assert_eq!(
         attempts,
-        [1, 1, 2],
-        "the start lists the child as of its cut; later items advance it"
+        [2, 1],
+        "the current header stays at attempt 2; unsaved activity keeps its original attempt 1"
     );
     assert!(
         modes.iter().all(|mode| *mode == api::Mode::Plan),
@@ -1254,6 +1971,22 @@ async fn a_start_captures_the_cut_and_children_current_when_it_is_read() {
         [2],
         "children are those of the captured cut"
     );
+    assert!(
+        start
+            .activity
+            .iter()
+            .all(|activity| activity.position <= event.position)
+    );
+    let captured = captured_through(start.activity, "after-later");
+    assert!(captured.iter().any(
+        |item| matches!(item, api::ViewItem::Observation(value) if value.child_attempt == Some(2))
+    ));
+    observe(
+        &controller.updates,
+        source("agent-d", Some(ROOT)),
+        text("third"),
+    );
+    marker(&controller, "after-later");
     let mut positions = vec![event.position];
     let mut attempts = Vec::new();
     loop {
@@ -1440,7 +2173,7 @@ async fn a_first_read_after_a_branch_change_reads_state_from_its_own_cut() {
         (Some("plan-b"), api::Mode::Plan),
         "a start read after the change captures the moved branch whole"
     );
-    coherent_through(&access, &mut late, start.root.cut, "after-navigation").await;
+    captured_through(start.activity, "after-navigation");
     let seen = coherent_through(&access, &mut early, before.root.cut, "after-navigation").await;
     assert_eq!(
         seen.first(),
@@ -1480,7 +2213,7 @@ async fn a_navigation_that_moves_nothing_ends_the_branch_change() {
         start.state.plan.map(|plan| plan.id).as_deref(),
         Some("plan-a")
     );
-    let items = until_completed(&mut view, "after-failure").await;
+    let items = captured_through(start.activity, "after-failure");
     assert!(
         !items
             .iter()
@@ -1559,9 +2292,10 @@ fn a_slow_reader_rebuilds_from_each_reset_with_the_state_captured_for_it() {
     delivery.send((None, SessionUpdate::State));
     let position = delivery.view_head() - 1;
     assert!(reader.try_read().is_some());
+    let (_, revision) = futures::executor::block_on(reader.capture(None)).unwrap();
     assert_eq!(
         futures::executor::block_on(reader.state_branch(position)),
-        Some(4),
+        Some(revision),
         "a current state record is read on the settled branch"
     );
     delivery

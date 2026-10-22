@@ -175,7 +175,7 @@ fn complete_only_changes_are_unavailable_but_reported_zero_changes_are_not() {
 }
 
 #[test]
-fn composed_result_budget_preserves_effects_and_matches_live_history() {
+fn complete_public_output_preserves_effects_and_matches_live_history() {
     let effect = profile(vec![file("exact/é.rs", "old", &"x".repeat(2500))]);
     let mut style = tests::style();
     style.title = "t".repeat(256);
@@ -198,7 +198,7 @@ fn composed_result_budget_preserves_effects_and_matches_live_history() {
         let historical = entry(&record);
         // Before the fix this becomes an oversized notice with no tool or effect.
         assert_eq!(historical[0]["kind"], "tool");
-        assert!(serde_json::to_vec(&historical).unwrap().len() <= MAX_ENTRY_BYTES);
+        assert_eq!(historical[0]["tool"]["output"], public);
         let event = observed::Event::ToolFinished(observed::ToolFinished {
             name: "edit_file".into(),
             id: "call-budget".into(),
@@ -214,7 +214,7 @@ fn composed_result_budget_preserves_effects_and_matches_live_history() {
             duration_ms: 1,
         });
         let live = Projection::default().event(&tests::live(event, 1)).unwrap();
-        assert!(serde_json::to_vec(&live["rows"]).unwrap().len() <= MAX_ENTRY_BYTES);
+        assert_eq!(live["rows"][0]["tool"]["output"], public);
         for tool in [&historical[0]["tool"], &live["rows"][0]["tool"]] {
             assert_eq!(tool["invocation_id"], "invocation-budget");
             assert_eq!(tool["call_id"], "call-budget");
@@ -232,9 +232,12 @@ fn composed_result_budget_preserves_effects_and_matches_live_history() {
             assert_eq!(tool["output_profile"]["files"][0]["additions"], 1);
             assert_eq!(tool["output_profile"]["files"][0]["deletions"], 1);
             assert_eq!(tool["output_profile"]["omitted_files"], 0);
-            assert_eq!(tool["output_profile"]["truncated"], true);
-            assert_eq!(tool["clipped"], true);
-            assert!(public.starts_with(tool["output"].as_str().unwrap()));
+            assert_eq!(
+                tool["output_profile"],
+                output_profile::project(Some(&effect))
+            );
+            assert_eq!(tool["clipped"], false);
+            assert_eq!(tool["output"], public);
             assert!(!tool.to_string().contains("PRIVATE_"));
         }
         assert_eq!(
@@ -260,19 +263,24 @@ fn indivisible_identity_floor_never_becomes_a_history_only_notice() {
     let invocation = value.invocation_id.clone();
     let call = value.tool_call_id.clone();
     let rows = entry(&record);
-    // Exact identities cannot be shortened to satisfy a 4 KiB preview budget.
-    assert!(serde_json::to_vec(&rows).unwrap().len() > MAX_ENTRY_BYTES);
     assert_eq!(rows[0]["kind"], "tool");
     let tool = &rows[0]["tool"];
     assert_eq!(tool["invocation_id"], json!(invocation));
     assert_eq!(tool["call_id"], call);
-    assert_eq!(tool["output"], "");
-    assert_eq!(tool["clipped"], true);
+    assert_eq!(tool["output"], "public report");
+    assert_eq!(tool["clipped"], false);
     assert_eq!(tool["output_profile"]["files"][0]["path"], "exact/file");
-    assert_eq!(tool["output_profile"]["files"][0]["hunks"], json!([]));
+    assert_eq!(
+        tool["output_profile"]["files"][0]["hunks"][0]["lines"][0]["content"],
+        "old"
+    );
+    assert_eq!(
+        tool["output_profile"]["files"][0]["hunks"][0]["lines"][1]["content"],
+        "new"
+    );
     assert_eq!(tool["output_profile"]["files"][0]["additions"], 1);
     assert_eq!(tool["output_profile"]["files"][0]["unavailable"], false);
-    assert_eq!(tool["output_profile"]["truncated"], true);
+    assert_eq!(tool["output_profile"]["truncated"], false);
     assert_eq!(tool["output_profile"]["omitted_files"], 0);
 }
 

@@ -127,3 +127,278 @@ async fn studio_local_retired_agent_failure_is_not_request_cleanup() {
     assert_eq!(host.retired_agent_generation_count(), 0);
     host.shutdown().await;
 }
+
+struct CatalogServer {
+    studio: StudioLocal,
+    origin: String,
+    behavior: Arc<std::sync::atomic::AtomicU8>,
+    catalogs: Arc<std::sync::atomic::AtomicUsize>,
+    inferences: Arc<std::sync::atomic::AtomicUsize>,
+    task: tokio::task::JoinHandle<()>,
+}
+
+impl Drop for CatalogServer {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+
+impl CatalogServer {
+    async fn new() -> Self {
+        use std::sync::atomic::{AtomicU8, AtomicUsize, Ordering};
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let studio = StudioLocal::new(
+            &origin,
+            "fixture-key".into(),
+            uuid::Uuid::new_v4().to_string(),
+        )
+        .unwrap();
+        let behavior = Arc::new(AtomicU8::new(0));
+        let catalogs = Arc::new(AtomicUsize::new(0));
+        let inferences = Arc::new(AtomicUsize::new(0));
+        let (mode, reads, prompts) = (behavior.clone(), catalogs.clone(), inferences.clone());
+        let task = tokio::spawn(async move {
+            let mut clients = tokio::task::JoinSet::new();
+            loop {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let (mode, reads, prompts) = (mode.clone(), reads.clone(), prompts.clone());
+                clients.spawn(async move {
+                    let mut bytes = Vec::new();
+                    let header_end = loop {
+                        let mut chunk = [0; 8192];
+                        let count = socket.read(&mut chunk).await.unwrap();
+                        if count == 0 { return; }
+                        bytes.extend_from_slice(&chunk[..count]);
+                        if let Some(end) = bytes.windows(4).position(|w| w == b"\r\n\r\n") {
+                            let headers = String::from_utf8_lossy(&bytes[..end]);
+                            let length = headers.lines().find_map(|line| line.to_ascii_lowercase().strip_prefix("content-length: ").map(|value| value.parse::<usize>().unwrap())).unwrap_or(0);
+                            if bytes.len() >= end + 4 + length { break end; }
+                        }
+                    };
+                    let headers = String::from_utf8_lossy(&bytes[..header_end]);
+                    let path = headers.lines().next().unwrap().split_whitespace().nth(1).unwrap();
+                    let (status, content, body) = match path {
+                        "/api/coding/local-models/catalog" => {
+                            reads.fetch_add(1, Ordering::SeqCst);
+                            match mode.load(Ordering::SeqCst) {
+                                1 => std::future::pending::<()>().await,
+                                2 => {
+                                    let _ = socket.write_all(b"HTTP/1.1 503 Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").await;
+                                    return;
+                                }
+                                _ => {}
+                            }
+                            (200, "application/json", json!({"id":"studio-local","name":"Studio local","models":[{"id":"local-model","name":"Local model","api_model":"fixture/local","reasoning":"unsupported","default_reasoning":null}]}).to_string())
+                        }
+                        "/v1/chat/completions" => {
+                            prompts.fetch_add(1, Ordering::SeqCst);
+                            (200, "text/event-stream", "data: {\"choices\":[{\"delta\":{\"content\":\"HOSTED_OK\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n".into())
+                        }
+                        _ => panic!("unexpected fixture endpoint {path}"),
+                    };
+                    let response = format!("HTTP/1.1 {status} OK\r\nContent-Type: {content}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+                    let _ = socket.write_all(response.as_bytes()).await;
+                });
+            }
+        });
+        Self {
+            studio,
+            origin,
+            behavior,
+            catalogs,
+            inferences,
+            task,
+        }
+    }
+
+    fn runtime(&self, directory: &std::path::Path) -> crate::runtime::RuntimeHost {
+        let agent = directory.join("agent");
+        std::fs::create_dir_all(&agent).unwrap();
+        std::fs::write(agent.join("models.json"), json!({"providers":{"hosted-fixture":{"name":"Hosted fixture","baseUrl":format!("{}/v1", self.origin),"api":"openai-chat-completions","auth":"none","models":{"hosted-model":{"name":"Hosted model","limit":{"context":128000},"input":["text"]}}}}}).to_string()).unwrap();
+        std::fs::write(
+            agent.join("settings.json"),
+            json!({"defaultProvider":"studio-local","defaultModel":"local-model"}).to_string(),
+        )
+        .unwrap();
+        let mut runtime = crate::runtime::RuntimeHost::new(
+            crate::config::ConfigStore::from_agent_dir(agent),
+            crate::runtime::SessionFrontend::Headless,
+        );
+        runtime.studio_local = Ok(Some(self.studio.clone()));
+        runtime
+    }
+}
+
+#[tokio::test]
+async fn studio_local_discovery_does_not_gate_hosted_create_prompt_or_reopen() {
+    use mimir_plugin::session_control::{ConfigurationChange, SessionControl};
+    use std::sync::atomic::Ordering;
+    let server = CatalogServer::new().await;
+    let directory = tempfile::tempdir().unwrap();
+    let runtime = server.runtime(directory.path());
+    for behavior in [1, 2] {
+        server.behavior.store(behavior, Ordering::SeqCst);
+        let session = tokio::time::timeout(
+            Duration::from_secs(5),
+            runtime.create(
+                directory.path().display().to_string(),
+                ConfigurationChange {
+                    provider: Some("hosted-fixture".into()),
+                    model: Some("hosted-model".into()),
+                    reasoning: None,
+                    mode: None,
+                },
+                Some(true),
+            ),
+        )
+        .await
+        .expect("unrelated Studio discovery must not delay hosted creation")
+        .unwrap();
+        let state = session.state().await.unwrap();
+        assert_eq!(
+            state.configuration.provider.as_deref(),
+            Some("hosted-fixture")
+        );
+        let id = state.info.id;
+        let owner = runtime.sessions.get(&id).unwrap();
+        let mut request = owner
+            .controller
+            .submit(
+                mimir_agent::RunInput::new("Return HOSTED_OK."),
+                crate::runtime::controller::InputDelivery::Start,
+            )
+            .await
+            .unwrap();
+        assert!(
+            tokio::time::timeout(Duration::from_secs(5), request.completion.outcome())
+                .await
+                .unwrap()
+                .unwrap()
+                .is_ok()
+        );
+        drop(owner);
+        session.release().await.unwrap();
+        let reopened =
+            tokio::time::timeout(Duration::from_secs(5), runtime.open(id.clone(), Some(true)))
+                .await
+                .expect("unrelated Studio discovery must not delay saved hosted opening")
+                .unwrap();
+        let state = reopened.state().await.unwrap();
+        assert_eq!(state.info.id, id);
+        assert_eq!(
+            state.configuration.provider.as_deref(),
+            Some("hosted-fixture")
+        );
+        assert_eq!(state.configuration.model.as_deref(), Some("hosted-model"));
+        assert!(state.selection_unavailable.is_none());
+        reopened.release().await.unwrap();
+    }
+    assert_eq!(server.catalogs.load(Ordering::SeqCst), 0);
+    assert_eq!(server.inferences.load(Ordering::SeqCst), 2);
+    runtime.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn studio_local_explicit_discovery_and_selection_report_availability() {
+    use mimir_plugin::session_control::{ConfigurationChange, SessionControl};
+    use std::sync::atomic::Ordering;
+    let server = CatalogServer::new().await;
+    let directory = tempfile::tempdir().unwrap();
+    let runtime = server.runtime(directory.path());
+    let choices = runtime
+        .catalog(directory.path().display().to_string(), Some(true))
+        .await
+        .unwrap();
+    assert!(choices.iter().any(|provider| {
+        provider.id == "studio-local"
+            && provider
+                .models
+                .iter()
+                .any(|model| model.id == "local-model")
+    }));
+    let change = || ConfigurationChange {
+        provider: Some("studio-local".into()),
+        model: Some("local-model".into()),
+        reasoning: None,
+        mode: None,
+    };
+    let session = runtime
+        .create(directory.path().display().to_string(), change(), Some(true))
+        .await
+        .unwrap();
+    let state = session.state().await.unwrap();
+    assert_eq!(
+        state.configuration.provider.as_deref(),
+        Some("studio-local")
+    );
+    assert_eq!(state.configuration.model.as_deref(), Some("local-model"));
+    assert!(state.selection_unavailable.is_none());
+    let id = state.info.id;
+    session.release().await.unwrap();
+    let reopened = runtime.open(id.clone(), Some(true)).await.unwrap();
+    let state = reopened.state().await.unwrap();
+    assert_eq!(
+        state.configuration.provider.as_deref(),
+        Some("studio-local")
+    );
+    assert_eq!(state.configuration.model.as_deref(), Some("local-model"));
+    assert!(state.selection_unavailable.is_none());
+    reopened.release().await.unwrap();
+    server.behavior.store(2, Ordering::SeqCst);
+    assert!(
+        runtime
+            .create(directory.path().display().to_string(), change(), Some(true))
+            .await
+            .is_err()
+    );
+    let reopened = runtime.open(id, Some(true)).await.unwrap();
+    let state = reopened.state().await.unwrap();
+    assert_eq!(
+        state.configuration.provider.as_deref(),
+        Some("studio-local")
+    );
+    assert_eq!(state.configuration.model.as_deref(), Some("local-model"));
+    assert!(
+        state
+            .selection_unavailable
+            .as_deref()
+            .unwrap()
+            .contains("Refresh models")
+    );
+    assert!(state.running_configuration.is_none());
+    let owner = runtime.sessions.get(&state.info.id).unwrap();
+    let mut unavailable = owner
+        .controller
+        .submit(
+            mimir_agent::RunInput::new("Do not substitute another provider."),
+            crate::runtime::controller::InputDelivery::Start,
+        )
+        .await
+        .unwrap();
+    assert!(unavailable.completion.outcome().await.unwrap().is_err());
+    drop(owner);
+    assert_eq!(server.inferences.load(Ordering::SeqCst), 0);
+    server.behavior.store(0, Ordering::SeqCst);
+    reopened.refresh_models().await.unwrap();
+    assert!(
+        reopened
+            .state()
+            .await
+            .unwrap()
+            .selection_unavailable
+            .is_some()
+    );
+    reopened.configure(change()).await.unwrap();
+    let state = reopened.state().await.unwrap();
+    assert_eq!(
+        state.configuration.provider.as_deref(),
+        Some("studio-local")
+    );
+    assert_eq!(state.configuration.model.as_deref(), Some("local-model"));
+    assert!(state.selection_unavailable.is_none());
+    assert_eq!(server.inferences.load(Ordering::SeqCst), 0);
+    reopened.release().await.unwrap();
+    runtime.shutdown().await.unwrap();
+}

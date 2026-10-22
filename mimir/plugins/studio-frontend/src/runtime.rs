@@ -3,7 +3,9 @@ use crate::{
     admission::Overlap,
     control, projection,
     protocol::{self, Command, ConfigurationChange, DiagnosticKind, Error, Mode, Request},
+    public_entry::{ContentOwner, PublicEntryCache},
     retention::Retention,
+    transfer::{self, EventFrames},
 };
 use futures::{
     FutureExt as _, StreamExt as _,
@@ -313,12 +315,15 @@ struct View {
     projection: projection::Projection,
 }
 struct Owner {
+    content: Rc<ContentOwner>,
     session: Rc<api::Session>,
     retention: Retention,
     failed_epoch: Option<u64>,
 }
 #[derive(Default)]
 struct Runtime {
+    public_entries: Rc<PublicEntryCache>,
+    frames: VecDeque<(String, EventFrames)>,
     sessions: HashMap<String, Owner>,
     opening: HashSet<String>,
     pending_opens: usize,
@@ -431,7 +436,9 @@ impl Runtime {
             }
         }
         for id in released {
-            self.sessions.remove(&id);
+            if let Some(owner) = self.sessions.remove(&id) {
+                self.public_entries.close(&owner.content);
+            }
             self.edits.retain(|_, edit| edit.conversation != id);
             self.diagnostics.remove(&id);
             self.receipts.remove(&id);
@@ -529,6 +536,9 @@ impl Runtime {
             Command::ReadEntries {
                 conversation_id, ..
             }
+            | Command::ReadPublicEntry {
+                conversation_id, ..
+            }
             | Command::Cancel {
                 conversation_id, ..
             }
@@ -542,6 +552,8 @@ impl Runtime {
         }
         .clone();
         let session = self.session(&conversation)?.clone();
+        let content_owner = self.owner(&conversation)?.content.clone();
+        let public_entries = self.public_entries.clone();
         self.interrupt(&conversation);
         let subscription = if matches!(command, Command::View(_)) {
             if self.views.len() + self.pending_views.len() >= protocol::MAX_VIEWS {
@@ -578,7 +590,12 @@ impl Runtime {
             }
             let result = async {
                 Ok(match command {
-                    Command::ReadEntries { selection, .. } => Self::read_entries(context, &session, selection).await?,
+                    Command::ReadEntries { selection, .. } => Self::read_entries(context, &session, &public_entries, content_owner, selection).await?,
+                    Command::ReadPublicEntry { cut, entry_id, offset, max_bytes, .. } => {
+                        let conversation = content_owner.conversation.clone();
+                        let encoded = Self::public_entry(context, &session, &public_entries, content_owner, &cut, &entry_id).await?;
+                        transfer::content_chunk(json!({"conversation_id":conversation,"cut":cut,"entry_id":entry_id}), &encoded, offset, max_bytes as usize)?
+                    },
                     Command::Files { query, max_results, .. } => json!(session.files(context, query, max_results).await.map_err(native_error)?),
                     Command::Cancel { request_id, .. } => {
                         let cancelled = session.cancel_request(context, request_id.clone()).await.map_err(native_error)?;
@@ -744,6 +761,8 @@ impl Runtime {
                 .push_back(json!({"subscription":subscription,"event":event}));
             false
         });
+        self.frames
+            .retain(|(subscription, _)| self.views.contains_key(subscription));
     }
     fn close<'a>(
         &mut self,
@@ -760,6 +779,8 @@ impl Runtime {
         }
         // Explicit close remains a cleanup retry even after failed retirement.
         let session = self.owner(&conversation)?.session.clone();
+        self.public_entries
+            .close(&self.owner(&conversation)?.content);
         self.interrupt(&conversation);
         self.closing.insert(conversation.clone());
         // This ends read/answer authority immediately, not native cleanup. Only
@@ -794,14 +815,23 @@ impl Runtime {
                         .get(&conversation)
                         .is_some_and(|owner| !Rc::ptr_eq(&owner.session, &session));
                     if replacing {
+                        self.public_entries
+                            .close(&self.sessions[&conversation].content);
                         self.edits
                             .retain(|_, edit| edit.conversation != conversation);
                         self.diagnostics.remove(&conversation);
                         self.receipts.remove(&conversation);
                     }
+                    let content = self
+                        .sessions
+                        .get(&conversation)
+                        .filter(|_| !replacing)
+                        .map(|owner| owner.content.clone())
+                        .unwrap_or_else(|| Rc::new(ContentOwner::new(conversation.clone())));
                     self.sessions.insert(
                         conversation.clone(),
                         Owner {
+                            content,
                             session,
                             retention: Retention::default(),
                             failed_epoch: None,
@@ -870,7 +900,14 @@ impl Runtime {
                             projection,
                         },
                     );
-                    Ok(json!({"subscription":subscription,"position":start.position,"event":event}))
+                    let position = start.position;
+                    drop(start);
+                    let mut frames = EventFrames::new(subscription.clone(), position, event);
+                    let first = frames
+                        .next()
+                        .expect("a captured view has one or more frames");
+                    self.frames.push_back((subscription, frames));
+                    Ok(serde_json::from_slice(&first[4..]).expect("encoded view envelope"))
                 });
                 (id, result)
             }
@@ -960,6 +997,8 @@ impl Runtime {
                         self.diagnostics.remove(&conversation);
                         self.receipts.remove(&conversation);
                     } else {
+                        self.sessions.get_mut(&conversation).unwrap().content =
+                            Rc::new(ContentOwner::new(conversation.clone()));
                         self.interrupt(&conversation);
                     }
                 }
@@ -983,6 +1022,36 @@ impl Runtime {
             protocol::encode(&json!({"id":id,"error":error})).expect("bounded error frame")
         })
     }
+    async fn next_frame(&mut self) -> Option<Vec<u8>> {
+        while let Some((_, frames)) = self.frames.front_mut() {
+            if let Some(frame) = frames.next() {
+                return Some(frame);
+            }
+            self.frames.pop_front();
+        }
+        let (subscription, event) = self.next_event().await;
+        match event {
+            Some(event) => {
+                let projected = self.event(&subscription, &event)?;
+                let position = event.position;
+                drop(event);
+                let mut frames = EventFrames::new(subscription.clone(), position, projected);
+                let first = frames.next();
+                self.frames.push_back((subscription, frames));
+                first
+            }
+            None => {
+                self.views.remove(&subscription);
+                Some(
+                    protocol::encode(
+                        &json!({"subscription":subscription,"event":{"type":"closed"}}),
+                    )
+                    .expect("bounded view close"),
+                )
+            }
+        }
+    }
+
     async fn next_event(&mut self) -> (String, Option<api::ViewEvent>) {
         // Empty views must not spin/starve stdin. Pending reads live inside each
         // retained stream; cancellation of this selection does not lose an item.
@@ -1089,6 +1158,10 @@ impl Runtime {
                 };
                 self.maintenance_admitted = true;
                 self.views.clear();
+                self.frames.clear();
+                for owner in self.sessions.values() {
+                    self.public_entries.close(&owner.content);
+                }
                 self.sessions.clear();
                 self.edits.clear();
                 self.closing.clear();
@@ -1370,6 +1443,7 @@ impl Runtime {
                 self.views
                     .remove(&subscription)
                     .ok_or_else(Error::not_found)?;
+                self.frames.retain(|(id, _)| id != &subscription);
                 json!({"closed":true})
             }
             Command::Invoke { .. }
@@ -1378,6 +1452,7 @@ impl Runtime {
             | Command::State(_)
             | Command::View(_)
             | Command::ReadEntries { .. }
+            | Command::ReadPublicEntry { .. }
             | Command::Cancel { .. }
             | Command::ChildDetail { .. }
             | Command::Files { .. }
@@ -1397,52 +1472,95 @@ impl Runtime {
     async fn read_entries(
         context: &CallContext,
         session: &api::Session,
+        cache: &PublicEntryCache,
+        owner: Rc<ContentOwner>,
         selection: api::EntrySelection,
     ) -> Result<Value, Error> {
-        let page = session
-            .read_entries(context, selection)
+        let mut page = session
+            .read_entries(context, selection.clone())
             .await
             .map_err(native_error)?;
-        let mut rows = Vec::new();
-        let mut ids = Vec::new();
-        // Even oversized SDK JSON is decoded only as the current public entry;
-        // never reinterpret historical profiles/details as public content.
-        // Native saved inputs include base64 images. Keep this bounded while
-        // allowing the same image payload accepted by the input frame.
-        let mut read_budget = protocol::MAX_FRAME;
-        for item in page.entries {
+        let mut public = projection::EntryPage::new(&page, &selection);
+        if !matches!(selection.anchor, api::EntryAnchor::After(_)) {
+            page.entries.reverse();
+        }
+        let mut entries = page.entries.into_iter().peekable();
+        while let Some(item) = entries.next() {
             match item {
                 api::PageEntry::Entry(entry) => {
-                    ids.push(entry.id.clone());
-                    rows.extend(projection::entry(&entry));
+                    let native_bytes = serde_json::to_vec(&entry).unwrap().len() as u64;
+                    let rows = projection::entry(&entry);
+                    if !public.push(entry.id, rows, native_bytes)? {
+                        break;
+                    }
                 }
                 api::PageEntry::Oversized(header) => {
-                    ids.push(header.id.clone());
-                    let bytes = usize::try_from(header.bytes).unwrap_or(usize::MAX);
-                    if bytes > read_budget {
-                        rows.extend(projection::oversized(&header.id));
-                        continue;
+                    if !public.is_empty() {
+                        public.defer();
+                        break;
                     }
-                    read_budget -= bytes;
-                    let mut buffer = Vec::with_capacity(bytes);
-                    while buffer.len() < bytes {
+                    let native_bytes = serde_json::to_vec(&header).unwrap().len() as u64;
+                    let encoded = Self::public_entry(
+                        context,
+                        session,
+                        cache,
+                        owner.clone(),
+                        &page.cut,
+                        &header.id,
+                    )
+                    .await?;
+                    public.push_encoded(header.id, &encoded, native_bytes)?;
+                    if entries.peek().is_some() {
+                        public.defer();
+                    }
+                    break;
+                }
+            }
+        }
+        Ok(public.finish())
+    }
+
+    async fn public_entry(
+        context: &CallContext,
+        session: &api::Session,
+        cache: &PublicEntryCache,
+        owner: Rc<ContentOwner>,
+        cut: &api::JournalCut,
+        id: &str,
+    ) -> Result<Rc<str>, Error> {
+        cache
+            .get(
+                owner,
+                cut,
+                id,
+                async {
+                    session
+                        .quiescence(context)
+                        .map(|_| ())
+                        .map_err(native_error)
+                },
+                async {
+                    let mut buffer = Vec::new();
+                    let mut total = None;
+                    loop {
                         let chunk = session
                             .read_entry_chunk(
                                 context,
                                 api::ChunkSelection {
-                                    cut: page.cut.clone(),
-                                    id: header.id.clone(),
+                                    cut: cut.clone(),
+                                    id: id.into(),
                                     offset: buffer.len() as u64,
-                                    max_bytes: ((bytes - buffer.len()).min(64 * 1024)) as u32,
+                                    max_bytes: 4 * 1024 * 1024,
                                 },
                             )
                             .await
                             .map_err(native_error)?;
-                        if chunk.offset != buffer.len() as u64
-                            || chunk.total != header.bytes
-                            || chunk.id != header.id
+                        let size = usize::try_from(chunk.total).map_err(|_| Error::limit())?;
+                        if chunk.id != id
+                            || chunk.offset != buffer.len() as u64
                             || chunk.bytes.is_empty()
-                            || chunk.bytes.len() > bytes - buffer.len()
+                            || total.is_some_and(|total| total != size)
+                            || chunk.bytes.len() > size.saturating_sub(buffer.len())
                         {
                             return Err(Error {
                                 code: "failed",
@@ -1450,7 +1568,14 @@ impl Runtime {
                                 overlap: None,
                             });
                         }
+                        if total.is_none() {
+                            buffer.try_reserve_exact(size).map_err(|_| Error::limit())?;
+                            total = Some(size);
+                        }
                         buffer.extend(chunk.bytes);
+                        if buffer.len() == size {
+                            break;
+                        }
                     }
                     let entry: api::DisplayEntry =
                         serde_json::from_slice(&buffer).map_err(|_| Error {
@@ -1458,20 +1583,24 @@ impl Runtime {
                             message: "Native saved entry could not be projected.".into(),
                             overlap: None,
                         })?;
-                    if entry.id != header.id {
+                    drop(buffer);
+                    if entry.id != id {
                         return Err(Error::invalid());
                     }
-                    rows.extend(projection::entry(&entry));
-                }
-            }
-        }
-        Ok(
-            json!({"cut":page.cut,"rows":rows,"bytes":page.bytes,"older":page.older,"newer":page.newer,"first_id":ids.first(),"last_id":ids.last()}),
-        )
+                    let rows = projection::entry(&entry);
+                    drop(entry);
+                    Ok(serde_json::to_string(&rows).expect("public rows serialize"))
+                },
+            )
+            .await
     }
     async fn close_all(&mut self, context: &CallContext) -> Result<(), String> {
         self.views.clear();
+        self.frames.clear();
         self.edits.clear();
+        for owner in self.sessions.values() {
+            self.public_entries.close(&owner.content);
+        }
         let mut failed = false;
         for (_, owner) in self.sessions.drain() {
             // Attempt every owner even if one native close reports failure.
@@ -1530,7 +1659,7 @@ impl Frontend for StudioFrontend {
                                 else { runtime.open(context, id, command) };
                             match admission { Ok(future) => { pending.push(future); continue; }, Err(error) => (id, Err(error)) }
                         },
-                        Ok((id, command @ (Command::State(_) | Command::View(_) | Command::ReadEntries { .. }
+                        Ok((id, command @ (Command::State(_) | Command::View(_) | Command::ReadEntries { .. } | Command::ReadPublicEntry { .. }
                             | Command::ChildDetail { .. } | Command::Files { .. } | Command::Cancel { .. }))) => {
                             // Reserve control admission even when history/discovery fills its budget.
                             let limit = if matches!(command, Command::Cancel { .. }) { MAX_PENDING_COMMANDS + 16 } else { MAX_PENDING_COMMANDS };
@@ -1582,20 +1711,9 @@ impl Frontend for StudioFrontend {
                         runtime.maintain(context).await;
                         tick = wasip3::clocks::monotonic_clock::wait_for(1_000_000_000).boxed_local();
                     },
-                    event = runtime.next_event().fuse() => {
-                        let (subscription, event) = event;
-                        let frame = match event {
-                            Some(event) => {
-                                let Some(projected) = runtime.event(&subscription, &event) else { continue; };
-                                json!({"subscription":subscription,"position":event.position,"event":projected})
-                            },
-                            None => {
-                                runtime.views.remove(&subscription);
-                                json!({"subscription":subscription,"event":{"type":"closed"}})
-                            }
-                        };
-                        let frame = protocol::encode(&frame).map_err(|_| "frontend view exceeded frame bound".to_string())?;
-                        if !output.write_all(frame).await.is_empty() { return Err("frontend output closed".into()); }
+                    frame = runtime.next_frame().fuse() => {
+                        if let Some(frame) = frame
+                            && !output.write_all(frame).await.is_empty() { return Err("frontend output closed".into()); }
                     },
                 }
             }

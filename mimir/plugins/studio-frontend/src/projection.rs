@@ -6,11 +6,10 @@ use serde_json::{Value, json};
 use std::collections::HashMap;
 
 pub const MAX_TEXT: usize = 16 * 1024;
-const MAX_LIVE_BLOCKS: usize = 128;
-const MAX_ENTRY_ROWS: usize = 16;
-const MAX_ENTRY_BYTES: usize = 4096;
-
 mod output_profile;
+mod page;
+#[cfg(target_os = "wasi")]
+pub use page::EntryPage;
 
 fn prefix(text: &str, limit: usize) -> (&str, bool) {
     let mut end = text.len().min(limit);
@@ -23,13 +22,10 @@ fn prefix(text: &str, limit: usize) -> (&str, bool) {
 #[derive(Default)]
 struct Text {
     value: String,
-    clipped: bool,
 }
 impl Text {
     fn append(&mut self, text: &str) {
-        let (part, clipped) = prefix(text, MAX_TEXT.saturating_sub(self.value.len()));
-        self.value.push_str(part);
-        self.clipped |= clipped;
+        self.value.push_str(text);
     }
     fn line(&mut self, text: &str) {
         if !self.value.is_empty() {
@@ -40,8 +36,7 @@ impl Text {
 }
 
 fn row(id: &str, kind: &str, text: &str, entry: Option<&str>, request: Option<&str>) -> Value {
-    let (text, clipped) = prefix(text, MAX_TEXT);
-    json!({"id":id,"entry_id":entry,"request_id":request,"kind":kind,"text":text,"clipped":clipped})
+    json!({"id":id,"entry_id":entry,"request_id":request,"kind":kind,"text":text,"clipped":false})
 }
 
 const MAX_PLAN_TEXT: usize = 64 * 1024;
@@ -298,7 +293,7 @@ fn tool_row(
     });
     json!({"id":id,"entry_id":entry,"request_id":request,"kind":"tool","tool":{
         "invocation_id":identity.invocation,"call_id":identity.call,"request_id":request,"name":identity.name,"title":title,
-        "status":status,"output":output.value,"clipped":output.clipped,
+        "status":status,"output":output.value,"clipped":false,
         "historical":entry.is_some(),"output_profile":null,
         "quiet":style.is_some_and(|p| p.quiet),"row_group":group,
         "semantic_content":style.and_then(|p| p.semantic_content),
@@ -334,9 +329,7 @@ fn message_text(content: &agent::MessageContent) -> Text {
     }
 }
 fn text_row(id: &str, kind: &str, text: Text, entry: Option<&str>, request: Option<&str>) -> Value {
-    let mut row = row(id, kind, &text.value, entry, request);
-    row["clipped"] = json!(text.clipped);
-    row
+    row(id, kind, &text.value, entry, request)
 }
 fn message(
     id: &str,
@@ -409,18 +402,6 @@ fn message(
                     }
                 };
                 if let Some(next) = next {
-                    if rows.len() == MAX_ENTRY_ROWS {
-                        let mut notice = row(
-                            &format!("{id}:clipped"),
-                            "notice",
-                            "Additional public blocks omitted by the display bound.",
-                            entry,
-                            request,
-                        );
-                        notice["clipped"] = json!(true);
-                        rows[MAX_ENTRY_ROWS - 1] = notice;
-                        break;
-                    }
                     rows.push(next);
                 }
             }
@@ -457,24 +438,13 @@ fn message(
                 },
                 public,
             );
-            output_profile::finish(&mut row, value.output_profile.as_ref());
+            row["tool"]["output_profile"] = output_profile::project(value.output_profile.as_ref());
             vec![row]
         }
         agent::Message::System(_) => Vec::new(),
     }
 }
 
-pub fn oversized(id: &str) -> Vec<Value> {
-    let mut row = row(
-        id,
-        "notice",
-        "Saved entry exceeds the bounded public read; output not loaded.",
-        Some(id),
-        None,
-    );
-    row["clipped"] = json!(true);
-    vec![row]
-}
 /// A user-facing projection of the native receipt, not a second history entry.
 /// Its durable origin is the tool-result journal entry; live rows stay provisional.
 fn answer_row(origin: &str, entry: Option<&str>, answer: &api::AcceptedAnswer) -> Value {
@@ -519,7 +489,6 @@ pub fn entry(entry: &api::DisplayEntry) -> Vec<Value> {
         )],
         api::DisplayItem::SubagentCompletions(values) => values
             .iter()
-            .take(MAX_ENTRY_ROWS)
             .enumerate()
             .map(|(index, value)| {
                 // A completion row is a compact link, not the child's result in
@@ -539,54 +508,6 @@ pub fn entry(entry: &api::DisplayEntry) -> Vec<Value> {
     if let Some(answer) = &entry.answer {
         rows.push(answer_row(id, Some(id), answer));
     }
-    // Completed results already use the shared live/history budget. Append their
-    // accepted answer receipt before bypassing any history-only fallback that
-    // would discard the exact tool identities, output profile or receipt.
-    if matches!(
-        &entry.item,
-        api::DisplayItem::Message(agent::Message::ToolResult(_))
-    ) {
-        return rows;
-    }
-    // Bound each entry's JSON representation, including worst-case escaped text.
-    // Paging still advances over every native entry; omitted output is explicit.
-    // Answer metadata is lossless within Studio's bounded three-answer controls.
-    let entry_bound = if entry.answer.is_some() {
-        384 * 1024
-    } else {
-        MAX_ENTRY_BYTES
-    };
-    if serde_json::to_vec(&rows).unwrap().len() > entry_bound {
-        for row in &mut rows {
-            if let Some(child) = row.get_mut("child").and_then(Value::as_object_mut) {
-                // Keep historical inspector targets even when a completion batch's
-                // descriptive presentation would exceed this page's display bound.
-                child.remove("presentation");
-                child.insert("clipped".into(), json!(true));
-            }
-            for (field, container) in [("text", false), ("output", true)] {
-                if container && row.get("tool").is_none() {
-                    continue;
-                }
-                let target = if container {
-                    &mut row["tool"]
-                } else {
-                    &mut *row
-                };
-                if let Some(value) = target.get(field).and_then(Value::as_str) {
-                    let (value, clipped) = prefix(value, 512);
-                    let value = value.to_string();
-                    target[field] = json!(value);
-                    if clipped {
-                        target["clipped"] = json!(true);
-                    }
-                }
-            }
-        }
-        if serde_json::to_vec(&rows).unwrap().len() > entry_bound {
-            return oversized(id);
-        }
-    }
     rows
 }
 
@@ -594,7 +515,7 @@ pub fn entry(entry: &api::DisplayEntry) -> Vec<Value> {
 pub struct Projection {
     // Ephemeral identity captured by this native view, not another request store.
     answer_target: Option<(String, String, String)>,
-    blocks: HashMap<String, Text>,
+    blocks: HashMap<String, u64>,
     // Only running tool presentation: native identity and final output remain authoritative.
     tools: HashMap<String, (Value, String, String)>,
     // Native checkpoints name the child journal; ordered child items supply
@@ -619,7 +540,7 @@ impl Projection {
     pub fn event(&mut self, event: &api::ViewEvent) -> Option<Value> {
         match &event.item {
             api::ViewItem::Start(start) | api::ViewItem::Reset(start) => {
-                self.capture_answer(&start.state);
+                self.answer_target = None;
                 self.blocks.clear();
                 self.tools.clear();
                 self.children.clear();
@@ -628,9 +549,23 @@ impl Projection {
                     .iter()
                     .map(|value| self.capture_child(value))
                     .collect::<Vec<_>>();
-                Some(
-                    json!({"type":if matches!(event.item,api::ViewItem::Start(_)) {"start"} else {"reset"},"state":state(&start.state),"recovering":start.recovering,"root":start.root,"children":children}),
-                )
+                let activity = start
+                    .activity
+                    .iter()
+                    .filter_map(|activity| match &activity.item {
+                        api::ViewActivityItem::Observation(value) => {
+                            self.observation(activity.position, value)
+                        }
+                        api::ViewActivityItem::Display(value) => {
+                            Some(Self::display(activity.position, value))
+                        }
+                        api::ViewActivityItem::Completed(value) => Some(self.completed(value)),
+                    })
+                    .collect::<Vec<_>>();
+                self.capture_answer(&start.state);
+                let mut captured = json!({"type":if matches!(event.item,api::ViewItem::Start(_)) {"start"} else {"reset"},"state":state(&start.state),"recovering":start.recovering,"root":start.root,"children":children});
+                captured["activity"] = Value::Array(activity);
+                Some(captured)
             }
             api::ViewItem::Checkpoint(checkpoint) => {
                 let (scope, identity) = match &checkpoint.cut.journal {
@@ -661,31 +596,40 @@ impl Projection {
                 self.capture_answer(value);
                 Some(json!({"type":"state","state":state(value)}))
             }
-            api::ViewItem::Completed(value) => {
-                if self
-                    .answer_target
-                    .as_ref()
-                    .is_some_and(|(_, request, _)| request == &value.request_id)
-                {
-                    self.answer_target = None;
-                }
-                let failed = value.error.is_some()
-                    || matches!(
-                        value.stop_reason.as_str(),
-                        "error" | "deadline" | "content_filter"
-                    );
-                Some(
-                    json!({"type":"completed","request_id":value.request_id,"stop_reason":value.stop_reason,"failed":failed,
-                    "error":if failed {Some("Mimir request or terminal cleanup failed. Check host runtime diagnostics; work may not have stopped cleanly.")} else {None}}),
-                )
-            }
+            api::ViewItem::Completed(value) => Some(self.completed(value)),
             api::ViewItem::Observation(value) => self.observation(event.position, value),
             api::ViewItem::Child(value) => {
                 Some(json!({"type":"child","child":self.capture_child(value)}))
             }
-            // Transient command displays are not part of this slice.
-            _ => None,
+            api::ViewItem::Display(text) => Some(Self::display(event.position, text)),
         }
+    }
+    fn completed(&mut self, value: &api::Completion) -> Value {
+        if self
+            .answer_target
+            .as_ref()
+            .is_some_and(|(_, request, _)| request == &value.request_id)
+        {
+            self.answer_target = None;
+        }
+        let failed = value.error.is_some()
+            || matches!(
+                value.stop_reason.as_str(),
+                "error" | "deadline" | "content_filter"
+            );
+        json!({"type":"completed","request_id":value.request_id,"stop_reason":value.stop_reason,"failed":failed,
+            "error":if failed {Some("Mimir request or terminal cleanup failed. Check host runtime diagnostics; work may not have stopped cleanly.")} else {None}})
+    }
+    fn display(position: u64, text: &str) -> Value {
+        let mut event = json!({"type":"activity"});
+        event["rows"] = Value::Array(vec![row(
+            &format!("display:{position}"),
+            "notice",
+            text,
+            None,
+            None,
+        )]);
+        event
     }
     fn capture_child(&mut self, value: &api::ViewChild) -> Value {
         let public = child(value);
@@ -747,22 +691,16 @@ impl Projection {
                     source.turn.unwrap_or(0),
                     source.model_attempt.unwrap_or(0),
                 );
-                let key = format!("{scope}:{id}");
-                if !self.blocks.contains_key(&key) && self.blocks.len() >= MAX_LIVE_BLOCKS {
-                    let mut notice = row(
-                        "live:clipped",
-                        "notice",
-                        "Live text limit reached; saved output follows at the next checkpoint.",
-                        None,
-                        request,
-                    );
-                    notice["clipped"] = json!(true);
-                    vec![notice]
-                } else {
-                    let text = self.blocks.entry(key).or_default();
-                    text.append(delta);
-                    vec![row_with_clipping(&id, kind, text, None, request)]
+                if delta.is_empty() {
+                    return None;
                 }
+                let offset = self.blocks.entry(format!("{scope}:{id}")).or_default();
+                let mut event = json!({"type":"text_delta","row":{"id":id,"entry_id":null,"request_id":request,"kind":kind},"offset":*offset,"delta":delta});
+                *offset += delta.len() as u64;
+                if let Some(identity) = identity {
+                    event["child"] = identity;
+                }
+                return Some(event);
             }
             observed::Event::ToolStarted(value) => {
                 let public = tool_row(
@@ -778,27 +716,15 @@ impl Projection {
                     "running",
                     Text::default(),
                 );
-                if self.tools.len() < MAX_LIVE_BLOCKS {
-                    self.tools.insert(
-                        tool_key(source, &value.id),
-                        (
-                            public.clone(),
-                            prefix(&value.presentation.title, 256).0.to_owned(),
-                            scope.clone(),
-                        ),
-                    );
-                    vec![public]
-                } else {
-                    let mut notice = row(
-                        "live:tool-style-limit",
-                        "notice",
-                        "Live tool styling limit reached; final public results remain available.",
-                        None,
-                        request,
-                    );
-                    notice["clipped"] = json!(true);
-                    vec![public, notice]
-                }
+                self.tools.insert(
+                    tool_key(source, &value.id),
+                    (
+                        public.clone(),
+                        prefix(&value.presentation.title, 256).0.to_owned(),
+                        scope.clone(),
+                    ),
+                );
+                vec![public]
             }
             observed::Event::ToolFinished(value) => {
                 self.tools.remove(&tool_key(source, &value.id));
@@ -819,7 +745,8 @@ impl Projection {
                     },
                     output(&value.display_content, &value.output),
                 );
-                output_profile::finish(&mut row, Some(&value.output_profile));
+                row["tool"]["output_profile"] =
+                    output_profile::project(Some(&value.output_profile));
                 vec![row]
             }
             observed::Event::ToolStyled(value) => {
@@ -860,21 +787,13 @@ fn tool_key(source: &observed::Source, call: &str) -> String {
         source.model_attempt.unwrap_or(0)
     )
 }
-fn row_with_clipping(
-    id: &str,
-    kind: &str,
-    text: &Text,
-    entry: Option<&str>,
-    request: Option<&str>,
-) -> Value {
-    let mut row = row(id, kind, &text.value, entry, request);
-    row["clipped"] = json!(text.clipped);
-    row
-}
-
 #[cfg(test)]
 mod children_tests;
+#[cfg(test)]
+mod fidelity_tests;
 #[cfg(test)]
 mod output_profile_tests;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod transfer_tests;

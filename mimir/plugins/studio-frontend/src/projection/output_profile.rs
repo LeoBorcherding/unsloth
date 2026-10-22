@@ -7,70 +7,7 @@ const MAX_FILES: usize = 16;
 const MAX_HUNKS: usize = 32;
 const MAX_LINES: usize = 256;
 const MAX_LINE_BYTES: usize = 4096;
-// The profile bound is composed with the complete result budget below.
 const MAX_PROFILE_BYTES: usize = 3072;
-const MAX_RESULT_BYTES: usize = super::MAX_ENTRY_BYTES - 512;
-
-/// One final-result budget for live and saved rows. Reserve 512 bytes for the
-/// journal/request envelope; that envelope must not change preview selection.
-/// Exact identities and reported metadata are indivisible. If those alone exceed
-/// the budget, retain them rather than silently replacing the effect with a notice.
-/// Native entry-read and transport frame limits still bound the input/output.
-pub(super) fn finish(row: &mut Value, profile: Option<&presentation::ToolOutputProfile>) {
-    let tool = &mut row["tool"];
-    tool["output_profile"] = project(profile);
-    let public = tool["output"].as_str().unwrap().to_owned();
-    let (value, clipped) = prefix(&public, 512);
-    tool["output"] = json!(value);
-    tool["clipped"] = json!(tool["clipped"] == true || clipped);
-
-    // Remove trailing preview lines only, never file identities, totals or flags.
-    while result_bytes(tool) > MAX_RESULT_BYTES && trim_line(&mut tool["output_profile"]) {}
-    if result_bytes(tool) > MAX_RESULT_BYTES {
-        // Escaping can turn a 512-byte public prefix into several KiB. Select a
-        // UTF-8 prefix against serialized bytes, not unescaped source length.
-        let public = tool["output"].as_str().unwrap().to_owned();
-        let (mut low, mut high) = (0, public.len());
-        while low < high {
-            let middle = low + (high - low).div_ceil(2);
-            tool["output"] = json!(prefix(&public, middle).0);
-            if result_bytes(tool) <= MAX_RESULT_BYTES {
-                low = middle;
-            } else {
-                high = middle - 1;
-            }
-        }
-        tool["output"] = json!(prefix(&public, low).0);
-        tool["clipped"] = json!(true);
-    }
-}
-
-fn result_bytes(tool: &Value) -> usize {
-    let mut canonical = tool.clone();
-    canonical["historical"] = json!(false);
-    canonical["request_id"] = Value::Null;
-    serde_json::to_vec(&canonical).unwrap().len()
-}
-
-fn trim_line(profile: &mut Value) -> bool {
-    let Some(files) = profile.get_mut("files").and_then(Value::as_array_mut) else {
-        return false;
-    };
-    for file in files.iter_mut().rev() {
-        let hunks = file["hunks"].as_array_mut().unwrap();
-        if let Some(hunk) = hunks.last_mut() {
-            let lines = hunk["lines"].as_array_mut().unwrap();
-            lines.pop();
-            if lines.is_empty() {
-                hunks.pop();
-            }
-            file["truncated"] = json!(true);
-            profile["truncated"] = json!(true);
-            return true;
-        }
-    }
-    false
-}
 
 pub(super) fn project(profile: Option<&presentation::ToolOutputProfile>) -> Value {
     let Some(presentation::ToolOutputProfile::FileChange(profile)) = profile else {

@@ -616,6 +616,7 @@ impl ViewReader {
                     super::view::Record::Reset {
                         root: start.root,
                         state: view_state,
+                        activity: Arc::new(start.activity),
                     },
                 ))
             }

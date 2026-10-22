@@ -479,20 +479,29 @@ interface session-control {
         cut: journal-cut,
         live-invocations: list<string>,
     }
-    /// State, root cut, children and cursor captured together: a start or a
-    /// restart after lag when the item is delivered, a branch reset when the
-    /// branch changed.
+    /// State, cuts, compact activity and cursor captured together. Later
+    /// events begin strictly after the enclosing view-event position.
     record view-start {
         state: view-state,
-        /// Each child as of `root`; later items advance them in order.
+        /// Current children and their saved cuts at capture time.
         children: list<view-child>,
-        /// Root history saved before the next view item.
         root: view-checkpoint,
-        /// The live suffix after the root cut was not retained. Observations
-        /// and displays are withheld until the next root checkpoint, except
-        /// pending questions, approvals and run errors; state, children and
-        /// completions continue.
+        /// Complete activity not covered by each journal's cut. Install once
+        /// in this order before applying later live events.
+        activity: list<view-activity>,
+        /// Native compact captures are complete and set this to false.
         recovering: bool,
+    }
+    record view-activity {
+        /// First contribution's native position. This orders snapshot content
+        /// and preserves row identities; it does not advance the live cursor.
+        position: u64,
+        item: view-activity-item,
+    }
+    variant view-activity-item {
+        observation(view-observation),
+        display(string),
+        completed(completion),
     }
     record view-observation {
         /// The admitted request that root activity belongs to.
@@ -511,9 +520,8 @@ interface session-control {
         /// Discard the projection and rebuild from this state. The reader fell
         /// behind the host's bounded suffix, or the active branch changed.
         reset(view-start),
-        /// Live activity, provisional until a checkpoint for its journal. A
-        /// child's activity can begin mid-response when a view opens; its next
-        /// checkpoint replaces it.
+        /// Later activity, provisional until a checkpoint for its journal.
+        /// Starts and resets already contain the complete unsaved prefix.
         observation(view-observation),
         checkpoint(view-checkpoint),
         state(view-state),

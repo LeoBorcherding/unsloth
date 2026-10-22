@@ -1,22 +1,17 @@
-//! The public session view: one bounded, ordered suffix of host-confirmed
-//! activity anchored to saved journal cuts. Records are stored natively and
-//! converted only for a reader.
-//!
-//! A start's state, root cut, children and cursor are captured together when
-//! the start is delivered, never while the active branch moves; a branch reset
-//! carries the state captured when the branch changed. Children are immutable
-//! versions, and the children as of a retained position are recovered from the
-//! records after it, so a reader never sees a child's attempt or cut move
-//! backward.
+//! Atomic journal cuts and compact unsaved activity for returning readers,
+//! with a bounded immutable delta suffix for readers already following live.
+//! A capture owns its content and later cursor together. Suffix eviction never
+//! discards an unfinished response or delays it until the next journal commit.
+//! Branch resets retain their own state and child activity, not a later capture.
 use std::{
-    collections::{BTreeSet, HashMap, HashSet, VecDeque},
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque},
     sync::{Arc, Weak},
 };
 
 use async_trait::async_trait;
 use mimir_agent::{
     SessionObservation,
-    events::{RunEvent, SessionEvent, ToolEvent, TurnEvent},
+    events::{RunEvent, SessionEvent, StreamEvent, ToolEvent, TurnEvent},
 };
 use mimir_memory::SessionLeafTarget;
 use mimir_plugin::session_control::{self as api, SessionError, SessionView};
@@ -25,7 +20,8 @@ use super::SessionController;
 use crate::subagents::runs::ChildView;
 
 const MAX_RECORDS: usize = 4096;
-/// Retention target, including records, reset states and shared child versions.
+/// Delta-suffix target, including reset states and shared child versions.
+/// Compact unsaved content is separate and released at its journal checkpoint.
 /// Current child anchors and headers cannot be evicted, so a sufficiently large
 /// child inventory can exceed this target after every record is evicted.
 const MAX_BYTES: usize = 8 * 1024 * 1024;
@@ -130,7 +126,7 @@ impl ChildAnchor {
     }
 }
 
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 pub(crate) enum Record {
     Observation {
         observation: Arc<SessionObservation>,
@@ -149,7 +145,252 @@ pub(crate) enum Record {
     Reset {
         root: Arc<Checkpoint>,
         state: Arc<api::ViewState>,
+        activity: Arc<Vec<(u64, Record)>>,
     },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+struct ActivitySource {
+    journal: Journal,
+    agent: String,
+    run: String,
+    turn: Option<u32>,
+    model_attempt: Option<u32>,
+    request: Option<String>,
+    child_attempt: Option<u32>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+enum ActivityPart {
+    Block(usize, &'static str),
+    Tool {
+        call: String,
+        invocation: Option<String>,
+        kind: &'static str,
+    },
+    Latest(&'static str),
+    Occurrence(u64),
+}
+
+#[derive(Default)]
+struct Activity {
+    records: BTreeMap<u64, Record>,
+    positions: HashMap<(ActivitySource, ActivityPart), u64>,
+    tools: HashMap<(ActivitySource, String), String>,
+}
+
+impl Activity {
+    fn observe(&mut self, position: u64, journal: Journal, record: &Record) {
+        let Record::Observation {
+            observation,
+            request,
+            attempt,
+        } = record
+        else {
+            unreachable!("activity observations have their source");
+        };
+        let source = ActivitySource {
+            journal,
+            agent: observation.source.agent_id.clone(),
+            run: observation.source.run_id.clone(),
+            turn: observation.source.turn,
+            model_attempt: observation.source.model_attempt,
+            request: request.clone(),
+            child_attempt: *attempt,
+        };
+        let part = match &observation.event {
+            SessionEvent::Stream(event) => match event {
+                StreamEvent::ContentBlockStart { index, .. } => {
+                    ActivityPart::Block(*index, "start")
+                }
+                StreamEvent::TextDelta { index, .. } => ActivityPart::Block(*index, "text"),
+                StreamEvent::ThinkingDelta { index, kind, .. } => ActivityPart::Block(
+                    *index,
+                    match kind {
+                        mimir_types::ThinkingKind::Hidden => "hidden",
+                        mimir_types::ThinkingKind::Summary => "summary",
+                        mimir_types::ThinkingKind::Full => "thinking",
+                    },
+                ),
+                StreamEvent::InputJsonDelta { index, .. } => ActivityPart::Block(*index, "input"),
+                StreamEvent::ContentBlockStop { index } => ActivityPart::Block(*index, "stop"),
+            },
+            SessionEvent::Tool(event) => {
+                let (id, kind) = match event {
+                    ToolEvent::Started {
+                        id, invocation_id, ..
+                    } => {
+                        self.tools
+                            .insert((source.clone(), id.clone()), invocation_id.clone());
+                        (id, "start")
+                    }
+                    ToolEvent::Finished(tool) => {
+                        self.tools.insert(
+                            (source.clone(), tool.id.clone()),
+                            tool.invocation_id.clone(),
+                        );
+                        self.finish_tool(&source, &tool.invocation_id);
+                        (&tool.id, "finished")
+                    }
+                    ToolEvent::CompletionStatus { id, .. } => (id, "status"),
+                    ToolEvent::Progress { id, .. } => (id, "progress"),
+                    ToolEvent::Styled { id, .. } => (id, "style"),
+                    ToolEvent::UserRequestReady { tool_call_id, .. } => (tool_call_id, "question"),
+                    ToolEvent::ApprovalRequested { id, .. } => (id, "approval"),
+                    ToolEvent::ApprovalSettled { id } => (id, "approval-settled"),
+                    ToolEvent::ResultCompacted(value) => {
+                        let part = value.tool_call_id.as_ref().map_or(
+                            ActivityPart::Latest("compacted"),
+                            |call| ActivityPart::Tool {
+                                call: call.clone(),
+                                invocation: self
+                                    .tools
+                                    .get(&(source.clone(), call.clone()))
+                                    .cloned(),
+                                kind: "compacted",
+                            },
+                        );
+                        self.insert(source, part, position, record);
+                        return;
+                    }
+                    // Terminal emitters can outlive their invocation. Raw logs
+                    // remain live-only; final results own public tool content.
+                    ToolEvent::OutputDelta(_) => return,
+                };
+                ActivityPart::Tool {
+                    call: id.clone(),
+                    invocation: self.tools.get(&(source.clone(), id.clone())).cloned(),
+                    kind,
+                }
+            }
+            SessionEvent::Turn(
+                TurnEvent::InputAccepted { .. } | TurnEvent::SteeringApplied { .. },
+            )
+            | SessionEvent::Run(RunEvent::Error { .. }) => ActivityPart::Occurrence(position),
+            _ => ActivityPart::Latest(observation.event.kind()),
+        };
+        self.insert(source, part, position, record);
+    }
+
+    fn insert(
+        &mut self,
+        source: ActivitySource,
+        part: ActivityPart,
+        position: u64,
+        record: &Record,
+    ) {
+        let append = matches!(record, Record::Observation { observation, .. }
+            if matches!(observation.event,
+                SessionEvent::Stream(StreamEvent::TextDelta { .. } | StreamEvent::ThinkingDelta { .. } | StreamEvent::InputJsonDelta { .. })));
+        let key = (source, part);
+        let previous = self.positions.get(&key).copied();
+        let first = if append {
+            previous.unwrap_or(position)
+        } else {
+            position
+        };
+        if previous != Some(first) {
+            if let Some(previous) = previous {
+                self.records.remove(&previous);
+            }
+            self.positions.insert(key, first);
+        }
+        if let Some(Record::Observation {
+            observation: current,
+            ..
+        }) = self.records.get_mut(&first)
+            && let Record::Observation {
+                observation: incoming,
+                ..
+            } = record
+        {
+            let current = Arc::make_mut(current);
+            match (&mut current.event, &incoming.event) {
+                (
+                    SessionEvent::Stream(StreamEvent::TextDelta { text, .. }),
+                    SessionEvent::Stream(StreamEvent::TextDelta { text: delta, .. }),
+                ) => text.push_str(delta),
+                (
+                    SessionEvent::Stream(StreamEvent::ThinkingDelta { thinking, .. }),
+                    SessionEvent::Stream(StreamEvent::ThinkingDelta {
+                        thinking: delta, ..
+                    }),
+                ) => thinking.push_str(delta),
+                (
+                    SessionEvent::Stream(StreamEvent::InputJsonDelta { partial_json, .. }),
+                    SessionEvent::Stream(StreamEvent::InputJsonDelta {
+                        partial_json: delta,
+                        ..
+                    }),
+                ) => partial_json.push_str(delta),
+                _ => *current = incoming.as_ref().clone(),
+            }
+        } else {
+            self.records.insert(first, record.clone());
+        }
+    }
+
+    fn finish_tool(&mut self, source: &ActivitySource, invocation: &str) {
+        let removed = self
+            .positions
+            .iter()
+            .filter_map(|((owner, part), position)| {
+                if owner != source {
+                    return None;
+                }
+                match part {
+                    ActivityPart::Tool {
+                        invocation: Some(id),
+                        kind,
+                        ..
+                    } if id == invocation && !matches!(*kind, "start" | "finished") => {
+                        Some(*position)
+                    }
+                    _ => None,
+                }
+            })
+            .collect::<HashSet<_>>();
+        self.positions
+            .retain(|_, position| !removed.contains(position));
+        for position in removed {
+            self.records.remove(&position);
+        }
+    }
+
+    fn checkpoint(&mut self, checkpoint: &Checkpoint) {
+        let keep = self
+            .positions
+            .iter()
+            .filter_map(|((source, part), position)| {
+                if source.journal != checkpoint.journal {
+                    return Some(*position);
+                }
+                match part {
+                    ActivityPart::Tool {
+                        invocation: Some(id),
+                        ..
+                    } if checkpoint.live.contains(id) => Some(*position),
+                    _ => None,
+                }
+            })
+            .collect::<HashSet<_>>();
+        self.records.retain(|position, record| {
+            keep.contains(position)
+                || (checkpoint.journal != Journal::Root
+                    && !matches!(record, Record::Observation { .. }))
+        });
+        self.positions.retain(|_, position| keep.contains(position));
+        self.tools.retain(|(source, _), invocation| {
+            source.journal != checkpoint.journal || checkpoint.live.contains(invocation)
+        });
+    }
+
+    fn snapshot(&self) -> Vec<(u64, Record)> {
+        self.records
+            .iter()
+            .map(|(position, record)| (*position, record.clone()))
+            .collect()
+    }
 }
 
 /// A retained record, what it retains besides child versions, and the anchor
@@ -166,8 +407,8 @@ struct Entry {
 pub(crate) struct Start {
     pub(crate) root: Arc<Checkpoint>,
     pub(crate) children: Vec<(Arc<ChildVersion>, ChildCut)>,
+    pub(crate) activity: Vec<(u64, Record)>,
     pub(crate) next: u64,
-    pub(crate) recovering: bool,
 }
 
 pub(crate) enum Read {
@@ -202,7 +443,7 @@ pub(crate) struct ViewLog {
     versions: HashMap<u64, usize>,
     version_ids: u64,
     root: Arc<Checkpoint>,
-    root_position: u64,
+    activity: Activity,
     /// Children as of `next`, and what they retain including their versions.
     children: HashMap<String, ChildAnchor>,
     child_bytes: usize,
@@ -240,7 +481,7 @@ impl Default for ViewLog {
                 leaf: None,
                 live: Vec::new(),
             }),
-            root_position: 0,
+            activity: Activity::default(),
             children: HashMap::new(),
             child_bytes: 0,
             branch: 0,
@@ -264,6 +505,12 @@ impl ViewLog {
         bytes: usize,
         replaced: Option<(String, Option<ChildAnchor>)>,
     ) {
+        if matches!(record, Record::Display(_) | Record::Completed(_)) {
+            self.activity.records.insert(self.next, record.clone());
+        }
+        if !matches!(record, Record::Observation { .. } | Record::Display(_)) {
+            self.branch += 2;
+        }
         self.next += 1;
         if let Record::Child { version, .. } = &record {
             self.retain(version);
@@ -378,9 +625,8 @@ impl ViewLog {
         self.bytes
     }
 
-    /// Serialized size of everything the log retains, records and children
-    /// alike, measured independently of its own accounting. A shared child
-    /// version counts once.
+    /// Serialized suffix payload and shared child versions, independently of
+    /// the suffix accounting. Compact current activity is measured separately.
     #[cfg(test)]
     pub(super) fn retained_payload(&self) -> usize {
         fn count(
@@ -417,7 +663,26 @@ impl ViewLog {
                     count(&mut versions, version, cut);
                     0
                 }
-                Record::Reset { state, .. } => encoded_len(state.as_ref()),
+                Record::Reset {
+                    state, activity, ..
+                } => {
+                    encoded_len(state.as_ref())
+                        + activity
+                            .iter()
+                            .map(|(_, record)| match record {
+                                Record::Observation { observation, .. } => {
+                                    encoded_len(&observation.event)
+                                }
+                                Record::Display(text) => text.len(),
+                                Record::Completed(completion) => {
+                                    completion.request_id.len()
+                                        + completion.stop_reason.len()
+                                        + completion.error.as_ref().map_or(0, String::len)
+                                }
+                                _ => unreachable!("snapshot activity excludes boundaries"),
+                            })
+                            .sum::<usize>()
+                }
                 Record::Checkpoint(_) | Record::State => 0,
             };
         }
@@ -426,10 +691,12 @@ impl ViewLog {
 
     pub(super) fn begin_request(&mut self, id: &str) {
         self.request = Some(id.to_owned());
+        self.branch += 2;
     }
 
     pub(super) fn end_request(&mut self) {
         self.request = None;
+        self.branch += 2;
     }
 
     pub(super) fn close(&mut self) {
@@ -516,15 +783,13 @@ impl ViewLog {
             _ => false,
         };
         let bytes = observation_bytes(observation);
-        self.push(
-            Record::Observation {
-                observation: Arc::new(observation.clone()),
-                request,
-                attempt,
-            },
-            bytes,
-            None,
-        );
+        let record = Record::Observation {
+            observation: Arc::new(observation.clone()),
+            request,
+            attempt,
+        };
+        self.activity.observe(self.next, journal.clone(), &record);
+        self.push(record, bytes, None);
         // InputAccepted/host Started may precede initial goal persistence. The
         // runner flushes goal changes before ExecutionStarted, Turn::Started,
         // and goal-tool completion. ModelResponseStarted waits for provider
@@ -578,7 +843,6 @@ impl ViewLog {
                     return;
                 }
                 self.root = checkpoint.clone();
-                self.root_position = self.next;
                 None
             }
             Journal::Child(handle) => {
@@ -600,6 +864,7 @@ impl ViewLog {
                 Some((handle.clone(), replaced))
             }
         };
+        self.activity.checkpoint(&checkpoint);
         let bytes = checkpoint_bytes(&checkpoint);
         self.push(Record::Checkpoint(checkpoint), bytes, replaced);
     }
@@ -629,12 +894,15 @@ impl ViewLog {
             live: Vec::new(),
         });
         self.root = root.clone();
-        self.root_position = self.next;
-        let bytes = checkpoint_bytes(&root) + encoded_len(&state);
+        self.live.remove(&Journal::Root);
+        self.activity.checkpoint(&root);
+        let activity = Arc::new(self.activity.snapshot());
+        let bytes = checkpoint_bytes(&root) + encoded_len(&state) + activity_bytes(&activity);
         self.push(
             Record::Reset {
                 root,
                 state: Arc::new(state),
+                activity,
             },
             bytes,
             None,
@@ -707,57 +975,28 @@ impl ViewLog {
         self.push(Record::Completed(completion), bytes, None);
     }
 
-    /// A start captured outside a branch change, with the branch it belongs
-    /// to; a reader restarting after lag passes the last position it read.
+    /// Capture at the head, independently of delta retention. A lag reset
+    /// replaces the entire projection rather than replaying a partial prefix.
     pub(super) fn capture(&self, delivered: Option<u64>) -> Option<(Start, u64)> {
+        debug_assert!(delivered.is_none_or(|position| position < self.next));
         if self.changing() {
             return None;
         }
-        let start = match delivered {
-            None => self.start(),
-            Some(delivered) => self.restart(delivered),
-        };
-        Some((start, self.branch))
-    }
-
-    /// Whether no branch change began since `branch` was captured.
-    pub(super) const fn unchanged(&self, branch: u64) -> bool {
-        self.branch == branch
-    }
-
-    /// The suffix after the root cut is complete only if nothing after the cut
-    /// has been evicted.
-    fn start(&self) -> Start {
-        if self.root_position + 1 < self.first() {
-            self.recovering_start()
-        } else {
+        Some((
             Start {
                 root: self.root.clone(),
-                children: self.children_at(self.root_position),
-                next: self.root_position + 1,
-                recovering: false,
-            }
-        }
+                children: listed(self.children.clone()),
+                activity: self.activity.snapshot(),
+                next: self.next,
+            },
+            self.branch,
+        ))
     }
 
-    /// Live from the head; transcript deltas wait for the next root cut.
-    fn recovering_start(&self) -> Start {
-        Start {
-            root: self.root.clone(),
-            children: listed(self.children.clone()),
-            next: self.next,
-            recovering: true,
-        }
-    }
-
-    /// Restart a reader whose next record was evicted. It keeps strictly
-    /// increasing positions: a root cut it already read past cannot anchor it.
-    fn restart(&self, delivered: u64) -> Start {
-        if self.root_position <= delivered {
-            self.recovering_start()
-        } else {
-            self.start()
-        }
+    /// State, cuts and children stayed unchanged during the state read.
+    /// Token deltas do not invalidate an already captured activity snapshot.
+    pub(super) const fn unchanged(&self, branch: u64) -> bool {
+        self.branch == branch
     }
 
     /// Children as of `position`: the current ones with every later change
@@ -788,13 +1027,17 @@ impl ViewLog {
         }
         let index = usize::try_from(next - first).expect("a cursor stays within the suffix");
         match self.records.get(index).map(|entry| &entry.record) {
-            Some(Record::Reset { root, state }) => Read::Reset(
+            Some(Record::Reset {
+                root,
+                state,
+                activity,
+            }) => Read::Reset(
                 next,
                 Start {
                     root: root.clone(),
                     children: self.children_at(next),
+                    activity: activity.as_ref().clone(),
                     next: next + 1,
-                    recovering: false,
                 },
                 state.clone(),
             ),
@@ -878,6 +1121,23 @@ fn observation_bytes(observation: &SessionObservation) -> usize {
         + source.tool_call_id.as_ref().map_or(0, String::len)
 }
 
+fn activity_bytes(activity: &[(u64, Record)]) -> usize {
+    activity
+        .iter()
+        .map(|(_, record)| match record {
+            Record::Observation { observation, .. } => observation_bytes(observation),
+            Record::Display(text) => RECORD_BYTES + text.len(),
+            Record::Completed(completion) => {
+                RECORD_BYTES
+                    + completion.request_id.len()
+                    + completion.stop_reason.len()
+                    + completion.error.as_ref().map_or(0, String::len)
+            }
+            _ => unreachable!("snapshot activity excludes boundaries"),
+        })
+        .sum()
+}
+
 fn checkpoint_bytes(checkpoint: &Checkpoint) -> usize {
     RECORD_BYTES
         + checkpoint.leaf.as_ref().map_or(0, String::len)
@@ -899,8 +1159,36 @@ impl Checkpoint {
     }
 }
 
-fn view_start(start: &Start, state: api::ViewState) -> api::ViewStart {
-    api::ViewStart {
+fn view_start(
+    start: &Start,
+    state: api::ViewState,
+    lifecycle_only: bool,
+) -> Result<api::ViewStart, SessionError> {
+    let mut activity = Vec::with_capacity(start.activity.len());
+    for (position, record) in &start.activity {
+        let item = match record {
+            Record::Observation {
+                observation,
+                request,
+                attempt,
+            } => {
+                let Some(observation) =
+                    view_observation(observation, request.clone(), *attempt, lifecycle_only)?
+                else {
+                    continue;
+                };
+                api::ViewActivityItem::Observation(observation)
+            }
+            Record::Display(text) => api::ViewActivityItem::Display(text.clone()),
+            Record::Completed(completion) => api::ViewActivityItem::Completed(completion.clone()),
+            _ => unreachable!("snapshot activity excludes journal and state boundaries"),
+        };
+        activity.push(api::ViewActivity {
+            position: *position,
+            item,
+        });
+    }
+    Ok(api::ViewStart {
         state,
         children: start
             .children
@@ -908,8 +1196,37 @@ fn view_start(start: &Start, state: api::ViewState) -> api::ViewStart {
             .map(|(version, cut)| version.to_wit(cut))
             .collect(),
         root: start.root.to_wit(),
-        recovering: start.recovering,
+        activity,
+        recovering: false,
+    })
+}
+
+fn view_observation(
+    observation: &SessionObservation,
+    request_id: Option<String>,
+    child_attempt: Option<u32>,
+    lifecycle_only: bool,
+) -> Result<Option<api::ViewObservation>, SessionError> {
+    if lifecycle_only && !lifecycle_observation(&observation.event) {
+        return Ok(None);
     }
+    let Some(guest) = crate::runtime::host::observation::guest_observation(observation)
+        .map_err(SessionError::Failed)?
+    else {
+        return Ok(None);
+    };
+    let answer = match &observation.event {
+        SessionEvent::Tool(ToolEvent::Finished(tool)) => {
+            super::plugin::accepted_answer(&tool.name, &tool.details)
+        }
+        _ => None,
+    };
+    Ok(Some(api::ViewObservation {
+        request_id,
+        child_attempt,
+        observation: guest,
+        answer,
+    }))
 }
 
 /// One plugin reader. Holding it does not keep the session alive, and it
@@ -918,7 +1235,6 @@ pub(crate) struct PublicView {
     reader: super::delivery::ViewReader,
     controller: Weak<SessionController>,
     lifecycle_only: bool,
-    recovering: bool,
     /// The last position delivered, once a start has been.
     delivered: Option<u64>,
     /// A start is owed: the first one, or a restart after lag.
@@ -935,7 +1251,6 @@ impl PublicView {
             reader,
             controller,
             lifecycle_only: detail == api::ViewDetail::Lifecycle,
-            recovering: false,
             delivered: None,
             restart: true,
         }
@@ -959,8 +1274,13 @@ impl PublicView {
             let position = start.next - 1;
             let restarted = self.delivered.replace(position).is_some();
             self.restart = false;
-            self.recovering = start.recovering;
-            let start = view_start(&start, state);
+            let start = match view_start(&start, state, self.lifecycle_only) {
+                Ok(start) => start,
+                Err(error) => {
+                    tracing::warn!(error = %error.message(), "session view activity is unreadable");
+                    return None;
+                }
+            };
             return Some(api::ViewEvent {
                 position,
                 item: if restarted {
@@ -1003,43 +1323,15 @@ impl PublicView {
                 request,
                 attempt,
             } => {
-                if self.recovering && !recovery_control(&observation.event) {
-                    return Ok(None);
-                }
-                let Some(guest) =
-                    crate::runtime::host::observation::guest_observation(&observation)
-                        .map_err(SessionError::Failed)?
+                let Some(observation) =
+                    view_observation(&observation, request, attempt, self.lifecycle_only)?
                 else {
                     return Ok(None);
                 };
-                if self.lifecycle_only && !lifecycle_observation(&guest.event) {
-                    return Ok(None);
-                }
-                let answer = match &observation.event {
-                    mimir_agent::SessionEvent::Tool(mimir_agent::ToolEvent::Finished(tool)) => {
-                        super::plugin::accepted_answer(&tool.name, &tool.details)
-                    }
-                    _ => None,
-                };
-                api::ViewItem::Observation(api::ViewObservation {
-                    request_id: request,
-                    child_attempt: attempt,
-                    observation: guest,
-                    answer,
-                })
+                api::ViewItem::Observation(observation)
             }
-            Record::Display(text) => {
-                if self.recovering {
-                    return Ok(None);
-                }
-                api::ViewItem::Display(text)
-            }
-            Record::Checkpoint(checkpoint) => {
-                if checkpoint.journal == Journal::Root {
-                    self.recovering = false;
-                }
-                api::ViewItem::Checkpoint(checkpoint.to_wit())
-            }
+            Record::Display(text) => api::ViewItem::Display(text),
+            Record::Checkpoint(checkpoint) => api::ViewItem::Checkpoint(checkpoint.to_wit()),
             Record::State => match self.state(controller, position).await? {
                 Some(state) => api::ViewItem::State(state),
                 None => return Ok(None),
@@ -1066,11 +1358,21 @@ impl SessionView for PublicView {
             let (position, record) = match self.reader.read().await {
                 Read::Record(position, record) => (position, record),
                 Read::Reset(position, start, state) => {
-                    self.recovering = false;
                     self.delivered = Some(position);
+                    let start = match view_start(
+                        &start,
+                        state.as_ref().clone(),
+                        self.lifecycle_only,
+                    ) {
+                        Ok(start) => start,
+                        Err(error) => {
+                            tracing::warn!(error = %error.message(), "session view activity is unreadable");
+                            return None;
+                        }
+                    };
                     return Some(api::ViewEvent {
                         position,
-                        item: api::ViewItem::Reset(view_start(&start, state.as_ref().clone())),
+                        item: api::ViewItem::Reset(start),
                     });
                 }
                 Read::Lagged => {
@@ -1096,37 +1398,26 @@ impl SessionView for PublicView {
     }
 }
 
-/// What a recovering reader still needs: input the session awaits, and errors.
-/// Transcript activity waits for the next root cut.
-fn recovery_control(event: &SessionEvent) -> bool {
+/// Lifecycle readers observe request and tool progress, not streamed content.
+fn lifecycle_observation(event: &SessionEvent) -> bool {
     matches!(
         event,
-        SessionEvent::Tool(
-            ToolEvent::UserRequestReady { .. }
+        SessionEvent::Turn(
+            TurnEvent::InputAccepted { .. }
+                | TurnEvent::SteeringApplied { .. }
+                | TurnEvent::Started { .. }
+                | TurnEvent::Completed { .. }
+                | TurnEvent::ModelRequestStarted { .. }
+        ) | SessionEvent::Tool(
+            ToolEvent::Started { .. }
+                | ToolEvent::CompletionStatus { .. }
+                | ToolEvent::UserRequestReady { .. }
                 | ToolEvent::ApprovalRequested { .. }
                 | ToolEvent::ApprovalSettled { .. }
-        ) | SessionEvent::Run(RunEvent::Error { .. })
-    )
-}
-
-/// Lifecycle readers observe request and tool progress, not streamed content.
-fn lifecycle_observation(event: &mimir_plugin::session_observation::Event) -> bool {
-    use mimir_plugin::session_observation::Event as Observed;
-    matches!(
-        event,
-        Observed::InputAccepted(_)
-            | Observed::TurnStarted(_)
-            | Observed::TurnCompleted(_)
-            | Observed::ToolStarted(_)
-            | Observed::ToolCompletionStatus(_)
-            | Observed::UserRequestReady(_)
-            | Observed::ToolApprovalRequested(_)
-            | Observed::ToolApprovalSettled(_)
-            | Observed::Status(_)
-            | Observed::ModelRequestStarted(_)
-            | Observed::TokenWarning(_)
-            | Observed::ModelRetryScheduled(_)
-            | Observed::RunError(_)
+        ) | SessionEvent::Context(mimir_agent::events::ContextEvent::TokenWarning { .. })
+            | SessionEvent::Run(
+                RunEvent::Status(_) | RunEvent::ModelRetryScheduled(_) | RunEvent::Error { .. }
+            )
     )
 }
 

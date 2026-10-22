@@ -30,6 +30,7 @@ fn child_live(attempt: u32, text: &str, position: u64) -> api::ViewEvent {
 fn atomic_start_reset_child_updates_and_checkpoints_keep_exact_attempts() {
     let mut projection = Projection::default();
     let start = api::ViewStart {
+        activity: vec![],
         state: tests::native_state(),
         children: vec![api::ViewChild::Child(info(1))],
         root: api::ViewCheckpoint {
@@ -71,9 +72,10 @@ fn atomic_start_reset_child_updates_and_checkpoints_keep_exact_attempts() {
     });
     let later = projection.event(&child_live(2, "new result", 5)).unwrap();
     assert_eq!(later["child"]["attempt"], 2);
-    assert_eq!(later["rows"][0]["text"], "new result");
-    assert_ne!(earlier["rows"][0]["id"], later["rows"][0]["id"]);
-    assert_eq!(earlier["rows"][0]["text"], "old result");
+    assert_eq!(later["delta"], "new result");
+    assert_eq!(later["offset"], 0);
+    assert_ne!(earlier["row"]["id"], later["row"]["id"]);
+    assert_eq!(earlier["delta"], "old result");
     let checkpoint = projection
         .event(&api::ViewEvent {
             position: 6,
@@ -217,7 +219,9 @@ fn oversized_completion_batch_keeps_historical_inspector_targets() {
     for (index, row) in rows.iter().enumerate() {
         assert_eq!(row["kind"], "child");
         assert_eq!(row["child"]["attempt"], index + 1);
-        assert_eq!(row["child"]["clipped"], true);
+        assert_eq!(row["child"]["presentation"]["agent"], "a".repeat(512));
+        assert_eq!(row["child"]["presentation"]["description"], "d".repeat(512));
+        assert_eq!(row["child"]["presentation"]["model"], "m".repeat(512));
+        assert_eq!(row["child"]["presentation"]["clipped"], false);
     }
-    assert!(serde_json::to_vec(&rows).unwrap().len() <= MAX_ENTRY_BYTES);
 }
