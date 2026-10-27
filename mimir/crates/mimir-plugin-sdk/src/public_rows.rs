@@ -146,6 +146,13 @@ pub fn tool_row(
             .unwrap_or(identity.name),
         256,
     );
+    let argument = argument.or_else(|| {
+        style
+            .and_then(|p| p.summary.as_deref())
+            .map(str::trim)
+            .filter(|summary| !summary.is_empty())
+            .map(|summary| prefix(summary, ARGUMENT_LIMIT).0.to_owned())
+    });
     let group = style.and_then(|p| p.group.as_ref()).map(|g| {
         json!({
             "key":prefix(&g.key,128).0,"label":prefix(&g.label,256).0,"item":prefix(&g.item,256).0

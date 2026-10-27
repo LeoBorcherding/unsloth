@@ -191,7 +191,9 @@ pub(crate) fn build_body(
         .filter(|family| !family.trim().is_empty());
 
     if let Some(prompt_cache_key) = prompt_cache_key {
-        body["prompt_cache_key"] = serde_json::json!(prompt_cache_key);
+        body["prompt_cache_key"] = serde_json::json!(
+            crate::openai_responses_request::clamp_openai_prompt_cache_key(prompt_cache_key)
+        );
     }
 
     if !request.tools.is_empty() {

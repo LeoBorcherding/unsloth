@@ -10,6 +10,7 @@ mod terminal;
 mod text;
 mod thinking;
 mod tools;
+mod upstream;
 
 use support::{collect_response, event_stream};
 

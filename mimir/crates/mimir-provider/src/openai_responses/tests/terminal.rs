@@ -64,7 +64,8 @@ async fn response_done_finishes_like_completed() {
 async fn incomplete_reason_maps_max_tokens_and_fallback() {
     for (reason, expected) in [
         ("max_output_tokens", StopReason::MaxTokens),
-        ("content_filter", StopReason::EndTurn),
+        ("content_filter", StopReason::ContentFilter),
+        ("unknown_reason", StopReason::EndTurn),
     ] {
         let events = vec![serde_json::json!({
             "type": "response.incomplete",

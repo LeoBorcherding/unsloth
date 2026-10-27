@@ -54,7 +54,12 @@ pub(crate) fn responses_user_message_item(message: &Message) -> serde_json::Valu
 
 pub(crate) fn responses_tool_result_output(tool_result: &ToolResultMessage) -> serde_json::Value {
     if !tool_result.has_model_images() {
-        return serde_json::json!(tool_result.model_content_text());
+        let text = tool_result.model_content_text();
+        return serde_json::json!(if text.trim().is_empty() {
+            "(no output)"
+        } else {
+            &text
+        });
     }
 
     serde_json::Value::Array(responses_content_blocks(

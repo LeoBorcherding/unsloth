@@ -35,6 +35,7 @@ pub(super) struct ResponsesOutputSlot {
     pub(super) thinking_kind: Option<ThinkingKind>,
     pub(super) thinking_part_text: String,
     pub(super) pending_thinking_separator: bool,
+    pub(super) pending_signature: Option<String>,
     pub(super) args: String,
 }
 
@@ -82,6 +83,7 @@ impl OpenAiResponsesStreamState {
                 thinking_kind: None,
                 thinking_part_text: String::new(),
                 pending_thinking_separator: false,
+                pending_signature: None,
                 args: String::new(),
             },
         );
@@ -189,7 +191,7 @@ pub(super) fn append_thinking_delta(
     thinking: &str,
     kind: ThinkingKind,
 ) -> Option<String> {
-    if slot.stopped || thinking.is_empty() {
+    if slot.stopped || slot.pending_signature.is_some() || thinking.is_empty() {
         return None;
     }
     match slot.thinking_kind {
@@ -231,7 +233,7 @@ pub(super) fn thinking_delta_with_pending_separator(
 }
 
 pub(super) fn finish_summary_text(slot: &mut ResponsesOutputSlot, text: &str) -> Option<String> {
-    if slot.stopped {
+    if slot.stopped || slot.pending_signature.is_some() {
         return None;
     }
     let delta = summary_part_text_delta(slot, text);
@@ -249,7 +251,7 @@ pub(super) fn finish_summary_part(
     slot: &mut ResponsesOutputSlot,
     part_text: &str,
 ) -> Option<String> {
-    if slot.stopped {
+    if slot.stopped || slot.pending_signature.is_some() {
         return None;
     }
     let delta = summary_part_text_delta(slot, part_text);
@@ -290,7 +292,7 @@ pub(super) fn final_thinking_delta(
     final_text: &str,
     kind: ThinkingKind,
 ) -> Option<String> {
-    if slot.stopped || final_text.is_empty() {
+    if slot.stopped || slot.pending_signature.is_some() || final_text.is_empty() {
         return None;
     }
     match slot.thinking_kind {

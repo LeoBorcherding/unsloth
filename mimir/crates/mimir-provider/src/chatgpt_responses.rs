@@ -4,6 +4,7 @@ use crate::body_params::apply_body_params;
 use crate::openai_responses::{
     OpenAiResponsesStreamState, parse_byte_stream, parse_json_stream_event,
 };
+use crate::openai_responses_request::clamp_openai_prompt_cache_key;
 #[cfg(test)]
 use crate::openai_responses_request::message_item;
 #[cfg(test)]
@@ -34,8 +35,6 @@ use url::Url;
 // Using a product-specific identity makes listed models such as GPT-5.6 Luna return 404.
 const ORIGINATOR: &str = "codex_cli_rs";
 const CHATGPT_USER_AGENT: &str = "codex_cli_rs";
-// OpenAI-compatible prompt cache keys are capped at 64 Unicode scalar values.
-const OPENAI_PROMPT_CACHE_KEY_MAX_LENGTH: usize = 64;
 const SSE_BETA_HEADER: &str = "responses=experimental";
 // Use a low zstd level to reduce upload size on the SSE endpoint.
 const REQUEST_COMPRESSION_ZSTD_LEVEL: i32 = 3;
@@ -1360,19 +1359,6 @@ fn set_header(headers: &mut Vec<(String, String)>, name: &str, value: &str) {
         *existing = value.to_string();
     } else {
         headers.push((name.to_string(), value.to_string()));
-    }
-}
-
-fn clamp_openai_prompt_cache_key(key: &str) -> String {
-    let mut chars = key.chars();
-    let clamped = chars
-        .by_ref()
-        .take(OPENAI_PROMPT_CACHE_KEY_MAX_LENGTH)
-        .collect::<String>();
-    if chars.next().is_none() {
-        key.to_string()
-    } else {
-        clamped
     }
 }
 

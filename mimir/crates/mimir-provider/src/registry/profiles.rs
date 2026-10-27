@@ -7,13 +7,14 @@ use super::spec::{
 
 const CHATGPT_FALLBACK_MODELS: &[(&str, &str, u64)] = &[
     ("gpt-5.5", "GPT-5.5", 272_000),
-    ("gpt-5.6-luna", "GPT-5.6 Luna", 372_000),
-    ("gpt-5.6-sol", "GPT-5.6 Sol", 372_000),
-    ("gpt-5.6-terra", "GPT-5.6 Terra", 372_000),
+    ("gpt-5.6-luna", "GPT-5.6 Luna", 272_000),
+    ("gpt-5.6-sol", "GPT-5.6 Sol", 272_000),
+    ("gpt-5.6-terra", "GPT-5.6 Terra", 272_000),
     ("gpt-6-astra", "GPT-6 Astra", 272_000),
     ("gpt-6-luna", "GPT-6 Luna", 272_000),
     ("gpt-6-sol", "GPT-6 Sol", 272_000),
     ("gpt-6.1-sol", "GPT-6.1 Sol", 272_000),
+    ("gpt-6.1-terra", "GPT-6.1 Terra", 500_000),
 ];
 const CHATGPT_MAX_OUTPUT_TOKENS: u32 = 128_000;
 

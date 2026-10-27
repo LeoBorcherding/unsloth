@@ -8,8 +8,11 @@ use mimir_types::{
     AssistantMessage, ContentBlock, Message, MessageContent, OpenAiResponsesPhase, ProviderMetadata,
 };
 
-#[derive(Clone, Copy)]
+pub(crate) fn clamp_openai_prompt_cache_key(key: &str) -> String {
+    key.chars().take(64).collect()
+}
 
+#[derive(Clone, Copy)]
 pub(crate) struct ResponsesConversion {
     pub(crate) include_system_prompt: bool,
     pub(crate) developer_role: bool,
@@ -122,7 +125,8 @@ fn assistant_block_item(block: &ContentBlock, different_model: bool) -> Option<s
             signature,
             provider_metadata,
             ..
-        } => reasoning_item(signature, provider_metadata),
+        } if !different_model => reasoning_item(signature, provider_metadata),
+        ContentBlock::Thinking { .. } => None,
         ContentBlock::ToolCall {
             id,
             name,

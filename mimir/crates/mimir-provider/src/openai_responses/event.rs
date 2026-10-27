@@ -235,16 +235,41 @@ impl EventParser<'_> {
             self.state.response_id = Some(id.to_string());
         }
         self.send_usage(response);
+        let event = match response["status"].as_str() {
+            Some("failed" | "cancelled") => {
+                self.handle_error_event(json);
+                return true;
+            }
+            Some("incomplete") => TerminalEvent::Incomplete,
+            _ => event,
+        };
+        if let Some(output) = response["output"].as_array() {
+            for (index, item) in output.iter().enumerate() {
+                if item["type"].as_str() == Some("reasoning") {
+                    if let Some(id) = non_empty_str(&item["id"])
+                        && non_empty_str(&item["encrypted_content"]).is_some()
+                        && let Some(slot) = self.state.slots.values_mut().find(|slot| {
+                            slot.kind == ResponsesSlotKind::Thinking
+                                && slot.item_id == id
+                                && slot.pending_signature.is_some()
+                        })
+                    {
+                        slot.pending_signature = Some(item.to_string());
+                    }
+                    self.handle_output_item(&serde_json::json!({
+                        "type": "response.output_item.done", "output_index": index, "item": item,
+                    }));
+                }
+            }
+        }
         let stop = match event {
             TerminalEvent::Completed if has_tool_call(self.state) => StopReason::ToolUse,
             TerminalEvent::Completed => StopReason::EndTurn,
-            TerminalEvent::Incomplete
-                if response["incomplete_details"]["reason"].as_str()
-                    == Some("max_output_tokens") =>
-            {
-                StopReason::MaxTokens
-            }
-            TerminalEvent::Incomplete => StopReason::EndTurn,
+            TerminalEvent::Incomplete => match response["incomplete_details"]["reason"].as_str() {
+                Some("max_output_tokens") => StopReason::MaxTokens,
+                Some("content_filter") => StopReason::ContentFilter,
+                _ => StopReason::EndTurn,
+            },
         };
         self.finish_stream(stop);
         true
@@ -295,7 +320,12 @@ impl EventParser<'_> {
     ) {
         let keys = event_slot_keys(self.state, ResponsesSlotKind::Thinking, json);
         let key = self.state.ensure_slot(ResponsesSlotKind::Thinking, &keys);
-        if self.state.slots.get(&key).is_some_and(|slot| slot.stopped) {
+        if self
+            .state
+            .slots
+            .get(&key)
+            .is_some_and(|slot| slot.stopped || slot.pending_signature.is_some())
+        {
             return;
         }
         self.start_slot(&key);
@@ -383,7 +413,11 @@ impl EventParser<'_> {
         let keys = event_slot_keys(self.state, ResponsesSlotKind::Thinking, json);
         let key = self.state.ensure_slot(ResponsesSlotKind::Thinking, &keys);
         if json["type"].as_str() == Some("response.output_item.done")
-            && self.state.slots.get(&key).is_some_and(|slot| slot.stopped)
+            && self
+                .state
+                .slots
+                .get(&key)
+                .is_some_and(|slot| slot.stopped || slot.pending_signature.is_some())
         {
             return;
         }
@@ -392,12 +426,11 @@ impl EventParser<'_> {
         if json["type"].as_str() == Some("response.output_item.done") {
             let (final_text, kind) = reasoning_item_text(item);
             self.send_final_thinking_delta(&key, &final_text, kind);
-            let index = self.state.slot_mut(&key).block_index;
-            self.events.push(StreamEvent::ThinkingSignatureDelta {
-                index,
-                signature: item.to_string(),
-            });
-            self.finish_slot(&key);
+            self.state.slot_mut(&key).pending_signature = Some(item.to_string());
+            // Some endpoints supply the encrypted item only in the terminal response.
+            if non_empty_str(&item["encrypted_content"]).is_some() {
+                self.finish_slot(&key);
+            }
         }
     }
 
@@ -457,6 +490,12 @@ impl EventParser<'_> {
             self.events.push(StreamEvent::InputJsonDelta {
                 index: slot.block_index,
                 partial_json: slot.args.clone(),
+            });
+        }
+        if let Some(signature) = slot.pending_signature.take() {
+            self.events.push(StreamEvent::ThinkingSignatureDelta {
+                index: slot.block_index,
+                signature,
             });
         }
         slot.stopped = true;

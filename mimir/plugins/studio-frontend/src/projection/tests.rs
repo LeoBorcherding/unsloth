@@ -830,6 +830,48 @@ fn live_tool_rows_carry_only_the_bounded_command_argument() {
 }
 
 #[test]
+fn search_rows_keep_the_native_subject_for_live_and_saved_views() {
+    let mut presentation = style();
+    presentation.display_kind = presentation::ToolDisplayKind::FilePathSearch;
+    presentation.title = "Find files: .".into();
+    presentation.running_title = Some("Finding files".into());
+    presentation.summary = Some("**/*.rs".into());
+    for status in ["running", "completed", "saved"] {
+        let row = tool_row(
+            "row",
+            (status == "saved").then_some("entry"),
+            None,
+            ToolIdentity {
+                invocation: Some("invocation"),
+                call: "call",
+                name: "search_paths_by_glob",
+            },
+            Some(&presentation),
+            status,
+            String::new(),
+            None,
+        );
+        assert_eq!(row["tool"]["argument"], "**/*.rs", "{status}");
+    }
+    presentation.summary = Some("é".repeat(4096));
+    let row = tool_row(
+        "row",
+        None,
+        None,
+        ToolIdentity {
+            invocation: Some("invocation"),
+            call: "call",
+            name: "search_paths_by_glob",
+        },
+        Some(&presentation),
+        "running",
+        String::new(),
+        None,
+    );
+    assert_eq!(row["tool"]["argument"].as_str().unwrap().len(), 4096);
+}
+
+#[test]
 fn plan_history_keeps_saved_content_identity_and_lifecycle_without_text_duplication() {
     let markdown = format!(
         "# Original Plan\n{}",

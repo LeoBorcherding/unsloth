@@ -141,7 +141,7 @@ fn late_and_duplicate_item_events_do_not_reopen_stopped_blocks() {
         }),
         serde_json::json!({
             "type": "response.output_item.done", "output_index": 1,
-            "item": { "type": "reasoning", "id": "rs_1", "summary": [] }
+            "item": { "type": "reasoning", "id": "rs_1", "summary": [], "encrypted_content": "original" }
         }),
         serde_json::json!({
             "type": "response.reasoning_summary_text.delta", "output_index": 1,
