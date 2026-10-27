@@ -147,7 +147,7 @@ def _validate_extract(extract: Any) -> Optional[dict]:
 # Names TRL passes to rewards itself, or schema keys it reinterprets; a column cannot use them.
 _TRL_REWARD_ARGS = frozenset(
     {"prompt", "prompts", "completion", "completions", "completion_ids", "trainer_state"}
-    | {"chosen", "rejected", "messages", "label", "images"}
+    | {"chosen", "rejected", "messages", "label", "image", "images"}
 )
 
 MATCH_TIMEOUT_S = 1.0
