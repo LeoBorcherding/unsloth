@@ -348,7 +348,7 @@ interface session-control {
         max-bytes: u32,
     }
     /// An entry larger than the page's byte budget, never clipped. Read its
-    /// exact JSON encoding with `read-entry-chunk`.
+    /// public row encoding with `public-entry`.
     record entry-header { id: string, bytes: u64 }
     variant page-entry { entry(display-entry), oversized(entry-header) }
     /// Entries in transcript order. `older` and `newer` report entries of the
@@ -360,18 +360,11 @@ interface session-control {
         older: bool,
         newer: bool,
     }
-    /// At most `max-bytes` (1..4 MiB) of one entry's JSON encoding from `offset`.
-    record chunk-selection {
-        cut: journal-cut,
-        id: string,
-        offset: u64,
-        max-bytes: u32,
-    }
-    record entry-chunk {
-        id: string,
-        offset: u64,
-        total: u64,
-        bytes: list<u8>,
+    /// One public row encoding. Dropping data requests cancellation. Completion
+    /// resolves only after the producer has stopped and released its admission.
+    record entry-content {
+        data: stream<string>,
+        completion: future<result<_, session-error>>,
     }
 
     /// A native delegated agent owned by this conversation. Children cannot
@@ -489,8 +482,6 @@ interface session-control {
         /// Complete activity not covered by each journal's cut. Install once
         /// in this order before applying later live events.
         activity: list<view-activity>,
-        /// Native compact captures are complete and set this to false.
-        recovering: bool,
     }
     record view-activity {
         /// First contribution's native position. This orders snapshot content
@@ -728,8 +719,8 @@ interface session-control {
         /// Read a bounded page of a cut without mutation or model work. A cut
         /// or anchor that is not on its journal is not-found.
         read-entries: async func(context: borrow<call-context>, selection: entry-selection) -> result<entry-page, session-error>;
-        /// Read part of one entry's exact JSON encoding, for oversized entries.
-        read-entry-chunk: async func(context: borrow<call-context>, selection: chunk-selection) -> result<entry-chunk, session-error>;
+        /// Own the public allowlisted row encoding of one immutable entry.
+        public-entry: func(context: borrow<call-context>, cut: journal-cut, id: string) -> result<entry-content, session-error>;
         /// Bounded committed model conversation, distinct from the public
         /// transcript. Zero selects no messages; limits may not exceed 4096
         /// messages or 4 MiB.
@@ -747,8 +738,6 @@ interface session-control {
         /// Does not replace the selected process frontend or reload other sessions.
         /// Same retained UUID returns its status without repeating reconciliation.
         reload-plugins: async func(context: borrow<call-context>, operation-id: string) -> result<plugin-reload-status, session-error>;
-        /// The current plan with its Markdown, if any.
-        plan: async func(context: borrow<call-context>) -> result<option<plan-artifact>, session-error>;
         /// Queue a notice from this plugin for this session's model.
         notify: func(notice: notice) -> result<_, session-error>;
         /// Read the original request ID saved with this key anywhere in the

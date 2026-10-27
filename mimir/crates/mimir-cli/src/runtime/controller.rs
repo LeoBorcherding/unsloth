@@ -227,7 +227,6 @@ pub(crate) struct SessionController {
     config_pending: StdMutex<Option<crate::runtime::config::SessionConfiguration>>,
     capabilities_dirty: std::sync::atomic::AtomicBool,
     memory: mimir_memory::JsonlSessionStore,
-    entry_cache: plugin::EntryCache,
     session_id: String,
     goal_control_owner: uuid::Uuid,
     cwd: std::path::PathBuf,
@@ -393,7 +392,6 @@ impl SessionController {
             capabilities_dirty: std::sync::atomic::AtomicBool::new(false),
             config: StdMutex::new(config),
             memory,
-            entry_cache: plugin::EntryCache::default(),
             session_id,
             goal_control_owner: uuid::Uuid::new_v4(),
             cwd,
@@ -1405,7 +1403,6 @@ impl SessionController {
 
     pub(crate) fn retire(&self) {
         self.seal_runtime_admission();
-        self.entry_cache.clear();
         self.updates.close_view();
         self.cancel();
     }

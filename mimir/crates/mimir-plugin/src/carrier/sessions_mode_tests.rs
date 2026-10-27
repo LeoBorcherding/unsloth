@@ -252,10 +252,13 @@ impl PluginSession for InspectionSession {
     async fn read_entries(&self, _: wit::EntrySelection) -> Result<wit::EntryPage, SessionError> {
         unreachable!("not exercised")
     }
-    async fn read_entry_chunk(
+    async fn public_entry(
         &self,
-        _: wit::ChunkSelection,
-    ) -> Result<wit::EntryChunk, SessionError> {
+        _: wit::JournalCut,
+        _: String,
+        _: tokio::sync::mpsc::Sender<String>,
+        _: tokio_util::sync::CancellationToken,
+    ) -> Result<(), SessionError> {
         unreachable!("not exercised")
     }
     async fn context_snapshot(
@@ -277,9 +280,6 @@ impl PluginSession for InspectionSession {
         unreachable!("not exercised")
     }
     async fn reload_plugins(&self, _: String) -> Result<wit::PluginReloadStatus, SessionError> {
-        unreachable!("not exercised")
-    }
-    async fn plan(&self) -> Result<Option<wit::PlanArtifact>, SessionError> {
         unreachable!("not exercised")
     }
     async fn submitted_request(&self, _: String) -> Result<Option<String>, SessionError> {

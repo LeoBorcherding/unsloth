@@ -134,8 +134,25 @@ async fn entry(fixture: &Fixture, cut: &api::JournalCut, id: &str) -> serde_json
                 return serde_json::to_value(entry).unwrap();
             }
             api::PageEntry::Oversized(header) if header.id == id => {
-                return serde_json::from_slice(&fixture.rebuild(cut, id, 1024 * 1024).await)
-                    .unwrap();
+                let rows: serde_json::Value =
+                    serde_json::from_slice(&fixture.content(cut, id).await.unwrap()).unwrap();
+                let raw = read_cut(&fixture.controller, cut, |snapshot| {
+                    let saved = snapshot
+                        .entries
+                        .iter()
+                        .find(|entry| entry.entry_id == id)
+                        .unwrap()
+                        .materialize();
+                    display_entry(
+                        &saved,
+                        super::super::artifact_root(&fixture.controller, &cut.journal).as_deref(),
+                    )
+                })
+                .await
+                .unwrap();
+                assert_eq!(rows[0]["kind"], "tool");
+                assert!(!rows[0]["tool"]["output"].as_str().unwrap().is_empty());
+                return serde_json::to_value(raw).unwrap();
             }
             _ => {}
         }
@@ -172,10 +189,10 @@ async fn cold_reads_restore_artifact_backed_output_whole_for_the_root_and_owned_
             .to_string()
             .contains("[full output saved as a raw artifact]")
     );
-    assert!(
-        fixture.cached(&cut, &journal[1]).is_some(),
-        "the restored encoding is kept for the next chunk"
-    );
+    let public: serde_json::Value =
+        serde_json::from_slice(&fixture.content(&cut, &journal[1]).await.unwrap()).unwrap();
+    assert_eq!(public[0]["tool"]["output"], large);
+    assert!(!public.to_string().contains("model_text"));
     let saved = fixture
         .controller
         .memory
@@ -353,21 +370,9 @@ async fn artifact_backed_chunk_scan_timing() {
     let journal = fixture.messages(&[tool_result(details, Vec::new())]).await;
     let cut = fixture.cut().await;
     let started = std::time::Instant::now();
-    let mut rebuilt = Vec::new();
-    let mut chunks = 0;
-    loop {
-        let chunk = fixture
-            .chunk(&cut, &journal[0], rebuilt.len() as u64, 16 * 1024)
-            .await
-            .unwrap();
-        rebuilt.extend(chunk.bytes);
-        chunks += 1;
-        if rebuilt.len() as u64 == chunk.total {
-            break;
-        }
-    }
+    let rebuilt = fixture.content(&cut, &journal[0]).await.unwrap();
     println!(
-        "{chunks} chunks of 16 KiB, {} bytes restored from the artifact, {:?}",
+        "{} public bytes restored from the artifact, {:?}",
         rebuilt.len(),
         started.elapsed()
     );

@@ -3,9 +3,9 @@ use crate::{
     admission::Overlap,
     control, projection,
     protocol::{self, Command, ConfigurationChange, DiagnosticKind, Error, Mode, Request},
-    public_entry::{ContentOwner, PublicEntryCache},
+    public_entry::{ContentOwner, PublicEntries},
     retention::Retention,
-    transfer::{self, EventFrames},
+    transfer::EventFrames,
 };
 use futures::{
     FutureExt as _, StreamExt as _,
@@ -322,7 +322,7 @@ struct Owner {
 }
 #[derive(Default)]
 struct Runtime {
-    public_entries: Rc<PublicEntryCache>,
+    public_entries: Rc<PublicEntries>,
     frames: VecDeque<(String, EventFrames)>,
     sessions: HashMap<String, Owner>,
     opening: HashSet<String>,
@@ -530,10 +530,32 @@ impl Runtime {
         id: protocol::RequestId,
         command: Command,
     ) -> Result<LocalBoxFuture<'a, Completion>, Error> {
+        if let Command::ClosePublicEntry {
+            conversation_id,
+            transfer_id,
+        } = command
+        {
+            let entries = self.public_entries.clone();
+            return Ok(async move {
+                let result = entries
+                    .release(&conversation_id, &transfer_id)
+                    .await
+                    .map(|()| json!({}));
+                Completion::Reply {
+                    id,
+                    attachment: None,
+                    result,
+                }
+            }
+            .boxed_local());
+        }
         self.check_admission()?;
         let conversation = match &command {
             Command::State(conversation) | Command::View(conversation) => conversation,
             Command::ReadEntries {
+                conversation_id, ..
+            }
+            | Command::OpenPublicEntry {
                 conversation_id, ..
             }
             | Command::ReadPublicEntry {
@@ -555,6 +577,44 @@ impl Runtime {
         let content_owner = self.owner(&conversation)?.content.clone();
         let public_entries = self.public_entries.clone();
         self.interrupt(&conversation);
+        if let Command::OpenPublicEntry {
+            transfer_id,
+            cut,
+            entry_id,
+            ..
+        } = &command
+        {
+            let source = session
+                .public_entry(context, cut, entry_id)
+                .map_err(native_error)?;
+            let reader = futures::stream::unfold(source.data, |mut reader| async move {
+                reader.next().await.map(|text| (text, reader))
+            })
+            .boxed_local();
+            let retained = session.clone();
+            let completion = async move {
+                let result = source.completion.await.map_err(native_error);
+                drop(retained);
+                result
+            }
+            .boxed_local();
+            let result = public_entries.open(
+                content_owner,
+                transfer_id.clone(),
+                cut,
+                entry_id,
+                reader,
+                completion,
+            );
+            return Ok(async move {
+                Completion::Reply {
+                    id,
+                    attachment: Some((conversation, session)),
+                    result,
+                }
+            }
+            .boxed_local());
+        }
         let subscription = if matches!(command, Command::View(_)) {
             if self.views.len() + self.pending_views.len() >= protocol::MAX_VIEWS {
                 return Err(Error::limit());
@@ -590,11 +650,10 @@ impl Runtime {
             }
             let result = async {
                 Ok(match command {
-                    Command::ReadEntries { selection, .. } => Self::read_entries(context, &session, &public_entries, content_owner, selection).await?,
-                    Command::ReadPublicEntry { cut, entry_id, offset, max_bytes, .. } => {
-                        let conversation = content_owner.conversation.clone();
-                        let encoded = Self::public_entry(context, &session, &public_entries, content_owner, &cut, &entry_id).await?;
-                        transfer::content_chunk(json!({"conversation_id":conversation,"cut":cut,"entry_id":entry_id}), &encoded, offset, max_bytes as usize)?
+                    Command::ReadEntries { selection, .. } => Self::read_entries(context, &session, selection).await?,
+                    Command::ReadPublicEntry { transfer_id, max_bytes, .. } => {
+                        session.quiescence(context).map_err(native_error)?;
+                        public_entries.read(&content_owner, &transfer_id, max_bytes as usize).await?
                     },
                     Command::Files { query, max_results, .. } => json!(session.files(context, query, max_results).await.map_err(native_error)?),
                     Command::Cancel { request_id, .. } => {
@@ -1452,7 +1511,9 @@ impl Runtime {
             | Command::State(_)
             | Command::View(_)
             | Command::ReadEntries { .. }
+            | Command::OpenPublicEntry { .. }
             | Command::ReadPublicEntry { .. }
+            | Command::ClosePublicEntry { .. }
             | Command::Cancel { .. }
             | Command::ChildDetail { .. }
             | Command::Files { .. }
@@ -1472,8 +1533,6 @@ impl Runtime {
     async fn read_entries(
         context: &CallContext,
         session: &api::Session,
-        cache: &PublicEntryCache,
-        owner: Rc<ContentOwner>,
         selection: api::EntrySelection,
     ) -> Result<Value, Error> {
         let mut page = session
@@ -1484,8 +1543,7 @@ impl Runtime {
         if !matches!(selection.anchor, api::EntryAnchor::After(_)) {
             page.entries.reverse();
         }
-        let mut entries = page.entries.into_iter().peekable();
-        while let Some(item) = entries.next() {
+        for item in page.entries {
             match item {
                 api::PageEntry::Entry(entry) => {
                     let native_bytes = serde_json::to_vec(&entry).unwrap().len() as u64;
@@ -1495,105 +1553,16 @@ impl Runtime {
                     }
                 }
                 api::PageEntry::Oversized(header) => {
-                    if !public.is_empty() {
-                        public.defer();
+                    let native_bytes = serde_json::to_vec(&header).unwrap().len() as u64;
+                    if !public.reference(header.id, native_bytes)? {
                         break;
                     }
-                    let native_bytes = serde_json::to_vec(&header).unwrap().len() as u64;
-                    let encoded = Self::public_entry(
-                        context,
-                        session,
-                        cache,
-                        owner.clone(),
-                        &page.cut,
-                        &header.id,
-                    )
-                    .await?;
-                    public.push_encoded(header.id, &encoded, native_bytes)?;
-                    if entries.peek().is_some() {
-                        public.defer();
-                    }
-                    break;
                 }
             }
         }
         Ok(public.finish())
     }
 
-    async fn public_entry(
-        context: &CallContext,
-        session: &api::Session,
-        cache: &PublicEntryCache,
-        owner: Rc<ContentOwner>,
-        cut: &api::JournalCut,
-        id: &str,
-    ) -> Result<Rc<str>, Error> {
-        cache
-            .get(
-                owner,
-                cut,
-                id,
-                async {
-                    session
-                        .quiescence(context)
-                        .map(|_| ())
-                        .map_err(native_error)
-                },
-                async {
-                    let mut buffer = Vec::new();
-                    let mut total = None;
-                    loop {
-                        let chunk = session
-                            .read_entry_chunk(
-                                context,
-                                api::ChunkSelection {
-                                    cut: cut.clone(),
-                                    id: id.into(),
-                                    offset: buffer.len() as u64,
-                                    max_bytes: 4 * 1024 * 1024,
-                                },
-                            )
-                            .await
-                            .map_err(native_error)?;
-                        let size = usize::try_from(chunk.total).map_err(|_| Error::limit())?;
-                        if chunk.id != id
-                            || chunk.offset != buffer.len() as u64
-                            || chunk.bytes.is_empty()
-                            || total.is_some_and(|total| total != size)
-                            || chunk.bytes.len() > size.saturating_sub(buffer.len())
-                        {
-                            return Err(Error {
-                                code: "failed",
-                                message: "Native saved entry read was inconsistent.".into(),
-                                overlap: None,
-                            });
-                        }
-                        if total.is_none() {
-                            buffer.try_reserve_exact(size).map_err(|_| Error::limit())?;
-                            total = Some(size);
-                        }
-                        buffer.extend(chunk.bytes);
-                        if buffer.len() == size {
-                            break;
-                        }
-                    }
-                    let entry: api::DisplayEntry =
-                        serde_json::from_slice(&buffer).map_err(|_| Error {
-                            code: "failed",
-                            message: "Native saved entry could not be projected.".into(),
-                            overlap: None,
-                        })?;
-                    drop(buffer);
-                    if entry.id != id {
-                        return Err(Error::invalid());
-                    }
-                    let rows = projection::entry(&entry);
-                    drop(entry);
-                    Ok(serde_json::to_string(&rows).expect("public rows serialize"))
-                },
-            )
-            .await
-    }
     async fn close_all(&mut self, context: &CallContext) -> Result<(), String> {
         self.views.clear();
         self.frames.clear();
@@ -1601,7 +1570,7 @@ impl Runtime {
         for owner in self.sessions.values() {
             self.public_entries.close(&owner.content);
         }
-        let mut failed = false;
+        let mut failed = self.public_entries.shutdown().await.is_err();
         for (_, owner) in self.sessions.drain() {
             // Attempt every owner even if one native close reports failure.
             if owner.session.close(context).await.is_err() {
@@ -1659,7 +1628,13 @@ impl Frontend for StudioFrontend {
                                 else { runtime.open(context, id, command) };
                             match admission { Ok(future) => { pending.push(future); continue; }, Err(error) => (id, Err(error)) }
                         },
-                        Ok((id, command @ (Command::State(_) | Command::View(_) | Command::ReadEntries { .. } | Command::ReadPublicEntry { .. }
+                        Ok((id, command @ Command::ClosePublicEntry { .. })) => {
+                            match runtime.read(context, id, command) {
+                                Ok(future) => { pending.push(future); continue; },
+                                Err(error) => (id, Err(error)),
+                            }
+                        },
+                        Ok((id, command @ (Command::State(_) | Command::View(_) | Command::ReadEntries { .. } | Command::OpenPublicEntry { .. } | Command::ReadPublicEntry { .. }
                             | Command::ChildDetail { .. } | Command::Files { .. } | Command::Cancel { .. }))) => {
                             // Reserve control admission even when history/discovery fills its budget.
                             let limit = if matches!(command, Command::Cancel { .. }) { MAX_PENDING_COMMANDS + 16 } else { MAX_PENDING_COMMANDS };

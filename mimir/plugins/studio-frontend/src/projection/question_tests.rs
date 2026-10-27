@@ -45,7 +45,6 @@ fn question_controls_and_view_target_follow_native_state_and_terminal_cleanup() 
             activity: vec![],
             state: replaced,
             children: vec![],
-            recovering: true,
             root: api::ViewCheckpoint {
                 cut: api::JournalCut {
                     journal: api::JournalRef::Root,

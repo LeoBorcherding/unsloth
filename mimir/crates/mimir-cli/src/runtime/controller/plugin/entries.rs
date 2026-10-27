@@ -4,7 +4,7 @@ use std::{
     collections::HashMap,
     io::{self, Write},
     path::{Path, PathBuf},
-    sync::{Arc, Mutex},
+    sync::Arc,
 };
 
 use mimir_agent::{RestoredToolDisplaySource, ToolDisplayAvailability, ToolOutputProjection};
@@ -21,53 +21,8 @@ const MAX_ENTRIES: u32 = 4096;
 const MAX_BYTES: u32 = 4 * 1024 * 1024;
 /// Room for any oversized-entry header, so every page can make progress.
 const MIN_PAGE_BYTES: u32 = 1024;
-/// Largest encoded entry a controller retains for chunk reads; larger ones re-encode per chunk.
-const MAX_CACHED_ENTRY_BYTES: usize = 32 * 1024 * 1024;
 /// Follows a bounded model projection shown because the exact output is gone.
 const ARTIFACT_UNAVAILABLE: &str = "Full output unavailable: its saved artifact is missing or unreadable. Showing the bounded model projection.";
-
-/// The encoded bytes of the last entry chunked on one immutable cut. A cut's path and
-/// entries never change, so consecutive chunks of it share one encoding.
-#[derive(Default)]
-pub(in super::super) struct EntryCache(Mutex<Option<(EntryKey, Arc<Vec<u8>>)>>);
-
-#[derive(PartialEq, Eq)]
-struct EntryKey {
-    child: Option<String>,
-    leaf: Option<String>,
-    id: String,
-}
-
-impl EntryKey {
-    fn new(selection: &api::ChunkSelection) -> Self {
-        Self {
-            child: match &selection.cut.journal {
-                api::JournalRef::Root => None,
-                api::JournalRef::Child(handle) => Some(handle.clone()),
-            },
-            leaf: selection.cut.leaf.clone(),
-            id: selection.id.clone(),
-        }
-    }
-}
-
-impl EntryCache {
-    fn get(&self, key: &EntryKey) -> Option<Arc<Vec<u8>>> {
-        let cached = self.0.lock().expect("entry cache mutex poisoned");
-        cached
-            .as_ref()
-            .filter(|(cached, _)| cached == key)
-            .map(|(_, bytes)| Arc::clone(bytes))
-    }
-
-    fn store(&self, key: EntryKey, bytes: Arc<Vec<u8>>) {
-        *self.0.lock().expect("entry cache mutex poisoned") = Some((key, bytes));
-    }
-
-    pub(in super::super) fn clear(&self) {
-        *self.0.lock().expect("entry cache mutex poisoned") = None;
-    }
-}
 
 pub(super) async fn read(
     controller: &SessionController,
@@ -167,66 +122,121 @@ pub(super) async fn read(
     .await
 }
 
-pub(super) async fn chunk(
-    controller: &SessionController,
-    selection: api::ChunkSelection,
-) -> Result<api::EntryChunk, SessionError> {
-    if !(1..=MAX_BYTES).contains(&selection.max_bytes) {
-        return Err(SessionError::Invalid(
-            "chunk selection requires 1..4 MiB".into(),
-        ));
-    }
-    let key = EntryKey::new(&selection);
-    ensure_readable(controller, &selection.cut.journal)?;
-    let encoded = if let Some(encoded) = controller.entry_cache.get(&key) {
-        encoded
-    } else {
-        let artifacts = artifact_root(controller, &selection.cut.journal);
-        let encoded = read_cut(controller, &selection.cut, |cut| {
-            let entry = cut
-                .entries
-                .iter()
-                .find(|entry| entry.entry_id == selection.id)
-                .ok_or_else(|| {
-                    SessionError::NotFound("entry is not displayed on this cut".into())
-                })?;
-            serde_json::to_vec(&display_entry(&entry.materialize(), artifacts.as_deref())?)
-                .map(Arc::new)
-                .map_err(|error| SessionError::Failed(format!("failed to encode entry: {error}")))
-        })
-        .await?;
-        retain(controller, key, &encoded);
-        encoded
+static CONTENT_PRODUCTION: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
+const CONTENT_CHUNK_BYTES: usize = 64 * 1024;
+
+pub(super) async fn produce(
+    controller: Arc<SessionController>,
+    cut: api::JournalCut,
+    id: String,
+    output: tokio::sync::mpsc::Sender<String>,
+    cancel: tokio_util::sync::CancellationToken,
+) -> Result<(), SessionError> {
+    let permit = tokio::select! {
+        biased;
+        () = cancel.cancelled() => return Err(SessionError::Cancelled),
+        permit = CONTENT_PRODUCTION.acquire() => permit.expect("content admission stays open"),
     };
-    let total = u64::try_from(encoded.len()).expect("an entry's size fits u64");
-    if selection.offset > total {
-        return Err(SessionError::Invalid(format!(
-            "chunk offset {} exceeds entry size {total}",
-            selection.offset
-        )));
-    }
-    let start = usize::try_from(selection.offset).expect("offset is within the entry");
-    let end = encoded.len().min(start + selection.max_bytes as usize);
-    Ok(api::EntryChunk {
-        id: selection.id,
-        offset: selection.offset,
-        total,
-        bytes: encoded[start..end].to_vec(),
+    let _cancel_on_drop = cancel.clone().drop_guard();
+    tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        let artifacts = artifact_root(&controller, &cut.journal);
+        let entry =
+            tokio::runtime::Handle::current().block_on(read_cut(&controller, &cut, |cut| {
+                if cancel.is_cancelled() {
+                    return Err(SessionError::Cancelled);
+                }
+                cut.entries
+                    .iter()
+                    .find(|entry| entry.entry_id == id)
+                    .map(|entry| entry.materialize())
+                    .ok_or_else(|| {
+                        SessionError::NotFound("entry is not displayed on this cut".into())
+                    })
+            }))?;
+        if cancel.is_cancelled() {
+            return Err(SessionError::Cancelled);
+        }
+        let entry = display_entry(&entry, artifacts.as_deref())?;
+        let rows = mimir_plugin::session_control::public_rows::entry(&entry);
+        drop(entry);
+        let mut writer = ContentWriter {
+            output,
+            cancel,
+            bytes: Vec::with_capacity(CONTENT_CHUNK_BYTES),
+        };
+        let result = serde_json::to_writer(&mut writer, &rows)
+            .map_err(io::Error::other)
+            .and_then(|()| writer.flush());
+        if writer.cancel.is_cancelled() || writer.output.is_closed() {
+            return Err(SessionError::Cancelled);
+        }
+        result.map_err(|error| {
+            SessionError::Failed(format!("failed to encode public entry: {error}"))
+        })?;
+        ensure_readable(&controller, &cut.journal)
     })
+    .await
+    .map_err(|error| SessionError::Failed(format!("public entry worker failed: {error}")))?
 }
 
-/// Holding the lifecycle lock orders a store against the clear in `retire`, so a retired
-/// controller never keeps an entry.
-fn retain(controller: &SessionController, key: EntryKey, encoded: &Arc<Vec<u8>>) {
-    if encoded.len() > MAX_CACHED_ENTRY_BYTES {
-        return;
+struct ContentWriter {
+    output: tokio::sync::mpsc::Sender<String>,
+    cancel: tokio_util::sync::CancellationToken,
+    bytes: Vec<u8>,
+}
+
+impl ContentWriter {
+    fn send(&mut self) -> io::Result<()> {
+        if self.cancel.is_cancelled() {
+            return Err(io::Error::new(
+                io::ErrorKind::BrokenPipe,
+                "content cancelled",
+            ));
+        }
+        let end = match std::str::from_utf8(&self.bytes) {
+            Ok(_) => self.bytes.len(),
+            Err(error) if error.error_len().is_none() => error.valid_up_to(),
+            Err(error) => return Err(io::Error::other(error)),
+        };
+        if end == 0 {
+            return Ok(());
+        }
+        let remainder = self.bytes.split_off(end);
+        let text = String::from_utf8(std::mem::replace(&mut self.bytes, remainder))
+            .expect("validated UTF-8 prefix");
+        mimir_types::metrics::PLUGIN_ENTRY_READ_BYTES.add(text.len());
+        tokio::runtime::Handle::current().block_on(async {
+            tokio::select! {
+                biased;
+                () = self.cancel.cancelled() => Err(io::Error::new(io::ErrorKind::BrokenPipe, "content cancelled")),
+                result = self.output.send(text) => result.map_err(|_| io::Error::new(io::ErrorKind::BrokenPipe, "content reader closed")),
+            }
+        })
     }
-    let lifecycle = controller
-        .lifecycle
-        .lock()
-        .expect("session lifecycle mutex poisoned");
-    if lifecycle.ensure_active().is_ok() {
-        controller.entry_cache.store(key, Arc::clone(encoded));
+}
+
+impl Write for ContentWriter {
+    fn write(&mut self, mut bytes: &[u8]) -> io::Result<usize> {
+        let length = bytes.len();
+        while !bytes.is_empty() {
+            let count = bytes.len().min(CONTENT_CHUNK_BYTES - self.bytes.len());
+            self.bytes.extend_from_slice(&bytes[..count]);
+            bytes = &bytes[count..];
+            if self.bytes.len() == CONTENT_CHUNK_BYTES {
+                self.send()?;
+            }
+        }
+        Ok(length)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.send()?;
+        if self.bytes.is_empty() {
+            Ok(())
+        } else {
+            Err(io::Error::other("incomplete UTF-8 encoding"))
+        }
     }
 }
 

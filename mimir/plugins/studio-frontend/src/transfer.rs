@@ -28,34 +28,22 @@ pub fn content_chunk(
     mut result: Value,
     encoded: &str,
     offset: u64,
+    done: bool,
     max_bytes: usize,
 ) -> Result<Value, Error> {
-    let offset = usize::try_from(offset).map_err(|_| Error::invalid())?;
-    if offset > encoded.len() || !encoded.is_char_boundary(offset) {
-        return Err(Error::invalid());
-    }
     result["offset"] = json!(offset);
-    result["total_bytes"] = json!(encoded.len());
     result["data"] = json!("");
-    result["next_offset"] = json!(encoded.len());
+    result["done"] = json!(false);
     let overhead = serde_json::to_vec(&json!({"id":MAX_REQUEST_ID,"result":result}))
         .unwrap()
         .len();
-    let eof_extra = 4usize.saturating_sub(encoded.len().to_string().len());
-    let available = max_bytes
-        .checked_sub(overhead + eof_extra)
-        .ok_or_else(Error::limit)?;
-    let remaining = &encoded[offset..];
-    let count = string_prefix(remaining, available);
-    if count == 0 && !remaining.is_empty() {
+    let available = max_bytes.checked_sub(overhead).ok_or_else(Error::limit)?;
+    let count = string_prefix(encoded, available);
+    if count == 0 && !encoded.is_empty() {
         return Err(Error::limit());
     }
-    result["data"] = json!(&remaining[..count]);
-    result["next_offset"] = if offset + count == encoded.len() {
-        Value::Null
-    } else {
-        json!(offset + count)
-    };
+    result["data"] = json!(&encoded[..count]);
+    result["done"] = json!(done && count == encoded.len());
     Ok(result)
 }
 
@@ -154,11 +142,17 @@ mod tests {
     fn unicode_chunks_count_double_escaping_and_exact_offsets() {
         let text = "\0🦀é\"\\\n".repeat(10000);
         let encoded = serde_json::to_string(&json!([{"id":"exact:0","text":text}])).unwrap();
-        let identity = json!({"conversation_id":"conversation","cut":{"journal":{"child":"child"},"leaf":"leaf"},"entry_id":"exact"});
+        let identity = json!({"transfer_id":"transfer","conversation_id":"conversation","cut":{"journal":{"child":"child"},"leaf":"leaf"},"entry_id":"exact"});
         let mut result = String::new();
-        let mut offset = 0;
         loop {
-            let chunk = content_chunk(identity.clone(), &encoded, offset, 1024).unwrap();
+            let chunk = content_chunk(
+                identity.clone(),
+                &encoded[result.len()..],
+                result.len() as u64,
+                true,
+                1024,
+            )
+            .unwrap();
             assert!(
                 protocol::encode(&json!({"id":MAX_REQUEST_ID,"result":chunk}))
                     .unwrap()
@@ -166,50 +160,39 @@ mod tests {
                     - 4
                     <= 1024
             );
-            assert_eq!(chunk["offset"], offset);
-            assert_eq!(chunk["total_bytes"], encoded.len());
-            assert_eq!(chunk["conversation_id"], "conversation");
-            assert_eq!(chunk["entry_id"], "exact");
-            let data = chunk["data"].as_str().unwrap();
-            result.push_str(data);
-            offset += data.len() as u64;
-            if chunk["next_offset"].is_null() {
+            assert_eq!(chunk["offset"], result.len());
+            result.push_str(chunk["data"].as_str().unwrap());
+            if chunk["done"] == true {
                 break;
             }
-            assert_eq!(chunk["next_offset"], offset);
         }
         assert_eq!(result, encoded);
         assert_eq!(
             serde_json::from_str::<Value>(&result).unwrap()[0]["text"],
             text
         );
-        let eof = content_chunk(identity.clone(), &encoded, offset, 1024).unwrap();
-        assert_eq!(eof["data"], "");
-        assert_eq!(eof["next_offset"], Value::Null);
         assert_eq!(
-            content_chunk(identity, &encoded, offset + 1, 1024)
-                .unwrap_err()
-                .code,
-            "invalid"
-        );
-        assert_eq!(
-            content_chunk(json!({}), "🦀", 1, 1024).unwrap_err().code,
-            "invalid"
+            content_chunk(identity, "", result.len() as u64, true, 1024).unwrap()["done"],
+            true
         );
     }
 
     #[test]
-    fn small_entry_eof_reserves_null_in_the_entire_reply_budget() {
-        for encoded in ["[]", "[0]", "\"🦀\"", "\"\\n\""] {
-            for max_bytes in 90..220 {
-                if let Ok(chunk) = content_chunk(json!({"id":"exact"}), encoded, 0, max_bytes) {
-                    assert!(
-                        protocol::encode(&json!({"id":MAX_REQUEST_ID,"result":chunk}))
-                            .unwrap()
-                            .len()
-                            - 4
-                            <= max_bytes
-                    );
+    fn every_chunk_budget_includes_the_complete_reply() {
+        for encoded in ["[]", "[0]", "🦀", "\n"] {
+            for max_bytes in 50..220 {
+                for done in [true, false] {
+                    if let Ok(chunk) =
+                        content_chunk(json!({"id":"exact"}), encoded, 0, done, max_bytes)
+                    {
+                        assert!(
+                            protocol::encode(&json!({"id":MAX_REQUEST_ID,"result":chunk}))
+                                .unwrap()
+                                .len()
+                                - 4
+                                <= max_bytes
+                        );
+                    }
                 }
             }
         }

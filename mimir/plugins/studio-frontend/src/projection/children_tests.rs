@@ -40,7 +40,6 @@ fn atomic_start_reset_child_updates_and_checkpoints_keep_exact_attempts() {
             },
             live_invocations: vec![],
         },
-        recovering: false,
     };
     let public = projection
         .event(&api::ViewEvent {
@@ -182,7 +181,8 @@ fn saved_terminal_completion_is_compact_and_historical_without_invented_cut() {
         },
         Some(&style),
         "saved",
-        Text::default(),
+        String::new(),
+        None,
     );
     assert_eq!(row["tool"]["subagent"]["attempt"], 1);
     assert_eq!(row["tool"]["subagent"]["historical"], true);

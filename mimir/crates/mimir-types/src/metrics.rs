@@ -136,7 +136,7 @@ counters! {
     PLUGIN_STATE_WRITTEN_BYTES => plugin_state_written_bytes;
     /// Microseconds spent in plugin-state file and directory fsyncs.
     PLUGIN_STATE_FSYNC_MICROS => plugin_state_fsync_us;
-    /// Plugin `read-entries` pages and `read-entry-chunk` reads answered.
+    /// Plugin entry pages and public-content chunks delivered.
     PLUGIN_ENTRY_READS => plugin_entry_reads;
     /// JSON bytes of the entries and chunks those reads returned.
     PLUGIN_ENTRY_READ_BYTES => plugin_entry_read_bytes;

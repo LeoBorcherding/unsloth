@@ -6,24 +6,23 @@ use async_trait::async_trait;
 use mimir_runtime::ServiceKey;
 
 pub use crate::carrier::bindings::mimir::sessions::session_control::{
-    AcceptedAnswer, Answer, ChildControl, ChildHeader, ChildInfo, ChildOutcome, ChunkSelection,
-    CommandResult, Compaction, CompactionBasis, CompactionMeasurement, CompactionTrigger,
-    Completion, Configuration, ConfigurationChange, ContextRevision, ContextSelection,
-    ContextSnapshot, Delivery, DisplayEntry, DisplayItem, EntryAnchor, EntryChunk, EntryHeader,
-    EntryPage, EntrySelection, ExecutionPreparation, ExecutionPreparationPhase,
-    ExtensionDiagnostics, ExtensionFrontend, ExtensionInspection, ExtensionLifetime, GoalAction,
-    GoalAdmission, GoalCause, GoalChange, GoalControls, GoalInfo, GoalPhase, GoalStart, Input,
-    JournalCut, JournalRef, McpConfigEntry, McpConfigState, McpDocument, McpDraft, McpEffective,
-    McpError, McpFieldOrigin, McpInventory, McpLive, McpLiveStatus, McpOperation,
-    McpOperationInspection, McpOperationKind, McpOperationStatus, McpOwnership, McpRemote,
-    McpScope, McpServer, McpStdio, McpTransport, Mode, ModelChoice, Notice, PageEntry,
-    PlanArtifact, PlanDecision, PlanLifecycle, PlanStatus, PluginInventoryEntry, PluginReloadError,
-    PluginReloadPhase, PluginReloadStatus, PluginSnapshot, ProviderChoice, Question,
-    QuestionOption, Quiescence, ReasoningControl, RequestInfo, RequestStatus, Retirement,
-    SessionError, SessionInfo, SessionPage, SkillDescription, SnapshotEmphasis, SnapshotSpan,
-    SnapshotTone, SubagentCompletion, SubagentDescription, UserRequest, ViewActivity,
-    ViewActivityItem, ViewCheckpoint, ViewChild, ViewDetail, ViewEvent, ViewItem, ViewObservation,
-    ViewStart, ViewState,
+    AcceptedAnswer, Answer, ChildControl, ChildHeader, ChildInfo, ChildOutcome, CommandResult,
+    Compaction, CompactionBasis, CompactionMeasurement, CompactionTrigger, Completion,
+    Configuration, ConfigurationChange, ContextRevision, ContextSelection, ContextSnapshot,
+    Delivery, DisplayEntry, DisplayItem, EntryAnchor, EntryHeader, EntryPage, EntrySelection,
+    ExecutionPreparation, ExecutionPreparationPhase, ExtensionDiagnostics, ExtensionFrontend,
+    ExtensionInspection, ExtensionLifetime, GoalAction, GoalAdmission, GoalCause, GoalChange,
+    GoalControls, GoalInfo, GoalPhase, GoalStart, Input, JournalCut, JournalRef, McpConfigEntry,
+    McpConfigState, McpDocument, McpDraft, McpEffective, McpError, McpFieldOrigin, McpInventory,
+    McpLive, McpLiveStatus, McpOperation, McpOperationInspection, McpOperationKind,
+    McpOperationStatus, McpOwnership, McpRemote, McpScope, McpServer, McpStdio, McpTransport, Mode,
+    ModelChoice, Notice, PageEntry, PlanArtifact, PlanDecision, PlanLifecycle, PlanStatus,
+    PluginInventoryEntry, PluginReloadError, PluginReloadPhase, PluginReloadStatus, PluginSnapshot,
+    ProviderChoice, Question, QuestionOption, Quiescence, ReasoningControl, RequestInfo,
+    RequestStatus, Retirement, SessionError, SessionInfo, SessionPage, SkillDescription,
+    SnapshotEmphasis, SnapshotSpan, SnapshotTone, SubagentCompletion, SubagentDescription,
+    UserRequest, ViewActivity, ViewActivityItem, ViewCheckpoint, ViewChild, ViewDetail, ViewEvent,
+    ViewItem, ViewObservation, ViewStart, ViewState,
 };
 pub use crate::carrier::bindings::mimir::sessions::session_control::{FilePage, ProjectFile};
 pub use crate::input_types::{
@@ -131,9 +130,14 @@ pub trait PluginSession: Send + Sync {
     async fn state(&self) -> Result<ViewState, SessionError>;
     /// Read a bounded page of an immutable journal cut.
     async fn read_entries(&self, selection: EntrySelection) -> Result<EntryPage, SessionError>;
-    /// Read part of one entry's exact JSON encoding.
-    async fn read_entry_chunk(&self, selection: ChunkSelection)
-    -> Result<EntryChunk, SessionError>;
+    /// Produce one public row encoding. The caller owns cancellation and awaits completion.
+    async fn public_entry(
+        &self,
+        cut: JournalCut,
+        id: String,
+        output: tokio::sync::mpsc::Sender<String>,
+        cancel: tokio_util::sync::CancellationToken,
+    ) -> Result<(), SessionError>;
     /// Read a bounded committed model conversation without mutating it.
     async fn context_snapshot(
         &self,
@@ -159,8 +163,6 @@ pub trait PluginSession: Send + Sync {
         &self,
         operation_id: String,
     ) -> Result<PluginReloadStatus, SessionError>;
-    /// The current plan and its Markdown.
-    async fn plan(&self) -> Result<Option<PlanArtifact>, SessionError>;
     /// Read the request saved with this key anywhere in the journal, without admission.
     async fn submitted_request(
         &self,
@@ -298,3 +300,13 @@ impl SessionError {
 
 #[derive(Clone)]
 pub struct SessionControlService(pub Arc<dyn SessionControl>);
+
+/// The shared public transcript allowlist, compiled against each carrier's WIT types.
+pub mod public_rows {
+    use crate::carrier::bindings::mimir::{
+        agent::agent_types as agent, presentation::types as presentation,
+        sessions::session_control as api,
+    };
+    use crate::json_types as json;
+    include!("../../mimir-plugin-sdk/src/public_rows.rs");
+}

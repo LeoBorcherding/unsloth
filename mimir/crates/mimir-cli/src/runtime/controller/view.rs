@@ -1197,7 +1197,6 @@ fn view_start(
             .collect(),
         root: start.root.to_wit(),
         activity,
-        recovering: false,
     })
 }
 

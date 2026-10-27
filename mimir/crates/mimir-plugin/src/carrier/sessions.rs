@@ -566,34 +566,40 @@ impl wit::HostSessionWithStore<GuestStore> for HasSelf<GuestStore> {
         Ok(page)
     }
 
-    async fn read_entry_chunk(
-        accessor: &Accessor<GuestStore>,
+    fn public_entry(
+        mut access: Access<GuestStore>,
         handle: Resource<wit::Session>,
         context: CallContext,
-        selection: wit::ChunkSelection,
-    ) -> Result<wit::EntryChunk, SessionError> {
-        let session = accessor.with(|mut access| {
-            let store = access.get();
-            operation(store, &context)?;
-            session(store, &handle)
-        })?;
-        let chunk = session.read_entry_chunk(selection).await?;
-        mimir_types::metrics::PLUGIN_ENTRY_READS.increment();
-        mimir_types::metrics::PLUGIN_ENTRY_READ_BYTES.add(chunk.bytes.len());
-        Ok(chunk)
-    }
-
-    async fn plan(
-        accessor: &Accessor<GuestStore>,
-        handle: Resource<wit::Session>,
-        context: CallContext,
-    ) -> Result<Option<wit::PlanArtifact>, SessionError> {
-        let session = accessor.with(|mut access| {
-            let store = access.get();
-            operation(store, &context)?;
-            session(store, &handle)
-        })?;
-        session.plan().await
+        cut: wit::JournalCut,
+        id: String,
+    ) -> Result<wit::EntryContent, SessionError> {
+        let owner = session(access.get(), &handle)?;
+        let operation = operation(access.get(), &context)?;
+        let (output, data) = tokio::sync::mpsc::channel(2);
+        let (done, completion) = tokio::sync::oneshot::channel();
+        access.get().track_retirement(async move {
+            let cancel = tokio_util::sync::CancellationToken::new();
+            let producing = owner.public_entry(cut, id, output.clone(), cancel.clone());
+            tokio::pin!(producing);
+            let result = tokio::select! {
+                result = &mut producing => result,
+                () = output.closed() => { cancel.cancel(); producing.await },
+                () = operation.cancelled() => { cancel.cancel(); producing.await },
+            };
+            drop(output);
+            let _ = done.send(result);
+            Ok(())
+        });
+        let data = StreamReader::new(
+            &mut access,
+            super::stream::Events(data, &mimir_types::metrics::PLUGIN_ENTRY_READS),
+        )
+        .map_err(|error| SessionError::Failed(error.to_string()))?;
+        let completion = wasmtime::component::FutureReader::new(&mut access, async move {
+            Ok::<_, wasmtime::Error>(completion.await.unwrap_or(Err(SessionError::Cancelled)))
+        })
+        .map_err(|error| SessionError::Failed(error.to_string()))?;
+        Ok(wit::EntryContent { data, completion })
     }
 
     async fn children(

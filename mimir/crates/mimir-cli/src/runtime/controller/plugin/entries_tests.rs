@@ -112,21 +112,22 @@ impl Fixture {
             .await
     }
 
-    async fn chunk(
-        &self,
-        cut: &api::JournalCut,
-        id: &str,
-        offset: u64,
-        max_bytes: u32,
-    ) -> Result<api::EntryChunk, SessionError> {
-        self.access()
-            .read_entry_chunk(api::ChunkSelection {
-                cut: cut.clone(),
-                id: id.into(),
-                offset,
-                max_bytes,
-            })
-            .await
+    async fn content(&self, cut: &api::JournalCut, id: &str) -> Result<Vec<u8>, SessionError> {
+        let (send, mut receive) = tokio::sync::mpsc::channel(2);
+        let access = self.access();
+        let producing = access.public_entry(cut.clone(), id.into(), send, CancellationToken::new());
+        let reading = async {
+            let mut bytes = Vec::new();
+            while let Some(text) = receive.recv().await {
+                assert!(!text.is_empty() && text.len() <= CONTENT_CHUNK_BYTES);
+                bytes.extend_from_slice(text.as_bytes());
+                tokio::task::yield_now().await;
+            }
+            bytes
+        };
+        let (result, bytes) = tokio::join!(producing, reading);
+        result?;
+        Ok(bytes)
     }
 
     async fn latest(&self, max_entries: u32) -> api::EntryPage {
@@ -258,10 +259,16 @@ async fn bounded_reads_do_not_materialize_the_whole_journal() {
     assert_eq!(materialized, page.entries.len() as u64 + 1);
 
     let before = mimir_types::metrics::snapshot();
-    let chunk = fixture.chunk(&cut, &journal[128], 0, 1024).await.unwrap();
-    assert_eq!(chunk.id, journal[128]);
-    assert_eq!(chunk.bytes.len(), 1024);
-    assert!(chunk.total > 1024);
+    let bytes = fixture.content(&cut, &journal[128]).await.unwrap();
+    let rows: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(rows[0]["entry_id"], journal[128]);
+    assert!(
+        rows[0]["text"]
+            .as_str()
+            .unwrap()
+            .starts_with("message 128 ")
+    );
+    assert!(bytes.len() > 1024);
     let materialized =
         mimir_types::metrics::snapshot().jsonl_display_entries - before.jsonl_display_entries;
     eprintln!("chunk entries=1 materialized={materialized}");
@@ -395,210 +402,136 @@ async fn page_bytes_are_sdk_json_and_stop_before_the_next_entry() {
 }
 
 #[tokio::test]
-async fn oversized_entries_page_as_headers_and_chunks_rebuild_their_exact_bytes() {
+async fn owned_content_materializes_once_per_transfer_including_above_32_mib() {
+    const CHILD: &str = "MIMIR_OWNED_CONTENT_COUNTER_CHILD";
+    if std::env::var_os(CHILD).is_none() {
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "runtime::controller::plugin::entries::tests::owned_content_materializes_once_per_transfer_including_above_32_mib", "--nocapture"])
+            .env(CHILD, "1").output().unwrap();
+        assert!(
+            output.status.success(),
+            "{}\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        eprint!("{}", String::from_utf8_lossy(&output.stderr));
+        return;
+    }
     let fixture = Fixture::new();
-    let large = "x".repeat(10 * 1024 * 1024);
-    let journal = fixture
-        .append(&[
-            SessionAppendItem::Message(Message::user("before")),
-            SessionAppendItem::Message(Message::user(large.clone())),
-            SessionAppendItem::Message(Message::user("after")),
+    let other = Fixture::new();
+    let small = "🦀é\"\\\n".repeat(2 * 1024 * 1024 / 9);
+    let large = "漢🙂\"\\\n".repeat(20 * 1024 * 1024 / 10);
+    let ids = fixture
+        .messages(&[
+            Message::user(small.clone()),
+            Message::assistant(large.clone()),
         ])
         .await;
     let cut = fixture.cut().await;
-    let page = fixture
-        .page(&cut, api::EntryAnchor::Latest, 3, 1024 * 1024)
+    let second = other.messages(&[Message::assistant(large.clone())]).await;
+    let other_cut = other.cut().await;
+    fixture.controller.subagents().restore(vec![
+        crate::subagents::test_support::delegation_record(
+            "agent-child",
+            mimir_types::SubagentRunStatus::Completed,
+        ),
+    ]);
+    let child = fixture
+        .controller
+        .child_journals()
+        .append_entries(
+            "agent-child",
+            SessionAppendParent::Active,
+            &[SessionAppendItem::Message(Message::assistant(
+                large.clone(),
+            ))],
+        )
         .await
-        .unwrap();
-    assert_eq!(ids(&page), journal);
-    let api::PageEntry::Oversized(header) = &page.entries[1] else {
-        panic!("a 10 MiB entry is not clipped into a page");
+        .unwrap()
+        .entry_ids;
+    let child_cut = api::JournalCut {
+        journal: api::JournalRef::Child("agent-child".into()),
+        leaf: Some(child[0].clone()),
     };
-    assert!(matches!(page.entries[0], api::PageEntry::Entry(_)));
-    assert!(matches!(page.entries[2], api::PageEntry::Entry(_)));
-
-    let mut rebuilt = Vec::new();
-    while (rebuilt.len() as u64) < header.bytes {
-        let chunk = fixture
-            .access()
-            .read_entry_chunk(api::ChunkSelection {
-                cut: cut.clone(),
-                id: header.id.clone(),
-                offset: rebuilt.len() as u64,
-                max_bytes: 256 * 1024,
-            })
-            .await
-            .unwrap();
-        assert_eq!(chunk.total, header.bytes);
-        assert_eq!(chunk.offset, rebuilt.len() as u64);
-        assert!(!chunk.bytes.is_empty() && chunk.bytes.len() <= 256 * 1024);
-        rebuilt.extend(chunk.bytes);
-    }
-    let native = fixture
-        .controller
-        .memory
-        .resume_session(&fixture.controller.session_id)
-        .await
-        .unwrap();
-    let expected = serde_json::to_vec(
-        &super::display_entry(
-            &native.display_items[1],
-            fixture.controller.tool_output_artifact_dir.as_deref(),
-        )
-        .unwrap(),
-    )
-    .unwrap();
-    assert_eq!(rebuilt, expected, "chunks rebuild the exact entry bytes");
-    let value: serde_json::Value = serde_json::from_slice(&rebuilt).unwrap();
-    assert_eq!(value["id"], journal[1]);
-    assert!(value["item"]["message"].to_string().contains(&large));
-    assert!(matches!(
-        fixture
-            .access()
-            .read_entry_chunk(api::ChunkSelection {
-                cut: cut.clone(),
-                id: header.id.clone(),
-                offset: header.bytes + 1,
-                max_bytes: 1,
-            })
-            .await,
-        Err(SessionError::Invalid(_))
-    ));
-    fixture.close().await;
-}
-
-/// `cargo test -p mimir-cli --lib ten_mebibyte_chunk_scan_timing -- --ignored --nocapture`
-#[tokio::test]
-#[ignore = "timing harness"]
-async fn ten_mebibyte_chunk_scan_timing() {
-    let fixture = Fixture::new();
-    let large = "x".repeat(10 * 1024 * 1024);
-    let journal = fixture
-        .append(&[SessionAppendItem::Message(Message::user(large))])
-        .await;
-    let cut = fixture.cut().await;
-    let started = std::time::Instant::now();
-    let mut rebuilt = Vec::new();
-    let mut chunks = 0;
-    loop {
-        let chunk = fixture
-            .chunk(&cut, &journal[0], rebuilt.len() as u64, 16 * 1024)
-            .await
-            .unwrap();
-        rebuilt.extend(chunk.bytes);
-        chunks += 1;
-        if rebuilt.len() as u64 == chunk.total {
-            break;
+    for (target, target_cut, target_id) in [
+        (&fixture, &cut, &ids[1]),
+        (&fixture, &child_cut, &child[0]),
+        (&other, &other_cut, &second[0]),
+    ] {
+        let before = mimir_types::metrics::snapshot().jsonl_display_entries;
+        let (a, b, page) = tokio::join!(
+            fixture.content(&cut, &ids[0]),
+            target.content(target_cut, target_id),
+            fixture.page(&cut, api::EntryAnchor::Latest, 8, 1024)
+        );
+        let page = page.unwrap();
+        assert_eq!(self::ids(&page), ids);
+        assert!(
+            page.entries
+                .iter()
+                .all(|entry| matches!(entry, api::PageEntry::Oversized(_)))
+        );
+        assert_eq!(
+            mimir_types::metrics::snapshot().jsonl_display_entries - before,
+            4
+        );
+        for (bytes, text, id) in [
+            (a.unwrap(), &small, &ids[0]),
+            (b.unwrap(), &large, target_id),
+        ] {
+            let rows: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+            assert_eq!(rows.as_array().unwrap().len(), 1);
+            assert_eq!(rows[0]["entry_id"], *id);
+            assert_eq!(rows[0]["text"], *text);
+            assert_eq!(rows[0]["clipped"], false);
         }
     }
-    println!(
-        "{chunks} chunks of 16 KiB, {} bytes, {:?}",
-        rebuilt.len(),
-        started.elapsed()
+    let before = mimir_types::metrics::snapshot().jsonl_display_entries;
+    let (a, b) = tokio::join!(
+        fixture.content(&cut, &ids[1]),
+        fixture.content(&cut, &ids[1])
     );
-    fixture.close().await;
-}
-
-fn key(cut: &api::JournalCut, id: &str) -> EntryKey {
-    EntryKey::new(&api::ChunkSelection {
-        cut: cut.clone(),
-        id: id.into(),
-        offset: 0,
-        max_bytes: 1,
-    })
-}
-
-impl Fixture {
-    fn cached(&self, cut: &api::JournalCut, id: &str) -> Option<Arc<Vec<u8>>> {
-        self.controller.entry_cache.get(&key(cut, id))
-    }
-
-    async fn rebuild(&self, cut: &api::JournalCut, id: &str, max_bytes: u32) -> Vec<u8> {
-        let mut rebuilt = Vec::new();
-        loop {
-            let chunk = self
-                .chunk(cut, id, rebuilt.len() as u64, max_bytes)
-                .await
-                .unwrap();
-            rebuilt.extend(chunk.bytes);
-            if rebuilt.len() as u64 == chunk.total {
-                return rebuilt;
-            }
-        }
-    }
-}
-
-#[tokio::test]
-async fn consecutive_chunks_reuse_one_encoding_and_another_entry_replaces_it() {
-    let fixture = Fixture::new();
-    let messages = [
-        Message::user(format!("first é🦀\n\"{}", "a".repeat(40_000))),
-        Message::assistant(format!("second{}", "b".repeat(40_000))),
-    ];
-    let journal = fixture.messages(&messages).await;
-    let cut = fixture.cut().await;
-    assert!(fixture.cached(&cut, &journal[0]).is_none());
-
-    fixture.chunk(&cut, &journal[0], 0, 1000).await.unwrap();
-    let encoded = fixture
-        .cached(&cut, &journal[0])
-        .expect("first chunk retains it");
-    let next = fixture.chunk(&cut, &journal[0], 1000, 1000).await.unwrap();
-    assert!(
-        Arc::ptr_eq(&encoded, &fixture.cached(&cut, &journal[0]).unwrap()),
-        "the next chunk reuses the encoding"
+    assert_eq!(a.unwrap(), b.unwrap());
+    assert_eq!(
+        mimir_types::metrics::snapshot().jsonl_display_entries - before,
+        2
     );
-    assert_eq!(next.bytes, encoded[1000..2000]);
-
-    let native = fixture
-        .controller
-        .memory
-        .resume_session(&fixture.controller.session_id)
+    let huge = "🦀".repeat(33 * 1024 * 1024 / 4);
+    let id = fixture
+        .messages(&[Message::assistant(huge.clone())])
         .await
-        .unwrap();
-    for (index, id) in journal.iter().enumerate() {
-        let expected = serde_json::to_vec(
-            &super::display_entry(
-                &native.display_items[index],
-                fixture.controller.tool_output_artifact_dir.as_deref(),
-            )
-            .unwrap(),
-        )
-        .unwrap();
-        assert_eq!(fixture.rebuild(&cut, id, 7919).await, expected);
-    }
-    assert!(
-        fixture.cached(&cut, &journal[0]).is_none(),
-        "the controller keeps one encoded entry"
+        .remove(0);
+    let cut = fixture.cut().await;
+    let before = mimir_types::metrics::snapshot().jsonl_display_entries;
+    let bytes = fixture.content(&cut, &id).await.unwrap();
+    assert_eq!(
+        mimir_types::metrics::snapshot().jsonl_display_entries - before,
+        1
     );
-    assert!(fixture.cached(&cut, &journal[1]).is_some());
+    let rows: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(rows[0]["text"], huge);
+    eprintln!(
+        "owned content matrix: 2+20 MiB root/root, root/child, different owners; identical readers; 33 MiB materializations=1; exact UTF-8 and bounded chunks"
+    );
     fixture.close().await;
+    other.close().await;
 }
 
 #[tokio::test]
-async fn cached_bytes_serve_only_their_exact_cut_and_journal() {
+async fn public_content_checks_exact_cut_child_membership_and_retirement() {
     let fixture = Fixture::new();
     let journal = fixture
         .messages(&[Message::user("one"), Message::assistant("two")])
         .await;
     let both = fixture.cut().await;
-    let first_only = api::JournalCut {
+    let first = api::JournalCut {
         journal: api::JournalRef::Root,
         leaf: Some(journal[0].clone()),
     };
-    fixture.chunk(&both, &journal[1], 0, 16).await.unwrap();
-    assert!(
-        matches!(
-            fixture.chunk(&first_only, &journal[1], 0, 16).await,
-            Err(SessionError::NotFound(_))
-        ),
-        "a shorter cut does not display the cached entry"
-    );
-    assert!(
-        fixture.cached(&both, &journal[1]).is_some(),
-        "a refused read keeps the cache"
-    );
-
+    assert!(matches!(
+        fixture.content(&first, &journal[1]).await,
+        Err(SessionError::NotFound(_))
+    ));
     fixture
         .controller
         .memory
@@ -610,156 +543,77 @@ async fn cached_bytes_serve_only_their_exact_cut_and_journal() {
         .await
         .unwrap();
     fixture.messages(&[Message::assistant("sibling")]).await;
-    let branch = fixture.cut().await;
     assert!(matches!(
-        fixture.chunk(&branch, &journal[1], 0, 16).await,
+        fixture.content(&fixture.cut().await, &journal[1]).await,
         Err(SessionError::NotFound(_))
     ));
-
-    fixture.chunk(&both, &journal[0], 0, 16).await.unwrap();
-    assert!(fixture.cached(&first_only, &journal[0]).is_none());
-    fixture
-        .chunk(&first_only, &journal[0], 0, 16)
-        .await
-        .unwrap();
-    assert!(fixture.cached(&both, &journal[0]).is_none());
-    assert!(fixture.cached(&first_only, &journal[0]).is_some());
-    fixture.close().await;
-}
-
-#[tokio::test]
-async fn cached_bytes_never_bypass_the_parent_child_check() {
-    let fixture = Fixture::new();
-    fixture.controller.subagents().restore(vec![
-        crate::subagents::test_support::delegation_record(
-            "agent-child",
-            mimir_types::SubagentRunStatus::Completed,
-        ),
-    ]);
-    let root = fixture.messages(&[Message::user("root entry")]).await;
-    let root_cut = fixture.cut().await;
-    let child = fixture
-        .controller
-        .child_journals()
-        .append_entries(
-            "agent-child",
-            SessionAppendParent::Active,
-            &[SessionAppendItem::Message(Message::user("child entry"))],
-        )
-        .await
-        .unwrap()
-        .entry_ids;
-    let child_cut = api::JournalCut {
-        journal: api::JournalRef::Child("agent-child".into()),
-        leaf: Some(child[0].clone()),
-    };
-
-    fixture.chunk(&root_cut, &root[0], 0, 16).await.unwrap();
+    assert!(fixture.content(&both, &journal[1]).await.is_ok());
     let foreign = api::JournalCut {
-        journal: api::JournalRef::Child("agent-child".into()),
-        leaf: root_cut.leaf.clone(),
+        journal: api::JournalRef::Child("foreign".into()),
+        leaf: both.leaf.clone(),
     };
     assert!(matches!(
-        fixture.chunk(&foreign, &root[0], 0, 16).await,
+        fixture.content(&foreign, &journal[1]).await,
         Err(SessionError::NotFound(_))
     ));
-    let bytes = fixture.rebuild(&child_cut, &child[0], 64).await;
-    assert!(String::from_utf8(bytes).unwrap().contains("child entry"));
-
-    let gone = api::JournalCut {
-        journal: api::JournalRef::Child("agent-gone".into()),
-        leaf: child_cut.leaf.clone(),
-    };
-    fixture
-        .controller
-        .entry_cache
-        .store(key(&gone, &child[0]), Arc::new(b"stale".to_vec()));
-    assert!(matches!(
-        fixture.chunk(&gone, &child[0], 0, 16).await,
-        Err(SessionError::NotFound(_))
-    ));
-    fixture.close().await;
-}
-
-#[tokio::test]
-async fn a_retired_controller_drops_and_refuses_cached_bytes() {
-    let fixture = Fixture::new();
-    let journal = fixture.messages(&[Message::user("retiring")]).await;
-    let cut = fixture.cut().await;
-    fixture.chunk(&cut, &journal[0], 0, 16).await.unwrap();
-    assert!(fixture.cached(&cut, &journal[0]).is_some());
     fixture.controller.retire();
-    assert!(fixture.cached(&cut, &journal[0]).is_none());
     assert!(matches!(
-        fixture.chunk(&cut, &journal[0], 0, 16).await,
+        fixture.content(&both, &journal[1]).await,
         Err(SessionError::Closed)
     ));
-    fixture
-        .controller
-        .entry_cache
-        .store(key(&cut, &journal[0]), Arc::new(b"stale".to_vec()));
-    assert!(
-        matches!(
-            fixture.chunk(&cut, &journal[0], 0, 16).await,
-            Err(SessionError::Closed)
-        ),
-        "retirement refuses a read before the cache is consulted"
-    );
     fixture.close().await;
 }
 
 #[tokio::test]
-async fn entries_retain_up_to_the_cache_budget_and_larger_ones_stay_exact() {
+async fn cancellation_releases_queued_and_backpressured_native_producers() {
     let fixture = Fixture::new();
-    let probe = fixture.messages(&[Message::user("x")]).await;
-    let cut = fixture.cut().await;
-    let total = fixture.chunk(&cut, &probe[0], 0, 1).await.unwrap().total;
-    let overhead = usize::try_from(total).unwrap() - 1;
-    let at_budget = MAX_CACHED_ENTRY_BYTES - overhead;
-    let ids = fixture
-        .messages(&[
-            Message::user("x".repeat(at_budget)),
-            Message::user("x".repeat(at_budget + 1)),
-        ])
-        .await;
-    let cut = fixture.cut().await;
-
-    let exact = fixture.chunk(&cut, &ids[0], 0, 1).await.unwrap();
-    assert_eq!(exact.total, MAX_CACHED_ENTRY_BYTES as u64);
-    assert!(fixture.cached(&cut, &ids[0]).is_some());
-
-    let over = fixture.chunk(&cut, &ids[1], 0, 1).await.unwrap();
-    assert_eq!(over.total, MAX_CACHED_ENTRY_BYTES as u64 + 1);
-    assert!(
-        fixture.cached(&cut, &ids[1]).is_none(),
-        "an entry above the budget is never retained"
-    );
-    let tail = fixture
-        .chunk(&cut, &ids[1], over.total - 4, 4 * 1024 * 1024)
+    let id = fixture
+        .messages(&[Message::user("x".repeat(2 * 1024 * 1024))])
         .await
-        .unwrap();
-    // Encode the public entry contract, including its optional answer field,
-    // rather than assuming that the nested message ends the JSON object.
-    let expected = serde_json::to_vec(&api::DisplayEntry {
-        id: ids[1].clone(),
-        item: api::DisplayItem::Message(
-            crate::agent::guest_interception_codec::message_to_wit(&Message::user(
-                "x".repeat(at_budget + 1),
-            ))
-            .unwrap(),
-        ),
-        answer: None,
-    })
-    .unwrap();
-    assert_eq!(tail.offset, over.total - 4);
-    assert_eq!(tail.total, expected.len() as u64);
-    assert_eq!(tail.bytes, expected[expected.len() - 4..]);
-    assert_eq!(
-        fixture.rebuild(&cut, &ids[1], 4 * 1024 * 1024).await,
-        expected,
-        "uncached chunks rebuild every byte of the public entry"
+        .remove(0);
+    let cut = fixture.cut().await;
+    let (send, mut receive) = tokio::sync::mpsc::channel(1);
+    let cancel = CancellationToken::new();
+    let controller = fixture.controller.clone();
+    let pending = tokio::spawn(produce(
+        controller,
+        cut.clone(),
+        id.clone(),
+        send,
+        cancel.clone(),
+    ));
+    assert!(
+        tokio::time::timeout(std::time::Duration::from_secs(30), receive.recv())
+            .await
+            .unwrap()
+            .is_some()
     );
-    assert!(fixture.cached(&cut, &ids[1]).is_none());
+    let (queued_send, _queued_receive) = tokio::sync::mpsc::channel(1);
+    let queued_cancel = CancellationToken::new();
+    let queued = produce(
+        fixture.controller.clone(),
+        cut,
+        id,
+        queued_send,
+        queued_cancel.clone(),
+    );
+    tokio::pin!(queued);
+    assert!(
+        tokio::time::timeout(std::time::Duration::from_millis(20), &mut queued)
+            .await
+            .is_err()
+    );
+    queued_cancel.cancel();
+    assert!(matches!(queued.await, Err(SessionError::Cancelled)));
+    cancel.cancel();
+    assert!(matches!(
+        tokio::time::timeout(std::time::Duration::from_secs(30), pending)
+            .await
+            .unwrap()
+            .unwrap(),
+        Err(SessionError::Cancelled)
+    ));
+    drop(receive);
     fixture.close().await;
 }
 

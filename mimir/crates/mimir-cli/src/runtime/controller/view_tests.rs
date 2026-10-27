@@ -175,7 +175,12 @@ fn compact_capture_after_5000_chunks_is_live_before_provider_finishes() {
     assert_eq!(snapshot_text(&start), "x".repeat(5000));
     assert_eq!(start.activity.len(), 2);
     let public = view_start(&start, state_with_plan(None), false).unwrap();
-    assert!(!public.recovering);
+    assert_eq!(public.activity.len(), 2);
+    assert_eq!(
+        public.root.cut.leaf.as_deref(),
+        Some("before"),
+        "complete activity is available before the next checkpoint"
+    );
 }
 
 fn snapshot_text(start: &Start) -> String {
@@ -376,7 +381,6 @@ async fn compact_public_lag_reset_restores_complete_text_before_provider_finish(
     let api::ViewItem::Reset(start) = reset.item else {
         panic!("lag recaptures current activity")
     };
-    assert!(!start.recovering);
     let texts = start
         .activity
         .iter()
@@ -1343,7 +1347,7 @@ async fn a_view_opened_mid_response_converges_on_native_history_without_duplicat
     let mut returned = Rendered::default();
     let start = next(&mut during).await;
     assert!(
-        matches!(&start, api::ViewItem::Start(start) if !start.recovering && start.activity.len() < 12)
+        matches!(&start, api::ViewItem::Start(start) if start.activity.len() < 12)
     );
     returned.apply(&access, start).await;
     assert_eq!(
@@ -1583,7 +1587,6 @@ async fn a_view_after_eviction_announces_pending_questions_and_approvals() {
     let api::ViewItem::Start(start) = next(&mut view).await else {
         panic!("views begin with their capture");
     };
-    assert!(!start.recovering);
     assert_eq!(start.activity.len(), MAX_RECORDS + 1);
 
     let tools = controller.user_requests.lock().unwrap().clone().unwrap();

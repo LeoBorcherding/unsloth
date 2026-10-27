@@ -1,51 +1,27 @@
 //! Public presentation allowlist. Transient accumulators are view-local, never history.
+#[cfg(test)]
+use mimir_plugin_sdk::raw::presentation;
 use mimir_plugin_sdk::raw::{
-    agent_types as agent, presentation, session_control as api, session_observation as observed,
+    agent_types as agent, session_control as api, session_observation as observed,
 };
 use serde_json::{Value, json};
 use std::collections::HashMap;
 
 pub const MAX_TEXT: usize = 16 * 1024;
-mod output_profile;
+pub use mimir_plugin_sdk::public_rows::entry;
+use mimir_plugin_sdk::public_rows::{
+    ToolIdentity, answer_row, argument, output, output_profile, prefix, revision, row, run,
+    tool_row,
+};
 mod page;
 #[cfg(target_os = "wasi")]
 pub use page::EntryPage;
 
-fn prefix(text: &str, limit: usize) -> (&str, bool) {
-    let mut end = text.len().min(limit);
-    while !text.is_char_boundary(end) {
-        end -= 1;
-    }
-    (&text[..end], end < text.len())
-}
-
-#[derive(Default)]
-struct Text {
-    value: String,
-}
-impl Text {
-    fn append(&mut self, text: &str) {
-        self.value.push_str(text);
-    }
-    fn line(&mut self, text: &str) {
-        if !self.value.is_empty() {
-            self.append("\n");
-        }
-        self.append(text);
-    }
-}
-
-fn row(id: &str, kind: &str, text: &str, entry: Option<&str>, request: Option<&str>) -> Value {
-    json!({"id":id,"entry_id":entry,"request_id":request,"kind":kind,"text":text,"clipped":false})
+fn live_argument(input: &str) -> Option<String> {
+    argument(&serde_json::from_str(input).ok()?)
 }
 
 const MAX_PLAN_TEXT: usize = 64 * 1024;
-fn revision(status: api::PlanStatus, fingerprint: &str) -> String {
-    format!(
-        "{}:{fingerprint}",
-        serde_json::to_value(status).unwrap().as_str().unwrap()
-    )
-}
 fn plan(value: &api::PlanArtifact) -> Value {
     let (markdown, clipped) = prefix(&value.markdown, MAX_PLAN_TEXT);
     json!({"id":value.id,"name":value.name,"path":value.path,"markdown":markdown,
@@ -54,26 +30,6 @@ fn plan(value: &api::PlanArtifact) -> Value {
         "stages":if clipped {Vec::new()} else {value.stages.clone()}, "clipped":clipped,
         "action_disabled_reason":if clipped {Some("plan_content_clipped")} else {value.action_disabled_reason.as_deref()}})
 }
-fn plan_row(id: &str, value: &api::PlanLifecycle) -> Value {
-    let (markdown, clipped) = prefix(value.markdown.as_deref().unwrap_or(""), MAX_PLAN_TEXT);
-    let unavailable = value.markdown.is_none();
-    let mut row = row(
-        id,
-        "plan",
-        if unavailable {
-            "Saved plan content unavailable."
-        } else {
-            ""
-        },
-        Some(id),
-        None,
-    );
-    row["clipped"] = json!(clipped);
-    row["plan"] = json!({"id":value.plan_id,"name":value.name,"path":"","markdown":markdown,
-        "status":value.status,"revision":revision(value.status,&value.fingerprint),"clipped":clipped,"content_unavailable":unavailable});
-    row
-}
-
 // JSON escaping can expand each byte sixfold. This aggregate text budget plus
 // bounded checklist cardinality leaves room for native state and view envelopes.
 const MAX_GOAL_TEXT: usize = 64 * 1024;
@@ -167,23 +123,6 @@ pub fn skills(effective: Vec<api::SkillDescription>) -> (Vec<Value>, usize) {
     (summaries, omitted)
 }
 
-/// Bound public child details without ever truncating an identity or inventing a cut.
-fn run(value: &presentation::SubagentRunPresentation, historical: bool) -> Value {
-    let mut result = json!(value);
-    let mut clipped = false;
-    for field in ["agent", "description", "model", "phase"] {
-        if let Some(text) = result[field].as_str() {
-            let (text, cut) = prefix(text, 512);
-            let text = text.to_owned();
-            result[field] = json!(text);
-            clipped |= cut;
-        }
-    }
-    result["clipped"] = json!(clipped);
-    result["historical"] = json!(historical);
-    result
-}
-
 pub fn child(value: &api::ViewChild) -> Value {
     match value {
         api::ViewChild::Child(info) => {
@@ -224,291 +163,6 @@ pub fn child_detail(
             "result_clipped":result.is_some_and(|p|p.1),"error_clipped":error.is_some_and(|p|p.1)})
         });
     json!({"child":info,"outcome":outcome})
-}
-
-// Public display_content is authoritative even if it contains only binary metadata.
-// No fallback to model_output/details when public content exists.
-// Typed output profiles are a separate immutable inspection record, not public text.
-fn output(content: &[presentation::DisplayContent], fallback: &str) -> Text {
-    let mut text = Text::default();
-    if content.is_empty() {
-        text.append(fallback);
-        return text;
-    }
-    for item in content {
-        match item {
-            presentation::DisplayContent::Text(value) => text.line(value),
-            presentation::DisplayContent::ResourceText(value) => text.line(&value.text),
-            presentation::DisplayContent::ResourceLink(value) => {
-                text.line(value.title.as_deref().unwrap_or(&value.name));
-                text.line(&value.uri);
-            }
-            presentation::DisplayContent::Image(value) => text.line(&format!(
-                "[Image: {}]",
-                value.media_type.as_deref().unwrap_or("unknown media type")
-            )),
-            presentation::DisplayContent::Audio(value) => {
-                text.line(&format!("[Audio: {}]", value.mime_type))
-            }
-            presentation::DisplayContent::ResourceBlob(value) => {
-                text.line("[Binary resource]");
-                text.line(&value.uri);
-            }
-        }
-    }
-    text
-}
-
-/// Preserve provider call and host invocation identities together; never retarget by name.
-struct ToolIdentity<'a> {
-    invocation: Option<&'a str>,
-    call: &'a str,
-    name: &'a str,
-}
-fn tool_row(
-    id: &str,
-    entry: Option<&str>,
-    request: Option<&str>,
-    identity: ToolIdentity<'_>,
-    style: Option<&presentation::ToolPresentation>,
-    status: &str,
-    output: Text,
-) -> Value {
-    let (title, _) = prefix(
-        style
-            .map(|p| {
-                if status == "running" {
-                    p.running_title.as_deref().unwrap_or(&p.title)
-                } else {
-                    &p.title
-                }
-            })
-            .unwrap_or(identity.name),
-        256,
-    );
-    let group = style.and_then(|p| p.group.as_ref()).map(|g| {
-        json!({
-            "key":prefix(&g.key,128).0,"label":prefix(&g.label,256).0,"item":prefix(&g.item,256).0
-        })
-    });
-    json!({"id":id,"entry_id":entry,"request_id":request,"kind":"tool","tool":{
-        "invocation_id":identity.invocation,"call_id":identity.call,"request_id":request,"name":identity.name,"title":title,
-        "status":status,"output":output.value,"clipped":false,
-        "historical":entry.is_some(),"output_profile":null,
-        "quiet":style.is_some_and(|p| p.quiet),"row_group":group,
-        "semantic_content":style.and_then(|p| p.semantic_content),
-        "display_kind":style.map(|p| p.display_kind),
-        "subagent":style.and_then(|p| p.subagent.as_ref()).map(|value| run(value, entry.is_some()))
-    }})
-}
-
-fn public_blocks(blocks: &[agent::ContentBlock]) -> Text {
-    let mut text = Text::default();
-    for block in blocks {
-        match block {
-            agent::ContentBlock::Text(value) => text.line(&value.text),
-            agent::ContentBlock::DisplayText(value) => text.line(value),
-            agent::ContentBlock::Image(value) => text.line(&format!(
-                "[Image: {}]",
-                value.media_type.as_deref().unwrap_or("unknown media type")
-            )),
-            // Thinking, model context, signatures, arguments and provider metadata are private.
-            _ => {}
-        }
-    }
-    text
-}
-fn message_text(content: &agent::MessageContent) -> Text {
-    match content {
-        agent::MessageContent::Text(value) => {
-            let mut text = Text::default();
-            text.append(value);
-            text
-        }
-        agent::MessageContent::Blocks(blocks) => public_blocks(blocks),
-    }
-}
-fn text_row(id: &str, kind: &str, text: Text, entry: Option<&str>, request: Option<&str>) -> Value {
-    row(id, kind, &text.value, entry, request)
-}
-fn message(
-    id: &str,
-    entry: Option<&str>,
-    request: Option<&str>,
-    message: &agent::Message,
-) -> Vec<Value> {
-    match message {
-        agent::Message::User(value) => {
-            let mut row = text_row(id, "user", message_text(&value.content), entry, request);
-            // Count actual public native image blocks, never guessed labels or
-            // request-local previews. The SDK does not expose typed skill
-            // selections here; private user details/model context stay private.
-            let image_count = match &value.content {
-                agent::MessageContent::Text(_) => 0,
-                agent::MessageContent::Blocks(blocks) => blocks
-                    .iter()
-                    .filter(|block| matches!(block, agent::ContentBlock::Image(_)))
-                    .count(),
-            };
-            row["image_count"] = json!(image_count);
-            vec![row]
-        }
-        agent::Message::Assistant(value) => {
-            let agent::MessageContent::Blocks(blocks) = &value.content else {
-                return vec![text_row(
-                    id,
-                    "assistant",
-                    message_text(&value.content),
-                    entry,
-                    request,
-                )];
-            };
-            let mut rows = Vec::new();
-            for (index, block) in blocks.iter().enumerate() {
-                let block_id = format!("{id}:{index}");
-                let next = if let agent::ContentBlock::ToolCall(call) = block {
-                    let invocation = call.invocation.as_ref();
-                    Some(tool_row(
-                        &block_id,
-                        entry,
-                        request,
-                        ToolIdentity {
-                            invocation: invocation.map(|v| v.id.as_str()),
-                            call: &call.id,
-                            name: &call.name,
-                        },
-                        invocation.map(|v| &v.start),
-                        "saved",
-                        Text::default(),
-                    ))
-                } else if let agent::ContentBlock::Thinking(value) = block {
-                    if matches!(
-                        value.kind,
-                        agent::ThinkingKind::Summary | agent::ThinkingKind::Full
-                    ) && !value.thinking.is_empty()
-                    {
-                        let mut text = Text::default();
-                        text.append(&value.thinking);
-                        Some(text_row(&block_id, "reasoning", text, entry, request))
-                    } else {
-                        None
-                    }
-                } else {
-                    let text = public_blocks(std::slice::from_ref(block));
-                    if text.value.is_empty() {
-                        None
-                    } else {
-                        Some(text_row(&block_id, "assistant", text, entry, request))
-                    }
-                };
-                if let Some(next) = next {
-                    rows.push(next);
-                }
-            }
-            rows
-        }
-        agent::Message::ToolResult(value) => {
-            let fallback = match &value.content {
-                agent::ToolResultContent::Text(value) => {
-                    let mut text = Text::default();
-                    text.append(value);
-                    text
-                }
-                agent::ToolResultContent::Blocks(blocks) => public_blocks(blocks),
-            };
-            let public = if value.display_content.is_empty() {
-                fallback
-            } else {
-                output(&value.display_content, "")
-            };
-            let mut row = tool_row(
-                id,
-                entry,
-                request,
-                ToolIdentity {
-                    invocation: value.invocation_id.as_deref(),
-                    call: &value.tool_call_id,
-                    name: &value.tool_name,
-                },
-                value.presentation.as_ref(),
-                if value.is_error {
-                    "failed"
-                } else {
-                    "completed"
-                },
-                public,
-            );
-            row["tool"]["output_profile"] = output_profile::project(value.output_profile.as_ref());
-            vec![row]
-        }
-        agent::Message::System(_) => Vec::new(),
-    }
-}
-
-/// A user-facing projection of the native receipt, not a second history entry.
-/// Its durable origin is the tool-result journal entry; live rows stay provisional.
-fn answer_row(origin: &str, entry: Option<&str>, answer: &api::AcceptedAnswer) -> Value {
-    let mut text = Text::default();
-    for response in &answer.answers {
-        if response.none_of_above {
-            text.line("None of the above");
-        } else if !response.selected_options.is_empty() {
-            text.line(&response.selected_options.join(", "));
-        }
-        if let Some(freeform) = &response.freeform_text {
-            text.line(freeform);
-        }
-    }
-    let mut row = text_row(
-        &format!("answer:{origin}"),
-        "user",
-        text,
-        entry,
-        Some(&answer.request_id),
-    );
-    row["answer"] = json!(answer);
-    row
-}
-
-pub fn entry(entry: &api::DisplayEntry) -> Vec<Value> {
-    let id = &entry.id;
-    let mut rows = match &entry.item {
-        api::DisplayItem::Message(value) => message(id, Some(id), None, value),
-        api::DisplayItem::BranchSummary(value) => vec![row(id, "notice", value, Some(id), None)],
-        api::DisplayItem::PluginSnapshot(value) => {
-            vec![row(id, "notice", &value.fallback, Some(id), None)]
-        }
-        api::DisplayItem::PlanLifecycle(value) => return vec![plan_row(id, value)],
-        // Compaction's messages are model context, not public output.
-        api::DisplayItem::Compaction(_) => vec![row(
-            id,
-            "notice",
-            "Conversation context compacted.",
-            Some(id),
-            None,
-        )],
-        api::DisplayItem::SubagentCompletions(values) => values
-            .iter()
-            .enumerate()
-            .map(|(index, value)| {
-                // A completion row is a compact link, not the child's result in
-                // the root transcript. Older native data without an attempt cannot
-                // safely name an inspector target.
-                if let Some(attempt) = value.run.attempt {
-                    json!({"id":format!("{id}:{index}"),"entry_id":id,"request_id":null,"kind":"child",
-                        "child":{"handle":value.run.agent_id,"attempt":attempt,"status":value.run.status,
-                            "completion_pending":false,"cut":null,"historical":true,
-                            "presentation":run(&value.run, true)}})
-                } else {
-                    row(&format!("{id}:{index}"), "notice", "Delegated work completed (attempt identity unavailable).", Some(id), None)
-                }
-            })
-            .collect(),
-    };
-    if let Some(answer) = &entry.answer {
-        rows.push(answer_row(id, Some(id), answer));
-    }
-    rows
 }
 
 #[derive(Default)]
@@ -563,7 +217,7 @@ impl Projection {
                     })
                     .collect::<Vec<_>>();
                 self.capture_answer(&start.state);
-                let mut captured = json!({"type":if matches!(event.item,api::ViewItem::Start(_)) {"start"} else {"reset"},"state":state(&start.state),"recovering":start.recovering,"root":start.root,"children":children});
+                let mut captured = json!({"type":if matches!(event.item,api::ViewItem::Start(_)) {"start"} else {"reset"},"state":state(&start.state),"root":start.root,"children":children});
                 captured["activity"] = Value::Array(activity);
                 Some(captured)
             }
@@ -714,7 +368,8 @@ impl Projection {
                     },
                     Some(&value.presentation),
                     "running",
-                    Text::default(),
+                    String::new(),
+                    live_argument(&value.input_json),
                 );
                 self.tools.insert(
                     tool_key(source, &value.id),
@@ -744,6 +399,7 @@ impl Projection {
                         "completed"
                     },
                     output(&value.display_content, &value.output),
+                    live_argument(&value.input_json),
                 );
                 row["tool"]["output_profile"] =
                     output_profile::project(Some(&value.output_profile));

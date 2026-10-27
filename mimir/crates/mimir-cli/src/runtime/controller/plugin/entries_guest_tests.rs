@@ -197,7 +197,8 @@ async fn sdk_entry_page_is_bounded_and_close_leaves_other_owners_live() {
         .await
         .unwrap();
     let start = &view[0]["item"]["start"];
-    assert_eq!(start["recovering"], false);
+    assert!(start.get("recovering").is_none());
+    assert!(start["activity"].is_array());
     assert_eq!(start["state"]["info"]["id"], fixture.controller.session_id);
     let cut = start["root"]["cut"].clone();
     assert_eq!(cut["leaf"], json!(journal.last().unwrap()));

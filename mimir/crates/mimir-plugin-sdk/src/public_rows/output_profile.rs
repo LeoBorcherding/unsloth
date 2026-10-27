@@ -9,7 +9,7 @@ const MAX_LINES: usize = 256;
 const MAX_LINE_BYTES: usize = 4096;
 const MAX_PROFILE_BYTES: usize = 3072;
 
-pub(super) fn project(profile: Option<&presentation::ToolOutputProfile>) -> Value {
+pub fn project(profile: Option<&presentation::ToolOutputProfile>) -> Value {
     let Some(presentation::ToolOutputProfile::FileChange(profile)) = profile else {
         return Value::Null;
     };
@@ -25,7 +25,6 @@ pub(super) fn project(profile: Option<&presentation::ToolOutputProfile>) -> Valu
             "additions":file.additions,"deletions":file.deletions,"replacements":file.replacements,
             "binary":file.binary,"partial":file.partial,"truncated":file.truncated,
             "unavailable":unavailable,"hunks":[]});
-        // Exact identities are never shortened. Omit an oversized file as a whole.
         result["files"].as_array_mut().unwrap().push(record.clone());
         if serde_json::to_vec(&result).unwrap().len() > MAX_PROFILE_BYTES {
             result["files"].as_array_mut().unwrap().pop();
@@ -67,7 +66,6 @@ pub(super) fn project(profile: Option<&presentation::ToolOutputProfile>) -> Valu
             }
             clipped |= file.hunks.len() > MAX_HUNKS;
         }
-        // Empty hunks carry no line information, including a rejected first line.
         record["hunks"]
             .as_array_mut()
             .unwrap()

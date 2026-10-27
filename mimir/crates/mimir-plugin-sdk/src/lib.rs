@@ -92,3 +92,9 @@ pub async fn __cancellable<T>(
     })
     .await
 }
+
+/// The shared public transcript allowlist, compiled against each carrier's WIT types.
+pub mod public_rows {
+    use crate::raw::{agent_types as agent, json, presentation, session_control as api};
+    include!("public_rows.rs");
+}

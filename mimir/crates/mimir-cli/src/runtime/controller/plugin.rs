@@ -18,7 +18,6 @@ mod retirement_tests;
 mod children;
 mod context;
 mod entries;
-pub(super) use entries::EntryCache;
 mod mcp;
 pub(super) mod mcp_config;
 #[cfg(test)]
@@ -565,14 +564,22 @@ impl PluginSession for SessionAccess {
         &self,
         selection: api::EntrySelection,
     ) -> Result<api::EntryPage, SessionError> {
-        entries::read(&*self.controller()?, selection).await
+        let controller = self.controller()?;
+        tokio::task::spawn_blocking(move || {
+            tokio::runtime::Handle::current().block_on(entries::read(&controller, selection))
+        })
+        .await
+        .map_err(|error| SessionError::Failed(format!("entry page worker failed: {error}")))?
     }
 
-    async fn read_entry_chunk(
+    async fn public_entry(
         &self,
-        selection: api::ChunkSelection,
-    ) -> Result<api::EntryChunk, SessionError> {
-        entries::chunk(&*self.controller()?, selection).await
+        cut: api::JournalCut,
+        id: String,
+        output: tokio::sync::mpsc::Sender<String>,
+        cancel: tokio_util::sync::CancellationToken,
+    ) -> Result<(), SessionError> {
+        entries::produce(self.controller()?, cut, id, output, cancel).await
     }
 
     async fn context_snapshot(
@@ -627,23 +634,6 @@ impl PluginSession for SessionAccess {
                 plan_eligible: definition.plan_eligible,
             })
             .collect())
-    }
-
-    async fn plan(&self) -> Result<Option<api::PlanArtifact>, SessionError> {
-        let controller = self.controller()?;
-        let projection = controller
-            .memory
-            .resume_session(&controller.session_id)
-            .await
-            .map_err(|error| {
-                SessionError::Failed(format!("failed to read session plan: {error}"))
-            })?;
-        snapshot_plan(
-            &controller.cwd,
-            &controller.session_id,
-            projection.latest_plan_lifecycle.as_ref(),
-        )
-        .map_err(SessionError::Failed)
     }
 
     async fn children(&self) -> Result<Vec<api::ChildInfo>, SessionError> {
@@ -1117,7 +1107,7 @@ impl SessionControl for RuntimeHost {
             })
             .map(|row| (row.provider_id, row.model_id))
             .collect::<std::collections::HashSet<_>>();
-        Ok(config::provider_choices(&config)
+        let providers = config::provider_choices(&config)
             .into_iter()
             .filter_map(|mut provider| {
                 provider
@@ -1125,34 +1115,8 @@ impl SessionControl for RuntimeHost {
                     .retain(|model| selectable.contains(&(provider.id.clone(), model.id.clone())));
                 (!provider.models.is_empty()).then_some(provider)
             })
-            .map(|provider| api::ProviderChoice {
-                id: provider.id,
-                name: provider.name,
-                models: provider
-                    .models
-                    .into_iter()
-                    .map(|model| api::ModelChoice {
-                        id: model.id,
-                        name: model.name,
-                        api_model: model.api_model,
-                        default_reasoning: model
-                            .default_reasoning
-                            .map(|effort| effort.as_str().into()),
-                        reasoning: if model.reasoning.is_empty() {
-                            api::ReasoningControl::Unsupported
-                        } else {
-                            api::ReasoningControl::Levels(
-                                model
-                                    .reasoning
-                                    .iter()
-                                    .map(|reasoning| reasoning.as_str().to_string())
-                                    .collect(),
-                            )
-                        },
-                    })
-                    .collect(),
-            })
-            .collect())
+            .collect();
+        Ok(super::models::wire_choices(providers))
     }
 
     async fn list(

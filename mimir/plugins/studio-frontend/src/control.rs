@@ -197,7 +197,7 @@ impl Diagnostics {
     pub fn event(&mut self, event: &api::ViewEvent) -> bool {
         match &event.item {
             api::ViewItem::Start(start) | api::ViewItem::Reset(start) => {
-                self.stale |= start.recovering || matches!(event.item, api::ViewItem::Reset(_));
+                self.stale |= matches!(event.item, api::ViewItem::Reset(_));
                 self.reconcile(&start.state);
                 return false;
             }

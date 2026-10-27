@@ -194,12 +194,20 @@ pub enum Command {
         conversation_id: String,
         selection: mimir_plugin_sdk::raw::session_control::EntrySelection,
     },
-    ReadPublicEntry {
+    OpenPublicEntry {
         conversation_id: String,
+        transfer_id: String,
         cut: mimir_plugin_sdk::raw::session_control::JournalCut,
         entry_id: String,
-        offset: u64,
+    },
+    ReadPublicEntry {
+        conversation_id: String,
+        transfer_id: String,
         max_bytes: u32,
+    },
+    ClosePublicEntry {
+        conversation_id: String,
+        transfer_id: String,
     },
     ChildDetail {
         conversation_id: String,
@@ -428,12 +436,24 @@ struct ReadEntries {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct ReadPublicEntry {
+struct OpenPublicEntry {
     conversation_id: String,
+    transfer_id: String,
     cut: Cut,
     entry_id: String,
-    offset: u64,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ReadPublicEntry {
+    conversation_id: String,
+    transfer_id: String,
     max_bytes: Option<u32>,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ClosePublicEntry {
+    conversation_id: String,
+    transfer_id: String,
 }
 
 #[derive(Deserialize)]
@@ -860,10 +880,11 @@ impl Request {
                         answers,
                     }
                 }
-                "read_public_entry" => {
+                "open_public_entry" => {
                     use mimir_plugin_sdk::raw::session_control as api;
-                    let params: ReadPublicEntry = decode(self.params)?;
+                    let params: OpenPublicEntry = decode(self.params)?;
                     bounded(&params.conversation_id, MAX_ID)?;
+                    bounded(&params.transfer_id, MAX_ID)?;
                     bounded(&params.entry_id, MAX_ID)?;
                     if let api::JournalRef::Child(handle) = &params.cut.journal {
                         bounded(handle, MAX_ID)?;
@@ -871,21 +892,37 @@ impl Request {
                     if let Some(leaf) = &params.cut.leaf {
                         bounded(leaf, MAX_ID)?;
                     }
-                    let max_bytes = params.max_bytes.unwrap_or(65536);
-                    if !(1024..=262144).contains(&max_bytes)
-                        || params.offset > 9_007_199_254_740_991
-                    {
-                        return Err(Error::invalid());
-                    }
-                    Command::ReadPublicEntry {
+                    Command::OpenPublicEntry {
                         conversation_id: params.conversation_id,
+                        transfer_id: params.transfer_id,
                         cut: api::JournalCut {
                             journal: params.cut.journal,
                             leaf: params.cut.leaf,
                         },
                         entry_id: params.entry_id,
-                        offset: params.offset,
+                    }
+                }
+                "read_public_entry" => {
+                    let params: ReadPublicEntry = decode(self.params)?;
+                    bounded(&params.conversation_id, MAX_ID)?;
+                    bounded(&params.transfer_id, MAX_ID)?;
+                    let max_bytes = params.max_bytes.unwrap_or(65536);
+                    if !(1024..=262144).contains(&max_bytes) {
+                        return Err(Error::invalid());
+                    }
+                    Command::ReadPublicEntry {
+                        conversation_id: params.conversation_id,
+                        transfer_id: params.transfer_id,
                         max_bytes,
+                    }
+                }
+                "close_public_entry" => {
+                    let params: ClosePublicEntry = decode(self.params)?;
+                    bounded(&params.conversation_id, MAX_ID)?;
+                    bounded(&params.transfer_id, MAX_ID)?;
+                    Command::ClosePublicEntry {
+                        conversation_id: params.conversation_id,
+                        transfer_id: params.transfer_id,
                     }
                 }
                 "read_entries" => {
@@ -1597,7 +1634,7 @@ mod tests {
 
     #[test]
     fn public_entry_reads_validate_exact_ids_offsets_and_encoded_budgets() {
-        let base = json!({"conversation_id":"conversation","cut":{"journal":{"child":"child"},"leaf":"cut"},"entry_id":"entry","offset":0});
+        let base = json!({"conversation_id":"conversation","transfer_id":"transfer"});
         for budget in [1024, 65536, 262144] {
             let mut params = base.clone();
             params["max_bytes"] = json!(budget);
@@ -1722,18 +1759,32 @@ mod tests {
                 assert_eq!(selection.max_entries, 32);
                 assert_eq!(selection.max_bytes, 128 * 1024);
             }
-            Command::ReadPublicEntry {
+            Command::OpenPublicEntry {
                 conversation_id,
+                transfer_id,
                 cut,
                 entry_id,
-                offset,
+            } => {
+                assert_eq!(conversation_id, expected);
+                assert_eq!(transfer_id, "transfer");
+                assert_eq!(cut.leaf.as_deref(), Some("cut"));
+                assert_eq!(entry_id, "entry");
+            }
+            Command::ReadPublicEntry {
+                conversation_id,
+                transfer_id,
                 max_bytes,
             } => {
                 assert_eq!(conversation_id, expected);
-                assert_eq!(cut.leaf.as_deref(), Some("cut"));
-                assert_eq!(entry_id, "entry");
-                assert_eq!(offset, 17);
+                assert_eq!(transfer_id, "transfer");
                 assert_eq!(max_bytes, 65536);
+            }
+            Command::ClosePublicEntry {
+                conversation_id,
+                transfer_id,
+            } => {
+                assert_eq!(conversation_id, expected);
+                assert_eq!(transfer_id, "transfer");
             }
             Command::Ping
             | Command::PrepareRestart
@@ -1774,8 +1825,18 @@ mod tests {
             ("open", json!({"conversation_id":"native-id"}), "native-id"),
             ("state", json!({"conversation_id":"native-id"}), "native-id"),
             (
+                "open_public_entry",
+                json!({"conversation_id":"native-id","transfer_id":"transfer","cut":{"journal":"root","leaf":"cut"},"entry_id":"entry"}),
+                "native-id",
+            ),
+            (
                 "read_public_entry",
-                json!({"conversation_id":"native-id","cut":{"journal":"root","leaf":"cut"},"entry_id":"entry","offset":17}),
+                json!({"conversation_id":"native-id","transfer_id":"transfer"}),
+                "native-id",
+            ),
+            (
+                "close_public_entry",
+                json!({"conversation_id":"native-id","transfer_id":"transfer"}),
                 "native-id",
             ),
             (

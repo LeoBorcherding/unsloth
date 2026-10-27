@@ -1,26 +1,6 @@
 use super::*;
 
 #[test]
-fn live_text_uses_exact_utf8_offsets_without_retaining_content() {
-    let mut projection = Projection::default();
-    for (position, delta, offset) in [(1, "🦀é", 0), (2, "next", 6)] {
-        let public = projection
-            .event(&tests::live(
-                observed::Event::TextDelta(observed::IndexedValue {
-                    index: 0,
-                    value: delta.into(),
-                }),
-                position,
-            ))
-            .unwrap();
-        assert_eq!(public["type"], "text_delta");
-        assert_eq!(public["delta"], delta);
-        assert_eq!(public["offset"], offset);
-        assert_eq!(public["row"]["kind"], "assistant");
-    }
-}
-
-#[test]
 fn more_than_128_live_blocks_are_not_omitted() {
     let mut projection = Projection::default();
     for index in 0..300 {
@@ -115,7 +95,6 @@ fn compact_start_and_reset_install_complete_activity_then_seed_later_offsets() {
     let capture = api::ViewStart {
         state: tests::native_state(),
         children: vec![],
-        recovering: false,
         root: api::ViewCheckpoint {
             cut: api::JournalCut {
                 journal: api::JournalRef::Root,

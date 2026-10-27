@@ -1,4 +1,5 @@
 use super::*;
+use mimir_plugin_sdk::public_rows::message;
 
 #[path = "question_tests.rs"]
 mod questions;
@@ -304,7 +305,6 @@ fn atomic_cut_reset_and_submission_identity_are_retained_without_private_state()
             activity: vec![],
             state: native_state(),
             children: vec![],
-            recovering: true,
             root: api::ViewCheckpoint {
                 cut: api::JournalCut {
                     journal: api::JournalRef::Root,
@@ -325,7 +325,7 @@ fn atomic_cut_reset_and_submission_identity_are_retained_without_private_state()
             .unwrap();
         assert_eq!(public["root"]["cut"]["leaf"], "leaf");
         assert_eq!(public["root"]["live_invocations"], json!(["invocation"]));
-        assert_eq!(public["recovering"], true);
+        assert_eq!(public["activity"], json!([]));
         assert_eq!(public["state"]["configuration"]["model"], "next");
         assert_eq!(public["state"]["running_configuration"]["model"], "model");
         assert_eq!(
@@ -368,6 +368,7 @@ fn streaming_text_is_a_complete_utf8_delta_and_checkpoint_releases_offsets() {
         ))
         .unwrap();
     assert_eq!(first["type"], "text_delta");
+    assert_eq!(first["row"]["kind"], "assistant");
     assert_eq!(first["row"]["id"], second["row"]["id"]);
     assert_eq!(first["offset"], 0);
     assert_eq!(first["delta"], "Hello ");
@@ -426,11 +427,11 @@ fn public_content_order_binary_metadata_and_no_model_fallback() {
     ];
     let public = output(&content, "PRIVATE_MODEL");
     assert_eq!(
-        public.value,
+        public,
         "public\nresource text\nresult\nfile:///result\n[Audio: audio/wav]"
     );
-    assert!(!public.value.contains("PRIVATE_"));
-    assert_eq!(output(&[], "fallback").value, "fallback");
+    assert!(!public.contains("PRIVATE_"));
+    assert_eq!(output(&[], "fallback"), "fallback");
 }
 #[test]
 fn actual_tool_result_and_identity_not_model_report_or_private_details() {
@@ -637,7 +638,6 @@ fn saved_blocks_preserve_display_text_and_drop_thinking_and_model_context() {
         agent::ContentBlock::ModelContext("PRIVATE_CONTEXT".into()),
         agent::ContentBlock::RedactedThinking("PRIVATE_THINKING".into()),
     ];
-    assert_eq!(public_blocks(&blocks).value, "visible");
     let item = api::DisplayEntry {
         answer: None,
         id: "entry".into(),
@@ -647,6 +647,7 @@ fn saved_blocks_preserve_display_text_and_drop_thinking_and_model_context() {
         })),
     };
     let rows = entry(&item);
+    assert_eq!(rows[0]["text"], "visible");
     assert_eq!(rows[0]["id"], "entry");
     assert_eq!(rows[0]["entry_id"], "entry");
     assert!(!serde_json::to_string(&rows).unwrap().contains("PRIVATE_"));
@@ -733,7 +734,7 @@ fn tool_restyle_preserves_exact_invocation_and_checkpoint_retains_only_live_tool
 }
 
 #[test]
-fn saved_assistant_blocks_keep_chronology_and_tool_generation_without_arguments() {
+fn saved_assistant_blocks_keep_chronology_and_tool_generation_with_only_the_command() {
     let null = || mimir_plugin_sdk::json::encode(Value::Null);
     let call = agent::ToolCallBlock {
         invocation: Some(presentation::ToolInvocation {
@@ -742,7 +743,9 @@ fn saved_assistant_blocks_keep_chronology_and_tool_generation_without_arguments(
         }),
         id: "call".into(),
         name: "shell".into(),
-        arguments: mimir_plugin_sdk::json::encode(json!({"secret":"PRIVATE_ARGUMENT"})),
+        arguments: mimir_plugin_sdk::json::encode(
+            json!({"command":"  cargo test\n","secret":"PRIVATE_ARGUMENT"}),
+        ),
         raw_arguments: Some("PRIVATE_RAW_ARGUMENT".into()),
         provider_data: null(),
         provider_metadata: agent::ProviderMetadata {
@@ -775,12 +778,64 @@ fn saved_assistant_blocks_keep_chronology_and_tool_generation_without_arguments(
     assert_eq!(rows[0]["text"], "before");
     assert_eq!(rows[2]["text"], "after");
     assert_eq!(rows[1]["tool"]["invocation_id"], "invocation");
+    assert_eq!(rows[1]["tool"]["argument"], "cargo test");
     assert!(!serde_json::to_string(&rows).unwrap().contains("PRIVATE_"));
 }
 
 #[test]
+fn live_tool_rows_carry_only_the_bounded_command_argument() {
+    let input = json!({"command": format!("echo {}", "é".repeat(4096)), "secret": "PRIVATE_FIELD"});
+    let mut projection = Projection::default();
+    for (position, event) in [
+        observed::Event::ToolStarted(observed::ToolStarted {
+            name: "shell".into(),
+            id: "call".into(),
+            invocation_id: "invocation".into(),
+            input_json: input.to_string(),
+            presentation: style(),
+        }),
+        observed::Event::ToolFinished(observed::ToolFinished {
+            name: "shell".into(),
+            id: "call".into(),
+            invocation_id: "invocation".into(),
+            input_json: input.to_string(),
+            output: "done".into(),
+            model_output: "PRIVATE_MODEL".into(),
+            is_error: false,
+            details_json: "PRIVATE_DETAILS".into(),
+            output_profile: observed::ToolOutputProfile::Generic,
+            presentation: style(),
+            display_content: vec![],
+            duration_ms: 1,
+        }),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let public = projection.event(&live(event, position as u64 + 1)).unwrap();
+        let argument = public["rows"][0]["tool"]["argument"].as_str().unwrap();
+        assert!(argument.starts_with("echo é"));
+        assert!(argument.len() <= 4096);
+        assert!(!public.to_string().contains("PRIVATE_"));
+    }
+    let unparsed = observed::Event::ToolStarted(observed::ToolStarted {
+        name: "shell".into(),
+        id: "other".into(),
+        invocation_id: "other".into(),
+        input_json: "PRIVATE_INPUT".into(),
+        presentation: style(),
+    });
+    let public = Projection::default().event(&live(unparsed, 1)).unwrap();
+    assert_eq!(public["rows"][0]["tool"]["argument"], Value::Null);
+}
+
+#[test]
 fn plan_history_keeps_saved_content_identity_and_lifecycle_without_text_duplication() {
-    let markdown = format!("# Original Plan\n{}", "Exact saved content.\n".repeat(300));
+    let markdown = format!(
+        "# Original Plan\n{}",
+        "Exact 🦀 saved \"content\".\n".repeat(10_000)
+    );
+    assert!(markdown.len() > 64 * 1024);
     let saved = api::DisplayEntry {
         answer: None,
         id: "native-entry".into(),
@@ -847,16 +902,7 @@ fn oversized_current_plan_discloses_clipping_and_disables_admission() {
 }
 
 #[test]
-fn public_page_fits_transport_and_tool_fallback_is_complete() {
-    let mut rows = Vec::new();
-    for index in 0..128 {
-        rows.extend(entry(&api::DisplayEntry {
-            answer: None,
-            id: format!("entry-{index}"),
-            item: api::DisplayItem::BranchSummary("\0".repeat(MAX_TEXT)),
-        }));
-    }
-    assert!(crate::protocol::encode(&json!({"id":1,"result":{"rows":rows}})).is_ok());
+fn saved_tool_fallback_is_complete() {
     let item = api::DisplayEntry {
         answer: None,
         id: "result".into(),
