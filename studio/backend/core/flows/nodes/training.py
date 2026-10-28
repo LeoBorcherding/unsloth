@@ -355,8 +355,8 @@ async def finetune(ctx: NodeContext) -> dict:
     if objective in ("grpo", "dpo", "orpo"):
         # Same RL formatter as training, so held-out rows read as they trained.
         facts.update(rl_objective = objective, rl_mapping = rl_mapping)
-        fallback = str(config.get("rl_system_prompt") or "").strip()
-        if fallback:
+        fallback = str(config.get("rl_system_prompt") or "")
+        if fallback.strip():  # kept verbatim, as training sends it
             # Training fills each row with no system message of its own with it, row by row.
             facts["system_prompt_fallback"] = fallback
     checkpoint.update(facts)
@@ -578,7 +578,8 @@ def trained_system_prompt(config: dict, row: Optional[dict] = None) -> str:
         prompt = _as_messages(row.get(roles["prompt"]), "user")
         if any(m["role"] == "system" for m in prompt):
             return ""
-        return str(config.get("rl_system_prompt") or "").strip()
+        fallback = str(config.get("rl_system_prompt") or "")
+        return fallback if fallback.strip() else ""
     if isinstance(mapping, dict) and isinstance(mapping.get("__system_prompt"), str):
         return mapping["__system_prompt"].strip()
     return ""

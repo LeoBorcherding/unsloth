@@ -2082,3 +2082,24 @@ def test_preference_objectives_refuse_a_vision_model_before_it_loads(
     else:
         training_routes._refuse_preference_objective_on_vision_model(objective, preflight, None)
     assert probed == ([] if objective == "grpo" else ["unsloth/gemma-4-E4B-it"])
+def test_rl_system_prompt_keeps_its_whitespace():
+    from routes.training import _rl_system_prompt
+
+    prompt = "You are given a problem.\nPlace your answer between <SOLUTION></SOLUTION>\n"
+    assert _rl_system_prompt(prompt) == prompt
+    assert _rl_system_prompt("  \n") is None and _rl_system_prompt(None) is None
+
+
+def test_gemma_fold_keeps_the_system_prompt_as_given():
+    from datasets import Dataset
+    from core.training.rl import fold_system_into_user
+
+    system = "Think first.\n"
+    rows = Dataset.from_list(
+        [{"prompt": [{"role": "system", "content": system}, {"role": "user", "content": "1+1?"}]}]
+    )
+    # Gemma's own template folds the same way: system + "\n\n" + first user turn.
+    assert fold_system_into_user(rows)[0]["prompt"] == [
+        {"role": "user", "content": "Think first.\n\n\n1+1?"}
+    ]
+
