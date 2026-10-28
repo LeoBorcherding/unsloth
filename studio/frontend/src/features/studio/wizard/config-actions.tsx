@@ -8,7 +8,7 @@ import {
   TooltipContent,
   TooltipTrigger,
 } from "@/components/ui/tooltip";
-import { useTrainingConfigStore } from "@/features/training";
+import { sftLearningRate, useTrainingConfigStore } from "@/features/training";
 // eslint-disable-next-line no-restricted-imports -- through the barrel, js-yaml would load at startup.
 import {
   parseYamlConfig,
@@ -51,6 +51,19 @@ export function ConfigActions() {
       // Objective first: it swaps in the RL learning rate, which the file's own value then overrides.
       store.setTrainingObjective(isMac ? "sft" : trainingObjective);
       store.applyConfigPatch(config);
+      if (isMac && trainingObjective !== "sft") {
+        // The file's learning rate is the RL one, far too low for SFT.
+        useTrainingConfigStore.setState({
+          learningRate: sftLearningRate(useTrainingConfigStore.getState()),
+        });
+        toast.warning(
+          t("studio.training.rlLoadedAsSft", {
+            objective: trainingObjective.toUpperCase(),
+          }),
+          { description: filename },
+        );
+        return;
+      }
       if (!isMac && Object.keys(rl).length > 0) {
         useTrainingConfigStore.setState(rl);
       }
