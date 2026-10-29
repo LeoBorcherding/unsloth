@@ -346,6 +346,10 @@ def _string_column_has_image_paths(dataset, name: str) -> Optional[bool]:
         column = dataset.data.column(name)
         if not (pa.types.is_string(column.type) or pa.types.is_large_string(column.type)):
             return None
+        indices = getattr(dataset, "_indices", None)
+        if indices is not None:
+            # A select() or shuffle() view: only its rows, not the whole backing table.
+            column = column.take(indices.column(0))
         return bool(pc.any(pc.match_substring_regex(column, _IMAGE_PATH_PATTERN)).as_py())
     except Exception:  # noqa: BLE001 - not an Arrow-backed dataset
         return None
