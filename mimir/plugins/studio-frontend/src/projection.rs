@@ -271,8 +271,14 @@ impl Projection {
                 value.stop_reason.as_str(),
                 "error" | "deadline" | "content_filter"
             );
-        json!({"type":"completed","request_id":value.request_id,"stop_reason":value.stop_reason,"failed":failed,
-            "error":if failed {Some("Mimir request or terminal cleanup failed. Check host runtime diagnostics; work may not have stopped cleanly.")} else {None}})
+        // Static text only: native error strings can carry private cleanup detail.
+        let error = failed.then(|| match value.stop_reason.as_str() {
+            "cancelled" => "Stopping didn't finish cleanly. Check that no work is still running.",
+            "deadline" => "The request ran out of time.",
+            "content_filter" => "The model provider blocked the reply.",
+            _ => "The request failed. Studio's runtime diagnostics have the details.",
+        });
+        json!({"type":"completed","request_id":value.request_id,"stop_reason":value.stop_reason,"failed":failed,"error":error})
     }
     fn display(position: u64, text: &str) -> Value {
         let mut event = json!({"type":"activity"});

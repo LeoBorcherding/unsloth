@@ -6,7 +6,9 @@ pub(crate) use bootstrap::Bootstrap;
 use mimir_provider::{
     CompletionRequest, CompletionStream,
     catalog::{InvocationContext, ModelDescriptor, ProviderFactory},
-    registry::{ApiFormat, AuthRequirement, CredentialKind, ModelSpec, ProviderSpec},
+    registry::{
+        ApiFormat, AuthRequirement, CredentialKind, ModelSpec, ProviderSpec, ThinkingLevelMap,
+    },
 };
 use serde::Deserialize;
 use serde_json::json;
@@ -27,6 +29,29 @@ struct Inner {
     incarnation: String,
     client: reqwest::Client,
     operations: Mutex<HashMap<String, Protection>>,
+    /// Thinking controls from the last catalog, the only ones native transport may use.
+    thinking: Mutex<HashMap<String, (bool, Option<ThinkingLevelMap>)>>,
+}
+
+/// A refused or failed Studio lifecycle call, with Studio's own reason when it gave one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct StudioError {
+    /// Another Studio workload holds the model runtime; the same request can succeed later.
+    pub(crate) busy: bool,
+    pub(crate) message: String,
+}
+impl From<String> for StudioError {
+    fn from(message: String) -> Self {
+        Self {
+            busy: false,
+            message,
+        }
+    }
+}
+impl From<&str> for StudioError {
+    fn from(message: &str) -> Self {
+        message.to_string().into()
+    }
 }
 impl std::fmt::Debug for StudioLocal {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -77,8 +102,16 @@ struct CatalogModel {
     id: String,
     name: String,
     api_model: String,
-    reasoning: String,
-    default_reasoning: Option<String>,
+    reasoning: CatalogReasoning,
+}
+/// The thinking controls Studio's own chat offers for this model.
+#[derive(Deserialize)]
+struct CatalogReasoning {
+    thinking: bool,
+    /// Uses the chat template's `enable_thinking` switch.
+    toggle: bool,
+    /// Values the chat template accepts as `reasoning_effort`.
+    levels: Vec<String>,
 }
 #[derive(Deserialize)]
 struct Acquired {
@@ -126,6 +159,7 @@ impl StudioLocal {
             incarnation,
             client,
             operations: Mutex::new(HashMap::new()),
+            thinking: Mutex::new(HashMap::new()),
         })))
     }
     pub(crate) async fn catalog(&self) -> Result<ProviderSpec, String> {
@@ -138,7 +172,7 @@ impl StudioLocal {
             .await
             .map_err(|_| "Studio local catalog is unavailable.")?;
         if !response.status().is_success() {
-            return Err(status_error(response.status()));
+            return Err(failure(response).await.message);
         }
         let catalog: Catalog = response
             .json()
@@ -147,21 +181,14 @@ impl StudioLocal {
         if catalog.id != PROVIDER || catalog.name != "Studio local" {
             return Err("Studio local catalog identity is invalid.".into());
         }
-        let mut models = Vec::new();
-        for row in catalog.models {
-            if row.id.trim().is_empty()
-                || row.api_model.trim().is_empty()
-                || row.reasoning != "unsupported"
-                || row.default_reasoning.is_some()
-                || models.iter().any(|model: &ModelSpec| model.id == row.id)
-            {
-                return Err("Studio local catalog model identity is invalid.".into());
-            }
-            let mut model = ModelSpec::new(row.id);
-            model.name = Some(row.name);
-            model.api_model_id = Some(row.api_model);
-            models.push(model);
-        }
+        let models = native_models(catalog.models)?;
+        *self.0.thinking.lock().expect("Studio thinking poisoned") = models
+            .iter()
+            .map(|model| {
+                let controls = (model.thinking_toggle, model.thinking_level_map.clone());
+                (model.id.clone(), controls)
+            })
+            .collect();
         Ok(ProviderSpec {
             id: PROVIDER.into(),
             name: "Studio local".into(),
@@ -184,6 +211,7 @@ impl StudioLocal {
         provider: &ProviderSpec,
         auth: &mut mimir_provider::registry::AuthStore,
     ) -> Result<(), String> {
+        let thinking = self.0.thinking.lock().expect("Studio thinking poisoned");
         if provider.base_url != format!("{}/v1", self.0.origin)
             || provider.api_format != ApiFormat::OpenAiChatCompletions
             || provider.auth != AuthRequirement::Required
@@ -192,8 +220,13 @@ impl StudioLocal {
                 model.api_format.is_some()
                     || !model.headers.is_empty()
                     || !model.body_params.is_empty()
-                    || model.thinking_toggle
-                    || model.thinking_level_map.is_some()
+                    // Only the thinking controls Studio's catalog declared for this model.
+                    || thinking.get(&model.id).map_or(
+                        model.thinking_toggle || model.thinking_level_map.is_some(),
+                        |(toggle, levels)| {
+                            model.thinking_toggle != *toggle || model.thinking_level_map != *levels
+                        },
+                    )
             })
         {
             return Err("Studio local transport configuration cannot be overridden.".into());
@@ -213,7 +246,7 @@ impl StudioLocal {
         &self,
         endpoint: &str,
         body: serde_json::Value,
-    ) -> Result<reqwest::Response, String> {
+    ) -> Result<reqwest::Response, StudioError> {
         let response = self
             .0
             .client
@@ -225,9 +258,9 @@ impl StudioLocal {
             .json(&body)
             .send()
             .await
-            .map_err(|_| "Studio local operation outcome is unknown; retry cleanup.".to_string())?;
+            .map_err(|_| "Studio local operation outcome is unknown; retry cleanup.")?;
         if !response.status().is_success() {
-            return Err(status_error(response.status()));
+            return Err(failure(response).await);
         }
         Ok(response)
     }
@@ -236,7 +269,8 @@ impl StudioLocal {
     }
     async fn inspect(&self, operation: &Protection) -> Result<Inspected, String> {
         self.post("inspect", self.operation_body(operation))
-            .await?
+            .await
+            .map_err(|error| error.message)?
             .json()
             .await
             .map_err(|_| "Studio local inspection outcome is unknown.".into())
@@ -251,7 +285,7 @@ impl StudioLocal {
         request: &str,
         model: &str,
         api_model: &str,
-    ) -> Result<(), String> {
+    ) -> Result<(), StudioError> {
         let operation = Protection {
             operation_id: uuid::Uuid::new_v4().to_string(),
             model_id: model.into(),
@@ -274,7 +308,7 @@ impl StudioLocal {
             operations.insert(conversation.into(), operation.clone());
         }
         let result = self.post("acquire", json!({"incarnation": self.0.incarnation, "operation_id": operation.operation_id, "conversation_id": conversation, "request_id": request, "model_id": model, "api_model": api_model})).await;
-        let failure = match result {
+        let refused = match result {
             Ok(response) => match response.json::<Acquired>().await {
                 Ok(acquired)
                     if acquired.token == operation.operation_id
@@ -284,7 +318,7 @@ impl StudioLocal {
                     self.mark_protected(conversation);
                     return Ok(());
                 }
-                _ => "Studio local admission identity is invalid.".to_string(),
+                _ => "Studio local admission identity is invalid.".into(),
             },
             Err(error) => error,
         };
@@ -303,13 +337,13 @@ impl StudioLocal {
                         .lock()
                         .expect("Studio operations poisoned")
                         .remove(conversation);
-                    return Err(failure);
+                    return Err(refused);
                 }
                 // Missing is not a terminal tombstone: an in-flight acquire may arrive later.
                 "pending" if tokio::time::Instant::now() < deadline => {
                     tokio::time::sleep(Duration::from_millis(100)).await;
                 }
-                _ => return Err(failure),
+                _ => return Err(refused),
             }
         }
     }
@@ -427,13 +461,63 @@ impl StudioLocal {
         })
     }
 }
-fn status_error(status: reqwest::StatusCode) -> String {
-    match status.as_u16() {
-        409 => "Studio local is busy; wait for the existing workload, then retry.",
-        401 | 403 => "Studio local authentication failed; reconnect Studio.",
-        _ => "Studio local is unavailable; retry when serving is available.",
+/// Native model specs for Studio's catalog rows, with the thinking controls Studio's chat offers.
+fn native_models(rows: Vec<CatalogModel>) -> Result<Vec<ModelSpec>, String> {
+    let mut models: Vec<ModelSpec> = Vec::new();
+    for row in rows {
+        let reasoning = row.reasoning;
+        if row.id.trim().is_empty()
+            || row.api_model.trim().is_empty()
+            || models.iter().any(|model| model.id == row.id)
+        {
+            return Err("Studio local catalog model identity is invalid.".into());
+        }
+        if (!reasoning.thinking && (reasoning.toggle || !reasoning.levels.is_empty()))
+            || reasoning.levels.iter().any(|level| {
+                !["minimal", "low", "medium", "high", "xhigh", "max"].contains(&level.as_str())
+            })
+        {
+            return Err("Studio local catalog reasoning controls are invalid.".into());
+        }
+        let mut model = ModelSpec::new(row.id);
+        model.name = Some(row.name);
+        model.api_model_id = Some(row.api_model);
+        model.capabilities.thinking = reasoning.thinking;
+        model.thinking_toggle = reasoning.toggle;
+        model.thinking_level_map = (!reasoning.levels.is_empty()).then(|| {
+            ThinkingLevelMap::from_effort_values(reasoning.levels.iter().map(String::as_str))
+        });
+        models.push(model);
     }
-    .into()
+    Ok(models)
+}
+/// Studio's reason for a refused call (`{"detail": "..."}` or `{"detail": {"message": "..."}}`),
+/// falling back to what the status alone says.
+async fn failure(response: reqwest::Response) -> StudioError {
+    let status = response.status().as_u16();
+    let detail = response
+        .json::<serde_json::Value>()
+        .await
+        .ok()
+        .and_then(|body| {
+            let detail = body.get("detail")?;
+            detail
+                .as_str()
+                .or_else(|| detail.get("message")?.as_str())
+                .map(str::trim)
+                .filter(|message| !message.is_empty())
+                .map(|message| message.chars().take(500).collect::<String>())
+        });
+    let message = match (status, detail) {
+        (401 | 403, _) => "Studio local authentication failed; reconnect Studio.".into(),
+        (_, Some(detail)) => detail,
+        (409, None) => "Studio is busy with another task. Retry when it finishes.".into(),
+        (_, None) => "Studio local is unavailable; retry when serving is available.".into(),
+    };
+    StudioError {
+        busy: status == 409,
+        message,
+    }
 }
 struct ProtectedNative {
     native: Arc<dyn ProviderFactory>,
