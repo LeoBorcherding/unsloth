@@ -13,7 +13,7 @@ use super::{api, selected_skill_from_selection, skill_descriptions};
 async fn live_skill_discovery_uses_effective_project_policy_and_exact_disk_identity() {
     use mimir_plugin::session_control::PluginSession as _;
     let temp = tempfile::tempdir().unwrap();
-    for name in ["ticket242-enabled", "ticket242-disabled"] {
+    for name in ["fixture-enabled", "fixture-disabled"] {
         let directory = temp.path().join(".agents/skills").join(name);
         std::fs::create_dir_all(&directory).unwrap();
         std::fs::write(
@@ -25,7 +25,7 @@ async fn live_skill_discovery_uses_effective_project_policy_and_exact_disk_ident
     std::fs::create_dir_all(temp.path().join(".mimir")).unwrap();
     std::fs::write(
         temp.path().join(".mimir/settings.json"),
-        r#"{"skills":{"ticket242-disabled":{"enabled":false}}}"#,
+        r#"{"skills":{"fixture-disabled":{"enabled":false}}}"#,
     )
     .unwrap();
     let mut config = crate::session::SessionConfig::with_id(temp.path(), "effective-skills");
@@ -50,16 +50,16 @@ async fn live_skill_discovery_uses_effective_project_policy_and_exact_disk_ident
     assert!(
         descriptions
             .iter()
-            .any(|skill| skill.name == "ticket242-enabled" && skill.path.is_some())
+            .any(|skill| skill.name == "fixture-enabled" && skill.path.is_some())
     );
     assert!(
         descriptions
             .iter()
-            .all(|skill| skill.name != "ticket242-disabled")
+            .all(|skill| skill.name != "fixture-disabled")
     );
     let disk = descriptions
         .iter()
-        .find(|skill| skill.name == "ticket242-enabled")
+        .find(|skill| skill.name == "fixture-enabled")
         .unwrap();
     assert!(
         snapshot
