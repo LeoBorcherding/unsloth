@@ -1346,9 +1346,7 @@ async fn a_view_opened_mid_response_converges_on_native_history_without_duplicat
     let mut during = access.open_view(api::ViewDetail::Full).unwrap();
     let mut returned = Rendered::default();
     let start = next(&mut during).await;
-    assert!(
-        matches!(&start, api::ViewItem::Start(start) if start.activity.len() < 12)
-    );
+    assert!(matches!(&start, api::ViewItem::Start(start) if start.activity.len() < 12));
     returned.apply(&access, start).await;
     assert_eq!(
         returned.provisional, prefix,
