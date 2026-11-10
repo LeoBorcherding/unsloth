@@ -251,6 +251,27 @@ struct CacheStamp {
     len: u64,
 }
 
+impl CacheStamp {
+    /// Whether a later write is guaranteed to change this stamp. File times
+    /// are coarse (a kernel tick, or seconds on some filesystems), so a file
+    /// rewritten in place with the same length moments after it was read can
+    /// keep its stamp. Only files that have been quiet for longer than that
+    /// granularity are remembered, as racy-git does for its index.
+    fn is_settled(self) -> bool {
+        self.modified
+            .elapsed()
+            .is_ok_and(|age| age >= STAMP_SETTLE_TIME)
+    }
+}
+
+/// Longer than the modification-time granularity of common filesystems.
+const STAMP_SETTLE_TIME: Duration = Duration::from_secs(3);
+
+/// Paths remembered at once. A process normally reads one cache file; tests
+/// and `MIMIR_MODELS_PATH` overrides may read more, and must not grow this
+/// without bound.
+const PARSED_CAPACITY: usize = 4;
+
 /// Parsed caches by path, so an unchanged multi-megabyte file is parsed once
 /// per process rather than on every settings load.
 static PARSED: Mutex<Vec<(PathBuf, CacheStamp, ModelsDevCatalog)>> = Mutex::new(Vec::new());
@@ -294,7 +315,12 @@ fn read_cached_catalog(path: &Path, warnings: &mut Vec<String>) -> Option<Models
     parsed.retain(|(cached, _, _)| cached != path);
     match parse_catalog_text(&text) {
         Ok(catalog) => {
-            parsed.push((path.to_path_buf(), stamp, catalog.clone()));
+            if stamp.is_settled() {
+                if parsed.len() >= PARSED_CAPACITY {
+                    parsed.remove(0);
+                }
+                parsed.push((path.to_path_buf(), stamp, catalog.clone()));
+            }
             Some(catalog)
         }
         Err(error) => {

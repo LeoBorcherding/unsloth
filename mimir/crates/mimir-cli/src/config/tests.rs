@@ -1285,8 +1285,19 @@ fn models_dev_local_load_parses_an_unchanged_cache_once() {
             .unwrap()
             .to_owned()
     };
+    // A file modified moments ago may be rewritten within the same mtime tick,
+    // so it is not remembered: a same-length rewrite with an identical stamp
+    // is still seen.
+    write("fresh");
+    let recent = fs::metadata(&cache_path).unwrap().modified().unwrap();
+    assert_eq!(load(), "fresh");
+    write("newer");
+    set_modified(recent);
+    assert_eq!(load(), "newer");
+
     write("first");
-    let modified = fs::metadata(&cache_path).unwrap().modified().unwrap();
+    let modified = std::time::SystemTime::now() - Duration::from_secs(3600);
+    set_modified(modified);
     assert_eq!(load(), "first");
 
     // Same length and restored mtime: the parsed catalog is reused, not re-read.
