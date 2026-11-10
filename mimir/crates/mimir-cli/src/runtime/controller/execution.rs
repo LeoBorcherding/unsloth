@@ -147,8 +147,8 @@ impl SessionController {
             retryable: false,
         });
         self.publish_update(super::SessionUpdate::State);
-        let result = match &self.runtime.studio_local {
-            Ok(Some(studio)) => {
+        let result = match self.runtime.studio() {
+            Some(studio) => {
                 studio
                     .acquire(&self.session_id, &request, model, &api_model)
                     .await
@@ -195,10 +195,7 @@ impl SessionController {
 
     pub(super) fn has_local_protection(&self) -> bool {
         self.runtime
-            .studio_local
-            .as_ref()
-            .ok()
-            .and_then(Option::as_ref)
+            .studio()
             .is_some_and(|studio| studio.protection(&self.session_id).is_some())
     }
 
@@ -209,13 +206,7 @@ impl SessionController {
         expected_request: Option<&str>,
     ) -> Result<(), String> {
         use mimir_plugin::session_control::{ExecutionPreparation, ExecutionPreparationPhase};
-        let Some(studio) = self
-            .runtime
-            .studio_local
-            .as_ref()
-            .ok()
-            .and_then(Option::as_ref)
-        else {
+        let Some(studio) = self.runtime.studio() else {
             return Ok(());
         };
         let Some(operation) = studio.protection(&self.session_id) else {

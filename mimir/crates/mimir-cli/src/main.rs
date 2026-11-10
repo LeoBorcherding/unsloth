@@ -48,6 +48,14 @@ fn main() {
     rustls::crypto::ring::default_provider()
         .install_default()
         .expect("rustls crypto provider should be installed exactly once");
+    let studio = match bootstrap.map(runtime::studio_local::Bootstrap::connect) {
+        None => None,
+        Some(Ok(studio)) => Some(studio),
+        Some(Err(error)) => {
+            eprintln!("Error: {error}");
+            std::process::exit(1);
+        }
+    };
     let workers = std::thread::available_parallelism()
         .map_or(1, std::num::NonZeroUsize::get)
         .min(MAX_WORKER_THREADS);
@@ -56,19 +64,19 @@ fn main() {
         .enable_all()
         .build()
         .expect("the async runtime should start");
-    if let Err(error) = runtime.block_on(run(bootstrap)) {
+    if let Err(error) = runtime.block_on(run(studio)) {
         eprintln!("Error: {error}");
         std::process::exit(1);
     }
 }
 
-async fn run(bootstrap: Option<runtime::studio_local::Bootstrap>) -> color_eyre::Result<()> {
+async fn run(studio: Option<runtime::studio_local::StudioLocal>) -> color_eyre::Result<()> {
     let command = headless::parse_env()?;
     let frontend = match &command {
         headless::Command::Tui { .. } => runtime::SessionFrontend::Tui,
         _ => runtime::SessionFrontend::Headless,
     };
-    let runtime = crate::runtime::RuntimeHost::from_env(frontend, bootstrap);
+    let runtime = crate::runtime::RuntimeHost::from_env(frontend, studio);
     observability::install_host_log(runtime.config_store().agent_dir());
     let result = match command {
         headless::Command::Tui {

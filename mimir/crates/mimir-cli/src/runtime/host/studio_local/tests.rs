@@ -226,7 +226,7 @@ impl CatalogServer {
             crate::config::ConfigStore::from_agent_dir(agent),
             crate::runtime::SessionFrontend::Headless,
         );
-        runtime.studio_local = Ok(Some(self.studio.clone()));
+        runtime.studio_local = Some(self.studio.clone());
         runtime
     }
 }

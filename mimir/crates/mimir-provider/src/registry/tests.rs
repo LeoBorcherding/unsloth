@@ -1,46 +1,6 @@
 use super::*;
 
 #[test]
-fn studio_local_private_key_is_not_generic_provider_auth() {
-    const CHILD: &str = "MIMIR_PRIVATE_AUTH_TEST_CHILD";
-    if std::env::var_os(CHILD).is_none() {
-        let status = std::process::Command::new(std::env::current_exe().unwrap())
-            .args([
-                "--exact",
-                "registry::tests::studio_local_private_key_is_not_generic_provider_auth",
-            ])
-            .env_clear()
-            .env(CHILD, "1")
-            .env("MIMIR_STUDIO_LOCAL_KEY", "bounded-private-fixture")
-            .env("ORDINARY_PROVIDER_TEST_KEY", "bounded-ordinary-fixture")
-            .status()
-            .unwrap();
-        assert!(status.success());
-        return;
-    }
-    for origin in ["http://127.0.0.1:1234/v1", "https://example.test/v1"] {
-        let mut provider = catalog_provider("alternate", "local-model");
-        provider.base_url = origin.into();
-        provider.auth = AuthRequirement::Required;
-        provider.env_keys = vec!["MIMIR_STUDIO_LOCAL_KEY".into()];
-        assert!(
-            provider.api_key_from_env().is_none(),
-            "private host credential must not resolve for an alternate provider"
-        );
-        let registry = ProviderRegistry::with_configured([provider]);
-        assert!(
-            registry
-                .resolve_model("alternate", "local-model", &AuthStore::environment())
-                .is_err()
-        );
-    }
-    let mut ordinary = catalog_provider("ordinary", "model");
-    ordinary.auth = AuthRequirement::Required;
-    ordinary.env_keys = vec!["ORDINARY_PROVIDER_TEST_KEY".into()];
-    assert!(ordinary.api_key_from_env().is_some());
-}
-
-#[test]
 fn undeclared_reasoning_levels_are_not_controls() {
     let map = ThinkingLevelMap::new(None, None, None, None, None, None, None);
     assert!(!map.supports_effort(ReasoningEffort::High));

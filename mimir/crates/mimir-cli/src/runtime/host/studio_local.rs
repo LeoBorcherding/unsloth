@@ -595,7 +595,7 @@ impl super::RuntimeHost {
             self.model_catalog().clone(),
             &credentials,
             None,
-            self.studio_local.as_ref().ok().and_then(Option::as_ref),
+            self.studio(),
         )
         .await
         .map_err(|_| {
@@ -619,16 +619,12 @@ impl super::RuntimeHost {
         &self,
         config: &mut crate::session::SessionConfig,
     ) -> Result<(), String> {
-        match &self.studio_local {
-            Ok(Some(studio)) => {
-                config
-                    .custom_providers
-                    .insert(PROVIDER.into(), studio.catalog().await?);
-            }
-            Ok(None) => {
-                config.custom_providers.remove(PROVIDER);
-            }
-            Err(error) => return Err(error.clone()),
+        if let Some(studio) = self.studio() {
+            config
+                .custom_providers
+                .insert(PROVIDER.into(), studio.catalog().await?);
+        } else {
+            config.custom_providers.remove(PROVIDER);
         }
         Ok(())
     }

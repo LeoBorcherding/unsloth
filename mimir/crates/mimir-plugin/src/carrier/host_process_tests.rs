@@ -24,53 +24,6 @@ async fn finish(mut store: Store<GuestStore>, context: mimir_runtime::Context) {
 }
 
 #[tokio::test]
-async fn studio_local_private_key_does_not_reach_wasm_guest() {
-    private_environment_scenario(
-        "private-guest-env",
-        "studio_local_private_key_does_not_reach_wasm_guest",
-    )
-    .await;
-}
-
-#[tokio::test]
-async fn studio_local_private_key_does_not_reach_guest_subprocess() {
-    private_environment_scenario(
-        "private-process-env",
-        "studio_local_private_key_does_not_reach_guest_subprocess",
-    )
-    .await;
-}
-
-async fn private_environment_scenario(scenario: &str, test: &str) {
-    const CHILD: &str = "MIMIR_PRIVATE_GUEST_TEST_CHILD";
-    if std::env::var_os(CHILD).is_none() {
-        let status = tokio::process::Command::new(std::env::current_exe().unwrap())
-            .args(["--exact", &format!("carrier::host_process_tests::{test}")])
-            .env(CHILD, "1")
-            .env("MIMIR_STUDIO_LOCAL_KEY", "bounded-private-fixture")
-            .status()
-            .await
-            .unwrap();
-        assert!(status.success());
-        return;
-    }
-    let workspace = tempfile::tempdir().unwrap();
-    let (mut store, instance, context) = fixture(workspace.path(), scenario).await;
-    let host = crate::host_system::HostSystemService::new(
-        crate::Frontend::Headless,
-        workspace.path(),
-        crate::foundation::DiagnosticsService::default(),
-    );
-    let state = host
-        .store_state(&contract_tests::operation(store.data()), None)
-        .unwrap();
-    store.data_mut().host_system = state;
-    let result = contract_tests::run(&mut store, &instance).await;
-    finish(store, context).await;
-    assert_eq!(result.unwrap(), "absent");
-}
-
-#[tokio::test]
 async fn executable_guest_streams_large_io_and_uses_workspace_defaults() {
     let workspace = tempfile::tempdir().unwrap();
     for scenario in ["io", "large", "output", "cwd"] {

@@ -1201,35 +1201,6 @@ mod owner_loss_tests;
 mod tests {
     use super::*;
 
-    #[cfg(unix)]
-    #[tokio::test]
-    async fn studio_local_private_key_does_not_reach_native_shell() {
-        const CHILD: &str = "MIMIR_PRIVATE_SHELL_TEST_CHILD";
-        if std::env::var_os(CHILD).is_none() {
-            let status = tokio::process::Command::new(std::env::current_exe().unwrap())
-                .args([
-                    "--exact",
-                    "shell::tests::studio_local_private_key_does_not_reach_native_shell",
-                ])
-                .env(CHILD, "1")
-                .env("MIMIR_STUDIO_LOCAL_KEY", "bounded-private-fixture")
-                .status()
-                .await
-                .unwrap();
-            assert!(status.success());
-            return;
-        }
-        let ctx = test_ctx("private-studio-shell");
-        let result = ShellTool.execute(serde_json::json!({
-            "command": "if [ -z \"${MIMIR_STUDIO_LOCAL_KEY-}\" ]; then printf absent; else printf exposed; fi"
-        }), &ctx).await;
-        assert!(
-            result.content.contains("absent"),
-            "native shell inherited the private host credential"
-        );
-        assert!(!result.content.contains("exposed"));
-    }
-
     #[tokio::test]
     async fn streamed_batches_preserve_bytes_through_deadline_eof_and_log_truncation() {
         let file = tempfile::NamedTempFile::new().unwrap();

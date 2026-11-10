@@ -25,13 +25,12 @@ impl std::fmt::Debug for RuntimePlugins {
 impl RuntimeHost {
     pub(crate) fn from_env(
         frontend: super::SessionFrontend,
-        bootstrap: Option<super::studio_local::Bootstrap>,
+        studio_local: Option<super::studio_local::StudioLocal>,
     ) -> Self {
-        let mut host = Self::new(ConfigStore::from_env(), frontend);
-        host.studio_local = bootstrap
-            .map(super::studio_local::Bootstrap::connect)
-            .transpose();
-        host
+        Self {
+            studio_local,
+            ..Self::new(ConfigStore::from_env(), frontend)
+        }
     }
 
     pub(crate) fn new(config_store: ConfigStore, frontend: super::SessionFrontend) -> Self {
@@ -48,7 +47,7 @@ impl RuntimeHost {
             frontend,
             sessions: Arc::new(crate::runtime::session_registry::LiveSessions::default()),
 
-            studio_local: Ok(None),
+            studio_local: None,
             model_catalog: mimir_provider::catalog::ModelProviderCatalog::new(),
             agent_profiles: mimir_agent::profiles::AgentProfileCatalog::new(),
             commands: crate::commands::HumanCommandRegistry::new(),

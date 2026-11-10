@@ -817,21 +817,14 @@ impl Drop for PromptLease {
     fn drop(&mut self) {
         self.token.cancel();
         if !self.settled {
-            let retained = self
-                .actor
-                .runtime
-                .studio_local
-                .as_ref()
-                .ok()
-                .and_then(Option::as_ref)
-                .and_then(|studio| {
-                    let operation = studio.protection(&self.actor.session_id)?;
-                    if operation.request_id != self.id {
-                        return None;
-                    }
-                    studio.close_inference_admission(&self.actor.session_id);
-                    Some(operation)
-                });
+            let retained = self.actor.runtime.studio().and_then(|studio| {
+                let operation = studio.protection(&self.actor.session_id)?;
+                if operation.request_id != self.id {
+                    return None;
+                }
+                studio.close_inference_admission(&self.actor.session_id);
+                Some(operation)
+            });
             let current = self.actor.configuration();
             let mut lifecycle = self
                 .actor

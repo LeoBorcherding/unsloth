@@ -176,7 +176,7 @@ impl Server {
         config.project_trusted = true;
         let store = crate::config::ConfigStore::from_agent_dir(&config.agent_dir);
         let mut runtime = RuntimeHost::new(store, SessionFrontend::Headless);
-        runtime.studio_local = Ok(Some(self.studio.clone()));
+        runtime.studio_local = Some(self.studio.clone());
         let (attachment, _) = runtime
             .open_controller(
                 SessionHostOpen {
@@ -205,7 +205,7 @@ async fn studio_local_frontend_create_resolves_only_host_owned_credentials() {
     let directory = tempfile::tempdir().unwrap();
     let store = crate::config::ConfigStore::from_agent_dir(directory.path().join("agent"));
     let mut runtime = RuntimeHost::new(store, SessionFrontend::Headless);
-    runtime.studio_local = Ok(Some(server.studio.clone()));
+    runtime.studio_local = Some(server.studio.clone());
     let session = runtime
         .create(
             directory.path().display().to_string(),

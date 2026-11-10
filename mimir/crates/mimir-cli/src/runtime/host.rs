@@ -73,7 +73,7 @@ pub(crate) struct RuntimeHost {
     pub(crate) sessions: Arc<super::session_registry::LiveSessions>,
     pub(crate) session_discovery: Arc<mimir_memory::SessionDiscovery>,
 
-    pub(crate) studio_local: Result<Option<studio_local::StudioLocal>, String>,
+    pub(crate) studio_local: Option<studio_local::StudioLocal>,
     model_catalog: mimir_provider::catalog::ModelProviderCatalog,
     agent_profiles: mimir_agent::profiles::AgentProfileCatalog,
 
@@ -264,6 +264,11 @@ pub(crate) struct SessionHost {
 }
 
 impl RuntimeHost {
+    /// Studio's local-model service, when Studio launched this process.
+    pub(crate) fn studio(&self) -> Option<&studio_local::StudioLocal> {
+        self.studio_local.as_ref()
+    }
+
     pub(crate) fn model_catalog(&self) -> &mimir_provider::catalog::ModelProviderCatalog {
         &self.model_catalog
     }
@@ -628,7 +633,7 @@ impl SessionHost {
             requested_connection
                 .as_ref()
                 .and_then(Connection::native_selection),
-            runtime.studio_local.as_ref().ok().and_then(Option::as_ref),
+            runtime.studio(),
         )
         .await?;
         if let Some(connection) = &requested_connection
