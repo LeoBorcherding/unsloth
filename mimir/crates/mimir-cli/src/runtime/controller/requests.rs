@@ -848,7 +848,7 @@ impl Drop for PromptLease {
                             mimir_plugin::session_control::ExecutionPreparationPhase::CleanupPending,
                         error_code: Some("local_model_cleanup_pending".into()),
                         message: Some(
-                            "Native request driver ended without confirmed cleanup; retry cleanup."
+                            "The request ended before the local model was released. Try again to release it."
                                 .into(),
                         ),
                         retryable: true,

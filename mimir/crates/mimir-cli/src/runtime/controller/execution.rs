@@ -42,7 +42,7 @@ impl SessionController {
                 .lock()
                 .expect("session lifecycle mutex poisoned");
             if lifecycle.protection_cleanup_pending || lifecycle.execution_preparation.is_some() {
-                return Err(ConfigurationError::InvalidState("Studio local preparation failed or cleanup is pending; explicitly retry configuration.".into()));
+                return Err(ConfigurationError::InvalidState("The local model is not ready or is still being released. Select it again to retry.".into()));
             }
         }
         if let Some(reason) = self.configuration().unavailable {
@@ -154,7 +154,7 @@ impl SessionController {
                     .await
             }
             _ => Err(crate::runtime::studio_local::StudioError::from(
-                "Studio local host setup is unavailable.",
+                "Studio local models are not available here.",
             )),
         };
         let mut lifecycle = self
@@ -213,7 +213,7 @@ impl SessionController {
             return Ok(());
         };
         if expected_request.is_some_and(|request| request != operation.request_id) {
-            return Err("Studio local cleanup for a prior request remains pending; explicitly retry configuration.".into());
+            return Err("The local model is still being released from an earlier request. Select it again to retry.".into());
         }
         studio.close_inference_admission(&self.session_id);
         let current = self.configuration();
@@ -244,9 +244,7 @@ impl SessionController {
                 configuration,
                 phase: ExecutionPreparationPhase::CleanupPending,
                 error_code: None,
-                message: Some(
-                    "Awaiting native request cleanup and Studio protection release.".into(),
-                ),
+                message: Some("Finishing the request and releasing the local model.".into()),
                 retryable: false,
             };
             lifecycle.protection_cleanup_pending = true;
@@ -257,7 +255,7 @@ impl SessionController {
         let result = async {
             let children = self.subagents();
             let _children = children.settle_protected_request().await.map_err(|_| {
-                "Native child cleanup did not settle; Studio protection remains owned.".to_string()
+                "Background agents did not stop in time, so the local model is still in use. Try again in a moment.".to_string()
             })?;
             let mut locked = self.host.lock().await;
             if let Some(host) = locked.as_mut() {

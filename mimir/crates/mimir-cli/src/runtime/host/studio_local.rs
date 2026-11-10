@@ -145,7 +145,9 @@ impl StudioLocal {
             || key.trim().is_empty()
             || uuid::Uuid::parse_str(&incarnation).is_err()
         {
-            return Err("Studio local requires a trusted loopback HTTP origin, workflow key and incarnation UUID.".into());
+            return Err(
+                "Studio local needs a loopback HTTP address, a key and a valid instance ID.".into(),
+            );
         }
         let client = reqwest::Client::builder()
             .no_proxy()
@@ -229,7 +231,10 @@ impl StudioLocal {
                     )
             })
         {
-            return Err("Studio local transport configuration cannot be overridden.".into());
+            return Err(
+                "Studio local model settings cannot be changed in Mimir's model configuration."
+                    .into(),
+            );
         }
         auth.insert_provider_key(PROVIDER, self.0.key.clone());
         Ok(())
@@ -258,7 +263,7 @@ impl StudioLocal {
             .json(&body)
             .send()
             .await
-            .map_err(|_| "Studio local operation outcome is unknown; retry cleanup.")?;
+            .map_err(|_| "Studio did not respond. Try again.")?;
         if !response.status().is_success() {
             return Err(failure(response).await);
         }
@@ -273,7 +278,7 @@ impl StudioLocal {
             .map_err(|error| error.message)?
             .json()
             .await
-            .map_err(|_| "Studio local inspection outcome is unknown.".into())
+            .map_err(|_| "Studio did not respond. Try again.".into())
     }
     fn exact(operation: &Protection, inspection: &Inspected) -> bool {
         inspection.model_id.as_deref() == Some(&operation.model_id)
@@ -302,7 +307,7 @@ impl StudioLocal {
                 .expect("Studio operations poisoned");
             if operations.contains_key(conversation) {
                 return Err(
-                    "Studio local cleanup is pending; retry cleanup before another request.".into(),
+                    "The local model is still being released. Try again in a moment.".into(),
                 );
             }
             operations.insert(conversation.into(), operation.clone());
@@ -408,7 +413,7 @@ impl StudioLocal {
         tokio::time::timeout(Duration::from_secs(5), settle)
             .await
             .map_err(|_| {
-                "Studio local inference cleanup did not settle; protection remains owned.".into()
+                "The model response did not stop in time, so the local model is still in use. Try again in a moment.".into()
             })
     }
     pub(crate) async fn release(&self, conversation: &str) -> Result<(), String> {
@@ -424,7 +429,7 @@ impl StudioLocal {
             Ok(_) => {}
             Err(_) => {
                 if self.inspect(&operation).await?.state != "released" {
-                    return Err("Studio local protection release failed; retry cleanup.".into());
+                    return Err("Studio could not release the local model. Try again.".into());
                 }
             }
         }
@@ -537,7 +542,7 @@ impl ProviderFactory for ProtectedNative {
     ) -> mimir_types::Result<CompletionStream> {
         let unavailable = || {
             mimir_types::MimirError::Provider(
-                "Studio local model has no active request protection.".into(),
+                "The local model is not loaded for this request. Try again.".into(),
             )
         };
         let operation = self
@@ -564,11 +569,13 @@ impl ProviderFactory for ProtectedNative {
         let stream = self.native.start(request, context).await?;
         let settlement = stream.settlement().ok_or_else(|| {
             mimir_types::MimirError::Provider(
-                "Studio native transport has no cleanup witness.".into(),
+                "This local model connection cannot report when it finishes.".into(),
             )
         })?;
         let cancel = stream.cancellation_token().ok_or_else(|| {
-            mimir_types::MimirError::Provider("Studio native transport is not cancellable.".into())
+            mimir_types::MimirError::Provider(
+                "This local model connection cannot be stopped.".into(),
+            )
         })?;
         let mut inferences = operation
             .inferences

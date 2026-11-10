@@ -1492,18 +1492,18 @@ impl SessionHost {
             && !agent.quiesce_for_host(timeout).await.cleanup_completed()
         {
             return Err(
-                "Native request cleanup did not settle; Studio protection remains owned.".into(),
+                "The request did not stop in time, so the local model is still in use. Try again in a moment.".into(),
             );
         }
         if !self.retry_retired_agent_generations(timeout).await {
             return Err(
-                "Retired native agent cleanup did not settle; Studio protection remains owned."
+                "An earlier request did not stop in time, so the local model is still in use. Try again in a moment."
                     .into(),
             );
         }
         if !self.tool_runtime.settle_request(timeout).await {
             return Err(
-                "Native tool cleanup did not settle; Studio protection remains owned.".into(),
+                "A tool did not stop in time, so the local model is still in use. Try again in a moment.".into(),
             );
         }
         Ok(())

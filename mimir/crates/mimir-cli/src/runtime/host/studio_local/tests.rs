@@ -83,7 +83,7 @@ async fn studio_local_unclean_transport_retains_exact_owner_and_independent_user
         .unwrap()
         .insert("conversation-two".into(), second.clone());
     let error = studio.release("conversation-one").await.unwrap_err();
-    assert!(error.contains("inference cleanup did not settle"));
+    assert!(error.contains("did not stop in time"));
     assert!(cancel.is_cancelled());
     assert_eq!(
         studio.protection("conversation-one").unwrap().operation_id,
@@ -121,7 +121,7 @@ async fn studio_local_retired_agent_failure_is_not_request_cleanup() {
     ]);
     assert!(!host.retire_agent_generation(old).await);
     let error = host.settle_local_request_producers().await.unwrap_err();
-    assert!(error.contains("Retired native agent cleanup did not settle"));
+    assert!(error.contains("An earlier request did not stop in time"));
     assert_eq!(host.retired_agent_generation_count(), 1);
     host.settle_local_request_producers().await.unwrap();
     assert_eq!(host.retired_agent_generation_count(), 0);

@@ -400,7 +400,7 @@ async fn studio_local_compression_release_failure_publishes_failed_terminal() {
             "failed release must fail the compression terminal"
         );
         let error = terminal.unwrap_err();
-        assert!(error.contains("protection release failed"));
+        assert!(error.contains("could not release the local model"));
         assert_eq!(
             completion.outcome().await.unwrap().unwrap_err().to_string(),
             error

@@ -229,7 +229,7 @@ impl Connection {
         }
         if self.provider_id() == crate::runtime::studio_local::PROVIDER {
             return Err(MimirError::Provider(
-                "Studio local model is unavailable in the native protected catalog.".into(),
+                "This Studio local model is not available. Refresh models and try again.".into(),
             ));
         }
         let ConnectionModel::Native { resolved } = &self.model else {
@@ -461,7 +461,7 @@ pub async fn prepare_session_catalog<SAuth: BuildHasher>(
         .is_some()
     {
         return Err(MimirError::Provider(
-            "Studio local is reserved for native host admission.".into(),
+            "Plugins cannot provide the Studio local provider.".into(),
         ));
     }
     let catalog = ModelProviderCatalog::scoped(runtime_catalog);
@@ -469,7 +469,9 @@ pub async fn prepare_session_catalog<SAuth: BuildHasher>(
     let mut auth = AuthStore::with_credentials(credentials);
     if let Some(provider) = registry.provider(crate::runtime::studio_local::PROVIDER) {
         studio
-            .ok_or_else(|| MimirError::Provider("Studio local host setup is unavailable.".into()))?
+            .ok_or_else(|| {
+                MimirError::Provider("Studio local models are not available here.".into())
+            })?
             .authenticate_native(provider, &mut auth)
             .map_err(MimirError::Provider)?;
     }
@@ -522,7 +524,7 @@ pub async fn prepare_session_catalog<SAuth: BuildHasher>(
         let factory = if provider_id == crate::runtime::studio_local::PROVIDER {
             studio
                 .ok_or_else(|| {
-                    MimirError::Provider("Studio local host admission is unavailable.".into())
+                    MimirError::Provider("Studio local models are not available here.".into())
                 })?
                 .guard(
                     native,
