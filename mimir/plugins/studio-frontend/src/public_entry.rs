@@ -36,11 +36,7 @@ impl ContentOwner {
 }
 
 fn closed() -> Error {
-    Error {
-        code: "closed",
-        message: "Entry content has closed.".into(),
-        overlap: None,
-    }
+    Error::new("closed", "Entry content has closed.")
 }
 
 struct Content {
@@ -287,7 +283,7 @@ mod tests {
                     assert_eq!(reply["offset"], actual[index].len());
                     assert!(
                         crate::protocol::encode(
-                            &json!({"id":9_007_199_254_740_991u64,"result":reply})
+                            &json!({"id":crate::protocol::MAX_REQUEST_ID,"result":reply})
                         )
                         .unwrap()
                         .len()

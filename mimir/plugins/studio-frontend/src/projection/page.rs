@@ -40,7 +40,7 @@ impl EntryPage {
     }
 
     fn envelope_bytes(&self, first: &str, last: &str, bytes: u64) -> usize {
-        serde_json::to_vec(&json!({"id":9_007_199_254_740_991u64,"result":{
+        serde_json::to_vec(&json!({"id":crate::protocol::MAX_REQUEST_ID,"result":{
             "cut":self.cut,"rows":[],"bytes":bytes,"older":self.older,"newer":self.newer,
             "first_id":first,"last_id":last,
         }}))
@@ -217,7 +217,7 @@ mod tests {
                 ["one", "two", "three"]
             );
             assert_eq!(result["bytes"], 51);
-            let frame = json!({"id":9_007_199_254_740_991u64,"result":result});
+            let frame = json!({"id":protocol::MAX_REQUEST_ID,"result":result});
             let actual = protocol::encode(&frame).unwrap().len() - 4;
             let mut empty = frame.clone();
             empty["result"]["rows"] = json!([]);
@@ -270,7 +270,7 @@ mod tests {
                     visited.push(row["entry_id"].as_str().unwrap().to_string());
                 }
                 assert!(
-                    protocol::encode(&json!({"id":9_007_199_254_740_991u64,"result":result}))
+                    protocol::encode(&json!({"id":protocol::MAX_REQUEST_ID,"result":result}))
                         .unwrap()
                         .len()
                         - 4
@@ -324,7 +324,7 @@ mod tests {
             json!([{"id":"huge","entry_id":"huge","request_id":null,"kind":"content_ref","content_ref":{"cut":selection.cut,"entry_id":"huge"}}])
         );
         assert!(
-            protocol::encode(&json!({"id":9_007_199_254_740_991u64,"result":result}))
+            protocol::encode(&json!({"id":protocol::MAX_REQUEST_ID,"result":result}))
                 .unwrap()
                 .len()
                 - 4
@@ -348,7 +348,7 @@ mod tests {
             assert_eq!(result["rows"][0]["kind"] == "content_ref", reference);
             assert_eq!(result["first_id"], "entry");
             assert!(
-                protocol::encode(&json!({"id":9_007_199_254_740_991u64,"result":result}))
+                protocol::encode(&json!({"id":protocol::MAX_REQUEST_ID,"result":result}))
                     .unwrap()
                     .len()
                     - 4

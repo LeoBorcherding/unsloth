@@ -4,6 +4,7 @@ use crate::{
     projection::MAX_TEXT,
     protocol::{DiagnosticKind, Error},
 };
+use mimir_plugin_sdk::public_rows::prefix;
 use mimir_plugin_sdk::raw::{
     agent_types as agent, human_commands as commands, session_control as api,
     session_observation as observed,
@@ -16,14 +17,6 @@ const MAX_RETRIES: usize = 8;
 pub const CONTEXT_MESSAGES: u32 = 32;
 pub const CONTEXT_BYTES: u32 = 64 * 1024;
 
-fn text(value: &str, max: usize) -> (&str, bool) {
-    let mut end = value.len().min(max);
-    while !value.is_char_boundary(end) {
-        end -= 1;
-    }
-    (&value[..end], end < value.len())
-}
-
 pub fn catalog(id: &str, descriptors: &[commands::Descriptor]) -> Result<Value, Error> {
     // Do not silently omit an effective command or alter its executable identity.
     if descriptors.len() > MAX_COMMANDS {
@@ -35,12 +28,12 @@ pub fn catalog(id: &str, descriptors: &[commands::Descriptor]) -> Result<Value, 
         if d.name.len() > 256 || d.aliases.len() > 16 || d.aliases.iter().any(|a| a.len() > 256) {
             return Err(Error::limit());
         }
-        let (description, truncated) = text(&d.description, 1024);
+        let (description, truncated) = prefix(&d.description, 1024);
         clipped |= truncated;
         let argument = match &d.argument {
             commands::Argument::None => None,
             commands::Argument::Optional(label) => {
-                let (label, truncated) = text(label, 256);
+                let (label, truncated) = prefix(label, 256);
                 clipped |= truncated;
                 Some(label)
             }
@@ -58,7 +51,7 @@ pub fn outcome(id: &str, result: &api::CommandResult) -> Value {
             json!({"conversation_id":id,"outcome":"submitted","request_id":request})
         }
         api::CommandResult::Display(value) => {
-            let (value, clipped) = text(value, MAX_TEXT);
+            let (value, clipped) = prefix(value, MAX_TEXT);
             json!({"conversation_id":id,"outcome":"display","text":value,"clipped":clipped})
         }
     }
@@ -73,11 +66,10 @@ pub struct Receipts {
 impl Receipts {
     pub fn reserve(&mut self, operation: &str) -> Result<(), Error> {
         if self.values.contains_key(operation) {
-            return Err(Error {
-                code: "conflict",
-                message: "Command operation ID was already used. Inspect its receipt; do not replay the command.".into(),
-                overlap: None,
-            });
+            return Err(Error::new(
+                "conflict",
+                "Command operation ID was already used. Inspect its receipt; do not replay the command.",
+            ));
         }
         if self.values.len() >= MAX_COMMANDS {
             return Err(Error::limit());
@@ -92,7 +84,10 @@ impl Receipts {
             .expect("receipt was reserved before native dispatch") = Some(result.clone());
     }
     pub fn read(&self, conversation: &str, operation: &str) -> Result<Value, Error> {
-        let receipt = self.values.get(operation).ok_or(Error { code: "not_found", message: "Command receipt is unavailable. Its outcome is unknown; do not retry automatically.".into(), overlap: None })?;
+        let receipt = self.values.get(operation).ok_or(Error::new(
+            "not_found",
+            "Command receipt is unavailable. Its outcome is unknown; do not retry automatically.",
+        ))?;
         Ok(match receipt {
             None => {
                 json!({"conversation_id":conversation,"operation_id":operation,"status":"pending"})

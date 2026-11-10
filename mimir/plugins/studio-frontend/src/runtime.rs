@@ -252,11 +252,7 @@ fn native_error(error: api::SessionError) -> Error {
             "Mimir could not complete the operation. Check the host runtime diagnostics.",
         ),
     };
-    Error {
-        code,
-        message: message.into(),
-        overlap: None,
-    }
+    Error::new(code, message)
 }
 
 fn mcp_error(error: api::McpError) -> Error {
@@ -270,20 +266,15 @@ fn mcp_error(error: api::McpError) -> Error {
         api::McpError::Busy(message) => ("busy", message),
         api::McpError::Failed(message) => ("failed", message),
     };
-    Error {
-        code,
-        message,
-        overlap: None,
-    }
+    Error::new(code, message)
 }
 
 fn prompt_error(error: api::SessionError) -> Error {
     match error {
-        api::SessionError::Busy(_) => Error {
-            code: "busy",
-            message: "Conversation cannot accept another prompt while native work is active. Wait for it to finish or stop its exact request, then retry.".into(),
-            overlap: None,
-        },
+        api::SessionError::Busy(_) => Error::new(
+            "busy",
+            "Conversation cannot accept another prompt while native work is active. Wait for it to finish or stop its exact request, then retry.",
+        ),
         error => native_error(error),
     }
 }
@@ -341,33 +332,40 @@ struct Runtime {
     next_edit: u64,
 }
 
+fn response(id: protocol::RequestId, result: Result<Value, Error>) -> Vec<u8> {
+    let response = match result {
+        Ok(value) => json!({"id":id,"result":value}),
+        Err(error) => json!({"id":id,"error":error}),
+    };
+    protocol::encode(&response).unwrap_or_else(|error| {
+        protocol::encode(&json!({"id":id,"error":error})).expect("bounded error frame")
+    })
+}
+
 fn cleanup_error() -> Error {
-    Error {
-        code: "failed",
-        message: "Idle cleanup failed. Resources may still be owned; inspect native diagnostics before retrying.".into(),
-        overlap: None,
-    }
+    Error::new(
+        "failed",
+        "Idle cleanup failed. Resources may still be owned; inspect native diagnostics before retrying.",
+    )
 }
 
 impl Runtime {
     fn check_admission(&self) -> Result<(), Error> {
         if self.maintenance_admitted {
-            return Err(Error {
-                code: "closed",
-                message: "Runtime admission is closed for maintenance. Await process cleanup before reopening.".into(),
-                overlap: None,
-            });
+            return Err(Error::new(
+                "closed",
+                "Runtime admission is closed for maintenance. Await process cleanup before reopening.",
+            ));
         }
         Ok(())
     }
     fn owner(&self, id: &str) -> Result<&Owner, Error> {
         self.check_admission()?;
         if self.closing.contains(id) {
-            return Err(Error {
-                code: "closed",
-                message: "Conversation is closing; await native cleanup.".into(),
-                overlap: None,
-            });
+            return Err(Error::new(
+                "closed",
+                "Conversation is closing; await native cleanup.",
+            ));
         }
         self.sessions.get(id).ok_or_else(Error::not_found)
     }
@@ -378,16 +376,28 @@ impl Runtime {
         }
         Ok(&owner.session)
     }
+    /// Whether `session` is still the current attachment of `conversation`.
+    fn is_current(&self, conversation: &str, session: &Rc<api::Session>) -> bool {
+        self.sessions
+            .get(conversation)
+            .is_some_and(|owner| Rc::ptr_eq(&owner.session, session))
+    }
+    /// Drops the per-conversation state that outlives no attachment.
+    fn forget(&mut self, conversation: &str) {
+        self.edits
+            .retain(|_, edit| edit.conversation != conversation);
+        self.diagnostics.remove(conversation);
+        self.receipts.remove(conversation);
+    }
     fn interrupt(&mut self, id: &str) {
         if let Some(owner) = self.sessions.get_mut(id) {
             owner.retention.interrupt();
         }
     }
-    async fn maintain(&mut self, context: &CallContext) -> Vec<Value> {
+    async fn maintain(&mut self, context: &CallContext) {
         if self.maintenance_admitted {
-            return Vec::new();
+            return;
         }
-        let mut retired = Vec::new();
         let mut released = Vec::new();
         for (id, owner) in &mut self.sessions {
             // Retained work clones the exact attachment before its native future
@@ -420,26 +430,17 @@ impl Runtime {
             // The plugin loop serializes view commands with maintenance, retaining
             // the owner until awaited native confirmation (including failures).
             match owner.session.close_if_quiescent(context, epoch).await {
-                Ok(result) if result.released => {
-                    retired.push(json!({"conversation_id":id,"released":true,"lease_released":result.lease_released}));
-                    released.push(id.clone());
-                }
+                Ok(result) if result.released => released.push(id.clone()),
                 Ok(_) => owner.retention.interrupt(),
-                Err(_) => {
-                    owner.failed_epoch = Some(epoch);
-                    retired.push(json!({"conversation_id":id,"released":false,"lease_released":false,"error":cleanup_error()}));
-                }
+                Err(_) => owner.failed_epoch = Some(epoch),
             }
         }
         for id in released {
             if let Some(owner) = self.sessions.remove(&id) {
                 self.public_entries.close(&owner.content);
             }
-            self.edits.retain(|_, edit| edit.conversation != id);
-            self.diagnostics.remove(&id);
-            self.receipts.remove(&id);
+            self.forget(&id);
         }
-        retired
     }
     fn open<'a>(
         &mut self,
@@ -454,11 +455,10 @@ impl Runtime {
         let opening = match &command {
             Command::Open(conversation) => {
                 if self.opening.contains(conversation) || self.closing.contains(conversation) {
-                    return Err(Error {
-                        code: "busy",
-                        message: "Conversation is opening or closing. Await its completion.".into(),
-                        overlap: None,
-                    });
+                    return Err(Error::new(
+                        "busy",
+                        "Conversation is opening or closing. Await its completion.",
+                    ));
                 }
                 Some(conversation.clone())
             }
@@ -636,9 +636,9 @@ impl Runtime {
                     let mut reader = futures::stream::unfold(reader, |mut reader| async move {
                         reader.next().await.map(|event| (event, reader))
                     }).boxed_local();
-                    let start = reader.next().await.ok_or(Error { code: "closed", message: "Native view ended before its initial capture.".into(), overlap: None })?;
+                    let start = reader.next().await.ok_or(Error::new("closed", "Native view ended before its initial capture."))?;
                     if !matches!(start.item, api::ViewItem::Start(_)) {
-                        return Err(Error { code: "failed", message: "Native view did not return its initial capture.".into(), overlap: None });
+                        return Err(Error::new("failed", "Native view did not return its initial capture."));
                     }
                     Ok((reader, start))
                 }.await;
@@ -752,13 +752,10 @@ impl Runtime {
                 descriptors
                     .into_iter()
                     .find(|d| d.name == name || d.aliases.contains(&name))
-                    .ok_or(Error {
-                        code: "unsupported_command",
-                        message:
-                            "Unknown or terminal-only command. Choose an effective native command."
-                                .into(),
-                        overlap: None,
-                    })
+                    .ok_or(Error::new(
+                        "unsupported_command",
+                        "Unknown or terminal-only command. Choose an effective native command.",
+                    ))
             });
         Ok(async move {
             let compression = descriptor.as_ref().is_ok_and(|d| d.name == "compress");
@@ -826,11 +823,10 @@ impl Runtime {
         conversation: String,
     ) -> Result<LocalBoxFuture<'a, Completion>, Error> {
         if self.opening.contains(&conversation) {
-            return Err(Error {
-                code: "busy",
-                message: "Conversation is opening. Await its completion before closing.".into(),
-                overlap: None,
-            });
+            return Err(Error::new(
+                "busy",
+                "Conversation is opening. Await its completion before closing.",
+            ));
         }
         // Explicit close remains a cleanup retry even after failed retirement.
         let session = self.owner(&conversation)?.session.clone();
@@ -865,17 +861,12 @@ impl Runtime {
                 }
                 let result = result.map(|(session, state)| {
                     let conversation = state.info.id.clone();
-                    let replacing = self
-                        .sessions
-                        .get(&conversation)
-                        .is_some_and(|owner| !Rc::ptr_eq(&owner.session, &session));
+                    let replacing = self.sessions.contains_key(&conversation)
+                        && !self.is_current(&conversation, &session);
                     if replacing {
                         self.public_entries
                             .close(&self.sessions[&conversation].content);
-                        self.edits
-                            .retain(|_, edit| edit.conversation != conversation);
-                        self.diagnostics.remove(&conversation);
-                        self.receipts.remove(&conversation);
+                        self.forget(&conversation);
                     }
                     let content = self
                         .sessions
@@ -909,10 +900,7 @@ impl Runtime {
                 result,
             } => {
                 let result = result.and_then(|state| {
-                    if !self
-                        .sessions
-                        .get(&conversation)
-                        .is_some_and(|owner| Rc::ptr_eq(&owner.session, &session))
+                    if !self.is_current(&conversation, &session)
                         || self.closing.contains(&conversation)
                     {
                         return Err(native_error(api::SessionError::Closed));
@@ -931,10 +919,7 @@ impl Runtime {
             } => {
                 self.pending_views.remove(&subscription);
                 let result = result.and_then(|(reader, start)| {
-                    if !self
-                        .sessions
-                        .get(&conversation)
-                        .is_some_and(|owner| Rc::ptr_eq(&owner.session, &session))
+                    if !self.is_current(&conversation, &session)
                         || self.closing.contains(&conversation)
                     {
                         return Err(native_error(api::SessionError::Closed));
@@ -972,10 +957,7 @@ impl Runtime {
                 result,
             } => {
                 if let Some((conversation, session)) = attachment
-                    && self
-                        .sessions
-                        .get(&conversation)
-                        .is_some_and(|owner| Rc::ptr_eq(&owner.session, &session))
+                    && self.is_current(&conversation, &session)
                 {
                     self.interrupt(&conversation);
                 }
@@ -987,11 +969,7 @@ impl Runtime {
                 session,
                 result,
             } => {
-                if self
-                    .sessions
-                    .get(&conversation)
-                    .is_some_and(|owner| Rc::ptr_eq(&owner.session, &session))
-                {
+                if self.is_current(&conversation, &session) {
                     self.interrupt(&conversation);
                 }
                 (id, result.map(|operation| json!(operation)))
@@ -1006,10 +984,7 @@ impl Runtime {
             } => {
                 // The saved ID can be reopened before an older invocation settles.
                 // Only its exact attachment may update receipts or diagnostics.
-                let current = self
-                    .sessions
-                    .get(&conversation)
-                    .is_some_and(|owner| Rc::ptr_eq(&owner.session, &session));
+                let current = self.is_current(&conversation, &session);
                 let result = result.map(|native| {
                     if compression
                         && let api::CommandResult::Submitted(request) = &native
@@ -1039,18 +1014,11 @@ impl Runtime {
                 session,
                 result,
             } => {
-                if self
-                    .sessions
-                    .get(&conversation)
-                    .is_some_and(|owner| Rc::ptr_eq(&owner.session, &session))
-                {
+                if self.is_current(&conversation, &session) {
                     self.closing.remove(&conversation);
                     if result.is_ok() {
                         self.sessions.remove(&conversation);
-                        self.edits
-                            .retain(|_, edit| edit.conversation != conversation);
-                        self.diagnostics.remove(&conversation);
-                        self.receipts.remove(&conversation);
+                        self.forget(&conversation);
                     } else {
                         self.sessions.get_mut(&conversation).unwrap().content =
                             Rc::new(ContentOwner::new(conversation.clone()));
@@ -1060,22 +1028,6 @@ impl Runtime {
                 (id, result.map(|()| json!({"closed":true})))
             }
         }
-    }
-    fn response(&mut self, id: protocol::RequestId, result: Result<Value, Error>) -> Vec<u8> {
-        let response = match result {
-            Ok(value) => json!({"id":id,"result":value}),
-            Err(error) => json!({"id":id,"error":error}),
-        };
-        protocol::encode(&response).unwrap_or_else(|error| {
-            if let Some(subscription) = response
-                .get("result")
-                .and_then(|value| value.get("subscription"))
-                .and_then(Value::as_str)
-            {
-                self.views.remove(subscription);
-            }
-            protocol::encode(&json!({"id":id,"error":error})).expect("bounded error frame")
-        })
     }
     async fn next_frame(&mut self) -> Option<Vec<u8>> {
         while let Some((_, frames)) = self.frames.front_mut() {
@@ -1194,20 +1146,18 @@ impl Runtime {
                 let ids = match api::drain(context, idle_only).await {
                     Ok(ids) => ids,
                     Err(api::SessionError::Busy(_)) => {
-                        return Err(Error {
-                            code: "busy",
-                            message: "Whole-runtime restart refused: a hosted conversation has active, queued, question, child, tool, MCP, opening or cleanup work. Stop it explicitly and await cleanup first.".into(),
-                            overlap: None,
-                        });
+                        return Err(Error::new(
+                            "busy",
+                            "Whole-runtime restart refused: a hosted conversation has active, queued, question, child, tool, MCP, opening or cleanup work. Stop it explicitly and await cleanup first.",
+                        ));
                     }
                     Err(api::SessionError::Failed(_)) => {
                         self.maintenance_admitted = true;
                         self.cleanup_failed = true;
-                        return Err(Error {
-                            code: "cleanup_failed",
-                            message: "Native conversation cleanup is incomplete. Runtime admission is closed; do not replace this process or report clean shutdown.".into(),
-                            overlap: None,
-                        });
+                        return Err(Error::new(
+                            "cleanup_failed",
+                            "Native conversation cleanup is incomplete. Runtime admission is closed; do not replace this process or report clean shutdown.",
+                        ));
                     }
                     Err(error) => return Err(native_error(error)),
                 };
@@ -1302,11 +1252,10 @@ impl Runtime {
                 answers,
             } => {
                 let stale = || {
-                    Error {
-                    code: "stale_answer",
-                    message: "This question is no longer answerable from this view. Reconnect and check the current question and accepted history before answering.".into(),
-                    overlap: None,
-                }
+                    Error::new(
+                        "stale_answer",
+                        "This question is no longer answerable from this view. Reconnect and check the current question and accepted history before answering.",
+                    )
                 };
                 let view = self.views.get(&subscription).ok_or_else(stale)?;
                 if view.conversation != conversation_id
@@ -1433,7 +1382,7 @@ impl Runtime {
                 let id = format!("edit-{}", self.next_edit);
                 let result = draft(&id, metadata, json);
                 // Do not retain a resource if the browser cannot receive its ID.
-                protocol::encode(&json!({"id":9_007_199_254_740_991u64,"result":&result}))
+                protocol::encode(&json!({"id":protocol::MAX_REQUEST_ID,"result":&result}))
                     .map_err(|_| Error::limit())?;
                 self.edits.insert(
                     id,
@@ -1594,7 +1543,7 @@ impl Frontend for StudioFrontend {
                 // Dropping Next never drops the futures owned by FuturesUnordered.
                 if let Some(Some(completed)) = pending.next().now_or_never() {
                     let (id, result) = runtime.completed(completed);
-                    if !output.write_all(runtime.response(id, result)).await.is_empty() { return Err("frontend output closed".into()); }
+                    if !output.write_all(response(id, result)).await.is_empty() { return Err("frontend output closed".into()); }
                     continue;
                 }
                 if let Some(body) = decoder.take()? {
@@ -1645,15 +1594,14 @@ impl Frontend for StudioFrontend {
                         Ok((id, command)) => (id, runtime.command(context, command).await),
                         Err((id, error)) => (id, Err(error)),
                     };
-                    if !output.write_all(runtime.response(id, result)).await.is_empty() { return Err("frontend output closed".into()); }
-                    runtime.maintain(context).await;
+                    if !output.write_all(response(id, result)).await.is_empty() { return Err("frontend output closed".into()); }
                     continue;
                 }
                 if eof { decoder.finish()?; return Ok(()); }
                 futures::select_biased! {
                     completed = next_pending(&mut pending).fuse() => {
                         let (id, result) = runtime.completed(completed);
-                        if !output.write_all(runtime.response(id, result)).await.is_empty() { return Err("frontend output closed".into()); }
+                        if !output.write_all(response(id, result)).await.is_empty() { return Err("frontend output closed".into()); }
                     },
                     chunk = chunks.next().fuse() => {
                         let chunk = chunk.expect("retained stdin stream always yields a read result");

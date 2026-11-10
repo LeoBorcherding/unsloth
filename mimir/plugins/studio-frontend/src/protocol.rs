@@ -8,6 +8,8 @@ pub const MAX_ID: usize = 128;
 pub const MAX_PATH: usize = 16 * 1024;
 pub const MAX_SESSIONS: usize = 32;
 pub const MAX_VIEWS: usize = 64;
+/// The largest request ID (2^53 - 1); used to size worst-case response envelopes.
+pub const MAX_REQUEST_ID: u64 = 9_007_199_254_740_991;
 pub type RequestId = u64;
 
 #[derive(Deserialize)]
@@ -32,26 +34,21 @@ pub struct Error {
 }
 
 impl Error {
-    pub fn invalid() -> Self {
+    pub fn new(code: &'static str, message: impl Into<String>) -> Self {
         Self {
-            code: "invalid",
-            message: "Invalid request.".into(),
+            code,
+            message: message.into(),
             overlap: None,
         }
+    }
+    pub fn invalid() -> Self {
+        Self::new("invalid", "Invalid request.")
     }
     pub fn limit() -> Self {
-        Self {
-            code: "limit",
-            message: "Frontend resource or response limit exceeded.".into(),
-            overlap: None,
-        }
+        Self::new("limit", "Frontend resource or response limit exceeded.")
     }
     pub fn not_found() -> Self {
-        Self {
-            code: "not_found",
-            message: "Conversation or view is not open.".into(),
-            overlap: None,
-        }
+        Self::new("not_found", "Conversation or view is not open.")
     }
 }
 
@@ -490,7 +487,7 @@ impl Request {
     pub fn command(self) -> Result<(RequestId, Command), (RequestId, Error)> {
         let id = self.id;
         let parsed = (|| {
-            if self.id > 9_007_199_254_740_991 {
+            if self.id > MAX_REQUEST_ID {
                 return Err(Error::invalid());
             }
             let command = match self.method.as_str() {
@@ -695,7 +692,7 @@ impl Request {
                     }
                     if params
                         .duration_seconds
-                        .is_some_and(|seconds| !(1800..=9_007_199_254_740_991).contains(&seconds))
+                        .is_some_and(|seconds| !(1800..=MAX_REQUEST_ID).contains(&seconds))
                     {
                         return Err(Error::invalid());
                     }
@@ -765,11 +762,10 @@ impl Request {
                         return Err(Error::invalid());
                     }
                     if params.text.trim_start().starts_with('/') {
-                        return Err(Error {
-                            code: "command_required",
-                            message: "Slash commands must use native command dispatch, not model prompts.".into(),
-                            overlap: None,
-                        });
+                        return Err(Error::new(
+                            "command_required",
+                            "Slash commands must use native command dispatch, not model prompts.",
+                        ));
                     }
                     Command::Prompt {
                         conversation_id: params.conversation_id,
@@ -1044,7 +1040,7 @@ pub fn saved_result(
     };
     let mut result = json!({"draft":draft,"configured_state":configured_state,"inventory":inventory,"inventory_error":inventory_error});
     // Use the largest permitted request ID so every actual response envelope fits.
-    if encode(&json!({"id":9_007_199_254_740_991u64,"result":&result})).is_err() {
+    if encode(&json!({"id":MAX_REQUEST_ID,"result":&result})).is_err() {
         result["inventory"] = Value::Null;
         result["inventory_error"] = json!(
             "Configuration saved, but MCP inventory exceeds the response limit. Refresh after reducing oversized configuration metadata."
@@ -1084,7 +1080,7 @@ mod tests {
                 .unwrap()
                 .contains(&"x".repeat(100))
         );
-        let frame = encode(&json!({"id":9_007_199_254_740_991u64,"result":oversized})).unwrap();
+        let frame = encode(&json!({"id":MAX_REQUEST_ID,"result":oversized})).unwrap();
         assert!(frame.len() <= MAX_FRAME + 4);
     }
     #[test]
@@ -1158,7 +1154,7 @@ mod tests {
             json!({"id":1,"method":"configure","params":{"conversation_id":"c","configuration":{"model":"x".repeat(1025)}}}),
             json!({"id":1,"method":"configure","params":{"conversation_id":"c","configuration":{"mode":"fast"}}}),
             json!({"id":1,"method":"prompt","params":{"conversation_id":"c","submission_key":"k","text":"x","configuration":{"model":"snapshot"}}}),
-            json!({"id":9_007_199_254_740_992u64,"method":"ping","params":{}}),
+            json!({"id":MAX_REQUEST_ID + 1,"method":"ping","params":{}}),
             json!({"id":1,"method":"state","params":{"conversation_id":"x".repeat(129)}}),
             json!({"id":1,"method":"catalog","params":{"cwd":"/p\0"}}),
             json!({"id":1,"method":"ping","params":null}),
@@ -1338,7 +1334,7 @@ mod tests {
             json!({"conversation_id":"c","revision":"r","action":"pause","objective":"hidden"}),
             json!({"conversation_id":"c","revision":"r","action":"clear","duration_seconds":1800}),
             json!({"conversation_id":"c","revision":"r","action":"resume","duration_seconds":1799}),
-            json!({"conversation_id":"c","revision":"r","action":"resume","duration_seconds":9_007_199_254_740_992_u64}),
+            json!({"conversation_id":"c","revision":"r","action":"resume","duration_seconds":MAX_REQUEST_ID + 1}),
             json!({"conversation_id":"c","revision":"r","action":"complete"}),
             json!({"conversation_id":"c","revision":"r","action":"pause","force":true}),
         ] {
@@ -1614,7 +1610,7 @@ mod tests {
         for (key, value) in [
             ("offset", json!(-1)),
             ("offset", json!(1.5)),
-            ("offset", json!(9_007_199_254_740_992u64)),
+            ("offset", json!(MAX_REQUEST_ID + 1)),
             ("max_bytes", json!(1023)),
             ("max_bytes", json!(262145)),
             ("entry_id", json!("")),

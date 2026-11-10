@@ -1,8 +1,7 @@
-use crate::protocol::{self, Error};
+use crate::protocol::{self, Error, MAX_REQUEST_ID};
 use serde_json::{Value, json};
 
 pub const FRAGMENT_BYTES: usize = 64 * 1024;
-const MAX_REQUEST_ID: u64 = 9_007_199_254_740_991;
 const REPLY_OVERHEAD: usize = b"{\"id\":9007199254740991,\"result\":}".len();
 
 fn string_prefix(text: &str, budget: usize) -> usize {

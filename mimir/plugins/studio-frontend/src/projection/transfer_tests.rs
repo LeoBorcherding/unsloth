@@ -54,9 +54,11 @@ fn a_large_public_tool_event_can_be_transferred_without_frame_failure() {
         assert_eq!(decoded["event"]["type"], "fragment");
         assert_eq!(decoded["event"]["part"], part);
         assert!(
-            crate::protocol::encode(&json!({"id":9_007_199_254_740_991u64,"result":decoded}))
-                .unwrap()
-                .len()
+            crate::protocol::encode(
+                &json!({"id":crate::protocol::MAX_REQUEST_ID,"result":decoded})
+            )
+            .unwrap()
+            .len()
                 - 4
                 <= 65536
         );
@@ -152,7 +154,7 @@ fn compact_start_and_reset_install_complete_activity_then_seed_later_offsets() {
             if part == 0 {
                 assert!(
                     crate::protocol::encode(
-                        &json!({"id":9_007_199_254_740_991u64,"result":envelope})
+                        &json!({"id":crate::protocol::MAX_REQUEST_ID,"result":envelope})
                     )
                     .unwrap()
                     .len()

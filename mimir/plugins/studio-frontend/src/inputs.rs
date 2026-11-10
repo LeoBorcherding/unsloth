@@ -55,35 +55,31 @@ pub struct Image {
 }
 
 fn skill_error() -> Error {
-    Error {
-        code: "invalid_skill",
-        message: "Skill mentions must retain canonical identity and nonoverlapping UTF-8 byte ranges matching the visible @name.".into(),
-        overlap: None,
-    }
+    Error::new(
+        "invalid_skill",
+        "Skill mentions must retain canonical identity and nonoverlapping UTF-8 byte ranges matching the visible @name.",
+    )
 }
 
 fn subagent_error() -> Error {
-    Error {
-        code: "invalid_subagent",
-        message: "Subagent mentions must use native names and nonoverlapping UTF-8 byte ranges matching the visible @name.".into(),
-        overlap: None,
-    }
+    Error::new(
+        "invalid_subagent",
+        "Subagent mentions must use native names and nonoverlapping UTF-8 byte ranges matching the visible @name.",
+    )
 }
 
 fn image_error() -> Error {
-    Error {
-        code: "invalid_image",
-        message: "Images must be valid base64 PNG, JPEG, GIF or WebP matching their MIME type, at most 4096 pixels per dimension.".into(),
-        overlap: None,
-    }
+    Error::new(
+        "invalid_image",
+        "Images must be valid base64 PNG, JPEG, GIF or WebP matching their MIME type, at most 4096 pixels per dimension.",
+    )
 }
 
 fn image_limit() -> Error {
-    Error {
-        code: "image_limit",
-        message: "Attach at most four images, at most 10 MiB each and 20 MiB total decoded image data. The entire request must also fit the 32 MiB frame limit.".into(),
-        overlap: None,
-    }
+    Error::new(
+        "image_limit",
+        "Attach at most four images, at most 10 MiB each and 20 MiB total decoded image data. The entire request must also fit the 32 MiB frame limit.",
+    )
 }
 
 /// Safe discovery projection. Keep native canonical names, including qualifiers.
@@ -107,11 +103,10 @@ pub fn native_input(
         .saturating_add(file_mentions.len())
         > MAX_MENTIONS
     {
-        return Err(Error {
-            code: "mention_limit",
-            message: "Select at most 64 skill and subagent mentions in total.".into(),
-            overlap: None,
-        });
+        return Err(Error::new(
+            "mention_limit",
+            "Select at most 64 skill, subagent and file mentions in total.",
+        ));
     }
     let mut ranges = Vec::with_capacity(mentions.len());
     let mut skills = Vec::with_capacity(mentions.len());
