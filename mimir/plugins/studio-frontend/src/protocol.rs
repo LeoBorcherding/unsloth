@@ -164,10 +164,6 @@ pub enum Command {
         conversation_id: String,
         edit_id: String,
     },
-    #[cfg(feature = "retirement-fixtures")]
-    RetentionFixture {
-        advance_ns: u64,
-    },
     Prompt {
         conversation_id: String,
         submission_key: String,
@@ -311,12 +307,6 @@ struct NativeCommand {
 struct CommandReceipt {
     conversation_id: String,
     operation_id: String,
-}
-#[cfg(feature = "retirement-fixtures")]
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct RetentionFixture {
-    advance_ns: u64,
 }
 
 #[derive(Deserialize)]
@@ -518,16 +508,6 @@ impl Request {
                         Command::PrepareRestart
                     } else {
                         Command::Shutdown
-                    }
-                }
-                #[cfg(feature = "retirement-fixtures")]
-                "retention_fixture" => {
-                    let params: RetentionFixture = decode(self.params)?;
-                    if params.advance_ns > 9_007_199_254_740_991 {
-                        return Err(Error::invalid());
-                    }
-                    Command::RetentionFixture {
-                        advance_ns: params.advance_ns,
                     }
                 }
                 "catalog" => {
@@ -1122,22 +1102,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn retirement_clock_is_compile_gated_not_a_production_control() {
-        let request: Request = serde_json::from_value(
-            json!({"id":1,"method":"retention_fixture","params":{"advance_ns":1800000000000u64}}),
-        )
-        .unwrap();
-        #[cfg(not(feature = "retirement-fixtures"))]
-        assert_eq!(request.command().unwrap_err().1.code, "invalid");
-        #[cfg(feature = "retirement-fixtures")]
-        assert!(matches!(
-            request.command().unwrap().1,
-            Command::RetentionFixture {
-                advance_ns: 1800000000000
-            }
-        ));
-    }
     #[test]
     fn partial_and_multiple_frames_round_trip() {
         let first = encode(&json!({"id":1,"method":"ping","params":{}})).unwrap();
@@ -1804,8 +1768,6 @@ mod tests {
             | Command::Receipt { .. }
             | Command::Diagnostics { .. }
             | Command::ChildDetail { .. } => panic!("unexpected method"),
-            #[cfg(feature = "retirement-fixtures")]
-            Command::RetentionFixture { .. } => panic!("fixture is not a public command"),
         }
     }
 

@@ -10,10 +10,6 @@ publish = false
 [lib]
 crate-type = ["cdylib", "rlib"]
 
-[features]
-# Acceptance-only controlled clock. Never enabled by the production builder default.
-retirement-fixtures = []
-
 [dependencies]
 mimir-plugin-sdk = { version = "=0.15.0", path = "../../crates/mimir-plugin-sdk" }
 futures = "0.3"

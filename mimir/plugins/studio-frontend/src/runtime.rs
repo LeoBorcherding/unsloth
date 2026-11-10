@@ -318,6 +318,7 @@ struct Owner {
     content: Rc<ContentOwner>,
     session: Rc<api::Session>,
     retention: Retention,
+    /// The idle epoch whose retirement failed; the owner is then retry-only.
     failed_epoch: Option<u64>,
 }
 #[derive(Default)]
@@ -338,8 +339,6 @@ struct Runtime {
     cleanup_failed: bool,
     edits: HashMap<String, Edit>,
     next_edit: u64,
-    #[cfg(feature = "retirement-fixtures")]
-    fixture_now: u64,
 }
 
 fn cleanup_error() -> Error {
@@ -374,7 +373,7 @@ impl Runtime {
     }
     fn session(&self, id: &str) -> Result<&Rc<api::Session>, Error> {
         let owner = self.owner(id)?;
-        if owner.retention.cleanup_failed {
+        if owner.failed_epoch.is_some() {
             return Err(cleanup_error());
         }
         Ok(&owner.session)
@@ -388,20 +387,15 @@ impl Runtime {
         if self.maintenance_admitted {
             return Vec::new();
         }
-        #[cfg(feature = "retirement-fixtures")]
-        let clock = || self.fixture_now;
-        #[cfg(not(feature = "retirement-fixtures"))]
-        let clock = wasip3::clocks::monotonic_clock::now;
         let mut retired = Vec::new();
         let mut released = Vec::new();
         for (id, owner) in &mut self.sessions {
-            let viewed = self.views.values().any(|view| view.conversation == *id);
             // Retained work clones the exact attachment before its native future
             // is polled, and holds it through completion reconciliation. Never
             // retire that attachment or race an explicit owning close.
-            if viewed
+            if self.views.values().any(|view| view.conversation == *id)
                 || Rc::strong_count(&owner.session) > 1
-                || owner.retention.cleanup_failed
+                || owner.failed_epoch.is_some()
                 || self.closing.contains(id)
             {
                 owner.retention.interrupt();
@@ -415,8 +409,11 @@ impl Runtime {
                     continue;
                 }
             };
+            // Sample per owner after its native observation, never reusing the
+            // start of a pass across another owner's awaited cleanup.
+            let now = wasip3::clocks::monotonic_clock::now();
             let epoch = status.quiescent.then_some(status.epoch);
-            let Some(epoch) = owner.retention.observe(clock, viewed, epoch) else {
+            let Some(epoch) = owner.retention.observe(now, epoch) else {
                 continue;
             };
             // Native linearizes work/owner admission with this conditional close.
@@ -429,7 +426,6 @@ impl Runtime {
                 }
                 Ok(_) => owner.retention.interrupt(),
                 Err(_) => {
-                    owner.retention.cleanup_failed = true;
                     owner.failed_epoch = Some(epoch);
                     retired.push(json!({"conversation_id":id,"released":false,"lease_released":false,"error":cleanup_error()}));
                 }
@@ -1227,24 +1223,6 @@ impl Runtime {
                 self.diagnostics.clear();
                 self.receipts.clear();
                 json!({"cleanup_confirmed":true,"scope":"all_hosted_conversations","conversation_ids":ids,"runtime_cleanup":"pending_process_exit"})
-            }
-            #[cfg(feature = "retirement-fixtures")]
-            Command::RetentionFixture { advance_ns } => {
-                // Freeze real elapsed time only in the separately built acceptance
-                // component. Native eligibility/ownership/close remain real.
-                let mut retired = self.maintain(context).await;
-                self.fixture_now = self
-                    .fixture_now
-                    .checked_add(advance_ns)
-                    .ok_or_else(Error::limit)?;
-                retired.extend(self.maintain(context).await);
-                let owners = self.sessions.iter().map(|(id, owner)| {
-                    let status = owner.session.quiescence(context).ok();
-                    json!({"conversation_id":id,"viewed":self.views.values().any(|view| view.conversation == *id),
-                        "quiescent":status.as_ref().is_some_and(|value| value.quiescent),
-                        "epoch":status.map(|value| value.epoch),"cleanup_failed":owner.retention.cleanup_failed})
-                }).collect::<Vec<_>>();
-                json!({"now_ns":self.fixture_now,"retired":retired,"owners":owners})
             }
             Command::Skills(id) => {
                 crate::inputs::skills(self.session(&id)?.skills().map_err(native_error)?)
