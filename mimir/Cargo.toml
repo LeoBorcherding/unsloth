@@ -110,7 +110,7 @@ crossbeam-channel = "0.5.15"
 base64 = "0.22"
 sha2 = "0.11"
 
-wasmtime = { version = "49.0.0", default-features = false, features = ["anyhow", "cache", "component-model", "component-model-async", "cranelift", "runtime", "std"] }
+wasmtime = { version = "49.0.0", default-features = false, features = ["anyhow", "cache", "component-model", "component-model-async", "cranelift", "parallel-compilation", "runtime", "std"] }
 wasmtime-wasi = { version = "49.0.0", default-features = false, features = ["p2", "p3"] }
 wasmtime-wasi-http = { version = "49.0.0", default-features = false, features = ["default-send-request", "p2", "p3"] }
 wat = "1"
