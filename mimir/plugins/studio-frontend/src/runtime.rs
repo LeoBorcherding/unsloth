@@ -804,6 +804,74 @@ impl Runtime {
         }
         .boxed_local())
     }
+    /// Admits a command that waits on native work as a retained future, or hands
+    /// the command back to be answered inline by [`Self::command`].
+    fn start<'a>(
+        &mut self,
+        context: &'a CallContext,
+        pending: usize,
+        id: protocol::RequestId,
+        command: Command,
+    ) -> Result<Result<LocalBoxFuture<'a, Completion>, Error>, Command> {
+        let admit = |limit: usize| {
+            if pending >= limit {
+                Err(Error::limit())
+            } else {
+                Ok(())
+            }
+        };
+        Ok(match command {
+            command @ (Command::Open(_) | Command::Create { .. }) => {
+                admit(MAX_PENDING_COMMANDS).and_then(|()| self.open(context, id, command))
+            }
+            command @ Command::ClosePublicEntry { .. } => self.read(context, id, command),
+            command @ (Command::State(_)
+            | Command::View(_)
+            | Command::ReadEntries { .. }
+            | Command::OpenPublicEntry { .. }
+            | Command::ReadPublicEntry { .. }
+            | Command::ChildDetail { .. }
+            | Command::Files { .. }
+            | Command::Cancel { .. }) => {
+                // Reserve control admission even when history/discovery fills its budget.
+                let limit = if matches!(command, Command::Cancel { .. }) {
+                    MAX_PENDING_COMMANDS + 16
+                } else {
+                    MAX_PENDING_COMMANDS
+                };
+                admit(limit).and_then(|()| self.read(context, id, command))
+            }
+            Command::Invoke {
+                conversation_id,
+                operation_id,
+                name,
+                tail,
+            } => admit(MAX_PENDING_COMMANDS)
+                .and_then(|()| self.invoke(context, id, conversation_id, operation_id, name, tail)),
+            Command::McpRun {
+                conversation_id,
+                operation_id,
+                name,
+                reconnect,
+            } => admit(MAX_PENDING_COMMANDS).and_then(|()| {
+                self.mcp_run(context, id, conversation_id, operation_id, name, reconnect)
+            }),
+            Command::Close(conversation) => {
+                admit(MAX_PENDING_COMMANDS).and_then(|()| self.close(context, id, conversation))
+            }
+            command @ (Command::Configure { .. }
+            | Command::SetMode { .. }
+            | Command::Models(_)
+            | Command::RefreshModels(_)
+            | Command::InspectExtensions { .. }
+            | Command::ReloadPlugins { .. }
+            | Command::Catalog(_)
+            | Command::List { .. }) => {
+                admit(MAX_PENDING_COMMANDS).and_then(|()| self.retain(context, id, command))
+            }
+            command => return Err(command),
+        })
+    }
     fn end_views(&mut self, conversation: &str, event: Value) {
         self.views.retain(|subscription, view| {
             if view.conversation != conversation {
@@ -1349,7 +1417,6 @@ impl Runtime {
                 self.edits.remove(&edit_id);
                 json!({"released":true})
             }
-            Command::McpRun { .. } => return Err(Error::invalid()), // retained by Frontend::run
             Command::McpInspectOperation {
                 conversation_id,
                 operation_id,
@@ -1433,6 +1500,7 @@ impl Runtime {
                 json!({"closed":true})
             }
             Command::Invoke { .. }
+            | Command::McpRun { .. }
             | Command::Create { .. }
             | Command::Open(_)
             | Command::State(_)
@@ -1453,7 +1521,7 @@ impl Runtime {
             | Command::ReloadPlugins { .. }
             | Command::Catalog(_)
             | Command::List { .. } => {
-                unreachable!("long-lived operations are retained by the frontend pump")
+                unreachable!("long-lived operations are retained by Runtime::start")
             }
         })
     }
@@ -1534,112 +1602,81 @@ impl Frontend for StudioFrontend {
         let mut eof = false;
         let result = async {
             loop {
-                if let Some(notification) = runtime.notifications.pop_front() {
-                    let frame = protocol::encode(&notification).expect("bounded view invalidation");
-                    if !output.write_all(frame).await.is_empty() { return Err("frontend output closed".into()); }
-                    continue;
-                }
-                // Poll retained invocations even during a burst of buffered input.
-                // Dropping Next never drops the futures owned by FuturesUnordered.
-                if let Some(Some(completed)) = pending.next().now_or_never() {
+                let frame = if let Some(notification) = runtime.notifications.pop_front() {
+                    Some(protocol::encode(&notification).expect("bounded view invalidation"))
+                } else if let Some(Some(completed)) = pending.next().now_or_never() {
+                    // Poll retained invocations even during a burst of buffered input.
+                    // Dropping Next never drops the futures owned by FuturesUnordered.
                     let (id, result) = runtime.completed(completed);
-                    if !output.write_all(response(id, result)).await.is_empty() { return Err("frontend output closed".into()); }
-                    continue;
-                }
-                if let Some(body) = decoder.take()? {
-                    let request: Request = serde_json::from_slice(&body).map_err(|_| "invalid frontend JSON request".to_string())?;
+                    Some(response(id, result))
+                } else if let Some(body) = decoder.take()? {
+                    let request = Request::decode(&body)?;
                     drop(body);
                     let (id, result) = match request.command() {
-                        Ok((id, command @ (Command::Open(_) | Command::Create { .. }))) => {
-                            let admission = if pending.len() >= MAX_PENDING_COMMANDS { Err(Error::limit()) }
-                                else { runtime.open(context, id, command) };
-                            match admission { Ok(future) => { pending.push(future); continue; }, Err(error) => (id, Err(error)) }
-                        },
-                        Ok((id, command @ Command::ClosePublicEntry { .. })) => {
-                            match runtime.read(context, id, command) {
-                                Ok(future) => { pending.push(future); continue; },
-                                Err(error) => (id, Err(error)),
+                        Ok((id, command)) => match runtime.start(context, pending.len(), id, command) {
+                            Ok(Ok(future)) => {
+                                pending.push(future);
+                                continue;
                             }
+                            Ok(Err(error)) => (id, Err(error)),
+                            Err(command) => (id, runtime.command(context, command).boxed_local().await),
                         },
-                        Ok((id, command @ (Command::State(_) | Command::View(_) | Command::ReadEntries { .. } | Command::OpenPublicEntry { .. } | Command::ReadPublicEntry { .. }
-                            | Command::ChildDetail { .. } | Command::Files { .. } | Command::Cancel { .. }))) => {
-                            // Reserve control admission even when history/discovery fills its budget.
-                            let limit = if matches!(command, Command::Cancel { .. }) { MAX_PENDING_COMMANDS + 16 } else { MAX_PENDING_COMMANDS };
-                            let admission = if pending.len() >= limit { Err(Error::limit()) }
-                                else { runtime.read(context, id, command) };
-                            match admission { Ok(future) => { pending.push(future); continue; }, Err(error) => (id, Err(error)) }
-                        },
-                        Ok((id, Command::Invoke {conversation_id, operation_id, name, tail})) => {
-                            let admission = if pending.len() >= MAX_PENDING_COMMANDS { Err(Error::limit()) }
-                                else { runtime.invoke(context, id, conversation_id, operation_id, name, tail) };
-                            match admission { Ok(future) => { pending.push(future); continue; }, Err(error) => (id, Err(error)) }
-                        },
-                        Ok((id, Command::McpRun { conversation_id, operation_id, name, reconnect })) => {
-                            let admission = if pending.len() >= MAX_PENDING_COMMANDS { Err(Error::limit()) }
-                                else { runtime.mcp_run(context, id, conversation_id, operation_id, name, reconnect) };
-                            match admission { Ok(future) => { pending.push(future); continue; }, Err(error) => (id, Err(error)) }
-                        },
-                        Ok((id, Command::Close(conversation))) => {
-                            let admission = if pending.len() >= MAX_PENDING_COMMANDS { Err(Error::limit()) }
-                                else { runtime.close(context, id, conversation) };
-                            match admission { Ok(future) => { pending.push(future); continue; }, Err(error) => (id, Err(error)) }
-                        },
-                        Ok((id, command @ (Command::Configure { .. } | Command::SetMode { .. }
-                            | Command::Models(_) | Command::RefreshModels(_) | Command::InspectExtensions { .. }
-                            | Command::ReloadPlugins { .. } | Command::Catalog(_) | Command::List { .. }))) => {
-                            let admission = if pending.len() >= MAX_PENDING_COMMANDS { Err(Error::limit()) }
-                                else { runtime.retain(context, id, command) };
-                            match admission { Ok(future) => { pending.push(future); continue; }, Err(error) => (id, Err(error)) }
-                        },
-                        Ok((id, command)) => (id, runtime.command(context, command).await),
                         Err((id, error)) => (id, Err(error)),
                     };
-                    if !output.write_all(response(id, result)).await.is_empty() { return Err("frontend output closed".into()); }
-                    continue;
-                }
-                if eof { decoder.finish()?; return Ok(()); }
-                futures::select_biased! {
-                    completed = next_pending(&mut pending).fuse() => {
-                        let (id, result) = runtime.completed(completed);
-                        if !output.write_all(response(id, result)).await.is_empty() { return Err("frontend output closed".into()); }
-                    },
-                    chunk = chunks.next().fuse() => {
-                        let chunk = chunk.expect("retained stdin stream always yields a read result");
-                        eof = matches!(chunk.0, mimir_plugin_sdk::wit_bindgen::StreamResult::Dropped);
-                        decoder.push(&chunk.1)?;
-                    },
-                    () = tick.as_mut().fuse() => {
-                        runtime.maintain(context).await;
-                        tick = wasip3::clocks::monotonic_clock::wait_for(1_000_000_000).boxed_local();
-                    },
-                    frame = runtime.next_frame().fuse() => {
-                        if let Some(frame) = frame
-                            && !output.write_all(frame).await.is_empty() { return Err("frontend output closed".into()); }
-                    },
+                    Some(response(id, result))
+                } else if eof {
+                    decoder.finish()?;
+                    return Ok(());
+                } else {
+                    futures::select_biased! {
+                        completed = next_pending(&mut pending).fuse() => {
+                            let (id, result) = runtime.completed(completed);
+                            Some(response(id, result))
+                        },
+                        chunk = chunks.next().fuse() => {
+                            let chunk = chunk.expect("retained stdin stream always yields a read result");
+                            eof = matches!(chunk.0, mimir_plugin_sdk::wit_bindgen::StreamResult::Dropped);
+                            decoder.push(&chunk.1)?;
+                            None
+                        },
+                        () = tick.as_mut().fuse() => {
+                            runtime.maintain(context).boxed_local().await;
+                            tick = wasip3::clocks::monotonic_clock::wait_for(1_000_000_000).boxed_local();
+                            None
+                        },
+                        frame = runtime.next_frame().boxed_local().fuse() => frame,
+                    }
+                };
+                if let Some(frame) = frame
+                    && !output.write_all(frame).await.is_empty()
+                {
+                    return Err("frontend output closed".to_string());
                 }
             }
-        }.await;
+        }
+        .await;
         // Close input admission first. Native owning close cancels command work;
         // poll retained invocations alongside it until both have actually settled.
         // On callback cancellation/trap the host performs awaited activation recovery.
         drop(chunks);
-        let (cleanup, opened_cleanup) = futures::join!(runtime.close_all(context), async {
-            let mut failed = false;
-            while let Some(completed) = pending.next().await {
-                if let Completion::Opened {
-                    result: Ok((session, _)),
-                    ..
-                } = completed
-                {
-                    failed |= session.close(context).await.is_err();
+        let (cleanup, opened_cleanup) =
+            futures::join!(runtime.close_all(context).boxed_local(), async {
+                let mut failed = false;
+                while let Some(completed) = pending.next().await {
+                    if let Completion::Opened {
+                        result: Ok((session, _)),
+                        ..
+                    } = completed
+                    {
+                        failed |= session.close(context).await.is_err();
+                    }
                 }
-            }
-            if failed {
-                Err("pending conversation close failed".to_string())
-            } else {
-                Ok(())
-            }
-        });
+                if failed {
+                    Err("pending conversation close failed".to_string())
+                } else {
+                    Ok(())
+                }
+            });
         let cleanup = cleanup.and(opened_cleanup);
         let cleanup = if runtime.cleanup_failed {
             Err("native maintenance cleanup failed; shutdown was not clean".into())

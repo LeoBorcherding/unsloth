@@ -1,4 +1,5 @@
 //! Bounded transport and command DTOs. No public SDK model context is accepted.
+use mimir_plugin_sdk::raw::session_control as api;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::io::{self, Write};
@@ -94,8 +95,8 @@ pub enum Command {
         conversation_id: String,
         plan_id: String,
         plan_fingerprint: String,
-        plan_status: mimir_plugin_sdk::raw::session_control::PlanStatus,
-        decision: mimir_plugin_sdk::raw::session_control::PlanDecision,
+        plan_status: api::PlanStatus,
+        decision: api::PlanDecision,
     },
     Commands(String),
     Invoke {
@@ -174,23 +175,23 @@ pub enum Command {
     ChangeGoal {
         conversation_id: String,
         revision: String,
-        change: mimir_plugin_sdk::raw::session_control::GoalChange,
+        change: api::GoalChange,
     },
     Answer {
         conversation_id: String,
         subscription: String,
         request_id: String,
         user_request_id: String,
-        answers: Vec<mimir_plugin_sdk::raw::session_control::Answer>,
+        answers: Vec<api::Answer>,
     },
     ReadEntries {
         conversation_id: String,
-        selection: mimir_plugin_sdk::raw::session_control::EntrySelection,
+        selection: api::EntrySelection,
     },
     OpenPublicEntry {
         conversation_id: String,
         transfer_id: String,
-        cut: mimir_plugin_sdk::raw::session_control::JournalCut,
+        cut: api::JournalCut,
         entry_id: String,
     },
     ReadPublicEntry {
@@ -262,7 +263,7 @@ struct DecidePlan {
     conversation_id: String,
     plan_id: String,
     revision: String,
-    decision: mimir_plugin_sdk::raw::session_control::PlanDecision,
+    decision: api::PlanDecision,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -305,7 +306,6 @@ struct CommandReceipt {
     conversation_id: String,
     operation_id: String,
 }
-
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct McpReconnect {
@@ -376,7 +376,7 @@ struct Cancel {
 struct ChangeGoal {
     conversation_id: String,
     revision: String,
-    action: mimir_plugin_sdk::raw::session_control::GoalAction,
+    action: api::GoalAction,
     objective: Option<String>,
     duration_seconds: Option<u64>,
 }
@@ -401,7 +401,7 @@ struct QuestionAnswer {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Cut {
-    journal: mimir_plugin_sdk::raw::session_control::JournalRef,
+    journal: api::JournalRef,
     leaf: Option<String>,
 }
 #[derive(Deserialize)]
@@ -416,7 +416,7 @@ struct ChildDetail {
 struct ReadEntries {
     conversation_id: String,
     cut: Cut,
-    anchor: Option<mimir_plugin_sdk::raw::session_control::EntryAnchor>,
+    anchor: Option<api::EntryAnchor>,
     max_entries: Option<u32>,
     max_bytes: Option<u32>,
 }
@@ -451,7 +451,7 @@ struct InspectExtensions {
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct ReloadPlugins {
+struct Operation {
     conversation_id: String,
     operation_id: String,
 }
@@ -479,487 +479,526 @@ fn bounded(value: &str, max: usize) -> Result<(), Error> {
     }
 }
 
+#[inline(never)]
 fn decode<T: serde::de::DeserializeOwned>(value: Value) -> Result<T, Error> {
     serde_json::from_value(value).map_err(|_| Error::invalid())
 }
 
+fn empty(params: Value) -> Result<(), Error> {
+    decode::<Empty>(params).map(drop)
+}
+
+fn conversation(params: Value) -> Result<String, Error> {
+    let params: Conversation = decode(params)?;
+    bounded(&params.conversation_id, MAX_ID)?;
+    Ok(params.conversation_id)
+}
+
+/// `{conversation_id, operation_id}` with a UUID operation ID.
+fn operation(params: Value) -> Result<(String, String), Error> {
+    let params: Operation = decode(params)?;
+    bounded(&params.conversation_id, MAX_ID)?;
+    operation_id(&params.operation_id)?;
+    Ok((params.conversation_id, params.operation_id))
+}
+
+fn configuration(change: &ConfigurationChange) -> Result<(), Error> {
+    for field in [&change.provider, &change.model, &change.reasoning]
+        .into_iter()
+        .flatten()
+    {
+        bounded(field, 1024)?;
+    }
+    Ok(())
+}
+
+fn cut(cut: Cut) -> Result<api::JournalCut, Error> {
+    if let api::JournalRef::Child(handle) = &cut.journal {
+        bounded(handle, MAX_ID)?;
+    }
+    if let Some(leaf) = &cut.leaf {
+        bounded(leaf, MAX_ID)?;
+    }
+    Ok(api::JournalCut {
+        journal: cut.journal,
+        leaf: cut.leaf,
+    })
+}
+
+fn create(params: Value) -> Result<Command, Error> {
+    let params: Create = decode(params)?;
+    bounded(&params.cwd, MAX_PATH)?;
+    configuration(&params.configuration)?;
+    Ok(Command::Create {
+        cwd: params.cwd,
+        configuration: params.configuration,
+    })
+}
+
+fn list(params: Value) -> Result<Command, Error> {
+    let params: List = decode(params)?;
+    for value in [&params.cwd, &params.cursor].into_iter().flatten() {
+        bounded(value, MAX_PATH)?;
+    }
+    Ok(Command::List {
+        cwd: params.cwd,
+        cursor: params.cursor,
+    })
+}
+
+fn configure(params: Value) -> Result<Command, Error> {
+    let params: Configure = decode(params)?;
+    bounded(&params.conversation_id, MAX_ID)?;
+    configuration(&params.configuration)?;
+    Ok(Command::Configure {
+        conversation_id: params.conversation_id,
+        configuration: params.configuration,
+    })
+}
+
+fn mcp_reconnect(params: Value) -> Result<Command, Error> {
+    let params: McpReconnect = decode(params)?;
+    bounded(&params.conversation_id, MAX_ID)?;
+    operation_id(&params.operation_id)?;
+    if let Some(name) = &params.name {
+        bounded(name, MAX_ID)?;
+    }
+    Ok(Command::McpRun {
+        conversation_id: params.conversation_id,
+        operation_id: params.operation_id,
+        name: params.name,
+        reconnect: true,
+    })
+}
+
+fn mcp_release(params: Value) -> Result<Command, Error> {
+    let params: McpRelease = decode(params)?;
+    bounded(&params.conversation_id, MAX_ID)?;
+    bounded(&params.edit_id, MAX_ID)?;
+    Ok(Command::McpRelease {
+        conversation_id: params.conversation_id,
+        edit_id: params.edit_id,
+    })
+}
+
+fn mcp_edit(params: Value) -> Result<Command, Error> {
+    let params: McpEdit = decode(params)?;
+    for value in [&params.conversation_id, &params.source, &params.name] {
+        bounded(value, MAX_ID)?;
+    }
+    Ok(Command::McpEdit {
+        conversation_id: params.conversation_id,
+        source: params.source,
+        name: params.name,
+    })
+}
+
+fn mcp_save(params: Value) -> Result<Command, Error> {
+    let params: McpSave = decode(params)?;
+    for value in [&params.conversation_id, &params.edit_id, &params.revision] {
+        bounded(value, MAX_ID)?;
+    }
+    bounded(&params.json, 512 * 1024)?;
+    Ok(Command::McpSave {
+        conversation_id: params.conversation_id,
+        edit_id: params.edit_id,
+        revision: params.revision,
+        json: params.json,
+    })
+}
+
+fn invoke(params: Value) -> Result<Command, Error> {
+    let params: NativeCommand = decode(params)?;
+    bounded(&params.conversation_id, MAX_ID)?;
+    bounded(&params.operation_id, MAX_ID)?;
+    bounded(&params.name, 256)?;
+    if params.name.starts_with('/')
+        || params.name.contains(char::is_whitespace)
+        || params.tail.len() > 16 * 1024
+        || params.tail.contains('\0')
+    {
+        return Err(Error::invalid());
+    }
+    Ok(Command::Invoke {
+        conversation_id: params.conversation_id,
+        operation_id: params.operation_id,
+        name: params.name,
+        tail: params.tail,
+    })
+}
+
+fn receipt(params: Value) -> Result<Command, Error> {
+    let params: CommandReceipt = decode(params)?;
+    bounded(&params.conversation_id, MAX_ID)?;
+    bounded(&params.operation_id, MAX_ID)?;
+    Ok(Command::Receipt {
+        conversation_id: params.conversation_id,
+        operation_id: params.operation_id,
+    })
+}
+
+fn diagnostics(params: Value) -> Result<Command, Error> {
+    let params: Diagnostics = decode(params)?;
+    bounded(&params.conversation_id, MAX_ID)?;
+    Ok(Command::Diagnostics {
+        conversation_id: params.conversation_id,
+        kind: params.kind,
+    })
+}
+
+fn files(params: Value) -> Result<Command, Error> {
+    let params: Files = decode(params)?;
+    bounded(&params.conversation_id, MAX_ID)?;
+    if params.query.len() > 1024
+        || params.query.chars().any(char::is_control)
+        || !(1..=40).contains(&params.max_results)
+    {
+        return Err(Error::invalid());
+    }
+    Ok(Command::Files {
+        conversation_id: params.conversation_id,
+        query: params.query,
+        max_results: params.max_results,
+    })
+}
+
+fn change_goal(params: Value) -> Result<Command, Error> {
+    use api::{GoalAction, GoalChange, GoalStart};
+    let params: ChangeGoal = decode(params)?;
+    bounded(&params.conversation_id, MAX_ID)?;
+    bounded(&params.revision, MAX_ID)?;
+    if let Some(objective) = &params.objective {
+        bounded(objective, 64 * 1024)?;
+        if objective.trim().is_empty() {
+            return Err(Error::invalid());
+        }
+    }
+    if params
+        .duration_seconds
+        .is_some_and(|seconds| !(1800..=MAX_REQUEST_ID).contains(&seconds))
+    {
+        return Err(Error::invalid());
+    }
+    let change = match (params.action, params.objective, params.duration_seconds) {
+        (GoalAction::Start, Some(objective), duration_seconds) => GoalChange::Start(GoalStart {
+            objective,
+            duration_seconds,
+        }),
+        (GoalAction::Edit, Some(objective), None) => GoalChange::Edit(objective),
+        (GoalAction::Pause, None, None) => GoalChange::Pause,
+        (GoalAction::Resume, None, duration) => GoalChange::Resume(duration),
+        (GoalAction::Clear, None, None) => GoalChange::Clear,
+        _ => return Err(Error::invalid()),
+    };
+    Ok(Command::ChangeGoal {
+        conversation_id: params.conversation_id,
+        revision: params.revision,
+        change,
+    })
+}
+
+fn inspect_extensions(params: Value) -> Result<Command, Error> {
+    let params: InspectExtensions = decode(params)?;
+    bounded(&params.conversation_id, MAX_ID)?;
+    if let Some(id) = &params.operation_id {
+        operation_id(id)?;
+    }
+    Ok(Command::InspectExtensions {
+        conversation_id: params.conversation_id,
+        operation_id: params.operation_id,
+    })
+}
+
+fn prompt(params: Value) -> Result<Command, Error> {
+    let params: Prompt = decode(params)?;
+    bounded(&params.conversation_id, MAX_ID)?;
+    bounded(&params.submission_key, MAX_ID)?;
+    bounded(&params.text, 64 * 1024)?;
+    if params.text.trim().is_empty() {
+        return Err(Error::invalid());
+    }
+    if params.text.trim_start().starts_with('/') {
+        return Err(Error::new(
+            "command_required",
+            "Slash commands must use native command dispatch, not model prompts.",
+        ));
+    }
+    Ok(Command::Prompt {
+        conversation_id: params.conversation_id,
+        submission_key: params.submission_key,
+        overlap_confirmed: params.overlap_confirmed,
+        input: crate::inputs::native_input(
+            params.text,
+            params.skill_mentions,
+            params.subagent_mentions,
+            params.images,
+            params.file_mentions,
+        )?,
+    })
+}
+
+fn cancel(params: Value) -> Result<Command, Error> {
+    let params: Cancel = decode(params)?;
+    bounded(&params.conversation_id, MAX_ID)?;
+    bounded(&params.request_id, MAX_ID)?;
+    Ok(Command::Cancel {
+        conversation_id: params.conversation_id,
+        request_id: params.request_id,
+    })
+}
+
+fn set_mode(params: Value) -> Result<Command, Error> {
+    let params: SetMode = decode(params)?;
+    bounded(&params.conversation_id, MAX_ID)?;
+    Ok(Command::SetMode {
+        conversation_id: params.conversation_id,
+        mode: params.mode,
+    })
+}
+
+fn decide_plan(params: Value) -> Result<Command, Error> {
+    let params: DecidePlan = decode(params)?;
+    bounded(&params.conversation_id, MAX_ID)?;
+    bounded(&params.plan_id, MAX_ID)?;
+    bounded(&params.revision, MAX_ID)?;
+    let (status, fingerprint) = params.revision.split_once(':').ok_or_else(Error::invalid)?;
+    let plan_status = decode(json!(status))?;
+    if fingerprint.len() != 64
+        || !fingerprint
+            .bytes()
+            .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+    {
+        return Err(Error::invalid());
+    }
+    Ok(Command::DecidePlan {
+        conversation_id: params.conversation_id,
+        plan_id: params.plan_id,
+        plan_fingerprint: fingerprint.to_string(),
+        plan_status,
+        decision: params.decision,
+    })
+}
+
+fn answer(params: Value) -> Result<Command, Error> {
+    let params: Answer = decode(params)?;
+    for identity in [
+        &params.conversation_id,
+        &params.subscription,
+        &params.request_id,
+        &params.user_request_id,
+    ] {
+        bounded(identity, MAX_ID)?;
+    }
+    if !(1..=3).contains(&params.answers.len()) {
+        return Err(Error::invalid());
+    }
+    let mut answers = Vec::new();
+    for answer in params.answers {
+        if answer.selected_options.len() > 4 {
+            return Err(Error::invalid());
+        }
+        // Native question IDs/labels and verbatim freeform text have no smaller
+        // field-length limits. The frame bounds transport size; native validates
+        // the exact live controls.
+        answers.push(api::Answer {
+            question_id: answer.question_id,
+            selected_options: answer.selected_options,
+            freeform_text: answer.freeform_text,
+            none_of_above: answer.none_of_above,
+        });
+    }
+    Ok(Command::Answer {
+        conversation_id: params.conversation_id,
+        subscription: params.subscription,
+        request_id: params.request_id,
+        user_request_id: params.user_request_id,
+        answers,
+    })
+}
+
+fn open_public_entry(params: Value) -> Result<Command, Error> {
+    let params: OpenPublicEntry = decode(params)?;
+    for value in [
+        &params.conversation_id,
+        &params.transfer_id,
+        &params.entry_id,
+    ] {
+        bounded(value, MAX_ID)?;
+    }
+    Ok(Command::OpenPublicEntry {
+        conversation_id: params.conversation_id,
+        transfer_id: params.transfer_id,
+        cut: cut(params.cut)?,
+        entry_id: params.entry_id,
+    })
+}
+
+fn read_public_entry(params: Value) -> Result<Command, Error> {
+    let params: ReadPublicEntry = decode(params)?;
+    bounded(&params.conversation_id, MAX_ID)?;
+    bounded(&params.transfer_id, MAX_ID)?;
+    let max_bytes = params.max_bytes.unwrap_or(65536);
+    if !(1024..=262144).contains(&max_bytes) {
+        return Err(Error::invalid());
+    }
+    Ok(Command::ReadPublicEntry {
+        conversation_id: params.conversation_id,
+        transfer_id: params.transfer_id,
+        max_bytes,
+    })
+}
+
+fn close_public_entry(params: Value) -> Result<Command, Error> {
+    let params: ClosePublicEntry = decode(params)?;
+    bounded(&params.conversation_id, MAX_ID)?;
+    bounded(&params.transfer_id, MAX_ID)?;
+    Ok(Command::ClosePublicEntry {
+        conversation_id: params.conversation_id,
+        transfer_id: params.transfer_id,
+    })
+}
+
+fn read_entries(params: Value) -> Result<Command, Error> {
+    let params: ReadEntries = decode(params)?;
+    bounded(&params.conversation_id, MAX_ID)?;
+    let cut = cut(params.cut)?;
+    let anchor = params.anchor.unwrap_or(api::EntryAnchor::Latest);
+    if let api::EntryAnchor::Before(id) | api::EntryAnchor::After(id) = &anchor {
+        bounded(id, MAX_ID)?;
+    }
+    let max_entries = params.max_entries.unwrap_or(32);
+    let max_bytes = params.max_bytes.unwrap_or(128 * 1024);
+    if !(1..=128).contains(&max_entries) || !(1024..=256 * 1024).contains(&max_bytes) {
+        return Err(Error::invalid());
+    }
+    Ok(Command::ReadEntries {
+        conversation_id: params.conversation_id,
+        selection: api::EntrySelection {
+            cut,
+            anchor,
+            max_entries,
+            max_bytes,
+        },
+    })
+}
+
+fn child_detail(params: Value) -> Result<Command, Error> {
+    let params: ChildDetail = decode(params)?;
+    bounded(&params.conversation_id, MAX_ID)?;
+    bounded(&params.handle, MAX_ID)?;
+    if params.attempt == 0 {
+        return Err(Error::invalid());
+    }
+    Ok(Command::ChildDetail {
+        conversation_id: params.conversation_id,
+        handle: params.handle,
+        attempt: params.attempt,
+    })
+}
+
+fn close_view(params: Value) -> Result<Command, Error> {
+    let params: Subscription = decode(params)?;
+    bounded(&params.subscription, MAX_ID)?;
+    Ok(Command::CloseView(params.subscription))
+}
+
+type Parse = fn(Value) -> Result<Command, Error>;
+
+/// Every public method and its exact-params parser. Each parser is its own small
+/// function so no single function instantiates every params decoder.
+const METHODS: &[(&str, Parse)] = &[
+    ("ping", |p| empty(p).map(|()| Command::Ping)),
+    ("maintenance_status", |p| {
+        empty(p).map(|()| Command::MaintenanceStatus)
+    }),
+    ("prepare_restart", |p| {
+        empty(p).map(|()| Command::PrepareRestart)
+    }),
+    ("shutdown", |p| empty(p).map(|()| Command::Shutdown)),
+    ("catalog", |p| {
+        let p: Folder = decode(p)?;
+        bounded(&p.cwd, MAX_PATH)?;
+        Ok(Command::Catalog(p.cwd))
+    }),
+    ("create", create),
+    ("list", list),
+    ("open", |p| conversation(p).map(Command::Open)),
+    ("state", |p| conversation(p).map(Command::State)),
+    ("overlap", |p| conversation(p).map(Command::Overlap)),
+    ("skills", |p| conversation(p).map(Command::Skills)),
+    ("subagents", |p| conversation(p).map(Command::Subagents)),
+    ("view", |p| conversation(p).map(Command::View)),
+    ("close", |p| conversation(p).map(Command::Close)),
+    ("commands", |p| conversation(p).map(Command::Commands)),
+    ("mcp_inventory", |p| {
+        conversation(p).map(Command::McpInventory)
+    }),
+    ("models", |p| conversation(p).map(Command::Models)),
+    ("models.refresh", |p| {
+        conversation(p).map(Command::RefreshModels)
+    }),
+    ("mcp_apply", |p| {
+        operation(p).map(|(conversation_id, operation_id)| Command::McpRun {
+            conversation_id,
+            operation_id,
+            name: None,
+            reconnect: false,
+        })
+    }),
+    ("mcp_inspect_operation", |p| {
+        operation(p).map(
+            |(conversation_id, operation_id)| Command::McpInspectOperation {
+                conversation_id,
+                operation_id,
+            },
+        )
+    }),
+    ("plugins.reload", |p| {
+        operation(p).map(|(conversation_id, operation_id)| Command::ReloadPlugins {
+            conversation_id,
+            operation_id,
+        })
+    }),
+    ("mcp_reconnect", mcp_reconnect),
+    ("mcp_release_edit", mcp_release),
+    ("mcp_edit", mcp_edit),
+    ("mcp_save", mcp_save),
+    ("command", invoke),
+    ("command_receipt", receipt),
+    ("diagnostics", diagnostics),
+    ("files", files),
+    ("change_goal", change_goal),
+    ("configure", configure),
+    ("extensions.inspect", inspect_extensions),
+    ("prompt", prompt),
+    ("cancel", cancel),
+    ("set_mode", set_mode),
+    ("decide_plan", decide_plan),
+    ("answer", answer),
+    ("open_public_entry", open_public_entry),
+    ("read_public_entry", read_public_entry),
+    ("close_public_entry", close_public_entry),
+    ("read_entries", read_entries),
+    ("child_detail", child_detail),
+    ("close_view", close_view),
+];
+
 impl Request {
+    pub fn decode(body: &[u8]) -> Result<Self, String> {
+        serde_json::from_slice(body).map_err(|_| "invalid frontend JSON request".to_string())
+    }
     pub fn command(self) -> Result<(RequestId, Command), (RequestId, Error)> {
         let id = self.id;
-        let parsed = (|| {
-            if self.id > MAX_REQUEST_ID {
-                return Err(Error::invalid());
-            }
-            let command = match self.method.as_str() {
-                "ping" => {
-                    decode::<Empty>(self.params)?;
-                    Command::Ping
-                }
-                "maintenance_status" => {
-                    decode::<Empty>(self.params)?;
-                    Command::MaintenanceStatus
-                }
-                "prepare_restart" | "shutdown" => {
-                    decode::<Empty>(self.params)?;
-                    if self.method == "prepare_restart" {
-                        Command::PrepareRestart
-                    } else {
-                        Command::Shutdown
-                    }
-                }
-                "catalog" => {
-                    let params: Folder = decode(self.params)?;
-                    bounded(&params.cwd, MAX_PATH)?;
-                    Command::Catalog(params.cwd)
-                }
-                "create" => {
-                    let params: Create = decode(self.params)?;
-                    bounded(&params.cwd, MAX_PATH)?;
-                    for field in [
-                        &params.configuration.provider,
-                        &params.configuration.model,
-                        &params.configuration.reasoning,
-                    ]
-                    .into_iter()
-                    .flatten()
-                    {
-                        bounded(field, 1024)?;
-                    }
-                    Command::Create {
-                        cwd: params.cwd,
-                        configuration: params.configuration,
-                    }
-                }
-                "list" => {
-                    let params: List = decode(self.params)?;
-                    if let Some(cwd) = &params.cwd {
-                        bounded(cwd, MAX_PATH)?;
-                    }
-                    if let Some(cursor) = &params.cursor {
-                        bounded(cursor, MAX_PATH)?;
-                    }
-                    Command::List {
-                        cwd: params.cwd,
-                        cursor: params.cursor,
-                    }
-                }
-                "mcp_apply" | "mcp_inspect_operation" => {
-                    let p: ReloadPlugins = decode(self.params)?;
-                    bounded(&p.conversation_id, MAX_ID)?;
-                    operation_id(&p.operation_id)?;
-                    if self.method == "mcp_apply" {
-                        Command::McpRun {
-                            conversation_id: p.conversation_id,
-                            operation_id: p.operation_id,
-                            name: None,
-                            reconnect: false,
-                        }
-                    } else {
-                        Command::McpInspectOperation {
-                            conversation_id: p.conversation_id,
-                            operation_id: p.operation_id,
-                        }
-                    }
-                }
-                "mcp_reconnect" => {
-                    let p: McpReconnect = decode(self.params)?;
-                    bounded(&p.conversation_id, MAX_ID)?;
-                    operation_id(&p.operation_id)?;
-                    if let Some(name) = &p.name {
-                        bounded(name, MAX_ID)?;
-                    }
-                    Command::McpRun {
-                        conversation_id: p.conversation_id,
-                        operation_id: p.operation_id,
-                        name: p.name,
-                        reconnect: true,
-                    }
-                }
-                "mcp_release_edit" => {
-                    let p: McpRelease = decode(self.params)?;
-                    bounded(&p.conversation_id, MAX_ID)?;
-                    bounded(&p.edit_id, MAX_ID)?;
-                    Command::McpRelease {
-                        conversation_id: p.conversation_id,
-                        edit_id: p.edit_id,
-                    }
-                }
-                "mcp_edit" => {
-                    let p: McpEdit = decode(self.params)?;
-                    bounded(&p.conversation_id, MAX_ID)?;
-                    bounded(&p.source, MAX_ID)?;
-                    bounded(&p.name, MAX_ID)?;
-                    Command::McpEdit {
-                        conversation_id: p.conversation_id,
-                        source: p.source,
-                        name: p.name,
-                    }
-                }
-                "mcp_save" => {
-                    let p: McpSave = decode(self.params)?;
-                    bounded(&p.conversation_id, MAX_ID)?;
-                    bounded(&p.edit_id, MAX_ID)?;
-                    bounded(&p.revision, MAX_ID)?;
-                    bounded(&p.json, 512 * 1024)?;
-                    Command::McpSave {
-                        conversation_id: p.conversation_id,
-                        edit_id: p.edit_id,
-                        revision: p.revision,
-                        json: p.json,
-                    }
-                }
-                "command" => {
-                    let params: NativeCommand = decode(self.params)?;
-                    bounded(&params.conversation_id, MAX_ID)?;
-                    bounded(&params.operation_id, MAX_ID)?;
-                    bounded(&params.name, 256)?;
-                    if params.name.starts_with('/')
-                        || params.name.contains(char::is_whitespace)
-                        || params.tail.len() > 16 * 1024
-                        || params.tail.contains('\0')
-                    {
-                        return Err(Error::invalid());
-                    }
-                    Command::Invoke {
-                        conversation_id: params.conversation_id,
-                        operation_id: params.operation_id,
-                        name: params.name,
-                        tail: params.tail,
-                    }
-                }
-                "command_receipt" => {
-                    let params: CommandReceipt = decode(self.params)?;
-                    bounded(&params.conversation_id, MAX_ID)?;
-                    bounded(&params.operation_id, MAX_ID)?;
-                    Command::Receipt {
-                        conversation_id: params.conversation_id,
-                        operation_id: params.operation_id,
-                    }
-                }
-                "diagnostics" => {
-                    let params: Diagnostics = decode(self.params)?;
-                    bounded(&params.conversation_id, MAX_ID)?;
-                    Command::Diagnostics {
-                        conversation_id: params.conversation_id,
-                        kind: params.kind,
-                    }
-                }
-                "files" => {
-                    let params: Files = decode(self.params)?;
-                    bounded(&params.conversation_id, MAX_ID)?;
-                    if params.query.len() > 1024
-                        || params.query.chars().any(char::is_control)
-                        || !(1..=40).contains(&params.max_results)
-                    {
-                        return Err(Error::invalid());
-                    }
-                    Command::Files {
-                        conversation_id: params.conversation_id,
-                        query: params.query,
-                        max_results: params.max_results,
-                    }
-                }
-                "open" | "state" | "overlap" | "skills" | "subagents" | "view" | "close"
-                | "commands" | "mcp_inventory" | "models" | "models.refresh" => {
-                    let params: Conversation = decode(self.params)?;
-                    bounded(&params.conversation_id, MAX_ID)?;
-                    match self.method.as_str() {
-                        "open" => Command::Open(params.conversation_id),
-                        "state" => Command::State(params.conversation_id),
-                        "models" => Command::Models(params.conversation_id),
-                        "models.refresh" => Command::RefreshModels(params.conversation_id),
-                        "overlap" => Command::Overlap(params.conversation_id),
-                        "skills" => Command::Skills(params.conversation_id),
-                        "subagents" => Command::Subagents(params.conversation_id),
-                        "view" => Command::View(params.conversation_id),
-                        "mcp_inventory" => Command::McpInventory(params.conversation_id),
-                        "commands" => Command::Commands(params.conversation_id),
-                        _ => Command::Close(params.conversation_id),
-                    }
-                }
-                "change_goal" => {
-                    use mimir_plugin_sdk::raw::session_control::{
-                        GoalAction, GoalChange, GoalStart,
-                    };
-                    let params: ChangeGoal = decode(self.params)?;
-                    bounded(&params.conversation_id, MAX_ID)?;
-                    bounded(&params.revision, MAX_ID)?;
-                    if let Some(objective) = &params.objective {
-                        bounded(objective, 64 * 1024)?;
-                        if objective.trim().is_empty() {
-                            return Err(Error::invalid());
-                        }
-                    }
-                    if params
-                        .duration_seconds
-                        .is_some_and(|seconds| !(1800..=MAX_REQUEST_ID).contains(&seconds))
-                    {
-                        return Err(Error::invalid());
-                    }
-                    let change = match (params.action, params.objective, params.duration_seconds) {
-                        (GoalAction::Start, Some(objective), duration_seconds) => {
-                            GoalChange::Start(GoalStart {
-                                objective,
-                                duration_seconds,
-                            })
-                        }
-                        (GoalAction::Edit, Some(objective), None) => GoalChange::Edit(objective),
-                        (GoalAction::Pause, None, None) => GoalChange::Pause,
-                        (GoalAction::Resume, None, duration) => GoalChange::Resume(duration),
-                        (GoalAction::Clear, None, None) => GoalChange::Clear,
-                        _ => return Err(Error::invalid()),
-                    };
-                    Command::ChangeGoal {
-                        conversation_id: params.conversation_id,
-                        revision: params.revision,
-                        change,
-                    }
-                }
-                "configure" => {
-                    let params: Configure = decode(self.params)?;
-                    bounded(&params.conversation_id, MAX_ID)?;
-                    for field in [
-                        &params.configuration.provider,
-                        &params.configuration.model,
-                        &params.configuration.reasoning,
-                    ]
-                    .into_iter()
-                    .flatten()
-                    {
-                        bounded(field, 1024)?;
-                    }
-                    Command::Configure {
-                        conversation_id: params.conversation_id,
-                        configuration: params.configuration,
-                    }
-                }
-                "extensions.inspect" => {
-                    let params: InspectExtensions = decode(self.params)?;
-                    bounded(&params.conversation_id, MAX_ID)?;
-                    if let Some(id) = &params.operation_id {
-                        operation_id(id)?;
-                    }
-                    Command::InspectExtensions {
-                        conversation_id: params.conversation_id,
-                        operation_id: params.operation_id,
-                    }
-                }
-                "plugins.reload" => {
-                    let params: ReloadPlugins = decode(self.params)?;
-                    bounded(&params.conversation_id, MAX_ID)?;
-                    operation_id(&params.operation_id)?;
-                    Command::ReloadPlugins {
-                        conversation_id: params.conversation_id,
-                        operation_id: params.operation_id,
-                    }
-                }
-                "prompt" => {
-                    let params: Prompt = decode(self.params)?;
-                    bounded(&params.conversation_id, MAX_ID)?;
-                    bounded(&params.submission_key, MAX_ID)?;
-                    bounded(&params.text, 64 * 1024)?;
-                    if params.text.trim().is_empty() {
-                        return Err(Error::invalid());
-                    }
-                    if params.text.trim_start().starts_with('/') {
-                        return Err(Error::new(
-                            "command_required",
-                            "Slash commands must use native command dispatch, not model prompts.",
-                        ));
-                    }
-                    Command::Prompt {
-                        conversation_id: params.conversation_id,
-                        submission_key: params.submission_key,
-                        overlap_confirmed: params.overlap_confirmed,
-                        input: crate::inputs::native_input(
-                            params.text,
-                            params.skill_mentions,
-                            params.subagent_mentions,
-                            params.images,
-                            params.file_mentions,
-                        )?,
-                    }
-                }
-                "cancel" => {
-                    let params: Cancel = decode(self.params)?;
-                    bounded(&params.conversation_id, MAX_ID)?;
-                    bounded(&params.request_id, MAX_ID)?;
-                    Command::Cancel {
-                        conversation_id: params.conversation_id,
-                        request_id: params.request_id,
-                    }
-                }
-                "set_mode" => {
-                    let params: SetMode = decode(self.params)?;
-                    bounded(&params.conversation_id, MAX_ID)?;
-                    Command::SetMode {
-                        conversation_id: params.conversation_id,
-                        mode: params.mode,
-                    }
-                }
-                "decide_plan" => {
-                    let params: DecidePlan = decode(self.params)?;
-                    bounded(&params.conversation_id, MAX_ID)?;
-                    bounded(&params.plan_id, MAX_ID)?;
-                    bounded(&params.revision, MAX_ID)?;
-                    let (status, fingerprint) =
-                        params.revision.split_once(':').ok_or_else(Error::invalid)?;
-                    let plan_status = decode(json!(status))?;
-                    if fingerprint.len() != 64
-                        || !fingerprint
-                            .bytes()
-                            .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
-                    {
-                        return Err(Error::invalid());
-                    }
-                    Command::DecidePlan {
-                        conversation_id: params.conversation_id,
-                        plan_id: params.plan_id,
-                        plan_fingerprint: fingerprint.to_string(),
-                        plan_status,
-                        decision: params.decision,
-                    }
-                }
-                "answer" => {
-                    let params: Answer = decode(self.params)?;
-                    for identity in [
-                        &params.conversation_id,
-                        &params.subscription,
-                        &params.request_id,
-                        &params.user_request_id,
-                    ] {
-                        bounded(identity, MAX_ID)?;
-                    }
-                    if !(1..=3).contains(&params.answers.len()) {
-                        return Err(Error::invalid());
-                    }
-                    let mut answers = Vec::new();
-                    for answer in params.answers {
-                        if answer.selected_options.len() > 4 {
-                            return Err(Error::invalid());
-                        }
-                        // Native question IDs/labels and verbatim freeform text
-                        // have no smaller field-length limits. The frame bounds
-                        // transport size; native validates the exact live controls.
-                        answers.push(mimir_plugin_sdk::raw::session_control::Answer {
-                            question_id: answer.question_id,
-                            selected_options: answer.selected_options,
-                            freeform_text: answer.freeform_text,
-                            none_of_above: answer.none_of_above,
-                        });
-                    }
-                    Command::Answer {
-                        conversation_id: params.conversation_id,
-                        subscription: params.subscription,
-                        request_id: params.request_id,
-                        user_request_id: params.user_request_id,
-                        answers,
-                    }
-                }
-                "open_public_entry" => {
-                    use mimir_plugin_sdk::raw::session_control as api;
-                    let params: OpenPublicEntry = decode(self.params)?;
-                    bounded(&params.conversation_id, MAX_ID)?;
-                    bounded(&params.transfer_id, MAX_ID)?;
-                    bounded(&params.entry_id, MAX_ID)?;
-                    if let api::JournalRef::Child(handle) = &params.cut.journal {
-                        bounded(handle, MAX_ID)?;
-                    }
-                    if let Some(leaf) = &params.cut.leaf {
-                        bounded(leaf, MAX_ID)?;
-                    }
-                    Command::OpenPublicEntry {
-                        conversation_id: params.conversation_id,
-                        transfer_id: params.transfer_id,
-                        cut: api::JournalCut {
-                            journal: params.cut.journal,
-                            leaf: params.cut.leaf,
-                        },
-                        entry_id: params.entry_id,
-                    }
-                }
-                "read_public_entry" => {
-                    let params: ReadPublicEntry = decode(self.params)?;
-                    bounded(&params.conversation_id, MAX_ID)?;
-                    bounded(&params.transfer_id, MAX_ID)?;
-                    let max_bytes = params.max_bytes.unwrap_or(65536);
-                    if !(1024..=262144).contains(&max_bytes) {
-                        return Err(Error::invalid());
-                    }
-                    Command::ReadPublicEntry {
-                        conversation_id: params.conversation_id,
-                        transfer_id: params.transfer_id,
-                        max_bytes,
-                    }
-                }
-                "close_public_entry" => {
-                    let params: ClosePublicEntry = decode(self.params)?;
-                    bounded(&params.conversation_id, MAX_ID)?;
-                    bounded(&params.transfer_id, MAX_ID)?;
-                    Command::ClosePublicEntry {
-                        conversation_id: params.conversation_id,
-                        transfer_id: params.transfer_id,
-                    }
-                }
-                "read_entries" => {
-                    use mimir_plugin_sdk::raw::session_control as api;
-                    let params: ReadEntries = decode(self.params)?;
-                    bounded(&params.conversation_id, MAX_ID)?;
-                    if let api::JournalRef::Child(handle) = &params.cut.journal {
-                        bounded(handle, MAX_ID)?;
-                    }
-                    if let Some(leaf) = &params.cut.leaf {
-                        bounded(leaf, MAX_ID)?;
-                    }
-                    let anchor = params.anchor.unwrap_or(api::EntryAnchor::Latest);
-                    if let api::EntryAnchor::Before(id) | api::EntryAnchor::After(id) = &anchor {
-                        bounded(id, MAX_ID)?;
-                    }
-                    let max_entries = params.max_entries.unwrap_or(32);
-                    let max_bytes = params.max_bytes.unwrap_or(128 * 1024);
-                    if !(1..=128).contains(&max_entries)
-                        || !(1024..=256 * 1024).contains(&max_bytes)
-                    {
-                        return Err(Error::invalid());
-                    }
-                    Command::ReadEntries {
-                        conversation_id: params.conversation_id,
-                        selection: api::EntrySelection {
-                            cut: api::JournalCut {
-                                journal: params.cut.journal,
-                                leaf: params.cut.leaf,
-                            },
-                            anchor,
-                            max_entries,
-                            max_bytes,
-                        },
-                    }
-                }
-                "child_detail" => {
-                    let params: ChildDetail = decode(self.params)?;
-                    bounded(&params.conversation_id, MAX_ID)?;
-                    bounded(&params.handle, MAX_ID)?;
-                    if params.attempt == 0 {
-                        return Err(Error::invalid());
-                    }
-                    Command::ChildDetail {
-                        conversation_id: params.conversation_id,
-                        handle: params.handle,
-                        attempt: params.attempt,
-                    }
-                }
-                "close_view" => {
-                    let params: Subscription = decode(self.params)?;
-                    bounded(&params.subscription, MAX_ID)?;
-                    Command::CloseView(params.subscription)
-                }
-                _ => return Err(Error::invalid()),
-            };
-            Ok(command)
-        })();
-        parsed
-            .map(|command| (id, command))
-            .map_err(|error| (id, error))
+        let parse = METHODS
+            .iter()
+            .find(|(method, _)| *method == self.method)
+            .map(|(_, parse)| parse);
+        match parse {
+            Some(parse) if id <= MAX_REQUEST_ID => parse(self.params),
+            _ => Err(Error::invalid()),
+        }
+        .map(|command| (id, command))
+        .map_err(|error| (id, error))
     }
 }
 
@@ -1107,9 +1146,9 @@ mod tests {
         assert!(decoder.take().unwrap().is_none());
         decoder.push(&first[2..]).unwrap();
         decoder.push(&second).unwrap();
-        let request: Request = serde_json::from_slice(&decoder.take().unwrap().unwrap()).unwrap();
+        let request = Request::decode(&decoder.take().unwrap().unwrap()).unwrap();
         assert!(matches!(request.command().unwrap().1, Command::Ping));
-        let request: Request = serde_json::from_slice(&decoder.take().unwrap().unwrap()).unwrap();
+        let request = Request::decode(&decoder.take().unwrap().unwrap()).unwrap();
         assert!(matches!(request.command().unwrap().1, Command::List { .. }));
         assert!(decoder.take().unwrap().is_none());
         decoder.finish().unwrap();
@@ -1216,7 +1255,6 @@ mod tests {
 
     #[test]
     fn mode_and_plan_commands_require_exact_native_selection() {
-        use mimir_plugin_sdk::raw::session_control as api;
         for mode in ["build", "plan"] {
             let request: Request = serde_json::from_value(
                 json!({"id":1,"method":"set_mode","params":{"conversation_id":"c","mode":mode}}),
@@ -1285,7 +1323,7 @@ mod tests {
 
     #[test]
     fn goal_controls_require_exact_revision_and_action_inputs() {
-        use mimir_plugin_sdk::raw::session_control::GoalChange;
+        use api::GoalChange;
         for (action, extra) in [
             (
                 "start",

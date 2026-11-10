@@ -22,6 +22,8 @@ image = { version = "0.25", default-features = false, features = ["gif", "jpeg",
 wasip3 = "=0.9.0"
 
 [profile.release]
+# An I/O-bound bridge: favour small code, which wasmtime compiles much faster.
+opt-level = "s"
 strip = "symbols"
 codegen-units = 1
 
