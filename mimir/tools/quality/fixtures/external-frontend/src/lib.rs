@@ -51,7 +51,7 @@ enum Action {
     RefreshModels {
         handle: String,
     },
-    /// Public history at the latest saved cut, oversized entries rebuilt from chunks.
+    /// Public history at the latest saved cut.
     History {
         handle: String,
     },
@@ -175,24 +175,19 @@ impl Fixture {
         let mut entries = Vec::new();
         for entry in page.entries {
             entries.push(match entry {
-                api::PageEntry::Entry(entry) => entry,
+                api::PageEntry::Entry(entry) => json!(entry),
+                // Too large for a page: read its public rows as a stream instead.
                 api::PageEntry::Oversized(header) => {
-                    let mut bytes = Vec::new();
-                    while (bytes.len() as u64) < header.bytes {
-                        let chunk = session
-                            .read_entry_chunk(
-                                context,
-                                api::ChunkSelection {
-                                    cut: cut.clone(),
-                                    id: header.id.clone(),
-                                    offset: bytes.len() as u64,
-                                    max_bytes: 256 * 1024,
-                                },
-                            )
-                            .await?;
-                        bytes.extend(chunk.bytes);
+                    let content = session.public_entry(context, &cut, &header.id)?;
+                    let mut data = content.data;
+                    let mut text = String::new();
+                    while let Some(chunk) = data.next().await {
+                        text.push_str(&chunk);
                     }
-                    serde_json::from_slice(&bytes).map_err(|error| error.to_string())?
+                    content.completion.await?;
+                    let rows: Value =
+                        serde_json::from_str(&text).map_err(|error| error.to_string())?;
+                    json!({"oversized": header.id, "rows": rows})
                 }
             });
         }

@@ -63,8 +63,16 @@ pub(crate) struct RetainedTerminal {
     pub session_id: u32,
     pub launch_id: uuid::Uuid,
     pub started_at_ms: u64,
+    #[cfg_attr(
+        target_os = "linux",
+        expect(dead_code, reason = "Linux retires the shell through `retirement`")
+    )]
     pub pid: u32,
     /// Exact guardian identity remains attached across yield/inspect/cancellation.
+    #[cfg_attr(
+        not(target_os = "linux"),
+        expect(dead_code, reason = "other platforms end the process tree by `pid`")
+    )]
     pub retirement: Option<process_control::ShellRetirement>,
     /// The existing per-launch drain lock also identifies snapshots across ID reuse.
     pub drain_lock: Arc<tokio::sync::Mutex<()>>,

@@ -1,6 +1,6 @@
 //! Shared atomic file replacement primitives for persisted Mimir state.
 
-use std::{fs::File, io, path::Path};
+use std::{io, path::Path};
 
 #[cfg(not(windows))]
 pub fn replace(source: &Path, destination: &Path) -> io::Result<()> {
@@ -51,7 +51,7 @@ pub fn replace(source: &Path, destination: &Path) -> io::Result<()> {
 
 #[cfg(unix)]
 pub fn sync_parent(parent: &Path) -> io::Result<()> {
-    File::open(parent)?.sync_all()
+    std::fs::File::open(parent)?.sync_all()
 }
 
 #[cfg(not(unix))]
