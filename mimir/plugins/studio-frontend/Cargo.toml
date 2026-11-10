@@ -30,3 +30,8 @@ codegen-units = 1
 [profile.dev.package.mimir-plugin-sdk]
 debug-assertions = false
 overflow-checks = false
+
+# The SDK's generated stream lift/lower glue is by far the largest code in the
+# component; optimizing it for size cuts wasmtime compile time the most.
+[profile.release.package.mimir-plugin-sdk]
+opt-level = "z"
