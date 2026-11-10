@@ -1096,7 +1096,7 @@ fn local_model_row_patches_only_matching_catalog_model() {
     let _env = EnvGuard::set(AGENT_DIR_ENV, tempdir.path());
     fs::write(
         ConfigStore::from_env().models_path(),
-        r#"{"providers":{"chatgpt":{"models":{"gpt-5.6-luna":{"limit":{"context":272000}}}}}}"#,
+        r#"{"providers":{"chatgpt":{"models":{"gpt-5.6-luna":{"limit":{"context":300000}}}}}}"#,
     )
     .expect("partial model row should be written");
 
@@ -1107,14 +1107,14 @@ fn local_model_row_patches_only_matching_catalog_model() {
     let luna = chatgpt
         .model("gpt-5.6-luna")
         .expect("patched model should remain available");
-    assert_eq!(luna.context_window, Some(272_000));
+    assert_eq!(luna.context_window, Some(300_000));
     assert!(luna.capabilities.thinking);
     assert!(luna.thinking_level_map.is_some());
     assert_eq!(
         chatgpt
             .model("gpt-5.6-sol")
             .and_then(|model| model.context_window),
-        Some(372_000)
+        Some(272_000)
     );
 }
 

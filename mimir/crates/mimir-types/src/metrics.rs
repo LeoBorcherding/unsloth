@@ -188,7 +188,7 @@ mod tests {
         assert!(line.starts_with("jsonl_cached_sessions=8 jsonl_cached_entries=0 "));
         assert!(line.ends_with(" plugin_mcp_events=2"));
         assert!(line.contains(" jsonl_summary_bytes=42 "));
-        assert_eq!(line.split(' ').count(), 29);
+        assert_eq!(line.split(' ').count(), 30);
         assert!(line.split(' ').all(|pair| {
             pair.split_once('=')
                 .is_some_and(|(key, value)| !key.is_empty() && value.parse::<u64>().is_ok())
