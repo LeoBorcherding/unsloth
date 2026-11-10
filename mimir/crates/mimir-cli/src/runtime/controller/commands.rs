@@ -236,7 +236,7 @@ pub(crate) fn plugin_input(
     }
     let references = input
         .references
-        .into_iter()
+        .iter()
         .map(|selection| {
             crate::file_reference::project::selection(
                 cwd.ok_or("file references require a live project")?,

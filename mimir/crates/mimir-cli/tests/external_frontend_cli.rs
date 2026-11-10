@@ -70,8 +70,8 @@ fn assert_mode_observation(frontend: &mut FrontendProcess, request: &str, expect
 }
 
 fn install(sandbox: &ProcessSandbox) {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     static PREPARED: OnceLock<()> = OnceLock::new();
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     PREPARED.get_or_init(|| {
         // This suite must work standalone, with a cold target directory and
         // after source commits. Rebuild current guests and the extracted-SDK
@@ -79,7 +79,10 @@ fn install(sandbox: &ProcessSandbox) {
         // exists. OnceLock gates preparation only, not concurrent scenarios.
         for (program, argument) in [
             ("cargo", "guests"),
-            ("python3", "tools/quality/verify_sdk.py"),
+            (
+                if cfg!(windows) { "python" } else { "python3" },
+                "tools/quality/verify_sdk.py",
+            ),
         ] {
             let output = Command::new(program)
                 .arg(argument)

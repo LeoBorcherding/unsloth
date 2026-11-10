@@ -585,6 +585,10 @@ static HUMAN_COMMAND_GUEST: std::sync::LazyLock<Vec<u8>> =
     std::sync::LazyLock::new(|| mimir_test_support::guest("human_command"));
 
 #[tokio::test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "this regression keeps its setup, lifecycle transitions, and observable assertions together"
+)]
 async fn callback_replace_models_preserves_active_tool_continuation_and_rebuilds_exact_retry() {
     use mimir_plugin::session_control::SessionControl;
     tokio::time::timeout(std::time::Duration::from_secs(30), async {

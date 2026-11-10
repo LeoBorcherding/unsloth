@@ -1,6 +1,5 @@
 use std::{
     collections::BTreeSet,
-    net::TcpListener,
     process::Command,
     sync::{Arc, RwLock},
 };
@@ -159,6 +158,10 @@ async fn reasoning_fixture(
     (runtime, store, registration)
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "the shared scenario keeps setup, reasoning changes and reopen assertions together"
+)]
 async fn exercise_reasoning_initialization(reopen: bool) {
     let root = std::env::current_dir().unwrap();
     let (runtime, store, _registration) = reasoning_fixture(&root).await;
@@ -465,10 +468,8 @@ async fn exercise() {
             .any(|info| info.id == snapshot.info.id)
     );
     runtime.shutdown().await.unwrap();
-    // The native picker probes no-auth providers with a bounded TCP connect.
-    // Keeping this listener open makes the custom local provider usable.
-    let local = TcpListener::bind("127.0.0.1:0").unwrap();
-    let url = format!("http://{}/v1", local.local_addr().unwrap());
+    // The catalog never probes endpoints, so nothing listens on this address.
+    let url = "http://127.0.0.1:9/v1".to_string();
     let provider = |auth: &str, env: &[&str]| -> Value {
         json!({
             "name":"Fixture", "api":"openai-chat-completions", "baseUrl":url,
@@ -576,21 +577,22 @@ async fn assert_catalog(
         .iter()
         .map(|p| p.id.as_str())
         .collect::<BTreeSet<_>>();
-    for id in [
-        "fixture-missing",
-        "fixture-empty",
-        "fixture-wrong-kind",
-        "fixture-offline",
-    ] {
+    for id in ["fixture-missing", "fixture-empty", "fixture-wrong-kind"] {
         assert!(
             !ids.contains(id),
             "SDK catalog advertised unavailable provider {id}"
         );
     }
-    let expected = ["fixture-env", "fixture-local", "fixture-optional"]
-        .into_iter()
-        .chain(extra.iter().copied())
-        .collect::<BTreeSet<_>>();
+    // Auth-less providers are listed without a reachability probe, offline or not.
+    let expected = [
+        "fixture-env",
+        "fixture-local",
+        "fixture-offline",
+        "fixture-optional",
+    ]
+    .into_iter()
+    .chain(extra.iter().copied())
+    .collect::<BTreeSet<_>>();
     let fixture_ids = ids
         .iter()
         .copied()
@@ -611,7 +613,7 @@ async fn assert_catalog(
         crate::trust::ProjectTrustInteraction::Headless,
     );
     let (credentials, _) = store.load_auth();
-    let expected_rows = connection::selectable_model_rows(&config, &credentials)
+    let expected_rows = connection::authenticated_model_rows(&config, &credentials)
         .into_iter()
         .filter(|r| !r.model_id.trim().is_empty())
         .map(|r| (r.provider_id, r.model_id))

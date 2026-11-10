@@ -204,7 +204,7 @@ async fn native_headless_inventory_distinguishes_installed_disabled_ineligible_a
         !entry("example.waiting").live && !entry("example.waiting").missing_requirements.is_empty()
     );
     assert!(entry("example.runtime").selected && entry("example.runtime").live);
-    let _held = controller.host.lock().await;
+    let held = controller.host.lock().await;
     let unavailable =
         tokio::time::timeout(Duration::from_millis(200), session.inspect_extensions(None))
             .await
@@ -224,7 +224,7 @@ async fn native_headless_inventory_distinguishes_installed_disabled_ineligible_a
             .unwrap()
             .selected
     );
-    drop(_held);
+    drop(held);
     session.release().await.unwrap();
     runtime.shutdown().await.unwrap();
 }
@@ -527,6 +527,10 @@ async fn reload_refreshes_effective_lazy_plugin_skills_without_a_prompt() {
 }
 
 #[tokio::test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "this regression keeps its setup, lifecycle transitions, and observable assertions together"
+)]
 async fn inventory_preserves_both_lifetimes_across_scoped_replacement() {
     let temp = tempfile::tempdir().unwrap();
     install(temp.path(), "example.moving", "frontends = [\"headless\"]");

@@ -30,14 +30,14 @@ async fn live_reopen_does_not_refresh_the_studio_catalog() {
         .await
         .unwrap();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    runtime.studio_local = Ok(Some(
+    runtime.studio_local = Some(
         StudioLocal::new(
             &format!("http://{}", listener.local_addr().unwrap()),
             "isolated-catalog-key".into(),
             uuid::Uuid::new_v4().to_string(),
         )
         .unwrap(),
-    ));
+    );
     for _ in 0..5 {
         tokio::select! {
             result = runtime.open("live-reopen".into(), Some(true)) => {

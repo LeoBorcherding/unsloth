@@ -450,7 +450,7 @@ fn compact_capture_keeps_tool_results_and_accepted_answers_by_exact_invocation()
                     "ask_user_active_request_id":"request", "ask_user_request_id":invocation,
                     "ask_user_response":{"answers":[{"question_id":"question", "selected_options":[], "freeform_text":"accepted", "none_of_above":false}]}
                 }),
-                output_profile: Default::default(),
+                output_profile: mimir_tools::ToolOutputProfile::default(),
                 presentation,
                 duration: std::time::Duration::ZERO,
             })),
@@ -689,7 +689,7 @@ fn late_finished_raw_output_does_not_grow_activity_or_replace_public_results() {
             model_result: "private model excerpt".into(),
             is_error: false,
             details: serde_json::Value::Null,
-            output_profile: Default::default(),
+            output_profile: mimir_tools::ToolOutputProfile::default(),
             presentation: mimir_types::ToolPresentation::new(
                 mimir_types::ToolDisplayKind::FileRead,
                 "Read",
@@ -1225,9 +1225,9 @@ impl Rendered {
                             }
                         }
                         api::ViewActivityItem::Completed(completion) => {
-                            self.completed.push(completion.request_id)
+                            self.completed.push(completion.request_id);
                         }
-                        _ => {}
+                        api::ViewActivityItem::Display(_) => {}
                     }
                 }
             }
@@ -1346,9 +1346,7 @@ async fn a_view_opened_mid_response_converges_on_native_history_without_duplicat
     let mut during = access.open_view(api::ViewDetail::Full).unwrap();
     let mut returned = Rendered::default();
     let start = next(&mut during).await;
-    assert!(
-        matches!(&start, api::ViewItem::Start(start) if start.activity.len() < 12)
-    );
+    assert!(matches!(&start, api::ViewItem::Start(start) if start.activity.len() < 12));
     returned.apply(&access, start).await;
     assert_eq!(
         returned.provisional, prefix,

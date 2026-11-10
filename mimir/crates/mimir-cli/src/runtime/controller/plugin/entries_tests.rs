@@ -402,6 +402,10 @@ async fn page_bytes_are_sdk_json_and_stop_before_the_next_entry() {
 }
 
 #[tokio::test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "this regression keeps its setup, lifecycle transitions, and observable assertions together"
+)]
 async fn owned_content_materializes_once_per_transfer_including_above_32_mib() {
     const CHILD: &str = "MIMIR_OWNED_CONTENT_COUNTER_CHILD";
     if std::env::var_os(CHILD).is_none() {

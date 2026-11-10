@@ -319,7 +319,7 @@ impl HostSystemState {
             .map_err(|_| "host path must be UTF-8".into())
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub(crate) fn set_workspace(&mut self, workspace: PathBuf) {
         self.workspace = workspace;
     }

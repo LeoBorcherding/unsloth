@@ -1,4 +1,4 @@
-//! Actual production ShellTool under abrupt OS-owner loss, without a model/provider.
+//! Actual production `ShellTool` under abrupt OS-owner loss, without a model/provider.
 use super::ShellTool;
 use crate::{Tool, ToolContext, ToolRuntimeState};
 use nix::libc;
@@ -127,17 +127,19 @@ impl Drop for Fixture {
             // /proc validation followed by kill(pid) can race with PID reuse.
             unsafe {
                 let fd = libc::syscall(libc::SYS_pidfd_open, original.pid, 0);
-                if fd >= 0 {
+                if let Ok(fd) = libc::c_int::try_from(fd)
+                    && fd >= 0
+                {
                     if running(original) {
                         libc::syscall(
                             libc::SYS_pidfd_send_signal,
-                            fd as i32,
+                            fd,
                             libc::SIGKILL,
                             std::ptr::null::<libc::siginfo_t>(),
                             0,
                         );
                     }
-                    libc::close(fd as i32);
+                    libc::close(fd);
                 }
             }
         }
@@ -147,7 +149,7 @@ impl Drop for Fixture {
             let _ = wait_for(
                 || {
                     let mut status = 0;
-                    unsafe { libc::waitpid(original.pid, &mut status, libc::WNOHANG) != 0 }
+                    unsafe { libc::waitpid(original.pid, &raw mut status, libc::WNOHANG) != 0 }
                 },
                 Duration::from_secs(2),
             );
@@ -294,10 +296,11 @@ fn collect_owned_children(fixture: &mut Fixture, group: i32) {
             .flat_map(|one| children(one.pid, one.pid)),
     );
     for pid in candidates {
-        if let Some(one) = identity(pid) {
-            if one.group == group && !fixture.identities.iter().any(|old| old.pid == pid) {
-                fixture.identities.push(one);
-            }
+        if let Some(one) = identity(pid)
+            && one.group == group
+            && !fixture.identities.iter().any(|old| old.pid == pid)
+        {
+            fixture.identities.push(one);
         }
     }
 }

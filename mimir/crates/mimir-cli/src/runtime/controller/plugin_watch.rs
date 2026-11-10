@@ -63,26 +63,22 @@ impl SessionController {
             .iter_mut()
             .find(|status| status.operation_id == operation_id)
             .expect("admitted reload retained until completion");
-        match outcome {
-            Some(Ok(outcome)) => {
-                status.changed = u32::try_from(outcome.changed).unwrap_or(u32::MAX);
-                status.diagnostic_count =
-                    u32::try_from(outcome.diagnostics.len()).unwrap_or(u32::MAX);
-                status.status = if outcome.failed {
-                    PluginReloadPhase::Failed
-                } else {
-                    PluginReloadPhase::Applied
-                };
-                status.error = outcome.failed.then_some(PluginReloadError::ReconcileFailed);
-            }
-            Some(Err(_)) | None => {
-                status.status = PluginReloadPhase::Failed;
-                status.error = Some(if self.is_retiring() {
-                    PluginReloadError::SessionClosed
-                } else {
-                    PluginReloadError::ReconcileFailed
-                });
-            }
+        if let Some(Ok(outcome)) = outcome {
+            status.changed = u32::try_from(outcome.changed).unwrap_or(u32::MAX);
+            status.diagnostic_count = u32::try_from(outcome.diagnostics.len()).unwrap_or(u32::MAX);
+            status.status = if outcome.failed {
+                PluginReloadPhase::Failed
+            } else {
+                PluginReloadPhase::Applied
+            };
+            status.error = outcome.failed.then_some(PluginReloadError::ReconcileFailed);
+        } else {
+            status.status = PluginReloadPhase::Failed;
+            status.error = Some(if self.is_retiring() {
+                PluginReloadError::SessionClosed
+            } else {
+                PluginReloadError::ReconcileFailed
+            });
         }
         status.clone()
     }

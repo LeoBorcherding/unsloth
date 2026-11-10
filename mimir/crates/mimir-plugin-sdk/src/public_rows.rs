@@ -2,6 +2,7 @@ use serde_json::{Value, json};
 #[path = "public_rows/output_profile.rs"]
 pub mod output_profile;
 
+#[must_use]
 pub fn prefix(text: &str, limit: usize) -> (&str, bool) {
     let mut end = text.len().min(limit);
     while !text.is_char_boundary(end) {
@@ -17,10 +18,16 @@ fn line(output: &mut String, text: &str) {
     output.push_str(text);
 }
 
+#[must_use]
 pub fn row(id: &str, kind: &str, text: &str, entry: Option<&str>, request: Option<&str>) -> Value {
     json!({"id":id,"entry_id":entry,"request_id":request,"kind":kind,"text":text,"clipped":false})
 }
 
+/// The plan revision key: its status and content fingerprint.
+///
+/// # Panics
+/// Never: every plan status serializes as a JSON string.
+#[must_use]
 pub fn revision(status: api::PlanStatus, fingerprint: &str) -> String {
     format!(
         "{}:{fingerprint}",
@@ -28,6 +35,7 @@ pub fn revision(status: api::PlanStatus, fingerprint: &str) -> String {
     )
 }
 
+#[must_use]
 pub fn plan_row(id: &str, value: &api::PlanLifecycle) -> Value {
     let markdown = value.markdown.as_deref().unwrap_or("");
     let unavailable = value.markdown.is_none();
@@ -48,6 +56,7 @@ pub fn plan_row(id: &str, value: &api::PlanLifecycle) -> Value {
 }
 
 /// Bound public child details without ever truncating an identity or inventing a cut.
+#[must_use]
 pub fn run(value: &presentation::SubagentRunPresentation, historical: bool) -> Value {
     let mut result = json!(value);
     let mut clipped = false;
@@ -64,6 +73,7 @@ pub fn run(value: &presentation::SubagentRunPresentation, historical: bool) -> V
     result
 }
 
+#[must_use]
 pub fn output(content: &[presentation::DisplayContent], fallback: &str) -> String {
     if content.is_empty() {
         return fallback.to_owned();
@@ -85,7 +95,7 @@ pub fn output(content: &[presentation::DisplayContent], fallback: &str) -> Strin
                 ),
             ),
             presentation::DisplayContent::Audio(value) => {
-                line(&mut text, &format!("[Audio: {}]", value.mime_type))
+                line(&mut text, &format!("[Audio: {}]", value.mime_type));
             }
             presentation::DisplayContent::ResourceBlob(value) => {
                 line(&mut text, "[Binary resource]");
@@ -97,6 +107,7 @@ pub fn output(content: &[presentation::DisplayContent], fallback: &str) -> Strin
 }
 
 /// Preserve provider call and host invocation identities together; never retarget by name.
+#[derive(Clone, Copy)]
 pub struct ToolIdentity<'a> {
     pub invocation: Option<&'a str>,
     pub call: &'a str,
@@ -106,12 +117,14 @@ pub struct ToolIdentity<'a> {
 const ARGUMENT_LIMIT: usize = 4096;
 
 /// The call's `command` input, the one subject a native title deliberately omits.
+#[must_use]
 pub fn argument(input: &Value) -> Option<String> {
     let command = input.get("command")?.as_str()?.trim();
     (!command.is_empty()).then(|| prefix(command, ARGUMENT_LIMIT).0.to_owned())
 }
 
 /// The same `command` input read from a saved call's owned JSON tree.
+#[must_use]
 pub fn saved_argument(input: &json::JsonValue) -> Option<String> {
     let json::JsonNode::Object(fields) = input.nodes.get(input.root as usize)? else {
         return None;
@@ -123,7 +136,11 @@ pub fn saved_argument(input: &json::JsonValue) -> Option<String> {
     argument(&json!({ "command": command }))
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "a public tool row is assembled from independent row, identity, style, status and content facts"
+)]
+#[must_use]
 pub fn tool_row(
     id: &str,
     entry: Option<&str>,
@@ -131,19 +148,17 @@ pub fn tool_row(
     identity: ToolIdentity<'_>,
     style: Option<&presentation::ToolPresentation>,
     status: &str,
-    output: String,
+    output: &str,
     argument: Option<String>,
 ) -> Value {
     let (title, _) = prefix(
-        style
-            .map(|p| {
-                if status == "running" {
-                    p.running_title.as_deref().unwrap_or(&p.title)
-                } else {
-                    &p.title
-                }
-            })
-            .unwrap_or(identity.name),
+        style.map_or(identity.name, |p| {
+            if status == "running" {
+                p.running_title.as_deref().unwrap_or(&p.title)
+            } else {
+                &p.title
+            }
+        }),
         256,
     );
     let argument = argument.or_else(|| {
@@ -193,6 +208,7 @@ fn message_text(content: &agent::MessageContent) -> String {
         agent::MessageContent::Blocks(blocks) => public_blocks(blocks),
     }
 }
+#[must_use]
 pub fn message(
     id: &str,
     entry: Option<&str>,
@@ -238,7 +254,7 @@ pub fn message(
                         },
                         invocation.map(|v| &v.start),
                         "saved",
-                        String::new(),
+                        "",
                         saved_argument(&call.arguments),
                     ))
                 } else if let agent::ContentBlock::Thinking(value) = block {
@@ -289,7 +305,7 @@ pub fn message(
                 } else {
                     "completed"
                 },
-                public,
+                &public,
                 None,
             );
             row["tool"]["output_profile"] = output_profile::project(value.output_profile.as_ref());
@@ -301,6 +317,7 @@ pub fn message(
 
 /// A user-facing projection of the native receipt, not a second history entry.
 /// Its durable origin is the tool-result journal entry; live rows stay provisional.
+#[must_use]
 pub fn answer_row(origin: &str, entry: Option<&str>, answer: &api::AcceptedAnswer) -> Value {
     let mut text = String::new();
     for response in &answer.answers {
@@ -324,6 +341,7 @@ pub fn answer_row(origin: &str, entry: Option<&str>, answer: &api::AcceptedAnswe
     row
 }
 
+#[must_use]
 pub fn entry(entry: &api::DisplayEntry) -> Vec<Value> {
     let id = &entry.id;
     let mut rows = match &entry.item {

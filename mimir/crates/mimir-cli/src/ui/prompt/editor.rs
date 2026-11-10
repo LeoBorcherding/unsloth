@@ -820,6 +820,10 @@ mod tests {
     }
 
     #[test]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one coordinate matrix keeps every projection case in a single table"
+    )]
     fn prompt_projection_source_offset_cell_coordinate_matrix() {
         struct Case {
             label: &'static str,

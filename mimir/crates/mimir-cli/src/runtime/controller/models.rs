@@ -15,25 +15,31 @@ fn inventory(
     configuration: &SessionConfiguration,
 ) -> Vec<config::ProviderChoice> {
     let (credentials, _) = controller.runtime.config_store().load_auth();
-    // Local inventory/auth availability, not a network health probe. In particular,
-    // do not certify a listed endpoint as healthy or compatible with coding tools.
-    let rows =
-        crate::llm::connection::authenticated_model_rows(&configuration.settings, &credentials);
-    configuration
-        .providers
-        .iter()
-        .cloned()
+    usable_choices(
+        &configuration.settings,
+        configuration.providers.clone(),
+        &credentials,
+    )
+}
+
+/// Visible, authenticated choices for pickers. This is local inventory and
+/// credential state only: no endpoint is probed, so it is safe on async workers.
+pub(super) fn usable_choices(
+    settings: &crate::session::SessionConfig,
+    providers: Vec<config::ProviderChoice>,
+    credentials: &std::collections::HashMap<String, mimir_provider::registry::ProviderCredential>,
+) -> Vec<config::ProviderChoice> {
+    let rows = crate::llm::connection::authenticated_model_rows(settings, credentials)
+        .into_iter()
+        .map(|row| (row.provider_id, row.model_id))
+        .collect::<std::collections::HashSet<_>>();
+    providers
+        .into_iter()
         .filter_map(|mut provider| {
             provider.models.retain(|model| {
                 !model.id.trim().is_empty()
-                    && !crate::llm::connection::model_is_hidden(
-                        &configuration.settings,
-                        &provider.id,
-                        &model.id,
-                    )
-                    && rows
-                        .iter()
-                        .any(|row| row.provider_id == provider.id && row.model_id == model.id)
+                    && !crate::llm::connection::model_is_hidden(settings, &provider.id, &model.id)
+                    && rows.contains(&(provider.id.clone(), model.id.clone()))
             });
             (!provider.models.is_empty()).then_some(provider)
         })
@@ -125,9 +131,8 @@ impl SessionController {
         next.settings.hidden_models = loaded.hidden_models;
         next.settings.default_thinking_effort = loaded.thinking_effort;
         self.runtime
-            .refresh_studio_catalog(&mut next.settings)
-            .await
-            .map_err(SessionError::Failed)?;
+            .refresh_studio_catalog_or_omit(&mut next.settings)
+            .await;
         tokio::time::timeout(
             std::time::Duration::from_secs(15),
             next.settings.model_catalog.0.refresh_discovery(),
@@ -165,12 +170,11 @@ impl SessionController {
             .provider
             .as_ref()
             .zip(next.selected.model.as_ref())
-        {
-            if !inventory.iter().any(|choice| {
+            && !inventory.iter().any(|choice| {
                 &choice.id == provider && choice.models.iter().any(|choice| &choice.id == model)
-            }) {
-                next.unavailable = Some(UNAVAILABLE.into());
-            }
+            })
+        {
+            next.unavailable = Some(UNAVAILABLE.into());
         }
         let choices = wire_choices(inventory);
         let mut pending = self

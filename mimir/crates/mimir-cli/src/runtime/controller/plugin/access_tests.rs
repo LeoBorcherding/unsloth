@@ -315,6 +315,10 @@ async fn effective_commands_include_contributors_aliases_and_reject_negative_and
 }
 
 #[tokio::test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "this regression keeps its setup, lifecycle transitions, and observable assertions together"
+)]
 async fn native_compression_preserves_public_entry_ids_and_content_at_the_new_cut() {
     let temp = tempfile::tempdir().unwrap();
     let session = live_session(&temp, "compression-public-history");
@@ -394,16 +398,16 @@ async fn native_compression_preserves_public_entry_ids_and_content_at_the_new_cu
                 api::ViewItem::Observation(v) => {
                     if let mimir_plugin::session_observation::Event::HistoryCheckpoint(checkpoint) =
                         v.observation.event
+                        && checkpoint.trigger == "manual"
+                        && checkpoint.phase == "applied"
                     {
-                        if checkpoint.trigger == "manual" && checkpoint.phase == "applied" {
-                            applied = true;
-                        }
+                        applied = true;
                     }
                 }
                 api::ViewItem::Checkpoint(checkpoint)
                     if matches!(checkpoint.cut.journal, api::JournalRef::Root) =>
                 {
-                    cut = checkpoint.cut
+                    cut = checkpoint.cut;
                 }
                 api::ViewItem::Completed(completion) if completion.request_id == request => {
                     break completion;

@@ -157,6 +157,11 @@ pub struct SessionDisplayEntryRef<'a> {
 }
 
 impl SessionDisplayEntryRef<'_> {
+    /// Clones the borrowed entry into an owned display entry.
+    ///
+    /// # Panics
+    /// Never for references this crate hands out: they are only built for
+    /// entries that have a public display item.
     #[must_use]
     pub fn materialize(&self) -> SessionDisplayEntry {
         let item = if let Some(compaction) = self.entry.compaction() {

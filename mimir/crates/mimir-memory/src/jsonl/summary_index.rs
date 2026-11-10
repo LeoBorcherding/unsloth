@@ -4,6 +4,7 @@ use super::{
     session_info_from_summary, system_time_to_utc,
 };
 use serde::{Deserialize, Serialize};
+use std::path::PathBuf;
 use tokio_util::sync::CancellationToken;
 
 const INDEX_VERSION: u32 = 1;
@@ -150,71 +151,82 @@ impl JsonlSessionStore {
         let id = id.to_string();
         let cancellation = cancellation.clone();
         tokio::task::spawn_blocking(move || {
-            let Some(IndexSnapshot {
-                file,
-                metadata,
-                stamp,
-                cached,
-            }) = read_snapshot(&root, &id)?
-            else {
-                return Ok(None);
-            };
-            if cancellation.is_cancelled() {
-                return Err(MimirError::Cancelled);
-            }
-            let (outcome, stored) = if let Some(record) = cached {
-                (record.facts.map_err(MimirError::Config), None)
-            } else {
-                let summary = scan_session_summary_file(file.try_clone()?, Some(&cancellation));
-                let outcome = summary.and_then(|summary| facts(&id, &path, &summary, &metadata));
-                let stored = match &outcome {
-                    Ok(facts) => Some(Ok(ListingFacts {
-                        info: facts.info.clone(),
-                        has_history: facts.has_history,
-                    })),
-                    Err(MimirError::Config(message)) => Some(Err(message.clone())),
-                    Err(_) => None,
-                };
-                (outcome, stored)
-            };
-            let name = Self::session_file_name(&id)?;
-            let stable = DurableFileStamp::from_metadata(&file.metadata()?) == stamp
-                && DurableFileStamp::from_metadata(&root.open_read(name)?.metadata()?) == stamp;
-            if cancellation.is_cancelled() {
-                return Err(MimirError::Cancelled);
-            }
-            if !stable {
-                return Err(MimirError::Config(format!(
-                    "Session '{id}' changed during listing"
-                )));
-            }
-            if let Some(stored) = stored
-                && let Err(error) = publish(
-                    &root,
-                    &id,
-                    SummaryRecord {
-                        version: INDEX_VERSION,
-                        session_version: TREE_SESSION_VERSION,
-                        stamp,
-                        facts: stored,
-                    },
-                )
-            {
-                tracing::debug!(%error, "Could not publish session summary index");
-            }
-            if cancellation.is_cancelled() {
-                return Err(MimirError::Cancelled);
-            }
-            let mut facts = outcome?;
-            facts.info.path = Some(path);
-            Ok(Some(facts))
+            Self::repair_listing_facts(&root, &id, path, &cancellation)
         })
         .await
         .map_err(|error| MimirError::Config(format!("Session index repair task failed: {error}")))?
     }
 
+    /// Scans a session whose summary index is missing or stale, and republishes
+    /// the index when the file stayed unchanged during the scan.
+    fn repair_listing_facts(
+        root: &ContainedDir,
+        id: &str,
+        path: PathBuf,
+        cancellation: &CancellationToken,
+    ) -> Result<Option<ListingFacts>> {
+        let Some(IndexSnapshot {
+            file,
+            metadata,
+            stamp,
+            cached,
+        }) = read_snapshot(root, id)?
+        else {
+            return Ok(None);
+        };
+        if cancellation.is_cancelled() {
+            return Err(MimirError::Cancelled);
+        }
+        let (outcome, stored) = if let Some(record) = cached {
+            (record.facts.map_err(MimirError::Config), None)
+        } else {
+            let summary = scan_session_summary_file(file.try_clone()?, Some(cancellation));
+            let outcome = summary.and_then(|summary| facts(id, &path, &summary, &metadata));
+            let stored = match &outcome {
+                Ok(facts) => Some(Ok(ListingFacts {
+                    info: facts.info.clone(),
+                    has_history: facts.has_history,
+                })),
+                Err(MimirError::Config(message)) => Some(Err(message.clone())),
+                Err(_) => None,
+            };
+            (outcome, stored)
+        };
+        let name = Self::session_file_name(id)?;
+        let stable = DurableFileStamp::from_metadata(&file.metadata()?) == stamp
+            && DurableFileStamp::from_metadata(&root.open_read(name)?.metadata()?) == stamp;
+        if cancellation.is_cancelled() {
+            return Err(MimirError::Cancelled);
+        }
+        if !stable {
+            return Err(MimirError::Config(format!(
+                "Session '{id}' changed during listing"
+            )));
+        }
+        if let Some(stored) = stored
+            && let Err(error) = publish(
+                root,
+                id,
+                SummaryRecord {
+                    version: INDEX_VERSION,
+                    session_version: TREE_SESSION_VERSION,
+                    stamp,
+                    facts: stored,
+                },
+            )
+        {
+            tracing::debug!(%error, "Could not publish session summary index");
+        }
+        if cancellation.is_cancelled() {
+            return Err(MimirError::Cancelled);
+        }
+        let mut facts = outcome?;
+        facts.info.path = Some(path);
+        Ok(Some(facts))
+    }
+
     // Publication stays in the mutation's poll, under its writer lock. Cancellation cannot leave a stale publisher running.
-    pub(super) fn publish_summary_index(&self, id: &str, summary: Option<SessionSummary>) {
+    pub(super) fn publish_summary_index(&self, id: &str, summary: Option<&SessionSummary>) {
         let result = (|| -> Result<()> {
             let Some(root) = self.root(false)? else {
                 return Ok(());
@@ -224,10 +236,7 @@ impl JsonlSessionStore {
             let stamp = DurableFileStamp::from_metadata(&metadata);
             let facts = {
                 let cached = self.cached.lock();
-                let Some(summary) = summary
-                    .as_ref()
-                    .or_else(|| cached.get(id)?.summary.as_ref())
-                else {
+                let Some(summary) = summary.or_else(|| cached.get(id)?.summary.as_ref()) else {
                     return Ok(());
                 };
                 facts(id, &self.session_path(id), summary, &metadata)?

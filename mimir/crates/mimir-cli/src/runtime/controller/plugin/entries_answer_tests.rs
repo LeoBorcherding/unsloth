@@ -101,6 +101,10 @@ fn attach_question_agent(fixture: &Fixture, provider: QuestionProvider) {
 }
 
 #[tokio::test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "this regression keeps its setup, lifecycle transitions, and observable assertions together"
+)]
 async fn accepted_answer_and_cleared_waiting_state_arrive_before_provider_continuation_finishes() {
     let fixture = Fixture::new();
     let entered = Arc::new(tokio::sync::Notify::new());
@@ -220,7 +224,7 @@ async fn accepted_answer_and_cleared_waiting_state_arrive_before_provider_contin
                 .answer
                 .as_ref()
                 .map(|answer| serde_json::to_value(answer).unwrap()),
-            _ => None,
+            api::PageEntry::Oversized(_) => None,
         })
         .collect::<Vec<_>>();
     assert_eq!(
@@ -244,6 +248,10 @@ async fn accepted_answer_and_cleared_waiting_state_arrive_before_provider_contin
 }
 
 #[tokio::test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "this regression keeps its setup, lifecycle transitions, and observable assertions together"
+)]
 async fn accepted_answer_survives_stop_in_post_execution_as_live_saved_and_restored_metadata() {
     let fixture = Fixture::new();
     let entered = Arc::new(tokio::sync::Notify::new());
@@ -383,7 +391,7 @@ async fn accepted_answer_survives_stop_in_post_execution_as_live_saved_and_resto
                 .answer
                 .as_ref()
                 .map(|answer| serde_json::to_value(answer).unwrap()),
-            _ => None,
+            api::PageEntry::Oversized(_) => None,
         })
         .collect::<Vec<_>>();
     assert_eq!(saved, vec![expected.clone()], "one saved accepted answer");
@@ -436,7 +444,7 @@ async fn accepted_answer_survives_stop_in_post_execution_as_live_saved_and_resto
                 .answer
                 .as_ref()
                 .map(|answer| serde_json::to_value(answer).unwrap()),
-            _ => None,
+            api::PageEntry::Oversized(_) => None,
         })
         .collect::<Vec<_>>();
     assert_eq!(

@@ -217,7 +217,7 @@ impl JsonlSessionStore {
         if let Some(session) = self.cached.lock().get_mut(session_id) {
             session.durable_stamp = durable_stamp;
         }
-        self.publish_summary_index(session_id, summary);
+        self.publish_summary_index(session_id, summary.as_ref());
         Ok(SessionAppendOutcome {
             entry_ids: persisted.entry_ids,
         })

@@ -3,7 +3,8 @@ use std::{
     future::Future,
     io,
     path::{Path, PathBuf},
-    time::Duration,
+    sync::{Arc, Mutex},
+    time::{Duration, SystemTime},
 };
 
 use serde_json::{Map, Value};
@@ -19,9 +20,10 @@ const CACHE_TTL: Duration = Duration::from_mins(5);
 const REFRESH_TIMEOUT: Duration = Duration::from_secs(10);
 const LOCK_RETRY_INTERVAL: Duration = Duration::from_millis(25);
 
+/// Parsed models.dev catalog. Clones share the parsed document.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct ModelsDevCatalog {
-    value: Value,
+    value: Arc<Value>,
 }
 
 impl ModelsDevCatalog {
@@ -35,7 +37,9 @@ impl ModelsDevCatalog {
         if !root.get("models").is_some_and(Value::is_object) {
             return Err("catalog.models must be an object".to_string());
         }
-        Ok(Self { value })
+        Ok(Self {
+            value: Arc::new(value),
+        })
     }
 
     pub(super) fn providers(&self) -> &Map<String, Value> {
@@ -187,7 +191,7 @@ where
         }
         let text = fetch(&options.url).await?;
         let catalog = parse_catalog_text(&text)?;
-        let durability_warning = json_io::write_atomic(&options.cache_path, &catalog.value)
+        let durability_warning = json_io::write_atomic(&options.cache_path, &*catalog.value)
             .map_err(|error| {
                 format!(
                     "failed to write models.dev cache {}: {error}",
@@ -239,7 +243,64 @@ fn cache_is_fresh(path: &Path, ttl: Duration) -> bool {
         .is_ok_and(|age| age < ttl)
 }
 
+/// File identity a parsed cache entry is valid for. The refresh path replaces
+/// the file atomically, which changes its modification time.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct CacheStamp {
+    modified: SystemTime,
+    len: u64,
+}
+
+impl CacheStamp {
+    /// Whether a later write is guaranteed to change this stamp. File times
+    /// are coarse (a kernel tick, or seconds on some filesystems), so a file
+    /// rewritten in place with the same length moments after it was read can
+    /// keep its stamp. Only files that have been quiet for longer than that
+    /// granularity are remembered, as racy-git does for its index.
+    fn is_settled(self) -> bool {
+        self.modified
+            .elapsed()
+            .is_ok_and(|age| age >= STAMP_SETTLE_TIME)
+    }
+}
+
+/// Longer than the modification-time granularity of common filesystems.
+const STAMP_SETTLE_TIME: Duration = Duration::from_secs(3);
+
+/// Paths remembered at once. A process normally reads one cache file; tests
+/// and `MIMIR_MODELS_PATH` overrides may read more, and must not grow this
+/// without bound.
+const PARSED_CAPACITY: usize = 4;
+
+/// Parsed caches by path, so an unchanged multi-megabyte file is parsed once
+/// per process rather than on every settings load.
+static PARSED: Mutex<Vec<(PathBuf, CacheStamp, ModelsDevCatalog)>> = Mutex::new(Vec::new());
+
 fn read_cached_catalog(path: &Path, warnings: &mut Vec<String>) -> Option<ModelsDevCatalog> {
+    let stamp = match fs::metadata(path).and_then(|metadata| {
+        Ok(CacheStamp {
+            modified: metadata.modified()?,
+            len: metadata.len(),
+        })
+    }) {
+        Ok(stamp) => stamp,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return None,
+        Err(error) => {
+            warnings.push(format!(
+                "failed to read models.dev cache {}: {error}",
+                path.display()
+            ));
+            return None;
+        }
+    };
+    let mut parsed = PARSED
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some((_, cached, catalog)) = parsed.iter().find(|(cached, _, _)| cached == path)
+        && *cached == stamp
+    {
+        return Some(catalog.clone());
+    }
     let text = match fs::read_to_string(path) {
         Ok(text) => text,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return None,
@@ -251,8 +312,17 @@ fn read_cached_catalog(path: &Path, warnings: &mut Vec<String>) -> Option<Models
             return None;
         }
     };
+    parsed.retain(|(cached, _, _)| cached != path);
     match parse_catalog_text(&text) {
-        Ok(catalog) => Some(catalog),
+        Ok(catalog) => {
+            if stamp.is_settled() {
+                if parsed.len() >= PARSED_CAPACITY {
+                    parsed.remove(0);
+                }
+                parsed.push((path.to_path_buf(), stamp, catalog.clone()));
+            }
+            Some(catalog)
+        }
         Err(error) => {
             warnings.push(format!(
                 "failed to parse models.dev cache {}: {error}",

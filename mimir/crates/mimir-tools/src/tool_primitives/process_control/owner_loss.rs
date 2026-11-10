@@ -64,12 +64,11 @@ impl Retirement {
             if *forced || self.exited()? {
                 None
             } else {
-                self.lifetime.upgrade().map(|lease| {
+                self.lifetime.upgrade().inspect(|_| {
                     // SAFETY: live lifetime lease reserves our private group anchor.
                     unsafe {
                         libc::kill(-self.group, libc::SIGTERM);
                     }
-                    lease
                 })
             }
         };
@@ -90,14 +89,14 @@ impl Retirement {
             if !*forced {
                 // If EOF already won, never signal the numeric group: resume the
                 // exact guardian instead and let it retire its own anchored group.
-                if let Some(_lease) = self.lifetime.upgrade() {
-                    if !self.exited()? {
-                        *forced = true;
-                        // SAFETY: lease prevents EOF retirement, guardian masks soft
-                        // signals, and all native force senders share this mutex.
-                        if unsafe { libc::kill(-self.group, libc::SIGKILL) } != 0 {
-                            return Err(io::Error::last_os_error());
-                        }
+                if let Some(_lease) = self.lifetime.upgrade()
+                    && !self.exited()?
+                {
+                    *forced = true;
+                    // SAFETY: lease prevents EOF retirement, guardian masks soft
+                    // signals, and all native force senders share this mutex.
+                    if unsafe { libc::kill(-self.group, libc::SIGKILL) } != 0 {
+                        return Err(io::Error::last_os_error());
                     }
                 }
                 *forced = true;
@@ -159,11 +158,11 @@ impl Ownership {
             .guardian
             .as_ref()
             .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "guardian not attached"))?;
-        if tokio::time::Instant::now() < deadline {
-            if let Ok(result) = tokio::time::timeout_at(deadline, guardian.wait()).await {
-                result?;
-                return Ok(false);
-            }
+        if tokio::time::Instant::now() < deadline
+            && let Ok(result) = tokio::time::timeout_at(deadline, guardian.wait()).await
+        {
+            result?;
+            return Ok(false);
         }
         // Retirement is work covered by the original deadline. A stopped guardian
         // is resumed by exact pidfd; a concurrent termination lease permits a
@@ -173,6 +172,13 @@ impl Ownership {
         Ok(true)
     }
 }
+
+/// Bytes of one `SCM_RIGHTS` descriptor payload.
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "the size of one C int descriptor (4) always fits u32"
+)]
+const FD_PAYLOAD_LEN: u32 = std::mem::size_of::<libc::c_int>() as u32;
 
 fn pidfd(pid: libc::pid_t) -> io::Result<OwnedFd> {
     // SAFETY: pidfd_open takes a numeric PID and flags; no pointers are passed.
@@ -208,13 +214,13 @@ fn receive_guardian(socket: i32) -> io::Result<OwnedFd> {
         if received < 0 {
             return Err(io::Error::last_os_error());
         }
-        let header = libc::CMSG_FIRSTHDR(&message);
+        let header = libc::CMSG_FIRSTHDR(&raw const message);
         if received != 1
             || byte != b'G'
             || header.is_null()
             || (*header).cmsg_level != libc::SOL_SOCKET
             || (*header).cmsg_type != libc::SCM_RIGHTS
-            || (*header).cmsg_len != libc::CMSG_LEN(std::mem::size_of::<i32>() as u32) as usize
+            || (*header).cmsg_len != libc::CMSG_LEN(FD_PAYLOAD_LEN) as usize
             || message.msg_flags & libc::MSG_CTRUNC != 0
         {
             return Err(io::Error::new(
@@ -223,7 +229,7 @@ fn receive_guardian(socket: i32) -> io::Result<OwnedFd> {
             ));
         }
         Ok(OwnedFd::from_raw_fd(
-            libc::CMSG_DATA(header).cast::<i32>().read(),
+            libc::CMSG_DATA(header).cast::<i32>().read_unaligned(),
         ))
     }
 }
@@ -325,12 +331,14 @@ unsafe fn guard(owner: i32, settled: i32, report: i32, group: libc::pid_t, fd_li
         }
         // Open our own identity while alive, and pass the kernel object, never a
         // reusable numeric PID, to the owner. Native admission requires this ack.
-        let identity = libc::syscall(libc::SYS_pidfd_open, libc::getpid(), 0);
-        if identity < 0 || !send_guardian(5, identity as i32) {
+        let identity =
+            libc::c_int::try_from(libc::syscall(libc::SYS_pidfd_open, libc::getpid(), 0))
+                .unwrap_or(-1);
+        if identity < 0 || !send_guardian(5, identity) {
             libc::kill(-group, libc::SIGKILL);
             libc::_exit(127);
         }
-        libc::close(identity as i32);
+        libc::close(identity);
         libc::close(5);
         let mut watched = [
             libc::pollfd {
@@ -370,12 +378,12 @@ unsafe fn send_guardian(socket: i32, fd: i32) -> bool {
         message.msg_iov = &raw mut iov;
         message.msg_iovlen = 1;
         message.msg_control = control.as_mut_ptr().cast();
-        message.msg_controllen = libc::CMSG_SPACE(std::mem::size_of::<i32>() as u32) as usize;
-        let header = libc::CMSG_FIRSTHDR(&message);
+        message.msg_controllen = libc::CMSG_SPACE(FD_PAYLOAD_LEN) as usize;
+        let header = libc::CMSG_FIRSTHDR(&raw const message);
         (*header).cmsg_level = libc::SOL_SOCKET;
         (*header).cmsg_type = libc::SCM_RIGHTS;
-        (*header).cmsg_len = libc::CMSG_LEN(std::mem::size_of::<i32>() as u32) as usize;
-        libc::CMSG_DATA(header).cast::<i32>().write(fd);
+        (*header).cmsg_len = libc::CMSG_LEN(FD_PAYLOAD_LEN) as usize;
+        libc::CMSG_DATA(header).cast::<i32>().write_unaligned(fd);
         libc::sendmsg(socket, &raw const message, libc::MSG_NOSIGNAL) == 1
     }
 }

@@ -280,6 +280,10 @@ fn prepare_command(
     Ok((session_id, prepared, log_path, log_file))
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the retained record joins request, prepared command, log, launch identity and timeout facts that have no common owner"
+)]
 fn register_retained_terminal(
     input: &ShellInput,
     ctx: &ToolContext,
@@ -570,10 +574,8 @@ fn start_retained_command(
             } else {
                 process_control::terminate_process_tree(pid).await;
             }
-            if !reaped {
-                if let Ok(exit) = child.wait().await {
-                    exit_code = exit.code().or(exit_code);
-                }
+            if !reaped && let Ok(exit) = child.wait().await {
+                exit_code = exit.code().or(exit_code);
             }
             reader_tasks.abort_all();
             while reader_tasks.join_next().await.is_some() {}
@@ -1201,35 +1203,6 @@ mod owner_loss_tests;
 mod tests {
     use super::*;
 
-    #[cfg(unix)]
-    #[tokio::test]
-    async fn studio_local_private_key_does_not_reach_native_shell() {
-        const CHILD: &str = "MIMIR_PRIVATE_SHELL_TEST_CHILD";
-        if std::env::var_os(CHILD).is_none() {
-            let status = tokio::process::Command::new(std::env::current_exe().unwrap())
-                .args([
-                    "--exact",
-                    "shell::tests::studio_local_private_key_does_not_reach_native_shell",
-                ])
-                .env(CHILD, "1")
-                .env("MIMIR_STUDIO_LOCAL_KEY", "bounded-private-fixture")
-                .status()
-                .await
-                .unwrap();
-            assert!(status.success());
-            return;
-        }
-        let ctx = test_ctx("private-studio-shell");
-        let result = ShellTool.execute(serde_json::json!({
-            "command": "if [ -z \"${MIMIR_STUDIO_LOCAL_KEY-}\" ]; then printf absent; else printf exposed; fi"
-        }), &ctx).await;
-        assert!(
-            result.content.contains("absent"),
-            "native shell inherited the private host credential"
-        );
-        assert!(!result.content.contains("exposed"));
-    }
-
     #[tokio::test]
     async fn streamed_batches_preserve_bytes_through_deadline_eof_and_log_truncation() {
         let file = tempfile::NamedTempFile::new().unwrap();
@@ -1539,7 +1512,7 @@ mod tests {
             serde_json::from_value(serde_json::json!({"command": "held"})).unwrap();
         let (session_id, prepared, log_path, log_file) = prepare_command(&input, &ctx).unwrap();
         let state_path = prepared.state_path.clone();
-        let (mut child, _ownership) = crate::test_support::gated_shell().await;
+        let (mut child, ownership) = crate::test_support::gated_shell().await;
         ctx.tool_runtime.release_terminal_session_id(session_id);
         let result = register_retained_terminal(
             &input,
@@ -1553,7 +1526,7 @@ mod tests {
                 granted_ms: 120_000,
                 deadline_limited: false,
             },
-            _ownership.retirement(),
+            ownership.retirement(),
         );
         assert!(result.is_err());
         let exit = tokio::time::timeout(Duration::from_secs(5), child.wait())

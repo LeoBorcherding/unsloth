@@ -57,25 +57,6 @@ impl exports::run::Guest for ProcessGuest {
     )]
     async fn run(context: &runtime::CallContext) -> Result<String, String> {
         match runtime::configuration().as_str() {
-            "private-guest-env" => {
-                if std::env::var_os("MIMIR_STUDIO_LOCAL_KEY").is_some() {
-                    return Err("private host credential reached Wasm environment".into());
-                }
-                return Ok("absent".into());
-            }
-            "private-process-env" => {
-                let running = start(
-                    context,
-                    "if [ -z \"${MIMIR_STUDIO_LOCAL_KEY-}\" ]; then printf absent; else printf exposed; fi",
-                    None,
-                )?;
-                let (stdout, _, status) =
-                    futures::join!(drain(running.stdout), drain(running.stderr), async {
-                        running.completion.await
-                    });
-                assert!(status.unwrap().success);
-                return String::from_utf8(stdout).map_err(|error| error.to_string());
-            }
             "io" | "large" => {
                 let large = runtime::configuration() == "large";
                 let bytes = if large {

@@ -9,6 +9,11 @@ const MAX_LINES: usize = 256;
 const MAX_LINE_BYTES: usize = 4096;
 const MAX_PROFILE_BYTES: usize = 3072;
 
+/// Projects a reported file-change profile into its bounded public form.
+///
+/// # Panics
+/// Never: it only indexes the arrays it builds itself.
+#[must_use]
 pub fn project(profile: Option<&presentation::ToolOutputProfile>) -> Value {
     let Some(presentation::ToolOutputProfile::FileChange(profile)) = profile else {
         return Value::Null;

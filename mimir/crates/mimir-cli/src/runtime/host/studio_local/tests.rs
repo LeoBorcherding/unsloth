@@ -83,7 +83,7 @@ async fn studio_local_unclean_transport_retains_exact_owner_and_independent_user
         .unwrap()
         .insert("conversation-two".into(), second.clone());
     let error = studio.release("conversation-one").await.unwrap_err();
-    assert!(error.contains("inference cleanup did not settle"));
+    assert!(error.contains("did not stop in time"));
     assert!(cancel.is_cancelled());
     assert_eq!(
         studio.protection("conversation-one").unwrap().operation_id,
@@ -121,7 +121,7 @@ async fn studio_local_retired_agent_failure_is_not_request_cleanup() {
     ]);
     assert!(!host.retire_agent_generation(old).await);
     let error = host.settle_local_request_producers().await.unwrap_err();
-    assert!(error.contains("Retired native agent cleanup did not settle"));
+    assert!(error.contains("An earlier request did not stop in time"));
     assert_eq!(host.retired_agent_generation_count(), 1);
     host.settle_local_request_producers().await.unwrap();
     assert_eq!(host.retired_agent_generation_count(), 0);
@@ -216,7 +216,7 @@ impl CatalogServer {
     fn runtime(&self, directory: &std::path::Path) -> crate::runtime::RuntimeHost {
         let agent = directory.join("agent");
         std::fs::create_dir_all(&agent).unwrap();
-        std::fs::write(agent.join("models.json"), json!({"providers":{"hosted-fixture":{"name":"Hosted fixture","baseUrl":format!("{}/v1", self.origin),"api":"openai-chat-completions","auth":"none","models":{"hosted-model":{"name":"Hosted model","limit":{"context":128000},"input":["text"]}}}}}).to_string()).unwrap();
+        std::fs::write(agent.join("models.json"), json!({"providers":{"hosted-fixture":{"name":"Hosted fixture","baseUrl":format!("{}/v1", self.origin),"api":"openai-chat-completions","auth":"none","models":{"hosted-model":{"name":"Hosted model","limit":{"context":128_000},"input":["text"]}}}}}).to_string()).unwrap();
         std::fs::write(
             agent.join("settings.json"),
             json!({"defaultProvider":"studio-local","defaultModel":"local-model"}).to_string(),
@@ -226,7 +226,7 @@ impl CatalogServer {
             crate::config::ConfigStore::from_agent_dir(agent),
             crate::runtime::SessionFrontend::Headless,
         );
-        runtime.studio_local = Ok(Some(self.studio.clone()));
+        runtime.studio_local = Some(self.studio.clone());
         runtime
     }
 }
@@ -403,9 +403,64 @@ async fn studio_local_explicit_discovery_and_selection_report_availability() {
     runtime.shutdown().await.unwrap();
 }
 
+#[tokio::test]
+async fn studio_local_catalog_failure_keeps_other_providers() {
+    use mimir_plugin::session_control::{ConfigurationChange, SessionControl};
+    use std::sync::atomic::Ordering;
+    let server = CatalogServer::new().await;
+    let directory = tempfile::tempdir().unwrap();
+    let runtime = server.runtime(directory.path());
+    server.behavior.store(2, Ordering::SeqCst);
+    let ids = |choices: Vec<mimir_plugin::session_control::ProviderChoice>| {
+        choices
+            .into_iter()
+            .map(|provider| provider.id)
+            .collect::<Vec<_>>()
+    };
+    let choices = runtime
+        .catalog(directory.path().display().to_string(), Some(true))
+        .await
+        .unwrap();
+    let choices = ids(choices);
+    assert!(
+        choices.iter().any(|id| id == "hosted-fixture"),
+        "{choices:?}"
+    );
+    assert!(
+        !choices.iter().any(|id| id == "studio-local"),
+        "{choices:?}"
+    );
+
+    let session = runtime
+        .create(
+            directory.path().display().to_string(),
+            ConfigurationChange {
+                provider: Some("hosted-fixture".into()),
+                model: Some("hosted-model".into()),
+                reasoning: None,
+                mode: None,
+            },
+            Some(true),
+        )
+        .await
+        .unwrap();
+    let choices = ids(session.refresh_models().await.unwrap());
+    assert!(
+        choices.iter().any(|id| id == "hosted-fixture"),
+        "{choices:?}"
+    );
+    assert!(
+        !choices.iter().any(|id| id == "studio-local"),
+        "{choices:?}"
+    );
+    session.release().await.unwrap();
+    runtime.shutdown().await.unwrap();
+}
+
 #[test]
 fn studio_local_catalog_offers_the_thinking_controls_studio_detected() {
     use crate::session::ThinkingEffort;
+    use ThinkingEffort::{High, Low, Medium, Off};
     let row = |id: &str, reasoning: serde_json::Value| {
         serde_json::from_value::<super::CatalogModel>(json!({
             "id": id, "name": id, "api_model": format!("org/{id}"), "reasoning": reasoning,
@@ -441,7 +496,6 @@ fn studio_local_catalog_offers_the_thinking_controls_studio_detected() {
             model.thinking_level_map.as_ref(),
         )
     };
-    use ThinkingEffort::{High, Low, Medium, Off};
     assert_eq!(offered(&models[0]), []);
     assert!(!models[0].capabilities.thinking && models[1].capabilities.thinking);
     assert_eq!(offered(&models[1]), []);

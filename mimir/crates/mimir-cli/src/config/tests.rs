@@ -1096,7 +1096,7 @@ fn local_model_row_patches_only_matching_catalog_model() {
     let _env = EnvGuard::set(AGENT_DIR_ENV, tempdir.path());
     fs::write(
         ConfigStore::from_env().models_path(),
-        r#"{"providers":{"chatgpt":{"models":{"gpt-5.6-luna":{"limit":{"context":272000}}}}}}"#,
+        r#"{"providers":{"chatgpt":{"models":{"gpt-5.6-luna":{"limit":{"context":300000}}}}}}"#,
     )
     .expect("partial model row should be written");
 
@@ -1107,14 +1107,14 @@ fn local_model_row_patches_only_matching_catalog_model() {
     let luna = chatgpt
         .model("gpt-5.6-luna")
         .expect("patched model should remain available");
-    assert_eq!(luna.context_window, Some(272_000));
+    assert_eq!(luna.context_window, Some(300_000));
     assert!(luna.capabilities.thinking);
     assert!(luna.thinking_level_map.is_some());
     assert_eq!(
         chatgpt
             .model("gpt-5.6-sol")
             .and_then(|model| model.context_window),
-        Some(372_000)
+        Some(272_000)
     );
 }
 
@@ -1254,6 +1254,60 @@ fn models_dev_local_load_accepts_valid_stale_cache() {
 
     assert!(warnings.is_empty());
     assert_eq!(value.providers()["openai"]["name"], "cached");
+}
+
+#[test]
+fn models_dev_local_load_parses_an_unchanged_cache_once() {
+    let tempdir = tempfile::tempdir().expect("tempdir should be created");
+    let cache_path = tempdir.path().join("models.dev.catalog.json");
+    let write = |name: &str| {
+        fs::write(
+            &cache_path,
+            format!(r#"{{"providers":{{"openai":{{"name":"{name}"}}}},"models":{{}}}}"#),
+        )
+        .expect("cache should be written");
+    };
+    let set_modified = |modified: std::time::SystemTime| {
+        fs::File::options()
+            .write(true)
+            .open(&cache_path)
+            .and_then(|file| file.set_modified(modified))
+            .expect("cache mtime should be set");
+    };
+    let load = || {
+        let options = super::models_dev::ModelsDevOptions::for_test(cache_path.clone());
+        let mut warnings = Vec::new();
+        let catalog = super::models_dev::load_local_catalog(&options, &mut warnings)
+            .expect("cache should load");
+        assert!(warnings.is_empty(), "{warnings:?}");
+        catalog.providers()["openai"]["name"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    // A file modified moments ago may be rewritten within the same mtime tick,
+    // so it is not remembered: a same-length rewrite with an identical stamp
+    // is still seen.
+    write("fresh");
+    let recent = fs::metadata(&cache_path).unwrap().modified().unwrap();
+    assert_eq!(load(), "fresh");
+    write("newer");
+    set_modified(recent);
+    assert_eq!(load(), "newer");
+
+    write("first");
+    let modified = std::time::SystemTime::now() - Duration::from_secs(3600);
+    set_modified(modified);
+    assert_eq!(load(), "first");
+
+    // Same length and restored mtime: the parsed catalog is reused, not re-read.
+    write("other");
+    set_modified(modified);
+    assert_eq!(load(), "first");
+
+    // A changed file is parsed again.
+    set_modified(modified + Duration::from_secs(1));
+    assert_eq!(load(), "other");
 }
 
 #[test]

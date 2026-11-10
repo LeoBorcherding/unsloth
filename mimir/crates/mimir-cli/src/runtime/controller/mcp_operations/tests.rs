@@ -205,8 +205,8 @@ async fn lost_apply_reply_stays_running_then_failed_and_shutdown_awaits_it() {
         listener.local_addr().unwrap()
     );
     let peer = tokio::spawn(async move {
-        let (mut socket, _) = mimir_test_support::accept_request(&listener).await;
         use tokio::io::AsyncReadExt;
+        let (mut socket, _) = mimir_test_support::accept_request(&listener).await;
         let mut buffer = [0; 4096];
         while socket.read(&mut buffer).await.unwrap_or(0) != 0 {}
     });

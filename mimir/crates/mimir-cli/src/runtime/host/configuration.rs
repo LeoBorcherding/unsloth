@@ -98,7 +98,7 @@ impl SessionHost {
             runtime.model_catalog.clone(),
             &credentials,
             selected,
-            runtime.studio_local.as_ref().ok().and_then(Option::as_ref),
+            runtime.studio(),
         )
         .await?;
         let Some((provider, model)) = selected else {

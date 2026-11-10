@@ -94,14 +94,11 @@ pub const SUBAGENT_USAGE_METADATA_KEY: &str = "mimir_subagent_usage";
 
 /// One-use host bootstrap capability; never a guest or provider environment input.
 pub const STUDIO_LOCAL_FD_ENV: &str = "MIMIR_STUDIO_LOCAL_FD";
-/// Retired ambient credential name, reserved even when a launcher erroneously sets it.
-pub const STUDIO_LOCAL_KEY_ENV: &str = "MIMIR_STUDIO_LOCAL_KEY";
 
 /// Environment names that must not resolve provider auth or cross host execution boundaries.
 #[must_use]
 pub fn is_host_private_environment_key(name: &str) -> bool {
-    name.eq_ignore_ascii_case(STUDIO_LOCAL_KEY_ENV)
-        || name.eq_ignore_ascii_case(STUDIO_LOCAL_FD_ENV)
+    name.eq_ignore_ascii_case(STUDIO_LOCAL_FD_ENV)
 }
 
 #[cfg(test)]

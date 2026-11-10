@@ -247,6 +247,10 @@ async fn assert_rejected_admissions(
     );
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "the shared scenario keeps every settings operation and its grant assertions together"
+)]
 async fn assert_settings_operations_preserve_grants(
     session: &Arc<dyn api::PluginSession>,
     controller: &SessionController,

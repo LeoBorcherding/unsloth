@@ -61,7 +61,9 @@ impl SessionController {
                 .lock()
                 .expect("session lifecycle mutex poisoned");
             if lifecycle.protection_cleanup_pending {
-                return Err("native model protection cleanup is pending; explicitly reconcile cleanup before restarting".into());
+                return Err(
+                    "The local model is still being released. Try again in a moment.".into(),
+                );
             }
             if lifecycle.active_commands > 0 {
                 return Err("session command is active".into());

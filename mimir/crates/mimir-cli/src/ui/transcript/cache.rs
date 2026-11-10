@@ -412,7 +412,7 @@ impl TranscriptRenderCache {
         app.state.view.text_selection.prepend_transcript_rows(added);
         let mut remaining = if top_requested { 0 } else { added };
         while remaining > 0 {
-            let rows = remaining.min(usize::from(u16::MAX)) as u16;
+            let rows = u16::try_from(remaining).unwrap_or(u16::MAX);
             app.state.transcript.scroll_down(rows);
             remaining -= usize::from(rows);
         }

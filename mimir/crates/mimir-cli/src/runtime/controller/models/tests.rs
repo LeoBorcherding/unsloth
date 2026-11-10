@@ -146,6 +146,10 @@ async fn fixture(root: &std::path::Path) -> Fixture {
 }
 
 #[tokio::test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "this regression keeps its setup, lifecycle transitions, and observable assertions together"
+)]
 async fn refresh_changes_live_choices_without_replacing_agent_or_external_owner() {
     let temp = tempfile::tempdir().unwrap();
     let fixture = fixture(temp.path()).await;
@@ -489,6 +493,10 @@ async fn withdrawal_during_active_request_preserves_running_model_and_fails_queu
 }
 
 #[tokio::test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "this regression keeps its setup, lifecycle transitions, and observable assertions together"
+)]
 async fn unavailable_saved_identity_reopens_readable_history_and_requires_explicit_recovery() {
     tokio::time::timeout(std::time::Duration::from_secs(20), async {
         let temp = tempfile::tempdir().unwrap();
@@ -806,6 +814,10 @@ async fn exact_retry_rebuilds_an_already_published_catalog_snapshot() {
 }
 
 #[tokio::test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "this regression keeps its setup, lifecycle transitions, and observable assertions together"
+)]
 async fn separate_summary_provider_changes_reconcile_on_retry_and_next_request() {
     tokio::time::timeout(std::time::Duration::from_secs(20), async {
         let temp = tempfile::tempdir().unwrap();
@@ -1006,6 +1018,10 @@ async fn withdrawn_active_selection_uses_pending_native_replacement_and_latest_a
 }
 
 #[tokio::test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "this regression keeps its setup, lifecycle transitions, and observable assertions together"
+)]
 async fn native_settings_refresh_preserves_history_owner_and_applies_latest_api_mapping_at_boundary()
  {
     let temp = tempfile::tempdir().unwrap();

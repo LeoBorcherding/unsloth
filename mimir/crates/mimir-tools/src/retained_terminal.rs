@@ -63,8 +63,19 @@ pub(crate) struct RetainedTerminal {
     pub session_id: u32,
     pub launch_id: uuid::Uuid,
     pub started_at_ms: u64,
+    #[cfg_attr(
+        all(target_os = "linux", not(test)),
+        expect(
+            dead_code,
+            reason = "Linux retires the shell through `retirement`; only unix test fixtures touch `pid` there"
+        )
+    )]
     pub pid: u32,
     /// Exact guardian identity remains attached across yield/inspect/cancellation.
+    #[cfg_attr(
+        not(target_os = "linux"),
+        expect(dead_code, reason = "other platforms end the process tree by `pid`")
+    )]
     pub retirement: Option<process_control::ShellRetirement>,
     /// The existing per-launch drain lock also identifies snapshots across ID reuse.
     pub drain_lock: Arc<tokio::sync::Mutex<()>>,
@@ -713,12 +724,12 @@ mod tests {
             .lock()
             .reserved_ids
             .insert(id);
-        let (mut process, _ownership) = crate::test_support::gated_shell().await;
+        let (mut process, ownership) = crate::test_support::gated_shell().await;
         let log = logs.path().join("successor");
         std::fs::write(&log, "successor").unwrap();
         let mut successor = completed_terminal(id, log.clone());
         successor.pid = process.id().unwrap();
-        successor.retirement = _ownership.retirement();
+        successor.retirement = ownership.retirement();
         successor.status = RetainedTerminalStatus::Running;
         assert!(state.track_retained_terminal(successor.clone()));
         assert!(state.remove_retained_terminal(&originals[0]).is_none());
@@ -744,12 +755,12 @@ mod tests {
         for explicit_cleanup in [false, true] {
             let state = ToolRuntimeState::new();
             let session_id = state.allocate_terminal_session_id().unwrap();
-            let (mut process, _ownership) = crate::test_support::gated_shell().await;
+            let (mut process, ownership) = crate::test_support::gated_shell().await;
             let log = logs.path().join(session_id.to_string());
             std::fs::write(&log, "retained output").unwrap();
             let mut terminal = completed_terminal(session_id, log.clone());
             terminal.pid = process.id().unwrap();
-            terminal.retirement = _ownership.retirement();
+            terminal.retirement = ownership.retirement();
             terminal.status = RetainedTerminalStatus::Running;
             assert!(state.track_retained_terminal(terminal));
             if explicit_cleanup {
