@@ -79,7 +79,10 @@ fn install(sandbox: &ProcessSandbox) {
         // exists. OnceLock gates preparation only, not concurrent scenarios.
         for (program, argument) in [
             ("cargo", "guests"),
-            ("python3", "tools/quality/verify_sdk.py"),
+            (
+                if cfg!(windows) { "python" } else { "python3" },
+                "tools/quality/verify_sdk.py",
+            ),
         ] {
             let output = Command::new(program)
                 .arg(argument)
