@@ -22,7 +22,7 @@ async fn selecting_three_public_entries_materializes_only_three_payloads() {
                 .iter()
                 .rev()
                 .take(3)
-                .map(|entry| entry.materialize())
+                .map(mimir_memory::SessionDisplayEntryRef::materialize)
                 .collect::<Vec<_>>()
         })
         .await

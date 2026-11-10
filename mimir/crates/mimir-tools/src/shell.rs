@@ -280,6 +280,10 @@ fn prepare_command(
     Ok((session_id, prepared, log_path, log_file))
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the retained record joins request, prepared command, log, launch identity and timeout facts that have no common owner"
+)]
 fn register_retained_terminal(
     input: &ShellInput,
     ctx: &ToolContext,
@@ -570,10 +574,8 @@ fn start_retained_command(
             } else {
                 process_control::terminate_process_tree(pid).await;
             }
-            if !reaped {
-                if let Ok(exit) = child.wait().await {
-                    exit_code = exit.code().or(exit_code);
-                }
+            if !reaped && let Ok(exit) = child.wait().await {
+                exit_code = exit.code().or(exit_code);
             }
             reader_tasks.abort_all();
             while reader_tasks.join_next().await.is_some() {}
@@ -1510,7 +1512,7 @@ mod tests {
             serde_json::from_value(serde_json::json!({"command": "held"})).unwrap();
         let (session_id, prepared, log_path, log_file) = prepare_command(&input, &ctx).unwrap();
         let state_path = prepared.state_path.clone();
-        let (mut child, _ownership) = crate::test_support::gated_shell().await;
+        let (mut child, ownership) = crate::test_support::gated_shell().await;
         ctx.tool_runtime.release_terminal_session_id(session_id);
         let result = register_retained_terminal(
             &input,
@@ -1524,7 +1526,7 @@ mod tests {
                 granted_ms: 120_000,
                 deadline_limited: false,
             },
-            _ownership.retirement(),
+            ownership.retirement(),
         );
         assert!(result.is_err());
         let exit = tokio::time::timeout(Duration::from_secs(5), child.wait())

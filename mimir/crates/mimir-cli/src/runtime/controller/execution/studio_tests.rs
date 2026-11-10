@@ -37,6 +37,10 @@ impl Drop for Server {
     }
 }
 impl Server {
+    #[expect(
+        clippy::too_many_lines,
+        reason = "the fake Studio server keeps every route and its recorded evidence in one fixture"
+    )]
     async fn new() -> Self {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let origin = format!("http://{}", listener.local_addr().unwrap());
@@ -256,7 +260,7 @@ async fn seed_summary_history(
             consumed_ms: 1000,
             model_calls: 1,
             tool_calls: 0,
-            auxiliary_usage: Default::default(),
+            auxiliary_usage: mimir_types::Usage::default(),
         }));
     }
     controller
@@ -285,22 +289,23 @@ async fn studio_local_compress_prompt_admits_and_releases_summary_inference() {
             .await
             .unwrap();
         assert!(request.completion.outcome().await.unwrap().is_ok());
-        let evidence = server.evidence.lock().unwrap();
-        assert_eq!(
-            evidence.acquires.len(),
-            1,
-            "compression must admit exact local configuration"
-        );
-        assert!(
-            !evidence.inference.is_empty(),
-            "compression must actually call the summary model"
-        );
-        assert_eq!(evidence.acquires[0]["model_id"], "first");
-        assert_eq!(
-            evidence.releases[0]["operation_id"],
-            evidence.acquires[0]["operation_id"]
-        );
-        drop(evidence);
+        {
+            let evidence = server.evidence.lock().unwrap();
+            assert_eq!(
+                evidence.acquires.len(),
+                1,
+                "compression must admit exact local configuration"
+            );
+            assert!(
+                !evidence.inference.is_empty(),
+                "compression must actually call the summary model"
+            );
+            assert_eq!(evidence.acquires[0]["model_id"], "first");
+            assert_eq!(
+                evidence.releases[0]["operation_id"],
+                evidence.acquires[0]["operation_id"]
+            );
+        }
         assert!(server.studio.protection("local-boundary").is_none());
         attachment.release().await.unwrap();
         runtime.shutdown().await.unwrap();
@@ -325,18 +330,19 @@ async fn studio_local_compression_api_admits_and_releases_summary_inference() {
         while attachment.controller.is_busy() {
             tokio::task::yield_now().await;
         }
-        let evidence = server.evidence.lock().unwrap();
-        assert_eq!(
-            evidence.acquires.len(),
-            1,
-            "compression API must admit local configuration"
-        );
-        assert!(!evidence.inference.is_empty());
-        assert_eq!(
-            evidence.releases[0]["operation_id"],
-            evidence.acquires[0]["operation_id"]
-        );
-        drop(evidence);
+        {
+            let evidence = server.evidence.lock().unwrap();
+            assert_eq!(
+                evidence.acquires.len(),
+                1,
+                "compression API must admit local configuration"
+            );
+            assert!(!evidence.inference.is_empty());
+            assert_eq!(
+                evidence.releases[0]["operation_id"],
+                evidence.acquires[0]["operation_id"]
+            );
+        }
         assert!(server.studio.protection("local-boundary").is_none());
         attachment.release().await.unwrap();
         runtime.shutdown().await.unwrap();
@@ -392,7 +398,10 @@ async fn studio_local_compression_release_failure_publishes_failed_terminal() {
         );
         assert!(!server.evidence.lock().unwrap().inference.is_empty());
         server.fail_release.store(false, Ordering::SeqCst);
-        controller.configure(Default::default()).await.unwrap();
+        controller
+            .configure(crate::runtime::config::SessionConfigChange::default())
+            .await
+            .unwrap();
         attachment.release().await.unwrap();
         runtime.shutdown().await.unwrap();
         assert!(
@@ -449,14 +458,15 @@ async fn studio_local_summary_navigation_admits_and_releases_inference() {
         while attachment.controller.is_busy() {
             tokio::task::yield_now().await;
         }
-        let evidence = server.evidence.lock().unwrap();
-        assert_eq!(evidence.acquires.len(), 1);
-        assert!(!evidence.inference.is_empty());
-        assert_eq!(
-            evidence.releases[0]["operation_id"],
-            evidence.acquires[0]["operation_id"]
-        );
-        drop(evidence);
+        {
+            let evidence = server.evidence.lock().unwrap();
+            assert_eq!(evidence.acquires.len(), 1);
+            assert!(!evidence.inference.is_empty());
+            assert_eq!(
+                evidence.releases[0]["operation_id"],
+                evidence.acquires[0]["operation_id"]
+            );
+        }
         assert!(server.studio.protection("local-boundary").is_none());
         attachment.release().await.unwrap();
         runtime.shutdown().await.unwrap();
@@ -527,17 +537,18 @@ async fn studio_local_native_dequeue_and_no_idle_protection() {
         server.inference.add_permits(1);
         assert!(first.completion.outcome().await.unwrap().is_ok());
         server.event("inference").await;
-        let ev = server.evidence.lock().unwrap();
-        assert_eq!(ev.acquires.len(), 2);
-        assert_eq!(ev.acquires[1]["model_id"], "second");
-        assert_eq!(ev.acquires[1]["api_model"], "studio/second");
-        assert_eq!(ev.inference[0]["model"], "studio/first");
-        assert_eq!(ev.inference[1]["model"], "studio/second");
-        assert_eq!(
-            ev.releases[0]["operation_id"],
-            ev.acquires[0]["operation_id"]
-        );
-        drop(ev);
+        {
+            let ev = server.evidence.lock().unwrap();
+            assert_eq!(ev.acquires.len(), 2);
+            assert_eq!(ev.acquires[1]["model_id"], "second");
+            assert_eq!(ev.acquires[1]["api_model"], "studio/second");
+            assert_eq!(ev.inference[0]["model"], "studio/first");
+            assert_eq!(ev.inference[1]["model"], "studio/second");
+            assert_eq!(
+                ev.releases[0]["operation_id"],
+                ev.acquires[0]["operation_id"]
+            );
+        }
         server.inference.add_permits(1);
         assert!(second.completion.outcome().await.unwrap().is_ok());
         assert!(server.studio.protection("local-boundary").is_none());
@@ -644,7 +655,10 @@ async fn studio_local_release_failure_blocks_successor_and_explicit_retry_only_c
         assert!(successor.completion.outcome().await.unwrap().is_err());
         assert_eq!(server.evidence.lock().unwrap().acquires.len(), 1);
         server.fail_release.store(false, Ordering::SeqCst);
-        controller.configure(Default::default()).await.unwrap();
+        controller
+            .configure(crate::runtime::config::SessionConfigChange::default())
+            .await
+            .unwrap();
         assert!(
             controller
                 .view_state()

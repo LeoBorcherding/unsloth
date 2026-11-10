@@ -170,12 +170,11 @@ impl SessionController {
             .provider
             .as_ref()
             .zip(next.selected.model.as_ref())
-        {
-            if !inventory.iter().any(|choice| {
+            && !inventory.iter().any(|choice| {
                 &choice.id == provider && choice.models.iter().any(|choice| &choice.id == model)
-            }) {
-                next.unavailable = Some(UNAVAILABLE.into());
-            }
+            })
+        {
+            next.unavailable = Some(UNAVAILABLE.into());
         }
         let choices = wire_choices(inventory);
         let mut pending = self

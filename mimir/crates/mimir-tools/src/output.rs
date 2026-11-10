@@ -47,6 +47,10 @@ impl FileChangeProfile {
 }
 
 /// Structured summary of one changed file.
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "independent serialized flags of a wire record; each defaults separately"
+)]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FileChangeFile {
     pub path: String,

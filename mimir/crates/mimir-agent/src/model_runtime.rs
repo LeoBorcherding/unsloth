@@ -42,11 +42,11 @@ impl ModelRuntime {
     }
 
     pub(crate) fn resolve(&self, qualified_model: &str) -> Result<CatalogModel> {
-        if let Some(primary) = &self.primary {
-            if primary.descriptor().id == qualified_model {
-                primary.validate()?;
-                return Ok(primary.descriptor().clone());
-            }
+        if let Some(primary) = &self.primary
+            && primary.descriptor().id == qualified_model
+        {
+            primary.validate()?;
+            return Ok(primary.descriptor().clone());
         }
         self.catalog.model(qualified_model).ok_or_else(|| {
             MimirError::Provider(format!(
@@ -76,10 +76,10 @@ impl ModelRuntime {
         request: CompletionRequest,
         context: InvocationContext,
     ) -> Result<CompletionStream> {
-        if let Some(primary) = &self.primary {
-            if primary.descriptor() == selection {
-                return primary.infer(request, context).await;
-            }
+        if let Some(primary) = &self.primary
+            && primary.descriptor() == selection
+        {
+            return primary.infer(request, context).await;
         }
         self.catalog
             .infer_exact(

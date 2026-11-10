@@ -11,7 +11,7 @@ mod plugin_reconcile;
 mod reconcile;
 use attachments::{ServiceAttachment, TuiAttachment};
 pub(crate) use plugin_reconcile::{PluginLoaderSnapshot, ReconcileOutcome};
-pub(crate) use reconcile::{Desired, Retained};
+pub(crate) use reconcile::{Desired, ExtensionSnapshot, Retained};
 mod agent_adapter;
 use agent_adapter::{guest_agent_profile_contribution, guest_agent_run_service};
 mod mcp;

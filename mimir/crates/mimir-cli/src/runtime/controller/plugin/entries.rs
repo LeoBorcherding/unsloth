@@ -149,7 +149,7 @@ pub(super) async fn produce(
                 cut.entries
                     .iter()
                     .find(|entry| entry.entry_id == id)
-                    .map(|entry| entry.materialize())
+                    .map(mimir_memory::SessionDisplayEntryRef::materialize)
                     .ok_or_else(|| {
                         SessionError::NotFound("entry is not displayed on this cut".into())
                     })

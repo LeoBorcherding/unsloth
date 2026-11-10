@@ -603,6 +603,10 @@ impl App {
         }
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one exhaustive match applies every transition outcome and its follow-up UI state"
+    )]
     fn apply_transition_result(&mut self, id: u64, result: Result<TransitionResult, String>) {
         match result {
             Err(error) => {

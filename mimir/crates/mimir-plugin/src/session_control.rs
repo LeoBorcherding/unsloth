@@ -42,7 +42,16 @@ pub trait PluginMcpAttachment: Send + Sync {
 /// Implementations must return sanitized errors and keep the snapshot on failure.
 /// Raw JSON is separate from Debug/serializable metadata.
 pub trait PluginMcpEdit: Send + Sync {
+    /// The snapshot's draft and raw JSON.
+    ///
+    /// # Errors
+    /// Returns a sanitized error when the snapshot can no longer be read.
     fn read(&self) -> Result<(McpDraft, String), McpError>;
+    /// Saves new raw JSON over the snapshot taken at `revision`.
+    ///
+    /// # Errors
+    /// Returns a sanitized error when the revision is stale or the JSON is
+    /// invalid or cannot be written; the snapshot is kept.
     fn save(&self, revision: &str, json: &str) -> Result<(McpDraft, String), McpError>;
 }
 
@@ -68,6 +77,10 @@ pub trait PluginSession: Send + Sync {
     ) -> Result<FilePage, SessionError>;
     /// Rediscover without replacing provider owners or changing a running request.
     async fn refresh_models(&self) -> Result<Vec<ProviderChoice>, SessionError>;
+    /// The session's configured MCP servers and their state.
+    ///
+    /// # Errors
+    /// Returns an error when the session is closed or MCP state is unavailable.
     fn mcp_inventory(&self) -> Result<McpInventory, McpError>;
     async fn mcp_apply(&self, operation_id: String) -> Result<McpOperation, McpError>;
     async fn mcp_reconnect(
@@ -75,10 +88,18 @@ pub trait PluginSession: Send + Sync {
         operation_id: String,
         name: Option<String>,
     ) -> Result<McpOperation, McpError>;
+    /// The state of an earlier MCP apply or reconnect operation.
+    ///
+    /// # Errors
+    /// Returns an error when the operation is unknown or the session is closed.
     fn mcp_inspect_operation(
         &self,
         operation_id: String,
     ) -> Result<McpOperationInspection, McpError>;
+    /// Opens an edit snapshot of one MCP server definition.
+    ///
+    /// # Errors
+    /// Returns an error when the source or server is unknown or unreadable.
     fn mcp_edit(&self, source: &str, name: &str) -> Result<Arc<dyn PluginMcpEdit>, McpError>;
     /// Native admission epoch and comprehensive idle eligibility.
     ///

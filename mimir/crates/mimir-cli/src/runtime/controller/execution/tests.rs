@@ -134,92 +134,95 @@ async fn fixture(
 
 #[tokio::test]
 async fn queued_request_resolves_latest_choice_and_running_selection_is_pinned() {
-    tokio::time::timeout(std::time::Duration::from_secs(15), async {
-        let temp = tempfile::tempdir().unwrap();
-        let (runtime, attachment, _registration, mut requests, release) =
-            fixture(temp.path()).await;
-        let controller = attachment.controller.clone();
-        let admission_fence = controller.host_operation.lock().await;
-        let mut first = controller
-            .submit(RunInput::new("first"), InputDelivery::Start)
-            .await
-            .unwrap();
-        let admitted = controller.view_state().await.unwrap();
-        assert_eq!(admitted.active_request.as_deref(), Some(first.id.as_str()));
-        assert!(
-            admitted.running_configuration.is_none(),
-            "admission is not execution"
-        );
-        drop(admission_fence);
-        let request = requests.recv().await.unwrap();
-        assert_eq!(request.model, "first");
-        assert_eq!(
-            request.options.reasoning_effort,
-            Some(mimir_provider::registry::ReasoningEffort::High)
-        );
-        let mut queued = controller
-            .submit(RunInput::new("already queued"), InputDelivery::FollowUp)
-            .await
-            .unwrap();
-        controller
-            .configure(crate::runtime::config::SessionConfigChange {
-                model: Some("second".into()),
-                reasoning: Some(crate::session::ThinkingEffort::Low),
-                ..Default::default()
-            })
-            .await
-            .unwrap();
-        let state = controller.view_state().await.unwrap();
-        assert_eq!(state.configuration.model.as_deref(), Some("second"));
-        assert_eq!(state.configuration.reasoning.as_deref(), Some("low"));
-        assert_eq!(
-            state.running_configuration.unwrap().model.as_deref(),
-            Some("first")
-        );
-        // Put a configuration call ahead of dequeue on the same boundary lock.
-        let fence = controller.host_operation.lock().await;
-        let change = controller.configure(crate::runtime::config::SessionConfigChange {
-            reasoning: Some(crate::session::ThinkingEffort::High),
-            ..Default::default()
-        });
-        tokio::pin!(change);
-        assert!(futures::poll!(change.as_mut()).is_pending());
-        release.add_permits(1);
-        first.completion.outcome().await.unwrap().unwrap();
-        drop(fence);
-        change.await.unwrap();
-        let request = requests.recv().await.unwrap();
-        assert_eq!(request.model, "second");
-        assert_eq!(
-            request.options.reasoning_effort,
-            Some(mimir_provider::registry::ReasoningEffort::High)
-        );
-        // A post-boundary selection is for the successor, never the held provider call.
-        controller
-            .configure(crate::runtime::config::SessionConfigChange {
-                model: Some("first".into()),
-                ..Default::default()
-            })
-            .await
-            .unwrap();
-        let state = controller.view_state().await.unwrap();
-        assert_eq!(state.configuration.model.as_deref(), Some("first"));
-        let running = state.running_configuration.unwrap();
-        assert_eq!(running.model.as_deref(), Some("second"));
-        assert_eq!(running.reasoning.as_deref(), Some("high"));
-        release.add_permits(1);
-        queued.completion.outcome().await.unwrap().unwrap();
-        assert!(
-            controller
-                .view_state()
+    tokio::time::timeout(
+        std::time::Duration::from_secs(15),
+        Box::pin(async {
+            let temp = tempfile::tempdir().unwrap();
+            let (runtime, attachment, _registration, mut requests, release) =
+                fixture(temp.path()).await;
+            let controller = attachment.controller.clone();
+            let admission_fence = controller.host_operation.lock().await;
+            let mut first = controller
+                .submit(RunInput::new("first"), InputDelivery::Start)
                 .await
-                .unwrap()
-                .running_configuration
-                .is_none()
-        );
-        attachment.release().await.unwrap();
-        runtime.shutdown().await.unwrap();
-    })
+                .unwrap();
+            let admitted = controller.view_state().await.unwrap();
+            assert_eq!(admitted.active_request.as_deref(), Some(first.id.as_str()));
+            assert!(
+                admitted.running_configuration.is_none(),
+                "admission is not execution"
+            );
+            drop(admission_fence);
+            let request = requests.recv().await.unwrap();
+            assert_eq!(request.model, "first");
+            assert_eq!(
+                request.options.reasoning_effort,
+                Some(mimir_provider::registry::ReasoningEffort::High)
+            );
+            let mut queued = controller
+                .submit(RunInput::new("already queued"), InputDelivery::FollowUp)
+                .await
+                .unwrap();
+            controller
+                .configure(crate::runtime::config::SessionConfigChange {
+                    model: Some("second".into()),
+                    reasoning: Some(crate::session::ThinkingEffort::Low),
+                    ..Default::default()
+                })
+                .await
+                .unwrap();
+            let state = controller.view_state().await.unwrap();
+            assert_eq!(state.configuration.model.as_deref(), Some("second"));
+            assert_eq!(state.configuration.reasoning.as_deref(), Some("low"));
+            assert_eq!(
+                state.running_configuration.unwrap().model.as_deref(),
+                Some("first")
+            );
+            // Put a configuration call ahead of dequeue on the same boundary lock.
+            let fence = controller.host_operation.lock().await;
+            let change = controller.configure(crate::runtime::config::SessionConfigChange {
+                reasoning: Some(crate::session::ThinkingEffort::High),
+                ..Default::default()
+            });
+            tokio::pin!(change);
+            assert!(futures::poll!(change.as_mut()).is_pending());
+            release.add_permits(1);
+            first.completion.outcome().await.unwrap().unwrap();
+            drop(fence);
+            change.await.unwrap();
+            let request = requests.recv().await.unwrap();
+            assert_eq!(request.model, "second");
+            assert_eq!(
+                request.options.reasoning_effort,
+                Some(mimir_provider::registry::ReasoningEffort::High)
+            );
+            // A post-boundary selection is for the successor, never the held provider call.
+            controller
+                .configure(crate::runtime::config::SessionConfigChange {
+                    model: Some("first".into()),
+                    ..Default::default()
+                })
+                .await
+                .unwrap();
+            let state = controller.view_state().await.unwrap();
+            assert_eq!(state.configuration.model.as_deref(), Some("first"));
+            let running = state.running_configuration.unwrap();
+            assert_eq!(running.model.as_deref(), Some("second"));
+            assert_eq!(running.reasoning.as_deref(), Some("high"));
+            release.add_permits(1);
+            queued.completion.outcome().await.unwrap().unwrap();
+            assert!(
+                controller
+                    .view_state()
+                    .await
+                    .unwrap()
+                    .running_configuration
+                    .is_none()
+            );
+            attachment.release().await.unwrap();
+            runtime.shutdown().await.unwrap();
+        }),
+    )
     .await
     .unwrap();
 }

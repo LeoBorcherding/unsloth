@@ -101,6 +101,10 @@ impl RuntimeHost {
         self.start_plugins_with_frontend(cwd, None).await
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "plugin startup keeps loading, frontend selection and failure cleanup in one ordered lifecycle"
+    )]
     async fn start_plugins_with_frontend(
         &self,
         cwd: &std::path::Path,

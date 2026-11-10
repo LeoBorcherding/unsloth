@@ -7,14 +7,14 @@ use rmcp::{
 };
 use serde_json::json;
 
-const SCRIPT: &str = r#"
+const SCRIPT: &str = r"
 import json, sys
 for line in sys.stdin:
     request = json.loads(line)
     if 'id' in request:
         result = {'protocolVersion':'2025-03-26', 'capabilities':{}, 'serverInfo':{'name':'cleanup-fixture','version':'1'}}
         print(json.dumps({'jsonrpc':'2.0','id':request['id'],'result':result}), flush=True)
-"#;
+";
 
 #[derive(Default)]
 struct Gate {
@@ -24,7 +24,7 @@ struct Gate {
 }
 
 /// Gate the actual RMCP transport close, not a synthetic replacement for the
-/// RunningService or its task. Its stdio child remains alive until close proceeds.
+/// `RunningService` or its task. Its stdio child remains alive until close proceeds.
 struct GatedStdio {
     inner: TokioChildProcess,
     gate: Arc<Gate>,

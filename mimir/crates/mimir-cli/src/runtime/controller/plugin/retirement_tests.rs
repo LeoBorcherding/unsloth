@@ -5,7 +5,7 @@ use std::sync::Mutex;
 use tokio_util::sync::CancellationToken;
 
 struct Fixture {
-    _temp: tempfile::TempDir,
+    temp: tempfile::TempDir,
     runtime: RuntimeHost,
     session: Arc<dyn PluginSession>,
     live: Arc<SessionController>,
@@ -15,7 +15,7 @@ impl Fixture {
     async fn new() -> Self {
         let temp = tempfile::tempdir().unwrap();
         let runtime = RuntimeHost::new(
-            crate::config::ConfigStore::from_agent_dir(&temp.path().join("agent")),
+            crate::config::ConfigStore::from_agent_dir(temp.path().join("agent")),
             SessionFrontend::Headless,
         );
         let session = runtime
@@ -34,7 +34,7 @@ impl Fixture {
         let id = session.state().await.unwrap().info.id;
         let live = runtime.sessions.current(&id).unwrap().upgrade().unwrap();
         Self {
-            _temp: temp,
+            temp,
             runtime,
             session,
             live,
@@ -157,7 +157,7 @@ async fn retirement_reports_remaining_owners_and_reopen_preserves_identity_and_h
         .unwrap();
     let state = reopened.state().await.unwrap();
     assert_eq!(state.info.id, fixture.id);
-    assert_eq!(PathBuf::from(state.info.cwd), fixture._temp.path());
+    assert_eq!(PathBuf::from(state.info.cwd), fixture.temp.path());
     assert!(state.active_request.is_none());
     assert!(reopened.quiescence().unwrap().quiescent);
     reopened.release().await.unwrap();

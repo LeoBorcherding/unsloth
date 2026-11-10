@@ -158,6 +158,10 @@ async fn reasoning_fixture(
     (runtime, store, registration)
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "the shared scenario keeps setup, reasoning changes and reopen assertions together"
+)]
 async fn exercise_reasoning_initialization(reopen: bool) {
     let root = std::env::current_dir().unwrap();
     let (runtime, store, _registration) = reasoning_fixture(&root).await;

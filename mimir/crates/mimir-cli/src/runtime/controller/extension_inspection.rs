@@ -68,7 +68,7 @@ fn plugin_entry(
             live.active_generation.is_some() && live.retirement.is_none() && live.failures.is_none()
         }),
         mounted: live.is_some(),
-        pending: entry.is_some_and(|entry| entry.pending()),
+        pending: entry.is_some_and(crate::runtime::host::ExtensionSnapshot::pending),
         retained: entry.is_some_and(|entry| entry.retained),
         load_failed: entry.is_some_and(|entry| entry.load_failure.is_some()),
         runtime_failed: live
@@ -85,6 +85,10 @@ fn plugin_entry(
 }
 
 impl SessionController {
+    #[expect(
+        clippy::too_many_lines,
+        reason = "the inspection snapshot is assembled from configuration, reconciliation and live mounts in one pass"
+    )]
     pub(crate) async fn inspect_extensions(
         &self,
         operation_id: Option<&str>,

@@ -24,8 +24,9 @@ fn private_path(path: &Path) -> bool {
                 name.as_str(),
                 "node_modules" | "target" | "__pycache__" | "credentials.json" | "secrets.json"
             )
-            || name.ends_with(".pem")
-            || name.ends_with(".key")
+            || Path::new(&name)
+                .extension()
+                .is_some_and(|extension| extension == "pem" || extension == "key")
             || name.contains(['"', '#'])
             || name.chars().any(char::is_control)
     })
@@ -80,7 +81,7 @@ fn identity(
 pub(crate) fn selection(
     root: &Path,
     text: &str,
-    value: api::FileSelection,
+    value: &api::FileSelection,
 ) -> Result<(RunReference, std::ops::Range<usize>), String> {
     let root = root
         .canonicalize()
@@ -113,7 +114,7 @@ pub(crate) fn search(
     let mut matcher = Matcher::new(Config::DEFAULT.match_paths());
     let pattern = Pattern::parse(query, CaseMatching::Smart, Normalization::Smart);
     let mut buffer = Vec::new();
-    let mut matches = Vec::new();
+    let mut found = Vec::new();
     let mut truncated = false;
     let mut walk = walker(&root);
     let policy_root = root.clone();
@@ -156,7 +157,7 @@ pub(crate) fn search(
         } else {
             api::ReferenceKind::File
         };
-        matches.push((
+        found.push((
             score,
             api::ProjectFile {
                 path: path.into(),
@@ -171,16 +172,16 @@ pub(crate) fn search(
                 ),
             },
         ));
-        matches.sort_by(|(a_score, a), (b_score, b)| {
+        found.sort_by(|(a_score, a), (b_score, b)| {
             b_score.cmp(a_score).then_with(|| a.path.cmp(&b.path))
         });
-        if matches.len() > max_results as usize {
-            matches.pop();
+        if found.len() > max_results as usize {
+            found.pop();
             truncated = true;
         }
     }
     Ok(api::FilePage {
-        files: matches.into_iter().map(|(_, file)| file).collect(),
+        files: found.into_iter().map(|(_, file)| file).collect(),
         truncated,
     })
 }
@@ -228,7 +229,7 @@ mod tests {
                 end: text.len() as u64,
             },
         };
-        let (reference, range) = selection(&root, text, selected()).unwrap();
+        let (reference, range) = selection(&root, text, &selected()).unwrap();
         assert_eq!(reference.path(), root.join("file with spaces.txt"));
         assert_eq!(reference.visible_text(), "@\"file with spaces.txt\"");
         assert_eq!(range, 3..text.len());
@@ -267,7 +268,7 @@ mod tests {
         }
         let mut bad = selected();
         bad.text_range.start = 1;
-        assert!(selection(&root, text, bad).is_err());
+        assert!(selection(&root, text, &bad).is_err());
         assert!(search(&root, "", 1, &cancel).unwrap().truncated);
         cancel.cancel();
         assert!(search(&root, "", 40, &cancel).is_err());

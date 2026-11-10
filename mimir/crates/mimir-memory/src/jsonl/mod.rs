@@ -670,16 +670,14 @@ impl JsonlSessionStore {
         let session = cached
             .get_mut(session_id)
             .ok_or_else(|| MimirError::Config(format!("Session '{session_id}' is not loaded")))?;
-        if session.control.is_none() {
-            let path = session.active_path_entries(&session.active_leaf)?;
-            session.control = Some(ControlState::from_path(&path));
+        if let Some(control) = &session.control {
+            return Ok(control.snapshot.clone());
         }
-        Ok(session
-            .control
-            .as_ref()
-            .expect("control state initialized")
-            .snapshot
-            .clone())
+        let path = session.active_path_entries(&session.active_leaf)?;
+        let control = ControlState::from_path(&path);
+        let snapshot = control.snapshot.clone();
+        session.control = Some(control);
+        Ok(snapshot)
     }
 
     /// Builds indexed tree rows for a live session.

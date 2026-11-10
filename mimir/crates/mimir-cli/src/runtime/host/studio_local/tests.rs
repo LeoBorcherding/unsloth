@@ -216,7 +216,7 @@ impl CatalogServer {
     fn runtime(&self, directory: &std::path::Path) -> crate::runtime::RuntimeHost {
         let agent = directory.join("agent");
         std::fs::create_dir_all(&agent).unwrap();
-        std::fs::write(agent.join("models.json"), json!({"providers":{"hosted-fixture":{"name":"Hosted fixture","baseUrl":format!("{}/v1", self.origin),"api":"openai-chat-completions","auth":"none","models":{"hosted-model":{"name":"Hosted model","limit":{"context":128000},"input":["text"]}}}}}).to_string()).unwrap();
+        std::fs::write(agent.join("models.json"), json!({"providers":{"hosted-fixture":{"name":"Hosted fixture","baseUrl":format!("{}/v1", self.origin),"api":"openai-chat-completions","auth":"none","models":{"hosted-model":{"name":"Hosted model","limit":{"context":128_000},"input":["text"]}}}}}).to_string()).unwrap();
         std::fs::write(
             agent.join("settings.json"),
             json!({"defaultProvider":"studio-local","defaultModel":"local-model"}).to_string(),
@@ -460,6 +460,7 @@ async fn studio_local_catalog_failure_keeps_other_providers() {
 #[test]
 fn studio_local_catalog_offers_the_thinking_controls_studio_detected() {
     use crate::session::ThinkingEffort;
+    use ThinkingEffort::{High, Low, Medium, Off};
     let row = |id: &str, reasoning: serde_json::Value| {
         serde_json::from_value::<super::CatalogModel>(json!({
             "id": id, "name": id, "api_model": format!("org/{id}"), "reasoning": reasoning,
@@ -495,7 +496,6 @@ fn studio_local_catalog_offers_the_thinking_controls_studio_detected() {
             model.thinking_level_map.as_ref(),
         )
     };
-    use ThinkingEffort::{High, Low, Medium, Off};
     assert_eq!(offered(&models[0]), []);
     assert!(!models[0].capabilities.thinking && models[1].capabilities.thinking);
     assert_eq!(offered(&models[1]), []);

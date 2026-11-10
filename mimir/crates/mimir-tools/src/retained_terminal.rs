@@ -64,8 +64,11 @@ pub(crate) struct RetainedTerminal {
     pub launch_id: uuid::Uuid,
     pub started_at_ms: u64,
     #[cfg_attr(
-        target_os = "linux",
-        expect(dead_code, reason = "Linux retires the shell through `retirement`")
+        all(target_os = "linux", not(test)),
+        expect(
+            dead_code,
+            reason = "Linux retires the shell through `retirement`; only unix test fixtures touch `pid` there"
+        )
     )]
     pub pid: u32,
     /// Exact guardian identity remains attached across yield/inspect/cancellation.
@@ -721,12 +724,12 @@ mod tests {
             .lock()
             .reserved_ids
             .insert(id);
-        let (mut process, _ownership) = crate::test_support::gated_shell().await;
+        let (mut process, ownership) = crate::test_support::gated_shell().await;
         let log = logs.path().join("successor");
         std::fs::write(&log, "successor").unwrap();
         let mut successor = completed_terminal(id, log.clone());
         successor.pid = process.id().unwrap();
-        successor.retirement = _ownership.retirement();
+        successor.retirement = ownership.retirement();
         successor.status = RetainedTerminalStatus::Running;
         assert!(state.track_retained_terminal(successor.clone()));
         assert!(state.remove_retained_terminal(&originals[0]).is_none());
@@ -752,12 +755,12 @@ mod tests {
         for explicit_cleanup in [false, true] {
             let state = ToolRuntimeState::new();
             let session_id = state.allocate_terminal_session_id().unwrap();
-            let (mut process, _ownership) = crate::test_support::gated_shell().await;
+            let (mut process, ownership) = crate::test_support::gated_shell().await;
             let log = logs.path().join(session_id.to_string());
             std::fs::write(&log, "retained output").unwrap();
             let mut terminal = completed_terminal(session_id, log.clone());
             terminal.pid = process.id().unwrap();
-            terminal.retirement = _ownership.retirement();
+            terminal.retirement = ownership.retirement();
             terminal.status = RetainedTerminalStatus::Running;
             assert!(state.track_retained_terminal(terminal));
             if explicit_cleanup {

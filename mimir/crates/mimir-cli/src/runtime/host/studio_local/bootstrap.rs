@@ -20,22 +20,7 @@ impl Bootstrap {
         let Some(descriptor) = std::env::var_os(mimir_types::STUDIO_LOCAL_FD_ENV) else {
             return Ok(None);
         };
-        #[cfg(unix)]
-        {
-            use std::os::fd::FromRawFd;
-            let fd = descriptor
-                .to_str()
-                .and_then(|text| text.parse::<i32>().ok())
-                .ok_or("Studio local bootstrap descriptor is invalid.")?;
-            // SAFETY: the launcher transfers ownership of this inherited FD, and
-            // process entry runs before anything else could own it.
-            Self::read(unsafe { std::fs::File::from_raw_fd(fd) }).map(Some)
-        }
-        #[cfg(not(unix))]
-        {
-            let _ = descriptor;
-            Err("Studio local inherited-pipe bootstrap is unavailable on this platform.".into())
-        }
+        Self::read(inherited_pipe(&descriptor)?).map(Some)
     }
 
     fn read(reader: impl Read) -> Result<Self, String> {
@@ -55,6 +40,25 @@ impl Bootstrap {
     }
 }
 
+/// Takes ownership of the inherited pipe named by the bootstrap variable.
+/// Kept outside `Bootstrap` so no deserialized value is tied to unsafe code.
+#[cfg(unix)]
+fn inherited_pipe(descriptor: &std::ffi::OsStr) -> Result<std::fs::File, String> {
+    use std::os::fd::FromRawFd;
+    let fd = descriptor
+        .to_str()
+        .and_then(|text| text.parse::<i32>().ok())
+        .ok_or("Studio local bootstrap descriptor is invalid.")?;
+    // SAFETY: the launcher transfers ownership of this inherited FD, and
+    // process entry runs before anything else could own it.
+    Ok(unsafe { std::fs::File::from_raw_fd(fd) })
+}
+
+#[cfg(not(unix))]
+fn inherited_pipe(_descriptor: &std::ffi::OsStr) -> Result<std::fs::File, String> {
+    Err("Studio local inherited-pipe bootstrap is unavailable on this platform.".into())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -63,7 +67,7 @@ mod tests {
         let input = serde_json::json!({"origin":"http://127.0.0.1:1234", "key":"bounded-bootstrap-fixture", "incarnation":uuid::Uuid::new_v4().to_string()});
         assert!(Bootstrap::read(input.to_string().as_bytes()).is_ok());
         for bytes in [
-            vec![b'x'; LIMIT as usize + 1],
+            vec![b'x'; usize::try_from(LIMIT).unwrap() + 1],
             b"{\"key\":\"bounded-bootstrap-fixture\"}".to_vec(),
             b"not-json".to_vec(),
         ] {

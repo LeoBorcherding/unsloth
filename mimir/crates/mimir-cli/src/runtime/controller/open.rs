@@ -22,6 +22,10 @@ impl SessionController {
 }
 
 impl RuntimeHost {
+    #[expect(
+        clippy::too_many_lines,
+        reason = "opening keeps history restore, model resolution and attachment ownership in one ordered lifecycle"
+    )]
     pub(crate) async fn open_controller(
         &self,
         mut request: SessionHostOpen,
@@ -278,7 +282,7 @@ impl SessionHostOpen {
                 &credentials,
             ) {
                 Ok(connection) if selected.unavailable.is_none() => {
-                    self.connection = Some(connection)
+                    self.connection = Some(connection);
                 }
                 _ => {
                     self.connection = None;
