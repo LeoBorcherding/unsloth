@@ -102,7 +102,7 @@ impl Server {
                     let payload = match path {
                         "/api/coding/local-models/catalog" => {
                             let ids: &[&str] = if change.load(Ordering::SeqCst) { &["second"] } else { &["first", "second"] };
-                            json!({"id":"studio-local","name":"Studio local","models":ids.iter().map(|id| json!({"id":id,"name":"Same local label","api_model":format!("studio/{id}"),"reasoning":"unsupported","default_reasoning":null})).collect::<Vec<_>>()}).to_string()
+                            json!({"id":"studio-local","name":"Studio local","models":ids.iter().map(|id| json!({"id":id,"name":"Same local label","api_model":format!("studio/{id}"),"reasoning":{"thinking":false,"toggle":false,"levels":[]}})).collect::<Vec<_>>()}).to_string()
                         }
                         "/api/coding/local-models/acquire" => {
                             ev.lock().unwrap().acquires.push(body.clone());
@@ -112,7 +112,7 @@ impl Server {
                             let state = if busy.load(Ordering::SeqCst) { "failed" } else { "protected" };
                             ev.lock().unwrap().operations.insert(operation.clone(), json!({"state":state,"token":operation,"model_id":body["model_id"],"api_model":body["api_model"]}));
                             if lost.load(Ordering::SeqCst) { return; }
-                            if state == "failed" { status = 409; json!({"detail":"private server detail must not escape"}).to_string() }
+                            if state == "failed" { status = 409; json!({"detail":{"error":"coding_model_busy","message":"Studio is loading another model. Retry when it finishes."}}).to_string() }
                             else { json!({"token":operation,"model_id":body["model_id"],"api_model":body["api_model"]}).to_string() }
                         }
                         "/api/coding/local-models/release" => {
@@ -683,15 +683,20 @@ async fn studio_local_busy_retry_refresh_and_lost_admission_reply() {
             .await
             .unwrap();
         assert!(request.completion.outcome().await.unwrap().is_err());
+        let preparation = controller
+            .view_state()
+            .await
+            .unwrap()
+            .execution_preparation
+            .unwrap();
         assert_eq!(
-            controller
-                .view_state()
-                .await
-                .unwrap()
-                .execution_preparation
-                .unwrap()
-                .phase,
+            preparation.phase,
             mimir_plugin::session_control::ExecutionPreparationPhase::Busy
+        );
+        // Studio's own reason reaches the user, not a fixed "busy, retry".
+        assert_eq!(
+            preparation.message.as_deref(),
+            Some("Studio is loading another model. Retry when it finishes.")
         );
         assert!(server.studio.protection("local-boundary").is_none());
         server.changed.store(true, Ordering::SeqCst);

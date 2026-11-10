@@ -153,7 +153,9 @@ impl SessionController {
                     .acquire(&self.session_id, &request, model, &api_model)
                     .await
             }
-            _ => Err("Studio local host setup is unavailable.".into()),
+            _ => Err(crate::runtime::studio_local::StudioError::from(
+                "Studio local host setup is unavailable.",
+            )),
         };
         let mut lifecycle = self
             .lifecycle
@@ -164,7 +166,7 @@ impl SessionController {
                 .execution_preparation
                 .as_mut()
                 .expect("preparation retained");
-            let busy = error == "Studio local is busy; wait for the existing workload, then retry.";
+            let busy = error.busy;
             preparation.phase = if busy {
                 ExecutionPreparationPhase::Busy
             } else {
@@ -178,11 +180,11 @@ impl SessionController {
                 }
                 .into(),
             );
-            preparation.message = Some(error.clone());
+            preparation.message = Some(error.message.clone());
             preparation.retryable = true;
             drop(lifecycle);
             self.publish_update(super::SessionUpdate::State);
-            return Err(ConfigurationError::InvalidState(error));
+            return Err(ConfigurationError::InvalidState(error.message));
         }
         // Retain the exact preparation snapshot until native start commits
         // running_configuration, including cancellation before that start.

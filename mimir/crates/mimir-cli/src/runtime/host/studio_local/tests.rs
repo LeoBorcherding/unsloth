@@ -190,7 +190,7 @@ impl CatalogServer {
                                 }
                                 _ => {}
                             }
-                            (200, "application/json", json!({"id":"studio-local","name":"Studio local","models":[{"id":"local-model","name":"Local model","api_model":"fixture/local","reasoning":"unsupported","default_reasoning":null}]}).to_string())
+                            (200, "application/json", json!({"id":"studio-local","name":"Studio local","models":[{"id":"local-model","name":"Local model","api_model":"fixture/local","reasoning":{"thinking":false,"toggle":false,"levels":[]}}]}).to_string())
                         }
                         "/v1/chat/completions" => {
                             prompts.fetch_add(1, Ordering::SeqCst);
@@ -401,4 +401,57 @@ async fn studio_local_explicit_discovery_and_selection_report_availability() {
     assert_eq!(server.inferences.load(Ordering::SeqCst), 0);
     reopened.release().await.unwrap();
     runtime.shutdown().await.unwrap();
+}
+
+#[test]
+fn studio_local_catalog_offers_the_thinking_controls_studio_detected() {
+    use crate::session::ThinkingEffort;
+    let row = |id: &str, reasoning: serde_json::Value| {
+        serde_json::from_value::<super::CatalogModel>(json!({
+            "id": id, "name": id, "api_model": format!("org/{id}"), "reasoning": reasoning,
+        }))
+        .unwrap()
+    };
+    let models = super::native_models(vec![
+        row(
+            "plain",
+            json!({"thinking": false, "toggle": false, "levels": []}),
+        ),
+        row(
+            "always",
+            json!({"thinking": true, "toggle": false, "levels": []}),
+        ),
+        row(
+            "toggle",
+            json!({"thinking": true, "toggle": true, "levels": []}),
+        ),
+        row(
+            "effort",
+            json!({"thinking": true, "toggle": false, "levels": ["low", "medium", "high"]}),
+        ),
+        row(
+            "both",
+            json!({"thinking": true, "toggle": true, "levels": ["low", "high"]}),
+        ),
+    ])
+    .unwrap();
+    let offered = |model: &mimir_provider::registry::ModelSpec| {
+        ThinkingEffort::supported_for_model(
+            model.thinking_toggle,
+            model.thinking_level_map.as_ref(),
+        )
+    };
+    use ThinkingEffort::{High, Low, Medium, Off};
+    assert_eq!(offered(&models[0]), []);
+    assert!(!models[0].capabilities.thinking && models[1].capabilities.thinking);
+    assert_eq!(offered(&models[1]), []);
+    assert_eq!(offered(&models[2]), [Off, High]);
+    assert_eq!(offered(&models[3]), [Low, Medium, High]);
+    assert_eq!(offered(&models[4]), [Off, Low, High]);
+    for invalid in [
+        json!({"thinking": false, "toggle": true, "levels": []}),
+        json!({"thinking": true, "toggle": false, "levels": ["turbo"]}),
+    ] {
+        assert!(super::native_models(vec![row("bad", invalid)]).is_err());
+    }
 }
