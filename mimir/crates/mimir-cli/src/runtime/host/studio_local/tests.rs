@@ -403,6 +403,60 @@ async fn studio_local_explicit_discovery_and_selection_report_availability() {
     runtime.shutdown().await.unwrap();
 }
 
+#[tokio::test]
+async fn studio_local_catalog_failure_keeps_other_providers() {
+    use mimir_plugin::session_control::{ConfigurationChange, SessionControl};
+    use std::sync::atomic::Ordering;
+    let server = CatalogServer::new().await;
+    let directory = tempfile::tempdir().unwrap();
+    let runtime = server.runtime(directory.path());
+    server.behavior.store(2, Ordering::SeqCst);
+    let ids = |choices: Vec<mimir_plugin::session_control::ProviderChoice>| {
+        choices
+            .into_iter()
+            .map(|provider| provider.id)
+            .collect::<Vec<_>>()
+    };
+    let choices = runtime
+        .catalog(directory.path().display().to_string(), Some(true))
+        .await
+        .unwrap();
+    let choices = ids(choices);
+    assert!(
+        choices.iter().any(|id| id == "hosted-fixture"),
+        "{choices:?}"
+    );
+    assert!(
+        !choices.iter().any(|id| id == "studio-local"),
+        "{choices:?}"
+    );
+
+    let session = runtime
+        .create(
+            directory.path().display().to_string(),
+            ConfigurationChange {
+                provider: Some("hosted-fixture".into()),
+                model: Some("hosted-model".into()),
+                reasoning: None,
+                mode: None,
+            },
+            Some(true),
+        )
+        .await
+        .unwrap();
+    let choices = ids(session.refresh_models().await.unwrap());
+    assert!(
+        choices.iter().any(|id| id == "hosted-fixture"),
+        "{choices:?}"
+    );
+    assert!(
+        !choices.iter().any(|id| id == "studio-local"),
+        "{choices:?}"
+    );
+    session.release().await.unwrap();
+    runtime.shutdown().await.unwrap();
+}
+
 #[test]
 fn studio_local_catalog_offers_the_thinking_controls_studio_detected() {
     use crate::session::ThinkingEffort;

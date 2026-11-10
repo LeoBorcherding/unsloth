@@ -1089,33 +1089,10 @@ impl SessionControl for RuntimeHost {
         let mut config = self
             .plugin_session_config(cwd.into(), project_trust, false)
             .await?;
-        self.refresh_studio_catalog(&mut config)
-            .await
-            .map_err(SessionError::Failed)?;
-        // Session-control clients need the same usable choices as the native
-        // picker, not the registry's complete login/configuration inventory.
+        self.refresh_studio_catalog_or_omit(&mut config).await;
         let (credentials, _) = self.config_store().load_auth();
-        let selectable = crate::llm::connection::selectable_model_rows(&config, &credentials)
-            .into_iter()
-            .filter(|row| {
-                !row.model_id.trim().is_empty()
-                    && !crate::llm::connection::model_is_hidden(
-                        &config,
-                        &row.provider_id,
-                        &row.model_id,
-                    )
-            })
-            .map(|row| (row.provider_id, row.model_id))
-            .collect::<std::collections::HashSet<_>>();
-        let providers = config::provider_choices(&config)
-            .into_iter()
-            .filter_map(|mut provider| {
-                provider
-                    .models
-                    .retain(|model| selectable.contains(&(provider.id.clone(), model.id.clone())));
-                (!provider.models.is_empty()).then_some(provider)
-            })
-            .collect();
+        let providers =
+            super::models::usable_choices(&config, config::provider_choices(&config), &credentials);
         Ok(super::models::wire_choices(providers))
     }
 

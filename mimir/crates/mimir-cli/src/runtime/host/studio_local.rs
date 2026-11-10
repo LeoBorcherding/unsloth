@@ -603,6 +603,18 @@ impl super::RuntimeHost {
         })
     }
 
+    /// Picker variant: when Studio's catalog fails, list every other provider
+    /// rather than failing the whole picker.
+    pub(crate) async fn refresh_studio_catalog_or_omit(
+        &self,
+        config: &mut crate::session::SessionConfig,
+    ) {
+        if let Err(error) = self.refresh_studio_catalog(config).await {
+            tracing::warn!(%error, "Studio local models are unavailable");
+            config.custom_providers.remove(PROVIDER);
+        }
+    }
+
     pub(crate) async fn refresh_studio_catalog(
         &self,
         config: &mut crate::session::SessionConfig,
