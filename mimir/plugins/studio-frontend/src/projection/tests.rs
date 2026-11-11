@@ -848,7 +848,7 @@ fn search_rows_keep_the_native_subject_for_live_and_saved_views() {
             },
             Some(&presentation),
             status,
-            String::new(),
+            "",
             None,
         );
         assert_eq!(row["tool"]["argument"], "**/*.rs", "{status}");
@@ -865,7 +865,7 @@ fn search_rows_keep_the_native_subject_for_live_and_saved_views() {
         },
         Some(&presentation),
         "running",
-        String::new(),
+        "",
         None,
     );
     assert_eq!(row["tool"]["argument"].as_str().unwrap().len(), 4096);

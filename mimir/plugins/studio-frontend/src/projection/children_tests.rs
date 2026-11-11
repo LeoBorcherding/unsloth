@@ -181,7 +181,7 @@ fn saved_terminal_completion_is_compact_and_historical_without_invented_cut() {
         },
         Some(&style),
         "saved",
-        String::new(),
+        "",
         None,
     );
     assert_eq!(row["tool"]["subagent"]["attempt"], 1);

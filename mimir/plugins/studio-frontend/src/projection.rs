@@ -374,7 +374,7 @@ impl Projection {
                     },
                     Some(&value.presentation),
                     "running",
-                    String::new(),
+                    "",
                     live_argument(&value.input_json),
                 );
                 self.tools.insert(
@@ -404,7 +404,7 @@ impl Projection {
                     } else {
                         "completed"
                     },
-                    output(&value.display_content, &value.output),
+                    &output(&value.display_content, &value.output),
                     live_argument(&value.input_json),
                 );
                 row["tool"]["output_profile"] =
