@@ -106,7 +106,7 @@ impl Server {
                     let payload = match path {
                         "/api/coding/local-models/catalog" => {
                             let ids: &[&str] = if change.load(Ordering::SeqCst) { &["second"] } else { &["first", "second"] };
-                            json!({"id":"studio-local","name":"Studio local","models":ids.iter().map(|id| json!({"id":id,"name":"Same local label","api_model":format!("studio/{id}"),"reasoning":{"thinking":false,"toggle":false,"levels":[]}})).collect::<Vec<_>>()}).to_string()
+                            json!({"id":"studio-local","name":"Studio local","models":ids.iter().map(|id| json!({"id":id,"name":"Same local label","api_model":format!("studio/{id}"),"supports_vision":false,"reasoning":{"thinking":false,"toggle":false,"levels":[]}})).collect::<Vec<_>>()}).to_string()
                         }
                         "/api/coding/local-models/acquire" => {
                             ev.lock().unwrap().acquires.push(body.clone());

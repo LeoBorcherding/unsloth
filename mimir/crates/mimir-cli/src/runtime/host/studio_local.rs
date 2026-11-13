@@ -103,6 +103,7 @@ struct CatalogModel {
     name: String,
     api_model: String,
     reasoning: CatalogReasoning,
+    supports_vision: bool,
 }
 /// The thinking controls Studio's own chat offers for this model.
 #[derive(Deserialize)]
@@ -488,6 +489,7 @@ fn native_models(rows: Vec<CatalogModel>) -> Result<Vec<ModelSpec>, String> {
         model.name = Some(row.name);
         model.api_model_id = Some(row.api_model);
         model.capabilities.thinking = reasoning.thinking;
+        model.capabilities.vision = row.supports_vision;
         model.thinking_toggle = reasoning.toggle;
         model.thinking_level_map = (!reasoning.levels.is_empty()).then(|| {
             ThinkingLevelMap::from_effort_values(reasoning.levels.iter().map(String::as_str))

@@ -117,7 +117,8 @@ def main():
             client.receive(ping)
             client.completed(request)
             held.put(None)
-        for method in ["state", "read_entries", "view"]:
+        client.call("view", {"conversation_id": saved})
+        for method in ["state", "read_entries", "view", "overlap", "prompt"]:
             request = client.call("prompt", {"conversation_id": live, "submission_key": "held-" + method, "text": "Wait for Stop."})["request_id"]
             held = provider.request()
             gate = saved_path.with_suffix(".jsonl.lock").open("r+b")
@@ -125,6 +126,8 @@ def main():
             params = {"conversation_id": saved}
             if method == "read_entries":
                 params["cut"] = {"journal": "root", "leaf": None}
+            if method == "prompt":
+                params.update(submission_key = "blocked-admission", text = "Wait for Stop.", overlap_confirmed = True)
             blocked = client.send(method, params)
             control = client.send("cancel", {"conversation_id": live, "request_id": request})
             previous = smoke.TIMEOUT
@@ -149,11 +152,34 @@ def main():
             assert "error" not in response, response
             if method == "view":
                 client.call("close_view", {"subscription": response["result"]["subscription"]})
+            if method == "prompt":
+                pending_request = response["result"]["request_id"]
+                pending_provider = provider.request()
+                provider.complete(pending_provider, "Done")
+                client.completed(pending_request)
             if not results[-1]["success"]:
                 client.receive(control)
                 client.completed(request)
                 held.put(None)
-        assert len(provider.calls) == 4, provider.calls
+        peer = client.call("create", {"cwd": str(project)})["info"]["id"]
+        gate = saved_path.with_suffix(".jsonl.lock").open("r+b")
+        fcntl.flock(gate, fcntl.LOCK_EX)
+        blocked = client.send("prompt", {"conversation_id": saved, "submission_key": "peer-close",
+                                         "text": "Continue after unrelated close."})
+        try:
+            client.call("close", {"conversation_id": peer})
+            assert client.call("ping")["protocol"] == 1
+        finally:
+            fcntl.flock(gate, fcntl.LOCK_UN)
+            gate.close()
+            gate = None
+        receipt = client.receive(blocked)
+        assert "error" not in receipt, receipt
+        pending_provider = provider.request()
+        provider.complete(pending_provider, "Done")
+        client.completed(receipt["result"]["request_id"])
+        results.append({"check": "prompt_survives_confirmed_peer_close", "success": True})
+        assert len(provider.calls) == 8, provider.calls
         client.finish()
         report["exit_code"] = client.process.returncode
         report["status"] = "passed" if all(item["success"] for item in results) else "failed"

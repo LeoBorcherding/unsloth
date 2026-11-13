@@ -177,10 +177,37 @@ def main() -> None:
         assert completion["failed"] is False, completion
         assert len(provider_requests) == 1 and not provider_errors, (provider_requests, provider_errors)
         report["checks"].append("completed real product-plugin/native combined file body, skill body, subagent context and image request consumed by loopback provider")
-        live_rows = [row for item in frontend.events for row in item.get("event", {}).get("rows", [])]
-        assert any(row["kind"] == "reasoning" and row["text"] == THINKING for row in live_rows), live_rows
+        reasoning = {}
+        for item in frontend.events:
+            event = item.get("event", {})
+            if event.get("type") == "text_delta" and event["row"]["kind"] == "reasoning":
+                key = event["row"]["id"]
+                text = reasoning.get(key, "")
+                assert len(text.encode()) == event["offset"], event
+                reasoning[key] = text + event["delta"]
+        assert THINKING in reasoning.values(), reasoning
         captured = frontend.call("view", {"conversation_id": conversation})
         page = frontend.call("read_entries", {"conversation_id": conversation, "cut": captured["event"]["root"]["cut"], "max_entries": 128, "max_bytes": 262144})
+        expanded = []
+        for row in page["rows"]:
+            if row["kind"] != "content_ref":
+                expanded.append(row)
+                continue
+            identity = {"conversation_id": conversation, "transfer_id": "test-" + row["entry_id"]}
+            frontend.call("open_public_entry", {**identity, **row["content_ref"]})
+            chunks, offset = [], 0
+            try:
+                while True:
+                    chunk = frontend.call("read_public_entry", identity)
+                    assert chunk["offset"] == offset, chunk
+                    chunks.append(chunk["data"])
+                    offset += len(chunk["data"].encode())
+                    if chunk["done"]:
+                        break
+            finally:
+                frontend.call("close_public_entry", identity)
+            expanded.extend(json.loads("".join(chunks)))
+        page["rows"] = expanded
         user = next(row for row in page["rows"] if row["kind"] == "user" and "@project-visual" in row["text"])
         assert user["image_count"] == 1, user
         assert all(SKILL_MARKER not in json.dumps(row) for row in page["rows"])

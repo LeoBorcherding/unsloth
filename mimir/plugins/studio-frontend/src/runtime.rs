@@ -314,6 +314,7 @@ struct Owner {
 }
 #[derive(Default)]
 struct Runtime {
+    prompt_admission: Rc<futures::lock::Mutex<()>>,
     public_entries: Rc<PublicEntries>,
     frames: VecDeque<(String, EventFrames)>,
     sessions: HashMap<String, Owner>,
@@ -859,6 +860,9 @@ impl Runtime {
             Command::Close(conversation) => {
                 admit(MAX_PENDING_COMMANDS).and_then(|()| self.close(context, id, conversation))
             }
+            command @ (Command::Prompt { .. } | Command::Overlap(_)) => {
+                admit(MAX_PENDING_COMMANDS).and_then(|()| self.admit_prompt(context, id, command))
+            }
             command @ (Command::Configure { .. }
             | Command::SetMode { .. }
             | Command::Models(_)
@@ -1181,23 +1185,65 @@ impl Runtime {
         }
         projected
     }
-    async fn overlap(
-        &self,
-        context: &CallContext,
-        target: &api::ViewState,
-    ) -> Result<Overlap, Error> {
-        let mut overlap = Overlap::new(target);
-        // Query native state, never infer activity from a connected view or owner.
-        // Commands are admitted sequentially by this one frontend, while native
-        // workloads run independently. No scheduler or reservation is introduced.
-        for (id, owner) in &self.sessions {
-            if id != &target.info.id {
-                let state = owner.session.state(context).await.map_err(native_error)?;
-                overlap.include(&target.info.id, &state);
-            }
-        }
-        overlap.conversations.sort_by(|a, b| a.id.cmp(&b.id));
-        Ok(overlap)
+    fn admit_prompt<'a>(
+        &mut self,
+        context: &'a CallContext,
+        id: protocol::RequestId,
+        command: Command,
+    ) -> Result<LocalBoxFuture<'a, Completion>, Error> {
+        self.check_admission()?;
+        let conversation = match &command {
+            Command::Prompt {
+                conversation_id, ..
+            } => conversation_id.clone(),
+            Command::Overlap(id) => id.clone(),
+            _ => unreachable!("prompt admission only"),
+        };
+        self.interrupt(&conversation);
+        let session = self.session(&conversation)?.clone();
+        let peers: Vec<_> = self
+            .sessions
+            .iter()
+            .filter(|(id, _)| *id != &conversation)
+            .map(|(_, owner)| Rc::downgrade(&owner.session))
+            .collect();
+        let admission = self.prompt_admission.clone();
+        Ok(async move {
+            let result = async {
+                // Keep overlap checks and keyed admission ordered without blocking
+                // the frontend's independent views and cancellation requests.
+                let _admission = admission.lock().await;
+                let overlap = async {
+                    let target = session.state(context).await.map_err(native_error)?;
+                    let mut overlap = Overlap::new(&target);
+                    for peer in peers {
+                        let Some(peer) = peer.upgrade() else { continue; };
+                        let state = peer.state(context).await.map_err(|error| match error {
+                            api::SessionError::Closed => Error::new("busy", "Another conversation is closing. Wait for cleanup, then retry."),
+                            error => native_error(error),
+                        })?;
+                        overlap.include(&target.info.id, &state);
+                    }
+                    overlap.conversations.sort_by(|a, b| a.id.cmp(&b.id));
+                    Ok::<_, Error>(overlap)
+                };
+                match command {
+                    Command::Overlap(_) => Ok(json!(overlap.await?)),
+                    Command::Prompt { submission_key, input, overlap_confirmed, .. } => {
+                        if !overlap_confirmed && session.submitted_request(context, submission_key.clone())
+                            .await.map_err(native_error)?.is_none() {
+                            overlap.await?.check()?;
+                        }
+                        let request_id = session.prompt(context, input,
+                            mimir_plugin_sdk::raw::input::Delivery::Start,
+                            Some(submission_key.clone())).await.map_err(prompt_error)?;
+                        Ok(json!({"conversation_id":conversation,"submission_key":submission_key,"request_id":request_id}))
+                    }
+                    _ => unreachable!("prompt admission only"),
+                }
+            }.await;
+            Completion::Reply { id, attachment: Some((conversation, session)), result }
+        }.boxed_local())
     }
 
     async fn command(&mut self, context: &CallContext, command: Command) -> Result<Value, Error> {
@@ -1247,38 +1293,6 @@ impl Runtime {
             }
             Command::Subagents(id) => {
                 json!({"subagents": self.session(&id)?.subagents().map_err(native_error)?})
-            }
-            Command::Prompt {
-                conversation_id,
-                submission_key,
-                input,
-                overlap_confirmed,
-            } => {
-                // Even an overlap refusal interrupts the continuous idle interval.
-                self.interrupt(&conversation_id);
-                let session = self.session(&conversation_id)?;
-                if !overlap_confirmed
-                    && session
-                        .submitted_request(context, submission_key.clone())
-                        .await
-                        .map_err(native_error)?
-                        .is_none()
-                {
-                    // Native checks the whole journal, including inactive branches.
-                    // A retry is not new work; never infer keys from view history.
-                    let state = session.state(context).await.map_err(native_error)?;
-                    self.overlap(context, &state).await?.check()?;
-                }
-                let request_id = session
-                    .prompt(
-                        context,
-                        input,
-                        mimir_plugin_sdk::raw::input::Delivery::Start,
-                        Some(submission_key.clone()),
-                    )
-                    .await
-                    .map_err(prompt_error)?;
-                json!({"conversation_id":conversation_id,"submission_key":submission_key,"request_id":request_id})
             }
             Command::ChangeGoal {
                 conversation_id,
@@ -1484,14 +1498,6 @@ impl Runtime {
                     .map(|inventory| json!(inventory));
                 protocol::saved_result(draft(&edit_id, metadata, json), configured_state, inventory)
             }
-            Command::Overlap(id) => {
-                let target = self
-                    .session(&id)?
-                    .state(context)
-                    .await
-                    .map_err(native_error)?;
-                json!(self.overlap(context, &target).await?)
-            }
             Command::CloseView(subscription) => {
                 self.views
                     .remove(&subscription)
@@ -1499,7 +1505,9 @@ impl Runtime {
                 self.frames.retain(|(id, _)| id != &subscription);
                 json!({"closed":true})
             }
-            Command::Invoke { .. }
+            Command::Prompt { .. }
+            | Command::Overlap(_)
+            | Command::Invoke { .. }
             | Command::McpRun { .. }
             | Command::Create { .. }
             | Command::Open(_)

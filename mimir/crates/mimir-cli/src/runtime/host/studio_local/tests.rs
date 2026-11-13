@@ -190,7 +190,7 @@ impl CatalogServer {
                                 }
                                 _ => {}
                             }
-                            (200, "application/json", json!({"id":"studio-local","name":"Studio local","models":[{"id":"local-model","name":"Local model","api_model":"fixture/local","reasoning":{"thinking":false,"toggle":false,"levels":[]}}]}).to_string())
+                            (200, "application/json", json!({"id":"studio-local","name":"Studio local","models":[{"id":"local-model","name":"Local model","api_model":"fixture/local","supports_vision":false,"reasoning":{"thinking":false,"toggle":false,"levels":[]}}]}).to_string())
                         }
                         "/v1/chat/completions" => {
                             prompts.fetch_add(1, Ordering::SeqCst);
@@ -463,7 +463,7 @@ fn studio_local_catalog_offers_the_thinking_controls_studio_detected() {
     use ThinkingEffort::{High, Low, Medium, Off};
     let row = |id: &str, reasoning: serde_json::Value| {
         serde_json::from_value::<super::CatalogModel>(json!({
-            "id": id, "name": id, "api_model": format!("org/{id}"), "reasoning": reasoning,
+            "id": id, "name": id, "api_model": format!("org/{id}"), "supports_vision":false,"reasoning": reasoning,
         }))
         .unwrap()
     };
@@ -507,5 +507,19 @@ fn studio_local_catalog_offers_the_thinking_controls_studio_detected() {
         json!({"thinking": true, "toggle": false, "levels": ["turbo"]}),
     ] {
         assert!(super::native_models(vec![row("bad", invalid)]).is_err());
+    }
+}
+
+#[test]
+fn studio_local_catalog_preserves_image_capability() {
+    for vision in [false, true] {
+        let row = serde_json::from_value::<super::CatalogModel>(json!({
+            "id": "local", "name": "Local", "api_model": "org/local",
+            "supports_vision": vision,
+            "reasoning": {"thinking": false, "toggle": false, "levels": []}
+        }))
+        .unwrap();
+        let models = super::native_models(vec![row]).unwrap();
+        assert_eq!(models[0].supports_image_input(), vision);
     }
 }
