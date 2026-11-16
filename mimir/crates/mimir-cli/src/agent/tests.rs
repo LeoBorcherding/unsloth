@@ -63,6 +63,7 @@ fn custom_provider_with_cap(
         cache_hints_configured: false,
         default_model: model_id.to_string(),
         models: vec![ModelSpec {
+            preserve_thinking_default: None,
             id: model_id.to_string(),
             name: None,
             api_model_id: None,

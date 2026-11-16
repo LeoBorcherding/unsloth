@@ -677,7 +677,7 @@ async fn callback_replace_models_preserves_active_tool_continuation_and_rebuilds
         session.refresh_models().await.unwrap();
         assert_eq!(attachment.controller.presentation().connection.as_ref().unwrap().max_output_tokens(), Some(256), "refresh does not replace the active agent eagerly");
         session
-            .configure(mimir_plugin::session_control::ConfigurationChange {
+            .configure(mimir_plugin::session_control::ConfigurationChange { preserve_thinking: None,
                 provider: None,
                 model: None,
                 reasoning: None,

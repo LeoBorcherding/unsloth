@@ -76,6 +76,7 @@ impl mimir_provider::catalog::ProviderFactory for Offline {
 
 fn change() -> api::ConfigurationChange {
     api::ConfigurationChange {
+        preserve_thinking: None,
         provider: Some("trust-fixture".into()),
         model: Some("visible".into()),
         reasoning: None,

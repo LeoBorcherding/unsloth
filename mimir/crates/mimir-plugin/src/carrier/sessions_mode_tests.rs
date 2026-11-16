@@ -2,6 +2,7 @@ use super::*;
 
 fn configuration(mode: wit::Mode) -> wit::Configuration {
     wit::Configuration {
+        preserve_thinking: None,
         provider: Some("queued-provider".into()),
         model: Some("queued-model".into()),
         reasoning: Some("queued-reasoning".into()),

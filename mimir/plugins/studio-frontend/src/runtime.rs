@@ -292,6 +292,7 @@ impl From<ConfigurationChange> for api::ConfigurationChange {
             provider: change.provider,
             model: change.model,
             reasoning: change.reasoning,
+            preserve_thinking: change.preserve_thinking,
             mode: change.mode.map(|mode| match mode {
                 Mode::Build => api::Mode::Build,
                 Mode::Plan => api::Mode::Plan,
@@ -708,7 +709,7 @@ impl Runtime {
                     Command::SetMode { conversation_id, mode } => {
                         let configuration = session.unwrap().configure(context, api::ConfigurationChange {
                             mode: Some(match mode { Mode::Build => api::Mode::Build, Mode::Plan => api::Mode::Plan }),
-                            provider: None, model: None, reasoning: None,
+                            provider: None, model: None, reasoning: None, preserve_thinking: None,
                         }).await.map_err(native_error)?;
                         json!({"conversation_id":conversation_id,"mode":configuration.mode})
                     }

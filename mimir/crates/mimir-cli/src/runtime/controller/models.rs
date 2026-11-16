@@ -60,6 +60,7 @@ pub(super) fn wire_choices(providers: Vec<config::ProviderChoice>) -> Vec<api::P
                     name: model.name,
                     api_model: model.api_model,
                     default_reasoning: model.default_reasoning.map(|effort| effort.as_str().into()),
+                    preserve_thinking: model.preserve_thinking,
                     reasoning: if model.reasoning.is_empty() {
                         api::ReasoningControl::Unsupported
                     } else {
@@ -162,6 +163,7 @@ impl SessionController {
             self.refresh_capabilities();
         }
         next.providers = config::provider_choices(&next.settings);
+        next.reconcile_preservation();
         // Discovery may explain a withdrawal but never implicitly retries a
         // previously unavailable selection, even if it has reappeared.
         let inventory = inventory(self, &next);

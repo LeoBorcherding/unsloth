@@ -106,7 +106,7 @@ impl Server {
                     let payload = match path {
                         "/api/coding/local-models/catalog" => {
                             let ids: &[&str] = if change.load(Ordering::SeqCst) { &["second"] } else { &["first", "second"] };
-                            json!({"id":"studio-local","name":"Studio local","models":ids.iter().map(|id| json!({"id":id,"name":"Same local label","api_model":format!("studio/{id}"),"supports_vision":false,"reasoning":{"thinking":false,"toggle":false,"levels":[]}})).collect::<Vec<_>>()}).to_string()
+                            json!({"id":"studio-local","name":"Studio local","models":ids.iter().map(|id| json!({"id":id,"name":"Same local label","api_model":format!("studio/{id}"),"supports_vision":false,"reasoning":{"thinking":false,"toggle":false,"levels":[],"preserve":true}})).collect::<Vec<_>>()}).to_string()
                         }
                         "/api/coding/local-models/acquire" => {
                             ev.lock().unwrap().acquires.push(body.clone());
@@ -214,6 +214,7 @@ async fn studio_local_frontend_create_resolves_only_host_owned_credentials() {
         .create(
             directory.path().display().to_string(),
             ConfigurationChange {
+                preserve_thinking: None,
                 provider: Some("studio-local".into()),
                 model: Some("first".into()),
                 reasoning: None,
@@ -879,4 +880,51 @@ async fn studio_local_question_gap_keeps_protection_until_cancellation_cleanup()
     })
     .await
     .unwrap();
+}
+
+#[tokio::test]
+async fn studio_preserve_thinking_changes_only_the_next_request_generation() {
+    let mut server = Server::new().await;
+    let directory = tempfile::tempdir().unwrap();
+    let (runtime, attachment) = server.controller(directory.path()).await;
+    let controller = &attachment.controller;
+    let mut first = controller
+        .submit(mimir_agent::RunInput::new("first"), InputDelivery::Start)
+        .await
+        .unwrap();
+    server.event("inference").await;
+    let before = controller.view_state().await.unwrap();
+    assert_eq!(
+        before.running_configuration.unwrap().preserve_thinking,
+        Some(true)
+    );
+    controller
+        .configure(crate::runtime::config::SessionConfigChange {
+            preserve_thinking: Some(false),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    let state = controller.view_state().await.unwrap();
+    assert_eq!(state.configuration.preserve_thinking, Some(false));
+    assert_eq!(
+        state.running_configuration.unwrap().preserve_thinking,
+        Some(true)
+    );
+    let mut next = controller
+        .submit(mimir_agent::RunInput::new("next"), InputDelivery::FollowUp)
+        .await
+        .unwrap();
+    server.inference.add_permits(1);
+    assert!(first.completion.outcome().await.unwrap().is_ok());
+    server.event("inference").await;
+    {
+        let evidence = server.evidence.lock().unwrap();
+        assert_eq!(evidence.inference[0]["preserve_thinking"], true);
+        assert_eq!(evidence.inference[1]["preserve_thinking"], false);
+    }
+    server.inference.add_permits(1);
+    assert!(next.completion.outcome().await.unwrap().is_ok());
+    drop(attachment);
+    runtime.shutdown().await.unwrap();
 }

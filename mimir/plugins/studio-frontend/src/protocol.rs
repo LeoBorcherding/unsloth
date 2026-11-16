@@ -59,6 +59,7 @@ pub struct ConfigurationChange {
     pub provider: Option<String>,
     pub model: Option<String>,
     pub reasoning: Option<String>,
+    pub preserve_thinking: Option<bool>,
     pub mode: Option<Mode>,
 }
 

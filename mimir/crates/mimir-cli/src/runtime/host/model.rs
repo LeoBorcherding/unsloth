@@ -671,6 +671,7 @@ fn native_model_from_wit(
         return Err("native model body parameters must be a JSON object".into());
     };
     Ok(mimir_provider::registry::ModelSpec {
+        preserve_thinking_default: None,
         id: descriptor.id,
         name: descriptor.name,
         api_model_id: model.api_model_id,

@@ -22,8 +22,8 @@ world component {
     import mimir:agent/agent-interception@6.0.0;
     import mimir:agents/agent-runtime@2.0.0;
     import mimir:tool-catalog/tool-catalog@6.0.0;
-    import mimir:tools/tool-invocation@12.0.0;
-    import mimir:sessions/session-control@14.0.0;
+    import mimir:tools/tool-invocation@13.0.0;
+    import mimir:sessions/session-control@15.0.0;
     import mimir:observations/session-observation@9.0.0;
     import mimir:model/model-runtime@5.0.0;
     import mimir:model-configuration/model-configuration@1.0.0;

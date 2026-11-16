@@ -229,6 +229,7 @@ async fn refresh_changes_live_choices_without_replacing_agent_or_external_owner(
     assert_eq!(controller.configuration().settings.cwd, temp.path());
     session
         .configure(api::ConfigurationChange {
+            preserve_thinking: None,
             provider: None,
             model: Some("new".into()),
             reasoning: Some("low".into()),
@@ -254,6 +255,7 @@ async fn refresh_changes_live_choices_without_replacing_agent_or_external_owner(
     assert!(
         session
             .configure(api::ConfigurationChange {
+                preserve_thinking: None,
                 provider: None,
                 model: None,
                 reasoning: None,
@@ -275,6 +277,7 @@ async fn refresh_changes_live_choices_without_replacing_agent_or_external_owner(
     );
     let retried = session
         .configure(api::ConfigurationChange {
+            preserve_thinking: None,
             provider: None,
             model: None,
             reasoning: None,
@@ -358,14 +361,14 @@ async fn queued_image_admission(initial_vision: bool) {
         } else {
             ("old", "vision")
         };
-        session.configure(api::ConfigurationChange {
+        session.configure(api::ConfigurationChange { preserve_thinking: None,
             provider: None, model: Some(initial.into()), reasoning: None, mode: None,
         }).await.unwrap();
         let mut active = controller
             .submit(RunInput::new("running"), super::super::InputDelivery::Start)
             .await.unwrap();
         assert_eq!(fixture.requests.recv().await.unwrap().model, initial);
-        session.configure(api::ConfigurationChange {
+        session.configure(api::ConfigurationChange { preserve_thinking: None,
             provider: None, model: Some(next.into()), reasoning: None, mode: None,
         }).await.unwrap();
         let state = session.state().await.unwrap();
@@ -466,6 +469,7 @@ async fn withdrawal_during_active_request_preserves_running_model_and_fails_queu
         );
         session
             .configure(api::ConfigurationChange {
+                preserve_thinking: None,
                 provider: None,
                 model: Some("replacement".into()),
                 reasoning: None,
@@ -579,6 +583,7 @@ async fn unavailable_saved_identity_reopens_readable_history_and_requires_explic
         assert!(fixture.requests.try_recv().is_err());
         session
             .configure(api::ConfigurationChange {
+                preserve_thinking: None,
                 provider: None,
                 model: Some("other".into()),
                 reasoning: None,
@@ -778,6 +783,7 @@ async fn exact_retry_rebuilds_an_already_published_catalog_snapshot() {
     // Exact retry without a discovery delta must not short-circuit on identity/settings.
     session
         .configure(api::ConfigurationChange {
+            preserve_thinking: None,
             provider: None,
             model: None,
             reasoning: None,
@@ -882,6 +888,7 @@ async fn separate_summary_provider_changes_reconcile_on_retry_and_next_request()
         );
         session
             .configure(api::ConfigurationChange {
+                preserve_thinking: None,
                 provider: None,
                 model: None,
                 reasoning: None,
@@ -971,7 +978,7 @@ async fn withdrawn_active_selection_uses_pending_native_replacement_and_latest_a
         std::fs::write(&path, settings("wire-v1")).unwrap();
         session.refresh_models().await.unwrap();
         assert!(session.state().await.unwrap().selection_unavailable.is_some());
-        session.configure(api::ConfigurationChange {
+        session.configure(api::ConfigurationChange { preserve_thinking: None,
             provider: Some("native-live".into()), model: Some("replacement".into()), reasoning: None, mode: None,
         }).await.unwrap();
         std::fs::write(&path, settings("wire-v2")).unwrap();
@@ -1071,6 +1078,7 @@ async fn native_settings_refresh_preserves_history_owner_and_applies_latest_api_
     );
     session
         .configure(api::ConfigurationChange {
+            preserve_thinking: None,
             provider: Some("native-live".into()),
             model: Some("new".into()),
             reasoning: None,
@@ -1181,6 +1189,7 @@ async fn native_settings_refresh_preserves_history_owner_and_applies_latest_api_
     );
     session
         .configure(api::ConfigurationChange {
+            preserve_thinking: None,
             provider: None,
             model: Some("old".into()),
             reasoning: None,

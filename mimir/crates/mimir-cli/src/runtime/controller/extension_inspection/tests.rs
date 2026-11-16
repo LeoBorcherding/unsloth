@@ -36,6 +36,7 @@ async fn session(
         .create(
             root.to_string_lossy().into_owned(),
             api::ConfigurationChange {
+                preserve_thinking: None,
                 provider: None,
                 model: None,
                 reasoning: None,

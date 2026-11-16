@@ -60,6 +60,7 @@ pub(crate) struct ModelChoice {
     pub(crate) api_model: String,
     pub(crate) supports_images: bool,
     pub(crate) default_reasoning: Option<ThinkingEffort>,
+    pub(crate) preserve_thinking: Option<bool>,
     pub(crate) reasoning: Vec<ThinkingEffort>,
 }
 
@@ -69,6 +70,7 @@ pub(crate) struct EffectiveConfig {
     pub(crate) provider: Option<String>,
     pub(crate) model: Option<String>,
     pub(crate) reasoning: ThinkingEffort,
+    pub(crate) preserve_thinking: Option<bool>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -78,9 +80,27 @@ pub(crate) struct SessionConfigChange {
     pub(crate) provider: Option<String>,
     pub(crate) model: Option<String>,
     pub(crate) reasoning: Option<ThinkingEffort>,
+    pub(crate) preserve_thinking: Option<bool>,
 }
 
 impl EffectiveConfig {
+    pub(crate) fn apply_model_preferences(&self, config: &mut crate::session::SessionConfig) {
+        if let Some(value) = self.preserve_thinking
+            && self.provider.as_deref() == Some(super::host::studio_local::PROVIDER)
+            && let Some(provider) = config
+                .custom_providers
+                .get_mut(super::host::studio_local::PROVIDER)
+            && let Some(model) = provider
+                .models
+                .iter_mut()
+                .find(|model| Some(model.id.as_str()) == self.model.as_deref())
+        {
+            model
+                .body_params
+                .insert("preserve_thinking".into(), serde_json::json!(value));
+        }
+    }
+
     pub(crate) fn persistence_entries(&self) -> Vec<mimir_memory::SessionAppendItem> {
         let mut entries = Vec::new();
         if let (Some(provider), Some(model)) = (&self.provider, &self.model) {
@@ -89,6 +109,7 @@ impl EffectiveConfig {
                     provider: provider.clone(),
                     model: model.clone(),
                     reasoning: Some(self.reasoning.as_str().to_string()),
+                    preserve_thinking: self.preserve_thinking,
                 },
             ));
         }
@@ -113,10 +134,29 @@ impl SessionConfiguration {
                     .as_ref()
                     .map(|connection| connection.model().into()),
                 reasoning: host.config().thinking_effort,
+                preserve_thinking: None,
             },
             providers,
             unavailable: None,
         };
+        state.selected.preserve_thinking = state
+            .current_model()
+            .and_then(|model| model.preserve_thinking);
+        if state.selected.provider.as_deref() == Some(super::host::studio_local::PROVIDER) {
+            state.selected.preserve_thinking = state
+                .settings
+                .custom_providers
+                .get(super::host::studio_local::PROVIDER)
+                .and_then(|provider| {
+                    provider
+                        .models
+                        .iter()
+                        .find(|model| Some(model.id.as_str()) == state.selected.model.as_deref())
+                })
+                .and_then(|model| model.body_params.get("preserve_thinking"))
+                .and_then(serde_json::Value::as_bool)
+                .or(state.selected.preserve_thinking);
+        }
         if state.selected.model.is_some() {
             state.selected.reasoning = state
                 .selected
@@ -149,6 +189,14 @@ impl SessionConfiguration {
                 restored.selected.model = Some(branch.model.clone());
                 restored.unavailable = Some("Selected model is unavailable. Refresh models, then retry or select a replacement.".into());
             }
+            restored.selected.preserve_thinking = if restored.unavailable.is_some() {
+                branch.preserve_thinking
+            } else {
+                restored
+                    .current_model()
+                    .and_then(|model| model.preserve_thinking)
+                    .map(|default| branch.preserve_thinking.unwrap_or(default))
+            };
             if let Some(value) = branch.reasoning.as_deref() {
                 let requested = ThinkingEffort::parse(value)
                     .ok_or_else(|| "saved reasoning level is invalid".to_string())?;
@@ -175,6 +223,9 @@ impl SessionConfiguration {
                 .ok_or("select a provider before selecting a model")?;
             next.select_model(provider, change.model.as_deref())?;
         }
+        if change.settings.is_some() {
+            next.reconcile_preservation();
+        }
         let mut selected = next.effective();
         // Native settings reload can withdraw a formerly offered level. Reconcile
         // that saved override to today's native controls; explicit user effort
@@ -194,6 +245,9 @@ impl SessionConfiguration {
             }
             selected.reasoning = reasoning;
         }
+        if let Some(preserve) = change.preserve_thinking {
+            selected.preserve_thinking = Some(preserve);
+        }
         next.set(selected)?;
         *self = next;
         Ok(())
@@ -204,6 +258,9 @@ impl SessionConfiguration {
         let (Some(provider_id), Some(model_id)) = (&selected.provider, &selected.model) else {
             if selected.provider.is_some() || selected.model.is_some() {
                 return Err("provider and model must be selected together".into());
+            }
+            if selected.preserve_thinking.is_some() {
+                return Err("select a model before preserving thinking".into());
             }
             self.selected = selected;
             return Ok(());
@@ -217,6 +274,9 @@ impl SessionConfiguration {
             .iter()
             .find(|model| &model.id == model_id)
             .ok_or("selected model is unavailable")?;
+        if selected.preserve_thinking.is_some() && model.preserve_thinking.is_none() {
+            return Err("selected model does not support preserving thinking".into());
+        }
         if !model.reasoning.is_empty() && !model.reasoning.contains(&selected.reasoning) {
             return Err("selected reasoning level is unavailable for this model".into());
         }
@@ -248,8 +308,18 @@ impl SessionConfiguration {
         self.selected.model = Some(model.id.clone());
         if changed {
             self.selected.reasoning = model.default_reasoning.unwrap_or_default();
+            self.selected.preserve_thinking = model.preserve_thinking;
         }
         Ok(())
+    }
+
+    /// Refresh capability/default without changing an existing supported preference.
+    pub(crate) fn reconcile_preservation(&mut self) {
+        if let Some(model) = self.current_model() {
+            self.selected.preserve_thinking = model
+                .preserve_thinking
+                .map(|default| self.selected.preserve_thinking.unwrap_or(default));
+        }
     }
 
     pub(crate) fn current_models(&self) -> &[ModelChoice] {
@@ -297,7 +367,11 @@ pub(crate) fn provider_choices(config: &crate::session::SessionConfig) -> Vec<Pr
                         model.thinking_toggle,
                         model.thinking_level_map.as_ref(),
                     );
+                    let preserve_thinking = (provider.id == super::host::studio_local::PROVIDER)
+                        .then_some(model.preserve_thinking_default)
+                        .flatten();
                     ModelChoice {
+                        preserve_thinking,
                         name: model.name.unwrap_or_else(|| model.id.clone()),
                         api_model: model.api_model_id.unwrap_or_else(|| model.id.clone()),
                         supports_images: model.capabilities.vision,
@@ -352,6 +426,7 @@ pub(crate) fn provider_choices(config: &crate::session::SessionConfig) -> Vec<Pr
             model.thinking_level_map.as_ref(),
         );
         provider.models.push(ModelChoice {
+            preserve_thinking: None,
             name: model.name.unwrap_or_else(|| model.id.clone()),
             api_model: model.id.clone(),
             supports_images: model.capabilities.vision,
@@ -620,6 +695,7 @@ mod tests {
     #[test]
     fn invalid_selection_leaves_current_configuration_intact() {
         let selected = EffectiveConfig {
+            preserve_thinking: None,
             mode: SessionMode::Build,
             provider: Some("provider-a".into()),
             model: Some("model-a".into()),
@@ -634,6 +710,7 @@ mod tests {
                 name: "Provider".into(),
                 default_model: "model-a".into(),
                 models: vec![ModelChoice {
+                    preserve_thinking: None,
                     id: "model-a".into(),
                     name: "Model".into(),
                     api_model: "model-a".into(),
@@ -671,6 +748,7 @@ mod tests {
         .unwrap();
         for saved in [None, Some("off"), Some("low")] {
             projection.branch_state = Some(mimir_types::SessionBranchState {
+                preserve_thinking: None,
                 provider: "provider-a".into(),
                 model: "model-a".into(),
                 reasoning: saved.map(str::to_owned),
@@ -684,5 +762,128 @@ mod tests {
         state.restore_projection(&projection).unwrap();
         assert!(state.unavailable.is_none());
         assert_eq!(state.effective(), selected);
+    }
+    fn preservation_fixture() -> SessionConfiguration {
+        use mimir_provider::registry::{ApiFormat, AuthRequirement, CredentialKind, ProviderSpec};
+        let mut config = crate::session::SessionConfig::with_id(".", "preservation");
+        let mut provider = ProviderSpec {
+            id: "studio-local".into(),
+            name: "Studio local".into(),
+            base_url: "http://localhost:1".into(),
+            api_format: ApiFormat::OpenAiChatCompletions,
+            credential_kind: CredentialKind::ApiKey,
+            auth: AuthRequirement::Required,
+            env_keys: vec![],
+            headers: vec![],
+            cache_hints: mimir_provider::ProviderCacheHintPolicy::disabled(),
+            cache_hints_configured: false,
+            default_model: "first".into(),
+            models: vec![],
+        };
+        provider.models = ["first", "second", "plain"]
+            .into_iter()
+            .map(|id| {
+                let mut model = mimir_provider::registry::ModelSpec::new(id);
+                if id != "plain" {
+                    model.preserve_thinking_default = Some(true);
+                    model
+                        .body_params
+                        .insert("preserve_thinking".into(), serde_json::json!(true));
+                }
+                model
+            })
+            .collect();
+        config
+            .custom_providers
+            .insert(provider.id.clone(), provider);
+        SessionConfiguration {
+            settings: config.clone(),
+            providers: provider_choices(&config),
+            unavailable: None,
+            selected: EffectiveConfig {
+                provider: None,
+                model: None,
+                mode: SessionMode::Build,
+                reasoning: ThinkingEffort::default(),
+                preserve_thinking: None,
+            },
+        }
+    }
+
+    #[test]
+    fn preservation_is_session_scoped_and_resets_only_for_new_models() {
+        let mut state = preservation_fixture();
+        let mut config = state.settings.clone();
+        state.select_model("studio-local", Some("first")).unwrap();
+        assert_eq!(state.selected.preserve_thinking, Some(true));
+        state
+            .apply(&SessionConfigChange {
+                preserve_thinking: Some(false),
+                ..Default::default()
+            })
+            .unwrap();
+        let mut projection = mimir_memory::SessionProjectionSnapshot::from_transcript(
+            "preservation",
+            0,
+            &mimir_memory::SessionTranscript::default(),
+            &mimir_memory::SessionLeafTarget::default(),
+        )
+        .unwrap();
+        for (saved, expected) in [(None, true), (Some(false), false)] {
+            projection.branch_state = Some(mimir_types::SessionBranchState {
+                provider: "studio-local".into(),
+                model: "first".into(),
+                reasoning: None,
+                preserve_thinking: saved,
+            });
+            state.restore_projection(&projection).unwrap();
+            assert_eq!(state.selected.preserve_thinking, Some(expected));
+        }
+        state.selected.apply_model_preferences(&mut config);
+        assert_eq!(
+            config.custom_providers["studio-local"].models[0].body_params["preserve_thinking"],
+            false
+        );
+        assert_eq!(
+            provider_choices(&config)
+                .iter()
+                .find(|provider| provider.id == "studio-local")
+                .unwrap()
+                .models
+                .iter()
+                .find(|model| model.id == "first")
+                .unwrap()
+                .preserve_thinking,
+            Some(true)
+        );
+        state.select_model("studio-local", Some("first")).unwrap();
+        assert_eq!(state.selected.preserve_thinking, Some(false));
+        state
+            .providers
+            .iter_mut()
+            .find(|provider| provider.id == "studio-local")
+            .unwrap()
+            .models
+            .iter_mut()
+            .find(|model| model.id == "first")
+            .unwrap()
+            .preserve_thinking = None;
+        state.reconcile_preservation();
+        state.apply(&SessionConfigChange::default()).unwrap();
+        assert_eq!(state.selected.preserve_thinking, None);
+        state.select_model("studio-local", Some("first")).unwrap();
+        assert_eq!(state.selected.preserve_thinking, None);
+        state.select_model("studio-local", Some("second")).unwrap();
+        assert_eq!(state.selected.preserve_thinking, Some(true));
+        state.select_model("studio-local", Some("plain")).unwrap();
+        assert!(
+            state
+                .apply(&SessionConfigChange {
+                    preserve_thinking: Some(true),
+                    ..Default::default()
+                })
+                .is_err()
+        );
+        assert_eq!(state.selected.preserve_thinking, None);
     }
 }

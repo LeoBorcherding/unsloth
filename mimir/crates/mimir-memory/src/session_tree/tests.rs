@@ -106,6 +106,7 @@ fn branch_payload_fixtures() -> Vec<SessionEntryPayload> {
             usage: Usage::default(),
         }),
         SessionEntryPayload::BranchState(mimir_types::SessionBranchState {
+            preserve_thinking: None,
             provider: "provider".into(),
             model: "model".into(),
             reasoning: Some("high".into()),

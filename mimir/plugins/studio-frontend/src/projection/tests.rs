@@ -45,6 +45,7 @@ pub(super) fn style() -> presentation::ToolPresentation {
 #[test]
 fn catalog_serialization_preserves_native_identity_mapping_defaults_and_offered_levels() {
     let model = api::ModelChoice {
+        preserve_thinking: None,
         id: "provider-local/alias".into(),
         name: "Same label".into(),
         api_model: "vendor/model".into(),
@@ -55,7 +56,7 @@ fn catalog_serialization_preserves_native_identity_mapping_defaults_and_offered_
         serde_json::to_value(&model).unwrap(),
         json!({
             "id":"provider-local/alias", "name":"Same label", "api_model":"vendor/model",
-            "default_reasoning":"high", "reasoning":{"levels":["low","high"]}
+            "default_reasoning":"high", "preserve_thinking":null, "reasoning":{"levels":["low","high"]}
         })
     );
     let plain = api::ModelChoice {
@@ -86,6 +87,7 @@ fn execution_preparation_projects_exact_native_request_and_retry_state() {
     native.execution_preparation = Some(api::ExecutionPreparation {
         request_id: "protected-request".into(),
         configuration: api::Configuration {
+            preserve_thinking: None,
             provider: Some("studio-local".into()),
             model: Some("opaque-id".into()),
             reasoning: None,

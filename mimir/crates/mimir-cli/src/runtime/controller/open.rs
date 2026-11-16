@@ -252,6 +252,7 @@ impl SessionHostOpen {
             providers: crate::runtime::config::provider_choices(&self.session_config),
             settings: self.session_config.clone(),
             selected: crate::runtime::config::EffectiveConfig {
+                preserve_thinking: None,
                 mode: self.mode,
                 provider: self
                     .connection
@@ -267,6 +268,9 @@ impl SessionHostOpen {
         selected.restore_projection(projection)?;
         self.mode = selected.selected.mode;
         self.session_config.thinking_effort = selected.selected.reasoning;
+        selected
+            .selected
+            .apply_model_preferences(&mut self.session_config);
         if let (Some(provider), Some(model)) =
             (&selected.selected.provider, &selected.selected.model)
         {

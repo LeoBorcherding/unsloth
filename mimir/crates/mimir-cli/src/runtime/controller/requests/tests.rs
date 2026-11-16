@@ -2503,6 +2503,7 @@ async fn navigation_publishes_committed_messages_when_saved_model_is_unavailable
             SessionAppendParent::Target(mimir_memory::SessionLeafTarget::Root),
             &[
                 SessionAppendItem::BranchState(mimir_types::SessionBranchState {
+                    preserve_thinking: None,
                     provider: "removed-provider".into(),
                     model: "removed-model".into(),
                     reasoning: None,

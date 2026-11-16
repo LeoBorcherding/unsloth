@@ -22,6 +22,7 @@ impl Fixture {
             .create(
                 temp.path().display().to_string(),
                 api::ConfigurationChange {
+                    preserve_thinking: None,
                     provider: None,
                     model: None,
                     reasoning: None,

@@ -45,8 +45,8 @@ pub struct Connection {
 
 #[derive(Clone)]
 enum ConnectionModel {
-    Native { resolved: ResolvedModel },
-    Contributed { descriptor: CatalogModel },
+    Native { resolved: Box<ResolvedModel> },
+    Contributed { descriptor: Box<CatalogModel> },
 }
 
 impl std::fmt::Debug for Connection {
@@ -122,13 +122,17 @@ impl ConnectionDraft {
 impl Connection {
     fn native(resolved: ResolvedModel) -> Self {
         Self {
-            model: ConnectionModel::Native { resolved },
+            model: ConnectionModel::Native {
+                resolved: Box::new(resolved),
+            },
         }
     }
 
     fn contributed(descriptor: CatalogModel) -> Self {
         Self {
-            model: ConnectionModel::Contributed { descriptor },
+            model: ConnectionModel::Contributed {
+                descriptor: Box::new(descriptor),
+            },
         }
     }
 

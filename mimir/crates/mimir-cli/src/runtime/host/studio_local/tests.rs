@@ -245,6 +245,7 @@ async fn studio_local_discovery_does_not_gate_hosted_create_prompt_or_reopen() {
             runtime.create(
                 directory.path().display().to_string(),
                 ConfigurationChange {
+                    preserve_thinking: None,
                     provider: Some("hosted-fixture".into()),
                     model: Some("hosted-model".into()),
                     reasoning: None,
@@ -319,6 +320,7 @@ async fn studio_local_explicit_discovery_and_selection_report_availability() {
                 .any(|model| model.id == "local-model")
     }));
     let change = || ConfigurationChange {
+        preserve_thinking: None,
         provider: Some("studio-local".into()),
         model: Some("local-model".into()),
         reasoning: None,
@@ -435,6 +437,7 @@ async fn studio_local_catalog_failure_keeps_other_providers() {
         .create(
             directory.path().display().to_string(),
             ConfigurationChange {
+                preserve_thinking: None,
                 provider: Some("hosted-fixture".into()),
                 model: Some("hosted-model".into()),
                 reasoning: None,
@@ -522,4 +525,67 @@ fn studio_local_catalog_preserves_image_capability() {
         let models = super::native_models(vec![row]).unwrap();
         assert_eq!(models[0].supports_image_input(), vision);
     }
+}
+
+#[test]
+fn studio_local_preserve_thinking_is_declared_and_strictly_authenticated() {
+    let row = serde_json::from_value::<super::CatalogModel>(json!({
+        "id":"local", "name":"Local", "api_model":"org/local", "supports_vision":false,
+        "reasoning":{"thinking":true,"toggle":true,"levels":[],"preserve":true}
+    }))
+    .unwrap();
+    let model = super::native_models(vec![row]).unwrap().remove(0);
+    assert_eq!(model.preserve_thinking_default, Some(true));
+    assert_eq!(model.body_params["preserve_thinking"], true);
+    let studio = studio();
+    studio.0.thinking.lock().unwrap().insert(
+        model.id.clone(),
+        super::NativeThinking {
+            toggle: true,
+            levels: None,
+            preserve: Some(true),
+        },
+    );
+    let mut provider = ProviderSpec {
+        id: PROVIDER.into(),
+        name: "Studio local".into(),
+        base_url: "http://127.0.0.1:1/v1".into(),
+        api_format: ApiFormat::OpenAiChatCompletions,
+        credential_kind: CredentialKind::ApiKey,
+        auth: AuthRequirement::Required,
+        env_keys: vec![],
+        headers: vec![],
+        cache_hints: mimir_provider::ProviderCacheHintPolicy::disabled(),
+        cache_hints_configured: false,
+        default_model: "local".into(),
+        models: vec![model],
+    };
+    let mut auth = mimir_provider::registry::AuthStore::default();
+    for value in [true, false] {
+        provider.models[0]
+            .body_params
+            .insert("preserve_thinking".into(), json!(value));
+        studio.authenticate_native(&provider, &mut auth).unwrap();
+    }
+    provider.models[0]
+        .body_params
+        .insert("temperature".into(), json!(1));
+    assert!(studio.authenticate_native(&provider, &mut auth).is_err());
+    provider.models[0].body_params.remove("temperature");
+    provider.models[0]
+        .body_params
+        .insert("preserve_thinking".into(), json!("false"));
+    assert!(studio.authenticate_native(&provider, &mut auth).is_err());
+    provider.models[0]
+        .body_params
+        .insert("preserve_thinking".into(), json!(false));
+    studio
+        .0
+        .thinking
+        .lock()
+        .unwrap()
+        .get_mut("local")
+        .unwrap()
+        .preserve = None;
+    assert!(studio.authenticate_native(&provider, &mut auth).is_err());
 }

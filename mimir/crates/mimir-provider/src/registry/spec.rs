@@ -369,6 +369,8 @@ pub struct ModelSpec {
     pub thinking_level_map: Option<ThinkingLevelMap>,
     /// Whether this model uses a boolean provider thinking toggle.
     pub thinking_toggle: bool,
+    /// Declared default for optional historical thinking preservation.
+    pub preserve_thinking_default: Option<bool>,
     /// Static headers sent only when this model is selected.
     pub headers: Vec<HeaderSpec>,
     /// Static OpenAI-compatible request body parameters.
@@ -398,6 +400,7 @@ impl ModelSpec {
             },
             thinking_level_map: None,
             thinking_toggle: false,
+            preserve_thinking_default: None,
             headers: Vec::new(),
             body_params: serde_json::Map::new(),
         }

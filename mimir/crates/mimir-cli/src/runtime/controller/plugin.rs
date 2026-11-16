@@ -1321,6 +1321,7 @@ impl RuntimeHost {
                 unavailable: None,
                 settings: config.clone(),
                 selected: config::EffectiveConfig {
+                    preserve_thinking: None,
                     // Resolve the implicit selection through select_model below
                     // so its reasoning begins at the native model default, not
                     // an unsupported global effort. Explicit changes still pass
@@ -1339,6 +1340,7 @@ impl RuntimeHost {
             }
             selected.apply(&change).map_err(SessionError::Invalid)?;
             config.thinking_effort = selected.selected.reasoning;
+            selected.selected.apply_model_preferences(&mut config);
             let (attachment, warnings) = self
                 .open_controller(
                     SessionHostOpen {
@@ -1416,6 +1418,7 @@ pub(super) fn configuration(selected: &SessionConfiguration) -> api::Configurati
         provider: selected.provider,
         model: selected.model,
         reasoning: controllable.then(|| selected.reasoning.as_str().into()),
+        preserve_thinking: selected.preserve_thinking,
         mode: match selected.mode {
             SessionMode::Build => api::Mode::Build,
             SessionMode::Plan => api::Mode::Plan,
@@ -1427,6 +1430,7 @@ fn configuration_change(change: api::ConfigurationChange) -> Result<SessionConfi
     Ok(SessionConfigChange {
         settings: None,
         provider: change.provider,
+        preserve_thinking: change.preserve_thinking,
         model: change.model,
         reasoning: change
             .reasoning

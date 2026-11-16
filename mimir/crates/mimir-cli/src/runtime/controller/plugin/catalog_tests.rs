@@ -186,6 +186,7 @@ async fn exercise_reasoning_initialization(reopen: bool) {
             .create(
                 root.display().to_string(),
                 api::ConfigurationChange {
+                    preserve_thinking: None,
                     provider: None,
                     model: None,
                     reasoning: Some("high".into()),
@@ -197,6 +198,7 @@ async fn exercise_reasoning_initialization(reopen: bool) {
         Err(api::SessionError::Invalid(_))
     ));
     let mut change = api::ConfigurationChange {
+        preserve_thinking: None,
         provider: None,
         model: None,
         reasoning: None,
@@ -218,6 +220,7 @@ async fn exercise_reasoning_initialization(reopen: bool) {
     assert!(matches!(
         session
             .configure(api::ConfigurationChange {
+                preserve_thinking: None,
                 provider: None,
                 model: None,
                 reasoning: Some("high".into()),
@@ -239,6 +242,7 @@ async fn exercise_reasoning_initialization(reopen: bool) {
     if reopen {
         session
             .configure(api::ConfigurationChange {
+                preserve_thinking: None,
                 provider: None,
                 model: Some("saved".into()),
                 reasoning: Some("low".into()),
@@ -368,6 +372,7 @@ async fn exercise() {
         .create(
             root.display().to_string(),
             mimir_plugin::session_control::ConfigurationChange {
+                preserve_thinking: None,
                 provider: Some("fixture-guest".into()),
                 model: Some("guest-old".into()),
                 reasoning: Some("high".into()),
@@ -444,6 +449,7 @@ async fn exercise() {
         .create(
             root.display().to_string(),
             mimir_plugin::session_control::ConfigurationChange {
+                preserve_thinking: None,
                 provider: None,
                 model: None,
                 reasoning: None,

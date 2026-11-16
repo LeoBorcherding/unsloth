@@ -75,6 +75,7 @@ async fn exercise() {
         SessionFrontend::Headless,
     );
     let change = || api::ConfigurationChange {
+        preserve_thinking: None,
         provider: None,
         model: None,
         reasoning: None,

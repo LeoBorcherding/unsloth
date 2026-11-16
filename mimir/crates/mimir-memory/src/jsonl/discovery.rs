@@ -471,6 +471,7 @@ mod tests {
         );
 
         let state = SessionBranchState {
+            preserve_thinking: None,
             provider: "anthropic".to_string(),
             model: "claude".to_string(),
             reasoning: Some("high".to_string()),

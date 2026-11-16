@@ -30,7 +30,13 @@ struct Inner {
     client: reqwest::Client,
     operations: Mutex<HashMap<String, Protection>>,
     /// Thinking controls from the last catalog, the only ones native transport may use.
-    thinking: Mutex<HashMap<String, (bool, Option<ThinkingLevelMap>)>>,
+    thinking: Mutex<HashMap<String, NativeThinking>>,
+}
+
+struct NativeThinking {
+    toggle: bool,
+    levels: Option<ThinkingLevelMap>,
+    preserve: Option<bool>,
 }
 
 /// A refused or failed Studio lifecycle call, with Studio's own reason when it gave one.
@@ -113,6 +119,7 @@ struct CatalogReasoning {
     toggle: bool,
     /// Values the chat template accepts as `reasoning_effort`.
     levels: Vec<String>,
+    preserve: Option<bool>,
 }
 #[derive(Deserialize)]
 struct Acquired {
@@ -188,7 +195,11 @@ impl StudioLocal {
         *self.0.thinking.lock().expect("Studio thinking poisoned") = models
             .iter()
             .map(|model| {
-                let controls = (model.thinking_toggle, model.thinking_level_map.clone());
+                let controls = NativeThinking {
+                    toggle: model.thinking_toggle,
+                    levels: model.thinking_level_map.clone(),
+                    preserve: model.preserve_thinking_default,
+                };
                 (model.id.clone(), controls)
             })
             .collect();
@@ -222,12 +233,18 @@ impl StudioLocal {
             || provider.models.iter().any(|model| {
                 model.api_format.is_some()
                     || !model.headers.is_empty()
-                    || !model.body_params.is_empty()
+                    || model.body_params.iter().any(|(key, value)| {
+                        key != "preserve_thinking"
+                            || !value.is_boolean()
+                            || thinking.get(&model.id).is_none_or(|controls| controls.preserve.is_none())
+                    })
                     // Only the thinking controls Studio's catalog declared for this model.
                     || thinking.get(&model.id).map_or(
-                        model.thinking_toggle || model.thinking_level_map.is_some(),
-                        |(toggle, levels)| {
-                            model.thinking_toggle != *toggle || model.thinking_level_map != *levels
+                        model.thinking_toggle || model.thinking_level_map.is_some() || model.preserve_thinking_default.is_some(),
+                        |controls| {
+                            model.preserve_thinking_default != controls.preserve
+                                || model.thinking_toggle != controls.toggle
+                                || model.thinking_level_map != controls.levels
                         },
                     )
             })
@@ -491,6 +508,12 @@ fn native_models(rows: Vec<CatalogModel>) -> Result<Vec<ModelSpec>, String> {
         model.capabilities.thinking = reasoning.thinking;
         model.capabilities.vision = row.supports_vision;
         model.thinking_toggle = reasoning.toggle;
+        model.preserve_thinking_default = reasoning.preserve;
+        if let Some(preserve) = reasoning.preserve {
+            model
+                .body_params
+                .insert("preserve_thinking".into(), json!(preserve));
+        }
         model.thinking_level_map = (!reasoning.levels.is_empty()).then(|| {
             ThinkingLevelMap::from_effort_values(reasoning.levels.iter().map(String::as_str))
         });

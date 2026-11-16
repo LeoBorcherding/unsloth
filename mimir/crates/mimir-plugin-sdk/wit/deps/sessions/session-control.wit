@@ -24,12 +24,14 @@ interface session-control {
         model: option<string>,
         /// Absent when the model has no reasoning control.
         reasoning: option<string>,
+        preserve-thinking: option<bool>,
         mode: mode,
     }
     record configuration-change {
         provider: option<string>,
         model: option<string>,
         reasoning: option<string>,
+        preserve-thinking: option<bool>,
         mode: option<mode>,
     }
     /// Whether a model's reasoning effort can be chosen, and from which levels.
@@ -45,6 +47,8 @@ interface session-control {
         api-model: string,
         /// Effective native default; absent when reasoning is unsupported.
         default-reasoning: option<string>,
+        /// Default preservation preference; absent when unsupported.
+        preserve-thinking: option<bool>,
         reasoning: reasoning-control,
     }
     record provider-choice {

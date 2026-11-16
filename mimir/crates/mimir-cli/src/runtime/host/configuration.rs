@@ -35,6 +35,7 @@ impl SessionHost {
         };
         let mut comparable = settings.clone();
         comparable.thinking_effort = self.session_config.thinking_effort;
+        effective.apply_model_preferences(&mut comparable);
         if comparable != self.session_config
             || !agent.execution_models_are_current()
             || effective.provider.as_deref() != Some(connection.provider_id())
@@ -92,6 +93,7 @@ impl SessionHost {
             next_config.default_model = Some(model.to_string());
         }
         next_config.thinking_effort = effective.reasoning;
+        effective.apply_model_preferences(&mut next_config);
         let (credentials, _) = runtime.config_store().load_auth();
         let next_model_provider_registrations = crate::llm::connection::prepare_session_catalog(
             &mut next_config,
@@ -144,12 +146,11 @@ impl SessionHost {
         }
 
         if persist {
-            let entries = effective.persistence_entries();
             self.memory()
                 .append_entries(
                     &session_id,
                     mimir_memory::SessionAppendParent::Active,
-                    &entries,
+                    &effective.persistence_entries(),
                 )
                 .await
                 .map_err(|error| eyre!("failed to persist config: {error}"))?;

@@ -115,6 +115,7 @@ fn state_with_plan(plan: Option<&str>) -> api::ViewState {
             live: true,
         },
         configuration: api::Configuration {
+            preserve_thinking: None,
             provider: None,
             model: None,
             reasoning: None,
