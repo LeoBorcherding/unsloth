@@ -690,7 +690,7 @@ impl Runtime {
                 conversation_id, ..
             } => Some(conversation_id),
             Command::Models(id) | Command::RefreshModels(id) => Some(id),
-            Command::Catalog(_) | Command::List { .. } => None,
+            Command::Catalog(_) | Command::List { .. } | Command::Project(_) => None,
             _ => unreachable!("only independent native waits are retained here"),
         };
         let attachment = conversation
@@ -722,6 +722,7 @@ impl Runtime {
                         json!({"conversation_id":conversation_id,"inventory":inventory,"skills":skills,"omitted_skills":omitted_skills})
                     }
                     Command::ReloadPlugins { operation_id, .. } => json!(session.unwrap().reload_plugins(context, operation_id).await.map_err(native_error)?),
+                    Command::Project(operation) => crate::project_files::execute(operation).await?,
                     Command::Catalog(cwd) => json!(api::catalog(context, cwd, Some(true)).await.map_err(native_error)?),
                     Command::List { cwd, cursor } => json!(api::list(context, cwd, cursor).await.map_err(native_error)?),
                     _ => unreachable!("retained command was validated before polling"),
@@ -870,6 +871,7 @@ impl Runtime {
             | Command::RefreshModels(_)
             | Command::InspectExtensions { .. }
             | Command::ReloadPlugins { .. }
+            | Command::Project(_)
             | Command::Catalog(_)
             | Command::List { .. }) => {
                 admit(MAX_PENDING_COMMANDS).and_then(|()| self.retain(context, id, command))
@@ -1528,6 +1530,7 @@ impl Runtime {
             | Command::RefreshModels(_)
             | Command::InspectExtensions { .. }
             | Command::ReloadPlugins { .. }
+            | Command::Project(_)
             | Command::Catalog(_)
             | Command::List { .. } => {
                 unreachable!("long-lived operations are retained by Runtime::start")

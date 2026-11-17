@@ -76,6 +76,7 @@ pub enum Command {
     Shutdown,
     MaintenanceStatus,
     Catalog(String),
+    Project(crate::project_files::Operation),
     Models(String),
     RefreshModels(String),
     Create {
@@ -920,6 +921,15 @@ const METHODS: &[(&str, Parse)] = &[
         let p: Folder = decode(p)?;
         bounded(&p.cwd, MAX_PATH)?;
         Ok(Command::Catalog(p.cwd))
+    }),
+    ("project_directory", |p| {
+        crate::project_files::directory_request(p).map(Command::Project)
+    }),
+    ("project_search", |p| {
+        crate::project_files::search_request(p).map(Command::Project)
+    }),
+    ("project_file", |p| {
+        crate::project_files::file_request(p).map(Command::Project)
     }),
     ("create", create),
     ("list", list),
@@ -1786,6 +1796,7 @@ mod tests {
                 assert_eq!(transfer_id, "transfer");
             }
             Command::Ping
+            | Command::Project(_)
             | Command::PrepareRestart
             | Command::Shutdown
             | Command::MaintenanceStatus
