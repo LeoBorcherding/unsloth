@@ -548,7 +548,7 @@ impl SessionController {
                 );
             }
         }
-        if !self.input_context()?.1 {
+        if !self.accepts_image_submission()? {
             return Err("selected model does not accept image input".into());
         }
         Ok(())

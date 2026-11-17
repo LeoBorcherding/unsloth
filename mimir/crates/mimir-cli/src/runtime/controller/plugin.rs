@@ -690,10 +690,10 @@ impl PluginSession for SessionAccess {
         };
         controller
             .submit_keyed(submission_key, delivery, || {
-                let (_, supports_images) = controller
-                    .input_context()
+                let accepts_images = controller
+                    .accepts_image_submission()
                     .map_err(|_| SessionError::Closed)?;
-                if !supports_images && !input.images.is_empty() {
+                if !accepts_images && !input.images.is_empty() {
                     return Err(SessionError::Invalid(
                         "selected model does not accept image input".into(),
                     ));

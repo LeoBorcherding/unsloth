@@ -48,18 +48,73 @@ impl SessionController {
         if let Some(reason) = self.configuration().unavailable {
             return Err(ConfigurationError::InvalidSelection(reason));
         }
-        let configuration = self
+        let mut configuration = self
             .resolve_execution_configuration(token, command_mode)
             .await?;
         if configuration.selected.provider.as_deref()
             == Some(crate::runtime::host::studio_local::PROVIDER)
         {
             self.prepare_local_execution(&configuration, token).await?;
+            configuration = self
+                .refresh_local_configuration(configuration, token)
+                .await?;
         }
         Ok(ExecutionBoundary {
             configuration,
             _admission: admission,
         })
+    }
+
+    async fn refresh_local_configuration(
+        &self,
+        mut configuration: SessionConfiguration,
+        token: &CancellationToken,
+    ) -> Result<SessionConfiguration, ConfigurationError> {
+        let previous = configuration.effective();
+        let api_model = configuration
+            .current_model()
+            .map(|model| model.api_model.clone());
+        let mut settings = configuration.settings.clone();
+        // Acquisition protects the resident model while its effective capabilities
+        // replace the inventory metadata used before it finished loading.
+        tokio::select! {
+            biased;
+            () = token.cancelled() => return Err(ConfigurationError::InvalidState(
+                "Request cancelled before Studio model configuration.".into(),
+            )),
+            result = self.runtime.refresh_studio_catalog(&mut settings) => {
+                result.map_err(ConfigurationError::InvalidState)?;
+            }
+        }
+        configuration
+            .apply(&crate::runtime::config::SessionConfigChange {
+                settings: Some(settings),
+                ..Default::default()
+            })
+            .map_err(ConfigurationError::InvalidSelection)?;
+        if configuration.current_model().map(|model| &model.api_model) != api_model.as_ref() {
+            return Err(ConfigurationError::InvalidSelection(
+                "Studio's model identity changed during loading. Select it again.".into(),
+            ));
+        }
+        self.update_host(
+            &configuration,
+            configuration.effective() != previous,
+            Some(token),
+            false,
+        )
+        .await?;
+        let configuration = self.configuration();
+        if let Some(preparation) = self
+            .lifecycle
+            .lock()
+            .expect("session lifecycle mutex poisoned")
+            .execution_preparation
+            .as_mut()
+        {
+            preparation.configuration = super::plugin::configuration(&configuration);
+        }
+        Ok(configuration)
     }
 
     /// Summary operations retain ordinary provider behavior, but any transition

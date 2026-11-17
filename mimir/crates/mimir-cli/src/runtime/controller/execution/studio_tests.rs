@@ -13,6 +13,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 #[derive(Default)]
 struct Evidence {
+    resident_model: Option<Value>,
     operations: std::collections::HashMap<String, Value>,
     acquires: Vec<Value>,
     releases: Vec<Value>,
@@ -98,15 +99,22 @@ impl Server {
                         }
                     };
                     let headers = String::from_utf8_lossy(&bytes[..header_end]).to_ascii_lowercase();
-                    assert!(headers.contains("authorization: bearer private-fixture-key"));
                     let path = headers.lines().next().unwrap().split_whitespace().nth(1).unwrap();
+                    if path != "/" {
+                        assert!(headers.contains("authorization: bearer private-fixture-key"));
+                    }
                     let body: Value = if length == 0 { Value::Null } else { serde_json::from_slice(&bytes[header_end..header_end + length]).unwrap() };
                     let mut status = 200;
                     let mut sse = false;
                     let payload = match path {
+                        "/" => { status = 404; "{}".into() }
                         "/api/coding/local-models/catalog" => {
                             let ids: &[&str] = if change.load(Ordering::SeqCst) { &["second"] } else { &["first", "second"] };
-                            json!({"id":"studio-local","name":"Studio local","models":ids.iter().map(|id| json!({"id":id,"name":"Same local label","api_model":format!("studio/{id}"),"supports_vision":false,"reasoning":{"thinking":false,"toggle":false,"levels":[],"preserve":true}})).collect::<Vec<_>>()}).to_string()
+                            let resident = ev.lock().unwrap().resident_model.clone();
+                            json!({"id":"studio-local","name":"Studio local","models":ids.iter().map(|id| {
+                                if *id == "first" && let Some(resident) = &resident { return resident.clone(); }
+                                json!({"id":id,"name":"Same local label","api_model":format!("studio/{id}"),"supports_vision":false,"reasoning":{"thinking":false,"toggle":false,"levels":[],"preserve":true}})
+                            }).collect::<Vec<_>>()}).to_string()
                         }
                         "/api/coding/local-models/acquire" => {
                             ev.lock().unwrap().acquires.push(body.clone());
@@ -927,4 +935,263 @@ async fn studio_preserve_thinking_changes_only_the_next_request_generation() {
     assert!(next.completion.outcome().await.unwrap().is_ok());
     drop(attachment);
     runtime.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn studio_local_first_inference_uses_protected_resident_capabilities() {
+    tokio::time::timeout(std::time::Duration::from_secs(20), async {
+        let mut server = Server::new().await;
+        let admission = server.admission.clone();
+        let permit = admission.acquire_many(100).await.unwrap();
+        let directory = tempfile::tempdir().unwrap();
+        let (runtime, attachment) = server.controller(directory.path()).await;
+        let controller = &attachment.controller;
+        controller
+            .configure(crate::runtime::config::SessionConfigChange {
+                preserve_thinking: Some(false),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        let mut request = controller
+            .submit(
+                mimir_agent::RunInput::new("during load"),
+                InputDelivery::Start,
+            )
+            .await
+            .unwrap();
+        server.event("acquire").await;
+        server.evidence.lock().unwrap().resident_model = Some(json!({
+            "id":"first", "name":"Same local label", "api_model":"studio/first",
+            "supports_vision":true, "context_length":65536,
+            "reasoning":{"thinking":true,"toggle":true,"levels":[],"preserve":true}
+        }));
+        drop(permit);
+        tokio::select! {
+            () = server.event("inference") => {},
+            outcome = request.completion.outcome() => panic!("request ended before inference: {outcome:?}"),
+        }
+        assert_eq!(controller.context_window(), 65536);
+        assert!(
+            controller
+                .configuration()
+                .current_model()
+                .unwrap()
+                .supports_images
+        );
+        assert_eq!(
+            controller.configuration().selected.preserve_thinking,
+            Some(false)
+        );
+        assert_eq!(
+            server.evidence.lock().unwrap().inference[0]["preserve_thinking"],
+            false
+        );
+        assert_eq!(
+            server.evidence.lock().unwrap().inference[0]["enable_thinking"],
+            true
+        );
+        let agent = controller
+            .host
+            .lock()
+            .await
+            .as_ref()
+            .unwrap()
+            .session()
+            .agent()
+            .unwrap();
+        server.inference.add_permits(1);
+        assert!(request.completion.outcome().await.unwrap().is_ok());
+
+        let mut next = controller
+            .submit(
+                mimir_agent::RunInput::new("same resident"),
+                InputDelivery::Start,
+            )
+            .await
+            .unwrap();
+        server.event("inference").await;
+        assert!(Arc::ptr_eq(
+            &agent,
+            &controller
+                .host
+                .lock()
+                .await
+                .as_ref()
+                .unwrap()
+                .session()
+                .agent()
+                .unwrap()
+        ));
+        server.inference.add_permits(1);
+        assert!(next.completion.outcome().await.unwrap().is_ok());
+        assert!(server.studio.protection("local-boundary").is_none());
+
+        attachment.release().await.unwrap();
+        runtime.shutdown().await.unwrap();
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn studio_local_invalid_resident_catalog_releases_without_inference() {
+    tokio::time::timeout(std::time::Duration::from_secs(20), async {
+        let mut server = Server::new().await;
+        let admission = server.admission.clone();
+        let permit = admission.acquire_many(100).await.unwrap();
+        let directory = tempfile::tempdir().unwrap();
+        let (runtime, attachment) = server.controller(directory.path()).await;
+        let controller = &attachment.controller;
+        let mut request = controller
+            .submit(
+                mimir_agent::RunInput::new("invalid loaded context"),
+                InputDelivery::Start,
+            )
+            .await
+            .unwrap();
+        server.event("acquire").await;
+        server.evidence.lock().unwrap().resident_model = Some(json!({
+            "id":"first", "name":"Same local label", "api_model":"studio/first",
+            "supports_vision":false, "context_length":0,
+            "reasoning":{"thinking":false,"toggle":false,"levels":[]}
+        }));
+        drop(permit);
+        assert!(request.completion.outcome().await.unwrap().is_err());
+        assert!(server.evidence.lock().unwrap().inference.is_empty());
+        assert_eq!(server.evidence.lock().unwrap().releases.len(), 1);
+        assert!(server.studio.protection("local-boundary").is_none());
+        assert_eq!(
+            controller.configuration().selected.model.as_deref(),
+            Some("first")
+        );
+        attachment.release().await.unwrap();
+        runtime.shutdown().await.unwrap();
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn studio_local_reloaded_template_withdraws_unsupported_preferences() {
+    tokio::time::timeout(std::time::Duration::from_secs(20), async {
+        let mut server = Server::new().await;
+        let directory = tempfile::tempdir().unwrap();
+        let (runtime, attachment) = server.controller(directory.path()).await;
+        let controller = &attachment.controller;
+        assert_eq!(
+            controller.configuration().selected.preserve_thinking,
+            Some(true)
+        );
+        server.evidence.lock().unwrap().resident_model = Some(json!({
+            "id":"first", "name":"Same local label", "api_model":"studio/first",
+            "supports_vision":false, "context_length":32768,
+            "reasoning":{"thinking":false,"toggle":false,"levels":[],"preserve":null}
+        }));
+        let mut reloaded = controller
+            .submit(
+                mimir_agent::RunInput::new("changed template"),
+                InputDelivery::Start,
+            )
+            .await
+            .unwrap();
+        server.event("inference").await;
+        assert_eq!(controller.context_window(), 32768);
+        assert!(
+            !controller
+                .configuration()
+                .current_model()
+                .unwrap()
+                .supports_images
+        );
+        assert_eq!(controller.configuration().selected.preserve_thinking, None);
+        {
+            let evidence = server.evidence.lock().unwrap();
+            assert!(evidence.inference[0].get("preserve_thinking").is_none());
+            assert!(evidence.inference[0].get("enable_thinking").is_none());
+        }
+        server.inference.add_permits(1);
+        assert!(reloaded.completion.outcome().await.unwrap().is_ok());
+
+        attachment.release().await.unwrap();
+        runtime.shutdown().await.unwrap();
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn studio_local_image_submission_uses_protected_vision_after_loading() {
+    use mimir_plugin::session_control::{self as api, SessionControl};
+
+    tokio::time::timeout(std::time::Duration::from_secs(30), async {
+        for loaded_vision in [true, false] {
+            let mut server = Server::new().await;
+            let resident = |vision| {
+                json!({
+                    "id":"first", "name":"Local", "api_model":"studio/first",
+                    "supports_vision":vision, "context_length":65536,
+                    "reasoning":{"thinking":false,"toggle":false,"levels":[]}
+                })
+            };
+            server.evidence.lock().unwrap().resident_model = Some(resident(!loaded_vision));
+            let admission = server.admission.clone();
+            let permit = admission.acquire_many(100).await.unwrap();
+            let directory = tempfile::tempdir().unwrap();
+            let (runtime, attachment) = server.controller(directory.path()).await;
+            let controller = &attachment.controller;
+            let session = runtime.current("local-boundary").unwrap();
+            assert_eq!(controller.input_context().unwrap().1, !loaded_vision);
+            let mut png = std::io::Cursor::new(Vec::new());
+            image::DynamicImage::new_rgb8(1, 1)
+                .write_to(&mut png, image::ImageFormat::Png)
+                .unwrap();
+            let request = session
+                .prompt(
+                    api::Input {
+                        text: "Describe this image".into(),
+                        references: Vec::new(),
+                        subagent_mentions: Vec::new(),
+                        skills: Vec::new(),
+                        images: vec![api::Image {
+                            media_type: "image/png".into(),
+                            data: png.into_inner(),
+                        }],
+                    },
+                    api::Delivery::Start,
+                    None,
+                )
+                .await
+                .unwrap();
+            let mut completion = controller.observe_request_completion(&request);
+            server.event("acquire").await;
+            server.evidence.lock().unwrap().resident_model = Some(resident(loaded_vision));
+            drop(permit);
+            if loaded_vision {
+                server.event("inference").await;
+                let contains_image = server.evidence.lock().unwrap().inference[0]["messages"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .filter_map(|message| message["content"].as_array())
+                    .flatten()
+                    .any(|block| block["type"] == "image_url");
+                assert!(contains_image);
+                server.inference.add_permits(1);
+                completion.outcome().await.unwrap().unwrap();
+            } else {
+                let error = completion.outcome().await.unwrap().unwrap_err();
+                assert!(error.to_string().contains("does not accept image input"));
+                assert!(server.evidence.lock().unwrap().inference.is_empty());
+            }
+            assert_eq!(controller.input_context().unwrap().1, loaded_vision);
+            assert!(server.studio.protection("local-boundary").is_none());
+            assert_eq!(server.evidence.lock().unwrap().releases.len(), 1);
+            drop(session);
+            attachment.release().await.unwrap();
+            runtime.shutdown().await.unwrap();
+        }
+    })
+    .await
+    .unwrap();
 }

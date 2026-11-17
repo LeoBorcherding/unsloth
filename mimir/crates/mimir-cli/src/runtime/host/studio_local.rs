@@ -110,6 +110,7 @@ struct CatalogModel {
     api_model: String,
     reasoning: CatalogReasoning,
     supports_vision: bool,
+    context_length: Option<std::num::NonZeroU64>,
 }
 /// The thinking controls Studio's own chat offers for this model.
 #[derive(Deserialize)]
@@ -507,6 +508,7 @@ fn native_models(rows: Vec<CatalogModel>) -> Result<Vec<ModelSpec>, String> {
         model.api_model_id = Some(row.api_model);
         model.capabilities.thinking = reasoning.thinking;
         model.capabilities.vision = row.supports_vision;
+        model.context_window = row.context_length.map(std::num::NonZeroU64::get);
         model.thinking_toggle = reasoning.toggle;
         model.preserve_thinking_default = reasoning.preserve;
         if let Some(preserve) = reasoning.preserve {

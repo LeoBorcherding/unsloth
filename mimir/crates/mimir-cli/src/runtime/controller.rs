@@ -513,6 +513,13 @@ impl SessionController {
         Ok((self.cwd.clone(), supports_images))
     }
 
+    fn accepts_image_submission(&self) -> Result<bool, String> {
+        let (_, supports_images) = self.input_context()?;
+        Ok(supports_images
+            || self.configuration().selected.provider.as_deref()
+                == Some(super::studio_local::PROVIDER))
+    }
+
     pub(crate) fn answer_user_request(
         &self,
         expected_request: Option<&str>,
@@ -1142,6 +1149,18 @@ impl SessionController {
             }
             Err(error) => return Err(error.into()),
         };
+        if !input.images().is_empty()
+            && execution.configuration.selected.provider.as_deref()
+                == Some(super::studio_local::PROVIDER)
+            && !execution
+                .configuration
+                .current_model()
+                .is_some_and(|model| model.supports_images)
+        {
+            return Err(PromptError::InvalidInput(
+                "selected model does not accept image input".into(),
+            ));
+        }
         let prompt_mode = execution.configuration.effective().mode;
         let root_goal_id = match input.task_intent() {
             mimir_types::TaskIntent::Goal { goal } => Some(goal.id.clone()),
