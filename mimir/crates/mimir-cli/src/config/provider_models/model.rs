@@ -53,7 +53,12 @@ pub(super) fn parse_models(
             .unwrap_or_else(|| ModelSpec::new(&model.id));
         }
     }
-    for (model_id, model_value) in models.into_iter().flatten() {
+    let mut entries = models.into_iter().flatten().collect::<Vec<_>>();
+    if context.source == CatalogSource::ModelsDev {
+        // models.dev lists models in no particular order; offer the newest first.
+        entries.sort_by(|(_, left), (_, right)| release_date(right).cmp(&release_date(left)));
+    }
+    for (model_id, model_value) in entries {
         let model_id = model_id.trim();
         if model_id.is_empty() {
             return Err("models must not contain an empty model id".to_string());
@@ -85,6 +90,11 @@ pub(super) fn parse_models(
         }
     }
     Ok(Some(merged))
+}
+
+/// ISO 8601 date (`YYYY-MM-DD` or `YYYY-MM`), so text order is date order.
+fn release_date(model: &Value) -> Option<&str> {
+    model.get("release_date").and_then(Value::as_str)
 }
 
 fn find_model<'model>(models: &'model [ModelSpec], model_id: &str) -> Option<&'model ModelSpec> {

@@ -45,8 +45,27 @@ fn builtin_registry_keeps_catalog_providers_empty_and_chatgpt_usable_offline() {
     assert!(registry.provider("anthropic").unwrap().models.is_empty());
     assert!(registry.provider("google").unwrap().models.is_empty());
     let chatgpt = registry.provider("chatgpt").unwrap();
-    assert_eq!(chatgpt.default_model, "gpt-5.5");
-    assert_eq!(chatgpt.models.len(), 9);
+    assert_eq!(chatgpt.default_model, "gpt-6.1-terra");
+    let ids = chatgpt
+        .models
+        .iter()
+        .map(|model| model.id.as_str())
+        .collect::<Vec<_>>();
+    assert_eq!(
+        ids,
+        [
+            "gpt-6.1-terra",
+            "gpt-6.1-sol",
+            "gpt-6-astra",
+            "gpt-6-sol",
+            "gpt-6-luna",
+            "gpt-5.6-sol",
+            "gpt-5.6-terra",
+            "gpt-5.6-luna",
+            "gpt-5.5",
+        ],
+        "offline models are listed newest first"
+    );
     let terra = chatgpt
         .model("gpt-6.1-terra")
         .expect("Terra should be available offline");

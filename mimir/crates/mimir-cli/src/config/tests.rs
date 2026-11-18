@@ -968,6 +968,44 @@ fn models_dev_names_only_name_providers_mimir_does_not_know() {
     );
 }
 
+fn models_dev_models_are_listed_newest_first() {
+    let mut settings = MimirSettings::default();
+    let mut warnings = Vec::new();
+    let model = |release_date: serde_json::Value| {
+        serde_json::json!({
+            "release_date": release_date,
+            "tool_call": true,
+            "modalities": { "input": ["text"], "output": ["text"] },
+            "limit": { "context": 128_000, "output": 8192 }
+        })
+    };
+    super::provider_models::apply_models_dev_provider_fixture(
+        &serde_json::json!({
+            "openai": {
+                "id": "openai",
+                "api": null,
+                "models": {
+                    "gpt-old": model(serde_json::json!("2024-05-13")),
+                    "gpt-undated": model(serde_json::Value::Null),
+                    "gpt-new": model(serde_json::json!("2026-10-26")),
+                    "gpt-mid": model(serde_json::json!("2025-08"))
+                }
+            }
+        }),
+        "models.dev",
+        &mut settings,
+        &mut warnings,
+    );
+
+    assert!(warnings.is_empty(), "unexpected warnings: {warnings:?}");
+    let ids = settings.custom_providers["openai"]
+        .models
+        .iter()
+        .map(|model| model.id.as_str())
+        .collect::<Vec<_>>();
+    assert_eq!(ids, ["gpt-new", "gpt-mid", "gpt-old", "gpt-undated"]);
+}
+
 fn models_dev_unknown_transport_provider_is_silently_skipped() {
     let mut settings = MimirSettings::default();
     let mut warnings = Vec::new();
@@ -1046,7 +1084,11 @@ fn models_dev_catalog_projects_experimental_modes_as_models() {
 
 #[test]
 fn models_dev_normalization_table() {
-    let cases: [(&str, fn()); 7] = [
+    let cases: [(&str, fn()); 8] = [
+        (
+            "models_dev_models_are_listed_newest_first",
+            models_dev_models_are_listed_newest_first,
+        ),
         (
             "models_dev_names_only_name_providers_mimir_does_not_know",
             models_dev_names_only_name_providers_mimir_does_not_know,

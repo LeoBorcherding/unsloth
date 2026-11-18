@@ -526,7 +526,9 @@ impl App {
                     )
                 })
                 .collect::<Vec<_>>();
-        choices.sort_by_key(ModelChoice::display_label);
+        // Group providers alphabetically but keep each provider's own model order, which
+        // lists the newest models first.
+        choices.sort_by(|left, right| left.provider_name.cmp(&right.provider_name));
         choices
     }
 

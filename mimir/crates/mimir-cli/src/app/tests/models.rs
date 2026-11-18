@@ -290,6 +290,34 @@ async fn model_selector_filters_hidden_models_until_shown() {
     assert!(listed(model).iter().any(|model| model == hidden_model));
 }
 
+#[tokio::test]
+async fn model_selector_keeps_each_provider_model_order() {
+    let mut app = App::new_with_events(EventHandler::new_for_test());
+    std::fs::create_dir_all(app.config_store().agent_dir())
+        .expect("agent config dir should be created");
+    std::fs::write(
+        app.config_store().models_path(),
+        r#"{"providers":{"ordered-test":{"name":"Ordered Test","baseUrl":"https://api.ordered.test/v1","api":"openai-chat-completions","auth":"required","models":{"model-2":{},"model-10":{},"model-1":{}}}}}"#,
+    )
+    .expect("models config should be written");
+    app.config_store()
+        .save_provider_api_key("ordered-test", "sk-test")
+        .expect("auth should save");
+
+    app.open_model_settings();
+
+    let Overlay::Model(model) = &app.state.view.overlay else {
+        panic!("expected model overlay");
+    };
+    let listed = model
+        .provider_rows()
+        .iter()
+        .filter(|row| row.id == "ordered-test")
+        .flat_map(|row| row.models.iter().map(|choice| choice.model.clone()))
+        .collect::<Vec<_>>();
+    assert_eq!(listed, ["model-2", "model-10", "model-1"]);
+}
+
 fn openrouter_overlay(choice: &crate::state::ModelChoice) -> Overlay {
     Overlay::Model(Box::new(crate::state::ModelOverlay::new(
         crate::state::ModelInventory {
