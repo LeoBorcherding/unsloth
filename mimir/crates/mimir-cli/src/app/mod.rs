@@ -238,6 +238,7 @@ pub(crate) struct App {
     /// Printed after the TUI closes, such as how to resume a session from another folder.
     exit_notice: Option<String>,
     pending_sessions_request: Option<u64>,
+    pending_sessions_search: Option<u64>,
     sessions_tasks: HashMap<
         u64,
         (
@@ -418,6 +419,7 @@ impl App {
             next_background_request_id: 0,
             exit_notice: None,
             pending_sessions_request: None,
+            pending_sessions_search: None,
             sessions_tasks: HashMap::new(),
             pending_stats_request: None,
             stats_refresh_dirty: false,
@@ -836,6 +838,14 @@ impl App {
 
             AppEvent::SessionsLoaded { request_id, result } => {
                 self.handle_sessions_loaded(request_id, result).await;
+            }
+            AppEvent::SessionsSearched {
+                request_id,
+                query,
+                result,
+            } => {
+                self.handle_sessions_searched(request_id, &query, result)
+                    .await;
             }
 
             AppEvent::ExtensionsFinished {

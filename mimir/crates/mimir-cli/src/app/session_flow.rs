@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use mimir_agent::{TreeNavigationRequest, TreeNavigationTarget};
@@ -75,11 +76,97 @@ impl App {
     }
 
     pub(super) fn cancel_sessions(&mut self) {
-        if let Some(request_id) = self.pending_sessions_request.take()
+        for request_id in [
+            self.pending_sessions_request.take(),
+            self.pending_sessions_search.take(),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            if let Some((cancellation, _)) = self.sessions_tasks.get(&request_id) {
+                cancellation.cancel();
+            }
+        }
+    }
+
+    /// Searches the listed sessions' conversations for the filter after a short pause in
+    /// typing; a newer filter cancels the older search.
+    pub(super) fn search_sessions(&mut self) {
+        const TYPING_PAUSE: std::time::Duration = std::time::Duration::from_millis(150);
+        if let Some(request_id) = self.pending_sessions_search.take()
             && let Some((cancellation, _)) = self.sessions_tasks.get(&request_id)
         {
             cancellation.cancel();
         }
+        let Overlay::Sessions(sessions) = &mut self.state.view.overlay else {
+            return;
+        };
+        let query = sessions.search_query();
+        if query.is_empty() || sessions.loading {
+            sessions.searching = false;
+            sessions.finish_content_search(&query, HashMap::new());
+            return;
+        }
+        let candidates = sessions.search_candidates();
+        let terms = mimir_memory::search_terms(&query);
+        let search = sessions.search.clone();
+        sessions.begin_content_search();
+        let request_id = self.next_background_request_id();
+        self.pending_sessions_search = Some(request_id);
+        let sender = self.events.sender();
+        let cancellation = tokio_util::sync::CancellationToken::new();
+        let task_cancellation = cancellation.clone();
+        let handle = tokio::spawn(async move {
+            tokio::select! {
+                () = task_cancellation.cancelled() => return,
+                () = tokio::time::sleep(TYPING_PAUSE) => {}
+            }
+            let result = search
+                .search(candidates, terms, &task_cancellation)
+                .await
+                .map_err(|error| error.to_string());
+            if !task_cancellation.is_cancelled() {
+                let _ = sender.send(crate::app::events::Event::App(AppEvent::SessionsSearched {
+                    request_id,
+                    query,
+                    result,
+                }));
+            }
+        });
+        self.sessions_tasks
+            .insert(request_id, (cancellation, handle));
+    }
+
+    pub(super) async fn handle_sessions_searched(
+        &mut self,
+        request_id: u64,
+        query: &str,
+        result: Result<Vec<mimir_memory::SessionSearchMatch>, String>,
+    ) {
+        if let Some((_, handle)) = self.sessions_tasks.remove(&request_id) {
+            let _ = handle.await;
+        }
+        if self.pending_sessions_search != Some(request_id) {
+            return;
+        }
+        self.pending_sessions_search = None;
+        let Overlay::Sessions(sessions) = &mut self.state.view.overlay else {
+            return;
+        };
+        match result {
+            Ok(matches) => sessions.finish_content_search(
+                query,
+                matches
+                    .into_iter()
+                    .map(|found| (found.id, found.excerpt))
+                    .collect(),
+            ),
+            Err(error) => {
+                sessions.searching = false;
+                sessions.notice = Some(format!("Conversation search failed: {error}"));
+            }
+        }
+        self.state.request_redraw();
     }
 
     pub(super) async fn drain_sessions_tasks(&mut self) {
@@ -130,6 +217,8 @@ impl App {
                 ));
             }
             self.state.request_redraw();
+            // A reloaded list, such as after switching folders, needs its own search.
+            self.search_sessions();
         }
     }
 

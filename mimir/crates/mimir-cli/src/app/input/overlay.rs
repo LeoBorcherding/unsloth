@@ -52,6 +52,7 @@ impl App {
             OverlayEffect::RefreshProviderModels => self.force_refresh_provider_models(),
             OverlayEffect::SelectModel(choice) => self.select_model(&choice),
             OverlayEffect::ReloadSessions => self.reload_sessions(),
+            OverlayEffect::SearchSessions => self.search_sessions(),
             OverlayEffect::ToggleModelVisibility(choice) => self.toggle_model_visibility(&choice),
             OverlayEffect::SetWebSearchProvider(provider) => {
                 self.set_web_search_provider(provider);
