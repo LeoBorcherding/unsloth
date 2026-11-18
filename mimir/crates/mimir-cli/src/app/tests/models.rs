@@ -318,6 +318,39 @@ async fn model_selector_keeps_each_provider_model_order() {
     assert_eq!(listed, ["model-2", "model-10", "model-1"]);
 }
 
+#[tokio::test]
+async fn model_selector_keeps_provider_order_when_one_is_configured() {
+    let mut app = App::new_with_events(EventHandler::new_for_test());
+    app.config_store()
+        .save_provider_api_key("anthropic", "sk-test")
+        .expect("auth should save");
+
+    app.open_model_settings();
+
+    let Overlay::Model(model) = &app.state.view.overlay else {
+        panic!("expected model overlay");
+    };
+    let listed = model
+        .inventory()
+        .providers
+        .iter()
+        .map(|provider| provider.id.as_str())
+        .collect::<Vec<_>>();
+    let registry = mimir_provider::registry::ProviderRegistry::builtin();
+    let builtin = registry
+        .providers()
+        .iter()
+        .map(|provider| provider.id.as_str())
+        .collect::<Vec<_>>();
+    assert_eq!(listed[..builtin.len()], builtin[..]);
+    let position = |id: &str| listed.iter().position(|listed| *listed == id).unwrap();
+    assert_eq!(position("openai"), position("chatgpt") + 1);
+    assert!(
+        position("anthropic") > position("openai"),
+        "configured providers stay in place"
+    );
+}
+
 fn openrouter_overlay(choice: &crate::state::ModelChoice) -> Overlay {
     Overlay::Model(Box::new(crate::state::ModelOverlay::new(
         crate::state::ModelInventory {

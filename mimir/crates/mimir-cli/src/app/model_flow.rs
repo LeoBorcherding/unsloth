@@ -526,9 +526,16 @@ impl App {
                     )
                 })
                 .collect::<Vec<_>>();
-        // Group providers alphabetically but keep each provider's own model order, which
+        // Follow the provider list order and keep each provider's own model order, which
         // lists the newest models first.
-        choices.sort_by(|left, right| left.provider_name.cmp(&right.provider_name));
+        let position = |id: &str| {
+            registry
+                .providers()
+                .iter()
+                .position(|provider| provider.id == id)
+                .unwrap_or(usize::MAX)
+        };
+        choices.sort_by_key(|choice| position(&choice.provider_id));
         choices
     }
 
@@ -538,13 +545,12 @@ impl App {
     }
 
     /// Projects runtime catalogs, credentials and effective settings for the model dialog.
-    /// Ready providers keep native order ahead of plugin-only providers and setup candidates.
+    /// Providers keep registry order whatever their status, so the list never reshuffles;
+    /// plugin-only providers follow.
     fn model_inventory(&self, dialog: Option<&ModelOverlay>) -> ModelInventory {
         let registry = connection::registry_for_session(&self.session.config);
         let models = self.selectable_model_choices(dialog);
-        let has_models = |id: &str| models.iter().any(|choice| choice.provider_id == id);
-        let mut ready = Vec::new();
-        let mut setup = Vec::new();
+        let mut providers = Vec::new();
         for spec in registry.providers() {
             let status = if spec.requires_auth() {
                 let configured = self
@@ -572,17 +578,13 @@ impl App {
                 ),
                 spec: Some(spec.clone()),
             };
-            if has_models(&spec.id) || status == ProviderStatus::Configured {
-                ready.push(entry);
-            } else {
-                setup.push(entry);
-            }
+            providers.push(entry);
         }
         for choice in &models {
             if registry.provider(&choice.provider_id).is_none()
-                && !ready.iter().any(|entry| entry.id == choice.provider_id)
+                && !providers.iter().any(|entry| entry.id == choice.provider_id)
             {
-                ready.push(ProviderEntry {
+                providers.push(ProviderEntry {
                     id: choice.provider_id.clone(),
                     name: choice.provider_name.clone(),
                     status: ProviderStatus::Plugin,
@@ -591,9 +593,8 @@ impl App {
                 });
             }
         }
-        ready.extend(setup);
         ModelInventory {
-            providers: ready,
+            providers,
             models,
             hidden_models: self.session.config.hidden_models.clone(),
             project_controls_visibility: self.project_controls_visibility(),
