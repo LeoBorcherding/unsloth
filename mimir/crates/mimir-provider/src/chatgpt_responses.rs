@@ -535,9 +535,11 @@ fn build_body(
         });
     }
     if !request.tools.is_empty() {
-        body["tools"] = serde_json::Value::Array(
-            crate::openai_responses_request::tool_definitions(&request.tools, None),
-        );
+        let mut tools = crate::openai_responses_request::tool_definitions(&request.tools, None);
+        for tool in &mut tools {
+            tool["parameters"] = chatgpt_schema::supported_schema(&tool["parameters"]);
+        }
+        body["tools"] = serde_json::Value::Array(tools);
     }
     apply_body_params(&mut body, body_params, CHATGPT_RESPONSES_RESERVED_BODY_PARAMS);
     body
@@ -1465,6 +1467,32 @@ mod tests {
             "https://chatgpt.com/backend-api/codex/responses"
         );
     }
+    #[test]
+    fn chatgpt_tool_parameters_drop_keywords_chatgpt_models_reject() {
+        let mut request = CompletionRequest::new("gpt-6.2-sol");
+        request.tools.push(ToolDefinition {
+            name: "agent".to_string(),
+            description: "Launch a worker".to_string(),
+            input_schema: serde_json::json!({
+                "type": "object",
+                "properties": {
+                    "depends_on": {"type": "array", "uniqueItems": true, "items": {"type": "string"}}
+                }
+            }),
+        });
+
+        let body = build_body(&request, "gpt-6.2-sol", None, &serde_json::Map::new());
+
+        assert_eq!(
+            body["tools"][0]["parameters"]["properties"]["depends_on"],
+            serde_json::json!({"type": "array", "items": {"type": "string"}})
+        );
+        assert_eq!(
+            request.tools[0].input_schema["properties"]["depends_on"]["uniqueItems"], true,
+            "the tool's own schema is unchanged"
+        );
+    }
+
     #[test]
     fn builds_chatgpt_request_body_with_required_fields() {
         let mut request = CompletionRequest::new("gpt-5.5");
