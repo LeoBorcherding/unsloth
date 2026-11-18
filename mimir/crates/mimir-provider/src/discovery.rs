@@ -17,6 +17,12 @@ pub struct DiscoveredModel {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DiscoveredModelMetadata {
+    /// Display name the provider gives the model.
+    pub name: Option<String>,
+    /// Provider ranking, lowest first, when the listing orders its models.
+    pub rank: Option<u32>,
+    /// Reasoning effort labels the provider declares for the model.
+    pub reasoning_efforts: Option<Vec<String>>,
     pub context_length: Option<u64>,
     pub max_input_tokens: Option<u64>,
     pub max_output_tokens: Option<u64>,
@@ -73,6 +79,9 @@ pub(crate) fn parse_discovered_models(data: Vec<WireModelEntry>) -> Vec<Discover
             Some(DiscoveredModel {
                 id: entry.id,
                 metadata: DiscoveredModelMetadata {
+                    name: None,
+                    rank: None,
+                    reasoning_efforts: None,
                     context_length: number(&["/context_length", "/limit/context"]),
                     max_input_tokens: number(&["/max_input_tokens", "/limit/input"]),
                     max_output_tokens: number(&[

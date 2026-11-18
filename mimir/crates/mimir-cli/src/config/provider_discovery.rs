@@ -1,4 +1,5 @@
 use std::{
+    collections::HashMap,
     fs::{self, File, OpenOptions},
     io,
     path::Path,
@@ -71,9 +72,17 @@ pub(super) fn apply_cached_provider_discovery(
             continue;
         }
 
-        let mut changed = false;
+        let offline = builtin
+            .provider(&entry.provider_id)
+            .filter(|offline| !offline.models.is_empty());
+        let ranks = entry
+            .models
+            .iter()
+            .filter_map(|model| Some((model.id.clone(), model.metadata.rank?)))
+            .collect::<HashMap<_, _>>();
+        let mut changed = drop_unlisted_offline_models(&mut provider, offline, &entry.models);
         for existing in &mut provider.models {
-            let wire_id = existing.api_model_id.as_deref().unwrap_or(&existing.id);
+            let wire_id = wire_id(existing);
             if let Some(discovered) = entry.models.iter().find(|model| model.id == wire_id) {
                 apply_discovered_metadata(existing, &discovered.metadata);
                 changed = true;
@@ -118,6 +127,7 @@ pub(super) fn apply_cached_provider_discovery(
                 changed = true;
             }
         }
+        changed |= order_by_rank(&mut provider, offline, &ranks);
         if changed {
             settings
                 .custom_providers
@@ -132,6 +142,49 @@ pub(super) fn apply_cached_provider_discovery(
             provider.default_model.clone_from(&model.id);
         }
     }
+}
+
+/// Built-in offline models only stand in until the provider lists its own, so a
+/// listing drops the ones it no longer offers.
+fn drop_unlisted_offline_models(
+    provider: &mut ProviderSpec,
+    offline: Option<&ProviderSpec>,
+    listed: &[DiscoveredModel],
+) -> bool {
+    let Some(offline) = offline else {
+        return false;
+    };
+    let before = provider.models.len();
+    provider.models.retain(|model| {
+        offline.model(&model.id).is_none() || listed.iter().any(|entry| entry.id == wire_id(model))
+    });
+    provider.models.len() != before
+}
+
+/// Ranked listings set the model order, and the provider's top-ranked model replaces
+/// the offline default. Models the listing does not rank follow in their prior order.
+fn order_by_rank(
+    provider: &mut ProviderSpec,
+    offline: Option<&ProviderSpec>,
+    ranks: &HashMap<String, u32>,
+) -> bool {
+    if ranks.is_empty() {
+        return false;
+    }
+    provider
+        .models
+        .sort_by_key(|model| ranks.get(wire_id(model)).copied().unwrap_or(u32::MAX));
+    if let Some(offline) = offline
+        && provider.default_model == offline.default_model
+        && let Some(first) = provider.models.first()
+    {
+        provider.default_model.clone_from(&first.id);
+    }
+    true
+}
+
+fn wire_id(model: &ModelSpec) -> &str {
+    model.api_model_id.as_deref().unwrap_or(&model.id)
 }
 
 pub(super) fn discovery_is_stale(path: &Path, provider: &ProviderSpec, now: SystemTime) -> bool {

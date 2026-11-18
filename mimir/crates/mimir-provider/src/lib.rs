@@ -26,6 +26,7 @@ mod openai;
 
 mod multimodal;
 
+mod chatgpt_models;
 mod chatgpt_responses;
 mod openai_responses;
 

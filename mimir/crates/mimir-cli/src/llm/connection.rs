@@ -799,7 +799,7 @@ pub async fn fetch_listed_models_cancellable(
 ) -> Result<Vec<DiscoveredModel>, String> {
     if !supports_live_model_listing(draft.provider.api_format) {
         return Err(format!(
-            "{} does not expose an OpenAI-compatible model listing",
+            "{} does not support live model listing",
             draft.provider.name
         ));
     }
@@ -824,7 +824,10 @@ async fn list_provider_models(
     draft: &ConnectionDraft,
 ) -> mimir_types::Result<Vec<DiscoveredModel>> {
     let mut provider = draft.provider.clone();
-    provider.api_format = ApiFormat::OpenAiChatCompletions;
+    // OpenAI Responses endpoints share the chat-completions `/models` listing.
+    if provider.api_format == ApiFormat::OpenAiResponses {
+        provider.api_format = ApiFormat::OpenAiChatCompletions;
+    }
     let listing = ProviderRegistry::build_provider_for_listing(&provider, &draft.auth)?;
     listing.list_models().await
 }
@@ -832,7 +835,9 @@ async fn list_provider_models(
 pub(crate) const fn supports_live_model_listing(api_format: ApiFormat) -> bool {
     matches!(
         api_format,
-        ApiFormat::OpenAiChatCompletions | ApiFormat::OpenAiResponses
+        ApiFormat::OpenAiChatCompletions
+            | ApiFormat::OpenAiResponses
+            | ApiFormat::ChatGptResponses
     )
 }
 

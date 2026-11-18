@@ -679,3 +679,69 @@ fn catalog_metadata_patch_preserves_generated_alias_request_configuration() {
     assert_eq!(model.context_window, Some(1_000_000));
     assert!(model.capabilities.vision);
 }
+
+#[test]
+fn chatgpt_listing_replaces_offline_models_in_ranked_order() {
+    use mimir_provider::{
+        DiscoveredModel, DiscoveredModelMetadata,
+        registry::{ProviderRegistry, ReasoningEffort},
+    };
+
+    let dir = tempfile::tempdir().unwrap();
+    let store = ConfigStore::from_agent_dir(dir.path());
+    let listed = |id: &str, name: &str, rank: u32, efforts: &[&str]| DiscoveredModel {
+        id: id.into(),
+        metadata: DiscoveredModelMetadata {
+            name: Some(name.into()),
+            rank: Some(rank),
+            reasoning: Some(true),
+            reasoning_efforts: Some(efforts.iter().map(|effort| (*effort).into()).collect()),
+            context_length: Some(500_000),
+            input_modalities: Some(vec!["text".into(), "image".into()]),
+            output_modalities: Some(vec!["text".into()]),
+            tool_call: Some(true),
+            ..DiscoveredModelMetadata::default()
+        },
+    };
+    store
+        .replace_discovered_provider_models(
+            ProviderRegistry::builtin().provider("chatgpt").unwrap(),
+            [
+                listed("gpt-6.2-sol", "GPT-6.2-Sol", 2, &["low", "high"]),
+                listed("gpt-7-nova", "GPT-7-Nova", 1, &["medium", "max", "ultra"]),
+            ],
+        )
+        .unwrap();
+
+    let (settings, warnings) = store.load_global_settings();
+
+    assert!(warnings.is_empty(), "{warnings:?}");
+    let chatgpt = &settings.custom_providers["chatgpt"];
+    let ids = chatgpt
+        .models
+        .iter()
+        .map(|model| model.id.as_str())
+        .collect::<Vec<_>>();
+    assert_eq!(
+        ids,
+        ["gpt-7-nova", "gpt-6.2-sol"],
+        "offline models the listing omits are gone"
+    );
+    assert_eq!(chatgpt.default_model, "gpt-7-nova");
+    let nova = chatgpt.model("gpt-7-nova").unwrap();
+    assert_eq!(nova.name.as_deref(), Some("GPT-7-Nova"));
+    assert_eq!(nova.context_window, Some(500_000));
+    assert!(nova.capabilities.thinking && nova.capabilities.tool_use);
+    let levels = nova.thinking_level_map.as_ref().unwrap();
+    assert!(levels.supports_effort(ReasoningEffort::Max));
+    assert!(!levels.supports_effort(ReasoningEffort::Low));
+    let sol = chatgpt.model("gpt-6.2-sol").unwrap();
+    assert_eq!(sol.name.as_deref(), Some("GPT-6.2-Sol"));
+    assert!(
+        !sol.thinking_level_map
+            .as_ref()
+            .unwrap()
+            .supports_effort(ReasoningEffort::Max),
+        "listed levels replace the offline levels"
+    );
+}

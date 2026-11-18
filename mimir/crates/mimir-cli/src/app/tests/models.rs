@@ -957,6 +957,32 @@ async fn stale_login_model_fetch_result_after_reopen_is_ignored() {
     assert!(login.models.is_empty());
 }
 
+/// Serves one ChatGPT model listing locally, so discovery stays offline, and returns
+/// the lowercased request it received.
+async fn serve_chatgpt_listing() -> (std::net::SocketAddr, tokio::task::JoinHandle<String>) {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        let (mut stream, _) = mimir_test_support::accept_request(&listener).await;
+        let mut request = vec![0_u8; 4096];
+        let read = stream.read(&mut request).await.unwrap();
+        let body = r#"{"models":[
+            {"slug":"gpt-6.1-sol","display_name":"GPT-6.1-Sol","visibility":"list","priority":3},
+            {"slug":"gpt-reserve","visibility":"hide","priority":2},
+            {"slug":"gpt-6.2-sol","display_name":"GPT-6.2-Sol","visibility":"list","priority":1}
+        ]}"#;
+        let response = format!(
+            "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+            body.len()
+        );
+        stream.write_all(response.as_bytes()).await.unwrap();
+        String::from_utf8_lossy(&request[..read]).to_lowercase()
+    });
+    (address, server)
+}
+
 fn chatgpt_setup(app: &mut App, oauth_request_id: u64) {
     let provider = crate::llm::connection::registry_for_session(&app.session.config)
         .provider("chatgpt")
@@ -1033,28 +1059,28 @@ async fn chatgpt_oauth_completion_returns_to_its_resolvable_models() {
         app.config_store().load_auth().0.contains_key("chatgpt"),
         "the OAuth credential is saved before discovery"
     );
-    let models = crate::llm::connection::fetch_models_detailed(draft)
+    let (address, server) = serve_chatgpt_listing().await;
+    let mut provider = draft.provider().clone();
+    provider.base_url = format!("http://{address}/backend-api");
+    let draft = crate::llm::connection::ConnectionDraft::new(
+        provider,
+        mimir_provider::registry::AuthStore::with_credentials(&app.config_store().load_auth().0),
+    );
+    let fetched = crate::llm::connection::fetch_models_detailed(draft)
         .await
-        .expect("ChatGPT should use its projected catalog models")
-        .models;
+        .expect("ChatGPT should list its models after sign-in");
+    let request = server.await.unwrap();
+    assert!(fetched.live);
+    assert!(request.starts_with("get /backend-api/codex/models?client_version="));
+    assert!(request.contains("chatgpt-account-id: acct-1"));
+    let models = fetched.models;
     assert_eq!(
         models
             .iter()
             .map(|model| model.id.clone())
             .collect::<Vec<_>>(),
-        vec![
-            "gpt-5.5".to_string(),
-            "gpt-5.6-luna".to_string(),
-            "gpt-5.6-sol".to_string(),
-            "gpt-5.6-terra".to_string(),
-            "gpt-6-astra".to_string(),
-            "gpt-6-luna".to_string(),
-            "gpt-6-sol".to_string(),
-            "gpt-6.1-sol".to_string(),
-            "gpt-6.1-terra".to_string(),
-            "gpt-6.2-astra".to_string(),
-            "gpt-6.2-sol".to_string(),
-        ]
+        ["gpt-6.2-sol", "gpt-6.1-sol"],
+        "selectable models in ChatGPT's ranking"
     );
 
     app.handle_login_models_fetched(

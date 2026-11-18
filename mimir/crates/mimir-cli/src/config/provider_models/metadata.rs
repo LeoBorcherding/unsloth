@@ -7,7 +7,7 @@ use std::collections::HashMap;
 
 use mimir_provider::{
     DiscoveredModelMetadata,
-    registry::{ApiFormat, ModelSpec, ProviderSpec},
+    registry::{ApiFormat, ModelSpec, ProviderSpec, ThinkingLevelMap},
 };
 use serde_json::{Map, Value};
 
@@ -78,8 +78,15 @@ pub(in crate::config) fn apply_discovered_metadata(
         spec.capabilities.vision = vision;
         spec.input_modalities.clone_from(&metadata.input_modalities);
     }
+    if let Some(name) = &metadata.name {
+        spec.name = Some(name.clone());
+    }
     if let Some(reasoning) = metadata.reasoning {
         spec.capabilities.thinking = reasoning;
+    }
+    if let Some(efforts) = &metadata.reasoning_efforts {
+        spec.thinking_level_map = (!efforts.is_empty())
+            .then(|| ThinkingLevelMap::from_effort_values(efforts.iter().map(String::as_str)));
     }
     if let Some(tool_use) = metadata.tool_call {
         spec.capabilities.tool_use = tool_use;

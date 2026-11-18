@@ -271,6 +271,37 @@ impl Provider for ChatGptResponses {
         self.cache_hints
     }
 
+    async fn list_models(&self) -> Result<Vec<DiscoveredModel>> {
+        let account_id = self.account_id.as_deref().ok_or_else(|| {
+            MimirError::Auth("ChatGPT OAuth credential is missing account ID".to_string())
+        })?;
+        let mut request = self
+            .client
+            .get(chatgpt_models::models_url(&self.base_url));
+        for header in &self.headers {
+            if !is_chatgpt_owned_header(&header.name) {
+                request = request.header(&header.name, &header.value);
+            }
+        }
+        let response = request
+            .header("accept", "application/json")
+            .header("user-agent", CHATGPT_USER_AGENT)
+            .header("authorization", chatgpt_auth_header(&self.auth)?)
+            .header("chatgpt-account-id", account_id)
+            .header("originator", ORIGINATOR)
+            .send()
+            .await?;
+        let status = response.status();
+        if !status.is_success() {
+            let message = response.text().await.unwrap_or_else(|_| status.to_string());
+            return Err(MimirError::ProviderStatus {
+                status: status.as_u16(),
+                message,
+            });
+        }
+        Ok(chatgpt_models::parse_models(response.json().await?))
+    }
+
     async fn complete(&self, mut request: CompletionRequest) -> Result<CompletionStream> {
         let model = if request.model.is_empty() {
             self.default_model.clone()
