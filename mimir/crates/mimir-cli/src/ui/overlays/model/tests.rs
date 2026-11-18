@@ -22,6 +22,7 @@ fn entry(id: &str, name: &str, status: ProviderStatus) -> ProviderEntry {
         name: name.to_string(),
         status,
         eligible: true,
+        search_only: false,
         spec: None,
     }
 }
@@ -299,6 +300,7 @@ fn openrouter_with(model: mimir_provider::registry::ModelSpec) -> ModelOverlay {
                 name: spec.name.clone(),
                 status: ProviderStatus::Configured,
                 eligible: true,
+                search_only: false,
                 spec: Some(spec),
             }],
             models: vec![choice.clone()],
@@ -364,6 +366,7 @@ fn custom_endpoints_show_their_address_and_offer_f6_edit() {
                     name: spec.name.clone(),
                     status: ProviderStatus::Reachable,
                     eligible: true,
+                    search_only: false,
                     spec: Some(spec),
                 },
                 entry("acme-plugin", "acme-plugin", ProviderStatus::Plugin),

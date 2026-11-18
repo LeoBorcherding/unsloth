@@ -546,10 +546,11 @@ impl App {
 
     /// Projects runtime catalogs, credentials and effective settings for the model dialog.
     /// Providers keep registry order whatever their status, so the list never reshuffles;
-    /// plugin-only providers follow.
+    /// plugin-only providers follow. Catalog providers nobody set up are left to search.
     fn model_inventory(&self, dialog: Option<&ModelOverlay>) -> ModelInventory {
         let registry = connection::registry_for_session(&self.session.config);
         let models = self.selectable_model_choices(dialog);
+        let builtin = ProviderRegistry::builtin();
         let mut providers = Vec::new();
         for spec in registry.providers() {
             let status = if spec.requires_auth() {
@@ -576,6 +577,9 @@ impl App {
                     &spec.id,
                     &self.provider_credentials,
                 ),
+                search_only: status == ProviderStatus::Unconfigured
+                    && builtin.provider(&spec.id).is_none()
+                    && !models.iter().any(|choice| choice.provider_id == spec.id),
                 spec: Some(spec.clone()),
             };
             providers.push(entry);
@@ -589,6 +593,7 @@ impl App {
                     name: choice.provider_name.clone(),
                     status: ProviderStatus::Plugin,
                     eligible: true,
+                    search_only: false,
                     spec: None,
                 });
             }

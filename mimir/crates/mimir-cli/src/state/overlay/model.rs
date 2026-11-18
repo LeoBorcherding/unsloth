@@ -85,6 +85,9 @@ pub struct ProviderEntry {
     pub status: ProviderStatus,
     /// Whether provider-specific policy permits selecting this provider's models.
     pub eligible: bool,
+    /// Listed only while the search query matches it, so catalog providers nobody set up
+    /// do not bury the ones in use.
+    pub search_only: bool,
     pub spec: Option<ProviderSpec>,
 }
 
@@ -236,6 +239,14 @@ impl ModelOverlay {
         &self.inventory
     }
 
+    /// Whether an empty search leaves some providers out of the list.
+    pub fn hides_providers(&self) -> bool {
+        self.inventory
+            .providers
+            .iter()
+            .any(|entry| entry.search_only)
+    }
+
     pub fn query_text(&self) -> String {
         self.query.text().trim().to_lowercase()
     }
@@ -244,6 +255,9 @@ impl ModelOverlay {
         let query = self.query_text();
         let mut rows = Vec::new();
         for entry in &self.inventory.providers {
+            if entry.search_only && query.is_empty() {
+                continue;
+            }
             let models = self
                 .inventory
                 .models
@@ -893,6 +907,7 @@ mod tests {
             name: id.to_uppercase(),
             status,
             eligible: true,
+            search_only: false,
             spec: None,
         }
     }
@@ -1011,6 +1026,31 @@ mod tests {
     }
 
     #[test]
+    fn search_only_providers_appear_only_while_the_search_matches_them() {
+        let mut with_catalog = inventory();
+        with_catalog.providers.push(ProviderEntry {
+            search_only: true,
+            ..entry("catalog", ProviderStatus::Unconfigured)
+        });
+        let mut overlay = ModelOverlay::new(with_catalog, 1);
+        let listed = |overlay: &ModelOverlay| {
+            overlay
+                .provider_rows()
+                .iter()
+                .map(|row| row.id.to_string())
+                .collect::<Vec<_>>()
+        };
+
+        assert!(overlay.hides_providers());
+        assert!(!listed(&overlay).contains(&"catalog".to_string()));
+        type_query(&mut overlay, "cata");
+        assert_eq!(listed(&overlay), ["catalog"]);
+        overlay.clear_query();
+        assert!(!listed(&overlay).contains(&"catalog".to_string()));
+        assert!(!ModelOverlay::new(inventory(), 1).hides_providers());
+    }
+
+    #[test]
     fn space_and_letters_never_trigger_actions_while_unconfigured_rows_match_by_name() {
         let mut overlay = ModelOverlay::new(inventory(), 1);
         type_query(&mut overlay, "gam ");
@@ -1041,6 +1081,7 @@ mod tests {
             name: spec.name.clone(),
             status,
             eligible: true,
+            search_only: false,
             spec: Some(spec),
         }
     }
@@ -1130,6 +1171,7 @@ mod tests {
             name: spec.name.clone(),
             status: ProviderStatus::Checking,
             eligible: true,
+            search_only: false,
             spec: Some(spec.clone()),
         }
     }

@@ -206,12 +206,18 @@ fn render_search(
     } else {
         area.width
     };
+    // Name the full count when an empty search leaves providers out of the list.
+    let placeholder = if model.hides_providers() {
+        format!("Search {} providers", model.inventory().providers.len())
+    } else {
+        "Provider or model".to_string()
+    };
     render_editor(
         &model.query,
         Rect::new(area.x, area.y, editor_width, 1),
         active,
         cursor_visible,
-        Some("Provider or model"),
+        Some(&placeholder),
         buf,
     );
     if !two_panes {

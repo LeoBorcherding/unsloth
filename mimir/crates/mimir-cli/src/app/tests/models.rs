@@ -257,8 +257,22 @@ async fn unconfigured_provider_is_a_setup_row_without_models() {
         .providers
         .iter()
         .find(|provider| provider.id == "cortecs-test")
-        .expect("setup candidates stay listed");
+        .expect("setup candidates stay in the inventory");
     assert_eq!(cortecs.status, crate::state::ProviderStatus::Unconfigured);
+    assert!(
+        cortecs.search_only,
+        "providers nobody set up are left to search"
+    );
+    let builtin = model
+        .inventory()
+        .providers
+        .iter()
+        .find(|provider| provider.id == "anthropic")
+        .expect("built-in providers are listed");
+    assert!(
+        !builtin.search_only,
+        "built-in providers stay listed without a key"
+    );
 }
 
 #[tokio::test]
@@ -305,6 +319,17 @@ async fn model_selector_keeps_each_provider_model_order() {
         .expect("auth should save");
 
     app.open_model_settings();
+    let Overlay::Model(model) = &app.state.view.overlay else {
+        panic!("expected model overlay");
+    };
+    assert!(
+        model
+            .inventory()
+            .providers
+            .iter()
+            .any(|provider| provider.id == "ordered-test" && !provider.search_only),
+        "a configured provider stays listed"
+    );
 
     let Overlay::Model(model) = &app.state.view.overlay else {
         panic!("expected model overlay");
@@ -359,6 +384,7 @@ fn openrouter_overlay(choice: &crate::state::ModelChoice) -> Overlay {
                 name: choice.provider_name.clone(),
                 status: crate::state::ProviderStatus::Configured,
                 eligible: true,
+                search_only: false,
                 spec: None,
             }],
             models: vec![choice.clone()],

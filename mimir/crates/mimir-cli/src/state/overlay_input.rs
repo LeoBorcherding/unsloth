@@ -1308,6 +1308,7 @@ mod tests {
             name: id.to_string(),
             status,
             eligible: true,
+            search_only: false,
             spec: mimir_provider::registry::ProviderRegistry::builtin()
                 .provider(id)
                 .cloned(),
@@ -1558,6 +1559,7 @@ mod tests {
             name: id.to_string(),
             status: ProviderStatus::Configured,
             eligible: true,
+            search_only: false,
             spec: None,
         };
         let models = ["alpha", "beta"]
