@@ -43,7 +43,12 @@ pub(super) fn parse_provider_spec(
     }
 
     let mut spec = base.cloned().unwrap_or_else(|| empty_provider(provider_id));
-    apply_provider_identity(provider_id, provider, &mut spec);
+    // models.dev names only fill gaps: known names distinguish providers that share
+    // a vendor, such as OpenAI's API and its ChatGPT subscription. An entry that merely
+    // inherits another provider's settings, such as togetherai, keeps its own name.
+    let keep_name =
+        source == CatalogSource::ModelsDev && base.is_some_and(|base| base.id == provider_id);
+    apply_provider_identity(provider_id, provider, keep_name, &mut spec);
 
     match source {
         CatalogSource::LocalModelsJson => apply_local_provider_fields(provider, &mut spec, base)?,
@@ -74,10 +79,11 @@ pub(super) fn parse_provider_spec(
 fn apply_provider_identity(
     provider_id: &str,
     provider: &Map<String, Value>,
+    keep_name: bool,
     spec: &mut ProviderSpec,
 ) {
     spec.id = provider_id.to_string();
-    if let Some(name) = optional_string(provider.get("name")) {
+    if let Some(name) = optional_string(provider.get("name")).filter(|_| !keep_name) {
         spec.name = name;
     } else if spec.name.trim().is_empty() {
         spec.name = provider_id.to_string();

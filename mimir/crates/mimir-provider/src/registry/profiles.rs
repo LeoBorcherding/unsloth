@@ -98,7 +98,7 @@ const PROFILES: &[ProviderProfile] = &[
     },
     ProviderProfile {
         id: "openai",
-        name: "OpenAI",
+        name: "OpenAI (API)",
         base_url: "https://api.openai.com/v1",
         env_keys: &["OPENAI_API_KEY"],
         api_format: ApiFormat::OpenAiResponses,
@@ -108,7 +108,7 @@ const PROFILES: &[ProviderProfile] = &[
     },
     ProviderProfile {
         id: "chatgpt",
-        name: "ChatGPT",
+        name: "OpenAI (ChatGPT)",
         base_url: "https://chatgpt.com/backend-api",
         env_keys: &[],
         api_format: ApiFormat::ChatGptResponses,

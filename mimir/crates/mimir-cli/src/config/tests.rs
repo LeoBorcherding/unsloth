@@ -932,6 +932,42 @@ fn models_dev_providers_with_implicit_urls_are_normalized() {
     );
 }
 
+fn models_dev_names_only_name_providers_mimir_does_not_know() {
+    let mut settings = MimirSettings::default();
+    let mut warnings = Vec::new();
+    let model = serde_json::json!({
+        "gpt-5.5": {
+            "tool_call": true,
+            "modalities": { "input": ["text"], "output": ["text"] },
+            "limit": { "context": 128_000, "output": 8192 }
+        }
+    });
+    super::provider_models::apply_models_dev_provider_fixture(
+        &serde_json::json!({
+            "openai": { "id": "openai", "name": "OpenAI", "api": null, "models": model },
+            "acme": {
+                "id": "acme",
+                "name": "Acme Cloud",
+                "api": "https://acme.example/v1",
+                "npm": "@ai-sdk/openai-compatible",
+                "models": model
+            },
+            "togetherai": { "id": "togetherai", "name": "Together AI", "api": null, "models": model }
+        }),
+        "models.dev",
+        &mut settings,
+        &mut warnings,
+    );
+
+    assert!(warnings.is_empty(), "unexpected warnings: {warnings:?}");
+    assert_eq!(settings.custom_providers["openai"].name, "OpenAI (API)");
+    assert_eq!(settings.custom_providers["acme"].name, "Acme Cloud");
+    assert_eq!(
+        settings.custom_providers["togetherai"].name, "Together AI",
+        "an alias of a built-in provider is a separate row and keeps its own name"
+    );
+}
+
 fn models_dev_unknown_transport_provider_is_silently_skipped() {
     let mut settings = MimirSettings::default();
     let mut warnings = Vec::new();
@@ -1010,7 +1046,11 @@ fn models_dev_catalog_projects_experimental_modes_as_models() {
 
 #[test]
 fn models_dev_normalization_table() {
-    let cases: [(&str, fn()); 6] = [
+    let cases: [(&str, fn()); 7] = [
+        (
+            "models_dev_names_only_name_providers_mimir_does_not_know",
+            models_dev_names_only_name_providers_mimir_does_not_know,
+        ),
         (
             "models_dev_empty_reasoning_options_do_not_invent_request_controls",
             models_dev_empty_reasoning_options_do_not_invent_request_controls,
