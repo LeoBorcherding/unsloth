@@ -335,6 +335,22 @@ impl App {
         self.session.config.apply_settings(settings);
     }
 
+    /// Opens what `--continue` or `--resume` asked for, through the same paths as the
+    /// session picker.
+    pub(crate) fn open_startup_session(&mut self, startup: crate::session::StartupSession) {
+        match startup {
+            crate::session::StartupSession::Open(session) => self.resume_session(session),
+            crate::session::StartupSession::Pick(query) => {
+                self.open_sessions();
+                if let (Some(query), Overlay::Sessions(sessions)) =
+                    (query, &mut self.state.view.overlay)
+                {
+                    sessions.filter.replace_text(&query);
+                }
+            }
+        }
+    }
+
     pub(super) fn resume_session(&mut self, session: SessionListItem) {
         let notice = if session.id == self.session.config.id {
             self.revoke_session_navigation();

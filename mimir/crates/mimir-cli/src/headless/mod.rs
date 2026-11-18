@@ -13,7 +13,7 @@ mod runner;
 use crate::runtime::{SessionEventPersistence, SessionHostFollowUp, next_subagent_follow_up_for};
 use args::USAGE;
 #[allow(unused_imports)]
-pub(crate) use args::{Command, PluginStatePurgeArgs, RunArgs};
+pub(crate) use args::{Command, PluginStatePurgeArgs, ResumeRequest, RunArgs};
 #[cfg(test)]
 use args::{OutputFormat, PromptSource, parse_args};
 
@@ -282,7 +282,8 @@ mod tests {
         assert_eq!(
             parse_args(["mimir"]).unwrap(),
             Command::Tui {
-                project_trust_override: None
+                project_trust_override: None,
+                resume: None,
             }
         );
     }
@@ -455,15 +456,47 @@ mod tests {
         assert_eq!(
             parse_args(["mimir", "--approve"]).unwrap(),
             Command::Tui {
-                project_trust_override: Some(true)
+                project_trust_override: Some(true),
+                resume: None,
             }
         );
         assert_eq!(
             parse_args(["mimir", "--no-approve"]).unwrap(),
             Command::Tui {
-                project_trust_override: Some(false)
+                project_trust_override: Some(false),
+                resume: None,
             }
         );
+    }
+
+    #[test]
+    fn parse_tui_resume_options() {
+        let tui = |project_trust_override, resume| Command::Tui {
+            project_trust_override,
+            resume: Some(resume),
+        };
+        assert_eq!(
+            parse_args(["mimir", "-c"]).unwrap(),
+            tui(None, ResumeRequest::Latest)
+        );
+        assert_eq!(
+            parse_args(["mimir", "--continue", "--approve"]).unwrap(),
+            tui(Some(true), ResumeRequest::Latest)
+        );
+        assert_eq!(
+            parse_args(["mimir", "--resume"]).unwrap(),
+            tui(None, ResumeRequest::Pick(None))
+        );
+        assert_eq!(
+            parse_args(["mimir", "-r", "parser bug", "--no-approve"]).unwrap(),
+            tui(Some(false), ResumeRequest::Pick(Some("parser bug".into())))
+        );
+        assert!(
+            parse_args(["mimir", "--no-approve", "--resume", "--approve"]).is_err(),
+            "a second trust override is rejected rather than taken as the search"
+        );
+        assert!(parse_args(["mimir", "--continue", "--resume"]).is_err());
+        assert!(parse_args(["mimir", "--resume", "a", "b"]).is_err());
     }
 
     #[test]
