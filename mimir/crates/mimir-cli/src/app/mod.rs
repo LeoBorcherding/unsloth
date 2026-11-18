@@ -235,7 +235,6 @@ pub(crate) struct App {
     stream_cancellation_tasks: HashMap<u64, stream_cancellation::StreamCancellationTask>,
     pub events: EventHandler,
     next_background_request_id: u64,
-    /// Printed after the TUI closes, such as how to resume a session from another folder.
     exit_notice: Option<String>,
     pending_sessions_request: Option<u64>,
     pending_sessions_search: Option<u64>,
@@ -590,8 +589,7 @@ impl App {
                 != Some(crate::session::ActiveStreamKind::TreeNavigation)
     }
 
-    /// Runs the TUI until it quits, returning a notice to print once the terminal is
-    /// restored.
+    /// Returns a notice to print once the terminal is restored.
     pub(crate) async fn run(
         mut self,
         terminal: &mut TerminalHost,

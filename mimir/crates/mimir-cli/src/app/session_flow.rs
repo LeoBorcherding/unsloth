@@ -89,8 +89,7 @@ impl App {
         }
     }
 
-    /// Searches the listed sessions' conversations for the filter after a short pause in
-    /// typing; a newer filter cancels the older search.
+    /// Debounced; a newer filter cancels the older search.
     pub(super) fn search_sessions(&mut self) {
         const TYPING_PAUSE: std::time::Duration = std::time::Duration::from_millis(150);
         if let Some(request_id) = self.pending_sessions_search.take()
@@ -217,7 +216,6 @@ impl App {
                 ));
             }
             self.state.request_redraw();
-            // A reloaded list, such as after switching folders, needs its own search.
             self.search_sessions();
         }
     }
@@ -434,14 +432,11 @@ impl App {
         self.session.config.apply_settings(settings);
     }
 
-    /// Opens what `--continue` or `--resume` asked for, through the same paths as the
-    /// session picker.
     pub(crate) fn open_startup_session(&mut self, startup: crate::session::StartupSession) {
         match startup {
             crate::session::StartupSession::Open(session) => self.resume_session(session),
             crate::session::StartupSession::Pick(query) => {
-                // `--resume TEXT` looked for an ID or title in every folder, so the
-                // search it falls back to covers every folder too.
+                // The ID and title lookup already covered every folder.
                 self.open_sessions_in(query.is_some());
                 if let (Some(query), Overlay::Sessions(sessions)) =
                     (query, &mut self.state.view.overlay)
@@ -469,8 +464,7 @@ impl App {
         }
         self.cancel_pending_tree_fork_for_transition();
         self.cancel_pending_compression();
-        // Trust, instructions and tools belong to the folder a session was saved in, so it
-        // resumes there; `--resume` changes into that folder.
+        // A session's trust, instructions and tools belong to its folder.
         if let Some(saved) = session.cwd.as_deref()
             && saved != self.session.config.cwd
         {

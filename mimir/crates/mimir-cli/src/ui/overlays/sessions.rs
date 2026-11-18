@@ -220,7 +220,6 @@ fn render_band(
     if let Some(session) = selected
         && lines.len() < usize::from(area.height)
     {
-        // A conversation match shows why it matched; F3 still names the session ID.
         let identity = sessions.excerpt(&session.id).map_or_else(
             || {
                 vec![Span::styled(
@@ -246,7 +245,6 @@ fn render_band(
     Paragraph::new(lines).render(area, buf);
 }
 
-/// The excerpt with every occurrence of a query term emphasized.
 fn excerpt_spans(excerpt: &str, query: &str) -> Vec<Span<'static>> {
     let plain = Style::default().fg(info_color()).bg(modal_bg());
     if excerpt.is_empty() {

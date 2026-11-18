@@ -142,8 +142,7 @@ async fn run_tui(
                 crate::session::resolve_startup_session(request, &runtime.session_discovery, &cwd)
                     .await
                     .map_err(color_eyre::eyre::Error::msg)?;
-            // A session resumes in its own folder, so trust, instructions and tools
-            // apply to the project it was saved in.
+            // Trust, instructions and tools apply to the folder the session was saved in.
             if let crate::session::StartupSession::Open(session) = &startup
                 && let Some(saved) = session.cwd.as_deref()
                 && saved != cwd

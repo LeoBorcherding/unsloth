@@ -20,14 +20,11 @@ pub struct SessionsOverlay {
     pub notice: Option<String>,
     /// Scroll offset of the F3 details view when it is open.
     pub details: Option<u16>,
-    /// Lists sessions saved in every folder instead of only the current one.
     pub all_folders: bool,
-    /// A conversation search is running for the current filter.
     pub searching: bool,
-    /// Owned by this picker visit, so closing the picker frees the journal text it read.
+    /// Per picker visit, so closing the picker frees the cached journal text.
     pub search: Arc<SessionSearch>,
-    /// Sessions whose conversation matches `content_query`, with an excerpt each. While
-    /// a newer search runs they stay listed, so typing does not blank the list.
+    /// Excerpts by session ID; they stay listed while a newer search runs.
     content_matches: HashMap<String, String>,
     content_query: String,
     reselect: Option<String>,
@@ -102,12 +99,10 @@ impl SessionsOverlay {
         true
     }
 
-    /// The normalized filter a conversation search should run for, if any.
     pub fn search_query(&self) -> String {
         filter_key(&self.filter.text())
     }
 
-    /// Listed sessions with journals, and the fields the filter already matches.
     pub fn search_candidates(&self) -> Vec<SessionSearchCandidate> {
         self.sessions
             .iter()
@@ -125,7 +120,6 @@ impl SessionsOverlay {
             .collect()
     }
 
-    /// Title and ID, plus the folder name when sessions from every folder are listed.
     fn fields<'a>(&self, session: &'a SessionListItem) -> Vec<&'a str> {
         let folder = self
             .all_folders
@@ -141,22 +135,17 @@ impl SessionsOverlay {
         .collect()
     }
 
-    /// Switches between this folder and every folder. The folder name becomes a filter
-    /// field, so the visible rows follow at once; the caller reloads the list.
+    /// The folder name is a filter field, so rows follow at once; the caller reloads.
     pub fn toggle_all_folders(&mut self) {
         self.all_folders = !self.all_folders;
         self.rebuild_filter_cache();
     }
 
-    /// Marks a conversation search as running for the current filter; earlier
-    /// conversation matches stay listed until it finishes.
     pub fn begin_content_search(&mut self) {
         self.searching = true;
         self.rebuild_filter_cache();
     }
 
-    /// Applies conversation matches when they still belong to the current filter,
-    /// keeping the highlighted session when it stays visible.
     pub fn finish_content_search(&mut self, query: &str, matches: HashMap<String, String>) {
         if query != self.search_query() {
             return;
@@ -176,7 +165,6 @@ impl SessionsOverlay {
         }
     }
 
-    /// The conversation excerpt that matched the current filter.
     pub fn excerpt(&self, session_id: &str) -> Option<&str> {
         (self.content_query == self.filter_key)
             .then(|| self.content_matches.get(session_id))
@@ -303,7 +291,6 @@ impl SessionsOverlay {
     }
 }
 
-/// The filter's folded terms, which identify the search they belong to.
 fn filter_key(filter: &str) -> String {
     search_terms(filter).join(" ")
 }

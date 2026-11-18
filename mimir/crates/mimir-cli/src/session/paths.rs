@@ -317,9 +317,7 @@ impl SessionConfig {
         self.dir.join(format!("{}.jsonl", self.id))
     }
 
-    /// Returns the JSONL diagnostics path for this session when tracing is enabled.
-    /// By default traces go in a `traces` folder, because every `.jsonl` file beside
-    /// the journals is listed as a session.
+    /// Defaults to `traces/`: every `.jsonl` file beside the journals is listed as a session.
     pub fn trace_path(&self) -> PathBuf {
         self.trace
             .dir

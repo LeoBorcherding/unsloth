@@ -10,22 +10,13 @@ use crate::headless::ResumeRequest;
 
 const PAGE_SIZE: usize = 500;
 
-/// What the TUI opens at startup instead of a fresh session.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum StartupSession {
-    /// Reopen this saved session in its own folder.
     Open(SessionListItem),
-    /// Show the session picker, searching for the text when there is one.
     Pick(Option<String>),
 }
 
-/// Resolves a resume request against saved sessions. `--continue` only considers
-/// `cwd`; `--resume` matches an exact session ID, its UUID part, or a unique title
-/// in any folder, and otherwise searches for the text in the picker.
-///
-/// # Errors
-/// Returns a message for the user when there is nothing to continue or the saved
-/// sessions cannot be read.
+/// `--resume` matches an ID, its UUID part or a unique title in any folder, else searches.
 pub(crate) async fn resolve(
     request: ResumeRequest,
     discovery: &SessionDiscovery,
@@ -59,11 +50,7 @@ pub(crate) async fn resolve(
     }
 }
 
-/// Every saved session with history in any folder, newest first, with the diagnostics
-/// for files that could not be read.
-///
-/// # Errors
-/// Returns a message for the user when the sessions root cannot be scanned.
+/// Sessions with history in every folder, newest first.
 pub(crate) async fn list_all_sessions(
     discovery: &SessionDiscovery,
     cancellation: &CancellationToken,

@@ -61,12 +61,11 @@ pub(crate) enum Command {
     },
 }
 
-/// A saved session the TUI should open instead of a fresh one.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum ResumeRequest {
     /// `--continue`: the newest session saved in the working folder.
     Latest,
-    /// `--resume [ID|SEARCH]`: a session ID, or the picker searching for the text.
+    /// `--resume [ID|SEARCH]`
     Pick(Option<String>),
 }
 

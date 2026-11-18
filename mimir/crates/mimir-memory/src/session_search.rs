@@ -16,27 +16,22 @@ use tokio_util::sync::CancellationToken;
 
 use crate::session_tree::SessionEntry;
 
-/// The journal keeps generic tool results to about 20k characters, head and tail; this
-/// covers that whole excerpt and still bounds large exact file reads.
+/// Covers the journal's ~20k-character head/tail tool excerpt; bounds large exact reads.
 const TOOL_RESULT_LIMIT: usize = 64 * 1024;
 /// Tool arguments longer than this are file contents or patches, not search targets.
 const TOOL_ARGUMENT_LIMIT: usize = 2 * 1024;
 const EXCERPT_BEFORE: usize = 40;
 const EXCERPT_AFTER: usize = 80;
-/// Occurrences of the first term tried when looking for the other terms nearby.
 const FOCUS_CANDIDATES: usize = 256;
 /// Indexing is CPU-bound JSON parsing; more threads than this compete with the TUI.
 const MAX_INDEX_THREADS: usize = 8;
 
-/// Splits a query into whitespace-separated terms folded by [`fold`].
 #[must_use]
 pub fn search_terms(query: &str) -> Vec<String> {
     query.split_whitespace().map(fold).collect()
 }
 
-/// Lowercases `text` for matching. A character whose lowercase form is not a single
-/// character of the same UTF-8 length is kept, so folded text has the original's byte
-/// offsets and query and text always fold the same way.
+/// Lowercases only to a single char of the same UTF-8 length, so byte offsets survive.
 #[must_use]
 pub fn fold(text: &str) -> String {
     let mut folded = String::with_capacity(text.len());
@@ -56,7 +51,6 @@ pub fn fold(text: &str) -> String {
     folded
 }
 
-/// Whether every term occurs in at least one of `fields`.
 #[must_use]
 pub fn fields_match(fields: &[&str], terms: &[String]) -> bool {
     let fields = fields.iter().map(|field| fold(field)).collect::<Vec<_>>();
@@ -65,27 +59,20 @@ pub fn fields_match(fields: &[&str], terms: &[String]) -> bool {
         .all(|term| fields.iter().any(|field| field.contains(term.as_str())))
 }
 
-/// A listed session and the fields the picker already matches without its journal.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SessionSearchCandidate {
     pub id: String,
     pub path: PathBuf,
-    /// Such as the title, ID and folder.
     pub fields: Vec<String>,
 }
 
-/// A session whose fields and conversation together contain every query term, where
-/// the conversation supplies at least one of them.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SessionSearchMatch {
     pub id: String,
-    /// The conversation around the terms the fields lack, on one line.
     pub excerpt: String,
 }
 
-/// Searches what was said in saved sessions: user prompts, assistant replies, tool
-/// arguments and tool results. Each journal's text is cached until the file's length or
-/// modification time changes; dropping the search frees the cache.
+/// Journal text is cached until the file's length or modification time changes.
 #[derive(Debug, Default)]
 pub struct SessionSearch {
     cache: Mutex<HashMap<PathBuf, Indexed>>,
@@ -98,7 +85,6 @@ struct Indexed {
     text: Arc<SearchableText>,
 }
 
-/// The conversation text and its [`fold`]ed copy, with the same byte offsets.
 #[derive(Debug, Default)]
 struct SearchableText {
     original: String,
@@ -106,9 +92,7 @@ struct SearchableText {
 }
 
 impl SessionSearch {
-    /// Returns, in candidate order, the sessions matching `terms` (see
-    /// [`SessionSearchMatch`]). Candidates whose fields already match are left to the
-    /// caller; unreadable journals are skipped.
+    /// Candidates whose fields already match are left to the caller.
     ///
     /// # Errors
     /// Returns [`MimirError::Cancelled`] when `cancellation` fires.
@@ -155,7 +139,6 @@ impl SessionSearch {
         .map_err(|error| MimirError::Config(format!("Session search task failed: {error}")))?
     }
 
-    /// Reads the journals on a few threads, keeping their order.
     fn texts(
         &self,
         paths: &[&Path],
@@ -243,7 +226,6 @@ impl SearchableText {
         Ok(Self { original, folded })
     }
 
-    /// One line around where the terms occur together, when every term occurs.
     fn excerpt(&self, terms: &[String]) -> Option<String> {
         if terms.is_empty() || !terms.iter().all(|term| self.folded.contains(term.as_str())) {
             return None;
@@ -260,8 +242,7 @@ impl SearchableText {
         Some(format!("{lead}{body}{tail}"))
     }
 
-    /// The query as a phrase, else the first occurrence of the first term with the
-    /// others in its excerpt, else the first occurrence of the first term.
+    /// The phrase, else the first term with the others nearby, else the first term.
     fn focus(&self, terms: &[String]) -> (usize, usize) {
         let phrase = terms.join(" ");
         if terms.len() > 1
@@ -315,8 +296,7 @@ fn push_content(text: &mut String, content: &MessageContent) {
                     ContentBlock::Text { text: value, .. }
                     | ContentBlock::DisplayText { text: value } => push(text, value),
                     ContentBlock::ToolCall { arguments, .. } => push_arguments(text, arguments),
-                    // Model context repeats the display text with runtime wrapping;
-                    // reasoning is not what the user saw.
+                    // Model context repeats the display text; reasoning is not what the user saw.
                     ContentBlock::ModelContext { .. }
                     | ContentBlock::Image { .. }
                     | ContentBlock::Thinking { .. }

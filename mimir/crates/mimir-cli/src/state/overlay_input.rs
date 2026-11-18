@@ -36,7 +36,6 @@ pub(crate) enum OverlayEffect {
     SelectModel(ModelChoice),
     ToggleModelVisibility(ModelChoice),
     ReloadSessions,
-    /// The sessions filter changed, so its conversation search must follow.
     SearchSessions,
 
     ContinueInlineCommand {
