@@ -11,7 +11,9 @@ use std::{
     time::SystemTime,
 };
 
-use mimir_types::{ContentBlock, Message, MessageContent, MimirError, Result, ToolResultContent};
+use mimir_types::{
+    ContentBlock, Message, MessageContent, MimirError, Result, ToolResultContent, ToolResultMessage,
+};
 use tokio_util::sync::CancellationToken;
 
 use crate::session_tree::SessionEntry;
@@ -215,11 +217,19 @@ impl SearchableText {
         let journal = std::fs::read_to_string(path)?;
         let mut original = String::new();
         for line in journal.lines() {
-            // The header and records other than messages carry no conversation text.
-            if let Ok(entry) = serde_json::from_str::<SessionEntry>(line)
-                && let Some(message) = entry.message()
-            {
+            // The header and other records carry no conversation text.
+            let Ok(entry) = serde_json::from_str::<SessionEntry>(line) else {
+                continue;
+            };
+            if let Some(message) = entry.message() {
                 push_message(&mut original, message);
+            }
+            // Plugin-invoked and nested tools are recorded only as tool entries.
+            if let Some(start) = entry.tool_started() {
+                push_arguments(&mut original, &start.input);
+            }
+            if let Some(result) = entry.tool_finished() {
+                push_tool_result(&mut original, result);
             }
         }
         let folded = fold(&original);
@@ -272,18 +282,22 @@ fn push_message(text: &mut String, message: &Message) {
     match message {
         Message::User(user) => push_content(text, &user.content),
         Message::Assistant(assistant) => push_content(text, &assistant.content),
-        Message::ToolResult(result) => match &result.content {
-            ToolResultContent::Text(output) => push_capped(text, output, TOOL_RESULT_LIMIT),
-            ToolResultContent::Blocks(blocks) => {
-                for block in blocks {
-                    if let ContentBlock::Text { text: output, .. } = block {
-                        push_capped(text, output, TOOL_RESULT_LIMIT);
-                    }
-                }
-            }
-        },
+        Message::ToolResult(result) => push_tool_result(text, result),
         // Runtime context is generated, not part of the conversation.
         Message::System(_) => {}
+    }
+}
+
+fn push_tool_result(text: &mut String, result: &ToolResultMessage) {
+    match &result.content {
+        ToolResultContent::Text(output) => push_capped(text, output, TOOL_RESULT_LIMIT),
+        ToolResultContent::Blocks(blocks) => {
+            for block in blocks {
+                if let ContentBlock::Text { text: output, .. } = block {
+                    push_capped(text, output, TOOL_RESULT_LIMIT);
+                }
+            }
+        }
     }
 }
 
@@ -481,6 +495,57 @@ mod tests {
             "reasoning is skipped"
         );
         assert_eq!(found(&search, &candidates, "cli").await[0].0, "other");
+    }
+
+    #[tokio::test]
+    async fn plugin_tool_records_are_searched() {
+        let dir = tempfile::tempdir().unwrap();
+        let entry = |entry: SessionEntry| serde_json::to_string(&entry).unwrap();
+        let start = mimir_types::ToolInvocationStart {
+            tool_call_id: "call".to_string(),
+            tool_name: "plugin_lookup".to_string(),
+            input: json!({"query": "glacier-input"}),
+            invocation: mimir_types::ToolInvocation {
+                id: "invocation".to_string(),
+                start: mimir_types::ToolPresentation::new(
+                    mimir_types::ToolDisplayKind::Generic,
+                    "Lookup",
+                ),
+            },
+        };
+        let result = ToolResultMessage {
+            tool_call_id: "call".to_string(),
+            tool_name: "plugin_lookup".to_string(),
+            invocation_id: Some("invocation".to_string()),
+            presentation: None,
+            display_content: Vec::new(),
+            content: ToolResultContent::Text("found glacier-output".to_string()),
+            is_error: false,
+            details: serde_json::Value::Null,
+        };
+        let path = journal(
+            dir.path(),
+            "s.jsonl",
+            &[
+                entry(SessionEntry::new_tool_started(
+                    "a".into(),
+                    None,
+                    "2026-11-18T20:00:00.000Z".into(),
+                    start,
+                )),
+                entry(SessionEntry::new_tool_finished(
+                    "b".into(),
+                    Some("a".into()),
+                    "2026-11-18T20:00:01.000Z".into(),
+                    result,
+                )),
+            ],
+        );
+        let search = Arc::new(SessionSearch::default());
+        let candidates = [candidate("s", &path, "Untitled")];
+
+        assert_eq!(found(&search, &candidates, "glacier-input").await.len(), 1);
+        assert_eq!(found(&search, &candidates, "glacier-output").await.len(), 1);
     }
 
     #[tokio::test]
