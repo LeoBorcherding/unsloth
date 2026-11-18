@@ -249,6 +249,33 @@ fn table_alignment_is_honored() {
 }
 
 #[test]
+fn wrapped_table_rows_are_ruled_apart_and_single_line_rows_are_not() {
+    let wrapped = render_markdown(
+        "| Rank | Finding |\n| --- | --- |\n| 1 | first finding that wraps onto more lines |\n| 2 | second |",
+        30,
+    );
+    let wrapped = wrapped.iter().map(line_text).collect::<Vec<_>>();
+    let rules = wrapped.iter().filter(|line| line.starts_with('├')).count();
+    assert_eq!(
+        rules, 2,
+        "header rule plus one rule between the two rows: {wrapped:#?}"
+    );
+    let second = wrapped
+        .iter()
+        .position(|line| line.contains(" 2 "))
+        .unwrap();
+    assert!(wrapped[second - 1].starts_with('├'));
+
+    let compact = render_markdown("| A | B |\n| --- | --- |\n| 1 | x |\n| 2 | y |", 30);
+    let compact = compact.iter().map(line_text).collect::<Vec<_>>();
+    assert_eq!(
+        compact.iter().filter(|line| line.starts_with('├')).count(),
+        1
+    );
+    assert_eq!(compact.len(), 6);
+}
+
+#[test]
 fn narrow_table_wraps_cell_content_inside_border() {
     let lines = render_markdown("| Value |\n| --- |\n| alpha/beta.gamma-delta epsilon |", 18);
     let rendered = lines.iter().map(line_text).collect::<Vec<_>>();

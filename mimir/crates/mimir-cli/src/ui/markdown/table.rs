@@ -141,14 +141,31 @@ pub(super) fn render(table: &Table, width: u16) -> Vec<LinkedLine> {
         '┼',
         '┤',
     )));
-    for row in &table.rows {
-        lines.extend(render_row(
-            row,
-            column_count,
-            &content_widths,
-            &table.alignments,
-            theme::table_cell_style(),
-        ));
+    let rows = table
+        .rows
+        .iter()
+        .map(|row| {
+            render_row(
+                row,
+                column_count,
+                &content_widths,
+                &table.alignments,
+                theme::table_cell_style(),
+            )
+        })
+        .collect::<Vec<_>>();
+    // Once a row wraps, rule every row boundary so wrapped lines do not read as the next row.
+    let rule_rows = rows.iter().any(|row| row.len() > 1);
+    for (index, row) in rows.into_iter().enumerate() {
+        if rule_rows && index > 0 {
+            lines.push(LinkedLine::from(render_border(
+                &border_widths,
+                '├',
+                '┼',
+                '┤',
+            )));
+        }
+        lines.extend(row);
     }
     lines.push(LinkedLine::from(render_border(
         &border_widths,
