@@ -27,7 +27,11 @@ const SESSIONS_MAX_BODY_ROWS: u16 = 12;
 
 fn sessions_frame(sessions: &SessionsOverlay) -> FamilyFrame {
     FamilyFrame {
-        title: "Sessions".to_string(),
+        title: if sessions.all_folders {
+            "Sessions · all folders".to_string()
+        } else {
+            "Sessions".to_string()
+        },
         badge: if sessions.loading {
             "Loading".to_string()
         } else {
@@ -43,6 +47,14 @@ fn sessions_frame(sessions: &SessionsOverlay) -> FamilyFrame {
         } else {
             vec![
                 ("↵", "resume"),
+                (
+                    "Ctrl+A",
+                    if sessions.all_folders {
+                        "this folder"
+                    } else {
+                        "all folders"
+                    },
+                ),
                 ("F5", "reload"),
                 ("F3", "detail"),
                 ("Ctrl+L", "clear"),
@@ -119,7 +131,15 @@ fn render_body(sessions: &SessionsOverlay, area: Rect, buf: &mut Buffer) {
     let row_width = area.width.saturating_sub(2);
     let lines = filtered
         .iter()
-        .map(|session| session_line(session, sessions.is_current(session), now, row_width))
+        .map(|session| {
+            session_line(
+                session,
+                sessions.is_current(session),
+                sessions.all_folders,
+                now,
+                row_width,
+            )
+        })
         .collect();
     render_rows(
         lines,
@@ -134,6 +154,7 @@ fn render_body(sessions: &SessionsOverlay, area: Rect, buf: &mut Buffer) {
 fn session_line(
     session: &SessionListItem,
     current: bool,
+    show_folder: bool,
     now: chrono::DateTime<chrono::Utc>,
     width: u16,
 ) -> Line<'static> {
@@ -142,6 +163,14 @@ fn session_line(
         right.push(Span::styled(
             "current · ",
             Style::default().fg(info_color()).bg(modal_bg()),
+        ));
+    }
+    // The band below names the full folder; the row only tells projects apart.
+    if show_folder && let Some(folder) = session.cwd.as_deref().and_then(std::path::Path::file_name)
+    {
+        right.push(Span::styled(
+            format!("{} · ", folder.to_string_lossy()),
+            Style::default().fg(subtle_color()).bg(modal_bg()),
         ));
     }
     right.push(Span::styled(
@@ -469,6 +498,27 @@ mod tests {
         (area.top()..area.bottom())
             .map(|y| buffer_row(buffer, area, y))
             .collect()
+    }
+
+    #[test]
+    fn all_folders_names_each_row_folder() {
+        let mut sessions = SessionsOverlay::loading(1, "open");
+        let mut elsewhere = listed("other", "Fix provider discovery", 60);
+        elsewhere.cwd = Some(std::path::PathBuf::from("/workspace/unsloth"));
+        sessions.finish_loading(1, vec![listed("open", "Polish dialog", 8), elsewhere]);
+
+        let (buffer, area) = render(&sessions, 100, 24);
+        let text = rows(&buffer, area).join("\n");
+        assert!(!text.contains("unsloth ·"), "{text}");
+        assert!(text.contains("Ctrl+A all folders"), "{text}");
+
+        sessions.all_folders = true;
+        let (buffer, area) = render(&sessions, 100, 24);
+        let text = rows(&buffer, area).join("\n");
+        assert!(text.contains("Sessions · all folders"), "{text}");
+        assert!(text.contains("unsloth · 1 hour ago"), "{text}");
+        assert!(text.contains("current · mimir · 8 minutes ago"), "{text}");
+        assert!(text.contains("Ctrl+A this folder"), "{text}");
     }
 
     #[test]

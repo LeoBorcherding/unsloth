@@ -22,13 +22,16 @@ use super::{
 
 impl App {
     pub(super) fn open_sessions(&mut self) {
+        self.open_sessions_in(false);
+    }
+
+    fn open_sessions_in(&mut self, all_folders: bool) {
         self.cancel_sessions();
         self.cancel_stats();
         let request_id = self.next_background_request_id();
-        self.state.view.overlay = Overlay::Sessions(Box::new(SessionsOverlay::loading(
-            request_id,
-            self.session.config.id.clone(),
-        )));
+        let mut sessions = SessionsOverlay::loading(request_id, self.session.config.id.clone());
+        sessions.all_folders = all_folders;
+        self.state.view.overlay = Overlay::Sessions(Box::new(sessions));
         self.spawn_sessions_listing(request_id);
     }
 
@@ -47,14 +50,21 @@ impl App {
         self.pending_sessions_request = Some(request_id);
         let dir = self.session.config.dir.clone();
         let cwd = self.session.config.cwd.clone();
+        let all_folders =
+            matches!(&self.state.view.overlay, Overlay::Sessions(sessions) if sessions.all_folders);
+        let discovery = self.config_store.session_discovery.clone();
         let sender = self.events.sender();
         let cancellation = tokio_util::sync::CancellationToken::new();
         let task_cancellation = cancellation.clone();
         let handle = tokio::spawn(async move {
-            let result = mimir_memory::JsonlSessionStore::with_cwd(&dir, &cwd)
-                .sessions(task_cancellation)
-                .await
-                .map_err(|error| error.to_string());
+            let result = if all_folders {
+                crate::session::list_all_sessions(&discovery).await
+            } else {
+                mimir_memory::JsonlSessionStore::with_cwd(&dir, &cwd)
+                    .sessions(task_cancellation)
+                    .await
+                    .map_err(|error| error.to_string())
+            };
             let _ = sender.send(crate::app::events::Event::App(AppEvent::SessionsLoaded {
                 request_id,
                 result,
@@ -341,7 +351,9 @@ impl App {
         match startup {
             crate::session::StartupSession::Open(session) => self.resume_session(session),
             crate::session::StartupSession::Pick(query) => {
-                self.open_sessions();
+                // `--resume TEXT` looked for an ID or title in every folder, so the
+                // search it falls back to covers every folder too.
+                self.open_sessions_in(query.is_some());
                 if let (Some(query), Overlay::Sessions(sessions)) =
                     (query, &mut self.state.view.overlay)
                 {
@@ -368,6 +380,19 @@ impl App {
         }
         self.cancel_pending_tree_fork_for_transition();
         self.cancel_pending_compression();
+        // Trust, instructions and tools belong to the folder a session was saved in, so it
+        // resumes there; `--resume` changes into that folder.
+        if let Some(saved) = session.cwd.as_deref()
+            && saved != self.session.config.cwd
+        {
+            self.exit_notice = Some(format!(
+                "This session was saved in {}.\nResume it with:\n  mimir --resume {}",
+                saved.display(),
+                session.id
+            ));
+            self.state.quit();
+            return;
+        }
         let mut config = self.session.config.clone();
         config.id = session.id;
         self.open_session_in_background(config, true, None, session.title);

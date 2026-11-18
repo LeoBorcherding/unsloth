@@ -748,6 +748,10 @@ fn handle_sessions_key(
                 }
                 OverlayEffect::None
             }
+            (Some('a'), _) => {
+                sessions.all_folders = !sessions.all_folders;
+                OverlayEffect::ReloadSessions
+            }
             (_, Some(5)) => OverlayEffect::ReloadSessions,
             (_, Some(_)) => OverlayEffect::None,
             _ => {
@@ -1262,6 +1266,29 @@ mod tests {
         let effect = overlay.handle_input(OverlayInputAction::Activate, TEST_PAGE_ROWS);
 
         assert_eq!(effect, OverlayEffect::ResumeSession(session));
+    }
+
+    #[test]
+    fn ctrl_a_switches_sessions_between_this_folder_and_all_folders() {
+        let mut overlay = Overlay::Sessions(Box::new(SessionsOverlay::new(Vec::new())));
+        let ctrl_a = || OverlayInputAction::EditText(TextEdit::ctrl_char('a'));
+        let all_folders = |overlay: &Overlay| {
+            let Overlay::Sessions(sessions) = overlay else {
+                panic!("sessions overlay should stay open");
+            };
+            sessions.all_folders
+        };
+
+        assert_eq!(
+            overlay.handle_input(ctrl_a(), TEST_PAGE_ROWS),
+            OverlayEffect::ReloadSessions
+        );
+        assert!(all_folders(&overlay));
+        assert_eq!(
+            overlay.handle_input(ctrl_a(), TEST_PAGE_ROWS),
+            OverlayEffect::ReloadSessions
+        );
+        assert!(!all_folders(&overlay));
     }
 
     #[test]

@@ -11,6 +11,6 @@ pub(crate) use paths::subagent_tool_output_artifact_dir;
 #[cfg(test)]
 pub(crate) use paths::tool_output_artifact_dir;
 pub use paths::{SessionConfig, ThinkingEffort};
-pub(crate) use resume::{StartupSession, resolve as resolve_startup_session};
+pub(crate) use resume::{StartupSession, list_all_sessions, resolve as resolve_startup_session};
 pub(crate) use runtime::ActiveStreamKind;
 pub use runtime::MimirSession;

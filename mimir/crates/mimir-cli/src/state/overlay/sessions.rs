@@ -16,6 +16,8 @@ pub struct SessionsOverlay {
     pub notice: Option<String>,
     /// Scroll offset of the F3 details view when it is open.
     pub details: Option<u16>,
+    /// Lists sessions saved in every folder instead of only the current one.
+    pub all_folders: bool,
     reselect: Option<String>,
     top: ListTop<String>,
     filtered_sessions: Vec<usize>,
@@ -34,6 +36,7 @@ impl SessionsOverlay {
             current_session_id: String::new(),
             notice: None,
             details: None,
+            all_folders: false,
             reselect: None,
             top: ListTop::default(),
             filtered_sessions: Vec::new(),

@@ -283,7 +283,12 @@ async fn run_tui(
 
     match (result, restore_result) {
         (Err(error), _) => Err(error),
-        (Ok(()), Err(error)) => Err(error.into()),
-        (Ok(()), Ok(())) => Ok(()),
+        (Ok(_), Err(error)) => Err(error.into()),
+        (Ok(notice), Ok(())) => {
+            if let Some(notice) = notice {
+                println!("{notice}");
+            }
+            Ok(())
+        }
     }
 }

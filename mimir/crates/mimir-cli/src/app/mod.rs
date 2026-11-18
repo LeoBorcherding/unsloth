@@ -235,6 +235,8 @@ pub(crate) struct App {
     stream_cancellation_tasks: HashMap<u64, stream_cancellation::StreamCancellationTask>,
     pub events: EventHandler,
     next_background_request_id: u64,
+    /// Printed after the TUI closes, such as how to resume a session from another folder.
+    exit_notice: Option<String>,
     pending_sessions_request: Option<u64>,
     sessions_tasks: HashMap<
         u64,
@@ -414,6 +416,7 @@ impl App {
             stream_cancellation_tasks: HashMap::new(),
             events,
             next_background_request_id: 0,
+            exit_notice: None,
             pending_sessions_request: None,
             sessions_tasks: HashMap::new(),
             pending_stats_request: None,
@@ -585,7 +588,12 @@ impl App {
                 != Some(crate::session::ActiveStreamKind::TreeNavigation)
     }
 
-    pub(crate) async fn run(mut self, terminal: &mut TerminalHost) -> color_eyre::Result<()> {
+    /// Runs the TUI until it quits, returning a notice to print once the terminal is
+    /// restored.
+    pub(crate) async fn run(
+        mut self,
+        terminal: &mut TerminalHost,
+    ) -> color_eyre::Result<Option<String>> {
         self.controller().mcp.start_connecting();
         let result = tokio::select! {
             biased;
@@ -618,7 +626,7 @@ impl App {
         let shutdown = shutdown.and(transitions.map_err(color_eyre::eyre::Error::msg));
         match (result, restore, shutdown) {
             (Err(error), _, _) | (Ok(()), Err(error), _) => Err(error),
-            (Ok(()), Ok(()), result) => result,
+            (Ok(()), Ok(()), result) => result.map(|()| self.exit_notice.take()),
         }
     }
 

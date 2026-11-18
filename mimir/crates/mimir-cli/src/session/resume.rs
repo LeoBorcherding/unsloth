@@ -2,7 +2,7 @@
 
 use std::path::Path;
 
-use mimir_memory::{JsonlSessionStore, SessionDiscovery, SessionListRequest};
+use mimir_memory::{JsonlSessionStore, SessionDiscovery, SessionListRequest, SessionListing};
 use tokio_util::sync::CancellationToken;
 
 use super::SessionListItem;
@@ -49,7 +49,7 @@ pub(crate) async fn resolve(
         }
         ResumeRequest::Pick(None) => Ok(StartupSession::Pick(None)),
         ResumeRequest::Pick(Some(value)) => {
-            let sessions = all_sessions(discovery).await?;
+            let sessions = list_all_sessions(discovery).await?.sessions;
             Ok(match_session(&sessions, &value)
                 .cloned()
                 .map_or(StartupSession::Pick(Some(value)), StartupSession::Open))
@@ -57,11 +57,18 @@ pub(crate) async fn resolve(
     }
 }
 
-/// Every saved session with history, newest first.
-async fn all_sessions(discovery: &SessionDiscovery) -> Result<Vec<SessionListItem>, String> {
-    let mut sessions = Vec::new();
+/// Every saved session with history in any folder, newest first, with the diagnostics
+/// for files that could not be read.
+///
+/// # Errors
+/// Returns a message for the user when the sessions root cannot be scanned.
+pub(crate) async fn list_all_sessions(
+    discovery: &SessionDiscovery,
+) -> Result<SessionListing, String> {
+    let mut listing = SessionListing::default();
     let mut cursor = None;
     loop {
+        let first = cursor.is_none();
         let page = discovery
             .list(SessionListRequest {
                 cwd: None,
@@ -70,14 +77,17 @@ async fn all_sessions(discovery: &SessionDiscovery) -> Result<Vec<SessionListIte
             })
             .await
             .map_err(|error| format!("Could not read saved sessions: {error}"))?;
-        sessions.extend(
+        if first {
+            listing.diagnostics = page.diagnostics;
+        }
+        listing.sessions.extend(
             page.sessions
                 .into_iter()
                 .filter(|session| session.message_count > 0),
         );
         match page.next_cursor {
             Some(next) => cursor = Some(next),
-            None => return Ok(sessions),
+            None => return Ok(listing),
         }
     }
 }
