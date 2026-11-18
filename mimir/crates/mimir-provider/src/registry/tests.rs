@@ -400,3 +400,40 @@ fn registry_model_lookup_preserves_model_ids_with_slashes() {
             .is_some()
     );
 }
+
+#[test]
+fn configured_providers_follow_builtins_in_name_order() {
+    let named = |id: &str, name: &str| ProviderSpec {
+        name: name.to_string(),
+        ..catalog_provider(id, "model")
+    };
+    let builtin = ProviderRegistry::builtin()
+        .providers()
+        .iter()
+        .map(|provider| provider.id.clone())
+        .collect::<Vec<_>>();
+
+    for supplied in [
+        vec![
+            named("zeta", "Zeta"),
+            named("openai", "OpenAI (API)"),
+            named("alpha", "alpha"),
+            named("beta", "Beta"),
+        ],
+        vec![
+            named("beta", "Beta"),
+            named("alpha", "alpha"),
+            named("zeta", "Zeta"),
+            named("openai", "OpenAI (API)"),
+        ],
+    ] {
+        let registry = ProviderRegistry::with_configured(supplied);
+        let ids = registry
+            .providers()
+            .iter()
+            .map(|provider| provider.id.as_str())
+            .collect::<Vec<_>>();
+        assert_eq!(ids[..builtin.len()], builtin, "built-ins keep their order");
+        assert_eq!(ids[builtin.len()..], ["alpha", "beta", "zeta"]);
+    }
+}

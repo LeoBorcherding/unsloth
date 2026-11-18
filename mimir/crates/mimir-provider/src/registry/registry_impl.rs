@@ -23,12 +23,17 @@ impl ProviderRegistry {
         }
     }
 
-    /// Creates a registry containing built-ins plus configured providers.
+    /// Creates a registry containing built-ins plus configured providers. Configured
+    /// built-ins keep their place; other providers follow in name order, whatever order
+    /// they are supplied in.
     #[must_use]
     pub fn with_configured<I>(configured: I) -> Self
     where
         I: IntoIterator<Item = ProviderSpec>,
     {
+        let mut configured = configured.into_iter().collect::<Vec<_>>();
+        configured
+            .sort_by_cached_key(|provider| (provider.name.to_lowercase(), provider.id.clone()));
         let mut registry = Self::builtin();
         for provider in configured {
             registry.insert(provider);
