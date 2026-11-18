@@ -45,7 +45,7 @@ fn builtin_registry_keeps_catalog_providers_empty_and_chatgpt_usable_offline() {
     assert!(registry.provider("anthropic").unwrap().models.is_empty());
     assert!(registry.provider("google").unwrap().models.is_empty());
     let chatgpt = registry.provider("chatgpt").unwrap();
-    assert_eq!(chatgpt.default_model, "gpt-6.1-terra");
+    assert_eq!(chatgpt.default_model, "gpt-6.2-sol");
     let ids = chatgpt
         .models
         .iter()
@@ -54,6 +54,8 @@ fn builtin_registry_keeps_catalog_providers_empty_and_chatgpt_usable_offline() {
     assert_eq!(
         ids,
         [
+            "gpt-6.2-sol",
+            "gpt-6.2-astra",
             "gpt-6.1-terra",
             "gpt-6.1-sol",
             "gpt-6-astra",
@@ -77,6 +79,19 @@ fn builtin_registry_keeps_catalog_providers_empty_and_chatgpt_usable_offline() {
             .and_then(|map| map.map(ReasoningEffort::Max)),
         Some(serde_json::json!("max"))
     );
+    for (id, context_window) in [("gpt-6.2-sol", 500_000), ("gpt-6.2-astra", 272_000)] {
+        let model = chatgpt
+            .model(id)
+            .expect("GPT-6.2 should be available offline");
+        assert_eq!(model.context_window, Some(context_window));
+        assert_eq!(
+            model
+                .thinking_level_map
+                .as_ref()
+                .and_then(|map| map.map(ReasoningEffort::Max)),
+            Some(serde_json::json!("max"))
+        );
+    }
     for id in ["gpt-5.6-luna", "gpt-5.6-sol", "gpt-5.6-terra"] {
         assert_eq!(chatgpt.model(id).unwrap().context_window, Some(272_000));
     }

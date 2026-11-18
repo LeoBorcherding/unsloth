@@ -8,6 +8,8 @@ use super::spec::{
 // Newest first, in the order the ChatGPT model listing ranks them. The first entry
 // is the provider default.
 const CHATGPT_FALLBACK_MODELS: &[(&str, &str, u64)] = &[
+    ("gpt-6.2-sol", "GPT-6.2 Sol", 500_000),
+    ("gpt-6.2-astra", "GPT-6.2 Astra", 272_000),
     ("gpt-6.1-terra", "GPT-6.1 Terra", 500_000),
     ("gpt-6.1-sol", "GPT-6.1 Sol", 272_000),
     ("gpt-6-astra", "GPT-6 Astra", 272_000),
@@ -71,7 +73,8 @@ fn fallback_models(provider_id: &str) -> Vec<ModelSpec> {
             model.capabilities.thinking = true;
             let max = (id.starts_with("gpt-5.6-")
                 || id.starts_with("gpt-6-")
-                || id.starts_with("gpt-6.1-"))
+                || id.starts_with("gpt-6.1-")
+                || id.starts_with("gpt-6.2-"))
             .then(|| ThinkingLevelValue::label("max"));
             model.thinking_level_map = Some(ThinkingLevelMap::new(
                 None,
