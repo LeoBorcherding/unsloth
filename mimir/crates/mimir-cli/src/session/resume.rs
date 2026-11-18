@@ -49,7 +49,9 @@ pub(crate) async fn resolve(
         }
         ResumeRequest::Pick(None) => Ok(StartupSession::Pick(None)),
         ResumeRequest::Pick(Some(value)) => {
-            let sessions = list_all_sessions(discovery).await?.sessions;
+            let sessions = list_all_sessions(discovery, &CancellationToken::new())
+                .await?
+                .sessions;
             Ok(match_session(&sessions, &value)
                 .cloned()
                 .map_or(StartupSession::Pick(Some(value)), StartupSession::Open))
@@ -64,17 +66,21 @@ pub(crate) async fn resolve(
 /// Returns a message for the user when the sessions root cannot be scanned.
 pub(crate) async fn list_all_sessions(
     discovery: &SessionDiscovery,
+    cancellation: &CancellationToken,
 ) -> Result<SessionListing, String> {
     let mut listing = SessionListing::default();
     let mut cursor = None;
     loop {
         let first = cursor.is_none();
         let page = discovery
-            .list(SessionListRequest {
-                cwd: None,
-                cursor,
-                limit: PAGE_SIZE,
-            })
+            .list(
+                SessionListRequest {
+                    cwd: None,
+                    cursor,
+                    limit: PAGE_SIZE,
+                },
+                cancellation,
+            )
             .await
             .map_err(|error| format!("Could not read saved sessions: {error}"))?;
         if first {

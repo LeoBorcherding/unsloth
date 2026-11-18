@@ -10,6 +10,7 @@ use std::{
     time::{Duration, Instant},
 };
 use tokio::sync::Mutex;
+use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 const DEFAULT_PAGE_SIZE: usize = 50;
@@ -78,10 +79,16 @@ impl SessionDiscovery {
     /// Duplicate ids are excluded and malformed files retain deterministic diagnostics.
     /// New inventories are serialized to bound concurrent scan memory.
     ///
+    /// A first page stops reading journals once `cancellation` fires.
+    ///
     /// # Errors
     /// Returns an error for an invalid limit, mismatched, expired, or evicted cursor,
-    /// metadata exceeding the 32 MiB budget, or failure to scan the root.
-    pub async fn list(&self, request: SessionListRequest) -> Result<SessionListing> {
+    /// metadata exceeding the 32 MiB budget, failure to scan the root, or cancellation.
+    pub async fn list(
+        &self,
+        request: SessionListRequest,
+        cancellation: &CancellationToken,
+    ) -> Result<SessionListing> {
         if request.limit == 0 || request.limit > MAX_PAGE_SIZE {
             return Err(MimirError::Config(format!(
                 "Session page limit must be between 1 and {MAX_PAGE_SIZE}"
@@ -111,6 +118,7 @@ impl SessionDiscovery {
             request.cwd.as_deref(),
             None,
             self.metadata_budget,
+            cancellation,
         )
         .await?;
         isolate_duplicate_ids(&mut listing);
@@ -251,8 +259,14 @@ impl JsonlSessionStore {
         cwd: Option<&Path>,
     ) -> Result<Option<SessionInfo>> {
         crate::validate_session_id(session_id)?;
-        let mut listing =
-            scan_sessions_root(sessions_root.as_ref(), cwd, Some(session_id), usize::MAX).await?;
+        let mut listing = scan_sessions_root(
+            sessions_root.as_ref(),
+            cwd,
+            Some(session_id),
+            usize::MAX,
+            &CancellationToken::new(),
+        )
+        .await?;
         listing.diagnostics.sort_by(|left, right| {
             left.path
                 .cmp(&right.path)
@@ -285,6 +299,7 @@ async fn scan_sessions_root(
     cwd_filter: Option<&Path>,
     id_filter: Option<&str>,
     max_metadata_bytes: usize,
+    cancellation: &CancellationToken,
 ) -> Result<SessionListing> {
     let mut listing = SessionListing::default();
     let mut budget = ScanBudget(max_metadata_bytes);
@@ -319,6 +334,7 @@ async fn scan_sessions_root(
             id_filter,
             &mut listing,
             &mut budget,
+            cancellation,
         )
         .await?;
     }
@@ -332,6 +348,7 @@ async fn scan_cwd_root(
     id_filter: Option<&str>,
     listing: &mut SessionListing,
     budget: &mut ScanBudget,
+    cancellation: &CancellationToken,
 ) -> Result<()> {
     let mut names = match root.entry_names("") {
         Ok(names) => names,
@@ -360,14 +377,18 @@ async fn scan_cwd_root(
         if !is_valid_session_id(id) || id_filter.is_some_and(|selected| selected != id) {
             continue;
         }
+        if cancellation.is_cancelled() {
+            return Err(MimirError::Cancelled);
+        }
         let path = root.display_path().join(&name);
-        let result = read_discovered_session(&store, id, root_name).await;
+        let result = read_discovered_session(&store, id, root_name, cancellation).await;
         match result {
             Ok(session) if cwd_filter.is_none_or(|cwd| session.cwd.as_deref() == Some(cwd)) => {
                 budget.charge(2 * std::mem::size_of::<SessionInfo>() + session_bytes(&session))?;
                 listing.sessions.push(session);
             }
             Ok(_) => {}
+            Err(MimirError::Cancelled) => return Err(MimirError::Cancelled),
             Err(error) => budget.diagnostic(
                 listing,
                 SessionFileDiagnostic {
@@ -384,9 +405,10 @@ async fn read_discovered_session(
     store: &JsonlSessionStore,
     id: &str,
     root_name: &OsString,
+    cancellation: &CancellationToken,
 ) -> Result<SessionInfo> {
     let session = store
-        .indexed_session(id, &tokio_util::sync::CancellationToken::new())
+        .indexed_session(id, cancellation)
         .await?
         .ok_or_else(|| MimirError::Config(format!("Session '{id}' disappeared during discovery")))?
         .info;
@@ -507,10 +529,13 @@ mod tests {
         std::fs::write(root.path().join("malformed-root"), b"not a directory").unwrap();
 
         let complete = SessionDiscovery::new(root.path())
-            .list(SessionListRequest {
-                limit: 10,
-                ..SessionListRequest::default()
-            })
+            .list(
+                SessionListRequest {
+                    limit: 10,
+                    ..SessionListRequest::default()
+                },
+                &tokio_util::sync::CancellationToken::new(),
+            )
             .await
             .unwrap();
         assert_eq!(complete.sessions.len(), 3);
@@ -528,18 +553,24 @@ mod tests {
 
         let discovery = SessionDiscovery::new(root.path());
         let first = discovery
-            .list(SessionListRequest {
-                limit: 2,
-                ..SessionListRequest::default()
-            })
+            .list(
+                SessionListRequest {
+                    limit: 2,
+                    ..SessionListRequest::default()
+                },
+                &tokio_util::sync::CancellationToken::new(),
+            )
             .await
             .unwrap();
         let second = discovery
-            .list(SessionListRequest {
-                cursor: first.next_cursor.clone(),
-                limit: 2,
-                ..SessionListRequest::default()
-            })
+            .list(
+                SessionListRequest {
+                    cursor: first.next_cursor.clone(),
+                    limit: 2,
+                    ..SessionListRequest::default()
+                },
+                &tokio_util::sync::CancellationToken::new(),
+            )
             .await
             .unwrap();
         let paged = first
@@ -612,10 +643,13 @@ mod tests {
         let malformed = root.path().join("malformed-root");
         std::fs::write(&malformed, "not a directory").unwrap();
         let listing = SessionDiscovery::new(root.path())
-            .list(SessionListRequest {
-                cwd: Some(cwd_a.to_path_buf()),
-                ..Default::default()
-            })
+            .list(
+                SessionListRequest {
+                    cwd: Some(cwd_a.to_path_buf()),
+                    ..Default::default()
+                },
+                &tokio_util::sync::CancellationToken::new(),
+            )
             .await
             .unwrap();
         assert_eq!(listing.sessions.len(), 1);
@@ -637,10 +671,13 @@ mod tests {
                 .contains("ambiguous")
         );
         let absent = SessionDiscovery::new(root.path())
-            .list(SessionListRequest {
-                cwd: Some(PathBuf::from("/workspace/absent")),
-                ..Default::default()
-            })
+            .list(
+                SessionListRequest {
+                    cwd: Some(PathBuf::from("/workspace/absent")),
+                    ..Default::default()
+                },
+                &tokio_util::sync::CancellationToken::new(),
+            )
             .await
             .unwrap();
         assert!(absent.sessions.is_empty());
@@ -657,6 +694,27 @@ mod tests {
         (root, discovery)
     }
 
+    #[tokio::test]
+    async fn cancelled_listing_stops_before_reading_journals() {
+        let (root, discovery) = small_inventory().await;
+        let cancelled = CancellationToken::new();
+        cancelled.cancel();
+
+        let result = discovery.list(small_page(None), &cancelled).await;
+
+        assert!(matches!(result, Err(MimirError::Cancelled)), "{result:?}");
+        let fresh = discovery
+            .list(small_page(None), &CancellationToken::new())
+            .await
+            .unwrap();
+        assert_eq!(
+            fresh.sessions.len(),
+            1,
+            "a cancelled scan leaves no inventory behind"
+        );
+        drop(root);
+    }
+
     fn small_page(cursor: Option<String>) -> SessionListRequest {
         SessionListRequest {
             cursor,
@@ -668,11 +726,20 @@ mod tests {
     #[tokio::test]
     async fn expiry_is_absolute_and_does_not_silently_rescan() {
         let (_root, discovery) = small_inventory().await;
-        let first = discovery.list(small_page(None)).await.unwrap();
+        let first = discovery
+            .list(
+                small_page(None),
+                &tokio_util::sync::CancellationToken::new(),
+            )
+            .await
+            .unwrap();
         let cursor = first.next_cursor.unwrap();
         assert_eq!(
             discovery
-                .list(small_page(Some(cursor.clone())))
+                .list(
+                    small_page(Some(cursor.clone())),
+                    &tokio_util::sync::CancellationToken::new()
+                )
                 .await
                 .unwrap()
                 .sessions
@@ -683,7 +750,10 @@ mod tests {
             Instant::now().checked_sub(INVENTORY_LIFETIME).unwrap();
         assert!(
             discovery
-                .list(small_page(Some(cursor)))
+                .list(
+                    small_page(Some(cursor)),
+                    &tokio_util::sync::CancellationToken::new()
+                )
                 .await
                 .unwrap_err()
                 .to_string()
@@ -691,7 +761,10 @@ mod tests {
         );
         assert_eq!(
             discovery
-                .list(small_page(None))
+                .list(
+                    small_page(None),
+                    &tokio_util::sync::CancellationToken::new()
+                )
                 .await
                 .unwrap()
                 .sessions
@@ -703,14 +776,30 @@ mod tests {
     #[tokio::test]
     async fn oldest_inventory_is_evicted_by_count_and_newest_cursor_survives() {
         let (_root, discovery) = small_inventory().await;
-        let first = discovery.list(small_page(None)).await.unwrap();
+        let first = discovery
+            .list(
+                small_page(None),
+                &tokio_util::sync::CancellationToken::new(),
+            )
+            .await
+            .unwrap();
         let mut newest = None;
         for _ in 0..8 {
-            newest = discovery.list(small_page(None)).await.unwrap().next_cursor;
+            newest = discovery
+                .list(
+                    small_page(None),
+                    &tokio_util::sync::CancellationToken::new(),
+                )
+                .await
+                .unwrap()
+                .next_cursor;
         }
         assert!(
             discovery
-                .list(small_page(first.next_cursor))
+                .list(
+                    small_page(first.next_cursor),
+                    &tokio_util::sync::CancellationToken::new()
+                )
                 .await
                 .unwrap_err()
                 .to_string()
@@ -718,7 +807,10 @@ mod tests {
         );
         assert_eq!(
             discovery
-                .list(small_page(newest))
+                .list(
+                    small_page(newest),
+                    &tokio_util::sync::CancellationToken::new()
+                )
                 .await
                 .unwrap()
                 .sessions
@@ -731,14 +823,35 @@ mod tests {
     #[tokio::test]
     async fn metadata_budget_evicts_old_inventories_and_rejects_oversized_scans() {
         let (_root, mut discovery) = small_inventory().await;
-        let first = discovery.list(small_page(None)).await.unwrap();
+        let first = discovery
+            .list(
+                small_page(None),
+                &tokio_util::sync::CancellationToken::new(),
+            )
+            .await
+            .unwrap();
         let bytes = discovery.inventories.lock().await[0].bytes;
         discovery.metadata_budget = bytes * 2;
-        discovery.list(small_page(None)).await.unwrap();
-        let newest = discovery.list(small_page(None)).await.unwrap();
+        discovery
+            .list(
+                small_page(None),
+                &tokio_util::sync::CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+        let newest = discovery
+            .list(
+                small_page(None),
+                &tokio_util::sync::CancellationToken::new(),
+            )
+            .await
+            .unwrap();
         assert!(
             discovery
-                .list(small_page(first.next_cursor))
+                .list(
+                    small_page(first.next_cursor),
+                    &tokio_util::sync::CancellationToken::new()
+                )
                 .await
                 .unwrap_err()
                 .to_string()
@@ -746,7 +859,10 @@ mod tests {
         );
         assert_eq!(
             discovery
-                .list(small_page(newest.next_cursor))
+                .list(
+                    small_page(newest.next_cursor),
+                    &tokio_util::sync::CancellationToken::new()
+                )
                 .await
                 .unwrap()
                 .sessions
@@ -766,7 +882,10 @@ mod tests {
         discovery.metadata_budget = 1;
         assert!(
             discovery
-                .list(small_page(None))
+                .list(
+                    small_page(None),
+                    &tokio_util::sync::CancellationToken::new()
+                )
                 .await
                 .unwrap_err()
                 .to_string()

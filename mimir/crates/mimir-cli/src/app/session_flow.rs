@@ -59,7 +59,7 @@ impl App {
         let task_cancellation = cancellation.clone();
         let handle = tokio::spawn(async move {
             let result = if all_folders {
-                crate::session::list_all_sessions(&discovery).await
+                crate::session::list_all_sessions(&discovery, &task_cancellation).await
             } else {
                 mimir_memory::JsonlSessionStore::with_cwd(&dir, &cwd)
                     .sessions(task_cancellation)
