@@ -315,6 +315,7 @@ struct Owner {
 }
 #[derive(Default)]
 struct Runtime {
+    connections: Rc<futures::lock::Mutex<crate::connections::Registrations>>,
     prompt_admission: Rc<futures::lock::Mutex<()>>,
     public_entries: Rc<PublicEntries>,
     frames: VecDeque<(String, EventFrames)>,
@@ -690,9 +691,13 @@ impl Runtime {
                 conversation_id, ..
             } => Some(conversation_id),
             Command::Models(id) | Command::RefreshModels(id) => Some(id),
-            Command::Catalog(_) | Command::List { .. } | Command::Project(_) => None,
+            Command::Catalog(_)
+            | Command::SyncProviders(_)
+            | Command::List { .. }
+            | Command::Project(_) => None,
             _ => unreachable!("only independent native waits are retained here"),
         };
+        let connections = self.connections.clone();
         let attachment = conversation
             .map(|conversation| {
                 let session = self.session(conversation)?.clone();
@@ -723,6 +728,10 @@ impl Runtime {
                     }
                     Command::ReloadPlugins { operation_id, .. } => json!(session.unwrap().reload_plugins(context, operation_id).await.map_err(native_error)?),
                     Command::Project(operation) => crate::project_files::execute(operation).await?,
+                    Command::SyncProviders(snapshot) => {
+                        connections.lock().await.sync(context, snapshot).await?;
+                        json!({})
+                    }
                     Command::Catalog(cwd) => json!(api::catalog(context, cwd, Some(true)).await.map_err(native_error)?),
                     Command::List { cwd, cursor } => json!(api::list(context, cwd, cursor).await.map_err(native_error)?),
                     _ => unreachable!("retained command was validated before polling"),
@@ -872,6 +881,7 @@ impl Runtime {
             | Command::InspectExtensions { .. }
             | Command::ReloadPlugins { .. }
             | Command::Project(_)
+            | Command::SyncProviders(_)
             | Command::Catalog(_)
             | Command::List { .. }) => {
                 admit(MAX_PENDING_COMMANDS).and_then(|()| self.retain(context, id, command))
@@ -1531,6 +1541,7 @@ impl Runtime {
             | Command::InspectExtensions { .. }
             | Command::ReloadPlugins { .. }
             | Command::Project(_)
+            | Command::SyncProviders(_)
             | Command::Catalog(_)
             | Command::List { .. } => {
                 unreachable!("long-lived operations are retained by Runtime::start")
