@@ -9,7 +9,7 @@ fn string_arg(arg: OsString) -> Result<String> {
 }
 pub(super) const USAGE: &str = "\
 Usage:
-  mimir [--approve|--no-approve]
+  mimir [--approve|--no-approve] [-c|--continue | -r|--resume [ID|SEARCH]]
   mimir --version
   mimir run [--approve|--no-approve] [--mode build|plan] [--output text|json|jsonl] [--trace-dir <path>] [--run-timeout-seconds <positive>] [PROMPT|-]
   mimir plugin new <directory> [--sdk <path>]
@@ -23,12 +23,15 @@ Usage:
   mimir plugin-state purge --scope project|global <plugin-id>
 
 `--approve` and `--no-approve` override project trust only.
+`--continue` reopens the newest session saved in this folder. `--resume` reopens a
+session by ID from any folder, or opens the session picker searching for SEARCH.
 ";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Command {
     Tui {
         project_trust_override: Option<bool>,
+        resume: Option<ResumeRequest>,
     },
     Help,
 
@@ -56,6 +59,14 @@ pub(crate) enum Command {
         directory: PathBuf,
         locked: bool,
     },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum ResumeRequest {
+    /// `--continue`: the newest session saved in the working folder.
+    Latest,
+    /// `--resume [ID|SEARCH]`
+    Pick(Option<String>),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -87,6 +98,32 @@ pub(super) enum OutputFormat {
     Jsonl,
 }
 
+fn parse_tui_args(args: impl IntoIterator<Item = String>) -> Result<Command> {
+    let mut args = args.into_iter().peekable();
+    let mut project_trust_override = None;
+    let mut resume = None;
+    while let Some(arg) = args.next() {
+        match arg.as_str() {
+            "--approve" | "--no-approve" if project_trust_override.is_none() => {
+                project_trust_override = Some(arg == "--approve");
+            }
+            "-c" | "--continue" if resume.is_none() => resume = Some(ResumeRequest::Latest),
+            "-r" | "--resume" if resume.is_none() => {
+                let value = args.next_if(|value| !value.starts_with('-'));
+                resume = Some(ResumeRequest::Pick(value));
+            }
+            "--approve" | "--no-approve" | "-c" | "--continue" | "-r" | "--resume" => {
+                return Err(eyre!("{arg} conflicts with an earlier option\n\n{USAGE}"));
+            }
+            _ => return Err(eyre!("unexpected argument: {arg}\n\n{USAGE}")),
+        }
+    }
+    Ok(Command::Tui {
+        project_trust_override,
+        resume,
+    })
+}
+
 pub(super) fn parse_args<I, S>(args: I) -> Result<Command>
 where
     I: IntoIterator<Item = S>,
@@ -101,6 +138,7 @@ where
     let Some(command) = args.next() else {
         return Ok(Command::Tui {
             project_trust_override: None,
+            resume: None,
         });
     };
 
@@ -108,15 +146,8 @@ where
         "-h" | "--help" => Ok(Command::Help),
 
         "-V" | "--version" => reject_extra_args(args, &command, Command::Version),
-        "--approve" | "--no-approve" => {
-            if let Some(extra) = args.next() {
-                return Err(eyre!(
-                    "unexpected argument after {command}: {extra}\n\n{USAGE}"
-                ));
-            }
-            Ok(Command::Tui {
-                project_trust_override: Some(command == "--approve"),
-            })
+        "--approve" | "--no-approve" | "-c" | "--continue" | "-r" | "--resume" => {
+            parse_tui_args(std::iter::once(command).chain(args))
         }
         "run" => {
             let args = args.collect::<Vec<_>>();

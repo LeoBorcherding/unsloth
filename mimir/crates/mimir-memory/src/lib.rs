@@ -12,6 +12,7 @@ pub mod instructions;
 mod jsonl;
 mod lease;
 mod paths;
+mod session_search;
 mod session_tree;
 mod usage_journal;
 
@@ -34,6 +35,9 @@ pub use lease::SessionLease;
 pub use paths::{
     AGENT_DIR_ENV, agent_dir, is_valid_session_id, new_session_id, sanitize_session_cwd,
     session_cwd, session_dir_for_cwd, sessions_root, validate_session_id,
+};
+pub use session_search::{
+    SessionSearch, SessionSearchCandidate, SessionSearchMatch, fields_match, fold, search_terms,
 };
 #[doc(inline)]
 pub use session_tree::{

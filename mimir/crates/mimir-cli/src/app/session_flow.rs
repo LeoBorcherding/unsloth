@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use mimir_agent::{TreeNavigationRequest, TreeNavigationTarget};
@@ -22,13 +23,16 @@ use super::{
 
 impl App {
     pub(super) fn open_sessions(&mut self) {
+        self.open_sessions_in(false);
+    }
+
+    fn open_sessions_in(&mut self, all_folders: bool) {
         self.cancel_sessions();
         self.cancel_stats();
         let request_id = self.next_background_request_id();
-        self.state.view.overlay = Overlay::Sessions(Box::new(SessionsOverlay::loading(
-            request_id,
-            self.session.config.id.clone(),
-        )));
+        let mut sessions = SessionsOverlay::loading(request_id, self.session.config.id.clone());
+        sessions.all_folders = all_folders;
+        self.state.view.overlay = Overlay::Sessions(Box::new(sessions));
         self.spawn_sessions_listing(request_id);
     }
 
@@ -47,14 +51,21 @@ impl App {
         self.pending_sessions_request = Some(request_id);
         let dir = self.session.config.dir.clone();
         let cwd = self.session.config.cwd.clone();
+        let all_folders =
+            matches!(&self.state.view.overlay, Overlay::Sessions(sessions) if sessions.all_folders);
+        let discovery = self.config_store.session_discovery.clone();
         let sender = self.events.sender();
         let cancellation = tokio_util::sync::CancellationToken::new();
         let task_cancellation = cancellation.clone();
         let handle = tokio::spawn(async move {
-            let result = mimir_memory::JsonlSessionStore::with_cwd(&dir, &cwd)
-                .sessions(task_cancellation)
-                .await
-                .map_err(|error| error.to_string());
+            let result = if all_folders {
+                crate::session::list_all_sessions(&discovery, &task_cancellation).await
+            } else {
+                mimir_memory::JsonlSessionStore::with_cwd(&dir, &cwd)
+                    .sessions(task_cancellation)
+                    .await
+                    .map_err(|error| error.to_string())
+            };
             let _ = sender.send(crate::app::events::Event::App(AppEvent::SessionsLoaded {
                 request_id,
                 result,
@@ -65,11 +76,96 @@ impl App {
     }
 
     pub(super) fn cancel_sessions(&mut self) {
-        if let Some(request_id) = self.pending_sessions_request.take()
+        for request_id in [
+            self.pending_sessions_request.take(),
+            self.pending_sessions_search.take(),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            if let Some((cancellation, _)) = self.sessions_tasks.get(&request_id) {
+                cancellation.cancel();
+            }
+        }
+    }
+
+    /// Debounced; a newer filter cancels the older search.
+    pub(super) fn search_sessions(&mut self) {
+        const TYPING_PAUSE: std::time::Duration = std::time::Duration::from_millis(150);
+        if let Some(request_id) = self.pending_sessions_search.take()
             && let Some((cancellation, _)) = self.sessions_tasks.get(&request_id)
         {
             cancellation.cancel();
         }
+        let Overlay::Sessions(sessions) = &mut self.state.view.overlay else {
+            return;
+        };
+        let query = sessions.search_query();
+        if query.is_empty() || sessions.loading {
+            sessions.searching = false;
+            sessions.finish_content_search(&query, HashMap::new());
+            return;
+        }
+        let candidates = sessions.search_candidates();
+        let terms = mimir_memory::search_terms(&query);
+        let search = sessions.search.clone();
+        sessions.begin_content_search();
+        let request_id = self.next_background_request_id();
+        self.pending_sessions_search = Some(request_id);
+        let sender = self.events.sender();
+        let cancellation = tokio_util::sync::CancellationToken::new();
+        let task_cancellation = cancellation.clone();
+        let handle = tokio::spawn(async move {
+            tokio::select! {
+                () = task_cancellation.cancelled() => return,
+                () = tokio::time::sleep(TYPING_PAUSE) => {}
+            }
+            let result = search
+                .search(candidates, terms, &task_cancellation)
+                .await
+                .map_err(|error| error.to_string());
+            if !task_cancellation.is_cancelled() {
+                let _ = sender.send(crate::app::events::Event::App(AppEvent::SessionsSearched {
+                    request_id,
+                    query,
+                    result,
+                }));
+            }
+        });
+        self.sessions_tasks
+            .insert(request_id, (cancellation, handle));
+    }
+
+    pub(super) async fn handle_sessions_searched(
+        &mut self,
+        request_id: u64,
+        query: &str,
+        result: Result<Vec<mimir_memory::SessionSearchMatch>, String>,
+    ) {
+        if let Some((_, handle)) = self.sessions_tasks.remove(&request_id) {
+            let _ = handle.await;
+        }
+        if self.pending_sessions_search != Some(request_id) {
+            return;
+        }
+        self.pending_sessions_search = None;
+        let Overlay::Sessions(sessions) = &mut self.state.view.overlay else {
+            return;
+        };
+        match result {
+            Ok(matches) => sessions.finish_content_search(
+                query,
+                matches
+                    .into_iter()
+                    .map(|found| (found.id, found.excerpt))
+                    .collect(),
+            ),
+            Err(error) => {
+                sessions.searching = false;
+                sessions.notice = Some(format!("Conversation search failed: {error}"));
+            }
+        }
+        self.state.request_redraw();
     }
 
     pub(super) async fn drain_sessions_tasks(&mut self) {
@@ -120,6 +216,7 @@ impl App {
                 ));
             }
             self.state.request_redraw();
+            self.search_sessions();
         }
     }
 
@@ -335,6 +432,21 @@ impl App {
         self.session.config.apply_settings(settings);
     }
 
+    pub(crate) fn open_startup_session(&mut self, startup: crate::session::StartupSession) {
+        match startup {
+            crate::session::StartupSession::Open(session) => self.resume_session(session),
+            crate::session::StartupSession::Pick(query) => {
+                // The ID and title lookup already covered every folder.
+                self.open_sessions_in(query.is_some());
+                if let (Some(query), Overlay::Sessions(sessions)) =
+                    (query, &mut self.state.view.overlay)
+                {
+                    sessions.filter.replace_text(&query);
+                }
+            }
+        }
+    }
+
     pub(super) fn resume_session(&mut self, session: SessionListItem) {
         let notice = if session.id == self.session.config.id {
             self.revoke_session_navigation();
@@ -352,6 +464,18 @@ impl App {
         }
         self.cancel_pending_tree_fork_for_transition();
         self.cancel_pending_compression();
+        // A session's trust, instructions and tools belong to its folder.
+        if let Some(saved) = session.cwd.as_deref()
+            && saved != self.session.config.cwd
+        {
+            self.exit_notice = Some(format!(
+                "This session was saved in {}.\nResume it with:\n  mimir --resume {}",
+                saved.display(),
+                session.id
+            ));
+            self.state.quit();
+            return;
+        }
         let mut config = self.session.config.clone();
         config.id = session.id;
         self.open_session_in_background(config, true, None, session.title);

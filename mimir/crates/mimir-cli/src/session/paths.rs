@@ -317,12 +317,12 @@ impl SessionConfig {
         self.dir.join(format!("{}.jsonl", self.id))
     }
 
-    /// Returns the JSONL diagnostics path for this session when tracing is enabled.
+    /// Defaults to `traces/`: every `.jsonl` file beside the journals is listed as a session.
     pub fn trace_path(&self) -> PathBuf {
         self.trace
             .dir
-            .as_deref()
-            .unwrap_or(&self.dir)
+            .clone()
+            .unwrap_or_else(|| self.dir.join("traces"))
             .join(format!("{}.trace.jsonl", self.id))
     }
 
@@ -368,7 +368,7 @@ mod tests {
             "sessions/--home-alice-code-project--/session-a.jsonl"
         )));
         assert!(config.trace_path().ends_with(Path::new(
-            "sessions/--home-alice-code-project--/session-a.trace.jsonl"
+            "sessions/--home-alice-code-project--/traces/session-a.trace.jsonl"
         )));
     }
     #[test]
@@ -384,6 +384,23 @@ mod tests {
             std::fs::read_to_string(shared.join("keep")).unwrap(),
             "keep"
         );
+    }
+
+    #[tokio::test]
+    async fn default_trace_is_not_listed_as_a_session() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut config = SessionConfig::with_id(Path::new("/workspace/app"), "session-a");
+        config.dir = temp.path().to_path_buf();
+        let trace = config.trace_path();
+        fs::create_dir_all(trace.parent().unwrap()).unwrap();
+        fs::write(&trace, "{\"event\":\"trace_start\"}\n").unwrap();
+
+        let listing = mimir_memory::JsonlSessionStore::with_cwd(&config.dir, &config.cwd)
+            .sessions(tokio_util::sync::CancellationToken::new())
+            .await
+            .unwrap();
+
+        assert!(listing.diagnostics.is_empty(), "{:?}", listing.diagnostics);
     }
 
     #[test]

@@ -1,3 +1,7 @@
+use std::{collections::HashMap, sync::Arc};
+
+use mimir_memory::{SessionSearch, SessionSearchCandidate, fields_match, search_terms};
+
 use crate::session::SessionListItem;
 use crate::state::ListTop;
 use crate::state::TextEditor;
@@ -16,6 +20,13 @@ pub struct SessionsOverlay {
     pub notice: Option<String>,
     /// Scroll offset of the F3 details view when it is open.
     pub details: Option<u16>,
+    pub all_folders: bool,
+    pub searching: bool,
+    /// Per picker visit, so closing the picker frees the cached journal text.
+    pub search: Arc<SessionSearch>,
+    /// Excerpts by session ID; they stay listed while a newer search runs.
+    content_matches: HashMap<String, String>,
+    content_query: String,
     reselect: Option<String>,
     top: ListTop<String>,
     filtered_sessions: Vec<usize>,
@@ -34,6 +45,11 @@ impl SessionsOverlay {
             current_session_id: String::new(),
             notice: None,
             details: None,
+            all_folders: false,
+            searching: false,
+            search: Arc::default(),
+            content_matches: HashMap::new(),
+            content_query: String::new(),
             reselect: None,
             top: ListTop::default(),
             filtered_sessions: Vec::new(),
@@ -81,6 +97,79 @@ impl SessionsOverlay {
             self.selected = index;
         }
         true
+    }
+
+    pub fn search_query(&self) -> String {
+        filter_key(&self.filter.text())
+    }
+
+    pub fn search_candidates(&self) -> Vec<SessionSearchCandidate> {
+        self.sessions
+            .iter()
+            .filter_map(|session| {
+                Some(SessionSearchCandidate {
+                    id: session.id.clone(),
+                    path: session.path.clone()?,
+                    fields: self
+                        .fields(session)
+                        .into_iter()
+                        .map(str::to_string)
+                        .collect(),
+                })
+            })
+            .collect()
+    }
+
+    fn fields<'a>(&self, session: &'a SessionListItem) -> Vec<&'a str> {
+        let folder = self
+            .all_folders
+            .then(|| session.cwd.as_deref()?.file_name()?.to_str())
+            .flatten();
+        [
+            Some(session.title.as_str()),
+            Some(session.id.as_str()),
+            folder,
+        ]
+        .into_iter()
+        .flatten()
+        .collect()
+    }
+
+    /// The folder name is a filter field, so rows follow at once; the caller reloads.
+    pub fn toggle_all_folders(&mut self) {
+        self.all_folders = !self.all_folders;
+        self.rebuild_filter_cache();
+    }
+
+    pub fn begin_content_search(&mut self) {
+        self.searching = true;
+        self.rebuild_filter_cache();
+    }
+
+    pub fn finish_content_search(&mut self, query: &str, matches: HashMap<String, String>) {
+        if query != self.search_query() {
+            return;
+        }
+        let highlighted = self.selected_session().map(|session| session.id);
+        self.searching = false;
+        self.content_query = query.to_string();
+        self.content_matches = matches;
+        self.rebuild_filter_cache();
+        if let Some(id) = highlighted
+            && let Some(index) = self
+                .filtered_sessions
+                .iter()
+                .position(|index| self.sessions[*index].id == id)
+        {
+            self.selected = index;
+        }
+    }
+
+    pub fn excerpt(&self, session_id: &str) -> Option<&str> {
+        (self.content_query == self.filter_key)
+            .then(|| self.content_matches.get(session_id))
+            .flatten()
+            .map(String::as_str)
     }
 
     pub fn fail_loading(&mut self, request_id: u64, error: impl Into<String>) -> bool {
@@ -179,34 +268,31 @@ impl SessionsOverlay {
     }
 
     fn refresh_filter_cache(&mut self) {
-        let filter_key = normalized_filter(&self.filter.text());
-        if filter_key != self.filter_key {
+        if self.search_query() != self.filter_key {
             self.rebuild_filter_cache();
         }
     }
 
     fn rebuild_filter_cache(&mut self) {
-        self.filter_key = normalized_filter(&self.filter.text());
+        let terms = search_terms(&self.filter.text());
+        self.filter_key = terms.join(" ");
+        let content_current = self.content_query == self.filter_key || self.searching;
         self.filtered_sessions = self
             .sessions
             .iter()
             .enumerate()
             .filter_map(|(index, session)| {
-                session_matches_filter(session, &self.filter_key).then_some(index)
+                (fields_match(&self.fields(session), &terms)
+                    || (content_current && self.content_matches.contains_key(&session.id)))
+                .then_some(index)
             })
             .collect();
         self.selected = choice_index::clamp(self.selected, self.filtered_sessions.len());
     }
 }
 
-fn normalized_filter(filter: &str) -> String {
-    filter.trim().to_lowercase()
-}
-
-fn session_matches_filter(session: &SessionListItem, filter: &str) -> bool {
-    filter.is_empty()
-        || session.title.to_lowercase().contains(filter)
-        || session.id.to_lowercase().contains(filter)
+fn filter_key(filter: &str) -> String {
+    search_terms(filter).join(" ")
 }
 
 #[cfg(test)]
@@ -226,6 +312,81 @@ mod tests {
             message_count: 1,
             model: None,
         }
+    }
+
+    #[test]
+    fn conversation_matches_apply_only_to_the_query_they_answer() {
+        let mut overlay = SessionsOverlay::new(vec![
+            session("a", "Parser work"),
+            session("b", "Untitled"),
+            session("c", "Other"),
+        ]);
+        let ids = |overlay: &SessionsOverlay| {
+            overlay
+                .filtered_sessions()
+                .into_iter()
+                .map(|session| session.id.clone())
+                .collect::<Vec<_>>()
+        };
+        overlay.filter.insert_str("tokenize");
+        overlay.clamp_selection();
+        assert!(ids(&overlay).is_empty(), "titles alone do not match");
+
+        overlay.finish_content_search(
+            "older query",
+            HashMap::from([("c".to_string(), "stale".to_string())]),
+        );
+        assert!(ids(&overlay).is_empty(), "a superseded search is ignored");
+
+        overlay.finish_content_search(
+            "tokenize",
+            HashMap::from([("b".to_string(), "…fn tokenize()…".to_string())]),
+        );
+        assert_eq!(ids(&overlay), ["b"]);
+        assert_eq!(overlay.excerpt("b"), Some("…fn tokenize()…"));
+
+        overlay.filter.insert_str(" more");
+        overlay.clamp_selection();
+        assert!(
+            ids(&overlay).is_empty(),
+            "matches end when the query changes"
+        );
+        assert_eq!(overlay.excerpt("b"), None);
+
+        overlay.begin_content_search();
+        assert_eq!(
+            ids(&overlay),
+            ["b"],
+            "earlier matches stay listed while searching"
+        );
+        assert_eq!(overlay.excerpt("b"), None, "but their excerpt is stale");
+    }
+
+    #[test]
+    fn filter_words_match_title_id_and_folder_in_any_order() {
+        let mut elsewhere = session("2026-11-18_abc", "Parser bug");
+        elsewhere.cwd = Some(std::path::PathBuf::from("/work/unsloth"));
+        let mut overlay = SessionsOverlay::new(vec![elsewhere, session("other", "Über cleanup")]);
+        let ids = |overlay: &mut SessionsOverlay, query: &str| {
+            overlay.filter.clear();
+            overlay.filter.insert_str(query);
+            overlay.clamp_selection();
+            overlay
+                .filtered_sessions()
+                .into_iter()
+                .map(|session| session.id.clone())
+                .collect::<Vec<_>>()
+        };
+
+        assert_eq!(ids(&mut overlay, "BUG parser"), ["2026-11-18_abc"]);
+        assert_eq!(ids(&mut overlay, "abc parser"), ["2026-11-18_abc"]);
+        assert_eq!(ids(&mut overlay, "ÜBER"), ["other"]);
+        assert!(
+            ids(&mut overlay, "unsloth parser").is_empty(),
+            "folders match only when listed"
+        );
+        overlay.toggle_all_folders();
+        assert_eq!(ids(&mut overlay, "unsloth parser"), ["2026-11-18_abc"]);
     }
 
     #[test]

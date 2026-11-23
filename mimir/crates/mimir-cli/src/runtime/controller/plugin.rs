@@ -1109,11 +1109,14 @@ impl SessionControl for RuntimeHost {
         };
         let listing = self
             .session_discovery
-            .list(mimir_memory::SessionListRequest {
-                cwd,
-                cursor,
-                ..Default::default()
-            })
+            .list(
+                mimir_memory::SessionListRequest {
+                    cwd,
+                    cursor,
+                    ..Default::default()
+                },
+                &tokio_util::sync::CancellationToken::new(),
+            )
             .await
             .map_err(|error| SessionError::Failed(error.to_string()))?;
         if first_page {

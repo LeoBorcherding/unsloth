@@ -28,10 +28,13 @@ async fn later_pages_use_the_original_inventory_without_reading_the_files_again(
     std::fs::write(store.session_path("malformed"), "not a journal").unwrap();
     let discovery = SessionDiscovery::new(&root);
     let complete = discovery
-        .list(SessionListRequest {
-            limit: 20,
-            ..Default::default()
-        })
+        .list(
+            SessionListRequest {
+                limit: 20,
+                ..Default::default()
+            },
+            &tokio_util::sync::CancellationToken::new(),
+        )
         .await
         .unwrap();
     assert_eq!(complete.sessions.len(), 12);
@@ -43,10 +46,13 @@ async fn later_pages_use_the_original_inventory_without_reading_the_files_again(
             .any(|item| item.message.contains("ambiguous"))
     );
     let first = discovery
-        .list(SessionListRequest {
-            limit: 3,
-            ..Default::default()
-        })
+        .list(
+            SessionListRequest {
+                limit: 3,
+                ..Default::default()
+            },
+            &tokio_util::sync::CancellationToken::new(),
+        )
         .await
         .unwrap();
     std::fs::rename(&root, temp.path().join("retired-sessions")).unwrap();
@@ -54,11 +60,14 @@ async fn later_pages_use_the_original_inventory_without_reading_the_files_again(
     let mut cursor = first.next_cursor;
     while let Some(value) = cursor {
         let page = discovery
-            .list(SessionListRequest {
-                cursor: Some(value),
-                limit: 3,
-                ..Default::default()
-            })
+            .list(
+                SessionListRequest {
+                    cursor: Some(value),
+                    limit: 3,
+                    ..Default::default()
+                },
+                &tokio_util::sync::CancellationToken::new(),
+            )
             .await
             .expect("later pages must use the completed inventory even when its files disappear");
         assert_eq!(page.diagnostics, complete.diagnostics);
@@ -69,7 +78,13 @@ async fn later_pages_use_the_original_inventory_without_reading_the_files_again(
     let mut actual: Vec<_> = sessions.into_iter().map(|session| session.id).collect();
     actual.sort();
     assert_eq!(actual, ids);
-    let fresh = discovery.list(SessionListRequest::default()).await.unwrap();
+    let fresh = discovery
+        .list(
+            SessionListRequest::default(),
+            &tokio_util::sync::CancellationToken::new(),
+        )
+        .await
+        .unwrap();
     assert!(fresh.sessions.is_empty());
     assert!(
         JsonlSessionStore::discover_session(&root, "saved-000", None)
@@ -88,11 +103,14 @@ async fn cursors_are_bound_to_the_owner_root_and_exact_filter() {
     seed(b.path(), cwd, &["a", "b", "c"]).await;
     let discovery = SessionDiscovery::new(a.path());
     let first = discovery
-        .list(SessionListRequest {
-            cwd: Some(cwd.into()),
-            limit: 1,
-            ..Default::default()
-        })
+        .list(
+            SessionListRequest {
+                cwd: Some(cwd.into()),
+                limit: 1,
+                ..Default::default()
+            },
+            &tokio_util::sync::CancellationToken::new(),
+        )
         .await
         .unwrap();
     let cursor = first.next_cursor.unwrap();
@@ -103,10 +121,13 @@ async fn cursors_are_bound_to_the_owner_root_and_exact_filter() {
     };
     assert!(
         discovery
-            .list(SessionListRequest {
-                cwd: None,
-                ..continuation.clone()
-            })
+            .list(
+                SessionListRequest {
+                    cwd: None,
+                    ..continuation.clone()
+                },
+                &tokio_util::sync::CancellationToken::new()
+            )
             .await
             .unwrap_err()
             .to_string()
@@ -115,7 +136,10 @@ async fn cursors_are_bound_to_the_owner_root_and_exact_filter() {
     for root in [a.path(), b.path()] {
         assert!(
             SessionDiscovery::new(root)
-                .list(continuation.clone())
+                .list(
+                    continuation.clone(),
+                    &tokio_util::sync::CancellationToken::new()
+                )
                 .await
                 .unwrap_err()
                 .to_string()
@@ -123,7 +147,12 @@ async fn cursors_are_bound_to_the_owner_root_and_exact_filter() {
         );
     }
     assert_eq!(
-        discovery.list(continuation).await.unwrap().sessions.len(),
+        discovery
+            .list(continuation, &tokio_util::sync::CancellationToken::new())
+            .await
+            .unwrap()
+            .sessions
+            .len(),
         1
     );
     for cursor in [
@@ -135,11 +164,14 @@ async fn cursors_are_bound_to_the_owner_root_and_exact_filter() {
     ] {
         assert!(
             discovery
-                .list(SessionListRequest {
-                    cwd: Some(cwd.into()),
-                    cursor: Some(cursor),
-                    limit: 1
-                })
+                .list(
+                    SessionListRequest {
+                        cwd: Some(cwd.into()),
+                        cursor: Some(cursor),
+                        limit: 1
+                    },
+                    &tokio_util::sync::CancellationToken::new()
+                )
                 .await
                 .is_err()
         );
@@ -147,10 +179,13 @@ async fn cursors_are_bound_to_the_owner_root_and_exact_filter() {
     for limit in [0, 501] {
         assert!(
             discovery
-                .list(SessionListRequest {
-                    limit,
-                    ..Default::default()
-                })
+                .list(
+                    SessionListRequest {
+                        limit,
+                        ..Default::default()
+                    },
+                    &tokio_util::sync::CancellationToken::new()
+                )
                 .await
                 .is_err()
         );
@@ -164,13 +199,22 @@ async fn fresh_lookup_and_first_pages_observe_mutations_not_cached_listing_facts
     let store = seed(root.path(), cwd, &["a", "b", "c"]).await;
     let discovery = SessionDiscovery::new(root.path());
     let first = discovery
-        .list(SessionListRequest {
-            limit: 1,
-            ..Default::default()
-        })
+        .list(
+            SessionListRequest {
+                limit: 1,
+                ..Default::default()
+            },
+            &tokio_util::sync::CancellationToken::new(),
+        )
         .await
         .unwrap();
-    let before = discovery.list(SessionListRequest::default()).await.unwrap();
+    let before = discovery
+        .list(
+            SessionListRequest::default(),
+            &tokio_util::sync::CancellationToken::new(),
+        )
+        .await
+        .unwrap();
     store.delete_session("b").await.unwrap();
     store.checkpoint("new", &[], &[]).await.unwrap();
     store
@@ -198,15 +242,24 @@ async fn fresh_lookup_and_first_pages_observe_mutations_not_cached_listing_facts
             .is_none()
     );
     let old = discovery
-        .list(SessionListRequest {
-            cursor: first.next_cursor,
-            limit: 500,
-            ..Default::default()
-        })
+        .list(
+            SessionListRequest {
+                cursor: first.next_cursor,
+                limit: 500,
+                ..Default::default()
+            },
+            &tokio_util::sync::CancellationToken::new(),
+        )
         .await
         .unwrap();
     assert_eq!(old.sessions, before.sessions[1..]);
-    let fresh = discovery.list(SessionListRequest::default()).await.unwrap();
+    let fresh = discovery
+        .list(
+            SessionListRequest::default(),
+            &tokio_util::sync::CancellationToken::new(),
+        )
+        .await
+        .unwrap();
     let mut ids: Vec<_> = fresh
         .sessions
         .iter()
@@ -245,9 +298,10 @@ async fn concurrent_sequences_and_cursor_retries_do_not_mix_inventories() {
         limit: 1,
         ..Default::default()
     };
+    let cancellation = tokio_util::sync::CancellationToken::new();
     let (a, b) = tokio::join!(
-        discovery.list(request_a.clone()),
-        discovery.list(request_b.clone())
+        discovery.list(request_a.clone(), &cancellation),
+        discovery.list(request_b.clone(), &cancellation)
     );
     let a = a.unwrap();
     let b = b.unwrap();
@@ -264,7 +318,10 @@ async fn concurrent_sequences_and_cursor_retries_do_not_mix_inventories() {
         limit: 500,
         ..request_b
     };
-    let (a, b) = tokio::join!(discovery.list(request_a.clone()), discovery.list(request_b));
+    let (a, b) = tokio::join!(
+        discovery.list(request_a.clone(), &cancellation),
+        discovery.list(request_b, &cancellation)
+    );
     let a = a.unwrap();
     let b = b.unwrap();
     assert_eq!(a.sessions.len(), 2);
@@ -279,7 +336,13 @@ async fn concurrent_sequences_and_cursor_retries_do_not_mix_inventories() {
             .iter()
             .all(|session| session.id.starts_with("b-"))
     );
-    assert_eq!(discovery.list(request_a).await.unwrap(), a);
+    assert_eq!(
+        discovery
+            .list(request_a, &tokio_util::sync::CancellationToken::new())
+            .await
+            .unwrap(),
+        a
+    );
 }
 
 #[cfg(unix)]
@@ -298,7 +361,10 @@ async fn fresh_inventories_preserve_symlink_containment_diagnostics() {
     std::os::unix::fs::symlink(other.session_path("outside"), store.session_path("linked"))
         .unwrap();
     let page = SessionDiscovery::new(root.path())
-        .list(SessionListRequest::default())
+        .list(
+            SessionListRequest::default(),
+            &tokio_util::sync::CancellationToken::new(),
+        )
         .await
         .unwrap();
     assert_eq!(page.sessions.len(), 2);

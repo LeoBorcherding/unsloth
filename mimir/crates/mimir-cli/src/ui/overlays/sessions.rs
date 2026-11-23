@@ -1,7 +1,7 @@
 use ratatui::{
     buffer::{Buffer, CellWidth},
     layout::Rect,
-    style::Style,
+    style::{Modifier, Style},
     text::{Line, Span},
     widgets::{Paragraph, Widget, Wrap},
 };
@@ -27,11 +27,23 @@ const SESSIONS_MAX_BODY_ROWS: u16 = 12;
 
 fn sessions_frame(sessions: &SessionsOverlay) -> FamilyFrame {
     FamilyFrame {
-        title: "Sessions".to_string(),
+        title: if sessions.all_folders {
+            "Sessions · all folders".to_string()
+        } else {
+            "Sessions".to_string()
+        },
         badge: if sessions.loading {
             "Loading".to_string()
-        } else {
+        } else if sessions.searching {
+            "Searching".to_string()
+        } else if sessions.search_query().is_empty() {
             format!("{} saved", sessions.sessions.len())
+        } else {
+            format!(
+                "{} of {}",
+                sessions.filtered_sessions().len(),
+                sessions.sessions.len()
+            )
         },
         width: SESSIONS_DIALOG_WIDTH,
         body_rows: u16::try_from(sessions.sessions.len())
@@ -43,6 +55,14 @@ fn sessions_frame(sessions: &SessionsOverlay) -> FamilyFrame {
         } else {
             vec![
                 ("↵", "resume"),
+                (
+                    "Ctrl+A",
+                    if sessions.all_folders {
+                        "this folder"
+                    } else {
+                        "all folders"
+                    },
+                ),
                 ("F5", "reload"),
                 ("F3", "detail"),
                 ("Ctrl+L", "clear"),
@@ -73,7 +93,7 @@ pub(super) fn render_sessions_overlay(
         layout.search,
         sessions.details.is_none(),
         cursor_visible,
-        Some("Search title or session ID"),
+        Some("Search titles and conversations"),
         buf,
     );
 
@@ -107,19 +127,27 @@ fn render_body(sessions: &SessionsOverlay, area: Rect, buf: &mut Buffer) {
     }
     let filtered = sessions.filtered_sessions();
     if filtered.is_empty() {
-        render_message(
-            "No matches. Ctrl+L clears search.",
-            subtle_color(),
-            area,
-            buf,
-        );
+        let message = if sessions.searching {
+            "Searching conversations..."
+        } else {
+            "No matches. Ctrl+L clears search."
+        };
+        render_message(message, subtle_color(), area, buf);
         return;
     }
     let now = chrono::Utc::now();
     let row_width = area.width.saturating_sub(2);
     let lines = filtered
         .iter()
-        .map(|session| session_line(session, sessions.is_current(session), now, row_width))
+        .map(|session| {
+            session_line(
+                session,
+                sessions.is_current(session),
+                sessions.all_folders,
+                now,
+                row_width,
+            )
+        })
         .collect();
     render_rows(
         lines,
@@ -134,6 +162,7 @@ fn render_body(sessions: &SessionsOverlay, area: Rect, buf: &mut Buffer) {
 fn session_line(
     session: &SessionListItem,
     current: bool,
+    show_folder: bool,
     now: chrono::DateTime<chrono::Utc>,
     width: u16,
 ) -> Line<'static> {
@@ -142,6 +171,14 @@ fn session_line(
         right.push(Span::styled(
             "current · ",
             Style::default().fg(info_color()).bg(modal_bg()),
+        ));
+    }
+    // The band below names the full folder; the row only tells projects apart.
+    if show_folder && let Some(folder) = session.cwd.as_deref().and_then(std::path::Path::file_name)
+    {
+        right.push(Span::styled(
+            format!("{} · ", folder.to_string_lossy()),
+            Style::default().fg(subtle_color()).bg(modal_bg()),
         ));
     }
     right.push(Span::styled(
@@ -183,11 +220,17 @@ fn render_band(
     if let Some(session) = selected
         && lines.len() < usize::from(area.height)
     {
+        let identity = sessions.excerpt(&session.id).map_or_else(
+            || {
+                vec![Span::styled(
+                    format!("Session ID {}", session.id),
+                    Style::default().fg(text_color()).bg(modal_bg()),
+                )]
+            },
+            |excerpt| excerpt_spans(excerpt, &sessions.search_query()),
+        );
         lines.push(row_line(
-            vec![Span::styled(
-                format!("Session ID {}", session.id),
-                Style::default().fg(text_color()).bg(modal_bg()),
-            )],
+            identity,
             if sessions.details.is_none() {
                 vec![Span::styled(
                     "F3 full detail",
@@ -200,6 +243,37 @@ fn render_band(
         ));
     }
     Paragraph::new(lines).render(area, buf);
+}
+
+fn excerpt_spans(excerpt: &str, query: &str) -> Vec<Span<'static>> {
+    let plain = Style::default().fg(info_color()).bg(modal_bg());
+    if excerpt.is_empty() {
+        return Vec::new();
+    }
+    let emphasis = plain.add_modifier(Modifier::BOLD | Modifier::UNDERLINED);
+    // Folding keeps byte offsets, so ranges found in the folded copy slice the excerpt.
+    let folded = mimir_memory::fold(excerpt);
+    let mut marked = vec![false; excerpt.len()];
+    for term in mimir_memory::search_terms(query) {
+        for (start, _) in folded.match_indices(term.as_str()) {
+            marked[start..start + term.len()].fill(true);
+        }
+    }
+    let mut spans = Vec::new();
+    let mut start = 0;
+    for index in excerpt
+        .char_indices()
+        .map(|(index, _)| index)
+        .skip(1)
+        .chain([excerpt.len()])
+    {
+        if index == excerpt.len() || marked[index] != marked[start] {
+            let style = if marked[start] { emphasis } else { plain };
+            spans.push(Span::styled(excerpt[start..index].to_string(), style));
+            start = index;
+        }
+    }
+    spans
 }
 
 /// `cwd · model · N messages`, omitting fields the listing does not know.
@@ -469,6 +543,78 @@ mod tests {
         (area.top()..area.bottom())
             .map(|y| buffer_row(buffer, area, y))
             .collect()
+    }
+
+    #[test]
+    fn all_folders_names_each_row_folder() {
+        let mut sessions = SessionsOverlay::loading(1, "open");
+        let mut elsewhere = listed("other", "Fix provider discovery", 60);
+        elsewhere.cwd = Some(std::path::PathBuf::from("/workspace/unsloth"));
+        sessions.finish_loading(1, vec![listed("open", "Polish dialog", 8), elsewhere]);
+
+        let (buffer, area) = render(&sessions, 100, 24);
+        let text = rows(&buffer, area).join("\n");
+        assert!(!text.contains("unsloth ·"), "{text}");
+        assert!(text.contains("Ctrl+A all folders"), "{text}");
+
+        sessions.all_folders = true;
+        let (buffer, area) = render(&sessions, 100, 24);
+        let text = rows(&buffer, area).join("\n");
+        assert!(text.contains("Sessions · all folders"), "{text}");
+        assert!(text.contains("unsloth · 1 hour ago"), "{text}");
+        assert!(text.contains("current · mimir · 8 minutes ago"), "{text}");
+        assert!(text.contains("Ctrl+A this folder"), "{text}");
+    }
+
+    #[test]
+    fn conversation_matches_show_their_excerpt_and_search_progress() {
+        let mut sessions = SessionsOverlay::loading(1, "open");
+        sessions.finish_loading(1, vec![listed("found", "Untitled", 8)]);
+        sessions.filter.insert_str("tokenize");
+        sessions.searching = true;
+        let (buffer, area) = render(&sessions, 100, 24);
+        let text = rows(&buffer, area).join("\n");
+        assert!(text.contains("Searching"), "{text}");
+
+        sessions.finish_content_search(
+            "tokenize",
+            std::collections::HashMap::from([(
+                "found".to_string(),
+                "…the bug is in tokenize()…".to_string(),
+            )]),
+        );
+        let (buffer, area) = render(&sessions, 100, 24);
+        let text = rows(&buffer, area).join("\n");
+        assert!(text.contains("1 of 1"), "{text}");
+        assert!(text.contains("…the bug is in tokenize()…"), "{text}");
+        assert!(!text.contains("Session ID found"), "{text}");
+
+        sessions.filter.insert_str(" elsewhere");
+        sessions.clamp_selection();
+        sessions.begin_content_search();
+        sessions.finish_content_search(&sessions.search_query(), std::collections::HashMap::new());
+        sessions.begin_content_search();
+        let (buffer, area) = render(&sessions, 100, 24);
+        let text = rows(&buffer, area).join("\n");
+        assert!(text.contains("Searching conversations..."), "{text}");
+    }
+
+    #[test]
+    fn excerpt_emphasizes_each_query_term() {
+        let spans = excerpt_spans("…Tokenize() calls TOKENIZE…", "tokenize calls");
+        let emphasized = spans
+            .iter()
+            .filter(|span| span.style.add_modifier.contains(Modifier::BOLD))
+            .map(|span| span.content.as_ref())
+            .collect::<Vec<_>>();
+        assert_eq!(emphasized, ["Tokenize", "calls", "TOKENIZE"]);
+        assert_eq!(
+            spans
+                .iter()
+                .map(|span| span.content.as_ref())
+                .collect::<String>(),
+            "…Tokenize() calls TOKENIZE…"
+        );
     }
 
     #[test]

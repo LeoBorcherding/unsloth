@@ -23,7 +23,13 @@ async fn indexed_discovery_is_bounded_and_does_not_wait_for_a_journal_writer() {
     }
     let before = metrics::snapshot();
     let discovery = SessionDiscovery::new(temp.path());
-    let first = discovery.list(SessionListRequest::default()).await.unwrap();
+    let first = discovery
+        .list(
+            SessionListRequest::default(),
+            &tokio_util::sync::CancellationToken::new(),
+        )
+        .await
+        .unwrap();
     assert_eq!(first.sessions.len(), 50);
     assert!(first.diagnostics.is_empty());
     let gate = std::fs::OpenOptions::new()
@@ -34,7 +40,10 @@ async fn indexed_discovery_is_bounded_and_does_not_wait_for_a_journal_writer() {
     fs2::FileExt::lock_exclusive(&gate).unwrap();
     let result = tokio::time::timeout(
         std::time::Duration::from_secs(2),
-        discovery.list(SessionListRequest::default()),
+        discovery.list(
+            SessionListRequest::default(),
+            &tokio_util::sync::CancellationToken::new(),
+        ),
     )
     .await;
     fs2::FileExt::unlock(&gate).unwrap();
@@ -44,10 +53,13 @@ async fn indexed_discovery_is_bounded_and_does_not_wait_for_a_journal_writer() {
     assert_eq!(second.sessions, first.sessions);
     assert!(second.diagnostics.is_empty());
     let next = discovery
-        .list(SessionListRequest {
-            cursor: second.next_cursor,
-            ..Default::default()
-        })
+        .list(
+            SessionListRequest {
+                cursor: second.next_cursor,
+                ..Default::default()
+            },
+            &tokio_util::sync::CancellationToken::new(),
+        )
         .await
         .unwrap();
     assert_eq!(next.sessions.len(), 14);

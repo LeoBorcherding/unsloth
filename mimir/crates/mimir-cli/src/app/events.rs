@@ -84,6 +84,11 @@ pub enum AppEvent {
         request_id: u64,
         result: Result<SessionListResult, String>,
     },
+    SessionsSearched {
+        request_id: u64,
+        query: String,
+        result: Result<Vec<mimir_memory::SessionSearchMatch>, String>,
+    },
 
     StatsLoaded {
         request_id: u64,

@@ -121,6 +121,62 @@ async fn resume_alias_opens_sessions_overlay() {
 }
 
 #[tokio::test]
+async fn resuming_a_session_from_another_folder_quits_with_its_resume_command() {
+    let tempdir = tempfile::tempdir().expect("tempdir should be created");
+    let mut session_config =
+        SessionConfig::with_id(PathBuf::from("/workspace/app"), "fresh-session");
+    session_config.agent_dir = tempdir.path().join("agent");
+    session_config.dir = tempdir.path().to_path_buf();
+    session_config.trace = crate::observability::AgentTraceSettings::disabled();
+    let mut app = App::new_with_session_config(EventHandler::new_for_test(), session_config);
+    let now = chrono::Utc::now();
+
+    app.resume_session(crate::session::SessionListItem {
+        id: "elsewhere-session".to_string(),
+        path: None,
+        cwd: Some(PathBuf::from("/workspace/other")),
+        created_at: now,
+        last_request_tokens: None,
+        updated_at: now,
+        title: "Other project".to_string(),
+        message_count: 2,
+        model: None,
+    });
+
+    assert!(app.state.view.should_quit);
+    assert!(
+        !app.transition_pending(),
+        "nothing is opened in this folder"
+    );
+    let notice = app
+        .exit_notice
+        .as_deref()
+        .expect("the resume command is printed");
+    assert!(notice.contains("/workspace/other"), "{notice}");
+    assert!(
+        notice.contains("mimir --resume elsewhere-session"),
+        "{notice}"
+    );
+}
+
+#[tokio::test]
+async fn resume_search_opens_the_picker_across_every_folder() {
+    let mut app = App::new_with_events(EventHandler::new_for_test());
+    let picker = |app: &App| {
+        let Overlay::Sessions(sessions) = &app.state.view.overlay else {
+            panic!("the session picker should open");
+        };
+        (sessions.all_folders, sessions.filter.text())
+    };
+
+    app.open_startup_session(crate::session::StartupSession::Pick(None));
+    assert_eq!(picker(&app), (false, String::new()));
+
+    app.open_startup_session(crate::session::StartupSession::Pick(Some("parser".into())));
+    assert_eq!(picker(&app), (true, "parser".to_string()));
+}
+
+#[tokio::test]
 async fn inline_sessions_command_opens_sessions_overlay() {
     let tempdir = tempfile::tempdir().expect("tempdir should be created");
     let mut session_config =

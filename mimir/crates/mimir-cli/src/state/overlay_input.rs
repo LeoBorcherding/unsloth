@@ -36,6 +36,7 @@ pub(crate) enum OverlayEffect {
     SelectModel(ModelChoice),
     ToggleModelVisibility(ModelChoice),
     ReloadSessions,
+    SearchSessions,
 
     ContinueInlineCommand {
         text: String,
@@ -740,7 +741,7 @@ fn handle_sessions_key(
             (Some('l'), _) => {
                 sessions.filter.clear();
                 sessions.clamp_selection();
-                OverlayEffect::None
+                OverlayEffect::SearchSessions
             }
             (_, Some(3)) => {
                 if sessions.selected_session().is_some() {
@@ -748,12 +749,21 @@ fn handle_sessions_key(
                 }
                 OverlayEffect::None
             }
+            (Some('a'), _) => {
+                sessions.toggle_all_folders();
+                OverlayEffect::ReloadSessions
+            }
             (_, Some(5)) => OverlayEffect::ReloadSessions,
             (_, Some(_)) => OverlayEffect::None,
             _ => {
+                let before = sessions.search_query();
                 sessions.filter.apply_edit(edit);
                 sessions.clamp_selection();
-                OverlayEffect::None
+                if sessions.search_query() == before {
+                    OverlayEffect::None
+                } else {
+                    OverlayEffect::SearchSessions
+                }
             }
         },
         OverlayInputAction::MoveLeft | OverlayInputAction::MoveRight => {
@@ -1262,6 +1272,50 @@ mod tests {
         let effect = overlay.handle_input(OverlayInputAction::Activate, TEST_PAGE_ROWS);
 
         assert_eq!(effect, OverlayEffect::ResumeSession(session));
+    }
+
+    #[test]
+    fn ctrl_a_switches_sessions_between_this_folder_and_all_folders() {
+        let mut overlay = Overlay::Sessions(Box::new(SessionsOverlay::new(Vec::new())));
+        let ctrl_a = || OverlayInputAction::EditText(TextEdit::ctrl_char('a'));
+        let all_folders = |overlay: &Overlay| {
+            let Overlay::Sessions(sessions) = overlay else {
+                panic!("sessions overlay should stay open");
+            };
+            sessions.all_folders
+        };
+
+        assert_eq!(
+            overlay.handle_input(ctrl_a(), TEST_PAGE_ROWS),
+            OverlayEffect::ReloadSessions
+        );
+        assert!(all_folders(&overlay));
+        assert_eq!(
+            overlay.handle_input(ctrl_a(), TEST_PAGE_ROWS),
+            OverlayEffect::ReloadSessions
+        );
+        assert!(!all_folders(&overlay));
+    }
+
+    #[test]
+    fn sessions_search_follows_filter_edits_only() {
+        let mut overlay = Overlay::Sessions(Box::new(SessionsOverlay::new(Vec::new())));
+        let mut send = |action| overlay.handle_input(action, TEST_PAGE_ROWS);
+
+        assert_eq!(
+            send(OverlayInputAction::EditText(TextEdit::plain_char('x'))),
+            OverlayEffect::SearchSessions
+        );
+        assert_eq!(send(OverlayInputAction::MoveLeft), OverlayEffect::None);
+        assert_eq!(
+            send(OverlayInputAction::EditText(TextEdit::plain_char(' '))),
+            OverlayEffect::None,
+            "trailing space does not change the search"
+        );
+        assert_eq!(
+            send(OverlayInputAction::EditText(TextEdit::ctrl_char('l'))),
+            OverlayEffect::SearchSessions
+        );
     }
 
     #[test]

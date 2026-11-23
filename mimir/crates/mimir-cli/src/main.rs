@@ -81,9 +81,10 @@ async fn run(studio: Option<runtime::studio_local::StudioLocal>) -> color_eyre::
     let result = match command {
         headless::Command::Tui {
             project_trust_override,
+            resume,
         } => {
             color_eyre::install()?;
-            Box::pin(run_tui(runtime.clone(), project_trust_override)).await
+            Box::pin(run_tui(runtime.clone(), project_trust_override, resume)).await
         }
         headless::Command::Help => {
             print!("{}", headless::usage());
@@ -131,8 +132,33 @@ async fn run(studio: Option<runtime::studio_local::StudioLocal>) -> color_eyre::
 async fn run_tui(
     runtime: crate::runtime::RuntimeHost,
     project_trust_override: Option<bool>,
+    resume: Option<headless::ResumeRequest>,
 ) -> color_eyre::Result<()> {
     let config_store = runtime.config_store().clone();
+    let startup = match resume {
+        Some(request) => {
+            let cwd = std::env::current_dir()?;
+            let startup =
+                crate::session::resolve_startup_session(request, &runtime.session_discovery, &cwd)
+                    .await
+                    .map_err(color_eyre::eyre::Error::msg)?;
+            // Trust, instructions and tools apply to the folder the session was saved in.
+            if let crate::session::StartupSession::Open(session) = &startup
+                && let Some(saved) = session.cwd.as_deref()
+                && saved != cwd
+            {
+                std::env::set_current_dir(saved).map_err(|error| {
+                    color_eyre::eyre::eyre!(
+                        "Session {} was saved in {}, which cannot be opened: {error}",
+                        session.id,
+                        saved.display()
+                    )
+                })?;
+            }
+            Some(startup)
+        }
+        None => None,
+    };
     let (mut session_config, mut warnings) = crate::session::SessionConfig::new_with_launch_options(
         &config_store,
         project_trust_override,
@@ -247,13 +273,21 @@ async fn run_tui(
         warnings.into_iter().chain(host_warnings).collect(),
     );
 
+    if let Some(startup) = startup {
+        app.open_startup_session(startup);
+    }
     app.schedule_models_dev_refresh();
     let result = Box::pin(app.run(&mut terminal)).await;
     let restore_result = terminal.restore();
 
     match (result, restore_result) {
         (Err(error), _) => Err(error),
-        (Ok(()), Err(error)) => Err(error.into()),
-        (Ok(()), Ok(())) => Ok(()),
+        (Ok(_), Err(error)) => Err(error.into()),
+        (Ok(notice), Ok(())) => {
+            if let Some(notice) = notice {
+                println!("{notice}");
+            }
+            Ok(())
+        }
     }
 }
