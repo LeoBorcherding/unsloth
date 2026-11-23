@@ -369,6 +369,21 @@ struct NativeCatalogFactory {
 
 #[async_trait::async_trait]
 impl mimir_provider::catalog::ProviderFactory for NativeCatalogFactory {
+    fn preserves_execution_of(
+        &self,
+        previous: &dyn mimir_provider::catalog::ProviderFactory,
+    ) -> bool {
+        let Some(previous) = (previous as &dyn std::any::Any).downcast_ref::<Self>() else {
+            return false;
+        };
+        let mut spec = previous.provider.clone();
+        spec.name.clone_from(&self.provider.name);
+        for (old, new) in spec.models.iter_mut().zip(&self.provider.models) {
+            old.name.clone_from(&new.name);
+        }
+        spec == self.provider
+    }
+
     fn display_name(&self) -> Option<&str> {
         Some(&self.provider.name)
     }
@@ -933,6 +948,55 @@ mod model_runtime_adapter_tests {
             .unwrap_err();
             assert!(error.contains("base URL"));
         }
+    }
+
+    #[tokio::test]
+    async fn connection_rename_preserves_tool_continuation_until_transport_changes() {
+        let mut spec = native_provider_from_wit(
+            "acme".into(),
+            native_provider(wit::NativeApiFormat::OpenaiChatCompletions, None),
+        )
+        .unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        spec.base_url = format!("http://{}/v1", listener.local_addr().unwrap());
+        let server = tokio::spawn(capture_json_requests(listener, 1));
+        spec.models
+            .push(mimir_provider::registry::ModelSpec::new("m"));
+        let catalog = mimir_provider::catalog::ModelProviderCatalog::new();
+        let factory = |spec| std::sync::Arc::new(NativeCatalogFactory { provider: spec });
+        let registration = catalog
+            .register("studio", "acme", factory(spec.clone()))
+            .await
+            .unwrap();
+        let pin = catalog.pin_model("acme/m").unwrap();
+        spec.name = "Renamed".into();
+        spec.models[0].name = Some("New label".into());
+        registration
+            .replace_factory(factory(spec.clone()))
+            .await
+            .unwrap();
+        assert_eq!(
+            catalog.model("acme/m").unwrap().provider_display_name,
+            "Renamed"
+        );
+        let stream = pin
+            .infer(
+                mimir_provider::CompletionRequest::new("m"),
+                invocation_context(),
+            )
+            .await
+            .unwrap();
+        let requests = tokio::time::timeout(std::time::Duration::from_secs(10), server)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(requests[0]["model"], "m");
+        drop(stream);
+
+        spec.base_url = "https://changed.invalid/v1".into();
+        registration.replace_factory(factory(spec)).await.unwrap();
+        assert!(pin.validate().is_err());
+        registration.retire().await.unwrap();
     }
 
     #[tokio::test]
