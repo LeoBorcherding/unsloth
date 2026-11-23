@@ -543,6 +543,7 @@ fn request_pressure_uses_input_only_at_the_ninety_percent_threshold() {
         model_selection: mimir_provider::catalog::CatalogModel {
             id: "provider/model".to_string(),
             provider_id: "provider".to_string(),
+            provider_display_name: "Provider".to_string(),
             owner: "test".to_string(),
             generation: 1,
             revision: 1,

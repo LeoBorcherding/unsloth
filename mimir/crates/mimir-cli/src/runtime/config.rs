@@ -213,7 +213,9 @@ impl SessionConfiguration {
         let mut next = self.clone();
         if let Some(settings) = &change.settings {
             next.settings = settings.clone();
-            next.providers = provider_choices(settings);
+        }
+        if change.settings.is_some() || change.provider.is_some() || change.model.is_some() {
+            next.providers = provider_choices(&next.settings);
         }
         if change.provider.is_some() || change.model.is_some() {
             let provider = change
@@ -405,7 +407,7 @@ pub(crate) fn provider_choices(config: &crate::session::SessionConfig) -> Vec<Pr
         } else {
             providers.push(ProviderChoice {
                 id: contributed.provider_id.clone(),
-                name: contributed.provider_id.clone(),
+                name: contributed.provider_display_name,
                 default_model: contributed.model.id.clone(),
                 models: Vec::new(),
             });

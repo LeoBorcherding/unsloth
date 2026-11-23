@@ -624,7 +624,7 @@ fn model_rows<SAuth: BuildHasher>(
                     && !native_provider_ids.contains(model.provider_id.as_str())
             })
             .map(|model| ModelRow {
-                provider_name: model.provider_id.clone(),
+                provider_name: model.provider_display_name,
                 provider_id: model.provider_id,
                 model_id: model.model.id,
                 model_name: model.model.name,

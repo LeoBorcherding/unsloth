@@ -1,0 +1,227 @@
+//! Activation-owned provider registrations for the Studio account serving this process.
+use crate::protocol::Error;
+use serde::Deserialize;
+use std::collections::BTreeMap;
+
+#[derive(Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct Connection {
+    id: String,
+    name: String,
+    base_url: String,
+    token: String,
+    models: Vec<Model>,
+}
+
+#[derive(Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+struct Model {
+    id: String,
+    name: String,
+    supports_vision: bool,
+    context_length: Option<std::num::NonZeroU64>,
+    max_output_tokens: Option<std::num::NonZeroU32>,
+}
+
+pub type Snapshot = BTreeMap<String, Connection>;
+
+pub fn parse(params: serde_json::Value) -> Result<Snapshot, Error> {
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Params {
+        providers: Vec<Connection>,
+    }
+    let Params { providers } = serde_json::from_value(params).map_err(|_| Error::invalid())?;
+    let mut snapshot = Snapshot::new();
+    for provider in providers {
+        let id = provider
+            .id
+            .strip_prefix("studio-connection-")
+            .ok_or_else(Error::invalid)?;
+        if id.is_empty()
+            || !id
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+        {
+            return Err(Error::invalid());
+        }
+        let (authority, path) = provider
+            .base_url
+            .strip_prefix("http://")
+            .and_then(|base| base.split_once('/'))
+            .ok_or_else(Error::invalid)?;
+        let address: std::net::SocketAddr = authority
+            .parse()
+            .or_else(|_| format!("{authority}:80").parse())
+            .map_err(|_| Error::invalid())?;
+        if !address.ip().is_loopback()
+            || address.port() == 0
+            || path != format!("api/coding/connections/{id}/v1")
+            || provider.name.trim().is_empty()
+            || provider.token.is_empty()
+            || !provider.token.bytes().all(|byte| byte.is_ascii_graphic())
+        {
+            return Err(Error::invalid());
+        }
+        let mut ids = std::collections::BTreeSet::new();
+        if provider.models.iter().any(|model| {
+            model.id.trim().is_empty() || model.name.trim().is_empty() || !ids.insert(&model.id)
+        }) || snapshot.insert(provider.id.clone(), provider).is_some()
+        {
+            return Err(Error::invalid());
+        }
+    }
+    Ok(snapshot)
+}
+
+#[cfg(target_os = "wasi")]
+mod registrations {
+    use super::*;
+    use mimir_plugin_sdk::{
+        CallContext,
+        raw::{model_runtime as model, provider_catalog as catalog},
+    };
+
+    #[derive(Default)]
+    pub struct Registrations(BTreeMap<String, (Connection, catalog::Registration)>);
+
+    impl Connection {
+        fn native_provider(&self) -> catalog::NativeProvider {
+            catalog::NativeProvider {
+                name: self.name.clone(),
+                api_format: catalog::NativeApiFormat::OpenaiChatCompletions,
+                base_url: self.base_url.clone(),
+                api_key_env: None,
+                headers: vec![catalog::NativeHeader {
+                    name: "Authorization".into(),
+                    value: format!("Bearer {}", self.token),
+                }],
+                cache_hints: None,
+                models: self
+                    .models
+                    .iter()
+                    .map(|entry| catalog::NativeModel {
+                        descriptor: model::Model {
+                            id: entry.id.clone(),
+                            name: Some(entry.name.clone()),
+                            context_window: entry.context_length.map(std::num::NonZeroU64::get),
+                            max_output_tokens: entry
+                                .max_output_tokens
+                                .map(std::num::NonZeroU32::get),
+                            capabilities: model::Capabilities {
+                                streaming: true,
+                                tool_use: true,
+                                system_prompt: true,
+                                vision: entry.supports_vision,
+                                thinking: false,
+                                caching: false,
+                            },
+                        },
+                        api_model_id: None,
+                        thinking_levels: vec![],
+                        thinking_toggle: false,
+                        headers: vec![],
+                        body_params: mimir_plugin_sdk::json::encode(serde_json::json!({})),
+                    })
+                    .collect(),
+            }
+        }
+    }
+
+    impl Registrations {
+        pub async fn sync(
+            &mut self,
+            context: &CallContext,
+            snapshot: Snapshot,
+        ) -> Result<(), Error> {
+            let failure = |_| {
+                Error::new(
+                    "failed",
+                    "Unable to update Studio connections. Refresh and retry.",
+                )
+            };
+            let removed = self
+                .0
+                .keys()
+                .filter(|id| !snapshot.contains_key(*id))
+                .cloned()
+                .collect::<Vec<_>>();
+            for id in removed {
+                self.0[&id].1.close(context).await.map_err(failure)?;
+                self.0.remove(&id);
+            }
+            for (id, connection) in snapshot {
+                if let Some((prior, handle)) = self.0.get_mut(&id) {
+                    if *prior != connection {
+                        handle
+                            .replace_native(connection.native_provider())
+                            .await
+                            .map_err(failure)?;
+                        *prior = connection;
+                    }
+                } else {
+                    let registration =
+                        catalog::add_native(id.clone(), connection.native_provider())
+                            .await
+                            .map_err(failure)?;
+                    self.0.insert(id, (connection, registration));
+                }
+            }
+            Ok(())
+        }
+    }
+}
+#[cfg(target_os = "wasi")]
+pub use registrations::Registrations;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+    fn provider() -> serde_json::Value {
+        json!({"id":"studio-connection-one","name":"Lab","base_url":"http://127.0.0.1:7890/api/coding/connections/one/v1","token":"scoped-example","models":[{"id":"org/model","name":"Model","supports_vision":false}]})
+    }
+
+    #[test]
+    fn requests_only_reach_the_local_route_for_the_exact_connection() {
+        let request = crate::protocol::Request {
+            id: 1,
+            method: "sync_providers".into(),
+            params: json!({"providers":[provider()]}),
+        };
+        assert!(
+            matches!(request.command().unwrap().1, crate::protocol::Command::SyncProviders(snapshot) if snapshot.len() == 1)
+        );
+        let mut default_port = provider();
+        default_port["base_url"] = json!("http://[::1]/api/coding/connections/one/v1");
+        assert!(parse(json!({"providers":[default_port]})).is_ok());
+        for url in [
+            "https://example.org/api/coding/connections/one/v1",
+            "http://127.0.0.1:7890/api/coding/connections/two/v1",
+            "http://127.0.0.1:7890@remote.example/api/coding/connections/one/v1",
+        ] {
+            let mut input = provider();
+            input["base_url"] = json!(url);
+            assert!(parse(json!({"providers":[input]})).is_err());
+        }
+        assert!(parse(json!({"providers":[provider(),provider()]})).is_err());
+    }
+
+    #[test]
+    fn studio_model_order_preserves_the_default_choice() {
+        let mut input = provider();
+        let mut extra = input["models"][0].clone();
+        extra["id"] = json!("other");
+        input["models"].as_array_mut().unwrap().push(extra);
+        assert_eq!(
+            parse(json!({"providers":[input.clone()]})).unwrap()["studio-connection-one"].models[0]
+                .id,
+            "org/model"
+        );
+        input["models"].as_array_mut().unwrap().reverse();
+        assert_eq!(
+            parse(json!({"providers":[input]})).unwrap()["studio-connection-one"].models[0].id,
+            "other"
+        );
+    }
+}

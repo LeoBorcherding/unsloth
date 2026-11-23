@@ -44,6 +44,7 @@ pub struct ModelDescriptor {
 pub struct CatalogModel {
     pub id: String,
     pub provider_id: String,
+    pub provider_display_name: String,
     pub owner: String,
     pub generation: u64,
     pub revision: u64,
@@ -67,7 +68,17 @@ pub struct InvocationContext {
 
 /// Native and guest providers share this one factory boundary.
 #[async_trait]
-pub trait ProviderFactory: Send + Sync {
+pub trait ProviderFactory: std::any::Any + Send + Sync {
+    /// Whether existing pins can continue executing on the previous factory.
+    fn preserves_execution_of(&self, _previous: &dyn ProviderFactory) -> bool {
+        false
+    }
+
+    /// Provider label for discovery. The stable ID is used when absent.
+    fn display_name(&self) -> Option<&str> {
+        None
+    }
+
     /// Refresh the complete provider-local model snapshot.
     async fn discover(&self) -> Result<Vec<ModelDescriptor>>;
 
@@ -171,6 +182,7 @@ impl ProviderFactory for NativeProviderFactory {
 #[derive(Clone)]
 pub struct PinnedModel {
     descriptor: CatalogModel,
+    execution_revision: u64,
     entry: Arc<Generation>,
     factory: Arc<dyn ProviderFactory>,
 }
@@ -198,7 +210,7 @@ impl PinnedModel {
             .snapshot
             .read()
             .expect("provider snapshot lock poisoned");
-        if !Arc::ptr_eq(&snapshot.factory, &self.factory) {
+        if snapshot.execution_revision != self.execution_revision {
             return Err(MimirError::Provider(format!(
                 "selected model `{}` provider factory snapshot is stale",
                 self.descriptor.id
@@ -278,6 +290,7 @@ struct CatalogState {
 }
 
 struct FactorySnapshot {
+    execution_revision: u64,
     factory: Arc<dyn ProviderFactory>,
     models: Vec<ModelDescriptor>,
     revision: u64,
@@ -444,6 +457,7 @@ impl ModelProviderCatalog {
                 factory,
                 models,
                 revision: generation,
+                execution_revision: generation,
             }),
             accepting: AtomicBool::new(true),
             cancellation: CancellationToken::new(),
@@ -491,11 +505,17 @@ impl ModelProviderCatalog {
                 .read()
                 .expect("provider snapshot lock poisoned");
             let revision = snapshot.revision;
+            let provider_display_name = snapshot
+                .factory
+                .display_name()
+                .unwrap_or(&provider.provider_id)
+                .to_owned();
             let provider_models = snapshot.models.clone();
             drop(snapshot);
             models.extend(provider_models.into_iter().map(|model| CatalogModel {
                 id: format!("{}/{}", provider.provider_id, model.id),
                 provider_id: provider.provider_id.clone(),
+                provider_display_name: provider_display_name.clone(),
                 owner: provider.owner.clone(),
                 generation: provider.id,
                 revision,
@@ -645,7 +665,7 @@ impl ModelProviderCatalog {
             .model(qualified_model)
             .ok_or_else(|| MimirError::Provider("selected model is unavailable".into()))?;
         let entry = self.exact(&descriptor.provider_id, descriptor.generation)?;
-        let factory = {
+        let (factory, execution_revision) = {
             let snapshot = entry
                 .snapshot
                 .read()
@@ -655,9 +675,10 @@ impl ModelProviderCatalog {
                     "selected model snapshot is stale".into(),
                 ));
             }
-            Arc::clone(&snapshot.factory)
+            (Arc::clone(&snapshot.factory), snapshot.execution_revision)
         };
         Ok(PinnedModel {
+            execution_revision,
             descriptor,
             entry,
             factory,
@@ -772,6 +793,7 @@ impl ModelProviderCatalog {
         let models = validate_models(factory.discover().await?)?;
         let current = self.exact(provider_id, generation)?;
         let next_revision = self.next_generation.fetch_add(1, Ordering::Relaxed);
+        let provider_display_name = factory.display_name().unwrap_or(provider_id).to_string();
         {
             let mut snapshot = current
                 .snapshot
@@ -782,7 +804,15 @@ impl ModelProviderCatalog {
                     "provider `{provider_id}` snapshot revision {revision} is stale"
                 )));
             }
+            let execution_revision = if Arc::ptr_eq(&snapshot.factory, &factory)
+                || factory.preserves_execution_of(snapshot.factory.as_ref())
+            {
+                snapshot.execution_revision
+            } else {
+                next_revision
+            };
             *snapshot = FactorySnapshot {
+                execution_revision,
                 factory,
                 models: models.clone(),
                 revision: next_revision,
@@ -793,6 +823,7 @@ impl ModelProviderCatalog {
             .map(|model| CatalogModel {
                 id: format!("{provider_id}/{}", model.id),
                 provider_id: provider_id.to_string(),
+                provider_display_name: provider_display_name.clone(),
                 owner: current.owner.clone(),
                 generation,
                 revision: next_revision,

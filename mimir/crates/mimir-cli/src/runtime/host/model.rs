@@ -369,6 +369,25 @@ struct NativeCatalogFactory {
 
 #[async_trait::async_trait]
 impl mimir_provider::catalog::ProviderFactory for NativeCatalogFactory {
+    fn preserves_execution_of(
+        &self,
+        previous: &dyn mimir_provider::catalog::ProviderFactory,
+    ) -> bool {
+        let Some(previous) = (previous as &dyn std::any::Any).downcast_ref::<Self>() else {
+            return false;
+        };
+        let mut spec = previous.provider.clone();
+        spec.name.clone_from(&self.provider.name);
+        for (old, new) in spec.models.iter_mut().zip(&self.provider.models) {
+            old.name.clone_from(&new.name);
+        }
+        spec == self.provider
+    }
+
+    fn display_name(&self) -> Option<&str> {
+        Some(&self.provider.name)
+    }
+
     async fn discover(&self) -> mimir_types::Result<Vec<mimir_provider::catalog::ModelDescriptor>> {
         Ok(self
             .provider
@@ -506,14 +525,12 @@ async fn register_native_provider(
     provider_id: String,
     provider: mimir_plugin::provider_catalog::NativeProvider,
 ) -> Result<mimir_plugin::ProviderContributionRegistration, String> {
-    let provider = Arc::new(native_provider_from_wit(provider_id.clone(), provider)?);
+    let provider = native_provider_from_wit(provider_id.clone(), provider)?;
     let registration = catalog
         .register(
             owner,
-            provider_id,
-            Arc::new(NativeCatalogFactory {
-                provider: (*provider).clone(),
-            }),
+            provider_id.clone(),
+            Arc::new(NativeCatalogFactory { provider }),
         )
         .await
         .map_err(|error| error.to_string())?;
@@ -523,18 +540,10 @@ async fn register_native_provider(
     Ok(mimir_plugin::ProviderContributionRegistration::new_native(
         generation,
         move |next| {
-            let provider = Arc::clone(&provider);
+            let next_provider = native_provider_from_wit(provider_id.clone(), next);
             let registration = Arc::clone(&replacement);
             async move {
-                let next = next
-                    .into_iter()
-                    .map(native_model_from_wit)
-                    .collect::<Result<Vec<_>, _>>()?;
-                let mut next_provider = (*provider).clone();
-                next_provider.default_model = next
-                    .first()
-                    .map_or_else(String::new, |model| model.id.clone());
-                next_provider.models = next;
+                let next_provider = next_provider?;
                 registration
                     .lock()
                     .await
@@ -939,6 +948,55 @@ mod model_runtime_adapter_tests {
             .unwrap_err();
             assert!(error.contains("base URL"));
         }
+    }
+
+    #[tokio::test]
+    async fn connection_rename_preserves_tool_continuation_until_transport_changes() {
+        let mut spec = native_provider_from_wit(
+            "acme".into(),
+            native_provider(wit::NativeApiFormat::OpenaiChatCompletions, None),
+        )
+        .unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        spec.base_url = format!("http://{}/v1", listener.local_addr().unwrap());
+        let server = tokio::spawn(capture_json_requests(listener, 1));
+        spec.models
+            .push(mimir_provider::registry::ModelSpec::new("m"));
+        let catalog = mimir_provider::catalog::ModelProviderCatalog::new();
+        let factory = |spec| std::sync::Arc::new(NativeCatalogFactory { provider: spec });
+        let registration = catalog
+            .register("studio", "acme", factory(spec.clone()))
+            .await
+            .unwrap();
+        let pin = catalog.pin_model("acme/m").unwrap();
+        spec.name = "Renamed".into();
+        spec.models[0].name = Some("New label".into());
+        registration
+            .replace_factory(factory(spec.clone()))
+            .await
+            .unwrap();
+        assert_eq!(
+            catalog.model("acme/m").unwrap().provider_display_name,
+            "Renamed"
+        );
+        let stream = pin
+            .infer(
+                mimir_provider::CompletionRequest::new("m"),
+                invocation_context(),
+            )
+            .await
+            .unwrap();
+        let requests = tokio::time::timeout(std::time::Duration::from_secs(10), server)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(requests[0]["model"], "m");
+        drop(stream);
+
+        spec.base_url = "https://changed.invalid/v1".into();
+        registration.replace_factory(factory(spec)).await.unwrap();
+        assert!(pin.validate().is_err());
+        registration.retire().await.unwrap();
     }
 
     #[tokio::test]

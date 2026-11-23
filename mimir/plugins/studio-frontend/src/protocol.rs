@@ -72,6 +72,7 @@ pub enum Mode {
 
 pub enum Command {
     Ping,
+    SyncProviders(crate::connections::Snapshot),
     PrepareRestart,
     Shutdown,
     MaintenanceStatus,
@@ -917,6 +918,9 @@ const METHODS: &[(&str, Parse)] = &[
         empty(p).map(|()| Command::PrepareRestart)
     }),
     ("shutdown", |p| empty(p).map(|()| Command::Shutdown)),
+    ("sync_providers", |p| {
+        crate::connections::parse(p).map(Command::SyncProviders)
+    }),
     ("catalog", |p| {
         let p: Folder = decode(p)?;
         bounded(&p.cwd, MAX_PATH)?;
@@ -1796,6 +1800,7 @@ mod tests {
                 assert_eq!(transfer_id, "transfer");
             }
             Command::Ping
+            | Command::SyncProviders(_)
             | Command::Project(_)
             | Command::PrepareRestart
             | Command::Shutdown

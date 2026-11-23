@@ -68,9 +68,9 @@ interface provider-catalog {
     resource registration {
         /// Atomically replace a callback provider's complete model snapshot.
         replace-models: async func(models: list<model>) -> result<_, string>;
-        /// Atomically replace a native provider's complete model snapshot and
-        /// per-model transport settings.
-        replace-native-models: async func(models: list<native-model>) -> result<_, string>;
+        /// Replace the complete native provider at its stable identity. In-flight
+        /// requests retain their admitted transport and model snapshot.
+        replace-native: async func(provider: native-provider) -> result<_, string>;
         /// Close admission, cancel admitted calls, and await cleanup. Cancelling
         /// this wait leaves cleanup running.
         close: async func(context: borrow<call-context>) -> result<_, string>;

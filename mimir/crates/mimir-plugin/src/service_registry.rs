@@ -146,12 +146,12 @@ const IMPORT_REGISTRY: [ImportEntry; 29] = [
         "model_runtime",
     ),
     entry(
-        "mimir:model-provider/provider-handlers@4.0.0",
+        "mimir:model-provider/provider-handlers@5.0.0",
         HostImport::ProviderCatalog,
         "provider_contribution",
     ),
     entry(
-        "mimir:model-provider/provider-catalog@4.0.0",
+        "mimir:model-provider/provider-catalog@5.0.0",
         HostImport::ProviderCatalog,
         "provider_contribution",
     ),

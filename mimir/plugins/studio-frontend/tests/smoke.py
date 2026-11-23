@@ -24,6 +24,8 @@ TIMEOUT = 60
 def safe_trace(value):
     """Dedicated editor bodies never enter test transport/diagnostic logs."""
     if isinstance(value, dict):
+        if value.get("method") == "sync_providers":
+            return {"id": value["id"], "method": "sync_providers"}
         return {key: "<editor JSON redacted>" if key == "json" else safe_trace(item)
                 for key, item in value.items()}
     if isinstance(value, list):
@@ -150,6 +152,36 @@ class Frontend:
                     self.process.wait(timeout = 10)
         if not self.stderr.closed:
             self.stderr.close()
+
+
+def check_studio_connections(owner, cwd, conversation, port):
+    model = {"id": "lab/shared", "name": "Shared model", "supports_vision": True}
+    def connection(key, name):
+        return {"id": "studio-connection-" + key, "name": name,
+                "base_url": f"http://127.0.0.1:{port}/api/coding/connections/{key}/v1",
+                "token": "fixture-proxy-only", "models": [model]}
+    first, second = connection("first", "First lab"), connection("second", "Second lab")
+    snapshot = {"providers": [first, second]}
+    assert owner.call("sync_providers", snapshot) == {}
+    assert owner.call("sync_providers", snapshot) == {}
+    choices = owner.call("catalog", {"cwd": str(cwd)})
+    projected = {row["id"]: row for row in choices}
+    for item in snapshot["providers"]:
+        assert projected[item["id"]]["name"] == item["name"]
+        assert projected[item["id"]]["models"][0]["id"] == model["id"]
+    assert "fixture-proxy-only" not in json.dumps(choices)
+    first["name"] = "Renamed lab"
+    second["models"] = [{**model, "id": "lab/new"}]
+    owner.call("sync_providers", snapshot)
+    live = {row["id"]: row for row in owner.call("models", {"conversation_id": conversation})}
+    assert live[first["id"]]["name"] == "Renamed lab"
+    assert live[second["id"]]["models"][0]["id"] == "lab/new"
+    assert owner.call("configure", {"conversation_id": conversation, "configuration": {
+        "provider": second["id"], "model": "lab/new"}})["model"] == "lab/new"
+    owner.call("sync_providers", {"providers": []})
+    assert second["id"] not in {row["id"] for row in owner.call("models", {"conversation_id": conversation})}
+    owner.call("configure", {"conversation_id": conversation, "configuration": {
+        "provider": second["id"], "model": "lab/new"}}, error = "invalid")
 
 
 def main() -> None:
@@ -290,13 +322,16 @@ def main() -> None:
         id1, id2 = state1["info"]["id"], state2["info"]["id"]
         assert id1 != id2
         assert state1["info"]["cwd"] == str(first.resolve())
-        assert state1["configuration"] == {"provider": "studio-offline", "model": "project-model", "reasoning": "low", "mode": "build"}
+        assert state1["configuration"] == {"provider": "studio-offline", "model": "project-model", "reasoning": "low", "preserve_thinking": None, "mode": "build"}
         assert state2["configuration"]["model"] == "global-model"
         assert state1["running_configuration"] is None and state2["running_configuration"] is None
         def configure(change, error = None):
             return owner.call("configure", {"conversation_id": id2, "configuration": change}, error = error)
+        check_studio_connections(owner, first, id2, server.server_port)
+        configure({"provider": "studio-offline", "model": "global-model"})
+        checked("Studio connections share model IDs, rename, replace and withdraw from an open session")
         selected = configure({"reasoning": "low"})
-        assert selected == {"provider": "studio-offline", "model": "global-model", "reasoning": "low", "mode": "build"}
+        assert selected == {"provider": "studio-offline", "model": "global-model", "reasoning": "low", "preserve_thinking": None, "mode": "build"}
         assert configure({"model": "global-model"})["reasoning"] == "low"
         assert configure({"model": "project-model"})["reasoning"] == "high"
         assert configure({"model": "global-model"})["reasoning"] == "high"
@@ -585,7 +620,7 @@ def main() -> None:
         disconnected = launch("no-configured-model", empty_env)
         assert disconnected.call("catalog", {"cwd": str(second)}) == []
         disconnected_state = disconnected.call("create", {"cwd": str(second)})
-        assert disconnected_state["configuration"] == {"provider": None, "model": None, "reasoning": None, "mode": "build"}
+        assert disconnected_state["configuration"] == {"provider": None, "model": None, "reasoning": None, "preserve_thinking": None, "mode": "build"}
         disconnected.finish()
         report["no_model_conversation_id"] = disconnected_state["info"]["id"]
         checked("native creation without configured models or credentials; disconnected configuration remains null")

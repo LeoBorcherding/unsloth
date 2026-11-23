@@ -27,8 +27,8 @@ world component {
     import mimir:observations/session-observation@9.0.0;
     import mimir:model/model-runtime@5.0.0;
     import mimir:model-configuration/model-configuration@1.0.0;
-    import mimir:model-provider/provider-handlers@4.0.0;
-    import mimir:model-provider/provider-catalog@4.0.0;
+    import mimir:model-provider/provider-handlers@5.0.0;
+    import mimir:model-provider/provider-catalog@5.0.0;
     import mimir:mcp/mcp-runtime@2.0.0;
     import mimir:host/process@2.0.0;
     import mimir:host/host-paths@2.0.0;
@@ -68,5 +68,5 @@ world component-full {
     export mimir:agent/tool-execution-handler@6.0.0;
     export mimir:agent/tool-post-execution-handler@6.0.0;
     export mimir:agent/turn-stopping-handler@6.0.0;
-    export mimir:model-provider/provider-handler@4.0.0;
+    export mimir:model-provider/provider-handler@5.0.0;
 }
