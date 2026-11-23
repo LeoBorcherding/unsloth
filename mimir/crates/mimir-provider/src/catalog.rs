@@ -44,6 +44,7 @@ pub struct ModelDescriptor {
 pub struct CatalogModel {
     pub id: String,
     pub provider_id: String,
+    pub provider_display_name: String,
     pub owner: String,
     pub generation: u64,
     pub revision: u64,
@@ -68,6 +69,11 @@ pub struct InvocationContext {
 /// Native and guest providers share this one factory boundary.
 #[async_trait]
 pub trait ProviderFactory: Send + Sync {
+    /// Provider label for discovery. The stable ID is used when absent.
+    fn display_name(&self) -> Option<&str> {
+        None
+    }
+
     /// Refresh the complete provider-local model snapshot.
     async fn discover(&self) -> Result<Vec<ModelDescriptor>>;
 
@@ -491,11 +497,17 @@ impl ModelProviderCatalog {
                 .read()
                 .expect("provider snapshot lock poisoned");
             let revision = snapshot.revision;
+            let provider_display_name = snapshot
+                .factory
+                .display_name()
+                .unwrap_or(&provider.provider_id)
+                .to_owned();
             let provider_models = snapshot.models.clone();
             drop(snapshot);
             models.extend(provider_models.into_iter().map(|model| CatalogModel {
                 id: format!("{}/{}", provider.provider_id, model.id),
                 provider_id: provider.provider_id.clone(),
+                provider_display_name: provider_display_name.clone(),
                 owner: provider.owner.clone(),
                 generation: provider.id,
                 revision,
@@ -772,6 +784,7 @@ impl ModelProviderCatalog {
         let models = validate_models(factory.discover().await?)?;
         let current = self.exact(provider_id, generation)?;
         let next_revision = self.next_generation.fetch_add(1, Ordering::Relaxed);
+        let provider_display_name = factory.display_name().unwrap_or(provider_id).to_string();
         {
             let mut snapshot = current
                 .snapshot
@@ -793,6 +806,7 @@ impl ModelProviderCatalog {
             .map(|model| CatalogModel {
                 id: format!("{provider_id}/{}", model.id),
                 provider_id: provider_id.to_string(),
+                provider_display_name: provider_display_name.clone(),
                 owner: current.owner.clone(),
                 generation,
                 revision: next_revision,

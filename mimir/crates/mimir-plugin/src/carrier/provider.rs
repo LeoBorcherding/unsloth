@@ -179,14 +179,14 @@ impl ProviderCatalogService {
 
 type MutationFuture = Pin<Box<dyn Future<Output = Result<(), String>> + Send>>;
 type ProviderMutation = Arc<dyn Fn(Vec<wit::Model>) -> MutationFuture + Send + Sync>;
-type NativeProviderMutation = Arc<dyn Fn(Vec<wit::NativeModel>) -> MutationFuture + Send + Sync>;
+type NativeProviderMutation = Arc<dyn Fn(wit::NativeProvider) -> MutationFuture + Send + Sync>;
 type ProviderRetirement = Pin<Box<dyn Future<Output = Result<(), String>> + Send>>;
 
 /// Exact inverse and update authority returned by the host catalog adapter.
 pub struct ProviderContributionRegistration {
     generation: u64,
     replace_models: ProviderMutation,
-    replace_native_models: NativeProviderMutation,
+    replace_native: NativeProviderMutation,
     retire: Option<Box<dyn FnOnce() -> ProviderRetirement + Send>>,
 }
 
@@ -202,7 +202,7 @@ impl ProviderContributionRegistration {
         Self {
             generation,
             replace_models: Arc::new(move |models| Box::pin(replace_models(models))),
-            replace_native_models: Arc::new(|_| {
+            replace_native: Arc::new(|_| {
                 Box::pin(async { Err("registration is not native-backed".into()) })
             }),
             retire: Some(Box::new(move || Box::pin(retire()))),
@@ -210,15 +210,11 @@ impl ProviderContributionRegistration {
     }
 
     #[must_use]
-    pub fn new_native<R, RFut, U, UFut>(
-        generation: u64,
-        replace_native_models: U,
-        retire: R,
-    ) -> Self
+    pub fn new_native<R, RFut, U, UFut>(generation: u64, replace_native: U, retire: R) -> Self
     where
         R: FnOnce() -> RFut + Send + 'static,
         RFut: Future<Output = Result<(), String>> + Send + 'static,
-        U: Fn(Vec<wit::NativeModel>) -> UFut + Send + Sync + 'static,
+        U: Fn(wit::NativeProvider) -> UFut + Send + Sync + 'static,
         UFut: Future<Output = Result<(), String>> + Send + 'static,
     {
         Self {
@@ -226,7 +222,7 @@ impl ProviderContributionRegistration {
             replace_models: Arc::new(|_| {
                 Box::pin(async { Err("registration is not callback-backed".into()) })
             }),
-            replace_native_models: Arc::new(move |models| Box::pin(replace_native_models(models))),
+            replace_native: Arc::new(move |provider| Box::pin(replace_native(provider))),
             retire: Some(Box::new(move || Box::pin(retire()))),
         }
     }
@@ -253,7 +249,7 @@ impl Drop for ProviderContributionRegistration {
 
 pub(super) struct RegisteredProvider {
     replace_models: ProviderMutation,
-    replace_native_models: NativeProviderMutation,
+    replace_native: NativeProviderMutation,
     cleanup: super::store::OwnedRegistration,
 }
 
@@ -284,7 +280,7 @@ impl GuestStore {
     ) -> Result<Resource<wit::Registration>, String> {
         let generation = registration.generation();
         let replace_models = Arc::clone(&registration.replace_models);
-        let replace_native_models = Arc::clone(&registration.replace_native_models);
+        let replace_native = Arc::clone(&registration.replace_native);
         let recovery_id = self
             .activation()
             .recovery_ledger
@@ -299,7 +295,7 @@ impl GuestStore {
             rep,
             RegisteredProvider {
                 replace_models,
-                replace_native_models,
+                replace_native,
                 cleanup: super::store::OwnedRegistration::new(recovery_id),
             },
         );
@@ -401,10 +397,10 @@ impl wit::HostRegistrationWithStore<GuestStore> for wasmtime::component::HasSelf
         mutation(models).await
     }
 
-    async fn replace_native_models(
+    async fn replace_native(
         accessor: &wasmtime::component::Accessor<GuestStore>,
         handle: Resource<wit::Registration>,
-        models: Vec<wit::NativeModel>,
+        provider: wit::NativeProvider,
     ) -> Result<(), String> {
         let mutation = accessor.with(|mut access| {
             let registration = access
@@ -415,9 +411,9 @@ impl wit::HostRegistrationWithStore<GuestStore> for wasmtime::component::HasSelf
             if registration.cleanup.is_closing() {
                 return Err("provider registration is closed".to_string());
             }
-            Ok::<_, String>(Arc::clone(&registration.replace_native_models))
+            Ok::<_, String>(Arc::clone(&registration.replace_native))
         })?;
-        mutation(models).await
+        mutation(provider).await
     }
 
     async fn close(

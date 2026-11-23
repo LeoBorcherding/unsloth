@@ -374,7 +374,7 @@ optional_exports! {
         "get-handler": () => (CommandCallback,),
         "execute-command": (CommandCallback, CallContext, human_command_handler::Request) => (Result<human_command_handler::Outcome, String>,),
     },
-    provider: model_provider::provider_handler = "mimir:model-provider/provider-handler@4.0.0" {
+    provider: model_provider::provider_handler = "mimir:model-provider/provider-handler@5.0.0" {
         "get-provider": () => (ProviderCallback,),
         "infer": (ProviderCallback, CallContext, provider_handler::Invocation, agent_types::ModelRequest) => (Result<provider_handler::Response, String>,),
     },

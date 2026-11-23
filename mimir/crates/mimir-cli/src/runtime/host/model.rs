@@ -369,6 +369,10 @@ struct NativeCatalogFactory {
 
 #[async_trait::async_trait]
 impl mimir_provider::catalog::ProviderFactory for NativeCatalogFactory {
+    fn display_name(&self) -> Option<&str> {
+        Some(&self.provider.name)
+    }
+
     async fn discover(&self) -> mimir_types::Result<Vec<mimir_provider::catalog::ModelDescriptor>> {
         Ok(self
             .provider
@@ -506,14 +510,12 @@ async fn register_native_provider(
     provider_id: String,
     provider: mimir_plugin::provider_catalog::NativeProvider,
 ) -> Result<mimir_plugin::ProviderContributionRegistration, String> {
-    let provider = Arc::new(native_provider_from_wit(provider_id.clone(), provider)?);
+    let provider = native_provider_from_wit(provider_id.clone(), provider)?;
     let registration = catalog
         .register(
             owner,
-            provider_id,
-            Arc::new(NativeCatalogFactory {
-                provider: (*provider).clone(),
-            }),
+            provider_id.clone(),
+            Arc::new(NativeCatalogFactory { provider }),
         )
         .await
         .map_err(|error| error.to_string())?;
@@ -523,18 +525,10 @@ async fn register_native_provider(
     Ok(mimir_plugin::ProviderContributionRegistration::new_native(
         generation,
         move |next| {
-            let provider = Arc::clone(&provider);
+            let next_provider = native_provider_from_wit(provider_id.clone(), next);
             let registration = Arc::clone(&replacement);
             async move {
-                let next = next
-                    .into_iter()
-                    .map(native_model_from_wit)
-                    .collect::<Result<Vec<_>, _>>()?;
-                let mut next_provider = (*provider).clone();
-                next_provider.default_model = next
-                    .first()
-                    .map_or_else(String::new, |model| model.id.clone());
-                next_provider.models = next;
+                let next_provider = next_provider?;
                 registration
                     .lock()
                     .await

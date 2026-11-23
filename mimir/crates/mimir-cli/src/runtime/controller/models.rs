@@ -4,7 +4,7 @@
 mod tests;
 
 use super::{SessionController, SessionUpdate};
-use crate::runtime::config::{self, SessionConfiguration};
+use crate::runtime::config;
 use mimir_plugin::session_control::{self as api, SessionError};
 
 const UNAVAILABLE: &str =
@@ -12,14 +12,11 @@ const UNAVAILABLE: &str =
 
 fn inventory(
     controller: &SessionController,
-    configuration: &SessionConfiguration,
+    settings: &crate::session::SessionConfig,
+    providers: Vec<config::ProviderChoice>,
 ) -> Vec<config::ProviderChoice> {
     let (credentials, _) = controller.runtime.config_store().load_auth();
-    usable_choices(
-        &configuration.settings,
-        configuration.providers.clone(),
-        &credentials,
-    )
+    usable_choices(settings, providers, &credentials)
 }
 
 /// Visible, authenticated choices for pickers. This is local inventory and
@@ -95,7 +92,9 @@ impl SessionController {
             .expect("session lifecycle mutex poisoned")
             .ensure_active()
             .map_err(|_| SessionError::Closed)?;
-        Ok(wire_choices(inventory(self, &self.configuration())))
+        let settings = self.configuration().settings;
+        let providers = config::provider_choices(&settings);
+        Ok(wire_choices(inventory(self, &settings, providers)))
     }
 
     pub(super) async fn refresh_models(&self) -> Result<Vec<api::ProviderChoice>, SessionError> {
@@ -166,7 +165,7 @@ impl SessionController {
         next.reconcile_preservation();
         // Discovery may explain a withdrawal but never implicitly retries a
         // previously unavailable selection, even if it has reappeared.
-        let inventory = inventory(self, &next);
+        let inventory = inventory(self, &next.settings, next.providers.clone());
         if let Some((provider, model)) = next
             .selected
             .provider
