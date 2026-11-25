@@ -85,6 +85,18 @@ impl Plugin for StudioFrontend {
     }
 }
 
+fn attach_approval(state: &mut Value, session: &api::Session) {
+    let Some(id) = state["user_request"]["id"].as_str() else {
+        return;
+    };
+    if let Ok(Some(detail)) = session.approval_details(id) {
+        state["user_request"]["approval"] = json!({
+            "tool": detail.tool, "cwd": detail.cwd, "reason": detail.reason,
+            "input": detail.input_json.as_deref().and_then(|text| serde_json::from_str::<Value>(text).ok()),
+        });
+    }
+}
+
 fn native_error(error: api::SessionError) -> Error {
     // Never forward arbitrary diagnostics: they may contain credentials/settings.
     let (code, message) = match error {
@@ -253,6 +265,78 @@ fn native_error(error: api::SessionError) -> Error {
         ),
     };
     Error::new(code, message)
+}
+
+async fn terminal_permissions(
+    context: &CallContext,
+    session: &api::Session,
+    params: protocol::TerminalPermissions,
+) -> Result<Value, Error> {
+    let (name, tail) = match params.mode {
+        None => ("studio.sandbox-terminal:terminal-permissions-status", ""),
+        Some(mode) => (
+            "studio.sandbox-terminal:terminal-permissions",
+            mode.as_str(),
+        ),
+    };
+    let effective = match session.command(context, name.into(), tail.into()).await {
+        Ok(api::CommandResult::Display(text)) => {
+            let mode: protocol::TerminalMode = serde_json::from_value(Value::String(text))
+                .map_err(|_| {
+                    Error::new(
+                        "failed",
+                        "The terminal plugin returned an unknown permission level.",
+                    )
+                })?;
+            if params.mode.is_some_and(|expected| mode != expected) {
+                return Err(Error::new(
+                    "failed",
+                    "The terminal plugin did not apply the chosen permission level.",
+                ));
+            }
+            Some(mode.as_str())
+        }
+        Ok(_) => {
+            return Err(Error::new(
+                "failed",
+                "The terminal plugin did not report its permission level.",
+            ));
+        }
+        Err(failure @ api::SessionError::Failed(_)) => {
+            // Discovery can shorten display names. Always invoke the qualified command.
+            let local = name.rsplit(':').next().unwrap_or(name);
+            let listed = session
+                .commands()
+                .map_err(native_error)?
+                .iter()
+                .any(|descriptor| descriptor.name == name || descriptor.name == local);
+            if listed {
+                if params.mode.is_some()
+                    && session
+                        .state(context)
+                        .await
+                        .map_err(native_error)?
+                        .active_request
+                        .is_some()
+                {
+                    return Err(Error::new(
+                        "busy",
+                        "Finish or stop the current task before changing terminal permissions.",
+                    ));
+                }
+                return Err(native_error(failure));
+            }
+            if params.mode.is_some() {
+                return Err(Error::new(
+                    "unsupported_command",
+                    "Terminal permissions are unavailable for this conversation.",
+                ));
+            }
+            None
+        }
+        Err(other) => return Err(native_error(other)),
+    };
+    Ok(json!({"conversation_id":params.conversation_id,"mode":effective}))
 }
 
 fn mcp_error(error: api::McpError) -> Error {
@@ -690,6 +774,7 @@ impl Runtime {
             | Command::ReloadPlugins {
                 conversation_id, ..
             } => Some(conversation_id),
+            Command::TerminalPermissions(params) => Some(&params.conversation_id),
             Command::Models(id) | Command::RefreshModels(id) => Some(id),
             Command::Catalog(_)
             | Command::SyncProviders(_)
@@ -718,6 +803,7 @@ impl Runtime {
                         }).await.map_err(native_error)?;
                         json!({"conversation_id":conversation_id,"mode":configuration.mode})
                     }
+                    Command::TerminalPermissions(params) => terminal_permissions(context, session.unwrap(), params).await?,
                     Command::Models(_) => json!(session.unwrap().models(context).await.map_err(native_error)?),
                     Command::RefreshModels(_) => json!(session.unwrap().refresh_models(context).await.map_err(native_error)?),
                     Command::InspectExtensions { conversation_id, operation_id } => {
@@ -878,6 +964,7 @@ impl Runtime {
             | Command::SetMode { .. }
             | Command::Models(_)
             | Command::RefreshModels(_)
+            | Command::TerminalPermissions(_)
             | Command::InspectExtensions { .. }
             | Command::ReloadPlugins { .. }
             | Command::Project(_)
@@ -1015,6 +1102,7 @@ impl Runtime {
                         .expect("start has a safe projection");
                     let diagnostics = self.diagnostics.entry(conversation.clone()).or_default();
                     diagnostics.event(&start);
+                    attach_approval(&mut event["state"], &session);
                     event["state"]["usage"] = diagnostics.usage();
                     event["state"]["compression"] = json!(diagnostics.compression());
                     self.views.insert(
@@ -1167,6 +1255,9 @@ impl Runtime {
         let diagnostics = self.diagnostics.entry(state.info.id.clone()).or_default();
         diagnostics.reconcile(state);
         let mut public = projection::state(state);
+        if let Some(owner) = self.sessions.get(&state.info.id) {
+            attach_approval(&mut public, &owner.session);
+        }
         public["usage"] = diagnostics.usage();
         public["compression"] = json!(diagnostics.compression());
         public
@@ -1184,6 +1275,9 @@ impl Runtime {
         let mut projected = view.projection.event(event);
         if let Some(value) = projected.as_mut() {
             if value.get("state").is_some() {
+                if let Some(owner) = self.sessions.get(&view.conversation) {
+                    attach_approval(&mut value["state"], &owner.session);
+                }
                 value["state"]["usage"] = diagnostics.usage();
                 value["state"]["compression"] = json!(diagnostics.compression());
             }
@@ -1538,6 +1632,7 @@ impl Runtime {
             | Command::SetMode { .. }
             | Command::Models(_)
             | Command::RefreshModels(_)
+            | Command::TerminalPermissions(_)
             | Command::InspectExtensions { .. }
             | Command::ReloadPlugins { .. }
             | Command::Project(_)
