@@ -210,6 +210,10 @@ impl PluginSession for InspectionSession {
     async fn close_if_quiescent(&self, _: u64) -> Result<wit::Retirement, SessionError> {
         unreachable!("not exercised")
     }
+    fn approval_details(&self, _: &str) -> Result<Option<wit::ApprovalDetails>, SessionError> {
+        Ok(None)
+    }
+
     async fn state(&self) -> Result<wit::ViewState, SessionError> {
         tokio::task::yield_now().await;
         Ok(self.view_state())

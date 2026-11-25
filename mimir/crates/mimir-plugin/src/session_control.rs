@@ -6,23 +6,23 @@ use async_trait::async_trait;
 use mimir_runtime::ServiceKey;
 
 pub use crate::carrier::bindings::mimir::sessions::session_control::{
-    AcceptedAnswer, Answer, ChildControl, ChildHeader, ChildInfo, ChildOutcome, CommandResult,
-    Compaction, CompactionBasis, CompactionMeasurement, CompactionTrigger, Completion,
-    Configuration, ConfigurationChange, ContextRevision, ContextSelection, ContextSnapshot,
-    Delivery, DisplayEntry, DisplayItem, EntryAnchor, EntryHeader, EntryPage, EntrySelection,
-    ExecutionPreparation, ExecutionPreparationPhase, ExtensionDiagnostics, ExtensionFrontend,
-    ExtensionInspection, ExtensionLifetime, GoalAction, GoalAdmission, GoalCause, GoalChange,
-    GoalControls, GoalInfo, GoalPhase, GoalStart, Input, JournalCut, JournalRef, McpConfigEntry,
-    McpConfigState, McpDocument, McpDraft, McpEffective, McpError, McpFieldOrigin, McpInventory,
-    McpLive, McpLiveStatus, McpOperation, McpOperationInspection, McpOperationKind,
-    McpOperationStatus, McpOwnership, McpRemote, McpScope, McpServer, McpStdio, McpTransport, Mode,
-    ModelChoice, Notice, PageEntry, PlanArtifact, PlanDecision, PlanLifecycle, PlanStatus,
-    PluginInventoryEntry, PluginReloadError, PluginReloadPhase, PluginReloadStatus, PluginSnapshot,
-    ProviderChoice, Question, QuestionOption, Quiescence, ReasoningControl, RequestInfo,
-    RequestStatus, Retirement, SessionError, SessionInfo, SessionPage, SkillDescription,
-    SnapshotEmphasis, SnapshotSpan, SnapshotTone, SubagentCompletion, SubagentDescription,
-    UserRequest, ViewActivity, ViewActivityItem, ViewCheckpoint, ViewChild, ViewDetail, ViewEvent,
-    ViewItem, ViewObservation, ViewStart, ViewState,
+    AcceptedAnswer, Answer, ApprovalDetails, ChildControl, ChildHeader, ChildInfo, ChildOutcome,
+    CommandResult, Compaction, CompactionBasis, CompactionMeasurement, CompactionTrigger,
+    Completion, Configuration, ConfigurationChange, ContextRevision, ContextSelection,
+    ContextSnapshot, Delivery, DisplayEntry, DisplayItem, EntryAnchor, EntryHeader, EntryPage,
+    EntrySelection, ExecutionPreparation, ExecutionPreparationPhase, ExtensionDiagnostics,
+    ExtensionFrontend, ExtensionInspection, ExtensionLifetime, GoalAction, GoalAdmission,
+    GoalCause, GoalChange, GoalControls, GoalInfo, GoalPhase, GoalStart, Input, JournalCut,
+    JournalRef, McpConfigEntry, McpConfigState, McpDocument, McpDraft, McpEffective, McpError,
+    McpFieldOrigin, McpInventory, McpLive, McpLiveStatus, McpOperation, McpOperationInspection,
+    McpOperationKind, McpOperationStatus, McpOwnership, McpRemote, McpScope, McpServer, McpStdio,
+    McpTransport, Mode, ModelChoice, Notice, PageEntry, PlanArtifact, PlanDecision, PlanLifecycle,
+    PlanStatus, PluginInventoryEntry, PluginReloadError, PluginReloadPhase, PluginReloadStatus,
+    PluginSnapshot, ProviderChoice, Question, QuestionOption, Quiescence, ReasoningControl,
+    RequestInfo, RequestStatus, Retirement, SessionError, SessionInfo, SessionPage,
+    SkillDescription, SnapshotEmphasis, SnapshotSpan, SnapshotTone, SubagentCompletion,
+    SubagentDescription, UserRequest, ViewActivity, ViewActivityItem, ViewCheckpoint, ViewChild,
+    ViewDetail, ViewEvent, ViewItem, ViewObservation, ViewStart, ViewState,
 };
 pub use crate::carrier::bindings::mimir::sessions::session_control::{FilePage, ProjectFile};
 pub use crate::input_types::{
@@ -149,6 +149,11 @@ pub trait PluginSession: Send + Sync {
     fn open_view(&self, detail: ViewDetail) -> Result<Box<dyn SessionView>, SessionError>;
     /// The state views deliver, read once.
     async fn state(&self) -> Result<ViewState, SessionError>;
+    /// The proposed action, only while its exact approval is pending.
+    fn approval_details(
+        &self,
+        user_request_id: &str,
+    ) -> Result<Option<ApprovalDetails>, SessionError>;
     /// Read a bounded page of an immutable journal cut.
     async fn read_entries(&self, selection: EntrySelection) -> Result<EntryPage, SessionError>;
     /// Produce one public row encoding. The caller owns cancellation and awaits completion.

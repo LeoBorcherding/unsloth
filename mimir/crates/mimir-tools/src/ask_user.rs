@@ -5,6 +5,18 @@
 pub struct UserRequest {
     pub id: String,
     pub questions: Vec<AskUserQuestion>,
+    #[serde(skip)]
+    pub approval: Option<ToolApprovalDetails>,
+}
+
+/// The action captured at interception, before the exact answer waiter is published.
+#[derive(Debug, Clone)]
+pub struct ToolApprovalDetails {
+    pub tool: String,
+    pub cwd: String,
+    pub reason: String,
+    /// Absent when the entire input exceeds the public display budget.
+    pub input_json: Option<String>,
 }
 
 /// Publishes a request only after its response waiter is ready.

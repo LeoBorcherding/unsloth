@@ -57,6 +57,7 @@ async fn answers_match_execution_question_and_incarnation_without_consuming_a_su
     let state = access.state().await.unwrap();
     assert_eq!(state.active_request.as_deref(), Some(lease.id()));
     assert_eq!(state.user_request.unwrap().id, id);
+    assert!(access.approval_details(&id).unwrap().is_none());
 
     for (execution, pending) in [("wrong", id.as_str()), (lease.id(), "wrong")] {
         assert!(access.answer(execution, pending, answers()).is_err());
@@ -79,8 +80,24 @@ async fn answers_match_execution_question_and_incarnation_without_consuming_a_su
     );
     assert_eq!(wait.accepted_request_id(), Some(lease.id()));
 
-    let newer = tools.begin_ask_user(vec![question()]).unwrap();
+    let newer = tools
+        .begin_tool_approval(
+            vec![question()],
+            mimir_tools::ask_user::ToolApprovalDetails {
+                tool: "shell".into(),
+                cwd: "/project".into(),
+                reason: "Run the tests".into(),
+                input_json: Some(r#"{"command":"cargo test"}"#.into()),
+            },
+        )
+        .unwrap();
     let newer_id = newer.request().id.clone();
+    assert!(access.approval_details(&id).unwrap().is_none());
+    let detail = access.approval_details(&newer_id).unwrap().unwrap();
+    assert_eq!(
+        detail.input_json.as_deref(),
+        Some(r#"{"command":"cargo test"}"#)
+    );
     assert!(access.answer(lease.id(), &id, answers()).is_err());
     drop(wait);
     assert_eq!(tools.pending_user_request().unwrap().id, newer_id);
