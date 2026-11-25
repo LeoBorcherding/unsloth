@@ -85,6 +85,29 @@ fn plugin_check_install_list_remove_round_trip() {
     let listed = run(&["plugin", "list"]);
     assert!(listed.status.success());
     assert!(String::from_utf8_lossy(&listed.stdout).contains("dev.example.cli 1.0.0 [compatible]"));
+    let list_json = || {
+        let output = run(&["plugin", "list", "--json"]);
+        assert!(output.status.success());
+        serde_json::from_slice::<serde_json::Value>(&output.stdout).unwrap()
+    };
+    let catalog = list_json();
+    assert_eq!(catalog["diagnostics"], serde_json::json!([]));
+    assert_eq!(
+        catalog["packages"],
+        serde_json::json!([{
+            "id": "dev.example.cli", "version": "1.0.0", "lifetime": "session",
+            "enabled_frontends": ["tui", "headless"], "compatible": true,
+        }])
+    );
+    fs::write(
+        agent.join("settings.json"),
+        r#"{"plugins":{"dev.example.cli":{"enabled":false}}}"#,
+    )
+    .unwrap();
+    assert_eq!(
+        list_json()["packages"][0]["enabled_frontends"],
+        serde_json::json!([])
+    );
     fs::create_dir_all(agent.join("plugin-state")).unwrap();
     fs::write(agent.join("plugin-state/keep"), "state").unwrap();
     fs::write(agent.join("settings.json"), "{}").unwrap();
@@ -107,20 +130,22 @@ fn plugin_check_install_list_remove_round_trip() {
 
 const USAGE: &str = "\
 Usage:
-  mimir [--approve|--no-approve]
+  mimir [--approve|--no-approve] [-c|--continue | -r|--resume [ID|SEARCH]]
   mimir --version
   mimir run [--approve|--no-approve] [--mode build|plan] [--output text|json|jsonl] [--trace-dir <path>] [--run-timeout-seconds <positive>] [PROMPT|-]
   mimir plugin new <directory> [--sdk <path>]
   mimir plugin dev <directory> [--locked]
   mimir plugin install <directory|https://…tgz|npm:name[@exact]> [--sha256 <digest>]
   mimir plugin check <directory>
-  mimir plugin list
+  mimir plugin list [--json]
   mimir plugin remove <plugin-id>
   mimir plugin run <plugin-id>
   mimir plugin logs [-f] <plugin-id>
   mimir plugin-state purge --scope project|global <plugin-id>
 
 `--approve` and `--no-approve` override project trust only.
+`--continue` reopens the newest session saved in this folder. `--resume` reopens a
+session by ID from any folder, or opens the session picker searching for SEARCH.
 ";
 
 fn run_mimir(args: &[&str], stdin: Option<&str>) -> Output {

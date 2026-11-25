@@ -1,9 +1,9 @@
 //! Preflight and explicit package management, independent of sessions/providers.
 
-use crate::runtime::RuntimeHost;
+use crate::runtime::{PluginSelectionPlan, RuntimeHost};
 use color_eyre::eyre::{Result, eyre};
-use mimir_plugin::{CatalogScan, InstallReceipt};
-use std::{io::Write, path::Path};
+use mimir_plugin::{CatalogScan, Frontend, InstallReceipt, PluginLifetime};
+use std::{collections::BTreeMap, io::Write, path::Path};
 
 pub(crate) async fn install(
     runtime: &RuntimeHost,
@@ -44,16 +44,50 @@ pub(crate) fn check(runtime: &RuntimeHost, directory: &Path) -> Result<()> {
     Ok(())
 }
 
-pub(crate) fn list(runtime: &RuntimeHost) -> Result<()> {
+pub(crate) fn list(runtime: &RuntimeHost, json: bool) -> Result<()> {
     let catalog = CatalogScan::scan(&runtime.config_store().agent_dir().join("plugins"));
-    if catalog.packages.is_empty() && catalog.diagnostics.is_empty() {
+    let mut enabled = BTreeMap::<String, Vec<&str>>::new();
+    if json {
+        for lifetime in [PluginLifetime::Session, PluginLifetime::Runtime] {
+            for frontend in Frontend::ALL {
+                let plan = PluginSelectionPlan::from_catalog(
+                    runtime.config_store(),
+                    Path::new("."),
+                    false,
+                    frontend,
+                    lifetime,
+                    &catalog,
+                );
+                for plugin in plan.selected() {
+                    enabled
+                        .entry(plugin.package.id.clone())
+                        .or_default()
+                        .push(frontend.as_str());
+                }
+            }
+        }
+    }
+    let mut packages = Vec::new();
+    if !json && catalog.packages.is_empty() && catalog.diagnostics.is_empty() {
         println!("No plugins installed.");
     }
     for package in catalog.packages {
-        let compatibility = match runtime
+        let check = runtime
             .plugin_engine()?
-            .check_package(&package.package_path)
-        {
+            .check_package(&package.package_path);
+        if json {
+            let lifetime = match package.lifetime {
+                PluginLifetime::Session => "session",
+                PluginLifetime::Runtime => "runtime",
+            };
+            let frontends = enabled.remove(&package.id).unwrap_or_default();
+            packages.push(serde_json::json!({
+                "id": package.id, "version": package.version.to_string(), "lifetime": lifetime,
+                "enabled_frontends": frontends, "compatible": check.is_ok(),
+            }));
+            continue;
+        }
+        let compatibility = match check {
             Ok(_) => "compatible".to_string(),
             Err(error) => format!("incompatible: {error}"),
         };
@@ -83,8 +117,19 @@ pub(crate) fn list(runtime: &RuntimeHost) -> Result<()> {
             println!("  {description}");
         }
     }
-    for diagnostic in catalog.diagnostics {
-        println!("Invalid: {}", diagnostic.attributed());
+    let diagnostics = catalog
+        .diagnostics
+        .iter()
+        .map(mimir_plugin::Diagnostic::attributed);
+    if json {
+        println!(
+            "{}",
+            serde_json::json!({"packages": packages, "diagnostics": diagnostics.collect::<Vec<_>>()})
+        );
+    } else {
+        for message in diagnostics {
+            println!("Invalid: {message}");
+        }
     }
     Ok(())
 }

@@ -16,7 +16,7 @@ Usage:
   mimir plugin dev <directory> [--locked]
   mimir plugin install <directory|https://…tgz|npm:name[@exact]> [--sha256 <digest>]
   mimir plugin check <directory>
-  mimir plugin list
+  mimir plugin list [--json]
   mimir plugin remove <plugin-id>
   mimir plugin run <plugin-id>
   mimir plugin logs [-f] <plugin-id>
@@ -44,7 +44,9 @@ pub(crate) enum Command {
         sha256: Option<String>,
     },
     PluginCheck(PathBuf),
-    PluginList,
+    PluginList {
+        json: bool,
+    },
     PluginRemove(String),
     PluginRun(String),
     PluginLogs {
@@ -186,7 +188,10 @@ where
                 [command, directory] if command == "check" => {
                     Ok(Command::PluginCheck(directory.into()))
                 }
-                [command] if command == "list" => Ok(Command::PluginList),
+                [command] if command == "list" => Ok(Command::PluginList { json: false }),
+                [command, flag] if command == "list" && flag == "--json" => {
+                    Ok(Command::PluginList { json: true })
+                }
                 [command, id] if command == "remove" => Ok(Command::PluginRemove(id.clone())),
                 [command, id] if command == "run" => Ok(Command::PluginRun(id.clone())),
                 [command, args @ ..] if command == "new" => parse_plugin_new_args(args),

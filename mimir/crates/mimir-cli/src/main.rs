@@ -99,7 +99,7 @@ async fn run(studio: Option<runtime::studio_local::StudioLocal>) -> color_eyre::
             plugin_commands::install(&runtime, &source, sha256.as_deref()).await
         }
         headless::Command::PluginCheck(directory) => plugin_commands::check(&runtime, &directory),
-        headless::Command::PluginList => plugin_commands::list(&runtime),
+        headless::Command::PluginList { json } => plugin_commands::list(&runtime, json),
         headless::Command::PluginRemove(id) => plugin_commands::remove(&runtime, &id),
         headless::Command::PluginRun(id) => runtime.run_frontend(&id).await,
         headless::Command::PluginNew { directory, sdk } => {
