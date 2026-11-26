@@ -250,7 +250,7 @@ mod tests {
                 assert_eq!(app.state.transcript.turns.len(), 1);
                 assert_eq!(app.state.transcript.pending_inputs().len(), 1);
             }
-            assert_eq!(app.controller().follow_ups.claim_realtime().len(), 1);
+            assert_eq!(app.controller().follow_ups.claim_realtime(true).len(), 1);
             app.controller().follow_ups.mark_applied("steer-1").unwrap();
             app.handle_steering_applied(Some("steer-1"), input.visible_text());
             if !receipt_first {

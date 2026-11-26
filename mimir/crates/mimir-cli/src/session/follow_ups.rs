@@ -286,7 +286,7 @@ impl FollowUpQueue {
 
     /// Ordinary follow-ups wait for the run to finish. Realtime inputs may pass
     /// them, but never pass a realtime input whose persistence is unfinished.
-    pub(crate) fn claim_realtime(&self) -> Vec<RunInput> {
+    pub(crate) fn claim_realtime(&self, supports_images: bool) -> Vec<RunInput> {
         let mut state = self.state.lock();
         let mut inputs = Vec::new();
         let mut index = 0;
@@ -296,7 +296,9 @@ impl FollowUpQueue {
                 index += 1;
                 continue;
             }
-            if !item.persisted {
+            // A newly selected vision model may differ from the one still running.
+            // Leave incompatible input and later steering together for its successor.
+            if !item.persisted || (!supports_images && !item.input.images().is_empty()) {
                 break;
             }
             let item = state.pending.remove(index).expect("known queue index");
@@ -415,10 +417,42 @@ mod tests {
                 Some(QueuedFollowUpPersistence::CancelAfterPersist)
             ));
             assert!(
-                queue.claim_realtime().is_empty(),
+                queue.claim_realtime(true).is_empty(),
                 "late persistence cannot make owned guidance runnable"
             );
         }
+    }
+
+    #[test]
+    fn text_only_run_leaves_image_steering_and_later_instructions_for_the_successor() {
+        let queue = FollowUpQueue::default();
+        for (id, input) in [
+            (
+                "image",
+                RunInput::new("look here").with_image(mimir_agent::RunImage::local_path(
+                    "image",
+                    "chart.png",
+                    None,
+                )),
+            ),
+            ("later", RunInput::new("explain it")),
+        ] {
+            queue.push(QueuedFollowUp::new(
+                id.into(),
+                input.with_prompt_command_id(id).realtime_follow_up(),
+            ));
+            queue.mark_persisted(id);
+        }
+        assert!(queue.claim_realtime(false).is_empty());
+        assert_eq!(queue.ids(), ["image", "later"]);
+        let accepted = queue.claim_realtime(true);
+        assert_eq!(
+            accepted
+                .iter()
+                .map(RunInput::visible_text)
+                .collect::<Vec<_>>(),
+            ["look here", "explain it"]
+        );
     }
 
     #[test]
@@ -433,7 +467,7 @@ mod tests {
             ));
             queue.mark_persisted(id);
         }
-        assert_eq!(queue.claim_realtime().len(), 2);
+        assert_eq!(queue.claim_realtime(true).len(), 2);
         queue.mark_applied("applied").unwrap();
         for (id, steer) in [("ordinary", false), ("pending", true)] {
             let mut input = RunInput::new(id).with_prompt_command_id(id);
@@ -455,7 +489,7 @@ mod tests {
             ["ordinary", "pending"]
         );
         assert_eq!(queue.delivering().len(), 2);
-        assert!(queue.claim_realtime().is_empty());
+        assert!(queue.claim_realtime(true).is_empty());
         assert!(
             queue.mark_applied("claimed").is_some(),
             "a late application still settles its original claim"
@@ -484,7 +518,7 @@ mod tests {
             let claim_start = start.clone();
             let claim = std::thread::spawn(move || {
                 claim_start.wait();
-                claim_queue.claim_realtime()
+                claim_queue.claim_realtime(true)
             });
             start.wait();
             let taken = queue.interrupt_pending(&tokio_util::sync::CancellationToken::new());
@@ -568,7 +602,7 @@ mod tests {
             tokio::time::timeout(std::time::Duration::from_secs(1), ready)
                 .await
                 .unwrap();
-            let inputs = queue.claim_realtime();
+            let inputs = queue.claim_realtime(true);
             assert_eq!(inputs.len(), 1);
             assert_eq!(inputs[0].prompt_command_id(), Some("saved"));
         }

@@ -721,7 +721,7 @@ async fn existing_view_refreshes_goal_controls_after_edit_guidance_consumption()
         view.next().await.unwrap().item,
         api::ViewItem::State(_)
     ));
-    assert_eq!(controller.follow_ups.claim_realtime().len(), 1);
+    assert_eq!(controller.follow_ups.claim_realtime(true).len(), 1);
     controller.settle_steering(&guidance).await.unwrap();
     let fresh = controller.view_state().await.unwrap();
     assert_ne!(fresh.goal_controls.revision, queued.goal_controls.revision);
@@ -791,7 +791,7 @@ async fn existing_view_refreshes_consumed_guidance_on_each_terminal_outcome() {
             panic!("view starts with queued guidance");
         };
         let queued = start.state.goal_controls.revision;
-        assert_eq!(controller.follow_ups.claim_realtime().len(), 1);
+        assert_eq!(controller.follow_ups.claim_realtime(true).len(), 1);
         let outcome = match expected {
             api::RequestStatus::Completed => {
                 controller.follow_ups.mark_applied(&receipt.id).unwrap();
@@ -833,7 +833,7 @@ async fn realtime_receipts_wait_for_application_and_settle_each_id_once() {
                 release: release.clone(),
                 drained: CancellationToken::new(),
             })
-            .boundary_input_source(Arc::new(move || queue.claim_realtime()))
+            .boundary_input_source(Arc::new(move || queue.claim_realtime(true)))
             .session_id(&controller.session_id)
             .shared_memory(Arc::new(controller.memory.clone()))
             .build()
@@ -936,7 +936,7 @@ async fn guidance_after_the_last_boundary_remains_queued_until_successor_applica
                     release: release.clone(),
                     drained: CancellationToken::new(),
                 })
-                .boundary_input_source(Arc::new(move || queue.claim_realtime()))
+                .boundary_input_source(Arc::new(move || queue.claim_realtime(true)))
                 .session_id(&controller.session_id)
                 .shared_memory(Arc::new(controller.memory.clone()))
                 .build()
@@ -1011,7 +1011,7 @@ async fn failed_delivery_settlement_retains_applied_input_for_retry() {
         .submit(RunInput::new("failed guidance"), InputDelivery::Realtime)
         .await
         .unwrap();
-    let claimed = controller.follow_ups.claim_realtime();
+    let claimed = controller.follow_ups.claim_realtime(true);
     assert_eq!(claimed.len(), 2);
     controller
         .memory
@@ -1168,7 +1168,7 @@ async fn steering_preserves_children(waiting_for_results: bool, explicit_stop: b
         )));
         let follow_ups = controller.follow_ups.clone();
         let agent = mimir_agent::Agent::builder()
-            .boundary_input_source(Arc::new(move || follow_ups.claim_realtime()))
+            .boundary_input_source(Arc::new(move || follow_ups.claim_realtime(true)))
             .provider(GatedAnswerProvider {
                 entered: parent_tx,
                 release: parent_release.clone(),
@@ -1296,7 +1296,7 @@ async fn interrupt_replay_after_child_settlement(claim_steer: bool) {
         let queue = controller.follow_ups.clone();
         controller.attach_test_agent(Arc::new(
             mimir_agent::Agent::builder()
-                .boundary_input_source(Arc::new(move || queue.claim_realtime()))
+                .boundary_input_source(Arc::new(move || queue.claim_realtime(true)))
                 .provider(GatedAnswerProvider {
                     entered,
                     release: release.clone(),
@@ -1342,7 +1342,7 @@ async fn interrupt_replay_after_child_settlement(claim_steer: bool) {
         let mut saved_steer = None;
         if claim_steer {
             saved_steer = Some(steer.take().unwrap().persist().await.unwrap());
-            assert_eq!(controller.follow_ups.claim_realtime().len(), 1);
+            assert_eq!(controller.follow_ups.claim_realtime(true).len(), 1);
         }
         let ordinary = controller
             .prepare_submission(
@@ -1357,7 +1357,7 @@ async fn interrupt_replay_after_child_settlement(claim_steer: bool) {
             cancellation.take_queued_inputs()[0].visible_text(),
             "restore ordinary"
         );
-        assert!(controller.follow_ups.claim_realtime().is_empty());
+        assert!(controller.follow_ups.claim_realtime(true).is_empty());
         let settling = tokio::spawn(cancellation.settle());
         barrier.entered.cancelled().await;
         let mut original_steer = if let Some(submission) = steer {
@@ -1460,7 +1460,7 @@ async fn user_interrupt_never_replays_a_journal_started_claim_without_applied_ev
         )
         .await
         .unwrap();
-    let claimed = controller.follow_ups.claim_realtime();
+    let claimed = controller.follow_ups.claim_realtime(true);
     assert_eq!(claimed.len(), 1);
     controller
         .persist_request(&claimed[0], PromptCommandStatus::Started)
@@ -1523,7 +1523,7 @@ async fn interrupted_claim_storage_recovery(append_only: bool) {
             )
             .await
             .unwrap();
-        let claims = controller.follow_ups.claim_realtime();
+        let claims = controller.follow_ups.claim_realtime(true);
         assert_eq!(claims.len(), 2);
         controller
             .persist_request(&claims[0], PromptCommandStatus::Started)
@@ -1870,7 +1870,7 @@ async fn shutdown_retries_failed_interruption_classification_without_replaying()
             )
             .await
             .unwrap();
-        assert_eq!(controller.follow_ups.claim_realtime().len(), 1);
+        assert_eq!(controller.follow_ups.claim_realtime(true).len(), 1);
         let cancellation = controller.begin_user_cancel().unwrap();
         let sessions = temp.path().join("sessions");
         let saved = temp.path().join("saved-sessions");
