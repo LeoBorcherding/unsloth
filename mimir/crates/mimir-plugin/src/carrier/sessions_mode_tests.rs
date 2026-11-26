@@ -298,6 +298,12 @@ impl PluginSession for InspectionSession {
     ) -> Result<String, SessionError> {
         unreachable!("not exercised")
     }
+    async fn steer_prompt(&self, _: wit::Input, _: Option<String>) -> Result<String, SessionError> {
+        unreachable!("not exercised")
+    }
+    fn pending_follow_ups(&self) -> Result<Vec<wit::PendingFollowUp>, SessionError> {
+        unreachable!("not exercised")
+    }
     fn steer(&self, _: String) -> Result<(), SessionError> {
         unreachable!("not exercised")
     }
@@ -327,6 +333,9 @@ impl PluginSession for InspectionSession {
         unreachable!("not exercised")
     }
     fn answer(&self, _: &str, _: &str, _: Vec<wit::Answer>) -> Result<(), SessionError> {
+        unreachable!("not exercised")
+    }
+    async fn withdraw(&self, _: &str) -> Result<bool, SessionError> {
         unreachable!("not exercised")
     }
     async fn cancel_request(&self, _: &str) -> Result<bool, SessionError> {

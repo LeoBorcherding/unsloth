@@ -103,6 +103,38 @@ pub(crate) struct OwnedAccess {
 }
 
 impl SessionAccess {
+    async fn admit_input(
+        &self,
+        input: api::Input,
+        delivery: super::InputDelivery,
+        submission_key: Option<String>,
+    ) -> Result<String, SessionError> {
+        let controller = self.controller()?;
+        if let Some(key) = &submission_key {
+            validate_submission_key(key)?;
+        }
+        controller
+            .submit_keyed(submission_key, delivery, || {
+                let accepts_images = controller
+                    .accepts_image_submission()
+                    .map_err(|_| SessionError::Closed)?;
+                if !accepts_images && !input.images.is_empty() {
+                    return Err(SessionError::Invalid(
+                        "selected model does not accept image input".into(),
+                    ));
+                }
+                let catalog = self.subagents()?;
+                super::plugin_input(
+                    input,
+                    &catalog,
+                    controller.configuration().selected.mode,
+                    Some(&controller.cwd),
+                )
+                .map_err(SessionError::Invalid)
+            })
+            .await
+    }
+
     fn owned(owner: Arc<SessionAttachment>) -> Self {
         Self::Owned(OwnedAccess {
             owner: std::sync::Mutex::new(Some(owner)),
@@ -699,34 +731,35 @@ impl PluginSession for SessionAccess {
         delivery: api::Delivery,
         submission_key: Option<String>,
     ) -> Result<String, SessionError> {
-        let controller = self.controller()?;
-        if let Some(key) = &submission_key {
-            validate_submission_key(key)?;
-        }
         let delivery = match delivery {
             api::Delivery::Start => super::InputDelivery::Start,
             api::Delivery::FollowUp => super::InputDelivery::FollowUp,
         };
-        controller
-            .submit_keyed(submission_key, delivery, || {
-                let accepts_images = controller
-                    .accepts_image_submission()
-                    .map_err(|_| SessionError::Closed)?;
-                if !accepts_images && !input.images.is_empty() {
-                    return Err(SessionError::Invalid(
-                        "selected model does not accept image input".into(),
-                    ));
-                }
-                let catalog = self.subagents()?;
-                super::plugin_input(
-                    input,
-                    &catalog,
-                    controller.configuration().selected.mode,
-                    Some(&controller.cwd),
-                )
-                .map_err(SessionError::Invalid)
-            })
+        self.admit_input(input, delivery, submission_key).await
+    }
+
+    async fn steer_prompt(
+        &self,
+        input: api::Input,
+        submission_key: Option<String>,
+    ) -> Result<String, SessionError> {
+        self.admit_input(input, super::InputDelivery::Realtime, submission_key)
             .await
+    }
+
+    fn pending_follow_ups(&self) -> Result<Vec<api::PendingFollowUp>, SessionError> {
+        Ok(self.controller()?.follow_ups.project_pending(|entry| {
+            let input = entry.input();
+            input.submission_key().map(|_| api::PendingFollowUp {
+                request_id: entry.command_id().into(),
+                delivery: if input.prompt_intent() == mimir_types::PromptIntent::RealtimeFollowUp {
+                    api::FollowUpKind::Steer
+                } else {
+                    api::FollowUpKind::Queue
+                },
+                preview: input.visible_text().chars().take(160).collect(),
+            })
+        }))
     }
 
     fn notify(
@@ -813,6 +846,16 @@ impl PluginSession for SessionAccess {
             .answer_user_request(Some(request_id), user_request_id, response)
             .then_some(())
             .ok_or_else(|| SessionError::NotFound("question request is no longer pending".into()))
+    }
+
+    async fn withdraw(&self, id: &str) -> Result<bool, SessionError> {
+        let controller = self.controller()?;
+        let withdrawn = controller.follow_ups.cancel_request(id);
+        controller
+            .flush_cancelled_requests()
+            .await
+            .map_err(SessionError::Failed)?;
+        Ok(withdrawn)
     }
 
     async fn cancel_request(&self, id: &str) -> Result<bool, SessionError> {
@@ -917,6 +960,11 @@ pub(super) fn view_state(
                             Status::Errored => api::RequestStatus::Failed,
                             Status::Queued if queued.contains(&command.command_id) => {
                                 api::RequestStatus::Queued
+                            }
+                            Status::Queued | Status::Started
+                                if controller.follow_ups.is_delivering(&command.command_id) =>
+                            {
+                                api::RequestStatus::Running
                             }
                             Status::Queued | Status::Started => api::RequestStatus::Interrupted,
                         }

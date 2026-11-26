@@ -90,6 +90,26 @@ impl FollowUpQueue {
         self.state.lock().pending.len()
     }
 
+    pub(crate) fn project_pending<T>(
+        &self,
+        project: impl Fn(&QueuedFollowUp) -> Option<T>,
+    ) -> Vec<T> {
+        self.state
+            .lock()
+            .pending
+            .iter()
+            .filter_map(project)
+            .collect()
+    }
+
+    pub(crate) fn is_delivering(&self, id: &str) -> bool {
+        self.state
+            .lock()
+            .delivering
+            .iter()
+            .any(|entry| entry.command_id == id)
+    }
+
     pub(crate) fn ids(&self) -> Vec<String> {
         self.state
             .lock()

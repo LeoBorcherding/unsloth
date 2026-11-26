@@ -840,6 +840,57 @@ async fn submission_lookup_is_read_only_and_finds_inactive_branch_keys_after_reo
 }
 
 #[tokio::test]
+async fn keyed_follow_ups_expose_only_pending_visible_input_and_withdraw_without_stopping_the_root()
+{
+    let temp = tempfile::tempdir().unwrap();
+    let session = live_session(&temp, "keyed-follow-ups");
+    let root = session.live.acquire_prompt().unwrap();
+    let root_id = root.id().to_string();
+
+    for (key, kind) in [
+        ("next", api::FollowUpKind::Queue),
+        ("adjust", api::FollowUpKind::Steer),
+    ] {
+        let input = || api::Input {
+            text: "界".repeat(200),
+            images: vec![],
+            skills: vec![],
+            references: vec![],
+            subagent_mentions: vec![],
+        };
+        let submit = || match kind {
+            api::FollowUpKind::Queue => {
+                session
+                    .access
+                    .prompt(input(), api::Delivery::FollowUp, Some(key.into()))
+            }
+            api::FollowUpKind::Steer => session.access.steer_prompt(input(), Some(key.into())),
+        };
+        let request = submit().await.unwrap();
+        let retried = submit().await.unwrap();
+        assert_eq!(retried, request);
+        let state = session.access.state().await.unwrap();
+        let pending = state.requests.iter().find(|r| r.id == request).unwrap();
+        assert!(matches!(pending.status, api::RequestStatus::Queued));
+        let previews = session.access.pending_follow_ups().unwrap();
+        let preview = previews.iter().find(|p| p.request_id == request).unwrap();
+        assert_eq!(preview.preview, "界".repeat(160));
+        assert_eq!(preview.delivery, kind);
+        assert!(!session.access.withdraw(&root_id).await.unwrap());
+        assert!(session.access.withdraw(&request).await.unwrap());
+        assert!(!session.access.withdraw(&request).await.unwrap());
+        let state = session.access.state().await.unwrap();
+        assert_eq!(state.active_request.as_deref(), Some(root_id.as_str()));
+        let settled = state.requests.iter().find(|r| r.id == request).unwrap();
+        assert!(matches!(settled.status, api::RequestStatus::Cancelled));
+        assert!(session.access.pending_follow_ups().unwrap().is_empty());
+    }
+
+    drop(root);
+    session.shutdown().await;
+}
+
+#[tokio::test]
 async fn a_repeated_submission_key_returns_the_original_request_after_reopening() {
     let temp = tempfile::tempdir().unwrap();
     let session = live_session(&temp, "keyed-admission");

@@ -11,18 +11,19 @@ pub use crate::carrier::bindings::mimir::sessions::session_control::{
     Completion, Configuration, ConfigurationChange, ContextRevision, ContextSelection,
     ContextSnapshot, Delivery, DisplayEntry, DisplayItem, EntryAnchor, EntryHeader, EntryPage,
     EntrySelection, ExecutionPreparation, ExecutionPreparationPhase, ExtensionDiagnostics,
-    ExtensionFrontend, ExtensionInspection, ExtensionLifetime, GoalAction, GoalAdmission,
-    GoalCause, GoalChange, GoalControls, GoalInfo, GoalPhase, GoalStart, Input, JournalCut,
-    JournalRef, McpConfigEntry, McpConfigState, McpDocument, McpDraft, McpEffective, McpError,
-    McpFieldOrigin, McpInventory, McpLive, McpLiveStatus, McpOperation, McpOperationInspection,
-    McpOperationKind, McpOperationStatus, McpOwnership, McpRemote, McpScope, McpServer, McpStdio,
-    McpTransport, Mode, ModelChoice, Notice, PageEntry, PlanArtifact, PlanDecision, PlanLifecycle,
-    PlanStatus, PluginInventoryEntry, PluginReloadError, PluginReloadPhase, PluginReloadStatus,
-    PluginSnapshot, ProviderChoice, Question, QuestionOption, Quiescence, ReasoningControl,
-    RequestInfo, RequestStatus, Retirement, SessionError, SessionInfo, SessionPage,
-    SkillDescription, SnapshotEmphasis, SnapshotSpan, SnapshotTone, SubagentCompletion,
-    SubagentDescription, UserRequest, ViewActivity, ViewActivityItem, ViewCheckpoint, ViewChild,
-    ViewDetail, ViewEvent, ViewItem, ViewObservation, ViewStart, ViewState,
+    ExtensionFrontend, ExtensionInspection, ExtensionLifetime, FollowUpKind, GoalAction,
+    GoalAdmission, GoalCause, GoalChange, GoalControls, GoalInfo, GoalPhase, GoalStart, Input,
+    JournalCut, JournalRef, McpConfigEntry, McpConfigState, McpDocument, McpDraft, McpEffective,
+    McpError, McpFieldOrigin, McpInventory, McpLive, McpLiveStatus, McpOperation,
+    McpOperationInspection, McpOperationKind, McpOperationStatus, McpOwnership, McpRemote,
+    McpScope, McpServer, McpStdio, McpTransport, Mode, ModelChoice, Notice, PageEntry,
+    PendingFollowUp, PlanArtifact, PlanDecision, PlanLifecycle, PlanStatus, PluginInventoryEntry,
+    PluginReloadError, PluginReloadPhase, PluginReloadStatus, PluginSnapshot, ProviderChoice,
+    Question, QuestionOption, Quiescence, ReasoningControl, RequestInfo, RequestStatus, Retirement,
+    SessionError, SessionInfo, SessionPage, SkillDescription, SnapshotEmphasis, SnapshotSpan,
+    SnapshotTone, SubagentCompletion, SubagentDescription, UserRequest, ViewActivity,
+    ViewActivityItem, ViewCheckpoint, ViewChild, ViewDetail, ViewEvent, ViewItem, ViewObservation,
+    ViewStart, ViewState,
 };
 pub use crate::carrier::bindings::mimir::sessions::session_control::{FilePage, ProjectFile};
 pub use crate::input_types::{
@@ -201,6 +202,12 @@ pub trait PluginSession: Send + Sync {
         delivery: Delivery,
         submission_key: Option<String>,
     ) -> Result<String, SessionError>;
+    async fn steer_prompt(
+        &self,
+        input: Input,
+        submission_key: Option<String>,
+    ) -> Result<String, SessionError>;
+    fn pending_follow_ups(&self) -> Result<Vec<PendingFollowUp>, SessionError>;
     /// Add guidance to the active model run.
     ///
     /// # Errors
@@ -237,6 +244,7 @@ pub trait PluginSession: Send + Sync {
         user_request_id: &str,
         answers: Vec<Answer>,
     ) -> Result<(), SessionError>;
+    async fn withdraw(&self, id: &str) -> Result<bool, SessionError>;
     async fn cancel_request(&self, id: &str) -> Result<bool, SessionError>;
     fn cancel_all(&self);
     /// The session's native children; never claims a completion.
