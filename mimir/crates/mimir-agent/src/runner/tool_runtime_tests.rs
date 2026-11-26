@@ -2299,7 +2299,17 @@ mod tests {
                 else {
                     panic!("approval must be published before waiting for input")
                 };
-                assert_eq!(id, runtime.pending_user_request().unwrap().id);
+                let pending = runtime.pending_user_request().unwrap();
+                assert_eq!(id, pending.id);
+                let detail = pending
+                    .approval
+                    .expect("native approval includes the proposed action");
+                assert_eq!(detail.tool, "StrictSchema");
+                assert_eq!(detail.reason, "One call only");
+                assert_eq!(
+                    detail.input_json.as_deref(),
+                    Some(input.to_string().as_str())
+                );
                 assert_eq!(
                     runtime
                         .pending_user_request()

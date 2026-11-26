@@ -230,6 +230,14 @@ fn bounded_mcp_inventory(value: wit::McpInventory) -> Result<wit::McpInventory, 
 }
 
 impl wit::HostSession for GuestStore {
+    fn approval_details(
+        &mut self,
+        handle: Resource<wit::Session>,
+        user_request_id: String,
+    ) -> Result<Option<wit::ApprovalDetails>, SessionError> {
+        session(self, &handle)?.approval_details(&user_request_id)
+    }
+
     fn mcp_inventory(
         &mut self,
         handle: Resource<wit::Session>,

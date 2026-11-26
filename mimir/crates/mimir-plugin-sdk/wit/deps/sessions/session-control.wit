@@ -142,6 +142,13 @@ interface session-control {
         /// not proof that a lost request was never admitted. Last 16 retained.
         reload: option<plugin-reload-status>,
     }
+    record approval-details {
+        tool: string,
+        cwd: string,
+        reason: string,
+        /// Complete effective arguments. Absent if too large to present.
+        input-json: option<string>,
+    }
     record answer {
         question-id: string,
         selected-options: list<string>,
@@ -719,6 +726,8 @@ interface session-control {
         open-view: func(detail: view-detail) -> result<stream<view-event>, session-error>;
         /// The current state that views deliver, read once. A tool reading its
         /// own session sees the mode its request executes in, not queued settings.
+        /// Read the action for this exact live host approval. Ordinary questions and settled IDs return none.
+        approval-details: func(user-request-id: string) -> result<option<approval-details>, session-error>;
         state: async func(context: borrow<call-context>) -> result<view-state, session-error>;
         /// Read a bounded page of a cut without mutation or model work. A cut
         /// or anchor that is not on its journal is not-found.

@@ -172,10 +172,17 @@ async fn request_tool_approval(
         ],
     };
     let questions = vec![question];
+    let input_json = effective.input.to_string();
+    let approval = mimir_tools::ask_user::ToolApprovalDetails {
+        tool: effective.tool_name().to_owned(),
+        cwd: request.tool_ctx.working_dir.display().to_string(),
+        reason: reason.clone(),
+        input_json: (input_json.len() <= 64 * 1024).then_some(input_json),
+    };
     let response = match request
         .tool_ctx
         .tool_runtime
-        .begin_ask_user(questions.clone())
+        .begin_tool_approval(questions.clone(), approval)
     {
         Ok(response) => response,
         Err(error) => {

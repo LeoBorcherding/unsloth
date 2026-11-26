@@ -485,7 +485,7 @@ fn studio_local_catalog_offers_the_thinking_controls_studio_detected() {
         ),
         row(
             "effort",
-            json!({"thinking": true, "toggle": false, "levels": ["low", "medium", "high"]}),
+            json!({"thinking": true, "toggle": false, "levels": ["none", "low", "medium", "high"]}),
         ),
         row(
             "both",
@@ -503,7 +503,7 @@ fn studio_local_catalog_offers_the_thinking_controls_studio_detected() {
     assert!(!models[0].capabilities.thinking && models[1].capabilities.thinking);
     assert_eq!(offered(&models[1]), []);
     assert_eq!(offered(&models[2]), [Off, High]);
-    assert_eq!(offered(&models[3]), [Low, Medium, High]);
+    assert_eq!(offered(&models[3]), [Off, Low, Medium, High]);
     assert_eq!(offered(&models[4]), [Off, Low, High]);
     for invalid in [
         json!({"thinking": false, "toggle": true, "levels": []}),

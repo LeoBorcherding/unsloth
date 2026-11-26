@@ -498,7 +498,8 @@ fn native_models(rows: Vec<CatalogModel>) -> Result<Vec<ModelSpec>, String> {
         }
         if (!reasoning.thinking && (reasoning.toggle || !reasoning.levels.is_empty()))
             || reasoning.levels.iter().any(|level| {
-                !["minimal", "low", "medium", "high", "xhigh", "max"].contains(&level.as_str())
+                !["none", "minimal", "low", "medium", "high", "xhigh", "max"]
+                    .contains(&level.as_str())
             })
         {
             return Err("Studio local catalog reasoning controls are invalid.".into());

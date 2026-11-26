@@ -556,6 +556,25 @@ impl PluginSession for SessionAccess {
         self.controller()?.open_view(detail)
     }
 
+    fn approval_details(&self, id: &str) -> Result<Option<api::ApprovalDetails>, SessionError> {
+        let controller = self.controller()?;
+        let request = controller
+            .user_requests
+            .lock()
+            .expect("session question state mutex poisoned")
+            .as_ref()
+            .and_then(mimir_tools::ToolRuntimeState::pending_user_request);
+        Ok(request
+            .filter(|request| request.id == id)
+            .and_then(|request| request.approval)
+            .map(|details| api::ApprovalDetails {
+                tool: details.tool,
+                cwd: details.cwd,
+                reason: details.reason,
+                input_json: details.input_json,
+            }))
+    }
+
     async fn state(&self) -> Result<api::ViewState, SessionError> {
         self.controller()?.view_state().await
     }

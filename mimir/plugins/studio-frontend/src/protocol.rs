@@ -70,6 +70,33 @@ pub enum Mode {
     Plan,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum TerminalMode {
+    Ask,
+    Auto,
+    Off,
+    Full,
+}
+
+impl TerminalMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Ask => "ask",
+            Self::Auto => "auto",
+            Self::Off => "off",
+            Self::Full => "full",
+        }
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TerminalPermissions {
+    pub conversation_id: String,
+    pub mode: Option<TerminalMode>,
+}
+
 pub enum Command {
     Ping,
     SyncProviders(crate::connections::Snapshot),
@@ -80,6 +107,7 @@ pub enum Command {
     Project(crate::project_files::Operation),
     Models(String),
     RefreshModels(String),
+    TerminalPermissions(TerminalPermissions),
     Create {
         cwd: String,
         configuration: ConfigurationChange,
@@ -949,6 +977,11 @@ const METHODS: &[(&str, Parse)] = &[
         conversation(p).map(Command::McpInventory)
     }),
     ("models", |p| conversation(p).map(Command::Models)),
+    ("terminal_permissions", |p| {
+        let params: TerminalPermissions = decode(p)?;
+        bounded(&params.conversation_id, MAX_ID)?;
+        Ok(Command::TerminalPermissions(params))
+    }),
     ("models.refresh", |p| {
         conversation(p).map(Command::RefreshModels)
     }),
@@ -1634,6 +1667,36 @@ mod tests {
     }
 
     #[test]
+    fn terminal_permissions_accepts_reads_and_only_known_modes() {
+        let parse = |params| {
+            serde_json::from_value::<Request>(
+                json!({"id":1, "method":"terminal_permissions", "params":params}),
+            )
+            .unwrap()
+            .command()
+        };
+        for mode in [None, Some("ask"), Some("auto"), Some("off"), Some("full")] {
+            let mut params = json!({"conversation_id":"c"});
+            if let Some(mode) = mode {
+                params["mode"] = json!(mode);
+            }
+            let (_, Command::TerminalPermissions(value)) = parse(params).unwrap() else {
+                panic!("terminal_permissions")
+            };
+            assert_eq!(value.conversation_id, "c");
+            assert_eq!(value.mode.map(TerminalMode::as_str), mode);
+        }
+        for params in [
+            json!({"conversation_id":""}),
+            json!({"conversation_id":"c","mode":"other"}),
+            json!({"conversation_id":"c","mode":true}),
+            json!({"conversation_id":"c","operation_id":"unexpected"}),
+        ] {
+            assert_eq!(parse(params).unwrap_err().1.code, "invalid");
+        }
+    }
+
+    #[test]
     fn create_without_configuration_uses_native_defaults() {
         let request: Request =
             serde_json::from_value(json!({"id":1,"method":"create","params":{"cwd":"/project"}}))
@@ -1814,6 +1877,7 @@ mod tests {
             | Command::McpEdit { .. }
             | Command::McpSave { .. }
             | Command::McpRelease { .. }
+            | Command::TerminalPermissions(_)
             | Command::Commands(_)
             | Command::Invoke { .. }
             | Command::Receipt { .. }

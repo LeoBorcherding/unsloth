@@ -262,6 +262,26 @@ impl ToolRuntimeState {
         &self,
         questions: Vec<ask_user::AskUserQuestion>,
     ) -> std::result::Result<AskUserWait, String> {
+        self.begin_user_request(questions, None)
+    }
+
+    /// Starts a waiter carrying the host's exact proposed action.
+    ///
+    /// # Errors
+    /// Returns an error when the session already has a pending request.
+    pub fn begin_tool_approval(
+        &self,
+        questions: Vec<ask_user::AskUserQuestion>,
+        approval: ask_user::ToolApprovalDetails,
+    ) -> std::result::Result<AskUserWait, String> {
+        self.begin_user_request(questions, Some(approval))
+    }
+
+    fn begin_user_request(
+        &self,
+        questions: Vec<ask_user::AskUserQuestion>,
+        approval: Option<ask_user::ToolApprovalDetails>,
+    ) -> std::result::Result<AskUserWait, String> {
         let mut pending = self.ask_user_request.lock();
         if pending.is_some() {
             return Err("ask_user is already awaiting a response for this session".to_string());
@@ -270,6 +290,7 @@ impl ToolRuntimeState {
         let request = ask_user::UserRequest {
             id: uuid::Uuid::new_v4().to_string(),
             questions,
+            approval,
         };
         self.question_epoch.fetch_add(1, Ordering::SeqCst);
         *pending = Some(AskUserPending {
