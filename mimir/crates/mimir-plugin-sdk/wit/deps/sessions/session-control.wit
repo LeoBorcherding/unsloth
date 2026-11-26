@@ -163,6 +163,13 @@ interface session-control {
         answers: list<answer>,
     }
     enum request-status { queued, running, completed, cancelled, failed, interrupted }
+    enum follow-up-kind { queue, steer }
+    record pending-follow-up {
+        request-id: string,
+        delivery: follow-up-kind,
+        /// Up to 160 characters of user-visible input. Omits private resolved context.
+        preview: string,
+    }
     record request-info {
         id: string,
         status: request-status,
@@ -763,6 +770,10 @@ interface session-control {
         /// conversation: repeating a saved key returns the original request ID
         /// without admitting new work, including after a restart.
         prompt: async func(context: borrow<call-context>, input: input, delivery: delivery, submission-key: option<string>) -> result<string, session-error>;
+        /// Durable keyed input for the next model boundary, or the next run if missed.
+        steer-prompt: async func(context: borrow<call-context>, input: input, submission-key: option<string>) -> result<string, session-error>;
+        /// Keyed user inputs currently waiting for executor admission, in queue order.
+        pending-follow-ups: func() -> result<list<pending-follow-up>, session-error>;
         /// Guidance reaches the next model boundary without cancelling work.
         steer: func(text: string) -> result<_, session-error>;
         /// Changes made while running apply to the next prompt.
@@ -782,6 +793,8 @@ interface session-control {
         /// Stale, cancelled, terminal or malformed answers leave the waiter intact.
         /// Success is native acceptance, not completed execution or a saved checkpoint.
         answer: func(request-id: string, user-request-id: string, answers: list<answer>) -> result<_, session-error>;
+        /// Removes only the named pending input. False if it is already claimed.
+        withdraw: async func(context: borrow<call-context>, id: string) -> result<bool, session-error>;
         /// True only when this call newly cancels the named admitted request.
         /// Completion is published after persistence and active child drain.
         cancel-request: async func(context: borrow<call-context>, id: string) -> result<bool, session-error>;

@@ -230,6 +230,12 @@ fn bounded_mcp_inventory(value: wit::McpInventory) -> Result<wit::McpInventory, 
 }
 
 impl wit::HostSession for GuestStore {
+    fn pending_follow_ups(
+        &mut self,
+        handle: Resource<wit::Session>,
+    ) -> Result<Vec<wit::PendingFollowUp>, SessionError> {
+        session(self, &handle)?.pending_follow_ups()
+    }
     fn approval_details(
         &mut self,
         handle: Resource<wit::Session>,
@@ -542,6 +548,20 @@ impl wit::HostSessionWithStore<GuestStore> for HasSelf<GuestStore> {
         }
     }
 
+    async fn withdraw(
+        accessor: &Accessor<GuestStore>,
+        handle: Resource<wit::Session>,
+        context: CallContext,
+        id: String,
+    ) -> Result<bool, SessionError> {
+        let session = accessor.with(|mut access| {
+            let store = access.get();
+            operation(store, &context)?;
+            session(store, &handle)
+        })?;
+        session.withdraw(&id).await
+    }
+
     async fn cancel_request(
         accessor: &Accessor<GuestStore>,
         handle: Resource<wit::Session>,
@@ -810,6 +830,20 @@ impl wit::HostSessionWithStore<GuestStore> for HasSelf<GuestStore> {
             session(store, &handle)
         })?;
         session.submitted_request(submission_key).await
+    }
+    async fn steer_prompt(
+        accessor: &Accessor<GuestStore>,
+        handle: Resource<wit::Session>,
+        context: CallContext,
+        input: wit::Input,
+        submission_key: Option<String>,
+    ) -> Result<String, SessionError> {
+        let session = accessor.with(|mut access| {
+            let store = access.get();
+            operation(store, &context)?;
+            session(store, &handle)
+        })?;
+        session.steer_prompt(input, submission_key).await
     }
     async fn prompt(
         accessor: &Accessor<GuestStore>,

@@ -112,7 +112,7 @@ async fn steering_submission_releases_ownership_in_either_receipt_order() {
         .await
         .unwrap();
         if apply_before_receipt {
-            assert_eq!(controller.follow_ups.claim_realtime().len(), 1);
+            assert_eq!(controller.follow_ups.claim_realtime(true).len(), 1);
             controller.follow_ups.mark_applied(&id).unwrap();
             app.handle_steering_applied(Some(&id), "receipt order guidance");
         }

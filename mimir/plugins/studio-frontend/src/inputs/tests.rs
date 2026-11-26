@@ -406,6 +406,7 @@ fn rich_input_stays_with_exact_conversation_key_and_fits_frame() {
             submission_key,
             input,
             overlap_confirmed,
+            ..
         },
     ) = request.command().unwrap()
     else {

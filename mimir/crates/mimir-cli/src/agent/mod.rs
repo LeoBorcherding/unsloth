@@ -435,7 +435,7 @@ impl MimirAgentBuilder {
             builder = builder.boundary_input_source(Arc::new(move || {
                 let mut inputs = follow_ups
                     .as_ref()
-                    .map_or_else(Vec::new, |queue| queue.claim_realtime());
+                    .map_or_else(Vec::new, |queue| queue.claim_realtime(capabilities.vision));
                 inputs.extend(boundary_follow_up(subagents.as_ref(), notices.as_deref()));
                 inputs
             }));

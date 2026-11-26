@@ -482,7 +482,7 @@ async fn session_replacement_waits_for_failed_claim_recovery_and_retry() {
         )
         .await
         .unwrap();
-    assert_eq!(controller.follow_ups.claim_realtime().len(), 1);
+    assert_eq!(controller.follow_ups.claim_realtime(true).len(), 1);
     let loaded = tokio::time::timeout(Duration::from_secs(2), app.events.next())
         .await
         .unwrap()

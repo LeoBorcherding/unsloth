@@ -586,7 +586,7 @@ async fn realtime_follow_up_persists_chronology_at_the_same_run_boundary() {
         .provider(GatedSteeringProvider(release.clone()))
         .shared_memory(Arc::new(memory.clone()))
         .session_id(app.session.config.id.clone())
-        .boundary_input_source(Arc::new(move || queue.claim_realtime()))
+        .boundary_input_source(Arc::new(move || queue.claim_realtime(true)))
         .build()
         .unwrap();
     app.controller().attach_test_agent(Arc::new(agent));
