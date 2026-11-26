@@ -4,6 +4,7 @@
 projections, PEFT accepts them, and the released checkpoints' "modelopt" marker skips the generic ModelOpt rewrite."""
 
 import importlib.util
+import os
 import pathlib
 import re
 from types import SimpleNamespace
@@ -289,20 +290,29 @@ def test_4bit_keeps_mini_message_gates_out_of_bitsandbytes():
     assert not (kept - gates)
 
 
-def test_fastmodel_keeps_inkling2_eager_unless_told_otherwise():
+def test_fastmodel_keeps_inkling2_eager_unless_told_otherwise(monkeypatch):
     # Compiled, Inkling 2 recompiled per sequence length (A100 Mini QLoRA: 85-840 s per step vs 4.4 s eager). The
     # branch must cover both model types, sit in the model-type chain, and leave an explicit user choice alone.
     import unsloth.models.loader as loader_module
 
-    source = pathlib.Path(loader_module.__file__).read_text()
+    source = pathlib.Path(loader_module.__file__).read_text(encoding = "utf-8")
     branch = re.search(r'elif "inkling2" in model_types_all:(.*?)\n        else:\n', source, re.S)
     assert branch
-    body = branch.group(1)
-    assert re.search(
-        r'if os\.environ\.get\("UNSLOTH_COMPILE_DISABLE", "0"\) == "0":\s*\n\s*'
-        r'os\.environ\["UNSLOTH_COMPILE_DISABLE"\] = "partial"',
-        body,
-    )
+    # The shared helper (#19073) sets "partial" and keeps a full disable full.
+    assert re.search(r"^\s*_set_partial_compile_disable\(\)\s*$", branch.group(1), re.M)
+    for before, after in (
+        (None, "partial"),
+        ("0", "partial"),
+        ("partial", "partial"),
+        ("1", "1"),
+        ("true", "1"),
+    ):
+        if before is None:
+            monkeypatch.delenv("UNSLOTH_COMPILE_DISABLE", raising = False)
+        else:
+            monkeypatch.setenv("UNSLOTH_COMPILE_DISABLE", before)
+        loader_module._set_partial_compile_disable()
+        assert os.environ["UNSLOTH_COMPILE_DISABLE"] == after, before
 
 
 @pytest.mark.parametrize(
@@ -587,6 +597,35 @@ def test_trainable_token_rows_are_merged(tmp_path):
     assert torch.equal(got[others], original[others])
 
 
+def test_expert_delta_without_the_peft_019_swap_flag(tmp_path):
+    # PEFT 0.18 (Studio pins 0.18.1) has no _did_swap_in_out_features and always contracts "o r e, e r i -> e i o".
+    from peft.tuners.lora.layer import ParamWrapper
+
+    model = _export_setup(
+        tmp_path,
+        loop = False,
+        target_parameters = ["mlp.experts.gate_up_proj", "mlp.experts.down_proj"],
+    )
+    inkling2 = _inkling2()
+    wrappers = {n: m for n, m in model.named_modules() if isinstance(m, ParamWrapper)}
+    assert wrappers
+    for module in wrappers.values():
+        module.__dict__.pop("_did_swap_in_out_features", None)
+    deltas = inkling2._inkling2_lora_deltas(model)
+    for name, module in wrappers.items():
+        E = module.num_experts
+        A = module.lora_A["default"].weight.detach().float()
+        B = module.lora_B["default"].weight.detach().float()
+        expected = (
+            torch.einsum(
+                "o r e, e r i -> e i o", B.reshape(B.shape[0], -1, E), A.reshape(E, -1, A.shape[-1])
+            )
+            * module.scaling["default"]
+        )
+        got = deltas[f"{inkling2._peft_name(name)}.{module.parameter_name}"]()
+        assert torch.allclose(got, expected), name
+
+
 def test_float32_export_writes_float32_merge(tmp_path):
     # save_pretrained_merged(dtype = torch.float32) documents float32 safetensors with the merged delta unrounded;
     # the Inkling 2 writer must honour it (default stays bf16) and refuse dtypes it does not write.
@@ -630,7 +669,7 @@ def test_float32_export_writes_float32_merge(tmp_path):
 
 
 def test_save_pretrained_merged_forwards_dtype_to_inkling2():
-    source = (_ROOT / "unsloth" / "save.py").read_text()
+    source = (_ROOT / "unsloth" / "save.py").read_text(encoding = "utf-8")
     call = source[source.index("        save_inkling2_merged_16bit(\n") :]
     call = call[: call.index(")")]
     assert "dtype = dtype" in call
