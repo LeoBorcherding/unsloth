@@ -85,7 +85,26 @@ impl Plugin for StudioFrontend {
     }
 }
 
-fn attach_approval(state: &mut Value, session: &api::Session) {
+fn attach_control_details(state: &mut Value, session: &api::Session) {
+    if let Some(requests) = state["requests"].as_array_mut()
+        && requests
+            .iter()
+            .any(|r| r["status"] == "queued" && r["submission_key"].is_string())
+        && let Ok(pending) = session.pending_follow_ups()
+    {
+        let by_id: std::collections::HashMap<_, _> = pending
+            .iter()
+            .map(|entry| (entry.request_id.as_str(), entry))
+            .collect();
+        for request in requests {
+            if request["status"] == "queued"
+                && let Some(entry) = request["id"].as_str().and_then(|id| by_id.get(id))
+            {
+                request["pending_follow_up"] =
+                    json!({"delivery":entry.delivery,"preview":entry.preview});
+            }
+        }
+    }
     let Some(id) = state["user_request"]["id"].as_str() else {
         return;
     };
@@ -644,6 +663,9 @@ impl Runtime {
             | Command::ReadPublicEntry {
                 conversation_id, ..
             }
+            | Command::Withdraw {
+                conversation_id, ..
+            }
             | Command::Cancel {
                 conversation_id, ..
             }
@@ -739,6 +761,10 @@ impl Runtime {
                         public_entries.read(&content_owner, &transfer_id, max_bytes as usize).await?
                     },
                     Command::Files { query, max_results, .. } => json!(session.files(context, query, max_results).await.map_err(native_error)?),
+                    Command::Withdraw { request_id, .. } => {
+                        let withdrawn = session.withdraw(context, request_id).await.map_err(native_error)?;
+                        json!({"withdrawn":withdrawn})
+                    }
                     Command::Cancel { request_id, .. } => {
                         let cancelled = session.cancel_request(context, request_id.clone()).await.map_err(native_error)?;
                         json!({"conversation_id":conversation,"request_id":request_id,"cancel_requested":cancelled})
@@ -930,9 +956,11 @@ impl Runtime {
             | Command::ReadPublicEntry { .. }
             | Command::ChildDetail { .. }
             | Command::Files { .. }
+            | Command::Withdraw { .. }
             | Command::Cancel { .. }) => {
                 // Reserve control admission even when history/discovery fills its budget.
-                let limit = if matches!(command, Command::Cancel { .. }) {
+                let limit = if matches!(command, Command::Cancel { .. } | Command::Withdraw { .. })
+                {
                     MAX_PENDING_COMMANDS + 16
                 } else {
                     MAX_PENDING_COMMANDS
@@ -1102,7 +1130,7 @@ impl Runtime {
                         .expect("start has a safe projection");
                     let diagnostics = self.diagnostics.entry(conversation.clone()).or_default();
                     diagnostics.event(&start);
-                    attach_approval(&mut event["state"], &session);
+                    attach_control_details(&mut event["state"], &session);
                     event["state"]["usage"] = diagnostics.usage();
                     event["state"]["compression"] = json!(diagnostics.compression());
                     self.views.insert(
@@ -1256,7 +1284,7 @@ impl Runtime {
         diagnostics.reconcile(state);
         let mut public = projection::state(state);
         if let Some(owner) = self.sessions.get(&state.info.id) {
-            attach_approval(&mut public, &owner.session);
+            attach_control_details(&mut public, &owner.session);
         }
         public["usage"] = diagnostics.usage();
         public["compression"] = json!(diagnostics.compression());
@@ -1276,7 +1304,7 @@ impl Runtime {
         if let Some(value) = projected.as_mut() {
             if value.get("state").is_some() {
                 if let Some(owner) = self.sessions.get(&view.conversation) {
-                    attach_approval(&mut value["state"], &owner.session);
+                    attach_control_details(&mut value["state"], &owner.session);
                 }
                 value["state"]["usage"] = diagnostics.usage();
                 value["state"]["compression"] = json!(diagnostics.compression());
@@ -1336,14 +1364,17 @@ impl Runtime {
                 };
                 match command {
                     Command::Overlap(_) => Ok(json!(overlap.await?)),
-                    Command::Prompt { submission_key, input, overlap_confirmed, .. } => {
+                    Command::Prompt { submission_key, input, delivery, overlap_confirmed, .. } => {
                         if !overlap_confirmed && session.submitted_request(context, submission_key.clone())
                             .await.map_err(native_error)?.is_none() {
                             overlap.await?.check()?;
                         }
-                        let request_id = session.prompt(context, input,
-                            mimir_plugin_sdk::raw::input::Delivery::Start,
-                            Some(submission_key.clone())).await.map_err(prompt_error)?;
+                        let key = Some(submission_key.clone());
+                        let request_id = match delivery {
+                            protocol::PromptDelivery::Start => session.prompt(context, input, api::Delivery::Start, key).await,
+                            protocol::PromptDelivery::Queue => session.prompt(context, input, api::Delivery::FollowUp, key).await,
+                            protocol::PromptDelivery::Steer => session.steer_prompt(context, input, key).await,
+                        }.map_err(prompt_error)?;
                         Ok(json!({"conversation_id":conversation,"submission_key":submission_key,"request_id":request_id}))
                     }
                     _ => unreachable!("prompt admission only"),
@@ -1625,6 +1656,7 @@ impl Runtime {
             | Command::ReadPublicEntry { .. }
             | Command::ClosePublicEntry { .. }
             | Command::Cancel { .. }
+            | Command::Withdraw { .. }
             | Command::ChildDetail { .. }
             | Command::Files { .. }
             | Command::Close(_)

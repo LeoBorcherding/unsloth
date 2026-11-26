@@ -197,7 +197,12 @@ pub enum Command {
         conversation_id: String,
         submission_key: String,
         input: mimir_plugin_sdk::raw::input::Input,
+        delivery: PromptDelivery,
         overlap_confirmed: bool,
+    },
+    Withdraw {
+        conversation_id: String,
+        request_id: String,
     },
     Cancel {
         conversation_id: String,
@@ -379,9 +384,20 @@ fn file_limit() -> u32 {
     40
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum PromptDelivery {
+    #[default]
+    Start,
+    Queue,
+    Steer,
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Prompt {
+    #[serde(default)]
+    delivery: PromptDelivery,
     conversation_id: String,
     submission_key: String,
     text: String,
@@ -758,6 +774,7 @@ fn prompt(params: Value) -> Result<Command, Error> {
         conversation_id: params.conversation_id,
         submission_key: params.submission_key,
         overlap_confirmed: params.overlap_confirmed,
+        delivery: params.delivery,
         input: crate::inputs::native_input(
             params.text,
             params.skill_mentions,
@@ -768,10 +785,23 @@ fn prompt(params: Value) -> Result<Command, Error> {
     })
 }
 
-fn cancel(params: Value) -> Result<Command, Error> {
+fn request_target(params: Value) -> Result<Cancel, Error> {
     let params: Cancel = decode(params)?;
     bounded(&params.conversation_id, MAX_ID)?;
     bounded(&params.request_id, MAX_ID)?;
+    Ok(params)
+}
+
+fn withdraw(params: Value) -> Result<Command, Error> {
+    let params = request_target(params)?;
+    Ok(Command::Withdraw {
+        conversation_id: params.conversation_id,
+        request_id: params.request_id,
+    })
+}
+
+fn cancel(params: Value) -> Result<Command, Error> {
+    let params = request_target(params)?;
     Ok(Command::Cancel {
         conversation_id: params.conversation_id,
         request_id: params.request_id,
@@ -1019,6 +1049,7 @@ const METHODS: &[(&str, Parse)] = &[
     ("configure", configure),
     ("extensions.inspect", inspect_extensions),
     ("prompt", prompt),
+    ("withdraw", withdraw),
     ("cancel", cancel),
     ("set_mode", set_mode),
     ("decide_plan", decide_plan),
@@ -1611,6 +1642,19 @@ mod tests {
         }
     }
     #[test]
+    fn prompt_delivery_reuses_keyed_rich_admission() {
+        for (wire, expected) in [
+            ("start", PromptDelivery::Start),
+            ("queue", PromptDelivery::Queue),
+            ("steer", PromptDelivery::Steer),
+        ] {
+            let command = prompt(json!({"conversation_id":"c","submission_key":"k","text":"please revise","delivery":wire})).unwrap();
+            assert!(matches!(command, Command::Prompt { delivery, .. } if delivery == expected));
+        }
+        assert!(prompt(json!({"conversation_id":"c","submission_key":"k","text":"test","delivery":"urgent"})).is_err());
+    }
+
+    #[test]
     fn maintenance_commands_have_exact_scope_and_canonical_operation_identity() {
         let operation = "84c1b18e-61dc-4bc1-b366-dc80e6db9c37";
         for params in [
@@ -1799,14 +1843,20 @@ mod tests {
                 submission_key,
                 input,
                 overlap_confirmed,
+                delivery,
             } => {
+                assert!(matches!(delivery, PromptDelivery::Start));
                 assert!(!overlap_confirmed);
                 assert_eq!(conversation_id, expected);
                 assert_eq!(submission_key, "submission");
                 assert_eq!(input.text, "write a file");
                 assert!(input.skills.is_empty() && input.images.is_empty());
             }
-            Command::Cancel {
+            Command::Withdraw {
+                conversation_id,
+                request_id,
+            }
+            | Command::Cancel {
                 conversation_id,
                 request_id,
             } => {

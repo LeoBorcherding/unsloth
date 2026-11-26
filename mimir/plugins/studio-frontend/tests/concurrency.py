@@ -220,9 +220,34 @@ print('NATIVE_TOOL_COMPLETED')
         assert owner.call("state", {"conversation_id": b})["active_request"] == rb
         assert owner.call("overlap", {"conversation_id": c}) == empty
         checked("exact cancellation awaits native completion/reaped tool; independent tool remains alive; settled owner no longer warns")
+        def follow_up(delivery, text):
+            params = {"conversation_id": b, "submission_key": text, "text": text, "delivery": delivery}
+            receipt = owner.call("prompt", params)
+            assert owner.call("prompt", params) == receipt
+            return receipt["request_id"]
+
+        steer_text, queue_text = "Include the tool output", "Summarize the second workload"
+        steer = follow_up("steer", steer_text)
+        queued = follow_up("queue", queue_text)
+        withdrawn = follow_up("queue", "Discard this pending input")
+        assert owner.call("withdraw", {"conversation_id": b, "request_id": withdrawn}) == {"withdrawn": True}
+        assert owner.call("withdraw", {"conversation_id": b, "request_id": rb}) == {"withdrawn": False}
+        state = owner.call("state", {"conversation_id": b})
+        previews = {r["id"]: r["pending_follow_up"] for r in state["requests"] if r.get("pending_follow_up")}
+        assert previews == {steer: {"delivery": "steer", "preview": steer_text},
+                            queued: {"delivery": "queue", "preview": queue_text}}, previews
         (second / "release").write_text("finish independently\n")
-        provider.complete(provider.request(), "Independent tool completed.")
+        resumed = provider.request()
+        messages = json.dumps(provider.calls[-1]["body"]["messages"])
+        assert steer_text in messages and queue_text not in messages
+        provider.complete(resumed, "Independent tool completed.")
         owner.completed(rb)
+        successor = provider.request()
+        assert queue_text in json.dumps(provider.calls[-1]["body"]["messages"])
+        assert owner.call("withdraw", {"conversation_id": b, "request_id": queued}) == {"withdrawn": False}
+        provider.complete(successor, "Summary complete.")
+        owner.completed(queued)
+        checked("rich prompt delivery reuses durable keys; steering reaches the tool boundary, queue runs next, withdrawal never stops active work")
         wait(lambda: process_identity(second_tool["pid"]) != second_tool["start_ticks"], "independent tool was not reaped")
         assert (second / "finished").exists()
         report["independent_tool_cleanup"] = {"pid": second_tool["pid"], "original_identity_absent": True,
