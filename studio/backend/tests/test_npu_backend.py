@@ -365,7 +365,7 @@ def test_load_reports_the_context_lemond_started_with(npu, monkeypatch):
 
 
 def test_qwen38_is_held_to_its_engine_limit_not_its_checkpoint_metadata(npu, monkeypatch):
-    # Checkpoint metadata is 262k; FastFlowLM 1.0.13's engine tops out at 16_377 (#19066).
+    # Checkpoint metadata says 262k; FastFlowLM 1.0.13 serves at most 16377.
     monkeypatch.setenv("FAKE_LEMOND_DOWNLOADED", '["qwen3.8-mtp-27b-FLM"]')
     npu.enable()
     by_id = {model.id: model for model in npu.catalog()}
