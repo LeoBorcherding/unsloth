@@ -51,12 +51,13 @@ pub(in crate::runtime::controller) fn inventory(
                 inventory::McpConfigScope::Workspace => api::McpScope::Workspace,
             },
             label: match doc.path.file_name().and_then(|name| name.to_str()) {
+                _ if doc.host_managed => "Host application MCP configuration",
                 Some(".mcp.json") => "Project .mcp.json",
                 _ if doc.scope == inventory::McpConfigScope::Workspace => "Project .mimir/mcp.json",
                 _ if doc.path.parent() == Some(controller.runtime.config_store().agent_dir()) => "Mimir user MCP configuration",
                 _ => "User .config/mcp/mcp.json",
             }.into(),
-            trusted: doc.trusted, writable: doc.trusted, exists: doc.exists,
+            trusted: doc.trusted, writable: doc.trusted && !doc.host_managed, exists: doc.exists,
             diagnostics: diagnostics(&doc.diagnostics, "MCP document could not be read or is malformed; check its syntax and host permissions (details redacted)"),
         }).collect(),
         entries: inventory.entries.iter().enumerate().map(|(index, entry)| api::McpConfigEntry {

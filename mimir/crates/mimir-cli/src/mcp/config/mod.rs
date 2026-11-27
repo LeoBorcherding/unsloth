@@ -104,6 +104,7 @@ fn load_paths<'a>(paths: impl IntoIterator<Item = &'a std::path::Path>) -> Loade
                 path: path.to_path_buf(),
                 scope: inventory::McpConfigScope::Global,
                 trusted: true,
+                host_managed: false,
                 exists: false,
                 diagnostics: Vec::new(),
             })

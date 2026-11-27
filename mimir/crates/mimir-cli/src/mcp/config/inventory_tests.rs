@@ -365,3 +365,23 @@ fn crate_inventory_api_and_runtime_use_the_same_project_layers() {
         assert!(inventory.into_loaded().servers == runtime.servers);
     }
 }
+
+#[test]
+fn embedding_host_supplies_read_only_defaults() {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("managed.json");
+    fs::write(&path, r#"{"mcpServers":{"example":{"command":"example"}}}"#).unwrap();
+    let source = ConfigSource {
+        cwd: dir.path().into(),
+        agent_dir: dir.path().into(),
+        project_trusted: false,
+    };
+    let inventory = load_documents(documents_with_host(&source, Some(path)));
+    assert!(inventory.loaded().servers.contains_key("example"));
+    assert!(inventory.edit_at(0, "example", true).is_err());
+    assert!(
+        inventory
+            .begin_add(McpConfigScope::Global, "another", false)
+            .is_ok()
+    );
+}

@@ -73,6 +73,9 @@ impl McpConfigInventory {
             .documents
             .get(index)
             .ok_or("MCP configuration source is unavailable")?;
+        if target.host_managed {
+            return Err("This MCP source is managed by the host application".into());
+        }
         writable(target.scope, target.trusted && project_trusted)?;
         let document = read(&target.path)?;
         // Existing invalid names must still be editable/removable by native

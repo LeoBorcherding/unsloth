@@ -12,6 +12,7 @@
 
 pub mod ask_user;
 mod boundary_signal;
+pub mod host_config;
 
 pub mod catalog;
 mod context;
