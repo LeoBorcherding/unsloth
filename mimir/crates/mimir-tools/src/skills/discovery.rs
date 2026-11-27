@@ -128,7 +128,25 @@ pub fn discover_catalog(project_root: Option<&Path>) -> SkillCatalog {
 }
 
 fn discover_catalog_from(project_root: Option<&Path>, extra_root: Option<&Path>) -> SkillCatalog {
+    discover_sources(
+        build_skill_roots(project_root, extra_root),
+        crate::host_config::path(),
+    )
+}
+
+fn discover_sources(roots: Vec<SkillRoot>, config: Option<PathBuf>) -> SkillCatalog {
+    let host = config.map(|path| {
+        crate::host_config::agent_skill_directories(&path)
+            .map_err(|message| SkillWarning::new(Some(path), message))
+    });
     let mut catalog = SkillCatalog::default();
+    let managed = match host.transpose() {
+        Ok(value) => value.flatten(),
+        Err(warning) => {
+            catalog.warnings.push(warning);
+            Some(Vec::new())
+        }
+    };
     let mut seen_names = HashSet::new();
 
     for skill in bundled::BUNDLED_SKILLS {
@@ -136,7 +154,22 @@ fn discover_catalog_from(project_root: Option<&Path>, extra_root: Option<&Path>)
         catalog.skills.push(bundled::load_bundled(skill));
     }
 
-    for root in build_skill_roots(project_root, extra_root) {
+    for root in roots {
+        if root.kind == SkillRootKind::Global
+            && root.path.ends_with(".agents/skills")
+            && let Some(directories) = &managed
+        {
+            scan_directories(
+                directories
+                    .iter()
+                    .filter(|path| path.is_absolute())
+                    .cloned(),
+                root.kind,
+                &mut catalog,
+                &mut seen_names,
+            );
+            continue;
+        }
         scan_skill_root(&root, &mut catalog, &mut seen_names);
     }
 
@@ -178,8 +211,17 @@ fn scan_skill_root(root: &SkillRoot, catalog: &mut SkillCatalog, seen_names: &mu
         .collect::<Vec<_>>();
     skill_dirs.sort();
 
+    scan_directories(skill_dirs, root.kind, catalog, seen_names);
+}
+
+fn scan_directories(
+    directories: impl IntoIterator<Item = PathBuf>,
+    kind: SkillRootKind,
+    catalog: &mut SkillCatalog,
+    seen_names: &mut HashSet<String>,
+) {
     let mut seen_in_root = HashSet::new();
-    for skill_dir in skill_dirs {
+    for skill_dir in directories {
         let skill_file = skill_dir.join(SKILL_FILE_NAME);
         if !skill_file.is_file() {
             continue;
@@ -201,7 +243,7 @@ fn scan_skill_root(root: &SkillRoot, catalog: &mut SkillCatalog, seen_names: &mu
                 format!(
                     "duplicate skill `{}` ignored within {} skill root",
                     loaded.meta.name,
-                    root.kind.label()
+                    kind.label()
                 ),
             ));
             catalog.shadowed.push(loaded);
@@ -339,6 +381,32 @@ mod tests {
             format!("---\nname: {name}\ndescription: {description}\n---\n\n{body}"),
         )
         .unwrap();
+    }
+
+    #[test]
+    fn host_directories_replace_the_global_agents_scan_and_keep_original_paths() {
+        let tmp = tempfile::tempdir().unwrap();
+        let global = tmp.path().join(".agents/skills");
+        let external = tmp.path().join("external");
+        write_skill(&global, "disabled", "Off", "Disabled");
+        write_skill(&external, "shared", "On", "Shared");
+        let source = tmp.path().join("host.json");
+        let selected = external.join("shared");
+        fs::write(
+            &source,
+            serde_json::json!({"agentSkillDirectories":[selected]}).to_string(),
+        )
+        .unwrap();
+        let root = SkillRoot {
+            path: global,
+            kind: SkillRootKind::Global,
+        };
+        let catalog = discover_sources(vec![root], Some(source));
+        assert!(catalog.find("disabled").is_none());
+        assert_eq!(
+            catalog.find("shared").unwrap().meta.path.as_deref(),
+            selected.join("SKILL.md").to_str()
+        );
     }
 
     #[test]

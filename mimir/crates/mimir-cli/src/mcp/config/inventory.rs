@@ -28,6 +28,7 @@ pub(crate) struct McpConfigDocument {
     pub(crate) scope: McpConfigScope,
     pub(crate) trusted: bool,
     pub(crate) exists: bool,
+    pub(crate) host_managed: bool,
     pub(crate) diagnostics: Vec<String>,
 }
 
@@ -85,7 +86,7 @@ pub(crate) struct McpEffectiveConfig {
 }
 
 pub(crate) struct McpConfigInventory {
-    /// All four configured locations, including missing/untrusted documents.
+    /// All configured locations, including missing/untrusted documents.
     pub(crate) documents: Vec<McpConfigDocument>,
     /// Source order, then server name order within each source.
     pub(crate) entries: Vec<McpConfigEntry>,
@@ -144,13 +145,24 @@ fn document(path: PathBuf, scope: McpConfigScope, trusted: bool) -> McpConfigDoc
         path,
         scope,
         trusted,
+        host_managed: false,
         exists: false,
         diagnostics: Vec::new(),
     }
 }
 
 pub(super) fn documents(source: &ConfigSource) -> Vec<McpConfigDocument> {
-    let mut paths = Vec::with_capacity(4);
+    let host = mimir_tools::host_config::path();
+    documents_with_host(source, host)
+}
+
+fn documents_with_host(source: &ConfigSource, host: Option<PathBuf>) -> Vec<McpConfigDocument> {
+    let mut paths = Vec::with_capacity(5);
+    if let Some(path) = host.filter(|path| path.is_absolute()) {
+        let mut config = document(path, McpConfigScope::Global, true);
+        config.host_managed = true;
+        paths.push(config);
+    }
     if let Some(home) = dirs::home_dir() {
         paths.push(document(
             home.join(".config/mcp/mcp.json"),

@@ -48,6 +48,7 @@ impl Fixture {
                         McpConfigScope::Workspace
                     },
                     trusted: index < 2 || trusted,
+                    host_managed: false,
                     exists: false,
                     diagnostics: Vec::new(),
                 })
