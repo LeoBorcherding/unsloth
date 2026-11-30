@@ -11,6 +11,12 @@ import utils.multi_model_settings as mms
 from utils.account_context import OWNER, AccountContext, ROLE_USER, run_as
 
 
+@pytest.fixture(autouse = True)
+def _no_host_gpus(monkeypatch):
+    """Importing main registers the real GPU count; the host's cards must not pick these defaults."""
+    monkeypatch.setattr(mms, "_gpu_count_provider", None, raising = False)
+
+
 @pytest.fixture
 def store(monkeypatch):
     """One fake studio.db per account, so a read from the wrong account shows up."""
@@ -172,3 +178,94 @@ def test_an_unreadable_setting_keeps_the_last_mode_read(monkeypatch):
     monkeypatch.setattr(mms, "_cache", (-1e9, "always"))
     assert mms.get_multi_model_mode() == "always"
     mms.invalidate_multi_model_cache()
+
+
+@pytest.fixture
+def gpus(monkeypatch):
+    count = {"n": 1}
+    monkeypatch.setattr(mms, "_gpu_count_provider", lambda: count["n"])
+    mms.invalidate_multi_model_cache()
+    return count
+
+
+@pytest.mark.parametrize(("n", "mode"), [(0, "off"), (1, "off"), (2, "fit"), (3, "fit")])
+def test_a_never_set_mode_defaults_to_fit_only_with_several_gpus(store, gpus, n, mode):
+    gpus["n"] = n
+    assert mms.get_multi_model_mode() == mode
+    assert mms.default_multi_model_mode() == mode
+
+
+def test_no_or_a_failing_gpu_count_keeps_the_off_default(store, monkeypatch):
+    monkeypatch.setattr(mms, "_gpu_count_provider", None)
+    mms.invalidate_multi_model_cache()
+    assert mms.get_multi_model_mode() == "off"
+
+    def broken():
+        raise RuntimeError("probe failed")
+
+    monkeypatch.setattr(mms, "_gpu_count_provider", broken)
+    mms.invalidate_multi_model_cache()
+    assert mms.get_multi_model_mode() == "off"
+
+
+@pytest.mark.parametrize(
+    "stored",
+    [
+        {"keep_multiple_models_loaded": False},
+        {"keep_multiple_models_loaded": False, "multi_model_mode": "off"},
+        {"multi_model_mode": "always"},
+    ],
+)
+def test_a_stored_choice_beats_the_multi_gpu_default(store, gpus, stored):
+    dbs, writes = store
+    gpus["n"] = 2
+    dbs[OWNER.account_id] = dict(stored)
+    assert mms.get_multi_model_mode() == "off"
+    assert writes == [] and dbs[OWNER.account_id] == stored
+
+
+def test_reading_the_multi_gpu_default_writes_nothing(store, gpus):
+    dbs, writes = store
+    gpus["n"] = 2
+    assert mms.get_multi_model_mode() == "fit"
+    assert writes == [] and OWNER.account_id not in dbs
+    assert mms.set_multi_model_mode("off") is True
+    assert mms.get_multi_model_mode() == "off"
+    gpus["n"] = 4
+    mms.invalidate_multi_model_cache()
+    assert mms.get_multi_model_mode() == "off"
+
+
+def test_the_route_reports_the_multi_gpu_default(store, gpus):
+    import routes.settings as settings_routes
+
+    gpus["n"] = 2
+    current = settings_routes.get_multi_model("s")
+    assert (current.mode, current.enabled, current.default_mode, current.default_enabled) == (
+        "fit",
+        True,
+        "fit",
+        True,
+    )
+    gpus["n"] = 1
+    mms.invalidate_multi_model_cache()
+    current = settings_routes.get_multi_model("s")
+    assert (current.mode, current.default_mode, current.default_enabled) == ("off", "off", False)
+
+
+def test_the_gpu_count_skips_shared_memory_gpus(monkeypatch):
+    import main as _main
+
+    devices = [
+        {"index": 0, "name": "RTX 5070"},
+        {"index": 1, "name": "Radeon AI PRO R9700"},
+        {"index": 2, "name": "Radeon 780M", "shared_memory": True},
+    ]
+    monkeypatch.setattr(
+        _main, "_get_cached_system_gpu_info", lambda *_a, **_k: ({}, {"devices": devices})
+    )
+    assert _main._dedicated_inference_gpu_count() == 2
+    devices.pop(1)
+    assert _main._dedicated_inference_gpu_count() == 1
+    _main._register_multi_model_gpu_count()
+    assert mms._gpu_count_provider is _main._dedicated_inference_gpu_count

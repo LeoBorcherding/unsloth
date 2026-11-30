@@ -147,6 +147,7 @@ from utils.coding_agents import CODING_AGENTS, detect_installed_coding_agents
 from utils.multi_model_settings import (
     DEFAULT_MULTI_MODEL_ENABLED,
     DEFAULT_MULTI_MODEL_MODE,
+    default_multi_model_mode,
     get_multi_model_mode,
     set_multi_model_mode,
 )
@@ -716,7 +717,13 @@ class MultiModelResponse(BaseModel):
 
 
 def _multi_model_response(mode: str) -> MultiModelResponse:
-    return MultiModelResponse(enabled = mode != "off", mode = mode)
+    default = default_multi_model_mode()
+    return MultiModelResponse(
+        enabled = mode != "off",
+        mode = mode,
+        default_enabled = default != "off",
+        default_mode = default,
+    )
 
 
 class UploadLimitPayload(BaseModel):

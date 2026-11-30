@@ -2962,6 +2962,22 @@ def _get_cached_system_gpu_info(
         return combined_info
 
 
+def _dedicated_inference_gpu_count() -> int:
+    """Cards in /api/system's inference_gpu, iGPUs not counted: decides the Keep multiple models loaded default."""
+    import logging
+
+    _, inference_gpu_info = _get_cached_system_gpu_info(logging.getLogger(__name__))
+    return sum(1 for dev in inference_gpu_info.get("devices") or [] if not dev.get("shared_memory"))
+
+
+def _register_multi_model_gpu_count() -> None:
+    from utils.multi_model_settings import set_gpu_count_provider
+    set_gpu_count_provider(_dedicated_inference_gpu_count)
+
+
+_register_multi_model_gpu_count()
+
+
 def _probe_dense_quant_supported() -> bool:
     """Imports the ML stack; callers are the post-warm worker or a request with both modules loaded. Never memoised: the answer sharpens."""
     try:
