@@ -155,12 +155,14 @@ class Frontend:
 
 
 def check_studio_connections(owner, cwd, conversation, port):
+    assert owner.call("connection_formats") == ["chat_completions", "responses"]
     model = {"id": "lab/shared", "name": "Shared model", "supports_vision": True}
     def connection(key, name):
         return {"id": "studio-connection-" + key, "name": name,
                 "base_url": f"http://127.0.0.1:{port}/api/coding/connections/{key}/v1",
                 "token": "fixture-proxy-only", "models": [model]}
     first, second = connection("first", "First lab"), connection("second", "Second lab")
+    second.update(api_format = "responses", models = [{**model, "reasoning_efforts": ["none", "high"]}])
     snapshot = {"providers": [first, second]}
     assert owner.call("sync_providers", snapshot) == {}
     assert owner.call("sync_providers", snapshot) == {}
@@ -169,6 +171,7 @@ def check_studio_connections(owner, cwd, conversation, port):
     for item in snapshot["providers"]:
         assert projected[item["id"]]["name"] == item["name"]
         assert projected[item["id"]]["models"][0]["id"] == model["id"]
+    assert projected[second["id"]]["models"][0]["reasoning"] == {"levels": ["off", "high"]}
     assert "fixture-proxy-only" not in json.dumps(choices)
     first["name"] = "Renamed lab"
     second["models"] = [{**model, "id": "lab/new"}]
