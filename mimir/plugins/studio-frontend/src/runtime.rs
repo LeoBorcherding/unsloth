@@ -1385,11 +1385,18 @@ impl Runtime {
     }
 
     async fn command(&mut self, context: &CallContext, command: Command) -> Result<Value, Error> {
-        if !matches!(command, Command::Ping | Command::MaintenanceStatus) {
+        if !matches!(
+            command,
+            Command::Ping | Command::ConnectionFormats | Command::MaintenanceStatus
+        ) {
             self.check_admission()?;
         }
         Ok(match command {
             Command::Ping => json!({"protocol":1,"plugin":"studio.frontend"}),
+            Command::ConnectionFormats => {
+                use crate::connections::ApiFormat;
+                json!([ApiFormat::ChatCompletions, ApiFormat::Responses])
+            }
             Command::MaintenanceStatus => {
                 json!({"admitted":self.maintenance_admitted,"cleanup_failed":self.cleanup_failed})
             }

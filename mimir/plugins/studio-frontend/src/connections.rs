@@ -1,11 +1,14 @@
 //! Activation-owned provider registrations for the Studio account serving this process.
 use crate::protocol::Error;
+use mimir_plugin_sdk::raw::{model_runtime as model, provider_catalog as catalog};
 use serde::Deserialize;
 use std::collections::BTreeMap;
 
 #[derive(Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct Connection {
+    #[serde(default)]
+    api_format: ApiFormat,
     id: String,
     name: String,
     base_url: String,
@@ -13,9 +16,19 @@ pub struct Connection {
     models: Vec<Model>,
 }
 
+#[derive(Default, Deserialize, serde::Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum ApiFormat {
+    #[default]
+    ChatCompletions,
+    Responses,
+}
+
 #[derive(Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 struct Model {
+    #[serde(default)]
+    reasoning_efforts: Vec<String>,
     id: String,
     name: String,
     supports_vision: bool,
@@ -74,33 +87,52 @@ pub fn parse(params: serde_json::Value) -> Result<Snapshot, Error> {
     Ok(snapshot)
 }
 
-#[cfg(target_os = "wasi")]
-mod registrations {
-    use super::*;
-    use mimir_plugin_sdk::{
-        CallContext,
-        raw::{model_runtime as model, provider_catalog as catalog},
-    };
+impl Model {
+    fn thinking_levels(&self) -> Vec<catalog::NativeThinkingLevel> {
+        use catalog::ReasoningEffort;
+        self.reasoning_efforts
+            .iter()
+            .filter_map(|value| {
+                let effort = match value.as_str() {
+                    "none" | "off" => ReasoningEffort::Off,
+                    "minimal" => ReasoningEffort::Minimal,
+                    "low" => ReasoningEffort::Low,
+                    "medium" => ReasoningEffort::Medium,
+                    "high" => ReasoningEffort::High,
+                    "xhigh" => ReasoningEffort::XHigh,
+                    "max" => ReasoningEffort::Max,
+                    _ => return None,
+                };
+                Some(catalog::NativeThinkingLevel {
+                    effort,
+                    value: Some(value.clone()),
+                })
+            })
+            .collect()
+    }
+}
 
-    #[derive(Default)]
-    pub struct Registrations(BTreeMap<String, (Connection, catalog::Registration)>);
-
-    impl Connection {
-        fn native_provider(&self) -> catalog::NativeProvider {
-            catalog::NativeProvider {
-                name: self.name.clone(),
-                api_format: catalog::NativeApiFormat::OpenaiChatCompletions,
-                base_url: self.base_url.clone(),
-                api_key_env: None,
-                headers: vec![catalog::NativeHeader {
-                    name: "Authorization".into(),
-                    value: format!("Bearer {}", self.token),
-                }],
-                cache_hints: None,
-                models: self
-                    .models
-                    .iter()
-                    .map(|entry| catalog::NativeModel {
+impl Connection {
+    fn native_provider(&self) -> catalog::NativeProvider {
+        catalog::NativeProvider {
+            name: self.name.clone(),
+            api_format: match self.api_format {
+                ApiFormat::ChatCompletions => catalog::NativeApiFormat::OpenaiChatCompletions,
+                ApiFormat::Responses => catalog::NativeApiFormat::OpenaiResponses,
+            },
+            base_url: self.base_url.clone(),
+            api_key_env: None,
+            headers: vec![catalog::NativeHeader {
+                name: "Authorization".into(),
+                value: format!("Bearer {}", self.token),
+            }],
+            cache_hints: None,
+            models: self
+                .models
+                .iter()
+                .map(|entry| {
+                    let thinking_levels = entry.thinking_levels();
+                    catalog::NativeModel {
                         descriptor: model::Model {
                             id: entry.id.clone(),
                             name: Some(entry.name.clone()),
@@ -113,20 +145,29 @@ mod registrations {
                                 tool_use: true,
                                 system_prompt: true,
                                 vision: entry.supports_vision,
-                                thinking: false,
+                                thinking: !thinking_levels.is_empty(),
                                 caching: false,
                             },
                         },
                         api_model_id: None,
-                        thinking_levels: vec![],
+                        thinking_levels,
                         thinking_toggle: false,
                         headers: vec![],
                         body_params: mimir_plugin_sdk::json::encode(serde_json::json!({})),
-                    })
-                    .collect(),
-            }
+                    }
+                })
+                .collect(),
         }
     }
+}
+
+#[cfg(target_os = "wasi")]
+mod registrations {
+    use super::*;
+    use mimir_plugin_sdk::CallContext;
+
+    #[derive(Default)]
+    pub struct Registrations(BTreeMap<String, (Connection, catalog::Registration)>);
 
     impl Registrations {
         pub async fn sync(
@@ -205,6 +246,50 @@ mod tests {
             assert!(parse(json!({"providers":[input]})).is_err());
         }
         assert!(parse(json!({"providers":[provider(),provider()]})).is_err());
+    }
+
+    #[test]
+    fn subscription_models_use_responses_and_only_offer_recognized_plan_efforts() {
+        let mut input = provider();
+        input["api_format"] = json!("responses");
+        input["models"][0]["reasoning_efforts"] = json!(["none", "low", "xhigh", "future"]);
+        let native =
+            parse(json!({"providers":[input]})).unwrap()["studio-connection-one"].native_provider();
+        assert!(matches!(
+            native.api_format,
+            catalog::NativeApiFormat::OpenaiResponses
+        ));
+        assert_eq!(native.headers.len(), 1);
+        assert_eq!(native.headers[0].value, "Bearer scoped-example");
+        assert!(native.api_key_env.is_none());
+        let model = &native.models[0];
+        assert!(model.descriptor.capabilities.thinking);
+        assert_eq!(model.thinking_levels.len(), 3);
+        assert!(matches!(
+            model.thinking_levels[0].effort,
+            catalog::ReasoningEffort::Off
+        ));
+        assert_eq!(model.thinking_levels[0].value.as_deref(), Some("none"));
+        assert!(matches!(
+            model.thinking_levels[1].effort,
+            catalog::ReasoningEffort::Low
+        ));
+        assert!(matches!(
+            model.thinking_levels[2].effort,
+            catalog::ReasoningEffort::XHigh
+        ));
+    }
+
+    #[test]
+    fn existing_connections_keep_chat_completions_without_reasoning_controls() {
+        let native = parse(json!({"providers":[provider()]})).unwrap()["studio-connection-one"]
+            .native_provider();
+        assert!(matches!(
+            native.api_format,
+            catalog::NativeApiFormat::OpenaiChatCompletions
+        ));
+        assert!(!native.models[0].descriptor.capabilities.thinking);
+        assert!(native.models[0].thinking_levels.is_empty());
     }
 
     #[test]

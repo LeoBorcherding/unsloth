@@ -99,6 +99,7 @@ pub struct TerminalPermissions {
 
 pub enum Command {
     Ping,
+    ConnectionFormats,
     SyncProviders(crate::connections::Snapshot),
     PrepareRestart,
     Shutdown,
@@ -976,6 +977,9 @@ const METHODS: &[(&str, Parse)] = &[
         empty(p).map(|()| Command::PrepareRestart)
     }),
     ("shutdown", |p| empty(p).map(|()| Command::Shutdown)),
+    ("connection_formats", |p| {
+        empty(p).map(|()| Command::ConnectionFormats)
+    }),
     ("sync_providers", |p| {
         crate::connections::parse(p).map(Command::SyncProviders)
     }),
@@ -1913,6 +1917,7 @@ mod tests {
                 assert_eq!(transfer_id, "transfer");
             }
             Command::Ping
+            | Command::ConnectionFormats
             | Command::SyncProviders(_)
             | Command::Project(_)
             | Command::PrepareRestart
