@@ -269,3 +269,39 @@ def test_the_gpu_count_skips_shared_memory_gpus(monkeypatch):
     assert _main._dedicated_inference_gpu_count() == 1
     _main._register_multi_model_gpu_count()
     assert mms._gpu_count_provider is _main._dedicated_inference_gpu_count
+
+
+@pytest.mark.parametrize(
+    ("gpu_info", "inference_gpu_info", "count"),
+    [
+        # ROCm torch + CUDA-only llama.cpp: inference_gpu is the NVIDIA cards alone.
+        (
+            {"backend": "rocm", "devices": [{"name": "Radeon AI PRO R9700"}]},
+            {"backend": "cuda", "devices": [{"name": "RTX 5070"}]},
+            2,
+        ),
+        # Vulkan llama.cpp already lists torch's card.
+        (
+            {"backend": "cuda", "devices": [{"name": "RTX 5070"}]},
+            {"backend": "vulkan", "devices": [{"name": "RTX 5070"}, {"name": "R9700"}]},
+            2,
+        ),
+        # Same backend on both sides is one card, not two.
+        (
+            {"backend": "cuda", "devices": [{"name": "RTX 5070"}]},
+            {"backend": "cuda", "devices": [{"name": "RTX 5070"}]},
+            1,
+        ),
+        (
+            {"backend": "rocm", "devices": [{"name": "Radeon 8060S", "shared_memory": True}]},
+            {"backend": "cuda", "devices": [{"name": "RTX 5070"}]},
+            1,
+        ),
+    ],
+)
+def test_the_gpu_count_spans_both_vendors_once(monkeypatch, gpu_info, inference_gpu_info, count):
+    import main as _main
+    monkeypatch.setattr(
+        _main, "_get_cached_system_gpu_info", lambda *_a, **_k: (gpu_info, inference_gpu_info)
+    )
+    assert _main._dedicated_inference_gpu_count() == count
