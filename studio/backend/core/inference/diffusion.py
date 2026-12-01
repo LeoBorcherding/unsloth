@@ -214,8 +214,11 @@ from .diffusion_small_host import (
     host_commit_mib,
     host_ram_mib,
     resolve_snapshot_dir,
+    small_host_disabled,
+    host_ram_check_disabled,
     small_host_forced,
     small_host_ineligible,
+    narrowing_may_refuse as small_host_narrowing_may_refuse,
     snapshot_weights_complete,
     spill_capacity_mib,
     mapped_denoiser as small_host_mapped_denoiser,
@@ -12053,6 +12056,9 @@ class DiffusionBackend:
                                         if _fp16_variant_eligible
                                         else None
                                     )
+                                    _decision_cast_cached = tuple(
+                                        _image_cast_cached(_cast_cands, _decision_variant)
+                                    )
                                     small_host = self._small_host_decision(
                                         _base_local_dir or fetch_base,
                                         pipe_kwargs,
@@ -12070,6 +12076,7 @@ class DiffusionBackend:
                                             local_files_only,
                                         ),
                                         variant = _decision_variant,
+                                        cast_cached = _decision_cast_cached,
                                     )
                                     if small_host is not None and small_host.engaged:
                                         pipe_kwargs["torch_dtype"] = small_host_torch_dtype_map(
@@ -12109,6 +12116,22 @@ class DiffusionBackend:
                                             ),
                                             label = "diffusion",
                                         )
+                                        # a manifest the read rejected loads its fp32 source after all: size it again
+                                        if any(c not in pipe_kwargs for c in _decision_cast_cached):
+                                            small_host = self._small_host_decision(
+                                                _base_local_dir or fetch_base,
+                                                pipe_kwargs,
+                                                target,
+                                                dtype,
+                                                lora_active = _has_active_lora(loras),
+                                                dense_denoiser = small_host_dense,
+                                                variant = _decision_variant,
+                                                cast_cached = (),  # its hits are in pipe_kwargs now
+                                            )
+                                            if small_host is not None and small_host.engaged:
+                                                pipe_kwargs["torch_dtype"] = (
+                                                    small_host_torch_dtype_map(small_host, dtype)
+                                                )
                                     # The prefetched snapshot dir keeps from_pretrained off the hub (24 GB per FLUX.1
                                     # otherwise)
                                     # Overlapped only on a staged snapshot: its commit is the one from_pretrained
@@ -15660,21 +15683,29 @@ class DiffusionBackend:
         variant: Optional[str] = None,
         dense_denoiser: bool = False,
         force: bool = False,
+        cast_cached: tuple = (),
     ) -> Any:
         """Small-host decision for a pipeline load; raises its refusal, None without a local snapshot.
         ``force``: ``SMALL_HOST_ENV=1`` for this load only.
         ``fetch`` downloads what ``from_pretrained`` would when the snapshot holds no weights yet; ``variant``
-        is the weight layout the load reads."""
+        is the weight layout the load reads; ``cast_cached`` components read 16-bit from the cast cache."""
         snapshot = resolve_snapshot_dir(source, hub_cache_dir())
         device = str(getattr(target, "backend", None) or getattr(target, "device", ""))
         total, available = host_ram_mib()
-        # route cannot engage: skip the prefetch, the loader downloads what it reads
+        commit = host_commit_mib()
+        # route cannot engage and no fp32 copy can be refused: skip the prefetch, the loader downloads what it reads
         can_engage = small_host_ineligible(dtype, device = device) is None and (
             force or small_host_forced() or (available is not None and not lora_active)
         )
+        # a 16-bit load builds its fp32 -> 16-bit copies in host RAM on any device; a variant reads 16-bit twins
+        check_narrowing = (
+            variant is None
+            and (available is not None or commit is not None)
+            and small_host_narrowing_may_refuse(dtype)
+        )
         if (
             fetch is not None
-            and can_engage
+            and (can_engage or check_narrowing)
             and small_host_download_first()
             and (
                 snapshot is None
@@ -15701,11 +15732,14 @@ class DiffusionBackend:
             host_total_mib = total,
             host_available_mib = available,
             lora_active = lora_active,
-            host_commit_mib = host_commit_mib(),
+            host_commit_mib = commit,
             pread_libraries = ("transformers",) if pread_available() else (),
             spill_free_mib = spill_capacity_mib(),
             dense_denoiser = dense_denoiser,
             force = force,
+            # a variant reads 16-bit twins, not the fp32 files sized here
+            skip_narrowed = tuple(comps) if variant else (),
+            cast_cached = tuple(cast_cached),
         )
         if decision.engaged or decision.refuse:
             logger.info(
