@@ -116,8 +116,10 @@ def test_reason_follows_the_switch_platform_torch_and_compiler(monkeypatch):
     monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
     monkeypatch.setattr(shutil, "which", lambda name: "/usr/bin/" + name)
     monkeypatch.setattr(torch.cuda, "get_device_name", lambda *a: "NVIDIA L4")
+    assert "off by default" in M._cpp_wrapper_reason()  # unset: off even on an L4
+    monkeypatch.setenv("UNSLOTH_BLOCK_CPP_WRAPPER", "auto")
     assert M._cpp_wrapper_reason() is None
-    # Auto mode only on the GPU class measured to gain; forcing it on still works anywhere.
+    # Auto mode (opt-in) only on the GPU class measured to gain; forcing it on still works anywhere.
     for name in (
         "NVIDIA L40S",
         "NVIDIA A100-SXM4-80GB",
@@ -129,7 +131,7 @@ def test_reason_follows_the_switch_platform_torch_and_compiler(monkeypatch):
         assert "measured to gain" in M._cpp_wrapper_reason(), name
         monkeypatch.setenv("UNSLOTH_BLOCK_CPP_WRAPPER", "1")
         assert M._cpp_wrapper_reason() is None
-        monkeypatch.delenv("UNSLOTH_BLOCK_CPP_WRAPPER")
+        monkeypatch.setenv("UNSLOTH_BLOCK_CPP_WRAPPER", "auto")
     monkeypatch.setattr(torch.cuda, "get_device_name", lambda *a: "NVIDIA L4")
     monkeypatch.setattr(shutil, "which", lambda name: None)
     assert M._cpp_wrapper_reason() == "no C++ compiler"

@@ -91,9 +91,13 @@ _CPP_WRAPPER_AUTO_GPU = re.compile(r"\bL4\b")  # NVIDIA L4, not L40 / L40S
 
 def _cpp_wrapper_reason():
     """Why blocks keep Inductor's Python wrapper (None: they use the C++ one)."""
-    value = os.environ.get("UNSLOTH_BLOCK_CPP_WRAPPER", "auto").strip().lower()
+    value = os.environ.get("UNSLOTH_BLOCK_CPP_WRAPPER", "").strip().lower()
     if value in ("0", "false", "no", "off"):
         return "UNSLOTH_BLOCK_CPP_WRAPPER=0"
+    if value not in ("1", "auto"):
+        # Off unless asked for: on a Colab L4 (Gemma-2-2B QLoRA) the C++ region grew allocated memory about
+        # 1 GiB per optimizer step until the run ran out of memory 4 to 22 steps after the auto switch.
+        return "off by default; UNSLOTH_BLOCK_CPP_WRAPPER=auto or 1 turns it on"
     try:
         import torch._inductor.config as inductor_config
         if not hasattr(inductor_config, "cpp_wrapper"):
