@@ -61,6 +61,7 @@ export type TranslatePrefs = {
   customPrompts: Partial<Record<TranslatePromptKind, string>>;
   autoTranslate: boolean;
   saveHistory: boolean;
+  keepNames: boolean;
 };
 
 export type TranslateError =
@@ -73,6 +74,7 @@ type Result = {
   target: string;
   mode: TranslateMode;
   tone: TranslateTone;
+  keepNames: boolean;
   modelKey: string;
   custom: string | null;
   customName: string | null;
@@ -209,6 +211,7 @@ function loadPrefs(): TranslatePrefs {
     ),
     autoTranslate: saved.autoTranslate === true,
     saveHistory: saved.saveHistory !== false,
+    keepNames: saved.keepNames === true,
   });
 }
 
@@ -233,6 +236,7 @@ function resultOf(source: string, prefs: TranslatePrefs): Result {
     target: prefs.target,
     mode: prefs.mode,
     tone: prefs.tone,
+    keepNames: prefs.keepNames,
     modelKey: translateModelKey(prefs.modelId, prefs.customModel),
     custom: customPromptOf(prefs),
     customName:
@@ -259,6 +263,7 @@ export function translatePromptOptions(
     | "modelId"
     | "customModel"
     | "customPrompts"
+    | "keepNames"
   >,
 ): TranslatePromptOptions | null {
   const target = findTranslateLanguage(prefs.target);
@@ -269,6 +274,8 @@ export function translatePromptOptions(
     mode: prefs.mode,
     tone: prefs.tone,
     custom: customPromptOf(prefs),
+    keepNames: prefs.keepNames,
+    sourceCode: prefs.from === AUTO_SOURCE ? null : prefs.from,
   };
 }
 
@@ -454,19 +461,30 @@ export const useTranslateStore = create<TranslateState>((set, get) => ({
       if (state.prefs.saveHistory) {
         const stored = storedHistory();
         const previous = stored[0];
+        const from = prefs.from === AUTO_SOURCE ? null : prefs.from;
+        const settings = JSON.stringify([
+          request.modelKey,
+          request.mode,
+          request.tone,
+          request.keepNames,
+          request.custom,
+        ]);
         const replaces =
           auto &&
           previous !== undefined &&
           previous.id === autoEntryId &&
           previous.target === prefs.target &&
+          previous.from === from &&
+          previous.settings === settings &&
           sameDraft(previous.source, source);
         const rest = replaces ? stored.slice(1) : stored;
         const added = addHistoryEntry(rest, {
           source,
           output,
           target: prefs.target,
-          from: prefs.from === AUTO_SOURCE ? null : prefs.from,
+          from,
           model,
+          settings,
         });
         if (added[0] !== rest[0]) {
           const saved = saveHistory(added);
@@ -577,6 +595,7 @@ export function translationIsStale(
       result.target !== prefs.target ||
       result.mode !== prefs.mode ||
       result.tone !== prefs.tone ||
+      result.keepNames !== prefs.keepNames ||
       result.custom !== customPromptOf(prefs) ||
       result.modelKey !== translateModelKey(prefs.modelId, prefs.customModel))
   );
