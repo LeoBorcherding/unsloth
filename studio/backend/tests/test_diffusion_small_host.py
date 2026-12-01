@@ -938,6 +938,20 @@ def test_the_generic_pipeline_load_passes_its_cast_cache_hits():
     assert calls and all(any(k.arg == "cast_cached" for k in c.keywords) for c in calls)
 
 
+def test_a_rejected_cast_cache_entry_is_sized_again_before_from_pretrained():
+    import inspect
+
+    from core.inference import diffusion as dif
+
+    src = inspect.getsource(dif.DiffusionBackend)
+    inject = src.index("_cast_missed = _cast_inject(")
+    load = src.index("pipeline_cls.from_pretrained(", inject)
+    between = src[inject:load]
+    # a manifest counted as a hit but rejected by the read loads the fp32 source: the guard runs again
+    assert "any(c not in pipe_kwargs for c in _decision_cast_cached)" in between
+    assert "self._small_host_decision(" in between
+
+
 def test_a_routed_load_budgets_the_cast_cached_component_it_reads_from_fp32():
     # the cast cache is injected only into a load that is not routed
     tight = dict(total = MINT_TOTAL, available = 10719)
