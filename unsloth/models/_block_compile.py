@@ -1229,6 +1229,14 @@ def _auto_ddp_agree(auto, session, ddp, live):
 _NOT_OURS = object()
 
 
+def _cpp_wrapper_oom(e):
+    """Out of memory in a C++ wrapper call; its allocator reports it as a RuntimeError from
+    aoti_torch_empty_strided, not torch.OutOfMemoryError."""
+    if isinstance(e, torch.OutOfMemoryError):
+        return True
+    return isinstance(e, RuntimeError) and "aoti_torch_empty_strided" in str(e)
+
+
 def _backend_compile_failed(e):
     """BackendCompilerFailed or a subclass (InductorError on torch 2.7+)."""
     return any(c.__name__ == "BackendCompilerFailed" for c in type(e).__mro__)
@@ -2938,6 +2946,19 @@ def _wrap(
     def fast(kwargs):
         return cpp["region"] if cpp["region"] is not None and cpp_wanted(kwargs) else compiled
 
+    def drop_cpp_region():
+        """A C++ wrapper call ran out of memory: this class goes back to the Python wrapper region."""
+        if cpp["region"] is None:
+            return False
+        cpp["on"] = False
+        cpp["region"] = None
+        _rank0_note(
+            "cpp_wrapper_oom",
+            f"Unsloth: {cls.__name__} blocks ran out of memory with Inductor's C++ wrapper; they go "
+            "back to the Python wrapper. UNSLOTH_BLOCK_CPP_WRAPPER=0 skips the switch.",
+        )
+        return True
+
     def python_wrapper_fallback(e):
         """A failed C++ build (compiler, headers, an op it cannot wrap): this class's blocks go back to
         the Python wrapper region. False when the C++ wrapper was not in use."""
@@ -3251,17 +3272,31 @@ def _wrap(
         cpp_bit = bit if cpp_in_use(self, hidden_states, args, kwargs, mode) else 0
         cpp_checked = self.__dict__.get("_unsloth_block_cpp_checked", 0)
         if checked & bit and cpp_checked & cpp_bit == cpp_bit:
+            try:
+                return run(self, hidden_states, args, kwargs, mode, skip_down, trial)
+            except Exception as e:
+                if not (cpp_bit and _cpp_wrapper_oom(e) and drop_cpp_region()):
+                    raise
+            torch.cuda.empty_cache()  # outside the except: the failed call's buffers are freed
             return run(self, hidden_states, args, kwargs, mode, skip_down, trial)
+        cpp_oom = False
         while True:
+            if cpp_oom:
+                # After the except that caught it, so the failed call's buffers are already freed.
+                cpp_oom = False
+                torch.cuda.empty_cache()
             try:
                 with _strict_dynamo():
                     out = run(self, hidden_states, args, kwargs, mode, skip_down, trial)
                 self.__dict__["_unsloth_block_checked"] = checked | bit
                 self.__dict__["_unsloth_block_cpp_checked"] = cpp_checked | cpp_bit
                 return out
-            except torch.OutOfMemoryError:
-                raise
             except Exception as e:
+                if cpp_bit and _cpp_wrapper_oom(e) and drop_cpp_region():
+                    cpp_bit, cpp_oom = 0, True
+                    continue
+                if isinstance(e, torch.OutOfMemoryError):
+                    raise
                 # Non-reentrant checkpoint ends a recompute by raising through the forward: control
                 # flow, not a compile failure (demoting on it left the stock forward in every block).
                 # CheckpointError (forward / recompute mismatch) too: demoting would hide it.
