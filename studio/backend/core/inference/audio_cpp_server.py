@@ -273,20 +273,8 @@ def model_runtime_problem(model: AudioCppModel, binary: Optional[str] = None) ->
 def _gpu_vendors() -> Optional[set[str]]:
     """GPU vendors this process can reach, or None when that cannot be told."""
     try:
-        from utils.llama_cpp_path_settings import (
-            _amd_mask_hides_all,
-            _mask_hides_all,
-            host_gpu_vendors,
-        )
-
-        vendors = host_gpu_vendors()
-        # Windows detection only sees driver DLLs, so apply the visibility masks here too.
-        if vendors is not None:
-            if _mask_hides_all("CUDA_VISIBLE_DEVICES"):
-                vendors = vendors - {"nvidia"}
-            if _amd_mask_hides_all():
-                vendors = vendors - {"amd"}
-        return vendors
+        from utils.llama_cpp_path_settings import reachable_gpu_vendors
+        return reachable_gpu_vendors()
     except Exception:  # noqa: BLE001 - an unknown host keeps the build's backend
         return None
 
@@ -490,8 +478,7 @@ class AudioCppServer:
         cancel_event: Optional[threading.Event] = None,
         on_process: Optional[Any] = None,
     ) -> "AudioCppServer":
-        """on_process gets the Popen as soon as it exists, so training can preempt and terminate a
-        start."""
+        """on_process gets the Popen once created: training can preempt and terminate a start."""
         binary = ensure_binary()
         problem = model_runtime_problem(model, binary)
         if problem:
@@ -695,8 +682,7 @@ class AudioCppServer:
         cancel_event: Optional[threading.Event] = None,
         sink: Optional[BinaryIO] = None,
     ) -> tuple[int, str, bytes]:
-        """A sink streams a 2xx body into it and returns b'', since separation answers run to
-        hundreds of MB."""
+        """A sink takes 2xx bodies (returned as b''); separation answers run to hundreds of MB."""
         if cancel_event is not None and cancel_event.is_set():
             raise AudioCppRequestCancelledError("Request cancelled.")
         connection = http.client.HTTPConnection("127.0.0.1", self.port, timeout = timeout)
