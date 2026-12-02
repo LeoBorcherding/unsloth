@@ -32,6 +32,8 @@ struct Model {
     id: String,
     name: String,
     supports_vision: bool,
+    #[serde(default)]
+    supports_tools: bool,
     context_length: Option<std::num::NonZeroU64>,
     max_output_tokens: Option<std::num::NonZeroU32>,
 }
@@ -142,7 +144,7 @@ impl Connection {
                                 .map(std::num::NonZeroU32::get),
                             capabilities: model::Capabilities {
                                 streaming: true,
-                                tool_use: true,
+                                tool_use: entry.supports_tools,
                                 system_prompt: true,
                                 vision: entry.supports_vision,
                                 thinking: !thinking_levels.is_empty(),
@@ -252,6 +254,7 @@ mod tests {
     fn subscription_models_use_responses_and_only_offer_recognized_plan_efforts() {
         let mut input = provider();
         input["api_format"] = json!("responses");
+        input["models"][0]["supports_tools"] = json!(true);
         input["models"][0]["reasoning_efforts"] = json!(["none", "low", "xhigh", "future"]);
         let native =
             parse(json!({"providers":[input]})).unwrap()["studio-connection-one"].native_provider();
@@ -263,6 +266,7 @@ mod tests {
         assert_eq!(native.headers[0].value, "Bearer scoped-example");
         assert!(native.api_key_env.is_none());
         let model = &native.models[0];
+        assert!(model.descriptor.capabilities.tool_use);
         assert!(model.descriptor.capabilities.thinking);
         assert_eq!(model.thinking_levels.len(), 3);
         assert!(matches!(
@@ -289,6 +293,7 @@ mod tests {
             catalog::NativeApiFormat::OpenaiChatCompletions
         ));
         assert!(!native.models[0].descriptor.capabilities.thinking);
+        assert!(!native.models[0].descriptor.capabilities.tool_use);
         assert!(native.models[0].thinking_levels.is_empty());
     }
 
