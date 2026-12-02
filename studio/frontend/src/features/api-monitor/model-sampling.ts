@@ -26,6 +26,36 @@ export function describeSampling(sampling: SavedSampling): string[] {
   });
 }
 
+// The server fills these fields into every API chat request, so the matching llama-server flags never apply there.
+const SAMPLING_FLAGS: ReadonlySet<string> = new Set([
+  "--temp",
+  "--temperature",
+  "--top-p",
+  "--top-k",
+  "--min-p",
+  "--repeat-penalty",
+  "--presence-penalty",
+]);
+
+/** Extra Arguments' sampling flags, as typed and once each. */
+export function overriddenSamplingFlags(args: readonly string[]): string[] {
+  const flags = args
+    .map((arg) => arg.split("=", 1)[0])
+    .filter((flag) => SAMPLING_FLAGS.has(flag));
+  return [...new Set(flags)];
+}
+
+export function samplingFlagsNote(flags: readonly string[]): string | null {
+  if (flags.length === 0) {
+    return null;
+  }
+  const listed =
+    flags.length === 1
+      ? flags[0]
+      : `${flags.slice(0, -1).join(", ")} and ${flags.at(-1)}`;
+  return `API chat requests override ${listed} with this model's saved sampling or its recommendation. Change sampling with the sliders button.`;
+}
+
 /** One text per field; blank follows the model's recommendation. */
 export type SamplingDraft = Record<SamplingField, string>;
 

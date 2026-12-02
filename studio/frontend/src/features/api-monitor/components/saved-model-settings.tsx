@@ -25,6 +25,10 @@ import {
 } from "react";
 import { toast } from "sonner";
 import { forgetModelOverride } from "../forget-model-override";
+import {
+  overriddenSamplingFlags,
+  samplingFlagsNote,
+} from "../model-sampling";
 import { useSingleLine } from "../use-single-line";
 
 function plural(count: number, noun: string): string {
@@ -120,9 +124,6 @@ function describeOverride(override: ApiModelOverride): string[] {
   }
   if (override.chat_template_override) {
     parts.push("custom chat template");
-  }
-  if (override.llama_extra_args?.length) {
-    parts.push(override.llama_extra_args.join(" "));
   }
   return parts;
 }
@@ -237,6 +238,10 @@ export function SavedModelSettingsPanel({
         <ul className="elevated-card flex flex-col divide-y divide-border/60 overflow-hidden bg-card dark:divide-background">
           {entries.map(([modelId, override]) => {
             const summary = describeOverride(override);
+            const extraArgs = override.llama_extra_args ?? [];
+            const samplingNote = samplingFlagsNote(
+              overriddenSamplingFlags(extraArgs),
+            );
             return (
               <li
                 key={modelId}
@@ -246,9 +251,22 @@ export function SavedModelSettingsPanel({
                   <span className="min-w-0 break-all font-mono text-ui-12 font-medium text-foreground">
                     {modelId}
                   </span>
-                  <span className="min-w-0 break-words text-ui-11 text-muted-foreground">
-                    {summary.length > 0 ? summary.join(" · ") : "App defaults"}
-                  </span>
+                  {summary.length > 0 || extraArgs.length === 0 ? (
+                    <span className="min-w-0 break-words text-ui-11 text-muted-foreground">
+                      {summary.length > 0 ? summary.join(" · ") : "App defaults"}
+                    </span>
+                  ) : null}
+                  {extraArgs.length > 0 ? (
+                    <span className="min-w-0 break-words text-ui-11 text-muted-foreground">
+                      Extra llama-server arguments:{" "}
+                      <span className="font-mono">{extraArgs.join(" ")}</span>
+                    </span>
+                  ) : null}
+                  {samplingNote ? (
+                    <span className="min-w-0 break-words text-ui-11 text-amber-600 dark:text-amber-400">
+                      {samplingNote}
+                    </span>
+                  ) : null}
                 </div>
                 <div className="flex shrink-0 items-center gap-1">
                   <Button

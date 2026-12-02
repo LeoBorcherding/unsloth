@@ -98,7 +98,9 @@ export function SavedSamplingPanel({
           Saved sampling
         </h2>
         <p className="text-sm text-muted-foreground">
-          Per-model sampling for API requests and new chats.
+          Saved from Chat&apos;s Sampling settings or here. API requests to
+          these models get it for any value they leave out; a value the request
+          sends wins. New chats start from it too.
         </p>
       </div>
 

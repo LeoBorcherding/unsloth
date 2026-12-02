@@ -2,7 +2,9 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import assert from "node:assert/strict";
+import { stripTypeScriptTypes } from "node:module";
 import test from "node:test";
+import type { ApiModelOverride } from "../src/features/model-picker/api/model-overrides.ts";
 
 import { readSrc, registerStoreStubResolver } from "./helpers/kit.ts";
 
@@ -10,6 +12,8 @@ registerStoreStubResolver();
 const {
   describeSampling,
   forgottenSampling,
+  overriddenSamplingFlags,
+  samplingFlagsNote,
   parseSamplingDraft,
   readSamplingField,
   samplingDraft,
@@ -222,4 +226,51 @@ test("the footer and the API page save through the same requests", () => {
   assert.match(footer, imports);
   assert.doesNotMatch(footer, /authFetch/);
   assert.match(readSrc("features/api-monitor/model-sampling-save.ts"), imports);
+});
+
+test("Extra Arguments' sampling flags are named, once each, as typed", () => {
+  assert.deepEqual(
+    overriddenSamplingFlags([
+      "--temp",
+      "0.30",
+      "--repeat-penalty",
+      "1.1",
+      "--temperature=0.4",
+      "--temp",
+      "0.5",
+      "--frequency-penalty",
+      "0.2",
+      "-n",
+      "512",
+      "--ctx-size",
+      "8192",
+    ]),
+    ["--temp", "--repeat-penalty", "--temperature"],
+  );
+  assert.equal(samplingFlagsNote([]), null);
+  assert.match(
+    samplingFlagsNote(["--temp"]) ?? "",
+    /^API chat requests override --temp with this model's saved sampling/,
+  );
+  assert.match(
+    samplingFlagsNote(["--temp", "--top-k", "--repeat-penalty"]) ?? "",
+    /override --temp, --top-k and --repeat-penalty with/,
+  );
+});
+
+test("the load summary leaves Extra Arguments to their own line", () => {
+  const source = readSrc(
+    "features/api-monitor/components/saved-model-settings.tsx",
+  );
+  const describeOverride = new Function(
+    `${stripTypeScriptTypes(source.slice(source.indexOf("function plural("), source.indexOf("export function SavedModelSettingsPanel")))}\nreturn describeOverride;`,
+  )() as (override: ApiModelOverride) => string[];
+  assert.deepEqual(
+    describeOverride({
+      chat_template_override: "{{ messages }}",
+      llama_extra_args: ["--temp", "0.30"],
+    }),
+    ["custom chat template"],
+  );
+  assert.match(source, /Extra llama-server arguments:/);
 });
