@@ -9,23 +9,9 @@ import {
   useRef,
   useState,
 } from "react";
+import { snapToStep } from "./snap-to-step";
 
-export function snapToStep(
-  value: number,
-  step: number,
-  min?: number,
-  max?: number,
-): number {
-  const lo = min ?? Number.NEGATIVE_INFINITY;
-  const hi = max ?? Number.POSITIVE_INFINITY;
-  const clamped = Math.min(Math.max(value, lo), hi);
-  const stepStr = String(step);
-  const decimals = stepStr.includes(".") ? stepStr.split(".")[1].length : 0;
-  const base = Number.isFinite(lo) ? lo : 0;
-  const snapped = base + Math.round((clamped - base) / step) * step;
-  const reclamped = Math.min(Math.max(snapped, lo), hi);
-  return Number(reclamped.toFixed(decimals));
-}
+export { snapToStep };
 
 function sanitizeNumeric(raw: string, allowNegative: boolean): string {
   const sign = allowNegative && raw.startsWith("-") ? "-" : "";

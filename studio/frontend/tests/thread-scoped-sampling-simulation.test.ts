@@ -548,6 +548,50 @@ test("leaving a model with forgotten sampling still remembers its other settings
   }
 });
 
+test("clearing one field on the API page forgets only that key from model memory", async (t) => {
+  enableCountedTimers(t);
+  const w = await raceWorld();
+  const tick = (ms: number) => t.mock.timers.tick(ms);
+  const { saveModelSampling } = await import(
+    "../src/features/api-monitor/model-sampling.ts"
+  );
+  await w.store().hydratePersistedSettings();
+  const load = (checkpoint: string) =>
+    w
+      .store()
+      .setParams(
+        { ...w.store().params, ...MODEL_DEFAULTS, checkpoint },
+        { fromModelDefaults: true },
+      );
+  load(LLAMA);
+  const previous = { temperature: 0.23, topP: 0.62 };
+  // Top K was moved in Chat and never saved for the API, so this save does not own it.
+  w.store().setRememberedParamsForModel(QWEN, { ...previous, topK: 33 });
+  await saveModelSampling(QWEN, { temperature: 0.4 }, previous, {
+    write: () => Promise.resolve(),
+    beginForget: (id, keys) => w.store().beginForgetRememberedSampling(id, keys),
+    hydrate: () => w.store().hydratePersistedSettings(),
+    forget: (id, forgotten) =>
+      w.store().forgetRememberedSamplingForModel(id, forgotten),
+    remember: (id, patch) => w.store().setRememberedParamsForModel(id, patch),
+    returnToRecommendation: () => Promise.resolve(),
+  });
+  assert.deepEqual(w.store().paramsByModel[QWEN], {
+    temperature: 0.4,
+    topK: 33,
+  });
+  load(QWEN);
+  assert.equal(w.store().params.temperature, 0.4);
+  assert.equal(w.store().params.topK, 33);
+  assert.equal(w.store().params.topP, MODEL_DEFAULTS.topP);
+  await settle(w.mod, tick);
+  const saved = settingsHttp.puts.reduce(deepMerge, {})
+    .inferenceParamsByModel as Record<string, Record<string, unknown>>;
+  assert.equal(saved[QWEN].temperature, 0.4);
+  assert.equal(saved[QWEN].topP, undefined);
+  assert.equal(saved[QWEN].topK, 33);
+});
+
 test("a slider moved after Forget while settings are in flight stays in model memory", async (t) => {
   enableCountedTimers(t);
   const w = await raceWorld();

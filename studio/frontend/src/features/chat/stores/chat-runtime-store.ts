@@ -3143,7 +3143,11 @@ type ChatRuntimeStore = {
     modelId: string,
     patch: PersistedInferenceParams,
   ) => void;
-  beginForgetRememberedSampling: (modelId: string) => void;
+  /** `keys` narrows the forget that follows; every saved sampling key by default. */
+  beginForgetRememberedSampling: (
+    modelId: string,
+    keys?: readonly string[],
+  ) => void;
   /** `forgotten` is what was saved: a slider since moved off it stays remembered. */
   forgetRememberedSamplingForModel: (
     modelId: string,
@@ -6123,12 +6127,9 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
           : {}),
       };
     }),
-  beginForgetRememberedSampling: (modelId) => {
+  beginForgetRememberedSampling: (modelId, keys = SAVED_SAMPLING_KEYS) => {
     if (modelId) {
-      samplingForgetsInFlight.set(
-        modelId,
-        new Set<string>(SAVED_SAMPLING_KEYS),
-      );
+      samplingForgetsInFlight.set(modelId, new Set<string>(keys));
     }
   },
   forgetRememberedSamplingForModel: (modelId, forgotten) =>
