@@ -49,6 +49,9 @@ fn catalog_serialization_preserves_native_identity_mapping_defaults_and_offered_
         id: "provider-local/alias".into(),
         name: "Same label".into(),
         api_model: "vendor/model".into(),
+        context_window: Some(32768),
+        max_output_tokens: None,
+        supports_images: true,
         default_reasoning: Some("high".into()),
         reasoning: api::ReasoningControl::Levels(vec!["low".into(), "high".into()]),
     };
@@ -56,6 +59,7 @@ fn catalog_serialization_preserves_native_identity_mapping_defaults_and_offered_
         serde_json::to_value(&model).unwrap(),
         json!({
             "id":"provider-local/alias", "name":"Same label", "api_model":"vendor/model",
+            "context_window":32768, "max_output_tokens":null, "supports_images":true,
             "default_reasoning":"high", "preserve_thinking":null, "reasoning":{"levels":["low","high"]}
         })
     );

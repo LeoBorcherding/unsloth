@@ -196,6 +196,8 @@ async fn refresh_changes_live_choices_without_replacing_agent_or_external_owner(
         .models;
     assert_eq!(models.len(), 2);
     assert_eq!(models[0].name, "Updated display label");
+    assert_eq!(models[0].context_window, Some(32768));
+    assert_eq!(models[0].max_output_tokens, Some(512));
     assert!(
         matches!(&models[0].reasoning, api::ReasoningControl::Levels(levels) if levels == &["low"])
     );
@@ -1064,18 +1066,18 @@ async fn native_settings_refresh_preserves_history_owner_and_applies_latest_api_
         external.models[0].id, "old",
         "an external registration owns identity and metadata even when native settings use the same provider name"
     );
-    assert_eq!(
-        choices
-            .iter()
-            .find(|provider| provider.id == "native-live")
-            .unwrap()
-            .models
-            .iter()
-            .find(|model| model.id == "new")
-            .unwrap()
-            .api_model,
-        "wire-v1"
-    );
+    let new = choices
+        .iter()
+        .find(|provider| provider.id == "native-live")
+        .unwrap()
+        .models
+        .iter()
+        .find(|model| model.id == "new")
+        .unwrap();
+    assert_eq!(new.api_model, "wire-v1");
+    assert_eq!(new.context_window, Some(32768));
+    assert_eq!(new.max_output_tokens, None);
+    assert!(!new.supports_images);
     session
         .configure(api::ConfigurationChange {
             preserve_thinking: None,

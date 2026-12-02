@@ -45,6 +45,10 @@ interface session-control {
         name: string,
         /// Native API mapping, never an alternate selection identity.
         api-model: string,
+        /// Catalog limits, not estimates of available tokens in this session.
+        context-window: option<u64>,
+        max-output-tokens: option<u32>,
+        supports-images: bool,
         /// Effective native default; absent when reasoning is unsupported.
         default-reasoning: option<string>,
         /// Default preservation preference; absent when unsupported.
