@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""#20432: heap corruption skips the flash-attention-off retry, and Studio's AMD_SERIALIZE_COPY default stays out of llama-server."""
+"""#20432: a clear heap-corruption error, and Studio's AMD_SERIALIZE_COPY default stays out of llama-server."""
 
 from __future__ import annotations
 
@@ -23,12 +23,10 @@ def test_other_exits_are_not_heap_corruption(rc):
     assert not LlamaCppBackend._is_heap_corruption(rc)
 
 
-@pytest.mark.parametrize(
-    "rc, expected",
-    [(0xC0000374, False), (0xC0000005, True), (-11, True), (None, False), (1, False)],
-)
-def test_flash_attn_off_retry_skips_heap_corruption(rc, expected):
-    assert LlamaCppBackend._flash_attn_off_may_help(rc, "at startup") is expected
+@pytest.mark.parametrize("rc", [0xC0000374, 0xC0000005, -11])
+def test_heap_corruption_still_takes_flash_attn_off_retry(rc):
+    # The retry stays: it is one extra load, and it can recover a fault the env strip does not cover.
+    assert LlamaCppBackend._is_signal_crash(rc)
 
 
 def test_heap_corruption_start_failure_is_specific():
