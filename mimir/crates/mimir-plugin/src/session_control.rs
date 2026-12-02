@@ -21,9 +21,9 @@ pub use crate::carrier::bindings::mimir::sessions::session_control::{
     PluginReloadError, PluginReloadPhase, PluginReloadStatus, PluginSnapshot, ProviderChoice,
     Question, QuestionOption, Quiescence, ReasoningControl, RequestInfo, RequestStatus, Retirement,
     SessionError, SessionInfo, SessionPage, SkillDescription, SnapshotEmphasis, SnapshotSpan,
-    SnapshotTone, SubagentCompletion, SubagentDescription, UserRequest, ViewActivity,
-    ViewActivityItem, ViewCheckpoint, ViewChild, ViewDetail, ViewEvent, ViewItem, ViewObservation,
-    ViewStart, ViewState,
+    SnapshotTone, SubagentCompletion, SubagentDescription, SummaryDefault, SummaryTarget,
+    UserRequest, ViewActivity, ViewActivityItem, ViewCheckpoint, ViewChild, ViewDetail, ViewEvent,
+    ViewItem, ViewObservation, ViewStart, ViewState,
 };
 pub use crate::carrier::bindings::mimir::sessions::session_control::{FilePage, ProjectFile};
 pub use crate::input_types::{
@@ -307,12 +307,31 @@ pub trait SessionControl: Send + Sync {
         cwd: String,
         configuration: ConfigurationChange,
         project_trust: Option<bool>,
+    ) -> Result<Arc<dyn PluginSession>, SessionError> {
+        self.create_with_summary(cwd, configuration, project_trust, SummaryDefault::Inherit)
+            .await
+    }
+    async fn create_with_summary(
+        &self,
+        cwd: String,
+        configuration: ConfigurationChange,
+        project_trust: Option<bool>,
+        summary: SummaryDefault,
     ) -> Result<Arc<dyn PluginSession>, SessionError>;
     /// Reuse a live controller only with matching effective trust.
     async fn open(
         &self,
         id: String,
         project_trust: Option<bool>,
+    ) -> Result<Arc<dyn PluginSession>, SessionError> {
+        self.open_with_summary(id, project_trust, SummaryDefault::Inherit)
+            .await
+    }
+    async fn open_with_summary(
+        &self,
+        id: String,
+        project_trust: Option<bool>,
+        summary: SummaryDefault,
     ) -> Result<Arc<dyn PluginSession>, SessionError>;
 }
 

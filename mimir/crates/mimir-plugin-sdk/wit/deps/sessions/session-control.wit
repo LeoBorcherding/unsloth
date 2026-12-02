@@ -27,6 +27,13 @@ interface session-control {
         preserve-thinking: option<bool>,
         mode: mode,
     }
+    record summary-target {
+        provider: string,
+        model: string,
+        thinking-effort: option<string>,
+    }
+    /// A launch default, below trusted project settings. Never written to the journal.
+    variant summary-default { inherit, active, target(summary-target) }
     record configuration-change {
         provider: option<string>,
         model: option<string>,
@@ -848,11 +855,12 @@ interface session-control {
     catalog: async func(context: borrow<call-context>, cwd: string, project-trust: option<bool>) -> result<list<provider-choice>, session-error>;
     %list: async func(context: borrow<call-context>, cwd: option<string>, cursor: option<string>) -> result<session-page, session-error>;
     /// Native children inherit this session's effective project trust.
-    create: async func(context: borrow<call-context>, cwd: string, configuration: configuration-change, project-trust: option<bool>) -> result<session, session-error>;
+    create: async func(context: borrow<call-context>, cwd: string, configuration: configuration-change, project-trust: option<bool>, summary: summary-default) -> result<session, session-error>;
     /// Reuses the live owner only when its effective trust matches the requested
     /// trust (including policy resolved for an absent input); otherwise invalid.
     /// A saved canonical folder that now resolves elsewhere is invalid, even
     /// for live reuse; a saved conversation cannot be retargeted through a symlink.
+    /// An explicit summary default must also match the live launch default.
     /// Busy when another Mimir process owns it, regardless of trust.
-    open: async func(context: borrow<call-context>, id: string, project-trust: option<bool>) -> result<session, session-error>;
+    open: async func(context: borrow<call-context>, id: string, project-trust: option<bool>, summary: summary-default) -> result<session, session-error>;
 }

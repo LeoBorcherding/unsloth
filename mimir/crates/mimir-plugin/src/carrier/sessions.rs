@@ -156,6 +156,7 @@ impl wit::HostWithStore<GuestStore> for HasSelf<GuestStore> {
         cwd: String,
         configuration: wit::ConfigurationChange,
         project_trust: Option<bool>,
+        summary: wit::SummaryDefault,
     ) -> Result<Resource<wit::Session>, SessionError> {
         let (service, operation) = accessor.with(|mut access| {
             let store = access.get();
@@ -170,7 +171,10 @@ impl wit::HostWithStore<GuestStore> for HasSelf<GuestStore> {
                 operation,
             ))
         })?;
-        let session = service.0.create(cwd, configuration, project_trust).await?;
+        let session = service
+            .0
+            .create_with_summary(cwd, configuration, project_trust, summary)
+            .await?;
         if operation.is_cancelled() {
             return Err(SessionError::Cancelled);
         }
@@ -182,6 +186,7 @@ impl wit::HostWithStore<GuestStore> for HasSelf<GuestStore> {
         context: CallContext,
         id: String,
         project_trust: Option<bool>,
+        summary: wit::SummaryDefault,
     ) -> Result<Resource<wit::Session>, SessionError> {
         let (service, operation) = accessor.with(|mut access| {
             let store = access.get();
@@ -196,7 +201,10 @@ impl wit::HostWithStore<GuestStore> for HasSelf<GuestStore> {
                 operation,
             ))
         })?;
-        let session = service.0.open(id, project_trust).await?;
+        let session = service
+            .0
+            .open_with_summary(id, project_trust, summary)
+            .await?;
         if operation.is_cancelled() {
             return Err(SessionError::Cancelled);
         }

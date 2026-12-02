@@ -39,6 +39,21 @@ pub struct SummaryModelSettings {
     pub thinking_effort: Option<ThinkingEffort>,
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) enum SummaryDefault {
+    #[default]
+    Inherit,
+    Hosted(Option<SummaryModelSettings>),
+}
+
+impl SummaryDefault {
+    pub(crate) fn apply(&self, settings: &mut crate::config::MimirSettings) {
+        if let Self::Hosted(target) = self {
+            settings.summary_model.clone_from(target);
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum ThinkingEffort {
     Off,
@@ -183,6 +198,7 @@ pub struct SessionConfig {
     pub default_provider: Option<String>,
     pub default_model: Option<String>,
     pub summary_model: Option<SummaryModelSettings>,
+    pub(crate) summary_default: SummaryDefault,
     pub hidden_models: HashMap<String, Vec<String>>,
     pub custom_providers: HashMap<String, ProviderSpec>,
 
@@ -237,6 +253,22 @@ impl SessionConfig {
         project_trust_override: Option<bool>,
         interaction: ProjectTrustInteraction,
     ) -> (Self, Vec<String>) {
+        Self::for_cwd_with_summary_default(
+            store,
+            cwd,
+            project_trust_override,
+            interaction,
+            SummaryDefault::Inherit,
+        )
+    }
+
+    pub(crate) fn for_cwd_with_summary_default(
+        store: &ConfigStore,
+        cwd: impl Into<PathBuf>,
+        project_trust_override: Option<bool>,
+        interaction: ProjectTrustInteraction,
+        summary_default: SummaryDefault,
+    ) -> (Self, Vec<String>) {
         // One folder identity for every frontend, so a session started in one
         // is found by the others.
         let cwd = mimir_memory::session_cwd(&cwd.into());
@@ -244,6 +276,8 @@ impl SessionConfig {
         config.agent_dir = store.agent_dir().to_path_buf();
 
         let (mut settings, mut warnings) = store.load_global_settings();
+        summary_default.apply(&mut settings);
+        config.summary_default = summary_default;
         let trust_store = ProjectTrustStore::new(store.agent_dir());
         let (project_trusted, trust_warnings) = crate::trust::resolve_project_trust(
             &cwd,
@@ -276,6 +310,7 @@ impl SessionConfig {
             default_provider: None,
             default_model: None,
             summary_model: None,
+            summary_default: SummaryDefault::Inherit,
             hidden_models: HashMap::new(),
             custom_providers: HashMap::new(),
 
@@ -324,6 +359,19 @@ impl SessionConfig {
             .clone()
             .unwrap_or_else(|| self.dir.join("traces"))
             .join(format!("{}.trace.jsonl", self.id))
+    }
+
+    pub(crate) fn load_settings(
+        &self,
+        store: &ConfigStore,
+        snapshot: Option<&crate::config::ModelsDevCatalogSnapshot>,
+    ) -> (crate::config::MimirSettings, Vec<String>) {
+        store.load_settings_with_catalog(
+            &self.cwd,
+            self.project_trusted,
+            snapshot,
+            &self.summary_default,
+        )
     }
 
     pub(crate) fn apply_settings(&mut self, settings: crate::config::MimirSettings) {
@@ -412,6 +460,76 @@ mod tests {
             config.trace_path(),
             PathBuf::from("/tmp/mimir-traces/session-a.trace.jsonl")
         );
+    }
+
+    #[test]
+    fn hosted_summary_default_is_below_trusted_project_settings_on_launch_and_reload() {
+        let temp = tempfile::tempdir().unwrap();
+        let cwd = temp.path().join("project");
+        fs::create_dir_all(cwd.join(".mimir")).unwrap();
+        let store = ConfigStore::from_agent_dir(temp.path().join("agent"));
+        fs::create_dir_all(store.agent_dir()).unwrap();
+        let global = r#"{"summaryModel":{"provider":"remote","model":"global"}}"#;
+        fs::write(store.settings_path(), global).unwrap();
+        let target = SummaryModelSettings {
+            provider: "remote".into(),
+            model: "account".into(),
+            thinking_effort: Some(ThinkingEffort::Low),
+        };
+        for (trusted, seed, project, expected) in [
+            (true, SummaryDefault::Inherit, "{}", Some("global")),
+            (true, SummaryDefault::Hosted(None), "{}", None),
+            (
+                true,
+                SummaryDefault::Hosted(Some(target.clone())),
+                "{}",
+                Some("account"),
+            ),
+            (
+                true,
+                SummaryDefault::Hosted(Some(target.clone())),
+                r#"{"summaryModel":null}"#,
+                None,
+            ),
+            (
+                true,
+                SummaryDefault::Hosted(None),
+                r#"{"summaryModel":{"provider":"remote","model":"project"}}"#,
+                Some("project"),
+            ),
+            (
+                false,
+                SummaryDefault::Hosted(Some(target.clone())),
+                r#"{"summaryModel":null}"#,
+                Some("account"),
+            ),
+            (
+                true,
+                SummaryDefault::Hosted(Some(target)),
+                r#"{"summaryModel":{}}"#,
+                Some("account"),
+            ),
+        ] {
+            fs::write(cwd.join(".mimir/settings.json"), project).unwrap();
+            let (config, _) = SessionConfig::for_cwd_with_summary_default(
+                &store,
+                &cwd,
+                Some(trusted),
+                ProjectTrustInteraction::Headless,
+                seed,
+            );
+            let (reloaded, _) = config.load_settings(&store, None);
+            for effective in [config.summary_model, reloaded.summary_model] {
+                assert_eq!(effective.as_ref().map(|t| t.model.as_str()), expected);
+                if expected == Some("account") {
+                    assert_eq!(
+                        effective.unwrap().thinking_effort,
+                        Some(ThinkingEffort::Low)
+                    );
+                }
+            }
+        }
+        assert_eq!(fs::read_to_string(store.settings_path()).unwrap(), global);
     }
 
     #[test]

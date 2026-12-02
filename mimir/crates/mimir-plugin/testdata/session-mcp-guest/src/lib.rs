@@ -40,7 +40,7 @@ impl Commands for Probe {
         request: CommandRequest,
     ) -> Result<CommandOutcome, String> {
         let request: Attach = serde_json::from_str(&request.tail).map_err(|e| e.to_string())?;
-        let session = api::open(context, request.id, None).await?;
+        let session = api::open(context, request.id, None, api::SummaryDefault::Inherit).await?;
         let grant = session.attach_mcp(context, request.servers).await?;
         grant.close().await?;
         Ok(CommandOutcome::Display("closed".into()))

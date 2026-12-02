@@ -39,7 +39,7 @@ use crate::{
         config::{self, SessionConfigChange, SessionConfiguration},
         session_registry::SessionAttachment,
     },
-    session::{SessionConfig, ThinkingEffort},
+    session::{SessionConfig, SummaryDefault, SummaryModelSettings, ThinkingEffort},
 };
 
 fn skill_descriptions(
@@ -1138,6 +1138,41 @@ fn recorded_plan(
     }
 }
 
+fn summary_default(value: api::SummaryDefault) -> Result<SummaryDefault, SessionError> {
+    Ok(match value {
+        api::SummaryDefault::Inherit => SummaryDefault::Inherit,
+        api::SummaryDefault::Active => SummaryDefault::Hosted(None),
+        api::SummaryDefault::Target(target) => {
+            for id in [&target.provider, &target.model] {
+                if id.is_empty() || id.trim() != id || id.len() > 1024 || id.contains('\0') {
+                    return Err(SessionError::Invalid(
+                        "invalid summary model identity".into(),
+                    ));
+                }
+            }
+            if target.provider == crate::runtime::studio_local::PROVIDER {
+                return Err(SessionError::Invalid(
+                    "use the active model for Studio local summaries".into(),
+                ));
+            }
+            let thinking_effort = target
+                .thinking_effort
+                .as_deref()
+                .map(|value| {
+                    ThinkingEffort::parse(value).ok_or_else(|| {
+                        SessionError::Invalid("invalid summary thinking effort".into())
+                    })
+                })
+                .transpose()?;
+            SummaryDefault::Hosted(Some(SummaryModelSettings {
+                provider: target.provider,
+                model: target.model,
+                thinking_effort,
+            }))
+        }
+    })
+}
+
 #[async_trait]
 impl SessionControl for RuntimeHost {
     async fn drain(&self, idle_only: bool) -> Result<Vec<String>, SessionError> {
@@ -1154,7 +1189,7 @@ impl SessionControl for RuntimeHost {
         project_trust: Option<bool>,
     ) -> Result<Vec<api::ProviderChoice>, SessionError> {
         let mut config = self
-            .plugin_session_config(cwd.into(), project_trust, false)
+            .plugin_session_config(cwd.into(), project_trust, false, SummaryDefault::Inherit)
             .await?;
         self.refresh_studio_catalog_or_omit(&mut config).await;
         let (credentials, _) = self.config_store().load_auth();
@@ -1208,22 +1243,26 @@ impl SessionControl for RuntimeHost {
         })
     }
 
-    async fn create(
+    async fn create_with_summary(
         &self,
         cwd: String,
         change: api::ConfigurationChange,
         project_trust: Option<bool>,
+        summary: api::SummaryDefault,
     ) -> Result<Arc<dyn PluginSession>, SessionError> {
+        let summary = summary_default(summary)?;
         let change = configuration_change(change).map_err(SessionError::Invalid)?;
-        self.plugin_session(None, cwd.into(), change, project_trust)
+        self.plugin_session(None, cwd.into(), change, project_trust, summary)
             .await
     }
 
-    async fn open(
+    async fn open_with_summary(
         &self,
         id: String,
         project_trust: Option<bool>,
+        summary: api::SummaryDefault,
     ) -> Result<Arc<dyn PluginSession>, SessionError> {
+        let summary = summary_default(summary)?;
         if let Some(attachment) = self.sessions.get(&id) {
             let cwd = &attachment.controller.cwd;
             if session_directory(cwd.clone()).await? != *cwd {
@@ -1244,7 +1283,7 @@ impl SessionControl for RuntimeHost {
             }
             attachment
                 .controller
-                .check_project_trust(trusted)
+                .check_launch_defaults(trusted, &summary)
                 .map_err(SessionError::Invalid)?;
             return Ok(Arc::new(SessionAccess::owned(attachment)));
         }
@@ -1255,8 +1294,14 @@ impl SessionControl for RuntimeHost {
         let cwd = info
             .cwd
             .ok_or_else(|| SessionError::Failed("saved session has no working directory".into()))?;
-        self.plugin_session(Some(id), cwd, SessionConfigChange::default(), project_trust)
-            .await
+        self.plugin_session(
+            Some(id),
+            cwd,
+            SessionConfigChange::default(),
+            project_trust,
+            summary,
+        )
+        .await
     }
 }
 
@@ -1268,6 +1313,7 @@ impl RuntimeHost {
         cwd: PathBuf,
         project_trust: Option<bool>,
         restore: bool,
+        summary: SummaryDefault,
     ) -> Result<SessionConfig, SessionError> {
         let directory = session_directory(cwd.clone()).await?;
         // Saved headers already contain the canonical folder identity. A path
@@ -1278,11 +1324,12 @@ impl RuntimeHost {
                 "saved session working directory resolves to a different folder".into(),
             ));
         }
-        let (mut config, warnings) = SessionConfig::for_cwd_with_launch_options(
+        let (mut config, warnings) = SessionConfig::for_cwd_with_summary_default(
             self.config_store(),
             directory,
             project_trust,
             crate::trust::ProjectTrustInteraction::Headless,
+            summary,
         );
         config.dir = self
             .session_discovery
@@ -1342,18 +1389,19 @@ impl RuntimeHost {
         cwd: PathBuf,
         change: SessionConfigChange,
         project_trust: Option<bool>,
+        summary: SummaryDefault,
     ) -> futures::future::BoxFuture<'_, Result<Arc<dyn PluginSession>, SessionError>> {
         Box::pin(async move {
             let restore = id.is_some();
             let mut config = self
-                .plugin_session_config(cwd, project_trust, restore)
+                .plugin_session_config(cwd, project_trust, restore, summary)
                 .await?;
             if let Some(id) = id {
                 config.id = id;
                 if let Some(attachment) = self.sessions.get(&config.id) {
                     attachment
                         .controller
-                        .check_project_trust(config.project_trusted)
+                        .check_launch_defaults(config.project_trusted, &config.summary_default)
                         .map_err(SessionError::Invalid)?;
                     return Ok(Arc::new(SessionAccess::owned(attachment)) as Arc<dyn PluginSession>);
                 }
