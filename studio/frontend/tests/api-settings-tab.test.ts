@@ -149,7 +149,8 @@ test("the API page marks one served row as the primary, found by checkpoint firs
     page,
     /\(model\.checkpoint \?\? model\.id\) === residentCheckpoint/,
   );
-  assert.match(page, /\(model\.active && !canEditSettings\)/);
+  assert.match(page, /runSettingsBlockedReason\(\{\s*active: model\.active,/);
+  assert.match(page, /disabled=\{blocked !== null\}/);
 });
 
 test("the keyless note shows beside a public address too, since LAN callers stay keyless", () => {

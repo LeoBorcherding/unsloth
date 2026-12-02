@@ -14,6 +14,7 @@ const {
   residentHasRunSettings,
   residentHasSlotsSetting,
   residentMatchesMonitor,
+  runSettingsBlockedReason,
   runSettingsRequest,
   slotsSettingsRequest,
 } = await import("../src/features/api-monitor/slots-settings-request.ts");
@@ -192,4 +193,77 @@ test("a kept quant beside its repo's other quant saves under the repo, not its s
   );
   assert.equal(request.id, "unsloth/gemma-3-270m-it-GGUF");
   assert.equal(request.meta.ggufVariant, "Q8_0");
+});
+
+const PRIMARY = {
+  active: true,
+  ejecting: false,
+  loading: false,
+  resident: GGUF,
+  fileGrant: null,
+  chatCheckpoint: GGUF.checkpoint,
+  monitorId: GGUF.checkpoint,
+  canReload: true,
+};
+
+test("Run settings open on a live primary or any kept model, and say why when they can't", () => {
+  assert.equal(runSettingsBlockedReason(PRIMARY), null);
+  assert.equal(
+    runSettingsBlockedReason({ ...PRIMARY, active: false, resident: null }),
+    null,
+  );
+  for (const active of [true, false]) {
+    assert.match(
+      runSettingsBlockedReason({ ...PRIMARY, active, ejecting: true }) ?? "",
+      /while a model ejects/,
+    );
+    assert.match(
+      runSettingsBlockedReason({ ...PRIMARY, active, loading: true }) ?? "",
+      /while a model loads/,
+    );
+  }
+});
+
+test("a primary loaded outside Chat points at Reload, or at the picker when only the file can load it", () => {
+  const outside = {
+    ...PRIMARY,
+    resident: null,
+    chatCheckpoint: "unsloth/Qwen3-0.6B",
+  };
+  assert.match(
+    runSettingsBlockedReason(outside) ?? "",
+    /loaded outside Chat.*Reload it/,
+  );
+  assert.match(
+    runSettingsBlockedReason({ ...outside, chatCheckpoint: null }) ?? "",
+    /loaded outside Chat.*Reload it/,
+  );
+  assert.match(
+    runSettingsBlockedReason({ ...outside, canReload: false }) ?? "",
+    /loaded outside Chat.*Pick the file again/,
+  );
+});
+
+test("a primary Chat holds under a path the monitor reports by stem sends the user to Chat", () => {
+  const picked = {
+    ...GGUF,
+    checkpoint: "/home/user/models/qwen3-4b-Q4_K_M.gguf",
+    nativePathToken: "tok",
+    nativePathExpiresAtMs: 1_000,
+  };
+  const row = {
+    ...PRIMARY,
+    resident: null,
+    fileGrant: picked,
+    chatCheckpoint: picked.checkpoint,
+    monitorId: "qwen3-4b-Q4_K_M",
+  };
+  assert.match(
+    runSettingsBlockedReason(row, 999) ?? "",
+    /Open them from Chat's model picker/,
+  );
+  assert.match(
+    runSettingsBlockedReason(row, 1_000) ?? "",
+    /file expired\. Pick the file again/,
+  );
 });

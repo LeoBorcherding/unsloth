@@ -101,8 +101,8 @@ import { unloadResident } from "./unload-resident";
 import { useApiModelReload } from "./use-api-model-reload";
 import { ContextUsageBar as ContextUsageChip } from "@/features/chat/components/context-usage-bar";
 import {
-  residentHasRunSettings,
   keptRunSettingsRequest,
+  runSettingsBlockedReason,
   runSettingsRequest,
 } from "./slots-settings-request";
 import {
@@ -1066,6 +1066,8 @@ export function ApiMonitorPage(): ReactElement {
   );
   const resident = useResidentRunTarget(data?.active_model);
   const fileGrant = useResidentFileGrant(data?.active_model);
+  const chatCheckpoint =
+    useChatRuntimeStore((s) => s.params.checkpoint) || null;
   const reload = useApiModelReload({
     selectModel: runtime.selectModel,
     loadNpuModel: runtime.loadNpuModel,
@@ -1077,8 +1079,6 @@ export function ApiMonitorPage(): ReactElement {
   const [unloadError, setUnloadError] = useState<string | null>(null);
   const [configRequest, setConfigRequest] =
     useState<ModelConfigHandoffRequest | null>(null);
-  const canEditSettings =
-    !modelLoading && !unloading && residentHasRunSettings(resident);
 
   useEffect(() => {
     const refreshRemoteBase = () => {
@@ -1330,29 +1330,40 @@ export function ApiMonitorPage(): ReactElement {
         : keptRunSettingsRequest(model, requestId),
     );
   };
-  const settingsButton = (model: ServedModel): ReactElement => (
-    <ToolbarTooltip label={`Run settings for ${servedName(model)}`}>
-      <Button
-        type="button"
-        variant="ghost"
-        size="sm"
-        aria-label={`Run settings for ${servedName(model)}`}
-        aria-haspopup="dialog"
-        onClick={() => openRunSettings(model)}
-        // Primary opens only on live settings: the kept-model fallback would send Run its bare label.
-        disabled={
-          ejecting || modelLoading || (model.active && !canEditSettings)
-        }
-        className="size-7 shrink-0 rounded-full p-0 text-muted-foreground hover:text-foreground dark:hover:bg-chat-icon-bg-hover"
-      >
-        <HugeiconsIcon
-          icon={Settings01Icon}
-          strokeWidth={1.75}
-          className="size-3.5"
-        />
-      </Button>
-    </ToolbarTooltip>
-  );
+  const monitorId = monitorSelection(activeModel).id;
+  const settingsButton = (model: ServedModel): ReactElement => {
+    const label = `Run settings for ${servedName(model)}`;
+    const blocked = runSettingsBlockedReason({
+      active: model.active,
+      ejecting,
+      loading: modelLoading,
+      resident,
+      fileGrant,
+      chatCheckpoint,
+      monitorId,
+      canReload: reload.canReload(model),
+    });
+    return (
+      <ToolbarTooltip label={blocked ?? label}>
+        <Button
+          type="button"
+          variant="ghost"
+          size="sm"
+          aria-label={blocked ? `${label}. ${blocked}` : label}
+          aria-haspopup="dialog"
+          onClick={() => openRunSettings(model)}
+          disabled={blocked !== null}
+          className="size-7 shrink-0 rounded-full p-0 text-muted-foreground hover:text-foreground dark:hover:bg-chat-icon-bg-hover"
+        >
+          <HugeiconsIcon
+            icon={Settings01Icon}
+            strokeWidth={1.75}
+            className="size-3.5"
+          />
+        </Button>
+      </ToolbarTooltip>
+    );
+  };
   const reloadBusy = reload.reloadingKey != null || ejecting || modelLoading;
   const reloadButton = (model: ServedModel): ReactElement => (
     <ToolbarTooltip label={`Reload ${servedName(model)}`}>

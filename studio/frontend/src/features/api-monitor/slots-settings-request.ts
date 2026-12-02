@@ -1,7 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-import { isStandaloneGgufPath, withoutNamedQuant } from "@/features/hub/lib/model-identity";
+import {
+  isStandaloneGgufPath,
+  publicModelId,
+  withoutNamedQuant,
+} from "@/features/hub/lib/model-identity";
 import { cachedRepoConfigId } from "@/features/model-picker/model-config/model-identity";
 // eslint-disable-next-line no-restricted-imports -- The barrel pulls in React components, which node tests cannot load.
 import {
@@ -101,6 +105,51 @@ export function keptRunSettingsRequest(
       isDownloaded: true,
     },
   };
+}
+
+/** Why a served row's Run settings can't open, or null when they can. */
+export function runSettingsBlockedReason(
+  {
+    active,
+    ejecting,
+    loading,
+    resident,
+    fileGrant,
+    chatCheckpoint,
+    monitorId,
+    canReload,
+  }: {
+    active: boolean;
+    ejecting: boolean;
+    loading: boolean;
+    resident: ResidentRunTarget | null;
+    fileGrant: ResidentRunTarget | null;
+    chatCheckpoint: string | null;
+    monitorId: string;
+    canReload: boolean;
+  },
+  nowMs: number = Date.now(),
+): string | null {
+  if (ejecting) {
+    return "Run settings are unavailable while a model ejects";
+  }
+  if (loading) {
+    return "Run settings are unavailable while a model loads";
+  }
+  // The primary opens only on live settings: the kept-model fallback would send Run its bare label.
+  if (!active || residentHasRunSettings(resident, nowMs)) {
+    return null;
+  }
+  if (fileGrant && !residentHasRunSettings(fileGrant, nowMs)) {
+    return "Access to this model's file expired. Pick the file again in the model picker to edit its Run settings.";
+  }
+  // Chat holds it under a path or quant this page can't match to the monitor's id.
+  if (chatCheckpoint && publicModelId(chatCheckpoint) === monitorId) {
+    return "Run settings can't read this model's live config here. Open them from Chat's model picker.";
+  }
+  return canReload
+    ? "This model was loaded outside Chat, so Run settings can't read its live config. Reload it to edit them."
+    : "This model was loaded outside Chat, so Run settings can't read its live config. Pick the file again in the model picker to edit them.";
 }
 
 /** Opens the resident's Run settings on Parallel Slots, so Run saves and reloads as it does there. */
