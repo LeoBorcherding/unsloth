@@ -424,7 +424,7 @@ struct Runtime {
     frames: VecDeque<(String, EventFrames)>,
     sessions: HashMap<String, Owner>,
     opening: HashSet<String>,
-    pending_opens: usize,
+    pending_creates: usize,
     pending_views: HashSet<String>,
     closing: HashSet<String>,
     diagnostics: HashMap<String, control::Diagnostics>,
@@ -555,9 +555,6 @@ impl Runtime {
         command: Command,
     ) -> Result<LocalBoxFuture<'a, Completion>, Error> {
         self.check_admission()?;
-        if self.sessions.len() + self.pending_opens >= protocol::MAX_SESSIONS {
-            return Err(Error::limit());
-        }
         let opening = match &command {
             Command::Open(conversation) => {
                 if self.opening.contains(conversation) || self.closing.contains(conversation) {
@@ -576,11 +573,22 @@ impl Runtime {
                 .get(conversation)
                 .map(|owner| (owner.session.clone(), owner.failed_epoch))
         });
+        if previous.is_none() {
+            let new_opens = self
+                .opening
+                .iter()
+                .filter(|id| !self.sessions.contains_key(*id))
+                .count();
+            if self.sessions.len() + new_opens + self.pending_creates >= protocol::MAX_SESSIONS {
+                return Err(Error::limit());
+            }
+        }
         if let Some(conversation) = &opening {
             self.opening.insert(conversation.clone());
             self.interrupt(conversation);
+        } else {
+            self.pending_creates += 1;
         }
-        self.pending_opens += 1;
         Ok(async move {
             let result = async {
                 if let Some((session, Some(epoch))) = &previous {
@@ -1055,9 +1063,10 @@ impl Runtime {
                 opening,
                 result,
             } => {
-                self.pending_opens -= 1;
                 if let Some(conversation) = opening.as_ref() {
                     self.opening.remove(conversation);
+                } else {
+                    self.pending_creates -= 1;
                 }
                 let result = result.map(|(session, state)| {
                     let conversation = state.info.id.clone();

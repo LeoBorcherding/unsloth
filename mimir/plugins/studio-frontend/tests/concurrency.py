@@ -291,7 +291,14 @@ print('NATIVE_TOOL_COMPLETED')
         restarted.completed(restart_request)
         for conversation in [a, c]:
             restarted.call("close", {"conversation_id": conversation})
+        hosted = [restarted.call("create", {"cwd": str(first)})["info"]["id"] for _ in range(32)]
+        restarted.call("create", {"cwd": str(first)}, error = "limit")
+        restarted.call("open", {"conversation_id": a}, error = "limit")
+        assert restarted.call("open", {"conversation_id": hosted[0]})["info"]["id"] == hosted[0]
+        restarted.call("close", {"conversation_id": hosted.pop()})
+        assert restarted.call("open", {"conversation_id": a})["info"]["id"] == a
         restarted.finish()
+        checked("reopening a hosted conversation at capacity reuses its slot; closing one admits another")
         checked("awaited per-owner close transfers exact original leases; saved key deduplicates after fresh process restart despite overlap; all frontend processes exit cleanly")
         assert all((agent / name).read_bytes() == data for name, data in policy.items())
         checked("isolated saved settings/trust policy unchanged")
