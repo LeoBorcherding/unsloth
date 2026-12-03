@@ -254,7 +254,7 @@ test("Extra Arguments' sampling flags are named once each, as llama.cpp reads th
   assert.equal(samplingFlagsNote([]), null);
   assert.equal(
     samplingFlagsNote(["--temp"]),
-    "--temp is this model's sampling default for API requests. Saved sampling and values a request sends win over it.",
+    "--temp is this model's sampling default for API requests. Saved sampling, values a request sends and any UNSLOTH_SAMPLING_* pin win over it.",
   );
   assert.match(
     samplingFlagsNote(["--temp", "--top-k", "--repeat-penalty"]) ?? "",

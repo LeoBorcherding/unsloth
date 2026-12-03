@@ -54,7 +54,7 @@ export function samplingFlagsNote(flags: readonly string[]): string | null {
     flags.length === 1
       ? flags[0]
       : `${flags.slice(0, -1).join(", ")} and ${flags.at(-1)}`;
-  return `${listed} ${flags.length === 1 ? "is" : "are"} this model's sampling default for API requests. Saved sampling and values a request sends win over ${flags.length === 1 ? "it" : "them"}.`;
+  return `${listed} ${flags.length === 1 ? "is" : "are"} this model's sampling default for API requests. Saved sampling, values a request sends and any UNSLOTH_SAMPLING_* pin win over ${flags.length === 1 ? "it" : "them"}.`;
 }
 
 /** One text per field; blank follows the model's recommendation. */
