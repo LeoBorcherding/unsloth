@@ -16,6 +16,7 @@ from core.inference.audio_cpp_models import (
     AUDIO_CPP_REPO,
     AudioCppModel,
     AudioCppModelError,
+    forget,
     parse_identifier,
     require_runnable,
     resolve,
@@ -137,11 +138,18 @@ class AudioCppVadSidecar:
         self._server: Optional[AudioCppServer] = None
         self._model: Optional[AudioCppModel] = None
         self._loading: Optional[str] = None
+        self._on_cpu = False
 
     @property
     def loaded_model(self) -> Optional[str]:
         with self._lock:
             return self._model.id if self._model and self._server_alive() else None
+
+    @property
+    def on_cpu(self) -> bool:
+        """Whether the live server runs on the CPU (it holds no VRAM through training)."""
+        with self._lock:
+            return self._on_cpu
 
     @property
     def is_loading(self) -> bool:
@@ -184,8 +192,17 @@ class AudioCppVadSidecar:
         hf_token: Optional[str] = None,
     ) -> str:
         entry = resolve_vad_model(model, network = False)
+        from core.inference.stt_sidecar import _training_active
+
         with self._lock:
-            if self._model is not None and self._model.id == entry.id and self._server_alive():
+            # Under the lock training admission's release takes, so a load cannot start on a GPU admission just freed.
+            on_cpu = _training_active()
+            if (
+                self._model is not None
+                and self._model.id == entry.id
+                and self._server_alive()
+                and self._on_cpu == on_cpu
+            ):
                 return entry.id
             try:
                 path = audio_cpp_files.materialize(entry)
@@ -199,12 +216,12 @@ class AudioCppVadSidecar:
             try:
                 self._release_locked()
                 try:
-                    # A tiny model: on the CPU it never holds GPU memory chat or training needs.
-                    server = AudioCppServer.start(entry, path, force_cpu = True)
+                    server = AudioCppServer.start(entry, path, force_cpu = on_cpu)
                 except AudioCppUnavailableError as exc:
                     raise VadUnavailableError(str(exc)) from exc
                 self._server = server
                 self._model = entry
+                self._on_cpu = on_cpu
             finally:
                 self._loading = None
         return entry.id
@@ -219,10 +236,8 @@ class AudioCppVadSidecar:
         # A private or gated repo needs the caller's token for the lookup too, not only the download.
         entry = resolve_vad_model(model, network = True, hf_token = hf_token)
         audio_cpp_backend.AudioCppBackend._download_missing(entry, hf_token)
-        # The cache-only lookup the failed load made is memoized as missing; the retry must see the download.
-        from core.inference import audio_cpp_models
-
-        audio_cpp_models.forget(entry.id)
+        # The load right after reads the cache-only resolution, which still remembers the miss.
+        forget(entry.id)
         return entry.id
 
     def detect(

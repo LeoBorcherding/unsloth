@@ -239,6 +239,41 @@ def test_a_voice_load_never_replaces_a_managed_engine_chat(backends, monkeypatch
     assert model_slots.slots == [extra]
 
 
+def test_a_second_voice_replaces_the_first_of_its_role(backends, monkeypatch):
+    import core.inference.audio_cpp_models as audio_cpp_models
+
+    _, extra = backends
+    tasks = {
+        "audio-cpp/Kokoro-82M-GGUF": "tts",
+        "audio-cpp/OmniVoice-GGUF": "tts",
+        "audio-cpp/parakeet-GGUF": "asr",
+    }
+    monkeypatch.setattr(
+        audio_cpp_models,
+        "resolve",
+        lambda path, *a, **k: SimpleNamespace(task = tasks[path], unsupported = None)
+        if path in tasks
+        else None,
+    )
+
+    def kept(path):
+        request = LoadRequest(model_path = path, voice = True)
+        slot = _selected(request)
+        assert slot is not None and slot.voice
+        slot.request = request
+        slot.orchestrator = FakeOrchestrator(path)
+        model_slots.slots.append(slot)
+        return slot
+
+    kokoro = kept("audio-cpp/Kokoro-82M-GGUF")
+    stt = kept("audio-cpp/parakeet-GGUF")
+    omni = kept("audio-cpp/OmniVoice-GGUF")
+    assert model_slots.slots == [extra, stt, omni]
+    assert kokoro not in model_slots.slots
+    assert _selected(LoadRequest(model_path = "audio-cpp/OmniVoice-GGUF", voice = True)) is omni
+    assert model_slots.slots == [extra, stt, omni]
+
+
 def test_only_voice_models_may_load_as_the_voice(monkeypatch):
     import core.inference.audio_cpp_models as audio_cpp_models
 

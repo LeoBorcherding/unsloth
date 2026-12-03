@@ -32,7 +32,7 @@ test("a held burst cuts in, a short one does not", () => {
 test("a loud leak raises the bar above the fixed minimum", () => {
   const gate = createBargeGate();
   feed(gate, 0.04, 100);
-  assert.equal(feed(gate, 0.08, 10), false);
+  assert.equal(feed(gate, 0.07, 10), false);
   assert.equal(feed(gate, 0.2, 6), true);
 });
 

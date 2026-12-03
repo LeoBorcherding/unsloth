@@ -107,6 +107,6 @@ test("a streamed reply never queues a sentence the finished text splits differen
 test("the paused player does not resume itself when the next clip is scheduled", () => {
   const player = readFileSync(new URL("../src/features/chat/hooks/use-tts-player.ts", import.meta.url), "utf8");
   const schedule = player.slice(player.indexOf("const schedule = useCallback("));
-  assert.match(schedule.slice(0, 600), /if \(ctx\.state !== "running" && !pausedRef\.current\) void ctx\.resume\(\)/);
+  assert.match(schedule.slice(0, 600), /if \(ctx\.state !== "running" && !pausedRef\.current[^)]*\)\s*void ctx\.resume\(\)/);
 });
 

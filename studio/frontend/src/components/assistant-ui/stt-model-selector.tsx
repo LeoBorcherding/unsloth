@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-import { Spinner } from "@/components/ui/spinner";
 import { isAudioCppFolderId } from "@/features/audio/audio-cpp-catalog";
 import { audioModelsForTask } from "@/features/audio/catalog";
 import { audioRowMatchesWorkflow } from "@/features/audio/picker-filter";
@@ -16,23 +15,21 @@ import {
   STT_PICKER_MODELS,
   type SttModel,
 } from "@/features/settings/stores/stt-model-catalog";
+import { useT } from "@/i18n";
 import { toast } from "@/lib/toast";
-import { cn } from "@/lib/utils";
-import { type FC, useMemo, useState } from "react";
+import { type FC, useMemo } from "react";
 
 interface SttModelSelectorProps {
   value: string;
   onValueChange: (id: string) => void;
-  disabled?: boolean;
   ready?: boolean;
-  loading?: boolean;
-  className?: string;
+  onClose?: () => void;
 }
 
 const transcribeRow = (row: Parameters<typeof audioRowMatchesWorkflow>[0]) =>
   audioRowMatchesWorkflow(row, "transcribe");
 
-function sttRepoForKey(key: string): string {
+export function sttRepoForKey(key: string): string {
   if (isAudioCppFolderId(key)) return key;
   if (key.startsWith("audiocpp-"))
     return sttRepoIdForSidecarKey(key, "audiocpp");
@@ -44,50 +41,39 @@ function sttRepoForKey(key: string): string {
 export const SttModelSelector: FC<SttModelSelectorProps> = ({
   value,
   onValueChange,
-  disabled = false,
   ready = false,
-  loading = false,
-  className,
+  onClose,
 }) => {
-  const [open, setOpen] = useState(false);
+  const t = useT();
   const models = useMemo(() => audioModelsForTask("stt"), []);
   const repo = sttRepoForKey(value);
-
   return (
-    <div
-      className={cn(
-        "flex min-w-0 items-center gap-1",
-        disabled && "pointer-events-none opacity-50",
-      )}
-      aria-disabled={disabled || undefined}
-      title={disabled ? "Select a chat model first" : undefined}
-    >
-      {loading && <Spinner className="size-3.5 shrink-0 text-amber-500" />}
-      <ModelSelector
-        models={models}
-        rowFilter={transcribeRow}
-        value={repo}
-        loaded={ready}
-        loadedModelIdOverride={ready ? repo : undefined}
-        onValueChange={(picked) => {
-          const key = sttSidecarKeyFor(picked);
-          if (
-            !isAudioCppFolderId(key) &&
-            !STT_PICKER_MODELS.includes(key as SttModel)
-          ) {
-            toast.info("Voice mode can't listen with that model yet.");
-            return;
-          }
-          onValueChange(key);
-        }}
-        variant="ghost"
-        className={cn("!h-8.5", className)}
-        task={["automatic-speech-recognition"]}
-        catalog={AUDIO_CATALOG}
-        placeholder="Select listening model"
-        open={!disabled && open}
-        onOpenChange={(next) => setOpen(!disabled && next)}
-      />
-    </div>
+    <ModelSelector
+      models={models}
+      rowFilter={transcribeRow}
+      value={repo}
+      loaded={ready}
+      loadedModelIdOverride={ready ? repo : undefined}
+      onValueChange={(picked) => {
+        const key = sttSidecarKeyFor(picked);
+        if (
+          !isAudioCppFolderId(key) &&
+          !STT_PICKER_MODELS.includes(key as SttModel)
+        ) {
+          toast.info(t("voicePanel.cantListenWith"));
+          return;
+        }
+        onValueChange(key);
+      }}
+      variant="ghost"
+      className="!h-8.5"
+      task={["automatic-speech-recognition"]}
+      catalog={AUDIO_CATALOG}
+      embedded={true}
+      open={true}
+      onOpenChange={(next) => {
+        if (!next) onClose?.();
+      }}
+    />
   );
 };
