@@ -592,6 +592,38 @@ test("clearing one field on the API page forgets only that key from model memory
   assert.equal(saved[QWEN].topK, 33);
 });
 
+test("leaving a model after clearing one API field still remembers its other sampling", async (t) => {
+  enableCountedTimers(t);
+  const w = await raceWorld();
+  const { saveModelSampling } = await import(
+    "../src/features/api-monitor/model-sampling.ts"
+  );
+  await w.store().hydratePersistedSettings();
+  const load = (checkpoint: string, patch = {}) =>
+    w
+      .store()
+      .setParams(
+        { ...w.store().params, ...MODEL_DEFAULTS, ...patch, checkpoint },
+        { fromModelDefaults: true },
+      );
+  load(QWEN, { topK: 33 });
+  const previous = { temperature: 0.23 };
+  w.store().setRememberedParamsForModel(QWEN, previous);
+  await saveModelSampling(QWEN, {}, previous, {
+    write: () => Promise.resolve(),
+    beginForget: (id, keys) => w.store().beginForgetRememberedSampling(id, keys),
+    hydrate: () => w.store().hydratePersistedSettings(),
+    forget: (id, forgotten) =>
+      w.store().forgetRememberedSamplingForModel(id, forgotten),
+    remember: (id, patch) => w.store().setRememberedParamsForModel(id, patch),
+    returnToRecommendation: () => Promise.resolve(),
+  });
+  load(LLAMA);
+  // Only the cleared Temperature is forgotten: the Top K Chat ran with is still filed.
+  assert.equal(w.store().paramsByModel[QWEN]?.topK, 33);
+  assert.equal(w.store().paramsByModel[QWEN]?.temperature, undefined);
+});
+
 test("a slider moved after Forget while settings are in flight stays in model memory", async (t) => {
   enableCountedTimers(t);
   const w = await raceWorld();
