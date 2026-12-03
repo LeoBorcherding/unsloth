@@ -228,7 +228,7 @@ test("the footer and the API page save through the same requests", () => {
   assert.match(readSrc("features/api-monitor/model-sampling-save.ts"), imports);
 });
 
-test("Extra Arguments' sampling flags are named, once each, as typed", () => {
+test("Extra Arguments' sampling flags are named once each, as llama.cpp reads them", () => {
   assert.deepEqual(
     overriddenSamplingFlags([
       "--temp",
@@ -244,8 +244,12 @@ test("Extra Arguments' sampling flags are named, once each, as typed", () => {
       "512",
       "--ctx-size",
       "8192",
+      "--top_k",
+      "5",
+      "--top-k=6",
+      "-0.5",
     ]),
-    ["--temp", "--repeat-penalty", "--temperature"],
+    ["--temp", "--repeat-penalty", "--temperature", "--top-k"],
   );
   assert.equal(samplingFlagsNote([]), null);
   assert.equal(
