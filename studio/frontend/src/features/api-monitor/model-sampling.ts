@@ -8,6 +8,7 @@ import {
   type SavedSampling,
 } from "@/features/chat/lib/sampling-memory";
 import { snapToStep } from "@/features/model-picker/components/snap-to-step";
+import { extraArgFlagName } from "@/features/model-picker/model-config/llama-extra-args";
 
 /** Chat's slider labels. */
 export const SAMPLING_LABELS: Record<SamplingField, string> = {
@@ -37,11 +38,11 @@ const SAMPLING_FLAGS: ReadonlySet<string> = new Set([
   "--presence-penalty",
 ]);
 
-/** Extra Arguments' sampling flags, as typed and once each. */
+/** Extra Arguments' sampling flags, once each, spelled as llama.cpp reads them (`--top_k` is `--top-k`). */
 export function overriddenSamplingFlags(args: readonly string[]): string[] {
   const flags = args
-    .map((arg) => arg.split("=", 1)[0])
-    .filter((flag) => SAMPLING_FLAGS.has(flag));
+    .map(extraArgFlagName)
+    .filter((flag): flag is string => flag !== null && SAMPLING_FLAGS.has(flag));
   return [...new Set(flags)];
 }
 

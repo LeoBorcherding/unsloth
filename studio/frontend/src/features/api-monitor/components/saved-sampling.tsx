@@ -100,7 +100,8 @@ export function SavedSamplingPanel({
         <p className="text-sm text-muted-foreground">
           Saved from Chat&apos;s Sampling settings or here. API requests to
           these models get it for any value they leave out; a value the request
-          sends wins. New chats start from it too.
+          sends wins, unless the server pins it with UNSLOTH_SAMPLING_*. New
+          chats start from it too.
         </p>
       </div>
 
