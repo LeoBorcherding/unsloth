@@ -205,6 +205,8 @@ export function RewardEditorDialog({
   library,
   completion: sampleCompletion,
   referenceFor,
+  row = null,
+  mapping,
   onClose,
   onSaved,
 }: {
@@ -212,6 +214,9 @@ export function RewardEditorDialog({
   library: RewardRecord[];
   completion: string;
   referenceFor: (column: string) => string;
+  /** The dataset row Try it scores, with the run's role mapping. */
+  row?: Record<string, unknown> | null;
+  mapping?: Record<string, string>;
   onClose: () => void;
   onSaved: (record: RewardRecord) => void;
 }): ReactElement {
@@ -242,18 +247,29 @@ export function RewardEditorDialog({
       ? rule.compare_to
       : null;
   const reference = column ? (referenceEdit ?? referenceFor(column)) : null;
+  const draftItem = {
+    markdown: rewardDraftMarkdown({ ...draft, name: "draft-preview" }),
+    weight: 1,
+  };
   const preview = useRewardPreview(
     [
-      {
-        rewards: [
-          {
-            markdown: rewardDraftMarkdown({ ...draft, name: "draft-preview" }),
-            weight: 1,
+      row
+        ? {
+            // Training's row conversion, so an assistant prefill is scored with the reply.
+            // An edited reference replaces only the compared cell.
+            rewards: [draftItem],
+            reference: column === "answer" ? reference : null,
+            row:
+              column && column !== "answer" && referenceEdit !== null
+                ? { ...row, [column]: referenceEdit }
+                : row,
+            mapping,
+          }
+        : {
+            rewards: [draftItem],
+            // An empty reference is a missing one, as in the tester below the reward list.
+            reference: reference || null,
           },
-        ],
-        // An empty reference is a missing one, as in the tester below the reward list.
-        reference: reference || null,
-      },
     ],
     completion,
   );

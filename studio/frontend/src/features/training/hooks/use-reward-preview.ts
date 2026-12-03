@@ -12,6 +12,9 @@ import {
 export interface RewardPreviewGroup {
   rewards: RewardPreviewItem[];
   reference: string | null;
+  /** A raw dataset row (and role mapping) to score through training's row conversion. */
+  row?: Record<string, unknown> | null;
+  mapping?: Record<string, string> | null;
 }
 
 /** Debounced preview scoring; `revision` covers other inputs, e.g. a library rule edited in place. */
@@ -35,7 +38,11 @@ export function useRewardPreview(
       try {
         const parts = await Promise.all(
           groups.map((g) =>
-            previewRewards(g.rewards, completion, g.reference, true),
+            previewRewards(g.rewards, completion, g.reference, {
+              explain: true,
+              row: g.row,
+              mapping: g.mapping,
+            }),
           ),
         );
         if (!cancelled) {

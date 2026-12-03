@@ -118,13 +118,29 @@ export async function previewRewards(
   rewards: RewardPreviewItem[],
   completion: string,
   reference: string | null,
-  explain = false,
+  {
+    explain = false,
+    row = null,
+    mapping = null,
+  }: {
+    explain?: boolean;
+    /** A raw dataset row and role mapping, scored through training's row conversion. */
+    row?: Record<string, unknown> | null;
+    mapping?: Record<string, string> | null;
+  } = {},
 ): Promise<RewardPreviewResponse> {
   return readJson(
     await authFetch("/api/rewards/preview", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ rewards, completion, reference, explain }),
+      body: JSON.stringify({
+        rewards,
+        completion,
+        reference,
+        explain,
+        row,
+        mapping,
+      }),
     }),
   );
 }

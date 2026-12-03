@@ -194,6 +194,137 @@ def test_preview_scores_and_weights(client):
     assert body["total"] == 3.0
 
 
+class _PlainTokenizer:
+    chat_template = "plain"
+
+    def apply_chat_template(
+        self,
+        messages,
+        tokenize = False,
+        add_generation_prompt = False,
+        **kw,
+    ):
+        return "|".join(f"{m['role']}:{m['content']}" for m in messages)
+
+
+def _training_scores(row, mapping, specs, completion):
+    """Each reward's score for ``completion`` on ``row`` as a GRPO run computes it."""
+    from datasets import Dataset
+
+    from core.training.rl import format_rl_dataset, render_grpo_prompts
+
+    # As the worker keeps them for a run.
+    keep = tuple(s["rule"]["compare_to"] for s in specs if s["rule"].get("compare_to"))
+    formatted, _ = format_rl_dataset(Dataset.from_list([row]), "grpo", mapping, keep)
+    rendered, _ = render_grpo_prompts(formatted, _PlainTokenizer(), None)
+    inputs = rendered[0]
+    prompt = inputs.pop("prompt")
+    if isinstance(prompt, list) and prompt and prompt[-1]["role"] == "assistant":
+        # TRL's GRPOTrainer puts a conversational prompt's assistant prefill back on the reply.
+        completion = prompt[-1]["content"] + completion
+    prompts = [prompt]
+    kwargs = {k: [v] for k, v in inputs.items()}
+    completions = [[{"role": "assistant", "content": completion}]]
+    return [rewards.make_reward_func(s)(prompts, completions, **kwargs)[0] for s in specs]
+
+
+def test_try_it_scores_an_assistant_prefill_as_training_does(client):
+    # Training continues the assistant turn and scores the prefill plus the reply.
+    reply = "I add 2 and 3.\n</reasoning>\n<answer>\n5\n</answer>\n"
+    turns = [
+        {"role": "user", "content": "What is 2 + 3?"},
+        {"role": "assistant", "content": "<reasoning>\n"},
+    ]
+    row, mapping = {"messages": turns, "answer": "5"}, {"messages": "prompt"}
+    spec = rewards.get_reward("strict-xml-format")
+    assert _training_scores(row, mapping, [spec], reply) == [0.5]
+    response = client.post(
+        "/api/rewards/preview",
+        json = {
+            "rewards": [{"name": "strict-xml-format"}],
+            "completion": reply,
+            "row": row,
+            "mapping": mapping,
+        },
+    )
+    assert response.status_code == 200, response.text
+    assert [s["score"] for s in response.json()["scores"]] == [0.5]
+
+
+def test_try_it_explains_the_text_training_scores(client):
+    # The explanation and the score come from the same prefill + reply, in one request.
+    row = {
+        "messages": [
+            {"role": "user", "content": "What is 2 + 3?"},
+            {"role": "assistant", "content": "<reasoning>\n"},
+        ],
+        "answer": "5",
+    }
+    response = client.post(
+        "/api/rewards/preview",
+        json = {
+            "rewards": [{"name": "exact-answer"}, {"name": "strict-xml-format", "weight": 2}],
+            "completion": "x\n</reasoning>\n<answer>\n5\n</answer>\n",
+            "reference": "6",
+            "row": row,
+            "mapping": {"messages": "prompt"},
+            "explain": True,
+        },
+    )
+    assert response.status_code == 200, response.text
+    exact, strict = response.json()["scores"]
+    assert exact["explanation"]["reference"] == "6"
+    assert exact["score"] == 0.0
+    assert (strict["score"], strict["weighted"]) == (0.5, 1.0)
+    assert response.json()["total"] == 1.0
+
+
+@pytest.mark.parametrize("reference", [None, "8"])
+def test_try_it_reads_the_row_as_training_does(client, reference):
+    ref_rule = _md(
+        "same-ref",
+        "type: exact_match\ncompare_to: ref\nextract: {regex: '<answer>\\s*(\\d+)'}\n"
+        "score: {match: 1, miss: -1}",
+    )
+    assert client.post("/api/rewards", json = {"markdown": ref_rule}).status_code == 201
+    specs = [rewards.get_reward("exact-answer"), rewards.get_reward("same-ref")]
+    row, mapping = (
+        {"question": "q", "solution": "7", "ref": "7"},
+        {"question": "prompt", "solution": "answer"},
+    )
+    completion = "<reasoning>\nx\n</reasoning>\n<answer>\n7\n</answer>"
+    edited = {**row, "solution": reference} if reference else row
+    response = client.post(
+        "/api/rewards/preview",
+        json = {
+            "rewards": [{"name": s["name"]} for s in specs],
+            "completion": completion,
+            "reference": reference,
+            "row": row,
+            "mapping": mapping,
+        },
+    )
+    assert response.status_code == 200, response.text
+    scores = [s["score"] for s in response.json()["scores"]]
+    assert scores == _training_scores(edited, mapping, specs, completion)
+    # An edited answer replaces the answer cell only: the ref column still reads its own cell.
+    assert scores == [0.0 if reference else 2.0, 1.0]
+
+
+def test_try_it_reports_a_row_training_would_refuse(client):
+    response = client.post(
+        "/api/rewards/preview",
+        json = {
+            "rewards": [{"name": "exact-answer"}],
+            "completion": GOOD,
+            "row": {"text": "q"},
+            "mapping": {},
+        },
+    )
+    assert response.status_code == 400
+    assert "prompt" in response.json()["detail"]
+
+
 def test_bundled_root_is_packaged():
     pyproject = Path(rewards.__file__).parents[4] / "pyproject.toml"
     assert "backend/core/training/bundled_rewards/**/*.md" in pyproject.read_text("utf-8")

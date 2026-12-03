@@ -123,7 +123,18 @@ export function RewardTryPanel({ node }: { node: FlowNode }) {
       const rules = Object.fromEntries(
         library.filter((r) => !r.shadowed).map((r) => [r.name, r.rule]),
       );
-      // Each reward is scored against its compare_to column, as in training.
+      // The run's role mapping, as the Fine-tune block builds it (rl_roles).
+      const saved = node.params.custom_format_mapping;
+      const mapping =
+        saved && typeof saved === "object" && Object.keys(saved).length
+          ? saved
+          : Object.fromEntries(
+              (["prompt", "answer"] as const)
+                .filter((role) => columns[role])
+                .map((role) => [columns[role], role]),
+            );
+      // Each reward is scored against its compare_to column, as in training. A row goes through
+      // training's own row conversion, so an assistant prefill is scored with the reply.
       const rows = await Promise.all(
         rewards.map((reward) => {
           const column = rules[reward.name]?.compare_to;
@@ -139,7 +150,7 @@ export function RewardTryPanel({ node }: { node: FlowNode }) {
             body: JSON.stringify({
               rewards: [reward],
               completion,
-              reference: own,
+              ...(row ? { reference, row, mapping } : { reference: own }),
             }),
           })
             .then((res) => json<{ scores: Score[] }>(res))

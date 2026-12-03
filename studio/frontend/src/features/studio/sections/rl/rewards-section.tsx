@@ -352,12 +352,23 @@ export function RewardsSection(): ReactElement {
   const referenceFor = (column: string) =>
     column === "answer" ? reference : previewCell(previewRow?.[column]);
   const groups = new Map<string, RewardPreviewGroup>();
-  for (const reward of rewards) {
-    const column = byName.get(reward.name)?.rule?.compare_to;
-    const ref = typeof column === "string" ? referenceFor(column) : reference;
-    const group = groups.get(ref) ?? { rewards: [], reference: ref || null };
-    group.rewards.push(reward);
-    groups.set(ref, group);
+  if (previewRow && rewards.length > 0) {
+    // A dataset row goes through training's own row conversion, so an assistant prefill is
+    // scored with the reply; an edited answer replaces only the answer cell.
+    groups.set("", {
+      rewards,
+      reference: referenceEdit,
+      row: previewRow,
+      mapping,
+    });
+  } else {
+    for (const reward of rewards) {
+      const column = byName.get(reward.name)?.rule?.compare_to;
+      const ref = typeof column === "string" ? referenceFor(column) : reference;
+      const group = groups.get(ref) ?? { rewards: [], reference: ref || null };
+      group.rewards.push(reward);
+      groups.set(ref, group);
+    }
   }
   // An edit or overwrite keeps the selection but changes the rule, so the scores must rerun.
   const preview = useRewardPreview(
@@ -713,6 +724,8 @@ export function RewardsSection(): ReactElement {
             library={library}
             completion={completion}
             referenceFor={referenceFor}
+            row={previewRow}
+            mapping={mapping}
             onClose={() => setEditor(null)}
             onSaved={(record) => {
               refreshLibrary();
