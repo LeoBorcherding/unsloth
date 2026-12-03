@@ -8034,8 +8034,8 @@ _LLAMA_SERVER_HOST_MIB = 1024
 _PINNED_HOST_SAFE_FRAC = 0.5
 # Windows CUDA keeps less: the desktop compositor and the WDDM sysmem fallback share the same RAM.
 _PINNED_HOST_SAFE_FRAC_WINDOWS = 0.4
-# What the hang needed was free RAM, not a share: a pinned load may also take all but this much,
-# so a 64 GB host can pin a 40 GB MoE spill. At or below 16 GB (20 GB on Windows) the share wins.
+# What the hang needed was free RAM, not a share: a pinned load may also take all but this much of
+# the RAM available now, so a 64 GB host can pin a 30-40 GB MoE spill. On small hosts the share wins.
 _PINNED_HOST_FREE_RESERVE_MIB = 8 * 1024
 _PINNED_HOST_FREE_RESERVE_MIB_WINDOWS = 12 * 1024
 # Small cards default to one slot once weights spill to RAM; extra slots cost RAM, not VRAM.
@@ -18219,7 +18219,9 @@ class LlamaCppBackend:
         reserve = (
             _PINNED_HOST_FREE_RESERVE_MIB_WINDOWS if windows else _PINNED_HOST_FREE_RESERVE_MIB
         )
-        allowed_mib = max(int(total * frac), int(total) - reserve)
+        # The reserve is what stays free after this load, so it comes out of what is free now.
+        avail = fit_kwargs.get("avail_mib") or self._available_system_memory_mib() or total
+        allowed_mib = max(int(total * frac), int(min(total, avail)) - reserve)
         if (
             self._fit_derived_load_mode(
                 **{
