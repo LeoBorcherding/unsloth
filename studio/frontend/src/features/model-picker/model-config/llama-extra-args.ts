@@ -716,7 +716,8 @@ const INTEGER_VALUE_FLAGS = new Set([
   "-cram",
 ]);
 
-const REQUEST_SCOPED_FLAGS = new Set([
+// The server reads these back as the model's sampling default for API requests (inference_config.py).
+const API_DEFAULT_SAMPLING_FLAGS = new Set([
   "--temp",
   "--temperature",
   "--top-p",
@@ -724,6 +725,9 @@ const REQUEST_SCOPED_FLAGS = new Set([
   "--min-p",
   "--repeat-penalty",
   "--presence-penalty",
+]);
+
+const REQUEST_SCOPED_FLAGS = new Set([
   "--frequency-penalty",
   "-n",
   "--predict",
@@ -975,6 +979,13 @@ export function diagnoseExtraArgs(
     const control = CONTROL_OWNED_FLAGS[flag];
     if (control) {
       shadowed.push(`${flag} (${control})`);
+      continue;
+    }
+    if (API_DEFAULT_SAMPLING_FLAGS.has(flag)) {
+      out.push({
+        level: "note",
+        message: `${flag} is this model's default for API requests that leave it out; saved sampling and the request's own value win. Chats use their chat settings.`,
+      });
       continue;
     }
     if (REQUEST_SCOPED_FLAGS.has(flag)) {

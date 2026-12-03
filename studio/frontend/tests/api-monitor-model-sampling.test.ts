@@ -248,13 +248,13 @@ test("Extra Arguments' sampling flags are named, once each, as typed", () => {
     ["--temp", "--repeat-penalty", "--temperature"],
   );
   assert.equal(samplingFlagsNote([]), null);
-  assert.match(
-    samplingFlagsNote(["--temp"]) ?? "",
-    /^API chat requests override --temp with this model's saved sampling/,
+  assert.equal(
+    samplingFlagsNote(["--temp"]),
+    "--temp is this model's sampling default for API requests. Saved sampling and values a request sends win over it.",
   );
   assert.match(
     samplingFlagsNote(["--temp", "--top-k", "--repeat-penalty"]) ?? "",
-    /override --temp, --top-k and --repeat-penalty with/,
+    /^--temp, --top-k and --repeat-penalty are this model's sampling default for API requests\..* win over them\.$/,
   );
 });
 

@@ -26,7 +26,7 @@ export function describeSampling(sampling: SavedSampling): string[] {
   });
 }
 
-// The server fills these fields into every API chat request, so the matching llama-server flags never apply there.
+// The server reads these back as this model's default for API requests (inference_config.py).
 const SAMPLING_FLAGS: ReadonlySet<string> = new Set([
   "--temp",
   "--temperature",
@@ -53,7 +53,7 @@ export function samplingFlagsNote(flags: readonly string[]): string | null {
     flags.length === 1
       ? flags[0]
       : `${flags.slice(0, -1).join(", ")} and ${flags.at(-1)}`;
-  return `API chat requests override ${listed} with this model's saved sampling or its recommendation. Change sampling with the sliders button.`;
+  return `${listed} ${flags.length === 1 ? "is" : "are"} this model's sampling default for API requests. Saved sampling and values a request sends win over ${flags.length === 1 ? "it" : "them"}.`;
 }
 
 /** One text per field; blank follows the model's recommendation. */

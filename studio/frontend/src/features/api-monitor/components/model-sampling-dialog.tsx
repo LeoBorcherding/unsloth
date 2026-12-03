@@ -124,7 +124,7 @@ export function ModelSamplingDialog({
             Fills what API requests to{" "}
             <span className="break-all font-mono">{modelId}</span> leave out,
             and new chats start from it. Leave a field blank to follow the
-            model&apos;s recommendation.
+            model&apos;s Extra Arguments, then its recommendation.
           </DialogDescription>
         </DialogHeader>
 
