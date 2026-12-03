@@ -54,7 +54,7 @@ export function samplingFlagsNote(flags: readonly string[]): string | null {
     flags.length === 1
       ? flags[0]
       : `${flags.slice(0, -1).join(", ")} and ${flags.at(-1)}`;
-  return `API chat requests override ${listed} with this model's saved sampling or its recommendation. Change sampling with the sliders button.`;
+  return `API chat requests always send their own ${listed}, so ${flags.length === 1 ? "this flag doesn't" : "these flags don't"} reach them. Set API sampling with the sliders button.`;
 }
 
 /** One text per field; blank follows the model's recommendation. */
