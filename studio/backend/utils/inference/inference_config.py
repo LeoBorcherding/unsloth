@@ -218,13 +218,17 @@ _EXTRA_ARGS_SAMPLING_FLAGS = {
 }
 
 
+# ChatCompletionRequest takes a negative presence penalty (OpenAI's [-2, 2]); the shared range is 0 to 2.
+_EXTRA_ARGS_RANGES = {"presence_penalty": (-2.0, 2.0)}
+
+
 def _is_flag_token(token: str) -> bool:
     # "-1" (top-k off) and "-.5" are values, not flags.
     return len(token) > 1 and token[0] == "-" and not (token[1].isdigit() or token[1] == ".")
 
 
 def sampling_from_extra_args(args) -> Dict[str, Any]:
-    """Sampling a model's Extra Arguments set, as ``--flag value`` or ``--flag=value``, last one wins as in llama.cpp. A missing, unparseable or out-of-range value is skipped."""
+    """Sampling a model's Extra Arguments set, as ``--flag value`` or ``--flag=value``, last one wins as in llama.cpp. A missing or unparseable value, or one a chat request could not send, is skipped."""
     found: Dict[str, Any] = {}
     tokens = [str(a).strip() for a in (args or ())]
     i = 0
@@ -246,7 +250,11 @@ def sampling_from_extra_args(args) -> Dict[str, Any]:
             value = int(raw) if is_int else float(raw)
         except ValueError:
             continue
-        value = _clean_sampling_value(field, value)
+        if field in _EXTRA_ARGS_RANGES:
+            lo, hi = _EXTRA_ARGS_RANGES[field]
+            value = value if math.isfinite(value) and lo <= value <= hi else None
+        else:
+            value = _clean_sampling_value(field, value)
         if value is not None:
             found[field] = value
     return found

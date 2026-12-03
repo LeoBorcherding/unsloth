@@ -69,8 +69,12 @@ def test_both_spellings_and_last_wins():
     }
 
 
-def test_negative_top_k_is_a_value():
+def test_negative_values_are_values():
     assert sampling_from_extra_args(["--top-k", "-1"]) == {"top_k": -1}
+    # A chat request takes presence penalties down to -2, so the flag's may be negative too.
+    assert sampling_from_extra_args(["--presence-penalty", "-0.5"]) == {"presence_penalty": -0.5}
+    assert sampling_from_extra_args(["--presence-penalty", "-3"]) == {}
+    assert sampling_from_extra_args(["--presence-penalty", "inf"]) == {}
 
 
 def test_bad_values_are_skipped():
