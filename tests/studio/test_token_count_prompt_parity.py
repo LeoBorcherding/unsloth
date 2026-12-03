@@ -120,8 +120,22 @@ const useBrowserAgentStore: any = { getState: () => state.browserAgent };
 // The composer's Skills switch (#13687), unset as on a fresh install: skillsForTools() then
 // offers the skill snapshot, the same list the request reads.
 const useSkillsSwitchStore: any = { getState: () => ({ on: null }) };
+// No global system prompt, as on a fresh install; the count and the request both read it.
+const useGlobalSystemPromptStore: any = {
+  getState: () => ({ systemPrompt: "", systemVariables: "" }),
+};
 
 // Browser use off: the count must match a turn that offers no browser tools.
+// An ordinary chat: no character run, as for every chat these cases build.
+async function prepareCharacterRun(_args: any): Promise<any> {
+  return null;
+}
+async function prepareCharacterCountRun(_raw: any, _threadId: any, _messages: any): Promise<any> {
+  return null;
+}
+function isKnownCharacterChat(_threadId: any): boolean {
+  return false;
+}
 function browserAgentToolsForTurn(): string[] {
   return [];
 }

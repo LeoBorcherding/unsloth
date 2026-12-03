@@ -19,6 +19,7 @@ TOOL = {
 class FakeExternalClient:
     calls: list = []
     tool_extra: dict = {}
+    reasoning_tokens: int = 0
 
     def __init__(self, **kwargs):
         FakeExternalClient.calls.append({"ctor": kwargs})
@@ -27,6 +28,9 @@ class FakeExternalClient:
         FakeExternalClient.calls[-1]["stream"] = kwargs
 
         async def gen():
+            thought = FakeExternalClient.reasoning_tokens
+            if thought:
+                yield f"data: {json.dumps({'choices': [{'index': 0, 'delta': {'reasoning_content': 'Plan.'}}]})}"
             for chunk in (
                 {"choices": [{"index": 0, "delta": {"content": "Reading it."}}]},
                 {
@@ -59,7 +63,18 @@ class FakeExternalClient:
                         }
                     ]
                 },
-                {"choices": [], "usage": {"prompt_tokens": 11, "completion_tokens": 7}},
+                {
+                    "choices": [],
+                    "usage": {
+                        "prompt_tokens": 11,
+                        "completion_tokens": 7,
+                        **(
+                            {"completion_tokens_details": {"reasoning_tokens": thought}}
+                            if thought
+                            else {}
+                        ),
+                    },
+                },
             ):
                 yield f"data: {json.dumps(chunk)}"
             yield "data: [DONE]"
@@ -68,6 +83,12 @@ class FakeExternalClient:
 
     async def served_context_window(self, model):
         return None
+
+    async def served_chat_template(self, model):
+        return None
+
+    async def served_engine(self, model):
+        return None, None
 
     async def close(self):
         return None
@@ -90,6 +111,7 @@ def v1(monkeypatch):
 
     FakeExternalClient.calls = []
     FakeExternalClient.tool_extra = {}
+    FakeExternalClient.reasoning_tokens = 0
     inf._CONNECTION_TOOL_EXTRAS.clear()
     allowed = []
 
@@ -292,6 +314,22 @@ def test_responses_streams_a_connection_model_for_codex(v1):
     assert upstream["stream"]["model"] == "models/gemini-2.5-flash"
     assert upstream["stream"]["tools"][0]["function"]["name"] == "Read"
     assert v1.allowed == [True]
+
+
+def test_responses_streams_a_connection_models_own_reasoning_count(v1):
+    """The provider's reasoning_tokens stand; the local GGUF never tokenizes another model's thought."""
+    FakeExternalClient.reasoning_tokens = 3
+    resp = v1.post(
+        "/v1/responses",
+        json = {"model": CONNECTION_MODEL, "stream": True, "input": "read a.txt"},
+    )
+
+    assert resp.status_code == 200, resp.text
+    events = _sse(resp.text)
+    assert events[-1]["type"] == "response.completed", events[-1]
+    usage = events[-1]["response"]["usage"]
+    assert usage["output_tokens"] == 7
+    assert usage["output_tokens_details"]["reasoning_tokens"] == 3
 
 
 def test_responses_answers_a_connection_model_without_streaming(v1):
@@ -1169,3 +1207,30 @@ def test_messages_rejects_a_sampling_value_chat_refuses_with_a_400(v1, field, va
     assert resp.json()["type"] == "error"
     assert field in resp.json()["error"]["message"]
     assert FakeExternalClient.calls == []
+
+
+def test_a_studio_provider_request_stops_at_its_stop_sequence(v1, monkeypatch):
+    # The Studio chat names the provider and model directly; the provider is never sent the stop.
+    import routes.inference as inf
+
+    monkeypatch.setattr(
+        inf, "ExternalProviderClient", _content_stream("Mara waves.\nRi", "n: hello", " there")
+    )
+    body = {
+        "model": "gpt-x",
+        "provider_id": "c1",
+        "external_model": "gpt-x",
+        "messages": [{"role": "user", "content": "hi"}],
+        "stop": ["\nRin:"],
+        "stream": True,
+    }
+    resp = v1.post("/v1/chat/completions", json = body)
+
+    assert resp.status_code == 200, resp.text
+    assert _chat_text(resp, True) == "Mara waves."
+    finishes = [
+        c["choices"][0].get("finish_reason")
+        for c in _sse(resp.text.replace("data: [DONE]", ""))
+        if c.get("choices")
+    ]
+    assert finishes[-1] == "stop"

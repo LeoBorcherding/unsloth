@@ -3,6 +3,7 @@
 
 "use client";
 
+import { useCharacterReplyText } from "@/features/characters";
 import { openImageViewer } from "@/components/image-viewer";
 import { filesOpenInBrowser, openFileInBrowser } from "@/features/browser";
 import { useT } from "@/i18n";
@@ -40,6 +41,7 @@ import {
   normalizeEscapedInlineMath,
 } from "@/lib/escaped-inline-math";
 import { preprocessLaTeX } from "@/lib/latex";
+import { mathSafeRemendOptions } from "@/lib/math-safe-remend";
 import { withDataImageSupport } from "@/lib/markdown-data-images";
 import { downloadFile, isDownloadCancelled, urlToBlob } from "@/lib/native-files";
 import {
@@ -597,6 +599,12 @@ const STREAMDOWN_COMPONENTS = {
   img: MarkdownMedia,
   table: MarkdownTable,
 };
+const DEFAULT_STREAMDOWN_REMEND = mathSafeRemendOptions();
+const FINISHED_TEXT_STREAMDOWN_REMEND =
+  mathSafeRemendOptions(FINISHED_TEXT_REMEND);
+const LITERAL_LINK_STREAMDOWN_REMEND =
+  mathSafeRemendOptions(LITERAL_LINK_REMEND);
+
 const STREAMDOWN_ALLOWED_TAGS = {
   [SEARCH_IMAGE_TAG]: ["token"],
 } satisfies NonNullable<StreamdownProps["allowedTags"]>;
@@ -1693,10 +1701,10 @@ function MarkdownTextRenderer({
             parseIncompleteMarkdown={!incrementalRender}
             remend={
               !cut
-                ? FINISHED_TEXT_REMEND
+                ? FINISHED_TEXT_STREAMDOWN_REMEND
                 : hasIncompleteLinkRepair(processedText)
-                  ? LITERAL_LINK_REMEND
-                  : undefined
+                  ? LITERAL_LINK_STREAMDOWN_REMEND
+                  : DEFAULT_STREAMDOWN_REMEND
             }
             parseMarkdownIntoBlocksFn={
               incrementalRender?.parseMarkdownIntoBlocks ??
@@ -1727,11 +1735,12 @@ function MarkdownTextRenderer({
 const MarkdownTextImpl = () => {
   const allowSearchImages = useContext(SearchImagesEnabledContext);
   const aui = useAui();
-  const { text, status } = useMessagePartTextSafe();
+  const { text: partText, status } = useMessagePartTextSafe();
   const partIndex =
     aui.part.source === "message" && aui.part.query.type === "index"
       ? aui.part.query.index
       : 0;
+  const text = useCharacterReplyText(partText);
   // Streamdown only extends parsed blocks, so key per message; the cache generation covers edits
   // that drop retained blocks without changing the tail.
   const messageId = useAuiState(({ message }) => message.id);
