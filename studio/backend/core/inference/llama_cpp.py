@@ -8034,6 +8034,10 @@ _LLAMA_SERVER_HOST_MIB = 1024
 _PINNED_HOST_SAFE_FRAC = 0.5
 # Windows CUDA keeps less: the desktop compositor and the WDDM sysmem fallback share the same RAM.
 _PINNED_HOST_SAFE_FRAC_WINDOWS = 0.4
+# What the hang needed was free RAM, not a share: a pinned load may also take all but this much,
+# so a 64 GB host can pin a 40 GB MoE spill. At or below 16 GB (20 GB on Windows) the share wins.
+_PINNED_HOST_FREE_RESERVE_MIB = 8 * 1024
+_PINNED_HOST_FREE_RESERVE_MIB_WINDOWS = 12 * 1024
 # Small cards default to one slot once weights spill to RAM; extra slots cost RAM, not VRAM.
 _SMALL_CARD_SINGLE_SLOT_MIB = 12 * 1024
 # Below this a prompt cache cannot hold a useful saved state; 0 turns it off instead.
@@ -18210,14 +18214,19 @@ class LlamaCppBackend:
         total = self._host_memory_capacity_mib()
         if not total:
             return True
-        frac = _PINNED_HOST_SAFE_FRAC_WINDOWS if sys.platform == "win32" else _PINNED_HOST_SAFE_FRAC
+        windows = sys.platform == "win32"
+        frac = _PINNED_HOST_SAFE_FRAC_WINDOWS if windows else _PINNED_HOST_SAFE_FRAC
+        reserve = (
+            _PINNED_HOST_FREE_RESERVE_MIB_WINDOWS if windows else _PINNED_HOST_FREE_RESERVE_MIB
+        )
+        allowed_mib = max(int(total * frac), int(total) - reserve)
         if (
             self._fit_derived_load_mode(
                 **{
                     **fit_kwargs,
                     "host_only_bytes": fit_kwargs.get("host_only_bytes", 0) + growth_bytes,
-                    # The fit grants avail minus the headroom; grant exactly the safe share.
-                    "avail_mib": int(total * frac) + _HOST_RAM_HEADROOM_MIB,
+                    # The fit grants avail minus the headroom; grant exactly the safe amount.
+                    "avail_mib": allowed_mib + _HOST_RAM_HEADROOM_MIB,
                     "announce": False,
                 }
             )
@@ -18226,10 +18235,10 @@ class LlamaCppBackend:
             if announce:
                 logger.info(
                     "Load mode: keeping mmap; pinning the host-side weights plus the %.1f GB "
-                    "llama-server grows into would hold more than %d%% of the %.1f GB of RAM, "
+                    "llama-server grows into would hold more than %.1f of the %.1f GB of RAM, "
                     "which the OS cannot page out.",
                     growth_bytes / (1024**3),
-                    int(frac * 100),
+                    allowed_mib / 1024,
                     total / 1024,
                 )
             return False
