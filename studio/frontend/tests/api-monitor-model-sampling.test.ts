@@ -252,13 +252,13 @@ test("Extra Arguments' sampling flags are named once each, as llama.cpp reads th
     ["--temp", "--repeat-penalty", "--temperature", "--top-k"],
   );
   assert.equal(samplingFlagsNote([]), null);
-  assert.match(
-    samplingFlagsNote(["--temp"]) ?? "",
-    /^API chat requests override --temp with this model's saved sampling/,
+  assert.equal(
+    samplingFlagsNote(["--temp"]),
+    "API chat requests always send their own --temp, so this flag doesn't reach them. Set API sampling with the sliders button.",
   );
   assert.match(
     samplingFlagsNote(["--temp", "--top-k", "--repeat-penalty"]) ?? "",
-    /override --temp, --top-k and --repeat-penalty with/,
+    /send their own --temp, --top-k and --repeat-penalty, so these flags don't reach them\./,
   );
 });
 
