@@ -148,6 +148,18 @@ test("Reset layers Qwen3's thinking-mode table over the base recommendation", as
       minP: 0,
     },
   );
+  const recommendation = readFileSync(
+    new URL(
+      "../src/features/chat/api/model-sampling-defaults-api.ts",
+      import.meta.url,
+    ),
+    "utf8",
+  );
+  assert.match(
+    recommendation,
+    /const qwen = status\.supports_reasoning\s*\?\s*qwenThinking\(\s*modelId,\s*status\.reasoning_always_on === true \|\| reasoningEnabled,?\s*\)\s*:\s*null;/,
+  );
+  assert.match(recommendation, /return \{ \.\.\.base, \.\.\.qwen \};/);
   const footer = readFileSync(
     new URL(
       "../src/features/chat/components/sampling-footer.tsx",
@@ -157,15 +169,7 @@ test("Reset layers Qwen3's thinking-mode table over the base recommendation", as
   );
   assert.match(
     footer,
-    /const qwen = status\.supports_reasoning\s*\?\s*qwenThinking\(\s*modelId,\s*status\.reasoning_always_on === true \|\| reasoningEnabled,?\s*\)\s*:\s*null;/,
-  );
-  assert.match(
-    footer,
     /const recommended = read\.recommendFor\(state\.reasoningEnabled\);/,
-  );
-  assert.match(
-    footer,
-    /return \{ \.\.\.base, \.\.\.qwen \};/,
   );
   assert.match(
     footer,

@@ -131,6 +131,7 @@ import {
 } from "./types/runtime";
 
 import { effectiveMinPMode, isMinPMode } from "./lib/min-p-policy";
+import { SAMPLING_RANGES } from "./lib/sampling-memory";
 import { mlxSpecFallbackMessage } from "./lib/mlx-spec-fallback";
 import { resolveQwenThinkingParams } from "./utils/qwen-sampling-table";
 
@@ -1508,9 +1509,7 @@ export function ChatSettingsPanel({
               <ParamSlider
                 label="Temperature"
                 value={params.temperature}
-                min={0}
-                max={2}
-                step={0.01}
+                {...SAMPLING_RANGES.temperature}
                 onChange={set("temperature")}
                 info="Controls randomness. Lower values make output focused and deterministic; higher values increase variety and creativity."
               />
@@ -1519,9 +1518,7 @@ export function ChatSettingsPanel({
               <ParamSlider
                 label="Top P"
                 value={params.topP}
-                min={0}
-                max={1}
-                step={0.05}
+                {...SAMPLING_RANGES.topP}
                 onChange={set("topP")}
                 format={(v) => (v === 1 ? "Off" : undefined)}
                 info="Nucleus sampling. Restricts choices to the smallest set of tokens whose cumulative probability reaches this threshold. 1.0 = off."
@@ -1531,9 +1528,7 @@ export function ChatSettingsPanel({
               <ParamSlider
                 label="Top K"
                 value={params.topK}
-                min={0}
-                max={100}
-                step={1}
+                {...SAMPLING_RANGES.topK}
                 onChange={set("topK")}
                 format={(v) => (v === 0 ? "Off" : undefined)}
                 info="Limits sampling to the K most likely tokens at each step. 0 = off."
@@ -1572,9 +1567,7 @@ export function ChatSettingsPanel({
                   disabled={
                     isVllm && effectiveMinPMode(params) === "server-default"
                   }
-                  min={0}
-                  max={1}
-                  step={0.01}
+                  {...SAMPLING_RANGES.minP}
                   onChange={set("minP")}
                   info="Drops tokens whose probability is below this fraction of the top token's probability. Filters unlikely candidates."
                 />
@@ -1584,9 +1577,7 @@ export function ChatSettingsPanel({
               <ParamSlider
                 label="Repetition Penalty"
                 value={params.repetitionPenalty}
-                min={1}
-                max={2}
-                step={0.05}
+                {...SAMPLING_RANGES.repetitionPenalty}
                 onChange={set("repetitionPenalty")}
                 format={(v) => (v === 1 ? "Off" : undefined)}
                 info="Down-weights tokens that have already appeared, reducing repetition. 1.0 = off; higher values penalize more strongly."
@@ -1596,9 +1587,7 @@ export function ChatSettingsPanel({
               <ParamSlider
                 label="Presence Penalty"
                 value={params.presencePenalty}
-                min={0}
-                max={2}
-                step={0.1}
+                {...SAMPLING_RANGES.presencePenalty}
                 onChange={set("presencePenalty")}
                 format={(v) => (v === 0 ? "Off" : undefined)}
                 info="Penalizes any token that has already appeared at least once, encouraging the model to introduce new topics. 0 = off."

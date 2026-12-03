@@ -3,21 +3,20 @@
 
 import { Button } from "@/components/ui/button";
 import type { Checkbox } from "@/components/ui/checkbox";
-import { authFetch } from "@/features/auth";
-import { readFastApiError } from "@/lib/format-fastapi-error";
 import type { toast } from "@/lib/toast";
 import { useEffect, useId, useState } from "react";
 import {
+  readRecommendedSampling,
+  readSavedSampling,
+  writeSavedSampling,
+} from "../api/model-sampling-defaults-api";
+import {
   type SavedSampling,
-  fromApiSampling,
-  recommendedSampling,
   sameSampling,
   samplingPayload,
   samplingSaveStatus,
-  toApiSampling,
 } from "../lib/sampling-memory";
 import type { useChatRuntimeStore } from "../stores/chat-runtime-store";
-import type { InferenceStatusResponse } from "../types/api";
 import type { InferenceParams } from "../types/runtime";
 import type { resolveQwenThinkingParams } from "../utils/qwen-sampling-table";
 
@@ -29,47 +28,6 @@ type Deps = {
   defaults: InferenceParams;
   qwenThinking: typeof resolveQwenThinkingParams;
 };
-
-const DEFAULTS_URL = "/api/settings/model-sampling-defaults";
-
-async function readSavedSampling(
-  modelId: string,
-  signal: AbortSignal,
-): Promise<SavedSampling | null> {
-  const query = new URLSearchParams();
-  query.set("model_id", modelId);
-  const res = await authFetch(`${DEFAULTS_URL}?${query}`, { signal });
-  if (!res.ok) {
-    throw new Error(
-      await readFastApiError(res, "Failed to read saved sampling"),
-    );
-  }
-  const body = (await res.json()) as {
-    resolved?: Record<string, unknown> | null;
-  };
-  return fromApiSampling(body.resolved);
-}
-
-async function writeSavedSampling(
-  modelId: string,
-  /** null forgets the model. */
-  sampling: SavedSampling | null,
-): Promise<void> {
-  const res = await authFetch(DEFAULTS_URL, {
-    method: "PUT",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
-      // biome-ignore lint/style/useNamingConvention: API schema
-      model_id: modelId,
-      sampling: toApiSampling(sampling),
-    }),
-  });
-  if (!res.ok) {
-    throw new Error(
-      await readFastApiError(res, "Failed to save sampling for this model"),
-    );
-  }
-}
 
 export default function SamplingFooter({
   store,
@@ -149,36 +107,8 @@ export default function SamplingFooter({
     });
 
   const readRecommended = async () => {
-    const res = await authFetch(
-      `/api/inference/status?${new URLSearchParams({ model: modelId })}`,
-    );
-    if (!res.ok) {
-      throw new Error(
-        await readFastApiError(
-          res,
-          "Failed to read the model's recommended sampling",
-        ),
-      );
-    }
-    const status = (await res.json()) as InferenceStatusResponse;
-    if (!stillOn()) {
-      return null;
-    }
-    const base = recommendedSampling(
-      status.inference as Record<string, unknown> | undefined,
-      defaults,
-    );
-    // Qwen3's recommendation depends on the thinking mode, layered on as the load paths do.
-    const recommendFor = (reasoningEnabled: boolean) => {
-      const qwen = status.supports_reasoning
-        ? qwenThinking(
-            modelId,
-            status.reasoning_always_on === true || reasoningEnabled,
-          )
-        : null;
-      return { ...base, ...qwen };
-    };
-    return { status, recommendFor };
+    const read = await readRecommendedSampling(modelId, defaults, qwenThinking);
+    return stillOn() ? read : null;
   };
 
   const forget = () =>

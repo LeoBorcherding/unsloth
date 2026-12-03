@@ -3143,7 +3143,11 @@ type ChatRuntimeStore = {
     modelId: string,
     patch: PersistedInferenceParams,
   ) => void;
-  beginForgetRememberedSampling: (modelId: string) => void;
+  /** `keys` narrows the forget that follows; every saved sampling key by default. */
+  beginForgetRememberedSampling: (
+    modelId: string,
+    keys?: readonly string[],
+  ) => void;
   /** `forgotten` is what was saved: a slider since moved off it stays remembered. */
   forgetRememberedSamplingForModel: (
     modelId: string,
@@ -3378,7 +3382,8 @@ const modelsShowingPresetPick = new Set<string>();
 // The set above is overlaid wholesale, which is right for a row built from a hydrated entry but
 // not for one typed before there was an entry: that row names only the keys the user touched, so
 // replacing with it would drop the temperature, top-p or seed the response is about to bring.
-const modelsWithForgottenSampling = new Set<string>();
+// The sampling keys forgotten per model; an API page save can forget some and keep the rest.
+const modelsWithForgottenSampling = new Map<string, Set<string>>();
 const modelSamplingForgetsBeforeHydration = new Map<string, Set<string>>();
 const samplingForgetsInFlight = new Map<string, Set<string>>();
 const modelParamEditsBeforeHydration = new Map<string, PersistedInferenceParams>();
@@ -3773,8 +3778,9 @@ function rememberOutgoingModel(
   const picked = pickRememberedParams(
     withoutActiveThreadParams(state, outgoing),
   );
-  const forgotten = modelsWithForgottenSampling.has(outgoing.checkpoint);
-  if (forgotten) for (const key of SAVED_SAMPLING_KEYS) delete picked[key];
+  const forgottenKeys = modelsWithForgottenSampling.get(outgoing.checkpoint);
+  const forgotten = forgottenKeys !== undefined;
+  for (const key of forgottenKeys ?? []) delete picked[key as keyof typeof picked];
   const snapshot = recordMaxTokensAsMax(
     picked,
     rememberedWindow(outgoing.checkpoint),
@@ -6123,12 +6129,9 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
           : {}),
       };
     }),
-  beginForgetRememberedSampling: (modelId) => {
+  beginForgetRememberedSampling: (modelId, keys = SAVED_SAMPLING_KEYS) => {
     if (modelId) {
-      samplingForgetsInFlight.set(
-        modelId,
-        new Set<string>(SAVED_SAMPLING_KEYS),
-      );
+      samplingForgetsInFlight.set(modelId, new Set<string>(keys));
     }
   },
   forgetRememberedSamplingForModel: (modelId, forgotten) =>
@@ -6138,6 +6141,7 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
         samplingForgetsInFlight.get(modelId) ??
         new Set<string>(SAVED_SAMPLING_KEYS);
       samplingForgetsInFlight.delete(modelId);
+      const requested = [...keys];
       const row = state.paramsByModel[modelId];
       // A save leaves Min P out when the server picks it, so that counts as the saved mode.
       const savedMinPMode = forgotten?.minP === undefined ? "server-default" : "custom";
@@ -6163,7 +6167,10 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
           }
         }
       }
-      modelsWithForgottenSampling.add(modelId);
+      modelsWithForgottenSampling.set(
+        modelId,
+        new Set([...(modelsWithForgottenSampling.get(modelId) ?? []), ...requested]),
+      );
       if (!state.settingsHydrated) {
         modelSamplingForgetsBeforeHydration.set(modelId, keys);
         const edits = modelParamEditsBeforeHydration.get(modelId);

@@ -12,14 +12,28 @@ const API_FIELDS = {
   presencePenalty: "presence_penalty",
 } as const;
 
-type SamplingField = keyof typeof API_FIELDS;
+export type SamplingField = keyof typeof API_FIELDS;
 
 export type SavedSampling = Partial<Record<SamplingField, number>>;
 
 type SamplingParams = Pick<InferenceParams, SamplingField | "minPMode">;
 
 const FIELDS = Object.keys(API_FIELDS) as SamplingField[];
+export const SAMPLING_FIELDS: readonly SamplingField[] = FIELDS;
 export const SAVED_SAMPLING_KEYS = [...FIELDS, "minPMode"] as const;
+
+/** Chat's sampling sliders; the API page's editor clamps to the same. */
+export const SAMPLING_RANGES: Record<
+  SamplingField,
+  { min: number; max: number; step: number }
+> = {
+  temperature: { min: 0, max: 2, step: 0.01 },
+  topP: { min: 0, max: 1, step: 0.05 },
+  topK: { min: 0, max: 100, step: 1 },
+  minP: { min: 0, max: 1, step: 0.01 },
+  repetitionPenalty: { min: 1, max: 2, step: 0.05 },
+  presencePenalty: { min: 0, max: 2, step: 0.1 },
+};
 
 /** Min P on the server's choice stays unsaved. */
 export function samplingPayload(params: SamplingParams): SavedSampling {
