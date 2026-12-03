@@ -872,6 +872,7 @@ export function diagnoseExtraArgs(
   const seen = new Set<string>();
   const unknown: string[] = [];
   const shadowed: string[] = [];
+  const apiDefaults = new Set<string>();
   const stripped: string[] = [];
   const manualStripped: string[] = [];
   const memoryStripped: [string, string][] = [];
@@ -982,10 +983,7 @@ export function diagnoseExtraArgs(
       continue;
     }
     if (API_DEFAULT_SAMPLING_FLAGS.has(flag)) {
-      out.push({
-        level: "note",
-        message: `${flag} is this model's default for API requests that leave it out; saved sampling and the request's own value win. Chats use their chat settings.`,
-      });
+      apiDefaults.add(flag);
       continue;
     }
     if (REQUEST_SCOPED_FLAGS.has(flag)) {
@@ -1036,6 +1034,17 @@ export function diagnoseExtraArgs(
     out.push({
       level: "note",
       message: `Passed after the controls above, so ${shadowed.join(", ")} wins.`,
+    });
+  }
+  if (apiDefaults.size > 0) {
+    const flags = [...apiDefaults];
+    const one = flags.length === 1;
+    const listed = one
+      ? flags[0]
+      : `${flags.slice(0, -1).join(", ")} and ${flags.at(-1)}`;
+    out.push({
+      level: "note",
+      message: `${listed} ${one ? "is" : "are"} this model's default for API requests that leave ${one ? "it" : "them"} out; saved sampling and the request's own values win. Chats use their chat settings.`,
     });
   }
   if (unknown.length > 0) {
