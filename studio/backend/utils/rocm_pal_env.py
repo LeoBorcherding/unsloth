@@ -28,11 +28,16 @@ AMD_SERIALIZE_COPY_DEFAULT = "3"
 
 # Set once this process defaults AMD_SERIALIZE_COPY itself; llama-server crashes under it on Windows ROCm (#20432).
 _copy_serialize_defaulted = False
+# The same fact for spawned workers (training, previews), which import this module fresh.
+COPY_SERIALIZE_DEFAULTED_ENV = "UNSLOTH_AMD_SERIALIZE_COPY_DEFAULTED"
 
 
 def strip_copy_serialize_default(env: MutableMapping[str, str]) -> bool:
     """Drop Studio's own ``AMD_SERIALIZE_COPY`` default from a llama-server env; a user's value stays."""
-    if _copy_serialize_defaulted and env.get(AMD_SERIALIZE_COPY_ENV) == AMD_SERIALIZE_COPY_DEFAULT:
+    # The marker is dropped either way, so it never reaches llama-server.
+    inherited = env.pop(COPY_SERIALIZE_DEFAULTED_ENV, None) == "1"
+    defaulted = _copy_serialize_defaulted or inherited
+    if defaulted and env.get(AMD_SERIALIZE_COPY_ENV) == AMD_SERIALIZE_COPY_DEFAULT:
         del env[AMD_SERIALIZE_COPY_ENV]
         return True
     return False
@@ -99,6 +104,7 @@ def apply_windows_rocm_copy_serialize_default(
         env[AMD_SERIALIZE_COPY_ENV] = AMD_SERIALIZE_COPY_DEFAULT
         if env is os.environ:
             _copy_serialize_defaulted = True
+            env[COPY_SERIALIZE_DEFAULTED_ENV] = "1"
         return AMD_SERIALIZE_COPY_ENV
     except Exception:  # noqa: BLE001 - a startup default must never stop the server
         return None

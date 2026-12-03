@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import os
 import sys
 
 import pytest
@@ -61,12 +62,30 @@ def test_default_is_recorded_only_for_the_process_env(monkeypatch):
         {}, platform = "win32", torch_version = lambda: "2.11.0+rocm7.14"
     )
     assert not rocm_pal_env._copy_serialize_defaulted  # a scratch dict is not the process env
-    monkeypatch.setenv("AMD_SERIALIZE_COPY", "unset-me")  # registers the restore
-    monkeypatch.delenv("AMD_SERIALIZE_COPY")
+    for name in ("AMD_SERIALIZE_COPY", rocm_pal_env.COPY_SERIALIZE_DEFAULTED_ENV):
+        monkeypatch.setenv(name, "unset-me")  # registers the restore
+        monkeypatch.delenv(name)
     rocm_pal_env.apply_windows_rocm_copy_serialize_default(
         platform = "win32", torch_version = lambda: "2.11.0+rocm7.14"
     )
     assert rocm_pal_env._copy_serialize_defaulted
+    # Spawned workers inherit it.
+    assert os.environ[rocm_pal_env.COPY_SERIALIZE_DEFAULTED_ENV] == "1"
+
+
+def test_spawned_worker_strips_the_inherited_default(monkeypatch):
+    # A spawned training worker imports the module fresh (flag False) but inherits the env marker.
+    monkeypatch.setattr(rocm_pal_env, "_copy_serialize_defaulted", False)
+    env = {"AMD_SERIALIZE_COPY": "3", rocm_pal_env.COPY_SERIALIZE_DEFAULTED_ENV: "1"}
+    assert rocm_pal_env.strip_copy_serialize_default(env)
+    assert env == {}
+
+
+def test_marker_never_reaches_llama_server(monkeypatch):
+    monkeypatch.setattr(rocm_pal_env, "_copy_serialize_defaulted", True)
+    env = {"AMD_SERIALIZE_COPY": "0", rocm_pal_env.COPY_SERIALIZE_DEFAULTED_ENV: "1"}
+    assert not rocm_pal_env.strip_copy_serialize_default(env)  # the user's 0 stays
+    assert env == {"AMD_SERIALIZE_COPY": "0"}
 
 
 def test_llama_server_env_drops_copy_serialize_default(monkeypatch):
