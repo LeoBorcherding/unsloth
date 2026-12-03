@@ -556,7 +556,7 @@ impl Runtime {
     ) -> Result<LocalBoxFuture<'a, Completion>, Error> {
         self.check_admission()?;
         let opening = match &command {
-            Command::Open(conversation) => {
+            Command::Open(conversation, _) => {
                 if self.opening.contains(conversation) || self.closing.contains(conversation) {
                     return Err(Error::new(
                         "busy",
@@ -601,12 +601,14 @@ impl Runtime {
                     }
                 }
                 let session = match command {
-                    Command::Open(conversation) => {
-                        api::open(context, conversation, Some(true)).await
+                    Command::Open(conversation, summary) => {
+                        api::open(context, conversation, Some(true), summary).await
                     }
-                    Command::Create { cwd, configuration } => {
-                        api::create(context, cwd, configuration.into(), Some(true)).await
-                    }
+                    Command::Create {
+                        cwd,
+                        configuration,
+                        summary,
+                    } => api::create(context, cwd, configuration.into(), Some(true), summary).await,
                     _ => unreachable!(),
                 }
                 .map_err(native_error)?;
@@ -953,7 +955,7 @@ impl Runtime {
             }
         };
         Ok(match command {
-            command @ (Command::Open(_) | Command::Create { .. }) => {
+            command @ (Command::Open(..) | Command::Create { .. }) => {
                 admit(MAX_PENDING_COMMANDS).and_then(|()| self.open(context, id, command))
             }
             command @ Command::ClosePublicEntry { .. } => self.read(context, id, command),
@@ -1664,7 +1666,7 @@ impl Runtime {
             | Command::Invoke { .. }
             | Command::McpRun { .. }
             | Command::Create { .. }
-            | Command::Open(_)
+            | Command::Open(..)
             | Command::State(_)
             | Command::View(_)
             | Command::ReadEntries { .. }

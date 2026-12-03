@@ -48,7 +48,9 @@ def main():
     (agent / "settings.json").write_text(json.dumps({"defaultProvider":"command-test", "defaultModel":"offline"}))
     (agent / "models.json").write_text(json.dumps({"providers":{"command-test":{
         "name":"Deterministic command fixture", "baseUrl":provider.url, "api":"openai-chat-completions", "auth":"none",
-        "models":{"offline":{"name":"Offline", "limit":{"context":128000}, "input":["text"]}}}}}))
+        "models":{"offline":{"name":"Offline", "limit":{"context":128000}, "input":["text"]},
+                  "summary":{"reasoning":True, "thinkingLevelMap":{"low":"low", "high":"high"},
+                             "limit":{"context":128000}, "input":["text"]}}}}}))
     def checked(name):
         report["checks"].append(name)
     try:
@@ -60,7 +62,8 @@ def main():
             assert install.returncode == 0, install.stderr.decode(errors="replace")
         owner = Consumer(binary, env, home, out, "owner", trace)
         processes.append(owner)
-        state = owner.call("create", {"cwd":str(project)})
+        summary = {"provider":"command-test", "model":"summary", "thinking_effort":"low"}
+        state = owner.call("create", {"cwd":str(project), "summary_model":summary})
         conversation = state["info"]["id"]
         report["conversation_id"] = conversation
         def call(method, params=None, error=None):
@@ -95,6 +98,7 @@ def main():
         subscriptions = [start["subscription"], second["subscription"]]
         primary = call("prompt", {"submission_key":"held-primary", "text":"Wait for an exact Stop while an Any command remains held."})
         primary_stream = provider.request()
+        assert provider.calls[-1]["body"]["model"] == "offline"
         def send_held(operation):
             owner.sequence += 1
             request = {"id":owner.sequence, "method":"command", "params":{
@@ -170,6 +174,7 @@ def main():
         # Native manual compression uses a dedicated summary prompt, not the
         # ordinary primary objective. Answer that actual provider HTTP request.
         body, summary_stream = provider.pending.get(timeout=60)
+        assert (body["model"], body.get("reasoning_effort")) == ("summary", "low"), body
         provider.complete(summary_stream, "Completed original task. Public answer was delivered; no outstanding work.")
         completion = owner.completed(compression["request_id"])
         assert completion["event"]["compression"]["status"] == "completed", completion
@@ -230,7 +235,7 @@ def main():
         # do not fabricate an outcome or replay the contributed command.
         reopened = Consumer(binary, env, home, out, "reopened", trace)
         processes.append(reopened)
-        reopened.call("open", {"conversation_id":conversation})
+        reopened.call("open", {"conversation_id":conversation, "summary_model":summary})
         reopened.call("view", {"conversation_id":conversation})
         reopened.call("command_receipt", {"conversation_id":conversation,"operation_id":"display-operation"}, error="not_found")
         checked("process-loss-receipt-unavailable-remains-unknown")

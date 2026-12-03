@@ -211,12 +211,12 @@ impl Fixture {
                     self.attach(
                         context,
                         handle,
-                        api::create(context, cwd, configuration, project_trust).await?,
+                        api::create(context, cwd, configuration, project_trust, api::SummaryDefault::Inherit).await?,
                     )
                     .await?
                 }
                 Action::Open { handle, session, project_trust } => {
-                    self.attach(context, handle, api::open(context, session, project_trust).await?)
+                    self.attach(context, handle, api::open(context, session, project_trust, api::SummaryDefault::Inherit).await?)
                         .await?
                 }
                 Action::List { cwd, cursor } => json!(api::list(context, cwd, cursor).await?),

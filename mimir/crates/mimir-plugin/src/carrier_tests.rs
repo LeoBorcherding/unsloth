@@ -273,19 +273,21 @@ impl crate::session_control::SessionControl for InheritedToolsOnly {
     ) -> Result<crate::session_control::SessionPage, crate::session_control::SessionError> {
         unreachable!("inherited tool callback")
     }
-    async fn create(
+    async fn create_with_summary(
         &self,
         _: String,
         _: crate::session_control::ConfigurationChange,
         _: Option<bool>,
+        _: crate::session_control::SummaryDefault,
     ) -> Result<Arc<dyn crate::session_control::PluginSession>, crate::session_control::SessionError>
     {
         unreachable!("inherited tool callback")
     }
-    async fn open(
+    async fn open_with_summary(
         &self,
         _: String,
         _: Option<bool>,
+        _: crate::session_control::SummaryDefault,
     ) -> Result<Arc<dyn crate::session_control::PluginSession>, crate::session_control::SessionError>
     {
         unreachable!("inherited tool callback")

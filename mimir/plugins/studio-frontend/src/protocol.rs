@@ -112,12 +112,13 @@ pub enum Command {
     Create {
         cwd: String,
         configuration: ConfigurationChange,
+        summary: api::SummaryDefault,
     },
     List {
         cwd: Option<String>,
         cursor: Option<String>,
     },
-    Open(String),
+    Open(String, api::SummaryDefault),
     State(String),
     SetMode {
         conversation_id: String,
@@ -276,6 +277,35 @@ struct Create {
     cwd: String,
     #[serde(default)]
     configuration: ConfigurationChange,
+    summary_model: Option<SummaryTarget>,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Open {
+    conversation_id: String,
+    summary_model: Option<SummaryTarget>,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SummaryTarget {
+    provider: String,
+    model: String,
+    thinking_effort: Option<String>,
+}
+fn summary_default(target: Option<SummaryTarget>) -> Result<api::SummaryDefault, Error> {
+    let Some(target) = target else {
+        return Ok(api::SummaryDefault::Active);
+    };
+    bounded(&target.provider, 1024)?;
+    bounded(&target.model, 1024)?;
+    if let Some(effort) = &target.thinking_effort {
+        bounded(effort, 16)?;
+    }
+    Ok(api::SummaryDefault::Target(api::SummaryTarget {
+        provider: target.provider,
+        model: target.model,
+        thinking_effort: target.thinking_effort,
+    }))
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -580,6 +610,7 @@ fn create(params: Value) -> Result<Command, Error> {
     Ok(Command::Create {
         cwd: params.cwd,
         configuration: params.configuration,
+        summary: summary_default(params.summary_model)?,
     })
 }
 
@@ -999,7 +1030,14 @@ const METHODS: &[(&str, Parse)] = &[
     }),
     ("create", create),
     ("list", list),
-    ("open", |p| conversation(p).map(Command::Open)),
+    ("open", |p| {
+        let params: Open = decode(p)?;
+        bounded(&params.conversation_id, MAX_ID)?;
+        Ok(Command::Open(
+            params.conversation_id,
+            summary_default(params.summary_model)?,
+        ))
+    }),
     ("state", |p| conversation(p).map(Command::State)),
     ("overlap", |p| conversation(p).map(Command::Overlap)),
     ("skills", |p| conversation(p).map(Command::Skills)),
@@ -1797,7 +1835,7 @@ mod tests {
             Command::Catalog(value)
             | Command::Models(value)
             | Command::RefreshModels(value)
-            | Command::Open(value)
+            | Command::Open(value, _)
             | Command::State(value)
             | Command::Overlap(value)
             | Command::Skills(value)

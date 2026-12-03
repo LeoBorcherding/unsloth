@@ -56,6 +56,9 @@ pub(super) fn wire_choices(providers: Vec<config::ProviderChoice>) -> Vec<api::P
                     id: model.id,
                     name: model.name,
                     api_model: model.api_model,
+                    context_window: model.context_window,
+                    max_output_tokens: model.max_output_tokens,
+                    supports_images: model.supports_images,
                     default_reasoning: model.default_reasoning.map(|effort| effort.as_str().into()),
                     preserve_thinking: model.preserve_thinking,
                     reasoning: if model.reasoning.is_empty() {

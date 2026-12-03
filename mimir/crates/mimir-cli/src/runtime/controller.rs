@@ -735,10 +735,7 @@ impl SessionController {
     pub(crate) async fn reload_native_model_settings(&self) -> Result<(), String> {
         let current = self.configuration();
         let mut settings = current.settings.clone();
-        let (loaded, _) = self
-            .runtime
-            .config_store()
-            .load_settings_with_project(&settings.cwd, settings.project_trusted);
+        let (loaded, _) = settings.load_settings(self.runtime.config_store(), None);
         settings.apply_settings(loaded);
         self.configure(SessionConfigChange {
             settings: Some(settings),

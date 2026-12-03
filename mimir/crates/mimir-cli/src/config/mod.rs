@@ -9,7 +9,7 @@ use mimir_tools::web_search::WebSearchProvider;
 use serde_json::{Map, Value, json};
 
 use crate::{
-    session::{SummaryModelSettings, ThinkingEffort},
+    session::{SummaryDefault, SummaryModelSettings, ThinkingEffort},
     trust::{DefaultProjectTrust, ProjectResource},
 };
 
@@ -198,7 +198,7 @@ impl ConfigStore {
         cwd: &Path,
         include_project: bool,
     ) -> (MimirSettings, Vec<String>) {
-        self.load_settings_with_catalog(cwd, include_project, None)
+        self.load_settings_with_catalog(cwd, include_project, None, &SummaryDefault::Inherit)
     }
 
     pub(crate) fn load_settings_with_snapshot(
@@ -207,19 +207,26 @@ impl ConfigStore {
         include_project: bool,
         snapshot: &ModelsDevCatalogSnapshot,
     ) -> (MimirSettings, Vec<String>) {
-        self.load_settings_with_catalog(cwd, include_project, Some(snapshot))
+        self.load_settings_with_catalog(
+            cwd,
+            include_project,
+            Some(snapshot),
+            &SummaryDefault::Inherit,
+        )
     }
 
-    fn load_settings_with_catalog(
+    pub(crate) fn load_settings_with_catalog(
         &self,
         cwd: &Path,
         include_project: bool,
         snapshot: Option<&ModelsDevCatalogSnapshot>,
+        summary_default: &SummaryDefault,
     ) -> (MimirSettings, Vec<String>) {
         let mut settings = MimirSettings::default();
         let mut warnings = Vec::new();
 
         apply_settings_file(&self.settings_path(), &mut settings, &mut warnings);
+        summary_default.apply(&mut settings);
         if include_project {
             Self::apply_project_settings(cwd, &mut settings, &mut warnings);
         }

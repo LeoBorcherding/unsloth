@@ -357,12 +357,26 @@ pub fn configured_summary_connection<S: BuildHasher>(
     let Some(summary_model) = &session_config.summary_model else {
         return (None, None);
     };
-    match connection_for_saved_model(
-        &summary_model.provider,
-        &summary_model.model,
-        session_config,
-        credentials,
-    ) {
+    let connection = match session_config.summary_default {
+        crate::session::SummaryDefault::Inherit => connection_for_saved_model(
+            &summary_model.provider,
+            &summary_model.model,
+            session_config,
+            credentials,
+        ),
+        // A hosted session can execute only registrations in its prepared catalog.
+        // Resolving a hidden or withdrawn model from disk would break the primary agent build.
+        crate::session::SummaryDefault::Hosted(_) => session_config
+            .model_catalog
+            .0
+            .model(&format!(
+                "{}/{}",
+                summary_model.provider, summary_model.model
+            ))
+            .map(Connection::contributed)
+            .ok_or_else(|| MimirError::Provider("not in the session catalog".into())),
+    };
+    match connection {
         Ok(connection) => (Some(connection), None),
         Err(error) => (
             None,
@@ -670,18 +684,11 @@ pub async fn saved_default_connection_with_discovery<S: BuildHasher>(
     }
 
     let (settings, mut warnings) = match store.refresh_models_dev_catalog(cancellation).await {
-        Ok(Some(snapshot)) => store.load_settings_with_snapshot(
-            &session_config.cwd,
-            session_config.project_trusted,
-            &snapshot,
-        ),
-        Ok(None) => {
-            store.load_settings_with_project(&session_config.cwd, session_config.project_trusted)
-        }
+        Ok(Some(snapshot)) => session_config.load_settings(store, Some(&snapshot)),
+        Ok(None) => session_config.load_settings(store, None),
         Err(_) if cancellation.is_cancelled() => return Err(MimirError::Cancelled),
         Err(error) => {
-            let (settings, mut warnings) = store
-                .load_settings_with_project(&session_config.cwd, session_config.project_trusted);
+            let (settings, mut warnings) = session_config.load_settings(store, None);
             warnings.push(format!("models.dev refresh failed: {error}"));
             (settings, warnings)
         }
@@ -720,8 +727,7 @@ pub async fn saved_default_connection_with_discovery<S: BuildHasher>(
     let draft = ConnectionDraft::new(provider.clone(), AuthStore::with_credentials(credentials));
     let models = bounded_list_provider_models(&draft, cancellation).await?;
     store.replace_discovered_provider_models(&provider, models)?;
-    let (settings, refresh_warnings) =
-        store.load_settings_with_project(&session_config.cwd, session_config.project_trusted);
+    let (settings, refresh_warnings) = session_config.load_settings(store, None);
     session_config.apply_settings(settings);
     warnings.extend(refresh_warnings);
     saved_default_connection(session_config, credentials)
@@ -1494,6 +1500,12 @@ mod tests {
         assert!(warning.is_none());
         assert_eq!(main.provider_id(), "openai");
         assert_eq!(main.model(), "custom-default");
+
+        config.summary_default =
+            crate::session::SummaryDefault::Hosted(config.summary_model.clone());
+        let (hosted, warning) = configured_summary_connection(&config, &auth);
+        assert!(hosted.is_none());
+        assert!(warning.unwrap().contains("not in the session catalog"));
     }
 
     #[test]

@@ -11,13 +11,21 @@ use crate::runtime::{
 use color_eyre::eyre::{Report, eyre};
 
 impl SessionController {
-    /// A live incarnation's trust is fixed until its last owner releases it.
-    pub(super) fn check_project_trust(&self, trusted: bool) -> Result<(), String> {
-        if self.configuration().settings.project_trusted == trusted {
-            Ok(())
-        } else {
-            Err("requested project trust conflicts with the live session".into())
+    pub(super) fn check_launch_defaults(
+        &self,
+        trusted: bool,
+        summary: &crate::session::SummaryDefault,
+    ) -> Result<(), String> {
+        let settings = self.configuration().settings;
+        if settings.project_trusted != trusted {
+            return Err("requested project trust conflicts with the live session".into());
         }
+        if *summary != crate::session::SummaryDefault::Inherit
+            && settings.summary_default != *summary
+        {
+            return Err("requested summary default conflicts with the live session".into());
+        }
+        Ok(())
     }
 }
 
@@ -40,7 +48,10 @@ impl RuntimeHost {
         if restore && let Some(attachment) = self.sessions.get(&request.session_config.id) {
             attachment
                 .controller
-                .check_project_trust(request.session_config.project_trusted)
+                .check_launch_defaults(
+                    request.session_config.project_trusted,
+                    &request.session_config.summary_default,
+                )
                 .map_err(ConfigurationError::InvalidSelection)?;
             return Ok((attachment, Vec::new()));
         }
