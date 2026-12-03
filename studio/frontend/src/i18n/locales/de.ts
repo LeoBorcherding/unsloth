@@ -5471,7 +5471,7 @@ export const de = {
       unmute: "Stummschaltung von {name} aufheben",
       muted: "Stummgeschaltet",
       replyOrder: "Antwortreihenfolge",
-      orderNatural: "Natürlich",
+      orderNatural: "Automatisch",
       orderNaturalHint: "Wen Sie nennen, antwortet. Sonst spricht ein Charakter, gewählt nach Gesprächigkeit, und ab und zu mischt sich ein weiterer ein.",
       orderList: "Alle",
       orderListHint: "Jeder Charakter antwortet, in der Reihenfolge der Besetzung.",

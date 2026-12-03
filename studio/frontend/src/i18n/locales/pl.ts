@@ -5764,7 +5764,7 @@ export const pl = {
       viewStageHint: "Obraz mówiącej postaci obok czatu",
       viewNovelHint: "Postacie na scenie, wiadomości pod nimi",
       replyNow: "Poproś {name} o odpowiedź",
-      continueScene: "{name} pisze kolejną odpowiedź, bez pisania czegokolwiek przez ciebie",
+      continueScene: "{name} pisze kolejną odpowiedź, a ty nic nie piszesz",
       letContinue: "{name}, mów dalej",
       writeMyReply: "Napisz moją odpowiedź",
       writing: "Pisanie...",

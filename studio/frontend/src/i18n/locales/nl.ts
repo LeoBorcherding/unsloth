@@ -5786,7 +5786,7 @@ export const nl = {
       unmute: "{name} niet meer dempen",
       muted: "Gedempt",
       replyOrder: "Antwoordvolgorde",
-      orderNatural: "Natuurlijk",
+      orderNatural: "Automatisch",
       orderNaturalHint: "Wie je noemt, antwoordt. Anders spreekt één personage, gekozen op spraakzaamheid, en af en toe mengt een ander zich erin.",
       orderList: "Iedereen",
       orderListHint: "Elk personage antwoordt, in de volgorde van de cast.",

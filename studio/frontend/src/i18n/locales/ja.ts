@@ -5324,7 +5324,7 @@ export const ja = {
       replyNow: "{name} に返信してもらう",
       continueScene: "あなたが何も書かなくても、{name}が次の返信を書きます",
       letContinue: "{name}、続けて",
-      writeMyReply: "自分の返信を書く",
+      writeMyReply: "返信を下書き",
       writing: "作成中...",
       writeHint: "{name} の次のメッセージを下書きし、編集して送信できるようにします",
       writeFailed: "返信を作成できませんでした",
