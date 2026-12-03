@@ -123,6 +123,37 @@ def test_windows_keeps_a_smaller_share(platform, keeps, monkeypatch):
     assert host._pinned_load_mode_keeps(kw, growth, announce = False) is keeps
 
 
+@pytest.mark.parametrize("platform", ["linux", "win32"])
+def test_a_big_moe_spill_on_a_64_gb_host_pins(platform, monkeypatch):
+    """Reddit report: 12 GB card, 64 GB host, ~33 GB of experts on the host side. Under the share
+    alone (32 / 25.6 GB) it fell back to mmap; 33 GB + growth leaves more than the reserve free."""
+    monkeypatch.setattr(sys, "platform", platform)
+    host = _Host(56 * 1024, 64 * 1024)
+    kw = _kwargs(44.0, 11 * 1024, margin_mib = 0)
+    growth = LlamaCppBackend._llama_server_growth_bytes(8192 * MIB, 1 * GIB)
+    assert host._pinned_load_mode_keeps(kw, growth, announce = False)
+
+
+@pytest.mark.parametrize("platform", ["linux", "win32"])
+def test_a_spill_that_eats_the_reserve_keeps_mmap(platform, monkeypatch):
+    """Same 64 GB host, a spill that would leave under the free reserve: still mmap."""
+    monkeypatch.setattr(sys, "platform", platform)
+    host = _Host(62 * 1024, 64 * 1024)
+    kw = _kwargs(60.0, 11 * 1024, margin_mib = 0)
+    growth = LlamaCppBackend._llama_server_growth_bytes(8192 * MIB, 1 * GIB)
+    assert not host._pinned_load_mode_keeps(kw, growth, announce = False)
+
+
+@pytest.mark.parametrize("platform", ["linux", "win32"])
+def test_the_reserve_comes_out_of_available_ram(platform, monkeypatch):
+    """64 GB host with 12 GB already in use elsewhere: 49 GB pinned would leave ~3 GB free."""
+    monkeypatch.setattr(sys, "platform", platform)
+    host = _Host(52 * 1024, 64 * 1024)
+    kw = _kwargs(51.0, 11 * 1024, margin_mib = 0)
+    growth = LlamaCppBackend._llama_server_growth_bytes(8192 * MIB, 1 * GIB)
+    assert not host._pinned_load_mode_keeps(kw, growth, announce = False)
+
+
 def test_growth_that_no_longer_fits_available_ram_keeps_mmap(monkeypatch):
     monkeypatch.setattr(sys, "platform", "linux")
     # Plenty of total RAM, little of it available: the share passes, the fit does not.
