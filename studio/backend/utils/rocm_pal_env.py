@@ -26,6 +26,22 @@ PAL_DISABLE_SDMA_ENV = "PAL_DISABLE_SDMA"
 AMD_SERIALIZE_COPY_ENV = "AMD_SERIALIZE_COPY"
 AMD_SERIALIZE_COPY_DEFAULT = "3"
 
+# Set once this process defaults AMD_SERIALIZE_COPY itself; llama-server crashes under it on Windows ROCm (#20432).
+_copy_serialize_defaulted = False
+# The same fact for spawned workers (training, previews), which import this module fresh.
+COPY_SERIALIZE_DEFAULTED_ENV = "UNSLOTH_AMD_SERIALIZE_COPY_DEFAULTED"
+
+
+def strip_copy_serialize_default(env: MutableMapping[str, str]) -> bool:
+    """Drop Studio's own ``AMD_SERIALIZE_COPY`` default from a llama-server env; a user's value stays."""
+    # The marker is dropped either way, so it never reaches llama-server.
+    inherited = env.pop(COPY_SERIALIZE_DEFAULTED_ENV, None) == "1"
+    defaulted = _copy_serialize_defaulted or inherited
+    if defaulted and env.get(AMD_SERIALIZE_COPY_ENV) == AMD_SERIALIZE_COPY_DEFAULT:
+        del env[AMD_SERIALIZE_COPY_ENV]
+        return True
+    return False
+
 
 def _installed_torch_version() -> Optional[str]:
     """The installed torch distribution's version string, read from metadata (torch is not imported)."""
@@ -76,6 +92,7 @@ def apply_windows_rocm_copy_serialize_default(
     render identical at the same speed. Same contract as :func:`apply_windows_rocm_pal_defaults`: before HIP
     initialises, inherited by children, an explicit value (including ``0``) wins, never raises.
     """
+    global _copy_serialize_defaulted
     env = os.environ if environ is None else environ
     try:
         if (platform or sys.platform) != "win32":
@@ -85,6 +102,9 @@ def apply_windows_rocm_copy_serialize_default(
         if not _is_rocm_torch((torch_version or _installed_torch_version)()):
             return None
         env[AMD_SERIALIZE_COPY_ENV] = AMD_SERIALIZE_COPY_DEFAULT
+        if env is os.environ:
+            _copy_serialize_defaulted = True
+            env[COPY_SERIALIZE_DEFAULTED_ENV] = "1"
         return AMD_SERIALIZE_COPY_ENV
     except Exception:  # noqa: BLE001 - a startup default must never stop the server
         return None

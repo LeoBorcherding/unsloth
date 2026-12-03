@@ -35,6 +35,7 @@ from loggers import get_logger
 from utils.gpu_memory_events import invalidate_gpu_memory as _invalidate_gpu_memory
 from utils import host_memory as _host_memory
 from utils.gpu_memory_events import invalidates_gpu_memory as _invalidates_gpu_memory
+from utils.rocm_pal_env import strip_copy_serialize_default
 from utils.utils import hf_env_offline
 import shutil
 import signal
@@ -18714,6 +18715,8 @@ class LlamaCppBackend:
         env = child_env_without_native_path_secret()
         # Every child inherits this env, so strip an off-meaning GGML_CUDA_P2P here (ggml reads presence).
         LlamaCppBackend._sanitize_p2p_env(env)
+        # Studio's AMD_SERIALIZE_COPY=3 is for torch renders; llama-server crashes under it on Windows ROCm (#20432).
+        strip_copy_serialize_default(env)
         # _llama_lib_dir resolves the llama-server symlink to the real build/bin.
         binary_dir = str(_llama_lib_dir(binary))
 
@@ -24392,6 +24395,18 @@ class LlamaCppBackend:
                 "expected; otherwise check the llama-server log for the cause."
             )
 
+        if LlamaCppBackend._is_heap_corruption(returncode):
+            return LlamaCppBackend._with_startup_diagnostics(
+                f"llama-server crashed with heap corruption (STATUS_HEAP_CORRUPTION, exit "
+                f"{returncode}, 0x{(returncode or 0) & 0xFFFFFFFF:X}) while loading. This is a "
+                "fault in the llama.cpp GPU runtime or driver, not a bad GGUF and not a "
+                "memory shortage. Try the Vulkan backend, or "
+                f"{LlamaCppBackend._runtime_remedy(binary)}.",
+                output,
+                log_path,
+                secrets,
+            )
+
         # A startup stall is not a bad GGUF; memory pressure or a proxy intercepting the loopback probe can also cause it.
         if "health check timed out" in lowered:
             return (
@@ -25063,6 +25078,13 @@ class LlamaCppBackend:
         if returncode >= 0xC0000000:  # Windows access violation / illegal instruction
             return True
         return -returncode in (4, 6, 7, 8, 11)  # SIGILL SIGABRT SIGBUS SIGFPE SIGSEGV
+
+    _STATUS_HEAP_CORRUPTION = 0xC0000374
+
+    @classmethod
+    def _is_heap_corruption(cls, returncode: Optional[int]) -> bool:
+        """Windows STATUS_HEAP_CORRUPTION (3221226356): the heap manager aborted the child on bad host memory."""
+        return returncode is not None and (returncode & 0xFFFFFFFF) == cls._STATUS_HEAP_CORRUPTION
 
     @staticmethod
     def _is_abort_exit(returncode: Optional[int]) -> bool:
