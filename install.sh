@@ -4365,6 +4365,9 @@ TORCHVISION_CONSTRAINT="torchvision>=0.19,<${_TORCHVISION_CEILING}"
 TORCHAUDIO_CONSTRAINT="torchaudio>=2.4,<${_TORCHAUDIO_CEILING}"
 _CU130_TORCH_CEILING="2.15.0"
 _CU130_NEW_INSTALL_TORCH="torch>=2.13.0,<2.14.0"
+# Apple Silicon: 2.13 is the first with fused MPS attention (mflux needs >=2.13); 2.15 lacks cp310/torchvision.
+_MACOS_TORCH_CEILING="2.15.0"
+_MACOS_NEW_INSTALL_TORCH="torch>=2.14.1,<2.15.0"
 
 # ── Resolve repo root (for --local installs) ──
 _REPO_ROOT="$(cd "$(dirname "$0" 2>/dev/null || echo ".")" && pwd)"
@@ -4516,6 +4519,33 @@ _amd_mask_survivors() {
         }'
 }
 
+# Physical NVIDIA GPUs (nvidia-smi ignores CUDA_VISIBLE_DEVICES), or empty when nothing lists them.
+_nvidia_gpu_count() {
+    _ngc=""
+    if [ -n "${_nvsmi:-}" ]; then
+        _ngc=$(_run_bounded "$_nvsmi" -L 2>/dev/null \
+            | awk '/^GPU[[:space:]]+[0-9]+:/ { n++ } END { if (n) print n }' || true)
+    fi
+    [ -n "$_ngc" ] || _ngc=$(ls -A /proc/driver/nvidia/gpus 2>/dev/null | awk 'NF { n++ } END { if (n) print n }')
+    printf '%s' "$_ngc"
+}
+
+# NVIDIA card usable and not hidden by a leading out-of-range CUDA_VISIBLE_DEVICES ordinal.
+_nvidia_gpu_visible() {
+    _has_usable_nvidia_gpu || return 1
+    [ -n "${CUDA_VISIBLE_DEVICES+x}" ] || return 0
+    _ngv_first=$(printf '%s' "${CUDA_VISIBLE_DEVICES%%,*}" | tr -d '[:space:]')
+    case "$_ngv_first" in ''|*[!0-9]*) return 0 ;; esac
+    _ngv_count=$(_nvidia_gpu_count)
+    [ -z "$_ngv_count" ] || awk -v i="$_ngv_first" -v n="$_ngv_count" 'BEGIN { exit !(i + 0 < n + 0) }'
+}
+
+# Forced ROCm beside a visible NVIDIA card: CUDA_VISIBLE_DEVICES is NVIDIA's mask (#12248).
+_amd_cvd_is_nvidia_mask() {
+    [ -n "${CUDA_VISIBLE_DEVICES+x}" ] && [ -z "${HIP_VISIBLE_DEVICES+x}" ] && \
+        _rocm_torch_explicitly_requested && _nvidia_gpu_visible
+}
+
 # ROCr filters and renumbers beneath HIP; the first survivor wins.
 _amd_runtime_gfx_target() {
     _argt_list="$1"
@@ -4524,7 +4554,7 @@ _amd_runtime_gfx_target() {
         [ -n "$_argt_list" ] || return 0
     fi
     _argt_hip="${HIP_VISIBLE_DEVICES:-}"
-    if [ -z "${HIP_VISIBLE_DEVICES+x}" ]; then
+    if [ -z "${HIP_VISIBLE_DEVICES+x}" ] && ! _amd_cvd_is_nvidia_mask; then
         _argt_hip="${CUDA_VISIBLE_DEVICES:-}"
     fi
     if [ -n "$_argt_hip" ]; then
@@ -4572,7 +4602,7 @@ _amd_prefer_discrete_gfx() {
         return 0
     fi
     if [ -n "${HIP_VISIBLE_DEVICES+x}" ] || [ -n "${ROCR_VISIBLE_DEVICES+x}" ] || \
-       [ -n "${CUDA_VISIBLE_DEVICES+x}" ]; then
+       { [ -n "${CUDA_VISIBLE_DEVICES+x}" ] && ! _amd_cvd_is_nvidia_mask; }; then
         printf '%s' "$_apdg_sel"
         return 0
     fi
@@ -4607,7 +4637,7 @@ _amd_request_has_a_wheel_route() {
     if [ -n "$_arwr_decl" ]; then
         _amd_hardware_corroborated || _kfd_gfx_targets 2>/dev/null | grep -q . || return 1
         if [ -n "${HIP_VISIBLE_DEVICES+x}" ] || [ -n "${ROCR_VISIBLE_DEVICES+x}" ] || \
-           [ -n "${CUDA_VISIBLE_DEVICES+x}" ]; then
+           { [ -n "${CUDA_VISIBLE_DEVICES+x}" ] && ! _amd_cvd_is_nvidia_mask; }; then
             _arwr_dd=$(_amd_ordered_gfx_devices 2>/dev/null | sed 's/:.*$//' \
                 | tr '[:upper:]' '[:lower:]' | awk 'NF')
             [ -n "$_arwr_dd" ] || _arwr_dd=$(_kfd_gfx_targets 2>/dev/null | sed 's/:.*$//' \
@@ -4659,6 +4689,15 @@ _amd_request_has_a_wheel_route() {
     _arwr_sel=$(_amd_prefer_discrete_gfx "$_arwr_pref" "$_arwr_sel")
     [ "$_arwr_sel" = gfx906 ] && [ "$_arwr_count" -gt 1 ] && return 1
     _amd_gfx_has_wheel_route "$_arwr_sel" || return 1
+    # Forcing ROCm onto an iGPU would take CUDA torch off the NVIDIA card for it (#12248).
+    if _amd_gfx_is_shadowing_integrated "$_arwr_sel" && _rocm_torch_explicitly_requested && \
+       _nvidia_gpu_visible; then
+        if [ -z "${_AMD_FORCE_IGPU_NOTED:-}" ]; then
+            echo "[INFO] UNSLOTH_FORCE_ROCM_TORCH ignored: its AMD target is the integrated GPU $_arwr_sel, so CUDA PyTorch stays for the NVIDIA GPU." >&2
+            _AMD_FORCE_IGPU_NOTED=1
+        fi
+        return 1
+    fi
     _AMD_REQUEST_TARGET_GFX="$_arwr_sel"
     _AMD_REQUEST_TARGET_SOURCE=probe
     return 0
@@ -4978,6 +5017,13 @@ _amd_sole_index_arch() {
     [ "$(printf '%s\n' "$_sia" | awk 'END{print NR}')" -eq 1 ] || return 1
     _amd_arch_index_family_for_gfx "$_sia" >/dev/null 2>&1 || return 1
     printf '%s\n' "$_sia"
+}
+
+# KFD's sole wheel-backed arch, only when this process can reach the GPU (lspci too old to name it).
+_amd_kfd_sole_index_arch() {
+    [ -e /dev/kfd ] || return 1
+    _amd_visible_masks_select_no_gpu && return 1
+    _amd_sole_index_arch "$(_kfd_gfx_targets 2>/dev/null || true)"
 }
 
 # Mirrors install.ps1 $archFamilyMap.
@@ -5579,6 +5625,9 @@ get_torch_index_url() {
        _amd_request_has_a_wheel_route; then
         echo "[INFO] UNSLOTH_FORCE_ROCM_TORCH is set and an AMD GPU is present -- selecting ROCm PyTorch over CUDA." >&2
         echo "[INFO] One torch install serves one vendor: the NVIDIA card will not be available to training until this is unset and the installer re-run." >&2
+        if [ -n "${CUDA_VISIBLE_DEVICES+x}" ] && [ -z "${HIP_VISIBLE_DEVICES+x}" ]; then
+            echo "[INFO] CUDA_VISIBLE_DEVICES was read as the NVIDIA mask, but ROCm reads it too: set HIP_VISIBLE_DEVICES to pick the AMD GPU when launching." >&2
+        fi
         _nvidia_detected=0
     fi
     if [ "$_nvidia_detected" -eq 0 ]; then
@@ -5599,6 +5648,12 @@ get_torch_index_url() {
                [ -n "$_amd_inferred_gfx" ] && \
                _amd_arch_index_family_for_gfx "$_amd_inferred_gfx" >/dev/null 2>&1; then
                 echo "[WARN] AMD GPU detected but rocminfo/amd-smi can't read its gfx arch -- inferring $_amd_inferred_gfx from hardware IDs." >&2
+                echo "$_base/cpu"; return
+            fi
+            # Same deferral when only KFD names the arch; the reroute reads it too.
+            _amd_kfd_gfx=$(_amd_kfd_sole_index_arch 2>/dev/null) || _amd_kfd_gfx=""
+            if [ -n "$_amd_kfd_gfx" ]; then
+                echo "[WARN] AMD GPU detected but rocminfo/amd-smi can't read its gfx arch -- the kernel driver (KFD) reports $_amd_kfd_gfx." >&2
                 echo "$_base/cpu"; return
             fi
             # Repairing rocminfo cannot help here: the arch would read fine and still have no wheels (#8529). Advice only, same CPU index either way.
@@ -5939,6 +5994,28 @@ _cu130_torch213_platform() {
     case "$_ARCH" in x86_64|amd64|aarch64|arm64) ;; *) echo "no"; return ;; esac
     _ctr_py=$("$VENV_DIR/bin/python" -c "import sys; print('%d.%d' % sys.version_info[:2])" 2>/dev/null || echo "")
     [ "$_ctr_py" = "3.13" ] && echo "yes" || echo "no"
+}
+
+# /cpu leaf on arm64 macOS with a Python 2.13 has wheels for; alone sets the preservation window.
+_macos_torch213_platform() {
+    [ "$(_torch_index_url_leaf "$1")" = "cpu" ] || { echo "no"; return; }
+    [ "$OS" = "macos" ] && [ "$_ARCH" = "arm64" ] || { echo "no"; return; }
+    _mtr_py=$("$VENV_DIR/bin/python" -c "import sys; print('%d.%d' % sys.version_info[:2])" 2>/dev/null || echo "")
+    case "$_mtr_py" in 3.10|3.11|3.12|3.13|3.14) echo "yes" ;; *) echo "no" ;; esac
+}
+
+_macos_product_major() {
+    _mpm=$(sw_vers -productVersion 2>/dev/null) || _mpm=""
+    _mpm="${_mpm%%.*}"
+    case "$_mpm" in ''|*[!0-9]*) echo "" ;; *) echo "$_mpm" ;; esac
+}
+
+# New installs only: torch 2.13's macOS wheels are macosx_14_0 and it has no cp313t build.
+_macos_torch213_host_ok() {
+    _mth_major=$(_macos_product_major)
+    [ -n "$_mth_major" ] && [ "$_mth_major" -ge 14 ] 2>/dev/null || { echo "no"; return; }
+    _mth_gil=$("$VENV_DIR/bin/python" -c "import sysconfig; print('gil-disabled' if sysconfig.get_config_var('Py_GIL_DISABLED') else 'gil-enabled')" 2>/dev/null || echo "")
+    [ "$_mth_gil" = "gil-enabled" ] && echo "yes" || echo "no"
 }
 
 # `studio update` runs the installed release's setup, which would downgrade a newer torch;
@@ -6538,6 +6615,18 @@ if [ "$_torch_index_pinned" = false ] && [ "$SKIP_TORCH" = false ] && \
             _linux_inferred_gfx=$(_infer_linux_amd_gfx_arch 2>/dev/null || true)
             _linux_inferred_gfx=$(_amd_sole_index_arch "$_linux_inferred_gfx") \
                 || _linux_inferred_gfx=""
+            # pci.ids too old to name the card ("Device [1002:7590]"): take KFD's arch, never over a declared one.
+            _amd_kfd_spoof=""
+            if [ -z "$_linux_inferred_gfx" ] && [ -z "${UNSLOTH_ROCM_GFX_ARCH:-}" ] && \
+               [ "${_amd_no_rocm_version_reroute:-false}" != true ]; then
+                _linux_inferred_gfx=$(_amd_kfd_sole_index_arch 2>/dev/null) || _linux_inferred_gfx=""
+                # KFD is immune to the override, so one naming another arch is a spoof the wheels cannot serve.
+                _amd_kfd_hsa=$(_hsa_override_gfx_arch "${HSA_OVERRIDE_GFX_VERSION:-}")
+                if [ -n "$_linux_inferred_gfx" ] && [ -n "$_amd_kfd_hsa" ] && \
+                   [ "$_amd_kfd_hsa" != "$_linux_inferred_gfx" ]; then
+                    _amd_kfd_spoof=1
+                fi
+            fi
             if [ "${_amd_no_rocm_version_reroute:-false}" = true ]; then
                 _linux_inferred_gfx="${_amd_probed_gfx_first:-}"
             fi
@@ -6574,8 +6663,8 @@ if [ "$_torch_index_pinned" = false ] && [ "$SKIP_TORCH" = false ] && \
                     if [ -n "$_linux_inferred_gfx" ]; then
                         export UNSLOTH_ROCM_GFX_ARCH="$_linux_inferred_gfx"
                     fi
-                    if [ "${_amd_no_rocm_version_reroute:-false}" = true ] && \
-                       [ -n "${_amd_spoof_physical:-}" ]; then
+                    if { [ "${_amd_no_rocm_version_reroute:-false}" = true ] && \
+                         [ -n "${_amd_spoof_physical:-}" ]; } || [ -n "$_amd_kfd_spoof" ]; then
                         unset HSA_OVERRIDE_GFX_VERSION
                         echo "  [WARN] Clearing HSA_OVERRIDE_GFX_VERSION for the rest of this install:" >&2
                         echo "  [WARN] these wheels carry $_linux_inferred_gfx kernels, so the runtime has" >&2
@@ -6788,6 +6877,7 @@ case "$_torch_index_leaf" in
             # studio/install_python_stack.py. rocminfo output is ALREADY ROCr-filtered, so
             # indexing by ROCR again shadows CUDA, its HIP alias: ROCR=2,1 + CUDA=1 is survivor 2.
             _vis_masks="HIP_VISIBLE_DEVICES CUDA_VISIBLE_DEVICES"
+            _amd_cvd_is_nvidia_mask && _vis_masks="HIP_VISIBLE_DEVICES"
             if [ "$_gfx_probe" != rocminfo ] && [ -n "${ROCR_VISIBLE_DEVICES:-}" ] && [ "$ROCR_VISIBLE_DEVICES" != "-1" ]; then
                 _rocr_kept=$(printf '%s\n' "$_gfx_all" | awk -v m="$ROCR_VISIBLE_DEVICES" '
                     NF { v[n++] = $0 }
@@ -6984,6 +7074,7 @@ fi  # _torch_index_pinned guard (Radeon + Strix reroute)
 # New installs on this route get 2.13; preservation keeps 2.4-2.14 installs on their release.
 _PRESERVE_TORCH_CONSTRAINT="$TORCH_CONSTRAINT"
 _CU130_NEW_INSTALL_ROUTE=false
+_MACOS_NEW_INSTALL_ROUTE=false
 if [ "$SKIP_TORCH" = false ] && [ "$(_cu130_torch213_platform "$TORCH_INDEX_URL")" = "yes" ]; then
     _PRESERVE_TORCH_CONSTRAINT="torch>=2.4,<${_CU130_TORCH_CEILING}"
     # An existing home never takes 2.13 unasked, even when its torch could not be read or kept.
@@ -6994,13 +7085,25 @@ if [ "$SKIP_TORCH" = false ] && [ "$(_cu130_torch213_platform "$TORCH_INDEX_URL"
        && [ "$(_pypi_unsloth_admits_torch "2.13.0")" = "yes" ]; then
         _CU130_NEW_INSTALL_ROUTE=true
     fi
+elif [ "$SKIP_TORCH" = false ] && [ "$(_macos_torch213_platform "$TORCH_INDEX_URL")" = "yes" ]; then
+    # Same policy as cu130: keep a resident 2.4-2.14, move only a fresh home (or an explicit upgrade).
+    _PRESERVE_TORCH_CONSTRAINT="${TORCH_CONSTRAINT%%,*},<${_MACOS_TORCH_CEILING}"
+    if [ "$(printf '%s' "$PACKAGE_NAME" | tr '[:upper:]' '[:lower:]')" = "unsloth" ] \
+       && { [ "$_EXISTING_INSTALL" = false ] || [ "${UNSLOTH_TORCH_UPGRADE:-0}" = "1" ]; } \
+       && [ "${_torch_index_pinned:-false}" = false ] \
+       && [ "$(_macos_torch213_host_ok)" = "yes" ] \
+       && [ "$(_pypi_unsloth_admits_torch "2.14.1")" = "yes" ]; then
+        # an index set with UNSLOTH_TORCH_INDEX_URL (a mirror or snapshot) may not carry 2.14: only the chosen one moves
+        _MACOS_NEW_INSTALL_ROUTE=true
+    fi
 fi
 _PREV_TORCH_PIN=""
 _PREV_FALLBACK_CONSTRAINT="$TORCH_CONSTRAINT"
 if [ "$SKIP_TORCH" = false ]; then
     _prev_pin=$(_previous_torch_pin "$_PREV_TORCH_VER" "$_PRESERVE_TORCH_CONSTRAINT")
     if [ -z "$_prev_pin" ] && [ "${UNSLOTH_TORCH_UPGRADE:-0}" = "1" ] \
-       && [ "$_CU130_NEW_INSTALL_ROUTE" = false ] && [ -n "$_PREV_TORCH_VER" ] \
+       && [ "$_CU130_NEW_INSTALL_ROUTE" = false ] && [ "$_MACOS_NEW_INSTALL_ROUTE" = false ] \
+       && [ -n "$_PREV_TORCH_VER" ] \
        && [ "$(_torch_release_in_window "${_PREV_TORCH_VER%%+*}" "$TORCH_CONSTRAINT")" != "yes" ]; then
         _prev_pin=$(_previous_torch_pin "$_PREV_TORCH_VER" "$_PRESERVE_TORCH_CONSTRAINT" keep)
     fi
@@ -7013,6 +7116,10 @@ fi
 if [ -z "$_PREV_TORCH_PIN" ] && [ "$_CU130_NEW_INSTALL_ROUTE" = true ]; then
     TORCH_CONSTRAINT="$_CU130_NEW_INSTALL_TORCH"
     TORCHVISION_CONSTRAINT="torchvision>=0.28.0,<0.29.0"
+fi
+if [ -z "$_PREV_TORCH_PIN" ] && [ "$_MACOS_NEW_INSTALL_ROUTE" = true ]; then
+    TORCH_CONSTRAINT="$_MACOS_NEW_INSTALL_TORCH"
+    TORCHVISION_CONSTRAINT="torchvision>=0.29.0,<0.30.0"
 fi
 
 _TAURI_TORCH_INDEX_FAMILY=$(_tauri_torch_index_family "$TORCH_INDEX_URL")
@@ -7084,7 +7191,9 @@ elif _torch_index_url_is_rocm "$TORCH_INDEX_URL"; then
     fi
     # Same masks as the routing block: rocminfo is already ROCr-filtered, CUDA is HIP's alias.
     _gpu_vis=""
-    for _gpu_vis_m in HIP_VISIBLE_DEVICES CUDA_VISIBLE_DEVICES; do
+    _gpu_vis_masks="HIP_VISIBLE_DEVICES CUDA_VISIBLE_DEVICES"
+    _amd_cvd_is_nvidia_mask && _gpu_vis_masks="HIP_VISIBLE_DEVICES"
+    for _gpu_vis_m in $_gpu_vis_masks; do
         eval "_gpu_vis_set=\${$_gpu_vis_m+x}"
         if [ -n "$_gpu_vis_set" ]; then
             eval "_gpu_vis=\$$_gpu_vis_m"
@@ -7594,6 +7703,28 @@ print(path if path.is_file() else '')
 
 _bootstrap_packaged_mlx_override
 
+_drop_unavailable_mlx_override() {
+    _NO_MLX_OVERRIDE_FILE=""
+    [ "$OS" = "macos" ] && [ "$_ARCH" = "arm64" ] || return 0
+    _dum_major=$(_macos_product_major)
+    if [ -n "$_dum_major" ] && [ "$_dum_major" -ge 14 ] \
+       && "$_VENV_PY" -I -c 'import sys; sys.exit(sys.version_info < (3, 10))' 2>/dev/null; then
+        return 0
+    fi
+    if [ -z "$_UV_OVERRIDE_TMPDIR" ]; then
+        _dum_tmp_root=${TMPDIR:-/tmp}
+        case "$_dum_tmp_root" in *[[:space:]]*) _dum_tmp_root=/tmp ;; esac
+        _UV_OVERRIDE_TMPDIR=$(mktemp -d "$_dum_tmp_root/unsloth_uv.XXXXXX" 2>/dev/null) \
+            || { _UV_OVERRIDE_TMPDIR=""; return 0; }
+    fi
+    _dum_file="$_UV_OVERRIDE_TMPDIR/overrides-darwin-arm64-no-mlx.txt"
+    printf '%s; sys_platform == "never"\n' mlx mlx-lm mlx-vlm bitsandbytes > "$_dum_file" || return 0
+    _NO_MLX_OVERRIDE_FILE="$_dum_file"
+    export UV_OVERRIDE="${UV_OVERRIDE:+$UV_OVERRIDE }$_NO_MLX_OVERRIDE_FILE"
+}
+
+_drop_unavailable_mlx_override
+
 # -I hides a PYTHONPATH torch from the install but not from `import torch` at runtime: say so once.
 _TORCH_SHADOW_WARNED=false
 _warn_torch_shadowed() {
@@ -7634,6 +7765,8 @@ for _p in ('torch', 'torchvision', 'torchaudio'):
             _ov_dir=""
             _ov_dir_ok=1
             for _ov_file in ${UV_OVERRIDE:-}; do
+                # Only inherited files can have relative includes.
+                [ "$_ov_file" != "${_NO_MLX_OVERRIDE_FILE:-}" ] || continue
                 [ -f "$_ov_file" ] || continue
                 _ov_this=$(CDPATH= cd -- "$(dirname -- "$_ov_file")" 2>/dev/null && pwd) || _ov_this=""
                 if [ -z "$_ov_this" ]; then
@@ -7672,8 +7805,8 @@ _unsloth_desktop_install_spec=""
 if [ -n "${UNSLOTH_DESKTOP_BACKEND_VERSION:-}" ]; then
     _unsloth_desktop_install_spec="unsloth>=${UNSLOTH_DESKTOP_BACKEND_VERSION}"
 fi
-_unsloth_release_install_spec="${_unsloth_desktop_install_spec:-unsloth>=2026.11.6}"
-_unsloth_zoo_install_spec="unsloth-zoo>=2026.11.6"
+_unsloth_release_install_spec="${_unsloth_desktop_install_spec:-unsloth>=2026.11.13}"
+_unsloth_zoo_install_spec="unsloth-zoo>=2026.11.13"
 
 # An index lagging PyPI (mirror, delayed feed, cutoff) may lack these floors (#14031): lower them to its newest release.
 # The marker tells Desktop preflight this older backend is the newest available, so it is not repaired forever.

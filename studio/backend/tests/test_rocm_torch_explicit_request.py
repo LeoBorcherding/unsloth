@@ -98,8 +98,7 @@ def _rocminfo(monkeypatch, stack, output: str):
 
 
 def test_the_request_lets_the_amd_probe_run_on_a_mixed_host(stack, monkeypatch):
-    """Fails before the fix: _has_rocm_gpu returned False on any NVIDIA host before consulting a
-    single AMD probe, so nothing downstream could see the AMD card."""
+    """Regression: _has_rocm_gpu returned False on any NVIDIA host before any AMD probe ran."""
     monkeypatch.setenv("UNSLOTH_FORCE_ROCM_TORCH", "1")
     monkeypatch.setattr(stack, "_has_usable_nvidia_gpu", lambda: True)
     _rocminfo(monkeypatch, stack, "  Name:                    gfx1201")
@@ -107,8 +106,7 @@ def test_the_request_lets_the_amd_probe_run_on_a_mixed_host(stack, monkeypatch):
 
 
 def test_the_same_host_without_the_request_still_answers_no(stack, monkeypatch):
-    """The pair to the test above, on an identical host: the ONLY difference is the variable, so a
-    probe that started answering for some other reason fails here."""
+    """Same host, only the variable differs: a probe answering for another reason fails here."""
     monkeypatch.delenv("UNSLOTH_FORCE_ROCM_TORCH", raising = False)
     monkeypatch.setattr(stack, "_has_usable_nvidia_gpu", lambda: True)
     _rocminfo(monkeypatch, stack, "  Name:                    gfx1201")
@@ -179,6 +177,8 @@ def _wheel_route_defs(*, arch_family: bool = True, rocminfo: str = _rocminfo_stu
         _shell_function("_amd_visible_masks_select_no_gpu"),
         _shell_function("_amd_generic_tag_carries_gfx"),
         _shell_function("_amd_mask_survivors"),
+        _shell_function("_nvidia_gpu_visible"),
+        _shell_function("_amd_cvd_is_nvidia_mask"),
         _shell_function("_amd_runtime_gfx_target"),
         _shell_function("_amd_gfx_is_shadowing_integrated"),
         _shell_function("_amd_prefer_discrete_gfx"),
@@ -217,6 +217,10 @@ def _fake_rocminfo(devices: "list[str]") -> str:
 
 def _index_url(env: str, stubs: str) -> str:
     """get_torch_index_url() under a stubbed host, returning the wheel index it picks."""
+    return _index_url_run(env, stubs).stdout
+
+
+def _index_url_run(env: str, stubs: str) -> "subprocess.CompletedProcess[str]":
     script = "\n".join(
         [
             # Pin Linux x86_64: other `uname -m` values return the cpu index outright.
@@ -224,8 +228,7 @@ def _index_url(env: str, stubs: str) -> str:
             _shell_function("_rocm_torch_explicitly_requested"),
             stubs,
             *_wheel_route_defs(arch_family = False),
-            # The generic route floors its leaf through this helper; left undefined, the
-            # substitution is empty and every generic pick reads as a bare ".../whl/".
+            # Floors the generic leaf via this helper; undefined, every pick is bare .../whl/.
             _shell_constant("_ROCM_BNB_GENERIC_FLOOR_TAG"),
             _shell_function("_rocm_bnb_compatible_generic_tag"),
             _shell_function("get_torch_index_url"),
@@ -237,7 +240,7 @@ def _index_url(env: str, stubs: str) -> str:
         capture_output = True,
         text = True,
         env = _clean_env(),
-    ).stdout
+    )
 
 
 # Bash function definitions must be newline separated.
@@ -336,10 +339,11 @@ def test_the_cuda_repair_still_runs_without_the_request(stack, monkeypatch):
     assert probed["ran"] is True
 
 
-def test_windows_is_not_swapped_by_the_request_alone(stack, monkeypatch):
-    """Windows picks the wheel in install.ps1 and _ensure_expected_torch_flavor restores it, so
-    honouring the request only in Python would install ROCm and have it reverted."""
+def test_windows_is_not_swapped_by_a_declared_arch_alone(stack, monkeypatch):
+    """UNSLOTH_FORCE_ROCM_TORCH swaps a Windows NVIDIA host only for an AMD card the probes see:
+    a stale UNSLOTH_ROCM_GFX_ARCH must not replace working CUDA torch."""
     monkeypatch.setenv("UNSLOTH_FORCE_ROCM_TORCH", "1")
+    monkeypatch.setenv("UNSLOTH_ROCM_GFX_ARCH", "gfx1151")
     monkeypatch.setattr(stack, "IS_WINDOWS", True)
     monkeypatch.setattr(stack, "IS_MACOS", False)
     monkeypatch.setattr(stack, "_TORCH_BACKEND", "")
@@ -347,14 +351,16 @@ def test_windows_is_not_swapped_by_the_request_alone(stack, monkeypatch):
     monkeypatch.setattr(stack, "_explicit_rocm_torch_index_url", lambda: None)
     monkeypatch.setattr(stack, "_explicit_unknown_family_torch_index_url", lambda: None)
     monkeypatch.delenv("UNSLOTH_ROCM_TORCH_INSTALLED", raising = False)
-    detected = {"ran": False}
+    monkeypatch.delenv("UNSLOTH_EXPECTED_TORCH_TAG", raising = False)
+    # The override answers the arch; with it hidden, no hardware probe finds an AMD card.
     monkeypatch.setattr(
         stack,
         "_detect_windows_gfx_arch",
-        lambda *a, **k: (detected.__setitem__("ran", True), "gfx1151")[1],
+        lambda *a, **k: os.environ.get("UNSLOTH_ROCM_GFX_ARCH") or None,
     )
+    assert stack._windows_forced_rocm_is_viable() is False
     stack._ensure_rocm_torch()
-    assert detected["ran"] is False
+    assert os.environ["UNSLOTH_ROCM_GFX_ARCH"] == "gfx1151"
 
 
 def _nvidia_wins(env: str, stubs: str) -> bool:
@@ -686,8 +692,7 @@ def test_the_summary_reports_cuda_after_the_cuda_restore():
 
 
 def test_the_summary_still_reports_amd_when_the_request_won():
-    """The control: when the request DID reach ROCm wheels, the summary must report the card those
-    wheels are for, which is what the predicate was introduced to fix."""
+    """With ROCm wheels requested, the summary must report the card those wheels are for."""
     assert (
         _gpu_summary_branch(
             "https://repo.amd.com/rocm/whl/gfx1151",
@@ -768,6 +773,7 @@ def _mixed_host(stack, monkeypatch, **over):
         pin = None,
         pin_url = None,
         masks = {},
+        nvidia_count = 1,
     )
     o.update(over)
     if o["display"] is None:
@@ -803,6 +809,7 @@ def _mixed_host(stack, monkeypatch, **over):
     monkeypatch.setattr(stack, "NO_TORCH", False)
     monkeypatch.setattr(stack, "_TORCH_BACKEND", o["backend"])
     monkeypatch.setattr(stack, "_has_usable_nvidia_gpu", lambda: o["nvidia"])
+    monkeypatch.setattr(stack, "_nvidia_gpu_count", lambda: o["nvidia_count"])
     monkeypatch.setattr(stack, "_has_rocm_gpu", lambda: o["rocm_gpu"])
     monkeypatch.setattr(stack, "_kfd_gfx_targets", lambda *a, **k: list(o["kfd"]))
     monkeypatch.setattr(stack, "_is_wsl", lambda: o["wsl"])
@@ -980,8 +987,7 @@ _UNROUTABLE_AMD = "\n".join(
 
 
 def test_the_reroute_predicate_keeps_cuda_for_an_unroutable_card():
-    """The call site, not the helper: both per-arch reroutes consult this predicate, and on
-    presence alone a gfx1010 cleared the way for AMD wheels that carry no kernels for it."""
+    """Per-arch reroutes consult it: on presence alone a gfx1010 got kernel-less AMD wheels."""
     assert _nvidia_wins("UNSLOTH_FORCE_ROCM_TORCH=1", _UNROUTABLE_AMD)
 
 
@@ -1014,7 +1020,6 @@ def test_the_shell_flag_is_trimmed_like_its_python_twin(value):
 
 @pytest.mark.parametrize("value", ["  ", "", "tru e", None])
 def test_trimming_does_not_widen_what_counts_as_a_request(value):
-    """The control."""
     assert _shell_request_flag(value) is False
 
 
@@ -1200,8 +1205,7 @@ def test_a_declared_arch_does_not_answer_over_the_mask(mask, routes):
 
 
 def test_the_rocr_layer_is_resolved_the_same_way():
-    """rocminfo does honour this one, but the route test must not depend on which probe answered:
-    amd-smi honours neither mask, so the resolution has to be its own."""
+    """rocminfo honours ROCR_VISIBLE_DEVICES; amd-smi neither, so the route resolves the mask."""
     assert _route_shell_masked(["gfx1100", "gfx1010"], ROCR_VISIBLE_DEVICES = "1") is False
 
 
@@ -1221,8 +1225,7 @@ def test_a_mask_that_exposes_no_device_leaves_cuda_alone(mask):
 
 
 def test_an_unset_mask_is_not_a_no_gpu_selection():
-    """Its control, and the reason ${VAR+x} rather than ${VAR:-}: an unset mask hides nothing, and
-    reading it like a set-but-empty one would keep CUDA on every host."""
+    """Unset mask hides nothing: use ${VAR+x}, not ${VAR:-}, or CUDA stays on every host."""
     assert _route_shell_masked(["gfx1100"]) is True
 
 
@@ -1340,8 +1343,7 @@ def test_a_mask_exposing_no_device_is_not_a_viable_route(stack, monkeypatch):
 
 
 def test_an_unmasked_host_is_judged_exactly_as_before(stack, monkeypatch):
-    """And the control for all three: with no mask set the answer is the inventory's, which is what
-    this function did before and what the shell twin still does."""
+    """With no mask set the answer is the inventory's, as the shell twin still does."""
     assert _viable_masked(stack, monkeypatch, devices = ["gfx1100", "gfx1010"]) is True
     assert _viable_masked(stack, monkeypatch, devices = ["gfx1010"]) is False
 
@@ -1422,8 +1424,7 @@ def test_two_cards_of_one_arch_do_not_shift_the_ordinals():
 
 
 def test_the_same_host_selecting_past_the_pair_is_still_routable():
-    """The control for the cardinality rule: ordinal 2 on that host really is the gfx1100, and a
-    resolver that simply refused every repeated arch would fail this."""
+    """Control: ordinal 2 really is gfx1100, so refusing every repeated arch would fail."""
     assert _route_shell_masked(["gfx1010", "gfx1010", "gfx1100"], HIP_VISIBLE_DEVICES = "2") is True
 
 
@@ -1435,8 +1436,7 @@ def test_a_declared_arch_decides_before_the_inventory():
 
 
 def test_a_declared_arch_that_is_routable_still_deposes_cuda():
-    """The control, and the #7301 host: the declaration exists to serve a runtime-less card, so a
-    routable one must still win even when the inventory disagrees with it."""
+    """Declared arch serves runtime-less cards; routable declaration beats inventory (#7301)."""
     assert _route_shell_masked(["gfx1010"], UNSLOTH_ROCM_GFX_ARCH = "gfx1100") is True
 
 
@@ -1474,8 +1474,7 @@ def _corroborated_on_wsl(
 
 
 def test_leftover_wsl_rocm_files_are_not_a_card_beside_an_nvidia_gpu(stack, monkeypatch):
-    """/dev/dxg is the generic WSL GPU bridge an NVIDIA passthrough creates too, and librocdxg is a
-    file an uninstalled ROCm leaves behind, so neither names a vendor."""
+    """/dev/dxg (also made by NVIDIA passthrough) and librocdxg (left by ROCm) name no vendor."""
     assert _corroborated_on_wsl(stack, monkeypatch, nvidia = True) is False
 
 
@@ -1568,9 +1567,8 @@ def test_the_same_arch_on_a_version_with_a_wheel_family_is_viable(stack, monkeyp
 
 
 def test_an_arch_the_generic_wheel_lacks_still_routes_on_an_old_version(stack, monkeypatch):
-    """gfx1103 has no generic kernels at any tag, so _ensure_rocm_torch reroutes it to its per-arch
-    index."""
-    assert _viable_masked(stack, monkeypatch, devices = ["gfx1103"], rocm = (5, 7)) is True
+    """gfx1032 has no generic kernels at any tag, so _ensure_rocm_torch reroutes it per-arch."""
+    assert _viable_masked(stack, monkeypatch, devices = ["gfx1032"], rocm = (5, 7)) is True
 
 
 def test_the_route_test_does_not_read_the_hosts_rocm_version(stack, monkeypatch):
@@ -1589,8 +1587,7 @@ def test_a_declared_arch_does_not_answer_over_an_unresolvable_mask_in_python(sta
 
 
 def test_a_declared_arch_over_a_mask_that_resolves_is_still_viable_in_python(stack, monkeypatch):
-    """The control, and the reason the resolution is gated on a mask being set at all: the ordinary
-    declared-arch host has none, and must still route without paying for a probe."""
+    """Gated on a mask being set: a declared-arch host with no mask routes without a probe."""
     assert (
         _viable_masked(
             stack,
@@ -1630,14 +1627,13 @@ def test_the_bad_arch_gate_answers_for_the_selected_card_under_the_request(stack
 
 
 def test_the_same_request_selecting_the_deck_still_takes_the_cpu_index(stack):
-    """Control: the request cannot buy ROCm wheels for an arch that computes wrong answers."""
+    """Control: no ROCm wheels for an arch that computes wrong answers; NVIDIA keeps CUDA (#12248)."""
     out = _index_url("UNSLOTH_FORCE_ROCM_TORCH=1 HIP_VISIBLE_DEVICES=0", _VAN_GOGH_PLUS_DGPU)
-    assert out.strip().endswith("/cpu"), out
+    assert "/whl/cu" in out.strip(), out
 
 
 def test_the_presence_rule_is_unchanged_for_a_host_that_did_not_ask(stack):
-    """And the control for every other host: with no request nothing has resolved a target, so the
-    gate answers on presence exactly as before (#7776, studio/ROCM_RDNA2_APU.md)."""
+    """Without a request, the gate answers on presence (#7776, studio/ROCM_RDNA2_APU.md)."""
     out = _index_url(
         "HIP_VISIBLE_DEVICES=1",
         _VAN_GOGH_PLUS_DGPU.replace(
@@ -1664,7 +1660,6 @@ def test_a_repeated_rocr_ordinal_does_not_invent_a_device(stack, monkeypatch):
 
 
 def test_two_distinct_rocr_ordinals_still_expose_both_devices(stack, monkeypatch):
-    """The control."""
     assert (
         _viable_masked(
             stack,
@@ -1804,8 +1799,7 @@ def test_the_installer_already_declines_that_mask():
 
 
 def test_the_installer_still_routes_that_host_unmasked():
-    """The control: the same one-arch host with no mask is exactly what the request exists to
-    serve, so the decline above must belong to the mask and not to the host shape."""
+    """Control: the same one-arch host, unmasked, must route, so the decline is the mask's."""
     assert _route_shell_masked(["gfx1100"], devices = []) is True
 
 
@@ -1958,8 +1952,7 @@ def test_the_versionless_reroute_keeps_the_family_the_request_selected():
 
 
 def test_the_same_request_selecting_the_deck_still_loses_the_family():
-    """The control that keeps the narrowing honest: the request cannot buy ROCm wheels for the arch
-    measured to compute wrong answers (studio/ROCM_RDNA2_APU.md)."""
+    """A request cannot buy ROCm wheels for an arch measured wrong (studio/ROCM_RDNA2_APU.md)."""
     assert (
         _reroute_family(_DECK_PLUS_RDNA2, UNSLOTH_FORCE_ROCM_TORCH = "1", HIP_VISIBLE_DEVICES = "0")
         == ""
@@ -2088,8 +2081,7 @@ def test_a_declared_arch_cannot_exempt_a_physical_gfx1033():
 
 
 def test_a_probed_target_still_exempts_a_routable_sibling():
-    """The control, and the case the target was published for: the probe itself resolved a gfx1100,
-    so the gfx1033 in the inventory is a card the runtime did not select."""
+    """Probe resolved gfx1100, so the gfx1033 in the inventory is unselected by the runtime."""
     assert _bad_arch_verdict(declared = "", probed = "gfx1100") == "kept"
 
 
@@ -2171,8 +2163,7 @@ def test_a_disqualified_family_is_not_put_back_by_the_target():
 
 
 def _unreadable_version_host(stack, monkeypatch, gfx: str) -> None:
-    """A mixed NVIDIA + AMD host whose ROCm version cannot be read, carrying healthy CUDA torch:
-    the build the stand-down leaves in place when nothing replaces it."""
+    """NVIDIA+AMD host, unreadable ROCm version: healthy CUDA torch stays unless replaced."""
     _mixed_host(stack, monkeypatch, archs = [gfx], kfd = [gfx], rocm = None)
 
 
@@ -2183,7 +2174,7 @@ def test_an_unreadable_version_is_judged_as_the_installer_judges_it(stack, monke
     assert stack._forced_rocm_route_is_viable() is False
 
 
-@pytest.mark.parametrize("gfx", ["gfx1151", "gfx1103", "gfx1200", "gfx1201"])
+@pytest.mark.parametrize("gfx", ["gfx1151", "gfx1032", "gfx1200", "gfx1201"])
 def test_an_unreadable_version_still_serves_the_arches_that_do_install(stack, monkeypatch, gfx):
     """The narrowing control."""
     _unreadable_version_host(stack, monkeypatch, gfx)
@@ -2447,8 +2438,7 @@ def test_a_plain_ordinal_still_selects_its_device(stack):
 
 
 def test_the_index_selector_does_not_inherit_a_previous_target(stack):
-    """_AMD_REQUEST_TARGET_GFX is cleared by the helper that sets it, and that helper runs only
-    when NVIDIA is detected AND the request is set."""
+    """Its setter clears _AMD_REQUEST_TARGET_GFX, and runs only on NVIDIA with a request."""
     selector = _shell_function("get_torch_index_url")
     assert '_AMD_REQUEST_TARGET_GFX=""' in selector.splitlines()[1] or any(
         line.strip() == '_AMD_REQUEST_TARGET_GFX=""' for line in selector.splitlines()[:12]
@@ -2493,3 +2483,150 @@ def test_the_shell_probe_hides_the_amd_card_until_it_is_asked(request_set, sees_
         ]
     )
     assert _bash(script, env = _clean_env()) == ("yes" if sees_amd else "no")
+
+
+def _igpu_host(archs: "list[str]", *, nvidia: bool = True) -> str:
+    listed = " ".join(archs)
+    return "\n".join(
+        [
+            f"_has_usable_nvidia_gpu() {{ return {0 if nvidia else 1}; }}",
+            f"_nvidia_gpu_count() {{ echo {1 if nvidia else ''}; }}",
+            "_has_amd_rocm_gpu() { return 0; }",
+            f"_probe_amd_gfx_arch() {{ printf '%s\\n' {listed}; }}",
+            '_amd_arch_index_family_for_gfx() { case "$1" in'
+            " gfx1201) echo gfx120X-all ;; gfx1036) echo gfx103X-all ;; *) return 1 ;; esac; }",
+            f"_kfd_gfx_targets() {{ printf '%s\\n' {listed}; }}",
+            "_infer_linux_amd_gfx_arch() { :; }",
+            "_amd_gpu_present_via_pci() { return 0; }",
+            "_detect_rocm_version_tag() { echo rocm7.0; }",
+            "_amd_sole_index_arch() { :; }",
+            "_amd_agreed_index_family() { :; }",
+            "_rocm_sdk_install_hint() { echo ''; }",
+            "nvidia-smi() { echo 'CUDA Version: 13.0'; }",
+        ]
+    )
+
+
+def test_a_forced_swap_onto_a_lone_igpu_keeps_cuda_and_says_why(stack):
+    out = _index_url_run("UNSLOTH_FORCE_ROCM_TORCH=1", _igpu_host(["gfx1036"]))
+    assert "/whl/cu" in out.stdout, out.stdout
+    assert "integrated GPU gfx1036" in out.stderr, out.stderr
+
+
+def test_a_forced_swap_beside_an_igpu_still_takes_the_discrete_card(stack):
+    out = _index_url("UNSLOTH_FORCE_ROCM_TORCH=1", _igpu_host(["gfx1036", "gfx1201"]))
+    assert "rocm" in out or "gfx" in out, out
+
+
+def _forced_target(env: str, stubs: str) -> str:
+    """The AMD arch the forced swap would install for, or "" when it is refused."""
+    script = "\n".join(
+        [
+            _shell_function("_rocm_torch_explicitly_requested"),
+            stubs,
+            *_wheel_route_defs(arch_family = False),
+            f'{env} _amd_request_has_a_wheel_route; printf "%s" "$_AMD_REQUEST_TARGET_GFX"',
+        ]
+    )
+    return _bash(script)
+
+
+def test_a_cuda_mask_for_the_nvidia_card_does_not_pick_the_igpu(stack):
+    stubs = _igpu_host(["gfx1036", "gfx1201"])
+    env = "export UNSLOTH_FORCE_ROCM_TORCH=1 CUDA_VISIBLE_DEVICES=0;"
+    assert _forced_target(env, stubs) == "gfx1201"
+    script = "\n".join(
+        [
+            _shell_function("_rocm_torch_explicitly_requested"),
+            stubs,
+            *_wheel_route_defs(arch_family = False),
+            f"{env} _amd_prefer_discrete_gfx 'gfx1036\ngfx1201' gfx1036 torch",
+        ]
+    )
+    assert _bash(script) == "gfx1201"
+
+
+def test_a_cuda_mask_past_the_nvidia_cards_stays_an_amd_pick(stack):
+    """One NVIDIA card: CUDA_VISIBLE_DEVICES=1 exposes no NVIDIA GPU, so it is HIP's mask."""
+    stubs = _igpu_host(["gfx1100", "gfx1201"])
+    env = "export UNSLOTH_FORCE_ROCM_TORCH=1 CUDA_VISIBLE_DEVICES=1;"
+    assert _forced_target(env, stubs) == "gfx1201"
+    assert _forced_target(env.replace("=1;", "=0;"), stubs) == "gfx1100"
+
+
+def test_a_cuda_mask_hiding_the_nvidia_card_lets_the_igpu_through(stack):
+    """CUDA_VISIBLE_DEVICES=1 hides the one NVIDIA card, so CUDA torch has nothing to stay for."""
+    stubs = _igpu_host(["gfx1201", "gfx1036"])
+    assert (
+        _forced_target("export UNSLOTH_FORCE_ROCM_TORCH=1 CUDA_VISIBLE_DEVICES=1;", stubs)
+        == "gfx1036"
+    )
+
+
+def test_an_apu_only_host_is_unchanged(stack):
+    for env in ("", "UNSLOTH_FORCE_ROCM_TORCH=1", "CUDA_VISIBLE_DEVICES=0"):
+        out = _index_url_run(env, _igpu_host(["gfx1036"], nvidia = False))
+        assert out.stdout.strip().endswith("/rocm7.0"), (env, out.stdout)
+        assert "integrated GPU" not in out.stderr, out.stderr
+
+
+def test_a_cuda_mask_still_picks_the_amd_card_without_nvidia(stack):
+    stubs = _igpu_host(["gfx1201", "gfx1036"], nvidia = False)
+    assert _index_url("UNSLOTH_FORCE_ROCM_TORCH=1 CUDA_VISIBLE_DEVICES=1", stubs) == _index_url(
+        "UNSLOTH_FORCE_ROCM_TORCH=1 HIP_VISIBLE_DEVICES=1", stubs
+    )
+
+
+def test_the_python_route_refuses_a_lone_igpu_beside_nvidia(stack, monkeypatch, capsys):
+    monkeypatch.setattr(stack, "_FORCE_IGPU_NOTED", False)
+    _mixed_host(stack, monkeypatch, archs = ["gfx1036"])
+    assert stack._forced_rocm_route_is_viable() is False
+    assert "integrated GPU gfx1036" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    "over",
+    [
+        {"archs": ["gfx1036", "gfx1201"]},
+        {"archs": ["gfx1036"], "nvidia": False},
+        {"archs": ["gfx1036"], "declared": "gfx1036"},
+    ],
+    ids = ["igpu-beside-dgpu", "apu-only", "declared-arch"],
+)
+def test_the_python_route_keeps_every_other_igpu_host(stack, monkeypatch, over):
+    _mixed_host(stack, monkeypatch, **over)
+    assert stack._forced_rocm_route_is_viable() is True
+
+
+def test_the_python_target_reads_a_cuda_mask_as_nvidias(stack, monkeypatch):
+    _mixed_host(
+        stack, monkeypatch, archs = ["gfx1036", "gfx1201"], masks = {"CUDA_VISIBLE_DEVICES": "0"}
+    )
+    assert stack._runtime_gfx_target(None)[0] == "gfx1201"
+    assert os.environ["CUDA_VISIBLE_DEVICES"] == "0"
+
+
+def test_the_python_target_keeps_a_cuda_mask_past_the_nvidia_cards(stack, monkeypatch):
+    _mixed_host(
+        stack, monkeypatch, archs = ["gfx1032", "gfx1201"], masks = {"CUDA_VISIBLE_DEVICES": "1"}
+    )
+    assert stack._runtime_gfx_target(None)[0] == "gfx1201"
+
+
+def test_the_python_route_lets_the_igpu_through_when_the_mask_hides_nvidia(stack, monkeypatch):
+    _mixed_host(
+        stack, monkeypatch, archs = ["gfx1201", "gfx1036"], masks = {"CUDA_VISIBLE_DEVICES": "1"}
+    )
+    assert stack._runtime_gfx_target(None)[0] == "gfx1036"
+    assert stack._forced_rocm_route_is_viable() is True
+
+
+def test_the_python_target_keeps_a_cuda_mask_without_nvidia(stack, monkeypatch):
+    _mixed_host(
+        stack,
+        monkeypatch,
+        nvidia = False,
+        archs = ["gfx1201", "gfx1036"],
+        masks = {"CUDA_VISIBLE_DEVICES": "1"},
+    )
+    assert stack._runtime_gfx_target(None)[0] == "gfx1036"
