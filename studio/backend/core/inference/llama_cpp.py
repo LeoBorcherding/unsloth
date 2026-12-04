@@ -9786,6 +9786,8 @@ class LlamaCppBackend:
         # (load key, count) of mid-session GPU OOM deaths, and the child that logged one.
         self._gpu_oom_strikes = None
         self._gpu_oom_process = None
+        # Load whose --fit off launch crashed at startup and whose --fit on retry held.
+        self._fit_on_retry_key = None
         self._stdout_lines: list[str] = []
         self._stdout_thread: Optional[threading.Thread] = None
         # Wakes the health probe on subprocess readiness/exit, not left to the 500 ms fallback poll.
@@ -23271,6 +23273,7 @@ class LlamaCppBackend:
         self._gpu_offload_active = not holds_no_gpu
         # A runner crash must neither replay the replaced chat load nor meet its Metal OOM latch.
         self._last_load_intent = None
+        self._fit_on_retry_key = None
         self._mtp_runtime_fallback_active = False
         self._metal_oom_strikes = None
         self._metal_oom_terminal_key = None
@@ -35591,6 +35594,8 @@ class LlamaCppBackend:
                     or bool(getattr(intent, "max_seq_length_auto_derived", False))
                 )
 
+                _fit_on_retry_held = False
+
                 def _restore_fit_retry_mask() -> None:
                     """Restores the pre-widen mask; later rungs respawn from the planned argv."""
                     nonlocal _child_gpu_physical_ids, _fit_retry_restore
@@ -35666,6 +35671,63 @@ class LlamaCppBackend:
                             gpus or _detected_gpus,
                         )
 
+                def _fit_on_retry_cmd(run_cmd) -> list:
+                    """The --fit on retry of a --fit off launch that crashed at startup."""
+                    nonlocal _mem_host_resident
+                    # The fit's --load-mode none rested on a proof that just failed; drop only Unsloth's own tokens.
+                    _run = list(run_cmd)
+                    if "--fit" in _run:
+                        _run[_run.index("--fit") + 1] = "on"
+                    if self._mixed_split_flags:
+                        # common/fit.cpp aborts a multi-device fit on a set split.
+                        _run = _without_subsequence(_run, self._mixed_split_flags)
+                        self._auto_tensor_split_emitted = None
+                    # The --fit off launch emitted no margin; the next spawn adds the
+                    # reserve.
+                    # Same reasoning as the page-lock below, one step
+                    # earlier: the fit picked "none" because it had proved
+                    # the load fits, and that proof is what just failed, so
+                    # give the retry llama.cpp's auto back. Only Unsloth's
+                    # own tokens; a user's --load-mode is untouched.
+                    _run = _without_subsequence(_run, self._retry_dropped_cache_ram_flags())
+                    if self._fit_load_mode_flags:
+                        _run = _without_subsequence(_run, self._fit_load_mode_flags)
+                        # The record is NOT cleared: it describes `cmd`, which
+                        # this retry never touched and the arch-crash and CPU
+                        # fallbacks respawn from, so clearing here would leave
+                        # them carrying a --load-mode none they can no longer
+                        # name. Stripping an already-stripped argv is a no-op.
+                        logger.info(
+                            "Load mode: dropping the fit's --load-mode none "
+                            "for the --fit on retry; the fit it was derived "
+                            "from did not hold."
+                        )
+                    # The full-offload guess that skipped the page-lock just failed; appending it wins as last arg.
+                    _run = self._drop_managed_dio(
+                        _run,
+                        "the --fit on retry gives up the confirmed full offload",
+                        clear_record = False,
+                    )
+                    # With --fit off, -ngl defaults to every layer, so the host-resident verdict may no longer hold.
+                    if _mem_should_mlock and not _mem_host_resident:
+                        _retry_lock = keep_resident_lock_flags(load_mode_support(server_caps))
+                        _run.extend(_retry_lock)
+                        _mem_host_resident = True
+                        # An unknown build gets no lock, so none is owed either.
+                        self._memory_mlock_applicable = bool(_retry_lock)
+                        if _retry_lock:
+                            self._memory_policy_active = True
+                            logger.info(
+                                "Model Memory: re-applying the page-lock for "
+                                "the --fit on retry; the full-offload "
+                                "prediction did not hold."
+                            )
+                    _widen_fit_retry_mask(_run)
+                    self._record_memory_state(_run, env)
+                    # The fit that vouched for the ceiling is what just failed.
+                    self._vram_fit_context_length = None
+                    return _run
+
                 def _spawn_and_wait(run_cmd, *, label = ""):
                     """Up to four launches (first, ROCm env correction, no-MoE-cache retry, --fit
                     recovery); separate flags keep a library mix from spending the fit slot, so a
@@ -35677,7 +35739,7 @@ class LlamaCppBackend:
                     nonlocal _last_spawn_cmd, _mem_host_resident, _did_rocm_retry
                     nonlocal _rocm_signal_undo, _rocm_retry_undone
                     nonlocal _sched_abort_seen, _sidecar_fit_reserve_mib, effective_ctx
-                    nonlocal _fit_retry_pool
+                    nonlocal _fit_retry_pool, _fit_on_retry_held
                     # Single revocation point for the tensor-spill plan; label is empty only on the first spawn.
                     if label:
                         run_cmd = self._drop_tensor_spill(run_cmd, label.lstrip("-") or "retry")
@@ -35694,6 +35756,16 @@ class LlamaCppBackend:
                     _did_moe_cache_retry = False
                     _did_ubatch_retry = False
                     _ctx_halvings = 0
+                    _fit_on_retry_held = False
+                    if not label and fully_gpu_offloaded and self._replays_fit_on_retry(intent):
+                        # This load's --fit off launch already crashed at startup; replay what held.
+                        logger.info(
+                            "Respawn: starting at the --fit on launch that recovered this load; "
+                            "its --fit off launch crashed at startup."
+                        )
+                        run_cmd = _fit_on_retry_cmd(run_cmd)
+                        _did_fit_retry = True
+                        _fit_on_retry_held = True
                     for _spawn_attempt in range(5 + _CTX_HALVE_MAX):
                         if _spawn_attempt:
                             run_cmd = self._drop_managed_lazy_mode(run_cmd, "startup")
@@ -36288,62 +36360,9 @@ class LlamaCppBackend:
                                 _crashed_proc.returncode,
                                 self._llama_log_path,
                             )
-                            # The fit's --load-mode none rested on a proof that just failed; drop only Unsloth's own tokens.
-                            _run = list(run_cmd)
-                            if "--fit" in _run:
-                                _run[_run.index("--fit") + 1] = "on"
-                            if self._mixed_split_flags:
-                                # common/fit.cpp aborts a multi-device fit on a set split.
-                                _run = _without_subsequence(_run, self._mixed_split_flags)
-                                self._auto_tensor_split_emitted = None
-                            # The --fit off launch emitted no margin; the next spawn adds the
-                            # reserve.
-                            # Same reasoning as the page-lock below, one step
-                            # earlier: the fit picked "none" because it had proved
-                            # the load fits, and that proof is what just failed, so
-                            # give the retry llama.cpp's auto back. Only Unsloth's
-                            # own tokens; a user's --load-mode is untouched.
-                            _run = _without_subsequence(_run, self._retry_dropped_cache_ram_flags())
-                            if self._fit_load_mode_flags:
-                                _run = _without_subsequence(_run, self._fit_load_mode_flags)
-                                # The record is NOT cleared: it describes `cmd`, which
-                                # this retry never touched and the arch-crash and CPU
-                                # fallbacks respawn from, so clearing here would leave
-                                # them carrying a --load-mode none they can no longer
-                                # name. Stripping an already-stripped argv is a no-op.
-                                logger.info(
-                                    "Load mode: dropping the fit's --load-mode none "
-                                    "for the --fit on retry; the fit it was derived "
-                                    "from did not hold."
-                                )
-                            # The full-offload guess that skipped the page-lock just failed; appending it wins as last arg.
-                            _run = self._drop_managed_dio(
-                                _run,
-                                "the --fit on retry gives up the confirmed full offload",
-                                clear_record = False,
-                            )
-                            # With --fit off, -ngl defaults to every layer, so the host-resident verdict may no longer hold.
-                            if _mem_should_mlock and not _mem_host_resident:
-                                _retry_lock = keep_resident_lock_flags(
-                                    load_mode_support(server_caps)
-                                )
-                                _run.extend(_retry_lock)
-                                _mem_host_resident = True
-                                # An unknown build gets no lock, so none is owed either.
-                                self._memory_mlock_applicable = bool(_retry_lock)
-                                if _retry_lock:
-                                    self._memory_policy_active = True
-                                    logger.info(
-                                        "Model Memory: re-applying the page-lock for "
-                                        "the --fit on retry; the full-offload "
-                                        "prediction did not hold."
-                                    )
-                            _widen_fit_retry_mask(_run)
-                            run_cmd = _run
-                            self._record_memory_state(_run, env)
+                            run_cmd = _fit_on_retry_cmd(run_cmd)
                             _did_fit_retry = True
-                            # The fit that vouched for the ceiling is what just failed.
-                            self._vram_fit_context_length = None
+                            _fit_on_retry_held = True
                             continue
                         if (
                             not _did_fit_retry
@@ -38198,6 +38217,9 @@ class LlamaCppBackend:
                 # Commit the known-good snapshot and MTP liveness; the verified-cache hint is
                 # dropped since a respawn replays the snapshot later and must re-resolve the file.
                 self._last_load_intent = replace(intent, verified_gguf = None)
+                self._fit_on_retry_key = (
+                    self._fit_on_retry_intent_key(intent) if _fit_on_retry_held else None
+                )
                 if not getattr(_AUTO_RECOVERY_LOAD, "active", False):
                     self._metal_oom_strikes = None
                     self._metal_oom_terminal_key = None
@@ -39143,6 +39165,7 @@ class LlamaCppBackend:
             self._launch_binary_revision = ()
             self._cpu_fallback_reason = None
             self._last_load_intent = None
+            self._fit_on_retry_key = None
             self._mtp_runtime_fallback_active = False
             self._metal_oom_strikes = None
             self._metal_oom_terminal_key = None
@@ -42205,6 +42228,23 @@ class LlamaCppBackend:
             return replace(intent, speculative_type = None, verified_gguf = None)
         except TypeError:
             return intent
+
+    @staticmethod
+    def _fit_on_retry_intent_key(intent):
+        try:
+            return replace(intent, verified_gguf = None, gpu_ids = None, force_reload = False)
+        except TypeError:
+            return intent
+
+    def _replays_fit_on_retry(self, intent) -> bool:
+        """Whether an automatic recovery of ``intent`` skips the --fit off launch that crashed it."""
+        key = getattr(self, "_fit_on_retry_key", None)
+        return (
+            key is not None
+            and intent is not None
+            and getattr(_AUTO_RECOVERY_LOAD, "active", False)
+            and self._fit_on_retry_intent_key(intent) == key
+        )
 
     def _died_of_gpu_oom(self, proc) -> bool:
         """Whether the dead served child logged a GPU out-of-memory error before exiting."""

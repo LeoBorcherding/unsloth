@@ -667,8 +667,10 @@ def test_the_fit_on_retry_drops_the_fits_load_mode():
     import inspect
 
     src = inspect.getsource(B.load_model)
-    retry = src[src.index("retrying once with --fit on so it can offload") :]
-    retry = retry[: retry.index("_did_fit_retry = True")]
+    arm = src[src.index("retrying once with --fit on so it can offload") :]
+    assert "run_cmd = _fit_on_retry_cmd(run_cmd)" in arm[: arm.index("_did_fit_retry = True")]
+    retry = src[src.index("def _fit_on_retry_cmd(") :]
+    retry = retry[: retry.index("def _spawn_and_wait(")]
     assert "_fit_load_mode_flags" in retry
     assert "_without_subsequence" in retry
     # The record stays: the arch-crash respawn below still strips the tokens `cmd` carries.

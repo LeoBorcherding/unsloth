@@ -845,8 +845,8 @@ def test_the_fit_on_startup_retry_carries_the_reserve():
 
 def test_the_startup_retry_reads_the_child_not_a_literal_flag():
     src, spawn = _spawn_source()
-    retry = src[src.index("retrying once with --fit on so it can offload") :]
-    retry = retry[: retry.index("_did_fit_retry = True")]
+    retry = src[src.index("def _fit_on_retry_cmd(") :]
+    retry = retry[: retry.index("def _spawn_and_wait(")]
     assert "_sidecar_reserve_margin_flags(" in spawn
     assert '"--model-draft" in _run' not in retry
     assert "fit_target_margin_in(extra_args, None)" not in retry
