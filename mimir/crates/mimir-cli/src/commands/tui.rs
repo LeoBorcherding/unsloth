@@ -333,12 +333,22 @@ impl CommandPalette {
         }
     }
 
+    /// Keeps the highlighted command, not its row: rows shift when availability
+    /// changes, and Enter must activate what was shown. A command withdrawn while
+    /// busy falls back to the top row.
     pub fn set_busy(&mut self, busy: bool) -> bool {
         if self.busy == busy {
             return false;
         }
+        let selected = self.selected_command().map(|command| command.generation);
         self.busy = busy;
-        self.clamp_selection();
+        self.selected = selected
+            .and_then(|generation| {
+                self.filtered_commands()
+                    .iter()
+                    .position(|command| command.generation == generation)
+            })
+            .unwrap_or(0);
         true
     }
 
@@ -554,9 +564,26 @@ mod tests {
             .unwrap();
         let snapshot = registry.snapshot();
         let mut palette = CommandPalette::dialog(snapshot.clone());
-        palette.selected = 10;
+        let select = |palette: &mut CommandPalette, name: &str| {
+            palette.selected = palette
+                .filtered_commands()
+                .iter()
+                .position(|command| command.name == name)
+                .unwrap();
+        };
+        let selected = |palette: &CommandPalette| palette.selected_command().unwrap().name;
+        // A command withdrawn while busy falls back to the top row.
+        select(&mut palette, "model");
         assert!(palette.set_busy(true));
-        assert_eq!(palette.selected, 4);
+        assert_eq!(selected(&palette), "agents");
+        assert!(palette.set_busy(false));
+        // Rows shift between busy and idle lists; the highlighted command does not.
+        select(&mut palette, "warnings");
+        assert!(palette.set_busy(true));
+        assert_eq!(selected(&palette), "warnings");
+        assert!(palette.set_busy(false));
+        assert_eq!(selected(&palette), "warnings");
+        assert!(palette.set_busy(true));
         assert_eq!(
             palette
                 .filtered_commands()

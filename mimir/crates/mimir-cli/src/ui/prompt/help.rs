@@ -84,7 +84,7 @@ pub(in crate::ui) fn render_composer_help(app: &App, area: Rect, buf: &mut Buffe
         )
     } else {
         help_line(
-            app.state.view.is_streaming || app.stream_escape_is_available(),
+            app.composer_steers_active_request(),
             app.is_compressing_context(),
             help_width,
         )
@@ -159,10 +159,10 @@ fn quit_hint_line() -> Line<'static> {
     ])
 }
 
-fn help_line(active: bool, compressing: bool, width: u16) -> Line<'static> {
+fn help_line(steers: bool, compressing: bool, width: u16) -> Line<'static> {
     let items: &[HelpItem] = if compressing {
         &[INTERRUPT]
-    } else if active {
+    } else if steers {
         &[INTERRUPT, STEER, QUEUE, DETAILS]
     } else {
         &[SEND, MODE, DETAILS]

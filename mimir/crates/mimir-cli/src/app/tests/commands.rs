@@ -466,3 +466,36 @@ async fn late_command_result_cannot_update_replacement_controller() {
     assert_eq!(app.state.transcript.turns.len(), before);
     assert!(app.pending_human_commands.is_empty());
 }
+
+#[tokio::test]
+async fn busy_palette_selection_follows_the_command_when_the_request_finishes() {
+    let mut app = App::new_with_events(EventHandler::new_for_test());
+    app.open_commands();
+    app.state.view.is_streaming = true;
+    app.refresh_command_availability();
+    let selected = |app: &App| {
+        let Overlay::Commands(menu) = &app.state.view.overlay else {
+            panic!("expected commands");
+        };
+        menu.selected_command().map(|command| command.name)
+    };
+    while selected(&app).as_deref() != Some("warnings") {
+        app.handle_key_events(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE))
+            .await
+            .unwrap();
+    }
+
+    // The request finishes before the idle menu is drawn; Enter still means /warnings.
+    app.state.view.is_streaming = false;
+    let session_id = app.session_id().to_owned();
+    app.handle_key_events(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE))
+        .await
+        .unwrap();
+    assert!(
+        matches!(app.state.view.overlay, Overlay::Warnings(_)),
+        "{:?}",
+        std::mem::discriminant(&app.state.view.overlay)
+    );
+    assert!(!app.transition_pending());
+    assert_eq!(app.session_id(), session_id);
+}

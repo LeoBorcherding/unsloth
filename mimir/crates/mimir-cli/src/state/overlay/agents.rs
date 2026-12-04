@@ -101,6 +101,8 @@ pub struct AgentsOverlay {
     /// Runs stay inspectable, steerable and stoppable while the session works;
     /// catalog reloads and settings changes wait for an idle session.
     busy: bool,
+    /// Why the last steer or stop was refused; cleared by the next key.
+    notice: Option<String>,
 }
 
 impl AgentsOverlay {
@@ -119,6 +121,7 @@ impl AgentsOverlay {
             settings,
             run_mode: AgentsRunMode::List,
             busy: false,
+            notice: None,
         }
     }
 
@@ -159,9 +162,12 @@ impl AgentsOverlay {
         }
         self.definitions = definitions;
         self.catalog_warnings = catalog_warnings;
-        if self
-            .run_mode_id()
-            .is_some_and(|run_id| !self.is_active_run(run_id))
+        // Actions belong to one attempt and close when it ends. A steering draft
+        // stays visible instead: the runtime refuses it for an ended attempt.
+        if let AgentsRunMode::Actions {
+            run_id, attempt, ..
+        } = &self.run_mode
+            && !self.is_active_attempt(run_id, *attempt)
         {
             self.run_mode = AgentsRunMode::List;
         }
@@ -224,10 +230,14 @@ impl AgentsOverlay {
             AgentsRunMode::Steering {
                 run_id, attempt, ..
             } => {
-                self.run_mode = AgentsRunMode::Actions {
-                    run_id: run_id.clone(),
-                    attempt: *attempt,
-                    selected: RunActionChoice::Steer,
+                self.run_mode = if self.is_active_attempt(run_id, *attempt) {
+                    AgentsRunMode::Actions {
+                        run_id: run_id.clone(),
+                        attempt: *attempt,
+                        selected: RunActionChoice::Steer,
+                    }
+                } else {
+                    AgentsRunMode::List
                 };
                 true
             }
@@ -273,15 +283,46 @@ impl AgentsOverlay {
                 if text.is_empty() {
                     return AgentsAction::None;
                 }
-                let action = AgentsAction::Steer {
+                // The draft stays until `finish_run_action` reports delivery.
+                AgentsAction::Steer {
                     run_id: run_id.clone(),
                     attempt: *attempt,
                     message: text.to_string(),
-                };
-                self.run_mode = AgentsRunMode::List;
-                action
+                }
             }
             AgentsRunMode::List => self.activate_list(),
+        }
+    }
+
+    /// Applies the runtime's answer to a steer or stop: delivered guidance
+    /// consumes the draft; a refusal keeps it and explains why.
+    pub(crate) fn finish_run_action(&mut self, outcome: Result<(), String>) {
+        match outcome {
+            Ok(()) => {
+                if self.is_steering() {
+                    self.run_mode = AgentsRunMode::List;
+                }
+            }
+            Err(notice) => self.notice = Some(notice),
+        }
+    }
+
+    pub(crate) fn clear_notice(&mut self) {
+        self.notice = None;
+    }
+
+    /// The refusal of the last run action, or why an open draft cannot be delivered.
+    pub(crate) fn run_notice(&self) -> Option<String> {
+        if let Some(notice) = &self.notice {
+            return Some(notice.clone());
+        }
+        match &self.run_mode {
+            AgentsRunMode::Steering {
+                run_id, attempt, ..
+            } if !self.is_active_attempt(run_id, *attempt) => Some(format!(
+                "Attempt {attempt} of {run_id} has ended; this guidance cannot be delivered"
+            )),
+            _ => None,
         }
     }
 
@@ -384,19 +425,10 @@ impl AgentsOverlay {
         }
     }
 
-    fn run_mode_id(&self) -> Option<&str> {
-        match &self.run_mode {
-            AgentsRunMode::Actions { run_id, .. } | AgentsRunMode::Steering { run_id, .. } => {
-                Some(run_id)
-            }
-            AgentsRunMode::List => None,
-        }
-    }
-
-    fn is_active_run(&self, run_id: &str) -> bool {
+    fn is_active_attempt(&self, run_id: &str, attempt: u32) -> bool {
         self.runs
             .iter()
-            .any(|run| run.id == run_id && !run.status.is_terminal())
+            .any(|run| run.id == run_id && run.attempt == attempt && !run.status.is_terminal())
     }
 
     fn row_count(&self) -> usize {

@@ -9,6 +9,7 @@ use mimir_tools::web_search::WebSearchProvider;
 use crate::llm::connection::Connection;
 use crate::runtime::config::SessionConfigChange;
 use crate::session::{SessionListItem, SessionListResult, ThinkingEffort};
+use crate::subagents::runs::{AttemptDelivery, AttemptRefusal};
 use crate::ui::theme;
 
 use crate::state::{
@@ -274,12 +275,30 @@ impl App {
     }
 
     pub(super) fn stop_subagent(&mut self, run_id: &str, attempt: u32) {
-        let _ = self.subagents.stop(run_id, attempt);
-        self.refresh_agents_overlay();
+        let outcome = attempt_control_outcome(
+            "Not stopped",
+            run_id,
+            attempt,
+            self.subagents.stop(run_id, attempt),
+        );
+        self.finish_agents_run_action(outcome);
     }
 
     pub(super) fn steer_subagent(&mut self, run_id: &str, attempt: u32, message: String) {
-        let _ = self.subagents.steer(run_id, attempt, message);
+        let outcome = attempt_control_outcome(
+            "Guidance not sent",
+            run_id,
+            attempt,
+            self.subagents.steer(run_id, attempt, message),
+        );
+        self.finish_agents_run_action(outcome);
+    }
+
+    fn finish_agents_run_action(&mut self, outcome: Result<(), String>) {
+        if let Overlay::Agents(agents) = &mut self.state.view.overlay {
+            agents.finish_run_action(outcome);
+            self.state.request_redraw();
+        }
         self.refresh_agents_overlay();
     }
 
@@ -848,4 +867,29 @@ async fn cleanup_tree_fork_result(
         let _ = std::fs::remove_file(path);
     }
     let _ = memory.delete_session(&result.target_session_id).await;
+}
+
+/// Explains an attempt-bound control the runtime did not apply.
+fn attempt_control_outcome(
+    refused: &str,
+    run_id: &str,
+    attempt: u32,
+    result: Result<AttemptDelivery, String>,
+) -> Result<(), String> {
+    let delivery = result.map_err(|error| format!("{refused}: {error}"))?;
+    let current = &delivery.snapshot;
+    match delivery.refused {
+        None => Ok(()),
+        Some(AttemptRefusal::AttemptChanged) => Err(format!(
+            "{refused}: {run_id} is now on attempt {}",
+            current.attempt
+        )),
+        Some(AttemptRefusal::Terminal) => Err(format!(
+            "{refused}: attempt {attempt} of {run_id} is already {}",
+            current.status.as_str()
+        )),
+        Some(AttemptRefusal::Finalizing) => Err(format!(
+            "{refused}: attempt {attempt} of {run_id} is finishing"
+        )),
+    }
 }

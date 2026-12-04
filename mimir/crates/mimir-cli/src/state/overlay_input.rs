@@ -307,6 +307,7 @@ fn command_effect(
 }
 
 fn handle_agents_key(agents: &mut AgentsOverlay, action: OverlayInputAction) -> OverlayEffect {
+    agents.clear_notice();
     match action {
         OverlayInputAction::Back => {
             if agents.back() {

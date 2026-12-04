@@ -15,9 +15,18 @@ pub(super) struct StreamCancellationTask {
 
 impl App {
     /// Also true while a held request waits for background children: Esc then
-    /// interrupts that request, so the footer advertises it from this predicate.
-    pub(crate) fn stream_escape_is_available(&self) -> bool {
+    /// interrupts that request.
+    pub(super) fn stream_escape_is_available(&self) -> bool {
         self.parent_request_is_active()
+    }
+
+    /// Whether composer input steers the active request, which the footer
+    /// advertises. Once interrupted, input waits for a successor request instead
+    /// (`SessionController::prepare_submission`), even while cleanup keeps the
+    /// session busy.
+    pub(crate) fn composer_steers_active_request(&self) -> bool {
+        (self.state.view.is_streaming || self.stream_escape_is_available())
+            && !self.controller().cancellation_is_pending()
     }
 
     pub(super) fn handle_stream_escape(&mut self) {
