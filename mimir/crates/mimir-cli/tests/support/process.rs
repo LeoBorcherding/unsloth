@@ -294,7 +294,12 @@ impl FrontendProcess {
             let line = self
                 .stdout
                 .recv_timeout(PROCESS_DEADLINE)
-                .expect("frontend output deadline");
+                .unwrap_or_else(|error| {
+                    panic!(
+                        "frontend output deadline: {error}\n{}",
+                        self.stderr.lock().unwrap()
+                    )
+                });
             let frame: Value = serde_json::from_str(&line).expect("non-protocol frontend stdout");
             if predicate(&frame) {
                 return frame;
@@ -315,7 +320,7 @@ impl FrontendProcess {
     }
 
     pub fn prompt(&mut self, id: u64, handle: &str, text: &str, delivery: &str) -> String {
-        self.call(id, "prompt", json!({"handle":handle,"input":{"text":text,"images":[],"skills":[],"subagent_mentions":[]},"delivery":delivery}))
+        self.call(id, "prompt", json!({"handle":handle,"input":{"text":text,"references":[],"images":[],"skills":[],"subagent_mentions":[]},"delivery":delivery}))
             .as_str().expect("accepted host request ID").to_string()
     }
 
