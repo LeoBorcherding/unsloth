@@ -112,6 +112,73 @@ fn ordinary_steering_does_not_interrupt_a_running_tool() {
 }
 
 #[test]
+fn steering_during_reasoning_follows_the_tool_round_without_repeating_the_request() {
+    const REQUEST: &str = "List the project files.";
+    let sse = |delta: serde_json::Value, finish: Option<&str>| {
+        format!(
+            "data: {}\n\n",
+            serde_json::json!({"choices":[{"delta":delta,"finish_reason":finish}]})
+        )
+    };
+    let provider = ProviderServer::start();
+    let sandbox = ProcessSandbox::offline(provider.base_url());
+    let mut tui = PtyProcess::spawn(&sandbox, &[], 30, 100);
+    tui.wait_for_screen("offline");
+    tui.type_text(REQUEST);
+    tui.send(ENTER);
+    let stream = provider.request_showing(|| tui.screen()).begin_stream();
+    stream
+        .send(sse(
+            serde_json::json!({"reasoning_content":"Plan the listing."}),
+            None,
+        ))
+        .unwrap();
+    tui.type_text(STEERING);
+    tui.send(ENTER);
+    tui.wait_until(
+        |screen| screen.contains(PENDING_TITLE),
+        "steering pending while reasoning streams",
+    );
+    let call = serde_json::json!({"tool_calls":[{"index":0,"id":"list","type":"function",
+        "function":{"name":"shell","arguments":serde_json::json!({"command":"echo listed"}).to_string()}}]});
+    stream.send(sse(call, None)).unwrap();
+    stream
+        .send(sse(serde_json::json!({}), Some("tool_calls")))
+        .unwrap();
+    stream.send("data: [DONE]\n\n".into()).unwrap();
+    drop(stream);
+
+    let next = provider.request_showing(|| tui.screen());
+    let messages = next.body["messages"].as_array().unwrap();
+    let position = |predicate: &dyn Fn(&serde_json::Value) -> bool| {
+        let found: Vec<_> = (0..messages.len())
+            .filter(|&index| predicate(&messages[index]))
+            .collect();
+        assert_eq!(found.len(), 1, "{}", next.body["messages"]);
+        found[0]
+    };
+    let text = |message: &serde_json::Value| message["content"].as_str().unwrap_or("").to_string();
+    let request = position(&|m| text(m).contains(REQUEST));
+    let call =
+        position(&|m| m["role"] == "assistant" && m["reasoning_content"] == "Plan the listing.");
+    let result = position(&|m| m["role"] == "tool" && text(m).contains("listed"));
+    let steering = position(&|m| text(m).contains(STEERING));
+    assert_eq!(messages[request]["role"], "user");
+    assert_eq!(messages[steering]["role"], "user");
+    assert!(text(&messages[steering]).contains("<real_time_follow_up>"));
+    assert!(request < call && call < result && result < steering);
+    next.text("Steering followed.");
+    tui.wait_until(
+        |screen| screen.contains("Steering followed.") && !screen.contains("Esc: interrupt"),
+        "steered run settles",
+    );
+    tui.send(CTRL_C);
+    tui.send(CTRL_C);
+    tui.finish();
+    assert_durable_session_invariants(&sandbox);
+}
+
+#[test]
 fn tab_queues_and_edit_latest_restores_only_the_ordinary_follow_up() {
     let provider = ProviderServer::start();
     let sandbox = ProcessSandbox::offline(provider.base_url());
