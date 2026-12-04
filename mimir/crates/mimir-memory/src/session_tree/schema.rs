@@ -163,7 +163,8 @@ struct SessionEntryWire {
     timestamp: String,
     #[serde(rename = "type")]
     kind: SessionEntryKind,
-    payload: serde_json::Value,
+    // Raw so each payload is parsed once, straight into its typed record.
+    payload: Box<serde_json::value::RawValue>,
 }
 
 impl Serialize for SessionEntry {
@@ -193,49 +194,49 @@ impl<'de> Deserialize<'de> for SessionEntry {
         let wire = SessionEntryWire::deserialize(deserializer)?;
         let payload = match wire.kind {
             SessionEntryKind::Message => SessionEntryPayload::Message(
-                serde_json::from_value(wire.payload).map_err(serde::de::Error::custom)?,
+                serde_json::from_str(wire.payload.get()).map_err(serde::de::Error::custom)?,
             ),
             SessionEntryKind::ToolStarted => SessionEntryPayload::ToolStarted(
-                serde_json::from_value(wire.payload).map_err(serde::de::Error::custom)?,
+                serde_json::from_str(wire.payload.get()).map_err(serde::de::Error::custom)?,
             ),
             SessionEntryKind::ToolFinished => SessionEntryPayload::ToolFinished(
-                serde_json::from_value(wire.payload).map_err(serde::de::Error::custom)?,
+                serde_json::from_str(wire.payload.get()).map_err(serde::de::Error::custom)?,
             ),
             SessionEntryKind::Compaction => SessionEntryPayload::Compaction(
-                serde_json::from_value(wire.payload).map_err(serde::de::Error::custom)?,
+                serde_json::from_str(wire.payload.get()).map_err(serde::de::Error::custom)?,
             ),
             SessionEntryKind::CompactionMeasurement => SessionEntryPayload::CompactionMeasurement(
-                serde_json::from_value(wire.payload).map_err(serde::de::Error::custom)?,
+                serde_json::from_str(wire.payload.get()).map_err(serde::de::Error::custom)?,
             ),
             SessionEntryKind::FileContext => SessionEntryPayload::FileContext(
-                serde_json::from_value(wire.payload).map_err(serde::de::Error::custom)?,
+                serde_json::from_str(wire.payload.get()).map_err(serde::de::Error::custom)?,
             ),
             SessionEntryKind::BranchSummary => SessionEntryPayload::BranchSummary(
-                serde_json::from_value(wire.payload).map_err(serde::de::Error::custom)?,
+                serde_json::from_str(wire.payload.get()).map_err(serde::de::Error::custom)?,
             ),
             SessionEntryKind::BranchState => SessionEntryPayload::BranchState(
-                serde_json::from_value(wire.payload).map_err(serde::de::Error::custom)?,
+                serde_json::from_str(wire.payload.get()).map_err(serde::de::Error::custom)?,
             ),
             SessionEntryKind::Mode => SessionEntryPayload::Mode(
-                serde_json::from_value(wire.payload).map_err(serde::de::Error::custom)?,
+                serde_json::from_str(wire.payload.get()).map_err(serde::de::Error::custom)?,
             ),
             SessionEntryKind::PromptCommand => SessionEntryPayload::PromptCommand(
-                serde_json::from_value(wire.payload).map_err(serde::de::Error::custom)?,
+                serde_json::from_str(wire.payload.get()).map_err(serde::de::Error::custom)?,
             ),
             SessionEntryKind::RunLifecycle => SessionEntryPayload::RunLifecycle(
-                serde_json::from_value(wire.payload).map_err(serde::de::Error::custom)?,
+                serde_json::from_str(wire.payload.get()).map_err(serde::de::Error::custom)?,
             ),
             SessionEntryKind::PlanLifecycle => SessionEntryPayload::PlanLifecycle(
-                serde_json::from_value(wire.payload).map_err(serde::de::Error::custom)?,
+                serde_json::from_str(wire.payload.get()).map_err(serde::de::Error::custom)?,
             ),
             SessionEntryKind::GoalChange => SessionEntryPayload::GoalChange(
-                serde_json::from_value(wire.payload).map_err(serde::de::Error::custom)?,
+                serde_json::from_str(wire.payload.get()).map_err(serde::de::Error::custom)?,
             ),
             SessionEntryKind::PluginSnapshot => SessionEntryPayload::PluginSnapshot(
-                serde_json::from_value(wire.payload).map_err(serde::de::Error::custom)?,
+                serde_json::from_str(wire.payload.get()).map_err(serde::de::Error::custom)?,
             ),
             SessionEntryKind::ActiveLeaf => SessionEntryPayload::ActiveLeaf(
-                serde_json::from_value(wire.payload).map_err(serde::de::Error::custom)?,
+                serde_json::from_str(wire.payload.get()).map_err(serde::de::Error::custom)?,
             ),
         };
         Ok(Self {
