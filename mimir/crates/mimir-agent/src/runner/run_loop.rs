@@ -471,12 +471,19 @@ async fn finish_streaming_run(
     execution: &ExecutionController,
     result: Result<AgentOutput>,
 ) -> Result<AgentOutput> {
-    if matches!(&result, Err(MimirError::Cancelled)) {
+    // A response cancelled mid-stream ends the run with a cancelled output
+    // rather than an error; either way cancellation stops the retained
+    // processes this request launched, never those an earlier request left.
+    let cancelled = match &result {
+        Ok(output) => output.stop_reason == StopReason::Cancelled,
+        Err(error) => matches!(error, MimirError::Cancelled),
+    };
+    if cancelled {
         agent
             .runtime
             .tools
             .tool_runtime
-            .terminate_shell_processes()
+            .terminate_request_shells()
             .await;
     }
     let lifecycle_result = lifecycle.finish(agent, &result, execution).await;
@@ -989,7 +996,7 @@ async fn prepare_next_turn(
                 .runtime
                 .tools
                 .tool_runtime
-                .terminate_shell_processes()
+                .terminate_request_shells()
                 .await;
             state.last_stop_reason = StopReason::Cancelled;
             let turn = state.next_turn();
@@ -1001,7 +1008,7 @@ async fn prepare_next_turn(
                 .runtime
                 .tools
                 .tool_runtime
-                .terminate_shell_processes()
+                .terminate_request_shells()
                 .await;
             return Err(MimirError::Cancelled);
         }
@@ -1012,7 +1019,7 @@ async fn prepare_next_turn(
             .runtime
             .tools
             .tool_runtime
-            .terminate_shell_processes()
+            .terminate_request_shells()
             .await;
         return Err(MimirError::Cancelled);
     }

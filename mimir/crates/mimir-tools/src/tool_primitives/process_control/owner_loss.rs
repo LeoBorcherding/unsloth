@@ -158,18 +158,25 @@ impl Ownership {
             .guardian
             .as_ref()
             .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "guardian not attached"))?;
-        if tokio::time::Instant::now() < deadline
-            && let Ok(result) = tokio::time::timeout_at(deadline, guardian.wait()).await
+        // Callers retire only after the leader exits and output settles, so a
+        // live guardian retires at once on EOF. Bound that wait independently of
+        // the command lifetime, keeping an earlier command deadline.
+        let cleanup_deadline = deadline.min(tokio::time::Instant::now() + CLEANUP_LIMIT);
+        if tokio::time::Instant::now() < cleanup_deadline
+            && let Ok(result) = tokio::time::timeout_at(cleanup_deadline, guardian.wait()).await
         {
             result?;
             return Ok(false);
         }
-        // Retirement is work covered by the original deadline. A stopped guardian
+        // Forcing before the command deadline only completes cleanup of a group
+        // whose leader already settled; it is not a command timeout.
+        let expired = tokio::time::Instant::now() >= deadline;
+        // A guardian that has not retired by then is likely stopped. It
         // is resumed by exact pidfd; a concurrent termination lease permits a
         // coordinated hard group signal. Cleanup itself has a bounded allowance.
         guardian.force()?;
         guardian.wait_bounded().await?;
-        Ok(true)
+        Ok(expired)
     }
 }
 

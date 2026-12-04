@@ -14,7 +14,7 @@ use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
 
 use crate::retained_terminal::{RetainedShellState, RetainedTerminal, RetainedTerminalTimeout};
 
-use crate::runtime_state::unix_time_millis;
+use crate::runtime_state::{ToolRuntimeState, WeakToolRuntimeState, unix_time_millis};
 use crate::tool_primitives::process_control;
 use crate::tool_primitives::shell::{
     DetectedShell, STATE_FILE_ENV, ShellKind, ShellStatePayload, default_shell,
@@ -31,6 +31,9 @@ pub struct ShellTool;
 const MAX_TERMINAL_READ_BYTES: u64 = 64 * 1024;
 const MAX_TERMINAL_LOG_BYTES: u64 = 8 * 1024 * 1024;
 const TERMINAL_LOG_TRUNCATION_MARKER: &[u8] = b"\n...[terminal output truncated]...\n";
+const DEFAULT_TIMEOUT_SECONDS: u64 = 120;
+const MAX_TIMEOUT_SECONDS: u64 = 86_400;
+const OUTPUT_SETTLE_GRACE: Duration = Duration::from_secs(1);
 const DEFAULT_RUN_YIELD_MS: u64 = 10_000;
 const MIN_RUN_YIELD_MS: u64 = 250;
 const MAX_RUN_YIELD_MS: u64 = 30_000;
@@ -129,7 +132,7 @@ impl Tool for ShellTool {
                 },
                 "timeout_seconds": {
                     "type": "integer",
-                    "description": "Total command lifetime in seconds (default 120, max 600)."
+                    "description": "Total command lifetime in seconds, including time after the run yields a session_id (default 120, max 86400). The process tree is stopped when it expires."
                 },
                 "session_id": {
                     "type": "integer",
@@ -154,6 +157,7 @@ impl Tool for ShellTool {
             &[
                 r#"{"command":"pwd"}"#,
                 r#"{"command":"cargo test --workspace","timeout_seconds":600,"yield_time_ms":30000}"#,
+                r#"{"command":"npm run dev","timeout_seconds":3600,"yield_time_ms":5000}"#,
                 r#"{"action":"inspect","session_id":1234,"yield_time_ms":10000}"#,
                 r#"{"action":"terminate","session_id":1234}"#,
             ],
@@ -175,7 +179,7 @@ impl Tool for ShellTool {
 }
 
 pub(crate) fn shell_contract_usage() -> String {
-    let mut usage = "Capability: runs commands through retained sessions. The shell remains brave-by-default, with no built-in command allowlist or mandatory confirmation round. Every launch receives a non-interactive environment and disconnected stdin; commands that may prompt must still use non-interactive flags. A run that finishes within its effective 250-30000 ms yield window returns its final result; otherwise it returns a short numeric session_id. Inspect atomically drains only unread output and waits for its effective 5000-300000 ms window while collecting new output, returning early only when the process exits or the call is cancelled. Responses report requested and effective waits, and always distinguish wait expiry from terminal process state. Treat every response's terminal status as authoritative. The model never manages byte cursors. Terminate stops the retained process tree. Total timeout_seconds remains independent of yield windows.".to_string();
+    let mut usage = "Capability: runs commands through retained sessions. The shell remains brave-by-default, with no built-in command allowlist or mandatory confirmation round. Every launch receives a non-interactive environment and disconnected stdin; commands that may prompt must still use non-interactive flags. A run that finishes within its effective 250-30000 ms yield window returns its final result; otherwise it returns a short numeric session_id. Inspect atomically drains only unread output and waits for its effective 5000-300000 ms window while collecting new output, returning early only when the process exits or the call is cancelled. Responses report requested and effective waits, and always distinguish wait expiry from terminal process state. Treat every response's terminal status as authoritative. The model never manages byte cursors. Terminate stops the retained process tree. timeout_seconds (default 120, max 86400) bounds the whole process lifetime, including after it yields; the process tree is stopped when it expires, when it is terminated, or when the session ends. For a dev server or watcher, set timeout_seconds to how long it is needed (for example 3600), keep its session_id, inspect it for logs, and terminate it when done. Do not detach it with nohup, setsid, or &; a detached process escapes this cleanup.".to_string();
     usage.push_str(" For quiet or long-running commands, prefer a longer inspect wait (for example 30000-60000 ms) rather than repeated short empty polls. Do independent work between inspections when possible; inspect when new output or completion matters.");
     if cfg!(windows) {
         usage.push_str(" On Windows, prefer PowerShell cmdlets with -LiteralPath for user paths and verify absolute targets before recursive delete or move operations.");
@@ -226,7 +230,7 @@ impl PreparedShellCommand {
     }
 
     /// Applies final cwd/environment state captured by the wrapped command.
-    fn complete(&mut self, ctx: &ToolContext) -> RetainedShellState {
+    fn complete(&mut self, runtime: &ToolRuntimeState) -> RetainedShellState {
         let mut change = RetainedShellState::default();
         if let Ok(payload) = std::fs::read_to_string(&self.state_path)
             && let Some(payload) = parse_state_payload(&payload)
@@ -240,8 +244,7 @@ impl PreparedShellCommand {
             change.env_changed_keys.sort_unstable();
             change.env_removed = state.removed_env_vars.iter().cloned().collect();
             change.env_removed.sort_unstable();
-            ctx.tool_runtime
-                .persist_shell_state_if_latest(self.state_sequence, state);
+            runtime.persist_shell_state_if_latest(self.state_sequence, state);
         }
         let _ = std::fs::remove_file(&self.state_path);
         change
@@ -301,6 +304,8 @@ fn register_retained_terminal(
         pid,
         retirement,
         drain_lock: std::sync::Arc::default(),
+        stop: tokio_util::sync::CancellationToken::new(),
+        owner: None,
         cwd: prepared.cwd.display().to_string(),
         command: input.command.clone(),
         log_path,
@@ -323,7 +328,7 @@ fn register_retained_terminal(
 }
 
 fn complete_retained_terminal(
-    ctx: &ToolContext,
+    runtime: &ToolRuntimeState,
     terminal: &RetainedTerminal,
     prepared: &mut PreparedShellCommand,
     status: RetainedTerminalStatus,
@@ -331,15 +336,13 @@ fn complete_retained_terminal(
     started: Instant,
     reason: &'static str,
 ) {
-    let state = prepared.complete(ctx);
-    ctx.tool_runtime
-        .update_retained_terminal_shell_state(terminal, state);
-    if ctx
-        .tool_runtime
+    let state = prepared.complete(runtime);
+    runtime.update_retained_terminal_shell_state(terminal, state);
+    if runtime
         .retained_terminal_state(terminal)
         .is_some_and(|terminal| terminal.status == RetainedTerminalStatus::Running)
     {
-        ctx.tool_runtime.finish_retained_terminal(
+        runtime.finish_retained_terminal(
             terminal,
             status,
             exit_code,
@@ -353,24 +356,28 @@ async fn run_command(input: &ShellInput, ctx: &ToolContext) -> ToolResult {
     if input.command.trim().is_empty() {
         return ToolResult::error("action=run requires a non-empty command");
     }
-    let requested_timeout_seconds = input.timeout_seconds.unwrap_or(120).min(600);
-    let requested_timeout = Duration::from_secs(requested_timeout_seconds);
-    let granted_timeout = ctx
-        .invocation_deadline
-        .map_or(requested_timeout, crate::InvocationDeadline::remaining)
-        .min(requested_timeout);
-
-    let deadline_limited = granted_timeout < requested_timeout;
+    let requested_seconds = input.timeout_seconds.unwrap_or(DEFAULT_TIMEOUT_SECONDS);
+    if requested_seconds > MAX_TIMEOUT_SECONDS {
+        return ToolResult::error(format!(
+            "timeout_seconds must be at most {MAX_TIMEOUT_SECONDS}"
+        ));
+    }
+    let now = tokio::time::Instant::now();
+    let requested_deadline = now + Duration::from_secs(requested_seconds);
+    let deadline = ctx.invocation_deadline.map_or(requested_deadline, |run| {
+        run.instant().min(requested_deadline)
+    });
+    let granted = deadline.saturating_duration_since(now);
     let timeout = RetainedTerminalTimeout {
-        requested_seconds: requested_timeout_seconds,
-        granted_ms: u64::try_from(granted_timeout.as_millis()).unwrap_or(u64::MAX),
-        deadline_limited,
+        requested_seconds,
+        granted_ms: u64::try_from(granted.as_millis()).unwrap_or(u64::MAX),
+        deadline_limited: deadline < requested_deadline,
     };
-    if granted_timeout.is_zero() {
+    if granted.is_zero() {
         return ToolResult::error("Command lifetime is exhausted before launch");
     }
 
-    let launched = match start_retained_command(input, ctx, timeout) {
+    let launched = match start_retained_command(input, ctx, timeout, deadline) {
         Ok(terminal) => terminal,
         Err(result) => return *result,
     };
@@ -378,46 +385,64 @@ async fn run_command(input: &ShellInput, ctx: &ToolContext) -> ToolResult {
     let requested_yield_ms = input.yield_time_ms.unwrap_or(DEFAULT_RUN_YIELD_MS);
     let effective_yield_ms = requested_yield_ms.clamp(MIN_RUN_YIELD_MS, MAX_RUN_YIELD_MS);
     let yield_time = Duration::from_millis(effective_yield_ms);
-    let deadline = Instant::now() + yield_time;
-    loop {
-        let Some(terminal) = ctx.tool_runtime.retained_terminal_state(&launched) else {
-            return ToolResult::error(format!(
-                "Retained session {} has retired",
-                launched.session_id
-            ));
-        };
-        if terminal.status != RetainedTerminalStatus::Running || Instant::now() >= deadline {
-            break;
-        }
-        tokio::select! {
-            () = tokio::time::sleep(Duration::from_millis(20)) => {}
-            () = ctx.cancel_token.cancelled() => {
-                if let Err(error) = terminal.terminate().await {
-                    return ToolResult::error(format!("Shell retirement failed: {error}"));
-                }
-                ctx.tool_runtime.finish_retained_terminal(
-                    &terminal,
-                    RetainedTerminalStatus::Terminated,
-                    None,
-                    unix_time_millis().saturating_sub(terminal.started_at_ms),
-                    "cancelled",
-                );
+    let yield_deadline = Instant::now() + yield_time;
+    let wait_info = Some(ShellWaitInfo {
+        kind: ShellWaitKind::Run,
+        requested_ms: requested_yield_ms,
+        effective_ms: effective_yield_ms,
+    });
+    let initial = async {
+        loop {
+            let Some(terminal) = ctx.tool_runtime.retained_terminal_state(&launched) else {
+                return ToolResult::error(format!(
+                    "Retained session {} has retired",
+                    launched.session_id
+                ));
+            };
+            if terminal.status != RetainedTerminalStatus::Running
+                || Instant::now() >= yield_deadline
+            {
                 break;
             }
+            tokio::time::sleep(Duration::from_millis(20)).await;
         }
+        drain_session(ctx, &launched, Duration::ZERO, true, wait_info).await
+    };
+    // The caller owns the session only once it receives this result, so a
+    // cancellation before then stops the launch, even while another
+    // inspection holds the drain lock.
+    tokio::select! {
+        biased;
+        () = ctx.cancel_token.cancelled() => {}
+        result = initial => return result,
     }
-    drain_session(
-        ctx,
-        &launched,
-        Duration::ZERO,
-        true,
-        Some(ShellWaitInfo {
-            kind: ShellWaitKind::Run,
-            requested_ms: requested_yield_ms,
-            effective_ms: effective_yield_ms,
-        }),
-    )
-    .await
+    if let Err(error) = stop_retained(ctx, &launched, "cancelled").await {
+        return ToolResult::error(format!("Shell retirement failed: {error}"));
+    }
+    drain_session(ctx, &launched, Duration::ZERO, true, wait_info).await
+}
+
+/// Stops a launch that is still running and records why.
+async fn stop_retained(
+    ctx: &ToolContext,
+    launched: &RetainedTerminal,
+    reason: &str,
+) -> std::io::Result<()> {
+    let Some(terminal) = ctx.tool_runtime.retained_terminal_state(launched) else {
+        return Ok(());
+    };
+    if terminal.status != RetainedTerminalStatus::Running {
+        return Ok(());
+    }
+    terminal.terminate().await?;
+    ctx.tool_runtime.finish_retained_terminal(
+        &terminal,
+        RetainedTerminalStatus::Terminated,
+        None,
+        unix_time_millis().saturating_sub(terminal.started_at_ms),
+        reason,
+    );
+    Ok(())
 }
 
 #[expect(
@@ -428,6 +453,7 @@ fn start_retained_command(
     input: &ShellInput,
     ctx: &ToolContext,
     timeout: RetainedTerminalTimeout,
+    deadline: tokio::time::Instant,
 ) -> Result<RetainedTerminal, Box<ToolResult>> {
     let (session_id, mut prepared, log_path, log_file) = prepare_command(input, ctx)?;
     let args = prepared
@@ -485,7 +511,7 @@ fn start_retained_command(
         ))));
     }
 
-    let runtime = ctx.tool_runtime.clone();
+    let runtime = ctx.tool_runtime.downgrade();
     let terminal = register_retained_terminal(
         input,
         ctx,
@@ -503,7 +529,12 @@ fn start_retained_command(
         limit: MAX_TERMINAL_LOG_BYTES,
         truncated: false,
     }));
-    let emitter = ctx.extensions.get::<ToolUpdateEmitter>();
+    // The call's sink closes when it returns; a weak reference keeps readers
+    // from extending the session publisher's lifetime past that.
+    let emitter = ctx
+        .extensions
+        .get::<ToolUpdateEmitter>()
+        .map(|emitter| std::sync::Arc::downgrade(&emitter));
     let mut reader_tasks = tokio::task::JoinSet::new();
     if let Some(stdout) = child.stdout.take() {
         reader_tasks.spawn(read_terminal_stream(
@@ -526,11 +557,9 @@ fn start_retained_command(
         ));
     }
 
-    let state_ctx = ctx.clone();
     let monitored = terminal.clone();
     let supervisor = tokio::spawn(async move {
         let started = Instant::now();
-        let deadline = tokio::time::Instant::now() + timeout.granted_duration();
         let (mut status, mut exit_code, mut reason, reaped) =
             match tokio::time::timeout_at(deadline, child.wait()).await {
                 Ok(Ok(exit)) if exit.success() => (
@@ -554,15 +583,20 @@ fn start_retained_command(
             };
 
         let reader_deadline = if reason == "timeout" {
-            tokio::time::Instant::now() + Duration::from_secs(1)
+            tokio::time::Instant::now() + OUTPUT_SETTLE_GRACE
         } else {
             deadline
         };
-        let readers_drained = tokio::time::timeout_at(reader_deadline, async {
-            while reader_tasks.join_next().await.is_some() {}
-        })
-        .await
-        .is_ok();
+        // A requested termination also bounds the wait for an escaped holder.
+        let stopped = async {
+            monitored.stop.cancelled().await;
+            tokio::time::sleep(OUTPUT_SETTLE_GRACE).await;
+        };
+        let readers_drained = tokio::select! {
+            () = async { while reader_tasks.join_next().await.is_some() {} } => true,
+            () = tokio::time::sleep_until(reader_deadline) => false,
+            () = stopped => false,
+        };
         if !readers_drained {
             // Whatever still holds the output pipes belongs to the shell's
             // process group; the shell's own PID is not signalled once reaped.
@@ -585,6 +619,8 @@ fn start_retained_command(
         drop(log);
         // Keep descendants alive while output drains; retire the exact group only
         // after settlement, or immediately if the native owner dies meanwhile.
+        // Only an expired command lifetime is a timeout; bounded forced cleanup
+        // before it keeps the result the leader already settled.
         match ownership.retire(deadline).await {
             Ok(true) => {
                 status = RetainedTerminalStatus::Terminated;
@@ -596,15 +632,17 @@ fn start_retained_command(
                 reason = "cleanup_failed";
             }
         }
-        complete_retained_terminal(
-            &state_ctx,
-            &monitored,
-            &mut prepared,
-            status,
-            exit_code,
-            started,
-            reason,
-        );
+        if let Some(runtime) = runtime.upgrade() {
+            complete_retained_terminal(
+                &runtime,
+                &monitored,
+                &mut prepared,
+                status,
+                exit_code,
+                started,
+                reason,
+            );
+        }
     });
     ctx.tool_runtime
         .attach_retained_supervisor(&terminal, supervisor);
@@ -646,17 +684,8 @@ async fn terminate_session(input: &ShellInput, ctx: &ToolContext) -> ToolResult 
     let Some(terminal) = ctx.tool_runtime.retained_terminal(session_id) else {
         return ToolResult::error(format!("Unknown retained session: {session_id}"));
     };
-    if terminal.status == RetainedTerminalStatus::Running {
-        if let Err(error) = terminal.terminate().await {
-            return ToolResult::error(format!("Shell retirement failed: {error}"));
-        }
-        ctx.tool_runtime.finish_retained_terminal(
-            &terminal,
-            RetainedTerminalStatus::Terminated,
-            None,
-            unix_time_millis().saturating_sub(terminal.started_at_ms),
-            "user_terminated",
-        );
+    if let Err(error) = stop_retained(ctx, &terminal, "user_terminated").await {
+        return ToolResult::error(format!("Shell retirement failed: {error}"));
     }
     drain_session(ctx, &terminal, Duration::ZERO, false, None).await
 }
@@ -972,9 +1001,9 @@ struct BoundedTerminalLog {
 async fn read_terminal_stream<R>(
     mut reader: R,
     log: std::sync::Arc<tokio::sync::Mutex<BoundedTerminalLog>>,
-    runtime: crate::ToolRuntimeState,
+    runtime: WeakToolRuntimeState,
     session_id: u32,
-    emitter: Option<std::sync::Arc<ToolUpdateEmitter>>,
+    emitter: Option<std::sync::Weak<ToolUpdateEmitter>>,
     stream: ShellOutputStream,
 ) -> std::io::Result<()>
 where
@@ -985,7 +1014,9 @@ where
         let mut read = reader.read(&mut chunk).await?;
         if read == 0 {
             log.lock().await.file.flush().await?;
-            runtime.notify_terminal_output(session_id);
+            if let Some(runtime) = runtime.upgrade() {
+                runtime.notify_terminal_output(session_id);
+            }
             return Ok(());
         }
         let deadline = tokio::time::Instant::now() + Duration::from_millis(16);
@@ -1021,8 +1052,10 @@ where
             log.file.flush().await?;
         }
         drop(log);
-        runtime.notify_terminal_output(session_id);
-        if let Some(emitter) = &emitter {
+        if let Some(runtime) = runtime.upgrade() {
+            runtime.notify_terminal_output(session_id);
+        }
+        if let Some(emitter) = emitter.as_ref().and_then(std::sync::Weak::upgrade) {
             emitter.emit(crate::ToolUpdate::Output {
                 stream,
                 bytes: chunk[..read].to_vec(),
@@ -1214,18 +1247,18 @@ mod tests {
         }));
         let (mut writer, reader) = tokio::io::duplex(128 * 1024);
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
-        let emitter = ToolUpdateEmitter::new(move |update| {
+        let emitter = std::sync::Arc::new(ToolUpdateEmitter::new(move |update| {
             let crate::ToolUpdate::Output { stream, bytes } = update else {
                 panic!("shell emitted a non-output update");
             };
             tx.send((stream, bytes)).unwrap();
-        });
+        }));
         let task = tokio::spawn(read_terminal_stream(
             reader,
             log,
-            crate::ToolRuntimeState::default(),
+            crate::ToolRuntimeState::default().downgrade(),
             1,
-            Some(std::sync::Arc::new(emitter)),
+            Some(std::sync::Arc::downgrade(&emitter)),
             ShellOutputStream::Stderr,
         ));
 
@@ -1253,6 +1286,7 @@ mod tests {
         drop(writer);
         task.await.unwrap().unwrap();
         assert_eq!(rx.recv().await.unwrap().1, b"last bytes");
+        drop(emitter);
         assert!(rx.recv().await.is_none());
         let retained = std::fs::read(file.path()).unwrap();
         assert_eq!(retained.len(), 128);
@@ -1811,7 +1845,7 @@ mod tests {
         let reader = tokio::spawn(read_terminal_stream(
             output,
             log,
-            crate::ToolRuntimeState::new(),
+            crate::ToolRuntimeState::new().downgrade(),
             1234,
             None,
             ShellOutputStream::Stdout,
@@ -1858,6 +1892,331 @@ mod tests {
         assert_eq!(result.metadata.as_ref().unwrap()["status"], "failed");
         assert_eq!(result.metadata.as_ref().unwrap()["exitCode"], 7);
         assert!(ctx.tool_runtime.retained_terminals().is_empty());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test(start_paused = true)]
+    async fn explicit_server_lifetime_outlives_the_former_cap_until_terminated() {
+        let ctx = test_ctx("retained-shell-lifetime");
+        let metadata = |result: &ToolResult| {
+            result
+                .metadata
+                .clone()
+                .unwrap_or_else(|| panic!("{}", result.content))
+        };
+        let defaulted = ShellTool
+            .execute(
+                serde_json::json!({"command": "exec sleep 60", "yield_time_ms": 250}),
+                &ctx,
+            )
+            .await;
+        let server = ShellTool
+            .execute(
+                serde_json::json!({"command": "exec sleep 60", "timeout_seconds": 3600, "yield_time_ms": 250}),
+                &ctx,
+            )
+            .await;
+        let (defaulted, server) = (metadata(&defaulted), metadata(&server));
+        assert_eq!(defaulted["requestedTimeoutSeconds"], 120);
+        assert_eq!(defaulted["grantedTimeoutSeconds"], 120.0);
+        assert_eq!(server["status"], "running", "{server}");
+        assert_eq!(server["requestedTimeoutSeconds"], 3600);
+        assert_eq!(server["grantedTimeoutSeconds"], 3600.0);
+
+        tokio::time::advance(Duration::from_mins(50)).await;
+        let inspected = ShellTool
+            .execute(
+                serde_json::json!({"action": "inspect", "session_id": server["sessionId"], "yield_time_ms": 5000}),
+                &ctx,
+            )
+            .await;
+        assert_eq!(
+            metadata(&inspected)["status"],
+            "running",
+            "{}",
+            inspected.content
+        );
+
+        // Process-group cleanup waits on real signals with bounded timers.
+        tokio::time::resume();
+        let stopped = ShellTool
+            .execute(
+                serde_json::json!({"action": "terminate", "session_id": server["sessionId"]}),
+                &ctx,
+            )
+            .await;
+        assert_eq!(metadata(&stopped)["status"], "terminated");
+        assert_eq!(metadata(&stopped)["terminationReason"], "user_terminated");
+        ctx.tool_runtime.settle_shell().await;
+    }
+
+    #[tokio::test]
+    async fn lifetimes_above_the_maximum_are_rejected_before_launch() {
+        let ctx = test_ctx("retained-shell-max-lifetime");
+        let result = ShellTool
+            .execute(
+                serde_json::json!({"command": "touch must-not-launch", "timeout_seconds": 86_401}),
+                &ctx,
+            )
+            .await;
+        assert!(result.is_error);
+        assert!(result.content.contains("86400"), "{}", result.content);
+        assert!(ctx.tool_runtime.retained_terminals().is_empty());
+    }
+
+    /// A reaped or zombie process no longer runs.
+    #[cfg(target_os = "linux")]
+    fn process_alive(pid_path: &Path) -> bool {
+        let pid = std::fs::read_to_string(pid_path).expect("published pid");
+        std::fs::read_to_string(format!("/proc/{}/stat", pid.trim())).is_ok_and(|stat| {
+            stat.rsplit(") ")
+                .next()
+                .is_some_and(|rest| !rest.starts_with('Z'))
+        })
+    }
+
+    #[cfg(target_os = "linux")]
+    async fn eventually(mut done: impl FnMut() -> bool, failure: &str) {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !done() {
+            assert!(Instant::now() < deadline, "{failure}");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+
+    /// Cancellation stops only what the cancelled request launched, never a
+    /// server an earlier completed request or idle plugin work left running.
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn cancellation_stops_only_launches_of_the_cancelled_request() {
+        let workspace = tempfile::tempdir().unwrap();
+        let ctx = test_ctx("request-owned-shells");
+        let launch = async |name: &str| {
+            let pid_path = workspace.path().join(format!("{name}.pid"));
+            let started = ShellTool
+                .execute(
+                    serde_json::json!({
+                        "command": format!("echo $$ > '{}'; exec sleep 60", pid_path.display()),
+                        "timeout_seconds": 3600,
+                        "yield_time_ms": 250
+                    }),
+                    &ctx,
+                )
+                .await;
+            assert_eq!(started.metadata.unwrap()["status"], "running");
+            eventually(|| pid_path.is_file(), "launch never published its pid").await;
+            pid_path
+        };
+        let runtime = &ctx.tool_runtime;
+
+        runtime.begin_request_shells("completed");
+        let retained = launch("retained").await;
+        runtime.settle_request_shells("completed", false).await;
+        let idle = launch("idle").await;
+
+        runtime.begin_request_shells("cancelled-run");
+        let cancelled_run = launch("cancelled-run").await;
+        runtime.terminate_request_shells().await;
+        eventually(
+            || !process_alive(&cancelled_run),
+            "run cancellation kept its launch",
+        )
+        .await;
+        runtime.settle_request_shells("cancelled-run", true).await;
+
+        runtime.begin_request_shells("cancelled-later");
+        let cancelled_later = launch("cancelled-later").await;
+        assert!(process_alive(&cancelled_later));
+        runtime.settle_request_shells("cancelled-later", true).await;
+        eventually(
+            || !process_alive(&cancelled_later),
+            "settling a cancelled request kept its launch",
+        )
+        .await;
+
+        assert!(
+            process_alive(&retained),
+            "cancellation stopped a retained server"
+        );
+        assert!(
+            process_alive(&idle),
+            "cancellation stopped unattributed work"
+        );
+        ctx.tool_runtime.settle_shell().await;
+        assert!(!process_alive(&retained) && !process_alive(&idle));
+    }
+
+    // `setsid` (util-linux) moves the output holder out of the shell's group.
+    // The holder's own lifetime is bounded and teardown never waits on it, so
+    // the test cannot block even when `setsid` is absent and nothing escapes.
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn terminate_settles_while_an_escaped_holder_keeps_output_open() {
+        struct Holder(PathBuf);
+        impl Drop for Holder {
+            fn drop(&mut self) {
+                if let Some(pid) = std::fs::read_to_string(&self.0)
+                    .ok()
+                    .and_then(|pid| pid.trim().parse().ok())
+                {
+                    let _ = nix::sys::signal::kill(
+                        nix::unistd::Pid::from_raw(pid),
+                        nix::sys::signal::Signal::SIGKILL,
+                    );
+                }
+            }
+        }
+        let workspace = tempfile::tempdir().unwrap();
+        let mut ctx = test_ctx("terminated-escaped-holder");
+        ctx.working_dir = workspace.path().to_path_buf();
+        let _holder = Holder(workspace.path().join("holder.pid"));
+        let started = ShellTool
+            .execute(
+                serde_json::json!({
+                    "command": "(setsid sh -c 'echo $$ > holder.pid; exec sleep 30' &); exec sleep 60",
+                    "timeout_seconds": 3600,
+                    "yield_time_ms": 500
+                }),
+                &ctx,
+            )
+            .await;
+        let id = started.metadata.as_ref().unwrap()["sessionId"].clone();
+        let stopped = ShellTool
+            .execute(
+                serde_json::json!({"action": "terminate", "session_id": id}),
+                &ctx,
+            )
+            .await;
+        assert_eq!(stopped.metadata.as_ref().unwrap()["status"], "terminated");
+        eventually(
+            || !ctx.tool_runtime.has_unsettled_shell(),
+            "terminate left the supervisor waiting on an escaped output holder",
+        )
+        .await;
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn cancelling_a_launch_blocked_behind_an_inspection_stops_it() {
+        let workspace = tempfile::tempdir().unwrap();
+        let pid_path = workspace.path().join("launch.pid");
+        let ctx = test_ctx("cancelled-launch-race");
+        let launch_ctx = ToolContext {
+            cancel_token: tokio_util::sync::CancellationToken::new(),
+            ..ctx.clone()
+        };
+        let cancel = launch_ctx.cancel_token.clone();
+        let command = format!("echo $$ > '{}'; exec sleep 60", pid_path.display());
+        let launch = tokio::spawn(async move {
+            ShellTool
+                .execute(
+                    serde_json::json!({"command": command, "timeout_seconds": 3600, "yield_time_ms": 250}),
+                    &launch_ctx,
+                )
+                .await
+        });
+        eventually(
+            || !ctx.tool_runtime.retained_terminals().is_empty() && pid_path.is_file(),
+            "launch never registered",
+        )
+        .await;
+        let id = ctx.tool_runtime.retained_terminals()[0].session_id;
+        let inspect_ctx = ToolContext {
+            cancel_token: tokio_util::sync::CancellationToken::new(),
+            ..ctx.clone()
+        };
+        let inspector = tokio::spawn(async move {
+            ShellTool
+                .execute(
+                    serde_json::json!({"action": "inspect", "session_id": id, "yield_time_ms": 5000}),
+                    &inspect_ctx,
+                )
+                .await
+        });
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        cancel.cancel();
+        let launched = launch.await.unwrap();
+        let metadata = launched.metadata.expect("shell metadata");
+        assert_eq!(metadata["status"], "terminated", "{metadata}");
+        assert!(!process_alive(&pid_path), "cancelled launch kept running");
+        inspector.await.unwrap();
+        ctx.tool_runtime.settle_shell().await;
+        assert!(!ctx.tool_runtime.has_unsettled_shell());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn dropping_the_owner_retires_a_retained_server() {
+        let workspace = tempfile::tempdir().unwrap();
+        let pid_path = workspace.path().join("server.pid");
+        let ctx = test_ctx("dropped-owner");
+        let started = ShellTool
+            .execute(
+                serde_json::json!({
+                    "command": format!("echo $$ > '{}'; exec sleep 60", pid_path.display()),
+                    "timeout_seconds": 3600,
+                    "yield_time_ms": 500
+                }),
+                &ctx,
+            )
+            .await;
+        assert_eq!(started.metadata.as_ref().unwrap()["status"], "running");
+        assert!(process_alive(&pid_path));
+        drop(ctx);
+        eventually(
+            || !process_alive(&pid_path),
+            "dropping the last owner left its retained server running",
+        )
+        .await;
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn run_deadline_stays_absolute_when_the_supervisor_starts_late() {
+        let mut ctx = test_ctx("absolute-run-deadline");
+        ctx.invocation_deadline = Some(crate::InvocationDeadline::new(
+            tokio::time::Instant::now() + Duration::from_millis(700),
+        ));
+        let started = Instant::now();
+        // Queued ahead of the supervisor, this stalls its first poll by one second.
+        tokio::spawn(async { std::thread::sleep(Duration::from_secs(1)) });
+        let result = ShellTool
+            .execute(
+                serde_json::json!({"command": "exec sleep 60", "yield_time_ms": 30000}),
+                &ctx,
+            )
+            .await;
+        let metadata = result.metadata.expect("shell metadata");
+        assert_eq!(metadata["terminationReason"], "timeout", "{metadata}");
+        assert!(
+            started.elapsed() < Duration::from_millis(1500),
+            "run deadline moved forward to {:?}",
+            started.elapsed()
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn explicit_timeout_still_stops_a_yielded_run() {
+        let ctx = test_ctx("retained-shell-explicit-timeout");
+        let started = ShellTool
+            .execute(
+                serde_json::json!({"command": "exec sleep 60", "timeout_seconds": 1, "yield_time_ms": 250}),
+                &ctx,
+            )
+            .await;
+        let started = started.metadata.expect("shell metadata");
+        assert_eq!(started["status"], "running");
+        let expired = ShellTool
+            .execute(
+                serde_json::json!({"action": "inspect", "session_id": started["sessionId"], "yield_time_ms": 30000}),
+                &ctx,
+            )
+            .await;
+        let metadata = expired.metadata.expect("shell metadata");
+        assert_eq!(metadata["status"], "terminated", "{}", expired.content);
+        assert_eq!(metadata["terminationReason"], "timeout");
+        assert_eq!(metadata["requestedTimeoutSeconds"], 1);
     }
 
     #[test]
