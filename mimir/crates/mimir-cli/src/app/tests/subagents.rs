@@ -1432,3 +1432,100 @@ async fn plugin_notices_render_one_row_per_plugin_live_and_on_replay() {
         ["◇ tracker · Task 7 review finished"]
     );
 }
+
+#[tokio::test]
+async fn agents_dialog_targets_one_child_while_background_children_hold_the_parent_request() {
+    use crate::state::{AgentsRunMode, AgentsSection, Overlay};
+    use crate::subagents::runs::SubagentRunStatus;
+    let mut app = App::new_with_events(EventHandler::new_for_test());
+    attach_noop_agent(&mut app);
+    let _admission = app.controller().acquire_prompt().unwrap();
+    app.subagent_wait_eligible = true;
+    let mut commands = ["child-a", "child-b"].map(|id| {
+        let mut child = completed_subagent_snapshot(id, id);
+        child.status = SubagentRunStatus::Running;
+        app.subagents.insert_live_snapshot_for_test(child)
+    });
+    app.refresh_subagent_waiting();
+    assert!(app.state.transcript.has_progressing_parts());
+    assert!(!app.state.view.is_streaming);
+    let footer = |app: &mut App| {
+        let area = ratatui::layout::Rect::new(0, 0, 100, 24);
+        let mut buffer = ratatui::buffer::Buffer::empty(area);
+        crate::ui::render_app_for_test(app, area, &mut buffer);
+        (0..area.width)
+            .map(|x| buffer[(x, area.bottom() - 1)].symbol().to_string())
+            .collect::<String>()
+    };
+    // Esc interrupts the held request (and its children), so the footer says so.
+    assert!(app.stream_escape_is_available());
+    let waiting_footer = footer(&mut app);
+    assert!(
+        waiting_footer
+            .trim_start()
+            .starts_with("Esc: interrupt | Enter: steer"),
+        "{waiting_footer:?}"
+    );
+    let key = |code| KeyEvent::new(code, KeyModifiers::NONE);
+
+    app.submit_prompt(prompt_submission("/agents")).await;
+    let Overlay::Agents(agents) = &app.state.view.overlay else {
+        panic!("/agents must open while children run");
+    };
+    assert!(agents.is_busy());
+    assert!(
+        app.state
+            .transcript
+            .turns
+            .iter()
+            .all(|turn| !turn.text_content().contains("requires an idle session"))
+    );
+
+    // Catalog reloads and settings changes stay idle-only.
+    let settings = app.session.config.subagents.clone();
+    app.handle_key_events(key(KeyCode::Tab)).await.unwrap();
+    app.handle_key_events(key(KeyCode::Enter)).await.unwrap();
+    app.handle_key_events(key(KeyCode::Tab)).await.unwrap();
+    for code in [KeyCode::Enter, KeyCode::Right, KeyCode::Left] {
+        app.handle_key_events(key(code)).await.unwrap();
+    }
+    let Overlay::Agents(agents) = &app.state.view.overlay else {
+        panic!("settings keys must keep the dialog open");
+    };
+    assert_eq!(agents.section, AgentsSection::Settings);
+    assert_eq!(agents.settings, settings);
+    assert!(!app.transition_pending());
+    app.handle_key_events(key(KeyCode::Tab)).await.unwrap();
+
+    // Steer the first child only.
+    app.handle_key_events(key(KeyCode::Enter)).await.unwrap();
+    app.handle_key_events(key(KeyCode::Enter)).await.unwrap();
+    for character in "focus".chars() {
+        app.handle_key_events(key(KeyCode::Char(character)))
+            .await
+            .unwrap();
+    }
+    app.handle_key_events(key(KeyCode::Enter)).await.unwrap();
+    assert_eq!(commands[0].steering(), ["focus"]);
+    assert!(commands[1].steering().is_empty());
+
+    // Stop the second child only.
+    app.handle_key_events(key(KeyCode::Down)).await.unwrap();
+    app.handle_key_events(key(KeyCode::Enter)).await.unwrap();
+    app.handle_key_events(key(KeyCode::Down)).await.unwrap();
+    app.handle_key_events(key(KeyCode::Enter)).await.unwrap();
+    assert!(app.subagents.stop_requested_for_test("child-b"));
+    assert!(!app.subagents.stop_requested_for_test("child-a"));
+    let Overlay::Agents(agents) = &app.state.view.overlay else {
+        panic!("stopping a child must keep the dialog open");
+    };
+    assert!(matches!(agents.run_mode, AgentsRunMode::List));
+
+    // Esc in the list closes the dialog without interrupting the held parent request.
+    app.handle_key_events(key(KeyCode::Escape)).await.unwrap();
+    assert!(!app.state.view.overlay.is_open());
+    assert!(app.controller().is_busy());
+    assert!(!app.controller().cancellation_is_pending());
+    assert!(!app.subagents.stop_requested_for_test("child-a"));
+    assert!(app.state.transcript.has_progressing_parts());
+}

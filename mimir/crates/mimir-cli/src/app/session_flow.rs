@@ -242,6 +242,7 @@ impl App {
             self.subagents.catalog_warnings(),
             self.session.config.subagents.clone(),
         )));
+        self.refresh_command_availability();
     }
 
     pub(super) fn set_subagent_settings(

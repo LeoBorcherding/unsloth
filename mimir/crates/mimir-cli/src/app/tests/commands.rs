@@ -55,7 +55,10 @@ async fn busy_command_menus_offer_native_observability_and_extensions() {
             .into_iter()
             .map(|item| item.name)
             .collect();
-        assert_eq!(names, ["stats", "extensions", "plugins", "warnings"]);
+        assert_eq!(
+            names,
+            ["agents", "stats", "extensions", "plugins", "warnings"]
+        );
     }
     app.controller().cancel();
     drain_until_idle(&mut app).await;
@@ -181,7 +184,7 @@ async fn open_command_menus_follow_busy_and_idle_transitions() {
                 .iter()
                 .map(|item| item.name.as_str())
                 .collect::<Vec<_>>(),
-            ["stats", "extensions", "plugins", "warnings"]
+            ["agents", "stats", "extensions", "plugins", "warnings"]
         );
         app.state.view.is_streaming = false;
         app.refresh_command_availability();
@@ -210,7 +213,7 @@ async fn busy_native_commands_cannot_be_typed_or_selected_from_idle_snapshot() {
     for (generation, descriptor) in snapshot.tui_menu_commands(false) {
         if matches!(
             descriptor.name.as_str(),
-            "stats" | "extensions" | "warnings" | "quit"
+            "agents" | "stats" | "extensions" | "warnings" | "quit"
         ) {
             continue;
         }

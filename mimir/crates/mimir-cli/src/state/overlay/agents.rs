@@ -98,6 +98,9 @@ pub struct AgentsOverlay {
     pub(crate) catalog_warnings: Vec<String>,
     pub(crate) settings: SubagentSettings,
     pub(crate) run_mode: AgentsRunMode,
+    /// Runs stay inspectable, steerable and stoppable while the session works;
+    /// catalog reloads and settings changes wait for an idle session.
+    busy: bool,
 }
 
 impl AgentsOverlay {
@@ -115,7 +118,18 @@ impl AgentsOverlay {
             catalog_warnings,
             settings,
             run_mode: AgentsRunMode::List,
+            busy: false,
         }
+    }
+
+    pub(crate) fn set_busy(&mut self, busy: bool) -> bool {
+        let changed = self.busy != busy;
+        self.busy = busy;
+        changed
+    }
+
+    pub(crate) const fn is_busy(&self) -> bool {
+        self.busy
     }
 
     pub(crate) fn refresh(
@@ -338,12 +352,16 @@ impl AgentsOverlay {
                 }
                 AgentsAction::None
             }
+            AgentsSection::Subagents if self.busy => AgentsAction::None,
             AgentsSection::Subagents => AgentsAction::Refresh,
             AgentsSection::Settings => self.increase_selected_setting(),
         }
     }
 
     fn change_selected_setting(&mut self, increase: bool) -> AgentsAction {
+        if self.busy {
+            return AgentsAction::None;
+        }
         let changed = SubagentSetting::from_index(self.selected);
         match changed {
             SubagentSetting::Widget => {

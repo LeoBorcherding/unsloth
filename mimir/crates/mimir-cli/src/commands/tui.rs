@@ -146,12 +146,12 @@ pub(crate) fn tui_commands() -> Vec<NativeCommand> {
             ["resume"],
             |_| Ok(TuiCommand::Sessions),
         ),
-        native_command(
-            "agents",
-            "Manage subagents",
-            CommandArgument::None,
-            2,
-            [],
+        (
+            // Background children keep the parent request open; their runs must stay
+            // inspectable, steerable and stoppable. The dialog gates its own idle-only
+            // catalog and settings changes.
+            CommandDescriptor::new("agents", "Manage subagents", CommandArgument::None, 2)
+                .availability(CommandAvailability::Any),
             |_| Ok(TuiCommand::Agents),
         ),
         native_command(
@@ -556,16 +556,23 @@ mod tests {
         let mut palette = CommandPalette::dialog(snapshot.clone());
         palette.selected = 10;
         assert!(palette.set_busy(true));
-        assert_eq!(palette.selected, 3);
+        assert_eq!(palette.selected, 4);
         assert_eq!(
             palette
                 .filtered_commands()
                 .iter()
                 .map(|item| item.name.as_str())
                 .collect::<Vec<_>>(),
-            ["stats", "extensions", "plugins", "warnings"]
+            ["agents", "stats", "extensions", "plugins", "warnings"]
         );
-        for text in ["/stats", "/extensions", "/plugins reload", "/quit", "/exit"] {
+        for text in [
+            "/agents",
+            "/stats",
+            "/extensions",
+            "/plugins reload",
+            "/quit",
+            "/exit",
+        ] {
             assert!(snapshot.accept(text).unwrap().unwrap().is_available(true));
         }
         for text in [

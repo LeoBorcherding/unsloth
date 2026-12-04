@@ -14,7 +14,9 @@ pub(super) struct StreamCancellationTask {
 }
 
 impl App {
-    pub(super) fn stream_escape_is_available(&self) -> bool {
+    /// Also true while a held request waits for background children: Esc then
+    /// interrupts that request, so the footer advertises it from this predicate.
+    pub(crate) fn stream_escape_is_available(&self) -> bool {
         self.parent_request_is_active()
     }
 

@@ -1048,6 +1048,9 @@ impl App {
         if let Some(menu) = &mut self.state.view.command_palette_return {
             changed |= menu.set_busy(busy);
         }
+        if let Overlay::Agents(agents) = &mut self.state.view.overlay {
+            changed |= agents.set_busy(busy);
+        }
         if changed {
             self.state.request_redraw();
         }
