@@ -495,7 +495,8 @@ impl TranscriptRenderCache {
         };
 
         if current.session_scope != next.session_scope {
-            self.history_start = 0;
+            // A reopened session starts at its tail; the history window renders older turns on demand.
+            self.history_start = app.state.transcript.turns.len();
         }
         self.history_start = self
             .history_start
