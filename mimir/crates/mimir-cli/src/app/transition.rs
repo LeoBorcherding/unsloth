@@ -744,6 +744,7 @@ impl App {
                 for warning in warnings {
                     self.state.add_warning(warning);
                 }
+                self.release_heap_after_draw = true;
                 tracing::debug!(target: "mimir::session_switch", action = "applied", id, session_id = %self.session.config.id);
             }
         }

@@ -255,6 +255,7 @@ pub(crate) struct App {
     session_navigation: Option<transition::SessionNavigation>,
     session_retirements: HashMap<String, tokio::task::JoinHandle<Result<(), String>>>,
     pub(crate) prepared_transcript_cache: Option<Box<crate::ui::TranscriptRenderCache>>,
+    release_heap_after_draw: bool,
     pending_shell_command: Option<PendingShellCommand>,
     pending_human_commands: std::collections::HashMap<String, PendingHumanCommand>,
 
@@ -429,6 +430,7 @@ impl App {
             session_navigation: None,
             session_retirements: HashMap::new(),
             prepared_transcript_cache: None,
+            release_heap_after_draw: false,
             pending_shell_command: None,
             pending_human_commands: std::collections::HashMap::new(),
             pending_compression: None,
@@ -650,6 +652,9 @@ impl App {
                 if self.render_allowed(last_render_at) {
                     terminal.draw(self)?;
                     self.state.mark_clean();
+                    if std::mem::take(&mut self.release_heap_after_draw) {
+                        release_freed_heap();
+                    }
                     let rendered_at = Instant::now();
                     last_render_at = Some(rendered_at);
                     self.resize_redraw.mark_rendered(rendered_at);
@@ -1207,3 +1212,18 @@ impl Default for App {
         Self::new()
     }
 }
+
+/// Opening a session parses, projects and renders its whole saved history on
+/// worker threads. glibc keeps those freed pages in per-thread arenas, so
+/// without a trim a reopened long session holds its transient peak as RSS.
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+fn release_freed_heap() {
+    unsafe extern "C" {
+        fn malloc_trim(pad: usize) -> std::ffi::c_int;
+    }
+    // SAFETY: malloc_trim only returns free allocator pages to the kernel.
+    unsafe { malloc_trim(0) };
+}
+
+#[cfg(not(all(target_os = "linux", target_env = "gnu")))]
+fn release_freed_heap() {}
