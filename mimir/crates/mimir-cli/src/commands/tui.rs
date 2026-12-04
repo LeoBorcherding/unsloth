@@ -307,6 +307,9 @@ pub struct CommandPalette {
     busy: bool,
     pub filter: TextEditor,
     pub selected: usize,
+    /// The highlighted command while availability withdraws it. No row is highlighted until
+    /// the user moves or edits, so Enter cannot run a command they never chose.
+    withdrawn: Option<CommandGeneration>,
     top: ListTop<String>,
 }
 
@@ -319,6 +322,7 @@ impl CommandPalette {
             busy: false,
             filter,
             selected: 0,
+            withdrawn: None,
             top: ListTop::default(),
         }
     }
@@ -329,26 +333,30 @@ impl CommandPalette {
             busy: false,
             filter: TextEditor::new(),
             selected: 0,
+            withdrawn: None,
             top: ListTop::default(),
         }
     }
 
     /// Keeps the highlighted command, not its row: rows shift when availability
     /// changes, and Enter must activate what was shown. A command withdrawn while
-    /// busy falls back to the top row.
+    /// busy leaves no row highlighted and is highlighted again when it returns.
     pub fn set_busy(&mut self, busy: bool) -> bool {
         if self.busy == busy {
             return false;
         }
-        let selected = self.selected_command().map(|command| command.generation);
+        let highlighted = self
+            .withdrawn
+            .take()
+            .or_else(|| self.selected_command().map(|command| command.generation));
         self.busy = busy;
-        self.selected = selected
-            .and_then(|generation| {
-                self.filtered_commands()
-                    .iter()
-                    .position(|command| command.generation == generation)
-            })
-            .unwrap_or(0);
+        let row = highlighted.and_then(|generation| {
+            self.filtered_commands()
+                .iter()
+                .position(|command| command.generation == generation)
+        });
+        self.selected = row.unwrap_or(0);
+        self.withdrawn = highlighted.filter(|_| row.is_none());
         true
     }
 
@@ -393,23 +401,38 @@ impl CommandPalette {
     }
 
     pub fn selected_command(&self) -> Option<CommandItem> {
+        if self.withdrawn.is_some() {
+            return None;
+        }
         self.filtered_commands().get(self.selected).cloned()
     }
 
+    /// The row to highlight in a list of `count` filtered commands.
+    pub fn highlighted_row(&self, count: usize) -> Option<usize> {
+        (self.withdrawn.is_none() && count > 0).then_some(self.selected)
+    }
+
     pub fn select_previous(&mut self) {
+        self.withdrawn = None;
         self.selected = previous_choice_index(self.selected, self.filtered_commands().len());
     }
 
+    /// With no row highlighted, highlights the top row.
     pub fn select_next(&mut self) {
+        if self.withdrawn.take().is_some() {
+            return;
+        }
         self.selected = next_choice_index(self.selected, self.filtered_commands().len());
     }
 
     pub fn clamp_selection(&mut self) {
+        self.withdrawn = None;
         self.selected = clamp_choice_index(self.selected, self.filtered_commands().len());
     }
 
     /// Moves by a page without wrapping.
     pub fn move_selection(&mut self, delta: isize) {
+        self.withdrawn = None;
         let len = self.filtered_commands().len();
         if len == 0 {
             return;
@@ -572,11 +595,17 @@ mod tests {
                 .unwrap();
         };
         let selected = |palette: &CommandPalette| palette.selected_command().unwrap().name;
-        // A command withdrawn while busy falls back to the top row.
+        // A command withdrawn while busy leaves nothing highlighted until it returns.
         select(&mut palette, "model");
         assert!(palette.set_busy(true));
-        assert_eq!(selected(&palette), "agents");
+        assert!(palette.selected_command().is_none());
+        assert!(palette.accept_selected().is_none());
+        assert_eq!(
+            palette.highlighted_row(palette.filtered_commands().len()),
+            None
+        );
         assert!(palette.set_busy(false));
+        assert_eq!(selected(&palette), "model");
         // Rows shift between busy and idle lists; the highlighted command does not.
         select(&mut palette, "warnings");
         assert!(palette.set_busy(true));
