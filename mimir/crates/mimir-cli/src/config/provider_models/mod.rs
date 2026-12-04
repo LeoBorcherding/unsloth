@@ -38,14 +38,36 @@ pub(super) fn apply_models_file(
     };
     let metadata =
         catalog.map(|catalog| MetadataCatalog::new(catalog.providers(), catalog.models()));
-    apply_provider_entries(
-        providers,
-        CatalogSource::LocalModelsJson,
-        &path.display().to_string(),
-        settings,
-        warnings,
-        metadata.as_ref(),
-    );
+    let label = path.display();
+    let builtin = ProviderRegistry::builtin();
+    for (provider_id, provider) in providers {
+        let base = settings
+            .custom_providers
+            .get(provider_id)
+            .cloned()
+            .or_else(|| builtin.provider(provider_id).cloned());
+        match parse_provider_spec(
+            provider_id,
+            provider,
+            CatalogSource::LocalModelsJson,
+            base.as_ref(),
+            metadata.as_ref(),
+        ) {
+            Ok(provider) => {
+                settings
+                    .custom_providers
+                    .insert(provider_id.clone(), provider);
+            }
+            // Local additions to a provider the catalog has not supplied yet.
+            Err(error) if error == "baseUrl is required" => {
+                tracing::debug!(
+                    provider = %provider_id,
+                    "{label} provider skipped until the catalog supplies its baseUrl"
+                );
+            }
+            Err(error) => warnings.push(format!("{label} provider '{provider_id}': {error}")),
+        }
+    }
 }
 
 /// Reapply only explicit model fields after exact gateway metadata. The raw
@@ -85,22 +107,66 @@ pub(super) fn reapply_model_overrides(
     }
 }
 
-pub(super) fn apply_models_dev_providers(
+/// Provider specs converted from one models.dev document, with conversion errors kept
+/// unlabelled until a load reports them.
+#[derive(Debug, Default, PartialEq)]
+pub(super) struct ModelsDevProviders {
+    providers: Vec<(String, ProviderSpec)>,
+    errors: Vec<(String, String)>,
+}
+
+impl ModelsDevProviders {
+    pub(super) fn apply(
+        &self,
+        label: &str,
+        settings: &mut MimirSettings,
+        warnings: &mut Vec<String>,
+    ) {
+        debug_assert!(
+            settings.custom_providers.is_empty(),
+            "models.dev providers are the first provider layer"
+        );
+        settings
+            .custom_providers
+            .extend(self.providers.iter().cloned());
+        warnings.extend(
+            self.errors
+                .iter()
+                .map(|(provider_id, error)| format!("{label} provider '{provider_id}': {error}")),
+        );
+    }
+}
+
+/// Converts every models.dev provider over the builtin spec it extends. The result depends
+/// only on the document, so callers convert each parsed document once.
+pub(super) fn convert_models_dev_providers(
     providers: &Map<String, Value>,
     models: &Map<String, Value>,
-    label: &str,
-    settings: &mut MimirSettings,
-    warnings: &mut Vec<String>,
-) {
+) -> ModelsDevProviders {
     let metadata = MetadataCatalog::new(providers, models);
-    apply_provider_entries(
-        providers,
-        CatalogSource::ModelsDev,
-        label,
-        settings,
-        warnings,
-        Some(&metadata),
-    );
+    let builtin = ProviderRegistry::builtin();
+    let mut converted = ModelsDevProviders::default();
+    for (provider_id, provider) in providers {
+        let builtin_id = if provider_id == "togetherai" {
+            "together"
+        } else {
+            provider_id
+        };
+        match parse_provider_spec(
+            provider_id,
+            provider,
+            CatalogSource::ModelsDev,
+            builtin.provider(builtin_id),
+            Some(&metadata),
+        ) {
+            Ok(spec) => converted.providers.push((provider_id.clone(), spec)),
+            Err(error)
+                if error == "api URL is required"
+                    || error.starts_with("unsupported models.dev") => {}
+            Err(error) => converted.errors.push((provider_id.clone(), error)),
+        }
+    }
+    converted
 }
 
 #[cfg(test)]
@@ -113,52 +179,7 @@ pub(super) fn apply_models_dev_provider_fixture(
     let providers = value
         .as_object()
         .expect("models.dev provider fixture must be an object");
-    apply_models_dev_providers(providers, &Map::new(), label, settings, warnings);
-}
-
-fn apply_provider_entries(
-    providers: &Map<String, Value>,
-    source: CatalogSource,
-    label: &str,
-    settings: &mut MimirSettings,
-    warnings: &mut Vec<String>,
-    catalog: Option<&MetadataCatalog<'_>>,
-) {
-    let builtin = ProviderRegistry::builtin();
-
-    for (provider_id, provider) in providers {
-        let builtin_id = if source == CatalogSource::ModelsDev && provider_id == "togetherai" {
-            "together"
-        } else {
-            provider_id
-        };
-        let base = settings
-            .custom_providers
-            .get(provider_id)
-            .cloned()
-            .or_else(|| builtin.provider(builtin_id).cloned());
-        match parse_provider_spec(provider_id, provider, source, base.as_ref(), catalog) {
-            Ok(provider) => {
-                settings
-                    .custom_providers
-                    .insert(provider_id.clone(), provider);
-            }
-            Err(error)
-                if source == CatalogSource::ModelsDev
-                    && (error == "api URL is required"
-                        || error.starts_with("unsupported models.dev")) => {}
-            // Local additions to a provider the catalog has not supplied yet.
-            Err(error)
-                if source == CatalogSource::LocalModelsJson && error == "baseUrl is required" =>
-            {
-                tracing::debug!(
-                    provider = %provider_id,
-                    "{label} provider skipped until the catalog supplies its baseUrl"
-                );
-            }
-            Err(error) => warnings.push(format!("{label} provider '{provider_id}': {error}")),
-        }
-    }
+    convert_models_dev_providers(providers, &Map::new()).apply(label, settings, warnings);
 }
 
 pub(super) fn validate_model_patch(

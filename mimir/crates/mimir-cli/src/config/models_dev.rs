@@ -10,7 +10,10 @@ use std::{
 use serde_json::{Map, Value};
 use tokio_util::sync::CancellationToken;
 
-use super::{ConfigStore, MimirSettings, json_io, provider_models::apply_models_dev_providers};
+use super::{
+    ConfigStore, MimirSettings, json_io,
+    provider_models::{ModelsDevProviders, convert_models_dev_providers},
+};
 
 const DEFAULT_MODELS_DEV_URL: &str = "https://models.dev/catalog.json";
 const MODELS_DEV_URL_ENV: &str = "MIMIR_MODELS_URL";
@@ -20,10 +23,17 @@ const CACHE_TTL: Duration = Duration::from_mins(5);
 const REFRESH_TIMEOUT: Duration = Duration::from_secs(10);
 const LOCK_RETRY_INTERVAL: Duration = Duration::from_millis(25);
 
-/// Parsed models.dev catalog. Clones share the parsed document.
+/// Parsed models.dev catalog. Clones share the parsed document and the provider specs
+/// converted from it, so each document is converted once however often settings load.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct ModelsDevCatalog {
-    value: Arc<Value>,
+    document: Arc<CatalogDocument>,
+}
+
+#[derive(Debug, PartialEq)]
+struct CatalogDocument {
+    value: Value,
+    providers: ModelsDevProviders,
 }
 
 impl ModelsDevCatalog {
@@ -31,36 +41,39 @@ impl ModelsDevCatalog {
         let root = value
             .as_object()
             .ok_or_else(|| "catalog root must be an object".to_string())?;
-        if !root.get("providers").is_some_and(Value::is_object) {
+        let Some(providers) = root.get("providers").and_then(Value::as_object) else {
             return Err("catalog.providers must be an object".to_string());
-        }
-        if !root.get("models").is_some_and(Value::is_object) {
+        };
+        let Some(models) = root.get("models").and_then(Value::as_object) else {
             return Err("catalog.models must be an object".to_string());
-        }
+        };
+        let providers = convert_models_dev_providers(providers, models);
         Ok(Self {
-            value: Arc::new(value),
+            document: Arc::new(CatalogDocument { value, providers }),
         })
     }
 
     pub(super) fn providers(&self) -> &Map<String, Value> {
-        self.value["providers"]
+        self.document.value["providers"]
             .as_object()
             .expect("validated catalog providers must remain an object")
     }
 
     pub(super) fn models(&self) -> &Map<String, Value> {
-        self.value["models"]
+        self.document.value["models"]
             .as_object()
             .expect("validated catalog models must remain an object")
     }
 
+    /// Adds the catalog's providers to settings that have no providers yet; models.json and
+    /// discovery layer over them afterwards.
     pub(super) fn apply(
         &self,
         settings: &mut MimirSettings,
         warnings: &mut Vec<String>,
         label: &str,
     ) {
-        apply_models_dev_providers(self.providers(), self.models(), label, settings, warnings);
+        self.document.providers.apply(label, settings, warnings);
     }
 }
 
@@ -191,13 +204,15 @@ where
         }
         let text = fetch(&options.url).await?;
         let catalog = parse_catalog_text(&text)?;
-        let durability_warning = json_io::write_atomic(&options.cache_path, &*catalog.value)
-            .map_err(|error| {
-                format!(
-                    "failed to write models.dev cache {}: {error}",
-                    options.cache_path.display()
-                )
-            })?;
+        let durability_warning =
+            json_io::write_atomic(&options.cache_path, &catalog.document.value).map_err(
+                |error| {
+                    format!(
+                        "failed to write models.dev cache {}: {error}",
+                        options.cache_path.display()
+                    )
+                },
+            )?;
         Ok(Some(ModelsDevCatalogSnapshot {
             catalog,
             durability_warning,
