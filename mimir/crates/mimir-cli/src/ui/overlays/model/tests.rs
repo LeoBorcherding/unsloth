@@ -292,7 +292,7 @@ fn openrouter_with(model: mimir_provider::registry::ModelSpec) -> ModelOverlay {
         .expect("openrouter is builtin")
         .clone();
     let choice = ModelChoice::with_name(spec.id.clone(), spec.name.clone(), model.id.clone(), None);
-    spec.models = vec![model];
+    spec.models = vec![model].into();
     ModelOverlay::new(
         ModelInventory {
             providers: vec![ProviderEntry {

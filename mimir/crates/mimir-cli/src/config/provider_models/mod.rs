@@ -1,4 +1,4 @@
-use std::path::Path;
+use std::{path::Path, sync::Arc};
 
 use mimir_provider::{
     ProviderCacheHintPolicy,
@@ -98,7 +98,11 @@ pub(super) fn reapply_model_overrides(
                 })
                 .unwrap_or(&empty);
             match apply_local_model_patch(provider, &provider.models[index], patch) {
-                Ok(model) => provider.models[index] = model,
+                // Writing only changes keeps unpatched catalog lists shared.
+                Ok(model) if model != provider.models[index] => {
+                    Arc::make_mut(&mut provider.models)[index] = model;
+                }
+                Ok(_) => {}
                 Err(error) => {
                     warnings.push(format!("provider '{provider_id}' model '{id}': {error}"));
                 }
@@ -216,6 +220,6 @@ pub(super) fn empty_provider(provider_id: &str) -> ProviderSpec {
         cache_hints: ProviderCacheHintPolicy::disabled(),
         cache_hints_configured: false,
         default_model: String::new(),
-        models: Vec::new(),
+        models: Arc::default(),
     }
 }

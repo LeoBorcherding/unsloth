@@ -378,7 +378,10 @@ impl mimir_provider::catalog::ProviderFactory for NativeCatalogFactory {
         };
         let mut spec = previous.provider.clone();
         spec.name.clone_from(&self.provider.name);
-        for (old, new) in spec.models.iter_mut().zip(&self.provider.models) {
+        for (old, new) in Arc::make_mut(&mut spec.models)
+            .iter_mut()
+            .zip(self.provider.models.iter())
+        {
             old.name.clone_from(&new.name);
         }
         spec == self.provider
@@ -636,7 +639,8 @@ fn native_provider_from_wit(
             .models
             .into_iter()
             .map(native_model_from_wit)
-            .collect::<Result<_, _>>()?,
+            .collect::<Result<Vec<_>, _>>()?
+            .into(),
     })
 }
 
@@ -960,7 +964,7 @@ mod model_runtime_adapter_tests {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         spec.base_url = format!("http://{}/v1", listener.local_addr().unwrap());
         let server = tokio::spawn(capture_json_requests(listener, 1));
-        spec.models
+        std::sync::Arc::make_mut(&mut spec.models)
             .push(mimir_provider::registry::ModelSpec::new("m"));
         let catalog = mimir_provider::catalog::ModelProviderCatalog::new();
         let factory = |spec| std::sync::Arc::new(NativeCatalogFactory { provider: spec });
@@ -970,7 +974,7 @@ mod model_runtime_adapter_tests {
             .unwrap();
         let pin = catalog.pin_model("acme/m").unwrap();
         spec.name = "Renamed".into();
-        spec.models[0].name = Some("New label".into());
+        std::sync::Arc::make_mut(&mut spec.models)[0].name = Some("New label".into());
         registration
             .replace_factory(factory(spec.clone()))
             .await
@@ -1031,7 +1035,7 @@ mod model_runtime_adapter_tests {
                 cache_hints: ApiFormat::OpenAiChatCompletions.default_cache_hint_policy(),
                 cache_hints_configured: false,
                 default_model: "acme/foo".into(),
-                models: vec![slash, plain],
+                models: vec![slash, plain].into(),
             },
         };
 

@@ -261,7 +261,7 @@ mod tests {
         model.max_output_tokens = Some(8_192);
         model.capabilities.tool_use = true;
         model.api_format = Some(ApiFormat::OpenAiResponses);
-        provider.models = vec![model];
+        provider.models = vec![model].into();
         provider
     }
 

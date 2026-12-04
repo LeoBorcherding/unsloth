@@ -92,8 +92,7 @@ impl EffectiveConfig {
             && let Some(provider) = config
                 .custom_providers
                 .get_mut(super::host::studio_local::PROVIDER)
-            && let Some(model) = provider
-                .models
+            && let Some(model) = std::sync::Arc::make_mut(&mut provider.models)
                 .iter_mut()
                 .find(|model| Some(model.id.as_str()) == self.model.as_deref())
         {
@@ -355,7 +354,7 @@ pub(crate) fn provider_choices(config: &crate::session::SessionConfig) -> Vec<Pr
         })
         .cloned()
         .map(|provider| {
-            let mut models = provider.models;
+            let mut models = std::sync::Arc::unwrap_or_clone(provider.models);
             if models
                 .iter()
                 .all(|model| model.id != provider.default_model)
@@ -539,7 +538,7 @@ mod tests {
             cache_hints: mimir_provider::ProviderCacheHintPolicy::disabled(),
             cache_hints_configured: false,
             default_model: "fixture-model".into(),
-            models: vec![ModelSpec::new("fixture-model")],
+            models: vec![ModelSpec::new("fixture-model")].into(),
         };
         settings
             .custom_providers
@@ -648,7 +647,7 @@ mod tests {
         provider.default_model = "first".into();
         let mut first = model.clone();
         first.id = "first".into();
-        provider.models = vec![first, model];
+        provider.models = vec![first, model].into();
         state.providers = provider_choices(&state.settings);
         let choices = &state
             .providers
@@ -788,7 +787,7 @@ mod tests {
             cache_hints: mimir_provider::ProviderCacheHintPolicy::disabled(),
             cache_hints_configured: false,
             default_model: "first".into(),
-            models: vec![],
+            models: std::sync::Arc::default(),
         };
         provider.models = ["first", "second", "plain"]
             .into_iter()
@@ -802,7 +801,8 @@ mod tests {
                 }
                 model
             })
-            .collect();
+            .collect::<Vec<_>>()
+            .into();
         config
             .custom_providers
             .insert(provider.id.clone(), provider);

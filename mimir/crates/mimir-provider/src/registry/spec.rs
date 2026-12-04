@@ -3,6 +3,7 @@ use mimir_types::{MimirError, Result};
 use std::{
     fmt::{self, Debug, Formatter},
     net::ToSocketAddrs,
+    sync::Arc,
 };
 
 use super::auth::ResolvedAuth;
@@ -445,8 +446,9 @@ pub struct ProviderSpec {
     pub cache_hints_configured: bool,
     /// Default model ID.
     pub default_model: String,
-    /// Known models.
-    pub models: Vec<ModelSpec>,
+    /// Known models. Catalog providers list thousands of models, and settings snapshots clone
+    /// providers freely, so clones share the list; mutate it with `Arc::make_mut`.
+    pub models: Arc<Vec<ModelSpec>>,
 }
 
 impl ProviderSpec {

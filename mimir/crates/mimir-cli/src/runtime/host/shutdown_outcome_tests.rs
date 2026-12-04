@@ -351,7 +351,7 @@ fn test_provider(model: &str) -> mimir_provider::registry::ProviderSpec {
         cache_hints: mimir_provider::ProviderCacheHintPolicy::disabled(),
         cache_hints_configured: false,
         default_model: model.to_string(),
-        models: vec![mimir_provider::registry::ModelSpec::new(model)],
+        models: vec![mimir_provider::registry::ModelSpec::new(model)].into(),
     }
 }
 
@@ -3459,16 +3459,18 @@ async fn saved_branch_configuration_is_restored_before_use_and_follows_pending_i
     config.agent_dir = temp.path().join("agent");
     let mut provider = test_provider("model-a");
     provider.base_url = endpoint;
-    provider.models[0].context_window = Some(32_768);
-    provider.models[0].capabilities.thinking = true;
-    provider.models[0].thinking_level_map =
+    std::sync::Arc::make_mut(&mut provider.models)[0].context_window = Some(32_768);
+    std::sync::Arc::make_mut(&mut provider.models)[0]
+        .capabilities
+        .thinking = true;
+    std::sync::Arc::make_mut(&mut provider.models)[0].thinking_level_map =
         Some(mimir_provider::registry::ThinkingLevelMap::from_effort_values(["none", "high"]));
     let mut model_b = mimir_provider::registry::ModelSpec::new("model-b");
     model_b.context_window = Some(65_536);
     model_b.capabilities.thinking = true;
     model_b.thinking_level_map =
         Some(mimir_provider::registry::ThinkingLevelMap::from_effort_values(["low", "high"]));
-    provider.models.push(model_b);
+    std::sync::Arc::make_mut(&mut provider.models).push(model_b);
     config
         .custom_providers
         .insert(provider.id.clone(), provider.clone());

@@ -1119,7 +1119,7 @@ fn test_connection() -> Connection {
         cache_hints: mimir_provider::ProviderCacheHintPolicy::disabled(),
         cache_hints_configured: false,
         default_model: model_id.to_string(),
-        models: vec![ModelSpec::new(model_id)],
+        models: vec![ModelSpec::new(model_id)].into(),
     };
     let mut session = SessionConfig::with_id(".", "subagent-lifecycle-test");
     session

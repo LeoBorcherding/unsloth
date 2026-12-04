@@ -451,7 +451,7 @@ mod tests {
         provider.default_model = model.to_string();
         let mut model_spec = ModelSpec::new(model);
         model_spec.context_window = Some(272_000);
-        provider.models = vec![model_spec];
+        provider.models = vec![model_spec].into();
         let mut auth = AuthStore::no_credentials();
         auth.insert_provider_key("openrouter", "key");
         crate::llm::connection::ConnectionDraft::new(provider, auth)

@@ -1427,7 +1427,7 @@ async fn tui_settings_preserve_a_plugins_pending_model_and_subagent_preferences(
         cache_hints: mimir_provider::ProviderCacheHintPolicy::disabled(),
         cache_hints_configured: false,
         default_model: model.id.clone(),
-        models: vec![model],
+        models: vec![model].into(),
     };
     config
         .custom_providers

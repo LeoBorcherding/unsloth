@@ -88,7 +88,7 @@ fn test_connection(provider_id: &str, model: &str) -> Connection {
         cache_hints: mimir_provider::ProviderCacheHintPolicy::disabled(),
         cache_hints_configured: false,
         default_model: model.to_string(),
-        models: vec![ModelSpec::new(model)],
+        models: vec![ModelSpec::new(model)].into(),
     };
     crate::llm::connection::ConnectionDraft::new(provider, AuthStore::no_credentials())
         .with_model(model)

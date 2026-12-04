@@ -163,7 +163,7 @@ impl LoginOverlay {
                     cache_hints: mimir_provider::ProviderCacheHintPolicy::disabled(),
                     cache_hints_configured: false,
                     default_model: String::new(),
-                    models: Vec::new(),
+                    models: std::sync::Arc::default(),
                 },
                 AuthStore::no_credentials(),
             ),
@@ -479,7 +479,7 @@ mod tests {
         provider.base_url = "http://localhost:11434/v1".to_string();
         provider.api_format = ApiFormat::OpenAiChatCompletions;
         provider.auth = AuthRequirement::Required;
-        provider.models = vec![mimir_provider::registry::ModelSpec::new("model-a")];
+        provider.models = vec![mimir_provider::registry::ModelSpec::new("model-a")].into();
         provider
     }
 
