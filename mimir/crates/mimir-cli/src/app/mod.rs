@@ -1217,10 +1217,21 @@ impl Default for App {
 }
 
 /// Opening a session parses, projects and renders its whole saved history on
-/// worker threads. glibc keeps those freed pages in per-thread arenas, so
-/// without a trim a reopened long session holds its transient peak as RSS.
+/// worker threads, and retiring one drops its history. glibc keeps those freed
+/// pages in per-thread arenas, so without a trim a long session holds its
+/// transient peak as RSS. The trim runs off the UI thread; requests made while
+/// one runs coalesce into a single trim after it.
 #[cfg(all(target_os = "linux", target_env = "gnu"))]
 fn release_freed_heap() {
+    static TRIM: HeapTrim = HeapTrim::new();
+    TRIM.request(trim_allocator);
+}
+
+#[cfg(not(all(target_os = "linux", target_env = "gnu")))]
+fn release_freed_heap() {}
+
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+fn trim_allocator() {
     unsafe extern "C" {
         fn malloc_trim(pad: usize) -> std::ffi::c_int;
     }
@@ -1228,5 +1239,103 @@ fn release_freed_heap() {
     unsafe { malloc_trim(0) };
 }
 
-#[cfg(not(all(target_os = "linux", target_env = "gnu")))]
-fn release_freed_heap() {}
+/// At most one trim thread runs; a request during it schedules one more pass.
+#[cfg(any(test, all(target_os = "linux", target_env = "gnu")))]
+struct HeapTrim(std::sync::atomic::AtomicU8);
+
+#[cfg(any(test, all(target_os = "linux", target_env = "gnu")))]
+impl HeapTrim {
+    const IDLE: u8 = 0;
+    const RUNNING: u8 = 1;
+    const RERUN: u8 = 2;
+
+    const fn new() -> Self {
+        Self(std::sync::atomic::AtomicU8::new(Self::IDLE))
+    }
+
+    fn request(&'static self, trim: fn()) {
+        use std::sync::atomic::Ordering;
+        let (Ok(previous) | Err(previous)) =
+            self.0
+                .fetch_update(Ordering::AcqRel, Ordering::Acquire, |state| {
+                    Some(if state == Self::IDLE {
+                        Self::RUNNING
+                    } else {
+                        Self::RERUN
+                    })
+                });
+        if previous != Self::IDLE {
+            return;
+        }
+        let spawned = std::thread::Builder::new()
+            .name("mimir-heap-trim".into())
+            .spawn(move || {
+                loop {
+                    trim();
+                    if self
+                        .0
+                        .compare_exchange(
+                            Self::RUNNING,
+                            Self::IDLE,
+                            Ordering::AcqRel,
+                            Ordering::Acquire,
+                        )
+                        .is_ok()
+                    {
+                        break;
+                    }
+                    self.0.store(Self::RUNNING, Ordering::Release);
+                }
+            });
+        if spawned.is_err() {
+            self.0.store(Self::IDLE, Ordering::Release);
+        }
+    }
+
+    #[cfg(test)]
+    fn is_idle(&self) -> bool {
+        self.0.load(std::sync::atomic::Ordering::Acquire) == Self::IDLE
+    }
+}
+
+#[cfg(test)]
+mod heap_trim_tests {
+    use super::HeapTrim;
+    use std::sync::Mutex;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::time::{Duration, Instant};
+
+    static TRIMS: AtomicUsize = AtomicUsize::new(0);
+    static GATE: Mutex<()> = Mutex::new(());
+
+    fn gated_trim() {
+        TRIMS.fetch_add(1, Ordering::SeqCst);
+        drop(GATE.lock());
+    }
+
+    fn wait_until(done: impl Fn() -> bool) {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !done() {
+            assert!(Instant::now() < deadline, "heap trim did not settle");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+
+    #[test]
+    fn requests_during_a_trim_coalesce_into_one_more_trim() {
+        static TRIM: HeapTrim = HeapTrim::new();
+        let gate = GATE.lock().unwrap();
+        TRIM.request(gated_trim);
+        wait_until(|| TRIMS.load(Ordering::SeqCst) == 1);
+        for _ in 0..5 {
+            TRIM.request(gated_trim);
+        }
+        drop(gate);
+        wait_until(|| TRIM.is_idle());
+        assert_eq!(TRIMS.load(Ordering::SeqCst), 2);
+
+        TRIM.request(gated_trim);
+        wait_until(|| TRIM.is_idle());
+        assert_eq!(TRIMS.load(Ordering::SeqCst), 3);
+    }
+}

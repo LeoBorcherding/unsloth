@@ -525,6 +525,9 @@ impl App {
             }
             attachment.controller.detach_tui().await;
             let result = attachment.release().await;
+            // The retired session's history is freed by now, often after the new
+            // session's first frame already trimmed.
+            super::release_freed_heap();
             if let Err(error) = &result {
                 let _ = sender.send(Event::App(AppEvent::SessionCleanupFailed(error.clone())));
             }
