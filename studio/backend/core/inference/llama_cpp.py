@@ -12701,8 +12701,6 @@ class LlamaCppBackend:
 
     def _rs_replay_pending_bytes(self, n_parallel: int, n_max: int) -> int:
         """Replay widens each conv row by n_max + 1 pending tokens (llama-memory-recurrent.cpp, n_pend)."""
-        if n_max <= 0:
-            return 0
         dims = self._mamba_state_dims()
         if dims is not None:
             n_recurrent, conv_channels = dims[0], dims[1]
