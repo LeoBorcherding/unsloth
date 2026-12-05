@@ -747,10 +747,11 @@ impl PromptLease {
         // Settling the accepted cancellation owns this request's retained
         // processes, including when it was stopped while awaiting children
         // after its own run had already finished.
-        let cancelled = matches!(
-            &outcome,
-            Ok(output) if output.stop_reason == mimir_types::StopReason::Cancelled
-        );
+        let cancelled = cancelled
+            || matches!(
+                &outcome,
+                Ok(output) if output.stop_reason == mimir_types::StopReason::Cancelled
+            );
         self.actor
             .tool_runtime
             .state()
