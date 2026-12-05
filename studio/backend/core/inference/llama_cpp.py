@@ -42275,7 +42275,7 @@ class LlamaCppBackend:
     def _log_stopped_not_crashed(self, proc) -> None:
         logger.warning(
             "llama-server exited (code %s) with no crash in its log, so it was stopped, not an MTP "
-            "failure; respawning with the same settings.",
+            "failure; the respawn keeps the same settings.",
             proc.poll(),
         )
 
