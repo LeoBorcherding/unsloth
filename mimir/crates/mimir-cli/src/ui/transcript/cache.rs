@@ -43,7 +43,8 @@ pub(crate) struct TranscriptRenderCache {
     // A turn owns either its whole part range or its current inline-delimited slices.
     turns: HashMap<(usize, usize, usize), (u64, PartsRenderCache)>,
     inline_active: bool,
-    history_start: usize,
+    // Saved turns not rendered yet: the window holds the turns before and after them.
+    unprepared: Range<usize>,
     live: PartsRenderCache,
     #[cfg(test)]
     committed_preview_render_key: Option<TranscriptRenderKey>,
@@ -159,6 +160,7 @@ struct CachedTranscriptPart {
     key: TranscriptLayoutKey,
     layout: Arc<TranscriptLayout>,
     content_present: bool,
+    unprepared_row: Option<usize>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -212,6 +214,8 @@ struct ChainedTranscriptLayout {
     total_height: usize,
 
     inline_ranges: Arc<[(mimir_plugin::ContributionGeneration, Range<usize>)]>,
+    // Row where rendering unprepared turns inserts them, while any remain.
+    unprepared_row: Option<usize>,
 }
 
 #[derive(Debug, Clone)]
@@ -241,6 +245,7 @@ struct TranscriptAssembly {
     segments: Vec<RenderedSegment>,
     inline_ranges: Vec<(mimir_plugin::ContributionGeneration, Range<usize>)>,
     content_present: bool,
+    unprepared_row: Option<usize>,
 }
 
 impl TranscriptAssembly {
@@ -249,7 +254,15 @@ impl TranscriptAssembly {
             segments,
             inline_ranges: Vec::new(),
             content_present,
+            unprepared_row: None,
         }
+    }
+
+    fn rows(&self) -> usize {
+        self.segments
+            .iter()
+            .map(|segment| segment.lines.len())
+            .sum()
     }
 
     fn append(
@@ -301,11 +314,7 @@ impl TranscriptAssembly {
                 *line = crate::ui::scenes::scene_row(row);
             }
         }
-        let start = self
-            .segments
-            .iter()
-            .map(|segment| segment.lines.len())
-            .sum::<usize>();
+        let start = self.rows();
         self.segments.push(lines.into());
         self.inline_ranges
             .push((surface.generation, start..start.saturating_add(height)));
@@ -319,15 +328,20 @@ impl TranscriptAssembly {
             range.start = range.start.saturating_add(height);
             range.end = range.end.saturating_add(height);
         }
+        if let Some(row) = &mut self.unprepared_row {
+            *row = row.saturating_add(height);
+        }
     }
 
     fn finish(self) -> Arc<ChainedTranscriptLayout> {
-        Arc::new(ChainedTranscriptLayout::new_with_inline_ranges(
+        let mut layout = ChainedTranscriptLayout::new_with_inline_ranges(
             [Arc::new(TranscriptLayout::from_line_segments(
                 self.segments,
             ))],
             self.inline_ranges,
-        ))
+        );
+        layout.unprepared_row = self.unprepared_row;
+        Arc::new(layout)
     }
 }
 
@@ -350,67 +364,97 @@ impl TranscriptRenderCache {
             }),
             ..Self::default()
         };
-        cache.history_start = state.transcript.turns.len();
+        cache.unprepared = 0..state.transcript.turns.len();
         cache.prepare_older_turns(state, width, 128);
         cache
     }
 
     fn prepare_older_turns(&mut self, state: &crate::state::AppState, width: u16, rows: usize) {
         let mut prepared_rows = 0;
-        while self.history_start > 0 && prepared_rows < rows {
-            self.history_start -= 1;
-            let index = self.history_start;
-            let turn = &state.transcript.turns[index];
-            let segments = self.history_turn_segments(
-                state.transcript.turn_render_version(index),
-                (index, 0, turn.parts.len()),
-                turn,
-                width,
-                ToolOutputMode::Preview,
-                state.transcript.details(),
-            );
-            prepared_rows += segments
-                .iter()
-                .map(|segment| segment.lines.len())
-                .sum::<usize>()
-                + 1;
+        while !self.unprepared.is_empty() && prepared_rows < rows {
+            self.unprepared.end -= 1;
+            prepared_rows += self.prepare_turn(state, self.unprepared.end, width);
         }
         self.current_layout = None;
         self.committed = None;
     }
 
+    fn prepare_leading_turns(&mut self, state: &crate::state::AppState, width: u16, rows: usize) {
+        let mut prepared_rows = 0;
+        while !self.unprepared.is_empty() && prepared_rows < rows {
+            prepared_rows += self.prepare_turn(state, self.unprepared.start, width);
+            self.unprepared.start += 1;
+        }
+        self.current_layout = None;
+        self.committed = None;
+    }
+
+    fn prepare_turn(&mut self, state: &crate::state::AppState, index: usize, width: u16) -> usize {
+        let turn = &state.transcript.turns[index];
+        let segments = self.history_turn_segments(
+            state.transcript.turn_render_version(index),
+            (index, 0, turn.parts.len()),
+            turn,
+            width,
+            ToolOutputMode::Preview,
+            state.transcript.details(),
+        );
+        let lines: usize = segments.iter().map(|segment| segment.lines.len()).sum();
+        lines + usize::from(lines != 0)
+    }
+
+    /// Renders unprepared turns next to the viewport before it can show their absence.
+    /// Rows are inserted at the gap, so content above it keeps its offset and content
+    /// below it moves down with the scroll offset and selection.
     pub(crate) fn prepare_history_window(&mut self, app: &mut App, width: u16, height: u16) {
         self.sync_epoch(app, width);
-        if self.history_start == 0 || app.state.transcript_expansion() != TranscriptExpansion::None
+        if self.unprepared.is_empty()
+            || app.state.transcript_expansion() != TranscriptExpansion::None
         {
             return;
         }
         let top_requested = app.state.transcript.transcript_top_requested();
-        let previous_height = self.total_height(app, width);
+        let layout = self.layout(app, width);
+        let previous_height = layout.total_height();
+        let gap_row = layout.unprepared_row.unwrap_or(0);
         app.state
             .update_transcript_scroll_dimensions(previous_height, height);
         let offset = app.state.transcript.transcript_scroll_offset();
-        if !top_requested
-            && offset >= usize::from(height)
-            && previous_height >= usize::from(height).saturating_mul(2)
-        {
-            return;
+        let viewport = usize::from(height);
+        let rows = viewport.saturating_mul(3).max(128);
+        // Home reveals the first turns without rendering the turns between them and the tail.
+        let above_gap = top_requested || (!app.state.is_sticky_bottom() && offset < gap_row);
+        // A held selection carried across the gap by Home or End must copy the turns in it.
+        let selection_spans_gap = app
+            .state
+            .view
+            .text_selection
+            .transcript_lines()
+            .any(|line| (line < gap_row) != above_gap);
+        if selection_spans_gap {
+            self.prepare_leading_turns(&app.state, width, usize::MAX);
+        } else if above_gap {
+            if offset.saturating_add(viewport.saturating_mul(2)) <= gap_row {
+                return;
+            }
+            self.prepare_leading_turns(&app.state, width, rows);
+        } else {
+            if offset.saturating_sub(gap_row) >= viewport
+                && previous_height.saturating_sub(gap_row) >= viewport.saturating_mul(2)
+            {
+                return;
+            }
+            self.prepare_older_turns(&app.state, width, rows);
         }
-        self.prepare_older_turns(
-            &app.state,
-            width,
-            if top_requested {
-                usize::MAX
-            } else {
-                usize::from(height).saturating_mul(3).max(128)
-            },
-        );
         let total_height = self.total_height(app, width);
         let added = total_height.saturating_sub(previous_height);
         app.state
             .update_transcript_scroll_dimensions(total_height, height);
-        app.state.view.text_selection.prepend_transcript_rows(added);
-        let mut remaining = if top_requested { 0 } else { added };
+        app.state
+            .view
+            .text_selection
+            .insert_transcript_rows(gap_row, added);
+        let mut remaining = if above_gap { 0 } else { added };
         while remaining > 0 {
             let rows = u16::try_from(remaining).unwrap_or(u16::MAX);
             app.state.transcript.scroll_down(rows);
@@ -496,11 +540,11 @@ impl TranscriptRenderCache {
 
         if current.session_scope != next.session_scope {
             // A reopened session starts at its tail; the history window renders older turns on demand.
-            self.history_start = app.state.transcript.turns.len();
+            self.unprepared = 0..app.state.transcript.turns.len();
         }
-        self.history_start = self
-            .history_start
-            .min(app.state.transcript.turns.len().saturating_sub(1));
+        let last = app.state.transcript.turns.len().saturating_sub(1);
+        self.unprepared.end = self.unprepared.end.min(last);
+        self.unprepared.start = self.unprepared.start.min(self.unprepared.end);
         if current.session_scope != next.session_scope
             || current.width != next.width
             || current.theme_revision != next.theme_revision
@@ -600,9 +644,10 @@ impl TranscriptRenderCache {
         } else {
             #[cfg(test)]
             self.note_committed_render_key(app, width, output_mode);
-            let content = self.committed_turn_segments(app, width, output_mode);
+            let (content, leading_segments) = self.committed_turn_segments(app, width, output_mode);
             let content_present = !content.is_empty();
-            let mut segments = if normal && self.history_start > 0 {
+            let shows_first_turn = renders_first_turn(&self.unprepared);
+            let mut segments = if normal && !shows_first_turn {
                 Vec::new()
             } else if normal {
                 vec![self.startup_splash_segment(app, width)]
@@ -616,14 +661,22 @@ impl TranscriptRenderCache {
                 header.push(self.blank_segment(1));
                 header
             };
-            if normal && content_present && self.history_start == 0 {
+            if normal && content_present && shows_first_turn {
                 segments.push(self.blank_segment(STARTUP_SPLASH_MESSAGE_GAP_ROWS));
             }
+            let unprepared_row = (normal && !self.unprepared.is_empty()).then(|| {
+                segments
+                    .iter()
+                    .chain(&content[..leading_segments])
+                    .map(|segment| segment.lines.len())
+                    .sum()
+            });
             segments.extend(content);
             let committed = CachedTranscriptPart {
                 key: committed_key,
                 layout: Arc::new(TranscriptLayout::from_line_segments(segments)),
                 content_present,
+                unprepared_row,
             };
             match view {
                 TranscriptLayoutView::Normal => self.committed = Some(committed.clone()),
@@ -643,13 +696,15 @@ impl TranscriptRenderCache {
             tail.insert(0, self.blank_segment(STARTUP_SPLASH_MESSAGE_GAP_ROWS));
             active_thinking_segment = active_thinking_segment.map(|index| index.saturating_add(1));
         }
-        let layout = Arc::new(ChainedTranscriptLayout::new([
+        let mut layout = ChainedTranscriptLayout::new([
             committed.layout,
             Arc::new(TranscriptLayout::from_live_line_segments(
                 tail,
                 active_thinking_segment,
             )),
-        ]));
+        ]);
+        layout.unprepared_row = committed.unprepared_row;
+        let layout = Arc::new(layout);
         self.current_layout = Some(CachedTranscriptLayout {
             key,
             layout: layout.clone(),
@@ -767,16 +822,15 @@ impl TranscriptRenderCache {
             .filter_map(|surface| surface.inline_anchor.map(|anchor| (anchor, surface)))
             .collect::<Vec<_>>();
         inline.sort_by_key(|(anchor, _)| *anchor);
-        let history_start = if full_session { 0 } else { self.history_start };
+        let unprepared = if full_session {
+            0..0
+        } else {
+            self.unprepared.clone()
+        };
+        let shows_first_turn = renders_first_turn(&unprepared);
         let mut current_slices = std::collections::HashSet::new();
-        for (index, turn) in app
-            .state
-            .transcript
-            .turns
-            .iter()
-            .enumerate()
-            .skip(history_start)
-        {
+        for index in prepared_turns(&unprepared, app.state.transcript.turns.len()) {
+            let turn = &app.state.transcript.turns[index];
             let mut start = 0;
             for end in inline
                 .iter()
@@ -801,7 +855,7 @@ impl TranscriptRenderCache {
             );
             header.push(self.blank_segment(1));
             header
-        } else if history_start == 0 {
+        } else if shows_first_turn {
             vec![self.startup_splash_segment(app, width)]
         } else {
             Vec::new()
@@ -809,7 +863,11 @@ impl TranscriptRenderCache {
         let mut assembly = TranscriptAssembly::new(initial, full_session);
         let turns = &app.state.transcript.turns;
 
-        for (turn_index, turn) in turns.iter().enumerate().skip(history_start) {
+        for turn_index in prepared_turns(&unprepared, turns.len()) {
+            if turn_index == unprepared.end && !unprepared.is_empty() {
+                assembly.unprepared_row = Some(assembly.rows());
+            }
+            let turn = &turns[turn_index];
             let anchored = inline
                 .iter()
                 .filter(|(anchor, _)| anchor.turn == turn_index)
@@ -889,26 +947,32 @@ impl TranscriptRenderCache {
             );
         }
 
-        if !full_session && history_start == 0 && assembly.content_present {
+        if !full_session && shows_first_turn && assembly.content_present {
             assembly.insert_after_first(self.blank_segment(STARTUP_SPLASH_MESSAGE_GAP_ROWS));
         }
         assembly.finish()
     }
 
+    /// Returns the segments and how many of them precede the unprepared turns.
     fn committed_turn_segments(
         &mut self,
         app: &App,
         width: u16,
         output_mode: ToolOutputMode,
-    ) -> Vec<RenderedSegment> {
+    ) -> (Vec<RenderedSegment>, usize) {
         let turns = &app.state.transcript.turns;
         let mut segments = Vec::new();
-        let start = if output_mode == ToolOutputMode::Preview {
-            self.history_start
+        let unprepared = if output_mode == ToolOutputMode::Preview {
+            self.unprepared.clone()
         } else {
-            0
+            0..0
         };
-        for (index, turn) in turns.iter().enumerate().skip(start) {
+        let mut leading_segments = 0;
+        for index in prepared_turns(&unprepared, turns.len()) {
+            if index == unprepared.end {
+                leading_segments = segments.len();
+            }
+            let turn = &turns[index];
             #[cfg(test)]
             {
                 self.committed_segment_visits = self.committed_segment_visits.saturating_add(1);
@@ -922,7 +986,7 @@ impl TranscriptRenderCache {
                 segments.push(self.blank_segment(1));
             }
         }
-        segments
+        (segments, leading_segments)
     }
 
     fn append_live_tail_segments(
@@ -1146,6 +1210,16 @@ impl TranscriptRenderCache {
     }
 }
 
+/// Turns in the history window: those before and after the unprepared range.
+fn prepared_turns(unprepared: &Range<usize>, len: usize) -> impl Iterator<Item = usize> {
+    (0..unprepared.start.min(len)).chain(unprepared.end.min(len)..len)
+}
+
+/// Whether the window starts at the first turn, so the startup splash precedes it.
+fn renders_first_turn(unprepared: &Range<usize>) -> bool {
+    unprepared.start > 0 || unprepared.is_empty()
+}
+
 fn render_live_slice(
     parts: &[crate::state::TurnPart],
     width: u16,
@@ -1198,6 +1272,7 @@ impl ChainedTranscriptLayout {
             total_height,
 
             inline_ranges: Arc::from(inline_ranges.into_boxed_slice()),
+            unprepared_row: None,
         }
     }
 
@@ -1551,11 +1626,11 @@ mod restore_tests {
         app.state.update_transcript_scroll_dimensions(height, 24);
         app.state.transcript.scroll_up(u16::MAX);
         let before = cache.viewport(&app, 80, 0, 24).visible_lines;
-        let previous_start = cache.history_start;
+        let previous_end = cache.unprepared.end;
         cache.prepare_history_window(&mut app, 80, 24);
-        assert!(cache.history_start < previous_start);
+        assert!(cache.unprepared.end < previous_end);
         assert!(
-            cache.history_start > 0,
+            !cache.unprepared.is_empty(),
             "one scroll must not prepare all older history"
         );
         assert_eq!(
@@ -1569,9 +1644,10 @@ mod restore_tests {
                 .visible_lines,
             before
         );
-        while cache.history_start > 0 {
-            app.state.transcript.scroll_to_top();
-            cache.prepare_history_window(&mut app, 80, 24);
+        app.state.transcript.scroll_to_top();
+        while !cache.unprepared.is_empty() {
+            draw_frame(&mut cache, &mut app, 80, 24);
+            app.state.transcript.scroll_down(24);
         }
         let mut eager = TranscriptRenderCache::default();
         let total = eager.total_height(&app, 80);
@@ -1636,10 +1712,9 @@ mod restore_tests {
             cache.viewport(&app, 80, actual - 24, 24).visible_lines,
             eager.viewport(&app, 80, expected - 24, 24).visible_lines
         );
-        assert!(cache.history_start > 0);
+        assert!(!cache.unprepared.is_empty());
         app.state.transcript.scroll_to_top();
         cache.prepare_history_window(&mut app, 80, 24);
-        assert_eq!(cache.history_start, 0);
         assert_eq!(app.state.transcript.transcript_scroll_offset(), 0);
         assert_eq!(
             cache.viewport(&app, 80, 0, 24).visible_lines,
@@ -1710,6 +1785,18 @@ mod restore_tests {
         );
         assert_eq!(viewport.inline_placements(Rect::new(0, 0, 80, 24)).len(), 1);
         assert!(cache.turns.len() < 100);
+
+        app.state.transcript.scroll_to_top();
+        let top = draw_frame(&mut cache, &mut app, 80, 24);
+        assert!(!cache.unprepared.is_empty());
+        assert_eq!(
+            top.visible_lines,
+            eager.viewport(&app, 80, 0, 24).visible_lines
+        );
+        app.state.scroll_to_bottom();
+        let bottom = draw_frame(&mut cache, &mut app, 80, 24);
+        assert_eq!(bottom.visible_lines, viewport.visible_lines);
+        assert_eq!(bottom.inline_placements(Rect::new(0, 0, 80, 24)).len(), 1);
     }
 
     #[tokio::test]
@@ -1747,5 +1834,255 @@ mod restore_tests {
         assert_eq!(resized.len(), 1);
         assert!(!Arc::ptr_eq(&original[0].lines, &resized[0].lines));
         assert!(resized[0].lines.len() > original[0].lines.len());
+    }
+
+    /// Mirrors one transcript frame: prepare the window, settle scroll, then build the viewport.
+    fn draw_frame(
+        cache: &mut TranscriptRenderCache,
+        app: &mut App,
+        width: u16,
+        height: u16,
+    ) -> PreparedTranscriptViewport {
+        cache.prepare_history_window(app, width, height);
+        let total = cache.total_height(app, width);
+        app.state.update_transcript_scroll_dimensions(total, height);
+        let offset = app.state.transcript.transcript_scroll_offset();
+        cache.viewport(app, width, offset, height)
+    }
+
+    fn varied_history(turns: usize) -> App {
+        let mut app = App::new();
+        for index in 0..turns {
+            let body = (0..index % 7)
+                .map(|line| format!("line {line} of saved turn {index} with **markdown**"))
+                .collect::<Vec<_>>()
+                .join("\n");
+            app.state.push_system(format!("saved turn {index}\n{body}"));
+        }
+        app
+    }
+
+    #[tokio::test]
+    async fn home_paints_the_first_turns_and_pages_down_exactly_without_rendering_the_middle() {
+        let mut app = varied_history(400);
+        let mut cache = TranscriptRenderCache::for_history(app.session_id(), &app.state, 80);
+        draw_frame(&mut cache, &mut app, 80, 24);
+        let tail_turns = cache.turns.len();
+        app.state.transcript.scroll_to_top();
+        let top = draw_frame(&mut cache, &mut app, 80, 24);
+        assert!(
+            cache.turns.len() < tail_turns + 100,
+            "Home must not render the turns between the first viewport and the tail"
+        );
+        assert!(!cache.unprepared.is_empty());
+        let mut eager = TranscriptRenderCache::default();
+        let eager_total = eager.total_height(&app, 80);
+        assert_eq!(top.first_line, 0);
+        assert_eq!(
+            top.visible_lines,
+            eager.viewport(&app, 80, 0, 24).visible_lines
+        );
+
+        app.state.scroll_to_bottom();
+        let bottom = draw_frame(&mut cache, &mut app, 80, 24);
+        assert!(!cache.unprepared.is_empty(), "End must not fill the gap");
+        assert_eq!(
+            bottom.visible_lines,
+            eager.viewport(&app, 80, eager_total - 24, 24).visible_lines
+        );
+
+        app.state.transcript.scroll_to_top();
+        draw_frame(&mut cache, &mut app, 80, 24);
+        loop {
+            let offset = app.state.transcript.transcript_scroll_offset();
+            let frame = cache.viewport(&app, 80, offset, 24);
+            if offset + 24 >= eager_total {
+                assert!(cache.unprepared.is_empty());
+                assert_eq!(cache.total_height(&app, 80), eager_total);
+                break;
+            }
+            assert_eq!(
+                frame.visible_lines,
+                eager.viewport(&app, 80, offset, 24).visible_lines,
+                "page at offset {offset}"
+            );
+            app.state.transcript.scroll_down(24);
+            draw_frame(&mut cache, &mut app, 80, 24);
+        }
+        assert_eq!(
+            cache
+                .viewport(
+                    &app,
+                    80,
+                    app.state.transcript.transcript_scroll_offset(),
+                    24
+                )
+                .visible_lines,
+            eager.viewport(&app, 80, eager_total - 24, 24).visible_lines
+        );
+    }
+
+    #[tokio::test]
+    async fn rows_prepared_into_the_gap_keep_selections_and_scroll_on_their_text() {
+        let mut app = varied_history(400);
+        let area = Rect::new(0, 0, 80, 24);
+        let mut cache = TranscriptRenderCache::for_history(app.session_id(), &app.state, 80);
+        app.state.transcript.scroll_to_top();
+        draw_frame(&mut cache, &mut app, 80, 24);
+        app.state.scroll_to_bottom();
+        let frame = draw_frame(&mut cache, &mut app, 80, 24);
+        let gap_row = cache.layout(&app, 80).unprepared_row.unwrap();
+        assert!(gap_row > 24 && frame.first_line > gap_row);
+
+        // A selection in the tail follows its text while older turns fill the gap above it.
+        let line = frame.first_line;
+        let selection = &mut app.state.view.text_selection;
+        selection.begin_transcript(crate::state::TranscriptPoint::new(0, line));
+        selection.drag_transcript_to(crate::state::TranscriptPoint::new(20, line + 2));
+        selection.set_snapshot(frame.selection_snapshot(area));
+        let selected = app.state.view.text_selection.selected_text().unwrap();
+        let visible = frame.visible_lines[..3].to_vec();
+        app.state
+            .transcript
+            .scroll_up(u16::try_from(frame.first_line - gap_row).unwrap());
+        let frame = draw_frame(&mut cache, &mut app, 80, 24);
+        assert!(cache.layout(&app, 80).unprepared_row.unwrap() == gap_row);
+        let shifted = frame.first_line;
+        app.state
+            .view
+            .text_selection
+            .set_snapshot(frame.selection_snapshot(area));
+        assert_eq!(
+            app.state.view.text_selection.selected_text().unwrap(),
+            selected
+        );
+        app.state
+            .transcript
+            .scroll_down(u16::try_from(line - gap_row).unwrap());
+        let frame = draw_frame(&mut cache, &mut app, 80, 24);
+        assert!(shifted > gap_row);
+        assert_eq!(frame.visible_lines[..3], visible[..]);
+
+        // A held selection carried from the tail to Home spans the gap, so the gap fills.
+        app.state.transcript.scroll_to_top();
+        let frame = draw_frame(&mut cache, &mut app, 80, 24);
+        assert!(cache.unprepared.is_empty());
+        app.state
+            .view
+            .text_selection
+            .set_snapshot(frame.selection_snapshot(area));
+        assert_eq!(
+            app.state.view.text_selection.selected_text().unwrap(),
+            selected
+        );
+        let mut eager = TranscriptRenderCache::default();
+        assert_eq!(
+            frame.visible_lines,
+            eager.viewport(&app, 80, 0, 24).visible_lines
+        );
+    }
+
+    #[tokio::test]
+    async fn width_change_after_home_keeps_the_first_turns_exact() {
+        let mut app = varied_history(300);
+        let mut cache = TranscriptRenderCache::for_history(app.session_id(), &app.state, 80);
+        app.state.transcript.scroll_to_top();
+        draw_frame(&mut cache, &mut app, 80, 24);
+        for width in [40, 120, 80] {
+            let frame = draw_frame(&mut cache, &mut app, width, 24);
+            let mut eager = TranscriptRenderCache::default();
+            assert_eq!(frame.first_line, 0);
+            assert_eq!(
+                frame.visible_lines,
+                eager.viewport(&app, width, 0, 24).visible_lines,
+                "width {width}"
+            );
+            app.state.transcript.scroll_down(30);
+            let frame = draw_frame(&mut cache, &mut app, width, 24);
+            assert_eq!(
+                frame.visible_lines,
+                eager
+                    .viewport(&app, width, frame.first_line, 24)
+                    .visible_lines,
+                "width {width} after scrolling"
+            );
+            app.state.transcript.scroll_to_top();
+            draw_frame(&mut cache, &mut app, width, 24);
+        }
+        assert!(!cache.unprepared.is_empty());
+    }
+
+    #[tokio::test]
+    async fn end_keeps_a_taller_viewport_on_the_tail_after_home_opened_a_gap() {
+        let mut app = varied_history(400);
+        let mut cache = TranscriptRenderCache::for_history(app.session_id(), &app.state, 80);
+        draw_frame(&mut cache, &mut app, 80, 24);
+        app.state.transcript.scroll_to_top();
+        draw_frame(&mut cache, &mut app, 80, 24);
+        app.state.scroll_to_bottom();
+        draw_frame(&mut cache, &mut app, 80, 24);
+        let layout = cache.layout(&app, 80);
+        let gap_row = layout.unprepared_row.unwrap();
+        assert!(
+            layout.total_height() > 200 && layout.total_height() - 200 < gap_row,
+            "a 200-row viewport at the bottom must start above the gap"
+        );
+
+        let frame = draw_frame(&mut cache, &mut app, 80, 200);
+        assert!(app.state.is_sticky_bottom());
+        let total = cache.total_height(&app, 80);
+        assert_eq!(app.state.transcript.transcript_scroll_offset(), total - 200);
+        assert!(
+            cache
+                .layout(&app, 80)
+                .unprepared_row
+                .is_none_or(|row| row <= total - 200),
+            "the bottom viewport must not straddle the gap"
+        );
+        let mut eager = TranscriptRenderCache::default();
+        let eager_total = eager.total_height(&app, 80);
+        assert_eq!(
+            frame.visible_lines,
+            eager
+                .viewport(&app, 80, eager_total - 200, 200)
+                .visible_lines
+        );
+    }
+
+    #[tokio::test]
+    async fn home_reaches_the_first_visible_turns_past_an_invisible_prefix() {
+        let mut app = varied_history(400);
+        // Turns that render no rows must not count toward the rows Home prepares.
+        app.state.transcript.turns.splice(
+            0..0,
+            (0..300).map(|_| Turn {
+                role: TurnRole::Assistant,
+                parts: Vec::new(),
+            }),
+        );
+        let mut cache = TranscriptRenderCache::for_history(app.session_id(), &app.state, 80);
+        draw_frame(&mut cache, &mut app, 80, 24);
+        app.state.transcript.scroll_to_top();
+        let top = draw_frame(&mut cache, &mut app, 80, 24);
+        assert!(
+            cache.unprepared.start > 300,
+            "Home stopped inside the invisible prefix"
+        );
+        assert!(
+            !cache.unprepared.is_empty(),
+            "Home must not render the middle"
+        );
+        let mut eager = TranscriptRenderCache::default();
+        assert_eq!(top.first_line, 0);
+        assert_eq!(
+            top.visible_lines,
+            eager.viewport(&app, 80, 0, 24).visible_lines
+        );
+        app.state.transcript.scroll_down(24);
+        let next = draw_frame(&mut cache, &mut app, 80, 24);
+        assert_eq!(
+            next.visible_lines,
+            eager.viewport(&app, 80, next.first_line, 24).visible_lines
+        );
     }
 }

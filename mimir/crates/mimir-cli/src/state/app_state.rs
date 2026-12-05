@@ -637,7 +637,6 @@ impl AppState {
         self.transcript.transcript_scroll_offset()
     }
 
-    #[cfg(test)]
     pub fn is_sticky_bottom(&self) -> bool {
         self.transcript.is_sticky_bottom()
     }

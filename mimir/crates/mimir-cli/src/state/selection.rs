@@ -411,13 +411,25 @@ impl TextSelection {
         self.snapshot = None;
     }
 
-    pub(crate) fn prepend_transcript_rows(&mut self, rows: usize) {
+    /// Rows inserted at `at` move transcript points at or below it onto the same text.
+    pub(crate) fn insert_transcript_rows(&mut self, at: usize, rows: usize) {
         for anchor in [&mut self.anchor, &mut self.focus] {
-            if let Some(SelectionAnchor::Transcript(point)) = anchor {
+            if let Some(SelectionAnchor::Transcript(point)) = anchor
+                && point.line >= at
+            {
                 point.line = point.line.saturating_add(rows);
             }
         }
         self.clear_snapshot();
+    }
+
+    pub(crate) fn transcript_lines(&self) -> impl Iterator<Item = usize> {
+        [self.anchor, self.focus]
+            .into_iter()
+            .filter_map(|anchor| match anchor {
+                Some(SelectionAnchor::Transcript(point)) => Some(point.line),
+                _ => None,
+            })
     }
 
     pub(crate) fn begin(&mut self, point: SelectionPoint) {
@@ -679,7 +691,7 @@ mod tests {
         let mut selection = TextSelection::default();
         selection.begin_transcript(TranscriptPoint::new(0, 0));
         selection.drag_transcript_to(TranscriptPoint::new(3, 1));
-        selection.prepend_transcript_rows(2);
+        selection.insert_transcript_rows(0, 2);
         selection.set_snapshot(SelectionSnapshot::from_transcript_sections(
             Rect::new(0, 0, 12, 4),
             0,
@@ -698,6 +710,35 @@ mod tests {
             )]),
         ));
         assert_eq!(selection.selected_text().as_deref(), Some("selected\ntext"));
+    }
+
+    #[test]
+    fn rows_inserted_inside_a_selection_extend_only_its_later_end() {
+        let mut selection = TextSelection::default();
+        selection.begin_transcript(TranscriptPoint::new(0, 0));
+        selection.drag_transcript_to(TranscriptPoint::new(3, 1));
+        selection.insert_transcript_rows(1, 2);
+        selection.set_snapshot(SelectionSnapshot::from_transcript_sections(
+            Rect::new(0, 0, 12, 4),
+            0,
+            4,
+            Arc::from([TranscriptSelectionSection::new(
+                0,
+                Arc::from([TranscriptSelectionSegment::new(
+                    0,
+                    Arc::from([
+                        Line::from("head"),
+                        Line::from("filled one"),
+                        Line::from("filled two"),
+                        Line::from("tail"),
+                    ]),
+                )]),
+            )]),
+        ));
+        assert_eq!(
+            selection.selected_text().as_deref(),
+            Some("head\nfilled one\nfilled two\ntail")
+        );
     }
 
     #[test]
