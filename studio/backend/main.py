@@ -2973,6 +2973,30 @@ def _get_cached_system_gpu_info(
         return combined_info
 
 
+def _dedicated_inference_gpu_count() -> int:
+    """Dedicated cards llama.cpp or torch can load on, iGPUs not counted: decides the Keep multiple models loaded default."""
+    import logging
+
+    gpu_info, inference_gpu_info = _get_cached_system_gpu_info(logging.getLogger(__name__))
+
+    def dedicated(info: dict) -> int:
+        return sum(1 for dev in info.get("devices") or [] if not dev.get("shared_memory"))
+
+    # A CUDA llama.cpp beside ROCm/XPU torch lists only the NVIDIA cards; torch's cards are the other vendor.
+    if inference_gpu_info.get("backend") == "cuda" and gpu_info.get("backend") != "cuda":
+        return dedicated(inference_gpu_info) + dedicated(gpu_info)
+    # Every other inventory (Vulkan, cuda+vulkan, same backend) already holds torch's cards.
+    return max(dedicated(inference_gpu_info), dedicated(gpu_info))
+
+
+def _register_multi_model_gpu_count() -> None:
+    from utils.multi_model_settings import set_gpu_count_provider
+    set_gpu_count_provider(_dedicated_inference_gpu_count)
+
+
+_register_multi_model_gpu_count()
+
+
 def _probe_dense_quant_supported() -> bool:
     """Imports the ML stack; callers are the post-warm worker or a request with both modules loaded. Never memoised: the answer sharpens."""
     try:
