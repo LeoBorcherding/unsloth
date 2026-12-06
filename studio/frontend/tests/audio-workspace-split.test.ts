@@ -4,7 +4,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { readSrc } from "./helpers/kit.ts";
+import { readSrc, registerBundlerResolver } from "./helpers/kit.ts";
+
+registerBundlerResolver();
 
 const host = readSrc("features/audio/audio-page.tsx");
 const slot = readSrc("features/audio/hooks/use-audio-model-slot.ts");
@@ -223,5 +225,31 @@ test("trained checkpoints are split between Speak and Music like the catalog", (
   assert.match(
     host,
     /trainedTtsModels\.filter\(\s*\(model\) =>\s*isMusicGenerationModel\(model\.id, model\.audioType\) ===\s*\(ttsWorkflow === "music"\),\s*\)/,
+  );
+});
+
+test("a clip landing while the user types leaves the caret where it is", async () => {
+  const { userIsTyping } = await import(
+    "../src/features/audio/audio-workspace-utils.ts"
+  );
+  const focused = (tag: string, isContentEditable = false) => ({
+    matches: (selector: string) => selector.split(", ").includes(tag),
+    isContentEditable,
+  });
+  assert.equal(userIsTyping(focused("textarea")), true);
+  assert.equal(userIsTyping(focused("input")), true);
+  // A rich prompt editor is contenteditable="plaintext-only" or inherits it from a parent.
+  assert.equal(userIsTyping(focused("div", true)), true);
+  assert.equal(userIsTyping(focused("button")), false);
+  assert.equal(userIsTyping(null), false);
+  const card = readSrc("features/audio/components/clip-card.tsx");
+  const output = readSrc("features/audio/pages/tts-workspace.tsx");
+  assert.match(
+    card,
+    /if \(!userIsTyping\(document\.activeElement\)\)\s*element\.querySelector<HTMLButtonElement>\("button"\)\?\.focus\(\);/,
+  );
+  assert.match(
+    output,
+    /if \(!userIsTyping\(document\.activeElement\)\) element\.focus\(\);\s*onFreshClipFocused\(\);/,
   );
 });

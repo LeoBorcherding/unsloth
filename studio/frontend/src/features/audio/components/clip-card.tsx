@@ -15,7 +15,11 @@ import {
   DropdownMenuSubTrigger,
 } from "@/components/ui/dropdown-menu";
 import { formatRelativeShort } from "@/features/hub/lib/format";
-import { audioModelLabel, formatClipDuration } from "../audio-workspace-utils";
+import {
+  audioModelLabel,
+  formatClipDuration,
+  userIsTyping,
+} from "../audio-workspace-utils";
 import { AUDIO_WORKFLOWS, type AudioWorkflowId } from "../workflows";
 import {
   CLIP_ICON_COLUMN,
@@ -93,7 +97,8 @@ export function ClipCard({
   );
   const focusPlay = (element: HTMLDivElement | null) => {
     if (!(element && focusOnMount && src)) return;
-    element.querySelector<HTMLButtonElement>("button")?.focus();
+    if (!userIsTyping(document.activeElement))
+      element.querySelector<HTMLButtonElement>("button")?.focus();
     onFocused?.();
   };
   return (

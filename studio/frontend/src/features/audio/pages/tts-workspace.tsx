@@ -46,7 +46,11 @@ import {
   SPEECH_TEXT_EXAMPLES,
   TTS_MAX_TOKENS,
 } from "../audio-workspace-constants";
-import { audioModelLabel, formatClipDuration } from "../audio-workspace-utils";
+import {
+  audioModelLabel,
+  formatClipDuration,
+  userIsTyping,
+} from "../audio-workspace-utils";
 import {
   ClipCard,
   type ClipSendHandlers,
@@ -664,7 +668,7 @@ export function TtsOutput({
   }) {
   const focusFreshClip = (element: HTMLElement | null) => {
     if (!element) return;
-    element.focus();
+    if (!userIsTyping(document.activeElement)) element.focus();
     onFreshClipFocused();
   };
   const customPlayer =
