@@ -253,3 +253,11 @@ test("a clip landing while the user types leaves the caret where it is", async (
     /if \(!userIsTyping\(document\.activeElement\)\) element\.focus\(\);\s*onFreshClipFocused\(\);/,
   );
 });
+
+test("the waveform slider takes End as well as Home", () => {
+  const waveform = readSrc("features/audio/components/waveform.tsx");
+  assert.match(
+    waveform,
+    /event\.key === "Home"\) \{\s*event\.preventDefault\(\);\s*seekTo\(0\);\s*\} else if \(event\.key === "End"\) \{\s*event\.preventDefault\(\);\s*seekTo\(duration\);/,
+  );
+});
