@@ -377,6 +377,35 @@ def windows_builtin_container_update() -> tuple[str, str] | None:
     return f"{build}.{ubr}", f"{build}.{needed}"
 
 
+def builtin_container_verdict(python, *, installed: bool, dacl_on: bool) -> bool | None:
+    """wxc-exec does not name its tier, but with the fallback off it runs only in BaseContainer."""
+    from .mxc_probe import NO_BUILTIN_CONTAINER_REASON
+
+    if not installed or dacl_on:
+        return None
+    if python.available and python.backend == "mxc-processcontainer":
+        return True
+    if python.reason == NO_BUILTIN_CONTAINER_REASON:
+        return False
+    return None
+
+
+def windows_builtin_container_in_use() -> bool:
+    """Python's tool calls already run in Windows' built-in container, so the fallback adds nothing."""
+    from . import mxc_policy, os_sandbox
+
+    try:
+        python = os_sandbox.capability_snapshot(
+            execution_kind = "python",
+            selected_executable = os_sandbox.tool_isolation_target("python"),
+        )
+    except Exception:  # noqa: BLE001 - unknown is not in use
+        return False
+    # The probe cache is keyed on the opt-in; read it after too, so a save in between never counts.
+    dacl_on = mxc_policy.dacl_fallback_enabled()
+    return builtin_container_verdict(python, installed = True, dacl_on = dacl_on) is True
+
+
 def windows_runtime_supported() -> bool:
     """The MXC runtime Unsloth installs is built for x64 and ARM64 Windows 11 build 26100 or newer."""
     return windows_runtime_unsupported() is None
@@ -467,6 +496,11 @@ def _windows_plan() -> SetupPlan:
         except Exception:  # noqa: BLE001 - unknown: prepare anyway, the helper is idempotent
             missing = None
     opted_in = mxc_policy.dacl_fallback_enabled()
+    if installed and not opted_in and windows_builtin_container_in_use():
+        return SetupPlan(
+            platform = sys.platform,
+            reason = "Windows' built-in container already isolates tool calls on this PC.",
+        )
     locked_off = not opted_in and saved.locked_by_environment(mxc_policy.DACL_FALLBACK_ENV)
     steps: list[tuple[str, ...]] = []
     if not installed:

@@ -388,7 +388,16 @@ def windows(monkeypatch):
         "missing": ("prepare-null-device",),
         "opted_in": False,
         "locked": False,
+        # Python's probe verdict; the built-in container counts only when it passed.
+        "python": os_sandbox.SandboxCapability(
+            backend = "mxc-processcontainer",
+            available = False,
+            reason = "probe failed",
+            protection_state = "unavailable",
+            limitations = (),
+        ),
     }
+    monkeypatch.setattr(os_sandbox, "capability_snapshot", lambda **_kw: state["python"])
 
     def identity():
         if not state["installed"]:
@@ -464,6 +473,23 @@ def test_windows_allowed_and_prepared_has_nothing_left(windows):
     windows["missing"] = ()
     windows["opted_in"] = True
     assert plan_mod.detect(False).action is None
+
+
+def test_windows_with_python_in_the_built_in_container_offers_no_setup(windows):
+    windows["python"] = os_sandbox.SandboxCapability(
+        backend = "mxc-processcontainer",
+        available = True,
+        reason = "probe passed",
+        protection_state = "preview",
+        limitations = (),
+    )
+    plan = plan_mod.detect(False)
+    assert plan.action is None and plan.needs_consent is False and plan.steps == ()
+    assert "built-in container already isolates" in plan.reason
+    # Already opted in: the plan is unchanged, so the switch can still be turned off and prepared.
+    windows["opted_in"] = True
+    plan_mod.invalidate()
+    assert plan_mod.detect(False).action == plan_mod.WINDOWS_SETUP
 
 
 def test_windows_opt_in_locked_off_by_the_environment_is_not_offered(windows):
