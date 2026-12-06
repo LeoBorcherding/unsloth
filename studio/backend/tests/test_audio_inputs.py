@@ -378,6 +378,35 @@ def test_expired_inputs_are_swept_without_waiting_for_another_upload(monkeypatch
     assert not (tmp_path / "acct-b").exists()
 
 
+def test_the_sweep_drops_an_input_wav_that_lost_its_sidecar():
+    # An upload that died before its sidecar landed, or a delete that lost the sidecar first, left
+    # a WAV and its prepared copies that nothing listed and nothing removed.
+    directory = audio_inputs.inputs_dir()
+    input_id = _save(wav_bytes(0.5), "a.wav")["id"]
+    _source, copy = audio_inputs.prepare_reference({"input_id": input_id})
+    audio_inputs._sidecar(directory, input_id).unlink()
+    assert audio_inputs.delete(input_id) is False
+    wav = directory / f"{input_id}.wav"
+    audio_inputs.sweep()
+    assert wav.is_file() and copy.is_file()  # a fresh one may still be committing
+    old = time.time() - audio_inputs.TTL_SECONDS - 60
+    os.utime(wav, (old, old))
+    os.utime(copy, (old, old))
+    audio_inputs.sweep()
+    assert not wav.exists() and not copy.exists()
+
+
+def test_the_orphan_sweep_keeps_an_old_prepared_copy_whose_input_is_live():
+    # A prepared copy's stem is "{id}.24000.mono.m30", so the sidecar is looked up by the id.
+    directory = audio_inputs.inputs_dir()
+    record = _save(wav_bytes(1.0), "live.wav")
+    _source, copy = audio_inputs.prepare_reference({"input_id": record["id"]})
+    old = time.time() - audio_inputs.TTL_SECONDS - 60
+    os.utime(copy, (old, old))
+    audio_inputs.sweep()
+    assert copy.is_file()
+
+
 def test_a_prepared_reference_is_24k_mono_cut_to_thirty_seconds_and_cached():
     record = _save(wav_bytes(seconds = 31.0, rate = 8000), "long.wav")
     source, path = audio_inputs.prepare_reference({"input_id": record["id"]})

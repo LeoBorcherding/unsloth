@@ -634,6 +634,16 @@ def sweep(
             # "." = a crashed timed transcription's upload; full TTL (aligner downloads take an hour).
             elif name.startswith(("c-", "v-", ".")) and name.endswith(".wav") and age > ttl:
                 path.unlink(missing_ok = True)
+            # An input WAV or prepared copy whose sidecar is gone (an upload that died before its
+            # commit marker, a delete that lost the sidecar first): nothing lists it, so nothing
+            # else removes it. Ids carry no dot, so the first segment names the input.
+            elif (
+                name.endswith(".wav")
+                and not name.startswith(("c-", "v-", "."))
+                and age > ttl
+                and not _sidecar(directory, name.split(".", 1)[0]).is_file()
+            ):
+                path.unlink(missing_ok = True)
         # Music run folders a crash left behind.
         runs = directory / "runs"
         if runs.is_dir():
