@@ -329,6 +329,39 @@ def test_prepare_host_runs_only_the_steps_mxc_reports_missing(
     assert ran == [(host_prep, step) for step in expected]
 
 
+def test_two_processes_preparing_at_once_run_the_elevated_step_once(monkeypatch, prepared_install):
+    # Each Prepare click is a separate process; the second must wait and re-probe, not prompt again.
+    import threading
+    import time
+
+    install_dir, ran = prepared_install
+    done = threading.Event()
+
+    def probe(**_kwargs):
+        time.sleep(0.2)  # both callers probe before either step finishes
+        return () if done.is_set() else ("prepare-null-device",)
+
+    def step(executable, name):
+        ran.append((str(executable), name))
+        time.sleep(0.2)
+        done.set()
+        return 0
+
+    monkeypatch.setattr(installer.mxc_runtime, "probe_host_prep_steps", probe)
+    monkeypatch.setattr(installer, "_run_host_prep", step)
+    results = []
+    workers = [
+        threading.Thread(target = lambda: results.append(installer.prepare_host(install_dir)))
+        for _ in range(2)
+    ]
+    for worker in workers:
+        worker.start()
+    for worker in workers:
+        worker.join(10)
+    assert len(ran) == 1
+    assert sorted(results) == [(), ("prepare-null-device",)]
+
+
 def test_prepare_host_refuses_a_tampered_binary_before_elevating(monkeypatch, prepared_install):
     install_dir, ran = prepared_install
     (install_dir / "wxc-host-prep.exe").write_bytes(b"x" * len(_HOST_PREP))
