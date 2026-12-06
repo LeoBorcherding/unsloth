@@ -90,16 +90,22 @@ export function windowsView(
   const running = job?.state === "running";
   const runtimeMissing = prep === "runtimeMissing";
   const unsupported = windows.runtimeUnsupported;
+  // Off only: turning it on adds a permanent read grant the built-in container never needed.
+  const builtinInUse =
+    windows.builtinContainer === true &&
+    !(runtimeMissing || windows.allowDaclFallback);
   return {
     unsupported,
     runtimeMissing,
     showInstallRuntime: runtimeMissing && unsupported === null,
-    builtinInUse:
-      windows.builtinContainer === true &&
-      !(runtimeMissing || windows.allowDaclFallback),
+    builtinInUse,
     optInChecked: windows.allowDaclFallback,
     optInDisabled:
-      runtimeMissing || windows.daclLockedByEnvironment || saving || running,
+      runtimeMissing ||
+      builtinInUse ||
+      windows.daclLockedByEnvironment ||
+      saving ||
+      running,
     optInLocked: windows.daclLockedByEnvironment,
     showGrantsRow: !runtimeMissing && windows.allowDaclFallback,
     grantsChecked: windows.persistentReadGrants,

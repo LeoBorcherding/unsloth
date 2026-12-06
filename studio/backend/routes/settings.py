@@ -6240,17 +6240,15 @@ def _sandbox_windows_status() -> SandboxWindowsStatus:
 
 
 def _sandbox_windows_block(python, dacl_at_probe: bool) -> SandboxWindowsStatus:
-    """wxc-exec does not name its tier, but with the fallback off it runs only in BaseContainer."""
-    from core.inference import mxc_probe
+    from core.inference import sandbox_setup_plan
 
     windows = _sandbox_windows_status()
-    builtin = None
     # A save between the probe and this read would pair one setting's verdict with the other.
-    if windows.runtime_installed and not (windows.allow_dacl_fallback or dacl_at_probe):
-        if python.available and python.backend == "mxc-processcontainer":
-            builtin = True
-        elif python.reason == mxc_probe.NO_BUILTIN_CONTAINER_REASON:
-            builtin = False
+    builtin = sandbox_setup_plan.builtin_container_verdict(
+        python,
+        installed = windows.runtime_installed,
+        dacl_on = windows.allow_dacl_fallback or dacl_at_probe,
+    )
     return windows.model_copy(update = {"builtin_container": builtin})
 
 
@@ -6407,10 +6405,10 @@ def _sandbox_apply(payload: SandboxSettingsPayload) -> Optional[int]:
     if payload.file_size_limit_mb is not None:
         sandbox_file_size_limit.set_file_size_limit_mb(payload.file_size_limit_mb)
         return None
-    if payload.allow_dacl_fallback is not None:
-        saved.set_dacl_fallback_setting(payload.allow_dacl_fallback)
-    if payload.persistent_read_grants is not None:
-        saved.set_persistent_grants_setting(payload.persistent_read_grants)
+    saved.set_isolation_settings(
+        dacl_fallback = payload.allow_dacl_fallback,
+        persistent_grants = payload.persistent_read_grants,
+    )
     saved.forget_cached_setting()
     _sandbox_invalidate()
     if not (mxc_policy.dacl_fallback_enabled() and mxc_read_grants.enabled()):

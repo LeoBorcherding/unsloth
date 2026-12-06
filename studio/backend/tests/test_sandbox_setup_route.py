@@ -87,6 +87,12 @@ def host(monkeypatch):
         mxc_isolation_settings, "set_dacl_fallback_setting", lambda v: saved.__setitem__("dacl", v)
     )
     monkeypatch.setattr(
+        mxc_isolation_settings,
+        "set_isolation_settings",
+        lambda *, dacl_fallback = None, persistent_grants = None: dacl_fallback is None
+        or saved.__setitem__("dacl", dacl_fallback),
+    )
+    monkeypatch.setattr(
         mxc_isolation_settings, "locked_by_environment", lambda _name: saved["locked"]
     )
 
