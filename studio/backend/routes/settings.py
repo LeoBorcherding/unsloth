@@ -6405,10 +6405,10 @@ def _sandbox_apply(payload: SandboxSettingsPayload) -> Optional[int]:
     if payload.file_size_limit_mb is not None:
         sandbox_file_size_limit.set_file_size_limit_mb(payload.file_size_limit_mb)
         return None
-    if payload.allow_dacl_fallback is not None:
-        saved.set_dacl_fallback_setting(payload.allow_dacl_fallback)
-    if payload.persistent_read_grants is not None:
-        saved.set_persistent_grants_setting(payload.persistent_read_grants)
+    saved.set_isolation_settings(
+        dacl_fallback = payload.allow_dacl_fallback,
+        persistent_grants = payload.persistent_read_grants,
+    )
     saved.forget_cached_setting()
     _sandbox_invalidate()
     if not (mxc_policy.dacl_fallback_enabled() and mxc_read_grants.enabled()):

@@ -76,13 +76,26 @@ def host(monkeypatch):
     monkeypatch.setattr(mxc_read_grants, "revoke_recorded", revoke)
     monkeypatch.setattr(mxc_policy, "dacl_fallback_enabled", lambda: saved["dacl"])
     monkeypatch.setattr(mxc_read_grants, "enabled", lambda: saved["grants"])
+    writes = calls["writes"] = []
+
+    def write(**values):
+        values = {key: value for key, value in values.items() if value is not None}
+        writes.append(values)
+        saved.update(values)
+
     monkeypatch.setattr(
-        mxc_isolation_settings, "set_dacl_fallback_setting", lambda v: saved.__setitem__("dacl", v)
+        mxc_isolation_settings, "set_dacl_fallback_setting", lambda v: write(dacl = v)
+    )
+    monkeypatch.setattr(
+        mxc_isolation_settings, "set_persistent_grants_setting", lambda v: write(grants = v)
     )
     monkeypatch.setattr(
         mxc_isolation_settings,
-        "set_persistent_grants_setting",
-        lambda v: saved.__setitem__("grants", v),
+        "set_isolation_settings",
+        lambda *, dacl_fallback = None, persistent_grants = None: write(
+            dacl = dacl_fallback, grants = persistent_grants
+        ),
+        raising = False,
     )
     monkeypatch.setattr(mxc_isolation_settings, "locked_by_environment", lambda _name: False)
     monkeypatch.setattr(mxc_runtime, "verified_installation_identity", lambda: "identity")
@@ -306,6 +319,18 @@ def test_a_setting_held_by_the_environment_is_refused(host, windows, monkeypatch
         assert mxc_policy.DACL_FALLBACK_ENV in response.json()["detail"]
         assert client.put("/sandbox", json = {"persistent_read_grants": False}).status_code == 200
     assert saved["dacl"] is False and saved["grants"] is False
+
+
+def test_both_switches_are_saved_in_one_write(host, windows):
+    # Two writes let a launch in another process read the new opt-in beside the old grants choice.
+    calls, saved = host
+    with _client(OWNER) as client:
+        response = client.put(
+            "/sandbox", json = {"allow_dacl_fallback": True, "persistent_read_grants": False}
+        )
+    assert response.status_code == 200, response.text
+    assert calls["writes"] == [{"dacl": True, "grants": False}]
+    assert saved == {"dacl": True, "grants": False}
 
 
 @pytest.mark.parametrize("body", [{"allow_dacl_fallback": "yes"}, {"unknown": True}])
