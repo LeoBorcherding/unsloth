@@ -21,7 +21,13 @@ import {
 import { Download01Icon, FloppyDiskIcon } from "@hugeicons/core-free-icons";
 import { AiSpeechIcon } from "@/lib/hugeicons-derived";
 import { HugeiconsIcon } from "@hugeicons/react";
-import { type ComponentProps, type ReactNode, useEffect, useMemo, useState } from "react";
+import {
+  type ComponentProps,
+  type ReactNode,
+  useEffect,
+  useMemo,
+  useState,
+} from "react";
 import {
   type AudioGalleryClip,
   addAudioClipToProject,
@@ -417,9 +423,22 @@ export function SeparateOutput({
       name: string,
     ) => void;
   }) {
+  // Stem count of the oldest run when the last page was asked for: if that page did not grow
+  // it, the run is missing a deleted stem rather than cut by the boundary.
+  const [asked, setAsked] = useState<{ groupId: string; stems: number } | null>(
+    null,
+  );
+  const settled = useMemo(() => {
+    const tail = groupSeparationClips(clips).at(-1);
+    return new Set(
+      tail && asked?.groupId === tail.groupId && asked.stems === tail.stems.length
+        ? [tail.groupId]
+        : [],
+    );
+  }, [clips, asked]);
   const groups = useMemo(
-    () => groupSeparationClips(clips, hasMore),
-    [clips, hasMore],
+    () => groupSeparationClips(clips, hasMore, settled),
+    [clips, hasMore, settled],
   );
   // The hidden oldest run waits on the next page; a short list never scrolls, so fetch it here.
   const tailHidden = useMemo(
@@ -428,7 +447,11 @@ export function SeparateOutput({
   );
   // biome-ignore lint/correctness/useExhaustiveDependencies: each loaded page re-checks, in case the run is still cut.
   useEffect(() => {
-    if (tailHidden) void loadMore();
+    if (!tailHidden) return;
+    const tail = groupSeparationClips(clips).at(-1);
+    void loadMore().then(() => {
+      if (tail) setAsked({ groupId: tail.groupId, stems: tail.stems.length });
+    });
   }, [tailHidden, clips, loadMore]);
   const selected =
     groups.find((group) =>

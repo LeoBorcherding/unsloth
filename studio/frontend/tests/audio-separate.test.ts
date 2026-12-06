@@ -133,8 +133,35 @@ test("a group cut by the page boundary waits for the next page, which the page l
   );
   assert.match(
     page,
-    /if \(tailHidden\) void loadMore\(\);\s*\}, \[tailHidden, clips, loadMore\]\)/,
+    /if \(!tailHidden\) return;\s*const tail = groupSeparationClips\(clips\)\.at\(-1\);\s*void loadMore\(\)\.then\(\(\) => \{\s*if \(tail\) setAsked\(\{ groupId: tail\.groupId, stems: tail\.stems\.length \}\);\s*\}\);\s*\}, \[tailHidden, clips, loadMore\]\)/,
   );
+});
+
+test("a run the next page added nothing to shows short instead of paging the whole gallery", () => {
+  // Three of four stems, oldest on the page: cut by the boundary, or a deleted stem? Only the
+  // next page can tell. Once it arrives with nothing for the run, the run shows as it is.
+  const clips = [
+    clip("n", "vocals", { group_id: "new", settings: { stems: ["vocals"] } }),
+    ...["vocals", "drums", "bass"].map((role) =>
+      clip(`o-${role}`, role, {
+        group_id: "old",
+        settings: { stems: ["vocals", "drums", "bass", "other"] },
+      }),
+    ),
+  ];
+  assert.deepEqual(ids(groupSeparationClips(clips, true)), ["new"]);
+  assert.deepEqual(ids(groupSeparationClips(clips, true, new Set(["old"]))), [
+    "new",
+    "old",
+  ]);
+  // Settling another run leaves a cut tail hidden.
+  assert.deepEqual(ids(groupSeparationClips(clips, true, new Set(["new"]))), ["new"]);
+  const page = readSrc("features/audio/pages/separate-page.tsx");
+  assert.match(
+    page,
+    /asked\?\.groupId === tail\.groupId && asked\.stems === tail\.stems\.length/,
+  );
+  assert.match(page, /groupSeparationClips\(clips, hasMore, settled\)/);
 });
 
 test("Generate says what the track needs, in order", () => {
