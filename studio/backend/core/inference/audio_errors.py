@@ -13,10 +13,13 @@ AUDIO_UNSUPPORTED_CODE = "audio_unsupported_backend"
 AUDIO_RUNTIME_ERROR_CODE = "audio_runtime_error"
 
 _MAX_RUNTIME_DETAIL_CHARS = 300
-# A URL is kept (redact_log_text scrubs it); else absolute POSIX, drive, UNC or file:// paths, also after a colon; family:name has no slash
+# A URL is kept (redact_log_text scrubs it); else a POSIX, drive, UNC, ~/ or ./ path, bare or as a
+# file: URL, also after a colon; family:name has no slash. A space stays inside the path while the
+# next word still has a separator and no colon ("C:\Users\John Smith\x.wav").
 _ABSOLUTE_PATH_RE = re.compile(
     r"(?P<url>\b(?:https?|wss?|ftp)://[^\s\"'`,;]+)"
-    r"|(?<![\w/])(?:file://)?(?:/|[A-Za-z]:[\\/]|\\\\)[^\s\"'`,;]+"
+    r"|(?<![\w/])(?:file:(?://)?)?(?:~|\.{1,2})?(?:/|[A-Za-z]:[\\/]|\\\\)"
+    r"(?:[^\s\"'`,;]|[ ](?=[^\s\"'`,;:\\/]*[\\/]))+"
 )
 
 
