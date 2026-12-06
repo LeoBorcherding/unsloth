@@ -634,6 +634,16 @@ def sweep(
             # "." = a crashed timed transcription's upload; full TTL (aligner downloads take an hour).
             elif name.startswith(("c-", "v-", ".")) and name.endswith(".wav") and age > ttl:
                 path.unlink(missing_ok = True)
+            # An input WAV or prepared copy whose sidecar is gone (an upload that died before its
+            # commit marker, a delete that lost the sidecar first): nothing lists it, so nothing
+            # else removes it. Ids carry no dot, so the first segment names the input.
+            elif (
+                name.endswith(".wav")
+                and not name.startswith(("c-", "v-", "."))
+                and age > ttl
+                and not _sidecar(directory, name.split(".", 1)[0]).is_file()
+            ):
+                path.unlink(missing_ok = True)
         # Music run folders a crash left behind.
         runs = directory / "runs"
         if runs.is_dir():
@@ -692,7 +702,15 @@ def resolve_source(ref: dict[str, Any]) -> Source:
         path = input_path(source_id)
         if path is None:
             raise AudioInputError(404, "This reference expired. Add it again.")
-        meta = _read_sidecar(_sidecar(path.parent, source_id)) or {}
+        sidecar = _sidecar(path.parent, source_id)
+        meta = _read_sidecar(sidecar) or {}
+        if meta:
+            # A run using the input counts as a use, so the sweeper cannot expire it mid-run.
+            meta["touched_at"] = _now()
+            try:
+                _write_json(sidecar, meta)
+            except OSError as exc:
+                logger.warning("audio_inputs.touch_failed: %s", exc)
         return Source("input", source_id, path, meta.get("name") or "audio")
     if key == "clip_id":
         path = audio_gallery.owned_audio_path(source_id) if _valid_id(source_id) else None

@@ -127,6 +127,31 @@ def test_deleting_a_voice_drops_its_prepared_copies():
     assert not prepared.exists()
 
 
+def test_deleting_a_voice_keeps_going_past_a_copy_that_will_not_unlink(monkeypatch):
+    # Windows refuses to unlink a copy a run still reads; the other copies must still go.
+    voice = audio_voices.create(audio_inputs.input_path(_input(1.0)), {"name": "v"})
+    _s, kept = audio_inputs.prepare_reference({"voice_id": voice["id"]})
+    source = audio_inputs.resolve_source({"voice_id": voice["id"]})
+    other = audio_inputs.prepared_path(source, 16000, max_seconds = 30.0)
+    assert kept != other and kept.is_file() and other.is_file()
+    real_glob, real_unlink = Path.glob, Path.unlink
+    # The stubborn copy is listed first whatever the filesystem's order.
+    monkeypatch.setattr(
+        Path,
+        "glob",
+        lambda self, pattern: sorted(real_glob(self, pattern), key = lambda p: p != kept),
+    )
+
+    def _stubborn(self, missing_ok = False):
+        if self == kept:
+            raise PermissionError("in use")
+        return real_unlink(self, missing_ok = missing_ok)
+
+    monkeypatch.setattr(Path, "unlink", _stubborn)
+    assert audio_voices.delete(voice["id"])
+    assert kept.exists() and not other.exists()
+
+
 def test_a_script_uploads_saves_a_voice_and_fetches_it_under_v1(client):
     headers = {"Content-Type": "application/octet-stream"}
     upload = client.post(

@@ -722,3 +722,13 @@ def test_a_take_is_seeded_seed_plus_take_and_a_typed_seed_skips_options(seed, ta
     _run(b, mode = "sfx", text = "door", seed = seed, take = take, options = options)
     assert _request(b)["seed"] == sent and "seed" not in (_request(b).get("options") or {})
     assert b.last_generation_stats == {"seed": int(sent), "ignored_options": []}
+
+
+def test_only_the_first_take_of_a_batch_keeps_the_batch_seed(monkeypatch, tmp_path):
+    # A batch is one request with one seed, so replaying take 2 with that seed gave take 1.
+    model = _model("stable_audio", strict = False)
+    b = _backend(model, replies = [_reply(3)])
+    monkeypatch.setattr(b, "_server_for_batch", lambda *_a, **_k: b._server)
+    _run(b, text = "house", duration_s = 6, variations = 3, seed = 7, output_dir = str(tmp_path))
+    manifest = json.loads((tmp_path / "outputs.json").read_text())
+    assert [m["seed"] for m in manifest] == [7, None, None]

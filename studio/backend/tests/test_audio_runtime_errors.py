@@ -46,6 +46,30 @@ def test_runtime_text_is_one_bounded_line_without_paths_or_tokens():
 
 
 @pytest.mark.parametrize(
+    "text, expected",
+    [
+        ("loading C:\\Voices\\John Smith\\takes\\voice.wav failed", "loading voice.wav failed"),
+        ("\\\\server\\share\\John Smith\\x.wav end", "x.wav end"),
+        ("open ~/x.wav now", "open x.wav now"),
+        ("open ./x.wav or ../up/c3.wav now", "open x.wav or c3.wav now"),
+        ("see file:/home/alice/x.wav now", "see x.wav now"),
+        ("see file:///home/alice/.cache/x/blob.bin now", "see blob.bin now"),
+        # a space before a word with no separator, or before a URL, ends the path
+        ("/home/alice/x.wav in /tmp then", "x.wav in tmp then"),
+        (
+            "loading /m/y.wav http://127.0.0.1:8080/v1 ok",
+            "loading y.wav http://127.0.0.1:8080/v1 ok",
+        ),
+        ("e.g. 10/20 ratio and a/b", "e.g. 10/20 ratio and a/b"),
+    ],
+)
+def test_paths_with_spaces_home_and_relative_prefixes_or_file_urls_keep_only_their_tail(
+    text, expected
+):
+    assert sanitize_runtime_detail(text) == expected
+
+
+@pytest.mark.parametrize(
     "status, expected",
     [(500, 500), (None, 500), (502, 500), (422, 400), (404, 400), (401, 400), (503, 503)],
 )
