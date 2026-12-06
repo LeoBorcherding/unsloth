@@ -196,9 +196,14 @@ def delete(voice_id: str) -> bool:
         _sidecar(voice_id).unlink(missing_ok = True)
     except OSError:
         pass
+    # One copy that will not unlink (open for a run on Windows) must not keep the others.
     try:
-        for copy in inputs_dir().glob(f"v-{voice_id}.*.wav"):
-            copy.unlink(missing_ok = True)
+        copies = list(inputs_dir().glob(f"v-{voice_id}.*.wav"))
     except OSError:
-        pass
+        copies = []
+    for copy in copies:
+        try:
+            copy.unlink(missing_ok = True)
+        except OSError as exc:
+            logger.warning("audio_voices.copy_delete_failed: %s", exc)
     return True
