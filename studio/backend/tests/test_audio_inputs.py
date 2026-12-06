@@ -407,6 +407,19 @@ def test_the_orphan_sweep_keeps_an_old_prepared_copy_whose_input_is_live():
     assert copy.is_file()
 
 
+def test_resolving_an_input_for_a_run_restarts_its_ttl(monkeypatch):
+    # Resolving the input for a run counts as a use, so the sweeper cannot take the reference
+    # out from under that run at the 24 h mark.
+    clock = [1_000_000.0]
+    monkeypatch.setattr(audio_inputs, "_now", lambda: clock[0])
+    record = _save(wav_bytes(0.5), "alice take.wav")
+    clock[0] += audio_inputs.TTL_SECONDS - 1
+    assert audio_inputs.resolve_source({"input_id": record["id"]}).name == "alice take.wav"
+    clock[0] += 2
+    assert audio_inputs.sweep() == 0
+    assert audio_inputs.input_path(record["id"]) is not None
+
+
 def test_a_prepared_reference_is_24k_mono_cut_to_thirty_seconds_and_cached():
     record = _save(wav_bytes(seconds = 31.0, rate = 8000), "long.wav")
     source, path = audio_inputs.prepare_reference({"input_id": record["id"]})

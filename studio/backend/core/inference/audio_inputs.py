@@ -702,7 +702,15 @@ def resolve_source(ref: dict[str, Any]) -> Source:
         path = input_path(source_id)
         if path is None:
             raise AudioInputError(404, "This reference expired. Add it again.")
-        meta = _read_sidecar(_sidecar(path.parent, source_id)) or {}
+        sidecar = _sidecar(path.parent, source_id)
+        meta = _read_sidecar(sidecar) or {}
+        if meta:
+            # A run using the input counts as a use, so the sweeper cannot expire it mid-run.
+            meta["touched_at"] = _now()
+            try:
+                _write_json(sidecar, meta)
+            except OSError as exc:
+                logger.warning("audio_inputs.touch_failed: %s", exc)
         return Source("input", source_id, path, meta.get("name") or "audio")
     if key == "clip_id":
         path = audio_gallery.owned_audio_path(source_id) if _valid_id(source_id) else None
