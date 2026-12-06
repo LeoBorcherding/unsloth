@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import { readAudioWorkspaceSource } from "./helpers/audio-workspace.ts";
+import { readSrc } from "./helpers/kit.ts";
 
 const source = readAudioWorkspaceSource();
 
@@ -176,5 +177,19 @@ test("the response fallback is dropped once its gallery record arrives", () => {
   assert.match(
     source,
     /fallbackClipRef\.current\?\.saved &&\s*galleryCache\.selectedId &&\s*merged\.some\(\(c\) => c\.id === galleryCache\.selectedId\)\s*\)\s*\{\s*setFallbackClip\(null\);/,
+  );
+});
+
+test("the generation live region announces the phase, not the ticking timer", () => {
+  const footer = readSrc("features/audio/pages/tts-workspace.tsx");
+  const region = [...footer.matchAll(/<output\b[^>]*aria-live="polite"[^>]*>([\s\S]*?)<\/output>/g)]
+    .map((match) => match[1])
+    .find((body) => body.includes("generationPresentation.status"));
+  assert.ok(region, "the phase is announced from a live region");
+  assert.match(region, /\{generationPresentation\.status\}/);
+  assert.doesNotMatch(region, /elapsedSeconds|formatClipDuration/);
+  assert.match(
+    footer,
+    /<\/output>[\s\S]{0,200}aria-hidden="true"[^>]*>\s*\{formatClipDuration\(elapsedSeconds\)\}/,
   );
 });
