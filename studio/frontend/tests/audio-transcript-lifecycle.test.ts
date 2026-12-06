@@ -103,6 +103,48 @@ test("a run applies a confirmation once and only to the transcript it covered", 
   }
 });
 
+test("a run waits for the in-app answer before replacing an unsaved transcript", async () => {
+  for (const discard of [false, true]) {
+    const events: string[] = [];
+    const confirm = callback("confirmTranscriptReplacement", {
+      busyRef: { current: null },
+      transcript: "unsaved text",
+      transcriptRecord: null,
+      transcriptExported: false,
+      // What Unsloth Desktop's dialog plugin leaves in window.confirm: async, so always truthy.
+      window: { confirm: async () => false },
+      askToDiscardTranscript: async () => {
+        events.push("ask");
+        return discard;
+      },
+    });
+    const run = callback("runTranscription", {
+      transcriptionAbort: { current: null },
+      busyRef: { current: null },
+      transcriptVersion: { current: 7 },
+      activeRef: { current: false },
+      confirmTranscriptReplacement: confirm,
+      prepareTranscriptionModel: async () => {
+        events.push("prepare");
+        return null;
+      },
+      setBusy: () => {},
+      AbortController,
+    });
+    await run(
+      { kind: "input", id: "i1", name: "Interview.wav", durationS: 3 },
+      { language: "", timestamps: false, speakers: false },
+    );
+    assert.deepEqual(events, discard ? ["ask", "prepare"] : ["ask"]);
+  }
+  assert.doesNotMatch(source, /window\.confirm\(/);
+  const gallery = readSrc("features/audio/transcript-gallery.tsx");
+  assert.match(
+    gallery,
+    /void Promise\.resolve\(canSelect\(\)\)\.then\(\(ok\) => \{\s*if \(ok\) onSelect\(record\);/,
+  );
+});
+
 test("changing model residency preserves the transcript and its recorded origin", () => {
   const refresh = section("const refreshSttStatus", "const sttSelected");
   const release = section(
@@ -195,7 +237,7 @@ test("logout checks unsaved transcripts before revoking the session or navigatin
     );
   };
   for (const handler of handlers) {
-    for (const scenario of ["decline", "accept", "saved", "exported", "unmounted"]) {
+    for (const scenario of ["keep", "discard", "saved", "exported", "unmounted"]) {
       const events: string[] = [];
       const drafts = new Map<string, string>();
       Object.defineProperty(globalThis, "sessionStorage", {
@@ -207,10 +249,12 @@ test("logout checks unsaved transcripts before revoking the session or navigatin
         },
       });
       const target = new EventTarget();
+      // Unsloth Desktop's dialog plugin replaces window.confirm with an async one: a Promise is
+      // truthy whatever the user picks, so it can never be the answer.
       const window = Object.assign(target, {
-        confirm: () => {
+        confirm: async () => {
           events.push("confirm");
-          return scenario === "accept";
+          return false;
         },
       });
       const cleanup = execute(protection, {
@@ -226,6 +270,14 @@ test("logout checks unsaved transcripts before revoking the session or navigatin
         isTauri: false,
         window,
         AUTH_SESSION_ENDING_EVENT: eventName,
+        askToDiscardTranscript: async () => {
+          events.push("ask");
+          return scenario === "discard";
+        },
+        clearTranscript: () => {
+          events.push("cleared");
+        },
+        toast: { error: () => {}, info: () => {} },
       })();
       if (scenario === "unmounted") cleanup?.();
       await execute(handler, {
@@ -244,18 +296,21 @@ test("logout checks unsaved transcripts before revoking the session or navigatin
           events.push("navigate");
         },
       })();
+      await new Promise((resolve) => setImmediate(resolve));
+      // The dialog answers after the logout handler has moved on, so an unsaved transcript holds
+      // the logout either way; discarding clears it so the next Log out goes through.
       assert.deepEqual(
         events,
-        scenario === "decline"
-          ? ["confirm"]
-          : scenario === "accept"
-            ? ["confirm", "logout", "navigate"]
+        scenario === "keep"
+          ? ["ask"]
+          : scenario === "discard"
+            ? ["ask", "cleared"]
             : ["logout", "navigate"],
       );
       cleanup?.();
       assert.deepEqual(
         readTranscriptDraft("test-draft"),
-        scenario === "decline" || scenario === "unmounted"
+        scenario === "keep" || scenario === "unmounted"
           ? { text: "unsaved text", title: "speech.wav", model: "tiny", details: draftDetails, speakerNames: { S01: "Ada" } }
           : null,
       );

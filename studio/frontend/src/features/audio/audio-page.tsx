@@ -98,6 +98,7 @@ import { useSpeakConnection } from "./hooks/use-speak-connection";
 import { useSpeechGeneration } from "./hooks/use-speech-generation";
 import { useSttSidecar } from "./hooks/use-stt-sidecar";
 import { useTranscription } from "./hooks/use-transcription";
+import { TranscriptDiscardDialog } from "./transcript-gallery";
 import {
   CloneFooter,
   CloneOutput,
@@ -407,6 +408,8 @@ export function AudioPage({
     transcriptionAbort,
     clearTranscript,
     confirmTranscriptReplacement,
+    transcriptDiscardPrompt,
+    answerTranscriptDiscard,
     runTranscription,
     selectRecord,
     renameSpeaker,
@@ -1843,6 +1846,11 @@ export function AudioPage({
       <MediaRailResizeHandle kind="audio" placement="page" className="hidden @[50rem]:block" />
       {/* Portals to body, and this page stays mounted off-route, so gate it like the composer. */}
       {active && <GuidedTour {...tour.tourProps} />}
+      {/* Not gated on active: Log out asks here from any page. */}
+      <TranscriptDiscardDialog
+        prompt={transcriptDiscardPrompt}
+        onAnswer={answerTranscriptDiscard}
+      />
       <SaveVoiceDialog
         open={active && savingVoice}
         onOpenChange={setSavingVoice}

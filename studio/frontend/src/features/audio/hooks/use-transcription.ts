@@ -51,6 +51,12 @@ function withName(
   return next;
 }
 
+export interface TranscriptDiscardPrompt {
+  message: string;
+  action: string;
+  resolve: (discard: boolean) => void;
+}
+
 function toastFailure(what: string, error: unknown) {
   toast.error(
     error instanceof Error && error.message
@@ -109,6 +115,27 @@ export function useTranscription({
   const [transcriptionProgress, setTranscriptionProgress] = useState<TranscriptProgress | null>(null);
   const [transcriptError, setTranscriptError] = useState<string | null>(null);
   const transcriptionAbort = useRef<AbortController | null>(null);
+  // An in-app dialog, not window.confirm: in Unsloth Desktop the dialog plugin makes that async,
+  // so it returned a truthy Promise and the transcript was discarded without asking.
+  const [transcriptDiscardPrompt, setTranscriptDiscardPrompt] =
+    useState<TranscriptDiscardPrompt | null>(null);
+  const discardPromptRef = useRef<TranscriptDiscardPrompt | null>(null);
+  const askToDiscardTranscript = useCallback(
+    (message: string, action: string) =>
+      new Promise<boolean>((resolve) => {
+        discardPromptRef.current?.resolve(false);
+        const prompt = { message, action, resolve };
+        discardPromptRef.current = prompt;
+        setTranscriptDiscardPrompt(prompt);
+      }),
+    [],
+  );
+  const answerTranscriptDiscard = useCallback((discard: boolean) => {
+    const prompt = discardPromptRef.current;
+    discardPromptRef.current = null;
+    setTranscriptDiscardPrompt(null);
+    prompt?.resolve(discard);
+  }, []);
 
   const clearTranscript = useCallback(() => {
     transcriptVersion.current += 1;
@@ -122,17 +149,14 @@ export function useTranscription({
     setSpeakerNames({});
   }, []);
 
-  const confirmTranscriptReplacement = useCallback(() => {
+  const confirmTranscriptReplacement = useCallback(async () => {
     if (busyRef.current !== null) return false;
-    return (
-      !transcript ||
-      transcriptRecord !== null ||
-      transcriptExported ||
-      window.confirm(
-        "This transcript could not be saved. Download it before continuing, or continue and discard it?",
-      )
+    if (!transcript || transcriptRecord !== null || transcriptExported) return true;
+    return askToDiscardTranscript(
+      "This transcript could not be saved. Download it before continuing, or continue and discard it?",
+      "Discard and continue",
     );
-  }, [transcript, transcriptRecord, transcriptExported]);
+  }, [transcript, transcriptRecord, transcriptExported, askToDiscardTranscript]);
 
   useEffect(() => {
     const unsaved = Boolean(
@@ -167,17 +191,22 @@ export function useTranscription({
       event.preventDefault();
       event.returnValue = "";
     };
+    // Logout needs its answer now and the dialog answers later, so hold it; once the
+    // transcript is discarded nothing is unsaved and the next Log out goes through.
     const confirmLogout = (event: Event) => {
-      if (
-        !window.confirm(
-          "This transcript could not be saved. Download it before logging out, or log out and discard it?",
-        )
-      ) {
-        event.preventDefault();
-      } else if (!writeTranscriptDraft(draftKey, null)) {
-        event.preventDefault();
-        toast.error("Could not discard the transcript recovery copy. Try again.");
-      }
+      event.preventDefault();
+      void askToDiscardTranscript(
+        "This transcript could not be saved. Download it before logging out, or discard it and log out again.",
+        "Discard transcript",
+      ).then((discard) => {
+        if (!discard) return;
+        if (!writeTranscriptDraft(draftKey, null)) {
+          toast.error("Could not discard the transcript recovery copy. Try again.");
+          return;
+        }
+        clearTranscript();
+        toast.info("Transcript discarded. Log out again to finish.");
+      });
     };
     window.addEventListener("beforeunload", warn);
     window.addEventListener(AUTH_SESSION_ENDING_EVENT, confirmLogout);
@@ -185,7 +214,7 @@ export function useTranscription({
       window.removeEventListener("beforeunload", warn);
       window.removeEventListener(AUTH_SESSION_ENDING_EVENT, confirmLogout);
     };
-  }, [draftKey, transcript, transcribedName, transcriptModel, transcriptRecord, transcriptExported, transcriptDetails, speakerNames]);
+  }, [draftKey, transcript, transcribedName, transcriptModel, transcriptRecord, transcriptExported, transcriptDetails, speakerNames, askToDiscardTranscript, clearTranscript]);
 
   const prepareTranscriptionModel = useCallback(async () => {
     const repo = selectedSttRepoRef.current ?? lastSttRepo;
@@ -255,12 +284,14 @@ export function useTranscription({
       onSourceExpired?: () => void,
       confirmedVersion?: number,
     ) => {
+      const idle = () => !transcriptionAbort.current && busyRef.current === null;
+      if (!idle()) return;
       if (
-        transcriptionAbort.current ||
-        busyRef.current !== null ||
-        (confirmedVersion !== transcriptVersion.current &&
-          !confirmTranscriptReplacement())
+        confirmedVersion !== transcriptVersion.current &&
+        !(await confirmTranscriptReplacement())
       ) return;
+      // The dialog waits on the user; a run started meanwhile wins.
+      if (!idle()) return;
       let started = false;
       const controller = new AbortController();
       transcriptionAbort.current = controller;
@@ -463,6 +494,8 @@ export function useTranscription({
     transcriptionAbort,
     clearTranscript,
     confirmTranscriptReplacement,
+    transcriptDiscardPrompt,
+    answerTranscriptDiscard,
     runTranscription,
     selectRecord,
     renameSpeaker,
