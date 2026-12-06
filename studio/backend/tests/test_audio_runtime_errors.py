@@ -56,7 +56,10 @@ def test_runtime_text_is_one_bounded_line_without_paths_or_tokens():
         ("see file:///home/alice/.cache/x/blob.bin now", "see blob.bin now"),
         # a space before a word with no separator, or before a URL, ends the path
         ("/home/alice/x.wav in /tmp then", "x.wav in tmp then"),
-        ("loading /m/y.wav http://127.0.0.1:8080/v1 ok", "loading y.wav http://127.0.0.1:8080/v1 ok"),
+        (
+            "loading /m/y.wav http://127.0.0.1:8080/v1 ok",
+            "loading y.wav http://127.0.0.1:8080/v1 ok",
+        ),
         ("e.g. 10/20 ratio and a/b", "e.g. 10/20 ratio and a/b"),
     ],
 )

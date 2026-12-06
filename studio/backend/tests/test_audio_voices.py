@@ -137,7 +137,9 @@ def test_deleting_a_voice_keeps_going_past_a_copy_that_will_not_unlink(monkeypat
     real_glob, real_unlink = Path.glob, Path.unlink
     # The stubborn copy is listed first whatever the filesystem's order.
     monkeypatch.setattr(
-        Path, "glob", lambda self, pattern: sorted(real_glob(self, pattern), key = lambda p: p != kept)
+        Path,
+        "glob",
+        lambda self, pattern: sorted(real_glob(self, pattern), key = lambda p: p != kept),
     )
 
     def _stubborn(self, missing_ok = False):
