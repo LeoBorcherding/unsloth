@@ -31,11 +31,11 @@ type Site = { title: string; url: string; icon?: string };
 
 // Unsloth's sites have no /favicon.ico, so they use Studio's own sticker.
 const UNSLOTH_SITES: Site[] = [
-  { title: "Unsloth", url: "https://unsloth.ai", icon: "/sticker.png" },
+  { title: "Unsloth", url: "https://unsloth.ai", icon: "/sticker.svg" },
   {
     title: "Unsloth Docs",
     url: "https://unsloth.ai/docs",
-    icon: "/sticker.png",
+    icon: "/sticker.svg",
   },
 ];
 
@@ -52,7 +52,7 @@ const KNOWN_SITES = [...UNSLOTH_SITES, ...OTHER_SITES];
 
 // The proxied view keeps the docs; the unsloth.ai home page stays blocked.
 const PROXIED_SITES: Site[] = [
-  { title: "Unsloth Docs", url: "https://unsloth.ai/docs", icon: "/sticker.png" },
+  { title: "Unsloth Docs", url: "https://unsloth.ai/docs", icon: "/sticker.svg" },
   ...OTHER_SITES,
 ];
 

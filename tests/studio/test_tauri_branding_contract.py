@@ -100,13 +100,15 @@ def test_desktop_artwork_uses_plain_unsloth_lockups() -> None:
 
     for component in ("startup-screen.tsx", "update-screen.tsx"):
         source = read(FRONTEND / "src/components/tauri" / component)
-        assert "/sticker.png" in source
+        assert "<UnslothSticker" in source
         assert "fontFamily: '\"Hellix\", sans-serif'" in source
         assert "unsloth" in source
         assert "/studio.png" not in source
 
     sidebar = read(FRONTEND / "src/components/app-sidebar.tsx")
-    assert "/circle-logo-small.png" in sidebar
+    assert "<UnslothSticker" in sidebar
+    assert not (FRONTEND / "public/sticker.png").exists()
+    assert not (FRONTEND / "public/circle-logo-small.png").exists()
     assert "unsloth" in sidebar
 
     assert 'chatDisabled && "pointer-events-none opacity-50"' not in sidebar

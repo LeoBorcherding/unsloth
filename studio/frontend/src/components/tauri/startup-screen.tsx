@@ -26,6 +26,7 @@ import {
 import { AnimatePresence, motion } from "motion/react";
 import { type ReactNode, useEffect, useRef, useState } from "react";
 import { MODAL_SURFACE, useSurfaceRef } from "@/lib/surface-registry";
+import { UnslothSticker } from "@/components/unsloth-sticker";
 
 interface StartupScreenProps {
   status: BackendStatus;
@@ -52,12 +53,7 @@ const EASE_OUT_QUART: [number, number, number, number] = [0.165, 0.84, 0.44, 1];
 function Logo() {
   return (
     <div className="flex items-center justify-center gap-3">
-      <img
-        src="/sticker.png"
-        alt=""
-        aria-hidden="true"
-        className="h-[calc(60px*var(--ui-space-scale,1))] w-[calc(60px*var(--ui-space-scale,1))] object-contain"
-      />
+      <UnslothSticker className="h-[calc(60px*var(--ui-space-scale,1))] w-[calc(60px*var(--ui-space-scale,1))] shrink-0" />
       <span
         className="text-ui-50 font-semibold leading-none tracking-[-0.02em] text-foreground"
         style={{ fontFamily: '"Hellix", sans-serif' }}

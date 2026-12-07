@@ -683,8 +683,8 @@ def test_desktop_titlebar_separates_navigation_from_sidebar_brand():
     assert "<ArrowRight" in titlebar
     assert "window.history.back()" in titlebar
     assert "window.history.forward()" in titlebar
-    assert 'src="/circle-logo-small.png"' in header
-    assert header.index("<DesktopTitlebarNavigation") < header.index('src="/circle-logo-small.png"')
+    assert "<UnslothSticker" in header
+    assert header.index("<DesktopTitlebarNavigation") < header.index("<UnslothSticker")
 
 
 def _new_chat_button_class_tokens(chat_page: str) -> list[str]:
