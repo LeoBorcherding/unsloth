@@ -9,6 +9,7 @@ import type {
 } from "./api/providers-api";
 import { modelCatalogSupportsVision } from "./model-catalog.ts";
 import { normalizeProviderBaseUrl } from "./provider-base-url.ts";
+import { REMOTE_UNSLOTH_PROVIDER_TYPE } from "./provider-types.ts";
 import {
   normalizeAutoCompactTokens,
   normalizeAutoCompactPercent,
@@ -422,6 +423,7 @@ export function externalModelTakesVideo(
   const providerType = provider.backendProviderType ?? provider.providerType;
   return (
     isCustomProviderType(providerType) &&
+    providerType !== REMOTE_UNSLOTH_PROVIDER_TYPE &&
     !(providerType === LEGACY_CUSTOM_PROVIDER_TYPE && provider.apiType === "responses")
   );
 }
@@ -487,6 +489,8 @@ export function connectionPickerValue(providerType: string): string {
   return isOpenCodeProviderType(providerType) ? "opencode" : providerType;
 }
 
+export { REMOTE_UNSLOTH_PROVIDER_TYPE };
+
 export const CUSTOM_PROVIDER_PRESETS = [
   {
     providerType: "llama_cpp",
@@ -512,6 +516,12 @@ export const CUSTOM_PROVIDER_PRESETS = [
     displayName: "Ollama",
     baseUrlPlaceholder: "http://localhost:11434/v1",
     modelIdsPlaceholder: "gpt-oss:20b\nqwen3:14b",
+  },
+  {
+    providerType: REMOTE_UNSLOTH_PROVIDER_TYPE,
+    displayName: "Remote Unsloth",
+    baseUrlPlaceholder: "https://studio.example.com/v1",
+    modelIdsPlaceholder: "unsloth/Qwen3.5-9B-GGUF",
   },
   // Cloud platforms that need an endpoint and typed model IDs, so they use the same form as a custom server.
   {
@@ -638,6 +648,7 @@ const REMOTE_MODEL_CATALOG_CUSTOM_PROVIDER_TYPES = new Set([
   "vllm",
   "sglang",
   "llama_cpp",
+  REMOTE_UNSLOTH_PROVIDER_TYPE,
 ]);
 
 export function supportsRemoteModelCatalog(
@@ -703,6 +714,7 @@ export function toExternalBackendProviderType(
   if (providerType === "vllm") return "vllm";
   if (providerType === "ollama") return "ollama";
   if (providerType === "llama_cpp") return "llama_cpp";
+  if (providerType === REMOTE_UNSLOTH_PROVIDER_TYPE) return providerType;
   if (providerType === "azure" || providerType === "bedrock") return providerType;
   // A plain OpenAI-compatible server: "openai" would send it to /v1/responses.
   if (providerType === "sglang") return LEGACY_CUSTOM_PROVIDER_TYPE;
