@@ -41,6 +41,7 @@ impl SessionController {
     // The caller holds lifecycle admission until the cancellation token is installed.
     pub(super) fn prompt_lease(self: &Arc<Self>, id: String) -> PromptLease {
         self.updates.begin_request(&id);
+        self.tool_runtime.state().begin_request_shells(&id);
         let token = CancellationToken::new();
         *self
             .prompt_cancel
@@ -739,10 +740,24 @@ impl PromptLease {
                 })),
             };
         }
-        match outcome {
+        let outcome = match outcome {
             Ok(_) if cancelled => Ok(PromptOutcome::new(mimir_types::StopReason::Cancelled)),
             other => other,
-        }
+        };
+        // Settling the accepted cancellation owns this request's retained
+        // processes, including when it was stopped while awaiting children
+        // after its own run had already finished.
+        let cancelled = cancelled
+            || matches!(
+                &outcome,
+                Ok(output) if output.stop_reason == mimir_types::StopReason::Cancelled
+            );
+        self.actor
+            .tool_runtime
+            .state()
+            .settle_request_shells(&self.id, cancelled)
+            .await;
+        outcome
     }
 
     pub(crate) fn spawn(

@@ -24,6 +24,9 @@ mod progress;
 #[path = "tui_cli/exploration.rs"]
 mod exploration;
 
+#[path = "tui_cli/compaction.rs"]
+mod compaction;
+
 #[cfg(unix)]
 #[path = "tui_cli/shell.rs"]
 mod shell;

@@ -82,7 +82,7 @@ fn ollama_spec(endpoint: &str, scenario: ScenarioModel) -> ProviderSpec {
         cache_hints: ProviderCacheHintPolicy::disabled(),
         cache_hints_configured: false,
         default_model: scenario.model.to_string(),
-        models: vec![model],
+        models: vec![model].into(),
     }
 }
 

@@ -79,6 +79,11 @@ pub(crate) struct RetainedTerminal {
     pub retirement: Option<process_control::ShellRetirement>,
     /// The existing per-launch drain lock also identifies snapshots across ID reuse.
     pub drain_lock: Arc<tokio::sync::Mutex<()>>,
+    /// Cancelled once termination is requested, bounding output collection
+    /// even when an escaped process still holds the pipes.
+    pub stop: tokio_util::sync::CancellationToken,
+    /// Accepted request that was current at launch; `None` outside a request.
+    pub owner: Option<Arc<str>>,
     pub cwd: String,
     pub command: String,
     pub log_path: PathBuf,
@@ -97,6 +102,7 @@ impl RetainedTerminal {
     }
 
     pub(crate) async fn terminate(&self) -> std::io::Result<()> {
+        self.stop.cancel();
         #[cfg(target_os = "linux")]
         {
             self.retirement
@@ -133,13 +139,6 @@ pub(crate) struct RetainedTerminalTimeout {
     pub deadline_limited: bool,
 }
 
-impl RetainedTerminalTimeout {
-    #[must_use]
-    pub fn granted_duration(self) -> std::time::Duration {
-        std::time::Duration::from_millis(self.granted_ms)
-    }
-}
-
 /// Host-facing retained-terminal state without runtime-private paths or offsets.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RetainedTerminalSnapshot {
@@ -168,6 +167,20 @@ struct RetainedTerminalEntry {
 struct RetainedTerminalRegistry {
     entries: Vec<RetainedTerminalEntry>,
     reserved_ids: HashSet<u32>,
+    /// Accepted request whose cancellation stops the launches it makes.
+    request: Option<Arc<str>>,
+    /// Supervisors of removed records that have not finished settling.
+    settling: Vec<tokio::task::JoinHandle<()>>,
+}
+
+impl RetainedTerminalRegistry {
+    fn remove(&mut self, index: usize) -> RetainedTerminal {
+        let entry = self.entries.remove(index);
+        self.settling.retain(|task| !task.is_finished());
+        self.settling
+            .extend(entry.supervisor.filter(|task| !task.is_finished()));
+        entry.terminal
+    }
 }
 
 #[derive(Default)]
@@ -177,11 +190,15 @@ pub(crate) struct RetainedTerminalStore {
 
 impl Drop for RetainedTerminalStore {
     fn drop(&mut self) {
-        for entry in self.registry.get_mut().entries.drain(..) {
+        let registry = self.registry.get_mut();
+        for entry in registry.entries.drain(..) {
             entry.terminal.retire();
             if let Some(supervisor) = entry.supervisor {
                 supervisor.abort();
             }
+        }
+        for supervisor in registry.settling.drain(..) {
+            supervisor.abort();
         }
     }
 }
@@ -192,6 +209,7 @@ impl ToolRuntimeState {
     pub fn has_unsettled_shell(&self) -> bool {
         let registry = self.retained_terminals.registry.lock();
         !registry.reserved_ids.is_empty()
+            || registry.settling.iter().any(|task| !task.is_finished())
             || registry.entries.iter().any(|entry| {
                 entry.terminal.status == RetainedTerminalStatus::Running
                     || entry
@@ -212,7 +230,7 @@ impl ToolRuntimeState {
                     .entries
                     .iter()
                     .position(|entry| entry.terminal.status != RetainedTerminalStatus::Running)?;
-                removed.push(registry.entries.remove(index).terminal);
+                removed.push(registry.remove(index));
             }
             let candidate = loop {
                 let candidate = rand::rng().random_range(1_000..100_000);
@@ -242,7 +260,9 @@ impl ToolRuntimeState {
     }
 
     /// Tracks a retained shell process using a previously reserved session ID.
-    pub(crate) fn track_retained_terminal(&self, terminal: RetainedTerminal) -> bool {
+    /// The tracked record, not the caller's handle, is attributed to the
+    /// current accepted request.
+    pub(crate) fn track_retained_terminal(&self, mut terminal: RetainedTerminal) -> bool {
         let mut registry = self.retained_terminals.registry.lock();
         if !registry.reserved_ids.remove(&terminal.session_id)
             || registry
@@ -252,6 +272,7 @@ impl ToolRuntimeState {
         {
             return false;
         }
+        terminal.owner.clone_from(&registry.request);
         registry.entries.push(RetainedTerminalEntry {
             terminal,
             output_changed: Arc::new(tokio::sync::Notify::new()),
@@ -422,18 +443,56 @@ impl ToolRuntimeState {
                 .entries
                 .iter()
                 .position(|entry| entry.terminal.same_launch(terminal))?;
-            registry.entries.remove(index).terminal
+            registry.remove(index)
         };
         terminal.retire();
         Some(terminal)
     }
 
+    /// Attributes later launches to `request_id` until that request settles.
+    /// Launches outside any request belong to the conversation.
+    pub fn begin_request_shells(&self, request_id: &str) {
+        self.retained_terminals.registry.lock().request = Some(Arc::from(request_id));
+    }
+
+    /// Settles `request_id`'s launch attribution. A cancelled request stops the
+    /// processes it launched; a completed one leaves them to the conversation,
+    /// so no later request's cancellation selects them.
+    pub async fn settle_request_shells(&self, request_id: &str, cancelled: bool) {
+        {
+            let mut registry = self.retained_terminals.registry.lock();
+            if registry.request.as_deref() == Some(request_id) {
+                registry.request = None;
+            }
+        }
+        if cancelled {
+            self.terminate_matching(|owner| owner == Some(request_id))
+                .await;
+        }
+    }
+
+    /// Stops what the current request launched when its run is cancelled.
+    /// Outside a request scope, as in a child's own runtime, that is every
+    /// unattributed launch.
+    pub async fn terminate_request_shells(&self) {
+        let request = self.retained_terminals.registry.lock().request.clone();
+        self.terminate_matching(|owner| owner == request.as_deref())
+            .await;
+    }
+
     /// Terminates retained shell processes during explicit session cleanup.
     pub async fn terminate_shell_processes(&self) {
+        self.terminate_matching(|_| true).await;
+    }
+
+    async fn terminate_matching(&self, owned: impl Fn(Option<&str>) -> bool) {
         let running = self
             .retained_terminals()
             .into_iter()
-            .filter(|terminal| terminal.status == RetainedTerminalStatus::Running)
+            .filter(|terminal| {
+                terminal.status == RetainedTerminalStatus::Running
+                    && owned(terminal.owner.as_deref())
+            })
             .collect::<Vec<_>>();
         let mut terminations = tokio::task::JoinSet::new();
         for terminal in running {
@@ -570,12 +629,18 @@ impl ToolRuntimeState {
     /// Retires every launch and stops its supervisor. The returned handles
     /// let an async owner await the supervisors before reusing the runtime.
     pub(crate) fn clear_retained_terminals(&self) -> Vec<tokio::task::JoinHandle<()>> {
-        let entries = {
+        let (entries, settling) = {
             let mut registry = self.retained_terminals.registry.lock();
             registry.reserved_ids.clear();
-            std::mem::take(&mut registry.entries)
+            (
+                std::mem::take(&mut registry.entries),
+                std::mem::take(&mut registry.settling),
+            )
         };
-        let mut supervisors = Vec::new();
+        let mut supervisors = settling;
+        for supervisor in &supervisors {
+            supervisor.abort();
+        }
         for entry in entries {
             entry.terminal.retire();
             if let Some(supervisor) = entry.supervisor {
@@ -599,6 +664,8 @@ mod tests {
             pid: u32::MAX,
             retirement: None,
             drain_lock: Arc::default(),
+            stop: tokio_util::sync::CancellationToken::new(),
+            owner: None,
             cwd: "/repo".into(),
             command: "completed".into(),
             log_path,
@@ -878,6 +945,8 @@ mod tests {
                 pid: u32::MAX,
                 retirement: None,
                 drain_lock: Arc::default(),
+                stop: tokio_util::sync::CancellationToken::new(),
+                owner: None,
                 cwd: "/repo".to_string(),
                 command: format!("completed {index}"),
                 log_path,
@@ -906,6 +975,8 @@ mod tests {
             pid: u32::MAX,
             retirement: None,
             drain_lock: Arc::default(),
+            stop: tokio_util::sync::CancellationToken::new(),
+            owner: None,
             cwd: "/repo".to_string(),
             command: "cargo test --workspace".to_string(),
             log_path: live_log,

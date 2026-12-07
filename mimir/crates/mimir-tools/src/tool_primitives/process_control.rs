@@ -62,6 +62,8 @@ impl ShellOwnership {
     }
 
     /// Retires the private group and awaits its exact guardian before settlement.
+    /// Returns whether the command lifetime `deadline` expired before the group
+    /// retired; a bounded forced cleanup within that lifetime returns `false`.
     pub async fn retire(self, deadline: tokio::time::Instant) -> std::io::Result<bool> {
         #[cfg(target_os = "linux")]
         {

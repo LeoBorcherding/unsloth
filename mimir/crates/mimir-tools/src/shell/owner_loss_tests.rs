@@ -67,9 +67,13 @@ fn owner_loss_helper() {
                 )
                 .await;
             if root.join("stopped-timeout-mode").exists() {
-                assert_eq!(result.metadata.as_ref().unwrap()["status"], "terminated");
-                assert_eq!(result.metadata.as_ref().unwrap()["timedOut"], true);
-                std::fs::write(root.join("settled"), "timeout").unwrap();
+                let metadata = result.metadata.as_ref().unwrap();
+                let outcome = format!(
+                    "{} timedOut={}",
+                    metadata["status"].as_str().unwrap(),
+                    metadata["timedOut"]
+                );
+                std::fs::write(root.join("settled"), outcome).unwrap();
             } else {
                 assert_eq!(result.metadata.as_ref().unwrap()["status"], "completed");
                 std::fs::write(root.join("settled"), "completed").unwrap();
@@ -487,10 +491,27 @@ fn review_cancellation_retires_shell_after_actual_thirty_second_yield() {
     assert!(running(&unrelated));
 }
 
+/// A leader still running when its lifetime expires is a genuine timeout,
+/// even while its guardian is stopped.
 #[test]
 fn review2_stopped_guardian_cannot_outlive_total_timeout() {
+    stopped_guardian_retires_within_bound(2, false, "terminated timedOut=true");
+}
+
+/// Retirement after leader exit is bounded, not stretched to the command
+/// lifetime, and forcing that cleanup keeps the leader's successful result.
+#[test]
+fn stopped_guardian_retirement_is_bounded_under_long_command_lifetime() {
+    stopped_guardian_retires_within_bound(86_400, true, "completed timedOut=false");
+}
+
+fn stopped_guardian_retires_within_bound(timeout_seconds: u64, release: bool, expected: &str) {
     let root = tempfile::tempdir().unwrap();
-    std::fs::write(root.path().join("timeout-seconds"), "2").unwrap();
+    std::fs::write(
+        root.path().join("timeout-seconds"),
+        timeout_seconds.to_string(),
+    )
+    .unwrap();
     let fifo = std::ffi::CString::new(
         root.path()
             .join("release.fifo")
@@ -516,7 +537,9 @@ fn review2_stopped_guardian_cannot_outlive_total_timeout() {
         || identity(guardian.pid).is_some_and(|one| one.state == 'T'),
         Duration::from_secs(2)
     ));
-    std::fs::write(root.path().join("release.fifo"), "release\n").unwrap();
+    if release {
+        std::fs::write(root.path().join("release.fifo"), "release\n").unwrap();
+    }
     assert!(
         wait_for(
             || root.path().join("settled").exists(),
@@ -526,11 +549,11 @@ fn review2_stopped_guardian_cannot_outlive_total_timeout() {
     );
     assert_eq!(
         std::fs::read_to_string(root.path().join("settled")).unwrap(),
-        "timeout"
+        expected
     );
     assert!(
         fixture.identities.iter().all(|one| !running(one)),
-        "timeout must retire exact owned group"
+        "retirement must retire exact owned group"
     );
     let unrelated = identity(i32::try_from(fixture.unrelated.id()).unwrap()).unwrap();
     assert!(running(&unrelated));

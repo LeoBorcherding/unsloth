@@ -1454,3 +1454,265 @@ async fn cached_reads_never_observe_partial_concurrent_appends() {
         u64::try_from(APPENDS + 1).unwrap()
     );
 }
+
+fn prompt_command(text: &str, status: crate::PromptCommandStatus) -> SessionAppendItem {
+    SessionAppendItem::PromptCommand(crate::SessionPromptCommand {
+        command_id: format!("prompt-{text}"),
+        status,
+        text: text.to_string(),
+        references: Vec::new(),
+        skills: Vec::new(),
+        subagents: Vec::new(),
+        subagent_completions: Vec::new(),
+        plugin_notices: Vec::new(),
+        images: Vec::new(),
+        prompt_intent: mimir_types::PromptIntent::Fresh,
+        task_intent: mimir_types::TaskIntent::Task,
+        submission_key: None,
+    })
+}
+
+fn queued_prompt(text: &str) -> SessionAppendItem {
+    prompt_command(text, crate::PromptCommandStatus::Queued)
+}
+
+/// A completed exchange and a manual checkpoint computed at its revision.
+async fn checkpoint_source(memory: &JsonlSessionStore) -> (String, SessionCompaction) {
+    let request = write_test_message_entry(memory, "session-a", Message::user("request"), None)
+        .await
+        .unwrap();
+    let answer = write_test_message_entry(
+        memory,
+        "session-a",
+        Message::assistant("answer"),
+        Some(&request),
+    )
+    .await
+    .unwrap();
+    let compaction = SessionCompaction {
+        trigger: SessionCompactionTrigger::Manual,
+        source_revision: memory.session_revision("session-a").await.unwrap(),
+        source_boundary: answer.clone(),
+        usage: mimir_types::Usage::default(),
+        messages: vec![Message::user("checkpoint summary")],
+    };
+    (answer, compaction)
+}
+
+#[tokio::test]
+async fn compaction_extends_input_queued_after_its_source() {
+    let temp = tempfile::tempdir().unwrap();
+    let memory = JsonlSessionStore::with_cwd(temp.path(), "/workspace/app");
+    let (_, compaction) = checkpoint_source(&memory).await;
+    let source = compaction.source_revision.clone();
+    // Input queued while the summary call runs, from this writer and another.
+    memory
+        .append_entries(
+            "session-a",
+            SessionAppendParent::Active,
+            &[queued_prompt("first follow-up")],
+        )
+        .await
+        .unwrap();
+    JsonlSessionStore::with_cwd(temp.path(), "/workspace/app")
+        .append_entries(
+            "session-a",
+            SessionAppendParent::Active,
+            &[queued_prompt("second follow-up")],
+        )
+        .await
+        .unwrap();
+
+    let SessionRevisionAppendOutcome::Appended(appended) = memory
+        .append_compaction("session-a", compaction)
+        .await
+        .unwrap()
+    else {
+        panic!("input queued after the source must not invalidate the checkpoint");
+    };
+
+    let projection = memory
+        .project_session("session-a", SessionLeafTarget::Default)
+        .await
+        .unwrap();
+    let checkpoint = projection.latest_compaction.as_ref().unwrap();
+    assert_eq!(checkpoint.entry_id, appended.entry_ids[0]);
+    assert_eq!(checkpoint.compaction.source_revision, source);
+    assert_eq!(
+        projection
+            .model_messages
+            .iter()
+            .map(Message::display_text)
+            .collect::<Vec<_>>(),
+        ["checkpoint summary"]
+    );
+    // Both requests are still pending, in submission order.
+    assert_eq!(
+        projection
+            .pending_prompt_commands
+            .iter()
+            .map(|command| command.text.as_str())
+            .collect::<Vec<_>>(),
+        ["first follow-up", "second follow-up"]
+    );
+    let cold = JsonlSessionStore::with_cwd(temp.path(), "/workspace/app")
+        .project_session("session-a", SessionLeafTarget::Default)
+        .await
+        .unwrap();
+    assert_eq!(cold.model_messages, projection.model_messages);
+    assert_eq!(
+        cold.pending_prompt_commands,
+        projection.pending_prompt_commands
+    );
+}
+
+/// The single entry another writer appends for `change`, or `None` for the
+/// cases that change the checkpoint or the tree shape instead.
+fn concurrent_entry(change: &str) -> Option<SessionAppendItem> {
+    use crate::PromptCommandStatus as Status;
+    Some(match change {
+        "model history" => SessionAppendItem::Message(Message::user("concurrent request")),
+        "tool completion" => {
+            let Message::ToolResult(result) =
+                Message::tool_result("call-1", "bash", "test result: ok", false)
+            else {
+                unreachable!()
+            };
+            SessionAppendItem::ToolFinished(result)
+        }
+        "plan lifecycle" => SessionAppendItem::PlanLifecycle(crate::SessionPlanLifecycle {
+            artifact: mimir_types::PlanArtifactIdentity::new(
+                "plan-b",
+                "session-a-plan-b",
+                "Revised plan",
+            ),
+            status: crate::PlanLifecycleStatus::ReviewPending,
+            fingerprint: String::new(),
+            markdown: Some("revised".into()),
+        }),
+        "mode" => SessionAppendItem::Mode(SessionMode::Plan),
+        "file context" => SessionAppendItem::FileContext(crate::SessionFileContextRecord {
+            path: "src/lib.rs".into(),
+            content_fingerprint: "sha256:abc".into(),
+            source: crate::SessionFileContextSource::ReadTool,
+            observed_at: "2026-06-24T12:00:00.000Z".into(),
+            requires_reread: false,
+        }),
+        "prompt started" => prompt_command("queued", Status::Started),
+        "prompt cancelled" => prompt_command("queued", Status::Cancelled),
+        "prompt completed" => prompt_command("other", Status::Completed),
+        "prompt errored" => prompt_command("other", Status::Errored),
+        "requeued command" => queued_prompt("queued"),
+        "run lifecycle" => SessionAppendItem::RunLifecycle(crate::SessionRunLifecycle {
+            run_id: "run-concurrent".into(),
+            status: crate::RunLifecycleStatus::Started,
+            prompt_command_id: "prompt-queued".into(),
+            budget_source: mimir_types::ExecutionBudgetSource::InteractiveUnbounded,
+            budget_limit_ms: None,
+            started_at: "2026-06-24T12:00:00.000Z".into(),
+            deadline_at: None,
+            finished_at: None,
+            terminal_cause: None,
+            consumed_ms: 0,
+            model_calls: 0,
+            tool_calls: 0,
+            auxiliary_usage: mimir_types::Usage::default(),
+        }),
+        _ => return None,
+    })
+}
+
+#[tokio::test]
+async fn compaction_stays_stale_unless_only_new_input_was_queued() {
+    let cases = [
+        "model history",
+        "tool completion",
+        "plan lifecycle",
+        "mode",
+        "file context",
+        "prompt started",
+        "prompt cancelled",
+        "prompt completed",
+        "prompt errored",
+        "requeued command",
+        "plan handoff",
+        "run lifecycle",
+        "branch",
+        "leaf round trip",
+    ];
+    for change in cases {
+        let temp = tempfile::tempdir().unwrap();
+        let memory = JsonlSessionStore::with_cwd(temp.path(), "/workspace/app");
+        let (answer, mut compaction) = checkpoint_source(&memory).await;
+        // Admissible queued input first, so only the change below can reject.
+        memory
+            .append_entries(
+                "session-a",
+                SessionAppendParent::Active,
+                &[queued_prompt("queued")],
+            )
+            .await
+            .unwrap();
+        // Changes arrive through a second writer, as from another process.
+        let other = JsonlSessionStore::with_cwd(temp.path(), "/workspace/app");
+        if let Some(item) = concurrent_entry(change) {
+            other
+                .append_entries("session-a", SessionAppendParent::Active, &[item])
+                .await
+                .unwrap();
+        }
+        match change {
+            // Only the admissible queued input precedes a handoff checkpoint.
+            "plan handoff" => compaction.trigger = SessionCompactionTrigger::PlanHandoff,
+            "branch" => {
+                // Queued input on a sibling branch, then the user switches to it.
+                other
+                    .append_entries(
+                        "session-a",
+                        SessionAppendParent::Target(SessionLeafTarget::Entry(answer.clone())),
+                        &[queued_prompt("sibling")],
+                    )
+                    .await
+                    .unwrap();
+            }
+            "leaf round trip" => {
+                let current = other.session_revision("session-a").await.unwrap();
+                other
+                    .move_active_leaf("session-a", SessionLeafTarget::Entry(answer.clone()), None)
+                    .await
+                    .unwrap();
+                other
+                    .move_active_leaf(
+                        "session-a",
+                        SessionLeafTarget::Entry(
+                            current.active_leaf.entry_id().unwrap().to_string(),
+                        ),
+                        None,
+                    )
+                    .await
+                    .unwrap();
+            }
+            _ => {}
+        }
+        let before = tokio::fs::read_to_string(memory.session_path("session-a"))
+            .await
+            .unwrap();
+        assert!(
+            matches!(
+                memory
+                    .append_compaction("session-a", compaction)
+                    .await
+                    .unwrap(),
+                SessionRevisionAppendOutcome::Stale { .. }
+            ),
+            "{change}"
+        );
+        assert_eq!(
+            tokio::fs::read_to_string(memory.session_path("session-a"))
+                .await
+                .unwrap(),
+            before,
+            "{change}"
+        );
+    }
+}

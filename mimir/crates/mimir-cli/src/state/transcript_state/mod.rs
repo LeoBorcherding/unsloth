@@ -378,7 +378,6 @@ impl TranscriptState {
         self.active_scroll().top_requested()
     }
 
-    #[cfg(test)]
     pub fn is_sticky_bottom(&self) -> bool {
         self.active_scroll().is_sticky_bottom()
     }

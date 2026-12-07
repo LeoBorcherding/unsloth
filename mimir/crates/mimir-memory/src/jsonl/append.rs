@@ -133,6 +133,99 @@ impl JsonlSessionStore {
         expected: &SessionRevision,
         items: &[SessionAppendItem],
     ) -> std::result::Result<SessionRevisionAppendOutcome, crate::SessionAppendError> {
+        self.append_entries_if(session_id, items, |_, current| current == expected)
+            .await
+    }
+
+    /// Append a checkpoint computed from `compaction.source_revision`.
+    ///
+    /// The checkpoint applies when the session is still at its source. The one
+    /// admitted exception is input the user queued while the summary was being
+    /// prepared: a linear run of new `Queued` prompt commands on the source
+    /// leaf. Pending input is reduced from the whole path and never enters the
+    /// model projection, so a checkpoint after it neither hides nor reorders it.
+    ///
+    /// Anything else makes the append stale, because live state restored after
+    /// the checkpoint or the summary itself may depend on it: tool completions,
+    /// plan lifecycle, mode, file context, other prompt statuses, run
+    /// lifecycle, navigation, and other branches. A plan handoff embeds the
+    /// reviewed plan, so it requires the exact source.
+    ///
+    /// # Errors
+    /// Returns an error if validation, persistence, or rollback fails.
+    pub async fn append_compaction(
+        &self,
+        session_id: &str,
+        compaction: crate::SessionCompaction,
+    ) -> std::result::Result<SessionRevisionAppendOutcome, crate::SessionAppendError> {
+        let source = compaction.source_revision.clone();
+        let admits_queued_input =
+            compaction.trigger != crate::SessionCompactionTrigger::PlanHandoff;
+        self.append_entries_if(
+            session_id,
+            &[SessionAppendItem::Compaction(compaction)],
+            |store, current| {
+                current == &source
+                    || (admits_queued_input
+                        && store.only_queued_input_since(session_id, &source, current))
+            },
+        )
+        .await
+    }
+
+    /// Whether every entry since `source` queues a new prompt command as a
+    /// linear descendant of the source leaf, ending at the `current` leaf.
+    fn only_queued_input_since(
+        &self,
+        session_id: &str,
+        source: &SessionRevision,
+        current: &SessionRevision,
+    ) -> bool {
+        let cached = self.cached.lock();
+        let Some(session) = cached.get(session_id) else {
+            return false;
+        };
+        // Generations count every persisted entry, so the suffix after the
+        // source generation is exactly what was appended since.
+        let Some(appended) = usize::try_from(source.generation)
+            .ok()
+            .and_then(|start| session.entries.get(start..))
+            .filter(|appended| !appended.is_empty())
+        else {
+            return false;
+        };
+        let Ok(source_path) = session.active_path_entries(&source.active_leaf.to_target()) else {
+            return false;
+        };
+        // A reused command id would rewrite an existing request's status
+        // rather than add pending input.
+        let mut command_ids = source_path
+            .iter()
+            .filter_map(|entry| entry.prompt_command())
+            .map(|command| command.command_id.as_str())
+            .collect::<std::collections::HashSet<_>>();
+        let mut parent = source.active_leaf.entry_id();
+        for entry in appended {
+            let Some(command) = entry.prompt_command() else {
+                return false;
+            };
+            if entry.parent_id() != parent
+                || command.status != crate::PromptCommandStatus::Queued
+                || !command_ids.insert(command.command_id.as_str())
+            {
+                return false;
+            }
+            parent = Some(entry.id());
+        }
+        current.active_leaf.entry_id() == parent
+    }
+
+    async fn append_entries_if(
+        &self,
+        session_id: &str,
+        items: &[SessionAppendItem],
+        admits: impl FnOnce(&Self, &SessionRevision) -> bool,
+    ) -> std::result::Result<SessionRevisionAppendOutcome, crate::SessionAppendError> {
         crate::validate_session_id(session_id)
             .map_err(|source| append_error(0, Vec::new(), source))?;
         let session_lock = self.session_lock(session_id);
@@ -149,7 +242,7 @@ impl JsonlSessionStore {
             .session_revision_locked(session_id)
             .await
             .map_err(|source| append_error(0, Vec::new(), source))?;
-        if &current != expected {
+        if !admits(self, &current) {
             return Ok(SessionRevisionAppendOutcome::Stale { current });
         }
 

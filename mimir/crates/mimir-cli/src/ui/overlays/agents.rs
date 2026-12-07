@@ -55,6 +55,30 @@ pub(super) fn render(
         AgentsSection::Subagents => render_definitions(agents, body, buffer),
         AgentsSection::Settings => render_settings(agents, body, buffer),
     }
+    let notice = match agents.section {
+        AgentsSection::Runs => agents.run_notice().map(|notice| (notice, warning_color())),
+        AgentsSection::Subagents if agents.is_busy() => Some((
+            "The catalog can be refreshed when the session is idle".to_string(),
+            subtle_color(),
+        )),
+        AgentsSection::Settings if agents.is_busy() => Some((
+            "Settings can be changed when the session is idle".to_string(),
+            subtle_color(),
+        )),
+        AgentsSection::Subagents | AgentsSection::Settings => None,
+    };
+    if let Some((notice, color)) = notice
+        && body.height > 0
+    {
+        let line = Line::from(Span::styled(
+            mimir_types::text::take_chars(&notice, usize::from(body.width)),
+            Style::default().fg(color).bg(modal_bg()),
+        ));
+        Paragraph::new(line).render(
+            Rect::new(body.x, body.bottom().saturating_sub(1), body.width, 1),
+            buffer,
+        );
+    }
 
     Paragraph::new(key_hints(footer(agents), Style::default().bg(modal_bg()))).render(
         Rect::new(
@@ -395,7 +419,9 @@ fn footer(agents: &AgentsOverlay) -> &'static str {
         }
         (AgentsSection::Runs, AgentsRunMode::Steering { .. }) => "enter send · esc cancel",
         (AgentsSection::Runs, AgentsRunMode::List) => "tab sections · enter run actions · esc back",
+        (AgentsSection::Subagents, _) if agents.is_busy() => "tab sections · esc back",
         (AgentsSection::Subagents, _) => "tab sections · enter refresh catalog · esc back",
+        (AgentsSection::Settings, _) if agents.is_busy() => "tab sections · ↑/↓ setting · esc back",
         (AgentsSection::Settings, _) => "tab sections · ↑/↓ setting · ←/→ change · esc back",
     }
 }
@@ -597,9 +623,106 @@ mod tests {
             matches!(agents.activate(), AgentsAction::Steer { run_id, attempt, message }
             if run_id == "agent-123" && attempt == 1 && message == "x")
         );
+        agents.finish_run_action(Ok(()));
+        assert!(matches!(agents.run_mode, AgentsRunMode::List));
         agents.runs[0].status = SubagentRunStatus::Completed;
         assert!(matches!(agents.activate(), AgentsAction::None));
         assert!(matches!(agents.run_mode, AgentsRunMode::List));
+    }
+
+    #[test]
+    fn ended_attempts_close_actions_but_keep_an_undelivered_draft() {
+        let area = Rect::new(0, 0, 120, 30);
+        let mut agents = overlay();
+        let mut continued = agents.runs.clone();
+        continued[0].attempt = 2;
+
+        assert!(matches!(agents.activate(), AgentsAction::None));
+        agents.refresh(continued.clone(), Vec::new(), Vec::new());
+        assert!(matches!(agents.run_mode, AgentsRunMode::List));
+
+        agents.refresh(vec![running_agent()], Vec::new(), Vec::new());
+        assert!(matches!(agents.activate(), AgentsAction::None));
+        assert!(matches!(agents.activate(), AgentsAction::None));
+        agents.apply_message_edit(crate::state::TextEdit::plain_char('x'));
+        let mut finished = vec![running_agent()];
+        finished[0].status = SubagentRunStatus::Completed;
+        agents.refresh(finished, Vec::new(), Vec::new());
+        let mut buffer = Buffer::empty(area);
+        render(&agents, area, true, &mut buffer);
+        let text = buffer_text(&buffer);
+        assert!(text.contains("Attempt 1 of agent-123 has ended"), "{text}");
+
+        // A refusal keeps the draft and says why until the next key.
+        assert!(matches!(
+            agents.activate(),
+            AgentsAction::Steer { attempt: 1, .. }
+        ));
+        agents.finish_run_action(Err(
+            "Guidance not sent: attempt 1 is already completed".into()
+        ));
+        assert!(matches!(
+            &agents.run_mode,
+            AgentsRunMode::Steering { message, .. } if message.text() == "x"
+        ));
+        let mut buffer = Buffer::empty(area);
+        render(&agents, area, true, &mut buffer);
+        assert!(buffer_text(&buffer).contains("Guidance not sent: attempt 1 is already completed"));
+        agents.clear_notice();
+
+        // Backing out of an ended attempt skips its stale action menu.
+        assert!(agents.back());
+        assert!(matches!(agents.run_mode, AgentsRunMode::List));
+    }
+
+    #[test]
+    fn busy_dialog_keeps_run_actions_but_holds_catalog_and_settings_changes() {
+        let area = Rect::new(0, 0, 120, 30);
+        let mut agents = overlay();
+        assert!(agents.set_busy(true));
+        assert!(!agents.set_busy(true));
+
+        agents.next_section();
+        assert!(matches!(agents.activate(), AgentsAction::None));
+        let mut buffer = Buffer::empty(area);
+        render(&agents, area, true, &mut buffer);
+        let text = buffer_text(&buffer);
+        assert!(
+            text.contains("refreshed when the session is idle"),
+            "{text}"
+        );
+        assert!(!text.contains("enter refresh catalog"), "{text}");
+
+        agents.next_section();
+        for action in [
+            agents.activate(),
+            agents.increase_selected_setting(),
+            agents.decrease_selected_setting(),
+        ] {
+            assert!(matches!(action, AgentsAction::None));
+        }
+        assert_eq!(agents.settings, SubagentSettings::default());
+        let mut buffer = Buffer::empty(area);
+        render(&agents, area, true, &mut buffer);
+        let text = buffer_text(&buffer);
+        assert!(text.contains("changed when the session is idle"), "{text}");
+        assert!(!text.contains("←/→ change"), "{text}");
+
+        agents.next_section();
+        assert!(matches!(agents.activate(), AgentsAction::None));
+        assert!(matches!(agents.run_mode, AgentsRunMode::Actions { .. }));
+        agents.select_next();
+        assert!(matches!(
+            agents.activate(),
+            AgentsAction::Stop { run_id, attempt: 1 } if run_id == "agent-123"
+        ));
+
+        assert!(agents.set_busy(false));
+        agents.previous_section();
+        assert!(matches!(
+            agents.activate(),
+            AgentsAction::SetSettings { .. }
+        ));
     }
 
     #[test]

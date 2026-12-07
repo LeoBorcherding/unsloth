@@ -91,7 +91,7 @@ async fn fixture(
     missing.auth = mimir_provider::registry::AuthRequirement::Required;
     missing.env_keys.clear();
     missing.default_model = "private".into();
-    missing.models = vec![ModelSpec::new("private")];
+    missing.models = vec![ModelSpec::new("private")].into();
     config.custom_providers.insert(missing.id.clone(), missing);
     let runtime = RuntimeHost::new(
         crate::config::ConfigStore::from_agent_dir(&config.agent_dir),

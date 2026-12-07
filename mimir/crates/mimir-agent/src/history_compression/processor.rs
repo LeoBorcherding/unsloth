@@ -1230,9 +1230,9 @@ impl HistoryProcessor {
         result
     }
 
-    /// Appends `compaction` if the session is still at its source revision and
-    /// installs the resulting model view. Reports a skip and returns `None`
-    /// when the session moved on first.
+    /// Appends `compaction` unless the session changed in a way it would hide
+    /// (see `JsonlSessionStore::append_compaction`) and installs the resulting
+    /// model view. Reports a skip and returns `None` when it cannot apply.
     async fn commit(
         agent: &Agent,
         event_tx: &crate::SessionEventEmitter,
@@ -1240,13 +1240,8 @@ impl HistoryProcessor {
         diagnostics: Option<&ActiveCheckpointDiagnostics<'_>>,
     ) -> Result<Option<Arc<SessionProjectionSnapshot>>> {
         let trigger = compaction.trigger;
-        let source_revision = compaction.source_revision.clone();
         let outcome = memory(agent)?
-            .append_entries_if_revision(
-                agent.session_id(),
-                &source_revision,
-                &[SessionAppendItem::Compaction(compaction)],
-            )
+            .append_compaction(agent.session_id(), compaction)
             .await
             .map_err(MimirError::from)?;
         if matches!(outcome, SessionRevisionAppendOutcome::Stale { .. }) {
@@ -3517,6 +3512,193 @@ mod tests {
         .expect("measurement I/O failure must not fail successful compression");
 
         assert!(Arc::ptr_eq(&returned, &projection));
+    }
+
+    /// An agent over a durable session holding one finished exchange, a
+    /// second writer on the same session file, and the checkpoint `trigger`
+    /// would commit for the exchange.
+    async fn checkpoint_race(
+        temp: &tempfile::TempDir,
+        trigger: SessionCompactionTrigger,
+        before_source: &[SessionAppendItem],
+    ) -> (
+        Agent,
+        Arc<JsonlSessionStore>,
+        JsonlSessionStore,
+        SessionCompaction,
+    ) {
+        let memory = Arc::new(JsonlSessionStore::with_cwd(temp.path(), "/workspace/app"));
+        let mut items = vec![
+            SessionAppendItem::Message(Message::user("request")),
+            SessionAppendItem::Message(Message::assistant("answer")),
+        ];
+        items.extend_from_slice(before_source);
+        let boundary = memory
+            .append_entries("race", mimir_memory::SessionAppendParent::Active, &items)
+            .await
+            .unwrap()
+            .entry_ids[1]
+            .clone();
+        let compaction = SessionCompaction {
+            trigger,
+            source_revision: memory.session_revision("race").await.unwrap(),
+            source_boundary: boundary,
+            usage: Usage::default(),
+            messages: vec![Message::user("checkpoint summary")],
+        };
+        let (_, provider) = summary_capture(Duration::ZERO, "unused");
+        let agent = Agent::builder()
+            .provider(provider)
+            .shared_memory(Arc::clone(&memory))
+            .session_id("race")
+            .build()
+            .unwrap();
+        let other = JsonlSessionStore::with_cwd(temp.path(), "/workspace/app");
+        (agent, memory, other, compaction)
+    }
+
+    async fn assert_skipped(
+        agent: &Agent,
+        memory: &JsonlSessionStore,
+        compaction: SessionCompaction,
+    ) -> Arc<SessionProjectionSnapshot> {
+        let before = memory
+            .project_session("race", mimir_memory::SessionLeafTarget::Default)
+            .await
+            .unwrap();
+        let committed = HistoryProcessor::commit(agent, &agent.event_emitter(), compaction, None)
+            .await
+            .unwrap();
+        assert!(committed.is_none(), "the checkpoint must be skipped");
+        let after = memory
+            .project_session("race", mimir_memory::SessionLeafTarget::Default)
+            .await
+            .unwrap();
+        assert!(after.latest_compaction.is_none());
+        assert_eq!(after.revision(), before.revision());
+        after
+    }
+
+    #[tokio::test]
+    async fn checkpoint_skips_when_a_tool_finishes_after_its_source() {
+        let start = mimir_types::ToolInvocationStart {
+            tool_call_id: "ambient-1".into(),
+            tool_name: "bash".into(),
+            input: serde_json::json!({"command": "cargo test"}),
+            invocation: mimir_types::ToolInvocation {
+                id: "ambient-1".into(),
+                start: mimir_types::ToolPresentation::new(
+                    mimir_types::ToolDisplayKind::Generic,
+                    "cargo test",
+                ),
+            },
+        };
+        let temp = tempfile::tempdir().unwrap();
+        let (agent, memory, other, compaction) = checkpoint_race(
+            &temp,
+            SessionCompactionTrigger::Manual,
+            &[SessionAppendItem::ToolStarted(start)],
+        )
+        .await;
+        // The tool finishes while the summary is held.
+        let Message::ToolResult(mut result) =
+            Message::tool_result("ambient-1", "bash", "test result: ok", false)
+        else {
+            unreachable!()
+        };
+        result.invocation_id = Some("ambient-1".into());
+        other
+            .append_entries(
+                "race",
+                mimir_memory::SessionAppendParent::Active,
+                &[SessionAppendItem::ToolFinished(result.clone())],
+            )
+            .await
+            .unwrap();
+
+        let after = assert_skipped(&agent, &memory, compaction).await;
+
+        assert!(after.display_items.iter().any(|entry| matches!(
+            &entry.item,
+            mimir_memory::SessionDisplayItem::Message(Message::ToolResult(finished))
+                if finished == &result
+        )));
+    }
+
+    #[tokio::test]
+    async fn plan_handoff_skips_when_another_writer_revises_the_plan() {
+        let temp = tempfile::tempdir().unwrap();
+        let (agent, memory, other, compaction) =
+            checkpoint_race(&temp, SessionCompactionTrigger::PlanHandoff, &[]).await;
+        // ImplementFresh captured plan A; another writer submits plan B.
+        other
+            .append_entries(
+                "race",
+                mimir_memory::SessionAppendParent::Active,
+                &[SessionAppendItem::PlanLifecycle(
+                    mimir_memory::SessionPlanLifecycle {
+                        artifact: mimir_types::PlanArtifactIdentity::new(
+                            "plan-b",
+                            "race-plan-b",
+                            "Revised plan",
+                        ),
+                        status: mimir_memory::PlanLifecycleStatus::ReviewPending,
+                        fingerprint: String::new(),
+                        markdown: Some("plan B".into()),
+                    },
+                )],
+            )
+            .await
+            .unwrap();
+
+        let after = assert_skipped(&agent, &memory, compaction).await;
+
+        assert_eq!(
+            after.latest_plan_lifecycle.as_ref().map(|plan| plan.status),
+            Some(mimir_memory::PlanLifecycleStatus::ReviewPending)
+        );
+    }
+
+    #[tokio::test]
+    async fn checkpoint_extends_input_queued_by_another_writer() {
+        let temp = tempfile::tempdir().unwrap();
+        let (agent, _, other, compaction) =
+            checkpoint_race(&temp, SessionCompactionTrigger::Manual, &[]).await;
+        let queued = crate::RunInput::new("follow-up").prompt_command(
+            "prompt-follow-up",
+            mimir_memory::PromptCommandStatus::Queued,
+        );
+        other
+            .append_entries(
+                "race",
+                mimir_memory::SessionAppendParent::Active,
+                &[SessionAppendItem::PromptCommand(queued)],
+            )
+            .await
+            .unwrap();
+
+        let projection = HistoryProcessor::commit(&agent, &agent.event_emitter(), compaction, None)
+            .await
+            .unwrap()
+            .expect("queued input must not invalidate the checkpoint");
+
+        assert!(projection.latest_compaction.is_some());
+        assert_eq!(
+            projection
+                .pending_prompt_commands
+                .iter()
+                .map(|command| command.text.as_str())
+                .collect::<Vec<_>>(),
+            ["follow-up"]
+        );
+        let live = agent
+            .conversation
+            .messages
+            .lock()
+            .iter()
+            .map(Message::display_text)
+            .collect::<Vec<_>>();
+        assert_eq!(live, ["checkpoint summary"]);
     }
 
     #[test]

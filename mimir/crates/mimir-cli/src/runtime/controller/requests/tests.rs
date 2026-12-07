@@ -585,6 +585,56 @@ async fn root_drain_retains_failed_guidance_settlement_and_prior_error_for_recov
     runtime.shutdown().await.unwrap();
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn root_drain_stops_cancelled_request_shell_even_if_guidance_persistence_fails() {
+    use mimir_tools::{Tool, ToolContext, shell::ShellTool};
+
+    let temp = tempfile::tempdir().unwrap();
+    let (controller, runtime) = child_drain_controller(temp.path());
+    let lease = controller.acquire_prompt().unwrap();
+    let ctx = ToolContext {
+        working_dir: temp.path().into(),
+        session_id: controller.session_id.clone(),
+        cancel_token: CancellationToken::new(),
+        tool_call_id: None,
+        invocation_id: None,
+        invocation_deadline: None,
+        session_mode: mimir_types::SessionMode::Build,
+        tool_runtime: controller.tool_runtime_for_test(),
+        extensions: Default::default(),
+    };
+    let shell = ShellTool.execute(serde_json::json!({"command":"exec sleep 60", "yield_time_ms":250, "timeout_seconds":90}), &ctx).await;
+    assert!(!shell.is_error, "{}", shell.content);
+    assert!(ctx.tool_runtime.has_unsettled_shell());
+    let _guidance = persist_root_owned_guidance(&controller, lease.id()).await;
+    let sessions = temp.path().join("sessions");
+    let saved = temp.path().join("saved-sessions");
+    std::fs::rename(&sessions, &saved).unwrap();
+    std::fs::write(&sessions, "not a directory").unwrap();
+    lease.cancellation_token().cancel();
+    let error = lease
+        .drain_outcome(Ok(PromptOutcome::new(mimir_types::StopReason::EndTurn)))
+        .await
+        .unwrap_err();
+    let still_running = ctx.tool_runtime.has_unsettled_shell();
+    ctx.tool_runtime.settle_shell().await;
+    std::fs::remove_file(&sessions).unwrap();
+    std::fs::rename(saved, sessions).unwrap();
+    drop(lease);
+    controller.shutdown().await.unwrap();
+    runtime.shutdown().await.unwrap();
+    assert!(
+        error
+            .to_string()
+            .contains("failed to persist cancelled requests")
+    );
+    assert!(
+        !still_running,
+        "the cancelled request left its retained shell running"
+    );
+}
+
 #[tokio::test]
 async fn root_driver_settles_persisted_unclaimed_guidance_before_completion() {
     tokio::time::timeout(std::time::Duration::from_secs(10), async {

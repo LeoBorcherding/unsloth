@@ -1201,6 +1201,55 @@ fn local_model_row_patches_only_matching_catalog_model() {
 }
 
 #[test]
+fn repeated_loads_share_catalog_providers_without_leaking_local_overrides() {
+    let _lock = ENV_LOCK.lock().expect("env lock should not poison");
+    let tempdir = tempfile::tempdir().expect("tempdir should be created");
+    let cwd = tempdir.path().join("repo");
+    fs::create_dir_all(&cwd).expect("repo should be created");
+    fs::create_dir_all(tempdir.path().join("cache")).expect("cache dir should be created");
+    let _env = EnvGuard::set(AGENT_DIR_ENV, tempdir.path());
+    let cache = ConfigStore::from_env().models_dev_cache_path();
+    fs::write(
+        &cache,
+        r#"{"providers":{
+            "openai":{"id":"openai","name":"OpenAI","env":["OPENAI_API_KEY"],"api":null,"models":{"gpt-5.5":{"name":"GPT 5.5","reasoning":false,"tool_call":true,"modalities":{"input":["text"],"output":["text"]},"limit":{"context":128000,"output":8192}}}},
+            "empty":{"id":"empty","name":"Empty","env":[],"api":"https://empty.test/v1","npm":"@ai-sdk/openai-compatible","models":{}}
+        },"models":{}}"#,
+    )
+    .expect("models.dev cache should be written");
+    // A settled stamp lets later loads reuse the parsed document.
+    fs::File::options()
+        .write(true)
+        .open(&cache)
+        .and_then(|file| {
+            file.set_modified(std::time::SystemTime::now() - std::time::Duration::from_mins(1))
+        })
+        .expect("cache stamp should settle");
+    let context = |settings: &MimirSettings| {
+        settings.custom_providers["openai"]
+            .model("gpt-5.5")
+            .and_then(|model| model.context_window)
+    };
+    let empty_warning =
+        "models.dev cache provider 'empty': models must contain at least one model".to_string();
+
+    fs::write(
+        ConfigStore::from_env().models_path(),
+        r#"{"providers":{"openai":{"models":{"gpt-5.5":{"limit":{"context":300000}}}}}}"#,
+    )
+    .expect("models override should be written");
+    let (overridden, warnings) = load_trusted_settings_for_test(&cwd);
+    assert_eq!(warnings, std::slice::from_ref(&empty_warning));
+    assert_eq!(context(&overridden), Some(300_000));
+
+    fs::remove_file(ConfigStore::from_env().models_path()).expect("override should be removed");
+    let (catalog_only, warnings) = load_trusted_settings_for_test(&cwd);
+    assert_eq!(warnings, [empty_warning]);
+    assert_eq!(context(&catalog_only), Some(128_000));
+    assert_eq!(context(&overridden), Some(300_000));
+}
+
+#[test]
 fn local_models_json_reasoning_override_preserves_catalog_effort_map() {
     let _lock = ENV_LOCK.lock().expect("env lock should not poison");
     let tempdir = tempfile::tempdir().expect("tempdir should be created");

@@ -53,7 +53,7 @@ impl ProviderProfile {
             cache_hints: self.cache_hints,
             cache_hints_configured: false,
             default_model,
-            models,
+            models: models.into(),
         }
     }
 }

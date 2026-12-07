@@ -19,7 +19,7 @@ impl ConfigStore {
         let registry = ProviderRegistry::with_configured(settings.custom_providers.into_values());
         let mut rows = Vec::new();
         for provider in registry.providers() {
-            for model in &provider.models {
+            for model in provider.models.iter() {
                 let overrides = document
                     .value()
                     .get("providers")

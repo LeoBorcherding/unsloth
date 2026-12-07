@@ -733,7 +733,7 @@ mod cancellation_tests {
                     cache_hints: mimir_provider::ProviderCacheHintPolicy::disabled(),
                     cache_hints_configured: false,
                     default_model: "model".into(),
-                    models: vec![ModelSpec::new("model")],
+                    models: vec![ModelSpec::new("model")].into(),
                 },
                 AuthStore::no_credentials(),
             )

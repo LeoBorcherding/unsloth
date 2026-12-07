@@ -558,25 +558,27 @@ fn studio_local_preserve_thinking_is_declared_and_strictly_authenticated() {
         cache_hints: mimir_provider::ProviderCacheHintPolicy::disabled(),
         cache_hints_configured: false,
         default_model: "local".into(),
-        models: vec![model],
+        models: vec![model].into(),
     };
     let mut auth = mimir_provider::registry::AuthStore::default();
     for value in [true, false] {
-        provider.models[0]
+        std::sync::Arc::make_mut(&mut provider.models)[0]
             .body_params
             .insert("preserve_thinking".into(), json!(value));
         studio.authenticate_native(&provider, &mut auth).unwrap();
     }
-    provider.models[0]
+    std::sync::Arc::make_mut(&mut provider.models)[0]
         .body_params
         .insert("temperature".into(), json!(1));
     assert!(studio.authenticate_native(&provider, &mut auth).is_err());
-    provider.models[0].body_params.remove("temperature");
-    provider.models[0]
+    std::sync::Arc::make_mut(&mut provider.models)[0]
+        .body_params
+        .remove("temperature");
+    std::sync::Arc::make_mut(&mut provider.models)[0]
         .body_params
         .insert("preserve_thinking".into(), json!("false"));
     assert!(studio.authenticate_native(&provider, &mut auth).is_err());
-    provider.models[0]
+    std::sync::Arc::make_mut(&mut provider.models)[0]
         .body_params
         .insert("preserve_thinking".into(), json!(false));
     studio

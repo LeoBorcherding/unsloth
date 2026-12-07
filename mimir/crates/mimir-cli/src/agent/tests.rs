@@ -84,7 +84,8 @@ fn custom_provider_with_cap(
             thinking_toggle: false,
             headers: Vec::new(),
             body_params: serde_json::Map::new(),
-        }],
+        }]
+        .into(),
     }
 }
 
@@ -166,8 +167,10 @@ fn role_reasoning_options_are_clamped_for_the_selected_model() {
         "reasoning-model",
         128_000,
     );
-    provider.models[0].capabilities.thinking = true;
-    provider.models[0].thinking_level_map =
+    std::sync::Arc::make_mut(&mut provider.models)[0]
+        .capabilities
+        .thinking = true;
+    std::sync::Arc::make_mut(&mut provider.models)[0].thinking_level_map =
         Some(mimir_provider::registry::ThinkingLevelMap::from_effort_values(["high", "max"]));
     session
         .custom_providers
@@ -205,7 +208,7 @@ async fn session_catalog_roundtrip_preserves_native_max_reasoning_metadata() {
     );
     provider.auth = AuthRequirement::Optional;
     let template = provider.models[0].clone();
-    provider.models.clear();
+    std::sync::Arc::make_mut(&mut provider.models).clear();
     for (model_id, context_window, thinking_toggle) in MODELS {
         let mut model = template.clone();
         model.id = model_id.to_string();
@@ -216,7 +219,7 @@ async fn session_catalog_roundtrip_preserves_native_max_reasoning_metadata() {
             mimir_provider::registry::ThinkingLevelMap::from_effort_values(["low", "high", "max"]),
         );
         model.thinking_toggle = thinking_toggle;
-        provider.models.push(model);
+        std::sync::Arc::make_mut(&mut provider.models).push(model);
     }
     session
         .custom_providers
@@ -401,8 +404,10 @@ fn summary_integration_fixture(
         300_000,
         Some(333),
     );
-    summary_provider.models[0].capabilities.thinking = true;
-    summary_provider.models[0].thinking_level_map = Some(
+    std::sync::Arc::make_mut(&mut summary_provider.models)[0]
+        .capabilities
+        .thinking = true;
+    std::sync::Arc::make_mut(&mut summary_provider.models)[0].thinking_level_map = Some(
         mimir_provider::registry::ThinkingLevelMap::from_effort_values(["low", "medium", "high"]),
     );
     for provider in [

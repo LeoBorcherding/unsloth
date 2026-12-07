@@ -102,11 +102,40 @@ impl Drop for AskUserWait {
     }
 }
 
+/// Runtime access for a retained process's background work. It never keeps the
+/// retained-terminal store alive, so dropping the last owner still runs the
+/// store's retirement instead of forming a cycle through the supervisor.
+#[derive(Clone)]
+pub(crate) struct WeakToolRuntimeState {
+    retained_terminals: std::sync::Weak<crate::retained_terminal::RetainedTerminalStore>,
+    /// Every other field; its own store is an unused empty placeholder.
+    rest: ToolRuntimeState,
+}
+
+impl WeakToolRuntimeState {
+    pub(crate) fn upgrade(&self) -> Option<ToolRuntimeState> {
+        Some(ToolRuntimeState {
+            retained_terminals: self.retained_terminals.upgrade()?,
+            ..self.rest.clone()
+        })
+    }
+}
+
 impl ToolRuntimeState {
     /// Creates empty tool runtime state.
     #[must_use]
     pub fn new() -> Self {
         Self::default()
+    }
+
+    pub(crate) fn downgrade(&self) -> WeakToolRuntimeState {
+        WeakToolRuntimeState {
+            retained_terminals: Arc::downgrade(&self.retained_terminals),
+            rest: Self {
+                retained_terminals: Arc::default(),
+                ..self.clone()
+            },
+        }
     }
 
     /// Shares another runtime's file access, so reads and writes exclude each

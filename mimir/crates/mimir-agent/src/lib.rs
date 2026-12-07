@@ -479,10 +479,19 @@ impl ToolExecutionRuntime {
         self.settle().await;
     }
 
-    /// Await request-owned tools and retained processes without retiring this session.
+    /// Await admitted tool calls and release their unpersisted artifacts without
+    /// retiring this session. Retained processes are settled separately: the
+    /// launching request's cancelled settlement stops them; otherwise a yielded
+    /// session belongs to the conversation until its own lifetime expires, it is
+    /// terminated, or the session shuts down.
     /// A timeout leaves ownership with the caller; it is not completed cleanup.
     pub async fn settle_request(&self, timeout: std::time::Duration) -> bool {
-        tokio::time::timeout(timeout, self.settle()).await.is_ok()
+        tokio::time::timeout(timeout, async {
+            let _calls = self.calls.write().await;
+            runner::tool_output::release_session_artifact_publications(self).await;
+        })
+        .await
+        .is_ok()
     }
 
     async fn settle(&self) {

@@ -525,6 +525,9 @@ impl App {
             }
             attachment.controller.detach_tui().await;
             let result = attachment.release().await;
+            // The retired session's history is freed by now, often after the new
+            // session's first frame already trimmed.
+            super::release_freed_heap();
             if let Err(error) = &result {
                 let _ = sender.send(Event::App(AppEvent::SessionCleanupFailed(error.clone())));
             }
@@ -744,6 +747,7 @@ impl App {
                 for warning in warnings {
                     self.state.add_warning(warning);
                 }
+                self.release_heap_after_draw = true;
                 tracing::debug!(target: "mimir::session_switch", action = "applied", id, session_id = %self.session.config.id);
             }
         }

@@ -102,7 +102,7 @@ pub(super) fn render_command_palette(
             row_line(spans, Vec::new(), row_width)
         })
         .collect();
-    let selected = selected_command_index(filtered.len(), commands.selected);
+    let selected = commands.highlighted_row(filtered.len());
     let start = commands.list_start(&filtered, usize::from(layout.body.height));
     render_rows(lines, selected, start, RowFocus::Focused, layout.body, buf);
     if narrow && let Some(command) = selected.and_then(|index| filtered.get(index)) {
@@ -134,7 +134,7 @@ pub(super) fn render_command_menu(
     );
     render_selectable_list(
         command_lines,
-        selected_command_index(filtered_commands.len(), commands.selected),
+        commands.highlighted_row(filtered_commands.len()),
         COMMAND_HIGHLIGHT_SYMBOL,
         list_area,
         Style::default().fg(text_color()).bg(app_bg()),
@@ -178,14 +178,6 @@ fn command_row_text(command: &CommandItem, row_width: u16, name_width: usize) ->
         ),
         row_width,
     )
-}
-
-const fn selected_command_index(command_count: usize, selected: usize) -> Option<usize> {
-    if command_count == 0 {
-        None
-    } else {
-        Some(selected)
-    }
 }
 
 fn padded_name(name: &str, name_width: usize) -> String {

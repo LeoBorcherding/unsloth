@@ -30,6 +30,8 @@ struct Server {
     lost_acquire: Arc<AtomicBool>,
     question: Arc<AtomicBool>,
     changed: Arc<AtomicBool>,
+    /// Tool calls the model makes on successive inferences before replying.
+    script: Arc<Mutex<std::collections::VecDeque<Value>>>,
     task: tokio::task::JoinHandle<()>,
 }
 impl Drop for Server {
@@ -59,8 +61,9 @@ impl Server {
         let lost_acquire = Arc::new(AtomicBool::new(false));
         let question = Arc::new(AtomicBool::new(false));
         let changed = Arc::new(AtomicBool::new(false));
+        let script = Arc::new(Mutex::new(std::collections::VecDeque::new()));
         let (sender, entered) = tokio::sync::mpsc::unbounded_channel();
-        let (ev, ad, inf, fail, busy2, lost, ask, change) = (
+        let (ev, ad, inf, fail, busy2, lost, ask, change, scripted) = (
             evidence.clone(),
             admission.clone(),
             inference.clone(),
@@ -69,12 +72,13 @@ impl Server {
             lost_acquire.clone(),
             question.clone(),
             changed.clone(),
+            script.clone(),
         );
         let task = tokio::spawn(async move {
             let mut connections = tokio::task::JoinSet::new();
             loop {
                 let (mut socket, _) = listener.accept().await.unwrap();
-                let (ev, ad, inf, fail, busy, lost, ask, change, sender) = (
+                let (ev, ad, inf, fail, busy, lost, ask, change, scripted, sender) = (
                     ev.clone(),
                     ad.clone(),
                     inf.clone(),
@@ -83,6 +87,7 @@ impl Server {
                     lost.clone(),
                     ask.clone(),
                     change.clone(),
+                    scripted.clone(),
                     sender.clone(),
                 );
                 connections.spawn(async move {
@@ -139,7 +144,10 @@ impl Server {
                             sender.send("inference".into()).unwrap();
                             inf.acquire().await.unwrap().forget();
                             sse = true;
-                            let event = if call == 1 && ask.load(Ordering::SeqCst) {
+                            let scripted = scripted.lock().unwrap().pop_front();
+                            let event = if let Some(call) = scripted {
+                                json!({"id":"completion","choices":[{"index":0,"delta":{"role":"assistant","tool_calls":[call]},"finish_reason":"tool_calls"}]})
+                            } else if call == 1 && ask.load(Ordering::SeqCst) {
                                 json!({"id":"completion","choices":[{"index":0,"delta":{"role":"assistant","tool_calls":[{"index":0,"id":"question-tool","type":"function","function":{"name":"ask_user","arguments":json!({"questions":[{"id":"path","prompt":"Which path?","allow_multiple":false,"options":[{"label":"src","description":"source"},{"label":"tests","description":"tests"}]}]}).to_string()}}]},"finish_reason":"tool_calls"}]})
                             } else { json!({"id":"completion","choices":[{"index":0,"delta":{"role":"assistant","content":"Done"},"finish_reason":"stop"}]}) };
                             format!("data: {event}\n\ndata: [DONE]\n\n")
@@ -163,8 +171,22 @@ impl Server {
             lost_acquire,
             question,
             changed,
+            script,
             task,
         }
+    }
+    /// Makes the next scripted inference call the shell tool with `arguments`.
+    fn shell_call(&self, id: &str, arguments: &Value) {
+        self.script
+            .lock()
+            .unwrap()
+            .push_back(json!({"index":0,"id":id,"type":"function",
+            "function":{"name":"shell","arguments":arguments.to_string()}}));
+    }
+    /// Lets one blocked inference answer once it has been entered.
+    async fn answer(&mut self) {
+        self.event("inference").await;
+        self.inference.add_permits(1);
     }
     async fn event(&mut self, expected: &str) {
         loop {
@@ -1191,6 +1213,442 @@ async fn studio_local_image_submission_uses_protected_vision_after_loading() {
             attachment.release().await.unwrap();
             runtime.shutdown().await.unwrap();
         }
+    })
+    .await
+    .unwrap();
+}
+
+/// A loopback dev server that answers every request with its own PID.
+#[cfg(target_os = "linux")]
+fn dev_server_command(port: u16) -> String {
+    format!(
+        "exec python3 -c 'import http.server as h, os; h.HTTPServer((\"127.0.0.1\", {port}), type(\"R\", (h.BaseHTTPRequestHandler,), {{\"do_GET\": lambda s: (s.send_response(200), s.end_headers(), s.wfile.write(str(os.getpid()).encode()))}})).serve_forever()'"
+    )
+}
+
+#[cfg(target_os = "linux")]
+fn free_port() -> u16 {
+    std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port()
+}
+
+/// The PID that served `GET /`, or `None` when nothing accepts on the port.
+#[cfg(target_os = "linux")]
+async fn served_pid(port: u16) -> Option<u32> {
+    let mut stream = tokio::net::TcpStream::connect(("127.0.0.1", port))
+        .await
+        .ok()?;
+    stream.write_all(b"GET / HTTP/1.0\r\n\r\n").await.ok()?;
+    let mut response = String::new();
+    stream.read_to_string(&mut response).await.ok()?;
+    response.split("\r\n\r\n").nth(1)?.trim().parse().ok()
+}
+
+#[cfg(target_os = "linux")]
+async fn wait_served(port: u16) -> u32 {
+    loop {
+        if let Some(pid) = served_pid(port).await {
+            return pid;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+}
+
+/// A reaped or zombie process no longer runs.
+#[cfg(target_os = "linux")]
+fn process_alive(pid: u32) -> bool {
+    std::fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|stat| {
+        stat.rsplit(") ")
+            .next()
+            .is_some_and(|rest| !rest.starts_with('Z'))
+    })
+}
+
+#[cfg(target_os = "linux")]
+fn assert_stopped(port: u16, pid: u32) {
+    assert!(
+        std::net::TcpStream::connect(("127.0.0.1", port)).is_err(),
+        "port {port} still accepts connections"
+    );
+    assert!(!process_alive(pid), "server {pid} still runs");
+}
+
+#[cfg(target_os = "linux")]
+fn terminals(controller: &SessionController) -> Vec<mimir_tools::RetainedTerminalSnapshot> {
+    controller
+        .tool_runtime
+        .state()
+        .retained_terminal_snapshots(usize::MAX)
+}
+
+/// Runs one request that launches a retained dev server and replies, returning
+/// the serving PID and its retained session ID once the reply has completed.
+#[cfg(target_os = "linux")]
+async fn reply_after_starting_dev_server(
+    server: &mut Server,
+    controller: &Arc<SessionController>,
+    port: u16,
+) -> (u32, u32) {
+    server.shell_call(
+        "start-dev-server",
+        &json!({"command": dev_server_command(port), "timeout_seconds": 3600, "yield_time_ms": 250}),
+    );
+    let mut request = controller
+        .submit(
+            mimir_agent::RunInput::new(
+                "Start the dev server and leave it running after you reply.",
+            ),
+            InputDelivery::Start,
+        )
+        .await
+        .unwrap();
+    server.answer().await;
+    server.event("inference").await;
+    let pid = wait_served(port).await;
+    let terminals = terminals(controller);
+    assert_eq!(terminals.len(), 1);
+    assert_eq!(
+        terminals[0].status,
+        mimir_tools::RetainedTerminalStatus::Running
+    );
+    let session = terminals[0].session_id;
+    assert!(
+        server.evidence.lock().unwrap().inference[1]
+            .to_string()
+            .contains(&session.to_string()),
+        "the model received the retained session ID"
+    );
+    server.inference.add_permits(1);
+    let outcome = request.completion.outcome().await.unwrap().unwrap();
+    assert_eq!(outcome.stop_reason, mimir_types::StopReason::EndTurn);
+    assert!(server.studio.protection("local-boundary").is_none());
+    assert_eq!(server.evidence.lock().unwrap().releases.len(), 1);
+    (pid, session)
+}
+
+/// A completed reply releases the local model but not the conversation's
+/// retained dev server; a later turn still owns, inspects and stops it.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn studio_local_reply_keeps_retained_dev_server_for_the_next_turn() {
+    tokio::time::timeout(std::time::Duration::from_secs(60), async {
+        let mut server = Server::new().await;
+        let temp = tempfile::tempdir().unwrap();
+        let (runtime, attachment) = server.controller(temp.path()).await;
+        let controller = &attachment.controller;
+        let port = free_port();
+        let (pid, session) = reply_after_starting_dev_server(&mut server, controller, port).await;
+
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+        assert_eq!(
+            served_pid(port).await,
+            Some(pid),
+            "same server after the reply"
+        );
+        assert!(
+            !controller.quiescence().unwrap().quiescent,
+            "idle retention must not retire a conversation that owns a live server"
+        );
+        assert!(matches!(
+            runtime.sessions.drain(true).await,
+            Err(mimir_plugin::session_control::SessionError::Busy(_))
+        ));
+
+        server.shell_call(
+            "inspect-dev-server",
+            &json!({"action": "inspect", "session_id": session, "yield_time_ms": 5000}),
+        );
+        server.shell_call(
+            "stop-dev-server",
+            &json!({"action": "terminate", "session_id": session}),
+        );
+        let mut next = controller
+            .submit(
+                mimir_agent::RunInput::new("Check the dev server, then stop it."),
+                InputDelivery::Start,
+            )
+            .await
+            .unwrap();
+        server.answer().await;
+        server.event("inference").await;
+        assert_eq!(terminals(controller)[0].session_id, session);
+        assert_eq!(
+            terminals(controller)[0].status,
+            mimir_tools::RetainedTerminalStatus::Running
+        );
+        assert_eq!(
+            served_pid(port).await,
+            Some(pid),
+            "inspected from the next turn"
+        );
+        server.inference.add_permits(1);
+        server.answer().await;
+        assert!(next.completion.outcome().await.unwrap().is_ok());
+        let terminal = terminals(controller).remove(0);
+        assert_eq!(terminal.session_id, session);
+        assert_eq!(
+            terminal.status,
+            mimir_tools::RetainedTerminalStatus::Terminated
+        );
+        assert_eq!(
+            terminal.termination_reason.as_deref(),
+            Some("user_terminated")
+        );
+        assert_stopped(port, pid);
+        assert!(server.studio.protection("local-boundary").is_none());
+        assert_eq!(server.evidence.lock().unwrap().releases.len(), 2);
+        attachment.release().await.unwrap();
+        runtime.shutdown().await.unwrap();
+    })
+    .await
+    .unwrap();
+}
+
+/// Retention covers only a yielded launch: children a finished command left
+/// behind are retired before the model sees its result.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn studio_local_reply_does_not_retain_stray_children_of_finished_commands() {
+    tokio::time::timeout(std::time::Duration::from_secs(60), async {
+        let mut server = Server::new().await;
+        let temp = tempfile::tempdir().unwrap();
+        let (runtime, attachment) = server.controller(temp.path()).await;
+        let controller = &attachment.controller;
+        let port = free_port();
+        server.shell_call(
+            "stray-server",
+            &json!({"command": format!(
+                "({}) >/dev/null 2>&1 & python3 -c 'import socket, time\nwhile socket.socket().connect_ex((\"127.0.0.1\", {port})): time.sleep(0.05)'; echo served",
+                dev_server_command(port)
+            )}),
+        );
+        let mut request = controller
+            .submit(mimir_agent::RunInput::new("Start a background server."), InputDelivery::Start)
+            .await
+            .unwrap();
+        server.answer().await;
+        server.event("inference").await;
+        assert!(
+            terminals(controller)
+                .iter()
+                .all(|terminal| terminal.status != mimir_tools::RetainedTerminalStatus::Running),
+            "a finished command leaves no retained session"
+        );
+        assert_eq!(served_pid(port).await, None, "stray child outlived its command");
+        server.inference.add_permits(1);
+        assert!(request.completion.outcome().await.unwrap().is_ok());
+        assert_eq!(served_pid(port).await, None);
+        attachment.release().await.unwrap();
+        runtime.shutdown().await.unwrap();
+    })
+    .await
+    .unwrap();
+}
+
+/// Explicit cancellation of the request still stops its retained server.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn studio_local_cancel_stops_a_retained_dev_server() {
+    tokio::time::timeout(std::time::Duration::from_secs(60), async {
+        let mut server = Server::new().await;
+        let temp = tempfile::tempdir().unwrap();
+        let (runtime, attachment) = server.controller(temp.path()).await;
+        let controller = &attachment.controller;
+        let port = free_port();
+        server.shell_call(
+            "start-dev-server",
+            &json!({"command": dev_server_command(port), "timeout_seconds": 3600, "yield_time_ms": 250}),
+        );
+        let mut request = controller
+            .submit(mimir_agent::RunInput::new("Start the dev server."), InputDelivery::Start)
+            .await
+            .unwrap();
+        server.answer().await;
+        server.event("inference").await;
+        let pid = wait_served(port).await;
+        assert!(controller.cancel_request(&request.id).await.unwrap());
+        let outcome = request.completion.outcome().await.unwrap().unwrap();
+        assert_eq!(outcome.stop_reason, mimir_types::StopReason::Cancelled);
+        assert_stopped(port, pid);
+        assert!(server.studio.protection("local-boundary").is_none());
+        attachment.release().await.unwrap();
+        runtime.shutdown().await.unwrap();
+    })
+    .await
+    .unwrap();
+}
+
+/// Cancelling a later request leaves a server an earlier reply retained.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn studio_local_cancelling_a_later_turn_keeps_an_earlier_retained_dev_server() {
+    tokio::time::timeout(std::time::Duration::from_secs(60), async {
+        let mut server = Server::new().await;
+        let temp = tempfile::tempdir().unwrap();
+        let (runtime, attachment) = server.controller(temp.path()).await;
+        let controller = &attachment.controller;
+        let port = free_port();
+        let (pid, session) = reply_after_starting_dev_server(&mut server, controller, port).await;
+
+        let mut later = controller
+            .submit(
+                mimir_agent::RunInput::new("Just reply."),
+                InputDelivery::Start,
+            )
+            .await
+            .unwrap();
+        server.event("inference").await;
+        assert!(controller.cancel_request(&later.id).await.unwrap());
+        let outcome = later.completion.outcome().await.unwrap().unwrap();
+        assert_eq!(outcome.stop_reason, mimir_types::StopReason::Cancelled);
+        assert_eq!(
+            served_pid(port).await,
+            Some(pid),
+            "unrelated cancellation stopped the server"
+        );
+        let terminal = terminals(controller).remove(0);
+        assert_eq!(terminal.session_id, session);
+        assert_eq!(
+            terminal.status,
+            mimir_tools::RetainedTerminalStatus::Running
+        );
+        assert!(server.studio.protection("local-boundary").is_none());
+
+        assert_eq!(
+            runtime.sessions.drain(false).await.unwrap(),
+            ["local-boundary"]
+        );
+        assert_stopped(port, pid);
+        drop(attachment);
+        runtime.shutdown().await.unwrap();
+    })
+    .await
+    .unwrap();
+}
+
+/// Stopping a request while it awaits a background child, after its own reply
+/// finished, still stops the server it launched before releasing the model.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn studio_local_cancel_while_awaiting_a_child_stops_its_dev_server() {
+    use crate::subagents::runs::CleanupBarrier;
+    tokio::time::timeout(std::time::Duration::from_secs(60), async {
+        let mut server = Server::new().await;
+        let temp = tempfile::tempdir().unwrap();
+        let (runtime, attachment) = server.controller(temp.path()).await;
+        let controller = &attachment.controller;
+        let port = free_port();
+        server.shell_call(
+            "start-dev-server",
+            &json!({"command": dev_server_command(port), "timeout_seconds": 3600, "yield_time_ms": 250}),
+        );
+        let mut request = controller
+            .submit(mimir_agent::RunInput::new("Start the dev server and a helper."), InputDelivery::Start)
+            .await
+            .unwrap();
+        server.answer().await;
+        server.event("inference").await;
+        let pid = wait_served(port).await;
+
+        let runs = controller.subagents();
+        let catalog = controller.host.lock().await.as_ref().unwrap().config().model_catalog.0.clone();
+        runs.set_builder(move |request| {
+            let catalog = catalog.clone();
+            async move {
+                mimir_agent::Agent::builder()
+                    .model_catalog(catalog)
+                    .model("studio-local/first")
+                    .session_id(request.run_id)
+                    .root_session_id("local-boundary")
+                    .build()
+                    .map(Arc::new)
+                    .map_err(|error| error.to_string())
+            }
+        });
+        let barrier = CleanupBarrier::default();
+        barrier.release.cancel();
+        let child = runs.launch_with_cleanup_barrier(barrier);
+        server.event("inference").await;
+        // The parent's reply was queued first, so it answers before the child.
+        server.inference.add_permits(1);
+        loop {
+            let streaming = controller
+                .host
+                .lock()
+                .await
+                .as_ref()
+                .unwrap()
+                .session()
+                .active_stream_kind()
+                .is_some();
+            if !streaming {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        assert!(!runs.snapshot(&child).unwrap().status.is_terminal());
+        assert_eq!(served_pid(port).await, Some(pid), "reply alone keeps the server");
+
+        assert!(controller.cancel_request(&request.id).await.unwrap());
+        let outcome = request.completion.outcome().await.unwrap().unwrap();
+        assert_eq!(outcome.stop_reason, mimir_types::StopReason::Cancelled);
+        assert_stopped(port, pid);
+        assert_eq!(
+            terminals(controller)[0].status,
+            mimir_tools::RetainedTerminalStatus::Terminated
+        );
+        assert!(server.studio.protection("local-boundary").is_none());
+        attachment.release().await.unwrap();
+        runtime.shutdown().await.unwrap();
+    })
+    .await
+    .unwrap();
+}
+
+/// Closing the conversation retires a server its earlier reply retained.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn studio_local_conversation_close_stops_a_retained_dev_server() {
+    tokio::time::timeout(std::time::Duration::from_secs(60), async {
+        let mut server = Server::new().await;
+        let temp = tempfile::tempdir().unwrap();
+        let (runtime, attachment) = server.controller(temp.path()).await;
+        let controller = attachment.controller.clone();
+        let port = free_port();
+        let (pid, _) = reply_after_starting_dev_server(&mut server, &controller, port).await;
+        assert_eq!(served_pid(port).await, Some(pid));
+        crate::runtime::session_registry::SessionAttachment::release_plugin(attachment)
+            .await
+            .unwrap();
+        assert_stopped(port, pid);
+        runtime.shutdown().await.unwrap();
+    })
+    .await
+    .unwrap();
+}
+
+/// Whole-runtime shutdown retires a server an open conversation retained.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn studio_local_runtime_shutdown_stops_a_retained_dev_server() {
+    tokio::time::timeout(std::time::Duration::from_secs(60), async {
+        let mut server = Server::new().await;
+        let temp = tempfile::tempdir().unwrap();
+        let (runtime, attachment) = server.controller(temp.path()).await;
+        let controller = attachment.controller.clone();
+        let port = free_port();
+        let (pid, _) = reply_after_starting_dev_server(&mut server, &controller, port).await;
+        assert_eq!(served_pid(port).await, Some(pid));
+        assert_eq!(
+            runtime.sessions.drain(false).await.unwrap(),
+            ["local-boundary"]
+        );
+        assert_stopped(port, pid);
+        drop(attachment);
+        runtime.shutdown().await.unwrap();
     })
     .await
     .unwrap();

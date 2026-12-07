@@ -55,7 +55,10 @@ async fn busy_command_menus_offer_native_observability_and_extensions() {
             .into_iter()
             .map(|item| item.name)
             .collect();
-        assert_eq!(names, ["stats", "extensions", "plugins", "warnings"]);
+        assert_eq!(
+            names,
+            ["agents", "stats", "extensions", "plugins", "warnings"]
+        );
     }
     app.controller().cancel();
     drain_until_idle(&mut app).await;
@@ -181,7 +184,7 @@ async fn open_command_menus_follow_busy_and_idle_transitions() {
                 .iter()
                 .map(|item| item.name.as_str())
                 .collect::<Vec<_>>(),
-            ["stats", "extensions", "plugins", "warnings"]
+            ["agents", "stats", "extensions", "plugins", "warnings"]
         );
         app.state.view.is_streaming = false;
         app.refresh_command_availability();
@@ -210,7 +213,7 @@ async fn busy_native_commands_cannot_be_typed_or_selected_from_idle_snapshot() {
     for (generation, descriptor) in snapshot.tui_menu_commands(false) {
         if matches!(
             descriptor.name.as_str(),
-            "stats" | "extensions" | "warnings" | "quit"
+            "agents" | "stats" | "extensions" | "warnings" | "quit"
         ) {
             continue;
         }
@@ -462,4 +465,80 @@ async fn late_command_result_cannot_update_replacement_controller() {
     .unwrap();
     assert_eq!(app.state.transcript.turns.len(), before);
     assert!(app.pending_human_commands.is_empty());
+}
+
+#[tokio::test]
+async fn busy_palette_selection_follows_the_command_when_the_request_finishes() {
+    let mut app = App::new_with_events(EventHandler::new_for_test());
+    app.open_commands();
+    app.state.view.is_streaming = true;
+    app.refresh_command_availability();
+    let selected = |app: &App| {
+        let Overlay::Commands(menu) = &app.state.view.overlay else {
+            panic!("expected commands");
+        };
+        menu.selected_command().map(|command| command.name)
+    };
+    while selected(&app).as_deref() != Some("warnings") {
+        app.handle_key_events(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE))
+            .await
+            .unwrap();
+    }
+
+    // The request finishes before the idle menu is drawn; Enter still means /warnings.
+    app.state.view.is_streaming = false;
+    let session_id = app.session_id().to_owned();
+    app.handle_key_events(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE))
+        .await
+        .unwrap();
+    assert!(
+        matches!(app.state.view.overlay, Overlay::Warnings(_)),
+        "{:?}",
+        std::mem::discriminant(&app.state.view.overlay)
+    );
+    assert!(!app.transition_pending());
+    assert_eq!(app.session_id(), session_id);
+}
+
+#[tokio::test]
+async fn palette_enter_does_not_run_a_fallback_when_the_highlighted_command_is_withdrawn() {
+    let mut app = App::new_with_events(EventHandler::new_for_test());
+    app.open_commands();
+    let selected = |app: &App| {
+        let Overlay::Commands(menu) = &app.state.view.overlay else {
+            panic!("expected commands");
+        };
+        menu.selected_command().map(|command| command.name)
+    };
+    let key = |code| KeyEvent::new(code, KeyModifiers::NONE);
+    while selected(&app).as_deref() != Some("model") {
+        app.handle_key_events(key(KeyCode::Down)).await.unwrap();
+    }
+
+    // A request starts before the busy menu is drawn; /model is withdrawn under the highlight.
+    app.state.view.is_streaming = true;
+    let session_id = app.session_id().to_owned();
+    app.handle_key_events(key(KeyCode::Enter)).await.unwrap();
+    assert!(
+        matches!(app.state.view.overlay, Overlay::Commands(_)),
+        "{:?}",
+        std::mem::discriminant(&app.state.view.overlay)
+    );
+    assert_eq!(selected(&app), None);
+    assert!(!app.transition_pending());
+    assert_eq!(app.session_id(), session_id);
+
+    // The highlighted command returns with idle availability.
+    app.state.view.is_streaming = false;
+    app.refresh_command_availability();
+    assert_eq!(selected(&app).as_deref(), Some("model"));
+
+    // While busy, navigation highlights a row again and Enter runs it.
+    app.state.view.is_streaming = true;
+    app.refresh_command_availability();
+    assert_eq!(selected(&app), None);
+    app.handle_key_events(key(KeyCode::Down)).await.unwrap();
+    assert_eq!(selected(&app).as_deref(), Some("agents"));
+    app.handle_key_events(key(KeyCode::Enter)).await.unwrap();
+    assert!(matches!(app.state.view.overlay, Overlay::Agents(_)));
 }

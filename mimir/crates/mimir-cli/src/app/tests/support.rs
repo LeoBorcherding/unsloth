@@ -249,7 +249,8 @@ pub(super) fn text_only_connection() -> crate::llm::connection::Connection {
         models: vec![mimir_provider::registry::ModelSpec {
             context_window: Some(128_000),
             ..mimir_provider::registry::ModelSpec::new("text-only-model")
-        }],
+        }]
+        .into(),
     };
     crate::llm::connection::ConnectionDraft::new(
         provider,
@@ -277,7 +278,7 @@ pub(super) fn reasoning_connection(
         cache_hints: mimir_provider::ProviderCacheHintPolicy::disabled(),
         cache_hints_configured: false,
         default_model: "reasoning-model".to_string(),
-        models: vec![model],
+        models: vec![model].into(),
     };
     crate::llm::connection::ConnectionDraft::new(
         provider,

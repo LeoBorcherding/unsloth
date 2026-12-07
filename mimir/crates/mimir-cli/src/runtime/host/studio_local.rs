@@ -218,7 +218,7 @@ impl StudioLocal {
             default_model: models
                 .first()
                 .map_or_else(String::new, |model| model.id.clone()),
-            models,
+            models: models.into(),
         })
     }
     pub(crate) fn authenticate_native(

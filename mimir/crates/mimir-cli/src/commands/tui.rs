@@ -146,12 +146,12 @@ pub(crate) fn tui_commands() -> Vec<NativeCommand> {
             ["resume"],
             |_| Ok(TuiCommand::Sessions),
         ),
-        native_command(
-            "agents",
-            "Manage subagents",
-            CommandArgument::None,
-            2,
-            [],
+        (
+            // Background children keep the parent request open; their runs must stay
+            // inspectable, steerable and stoppable. The dialog gates its own idle-only
+            // catalog and settings changes.
+            CommandDescriptor::new("agents", "Manage subagents", CommandArgument::None, 2)
+                .availability(CommandAvailability::Any),
             |_| Ok(TuiCommand::Agents),
         ),
         native_command(
@@ -307,6 +307,9 @@ pub struct CommandPalette {
     busy: bool,
     pub filter: TextEditor,
     pub selected: usize,
+    /// The highlighted command while availability withdraws it. No row is highlighted until
+    /// the user moves or edits, so Enter cannot run a command they never chose.
+    withdrawn: Option<CommandGeneration>,
     top: ListTop<String>,
 }
 
@@ -319,6 +322,7 @@ impl CommandPalette {
             busy: false,
             filter,
             selected: 0,
+            withdrawn: None,
             top: ListTop::default(),
         }
     }
@@ -329,16 +333,30 @@ impl CommandPalette {
             busy: false,
             filter: TextEditor::new(),
             selected: 0,
+            withdrawn: None,
             top: ListTop::default(),
         }
     }
 
+    /// Keeps the highlighted command, not its row: rows shift when availability
+    /// changes, and Enter must activate what was shown. A command withdrawn while
+    /// busy leaves no row highlighted and is highlighted again when it returns.
     pub fn set_busy(&mut self, busy: bool) -> bool {
         if self.busy == busy {
             return false;
         }
+        let highlighted = self
+            .withdrawn
+            .take()
+            .or_else(|| self.selected_command().map(|command| command.generation));
         self.busy = busy;
-        self.clamp_selection();
+        let row = highlighted.and_then(|generation| {
+            self.filtered_commands()
+                .iter()
+                .position(|command| command.generation == generation)
+        });
+        self.selected = row.unwrap_or(0);
+        self.withdrawn = highlighted.filter(|_| row.is_none());
         true
     }
 
@@ -383,23 +401,38 @@ impl CommandPalette {
     }
 
     pub fn selected_command(&self) -> Option<CommandItem> {
+        if self.withdrawn.is_some() {
+            return None;
+        }
         self.filtered_commands().get(self.selected).cloned()
     }
 
+    /// The row to highlight in a list of `count` filtered commands.
+    pub fn highlighted_row(&self, count: usize) -> Option<usize> {
+        (self.withdrawn.is_none() && count > 0).then_some(self.selected)
+    }
+
     pub fn select_previous(&mut self) {
+        self.withdrawn = None;
         self.selected = previous_choice_index(self.selected, self.filtered_commands().len());
     }
 
+    /// With no row highlighted, highlights the top row.
     pub fn select_next(&mut self) {
+        if self.withdrawn.take().is_some() {
+            return;
+        }
         self.selected = next_choice_index(self.selected, self.filtered_commands().len());
     }
 
     pub fn clamp_selection(&mut self) {
+        self.withdrawn = None;
         self.selected = clamp_choice_index(self.selected, self.filtered_commands().len());
     }
 
     /// Moves by a page without wrapping.
     pub fn move_selection(&mut self, delta: isize) {
+        self.withdrawn = None;
         let len = self.filtered_commands().len();
         if len == 0 {
             return;
@@ -554,18 +587,48 @@ mod tests {
             .unwrap();
         let snapshot = registry.snapshot();
         let mut palette = CommandPalette::dialog(snapshot.clone());
-        palette.selected = 10;
+        let select = |palette: &mut CommandPalette, name: &str| {
+            palette.selected = palette
+                .filtered_commands()
+                .iter()
+                .position(|command| command.name == name)
+                .unwrap();
+        };
+        let selected = |palette: &CommandPalette| palette.selected_command().unwrap().name;
+        // A command withdrawn while busy leaves nothing highlighted until it returns.
+        select(&mut palette, "model");
         assert!(palette.set_busy(true));
-        assert_eq!(palette.selected, 3);
+        assert!(palette.selected_command().is_none());
+        assert!(palette.accept_selected().is_none());
+        assert_eq!(
+            palette.highlighted_row(palette.filtered_commands().len()),
+            None
+        );
+        assert!(palette.set_busy(false));
+        assert_eq!(selected(&palette), "model");
+        // Rows shift between busy and idle lists; the highlighted command does not.
+        select(&mut palette, "warnings");
+        assert!(palette.set_busy(true));
+        assert_eq!(selected(&palette), "warnings");
+        assert!(palette.set_busy(false));
+        assert_eq!(selected(&palette), "warnings");
+        assert!(palette.set_busy(true));
         assert_eq!(
             palette
                 .filtered_commands()
                 .iter()
                 .map(|item| item.name.as_str())
                 .collect::<Vec<_>>(),
-            ["stats", "extensions", "plugins", "warnings"]
+            ["agents", "stats", "extensions", "plugins", "warnings"]
         );
-        for text in ["/stats", "/extensions", "/plugins reload", "/quit", "/exit"] {
+        for text in [
+            "/agents",
+            "/stats",
+            "/extensions",
+            "/plugins reload",
+            "/quit",
+            "/exit",
+        ] {
             assert!(snapshot.accept(text).unwrap().unwrap().is_available(true));
         }
         for text in [

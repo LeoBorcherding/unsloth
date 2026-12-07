@@ -5,6 +5,7 @@ use mimir_provider::{
     },
 };
 use serde_json::{Map, Value};
+use std::sync::Arc;
 
 use super::{CatalogSource, metadata::MetadataCatalog};
 
@@ -22,7 +23,7 @@ pub(super) fn parse_models(
     context: ModelParseContext,
     base_provider: Option<&ProviderSpec>,
     catalog: Option<&MetadataCatalog<'_>>,
-) -> Result<Option<Vec<ModelSpec>>, String> {
+) -> Result<Option<Arc<Vec<ModelSpec>>>, String> {
     let models = value
         .map(|value| {
             value
@@ -42,7 +43,7 @@ pub(super) fn parse_models(
     {
         // Revalidate every inherited row, including when `models` is absent.
         // Provider URL/API changes invalidate endpoint metadata before patches.
-        for model in &mut merged {
+        for model in Arc::make_mut(&mut merged) {
             *model = super::metadata::local_model_base(
                 context.provider,
                 Some((base_provider.unwrap_or(context.provider), model)),
@@ -82,10 +83,10 @@ pub(super) fn parse_models(
                 .flatten())
         };
         let parsed = parse_model_spec(model_id, model_value, context, base.as_ref())?;
-        upsert_model(&mut merged, parsed.clone());
+        upsert_model(Arc::make_mut(&mut merged), parsed.clone());
         if context.source == CatalogSource::ModelsDev {
             for mode in parse_models_dev_modes(model_id, model_value, &parsed)? {
-                upsert_model(&mut merged, mode);
+                upsert_model(Arc::make_mut(&mut merged), mode);
             }
         }
     }

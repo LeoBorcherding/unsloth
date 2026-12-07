@@ -926,7 +926,7 @@ mod tests {
             cache_hints: mimir_provider::ProviderCacheHintPolicy::disabled(),
             cache_hints_configured: false,
             default_model: "custom-default".to_string(),
-            models: vec![ModelSpec::new("custom-default")],
+            models: vec![ModelSpec::new("custom-default")].into(),
         }
     }
 
@@ -937,7 +937,7 @@ mod tests {
         let mut provider = openai_proxy_provider();
         provider.id = "offline-native".into();
         provider.base_url = format!("http://{}/v1", socket.local_addr().unwrap());
-        provider.models.push(ModelSpec::new("unselected"));
+        Arc::make_mut(&mut provider.models).push(ModelSpec::new("unselected"));
         let mut other = provider.clone();
         other.id = "other-offline".into();
         let mut config = crate::session::SessionConfig::with_id(".", "selected-native");
@@ -1012,7 +1012,7 @@ mod tests {
         socket.bind("127.0.0.1:0".parse().unwrap()).unwrap();
         let mut native = openai_proxy_provider();
         native.id = "contributed".into();
-        native.models = vec![ModelSpec::new("only-model")];
+        native.models = vec![ModelSpec::new("only-model")].into();
         native.base_url = format!("http://{}/v1", socket.local_addr().unwrap());
         config.custom_providers.insert(native.id.clone(), native);
         let registrations = prepare_session_catalog(
@@ -1095,7 +1095,7 @@ mod tests {
         provider.base_url = format!("http://{addr}/v1");
         provider.api_format = ApiFormat::OpenAiResponses;
         provider.default_model.clear();
-        provider.models.clear();
+        Arc::make_mut(&mut provider.models).clear();
         let draft = ConnectionDraft::new(provider, AuthStore::no_credentials());
 
         let models = fetch_models_detailed(draft)
@@ -1328,7 +1328,7 @@ mod tests {
         provider.id = "openrouter".to_string();
         provider.name = "OpenRouter".to_string();
         provider.default_model = "anthropic/claude-sonnet-4.5".to_string();
-        provider.models = vec![ModelSpec::new("anthropic/claude-sonnet-4.5")];
+        provider.models = vec![ModelSpec::new("anthropic/claude-sonnet-4.5")].into();
         let mut auth = AuthStore::no_credentials();
         auth.insert_provider_key("openrouter", "key");
         let draft = ConnectionDraft::new(provider, auth);
@@ -1475,7 +1475,7 @@ mod tests {
         summary_provider.default_model = "summary-model".to_string();
         let mut summary_model = ModelSpec::new("summary-model");
         summary_model.max_output_tokens = Some(128);
-        summary_provider.models = vec![summary_model];
+        summary_provider.models = vec![summary_model].into();
         config
             .custom_providers
             .insert(main_provider.id.clone(), main_provider);
@@ -1541,7 +1541,7 @@ mod tests {
     fn listing_provider_builds_without_registered_models() {
         let mut provider = openai_proxy_provider();
         provider.default_model.clear();
-        provider.models.clear();
+        Arc::make_mut(&mut provider.models).clear();
 
         let listing_provider =
             ProviderRegistry::build_provider_for_listing(&provider, &AuthStore::no_credentials());
@@ -1563,7 +1563,7 @@ mod tests {
     fn credentialed_provider_without_models_is_not_an_environment_default() {
         let mut provider = openai_proxy_provider();
         provider.default_model.clear();
-        provider.models.clear();
+        Arc::make_mut(&mut provider.models).clear();
         let registry = ProviderRegistry::with_configured([provider]);
         let mut auth = AuthStore::no_credentials();
         auth.insert_provider_key("openai", "key");

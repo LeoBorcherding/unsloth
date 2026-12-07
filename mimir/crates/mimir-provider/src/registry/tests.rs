@@ -33,7 +33,8 @@ fn catalog_provider(provider_id: &str, model_id: &str) -> ProviderSpec {
             context_window: Some(128_000),
             max_output_tokens: Some(16_384),
             ..ModelSpec::new(model_id)
-        }],
+        }]
+        .into(),
     }
 }
 
@@ -177,7 +178,7 @@ fn explicit_cache_hints_are_not_replaced_by_model_api_default() {
     let mut provider = catalog_provider("acme", "gpt-5.5");
     provider.cache_hints = crate::ProviderCacheHintPolicy::disabled();
     provider.cache_hints_configured = true;
-    provider.models[0].api_format = Some(ApiFormat::OpenAiResponses);
+    std::sync::Arc::make_mut(&mut provider.models)[0].api_format = Some(ApiFormat::OpenAiResponses);
     let registry = ProviderRegistry::with_configured([provider]);
     let auth = AuthStore::no_credentials();
 
@@ -198,11 +199,13 @@ fn resolved_model_keeps_catalog_id_and_exposes_api_model_id() {
         name: "x-provider".to_string(),
         value: "base".to_string(),
     });
-    provider.models[0].api_model_id = Some("gpt-5.4".to_string());
-    provider.models[0].headers.push(HeaderSpec {
-        name: "x-mode".to_string(),
-        value: "fast".to_string(),
-    });
+    std::sync::Arc::make_mut(&mut provider.models)[0].api_model_id = Some("gpt-5.4".to_string());
+    std::sync::Arc::make_mut(&mut provider.models)[0]
+        .headers
+        .push(HeaderSpec {
+            name: "x-mode".to_string(),
+            value: "fast".to_string(),
+        });
     let registry = ProviderRegistry::with_configured([provider]);
     let auth = AuthStore::no_credentials();
 
@@ -278,9 +281,13 @@ fn auth_resolution_handles_required_optional_and_none() {
 fn resolved_provider_metadata_overrides_transport_placeholders() {
     let mut provider = catalog_provider("resolved", "catalog-model");
     provider.api_format = ApiFormat::OpenAiResponses;
-    provider.models[0].api_model_id = Some("wire-model".to_string());
-    provider.models[0].capabilities.vision = true;
-    provider.models[0].capabilities.thinking = true;
+    std::sync::Arc::make_mut(&mut provider.models)[0].api_model_id = Some("wire-model".to_string());
+    std::sync::Arc::make_mut(&mut provider.models)[0]
+        .capabilities
+        .vision = true;
+    std::sync::Arc::make_mut(&mut provider.models)[0]
+        .capabilities
+        .thinking = true;
     provider.cache_hints = crate::ProviderCacheHintPolicy::openai_responses();
     provider.cache_hints_configured = true;
     let registry = ProviderRegistry::with_configured([provider]);

@@ -545,7 +545,7 @@ mod tests {
             .expect("openrouter provider should exist")
             .clone();
         provider.default_model = model.to_string();
-        provider.models.push(ModelSpec::new(model));
+        std::sync::Arc::make_mut(&mut provider.models).push(ModelSpec::new(model));
         let mut auth = AuthStore::no_credentials();
         auth.insert_provider_key("openrouter", "key");
         crate::llm::connection::ConnectionDraft::new(provider, auth)

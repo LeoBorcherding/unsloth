@@ -510,6 +510,18 @@ enum RunCommand {
     },
 }
 
+#[cfg(test)]
+pub(crate) struct TestRunCommands(mpsc::UnboundedReceiver<RunCommand>);
+
+#[cfg(test)]
+impl TestRunCommands {
+    pub(crate) fn steering(&mut self) -> Vec<String> {
+        std::iter::from_fn(|| self.0.try_recv().ok())
+            .map(|RunCommand::Steer { message, .. }| message)
+            .collect()
+    }
+}
+
 struct RunExecution {
     session_id: String,
 
@@ -2042,7 +2054,37 @@ impl SubagentRuns {
 
     #[cfg(test)]
     pub(crate) fn insert_snapshot_for_test(&self, snapshot: SubagentSnapshot) {
-        let (commands, _receiver) = mpsc::unbounded_channel();
+        self.insert_snapshot_with_commands_for_test(snapshot, mpsc::unbounded_channel().0);
+    }
+
+    /// Inserts a run whose steering channel stays open, so guidance is accepted.
+    #[cfg(test)]
+    pub(crate) fn insert_live_snapshot_for_test(
+        &self,
+        snapshot: SubagentSnapshot,
+    ) -> TestRunCommands {
+        let (commands, receiver) = mpsc::unbounded_channel();
+        self.insert_snapshot_with_commands_for_test(snapshot, commands);
+        TestRunCommands(receiver)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn stop_requested_for_test(&self, run_id: &str) -> bool {
+        self.inner
+            .state
+            .lock()
+            .expect("subagent state lock poisoned")
+            .records
+            .get(run_id)
+            .is_some_and(|record| record.cancel.is_cancelled())
+    }
+
+    #[cfg(test)]
+    fn insert_snapshot_with_commands_for_test(
+        &self,
+        snapshot: SubagentSnapshot,
+        commands: mpsc::UnboundedSender<RunCommand>,
+    ) {
         let (changes, _changes_rx) = watch::channel(());
         let now = Instant::now();
         let queued_at = now.checked_sub(snapshot.elapsed).unwrap_or(now);

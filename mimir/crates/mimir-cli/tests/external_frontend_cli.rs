@@ -862,3 +862,168 @@ fn broken_output_and_backpressure_do_not_prevent_shutdown() {
         assert!(!String::from_utf8_lossy(&output.stderr).contains("restarted"));
     }
 }
+
+#[cfg(unix)]
+fn journal(sandbox: &ProcessSandbox) -> (PathBuf, Vec<Value>) {
+    let files = process::canonical_session_files(sandbox);
+    assert_eq!(files.len(), 1, "{files:?}");
+    let records = fs::read_to_string(&files[0])
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    (files[0].clone(), records)
+}
+
+/// Completes a turn, cancels the next mid-stream, starts manual compression,
+/// and applies `during` while its summary request is held.
+#[cfg(unix)]
+fn compress_after_midstream_cancel(
+    during: impl FnOnce(&ProcessSandbox, &mut FrontendProcess),
+) -> (ProcessSandbox, ProviderServer, FrontendProcess, String) {
+    let provider = ProviderServer::start();
+    let sandbox = ProcessSandbox::offline(provider.base_url());
+    install(&sandbox);
+    let mut frontend = FrontendProcess::spawn(&sandbox);
+    create(&mut frontend, 1, "one", sandbox.project());
+    frontend.call(2, "view", json!({"handle":"one"}));
+    let first = frontend.prompt(3, "one", "First request.", "start");
+    agent_request(&provider).text("First answer.");
+    frontend.completed(&first);
+
+    let second = frontend.prompt(4, "one", "Second request.", "start");
+    let stream = agent_request(&provider).begin_stream();
+    stream
+        .send(format!(
+            "data: {}\n\n",
+            json!({"choices":[{"delta":{"content":"Partial second"},"finish_reason":null}]})
+        ))
+        .unwrap();
+    frontend.matching(|frame| {
+        frame["event"]["observation"]["request_id"] == second
+            && frame.to_string().contains("Partial second")
+    });
+    assert_eq!(
+        frontend.call(5, "cancel", json!({"handle":"one","request":second})),
+        true
+    );
+    frontend.completed(&second);
+
+    let compress = frontend.call(
+        6,
+        "command",
+        json!({"handle":"one","name":"compress","tail":""}),
+    );
+    let compress = compress["submitted"]
+        .as_str()
+        .unwrap_or_else(|| panic!("compression request receipt: {compress}"))
+        .to_string();
+    let summary = provider.request();
+    assert!(
+        summary.body.to_string().contains("Partial second"),
+        "the checkpoint summarizes the interrupted turn: {}",
+        summary.body
+    );
+    during(&sandbox, &mut frontend);
+    summary.text(
+        "## CONVERSATION SUMMARY\nSummary of the interrupted work.\n\n## DISCOVERIES FOR FUTURE STEPS\n- The second turn was interrupted.",
+    );
+    frontend.completed(&compress);
+    drop(stream);
+    (sandbox, provider, frontend, compress)
+}
+
+#[cfg(unix)]
+fn reported_session_change(frontend: &mut FrontendProcess, id: u64) -> bool {
+    frontend
+        .call(id, "history", json!({"handle":"one"}))
+        .to_string()
+        .contains("Session changed while compressing context.")
+}
+
+#[cfg(unix)]
+#[test]
+fn compression_keeps_its_checkpoint_when_input_is_queued_during_the_summary() {
+    const QUEUED: &str = "Queued while compressing.";
+    let mut queued = None;
+    let (sandbox, provider, mut frontend, _) =
+        compress_after_midstream_cancel(|sandbox, frontend| {
+            queued = Some(frontend.prompt(7, "one", QUEUED, "follow_up"));
+            // Admission durably records the queued request before the summary returns.
+            assert!(journal(sandbox).1.iter().any(|record| {
+                record["type"] == "prompt_command"
+                    && record["payload"]["status"] == "queued"
+                    && record["payload"]["text"] == QUEUED
+            }));
+        });
+    assert!(
+        !reported_session_change(&mut frontend, 8),
+        "queued input is not a conflicting session change"
+    );
+    let (_, records) = journal(&sandbox);
+    let checkpoint = records
+        .iter()
+        .position(|record| record["type"] == "compaction")
+        .expect("the manual checkpoint is applied");
+    assert_eq!(records[checkpoint - 1]["payload"]["text"], QUEUED);
+    assert_eq!(
+        records[checkpoint]["parentId"],
+        records[checkpoint - 1]["id"]
+    );
+
+    // The queued request then runs once, on the checkpointed context.
+    let next = agent_request(&provider);
+    let context = next.body["messages"].to_string();
+    assert!(
+        context.contains("Summary of the interrupted work."),
+        "{context}"
+    );
+    assert!(
+        !next.body["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|message| message["role"] == "assistant"),
+        "the raw exchange is replaced by the checkpoint: {context}"
+    );
+    assert_eq!(context.matches(QUEUED).count(), 1, "{context}");
+    next.text("Queued request answered.");
+    frontend.completed(queued.as_deref().unwrap());
+    provider.assert_no_request();
+    frontend.finish();
+    process::assert_durable_session_invariants(&sandbox);
+}
+
+#[cfg(unix)]
+#[test]
+fn compression_reports_a_concurrent_history_edit_instead_of_hiding_it() {
+    const EDIT: &str = "Concurrent model-visible edit.";
+    let (sandbox, provider, mut frontend, _) = compress_after_midstream_cancel(|sandbox, _| {
+        // Another writer appends model history after the checkpoint's source.
+        let (path, records) = journal(sandbox);
+        let mut edit = records
+            .iter()
+            .find(|record| record["type"] == "message" && record["payload"]["role"] == "user")
+            .unwrap()
+            .clone();
+        edit["id"] = json!("concurrent-edit");
+        edit["parentId"] = records.last().unwrap()["id"].clone();
+        let edit: Value =
+            serde_json::from_str(&edit.to_string().replace("First request.", EDIT)).unwrap();
+        let mut file = fs::OpenOptions::new().append(true).open(path).unwrap();
+        std::io::Write::write_all(&mut file, format!("{edit}\n").as_bytes()).unwrap();
+    });
+    assert!(reported_session_change(&mut frontend, 8));
+    let (_, records) = journal(&sandbox);
+    assert!(
+        !records.iter().any(|record| record["type"] == "compaction"),
+        "a checkpoint must not hide the concurrent edit"
+    );
+    assert!(
+        records
+            .iter()
+            .any(|record| record["id"] == "concurrent-edit")
+    );
+    provider.assert_no_request();
+    frontend.finish();
+}
