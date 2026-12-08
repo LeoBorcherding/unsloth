@@ -4696,6 +4696,8 @@ export const fa = {
       uploadConfigTooltip: "بارگذاری یک پیکربندی YAML ذخیره‌شده",
       saveConfigTooltip: "دانلود پیکربندی فعلی به‌صورت YAML",
       resetConfigTooltip: "بازنشانی به پیش‌فرض‌های مدل",
+      rlLoadedAsSft:
+        "آموزش {objective} هنوز روی Apple Silicon در دسترس نیست، بنابراین به‌صورت SFT با نرخ یادگیری SFT بارگذاری شد.",
       configLoaded: "پیکربندی بارگذاری شد",
       failedToLoadConfig: "بارگذاری پیکربندی انجام نشد",
       invalidYamlFile: "فایل YAML نامعتبر است",
@@ -5582,6 +5584,7 @@ export const fa = {
       s3Unsupported: "آموزش RL هنوز نمی‌تواند نقش ستون‌ها را از داده‌های S3 بخواند. از یک مجموعه‌دادهٔ Hugging Face یا بارگذاری‌شده استفاده کنید.",
       error: "بارگذاری ستون‌ها انجام نشد: {error}",
       missing: "هنوز لازم است: {roles}",
+      implicitPrompt: "ستون {prompt} وجود ندارد: پرامپت همان نوبت‌های ابتدایی است که {chosen} و {rejected} در آن مشترک‌اند، همان‌طور که TRL این دیتاست‌ها را می‌خواند.",
       answerNote: "ستون پاسخ فقط به پاداش‌ها داده می‌شود؛ مدل هرگز آن را نمی‌بیند.",
       columnHeader: "ستون",
       sampleHeader: "ردیف اول",
@@ -5640,6 +5643,8 @@ export const fa = {
       weight: "وزن",
       bundled: "همراه",
       user: "مال شما",
+      kindRule: "قاعده",
+      kindPython: "Python",
       invalid: "نامعتبر",
       pythonLocked: "پاداش‌های Python در نسخه‌ای بعدی ارائه می‌شوند.",
       tryTitle: "امتحان کنید",
@@ -5671,11 +5676,17 @@ export const fa = {
     prompt: {
       title: "قالب پرامپت",
       description: "از مدل خواسته می‌شود چه بنویسد",
+      presetHint: "پیش از هر پرامپت فرستاده می‌شود. reward‌های شما همان تگ‌هایی را می‌خوانند که این متن می‌خواهد، پس این دو را هماهنگ نگه دارید.",
       presetLabel: "پیش‌تنظیم پرامپت سیستم",
       presets: {
         notebook: "برچسب‌های استدلال + پاسخ",
         none: "بدون پرامپت سیستم",
         custom: "سفارشی",
+      },
+      presetHints: {
+        notebook: "روند حل را در <reasoning> و پاسخ را در <answer> می‌خواهد، همان تگ‌هایی که reward‌های همراه می‌خوانند.",
+        none: "هیچ پیام سیستمی فرستاده نمی‌شود، پس reward‌های مبتنی بر تگ تا وقتی مدل خودش تگ‌ها را ننویسد امتیازی نمی‌دهند.",
+        custom: "پرامپت خودتان را بنویسید. تگ‌هایی که می‌خواهد را با reward‌هایتان هماهنگ نگه دارید.",
       },
       systemPrompt: "پرامپت سیستم",
       previewTitle: "آنچه مدل می‌بیند، ردیف 1",

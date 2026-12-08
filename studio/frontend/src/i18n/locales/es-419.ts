@@ -4794,6 +4794,8 @@ export const es419 = {
       uploadConfigTooltip: "Carga una configuración YAML guardada",
       saveConfigTooltip: "Descarga la configuración actual como YAML",
       resetConfigTooltip: "Restablece a los valores predeterminados del modelo",
+      rlLoadedAsSft:
+        "El entrenamiento {objective} todavía no está disponible en Apple Silicon, así que se cargó como SFT con la tasa de aprendizaje de SFT.",
       configLoaded: "Configuración cargada",
       failedToLoadConfig: "No se pudo cargar la configuración",
       invalidYamlFile: "Archivo YAML no válido",
@@ -5694,6 +5696,7 @@ export const es419 = {
       s3Unsupported: "El entrenamiento RL aún no puede leer los roles de columna de datos en S3. Usa un conjunto de datos de Hugging Face o uno subido.",
       error: "No se pudieron cargar las columnas: {error}",
       missing: "Aún falta: {roles}",
+      implicitPrompt: "Sin columna {prompt}: el prompt son los turnos iniciales que comparten {chosen} y {rejected}, tal como TRL lee estos datasets.",
       answerNote: "La columna de respuesta solo va a las recompensas; el modelo nunca la ve.",
       columnHeader: "Columna",
       sampleHeader: "Primera fila",
@@ -5752,6 +5755,8 @@ export const es419 = {
       weight: "Peso",
       bundled: "Incluida",
       user: "Tuya",
+      kindRule: "Regla",
+      kindPython: "Python",
       invalid: "No válida",
       pythonLocked: "Las recompensas en Python llegarán en una versión posterior.",
       tryTitle: "Pruébalo",
@@ -5783,11 +5788,17 @@ export const es419 = {
     prompt: {
       title: "Formato del prompt",
       description: "Lo que se le pide escribir al modelo",
+      presetHint: "Se envía antes de cada prompt. Tus recompensas leen las etiquetas que pide, así que mantén ambos en sintonía.",
       presetLabel: "Preajuste del prompt de sistema",
       presets: {
         notebook: "Etiquetas de razonamiento + respuesta",
         none: "Sin prompt de sistema",
         custom: "Personalizado",
+      },
+      presetHints: {
+        notebook: "Pide el razonamiento en <reasoning> y la respuesta en <answer>, las etiquetas que leen las recompensas incluidas.",
+        none: "No envía mensaje de sistema, así que las recompensas basadas en etiquetas no califican nada hasta que el modelo escriba las etiquetas por su cuenta.",
+        custom: "Escribe el tuyo. Mantén las etiquetas que pide alineadas con tus recompensas.",
       },
       systemPrompt: "Prompt de sistema",
       previewTitle: "Lo que ve el modelo, fila 1",

@@ -4720,6 +4720,8 @@ export const id = {
       uploadConfigTooltip: "Muat konfigurasi YAML yang tersimpan",
       saveConfigTooltip: "Unduh konfigurasi saat ini sebagai YAML",
       resetConfigTooltip: "Atur ulang ke default model",
+      rlLoadedAsSft:
+        "Pelatihan {objective} belum tersedia di Apple Silicon, jadi dimuat sebagai SFT dengan learning rate SFT.",
       configLoaded: "Konfigurasi dimuat",
       failedToLoadConfig: "Gagal memuat konfigurasi",
       invalidYamlFile: "File YAML tidak valid",
@@ -5611,6 +5613,7 @@ export const id = {
       s3Unsupported: "Pelatihan RL belum dapat membaca peran kolom dari data S3. Gunakan dataset Hugging Face atau dataset yang diunggah.",
       error: "Tidak dapat memuat kolom: {error}",
       missing: "Masih diperlukan: {roles}",
+      implicitPrompt: "Tidak ada kolom {prompt}: prompt adalah giliran awal yang dibagikan oleh {chosen} dan {rejected}, sesuai cara TRL membaca dataset seperti ini.",
       answerNote: "Kolom jawaban hanya diberikan ke reward; model tidak pernah melihatnya.",
       columnHeader: "Kolom",
       sampleHeader: "Baris pertama",
@@ -5669,6 +5672,8 @@ export const id = {
       weight: "Bobot",
       bundled: "Bawaan",
       user: "Milik Anda",
+      kindRule: "Rule",
+      kindPython: "Python",
       invalid: "Tidak valid",
       pythonLocked: "Reward Python hadir di rilis berikutnya.",
       tryTitle: "Coba",
@@ -5700,11 +5705,17 @@ export const id = {
     prompt: {
       title: "Format prompt",
       description: "Apa yang diminta untuk ditulis oleh model",
+      presetHint: "Dikirim sebelum setiap prompt. Reward Anda membaca tag yang dimintanya, jadi jaga agar keduanya tetap selaras.",
       presetLabel: "Preset prompt sistem",
       presets: {
         notebook: "Tag penalaran + jawaban",
         none: "Tanpa prompt sistem",
         custom: "Kustom",
+      },
+      presetHints: {
+        notebook: "Meminta proses berpikir ditulis di <reasoning> dan jawaban di <answer>, tag yang dibaca oleh reward bawaan.",
+        none: "Tidak mengirim pesan system, sehingga reward berbasis tag tidak memberi skor apa pun sampai model menulis tag itu sendiri.",
+        custom: "Tulis sendiri. Jaga agar tag yang dimintanya tetap selaras dengan reward Anda.",
       },
       systemPrompt: "Prompt sistem",
       previewTitle: "Apa yang dilihat model, baris 1",

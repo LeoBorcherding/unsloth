@@ -4715,6 +4715,8 @@ export const vi = {
       uploadConfigTooltip: "Tải cấu hình YAML đã lưu",
       saveConfigTooltip: "Tải xuống cấu hình hiện tại dưới dạng YAML",
       resetConfigTooltip: "Đặt lại về mặc định của mô hình",
+      rlLoadedAsSft:
+        "Huấn luyện {objective} chưa khả dụng trên Apple Silicon, nên đã được tải dưới dạng SFT với tốc độ học của SFT.",
       configLoaded: "Đã tải cấu hình",
       failedToLoadConfig: "Không thể tải cấu hình",
       invalidYamlFile: "Tệp YAML không hợp lệ",
@@ -5610,6 +5612,7 @@ export const vi = {
       s3Unsupported: "Huấn luyện RL chưa đọc được vai trò cột từ dữ liệu S3. Hãy dùng tập dữ liệu Hugging Face hoặc tập dữ liệu đã tải lên.",
       error: "Không tải được cột: {error}",
       missing: "Vẫn còn thiếu: {roles}",
+      implicitPrompt: "Không có cột {prompt}: prompt là các lượt mở đầu mà {chosen} và {rejected} dùng chung, đúng như cách TRL đọc các tập dữ liệu kiểu này.",
       answerNote: "Cột đáp án chỉ được chuyển cho phần thưởng; mô hình không bao giờ thấy cột này.",
       columnHeader: "Cột",
       sampleHeader: "Hàng đầu tiên",
@@ -5668,6 +5671,8 @@ export const vi = {
       weight: "Trọng số",
       bundled: "Đi kèm",
       user: "Của bạn",
+      kindRule: "Rule",
+      kindPython: "Python",
       invalid: "Không hợp lệ",
       pythonLocked: "Phần thưởng Python sẽ có trong bản phát hành sau.",
       tryTitle: "Dùng thử",
@@ -5699,11 +5704,17 @@ export const vi = {
     prompt: {
       title: "Định dạng lời nhắc",
       description: "Những gì mô hình được yêu cầu viết",
+      presetHint: "Được gửi trước mỗi prompt. Reward của bạn đọc các tag mà nó yêu cầu, nên hãy giữ hai bên khớp nhau.",
       presetLabel: "Mẫu lời nhắc hệ thống",
       presets: {
         notebook: "Thẻ suy luận + đáp án",
         none: "Không có lời nhắc hệ thống",
         custom: "Tùy chỉnh",
+      },
+      presetHints: {
+        notebook: "Yêu cầu viết phần suy luận trong <reasoning> và câu trả lời trong <answer>, các tag mà reward có sẵn sẽ đọc.",
+        none: "Không gửi system message, nên các reward dựa trên tag không chấm điểm gì cho đến khi model tự viết ra các tag đó.",
+        custom: "Tự viết của riêng bạn. Giữ các tag nó yêu cầu khớp với reward của bạn.",
       },
       systemPrompt: "Lời nhắc hệ thống",
       previewTitle: "Những gì mô hình thấy, hàng 1",

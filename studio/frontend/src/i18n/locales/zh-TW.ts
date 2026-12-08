@@ -4468,6 +4468,8 @@ export const zhTW = {
       uploadConfigTooltip: "載入已儲存的 YAML 設定",
       saveConfigTooltip: "將目前設定下載為 YAML",
       resetConfigTooltip: "重設為模型預設值",
+      rlLoadedAsSft:
+        "Apple Silicon 尚不支援 {objective} 訓練，因此已改以 SFT 載入並使用 SFT 學習率。",
       configLoaded: "已載入設定",
       failedToLoadConfig: "無法載入設定",
       invalidYamlFile: "無效的 YAML 檔案",
@@ -5310,6 +5312,7 @@ export const zhTW = {
       s3Unsupported: "RL 訓練目前還無法從 S3 資料讀取欄位角色。請使用 Hugging Face 資料集或上傳的資料集。",
       error: "無法載入欄位：{error}",
       missing: "仍需要：{roles}",
+      implicitPrompt: "沒有{prompt}欄：提示是{chosen}和{rejected}共有的開頭回合，TRL 讀取這類資料集時也是如此判斷。",
       answerNote: "答案欄位只會傳給獎勵函式，模型永遠看不到。",
       columnHeader: "欄位",
       sampleHeader: "第一列",
@@ -5368,6 +5371,8 @@ export const zhTW = {
       weight: "權重",
       bundled: "內建",
       user: "我的",
+      kindRule: "規則",
+      kindPython: "Python",
       invalid: "無效",
       pythonLocked: "Python 獎勵將在後續版本中提供。",
       tryTitle: "試試看",
@@ -5399,11 +5404,17 @@ export const zhTW = {
     prompt: {
       title: "提示詞格式",
       description: "要求模型寫出的內容",
+      presetHint: "會在每個提示前送出。你的獎勵會讀取它要求的標籤，所以請讓兩者保持一致。",
       presetLabel: "系統提示詞預設集",
       presets: {
         notebook: "推理 + 答案標籤",
         none: "無系統提示詞",
         custom: "自訂",
+      },
+      presetHints: {
+        notebook: "要求把推理寫在 <reasoning> 裡、答案寫在 <answer> 裡，這是內建獎勵會讀取的標籤。",
+        none: "不會送出系統訊息，所以在模型自己寫出標籤之前，標籤類的獎勵都拿不到分數。",
+        custom: "自行撰寫。讓它要求的標籤與你的獎勵保持一致。",
       },
       systemPrompt: "系統提示詞",
       previewTitle: "模型看到的內容，第 1 列",

@@ -4768,6 +4768,8 @@ export const nl = {
       uploadConfigTooltip: "Een opgeslagen YAML-configuratie laden",
       saveConfigTooltip: "Huidige configuratie downloaden als YAML",
       resetConfigTooltip: "Terugzetten naar modelstandaarden",
+      rlLoadedAsSft:
+        "{objective}-training is nog niet beschikbaar op Apple Silicon, dus het is geladen als SFT met de SFT-leersnelheid.",
       configLoaded: "Configuratie geladen",
       failedToLoadConfig: "Kan configuratie niet laden",
       invalidYamlFile: "Ongeldig YAML-bestand",
@@ -5667,6 +5669,7 @@ export const nl = {
       s3Unsupported: "RL-training kan nog geen kolomrollen uit S3-data lezen. Gebruik een Hugging Face-dataset of een geüploade dataset.",
       error: "Kan kolommen niet laden: {error}",
       missing: "Nog nodig: {roles}",
+      implicitPrompt: "Geen {prompt}-kolom: de prompt is de openingsbeurten die {chosen} en {rejected} delen, zoals TRL deze datasets leest.",
       answerNote: "De antwoordkolom gaat alleen naar de beloningen; het model ziet deze nooit.",
       columnHeader: "Kolom",
       sampleHeader: "Eerste rij",
@@ -5725,6 +5728,8 @@ export const nl = {
       weight: "Gewicht",
       bundled: "Meegeleverd",
       user: "Van jou",
+      kindRule: "Regel",
+      kindPython: "Python",
       invalid: "Ongeldig",
       pythonLocked: "Python-beloningen komen in een latere release.",
       tryTitle: "Uitproberen",
@@ -5756,11 +5761,17 @@ export const nl = {
     prompt: {
       title: "Promptformaat",
       description: "Wat het model moet schrijven",
+      presetHint: "Wordt voor elke prompt verstuurd. Je rewards lezen de tags die hierom gevraagd worden, dus houd beide in lijn.",
       presetLabel: "Voorinstelling systeemprompt",
       presets: {
         notebook: "Redeneer- en antwoordtags",
         none: "Geen systeemprompt",
         custom: "Aangepast",
+      },
+      presetHints: {
+        notebook: "Vraagt om de uitwerking in <reasoning> en het antwoord in <answer>, de tags die de meegeleverde rewards lezen.",
+        none: "Stuurt geen systeembericht, dus tag-rewards scoren niets totdat het model zelf de tags schrijft.",
+        custom: "Schrijf je eigen prompt. Houd de tags die hierom gevraagd worden in lijn met je rewards.",
       },
       systemPrompt: "Systeemprompt",
       previewTitle: "Wat het model ziet, rij 1",

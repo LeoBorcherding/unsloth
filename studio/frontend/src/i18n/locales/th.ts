@@ -4509,6 +4509,8 @@ export const th = {
       uploadConfigTooltip: "โหลดการกำหนดค่า YAML ที่บันทึกไว้",
       saveConfigTooltip: "ดาวน์โหลดการกำหนดค่าปัจจุบันเป็น YAML",
       resetConfigTooltip: "รีเซ็ตเป็นค่าเริ่มต้นของโมเดล",
+      rlLoadedAsSft:
+        "การเทรน {objective} ยังไม่พร้อมใช้งานบน Apple Silicon จึงโหลดเป็น SFT พร้อมอัตราการเรียนรู้ของ SFT",
       configLoaded: "โหลดการกำหนดค่าแล้ว",
       failedToLoadConfig: "ไม่สามารถโหลดการกำหนดค่าได้",
       invalidYamlFile: "ไฟล์ YAML ไม่ถูกต้อง",
@@ -5353,6 +5355,7 @@ export const th = {
       s3Unsupported: "การเทรน RL ยังอ่านบทบาทของคอลัมน์จากข้อมูล S3 ไม่ได้ ใช้ชุดข้อมูลจาก Hugging Face หรือชุดข้อมูลที่อัปโหลดแทน",
       error: "โหลดคอลัมน์ไม่สำเร็จ: {error}",
       missing: "ยังต้องการ: {roles}",
+      implicitPrompt: "ไม่มีคอลัมน์ {prompt}: พรอมป์คือช่วงเปิดบทสนทนาที่ {chosen} และ {rejected} มีร่วมกัน ตามที่ TRL อ่านชุดข้อมูลเหล่านี้",
       answerNote: "คอลัมน์คำตอบจะส่งให้รางวัลเท่านั้น โมเดลจะไม่เห็นคอลัมน์นี้",
       columnHeader: "คอลัมน์",
       sampleHeader: "แถวแรก",
@@ -5411,6 +5414,8 @@ export const th = {
       weight: "น้ำหนัก",
       bundled: "มากับแอป",
       user: "ของคุณ",
+      kindRule: "กฎ",
+      kindPython: "Python",
       invalid: "ไม่ถูกต้อง",
       pythonLocked: "รางวัล Python จะมาในรุ่นถัดไป",
       tryTitle: "ทดลอง",
@@ -5442,11 +5447,17 @@ export const th = {
     prompt: {
       title: "รูปแบบพรอมต์",
       description: "สิ่งที่โมเดลถูกขอให้เขียน",
+      presetHint: "ส่งก่อนทุกพรอมป์ รางวัลของคุณอ่านแท็กที่มันขอ จึงต้องให้ทั้งสองส่วนตรงกัน",
       presetLabel: "พรีเซ็ตพรอมต์ระบบ",
       presets: {
         notebook: "แท็กเหตุผล + คำตอบ",
         none: "ไม่มีพรอมต์ระบบ",
         custom: "กำหนดเอง",
+      },
+      presetHints: {
+        notebook: "ขอให้ให้เหตุผลใน <reasoning> และคำตอบใน <answer> ซึ่งเป็นแท็กที่รางวัลที่มีมาให้ใช้อ่าน",
+        none: "ไม่ส่งข้อความระบบ ดังนั้นรางวัลแบบแท็กจะไม่ให้คะแนนอะไรจนกว่าโมเดลจะเริ่มเขียนแท็กเอง",
+        custom: "เขียนของคุณเอง ให้แท็กที่ขอตรงกับรางวัลของคุณ",
       },
       systemPrompt: "พรอมต์ระบบ",
       previewTitle: "สิ่งที่โมเดลเห็น แถว 1",

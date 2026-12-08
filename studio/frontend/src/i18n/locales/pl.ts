@@ -4766,6 +4766,8 @@ export const pl = {
       uploadConfigTooltip: "Wczytaj zapisaną konfigurację YAML",
       saveConfigTooltip: "Pobierz bieżącą konfigurację jako YAML",
       resetConfigTooltip: "Przywróć domyślne ustawienia modelu",
+      rlLoadedAsSft:
+        "Trening {objective} nie jest jeszcze dostępny na Apple Silicon, więc wczytano go jako SFT ze współczynnikiem uczenia SFT.",
       configLoaded: "Wczytano konfigurację",
       failedToLoadConfig: "Nie udało się wczytać konfiguracji",
       invalidYamlFile: "Nieprawidłowy plik YAML",
@@ -5664,6 +5666,7 @@ export const pl = {
       s3Unsupported: "Trening RL nie potrafi jeszcze odczytać ról kolumn z danych S3. Użyj zbioru danych z Hugging Face lub przesłanego.",
       error: "Nie udało się wczytać kolumn: {error}",
       missing: "Jeszcze wymagane: {roles}",
+      implicitPrompt: "Brak kolumny {prompt}: poleceniem są wstępne tury, które {chosen} i {rejected} mają wspólne, tak TRL odczytuje te zbiory danych.",
       answerNote: "Kolumna z odpowiedzią trafia tylko do nagród; model nigdy jej nie widzi.",
       columnHeader: "Kolumna",
       sampleHeader: "Pierwszy wiersz",
@@ -5722,6 +5725,8 @@ export const pl = {
       weight: "Waga",
       bundled: "Dołączone",
       user: "Twoje",
+      kindRule: "Zasada",
+      kindPython: "Python",
       invalid: "Nieprawidłowe",
       pythonLocked: "Nagrody w Pythonie pojawią się w późniejszym wydaniu.",
       tryTitle: "Wypróbuj",
@@ -5753,11 +5758,17 @@ export const pl = {
     prompt: {
       title: "Format promptu",
       description: "Co model ma napisać",
+      presetHint: "Wysyłane przed każdym poleceniem. Twoje nagrody odczytują tagi, o które ono prosi, więc trzymaj te dwa elementy w zgodzie.",
       presetLabel: "Ustawienie wstępne promptu systemowego",
       presets: {
         notebook: "Tagi rozumowania + odpowiedzi",
         none: "Bez promptu systemowego",
         custom: "Niestandardowy",
+      },
+      presetHints: {
+        notebook: "Prosi o rozumowanie w <reasoning> i odpowiedź w <answer>, tagi odczytywane przez dołączone nagrody.",
+        none: "Nie wysyła komunikatu systemowego, więc nagrody za tagi nic nie oceniają, dopóki model sam nie zacznie pisać tagów.",
+        custom: "Napisz własny. Dbaj, by tagi, o które prosi, zgadzały się z Twoimi nagrodami.",
       },
       systemPrompt: "Prompt systemowy",
       previewTitle: "Co widzi model, wiersz 1",

@@ -4735,6 +4735,8 @@ export const cs = {
       uploadConfigTooltip: "Načíst uloženou konfiguraci YAML",
       saveConfigTooltip: "Stáhnout aktuální konfiguraci jako YAML",
       resetConfigTooltip: "Obnovit výchozí hodnoty modelu",
+      rlLoadedAsSft:
+        "Trénování {objective} zatím není na Apple Silicon dostupné, proto bylo načteno jako SFT s učící rychlostí SFT.",
       configLoaded: "Konfigurace byla načtena",
       failedToLoadConfig: "Konfiguraci se nepodařilo načíst",
       invalidYamlFile: "Neplatný soubor YAML",
@@ -5630,6 +5632,7 @@ export const cs = {
       s3Unsupported: "RL trénování zatím neumí číst role sloupců z dat v S3. Použijte datovou sadu z Hugging Face nebo nahranou datovou sadu.",
       error: "Sloupce se nepodařilo načíst: {error}",
       missing: "Ještě chybí: {roles}",
+      implicitPrompt: "Chybí sloupec {prompt}: prompt jsou úvodní tahy, které {chosen} a {rejected} sdílejí, tak jak TRL tyto datasety čte.",
       answerNote: "Sloupec s odpovědí jde jen do odměn; model ho nikdy nevidí.",
       columnHeader: "Sloupec",
       sampleHeader: "První řádek",
@@ -5688,6 +5691,8 @@ export const cs = {
       weight: "Váha",
       bundled: "Přiložené",
       user: "Vaše",
+      kindRule: "Pravidlo",
+      kindPython: "Python",
       invalid: "Neplatné",
       pythonLocked: "Odměny v Pythonu přijdou v pozdější verzi.",
       tryTitle: "Vyzkoušet",
@@ -5719,11 +5724,17 @@ export const cs = {
     prompt: {
       title: "Formát promptu",
       description: "Co má model napsat",
+      presetHint: "Odesílá se před každým promptem. Vaše rewards čtou tagy, které si vyžádá, tak je držte v souladu.",
       presetLabel: "Předvolba systémového promptu",
       presets: {
         notebook: "Tagy uvažování + odpovědi",
         none: "Bez systémového promptu",
         custom: "Vlastní",
+      },
+      presetHints: {
+        notebook: "Vyžádá postup v <reasoning> a odpověď v <answer>, tagy, které čtou přibalené rewards.",
+        none: "Neodesílá žádnou systémovou zprávu, takže tag rewards nic neohodnotí, dokud model tagy nenapíše sám.",
+        custom: "Napište si vlastní. Udržujte tagy, které vyžaduje, v souladu s vašimi rewards.",
       },
       systemPrompt: "Systémový prompt",
       previewTitle: "Co model vidí, řádek 1",

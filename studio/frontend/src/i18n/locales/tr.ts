@@ -4718,6 +4718,8 @@ export const tr = {
       uploadConfigTooltip: "Kaydedilmiş bir YAML yapılandırması yükle",
       saveConfigTooltip: "Geçerli yapılandırmayı YAML olarak indir",
       resetConfigTooltip: "Model varsayılanlarına sıfırla",
+      rlLoadedAsSft:
+        "{objective} eğitimi Apple Silicon'da henüz kullanılamıyor, bu yüzden SFT öğrenme oranıyla SFT olarak yüklendi.",
       configLoaded: "Yapılandırma yüklendi",
       failedToLoadConfig: "Yapılandırma yüklenemedi",
       invalidYamlFile: "Geçersiz YAML dosyası",
@@ -5608,6 +5610,7 @@ export const tr = {
       s3Unsupported: "RL eğitimi S3 verilerinden sütun rollerini henüz okuyamıyor. Bir Hugging Face veri kümesi veya yüklenmiş bir veri kümesi kullanın.",
       error: "Sütunlar yüklenemedi: {error}",
       missing: "Hâlâ gerekli: {roles}",
+      implicitPrompt: "{prompt} sütunu yok: istem, {chosen} ile {rejected} arasında paylaşılan açılış turlarıdır, TRL bu veri kümelerini böyle okur.",
       answerNote: "Yanıt sütunu yalnızca ödüllere gider; model onu hiçbir zaman görmez.",
       columnHeader: "Sütun",
       sampleHeader: "İlk satır",
@@ -5666,6 +5669,8 @@ export const tr = {
       weight: "Ağırlık",
       bundled: "Birlikte gelen",
       user: "Sizin",
+      kindRule: "Kural",
+      kindPython: "Python",
       invalid: "Geçersiz",
       pythonLocked: "Python ödülleri sonraki bir sürümde gelecek.",
       tryTitle: "Deneyin",
@@ -5697,11 +5702,17 @@ export const tr = {
     prompt: {
       title: "İstem biçimi",
       description: "Modelden ne yazmasının istendiği",
+      presetHint: "Her istemden önce gönderilir. Ödülleriniz istediği etiketleri okur, o yüzden ikisini uyumlu tutun.",
       presetLabel: "Sistem istemi ön ayarı",
       presets: {
         notebook: "Akıl yürütme + yanıt etiketleri",
         none: "Sistem istemi yok",
         custom: "Özel",
+      },
+      presetHints: {
+        notebook: "Çalışmayı <reasoning> içinde ve cevabı <answer> içinde ister; bunlar paketlenmiş ödüllerin okuduğu etiketlerdir.",
+        none: "Sistem mesajı göndermez, bu yüzden etiket ödülleri model kendi etiketlerini yazana kadar hiçbir şey puanlamaz.",
+        custom: "Kendinizinkini yazın. İstediği etiketleri ödüllerinizle uyumlu tutun.",
       },
       systemPrompt: "Sistem istemi",
       previewTitle: "Modelin gördüğü, 1. satır",
