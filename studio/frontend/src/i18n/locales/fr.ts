@@ -5778,6 +5778,7 @@ export const fr = {
       filter: "Filtrer",
       source: "Source",
       fileType: "Type de fichier",
+      unfiledOnly: "Uniquement les éléments sans dossier",
       clearFilters: "Effacer les filtres",
       workflow: "Créé avec",
       uploaded: "Importés",

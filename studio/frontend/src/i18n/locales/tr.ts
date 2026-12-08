@@ -6061,6 +6061,7 @@ export const tr = {
       filter: "Filtrele",
       source: "Kaynak",
       fileType: "Dosya türü",
+      unfiledOnly: "Yalnızca klasör dışındaki öğeler",
       clearFilters: "Filtreleri temizle",
       workflow: "Oluşturma aracı",
       uploaded: "Yüklenenler",

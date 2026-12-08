@@ -6084,6 +6084,7 @@ export const cs = {
       filter: "Filtr",
       source: "Zdroj",
       fileType: "Typ souboru",
+      unfiledOnly: "Pouze položky mimo složky",
       clearFilters: "Vymazat filtry",
       workflow: "Vytvořeno pomocí",
       uploaded: "Nahrané",
