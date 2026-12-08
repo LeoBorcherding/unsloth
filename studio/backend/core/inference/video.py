@@ -8794,7 +8794,10 @@ class VideoBackend:
             self._close_pending_ltx25_encoder(token)
             if self._load_token != token:
                 return
-            logger.error("video.load_failed: %s", exc)
+            try:
+                logger.error("video.load_failed: %s", exc)
+            except Exception:  # noqa: BLE001 - an unencodable console must not lose the error the client polls for
+                pass
             if self._state is not None:
                 from .gpu_arbiter import VIDEO, restore_media_need, restore_owner_account
                 from hub.services.models.account_access import restore_resident_metadata
@@ -11806,6 +11809,11 @@ class VideoBackend:
         _te_bf16_auto: bool = False,
         loras: Any = None,
     ) -> dict[str, Any]:
+        # A Hub 429 / offline answer in transformers' Mistral regex probe must not fail a cached tokenizer load.
+        from .tokenizer_hub_probe import install as _guard_tokenizer_hub_probe
+
+        _guard_tokenizer_hub_probe()
+
         from .diffusion_int8_attention import Int8Policy, normalize_int8_attention, resolve_policy
 
         if not isinstance(int8_attention, Int8Policy):
