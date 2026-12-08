@@ -239,7 +239,7 @@ export function RewardEditorDialog({
   const column =
     (rule.type === "exact_match" || rule.type === "numeric") &&
     typeof rule.compare_to === "string"
-      ? rule.compare_to
+      ? rule.compare_to.trim()
       : null;
   const reference = column ? (referenceEdit ?? referenceFor(column)) : null;
   const preview = useRewardPreview(

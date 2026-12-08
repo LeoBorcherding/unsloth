@@ -252,6 +252,7 @@ def validate_rule(rule: dict) -> dict:
     elif kind in ("exact_match", "numeric"):
         out["extract"] = _validate_extract(rule.get("extract"))
         column = rule.get("compare_to", "answer")
+        column = column.strip() if isinstance(column, str) else column
         if not isinstance(column, str) or not column:
             raise RewardError("compare_to must name a dataset column.")
         if column in _TRL_REWARD_ARGS:
@@ -417,13 +418,18 @@ def get_reward(name: str) -> dict:
     raise RewardNotFoundError(f"Reward '{name}' was not found.")
 
 
+def _name_taken(name: str) -> bool:
+    # A bundled name counts: saving it shadows the bundled reward, so that needs overwrite.
+    return any((root / name / "REWARD.md").exists() for _, root in _roots())
+
+
 def import_reward(raw: str, *, overwrite: bool = False) -> dict:
     spec = parse_reward_markdown(raw)
     target = _user_root() / spec["name"]
     with _LOCK:
         if target.is_symlink() or (target / "REWARD.md").is_symlink():
             raise RewardError(f"'{spec['name']}' is a link; remove it before importing.")
-        if (target / "REWARD.md").exists() and not overwrite:
+        if not overwrite and _name_taken(spec["name"]):
             raise RewardExistsError(f"A reward named '{spec['name']}' already exists.")
         root = target.parent
         if (
@@ -504,7 +510,7 @@ def import_reward_zip(data: bytes, *, overwrite: bool = False) -> list[dict]:
         specs.append(spec)
     with _LOCK:
         root = _user_root()
-        clashes = [s["name"] for s in specs if (root / s["name"] / "REWARD.md").exists()]
+        clashes = [s["name"] for s in specs if _name_taken(s["name"])]
         if clashes and not overwrite:
             raise RewardExistsError(f"Already in your library: {', '.join(clashes)}.")
         added = sum(1 for s in specs if not (root / s["name"]).exists())

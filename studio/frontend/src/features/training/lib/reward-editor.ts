@@ -100,6 +100,9 @@ function numeric(value: unknown): unknown {
 /** REWARD.md text for a draft; the backend validates it on preview and on save. */
 export function rewardDraftMarkdown(draft: RewardDraft): string {
   const rule: Record<string, unknown> = { ...draft.rule };
+  if (typeof rule.compare_to === "string") {
+    rule.compare_to = rule.compare_to.trim();
+  }
   for (const key of ["missing", "else", "max_chars"]) {
     if (key in rule) {
       rule[key] = numeric(rule[key]);

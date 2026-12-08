@@ -145,3 +145,11 @@ test("the editor offers every normalizer the evaluator accepts", () => {
   // A step missing here still runs when a rule has it, but cannot be seen or unticked.
   assert.deepEqual([...NORMALIZERS], [...listed.matchAll(/"([a-z_]+)"/g)].map((m) => m[1]));
 });
+
+test("compare_to is saved trimmed, as the backend validates it", () => {
+  const rule = { type: "exact_match", compare_to: " answer " } as DraftRule;
+  const [, body] = yaml.loadAll(
+    rewardDraftMarkdown({ name: "t", description: "", rule }),
+  );
+  assert.equal((body as DraftRule).compare_to, "answer");
+});

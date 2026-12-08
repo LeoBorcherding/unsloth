@@ -142,3 +142,12 @@ def test_an_oversized_upload_is_refused_before_parsing(client, monkeypatch):
     monkeypatch.setattr(route, "MAX_REWARD_ZIP_BYTES", 8)
     response = client.post("/api/rewards/import-zip", content = b"x" * 64)
     assert response.status_code == 413
+
+
+def test_zip_with_a_bundled_name_needs_overwrite(user_root):
+    data = _zip(("exact-answer/REWARD.md", _md("exact-answer")))
+    with pytest.raises(rewards.RewardExistsError, match = "exact-answer"):
+        rewards.import_reward_zip(data)
+    assert not user_root.exists() or not any(user_root.iterdir())
+    [record] = rewards.import_reward_zip(data, overwrite = True)
+    assert record["name"] == "exact-answer" and record["source"] == "user"
