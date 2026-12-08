@@ -39,7 +39,6 @@ import {
   previewCell,
   previewRewards,
   readRewardHead,
-  rowAnswer,
   summarizeRule,
   useRlWorkspaceStore,
   useTrainingConfigStore,
@@ -317,11 +316,12 @@ export function RewardsSection(): ReactElement {
   const answerColumn = Object.entries(mapping).find(
     ([, role]) => role === "answer",
   )?.[0];
-  // A blank answer in the row stays blank, as in training; the sample is for no row at all.
-  const mappedAnswer = rowAnswer(previewRow, answerColumn);
-  const rowReference = mappedAnswer ?? "";
+  // Shown only: the backend scores the raw row, as training reads it.
+  const rowReference = answerColumn
+    ? previewCell(previewRow?.[answerColumn])
+    : "";
   const reference =
-    referenceEdit ?? (mappedAnswer === undefined ? "72" : rowReference);
+    referenceEdit ?? (answerColumn && previewRow ? rowReference : "72");
 
   const active = library.filter((r) => !r.shadowed);
   const byName = new Map(active.map((r) => [r.name, r]));
@@ -345,33 +345,29 @@ export function RewardsSection(): ReactElement {
       setPreviewTotal(null);
       return;
     }
-    const groups = new Map<string, typeof rewards>();
-    for (const reward of rewards) {
-      const column = byName.get(reward.name)?.rule?.compare_to;
-      const key =
-        typeof column === "string" && column !== "answer"
-          ? previewCell(previewRow?.[column])
-          : reference;
-      groups.set(key, [...(groups.get(key) ?? []), reward]);
-    }
     try {
-      const parts = await Promise.all(
-        [...groups].map(([ref, group]) =>
-          previewRewards(group, completion, ref || null),
-        ),
+      // The raw row and the run's role mapping: the backend builds each reward's inputs with
+      // training's own row conversion. An edited answer replaces the row's answer cell.
+      const res = await previewRewards(
+        rewards,
+        completion,
+        referenceEdit,
+        previewRow,
+        mapping,
       );
       if (request !== previewRequest.current) return;
-      const scores = parts.flatMap((part) => part.scores);
-      setPreview(Object.fromEntries(scores.map((s) => [s.name, s.weighted])));
-      setPreviewTotal(parts.reduce((sum, part) => sum + part.total, 0));
+      setPreview(
+        Object.fromEntries(res.scores.map((s) => [s.name, s.weighted])),
+      );
+      setPreviewTotal(res.total);
       setPreviewError(null);
     } catch (err) {
       if (request !== previewRequest.current) return;
       setPreviewError(err instanceof Error ? err.message : String(err));
     }
-    // selectedRules stands in for the library entries (byName is rebuilt every render).
+    // selectedRules stands in for the library entries, which change without the selection.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [rewards, completion, reference, previewRow, selectedRules]);
+  }, [rewards, completion, referenceEdit, previewRow, mapping, selectedRules]);
 
   useEffect(() => {
     const timer = window.setTimeout(runPreview, 350);
