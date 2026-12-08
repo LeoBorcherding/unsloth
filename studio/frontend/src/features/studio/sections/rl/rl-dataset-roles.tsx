@@ -24,6 +24,7 @@ import {
   type RlObjective,
   type RlRole,
   isRlRole,
+  resolveRlMapping,
   rlStartMissing,
   syncRlMapping,
 } from "@/features/training";
@@ -264,6 +265,13 @@ export function RlDatasetRoles({
     (role) =>
       required.includes(role) || role === "answer" || role === "prompt",
   );
+  const implicitPrompt =
+    columns !== null &&
+    objective !== "grpo" &&
+    missing.length === 0 &&
+    !Object.values(
+      resolveRlMapping(objective, columns, config.mapping),
+    ).includes("prompt");
 
   return (
     <div className={RL_PANEL_CLASS}>
@@ -384,6 +392,15 @@ export function RlDatasetRoles({
             roles: missing
               .map((name) => (isRlRole(name) ? t(ROLE_LABEL[name]) : name))
               .join(", "),
+          })}
+        </p>
+      )}
+      {implicitPrompt && (
+        <p className="text-ui-11p5 text-muted-foreground/85">
+          {t("rl.dataset.implicitPrompt", {
+            prompt: t(ROLE_LABEL.prompt),
+            chosen: t(ROLE_LABEL.chosen),
+            rejected: t(ROLE_LABEL.rejected),
           })}
         </p>
       )}
