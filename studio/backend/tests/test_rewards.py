@@ -640,7 +640,6 @@ def test_a_merge_key_of_an_inline_mapping_parses():
     assert spec["rule"]["score"] == {"over": -1.0, "under": 1.0}
 
 
-
 def test_a_score_too_large_to_weight_is_refused_not_a_500(client):
     md = _md("huge", "type: exact_match\nscore: {match: 1.0e+308, miss: 0.0}")
     response = client.post(

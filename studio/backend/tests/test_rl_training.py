@@ -2082,6 +2082,8 @@ def test_preference_objectives_refuse_a_vision_model_before_it_loads(
     else:
         training_routes._refuse_preference_objective_on_vision_model(objective, preflight, None)
     assert probed == ([] if objective == "grpo" else ["unsloth/gemma-4-E4B-it"])
+
+
 def test_rl_system_prompt_keeps_its_whitespace():
     from routes.training import _rl_system_prompt
 
@@ -2102,4 +2104,3 @@ def test_gemma_fold_keeps_the_system_prompt_as_given():
     assert fold_system_into_user(rows)[0]["prompt"] == [
         {"role": "user", "content": "Think first.\n\n\n1+1?"}
     ]
-
