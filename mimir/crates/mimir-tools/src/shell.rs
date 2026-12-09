@@ -1364,6 +1364,9 @@ fn retained_log_path(runtime_session_id: &str, process_session_id: u32) -> PathB
 #[cfg(all(test, target_os = "linux"))]
 mod owner_loss_tests;
 
+#[cfg(all(test, unix))]
+mod launcher_tests;
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -4486,3 +4486,5 @@ async fn serve_mcp_peer(
     );
     let _ = stream.write_all(response.as_bytes()).await;
 }
+
+mod shell_launch;

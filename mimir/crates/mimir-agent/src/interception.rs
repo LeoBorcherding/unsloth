@@ -2622,6 +2622,56 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn shell_launch_refuses_nested_launchers_and_listener_refusals() {
+        let interception = AgentInterception::default();
+        let launch = || ShellLaunch {
+            context: tool_context("shell-1"),
+            command: "make".to_string(),
+            working_directory: std::path::PathBuf::from("."),
+        };
+        let launcher = |program: &str| ShellLauncher {
+            program: program.to_string(),
+            arguments: Vec::new(),
+        };
+        assert_eq!(interception.shell_launch(launch()).await.unwrap(), None);
+
+        let direct = interception.intercept_shell_launch(
+            InterceptionOwner::native("direct"),
+            InterceptionPlacement::Normal,
+            |_| async { Ok(None) },
+        );
+        let jail = interception.intercept_shell_launch(
+            InterceptionOwner::native("jail"),
+            InterceptionPlacement::Normal,
+            move |_| async move { Ok(Some(launcher("jail"))) },
+        );
+        assert_eq!(
+            interception.shell_launch(launch()).await.unwrap(),
+            Some(launcher("jail"))
+        );
+
+        let container = interception.intercept_shell_launch(
+            InterceptionOwner::native("container"),
+            InterceptionPlacement::Normal,
+            move |_| async move { Ok(Some(launcher("container"))) },
+        );
+        let nested = interception.shell_launch(launch()).await.unwrap_err();
+        assert_eq!(nested.owner.as_str(), "native:container");
+        assert!(nested.message.contains("launchers do not nest"), "{nested}");
+        container.retire().await;
+
+        let refuse = interception.intercept_shell_launch(
+            InterceptionOwner::native("refuse"),
+            InterceptionPlacement::Prepend,
+            |launch| async move { Err(format!("{} is not allowed", launch.command)) },
+        );
+        let refused = interception.shell_launch(launch()).await.unwrap_err();
+        assert_eq!(refused.owner.as_str(), "native:refuse");
+        assert_eq!(refused.message, "make is not allowed");
+        drop((direct, jail, refuse));
+    }
+
+    #[tokio::test]
     async fn native_failures_are_owner_and_generation_attributed() {
         let interception = AgentInterception::default();
         let registration = interception.intercept_turn_input(
