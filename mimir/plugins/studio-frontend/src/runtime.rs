@@ -2,7 +2,7 @@
 use crate::{
     admission::Overlap,
     control, projection,
-    protocol::{self, Command, ConfigurationChange, DiagnosticKind, Error, Mode, Request},
+    protocol::{self, Command, ConfigurationChange, Error, Mode, Request},
     public_entry::{ContentOwner, PublicEntries},
     retention::Retention,
     transfer::EventFrames,
@@ -114,6 +114,14 @@ fn attach_control_details(state: &mut Value, session: &api::Session) {
             "input": detail.input_json.as_deref().and_then(|text| serde_json::from_str::<Value>(text).ok()),
         });
     }
+}
+
+fn unix_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |since| {
+            u64::try_from(since.as_millis()).unwrap_or(u64::MAX)
+        })
 }
 
 fn native_error(error: api::SessionError) -> Error {
@@ -1140,7 +1148,7 @@ impl Runtime {
                         .event(&start)
                         .expect("start has a safe projection");
                     let diagnostics = self.diagnostics.entry(conversation.clone()).or_default();
-                    diagnostics.event(&start);
+                    diagnostics.event(&start, std::time::Instant::now(), unix_ms());
                     attach_control_details(&mut event["state"], &session);
                     event["state"]["usage"] = diagnostics.usage();
                     event["state"]["compression"] = json!(diagnostics.compression());
@@ -1310,7 +1318,7 @@ impl Runtime {
             .diagnostics
             .entry(view.conversation.clone())
             .or_default();
-        let changed = diagnostics.event(event);
+        let changed = diagnostics.event(event, std::time::Instant::now(), unix_ms());
         let mut projected = view.projection.event(event);
         if let Some(value) = projected.as_mut() {
             if value.get("state").is_some() {
@@ -1527,53 +1535,6 @@ impl Runtime {
                     .entry(conversation_id.clone())
                     .or_default()
                     .read(&conversation_id, &operation_id)?
-            }
-            Command::Diagnostics {
-                conversation_id,
-                kind,
-            } => {
-                let state = self
-                    .session(&conversation_id)?
-                    .state(context)
-                    .await
-                    .map_err(native_error)?;
-                self.diagnostics
-                    .entry(conversation_id.clone())
-                    .or_default()
-                    .reconcile(&state);
-                let data = if matches!(kind, DiagnosticKind::Context) {
-                    let snapshot = self
-                        .session(&conversation_id)?
-                        .context_snapshot(
-                            context,
-                            api::ContextSelection {
-                                max_messages: control::CONTEXT_MESSAGES,
-                                max_bytes: control::CONTEXT_BYTES,
-                            },
-                        )
-                        .await
-                        .map_err(native_error)?;
-                    control::context(&snapshot)
-                } else {
-                    self.session(&conversation_id)?;
-                    self.diagnostics
-                        .entry(conversation_id.clone())
-                        .or_default()
-                        .read(kind)
-                };
-                let clipped = data
-                    .get("omitted_messages")
-                    .and_then(Value::as_u64)
-                    .is_some_and(|n| n > 0)
-                    || data
-                        .get("incomplete_messages")
-                        .and_then(Value::as_u64)
-                        .is_some_and(|n| n > 0)
-                    || data
-                        .get("omitted_attempts")
-                        .and_then(Value::as_u64)
-                        .is_some_and(|n| n > 0);
-                json!({"conversation_id":conversation_id,"kind":kind,"data":data,"clipped":clipped})
             }
             Command::McpRelease {
                 conversation_id,

@@ -142,10 +142,6 @@ pub enum Command {
         conversation_id: String,
         operation_id: String,
     },
-    Diagnostics {
-        conversation_id: String,
-        kind: DiagnosticKind,
-    },
     Configure {
         conversation_id: String,
         configuration: ConfigurationChange,
@@ -351,20 +347,6 @@ struct Subscription {
     subscription: String,
 }
 
-#[derive(Debug, Clone, Copy, Deserialize, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum DiagnosticKind {
-    Context,
-    Tokens,
-    Retry,
-    Execution,
-}
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Diagnostics {
-    conversation_id: String,
-    kind: DiagnosticKind,
-}
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct NativeCommand {
@@ -728,15 +710,6 @@ fn receipt(params: Value) -> Result<Command, Error> {
     Ok(Command::Receipt {
         conversation_id: params.conversation_id,
         operation_id: params.operation_id,
-    })
-}
-
-fn diagnostics(params: Value) -> Result<Command, Error> {
-    let params: Diagnostics = decode(params)?;
-    bounded(&params.conversation_id, MAX_ID)?;
-    Ok(Command::Diagnostics {
-        conversation_id: params.conversation_id,
-        kind: params.kind,
     })
 }
 
@@ -1131,7 +1104,6 @@ const METHODS: &[(&str, Parse)] = &[
     ("mcp_save", mcp_save),
     ("command", invoke),
     ("command_receipt", receipt),
-    ("diagnostics", diagnostics),
     ("files", files),
     ("change_goal", change_goal),
     ("configure", configure),
@@ -1645,7 +1617,7 @@ mod tests {
     }
 
     #[test]
-    fn native_commands_and_diagnostics_have_exact_bounded_inputs() {
+    fn native_commands_have_exact_bounded_inputs() {
         for (method, params) in [
             ("commands", json!({"conversation_id":"c"})),
             (
@@ -1655,19 +1627,6 @@ mod tests {
             (
                 "command",
                 json!({"conversation_id":"c","operation_id":"operation","name":"qualified:command","tail":"arguments"}),
-            ),
-            (
-                "diagnostics",
-                json!({"conversation_id":"c","kind":"context"}),
-            ),
-            (
-                "diagnostics",
-                json!({"conversation_id":"c","kind":"tokens"}),
-            ),
-            ("diagnostics", json!({"conversation_id":"c","kind":"retry"})),
-            (
-                "diagnostics",
-                json!({"conversation_id":"c","kind":"execution"}),
             ),
         ] {
             let request: Request =
@@ -1684,19 +1643,6 @@ mod tests {
                     assert_eq!(operation_id, "operation");
                     assert_eq!(name, "qualified:command");
                     assert_eq!(tail, "arguments");
-                }
-                Command::Diagnostics {
-                    conversation_id,
-                    kind,
-                } => {
-                    assert_eq!(conversation_id, "c");
-                    assert!(matches!(
-                        kind,
-                        DiagnosticKind::Context
-                            | DiagnosticKind::Tokens
-                            | DiagnosticKind::Retry
-                            | DiagnosticKind::Execution
-                    ));
                 }
                 Command::Receipt {
                     conversation_id,
@@ -1722,13 +1668,6 @@ mod tests {
         for text in ["/unknown", "  /quit", "\n/compress"] {
             let request: Request = serde_json::from_value(json!({"id":1,"method":"prompt","params":{"conversation_id":"c","submission_key":"k","text":text}})).unwrap();
             assert_eq!(request.command().unwrap_err().1.code, "command_required");
-        }
-        for kind in ["history", "settings", "raw_context"] {
-            let request: Request = serde_json::from_value(
-                json!({"id":1,"method":"diagnostics","params":{"conversation_id":"c","kind":kind}}),
-            )
-            .unwrap();
-            assert_eq!(request.command().unwrap_err().1.code, "invalid");
         }
     }
     #[test]
@@ -2022,7 +1961,6 @@ mod tests {
             | Command::Commands(_)
             | Command::Invoke { .. }
             | Command::Receipt { .. }
-            | Command::Diagnostics { .. }
             | Command::ChildDetail { .. }
             | Command::ControlChild { .. } => panic!("unexpected method"),
         }
