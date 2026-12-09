@@ -100,7 +100,14 @@ fn attach_control_details(state: &mut Value, session: &api::Session) {
             }
         }
     }
-    for request in state["user_requests"].as_array_mut().into_iter().flatten() {
+    if let Some(requests) = state["user_requests"].as_array_mut() {
+        attach_approvals(requests, session);
+    }
+}
+
+/// Adds `approval` to each projected user request that is a live tool approval.
+fn attach_approvals(requests: &mut [Value], session: &api::Session) {
+    for request in requests {
         if let Some(id) = request["id"].as_str()
             && let Ok(Some(detail)) = session.approval_details(id)
         {
@@ -1345,8 +1352,12 @@ impl Runtime {
             return None;
         }
         let session = self.sessions.get(&conversation).map(|owner| &owner.session);
-        let summary = watch.watched.summary(|id| {
-            session.is_some_and(|session| matches!(session.approval_details(id), Ok(Some(_))))
+        let summary = watch.watched.summary(|state| {
+            let mut requests = projection::user_requests(state);
+            if let Some(session) = session {
+                attach_approvals(&mut requests, session);
+            }
+            requests
         })?;
         if watch.sent.as_ref() == Some(&summary) {
             return None;

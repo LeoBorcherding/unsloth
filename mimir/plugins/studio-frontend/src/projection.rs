@@ -127,15 +127,24 @@ pub fn state(state: &api::ViewState) -> Value {
 
         "goal": state.goal.as_ref().map(goal),
         "goal_controls": state.goal_controls,
-        "user_requests": state.user_requests.iter().map(|pending| json!({
+        "user_requests": user_requests(state),
+    })
+}
+
+/// The pending questions and approvals, oldest first, without approval details.
+pub fn user_requests(state: &api::ViewState) -> Vec<Value> {
+    state
+        .user_requests
+        .iter()
+        .map(|pending| json!({
             "id": pending.request.id,
             "questions": pending.request.questions,
             "source": match &pending.source {
                 api::UserRequestSource::Main => json!({"kind":"main"}),
                 api::UserRequestSource::Child(child) => json!({"kind":"child","handle":child.handle,"attempt":child.attempt}),
             },
-        })).collect::<Vec<_>>(),
-    })
+        }))
+        .collect()
 }
 
 pub fn child(value: &api::ViewChild) -> Value {

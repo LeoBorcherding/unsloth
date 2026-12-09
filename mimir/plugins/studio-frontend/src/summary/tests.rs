@@ -42,8 +42,8 @@ fn start(state: api::ViewState, children: Vec<api::ViewChild>) -> api::ViewItem 
         },
     })
 }
-fn no_approvals(_: &str) -> bool {
-    false
+fn no_approvals(state: &api::ViewState) -> Vec<Value> {
+    crate::projection::user_requests(state)
 }
 
 #[test]
@@ -85,12 +85,12 @@ fn waiting_names_each_reason_the_person_must_act_on() {
     idle.requests.clear();
     idle.todos = None;
     idle.info.updated_at = None;
-    idle.user_requests = vec![
-        serde_json::from_value(
-            json!({"request":{"id":"approval-1","questions":[]},"source":"main"}),
-        )
-        .unwrap(),
-    ];
+    idle.user_requests = serde_json::from_value(json!([
+        {"request":{"id":"approval-1","questions":[]},"source":"main"},
+        {"request":{"id":"approval-2","questions":[]},"source":{"child":{"handle":"agent-a","attempt":2}}},
+        {"request":{"id":"question-1","questions":[]},"source":"main"},
+    ]))
+    .unwrap();
     idle.plan = Some(
         serde_json::from_value(json!({"id":"plan","name":"Plan","path":"/project/plan.md",
         "markdown":"# Plan","status":"review_pending","fingerprint":"a".repeat(64),"sections":[],
@@ -102,7 +102,17 @@ fn waiting_names_each_reason_the_person_must_act_on() {
         "review_gap":null,"work_turns":2,"started_at":"2026-12-09T09:00:00+00:00","completion":null})).unwrap());
     let mut watched = Watched::default();
     watched.apply(&api::ViewItem::State(idle.clone()));
-    let summary = watched.summary(|id| id == "approval-1").unwrap();
+    let summary = watched
+        .summary(|state| {
+            let mut requests = crate::projection::user_requests(state);
+            for request in &mut requests {
+                if request["id"] != "question-1" {
+                    request["approval"] = json!({"tool":"shell"});
+                }
+            }
+            requests
+        })
+        .unwrap();
     assert_eq!(summary["running"], false);
     assert_eq!(summary["updated_at"], Value::Null);
     assert_eq!(summary["todos"], Value::Null);
@@ -110,14 +120,12 @@ fn waiting_names_each_reason_the_person_must_act_on() {
     assert_eq!(
         summary["waiting"],
         json!([
-            {"kind":"approval","from":"main","request_id":"approval-1"},
-            {"kind":"plan_review","from":"main"},
-            {"kind":"goal_blocked","from":"main","reason":"Needs a token"},
+            {"kind":"approval","source":{"kind":"main"},"request_id":"approval-1"},
+            {"kind":"approval","source":{"kind":"child","handle":"agent-a","attempt":2},"request_id":"approval-2"},
+            {"kind":"question","source":{"kind":"main"},"request_id":"question-1"},
+            {"kind":"plan_review","source":{"kind":"main"}},
+            {"kind":"goal_blocked","source":{"kind":"main"},"reason":"Needs a token"},
         ])
-    );
-    assert_eq!(
-        watched.summary(no_approvals).unwrap()["waiting"][0]["kind"],
-        "question"
     );
 }
 

@@ -44,7 +44,12 @@ impl Watched {
     }
 
     /// `None` until the view's first capture arrives.
-    pub fn summary(&self, is_approval: impl Fn(&str) -> bool) -> Option<Value> {
+    /// `user_requests` projects the state's pending requests exactly as its
+    /// views publish them.
+    pub fn summary(
+        &self,
+        user_requests: impl FnOnce(&api::ViewState) -> Vec<Value>,
+    ) -> Option<Value> {
         let state = self.state.as_ref()?;
         let text = |value: &str| prefix(value, MAX_TEXT).0.to_string();
         let todos = state.todos.as_ref().map(|list| {
@@ -82,7 +87,7 @@ impl Watched {
             "updated_at":state.info.updated_at,
             "running":state.active_request.is_some()
                 || state.requests.iter().any(|request| request.status == api::RequestStatus::Queued),
-            "waiting":waiting(state, is_approval),
+            "waiting":waiting(state, user_requests(state)),
             "todos":todos,
             "goal_phase":state.goal.as_ref().map(|goal| goal.phase),
             "children":children,
@@ -97,22 +102,28 @@ const fn active(status: SubagentRunStatus) -> bool {
     )
 }
 
-/// Why the conversation waits on the person, and who asks. Every reason comes
-/// from the main agent today; re-point the request part here when view state
-/// carries a list of pending user requests with their sources.
-fn waiting(state: &api::ViewState, is_approval: impl Fn(&str) -> bool) -> Vec<Value> {
-    let mut reasons = Vec::new();
-    for pending in &state.user_requests {
-        let id = &pending.request.id;
-        let kind = if is_approval(id) { "approval" } else { "question" };
-        reasons.push(json!({"kind":kind,"from":"main","request_id":id}));
-    }
+/// Why the conversation waits on the person, each with the `source` that asks
+/// in the shape of `user_requests[].source`. Questions and approvals are the
+/// published `user_requests`, so the summary and the view never disagree.
+fn waiting(state: &api::ViewState, user_requests: Vec<Value>) -> Vec<Value> {
+    let main = json!({"kind":"main"});
+    let mut reasons: Vec<_> = user_requests
+        .into_iter()
+        .map(|request| {
+            let kind = if request.get("approval").is_some() {
+                "approval"
+            } else {
+                "question"
+            };
+            json!({"kind":kind,"source":request["source"],"request_id":request["id"]})
+        })
+        .collect();
     if state
         .plan
         .as_ref()
         .is_some_and(|plan| plan.status == api::PlanStatus::ReviewPending)
     {
-        reasons.push(json!({"kind":"plan_review","from":"main"}));
+        reasons.push(json!({"kind":"plan_review","source":main}));
     }
     if let Some(goal) = state
         .goal
@@ -123,7 +134,7 @@ fn waiting(state: &api::ViewState, is_approval: impl Fn(&str) -> bool) -> Vec<Va
             .reason
             .as_deref()
             .map(|reason| prefix(reason, MAX_TEXT).0);
-        reasons.push(json!({"kind":"goal_blocked","from":"main","reason":reason}));
+        reasons.push(json!({"kind":"goal_blocked","source":main,"reason":reason}));
     }
     reasons
 }
