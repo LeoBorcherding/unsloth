@@ -688,21 +688,24 @@ pub(crate) fn guest_user_request(
     use mimir_plugin::session_observation as guest;
     guest::UserRequest {
         id: request.id.clone(),
-        questions: request
-            .questions
+        questions: request.questions.iter().map(guest_question).collect(),
+    }
+}
+
+pub(crate) fn guest_question(
+    question: &mimir_tools::ask_user::AskUserQuestion,
+) -> mimir_plugin::session_observation::Question {
+    use mimir_plugin::session_observation as guest;
+    guest::Question {
+        id: question.id.clone(),
+        prompt: question.prompt.clone(),
+        allow_multiple: question.allow_multiple,
+        options: question
+            .options
             .iter()
-            .map(|question| guest::Question {
-                id: question.id.clone(),
-                prompt: question.prompt.clone(),
-                allow_multiple: question.allow_multiple,
-                options: question
-                    .options
-                    .iter()
-                    .map(|option| guest::QuestionOption {
-                        label: option.label.clone(),
-                        description: option.description.clone(),
-                    })
-                    .collect(),
+            .map(|option| guest::QuestionOption {
+                label: option.label.clone(),
+                description: option.description.clone(),
             })
             .collect(),
     }

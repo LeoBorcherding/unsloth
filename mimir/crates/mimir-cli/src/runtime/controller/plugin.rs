@@ -854,6 +854,12 @@ pub(super) fn accepted_answer(
                 none_of_above: answer.none_of_above,
             })
             .collect(),
+        questions: mimir_tools::ask_user::questions_from_details(details).map(|questions| {
+            questions
+                .iter()
+                .map(crate::runtime::host::observation::guest_question)
+                .collect()
+        }),
     })
 }
 

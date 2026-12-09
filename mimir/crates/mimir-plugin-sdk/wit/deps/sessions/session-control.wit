@@ -120,6 +120,9 @@ interface session-control {
         request-id: string,
         user-request-id: string,
         answers: list<answer>,
+        /// The questions these answers respond to, in the same order, saved with
+        /// them. Absent for answers saved before Mimir recorded the questions.
+        questions: option<list<question>>,
     }
     enum request-status { queued, running, completed, cancelled, failed, interrupted }
     enum follow-up-kind { queue, steer }
