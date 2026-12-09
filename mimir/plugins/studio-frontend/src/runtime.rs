@@ -775,6 +775,7 @@ impl Runtime {
             Command::Catalog(_)
             | Command::SyncProviders(_)
             | Command::List { .. }
+            | Command::Delete(_)
             | Command::Project(_) => None,
             _ => unreachable!("only independent native waits are retained here"),
         };
@@ -826,6 +827,18 @@ impl Runtime {
                             .await
                             .map_err(native_error)?
                     ),
+                    Command::Delete(conversation) => {
+                        api::delete(context, conversation)
+                            .await
+                            .map_err(|error| match error {
+                                api::SessionError::Busy(_) => Error::new(
+                                    "busy",
+                                    "Conversation is open. Close it everywhere before deleting it.",
+                                ),
+                                error => native_error(error),
+                            })?;
+                        json!({"deleted":true})
+                    }
                     _ => unreachable!("retained command was validated before polling"),
                 })
             }
@@ -947,7 +960,8 @@ impl Runtime {
             | Command::Project(_)
             | Command::SyncProviders(_)
             | Command::Catalog(_)
-            | Command::List { .. }) => {
+            | Command::List { .. }
+            | Command::Delete(_)) => {
                 admit(MAX_PENDING_COMMANDS).and_then(|()| self.retain(context, id, command))
             }
             command => return Err(command),
@@ -1575,7 +1589,8 @@ impl Runtime {
             | Command::Project(_)
             | Command::SyncProviders(_)
             | Command::Catalog(_)
-            | Command::List { .. } => {
+            | Command::List { .. }
+            | Command::Delete(_) => {
                 unreachable!("long-lived operations are retained by Runtime::start")
             }
         })

@@ -127,6 +127,7 @@ pub enum Command {
     View(String),
     CloseView(String),
     Close(String),
+    Delete(String),
     Prompt {
         conversation_id: String,
         submission_key: String,
@@ -919,6 +920,7 @@ const METHODS: &[(&str, Parse)] = &[
     ("subagents", |p| conversation(p).map(Command::Subagents)),
     ("view", |p| conversation(p).map(Command::View)),
     ("close", |p| conversation(p).map(Command::Close)),
+    ("delete", |p| conversation(p).map(Command::Delete)),
     ("commands", |p| conversation(p).map(Command::Commands)),
     ("models", |p| conversation(p).map(Command::Models)),
     ("models.refresh", |p| {
@@ -1446,6 +1448,7 @@ mod tests {
             | Command::Terminals(value)
             | Command::View(value)
             | Command::Close(value)
+            | Command::Delete(value)
             | Command::CloseView(value) => assert_eq!(value, expected),
             Command::Create { cwd, .. } => assert_eq!(cwd, expected),
             Command::Files {
@@ -1624,6 +1627,11 @@ mod tests {
             ),
             ("view", json!({"conversation_id":"native-id"}), "native-id"),
             ("close", json!({"conversation_id":"native-id"}), "native-id"),
+            (
+                "delete",
+                json!({"conversation_id":"native-id"}),
+                "native-id",
+            ),
             ("close_view", json!({"subscription":"view-1"}), "view-1"),
             (
                 "prompt",

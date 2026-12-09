@@ -831,4 +831,10 @@ interface session-control {
     /// An explicit summary default must also match the live launch default.
     /// Busy when another Mimir process owns it, regardless of trust.
     open: async func(context: borrow<call-context>, id: string, project-trust: option<bool>, summary: summary-default) -> result<session, session-error>;
+    /// Delete a saved session from disk: its journal, its subagents' journals
+    /// and delegation records, and its raw tool-output artifacts. Retained
+    /// terminals live only while a session is open, so a closed one has none.
+    /// Busy while the session is open or running in any Mimir process; close it
+    /// first. Its working directory and any files the model wrote are untouched.
+    delete: async func(context: borrow<call-context>, id: string) -> result<_, session-error>;
 }

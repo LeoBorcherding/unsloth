@@ -1360,6 +1360,45 @@ impl SessionControl for RuntimeHost {
         )
         .await
     }
+
+    async fn delete(&self, id: String) -> Result<(), SessionError> {
+        let failed = |error: mimir_types::MimirError| SessionError::Failed(error.to_string());
+        let info = JsonlSessionStore::discover_session(self.session_discovery.root(), &id, None)
+            .await
+            .map_err(failed)?
+            .ok_or_else(|| SessionError::NotFound("saved session does not exist".into()))?;
+        let dir = info
+            .path
+            .as_deref()
+            .and_then(std::path::Path::parent)
+            .ok_or_else(|| SessionError::Failed("saved session has no folder".into()))?;
+        // Every executable open holds this lease until the session has shut down.
+        let _lease = mimir_memory::SessionLease::try_acquire(dir, &id)
+            .map_err(failed)?
+            .ok_or_else(|| {
+                SessionError::Busy("this conversation is open; close it before deleting".into())
+            })?;
+        // The journal goes last: an interrupted delete leaves it listed to retry.
+        for owned in [
+            crate::session::tool_output_artifact_dir(dir, &id).map_err(failed)?,
+            crate::session::subagent_journal_dir(dir, &id),
+        ] {
+            if let Err(error) = tokio::fs::remove_dir_all(&owned).await
+                && error.kind() != std::io::ErrorKind::NotFound
+            {
+                return Err(SessionError::Failed(error.to_string()));
+            }
+        }
+        mimir_memory::DelegationStore::new(dir.join("delegations"), &id)
+            .map_err(failed)?
+            .delete()
+            .await
+            .map_err(failed)?;
+        JsonlSessionStore::new(dir)
+            .delete_session(&id)
+            .await
+            .map_err(failed)
+    }
 }
 
 impl RuntimeHost {
