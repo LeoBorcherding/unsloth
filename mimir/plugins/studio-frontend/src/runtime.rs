@@ -853,29 +853,26 @@ impl Runtime {
             .or_default()
             .reserve(&operation)?;
         self.interrupt(&conversation);
-        // Discovery is presentation only. Native still owns generation pinning and
-        // every admission check when the retained future is polled.
-        let descriptor = session
-            .commands()
-            .map_err(native_error)
-            .and_then(|descriptors| {
-                descriptors
-                    .into_iter()
-                    .find(|d| d.name == name || d.aliases.contains(&name))
-                    .ok_or(Error::new(
+        // Native resolves the name and owns every admission check. Native names
+        // take priority over plugin short names, so discovery identifies native
+        // compression exactly.
+        let compression = session.commands().is_ok_and(|descriptors| {
+            descriptors
+                .iter()
+                .any(|d| d.name == "compress" && (d.name == name || d.aliases.contains(&name)))
+        });
+        Ok(async move {
+            let result = session
+                .command(context, name, tail)
+                .await
+                .map_err(|error| match error {
+                    api::SessionError::NotFound(_) => Error::new(
                         "unsupported_command",
                         "Unknown or terminal-only command. Choose an effective native command.",
-                    ))
-            });
-        Ok(async move {
-            let compression = descriptor.as_ref().is_ok_and(|d| d.name == "compress");
-            let result = match descriptor {
-                Ok(_) => session
-                    .command(context, name, tail)
-                    .await
-                    .map_err(native_error),
-                Err(error) => Err(error),
-            };
+                    ),
+                    api::SessionError::Invalid(message) => Error::new("ambiguous_command", message),
+                    error => native_error(error),
+                });
             Completion::Invoked {
                 id,
                 conversation,

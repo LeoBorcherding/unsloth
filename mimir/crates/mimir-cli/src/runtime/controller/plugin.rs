@@ -289,21 +289,7 @@ impl PluginSession for SessionAccess {
         cancel: tokio_util::sync::CancellationToken,
     ) -> futures::future::BoxFuture<'static, Result<api::CommandResult, SessionError>> {
         let controller = self.controller();
-        Box::pin(async move {
-            controller?
-                .invoke_command(&name, &tail, &cancel)
-                .await
-                .map_err(|error| {
-                    if error.contains("already active")
-                        || error.contains("already queued")
-                        || error == "session admission is reserved for configuration or maintenance"
-                    {
-                        SessionError::Busy(error)
-                    } else {
-                        SessionError::Failed(error)
-                    }
-                })
-        })
+        Box::pin(async move { controller?.invoke_command(&name, &tail, &cancel).await })
     }
 
     async fn tools(

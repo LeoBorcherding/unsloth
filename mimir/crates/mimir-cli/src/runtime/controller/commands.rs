@@ -10,7 +10,18 @@ use mimir_plugin::session_control as api;
 use tokio_util::sync::CancellationToken;
 
 use super::SessionController;
-use crate::commands::{AcceptedCommand, CommandOutcome};
+use crate::commands::{AcceptedCommand, CommandOutcome, CommandRegistryError};
+
+fn command_error(error: String) -> api::SessionError {
+    if error.contains("already active")
+        || error.contains("already queued")
+        || error == "session admission is reserved for configuration or maintenance"
+    {
+        api::SessionError::Busy(error)
+    } else {
+        api::SessionError::Failed(error)
+    }
+}
 
 // Bound a user turn below common provider payload limits.
 pub(crate) const MAX_PROMPT_IMAGES: usize = 4;
@@ -321,31 +332,21 @@ impl SessionController {
         name: &str,
         tail: &str,
         cancel: &CancellationToken,
-    ) -> Result<api::CommandResult, String> {
-        let _activity = self.begin_command_activity()?;
+    ) -> Result<api::CommandResult, api::SessionError> {
+        let _activity = self.begin_command_activity().map_err(command_error)?;
         if self
             .lifecycle
             .lock()
             .expect("session lifecycle mutex poisoned")
             .configuring
         {
-            return Err("session admission is reserved for configuration or maintenance".into());
+            return Err(command_error(
+                "session admission is reserved for configuration or maintenance".into(),
+            ));
         }
+        let accepted = self.accept_command(name, tail)?;
         let token = self.command_token();
         let invocation = async {
-            if name.is_empty() || name.contains(char::is_whitespace) || name.starts_with('/') {
-                return Err(
-                    "command name must be a nonempty name without a slash or whitespace".into(),
-                );
-            }
-            let accepted = self
-                .command_snapshot()?
-                .accept(&format!("/{name} {tail}"))
-                .ok_or_else(|| format!("unknown command: {name}"))?
-                .map_err(|error| error.to_string())?;
-            if accepted.is_terminal_only() {
-                return Err("command requires the native TUI".into());
-            }
             if !accepted.is_native() || accepted.is_goal_control() || accepted.is_host_control() {
                 return self
                     .execute_human_command(accepted, &token, &[], None)
@@ -408,6 +409,36 @@ impl SessionController {
             }
             result = &mut invocation => result,
         }
+        .map_err(command_error)
+    }
+
+    /// Session Control's name resolution, shared with the terminal UI: a native
+    /// name or alias, a plugin command's qualified `plugin:name`, or its short
+    /// name when no other command claims it. A short name two plugins share is
+    /// invalid and names both qualified forms.
+    fn accept_command(&self, name: &str, tail: &str) -> Result<AcceptedCommand, api::SessionError> {
+        if name.is_empty() || name.contains(char::is_whitespace) || name.starts_with('/') {
+            return Err(api::SessionError::Invalid(
+                "command name must be a nonempty name without a slash or whitespace".into(),
+            ));
+        }
+        let accepted = self
+            .command_snapshot()
+            .map_err(command_error)?
+            .accept(&format!("/{name} {tail}"))
+            .ok_or_else(|| api::SessionError::NotFound(format!("unknown command: {name}")))?
+            .map_err(|error| match error {
+                CommandRegistryError::Ambiguous { .. } => {
+                    api::SessionError::Invalid(error.to_string())
+                }
+                error => api::SessionError::Failed(error.to_string()),
+            })?;
+        if accepted.is_terminal_only() {
+            return Err(api::SessionError::NotFound(
+                "command requires the native TUI".into(),
+            ));
+        }
+        Ok(accepted)
     }
 
     pub(crate) fn command_token(&self) -> CancellationToken {

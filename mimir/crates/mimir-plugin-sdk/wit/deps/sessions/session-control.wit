@@ -685,8 +685,12 @@ interface session-control {
         /// Effective session registry, including resolved names and availability.
         /// Commands that need the native terminal UI are omitted.
         commands: func() -> result<list<descriptor>, session-error>;
-        /// Unknown commands and native terminal UI actions are errors, never
-        /// model prompts. Acceptance pins the contribution generation.
+        /// Resolves `name` as the terminal UI resolves `/name`: a native name or
+        /// alias, a plugin's qualified `plugin-id:name`, or its short name when
+        /// nothing else claims it. Unknown commands and native terminal UI actions
+        /// are `not-found`; a short name two plugins share is `invalid` and names
+        /// both qualified forms. Never a model prompt. Acceptance pins the
+        /// contribution generation.
         command: async func(context: borrow<call-context>, name: string, tail: string) -> result<command-result, session-error>;
         /// Connect all declarations before publishing any. Names must be unique
         /// across configured servers and all live attachments, even if identical.
