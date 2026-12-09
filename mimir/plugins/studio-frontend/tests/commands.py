@@ -15,7 +15,6 @@ import uuid
 import struct
 import time
 import smoke
-from children import expanded
 from reconnect import Consumer, Provider, digest, delta
 
 
@@ -138,7 +137,7 @@ def main():
             frame = owner.frame()
             trace.append({"process":owner.label,"response":frame})
             if "subscription" in frame:
-                owner.events.append(frame)
+                owner.observe(frame)
                 continue
             assert frame["id"] == held_id, frame
             assert frame["result"]["outcome"] == "display" and frame["result"]["text"] == "guest:held", frame
@@ -190,7 +189,7 @@ def main():
             return {**row, "content_ref": {**row["content_ref"], "cut": None}} if row and row["kind"] == "content_ref" else row
         for row in original:
             assert stable(by_id.get(row["id"])) == stable(row), (row, by_id.get(row["id"]))
-        hydrated = expanded(owner, conversation, current)
+        hydrated = owner.expanded(conversation, current)
         assert any(row.get("text") == "Conversation context compacted." for row in hydrated), hydrated
         checked("real-native-compression-completion-and-public-history-preservation")
         # Reattach a fresh atomic view before inspecting a deliberately discarded

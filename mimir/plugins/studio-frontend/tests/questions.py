@@ -160,7 +160,7 @@ def main():
                                  and frame.get("event", {}).get("type") == "checkpoint"
                                  and frame["position"] > accepted["position"])
         rows, pages = owner.history(conversation, checkpoint["event"]["cut"])
-        answers = [row for row in rows if row.get("answer")]
+        answers = [row for row in owner.expanded(conversation, rows) if row.get("answer")]
         assert len(answers) == 1 and answers[0]["kind"] == "user", answers
         assert answers[0]["answer"]["request_id"] == request
         assert answers[0]["answer"]["user_request_id"] == pending

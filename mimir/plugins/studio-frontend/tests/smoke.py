@@ -43,6 +43,7 @@ class Frontend:
         self.trace = trace
         self.label = label
         self.events = []
+        self.fragments = {}
         self.responses = {}
         trace.append({"process": label, "pid": self.process.pid, "operation": "launch"})
 
@@ -68,6 +69,19 @@ class Frontend:
         assert 0 < size <= MAX_FRAME
         return json.loads(self.exact(size))
 
+    def observe(self, frame: dict):
+        """Keep a view frame, assembling a fragmented event once its last part arrives."""
+        event = frame.get("event", {})
+        if event.get("type") == "fragment":
+            key = (frame["subscription"], frame["position"])
+            parts = self.fragments.setdefault(key, [])
+            assert event["part"] == len(parts), frame
+            parts.append(event["data"])
+            if not event["last"]:
+                return
+            frame = {**frame, "event": json.loads("".join(self.fragments.pop(key)))}
+        self.events.append(frame)
+
     def call(self, method: str, params: dict | None = None, error: str | None = None, split: bool = False):
         self.sequence += 1
         request = {"id": self.sequence, "method": method, "params": params or {}}
@@ -85,7 +99,7 @@ class Frontend:
             response = self.frame()
             self.trace.append({"process": self.label, "response": safe_trace(response)})
             if "subscription" in response:
-                self.events.append(response)
+                self.observe(response)
                 continue
             if response["id"] != self.sequence:
                 # A retained native invocation can finish after later read/Stop
@@ -120,7 +134,7 @@ class Frontend:
             response = self.frame()
             self.trace.append({"process": self.label, "response": safe_trace(response)})
             if "subscription" in response:
-                self.events.append(response)
+                self.observe(response)
                 continue
             identifier = response.get("id")
             assert identifier in expected and identifier not in results, response
