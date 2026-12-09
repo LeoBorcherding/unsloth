@@ -241,14 +241,16 @@ fn usage_reports_execution_start_duration_and_last_response_generation() {
         diagnostics.usage()["execution"],
         json!({"started_at_ms":9_750,"duration_ms":null})
     );
-    let responding = event(
-        observed::Event::ModelResponseStarted(observed::ModelResponseStarted {
-            turn: 1,
-            model: "model".into(),
-        }),
-        2,
-    );
-    assert!(!diagnostics.event(&responding, start + Duration::from_secs(1), 11_000));
+    let responding = |sequence| {
+        event(
+            observed::Event::ModelResponseStarted(observed::ModelResponseStarted {
+                turn: 1,
+                model: "model".into(),
+            }),
+            sequence,
+        )
+    };
+    assert!(!diagnostics.event(&responding(2), start + Duration::from_secs(1), 11_000));
     let usage = agent::Usage {
         input_tokens: 50,
         output_tokens: 400,
@@ -258,15 +260,32 @@ fn usage_reports_execution_start_duration_and_last_response_generation() {
         total_tokens: 450,
         provider_usage: mimir_plugin_sdk::json::encode(Value::Null),
     };
-    let completed = event(
-        observed::Event::TurnCompleted(observed::TurnCompleted {
-            turn: 1,
-            stop_reason: "end_turn".into(),
-            usage,
-        }),
-        3,
+    let completed = |usage: agent::Usage, sequence| {
+        event(
+            observed::Event::TurnCompleted(observed::TurnCompleted {
+                turn: 1,
+                stop_reason: "end_turn".into(),
+                usage,
+            }),
+            sequence,
+        )
+    };
+    let unreported = agent::Usage {
+        output_tokens: 0,
+        ..usage.clone()
+    };
+    assert!(diagnostics.event(
+        &completed(unreported, 3),
+        start + Duration::from_secs(5),
+        15_000
+    ));
+    assert_eq!(
+        diagnostics.usage()["last_response"],
+        Value::Null,
+        "no rate without output"
     );
-    assert!(diagnostics.event(&completed, start + Duration::from_secs(5), 15_000));
+    diagnostics.event(&responding(4), start + Duration::from_secs(1), 11_000);
+    assert!(diagnostics.event(&completed(usage, 5), start + Duration::from_secs(5), 15_000));
     assert_eq!(
         diagnostics.usage()["last_response"],
         json!({"output_tokens":400,"duration_ms":4_000})
@@ -276,7 +295,7 @@ fn usage_reports_execution_start_duration_and_last_response_generation() {
         "terminal_cause":"completed","model_calls":1,"tool_calls":0}))
     .unwrap();
     assert!(diagnostics.event(
-        &event(observed::Event::ExecutionFinished(finished), 4),
+        &event(observed::Event::ExecutionFinished(finished), 6),
         start,
         0
     ));
@@ -288,7 +307,7 @@ fn usage_reports_execution_start_duration_and_last_response_generation() {
         observed::Event::InputAccepted(observed::InputAccepted {
             text: "next".into(),
         }),
-        5,
+        7,
     );
     assert!(diagnostics.event(&accepted, start, 20_000));
     assert_eq!(diagnostics.usage()["execution"], Value::Null);

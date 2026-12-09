@@ -233,10 +233,14 @@ impl Diagnostics {
             Event::CumulativeUsage(v) => self.request_usage = Some(usage(&v.request)),
             Event::TurnCompleted(v) => {
                 self.request_usage = Some(usage(&v.usage));
-                if let Some(started) = self.response_started.take() {
-                    self.last_response = Some(json!({"output_tokens":v.usage.output_tokens,
-                        "duration_ms":millis(now.saturating_duration_since(started))}));
-                }
+                // Without a reported output count there is no generation rate.
+                let started = self.response_started.take();
+                self.last_response = started
+                    .filter(|_| v.usage.output_tokens > 0)
+                    .map(|started| {
+                        json!({"output_tokens":v.usage.output_tokens,
+                        "duration_ms":millis(now.saturating_duration_since(started))})
+                    });
             }
             Event::RunComplete(v) => {
                 self.request_usage = Some(usage(&v.usage));

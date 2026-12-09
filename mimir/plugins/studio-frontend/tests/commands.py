@@ -14,6 +14,7 @@ import uuid
 import struct
 import time
 import smoke
+from children import expanded
 from reconnect import Consumer, Provider, digest, delta
 
 
@@ -116,8 +117,8 @@ def main():
         owner.call("close", {"conversation_id":other["info"]["id"]})
         provider.send(primary_stream, delta("Live progress while command is held."))
         for subscription in subscriptions:
-            owner.event(lambda frame: frame.get("subscription") == subscription and frame.get("event",{}).get("type") == "activity"
-                        and any("Live progress while command is held." in row.get("text","") for row in frame["event"].get("rows",[])))
+            owner.event(lambda frame: frame.get("subscription") == subscription and frame.get("event",{}).get("type") == "text_delta"
+                        and "Live progress while command is held." in frame["event"].get("delta",""))
             owner.event(lambda frame: frame.get("subscription") == subscription and frame.get("event",{}).get("type") == "usage"
                         and frame["event"].get("usage",{}).get("prompt_tokens") is not None)
         checked("held-handler-other-conversation-and-both-views-progress-and-usage")
@@ -160,8 +161,8 @@ def main():
         assert state["usage"]["prompt_tokens"] is not None, state
         execution = state["usage"]["execution"]
         assert execution["duration_ms"] is not None and execution["started_at_ms"] > 0, state
-        response = state["usage"]["last_response"]
-        assert response["output_tokens"] > 0 and response["duration_ms"] >= 0, state
+        # The loopback provider reports no output tokens, so there is no rate.
+        assert state["usage"]["last_response"] is None, state
         checked("observed-native-usage-and-request-timing")
         compression = command("compress", operation="compression-operation")
         assert compression["outcome"] == "submitted", compression
@@ -180,9 +181,13 @@ def main():
         refreshed = call("view")
         current, _ = owner.history(conversation, refreshed["event"]["root"]["cut"])
         by_id = {row["id"]:row for row in current}
+        def stable(row):
+            # A content reference names its entry at the cut it was read from.
+            return {**row, "content_ref": {**row["content_ref"], "cut": None}} if row and row["kind"] == "content_ref" else row
         for row in original:
-            assert by_id.get(row["id"]) == row, (row, by_id.get(row["id"]))
-        assert any(row.get("text") == "Conversation context compacted." for row in current), current
+            assert stable(by_id.get(row["id"])) == stable(row), (row, by_id.get(row["id"]))
+        hydrated = expanded(owner, conversation, current)
+        assert any(row.get("text") == "Conversation context compacted." for row in hydrated), hydrated
         checked("real-native-compression-completion-and-public-history-preservation")
         # Reattach a fresh atomic view before inspecting a deliberately discarded
         # display acknowledgment: lookup is read-only and contains the exact result.
