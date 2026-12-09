@@ -1166,10 +1166,19 @@ def _trim_catalog_line(line: str, limit: int) -> str:
     if len(data) <= limit:
         return line
     head = data[: limit - len(_CATALOG_ELLIPSIS)].decode("utf-8", errors = "ignore")
-    cut = head.rfind(" ", head.index(": ") + 2)
-    if cut > 0 and len(head) - cut <= 16:
+    start = head.index(": ") + 2
+    cut = head.rfind(" ", start)
+    if (
+        cut > 0
+        and len(head) - cut <= 16
+        and _description_bytes(head[:cut], start) >= MIN_SKILL_CATALOG_DESCRIPTION_BYTES
+    ):
         head = head[:cut]
     return head.rstrip(" ,.;:") + _CATALOG_ELLIPSIS
+
+
+def _description_bytes(line: str, start: int) -> int:
+    return len(line[start:].rstrip(" ,.;:").removesuffix(_CATALOG_ELLIPSIS).encode("utf-8"))
 
 
 def _fair_share_cap(costs: list[int], budget: int) -> int:
@@ -1209,12 +1218,13 @@ def format_skill_catalog(
     # Over budget: trim every description to an equal share instead of dropping whole
     # ones, so each skill keeps the opening words that say what it is for.
     cap = _fair_share_cap([len(line.encode("utf-8")) for _, line in entries], budget)
+    trimmed = [(name, line, _trim_catalog_line(line, cap)) for name, line in entries]
     if all(
-        cap >= len(f"- {name}: ".encode("utf-8")) + MIN_SKILL_CATALOG_DESCRIPTION_BYTES
-        for name, line in entries
-        if len(line.encode("utf-8")) > cap
+        short == line
+        or _description_bytes(short, len(f"- {name}: ")) >= MIN_SKILL_CATALOG_DESCRIPTION_BYTES
+        for name, line, short in trimmed
     ):
-        return "\n".join(_trim_catalog_line(line, cap) for _, line in entries)
+        return "\n".join(short for _, _, short in trimmed)
 
     listed: list[int] = []
     for index, (_, line) in enumerate(entries):

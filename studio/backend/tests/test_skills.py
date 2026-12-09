@@ -855,6 +855,21 @@ def test_linked_skill_directory_is_followed_once_and_pinned(isolated_skills, tmp
         skills.read_skill_resource("linked", "escape.md", home = home)
 
 
+@pytest.mark.parametrize("budget", range(600, 1000, 7))
+def test_catalog_never_keeps_a_description_shorter_than_the_minimum(budget):
+    description = "alpha abcdefghijklmno " * 12
+    candidates = [{"name": f"skill-{index:02d}", "description": description} for index in range(14)]
+
+    catalog = skills.format_skill_catalog(candidates, budget = budget)
+
+    assert len(catalog.encode("utf-8")) <= budget
+    for line in catalog.splitlines():
+        if line.startswith(skills.SKILL_CATALOG_NAMES_PREFIX) or not line.endswith("..."):
+            continue
+        kept = line.split(": ", 1)[1].removesuffix("...")
+        assert len(kept.encode("utf-8")) >= skills.MIN_SKILL_CATALOG_DESCRIPTION_BYTES
+
+
 def test_catalog_trims_an_oversized_entry_without_hiding_later_skills():
     candidates = [
         {"name": "oversized", "description": "界" * 600},
