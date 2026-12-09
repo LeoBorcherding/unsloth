@@ -2277,7 +2277,7 @@ function GgufAdvancedSettings({
       {!isDiffusion && (
       <div className={ROW_CLASS}>
         <div className="flex min-w-0 items-center gap-1.5">
-          <span className={LABEL_CLASS}>KV Cache Dtype</span>
+          <span className={LABEL_CLASS_WRAP}>KV Cache Dtype</span>
           <InfoHint>
             Lower KV cache precision to save VRAM, at some cost to quality. Auto
             uses f16, or q8_0 when f16 does not fit the context; pick f16 to keep
