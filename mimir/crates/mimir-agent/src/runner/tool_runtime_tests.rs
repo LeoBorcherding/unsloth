@@ -643,7 +643,7 @@ mod tests {
             presentation.group.as_ref().map(|group| group.item.as_str()),
             Some("Bug fix")
         );
-        assert!(!styled.interrupted);
+        assert_eq!(styled.outcome, mimir_types::ToolOutcome::Completed);
 
         state.tool_ctx.cancel_token.cancel();
         let cancelled = run_tools_parallel(
@@ -655,7 +655,7 @@ mod tests {
         .await
         .remove(0);
         assert!(cancelled.result.is_error);
-        assert!(cancelled.interrupted);
+        assert_eq!(cancelled.outcome, mimir_types::ToolOutcome::Cancelled);
         let (finished, _) = super::super::tool_results::finalize_tool_output(
             &agent.runtime.tools,
             &cancelled,
@@ -664,6 +664,7 @@ mod tests {
         )
         .await;
         assert_eq!(finished.details["interrupted"], true);
+        assert_eq!(finished.outcome, mimir_types::ToolOutcome::Cancelled);
         let (finished, _) = super::super::tool_results::finalize_tool_output(
             &agent.runtime.tools,
             &styled,

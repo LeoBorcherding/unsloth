@@ -168,6 +168,7 @@ pub(super) async fn execute_tool_once(
             result: "Tool execution did not produce a result".to_string(),
             model_result: "Tool execution did not produce a result".to_string(),
             is_error: true,
+            outcome: mimir_types::ToolOutcome::Failed,
             details: serde_json::Value::Null,
             output_profile: ToolOutputProfile::default(),
             presentation: ToolPresentation::new(ToolDisplayKind::Generic, "Tool execution failed"),

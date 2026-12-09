@@ -121,6 +121,11 @@ pub(crate) fn finished_tool_for_test(
         result: output.to_string(),
         model_result: output.to_string(),
         is_error,
+        outcome: if is_error {
+            mimir_types::ToolOutcome::Failed
+        } else {
+            mimir_types::ToolOutcome::Completed
+        },
         details,
         output_profile,
         presentation,

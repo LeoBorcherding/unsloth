@@ -205,6 +205,11 @@ mod tests {
             model_result: result.to_string(),
 
             is_error,
+            outcome: if is_error {
+                mimir_types::ToolOutcome::Failed
+            } else {
+                mimir_types::ToolOutcome::Completed
+            },
             details: serde_json::Value::Null,
             output_profile: mimir_tools::ToolOutputProfile::default(),
             presentation: mimir_tools::ToolPresentation::new(

@@ -452,6 +452,7 @@ fn compact_capture_keeps_tool_results_and_accepted_answers_by_exact_invocation()
                 result: "accepted public result".into(),
                 model_result: "private model result".into(),
                 is_error: true,
+                outcome: mimir_types::ToolOutcome::Failed,
                 details: serde_json::json!({
                     "ask_user_active_request_id":"request", "ask_user_request_id":invocation,
                     "ask_user_response":{"answers":[{"question_id":"question", "selected_options":[], "freeform_text":"accepted", "none_of_above":false}]}
@@ -694,6 +695,7 @@ fn late_finished_raw_output_does_not_grow_activity_or_replace_public_results() {
             result: result.clone(),
             model_result: "private model excerpt".into(),
             is_error: false,
+            outcome: mimir_types::ToolOutcome::Completed,
             details: serde_json::Value::Null,
             output_profile: mimir_tools::ToolOutputProfile::default(),
             presentation: mimir_types::ToolPresentation::new(
@@ -911,6 +913,7 @@ async fn a_finished_status_update_publishes_the_todo_list() {
             result: String::new(),
             model_result: String::new(),
             is_error: false,
+            outcome: mimir_types::ToolOutcome::Completed,
             details: serde_json::Value::Null,
             output_profile: mimir_tools::ToolOutputProfile::default(),
             presentation: mimir_types::ToolPresentation::new(

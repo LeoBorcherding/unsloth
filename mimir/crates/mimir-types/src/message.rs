@@ -513,6 +513,28 @@ pub struct ToolResultMessage {
     pub is_error: bool,
     #[serde(default, skip_serializing_if = "Value::is_null")]
     pub details: Value,
+    /// Absent in journals written before Mimir recorded outcomes. Never model context.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub outcome: Option<ToolOutcome>,
+}
+
+/// How a tool call ended, decided by the runner and never read back from output.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum ToolOutcome {
+    Completed,
+    Failed,
+    /// The person declined the call, with what they typed, if anything.
+    Denied {
+        reason: Option<String>,
+    },
+    /// A plugin's pre-execution deny, a shell launch refusal or Mimir's
+    /// approval guard refused the call before it ran.
+    Refused {
+        reason: String,
+    },
+    /// A stop ended the call.
+    Cancelled,
 }
 
 impl ToolResultMessage {
@@ -669,6 +691,7 @@ impl Message {
             content: ToolResultContent::Text(content.into()),
             is_error,
             details: Value::Null,
+            outcome: None,
         })
     }
 
@@ -689,6 +712,7 @@ impl Message {
             content,
             is_error,
             details,
+            outcome: None,
         })
     }
 

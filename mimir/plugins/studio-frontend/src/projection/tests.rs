@@ -440,7 +440,7 @@ fn actual_tool_result_and_identity_not_model_report_or_private_details() {
         input_json: "PRIVATE_INPUT".into(),
         output: "PRIVATE_FALLBACK".into(),
         model_output: "PRIVATE_MODEL".into(),
-        is_error: true,
+        outcome: agent::ToolOutcome::Failed,
         details_json: "PRIVATE_DETAILS".into(),
         output_profile: observed::ToolOutputProfile::Generic,
         presentation: style(),
@@ -460,6 +460,106 @@ fn actual_tool_result_and_identity_not_model_report_or_private_details() {
     assert_eq!(tool["quiet"], true);
     assert_eq!(tool["row_group"]["key"], "changes");
     assert!(!public.to_string().contains("PRIVATE_"));
+}
+fn outcomes() -> [(agent::ToolOutcome, &'static str, Value); 6] {
+    [
+        (
+            agent::ToolOutcome::Completed,
+            "completed",
+            json!({"kind":"completed","reason":null}),
+        ),
+        (
+            agent::ToolOutcome::Failed,
+            "failed",
+            json!({"kind":"failed","reason":null}),
+        ),
+        (
+            agent::ToolOutcome::Denied(None),
+            "failed",
+            json!({"kind":"denied","reason":null}),
+        ),
+        (
+            agent::ToolOutcome::Denied(Some("Use the staging database instead.".into())),
+            "failed",
+            json!({"kind":"denied","reason":"Use the staging database instead."}),
+        ),
+        (
+            agent::ToolOutcome::Refused("network access is off in this mode".into()),
+            "failed",
+            json!({"kind":"refused","reason":"network access is off in this mode"}),
+        ),
+        (
+            agent::ToolOutcome::Cancelled,
+            "failed",
+            json!({"kind":"cancelled","reason":null}),
+        ),
+    ]
+}
+#[test]
+fn a_finished_row_says_how_its_call_ended() {
+    for (outcome, status, expected) in outcomes() {
+        let event = observed::Event::ToolFinished(observed::ToolFinished {
+            name: "shell".into(),
+            id: "call".into(),
+            invocation_id: "invocation".into(),
+            input_json: "{}".into(),
+            output: "output".into(),
+            model_output: "PRIVATE_MODEL".into(),
+            outcome,
+            details_json: "PRIVATE_DETAILS".into(),
+            output_profile: observed::ToolOutputProfile::Generic,
+            presentation: style(),
+            display_content: vec![],
+            duration_ms: 1,
+        });
+        let public = Projection::default().event(&live(event, 1)).unwrap();
+        let tool = &public["rows"][0]["tool"];
+        assert_eq!(tool["status"], status);
+        assert_eq!(tool["outcome"], expected);
+    }
+}
+#[test]
+fn a_saved_row_carries_its_journal_outcome_and_an_older_one_null() {
+    let saved = |outcome: Option<agent::ToolOutcome>, is_error| api::DisplayEntry {
+        at: "2026-12-09T10:24:00.000Z".into(),
+        answer: None,
+        id: "result".into(),
+        item: api::DisplayItem::Message(agent::Message::ToolResult(agent::ToolResultMessage {
+            output_profile: None,
+            invocation_id: Some("invocation".into()),
+            presentation: Some(style()),
+            display_content: vec![],
+            tool_call_id: "call".into(),
+            tool_name: "shell".into(),
+            content: agent::ToolResultContent::Text("output".into()),
+            is_error,
+            details: mimir_plugin_sdk::json::encode(json!(null)),
+            outcome,
+        })),
+    };
+    for (outcome, status, expected) in outcomes() {
+        let is_error = status == "failed";
+        let tool = &entry(&saved(Some(outcome), is_error))[0]["tool"];
+        assert_eq!(tool["status"], status);
+        assert_eq!(tool["outcome"], expected);
+    }
+    let older = &entry(&saved(None, true))[0]["tool"];
+    assert_eq!(older["status"], "failed");
+    assert_eq!(older["outcome"], Value::Null);
+}
+#[test]
+fn a_running_row_has_no_outcome_yet() {
+    let event = observed::Event::ToolStarted(observed::ToolStarted {
+        name: "shell".into(),
+        id: "call".into(),
+        invocation_id: "invocation".into(),
+        input_json: "{}".into(),
+        presentation: style(),
+        target_path: None,
+    });
+    let public = Projection::default().event(&live(event, 1)).unwrap();
+    assert_eq!(public["rows"][0]["tool"]["status"], "running");
+    assert_eq!(public["rows"][0]["tool"]["outcome"], Value::Null);
 }
 #[test]
 fn private_observations_and_unidentified_child_activity_are_withheld() {
@@ -812,7 +912,7 @@ fn live_tool_rows_carry_only_the_bounded_command_argument() {
             input_json: input.to_string(),
             output: "done".into(),
             model_output: "PRIVATE_MODEL".into(),
-            is_error: false,
+            outcome: agent::ToolOutcome::Completed,
             details_json: "PRIVATE_DETAILS".into(),
             output_profile: observed::ToolOutputProfile::Generic,
             presentation: style(),
@@ -977,6 +1077,7 @@ fn saved_tool_fallback_is_complete() {
             tool_name: "shell".into(),
             content: agent::ToolResultContent::Text("fallback".repeat(MAX_TEXT)),
             is_error: false,
+            outcome: None,
             details: mimir_plugin_sdk::json::encode(json!({"private_profile":"PRIVATE_PROFILE"})),
         })),
     };

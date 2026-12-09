@@ -4,6 +4,7 @@ use mimir_tools::{
     InvocationDeadline, ToolResult, ToolRetryPolicy,
     ask_user::{AskUserOption, AskUserQuestion, AskUserResponse},
 };
+use mimir_types::ToolOutcome;
 use tokio_util::sync::CancellationToken;
 
 use crate::{
@@ -88,8 +89,10 @@ pub(super) async fn run_tool_pre_execution(
         }
         ToolPreExecutionOutcome::Deny(effective, reason) => Err(effective_pre_failure(
             effective,
-            ToolResult::error(format!("Tool execution denied: {reason}"))
-                .with_retry_policy(ToolRetryPolicy::Refused),
+            ToolResult::refused(
+                format!("Tool execution denied: {reason}"),
+                ToolOutcome::Refused { reason },
+            ),
         )),
     }
 }
@@ -233,7 +236,12 @@ async fn request_tool_approval(
             );
             Err(effective_pre_failure(
                 effective,
-                ToolResult::error(message).with_retry_policy(ToolRetryPolicy::Refused),
+                ToolResult::refused(
+                    message,
+                    ToolOutcome::Denied {
+                        reason: said.map(str::to_owned),
+                    },
+                ),
             ))
         }
         Bounded::Completed(Err(_)) | Bounded::Cancelled => Err(effective_pre_failure(

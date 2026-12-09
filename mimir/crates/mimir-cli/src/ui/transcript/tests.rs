@@ -4254,6 +4254,7 @@ fn styled_and_interrupted_calls_render_the_same_live_and_on_replay() {
             content: mimir_types::ToolResultContent::Text(finished.result.clone()),
             is_error: finished.is_error,
             details: finished.details.clone(),
+            outcome: None,
         }));
         live.finish_tool(&finished);
     }
@@ -4327,6 +4328,7 @@ fn replayed_thinking_folds_into_the_call_it_preceded() {
             content: mimir_types::ToolResultContent::Text(finished.result.clone()),
             is_error: false,
             details: finished.details.clone(),
+            outcome: None,
         }),
     ];
 

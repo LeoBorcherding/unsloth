@@ -196,6 +196,7 @@ fn host_message_json_matches_sdk_serde_exactly() {
             content: wit::ToolResultContent::Blocks(blocks()),
             is_error: true,
             details: arbitrary_json(),
+            outcome: Some(wit::ToolOutcome::Denied(Some("é\n".into()))),
         }),
     ];
     for message in messages {

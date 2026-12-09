@@ -10,8 +10,8 @@ use std::collections::HashMap;
 pub const MAX_TEXT: usize = 16 * 1024;
 pub use mimir_plugin_sdk::public_rows::entry;
 use mimir_plugin_sdk::public_rows::{
-    ToolIdentity, answer_row, argument, output, output_profile, prefix, revision, row, run,
-    tool_row,
+    ToolIdentity, answer_row, argument, outcome, output, output_profile, prefix, revision, row,
+    run, tool_row,
 };
 mod page;
 #[cfg(target_os = "wasi")]
@@ -457,16 +457,17 @@ impl Projection {
                         name: &value.name,
                     },
                     Some(&value.presentation),
-                    if value.is_error {
-                        "failed"
-                    } else {
+                    if matches!(value.outcome, agent::ToolOutcome::Completed) {
                         "completed"
+                    } else {
+                        "failed"
                     },
                     &output(&value.display_content, &value.output),
                     live_argument(&value.input_json),
                 );
                 row["tool"]["output_profile"] =
                     output_profile::project(Some(&value.output_profile));
+                row["tool"]["outcome"] = outcome(Some(&value.outcome));
                 vec![row]
             }
             observed::Event::ToolStyled(value) => {

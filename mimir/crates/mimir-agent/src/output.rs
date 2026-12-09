@@ -33,6 +33,7 @@ pub struct FinishedTool {
     /// Bounded result text suitable for model history.
     pub model_result: String,
     pub is_error: bool,
+    pub outcome: mimir_types::ToolOutcome,
     pub details: serde_json::Value,
     pub output_profile: ToolOutputProfile,
     pub presentation: ToolPresentation,

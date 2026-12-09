@@ -1,4 +1,4 @@
-use crate::agent::guest_interception_codec::{message_to_wit, usage_to_wit};
+use crate::agent::guest_interception_codec::{message_to_wit, tool_outcome_to_wit, usage_to_wit};
 
 pub(crate) fn guest_observation(
     observation: &mimir_agent::SessionObservation,
@@ -656,7 +656,7 @@ pub(super) fn guest_finished_tool(
         input_json: json_value(&finished.input),
         output: finished.result.clone(),
         model_output: finished.model_result.clone(),
-        is_error: finished.is_error,
+        outcome: tool_outcome_to_wit(&finished.outcome),
         details_json: json_value(&finished.details),
         output_profile: crate::agent::guest_presentation_codec::output_profile_to_wit(
             &finished.output_profile,
@@ -1024,6 +1024,9 @@ mod observation_parity_tests {
             result: "display".to_string(),
             model_result: "model".to_string(),
             is_error: true,
+            outcome: mimir_types::ToolOutcome::Denied {
+                reason: Some("Use the staging database instead.".into()),
+            },
             details: serde_json::json!({"reason": "test"}),
             output_profile: mimir_tools::ToolOutputProfile::Generic,
             presentation: mimir_tools::ToolPresentation::new(
@@ -1033,6 +1036,11 @@ mod observation_parity_tests {
             duration: std::time::Duration::from_millis(17),
         });
         assert_eq!(finished.model_output, "model");
+        assert!(matches!(
+            &finished.outcome,
+            mimir_plugin::agent_types::ToolOutcome::Denied(Some(reason))
+                if reason == "Use the staging database instead."
+        ));
         assert_eq!(finished.invocation_id, "read-invocation");
         assert!(matches!(&finished.display_content[0],
             mimir_plugin::presentation_types::DisplayContent::Text(text) if text == "DISPLAY_ONLY_SENTINEL"));

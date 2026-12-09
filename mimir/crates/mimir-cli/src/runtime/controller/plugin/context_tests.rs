@@ -294,6 +294,7 @@ async fn append_rich_exchange(fixture: &Fixture) -> [Message; 2] {
         content: ToolResultContent::Text("model-visible result".into()),
         is_error: false,
         details: serde_json::json!({"opaque": [1, "é"]}),
+        outcome: None,
     };
     let exchange = [start.message(), Message::ToolResult(result.clone())];
     fixture

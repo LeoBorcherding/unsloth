@@ -68,6 +68,7 @@ fn tool_payload_fixtures() -> Vec<SessionEntryPayload> {
         content: mimir_types::ToolResultContent::Text("done".into()),
         is_error: false,
         details: serde_json::json!({"zeta": 1, "alpha": {"z": 2, "a": 3}}),
+        outcome: None,
     };
     vec![
         SessionEntryPayload::ToolStarted(start),

@@ -48,6 +48,7 @@ fn stopping() -> TurnStopping {
             result: String::new(),
             model_result: String::new(),
             is_error: false,
+            outcome: mimir_types::ToolOutcome::Completed,
             details: json!({}),
             output_profile: mimir_tools::ToolOutputProfile::default(),
             presentation: mimir_types::ToolPresentation::new(

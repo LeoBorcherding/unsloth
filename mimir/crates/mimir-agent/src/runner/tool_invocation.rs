@@ -96,7 +96,7 @@ impl ToolInvocationBroker {
 pub(super) struct ToolExecutionResult {
     pub(super) invocation_id: String,
     pub(super) presentation: ToolPresentation,
-    pub(super) interrupted: bool,
+    pub(super) outcome: mimir_types::ToolOutcome,
     pub(super) persistence_error: Option<String>,
     pub(super) tool_id: String,
     pub(super) tool_name: String,
@@ -425,6 +425,7 @@ pub(super) async fn publish_public_tool_result(
             content: mimir_types::ToolResultContent::Text(finished.result.clone()),
             is_error: finished.is_error,
             details: finished.details.clone(),
+            outcome: Some(finished.outcome.clone()),
         };
         let outcome = memory
             .append_entries(
@@ -761,10 +762,12 @@ fn invocation_guard_error(
         return Some(result);
     }
     if approved_input.is_some_and(|approved| approved != input) {
-        return Some(
-            ToolResult::error("Permission denied: tool input changed after approval")
-                .with_retry_policy(ToolRetryPolicy::Refused),
-        );
+        return Some(ToolResult::refused(
+            "Permission denied: tool input changed after approval",
+            mimir_types::ToolOutcome::Refused {
+                reason: "tool input changed after approval".into(),
+            },
+        ));
     }
     None
 }
@@ -935,7 +938,15 @@ fn finish_tool_execution(
         .presentation
         .as_ref()
         .map_or(styled.clone(), |overrides| overrides.resolve(styled));
-    let interrupted = result.is_error && request.tool_ctx.cancel_token.is_cancelled();
+    let refusal = result.outcome.take();
+    let outcome = if !result.is_error {
+        mimir_types::ToolOutcome::Completed
+    } else if request.tool_ctx.cancel_token.is_cancelled() {
+        // A failure after cancellation reports the interruption, not the tool.
+        mimir_types::ToolOutcome::Cancelled
+    } else {
+        refusal.unwrap_or(mimir_types::ToolOutcome::Failed)
+    };
     // A run the call reported settles with the call unless its result says otherwise.
     if style.is_some_and(|style| style.subagent.is_some())
         && result
@@ -947,7 +958,7 @@ fn finish_tool_execution(
             .as_mut()
             .filter(|run| !run.status.is_terminal())
     {
-        run.status = if interrupted {
+        run.status = if outcome == mimir_types::ToolOutcome::Cancelled {
             mimir_types::SubagentRunStatus::Interrupted
         } else if result.is_error {
             mimir_types::SubagentRunStatus::Failed
@@ -968,8 +979,7 @@ fn finish_tool_execution(
     ToolExecutionResult {
         invocation_id: request.invocation_id,
         presentation,
-        // A failure after cancellation reports the interruption, not the tool.
-        interrupted,
+        outcome,
         persistence_error,
         tool_id: request.tool_id,
         tool_name: request.tool_name,

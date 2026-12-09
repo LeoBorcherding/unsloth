@@ -83,6 +83,7 @@ pub(super) async fn record_tool_results(
             content: model_content,
             is_error: finished.is_error,
             details: finished.details.clone(),
+            outcome: Some(finished.outcome.clone()),
         }));
         tool_calls.push(finished);
     }
@@ -157,7 +158,7 @@ pub(super) async fn finalize_tool_output(
             &mut details,
             duration_millis(execution.duration),
             group,
-            execution.interrupted,
+            execution.outcome == mimir_types::ToolOutcome::Cancelled,
         );
     }
     (
@@ -170,6 +171,7 @@ pub(super) async fn finalize_tool_output(
             result: projection.display.text,
             model_result: projection.model_text,
             is_error: result.is_error,
+            outcome: execution.outcome.clone(),
             details,
             output_profile: result.output_profile.clone(),
             presentation: execution.presentation.clone(),
@@ -425,7 +427,7 @@ mod tests {
                 presentation: mimir_tools::view_image::ViewImageTool.presentation(&input),
                 persistence_error: None,
                 duration: Duration::ZERO,
-                interrupted: false,
+                outcome: mimir_types::ToolOutcome::Completed,
             }],
         )
         .await
@@ -519,7 +521,7 @@ mod tests {
                 ),
                 persistence_error: None,
                 duration: Duration::from_millis(5),
-                interrupted: false,
+                outcome: mimir_types::ToolOutcome::Completed,
             }],
         )
         .await
@@ -594,7 +596,7 @@ mod tests {
                 tool_input: serde_json::Value::Null,
                 result,
                 duration: Duration::from_millis(5),
-                interrupted: false,
+                outcome: mimir_types::ToolOutcome::Completed,
             }],
         )
         .await

@@ -136,6 +136,22 @@ pub fn saved_argument(input: &json::JsonValue) -> Option<String> {
     argument(&json!({ "command": command }))
 }
 
+/// How a finished call ended, as `{kind,reason}`; null where the journal predates outcomes.
+#[must_use]
+pub fn outcome(value: Option<&agent::ToolOutcome>) -> Value {
+    let Some(value) = value else {
+        return Value::Null;
+    };
+    let (kind, reason) = match value {
+        agent::ToolOutcome::Completed => ("completed", None),
+        agent::ToolOutcome::Failed => ("failed", None),
+        agent::ToolOutcome::Denied(reason) => ("denied", reason.as_deref()),
+        agent::ToolOutcome::Refused(reason) => ("refused", Some(reason.as_str())),
+        agent::ToolOutcome::Cancelled => ("cancelled", None),
+    };
+    json!({"kind":kind,"reason":reason.map(|reason| prefix(reason, ARGUMENT_LIMIT).0)})
+}
+
 #[expect(
     clippy::too_many_arguments,
     reason = "a public tool row is assembled from independent row, identity, style, status and content facts"
@@ -176,7 +192,7 @@ pub fn tool_row(
     json!({"id":id,"entry_id":entry,"request_id":request,"at":null,"kind":"tool","tool":{
         "invocation_id":identity.invocation,"call_id":identity.call,"request_id":request,"name":identity.name,"title":title,
         "argument":argument,"target_path":null,"status":status,"output":output,"clipped":false,
-        "historical":entry.is_some(),"output_profile":null,
+        "historical":entry.is_some(),"output_profile":null,"outcome":null,
         "quiet":style.is_some_and(|p| p.quiet),"row_group":group,
         "semantic_content":style.and_then(|p| p.semantic_content),
         "display_kind":style.map(|p| p.display_kind),
@@ -309,6 +325,7 @@ pub fn message(
                 None,
             );
             row["tool"]["output_profile"] = output_profile::project(value.output_profile.as_ref());
+            row["tool"]["outcome"] = outcome(value.outcome.as_ref());
             vec![row]
         }
         agent::Message::System(_) => Vec::new(),

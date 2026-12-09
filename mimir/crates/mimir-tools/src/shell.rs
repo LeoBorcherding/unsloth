@@ -275,8 +275,10 @@ impl PreparedShellCommand {
                 })
                 .await
                 .map_err(|reason| {
-                    ToolResult::error(format!("Shell launch refused: {reason}"))
-                        .with_retry_policy(crate::ToolRetryPolicy::Refused)
+                    ToolResult::refused(
+                        format!("Shell launch refused: {reason}"),
+                        mimir_types::ToolOutcome::Refused { reason },
+                    )
                 })?;
         }
         Ok(prepared)

@@ -3811,6 +3811,7 @@ mod tests {
                         content: mimir_types::ToolResultContent::Text("started".into()),
                         is_error: false,
                         details: serde_json::Value::Null,
+                        outcome: None,
                     }),
                 })
             })
@@ -3919,6 +3920,7 @@ mod tests {
                     content: mimir_types::ToolResultContent::Text(content),
                     is_error: false,
                     details: serde_json::Value::Null,
+                    outcome: None,
                 }),
             })
         })
@@ -4310,6 +4312,7 @@ mod tests {
                         content: mimir_types::ToolResultContent::Text("completed".into()),
                         is_error: false,
                         details,
+                        outcome: None,
                     }),
                 })
             })
