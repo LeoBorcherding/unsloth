@@ -870,10 +870,12 @@ mod observation_parity_tests {
         projection.display_items = vec![
             mimir_memory::SessionDisplayEntry {
                 entry_id: "entry-1".into(),
+                at: "2026-12-09T00:00:00Z".into(),
                 item: mimir_memory::SessionDisplayItem::Message(message),
             },
             mimir_memory::SessionDisplayEntry {
                 entry_id: "summary-1".into(),
+                at: "2026-12-09T00:00:00Z".into(),
                 item: mimir_memory::SessionDisplayItem::BranchSummary("summary".to_string()),
             },
         ];

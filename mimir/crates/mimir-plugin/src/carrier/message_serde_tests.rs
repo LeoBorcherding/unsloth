@@ -294,6 +294,7 @@ fn host_display_entry_json_matches_sdk_serde_exactly() {
     for item in items {
         let entry = session::DisplayEntry {
             id: "entry".into(),
+            at: "2026-12-09T13:52:03.681Z".into(),
             item,
             answer: None,
         };

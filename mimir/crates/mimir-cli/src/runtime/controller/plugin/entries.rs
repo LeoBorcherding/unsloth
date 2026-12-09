@@ -428,6 +428,7 @@ pub(super) fn display_entry(
     };
     Ok(api::DisplayEntry {
         id: entry.entry_id.clone(),
+        at: entry.at.clone(),
         item,
         answer,
     })

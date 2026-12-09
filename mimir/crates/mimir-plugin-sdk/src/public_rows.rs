@@ -20,7 +20,7 @@ fn line(output: &mut String, text: &str) {
 
 #[must_use]
 pub fn row(id: &str, kind: &str, text: &str, entry: Option<&str>, request: Option<&str>) -> Value {
-    json!({"id":id,"entry_id":entry,"request_id":request,"kind":kind,"text":text,"clipped":false})
+    json!({"id":id,"entry_id":entry,"request_id":request,"at":null,"kind":kind,"text":text,"clipped":false})
 }
 
 /// The plan revision key: its status and content fingerprint.
@@ -173,7 +173,7 @@ pub fn tool_row(
             "key":prefix(&g.key,128).0,"label":prefix(&g.label,256).0,"item":prefix(&g.item,256).0
         })
     });
-    json!({"id":id,"entry_id":entry,"request_id":request,"kind":"tool","tool":{
+    json!({"id":id,"entry_id":entry,"request_id":request,"at":null,"kind":"tool","tool":{
         "invocation_id":identity.invocation,"call_id":identity.call,"request_id":request,"name":identity.name,"title":title,
         "argument":argument,"status":status,"output":output,"clipped":false,
         "historical":entry.is_some(),"output_profile":null,
@@ -350,7 +350,7 @@ pub fn entry(entry: &api::DisplayEntry) -> Vec<Value> {
         api::DisplayItem::PluginSnapshot(value) => {
             vec![row(id, "notice", &value.fallback, Some(id), None)]
         }
-        api::DisplayItem::PlanLifecycle(value) => return vec![plan_row(id, value)],
+        api::DisplayItem::PlanLifecycle(value) => vec![plan_row(id, value)],
         api::DisplayItem::GoalEvent(value) => {
             let mut row = row(id, "goal", "", Some(id), None);
             row["goal_event"] = json!(value);
@@ -368,7 +368,7 @@ pub fn entry(entry: &api::DisplayEntry) -> Vec<Value> {
             .enumerate()
             .map(|(index, value)| {
                 if let Some(attempt) = value.run.attempt {
-                    json!({"id":format!("{id}:{index}"),"entry_id":id,"request_id":null,"kind":"child",
+                    json!({"id":format!("{id}:{index}"),"entry_id":id,"request_id":null,"at":null,"kind":"child",
                         "child":{"handle":value.run.agent_id,"attempt":attempt,"status":value.run.status,
                             "completion_pending":false,"cut":null,"historical":true,
                             "presentation":run(&value.run, true)}})
@@ -380,6 +380,9 @@ pub fn entry(entry: &api::DisplayEntry) -> Vec<Value> {
     };
     if let Some(answer) = &entry.answer {
         rows.push(answer_row(id, Some(id), answer));
+    }
+    for row in &mut rows {
+        row["at"] = json!(entry.at);
     }
     rows
 }

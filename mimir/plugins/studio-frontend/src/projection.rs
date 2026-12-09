@@ -26,6 +26,7 @@ fn plan(value: &api::PlanArtifact) -> Value {
     let (markdown, clipped) = prefix(&value.markdown, MAX_PLAN_TEXT);
     json!({"id":value.id,"name":value.name,"path":value.path,"markdown":markdown,
         "status":value.status,"revision":revision(value.status,&value.fingerprint),
+        "version":value.version,
         "sections":if clipped {Vec::new()} else {value.sections.clone()},
         "stages":if clipped {Vec::new()} else {value.stages.clone()}, "clipped":clipped,
         "action_disabled_reason":if clipped {Some("plan_content_clipped")} else {value.action_disabled_reason.as_deref()}})

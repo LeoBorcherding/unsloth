@@ -160,6 +160,10 @@ interface session-control {
         sections: list<plan-section>,
         stages: list<plan-section>,
         status: plan-status,
+        /// How many documents this plan has had on the session's branch: 1
+        /// for its first, plus one for each later proposal that replaced it
+        /// while under review.
+        version: u32,
         /// SHA-256 of the exact file bytes, including frontmatter.
         fingerprint: string,
         /// Whole-plan admission blocker, absent when this plan can be decided.
@@ -340,8 +344,6 @@ interface session-control {
     /// A saved goal change worth a transcript line; round starts are not.
     record goal-event {
         kind: goal-event-kind,
-        /// RFC 3339 time the change was saved.
-        at: string,
         /// Indexes into the goal's done-when criteria that this change's
         /// review newly found met.
         newly-met: list<u32>,
@@ -357,8 +359,9 @@ interface session-control {
         plugin-snapshot(plugin-snapshot),
         goal-event(goal-event),
     }
-    /// One public transcript entry. `id` is its immutable journal entry.
-    record display-entry { id: string, item: display-item, answer: option<accepted-answer> }
+    /// One public transcript entry. `id` is its immutable journal entry and
+    /// `at` the time that entry was saved, as the journal records it (RFC 3339).
+    record display-entry { id: string, at: string, item: display-item, answer: option<accepted-answer> }
 
     /// Which entries of a cut a page selects.
     variant entry-anchor {

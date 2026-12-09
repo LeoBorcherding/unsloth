@@ -136,6 +136,7 @@ fn state_with_plan(plan: Option<&str>) -> api::ViewState {
             sections: Vec::new(),
             stages: Vec::new(),
             status: api::PlanStatus::ReviewPending,
+            version: 1,
             fingerprint: String::new(),
             action_disabled_reason: None,
         }),

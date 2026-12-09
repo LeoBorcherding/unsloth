@@ -970,6 +970,7 @@ pub(crate) fn turns_from_display_items(
         .enumerate()
         .map(|(index, item)| mimir_memory::SessionDisplayEntry {
             entry_id: index.to_string(),
+            at: String::new(),
             item: item.clone(),
         })
         .collect::<Vec<_>>();

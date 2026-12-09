@@ -47,7 +47,7 @@ pub(super) fn native_state() -> api::ViewState {
         "running_configuration":{"provider":"external","model":"model","reasoning":"high","mode":"build"},
         "active_request":"request",
         "requests":[{"id":"request","status":"running","submission_key":"submission"}],
-        "plan":{"id":"plan","name":"Public Plan","path":"/project/plan.md","markdown":"# Public Plan\nKeep exact content.","status":"completed","fingerprint":"a".repeat(64),"sections":[],"stages":[],"action_disabled_reason":"plan_finished"},
+        "plan":{"id":"plan","name":"Public Plan","path":"/project/plan.md","markdown":"# Public Plan\nKeep exact content.","status":"completed","version":2,"fingerprint":"a".repeat(64),"sections":[],"stages":[],"action_disabled_reason":"plan_finished"},
         "goal":null,"goal_controls":{"revision":"native-controls","actions":[]},"user_requests":[]
     }))
     .unwrap()
@@ -332,6 +332,7 @@ fn atomic_cut_reset_and_submission_identity_are_retained_without_private_state()
         assert!(!public.to_string().contains("PRIVATE_"));
         assert_eq!(public["children"], json!([]));
         assert_eq!(public["state"]["plan"]["name"], "Public Plan");
+        assert_eq!(public["state"]["plan"]["version"], 2);
         assert_eq!(
             public["state"]["plan"]["revision"],
             format!("completed:{}", "a".repeat(64))
@@ -591,6 +592,7 @@ fn assert_public_reasoning(kind: agent::ThinkingKind) {
         })
     };
     let saved = api::DisplayEntry {
+        at: "2026-12-09T10:24:00.000Z".into(),
         answer: None,
         id: "saved".into(),
         item: api::DisplayItem::Message(agent::Message::Assistant(agent::AssistantMessage {
@@ -617,6 +619,11 @@ fn assert_public_reasoning(kind: agent::ThinkingKind) {
     );
     assert_eq!(rows[0]["id"], "saved:1");
     assert_eq!(rows[0]["entry_id"], "saved");
+    assert!(
+        rows.iter()
+            .all(|row| row["at"] == "2026-12-09T10:24:00.000Z"),
+        "every row of a saved entry carries its saved time"
+    );
     assert_eq!(
         rows[0]["text"],
         format!(
@@ -636,6 +643,7 @@ fn saved_blocks_preserve_display_text_and_drop_thinking_and_model_context() {
         agent::ContentBlock::RedactedThinking("PRIVATE_THINKING".into()),
     ];
     let item = api::DisplayEntry {
+        at: "2026-12-09T10:24:00.000Z".into(),
         answer: None,
         id: "entry".into(),
         item: api::DisplayItem::Message(agent::Message::User(agent::UserMessage {
@@ -652,6 +660,7 @@ fn saved_blocks_preserve_display_text_and_drop_thinking_and_model_context() {
 #[test]
 fn saved_compactions_do_not_leak_model_messages_and_large_public_entries_are_complete() {
     let item = api::DisplayEntry {
+        at: "2026-12-09T10:24:00.000Z".into(),
         answer: None,
         id: "entry".into(),
         item: api::DisplayItem::BranchSummary("\0".repeat(MAX_TEXT)),
@@ -661,6 +670,7 @@ fn saved_compactions_do_not_leak_model_messages_and_large_public_entries_are_com
     assert_eq!(rows[0]["clipped"], false);
     assert_eq!(rows[0]["entry_id"], "entry");
     let compacted = api::DisplayEntry {
+        at: "2026-12-09T10:24:00.000Z".into(),
         answer: None,
         id: "compaction".into(),
         item: api::DisplayItem::Compaction(api::Compaction {
@@ -750,6 +760,7 @@ fn saved_assistant_blocks_keep_chronology_and_tool_generation_with_only_the_comm
         },
     };
     let item = api::DisplayEntry {
+        at: "2026-12-09T10:24:00.000Z".into(),
         answer: None,
         id: "entry".into(),
         item: api::DisplayItem::Message(agent::Message::Assistant(agent::AssistantMessage {
@@ -812,6 +823,11 @@ fn live_tool_rows_carry_only_the_bounded_command_argument() {
         let public = projection.event(&live(event, position as u64 + 1)).unwrap();
         let argument = public["rows"][0]["tool"]["argument"].as_str().unwrap();
         assert!(argument.starts_with("echo é"));
+        assert_eq!(
+            public["rows"][0]["at"],
+            Value::Null,
+            "a live row is not saved yet"
+        );
         assert!(argument.len() <= 4096);
         assert!(!public.to_string().contains("PRIVATE_"));
     }
@@ -876,6 +892,7 @@ fn plan_history_keeps_saved_content_identity_and_lifecycle_without_text_duplicat
     );
     assert!(markdown.len() > 64 * 1024);
     let saved = api::DisplayEntry {
+        at: "2026-12-09T10:24:00.000Z".into(),
         answer: None,
         id: "native-entry".into(),
         item: api::DisplayItem::PlanLifecycle(api::PlanLifecycle {
@@ -903,6 +920,7 @@ fn plan_history_keeps_saved_content_identity_and_lifecycle_without_text_duplicat
 #[test]
 fn absent_historical_body_is_explicit_and_terminal_plan_does_not_disable_mode() {
     let saved = api::DisplayEntry {
+        at: "2026-12-09T10:24:00.000Z".into(),
         answer: None,
         id: "older-entry".into(),
         item: api::DisplayItem::PlanLifecycle(api::PlanLifecycle {
@@ -943,6 +961,7 @@ fn oversized_current_plan_discloses_clipping_and_disables_admission() {
 #[test]
 fn saved_tool_fallback_is_complete() {
     let item = api::DisplayEntry {
+        at: "2026-12-09T10:24:00.000Z".into(),
         answer: None,
         id: "result".into(),
         item: api::DisplayItem::Message(agent::Message::ToolResult(agent::ToolResultMessage {
@@ -995,11 +1014,12 @@ fn terminals_project_status_and_a_bounded_command() {
 #[test]
 fn goal_events_become_goal_rows_with_the_native_goal() {
     let saved = api::DisplayEntry {
+        at: "2026-10-13T05:04:00.000Z".into(),
         answer: None,
         id: "goal-entry".into(),
         item: api::DisplayItem::GoalEvent(
             serde_json::from_value(json!({
-                "kind":"criteria_met","at":"2026-10-13T05:04:00Z","newly_met":[0],
+                "kind":"criteria_met","newly_met":[0],
                 "goal":{"id":"goal-1","revision":4,"objective":"Export CSV",
                     "done_when":[{"text":"CSV exported","evidence":"3 rows"}],"max_rounds":null,
                     "phase":"active","cause":"review_gap","reason":null,
@@ -1014,7 +1034,7 @@ fn goal_events_become_goal_rows_with_the_native_goal() {
     assert_eq!(rows[0]["entry_id"], "goal-entry");
     assert_eq!(rows[0]["kind"], "goal");
     assert_eq!(rows[0]["goal_event"]["kind"], "criteria_met");
-    assert_eq!(rows[0]["goal_event"]["at"], "2026-10-13T05:04:00Z");
+    assert_eq!(rows[0]["at"], "2026-10-13T05:04:00.000Z");
     assert_eq!(rows[0]["goal_event"]["newly_met"], json!([0]));
     assert_eq!(rows[0]["goal_event"]["goal"]["objective"], "Export CSV");
     assert_eq!(

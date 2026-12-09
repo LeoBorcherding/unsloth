@@ -149,6 +149,7 @@ fn saved_terminal_completion_is_compact_and_historical_without_invented_cut() {
     run.status = presentation::SubagentRunStatus::Completed;
     let usage: agent::Usage = serde_json::from_value(json!({"input_tokens":0,"output_tokens":0,"reasoning_tokens":0,"cache_read_tokens":0,"cache_write_tokens":0,"total_tokens":0,"provider_usage":mimir_plugin_sdk::json::encode(Value::Null)})).unwrap();
     let rows = entry(&api::DisplayEntry {
+        at: "2026-12-09T10:24:00.000Z".into(),
         id: "root-completion".into(),
         answer: None,
         item: api::DisplayItem::SubagentCompletions(vec![api::SubagentCompletion {
@@ -213,6 +214,7 @@ fn oversized_completion_batch_keeps_historical_inspector_targets() {
         })
         .collect();
     let rows = entry(&api::DisplayEntry {
+        at: "2026-12-09T10:24:00.000Z".into(),
         id: "batch".into(),
         answer: None,
         item: api::DisplayItem::SubagentCompletions(completions),

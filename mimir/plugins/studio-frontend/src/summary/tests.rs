@@ -93,7 +93,7 @@ fn waiting_names_each_reason_the_person_must_act_on() {
     .unwrap();
     idle.plan = Some(
         serde_json::from_value(json!({"id":"plan","name":"Plan","path":"/project/plan.md",
-        "markdown":"# Plan","status":"review_pending","fingerprint":"a".repeat(64),"sections":[],
+        "markdown":"# Plan","status":"review_pending","version":1,"fingerprint":"a".repeat(64),"sections":[],
         "stages":[],"action_disabled_reason":null}))
         .unwrap(),
     );
