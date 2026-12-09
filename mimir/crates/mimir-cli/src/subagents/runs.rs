@@ -508,6 +508,28 @@ struct StoredSnapshot {
     activity_published_at: Option<Instant>,
 }
 
+impl StoredSnapshot {
+    /// Whether a change from `previous` is announced now. Streamed text and
+    /// tool progress are announced at most once per interval.
+    fn announce_activity(&mut self, previous: &str, event: &SessionEvent) -> bool {
+        let streamed = matches!(
+            event,
+            SessionEvent::Stream(mimir_agent::StreamEvent::TextDelta { .. })
+                | SessionEvent::Tool(mimir_agent::ToolEvent::Progress { .. })
+        );
+        let now = Instant::now();
+        let due = !streamed
+            || self
+                .activity_published_at
+                .is_none_or(|at| now.duration_since(at) >= STREAMED_ACTIVITY_INTERVAL);
+        let announce = self.activity != previous && due;
+        if announce {
+            self.activity_published_at = Some(now);
+        }
+        announce
+    }
+}
+
 enum RunCommand {
     Steer {
         message: String,
@@ -2847,21 +2869,7 @@ impl SubagentRuns {
                 }
                 _ => {}
             }
-            let streamed = matches!(
-                event,
-                SessionEvent::Stream(mimir_agent::StreamEvent::TextDelta { .. })
-                    | SessionEvent::Tool(mimir_agent::ToolEvent::Progress { .. })
-            );
-            let now = Instant::now();
-            publish = record.snapshot.activity != previous
-                && (!streamed
-                    || record
-                        .snapshot
-                        .activity_published_at
-                        .is_none_or(|at| now.duration_since(at) >= STREAMED_ACTIVITY_INTERVAL));
-            if publish {
-                record.snapshot.activity_published_at = Some(now);
-            }
+            publish = record.snapshot.announce_activity(&previous, event);
         });
         if publish {
             self.notify_change(run_id);
