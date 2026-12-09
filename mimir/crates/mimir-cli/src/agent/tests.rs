@@ -481,6 +481,7 @@ fn build_summary_parent_and_child(
     let child = builder
         .build_subagent(crate::subagents::runs::SubagentBuildRequest {
             run_id: "child-run".to_string(),
+            attempt: std::sync::Arc::new(|| 1),
             launch: crate::subagents::runs::SubagentLaunch {
                 agent: "general".to_string(),
                 role: None,

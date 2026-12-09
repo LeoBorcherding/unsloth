@@ -182,10 +182,11 @@ pub(crate) struct SubagentLaunch {
 }
 
 /// Stable run identity paired with the resolved child launch inputs.
-#[derive(Debug, Clone)]
 pub(crate) struct SubagentBuildRequest {
     pub run_id: String,
     pub launch: SubagentLaunch,
+    /// The run's current attempt; a built agent is kept across continuations.
+    pub attempt: Arc<dyn Fn() -> u32 + Send + Sync>,
 }
 
 /// Why an attempt-bound control did nothing.
@@ -2297,9 +2298,25 @@ impl SubagentRuns {
         let agent = if let Some(agent) = retained_agent {
             agent
         } else {
+            let attempt = {
+                let inner = Arc::downgrade(&self.inner);
+                let run_id = run_id.clone();
+                move || {
+                    inner.upgrade().map_or(0, |inner| {
+                        inner
+                            .state
+                            .lock()
+                            .expect("subagent state lock poisoned")
+                            .assignments
+                            .current_attempt(&run_id)
+                            .map_or(0, |attempt| attempt.attempt)
+                    })
+                }
+            };
             let built = builder(SubagentBuildRequest {
                 run_id: run_id.clone(),
                 launch: launch.clone(),
+                attempt: Arc::new(attempt),
             });
             tokio::pin!(built);
             let built = loop {

@@ -117,13 +117,10 @@ impl ToolRuntimeState {
         mut self,
         requests: ask_user::UserRequests,
         handle: String,
-        attempt: impl Fn() -> u32 + Send + Sync + 'static,
+        attempt: Arc<dyn Fn() -> u32 + Send + Sync>,
     ) -> Self {
         self.user_requests = requests;
-        self.request_origin = RequestOrigin::Child {
-            handle,
-            attempt: Arc::new(attempt),
-        };
+        self.request_origin = RequestOrigin::Child { handle, attempt };
         self
     }
 
@@ -488,7 +485,7 @@ mod tests {
             "child".into(),
             {
                 let attempt = Arc::clone(&attempt);
-                move || attempt.load(Ordering::SeqCst)
+                Arc::new(move || attempt.load(Ordering::SeqCst))
             },
         );
         let first = child.begin_ask_user(Vec::new());

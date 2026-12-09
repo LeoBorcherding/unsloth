@@ -366,12 +366,6 @@ impl ToolExecutionRuntime {
         })
     }
 
-    /// Returns the file access this runtime's tools take.
-    #[must_use]
-    pub fn file_access(&self) -> mimir_tools::file_access::FileAccess {
-        self.tool_runtime.file_access().clone()
-    }
-
     /// The latest coarse mode recorded by this runtime.
     #[must_use]
     pub fn recorded_mode(&self) -> Option<SessionMode> {
