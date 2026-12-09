@@ -42,6 +42,7 @@ members = [
     "crates/mimir-plugin/testdata/session-control-guest",
     "crates/mimir-plugin/testdata/session-mcp-guest",
     "crates/mimir-plugin/testdata/session-observer-guest",
+    "crates/mimir-plugin/testdata/shell-launch-guest",
     "crates/mimir-plugin/testdata/tool-catalog-guest",
     "crates/mimir-plugin/testdata/tui-input-guest",
 ]

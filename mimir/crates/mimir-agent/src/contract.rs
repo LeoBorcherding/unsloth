@@ -368,7 +368,7 @@ fn tool_use_block(tools: &[ToolContract]) -> String {
     {
         text.push_str(&shell_file_tools_bullet(tools));
         text.push_str(
-            "\n- shell is brave-by-default and requires no core command allowlist or confirmation round. Follow the active mode's behavioral scope; project trust gates project resources, not shell execution.\n\
+            "\n- Run shell commands without asking the user for permission first; the host applies any approval or sandbox policy and reports a refusal in the result. Follow the active mode's behavioral scope; project trust gates project resources, not shell execution.\n\
              - Treat shell terminal status as authoritative for exit, timeout, cwd/environment changes, and background processes. Do not assume success or process completion when status says otherwise.",
         );
     }

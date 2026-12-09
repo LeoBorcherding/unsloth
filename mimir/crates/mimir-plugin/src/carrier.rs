@@ -403,6 +403,9 @@ optional_exports! {
     turn_stopping(TurnStopping): agent::turn_stopping_handler = "mimir:agent/turn-stopping-handler@6.0.0" {
         "intercept-turn-stopping": (AgentCallback, CallContext, agent_types::TurnStopping) => (Result<agent_types::TurnStoppingOutcome, String>,),
     },
+    shell_launch(ShellLaunch): agent::shell_launch_handler = "mimir:agent/shell-launch-handler@6.0.0" {
+        "intercept-shell-launch": (AgentCallback, CallContext, agent_types::ShellLaunch) => (Result<Option<agent_types::ShellLauncher>, String>,),
+    },
 }
 const LIFECYCLE_EXPORT: &str = "mimir:plugin-core/lifecycle@3.0.0";
 const SESSION_OBSERVER_EXPORT: &str = "mimir:observations/session-observer@9.0.0";
