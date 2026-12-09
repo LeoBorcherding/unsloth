@@ -195,6 +195,16 @@ def main():
         receipt = call("command_receipt", {"operation_id":"display-operation"})
         assert receipt["result"] == shown
         checked("fresh-view-and-lost-command-response-read-only-recovery")
+        for index in range(150):
+            bulk = command("echo", str(index), f"bulk-{index}")
+            assert bulk["outcome"] == "display" and bulk["text"] == f"guest:{index}", bulk
+        retried = command("operation", operation="retried-operation")
+        command("operation", operation="retried-operation", error="conflict")
+        assert call("command_receipt", {"operation_id":"retried-operation"}) == {"conversation_id":conversation,
+            "operation_id":"retried-operation", "status":"completed", "result":retried}
+        call("command_receipt", {"operation_id":"bulk-0"}, error="not_found")
+        assert call("command_receipt", {"operation_id":"bulk-149"})["result"]["text"] == "guest:149"
+        checked("150-sequential-commands-free-old-receipts-and-a-retry-runs-once")
         independent = owner.call("create", {"cwd":str(project)})["info"]["id"]
         independent_view = owner.call("view", {"conversation_id":independent})["subscription"]
         (project / "held-command.release").unlink()

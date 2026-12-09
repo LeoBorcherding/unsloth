@@ -176,7 +176,7 @@ fn children_cannot_replace_root_usage() {
 }
 
 #[test]
-fn receipts_reconcile_lost_replies_without_replaying_or_eviction() {
+fn receipts_reconcile_lost_replies_without_replaying() {
     let mut receipts = Receipts::default();
     assert_eq!(
         receipts.read("c", "lost-process").unwrap_err().code,
@@ -194,26 +194,48 @@ fn receipts_reconcile_lost_replies_without_replaying_or_eviction() {
     assert_eq!(receipt["status"], "completed");
     assert_eq!(receipt["result"], result);
     assert_eq!(receipts.reserve("operation").unwrap_err().code, "conflict");
-    for i in 1..MAX_COMMANDS {
-        receipts.reserve(&format!("other-{i}")).unwrap();
-    }
-    assert_eq!(receipts.reserve("overflow").unwrap_err().code, "limit");
-    assert_eq!(
-        receipts.read("c", "operation").unwrap(),
-        receipt,
-        "original identity is never evicted"
-    );
+    receipts.reserve("failed").unwrap();
     receipts.settle(
-        "other-1",
-        &Err(Error {
-            code: "busy",
-            message: "Native conversation is busy.".into(),
-            overlap: None,
-        }),
+        "failed",
+        &Err(Error::new("busy", "Native conversation is busy.")),
     );
     assert_eq!(
-        receipts.read("c", "other-1").unwrap()["error"]["code"],
+        receipts.read("c", "failed").unwrap()["error"]["code"],
         "busy"
+    );
+}
+
+#[test]
+fn settled_receipts_are_freed_oldest_first_and_pending_ones_are_kept() {
+    let mut receipts = Receipts::default();
+    receipts.reserve("held").unwrap();
+    let commands = 3 * SETTLED_RECEIPTS;
+    for i in 0..commands {
+        let operation = format!("command-{i}");
+        receipts.reserve(&operation).unwrap();
+        receipts.settle(&operation, &Ok(json!({"operation_id":operation})));
+    }
+    assert_eq!(receipts.read("c", "held").unwrap()["status"], "pending");
+    assert_eq!(receipts.reserve("held").unwrap_err().code, "conflict");
+    let first_kept = commands - SETTLED_RECEIPTS;
+    for i in first_kept..commands {
+        let operation = format!("command-{i}");
+        assert_eq!(
+            receipts.read("c", &operation).unwrap()["result"]["operation_id"],
+            operation
+        );
+        assert_eq!(receipts.reserve(&operation).unwrap_err().code, "conflict");
+    }
+    let freed = format!("command-{}", first_kept - 1);
+    assert_eq!(receipts.read("c", &freed).unwrap_err().code, "not_found");
+    receipts.settle("held", &Ok(json!({"operation_id":"held"})));
+    assert_eq!(receipts.read("c", "held").unwrap()["status"], "completed");
+    assert_eq!(
+        receipts
+            .read("c", &format!("command-{first_kept}"))
+            .unwrap_err()
+            .code,
+        "not_found"
     );
 }
 
