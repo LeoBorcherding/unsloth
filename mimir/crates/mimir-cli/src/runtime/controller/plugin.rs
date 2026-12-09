@@ -718,6 +718,36 @@ impl PluginSession for SessionAccess {
         children::stop(&*self.controller()?, handle, attempt, source)
     }
 
+    fn terminals(&self) -> Result<Vec<api::TerminalInfo>, SessionError> {
+        let terminals = self.controller()?.retained_terminal_snapshots();
+        Ok(terminals.into_iter().map(terminal_info).collect())
+    }
+
+    fn terminal_tail(
+        &self,
+        launch_id: &str,
+        max_bytes: u32,
+    ) -> Result<Option<String>, SessionError> {
+        let launch_id = launch(launch_id)?;
+        self.controller()?
+            .tool_runtime
+            .state()
+            .retained_terminal_tail(launch_id, max_bytes as usize)
+            .map_err(|_| SessionError::Failed("terminal output could not be read".into()))
+    }
+
+    async fn stop_terminal(&self, launch_id: &str) -> Result<bool, SessionError> {
+        let launch_id = launch(launch_id)?;
+        let runtime = self.controller()?.tool_runtime.state();
+        runtime
+            .stop_retained_terminal(launch_id, "stopped_by_user")
+            .await
+            .map_err(|_| {
+                SessionError::Failed("the terminal's processes could not be stopped".into())
+            })?
+            .ok_or_else(|| SessionError::NotFound("no retained terminal has that launch id".into()))
+    }
+
     async fn submitted_request(
         &self,
         submission_key: String,
@@ -1144,6 +1174,30 @@ fn todo_list(snapshot: mimir_tools::status_update::StatusSnapshot) -> api::TodoL
             })
             .collect(),
         next_step: snapshot.next_step,
+    }
+}
+
+fn launch(id: &str) -> Result<uuid::Uuid, SessionError> {
+    uuid::Uuid::parse_str(id).map_err(|_| SessionError::Invalid("launch id is not a UUID".into()))
+}
+
+fn terminal_info(terminal: mimir_tools::RetainedTerminalSnapshot) -> api::TerminalInfo {
+    use mimir_tools::RetainedTerminalStatus as Status;
+    api::TerminalInfo {
+        launch_id: terminal.launch_id.to_string(),
+        session_id: terminal.session_id,
+        command: terminal.command,
+        cwd: terminal.cwd,
+        status: match terminal.status {
+            Status::Running => api::TerminalStatus::Running,
+            Status::Completed => api::TerminalStatus::Completed,
+            Status::Failed => api::TerminalStatus::Failed,
+            Status::Terminated => api::TerminalStatus::Terminated,
+        },
+        exit_code: terminal.exit_code,
+        duration_ms: terminal.duration_ms,
+        termination_reason: terminal.termination_reason,
+        unread_output: terminal.has_unread_output,
     }
 }
 

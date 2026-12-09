@@ -1003,3 +1003,27 @@ fn saved_tool_fallback_is_complete() {
     assert_eq!(rows[0]["tool"]["output"], "fallback".repeat(MAX_TEXT));
     assert!(!serde_json::to_string(&rows).unwrap().contains("PRIVATE_"));
 }
+#[test]
+fn terminals_project_status_and_a_bounded_command() {
+    let mut native = api::TerminalInfo {
+        launch_id: "launch".into(),
+        session_id: 3,
+        command: "npm run dev".into(),
+        cwd: "/project".into(),
+        status: api::TerminalStatus::Terminated,
+        exit_code: None,
+        duration_ms: 1200,
+        termination_reason: Some("stopped_by_user".into()),
+        unread_output: true,
+    };
+    assert_eq!(
+        terminal(&native),
+        json!({"launch_id":"launch","session_id":3,"command":"npm run dev","cwd":"/project",
+            "status":"terminated","exit_code":null,"duration_ms":1200,
+            "termination_reason":"stopped_by_user","unread_output":true,"clipped":false})
+    );
+    native.command = "x".repeat(5000);
+    let projected = terminal(&native);
+    assert_eq!(projected["command"].as_str().unwrap().len(), 4096);
+    assert_eq!(projected["clipped"], true);
+}

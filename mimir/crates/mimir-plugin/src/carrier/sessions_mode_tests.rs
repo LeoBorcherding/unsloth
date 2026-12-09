@@ -369,6 +369,15 @@ impl PluginSession for InspectionSession {
     ) -> Result<wit::ChildControl, SessionError> {
         unreachable!("not exercised")
     }
+    fn terminals(&self) -> Result<Vec<wit::TerminalInfo>, SessionError> {
+        unreachable!("not exercised")
+    }
+    fn terminal_tail(&self, _: &str, _: u32) -> Result<Option<String>, SessionError> {
+        unreachable!("not exercised")
+    }
+    async fn stop_terminal(&self, _: &str) -> Result<bool, SessionError> {
+        unreachable!("not exercised")
+    }
 }
 
 #[tokio::test]

@@ -740,6 +740,9 @@ impl Runtime {
             | Command::Cancel {
                 conversation_id, ..
             }
+            | Command::StopTerminal {
+                conversation_id, ..
+            }
             | Command::ChildDetail {
                 conversation_id, ..
             }
@@ -836,6 +839,10 @@ impl Runtime {
                     Command::Cancel { request_id, .. } => {
                         let cancelled = session.cancel_request(context, request_id.clone()).await.map_err(native_error)?;
                         json!({"conversation_id":conversation,"request_id":request_id,"cancel_requested":cancelled})
+                    }
+                    Command::StopTerminal { launch_id, .. } => {
+                        let stopped = session.stop_terminal(context, launch_id.clone()).await.map_err(native_error)?;
+                        json!({"conversation_id":conversation,"launch_id":launch_id,"stopped":stopped})
                     }
                     Command::ChildDetail { handle, attempt, .. } => {
                         let outcome = session.child_outcome(&handle, attempt).map_err(native_error)?;
@@ -1025,10 +1032,15 @@ impl Runtime {
             | Command::ChildDetail { .. }
             | Command::Files { .. }
             | Command::Withdraw { .. }
-            | Command::Cancel { .. }) => {
+            | Command::Cancel { .. }
+            | Command::StopTerminal { .. }) => {
                 // Reserve control admission even when history/discovery fills its budget.
-                let limit = if matches!(command, Command::Cancel { .. } | Command::Withdraw { .. })
-                {
+                let limit = if matches!(
+                    command,
+                    Command::Cancel { .. }
+                        | Command::Withdraw { .. }
+                        | Command::StopTerminal { .. }
+                ) {
                     MAX_PENDING_COMMANDS + 16
                 } else {
                     MAX_PENDING_COMMANDS
@@ -1738,6 +1750,22 @@ impl Runtime {
                 json!({"conversation_id":conversation_id,"handle":handle,"attempt":attempt,
                     "control":control,"current_attempt":current_attempt})
             }
+            Command::Terminals(id) => {
+                let terminals = self.session(&id)?.terminals().map_err(native_error)?;
+                let terminals: Vec<_> = terminals.iter().map(projection::terminal).collect();
+                json!({"conversation_id":id,"terminals":terminals})
+            }
+            Command::TerminalTail {
+                conversation_id,
+                launch_id,
+                max_bytes,
+            } => {
+                let output = self
+                    .session(&conversation_id)?
+                    .terminal_tail(&launch_id, max_bytes)
+                    .map_err(native_error)?;
+                json!({"conversation_id":conversation_id,"launch_id":launch_id,"output":output})
+            }
             Command::CloseView(subscription) => {
                 self.views
                     .remove(&subscription)
@@ -1758,6 +1786,7 @@ impl Runtime {
             | Command::ReadPublicEntry { .. }
             | Command::ClosePublicEntry { .. }
             | Command::Cancel { .. }
+            | Command::StopTerminal { .. }
             | Command::Withdraw { .. }
             | Command::ChildDetail { .. }
             | Command::Files { .. }

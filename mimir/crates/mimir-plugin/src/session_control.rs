@@ -26,7 +26,7 @@ pub use crate::carrier::bindings::mimir::sessions::session_control::{
     ViewItem, ViewObservation, ViewStart, ViewState,
 };
 pub use crate::carrier::bindings::mimir::sessions::session_control::{
-    ControlSource, TodoItem, TodoList, TodoStatus,
+    ControlSource, TerminalInfo, TerminalStatus, TodoItem, TodoList, TodoStatus,
 };
 pub use crate::carrier::bindings::mimir::sessions::session_control::{FilePage, ProjectFile};
 pub use crate::input_types::{
@@ -283,6 +283,16 @@ pub trait PluginSession: Send + Sync {
         attempt: u32,
         source: ControlSource,
     ) -> Result<ChildControl, SessionError>;
+    /// Retained background terminals of this session's own model.
+    fn terminals(&self) -> Result<Vec<TerminalInfo>, SessionError>;
+    /// Recent output of one launch without consuming the model's unread output.
+    fn terminal_tail(
+        &self,
+        launch_id: &str,
+        max_bytes: u32,
+    ) -> Result<Option<String>, SessionError>;
+    /// Stop one running launch; false when it had already ended.
+    async fn stop_terminal(&self, launch_id: &str) -> Result<bool, SessionError>;
 }
 
 /// Shared session creation and restoration. Implementations reuse one live

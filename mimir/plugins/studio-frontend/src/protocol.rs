@@ -250,6 +250,16 @@ pub enum Command {
         attempt: u32,
         message: Option<String>,
     },
+    Terminals(String),
+    TerminalTail {
+        conversation_id: String,
+        launch_id: String,
+        max_bytes: u32,
+    },
+    StopTerminal {
+        conversation_id: String,
+        launch_id: String,
+    },
 }
 
 // A command may contain raw configuration secrets. Never derive field Debug.
@@ -478,6 +488,13 @@ struct ChildDetail {
     conversation_id: String,
     handle: String,
     attempt: u32,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Terminal {
+    conversation_id: String,
+    launch_id: String,
+    max_bytes: Option<u32>,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -1009,6 +1026,31 @@ fn stop_child(params: Value) -> Result<Command, Error> {
     })
 }
 
+fn terminal(params: Value, tail: bool) -> Result<Command, Error> {
+    let params: Terminal = decode(params)?;
+    bounded(&params.conversation_id, MAX_ID)?;
+    bounded(&params.launch_id, MAX_ID)?;
+    Ok(if tail {
+        let max_bytes = params.max_bytes.unwrap_or(4096);
+        if !(1..=4096).contains(&max_bytes) {
+            return Err(Error::invalid());
+        }
+        Command::TerminalTail {
+            conversation_id: params.conversation_id,
+            launch_id: params.launch_id,
+            max_bytes,
+        }
+    } else {
+        if params.max_bytes.is_some() {
+            return Err(Error::invalid());
+        }
+        Command::StopTerminal {
+            conversation_id: params.conversation_id,
+            launch_id: params.launch_id,
+        }
+    })
+}
+
 fn close_view(params: Value) -> Result<Command, Error> {
     let params: Subscription = decode(params)?;
     bounded(&params.subscription, MAX_ID)?;
@@ -1123,6 +1165,9 @@ const METHODS: &[(&str, Parse)] = &[
     ("child_detail", child_detail),
     ("message_child", message_child),
     ("stop_child", stop_child),
+    ("terminals", |p| conversation(p).map(Command::Terminals)),
+    ("terminal_tail", |p| terminal(p, true)),
+    ("stop_terminal", |p| terminal(p, false)),
     ("close_view", close_view),
 ];
 
@@ -1829,6 +1874,7 @@ mod tests {
             | Command::Overlap(value)
             | Command::Skills(value)
             | Command::Subagents(value)
+            | Command::Terminals(value)
             | Command::View(value)
             | Command::Close(value)
             | Command::CloseView(value) => assert_eq!(value, expected),
@@ -1965,7 +2011,9 @@ mod tests {
             | Command::Invoke { .. }
             | Command::Receipt { .. }
             | Command::ChildDetail { .. }
-            | Command::ControlChild { .. } => panic!("unexpected method"),
+            | Command::ControlChild { .. }
+            | Command::TerminalTail { .. }
+            | Command::StopTerminal { .. } => panic!("unexpected method"),
         }
     }
 
@@ -2179,6 +2227,57 @@ mod tests {
             let request: Request =
                 serde_json::from_value(json!({"id":1,"method":method,"params":params})).unwrap();
             assert_eq!(request.command().unwrap_err().1.code, "invalid");
+        }
+    }
+
+    #[test]
+    fn terminal_methods_take_one_launch_and_a_bounded_tail() {
+        let command = |method: &str, params: Value| {
+            serde_json::from_value::<Request>(json!({"id":1,"method":method,"params":params}))
+                .unwrap()
+                .command()
+                .map(|(_, command)| command)
+                .map_err(|(_, error)| error.code)
+        };
+        let Ok(Command::TerminalTail { max_bytes, .. }) = command(
+            "terminal_tail",
+            json!({"conversation_id":"c","launch_id":"l"}),
+        ) else {
+            panic!("tail")
+        };
+        assert_eq!(max_bytes, 4096);
+        let Ok(Command::StopTerminal {
+            conversation_id,
+            launch_id,
+        }) = command(
+            "stop_terminal",
+            json!({"conversation_id":"c","launch_id":"l"}),
+        )
+        else {
+            panic!("stop")
+        };
+        assert_eq!((conversation_id.as_str(), launch_id.as_str()), ("c", "l"));
+        for (method, params) in [
+            (
+                "terminal_tail",
+                json!({"conversation_id":"c","launch_id":"l","max_bytes":0}),
+            ),
+            (
+                "terminal_tail",
+                json!({"conversation_id":"c","launch_id":"l","max_bytes":4097}),
+            ),
+            ("terminal_tail", json!({"conversation_id":"c"})),
+            (
+                "stop_terminal",
+                json!({"conversation_id":"c","launch_id":"l","max_bytes":1}),
+            ),
+            (
+                "stop_terminal",
+                json!({"conversation_id":"c","launch_id":"l".repeat(129)}),
+            ),
+            ("terminals", json!({})),
+        ] {
+            assert_eq!(command(method, params).err().as_deref(), Some("invalid"));
         }
     }
 }

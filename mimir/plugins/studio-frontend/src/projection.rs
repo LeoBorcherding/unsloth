@@ -171,6 +171,15 @@ pub fn child(value: &api::ViewChild) -> Value {
     }
 }
 
+pub fn terminal(terminal: &api::TerminalInfo) -> Value {
+    let (command, clipped) = prefix(&terminal.command, 4096);
+    json!({"launch_id":terminal.launch_id,"session_id":terminal.session_id,
+        "command":command,"cwd":terminal.cwd,"status":terminal.status,
+        "exit_code":terminal.exit_code,"duration_ms":terminal.duration_ms,
+        "termination_reason":terminal.termination_reason,
+        "unread_output":terminal.unread_output,"clipped":clipped})
+}
+
 pub fn child_detail(
     children: &[api::ChildInfo],
     outcome: Option<&api::ChildOutcome>,
