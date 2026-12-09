@@ -1,4 +1,7 @@
-use mimir_memory::{JsonlSessionStore, SessionAppendItem, SessionAppendParent, SessionLeafTarget};
+use mimir_memory::{
+    JsonlSessionStore, SessionAppendItem, SessionAppendParent, SessionControlSnapshot,
+    SessionLeafTarget,
+};
 use mimir_types::{Message, metrics};
 
 #[tokio::test]
@@ -26,6 +29,12 @@ async fn repeated_control_reads_and_linear_appends_do_not_rescan_history() {
         repeat_work, 0,
         "an unchanged state read must reuse the reduced state"
     );
+    // Only the newest entry time moves; compare everything else unchanged.
+    let without_time = |state: SessionControlSnapshot| SessionControlSnapshot {
+        updated_at: initial.updated_at,
+        ..state
+    };
+    tokio::time::sleep(std::time::Duration::from_millis(5)).await;
     let before = metrics::snapshot();
     store
         .append_entries(
@@ -35,7 +44,12 @@ async fn repeated_control_reads_and_linear_appends_do_not_rescan_history() {
         )
         .await
         .unwrap();
-    assert_eq!(store.control_state("saved").await.unwrap(), initial);
+    let appended = store.control_state("saved").await.unwrap();
+    assert!(
+        appended.updated_at > initial.updated_at,
+        "an append moves updated_at"
+    );
+    assert_eq!(without_time(appended), initial);
     let append_work = metrics::snapshot().jsonl_control_entries - before.jsonl_control_entries;
     eprintln!("control appended_entries=1 reduced_entries={append_work}");
     assert_eq!(append_work, 1);
@@ -47,9 +61,11 @@ async fn repeated_control_reads_and_linear_appends_do_not_rescan_history() {
         )
         .await
         .unwrap();
-    assert_eq!(store.control_state("saved").await.unwrap(), initial);
+    let moved = store.control_state("saved").await.unwrap();
+    assert!(moved.updated_at.is_some() && moved.updated_at <= initial.updated_at);
+    assert_eq!(without_time(moved.clone()), initial);
     let before = metrics::snapshot();
-    assert_eq!(store.control_state("saved").await.unwrap(), initial);
+    assert_eq!(store.control_state("saved").await.unwrap(), moved);
     assert_eq!(
         metrics::snapshot().jsonl_control_entries - before.jsonl_control_entries,
         0

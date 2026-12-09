@@ -124,6 +124,15 @@ def main():
         conversation = frontend.call("create", {"cwd": str(project)})["info"]["id"]
         opened = frontend.call("view", {"conversation_id": conversation})
         assert opened["event"]["children"] == []
+        assert frontend.call("summaries") == {"subscription": "summaries"}
+
+        def summary(predicate):
+            return frontend.event(lambda f: f.get("subscription") == "summaries" and f["event"]["type"] == "summary"
+                and f["event"]["summary"]["conversation_id"] == conversation
+                and predicate(f["event"]["summary"]))["event"]["summary"]
+
+        idle = summary(lambda s: True)
+        assert idle["cwd"] == str(project) and idle["waiting"] == [] and idle["children"] == [], idle
         admitted = frontend.call("prompt", {"conversation_id": conversation, "submission_key": "launch-key", "text": "Delegate a bounded inspection."})
         _, stream = request(provider)
         tool(provider, stream, "launch-child", "agent", {"operation": {"kind": "launch", "agent": "general-purpose"},
@@ -131,6 +140,11 @@ def main():
         child = child_event(frontend)
         handle = child["handle"]
         report["handle"] = handle
+        working = summary(lambda s: any(c["handle"] == handle for c in s["children"]))
+        assert working["running"] is True and isinstance(working["updated_at"], str), working
+        assert working["children"][0]["label"] == "Native child inspection", working
+        assert working["children"][0]["profile"] == "general-purpose", working
+        report["summary_while_working"] = working
         # Parent and child provider requests may race; identify actual native scoped input.
         streams = {}
         for _ in range(2):
@@ -144,6 +158,8 @@ def main():
         provider.complete(child_stream, retained)
         first = child_event(frontend, handle, terminal=True)
         assert first["status"] == "completed", first
+        assert summary(lambda s: s["children"] == [])["running"] is True, "finished children leave the summary"
+        report["checks"].append("summaries follow the running conversation and list only working children")
         assert first["completion_pending"] is True
         assert first["cut"]["journal"] == {"child": handle}
         params = {"conversation_id": conversation, "handle": handle, "attempt": 1}
@@ -252,6 +268,8 @@ def main():
         assert {(handle, 1), (handle, 2)} <= identities, root_rows
         assert all(r["child"]["historical"] and r["child"]["cut"] is None for r in root_rows if r["kind"] == "child")
         frontend.call("close", {"conversation_id": conversation})
+        closed = frontend.event(lambda f: f.get("subscription") == "summaries" and f["event"]["type"] == "summary_closed")
+        assert closed["event"]["conversation_id"] == conversation, closed
         frontend.finish()
         fresh = launch("reopened-owner")
         fresh.call("open", {"conversation_id": conversation})

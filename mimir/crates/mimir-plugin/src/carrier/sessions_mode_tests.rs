@@ -142,6 +142,7 @@ impl InspectionSession {
                 cwd: ".".into(),
                 title: None,
                 live: true,
+                updated_at: None,
             },
             configuration: self.queued.clone(),
             selection_unavailable: None,

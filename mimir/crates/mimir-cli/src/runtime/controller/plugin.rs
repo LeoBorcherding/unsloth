@@ -945,6 +945,7 @@ pub(super) fn view_state(
             cwd: controller.cwd.display().to_string(),
             title: None,
             live: !lifecycle.retiring,
+            updated_at: projection.updated_at.map(|time| time.to_rfc3339()),
         },
         configuration: configuration(&controller.configuration()),
         selection_unavailable: controller.configuration().unavailable,
@@ -1275,6 +1276,7 @@ impl SessionControl for RuntimeHost {
                         .cwd
                         .map_or_else(String::new, |cwd| cwd.display().to_string()),
                     title: (!info.title.is_empty()).then_some(info.title),
+                    updated_at: Some(info.updated_at.to_rfc3339()),
                 })
                 .collect(),
             next_cursor: listing.next_cursor,

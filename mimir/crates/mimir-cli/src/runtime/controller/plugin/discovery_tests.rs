@@ -133,6 +133,21 @@ fn custom_config_store_cannot_list_one_library_and_restore_another() {
             let listed = runtime.list(None, None).await.unwrap();
             let opened = runtime.open("shared".into(), Some(false)).await.unwrap();
             let owner = runtime.sessions.get("shared").unwrap();
+            let updated_at = opened.state().await.unwrap().info.updated_at;
+            assert!(
+                updated_at.is_some(),
+                "a saved conversation has an update time"
+            );
+            assert_eq!(
+                listed
+                    .sessions
+                    .iter()
+                    .find(|session| session.id == "shared")
+                    .unwrap()
+                    .updated_at,
+                updated_at,
+                "the list and the open conversation agree on its last update"
+            );
             let messages = owner.controller.memory.load("shared").await.unwrap();
             assert_eq!(messages.len(), 1);
             assert_eq!(messages[0].get_text(), Some("ambient history"));

@@ -69,11 +69,14 @@ interface session-control {
     }
     /// `cwd` is the conversation's normalized folder: the same identity the
     /// TUI uses to find it. `live` is true while this process runs it.
+    /// `updated-at` is the RFC 3339 time of the newest saved entry on the
+    /// active branch, absent when unknown.
     record session-info {
         id: string,
         cwd: string,
         title: option<string>,
         live: bool,
+        updated-at: option<string>,
     }
     record session-page {
         sessions: list<session-info>,

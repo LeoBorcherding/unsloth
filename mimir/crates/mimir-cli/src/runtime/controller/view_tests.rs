@@ -113,6 +113,7 @@ fn state_with_plan(plan: Option<&str>) -> api::ViewState {
             cwd: String::new(),
             title: None,
             live: true,
+            updated_at: None,
         },
         configuration: api::Configuration {
             preserve_thinking: None,

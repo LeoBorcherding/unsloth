@@ -94,6 +94,10 @@ def main():
         report.update(conversation_id=conversation, subscription=live, request_id=request,
                       user_request_id=pending, waiting_position=waiting["position"])
         assert waiting["event"]["state"]["user_request"]["questions"] == question["questions"], waiting
+        owner.call("summaries")
+        asked = owner.event(lambda frame: frame.get("subscription") == "summaries"
+                            and frame["event"]["type"] == "summary" and frame["event"]["summary"]["waiting"])
+        assert asked["event"]["summary"]["waiting"] == [{"kind": "question", "from": "main", "request_id": pending}], asked
         answer = {"conversation_id": conversation, "subscription": live, "request_id": request,
                   "user_request_id": pending, "answers": [
                       {"question_id": "q" * id_bytes, "selected_options": ["l" * label_bytes],

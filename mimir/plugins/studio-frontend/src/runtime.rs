@@ -5,6 +5,7 @@ use crate::{
     protocol::{self, Command, ConfigurationChange, Error, Mode, Request},
     public_entry::{ContentOwner, PublicEntries},
     retention::Retention,
+    summary::Watched,
     transfer::EventFrames,
 };
 use futures::{
@@ -417,6 +418,30 @@ struct View {
     reader: LocalBoxStream<'static, api::ViewEvent>,
     projection: projection::Projection,
 }
+/// A lifecycle view kept for the conversation's summary. Unlike a `View` it
+/// does not hold the conversation open against idle retirement.
+struct Watch {
+    reader: LocalBoxStream<'static, api::ViewEvent>,
+    watched: Watched,
+    sent: Option<Value>,
+}
+enum Next {
+    View(String, Option<api::ViewEvent>),
+    Watch(String, Option<api::ViewEvent>),
+}
+fn reader(
+    session: &api::Session,
+    detail: api::ViewDetail,
+) -> Result<LocalBoxStream<'static, api::ViewEvent>, Error> {
+    let reader = session.open_view(detail).map_err(native_error)?;
+    Ok(futures::stream::unfold(reader, |mut reader| async move {
+        reader.next().await.map(|event| (event, reader))
+    })
+    .boxed_local())
+}
+fn summary_event(event: Value) -> Value {
+    json!({"subscription":"summaries","event":event})
+}
 struct Owner {
     content: Rc<ContentOwner>,
     session: Rc<api::Session>,
@@ -438,6 +463,8 @@ struct Runtime {
     diagnostics: HashMap<String, control::Diagnostics>,
     receipts: HashMap<String, control::Receipts>,
     views: HashMap<String, View>,
+    /// Present for every owned conversation once a client asks for summaries.
+    watches: Option<HashMap<String, Watch>>,
     notifications: VecDeque<Value>,
     next_subscription: u64,
     maintenance_admitted: bool,
@@ -502,6 +529,32 @@ impl Runtime {
             .retain(|_, edit| edit.conversation != conversation);
         self.diagnostics.remove(conversation);
         self.receipts.remove(conversation);
+        if let Some(watches) = &mut self.watches
+            && watches.remove(conversation).is_some()
+        {
+            self.notifications.push_back(summary_event(
+                json!({"type":"summary_closed","conversation_id":conversation}),
+            ));
+        }
+    }
+    /// Starts summarizing each owned conversation that has no live watch.
+    fn watch_all(&mut self) {
+        let Some(watches) = &mut self.watches else {
+            return;
+        };
+        for (id, owner) in &self.sessions {
+            if !watches.contains_key(id)
+                && !self.closing.contains(id)
+                && let Ok(reader) = reader(&owner.session, api::ViewDetail::Lifecycle)
+            {
+                let watch = Watch {
+                    reader,
+                    watched: Watched::default(),
+                    sent: None,
+                };
+                watches.insert(id.clone(), watch);
+            }
+        }
     }
     fn interrupt(&mut self, id: &str) {
         if let Some(owner) = self.sessions.get_mut(id) {
@@ -759,10 +812,7 @@ impl Runtime {
             }
             if let Some(subscription) = subscription {
                 let result = async {
-                    let reader = session.open_view(api::ViewDetail::Full).map_err(native_error)?;
-                    let mut reader = futures::stream::unfold(reader, |mut reader| async move {
-                        reader.next().await.map(|event| (event, reader))
-                    }).boxed_local();
+                    let mut reader = reader(&session, api::ViewDetail::Full)?;
                     let start = reader.next().await.ok_or(Error::new("closed", "Native view ended before its initial capture."))?;
                     if !matches!(start.item, api::ViewItem::Start(_)) {
                         return Err(Error::new("failed", "Native view did not return its initial capture."));
@@ -1108,6 +1158,7 @@ impl Runtime {
                             json!({"type":"invalidated","reason":"reopened"}),
                         );
                     }
+                    self.watch_all();
                     self.state(&state)
                 });
                 (id, result)
@@ -1256,7 +1307,13 @@ impl Runtime {
             }
             self.frames.pop_front();
         }
-        let (subscription, event) = self.next_event().await;
+        let (subscription, event) = match self.next_event().await {
+            Next::View(subscription, event) => (subscription, event),
+            Next::Watch(conversation, event) => {
+                let summary = self.summarize(conversation, event)?;
+                return Some(protocol::encode(&summary).expect("bounded summary"));
+            }
+        };
         match event {
             Some(event) => {
                 let projected = self.event(&subscription, &event)?;
@@ -1279,24 +1336,53 @@ impl Runtime {
         }
     }
 
-    async fn next_event(&mut self) -> (String, Option<api::ViewEvent>) {
-        // Empty views must not spin/starve stdin. Pending reads live inside each
-        // retained stream; cancellation of this selection does not lose an item.
-        if self.views.is_empty() {
+    async fn next_event(&mut self) -> Next {
+        // Pending reads live inside each retained stream; cancellation of this
+        // selection does not lose an item.
+        let views = self.views.iter_mut().map(|(id, view)| {
+            let id = id.clone();
+            view.reader
+                .next()
+                .map(move |event| Next::View(id, event))
+                .boxed_local()
+        });
+        let watches = self.watches.iter_mut().flatten().map(|(id, watch)| {
+            let id = id.clone();
+            watch
+                .reader
+                .next()
+                .map(move |event| Next::Watch(id, event))
+                .boxed_local()
+        });
+        let reads = views.chain(watches).collect::<Vec<_>>();
+        // No streams must not spin/starve stdin.
+        if reads.is_empty() {
             return futures::future::pending().await;
         }
-        let reads = self
-            .views
-            .iter_mut()
-            .map(|(id, view)| {
-                let id = id.clone();
-                view.reader
-                    .next()
-                    .map(move |event| (id, event))
-                    .boxed_local()
-            })
-            .collect::<Vec<_>>();
         futures::future::select_all(reads).await.0
+    }
+    /// The summary notification this lifecycle item produces, if it changed.
+    fn summarize(&mut self, conversation: String, event: Option<api::ViewEvent>) -> Option<Value> {
+        let watches = self.watches.as_mut()?;
+        let Some(event) = event else {
+            watches.remove(&conversation);
+            return Some(summary_event(
+                json!({"type":"summary_closed","conversation_id":conversation}),
+            ));
+        };
+        let watch = watches.get_mut(&conversation)?;
+        if !watch.watched.apply(&event.item) {
+            return None;
+        }
+        let session = self.sessions.get(&conversation).map(|owner| &owner.session);
+        let summary = watch.watched.summary(|id| {
+            session.is_some_and(|session| matches!(session.approval_details(id), Ok(Some(_))))
+        })?;
+        if watch.sent.as_ref() == Some(&summary) {
+            return None;
+        }
+        watch.sent = Some(summary.clone());
+        Some(summary_event(json!({"type":"summary","summary":summary})))
     }
     fn state(&mut self, state: &api::ViewState) -> Value {
         let diagnostics = self.diagnostics.entry(state.info.id.clone()).or_default();
@@ -1412,6 +1498,18 @@ impl Runtime {
         }
         Ok(match command {
             Command::Ping => json!({"protocol":1,"plugin":"studio.frontend"}),
+            Command::Summaries => {
+                // Resend what is known; the rest follows as each watch starts.
+                let watches = self.watches.get_or_insert_default();
+                for watch in watches.values() {
+                    if let Some(summary) = watch.sent.clone() {
+                        self.notifications
+                            .push_back(summary_event(json!({"type":"summary","summary":summary})));
+                    }
+                }
+                self.watch_all();
+                json!({"subscription":"summaries"})
+            }
             Command::ConnectionFormats => {
                 use crate::connections::ApiFormat;
                 json!([ApiFormat::ChatCompletions, ApiFormat::Responses])
@@ -1441,6 +1539,7 @@ impl Runtime {
                 };
                 self.maintenance_admitted = true;
                 self.views.clear();
+                self.watches = None;
                 self.frames.clear();
                 for owner in self.sessions.values() {
                     self.public_entries.close(&owner.content);
@@ -1713,6 +1812,7 @@ impl Runtime {
 
     async fn close_all(&mut self, context: &CallContext) -> Result<(), String> {
         self.views.clear();
+        self.watches = None;
         self.frames.clear();
         self.edits.clear();
         for owner in self.sessions.values() {
