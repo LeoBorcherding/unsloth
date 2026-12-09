@@ -527,7 +527,7 @@ fn malformed_optional_exports_reject_before_trapping_initializers_run() {
             "commands" => "4.0.0",
             "prompt" => "3.0.0",
             "tui" => "9.0.0",
-            "agent" => "6.0.0",
+            "agent" => "7.0.0",
             _ => "2.0.0",
         };
         let interface = format!("mimir:{package}/{interface}@{version}");
