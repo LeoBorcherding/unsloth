@@ -769,21 +769,36 @@ def test_create_skill_tool_does_not_commit_when_override_clear_fails(isolated_sk
     assert not (home / ".agents" / "skills" / "blocked").exists()
 
 
-def test_catalog_is_bounded_and_names_every_skill_that_fits():
-    candidates = [{"name": f"skill-{index}", "description": "x" * 300} for index in range(20)]
+def test_catalog_trims_descriptions_to_a_fair_share_before_dropping_any():
+    candidates = [{"name": f"skill-{index}", "description": "word " * 60} for index in range(20)]
+    candidates.append({"name": "short", "description": "Kept whole."})
+
+    catalog = skills.format_skill_catalog(candidates)
+
+    assert len(catalog.encode("utf-8")) <= skills.MAX_SKILL_CATALOG_BYTES
+    lines = catalog.splitlines()
+    assert [line.split(":", 1)[0] for line in lines] == [f"- {c['name']}" for c in candidates]
+    assert all(line.endswith("word...") for line in lines[:-1])
+    assert lines[-1] == "- short: Kept whole."
+    large = skills.format_skill_catalog(candidates, budget = skills.LARGE_SKILL_CATALOG_BYTES)
+    assert (
+        len(large) > len(catalog) and len(large.encode("utf-8")) <= skills.LARGE_SKILL_CATALOG_BYTES
+    )
+    assert "..." not in skills.format_skill_catalog(candidates[:2])
+
+
+def test_catalog_falls_back_to_a_names_line_when_shares_get_too_small():
+    candidates = [{"name": f"skill-{index}", "description": "x" * 300} for index in range(60)]
 
     catalog = skills.format_skill_catalog(candidates)
 
     assert len(catalog.encode("utf-8")) <= skills.MAX_SKILL_CATALOG_BYTES
     *described, names = catalog.splitlines()
-    assert described and all(line.startswith("- skill-") for line in described)
+    assert all(line.startswith("- skill-") for line in described)
     assert names.startswith(skills.SKILL_CATALOG_NAMES_PREFIX)
-    for index in range(20):
-        assert f"skill-{index}" in catalog
+    for index in range(60):
+        assert f"skill-{index}" in re.split(r"[\s,:]+", catalog)
     assert "more enabled skills" not in catalog
-    large = skills.format_skill_catalog(candidates, budget = skills.LARGE_SKILL_CATALOG_BYTES)
-    assert len(large.splitlines()) > len(described)
-    assert skills.SKILL_CATALOG_NAMES_PREFIX not in skills.format_skill_catalog(candidates[:2])
 
 
 def test_catalog_counts_only_names_that_cannot_fit():
@@ -811,6 +826,7 @@ def test_catalog_keeps_an_orchestrator_visible_behind_many_helpers():
     assert len(catalog.encode("utf-8")) <= skills.MAX_SKILL_CATALOG_BYTES
     for skill in candidates:
         assert skill["name"] in re.split(r"[\s,:]+", catalog)
+    assert "- bs2: Orchestrator that runs every bs step." in catalog
 
 
 def test_linked_skill_directory_is_followed_once_and_pinned(isolated_skills, tmp_path):
@@ -839,7 +855,7 @@ def test_linked_skill_directory_is_followed_once_and_pinned(isolated_skills, tmp
         skills.read_skill_resource("linked", "escape.md", home = home)
 
 
-def test_catalog_names_an_oversized_entry_without_hiding_later_skills():
+def test_catalog_trims_an_oversized_entry_without_hiding_later_skills():
     candidates = [
         {"name": "oversized", "description": "界" * 600},
         {"name": "usable", "description": "Use this skill."},
@@ -847,10 +863,10 @@ def test_catalog_names_an_oversized_entry_without_hiding_later_skills():
 
     catalog = skills.format_skill_catalog(candidates)
 
-    assert catalog.splitlines() == [
-        "- usable: Use this skill.",
-        skills.SKILL_CATALOG_NAMES_PREFIX + "oversized",
-    ]
+    assert len(catalog.encode("utf-8")) <= skills.MAX_SKILL_CATALOG_BYTES
+    first, second = catalog.splitlines()
+    assert first.startswith("- oversized: 界") and first.endswith("界...")
+    assert second == "- usable: Use this skill."
 
 
 def test_authenticated_list_and_toggle_routes(isolated_skills, monkeypatch):

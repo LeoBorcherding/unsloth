@@ -37,6 +37,8 @@ MIN_SKILL_PAGE_CHARS = 64
 MAX_SKILL_CATALOG_BYTES = 1_536
 LARGE_SKILL_CATALOG_BYTES = 4_096
 SKILL_CATALOG_NAMES_PREFIX = "- Also enabled (read_skill for details): "
+MIN_SKILL_CATALOG_DESCRIPTION_BYTES = 40
+_CATALOG_ELLIPSIS = "..."
 MAX_SKILL_RESOURCE_PATH_BYTES = 400
 MAX_SKILL_PATH_COMPONENTS = 256
 MAX_SKILLS_PER_ROOT = 1_000
@@ -1159,6 +1161,30 @@ def import_skill_archive(data: bytes, *, home: Optional[Path] = None) -> dict:
     return {"imported": imported, "failed": failed}
 
 
+def _trim_catalog_line(line: str, limit: int) -> str:
+    data = line.encode("utf-8")
+    if len(data) <= limit:
+        return line
+    head = data[: limit - len(_CATALOG_ELLIPSIS)].decode("utf-8", errors = "ignore")
+    cut = head.rfind(" ", head.index(": ") + 2)
+    if cut > 0 and len(head) - cut <= 16:
+        head = head[:cut]
+    return head.rstrip(" ,.;:") + _CATALOG_ELLIPSIS
+
+
+def _fair_share_cap(costs: list[int], budget: int) -> int:
+    # Largest per-line cap c with sum(min(cost, c)) + newlines <= budget.
+    room = budget - max(len(costs) - 1, 0)
+    low, high = 0, max(costs, default = 0)
+    while low < high:
+        mid = (low + high + 1) // 2
+        if sum(min(cost, mid) for cost in costs) <= room:
+            low = mid
+        else:
+            high = mid - 1
+    return low
+
+
 def format_skill_catalog(
     skills: Optional[list[dict]] = None, *, budget: int = MAX_SKILL_CATALOG_BYTES
 ) -> str:
@@ -1177,6 +1203,18 @@ def format_skill_catalog(
 
     def names_line(names: list[str]) -> list[str]:
         return [SKILL_CATALOG_NAMES_PREFIX + ", ".join(names)] if names else []
+
+    if size([line for _, line in entries]) <= budget:
+        return "\n".join(line for _, line in entries)
+    # Over budget: trim every description to an equal share instead of dropping whole
+    # ones, so each skill keeps the opening words that say what it is for.
+    cap = _fair_share_cap([len(line.encode("utf-8")) for _, line in entries], budget)
+    if all(
+        cap >= len(f"- {name}: ".encode("utf-8")) + MIN_SKILL_CATALOG_DESCRIPTION_BYTES
+        for name, line in entries
+        if len(line.encode("utf-8")) > cap
+    ):
+        return "\n".join(_trim_catalog_line(line, cap) for _, line in entries)
 
     listed: list[int] = []
     for index, (_, line) in enumerate(entries):
