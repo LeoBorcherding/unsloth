@@ -832,7 +832,8 @@ impl AcceptedCommand {
                 Ok(super::GoalCommand::Show
                     | super::GoalCommand::Pause
                     | super::GoalCommand::Clear
-                    | super::GoalCommand::Edit { .. })
+                    | super::GoalCommand::Edit { .. }
+                    | super::GoalCommand::EditTerms { .. })
             )
     }
 

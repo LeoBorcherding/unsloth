@@ -46,8 +46,15 @@ pub enum GoalCommand {
         max_rounds: Option<NonZeroU32>,
     },
     Resume,
+    /// Replaces the objective and keeps the other terms.
     Edit {
         objective: String,
+    },
+    /// Replaces every term the user set.
+    EditTerms {
+        objective: String,
+        done_when: Vec<String>,
+        max_rounds: Option<NonZeroU32>,
     },
     Pause,
     Clear,

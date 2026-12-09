@@ -53,6 +53,11 @@ fn goal(goal: &api::GoalInfo) -> Value {
     for field in ["objective", "reason", "review_gap"] {
         goal_text(&mut value[field], &mut remaining, &mut clipped);
     }
+    for criterion in value["done_when"].as_array_mut().expect("native criteria") {
+        for field in ["text", "evidence"] {
+            goal_text(&mut criterion[field], &mut remaining, &mut clipped);
+        }
+    }
     if let Some(completion) = value["completion"].as_object_mut() {
         let checklist = completion["checklist"]
             .as_array_mut()

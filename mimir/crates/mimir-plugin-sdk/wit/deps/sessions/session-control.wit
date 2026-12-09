@@ -229,11 +229,19 @@ interface session-control {
         review-unavailable,
         cleared,
     }
+    /// A done-when criterion the user wrote, with the latest completion
+    /// review's judgment of it.
+    record goal-criterion {
+        text: string,
+        /// What the latest review observed that meets it; absent while unmet.
+        evidence: option<string>,
+    }
     /// The session's goal.
     record goal-info {
         id: string,
         revision: u64,
         objective: string,
+        done-when: list<goal-criterion>,
         phase: goal-phase,
         cause: goal-cause,
         reason: option<string>,
@@ -241,6 +249,8 @@ interface session-control {
         review-gap: option<string>,
         /// Work rounds started so far.
         rounds: u32,
+        /// The most rounds the goal may start; absent for no limit.
+        max-rounds: option<u32>,
         started-at: string,
         completion: option<goal-completion>,
     }
@@ -256,13 +266,18 @@ interface session-control {
         revision: string,
         actions: list<goal-admission>,
     }
-    record goal-start {
+    /// What the user asks of a goal. Criteria are non-blank; a round limit is
+    /// at least 1.
+    record goal-terms {
         objective: string,
+        done-when: list<string>,
+        max-rounds: option<u32>,
     }
     variant goal-change {
-        start(goal-start),
-        /// Replaces the objective; a paused goal stays paused.
-        edit(string),
+        start(goal-terms),
+        /// Replaces the terms; a criterion kept word for word keeps its
+        /// verdict, and a paused goal stays paused.
+        edit(goal-terms),
         pause,
         resume,
         clear,

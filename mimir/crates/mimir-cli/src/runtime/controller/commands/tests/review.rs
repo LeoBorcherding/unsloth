@@ -3,6 +3,14 @@ use super::*;
 use mimir_plugin::session_control::PluginSession;
 use std::task::Poll;
 
+fn terms(objective: &str) -> api::GoalTerms {
+    api::GoalTerms {
+        objective: objective.into(),
+        done_when: Vec::new(),
+        max_rounds: None,
+    }
+}
+
 #[tokio::test]
 async fn session_command_cancellation_settles_callback_and_preserves_caller_scope() {
     for source in ["session", "caller", "retirement"] {
@@ -235,25 +243,33 @@ async fn plugin_goal_control_matches_the_goal_command() {
     let (_temp, controller) = controller(crate::runtime::SessionFrontend::Headless);
     let session =
         crate::runtime::controller::plugin::SessionAccess::Ambient(Arc::downgrade(&controller));
-    let start = |objective: &str| {
-        api::GoalChange::Start(api::GoalStart {
-            objective: objective.into(),
-        })
-    };
+    let start = |objective: &str| api::GoalChange::Start(terms(objective));
     assert!(matches!(
         session.change_goal(session.state().await.unwrap().goal_controls.revision, start("ship it")).await,
         Err(api::SessionError::Invalid(message)) if message.to_lowercase().contains("connect a model")
     ));
     let started = prepare_goal_agent(&controller, false);
-    assert!(matches!(
-        session
-            .change_goal(
-                session.state().await.unwrap().goal_controls.revision,
-                start("  ")
-            )
-            .await,
-        Err(api::SessionError::Invalid(_))
-    ));
+    for invalid in [
+        api::GoalTerms {
+            done_when: vec![" ".into()],
+            ..terms("ship it")
+        },
+        api::GoalTerms {
+            max_rounds: Some(0),
+            ..terms("ship it")
+        },
+        terms("  "),
+    ] {
+        assert!(matches!(
+            session
+                .change_goal(
+                    session.state().await.unwrap().goal_controls.revision,
+                    api::GoalChange::Start(invalid)
+                )
+                .await,
+            Err(api::SessionError::Invalid(_))
+        ));
+    }
     assert!(matches!(
         session
             .change_goal(
@@ -289,7 +305,11 @@ async fn plugin_goal_control_matches_the_goal_command() {
         session
             .change_goal(
                 session.state().await.unwrap().goal_controls.revision,
-                api::GoalChange::Edit("new objective".into())
+                api::GoalChange::Edit(api::GoalTerms {
+                    done_when: vec!["CSV export works".into()],
+                    max_rounds: Some(30),
+                    ..terms("new objective")
+                })
             )
             .await
             .unwrap(),
@@ -313,6 +333,10 @@ async fn plugin_goal_control_matches_the_goal_command() {
 
     let goal = session.state().await.unwrap().goal.expect("goal info");
     assert_eq!(goal.objective, "new objective");
+    assert_eq!(goal.max_rounds, Some(30));
+    assert_eq!(goal.done_when.len(), 1);
+    assert_eq!(goal.done_when[0].text, "CSV export works");
+    assert!(goal.done_when[0].evidence.is_none());
     assert_eq!(goal.phase, api::GoalPhase::Paused);
     assert_eq!(goal.cause, api::GoalCause::UserPaused);
     assert!(goal.completion.is_none());
@@ -341,9 +365,7 @@ async fn delayed_edit_after_stop(stop: &str, successor: bool) {
     let root_id = session
         .change_goal(
             session.state().await.unwrap().goal_controls.revision,
-            api::GoalChange::Start(api::GoalStart {
-                objective: "original".into(),
-            }),
+            api::GoalChange::Start(terms("original")),
         )
         .await
         .unwrap()
@@ -359,7 +381,7 @@ async fn delayed_edit_after_stop(stop: &str, successor: bool) {
         let owner = controller.clone();
         async move {
             crate::runtime::controller::plugin::SessionAccess::Ambient(Arc::downgrade(&owner))
-                .change_goal(revision, api::GoalChange::Edit("new objective".into()))
+                .change_goal(revision, api::GoalChange::Edit(terms("new objective")))
                 .await
         }
     });
@@ -433,9 +455,7 @@ async fn plugin_goal_controls_reject_stale_goal_activity_and_owner_identities() 
     let id = session
         .change_goal(
             idle.revision.clone(),
-            api::GoalChange::Start(api::GoalStart {
-                objective: "deliver".into(),
-            }),
+            api::GoalChange::Start(terms("deliver")),
         )
         .await
         .unwrap()
@@ -471,7 +491,7 @@ async fn plugin_goal_controls_reject_stale_goal_activity_and_owner_identities() 
     session
         .change_goal(
             running.goal_controls.revision.clone(),
-            api::GoalChange::Edit("edited".into()),
+            api::GoalChange::Edit(terms("edited")),
         )
         .await
         .unwrap();
@@ -520,7 +540,7 @@ async fn plugin_goal_controls_reject_stale_goal_activity_and_owner_identities() 
     let busy = session.state().await.unwrap();
     assert_ne!(paused.goal_controls.revision, busy.goal_controls.revision);
     assert!(
-        matches!(session.change_goal(paused.goal_controls.revision.clone(), api::GoalChange::Edit("wrong".into())).await, Err(api::SessionError::Invalid(message)) if message.contains("stale"))
+        matches!(session.change_goal(paused.goal_controls.revision.clone(), api::GoalChange::Edit(terms("wrong"))).await, Err(api::SessionError::Invalid(message)) if message.contains("stale"))
     );
     drop(active);
     let settled = session.state().await.unwrap();

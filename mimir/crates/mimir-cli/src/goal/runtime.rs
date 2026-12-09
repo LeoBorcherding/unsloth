@@ -166,9 +166,10 @@ impl GoalRuntime {
         }
     }
 
+    /// Replaces the goal's terms with those `edit` derives from the current goal.
     pub(crate) fn edit(
         &self,
-        objective: String,
+        edit: impl FnOnce(&GoalRecord) -> Result<GoalTerms, &'static str>,
         expected_revision: Option<u64>,
     ) -> Result<GoalRecord, &'static str> {
         let active = self.active.as_ref().ok_or("No goal is available to edit")?;
@@ -177,14 +178,7 @@ impl GoalRuntime {
             .controller
             .snapshot()
             .ok_or("Goal state is unavailable")?;
-        let terms = GoalTerms::new(
-            objective,
-            record
-                .done_when
-                .iter()
-                .map(|criterion| criterion.text.clone()),
-            record.max_rounds,
-        )?;
+        let terms = edit(&record)?;
         active
             .context
             .controller
@@ -321,6 +315,10 @@ mod tests {
         mimir_types::GoalVerdict::new(Vec::new(), Some(text.into()))
     }
 
+    fn objective_only(record: &GoalRecord, objective: &str) -> Result<GoalTerms, &'static str> {
+        GoalTerms::new(objective, Vec::new(), record.max_rounds)
+    }
+
     fn completion() -> mimir_types::GoalCompletion {
         mimir_types::GoalCompletion {
             checklist: Vec::new(),
@@ -403,7 +401,9 @@ mod tests {
             .controller
             .review(1, gap("run the CLI"), completion())
             .unwrap();
-        runtime.edit("deliver safely".to_string(), None).unwrap();
+        runtime
+            .edit(|record| objective_only(record, "deliver safely"), None)
+            .unwrap();
         let record = runtime.record().unwrap();
         assert_eq!(record.objective, "deliver safely");
         assert_eq!(record.cause, GoalCause::Edited);
@@ -419,7 +419,9 @@ mod tests {
         runtime.commit(prepared);
         runtime.pause(None).unwrap();
 
-        let edited = runtime.edit("deliver safely".to_string(), None).unwrap();
+        let edited = runtime
+            .edit(|record| objective_only(record, "deliver safely"), None)
+            .unwrap();
 
         assert_eq!(edited.phase, GoalPhase::Paused);
         assert_eq!(edited.objective, "deliver safely");
@@ -478,7 +480,11 @@ mod tests {
             .review(stale, gap("check entry point"), completion())
             .unwrap();
         let latest = runtime.record().unwrap();
-        assert!(runtime.edit("wrong".into(), Some(stale)).is_err());
+        assert!(
+            runtime
+                .edit(|record| objective_only(record, "wrong"), Some(stale))
+                .is_err()
+        );
         assert!(runtime.pause(Some(stale)).is_err());
         assert!(runtime.clear_record(Some(stale)).is_err());
         assert_eq!(runtime.record(), Some(latest.clone()));

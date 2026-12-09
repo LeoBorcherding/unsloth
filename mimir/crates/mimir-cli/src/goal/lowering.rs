@@ -1,7 +1,7 @@
 use std::time::Duration;
 
 use mimir_agent::RunInput;
-use mimir_types::GoalRecord;
+use mimir_types::{GoalRecord, GoalTerms};
 
 use super::runtime::{GoalRuntime, PreparedGoal};
 use crate::commands::GoalCommand;
@@ -39,7 +39,29 @@ pub(crate) fn lower(
             .resume(outer_timeout, expected_revision)
             .map(GoalAction::Resume),
         GoalCommand::Edit { objective } => runtime
-            .edit(objective, expected_revision)
+            .edit(
+                |record| {
+                    GoalTerms::new(
+                        objective,
+                        record
+                            .done_when
+                            .iter()
+                            .map(|criterion| criterion.text.clone()),
+                        record.max_rounds,
+                    )
+                },
+                expected_revision,
+            )
+            .map(GoalAction::Changed),
+        GoalCommand::EditTerms {
+            objective,
+            done_when,
+            max_rounds,
+        } => runtime
+            .edit(
+                |_| GoalTerms::new(objective, done_when, max_rounds),
+                expected_revision,
+            )
             .map(GoalAction::Changed),
         GoalCommand::Pause => runtime.pause(expected_revision).map(GoalAction::Changed),
         GoalCommand::Clear => runtime

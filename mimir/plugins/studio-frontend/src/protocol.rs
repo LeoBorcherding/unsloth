@@ -11,6 +11,7 @@ pub const MAX_SESSIONS: usize = 32;
 pub const MAX_VIEWS: usize = 64;
 /// The largest request ID (2^53 - 1); used to size worst-case response envelopes.
 pub const MAX_REQUEST_ID: u64 = 9_007_199_254_740_991;
+const MAX_GOAL_CRITERIA: usize = 64;
 pub type RequestId = u64;
 
 #[derive(Deserialize)]
@@ -456,6 +457,8 @@ struct ChangeGoal {
     revision: String,
     action: api::GoalAction,
     objective: Option<String>,
+    done_when: Option<Vec<String>>,
+    max_rounds: Option<u32>,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -741,7 +744,7 @@ fn files(params: Value) -> Result<Command, Error> {
 }
 
 fn change_goal(params: Value) -> Result<Command, Error> {
-    use api::{GoalAction, GoalChange, GoalStart};
+    use api::{GoalAction, GoalChange, GoalTerms};
     let params: ChangeGoal = decode(params)?;
     bounded(&params.conversation_id, MAX_ID)?;
     bounded(&params.revision, MAX_ID)?;
@@ -751,12 +754,27 @@ fn change_goal(params: Value) -> Result<Command, Error> {
             return Err(Error::invalid());
         }
     }
+    if params.done_when.as_ref().is_some_and(|done_when| {
+        done_when.len() > MAX_GOAL_CRITERIA
+            || done_when.iter().any(|criterion| {
+                criterion.trim().is_empty() || bounded(criterion, 4 * 1024).is_err()
+            })
+    }) || params.max_rounds == Some(0)
+    {
+        return Err(Error::invalid());
+    }
+    let sets_terms = params.done_when.is_some() || params.max_rounds.is_some();
+    let terms = |objective| GoalTerms {
+        objective,
+        done_when: params.done_when.unwrap_or_default(),
+        max_rounds: params.max_rounds,
+    };
     let change = match (params.action, params.objective) {
-        (GoalAction::Start, Some(objective)) => GoalChange::Start(GoalStart { objective }),
-        (GoalAction::Edit, Some(objective)) => GoalChange::Edit(objective),
-        (GoalAction::Pause, None) => GoalChange::Pause,
-        (GoalAction::Resume, None) => GoalChange::Resume,
-        (GoalAction::Clear, None) => GoalChange::Clear,
+        (GoalAction::Start, Some(objective)) => GoalChange::Start(terms(objective)),
+        (GoalAction::Edit, Some(objective)) => GoalChange::Edit(terms(objective)),
+        (GoalAction::Pause, None) if !sets_terms => GoalChange::Pause,
+        (GoalAction::Resume, None) if !sets_terms => GoalChange::Resume,
+        (GoalAction::Clear, None) if !sets_terms => GoalChange::Clear,
         _ => return Err(Error::invalid()),
     };
     Ok(Command::ChangeGoal {
@@ -1436,7 +1454,10 @@ mod tests {
     fn goal_controls_require_exact_revision_and_action_inputs() {
         use api::GoalChange;
         for (action, extra) in [
-            ("start", json!({"objective":"deliver"})),
+            (
+                "start",
+                json!({"objective":"deliver","done_when":["tests pass"],"max_rounds":30}),
+            ),
             ("edit", json!({"objective":"changed"})),
             ("pause", json!({})),
             ("resume", json!({})),
@@ -1462,8 +1483,15 @@ mod tests {
             assert_eq!(conversation_id, "c");
             assert_eq!(revision, "native-revision");
             match (action, change) {
-                ("start", GoalChange::Start(value)) => assert_eq!(value.objective, "deliver"),
-                ("edit", GoalChange::Edit(value)) => assert_eq!(value, "changed"),
+                ("start", GoalChange::Start(value)) => {
+                    assert_eq!(value.objective, "deliver");
+                    assert_eq!(value.done_when, ["tests pass"]);
+                    assert_eq!(value.max_rounds, Some(30));
+                }
+                ("edit", GoalChange::Edit(value)) => {
+                    assert_eq!(value.objective, "changed");
+                    assert!(value.done_when.is_empty() && value.max_rounds.is_none());
+                }
                 ("pause", GoalChange::Pause)
                 | ("resume", GoalChange::Resume)
                 | ("clear", GoalChange::Clear) => {}
@@ -1477,6 +1505,9 @@ mod tests {
             json!({"conversation_id":"c","revision":"r","action":"edit","objective":"  "}),
             json!({"conversation_id":"c","revision":"r","action":"pause","objective":"hidden"}),
             json!({"conversation_id":"c","revision":"r","action":"resume","duration_seconds":1800}),
+            json!({"conversation_id":"c","revision":"r","action":"resume","max_rounds":3}),
+            json!({"conversation_id":"c","revision":"r","action":"start","objective":"x","max_rounds":0}),
+            json!({"conversation_id":"c","revision":"r","action":"start","objective":"x","done_when":[" "]}),
             json!({"conversation_id":"c","revision":"r","action":"complete"}),
             json!({"conversation_id":"c","revision":"r","action":"pause","force":true}),
         ] {

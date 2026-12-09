@@ -509,24 +509,41 @@ impl PluginSession for SessionAccess {
     ) -> Result<Option<String>, SessionError> {
         use super::goals::GoalCommandError;
         use crate::commands::GoalCommand;
+        let terms = |terms: api::GoalTerms| {
+            let max_rounds = terms
+                .max_rounds
+                .map(|max| {
+                    std::num::NonZeroU32::new(max).ok_or_else(|| {
+                        SessionError::Invalid("a goal round limit must be at least 1".into())
+                    })
+                })
+                .transpose()?;
+            mimir_types::GoalTerms::new(terms.objective, terms.done_when, max_rounds)
+                .map_err(|reason| SessionError::Invalid(reason.into()))
+        };
         let (command, input) = match change {
-            api::GoalChange::Start(api::GoalStart { objective }) => {
-                let objective = objective.trim().to_string();
-                if objective.is_empty() {
-                    return Err(SessionError::Invalid(
-                        "goal objective must not be empty".into(),
-                    ));
-                }
+            api::GoalChange::Start(start) => {
+                let start = terms(start)?;
                 (
                     GoalCommand::Start {
-                        objective: objective.clone(),
-                        done_when: Vec::new(),
-                        max_rounds: None,
+                        objective: start.objective().to_string(),
+                        done_when: start.done_when().to_vec(),
+                        max_rounds: start.max_rounds(),
                     },
-                    Some(mimir_agent::RunInput::new(objective)),
+                    Some(mimir_agent::RunInput::new(start.objective())),
                 )
             }
-            api::GoalChange::Edit(objective) => (GoalCommand::Edit { objective }, None),
+            api::GoalChange::Edit(edit) => {
+                let edit = terms(edit)?;
+                (
+                    GoalCommand::EditTerms {
+                        objective: edit.objective().to_string(),
+                        done_when: edit.done_when().to_vec(),
+                        max_rounds: edit.max_rounds(),
+                    },
+                    None,
+                )
+            }
             api::GoalChange::Pause => (GoalCommand::Pause, None),
             api::GoalChange::Resume => (GoalCommand::Resume, None),
             api::GoalChange::Clear => (GoalCommand::Clear, None),
@@ -1056,6 +1073,14 @@ fn goal_info(record: &mimir_types::GoalRecord) -> api::GoalInfo {
         id: record.id.as_str().to_string(),
         revision: record.revision,
         objective: record.objective.clone(),
+        done_when: record
+            .done_when
+            .iter()
+            .map(|criterion| api::GoalCriterion {
+                text: criterion.text.clone(),
+                evidence: criterion.evidence.clone(),
+            })
+            .collect(),
         phase: match record.phase {
             Phase::Active => api::GoalPhase::Active,
             Phase::Paused => api::GoalPhase::Paused,
@@ -1067,6 +1092,7 @@ fn goal_info(record: &mimir_types::GoalRecord) -> api::GoalInfo {
         reason: record.reason.clone(),
         review_gap: record.review_gap.clone(),
         rounds: record.work_rounds_started,
+        max_rounds: record.max_rounds.map(std::num::NonZeroU32::get),
         started_at: record.started_at.clone(),
         completion: record
             .completion

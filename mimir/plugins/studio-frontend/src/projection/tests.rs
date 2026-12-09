@@ -139,7 +139,7 @@ fn unavailable_selection_projection_retains_exact_choice_and_running_model() {
 fn native_goal_lifecycle_and_reviewed_evidence_are_not_inferred_from_turns() {
     let mut native = native_state();
     native.goal = Some(serde_json::from_value(json!({
-        "id":"goal-1","revision":8,"objective":"Export CSV",
+        "id":"goal-1","revision":8,"objective":"Export CSV","done_when":[{"text":"CSV exported","evidence":"3 rows"}],"max_rounds":null,
         "phase":"complete","cause":"review_accepted","reason":null,"review_gap":null,
         "rounds":3,"started_at":"2026-10-13T05:00:00Z",
         "completion":{"checklist":[{"requirement":"CSV exported","evidence":"shell test observed header and 3 rows"}],"limitations":null,"completed_at":"2026-10-13T05:10:00Z"}
@@ -152,6 +152,7 @@ fn native_goal_lifecycle_and_reviewed_evidence_are_not_inferred_from_turns() {
         .unwrap();
     let projected = state(&native);
     assert_eq!(projected["goal"]["objective"], "Export CSV");
+    assert_eq!(projected["goal"]["done_when"][0]["evidence"], "3 rows");
     assert_eq!(projected["goal"]["revision"], 8);
     assert_eq!(
         projected["goal"]["completion"]["checklist"][0]["requirement"],
@@ -181,7 +182,7 @@ fn oversized_goal_display_fits_frames_without_changing_native_admission_or_compl
         .collect::<Vec<_>>();
     checklist[0]["evidence"] = json!(escaped);
     native.goal = Some(serde_json::from_value(json!({
-        "id":"goal-exact","revision":42,"objective":"🦀".repeat(100_000),
+        "id":"goal-exact","revision":42,"objective":"🦀".repeat(100_000),"done_when":[],"max_rounds":5,
         "phase":"complete","cause":"review_accepted",
         "reason":escaped,"review_gap":escaped,"rounds":3,"started_at":"2026-10-13T05:00:00Z",
         "completion":{"checklist":checklist,"limitations":escaped,"completed_at":"2026-10-13T05:10:00Z"}
@@ -972,6 +973,7 @@ fn goal_events_become_goal_rows_with_the_native_goal() {
             serde_json::from_value(json!({
                 "kind":"criteria_met","at":"2026-10-13T05:04:00Z","newly_met":[0],
                 "goal":{"id":"goal-1","revision":4,"objective":"Export CSV",
+                    "done_when":[{"text":"CSV exported","evidence":"3 rows"}],"max_rounds":null,
                     "phase":"active","cause":"review_gap","reason":null,
                     "review_gap":"run the CLI","rounds":2,"started_at":"2026-10-13T05:00:00Z",
                     "completion":null}
@@ -987,4 +989,8 @@ fn goal_events_become_goal_rows_with_the_native_goal() {
     assert_eq!(rows[0]["goal_event"]["at"], "2026-10-13T05:04:00Z");
     assert_eq!(rows[0]["goal_event"]["newly_met"], json!([0]));
     assert_eq!(rows[0]["goal_event"]["goal"]["objective"], "Export CSV");
+    assert_eq!(
+        rows[0]["goal_event"]["goal"]["done_when"][0]["evidence"],
+        "3 rows"
+    );
 }
