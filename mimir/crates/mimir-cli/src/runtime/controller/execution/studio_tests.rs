@@ -1653,3 +1653,95 @@ async fn studio_local_runtime_shutdown_stops_a_retained_dev_server() {
     .await
     .unwrap();
 }
+
+/// A delegated child whose shell call needs approval, behind an interceptor
+/// that asks before every shell call.
+async fn child_awaiting_shell_approval(
+    server: &mut Server,
+    controller: &Arc<SessionController>,
+    marker: &std::path::Path,
+) -> (
+    mimir_agent::InterceptionRegistration,
+    crate::runtime::controller::requests::InputReceipt,
+) {
+    let registration = controller.tool_interception.intercept_tool_pre_execution(
+        mimir_agent::InterceptionOwner::native("child-approval-test"),
+        mimir_agent::InterceptionPlacement::Normal,
+        |input| async move {
+            Ok(if input.tool_name() == "shell" {
+                mimir_agent::ToolPreExecutionOutcome::Ask(input, "Runs a command".into())
+            } else {
+                mimir_agent::ToolPreExecutionOutcome::Continue(input)
+            })
+        },
+    );
+    server
+        .script
+        .lock()
+        .unwrap()
+        .push_back(json!({"index":0,"id":"delegate","type":"function",
+        "function":{"name":"agent","arguments":json!({
+            "operation":{"kind":"launch","agent":"general-purpose"},
+            "brief":{"objective":"Write the marker"},
+            "description":"Write the marker",
+            "run_in_background":false,
+        }).to_string()}}));
+    server.shell_call(
+        "child-shell",
+        &json!({"command": format!("printf approved > '{}'", marker.display())}),
+    );
+    let request = controller
+        .submit(
+            mimir_agent::RunInput::new("Delegate the marker."),
+            InputDelivery::Start,
+        )
+        .await
+        .unwrap();
+    server.answer().await;
+    server.answer().await;
+    (registration, request)
+}
+
+#[tokio::test]
+async fn studio_local_child_approval_reaches_the_root_and_its_answer_unblocks_the_child() {
+    tokio::time::timeout(std::time::Duration::from_secs(60), async {
+        let mut server = Server::new().await;
+        let temp = tempfile::tempdir().unwrap();
+        let (runtime, attachment) = server.controller(temp.path()).await;
+        let controller = &attachment.controller;
+        let marker = temp.path().join("marker");
+        let (_registration, mut request) =
+            child_awaiting_shell_approval(&mut server, controller, &marker).await;
+        let pending = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            loop {
+                if let Some(pending) = controller.view_state().await.unwrap().user_request {
+                    break pending;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("the child's approval is pending on the root session");
+        assert!(!marker.exists());
+        assert!(controller.answer_user_request(
+            None,
+            &pending.id,
+            mimir_tools::ask_user::AskUserResponse {
+                answers: vec![mimir_tools::ask_user::AskUserAnswer {
+                    question_id: "approve_tool_execution".into(),
+                    selected_options: vec!["Approve".into()],
+                    freeform_text: None,
+                    none_of_above: false,
+                }],
+            },
+        ));
+        server.answer().await;
+        server.answer().await;
+        assert!(request.completion.outcome().await.unwrap().is_ok());
+        assert_eq!(std::fs::read_to_string(&marker).unwrap(), "approved");
+        attachment.release().await.unwrap();
+        runtime.shutdown().await.unwrap();
+    })
+    .await
+    .unwrap();
+}
