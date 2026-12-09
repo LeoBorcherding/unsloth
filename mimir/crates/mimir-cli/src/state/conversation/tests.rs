@@ -339,7 +339,7 @@ fn completed_goal_record() -> mimir_types::GoalRecord {
             completed_at: "2026-09-28T10:05:00Z".into(),
         }),
         done_when: Vec::new(),
-        requested_duration: None,
+        max_rounds: None,
         started_at: "2026-09-28T10:00:00Z".into(),
     }
 }

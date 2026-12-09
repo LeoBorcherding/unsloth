@@ -138,7 +138,7 @@ fn prepare_goal_agent(controller: &SessionController, resume: bool) -> Arc<tokio
                     crate::commands::GoalCommand::Start {
                         objective: "finish safely".into(),
                         done_when: Vec::new(),
-                        duration: None,
+                        max_rounds: None,
                     },
                     Some(RunInput::new("finish safely")),
                     None,
@@ -235,14 +235,13 @@ async fn plugin_goal_control_matches_the_goal_command() {
     let (_temp, controller) = controller(crate::runtime::SessionFrontend::Headless);
     let session =
         crate::runtime::controller::plugin::SessionAccess::Ambient(Arc::downgrade(&controller));
-    let start = |objective: &str, duration_seconds| {
+    let start = |objective: &str| {
         api::GoalChange::Start(api::GoalStart {
             objective: objective.into(),
-            duration_seconds,
         })
     };
     assert!(matches!(
-        session.change_goal(session.state().await.unwrap().goal_controls.revision, start("ship it", None)).await,
+        session.change_goal(session.state().await.unwrap().goal_controls.revision, start("ship it")).await,
         Err(api::SessionError::Invalid(message)) if message.to_lowercase().contains("connect a model")
     ));
     let started = prepare_goal_agent(&controller, false);
@@ -250,17 +249,11 @@ async fn plugin_goal_control_matches_the_goal_command() {
         session
             .change_goal(
                 session.state().await.unwrap().goal_controls.revision,
-                start("  ", None)
+                start("  ")
             )
             .await,
         Err(api::SessionError::Invalid(_))
     ));
-    for too_short in [0, 60, 1_799] {
-        assert!(matches!(
-            session.change_goal(session.state().await.unwrap().goal_controls.revision, start("ship it", Some(too_short))).await,
-            Err(api::SessionError::Invalid(message)) if message.contains("at least 30 minutes")
-        ));
-    }
     assert!(matches!(
         session
             .change_goal(
@@ -274,7 +267,7 @@ async fn plugin_goal_control_matches_the_goal_command() {
     let id = session
         .change_goal(
             session.state().await.unwrap().goal_controls.revision,
-            start("old objective", Some(1_800)),
+            start("old objective"),
         )
         .await
         .unwrap()
@@ -287,7 +280,7 @@ async fn plugin_goal_control_matches_the_goal_command() {
         session
             .change_goal(
                 session.state().await.unwrap().goal_controls.revision,
-                start("another", None)
+                start("another")
             )
             .await,
         Err(api::SessionError::Busy(_))
@@ -350,7 +343,6 @@ async fn delayed_edit_after_stop(stop: &str, successor: bool) {
             session.state().await.unwrap().goal_controls.revision,
             api::GoalChange::Start(api::GoalStart {
                 objective: "original".into(),
-                duration_seconds: None,
             }),
         )
         .await
@@ -443,7 +435,6 @@ async fn plugin_goal_controls_reject_stale_goal_activity_and_owner_identities() 
             idle.revision.clone(),
             api::GoalChange::Start(api::GoalStart {
                 objective: "deliver".into(),
-                duration_seconds: None,
             }),
         )
         .await
@@ -538,7 +529,7 @@ async fn plugin_goal_controls_reject_stale_goal_activity_and_owner_identities() 
         "idle -> busy -> idle cannot reuse controls"
     );
     assert!(
-        matches!(session.change_goal(paused.goal_controls.revision, api::GoalChange::Resume(None)).await, Err(api::SessionError::Invalid(message)) if message.contains("stale"))
+        matches!(session.change_goal(paused.goal_controls.revision, api::GoalChange::Resume).await, Err(api::SessionError::Invalid(message)) if message.contains("stale"))
     );
     // A replacement native owner cannot accept the previous owner's identity.
     let old = settled.goal_controls.revision;
@@ -577,7 +568,7 @@ async fn native_goal_admission_matrix_preserves_busy_and_model_guards() {
             work_rounds_started: 1,
             completion: None,
             done_when: Vec::new(),
-            requested_duration: None,
+            max_rounds: None,
             started_at: "2026-10-13T05:00:00Z".into(),
         });
         for connected in [false, true] {

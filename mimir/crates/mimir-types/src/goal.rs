@@ -1,8 +1,8 @@
 //! Shared vocabulary and lifecycle state for persistent goal execution.
 
 use std::{
+    num::NonZeroU32,
     sync::{Arc, Mutex},
-    time::Duration,
 };
 
 use serde::{Deserialize, Serialize};
@@ -20,35 +20,6 @@ impl GoalId {
     #[must_use]
     pub fn as_str(&self) -> &str {
         &self.0
-    }
-}
-
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Hash)]
-#[serde(transparent)]
-pub struct GoalDuration(u64);
-
-impl GoalDuration {
-    /// The shortest time budget a goal accepts.
-    pub const MIN_SECONDS: u64 = 30 * 60;
-
-    /// A budget of `seconds`, or `None` below [`Self::MIN_SECONDS`].
-    #[must_use]
-    pub const fn from_seconds(seconds: u64) -> Option<Self> {
-        if seconds < Self::MIN_SECONDS {
-            None
-        } else {
-            Some(Self(seconds))
-        }
-    }
-
-    #[must_use]
-    pub const fn seconds(self) -> u64 {
-        self.0
-    }
-
-    #[must_use]
-    pub const fn as_duration(self) -> Duration {
-        Duration::from_secs(self.0)
     }
 }
 
@@ -100,6 +71,9 @@ impl GoalControlAction {
             Self::Resume if !matches!(record.phase, GoalPhase::Paused | GoalPhase::Blocked) => {
                 Some("Only a paused or blocked goal can be resumed")
             }
+            Self::Resume if record.rounds_exhausted() => {
+                Some("The goal used all its rounds; raise its round limit before resuming")
+            }
             Self::Clear if record.phase == GoalPhase::Cleared => Some("Goal is already cleared"),
             _ => None,
         }
@@ -121,6 +95,8 @@ pub enum GoalCause {
     UserInput,
     Manual,
     TimeLimit,
+    /// The goal used every round its limit allows.
+    RoundLimit,
     /// Consecutive rounds ended without doing any work.
     NoProgress,
     RuntimeFailure,
@@ -183,6 +159,7 @@ impl GoalCriterion {
 pub struct GoalTerms {
     objective: String,
     done_when: Vec<String>,
+    max_rounds: Option<NonZeroU32>,
 }
 
 impl GoalTerms {
@@ -194,6 +171,7 @@ impl GoalTerms {
     pub fn new(
         objective: impl Into<String>,
         done_when: impl IntoIterator<Item = String>,
+        max_rounds: Option<NonZeroU32>,
     ) -> Result<Self, &'static str> {
         let objective = objective.into().trim().to_string();
         if objective.is_empty() {
@@ -209,6 +187,7 @@ impl GoalTerms {
         Ok(Self {
             objective,
             done_when,
+            max_rounds,
         })
     }
 
@@ -220,6 +199,11 @@ impl GoalTerms {
     #[must_use]
     pub fn done_when(&self) -> &[String] {
         &self.done_when
+    }
+
+    #[must_use]
+    pub const fn max_rounds(&self) -> Option<NonZeroU32> {
+        self.max_rounds
     }
 }
 
@@ -274,10 +258,21 @@ pub struct GoalRecord {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub review_gap: Option<String>,
     pub work_rounds_started: u32,
+    /// The most rounds the goal may start; absent for no limit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_rounds: Option<NonZeroU32>,
     pub completion: Option<GoalCompletion>,
-    pub requested_duration: Option<GoalDuration>,
     /// RFC 3339 time the goal started.
     pub started_at: String,
+}
+
+impl GoalRecord {
+    /// Whether the round in progress is the last one the limit allows.
+    #[must_use]
+    pub fn rounds_exhausted(&self) -> bool {
+        self.max_rounds
+            .is_some_and(|max| self.work_rounds_started >= max.get())
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -407,6 +402,7 @@ impl GoalController {
             }
             record.objective = terms.objective;
             record.done_when = done_when;
+            record.max_rounds = terms.max_rounds;
             if !remains_stopped {
                 record.phase = GoalPhase::Active;
                 record.reason = None;
@@ -458,11 +454,7 @@ impl GoalController {
     /// # Errors
     ///
     /// Returns an error for unavailable state, a stale revision, or a goal that is neither paused nor blocked.
-    pub fn resume(
-        &self,
-        expected_revision: u64,
-        duration: Option<GoalDuration>,
-    ) -> Result<GoalRecord, String> {
+    pub fn resume(&self, expected_revision: u64) -> Result<GoalRecord, String> {
         self.change(expected_revision, move |record| {
             if let Some(reason) = GoalControlAction::Resume.refusal(Some(record)) {
                 return Err(reason.to_string());
@@ -470,7 +462,6 @@ impl GoalController {
             record.phase = GoalPhase::Active;
             record.cause = GoalCause::Resumed;
             record.reason = None;
-            record.requested_duration = duration;
             Ok(())
         })
     }
@@ -563,38 +554,25 @@ impl GoalController {
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct GoalContext {
     pub id: GoalId,
-    pub duration: Option<GoalDuration>,
     #[serde(skip)]
     pub controller: GoalController,
 }
 
 impl GoalContext {
     #[must_use]
-    pub fn new(id: GoalId, duration: Option<GoalDuration>) -> Self {
-        Self {
-            id,
-            duration,
-            controller: GoalController::default(),
-        }
+    pub fn new(id: GoalId) -> Self {
+        Self::with_controller(id, GoalController::default())
     }
 
     #[must_use]
-    pub fn with_controller(
-        id: GoalId,
-        duration: Option<GoalDuration>,
-        controller: GoalController,
-    ) -> Self {
-        Self {
-            id,
-            duration,
-            controller,
-        }
+    pub const fn with_controller(id: GoalId, controller: GoalController) -> Self {
+        Self { id, controller }
     }
 }
 
 impl PartialEq for GoalContext {
     fn eq(&self, other: &Self) -> bool {
-        self.id == other.id && self.duration == other.duration
+        self.id == other.id
     }
 }
 
@@ -616,7 +594,7 @@ mod tests {
             review_gap: None,
             work_rounds_started: 1,
             completion: None,
-            requested_duration: None,
+            max_rounds: None,
             started_at: "2026-09-28T10:00:00Z".to_string(),
         }
     }
@@ -664,7 +642,7 @@ mod tests {
                     Action::Start => continue, // GoalRuntime owns start preparation.
                     Action::Edit => owner.edit(1, terms("edited")),
                     Action::Pause => owner.pause(1, GoalCause::UserPaused, None),
-                    Action::Resume => owner.resume(1, None),
+                    Action::Resume => owner.resume(1),
                     Action::Clear => owner.clear(1),
                 };
                 assert_eq!(
@@ -689,7 +667,7 @@ mod tests {
     }
 
     fn terms(objective: &str) -> GoalTerms {
-        GoalTerms::new(objective, Vec::new()).unwrap()
+        GoalTerms::new(objective, Vec::new(), None).unwrap()
     }
 
     fn gap(text: &str) -> GoalVerdict {
@@ -756,7 +734,7 @@ mod tests {
 
             assert_eq!(edited.phase, phase);
             assert_eq!(edited.reason.as_deref(), Some("waiting for user"));
-            assert!(controller.resume(edited.revision, None).is_ok());
+            assert!(controller.resume(edited.revision).is_ok());
         }
     }
 
@@ -811,6 +789,7 @@ mod tests {
                 GoalTerms::new(
                     "deliver",
                     ["CSV export works".to_string(), "Docs updated".to_string()],
+                    None,
                 )
                 .unwrap(),
             )
@@ -832,10 +811,30 @@ mod tests {
 
     #[test]
     fn terms_reject_blank_objectives_and_criteria() {
-        assert!(GoalTerms::new("  ", Vec::new()).is_err());
-        assert!(GoalTerms::new("ship", [" ".to_string()]).is_err());
-        let terms = GoalTerms::new(" ship ", [" tests pass ".to_string()]).unwrap();
+        assert!(GoalTerms::new("  ", Vec::new(), None).is_err());
+        assert!(GoalTerms::new("ship", [" ".to_string()], None).is_err());
+        let terms = GoalTerms::new(" ship ", [" tests pass ".to_string()], None).unwrap();
         assert_eq!(terms.objective(), "ship");
         assert_eq!(terms.done_when(), ["tests pass"]);
+    }
+
+    #[test]
+    fn a_goal_out_of_rounds_resumes_only_after_its_limit_is_raised() {
+        let mut stopped = record();
+        stopped.work_rounds_started = 2;
+        stopped.max_rounds = NonZeroU32::new(2);
+        stopped.phase = GoalPhase::Paused;
+        stopped.cause = GoalCause::RoundLimit;
+        assert!(GoalControlAction::Resume.refusal(Some(&stopped)).is_some());
+        let controller = GoalController::new(stopped);
+        assert!(controller.resume(1).is_err());
+        let raised = controller
+            .edit(
+                1,
+                GoalTerms::new("deliver", Vec::new(), NonZeroU32::new(3)).unwrap(),
+            )
+            .unwrap();
+        assert!(GoalControlAction::Resume.refusal(Some(&raised)).is_none());
+        assert!(controller.resume(raised.revision).is_ok());
     }
 }

@@ -509,20 +509,8 @@ impl PluginSession for SessionAccess {
     ) -> Result<Option<String>, SessionError> {
         use super::goals::GoalCommandError;
         use crate::commands::GoalCommand;
-        let duration = |seconds: Option<u64>| {
-            seconds
-                .map(|seconds| {
-                    mimir_types::GoalDuration::from_seconds(seconds).ok_or_else(|| {
-                        SessionError::Invalid("goal duration must be at least 30 minutes".into())
-                    })
-                })
-                .transpose()
-        };
         let (command, input) = match change {
-            api::GoalChange::Start(api::GoalStart {
-                objective,
-                duration_seconds,
-            }) => {
+            api::GoalChange::Start(api::GoalStart { objective }) => {
                 let objective = objective.trim().to_string();
                 if objective.is_empty() {
                     return Err(SessionError::Invalid(
@@ -533,19 +521,14 @@ impl PluginSession for SessionAccess {
                     GoalCommand::Start {
                         objective: objective.clone(),
                         done_when: Vec::new(),
-                        duration: duration(duration_seconds)?,
+                        max_rounds: None,
                     },
                     Some(mimir_agent::RunInput::new(objective)),
                 )
             }
             api::GoalChange::Edit(objective) => (GoalCommand::Edit { objective }, None),
             api::GoalChange::Pause => (GoalCommand::Pause, None),
-            api::GoalChange::Resume(seconds) => (
-                GoalCommand::Resume {
-                    duration: duration(seconds)?,
-                },
-                None,
-            ),
+            api::GoalChange::Resume => (GoalCommand::Resume, None),
             api::GoalChange::Clear => (GoalCommand::Clear, None),
         };
         let controller = self.controller()?;
@@ -1032,6 +1015,7 @@ const fn goal_cause(cause: mimir_types::GoalCause) -> api::GoalCause {
         Cause::UserInput => api::GoalCause::UserInput,
         Cause::Manual => api::GoalCause::Manual,
         Cause::TimeLimit => api::GoalCause::TimeLimit,
+        Cause::RoundLimit => api::GoalCause::RoundLimit,
         Cause::NoProgress => api::GoalCause::NoProgress,
         Cause::RuntimeFailure => api::GoalCause::RuntimeFailure,
         Cause::Restart => api::GoalCause::Restart,
@@ -1047,9 +1031,6 @@ fn goal_info(record: &mimir_types::GoalRecord) -> api::GoalInfo {
         id: record.id.as_str().to_string(),
         revision: record.revision,
         objective: record.objective.clone(),
-        requested_duration_seconds: record
-            .requested_duration
-            .map(mimir_types::GoalDuration::seconds),
         phase: match record.phase {
             Phase::Active => api::GoalPhase::Active,
             Phase::Paused => api::GoalPhase::Paused,
@@ -1060,7 +1041,7 @@ fn goal_info(record: &mimir_types::GoalRecord) -> api::GoalInfo {
         cause: goal_cause(record.cause),
         reason: record.reason.clone(),
         review_gap: record.review_gap.clone(),
-        work_turns: record.work_rounds_started,
+        rounds: record.work_rounds_started,
         started_at: record.started_at.clone(),
         completion: record
             .completion

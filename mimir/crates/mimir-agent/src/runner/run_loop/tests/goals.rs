@@ -124,7 +124,7 @@ fn goal_record() -> mimir_types::GoalRecord {
         work_rounds_started: 1,
         completion: None,
         done_when: Vec::new(),
-        requested_duration: None,
+        max_rounds: None,
         started_at: "2026-09-28T10:00:00Z".into(),
     }
 }
@@ -132,11 +132,7 @@ fn goal_record() -> mimir_types::GoalRecord {
 fn goal_input() -> (RunInput, mimir_types::GoalController) {
     let record = goal_record();
     let controller = mimir_types::GoalController::new(record.clone());
-    let goal = mimir_types::GoalContext::with_controller(
-        record.id,
-        record.requested_duration,
-        controller.clone(),
-    );
+    let goal = mimir_types::GoalContext::with_controller(record.id, controller.clone());
     (
         RunInput::new("Deliver the verified change").with_task_intent(TaskIntent::Goal { goal }),
         controller,
@@ -427,7 +423,7 @@ async fn criteria_reach_the_reviewer_and_keep_their_latest_verdicts() {
     ];
     let controller = mimir_types::GoalController::new(record.clone());
     let input = RunInput::new("Deliver the verified change").with_task_intent(TaskIntent::Goal {
-        goal: mimir_types::GoalContext::with_controller(record.id, None, controller.clone()),
+        goal: mimir_types::GoalContext::with_controller(record.id, controller.clone()),
     });
 
     run_agent(&agent, input)
@@ -487,6 +483,36 @@ async fn criteria_reach_the_reviewer_and_keep_their_latest_verdicts() {
             Some("9 passed".to_string())
         ]
     );
+}
+
+#[tokio::test]
+async fn the_round_limit_pauses_the_goal_after_its_last_round() {
+    let provider = GoalScriptProvider::new([
+        text_step("First round, not done."),
+        text_step("Second round, still not done."),
+    ]);
+    let captured = provider.clone();
+    let agent = goal_agent(provider);
+    let mut record = goal_record();
+    record.max_rounds = std::num::NonZeroU32::new(2);
+    let controller = mimir_types::GoalController::new(record.clone());
+    let input = RunInput::new("Deliver the verified change").with_task_intent(TaskIntent::Goal {
+        goal: mimir_types::GoalContext::with_controller(record.id, controller.clone()),
+    });
+
+    run_agent(&agent, input)
+        .await
+        .expect("a goal out of rounds pauses");
+
+    let requests = captured.requests();
+    assert_eq!(requests.len(), 2, "no third round starts");
+    let retained = crate::runner::retained_context::text(&requests[1]);
+    assert!(retained.contains(r#""round":2,"reviewGap":null,"maxRounds":2"#), "{retained}");
+    assert!(retained.contains("goal_state.maxRounds caps the work rounds"));
+    let record = controller.snapshot().unwrap();
+    assert_eq!(record.phase, mimir_types::GoalPhase::Paused);
+    assert_eq!(record.cause, mimir_types::GoalCause::RoundLimit);
+    assert_eq!(record.work_rounds_started, 2);
 }
 
 #[tokio::test]
@@ -638,7 +664,7 @@ async fn goal_edit_during_review_discards_the_stale_verdict() {
     controller
         .edit(
             reviewing.revision,
-            mimir_types::GoalTerms::new("Deliver the revised change", Vec::new()).unwrap(),
+            mimir_types::GoalTerms::new("Deliver the revised change", Vec::new(), None).unwrap(),
         )
         .unwrap();
     release.notify_one();
@@ -760,9 +786,9 @@ async fn resumed_goal_carries_the_open_review_gap() {
     record.phase = mimir_types::GoalPhase::Paused;
     record.review_gap = Some("verify the entry point".into());
     let controller = mimir_types::GoalController::restored(record.clone());
-    controller.resume(1, None).unwrap();
+    controller.resume(1).unwrap();
     let input = RunInput::continue_task("").with_task_intent(TaskIntent::Goal {
-        goal: mimir_types::GoalContext::with_controller(record.id, None, controller.clone()),
+        goal: mimir_types::GoalContext::with_controller(record.id, controller.clone()),
     });
 
     let output = run_agent(&agent, input)

@@ -350,7 +350,7 @@ fn paused_goal(controller: &SessionController) -> Arc<tokio::sync::Notify> {
             crate::commands::GoalCommand::Start {
                 objective: "finish safely".into(),
                 done_when: Vec::new(),
-                duration: None,
+                max_rounds: None,
             },
             Some(mimir_agent::RunInput::new("finish safely")),
             None,

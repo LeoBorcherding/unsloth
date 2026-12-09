@@ -2,8 +2,8 @@ use std::time::Duration;
 
 use mimir_agent::{ExecutionBudgetSource, ExecutionWindow, RunInput};
 use mimir_types::{
-    GoalCause, GoalContext, GoalController, GoalCriterion, GoalDuration, GoalId, GoalPhase,
-    GoalRecord, GoalTerms, PromptIntent, TaskIntent,
+    GoalCause, GoalContext, GoalController, GoalCriterion, GoalId, GoalPhase, GoalRecord,
+    GoalTerms, PromptIntent, TaskIntent,
 };
 
 #[derive(Debug, Clone)]
@@ -62,7 +62,6 @@ impl GoalRuntime {
             return;
         };
         let id = record.id.clone();
-        let duration = record.requested_duration;
         let controller = GoalController::restored(record);
         if let Some(record) = controller.snapshot()
             && record.phase == GoalPhase::Active
@@ -74,7 +73,7 @@ impl GoalRuntime {
             );
         }
         self.active = Some(ActiveGoal {
-            context: GoalContext::with_controller(id, duration, controller),
+            context: GoalContext::with_controller(id, controller),
             window: None,
         });
     }
@@ -83,14 +82,14 @@ impl GoalRuntime {
         &self,
         input: RunInput,
         done_when: Vec<String>,
-        duration: Option<GoalDuration>,
+        max_rounds: Option<std::num::NonZeroU32>,
         outer_timeout: Option<Duration>,
     ) -> Result<PreparedGoal, &'static str> {
         if let Some(reason) = mimir_types::GoalControlAction::Start.refusal(self.record().as_ref())
         {
             return Err(reason);
         }
-        let terms = GoalTerms::new(input.visible_text(), done_when)?;
+        let terms = GoalTerms::new(input.visible_text(), done_when, max_rounds)?;
         let id = GoalId::new(format!("goal-{}", mimir_memory::new_session_id()));
         let record = GoalRecord {
             id: id.clone(),
@@ -107,20 +106,19 @@ impl GoalRuntime {
             review_gap: None,
             work_rounds_started: 1,
             completion: None,
-            requested_duration: duration,
+            max_rounds: terms.max_rounds(),
             started_at: chrono::Utc::now().to_rfc3339(),
         };
-        let context = GoalContext::with_controller(id, duration, GoalController::new(record));
+        let context = GoalContext::with_controller(id, GoalController::new(record));
         Ok(prepared(
             context,
-            execution_window(duration, outer_timeout),
+            execution_window(outer_timeout),
             input.with_prompt_intent(PromptIntent::Ask),
         ))
     }
 
     pub(crate) fn resume(
         &self,
-        duration: Option<GoalDuration>,
         outer_timeout: Option<Duration>,
         expected_revision: Option<u64>,
     ) -> Result<PreparedGoal, &'static str> {
@@ -133,20 +131,16 @@ impl GoalRuntime {
             .controller
             .snapshot()
             .ok_or("Goal state is unavailable")?;
-        if !matches!(record.phase, GoalPhase::Paused | GoalPhase::Blocked) {
-            return Err("Only a paused or blocked goal can be resumed");
+        if let Some(reason) = mimir_types::GoalControlAction::Resume.refusal(Some(&record)) {
+            return Err(reason);
         }
-        let selected_duration = duration.or(record.requested_duration);
         let controller = GoalController::restored(record.clone());
         controller
-            .resume(
-                expected_revision.unwrap_or(record.revision),
-                selected_duration,
-            )
+            .resume(expected_revision.unwrap_or(record.revision))
             .map_err(|_| "Goal resume transition failed")?;
         Ok(prepared(
-            GoalContext::with_controller(record.id, selected_duration, controller),
-            execution_window(selected_duration, outer_timeout),
+            GoalContext::with_controller(record.id, controller),
+            execution_window(outer_timeout),
             RunInput::new("").with_prompt_intent(PromptIntent::Continue),
         ))
     }
@@ -189,6 +183,7 @@ impl GoalRuntime {
                 .done_when
                 .iter()
                 .map(|criterion| criterion.text.clone()),
+            record.max_rounds,
         )?;
         active
             .context
@@ -314,21 +309,8 @@ fn prepared(
     }
 }
 
-fn execution_window(
-    duration: Option<GoalDuration>,
-    outer_timeout: Option<Duration>,
-) -> Option<ExecutionWindow> {
-    match (duration.map(GoalDuration::as_duration), outer_timeout) {
-        (None, None) => None,
-        (Some(goal), None) => Some(ExecutionWindow::new(goal, ExecutionBudgetSource::Goal)),
-        (Some(goal), Some(outer)) if goal <= outer => {
-            Some(ExecutionWindow::new(goal, ExecutionBudgetSource::Goal))
-        }
-        (None | Some(_), Some(outer)) => Some(ExecutionWindow::new(
-            outer,
-            ExecutionBudgetSource::ConfiguredRoot,
-        )),
-    }
+fn execution_window(outer_timeout: Option<Duration>) -> Option<ExecutionWindow> {
+    outer_timeout.map(|outer| ExecutionWindow::new(outer, ExecutionBudgetSource::ConfiguredRoot))
 }
 
 #[cfg(test)]
@@ -348,13 +330,13 @@ mod tests {
     }
 
     #[test]
-    fn creation_starts_active_and_uses_the_earlier_outer_window() {
+    fn creation_starts_active_with_the_outer_window_and_round_limit() {
         let mut runtime = GoalRuntime::default();
         let prepared = runtime
             .prepare(
                 RunInput::new("deliver"),
                 Vec::new(),
-                GoalDuration::from_seconds(1_800),
+                std::num::NonZeroU32::new(30),
                 Some(Duration::from_secs(30)),
             )
             .unwrap();
@@ -366,6 +348,7 @@ mod tests {
         let record = runtime.record().unwrap();
         assert_eq!(record.phase, GoalPhase::Active);
         assert_eq!(record.work_rounds_started, 1);
+        assert_eq!(record.max_rounds, std::num::NonZeroU32::new(30));
     }
 
     #[test]
@@ -398,7 +381,7 @@ mod tests {
         let paused = restored.record().unwrap();
         assert_eq!(paused.phase, GoalPhase::Paused);
         assert_eq!(paused.cause, GoalCause::Restart);
-        let resumed = restored.resume(None, None, None).unwrap();
+        let resumed = restored.resume(None, None).unwrap();
         restored.commit(resumed.clone());
         let record = restored.record().unwrap();
         assert_eq!(record.phase, GoalPhase::Active);
@@ -440,7 +423,7 @@ mod tests {
 
         assert_eq!(edited.phase, GoalPhase::Paused);
         assert_eq!(edited.objective, "deliver safely");
-        assert!(runtime.resume(None, None, None).is_ok());
+        assert!(runtime.resume(None, None).is_ok());
     }
 
     #[test]
@@ -452,7 +435,7 @@ mod tests {
         runtime.commit(prepared);
         runtime.pause(None).unwrap();
 
-        let resumed = runtime.resume(None, None, None).unwrap();
+        let resumed = runtime.resume(None, None).unwrap();
 
         assert!(resumed.input().visible_text().is_empty());
         assert_eq!(resumed.input().prompt_intent(), PromptIntent::Continue);
@@ -500,7 +483,7 @@ mod tests {
         assert!(runtime.clear_record(Some(stale)).is_err());
         assert_eq!(runtime.record(), Some(latest.clone()));
         runtime.pause(Some(latest.revision)).unwrap();
-        assert!(runtime.resume(None, None, Some(stale)).is_err());
+        assert!(runtime.resume(None, Some(stale)).is_err());
         assert_eq!(runtime.record().unwrap().phase, GoalPhase::Paused);
     }
 

@@ -315,7 +315,7 @@ async fn prepare_expiring_goal(controller: &SessionController) {
             crate::commands::GoalCommand::Start {
                 objective: "expired goal".into(),
                 done_when: Vec::new(),
-                duration: None,
+                max_rounds: None,
             },
             Some(RunInput::new("expired goal")),
             Some(std::time::Duration::from_millis(10)),
@@ -720,7 +720,7 @@ async fn pending_goal_controller(
             crate::commands::GoalCommand::Start {
                 objective: "original objective".into(),
                 done_when: Vec::new(),
-                duration: None,
+                max_rounds: None,
             },
             Some(RunInput::new("original objective")),
             None,
@@ -894,7 +894,7 @@ async fn realtime_receipts_wait_for_application_and_settle_each_id_once() {
         let lease = controller.acquire_prompt().unwrap();
         let root = lease.id().to_string();
         let run = lease.spawn(
-            RunInput::new("/goal 30m finish the receipt check"),
+            RunInput::new("/goal 30t finish the receipt check"),
             None,
             None,
         );

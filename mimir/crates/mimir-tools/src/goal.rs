@@ -373,7 +373,7 @@ impl Tool for FinishGoalTool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use mimir_types::{GoalController, GoalDuration, GoalId};
+    use mimir_types::{GoalController, GoalId};
 
     fn record() -> GoalRecord {
         GoalRecord {
@@ -387,18 +387,14 @@ mod tests {
             review_gap: None,
             work_rounds_started: 1,
             completion: None,
-            requested_duration: GoalDuration::from_seconds(1_800),
+            max_rounds: None,
             started_at: "2026-09-28T10:00:00Z".to_string(),
         }
     }
 
     fn context() -> (crate::ToolContext, GoalContext) {
         let record = record();
-        let goal = GoalContext::with_controller(
-            record.id.clone(),
-            record.requested_duration,
-            GoalController::new(record),
-        );
+        let goal = GoalContext::with_controller(record.id.clone(), GoalController::new(record));
         let ctx = crate::test_support::tool_context(std::env::temp_dir());
         ctx.extensions.insert(goal.clone());
         (ctx, goal)
@@ -520,7 +516,7 @@ mod tests {
             controller
                 .edit(
                     current.revision,
-                    mimir_types::GoalTerms::new("A new objective", Vec::new()).unwrap(),
+                    mimir_types::GoalTerms::new("A new objective", Vec::new(), None).unwrap(),
                 )
                 .unwrap();
             let _ = request.reply.send(Ok(GoalVerdict::new(Vec::new(), None)));

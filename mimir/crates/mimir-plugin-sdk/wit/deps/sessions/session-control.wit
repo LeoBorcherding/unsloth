@@ -218,6 +218,8 @@ interface session-control {
         user-input,
         manual,
         time-limit,
+        /// The goal used every round its limit allows.
+        round-limit,
         /// Consecutive rounds ended without doing any work.
         no-progress,
         runtime-failure,
@@ -232,13 +234,13 @@ interface session-control {
         id: string,
         revision: u64,
         objective: string,
-        requested-duration-seconds: option<u64>,
         phase: goal-phase,
         cause: goal-cause,
         reason: option<string>,
         /// The completion review's open gap, until it is closed.
         review-gap: option<string>,
-        work-turns: u32,
+        /// Work rounds started so far.
+        rounds: u32,
         started-at: string,
         completion: option<goal-completion>,
     }
@@ -256,16 +258,13 @@ interface session-control {
     }
     record goal-start {
         objective: string,
-        /// Absent for an unbounded goal.
-        duration-seconds: option<u64>,
     }
     variant goal-change {
         start(goal-start),
         /// Replaces the objective; a paused goal stays paused.
         edit(string),
         pause,
-        /// Optionally sets a new time budget in seconds.
-        resume(option<u64>),
+        resume,
         clear,
     }
     /// Hard tail bounds, trimming whole tool exchanges rather than exceeding N.

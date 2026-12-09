@@ -24,19 +24,19 @@ pub(crate) fn lower(
     match command {
         GoalCommand::Start {
             done_when,
-            duration,
+            max_rounds,
             ..
         } => runtime
             .prepare(
                 start_input.expect("goal start has structured input"),
                 done_when,
-                duration,
+                max_rounds,
                 outer_timeout,
             )
             .map(GoalAction::Start),
         GoalCommand::Show => Ok(GoalAction::Show(runtime.record())),
-        GoalCommand::Resume { duration } => runtime
-            .resume(duration, outer_timeout, expected_revision)
+        GoalCommand::Resume => runtime
+            .resume(outer_timeout, expected_revision)
             .map(GoalAction::Resume),
         GoalCommand::Edit { objective } => runtime
             .edit(objective, expected_revision)

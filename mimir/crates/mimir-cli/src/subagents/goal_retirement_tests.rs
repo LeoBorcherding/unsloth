@@ -40,7 +40,7 @@ async fn completed_goal_child(
 #[tokio::test(start_paused = true)]
 async fn goal_retirement_retains_recovery_after_cancellation_and_timeout() {
     let runs = SubagentRuns::new("goal-recovery", 1, |_| {});
-    let goal = mimir_types::GoalContext::new(mimir_types::GoalId::new("goal-recovery"), None);
+    let goal = mimir_types::GoalContext::new(mimir_types::GoalId::new("goal-recovery"));
     let tools = Arc::new(
         mimir_agent::ToolExecutionRuntime::new(
             std::env::current_dir().unwrap(),
@@ -146,7 +146,7 @@ fn goal_controller() -> (
             crate::commands::GoalCommand::Start {
                 objective: "finish goal".into(),
                 done_when: Vec::new(),
-                duration: None,
+                max_rounds: None,
             },
             Some(mimir_agent::RunInput::new("finish goal")),
             None,

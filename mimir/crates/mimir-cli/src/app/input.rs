@@ -164,9 +164,7 @@ impl App {
             match action {
                 crate::goal::GoalViewAction::Resume => {
                     self.execute_session_command(
-                        crate::commands::SessionCommand::Goal(
-                            crate::commands::GoalCommand::Resume { duration: None },
-                        ),
+                        crate::commands::SessionCommand::Goal(crate::commands::GoalCommand::Resume),
                         None,
                     )
                     .await;

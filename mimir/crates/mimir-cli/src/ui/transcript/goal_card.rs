@@ -115,7 +115,7 @@ mod tests {
                 completed_at: "2026-09-28T10:12:30Z".into(),
             }),
             done_when: Vec::new(),
-            requested_duration: None,
+            max_rounds: None,
             started_at: "2026-09-28T10:00:00Z".into(),
         }
     }

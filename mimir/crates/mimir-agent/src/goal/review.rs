@@ -452,7 +452,7 @@ mod tests {
                 review_gap: Some("Run the CLI".into()),
                 work_rounds_started: 2,
                 completion: None,
-                requested_duration: None,
+                max_rounds: None,
                 started_at: "2026-09-28T10:00:00Z".into(),
             },
             checklist: vec![mimir_types::GoalRequirement {
@@ -525,7 +525,7 @@ mod tests {
                 review_gap: None,
                 work_rounds_started: 1,
                 completion: None,
-                requested_duration: None,
+                max_rounds: None,
                 started_at: "2026-09-28T10:00:00Z".into(),
             },
             checklist: Vec::new(),

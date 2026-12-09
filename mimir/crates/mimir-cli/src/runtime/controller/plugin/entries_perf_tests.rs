@@ -76,7 +76,7 @@ async fn view_state_follows_durable_requests_and_branch_selection() {
             SessionAppendItem::GoalChange(mimir_types::GoalChange {
                 goal: serde_json::from_value(serde_json::json!({"id": "goal-1", "revision": 1,
                     "objective": "deliver", "phase": "active", "cause": "started", "reason": null,
-                    "workRoundsStarted": 1, "completion": null, "requestedDuration": null,
+                    "workRoundsStarted": 1, "completion": null,
                     "startedAt": "2026-10-13T05:00:00Z"}))
                 .unwrap(),
             }),

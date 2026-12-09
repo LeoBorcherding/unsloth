@@ -30,13 +30,15 @@ pub(crate) fn render(record: &mimir_types::GoalRecord) -> String {
     use std::fmt::Write as _;
 
     let mut text = format!(
-        "Goal\n\n{}\n\nPhase: {}\nCause: {}\nWork turns: {}\nTiming: {}\n",
+        "Goal\n\n{}\n\nPhase: {}\nCause: {}\nWork turns: {}\n",
         record.objective,
         phase_label(record.phase),
         cause_label(record.cause),
-        record.work_rounds_started,
-        timing_label(record.requested_duration)
+        turns_label(record)
     );
+    for criterion in &record.done_when {
+        let _ = writeln!(text, "{}", criterion_line(criterion));
+    }
     if let Some(reason) = &record.reason {
         let _ = writeln!(text, "Reason: {reason}");
     }
@@ -91,6 +93,7 @@ pub(crate) const fn cause_label(cause: mimir_types::GoalCause) -> &'static str {
         mimir_types::GoalCause::UserInput => "Waiting for user input",
         mimir_types::GoalCause::Manual => "Stopped manually",
         mimir_types::GoalCause::TimeLimit => "Time limit reached",
+        mimir_types::GoalCause::RoundLimit => "Turn limit reached",
         mimir_types::GoalCause::NoProgress => "No progress",
         mimir_types::GoalCause::RuntimeFailure => "Runtime failure",
         mimir_types::GoalCause::Restart => "Interrupted by restart",
@@ -100,15 +103,17 @@ pub(crate) const fn cause_label(cause: mimir_types::GoalCause) -> &'static str {
     }
 }
 
-pub(crate) fn timing_label(duration: Option<mimir_types::GoalDuration>) -> String {
-    duration.map_or_else(
-        || "Unbounded".to_string(),
-        |duration| {
-            format!(
-                "Bounded · requested {}",
-                crate::duration::format_duration(duration.as_duration())
-            )
-        },
+pub(crate) fn turns_label(record: &mimir_types::GoalRecord) -> String {
+    record.max_rounds.map_or_else(
+        || record.work_rounds_started.to_string(),
+        |max| format!("{} of {max}", record.work_rounds_started),
+    )
+}
+
+pub(crate) fn criterion_line(criterion: &mimir_types::GoalCriterion) -> String {
+    criterion.evidence.as_ref().map_or_else(
+        || format!("  ○ {}", criterion.text),
+        |evidence| format!("  ✓ {} — {evidence}", criterion.text),
     )
 }
 
@@ -128,21 +133,14 @@ pub(crate) enum GoalTiming {
     Elapsed(std::time::Duration),
 }
 
-pub(crate) fn timing_status_label(
-    duration: Option<mimir_types::GoalDuration>,
-    timing: Option<GoalTiming>,
-) -> String {
+pub(crate) fn timing_label(timing: GoalTiming) -> String {
     match timing {
-        Some(GoalTiming::Remaining(remaining)) => {
+        GoalTiming::Remaining(remaining) => {
             format!("{} remaining", crate::duration::format_duration(remaining))
         }
-        Some(GoalTiming::Elapsed(elapsed)) => {
-            format!(
-                "{} elapsed · unbounded",
-                crate::duration::format_duration(elapsed)
-            )
+        GoalTiming::Elapsed(elapsed) => {
+            format!("{} elapsed", crate::duration::format_duration(elapsed))
         }
-        None => timing_label(duration),
     }
 }
 
@@ -201,7 +199,7 @@ mod tests {
             work_rounds_started: 4,
             completion: None,
             done_when: Vec::new(),
-            requested_duration: None,
+            max_rounds: None,
             started_at: "2026-09-28T10:00:00Z".into(),
         };
         let text = band(
@@ -229,7 +227,7 @@ mod tests {
             work_rounds_started: 3,
             completion: None,
             done_when: Vec::new(),
-            requested_duration: mimir_types::GoalDuration::from_seconds(1_800),
+            max_rounds: std::num::NonZeroU32::new(5),
             started_at: "2026-09-28T10:00:00Z".into(),
         };
 
@@ -238,8 +236,7 @@ mod tests {
         assert!(text.contains("Phase: Paused"));
         assert!(text.contains("Cause: Time limit reached"));
         assert!(text.contains("Reason: Configured time limit elapsed"));
-        assert!(text.contains("Work turns: 3"));
-        assert!(text.contains("Timing: Bounded · requested 30m 00s"));
+        assert!(text.contains("Work turns: 3 of 5"));
         assert!(!text.to_ascii_lowercase().contains("revision"));
         assert!(!text.to_ascii_lowercase().contains("round"));
     }

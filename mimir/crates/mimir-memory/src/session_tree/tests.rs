@@ -150,7 +150,7 @@ fn lifecycle_payload_fixtures() -> Vec<SessionEntryPayload> {
                 work_rounds_started: 1,
                 completion: None,
                 done_when: Vec::new(),
-                requested_duration: None,
+                max_rounds: None,
                 started_at: "2026-09-28T10:00:00Z".into(),
             },
         }),
@@ -644,7 +644,7 @@ fn hidden_goal_continuation_is_valid_but_empty_ordinary_requests_are_not() {
         images: vec![],
         prompt_intent: PromptIntent::Continue,
         task_intent: TaskIntent::Goal {
-            goal: mimir_types::GoalContext::new(mimir_types::GoalId::new("goal-1"), None),
+            goal: mimir_types::GoalContext::new(mimir_types::GoalId::new("goal-1")),
         },
         submission_key: None,
     };

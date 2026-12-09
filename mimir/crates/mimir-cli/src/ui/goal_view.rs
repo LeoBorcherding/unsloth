@@ -123,12 +123,20 @@ fn body_lines(
         Line::from(""),
         Line::from(format!("Phase: {}", crate::goal::phase_label(record.phase))),
         Line::from(format!("Cause: {}", crate::goal::cause_label(record.cause))),
-        Line::from(format!("Work turns: {}", record.work_rounds_started)),
-        Line::from(format!(
-            "Timing: {}",
-            crate::goal::timing_status_label(record.requested_duration, timing)
-        )),
+        Line::from(format!("Work turns: {}", crate::goal::turns_label(record))),
     ];
+    if let Some(timing) = timing {
+        lines.push(Line::from(format!(
+            "Timing: {}",
+            crate::goal::timing_label(timing)
+        )));
+    }
+    lines.extend(
+        record
+            .done_when
+            .iter()
+            .map(|criterion| Line::from(terminal_text(&crate::goal::criterion_line(criterion)))),
+    );
     if let Some(reason) = &record.reason {
         lines.push(Line::from(format!("Reason: {}", terminal_text(reason))));
     }
@@ -184,7 +192,7 @@ mod tests {
             work_rounds_started: 2,
             completion: None,
             done_when: Vec::new(),
-            requested_duration: None,
+            max_rounds: None,
             started_at: "2026-09-28T10:00:00Z".into(),
         });
 
@@ -197,7 +205,7 @@ mod tests {
         assert!(rendered.contains("Phase: Blocked"));
         assert!(rendered.contains("Cause: Blocked"));
         assert!(rendered.contains("Work turns: 2"));
-        assert!(rendered.contains("Timing: Unbounded"));
+        assert!(!rendered.contains("Timing"));
         assert!(rendered.contains("Reason: Needs credentials"));
         assert!(!rendered.to_ascii_lowercase().contains("revision"));
     }
@@ -215,7 +223,7 @@ mod tests {
             work_rounds_started: 1,
             completion: None,
             done_when: Vec::new(),
-            requested_duration: mimir_types::GoalDuration::from_seconds(1_800),
+            max_rounds: None,
             started_at: "2026-09-28T10:00:00Z".into(),
         });
 
@@ -255,7 +263,7 @@ mod tests {
                 completed_at: "2026-09-28T10:10:00Z".into(),
             }),
             done_when: Vec::new(),
-            requested_duration: None,
+            max_rounds: None,
             started_at: "2026-09-28T10:00:00Z".into(),
         });
 

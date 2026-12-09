@@ -456,7 +456,6 @@ struct ChangeGoal {
     revision: String,
     action: api::GoalAction,
     objective: Option<String>,
-    duration_seconds: Option<u64>,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -752,21 +751,12 @@ fn change_goal(params: Value) -> Result<Command, Error> {
             return Err(Error::invalid());
         }
     }
-    if params
-        .duration_seconds
-        .is_some_and(|seconds| !(1800..=MAX_REQUEST_ID).contains(&seconds))
-    {
-        return Err(Error::invalid());
-    }
-    let change = match (params.action, params.objective, params.duration_seconds) {
-        (GoalAction::Start, Some(objective), duration_seconds) => GoalChange::Start(GoalStart {
-            objective,
-            duration_seconds,
-        }),
-        (GoalAction::Edit, Some(objective), None) => GoalChange::Edit(objective),
-        (GoalAction::Pause, None, None) => GoalChange::Pause,
-        (GoalAction::Resume, None, duration) => GoalChange::Resume(duration),
-        (GoalAction::Clear, None, None) => GoalChange::Clear,
+    let change = match (params.action, params.objective) {
+        (GoalAction::Start, Some(objective)) => GoalChange::Start(GoalStart { objective }),
+        (GoalAction::Edit, Some(objective)) => GoalChange::Edit(objective),
+        (GoalAction::Pause, None) => GoalChange::Pause,
+        (GoalAction::Resume, None) => GoalChange::Resume,
+        (GoalAction::Clear, None) => GoalChange::Clear,
         _ => return Err(Error::invalid()),
     };
     Ok(Command::ChangeGoal {
@@ -1446,13 +1436,10 @@ mod tests {
     fn goal_controls_require_exact_revision_and_action_inputs() {
         use api::GoalChange;
         for (action, extra) in [
-            (
-                "start",
-                json!({"objective":"deliver","duration_seconds":1800}),
-            ),
+            ("start", json!({"objective":"deliver"})),
             ("edit", json!({"objective":"changed"})),
             ("pause", json!({})),
-            ("resume", json!({"duration_seconds":3600})),
+            ("resume", json!({})),
             ("clear", json!({})),
         ] {
             let mut params =
@@ -1475,13 +1462,11 @@ mod tests {
             assert_eq!(conversation_id, "c");
             assert_eq!(revision, "native-revision");
             match (action, change) {
-                ("start", GoalChange::Start(value)) => {
-                    assert_eq!(value.objective, "deliver");
-                    assert_eq!(value.duration_seconds, Some(1800));
-                }
+                ("start", GoalChange::Start(value)) => assert_eq!(value.objective, "deliver"),
                 ("edit", GoalChange::Edit(value)) => assert_eq!(value, "changed"),
-                ("pause", GoalChange::Pause) | ("clear", GoalChange::Clear) => {}
-                ("resume", GoalChange::Resume(value)) => assert_eq!(value, Some(3600)),
+                ("pause", GoalChange::Pause)
+                | ("resume", GoalChange::Resume)
+                | ("clear", GoalChange::Clear) => {}
                 _ => panic!("action payload changed"),
             }
         }
@@ -1491,9 +1476,7 @@ mod tests {
             json!({"conversation_id":"c","revision":"r","action":"start"}),
             json!({"conversation_id":"c","revision":"r","action":"edit","objective":"  "}),
             json!({"conversation_id":"c","revision":"r","action":"pause","objective":"hidden"}),
-            json!({"conversation_id":"c","revision":"r","action":"clear","duration_seconds":1800}),
-            json!({"conversation_id":"c","revision":"r","action":"resume","duration_seconds":1799}),
-            json!({"conversation_id":"c","revision":"r","action":"resume","duration_seconds":MAX_REQUEST_ID + 1}),
+            json!({"conversation_id":"c","revision":"r","action":"resume","duration_seconds":1800}),
             json!({"conversation_id":"c","revision":"r","action":"complete"}),
             json!({"conversation_id":"c","revision":"r","action":"pause","force":true}),
         ] {

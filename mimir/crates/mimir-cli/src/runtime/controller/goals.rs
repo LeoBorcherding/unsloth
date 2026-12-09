@@ -258,10 +258,7 @@ impl SessionController {
     ) -> Result<GoalCommandResult, GoalCommandError> {
         let mut locked = self.host.lock().await;
         let host = locked.as_mut().ok_or(GoalCommandError::Closed)?;
-        let starts = matches!(
-            command,
-            GoalCommand::Start { .. } | GoalCommand::Resume { .. }
-        );
+        let starts = matches!(command, GoalCommand::Start { .. } | GoalCommand::Resume);
         let (lease, action, captured_cancel, edit_root) = {
             let mut lifecycle = self
                 .lifecycle

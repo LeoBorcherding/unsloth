@@ -88,9 +88,7 @@ fn session_commands() -> Vec<NativeCommand> {
         native_command(
             "goal",
             "Run an autonomous objective",
-            CommandArgument::prompt(
-                "[duration] objective|resume [duration]|edit objective|pause|clear",
-            ),
+            CommandArgument::prompt("[turns]t objective|resume|edit objective|pause|clear"),
             8,
             [],
             |tail| {
@@ -773,7 +771,7 @@ mod tests {
     #[test]
     fn prompt_handoff_uses_descriptor_argument_metadata() {
         let registry = tui_registry();
-        for text in ["/init", "/plan task", "/goal 30m objective"] {
+        for text in ["/init", "/plan task", "/goal 30t objective"] {
             let mut palette = CommandPalette::inline(registry.snapshot());
             palette.filter.insert_str(text.trim_start_matches('/'));
             assert_eq!(

@@ -3774,7 +3774,7 @@ async fn replace_and_goal_settlement_retire_only_semantically_owned_conversation
     let goal_id = mimir_types::GoalId::new("goal-retirement");
     let mut owned = launch("goal owned", false, 10);
     owned.attempt.parent_context.task_intent = TaskIntent::Goal {
-        goal: mimir_types::GoalContext::new(goal_id.clone(), None),
+        goal: mimir_types::GoalContext::new(goal_id.clone()),
     };
     let owned_id = runs.launch(owned).unwrap().id;
     wait_outcome(&runs, &owned_id).await;
@@ -3806,7 +3806,7 @@ async fn goal_settlement_stops_only_active_goal_owned_children() {
     let goal_id = mimir_types::GoalId::new("goal-owned-active");
     let mut owned = launch("goal owned", true, 10);
     owned.attempt.parent_context.task_intent = TaskIntent::Goal {
-        goal: mimir_types::GoalContext::new(goal_id.clone(), None),
+        goal: mimir_types::GoalContext::new(goal_id.clone()),
     };
     let owned_id = runs.launch(owned).unwrap().id;
     let ordinary_id = runs.launch(launch("ordinary", true, 10)).unwrap().id;
@@ -3852,7 +3852,7 @@ async fn goal_settlement_remains_retired_when_a_cancelled_builder_finishes_first
     let goal_id = mimir_types::GoalId::new("goal-build-race");
     let mut owned = launch("goal build race", false, 10);
     owned.attempt.parent_context.task_intent = TaskIntent::Goal {
-        goal: mimir_types::GoalContext::new(goal_id.clone(), None),
+        goal: mimir_types::GoalContext::new(goal_id.clone()),
     };
     let run_id = runs.launch(owned).unwrap().id;
     let (_, _, release) = next_build_start(&mut starts).await;

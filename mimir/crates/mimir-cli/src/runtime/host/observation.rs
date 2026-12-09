@@ -551,7 +551,6 @@ pub(super) fn guest_budget_source(
             GuestSource::InteractiveUnbounded
         }
         mimir_types::ExecutionBudgetSource::ConfiguredRoot => GuestSource::ConfiguredRoot,
-        mimir_types::ExecutionBudgetSource::Goal => GuestSource::Goal,
         mimir_types::ExecutionBudgetSource::SubagentAllocation => GuestSource::SubagentAllocation,
     }
 }

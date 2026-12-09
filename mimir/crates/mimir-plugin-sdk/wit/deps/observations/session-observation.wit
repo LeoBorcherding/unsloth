@@ -142,7 +142,7 @@ interface session-observation {
         tool-results-by-tool: list<tool-result-stats>,
 
     }
-    enum execution-budget-source { interactive-unbounded, configured-root, goal, subagent-allocation }
+    enum execution-budget-source { interactive-unbounded, configured-root, subagent-allocation }
     enum execution-terminal-cause { completed, user-cancelled, parent-cancelled, deadline, provider-failure, error }
     record execution-snapshot {
         elapsed-ms: u64,

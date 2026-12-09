@@ -1,5 +1,5 @@
 use mimir_agent::RunInput;
-use mimir_types::GoalDuration;
+use std::num::NonZeroU32;
 
 const INIT_PROMPT: &str = r#"## [INIT] Project Guidelines
 
@@ -43,11 +43,9 @@ pub enum GoalCommand {
     Start {
         objective: String,
         done_when: Vec<String>,
-        duration: Option<GoalDuration>,
+        max_rounds: Option<NonZeroU32>,
     },
-    Resume {
-        duration: Option<GoalDuration>,
-    },
+    Resume,
     Edit {
         objective: String,
     },
@@ -97,11 +95,11 @@ pub(crate) fn parse_goal_command(tail: &str) -> Result<GoalCommand, SessionComma
         return Ok(GoalCommand::Clear);
     }
     if tail == "resume" {
-        return Ok(GoalCommand::Resume { duration: None });
+        return Ok(GoalCommand::Resume);
     }
-    if let Some(token) = tail.strip_prefix("resume ").map(str::trim) {
-        return Ok(GoalCommand::Resume {
-            duration: Some(parse_goal_duration(token)?),
+    if tail.starts_with("resume ") {
+        return Err(SessionCommandParseError {
+            message: "Usage: /goal resume",
         });
     }
     if let Some(objective) = tail.strip_prefix("edit ").map(str::trim) {
@@ -131,14 +129,14 @@ pub(crate) fn parse_goal_command(tail: &str) -> Result<GoalCommand, SessionComma
         .split_once(char::is_whitespace)
         .map_or((tail, ""), |(first, rest)| (first, rest.trim()));
     if first.starts_with(|ch: char| ch.is_ascii_digit()) {
-        return nonempty_goal(rest, Some(parse_goal_duration(first)?));
+        return nonempty_goal(rest, Some(parse_turn_limit(first)?));
     }
     nonempty_goal(tail, None)
 }
 
 fn nonempty_goal(
     objective: &str,
-    duration: Option<GoalDuration>,
+    max_rounds: Option<NonZeroU32>,
 ) -> Result<GoalCommand, SessionCommandParseError> {
     if objective.is_empty() {
         return Err(SessionCommandParseError {
@@ -148,32 +146,18 @@ fn nonempty_goal(
     Ok(GoalCommand::Start {
         objective: objective.to_string(),
         done_when: Vec::new(),
-        duration,
+        max_rounds,
     })
 }
 
-fn parse_goal_duration(token: &str) -> Result<GoalDuration, SessionCommandParseError> {
-    let (amount, multiplier) = match token.as_bytes().split_last() {
-        Some((b'm', amount)) => (amount, 60),
-        Some((b'h', amount)) => (amount, 60 * 60),
-        _ => return Err(invalid_goal_duration()),
-    };
-    let amount = std::str::from_utf8(amount)
-        .ok()
-        .filter(|amount| !amount.is_empty() && amount.bytes().all(|byte| byte.is_ascii_digit()))
-        .and_then(|amount| amount.parse::<u64>().ok())
-        .ok_or_else(invalid_goal_duration)?;
-    let seconds = amount
-        .checked_mul(multiplier)
-        .and_then(GoalDuration::from_seconds)
-        .ok_or_else(invalid_goal_duration)?;
-    Ok(seconds)
-}
-
-const fn invalid_goal_duration() -> SessionCommandParseError {
-    SessionCommandParseError {
-        message: "Goal duration must be a single-unit value of at least 30m using m or h",
-    }
+fn parse_turn_limit(token: &str) -> Result<NonZeroU32, SessionCommandParseError> {
+    token
+        .strip_suffix('t')
+        .filter(|amount| amount.bytes().all(|byte| byte.is_ascii_digit()))
+        .and_then(|amount| amount.parse().ok())
+        .ok_or(SessionCommandParseError {
+            message: "A goal turn limit is a whole number of turns such as 30t",
+        })
 }
 
 pub fn init_run_input(focus: Option<&str>) -> RunInput {
@@ -191,18 +175,9 @@ mod tests {
     use super::*;
 
     #[test]
-    fn goal_parser_covers_compact_lifecycle_and_duration_rejections() {
+    fn goal_parser_covers_compact_lifecycle_and_turn_limits() {
         assert_eq!(parse_goal_command(""), Ok(GoalCommand::Show));
-        assert_eq!(
-            parse_goal_command("resume"),
-            Ok(GoalCommand::Resume { duration: None })
-        );
-        assert_eq!(
-            parse_goal_command("resume 2h"),
-            Ok(GoalCommand::Resume {
-                duration: GoalDuration::from_seconds(7_200)
-            })
-        );
+        assert_eq!(parse_goal_command("resume"), Ok(GoalCommand::Resume));
         assert_eq!(
             parse_goal_command("edit also test cancellation"),
             Ok(GoalCommand::Edit {
@@ -212,15 +187,15 @@ mod tests {
         assert_eq!(parse_goal_command("pause"), Ok(GoalCommand::Pause));
         assert_eq!(parse_goal_command("clear"), Ok(GoalCommand::Clear));
         assert_eq!(
-            parse_goal_command("30m finish parser"),
+            parse_goal_command("30t finish parser"),
             Ok(GoalCommand::Start {
                 objective: "finish parser".into(),
                 done_when: Vec::new(),
-                duration: GoalDuration::from_seconds(1_800)
+                max_rounds: NonZeroU32::new(30)
             })
         );
 
-        for invalid in ["edit", "resume 2m", "1s task", "2h"] {
+        for invalid in ["edit", "resume 2h", "0t task", "30m task", "2t"] {
             assert!(parse_goal_command(invalid).is_err(), "{invalid}");
         }
     }

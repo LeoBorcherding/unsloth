@@ -656,7 +656,7 @@ async fn conflicting_goal_and_plan_commands_are_rejected_while_streaming() {
 async fn failed_goal_start_does_not_commit_active_state() {
     let mut app = App::new_with_events(EventHandler::new_for_test());
 
-    app.submit_prompt(prompt_submission("/goal 30m work without an agent"))
+    app.submit_prompt(prompt_submission("/goal 30t work without an agent"))
         .await;
 
     assert!(!app.controller().host_for_test().session.has_active_goal());
@@ -667,7 +667,7 @@ async fn active_goal_guidance_is_durable_and_queued_without_cancellation() {
     let mut app = App::new_with_events(EventHandler::new_for_test());
     let memory = app.memory.clone();
     attach_pending_agent_with_memory(&mut app, memory);
-    app.submit_prompt(prompt_submission("/goal 30m finish cleanly"))
+    app.submit_prompt(prompt_submission("/goal 30t finish cleanly"))
         .await;
     wait_for_active_session_entry(&mut app).await;
     assert!(
@@ -712,7 +712,7 @@ async fn rejected_goal_steering_queues_an_ordinary_follow_up() {
             crate::commands::GoalCommand::Start {
                 objective: "finish cleanly".to_string(),
                 done_when: Vec::new(),
-                duration: None,
+                max_rounds: None,
             },
             Some(mimir_agent::RunInput::new("finish cleanly")),
             None,
@@ -766,7 +766,7 @@ async fn goal_controls_leave_an_unrelated_root_running() {
             crate::commands::GoalCommand::Start {
                 objective: "separate goal".into(),
                 done_when: Vec::new(),
-                duration: None,
+                max_rounds: None,
             },
             Some(mimir_agent::RunInput::new("separate goal")),
             None,
@@ -785,9 +785,9 @@ async fn goal_controls_leave_an_unrelated_root_running() {
         crate::commands::GoalCommand::Start {
             objective: "conflict".into(),
             done_when: Vec::new(),
-            duration: None,
+            max_rounds: None,
         },
-        crate::commands::GoalCommand::Resume { duration: None },
+        crate::commands::GoalCommand::Resume,
     ] {
         assert!(
             controller
@@ -1043,7 +1043,7 @@ async fn argument_commands_preserve_selected_mentions() {
     let mut goal = App::new_with_events(EventHandler::new_for_test());
     goal.state
         .prompt
-        .insert_str("/goal 30m leave @missing literal then @dep");
+        .insert_str("/goal 30t leave @missing literal then @dep");
     let token = goal
         .state
         .prompt

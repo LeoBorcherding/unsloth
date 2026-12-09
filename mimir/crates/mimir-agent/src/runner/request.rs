@@ -1102,6 +1102,9 @@ fn contract_options_for_turn(
                         .map(|criterion| criterion.text.as_str())
                         .collect();
                 }
+                if let Some(max) = record.max_rounds {
+                    state["maxRounds"] = max.get().into();
+                }
                 context.push(ContractBlock::new("goal_state", state.to_string()));
             }
             if let Some(catalog) = agent
@@ -2102,7 +2105,6 @@ mod tests {
             .build()
             .expect("goal request agent should build");
         let id = mimir_types::GoalId::new("goal-test");
-        let duration = mimir_types::GoalDuration::from_seconds(1_800);
         let controller = mimir_types::GoalController::restored(mimir_types::GoalRecord {
             id: id.clone(),
             revision: 7,
@@ -2114,7 +2116,7 @@ mod tests {
             work_rounds_started: 2,
             completion: None,
             done_when: Vec::new(),
-            requested_duration: duration,
+            max_rounds: None,
             started_at: "2026-09-28T10:00:00Z".into(),
         });
         agent
@@ -2122,7 +2124,6 @@ mod tests {
             .tool_extensions
             .insert(mimir_types::GoalContext::with_controller(
                 id,
-                duration,
                 controller.clone(),
             ));
         let build_request = || {

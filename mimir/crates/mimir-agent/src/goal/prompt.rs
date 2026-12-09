@@ -22,12 +22,17 @@ Time
 
 const DONE_WHEN_GUIDANCE: &str = "\n\nDone when\n- goal_state.doneWhen lists the user's acceptance criteria. The goal is complete only when every one holds. Name each one, worded as written, as a requirement in your finish_goal checklist; the reviewer judges each criterion separately.";
 
+const ROUND_LIMIT_GUIDANCE: &str = "\n\nRounds\n- goal_state.maxRounds caps the work rounds and goal_state.round is the current one. When the cap is reached the goal pauses without completing, so leave room to verify and call finish_goal before the last round ends.";
+
 /// The goal contract for `record`: the shared text, plus a paragraph for each
 /// term the user set, so a goal without them sends the shared text alone.
 pub(crate) fn execution(record: &mimir_types::GoalRecord) -> String {
     let mut text = GOAL_PROMPT.to_string();
     if !record.done_when.is_empty() {
         text.push_str(DONE_WHEN_GUIDANCE);
+    }
+    if record.max_rounds.is_some() {
+        text.push_str(ROUND_LIMIT_GUIDANCE);
     }
     text
 }
@@ -86,7 +91,7 @@ mod tests {
             review_gap: None,
             work_rounds_started: 2,
             completion: None,
-            requested_duration: None,
+            max_rounds: None,
             started_at: "2026-09-28T10:00:00Z".into(),
         };
         assert_eq!(continuation(&record, false), CONTINUE_GUIDANCE);
