@@ -842,9 +842,6 @@ impl Runtime {
         let conversation = match &command {
             Command::Configure {
                 conversation_id, ..
-            }
-            | Command::SetMode {
-                conversation_id, ..
             } => Some(conversation_id),
             Command::TerminalPermissions(params) => Some(&params.conversation_id),
             Command::Models(id) | Command::RefreshModels(id) => Some(id),
@@ -873,29 +870,6 @@ impl Runtime {
                             .await
                             .map_err(native_error)?
                     ),
-                    Command::SetMode {
-                        conversation_id,
-                        mode,
-                    } => {
-                        let configuration = session
-                            .unwrap()
-                            .configure(
-                                context,
-                                api::ConfigurationChange {
-                                    mode: Some(match mode {
-                                        Mode::Build => api::Mode::Build,
-                                        Mode::Plan => api::Mode::Plan,
-                                    }),
-                                    provider: None,
-                                    model: None,
-                                    reasoning: None,
-                                    preserve_thinking: None,
-                                },
-                            )
-                            .await
-                            .map_err(native_error)?;
-                        json!({"conversation_id":conversation_id,"mode":configuration.mode})
-                    }
                     Command::TerminalPermissions(params) => {
                         terminal_permissions(context, session.unwrap(), params).await?
                     }
@@ -1047,7 +1021,6 @@ impl Runtime {
                 admit(MAX_PENDING_COMMANDS).and_then(|()| self.admit_prompt(context, id, command))
             }
             command @ (Command::Configure { .. }
-            | Command::SetMode { .. }
             | Command::Models(_)
             | Command::RefreshModels(_)
             | Command::TerminalPermissions(_)
@@ -1677,7 +1650,6 @@ impl Runtime {
             | Command::Files { .. }
             | Command::Close(_)
             | Command::Configure { .. }
-            | Command::SetMode { .. }
             | Command::Models(_)
             | Command::RefreshModels(_)
             | Command::TerminalPermissions(_)

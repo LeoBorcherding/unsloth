@@ -221,7 +221,7 @@ def main():
             owner.responses[held_close] = frame
         assert owner.responses[held_close]["error"]["code"] in ["failed", "cancelled"]
         # The unrelated owner/view remains usable; close is not runtime shutdown.
-        owner.call("set_mode", {"conversation_id":independent, "mode":"plan"})
+        owner.call("configure", {"conversation_id":independent, "configuration":{"mode":"plan"}})
         owner.event(lambda frame: frame.get("subscription") == independent_view
                     and frame.get("event", {}).get("type") == "state"
                     and frame["event"]["state"]["configuration"]["mode"] == "plan")

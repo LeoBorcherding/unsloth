@@ -121,10 +121,6 @@ pub enum Command {
     },
     Open(String, api::SummaryDefault),
     State(String),
-    SetMode {
-        conversation_id: String,
-        mode: Mode,
-    },
     DecidePlan {
         conversation_id: String,
         plan_id: String,
@@ -296,12 +292,6 @@ struct List {
 #[serde(deny_unknown_fields)]
 struct Conversation {
     conversation_id: String,
-}
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct SetMode {
-    conversation_id: String,
-    mode: Mode,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -682,15 +672,6 @@ fn cancel(params: Value) -> Result<Command, Error> {
     })
 }
 
-fn set_mode(params: Value) -> Result<Command, Error> {
-    let params: SetMode = decode(params)?;
-    bounded(&params.conversation_id, MAX_ID)?;
-    Ok(Command::SetMode {
-        conversation_id: params.conversation_id,
-        mode: params.mode,
-    })
-}
-
 fn decide_plan(params: Value) -> Result<Command, Error> {
     let params: DecidePlan = decode(params)?;
     bounded(&params.conversation_id, MAX_ID)?;
@@ -959,7 +940,6 @@ const METHODS: &[(&str, Parse)] = &[
     ("prompt", prompt),
     ("withdraw", withdraw),
     ("cancel", cancel),
-    ("set_mode", set_mode),
     ("decide_plan", decide_plan),
     ("answer", answer),
     ("open_public_entry", open_public_entry),
@@ -1144,25 +1124,7 @@ mod tests {
     }
 
     #[test]
-    fn mode_and_plan_commands_require_exact_native_selection() {
-        for mode in ["build", "plan"] {
-            let request: Request = serde_json::from_value(
-                json!({"id":1,"method":"set_mode","params":{"conversation_id":"c","mode":mode}}),
-            )
-            .unwrap();
-            let Command::SetMode {
-                conversation_id,
-                mode: selected,
-            } = request.command().unwrap().1
-            else {
-                panic!("mode")
-            };
-            assert_eq!(conversation_id, "c");
-            assert!(matches!(
-                (mode, selected),
-                ("build", Mode::Build) | ("plan", Mode::Plan)
-            ));
-        }
+    fn plan_commands_require_exact_native_selection() {
         for decision in ["implement", "implement_fresh", "save_and_stop"] {
             let request: Request = serde_json::from_value(json!({"id":2,"method":"decide_plan","params":{"conversation_id":"c","plan_id":"native-id","revision":format!("review_pending:{}", "a".repeat(64)),"decision":decision}})).unwrap();
             let Command::DecidePlan {
@@ -1191,11 +1153,6 @@ mod tests {
             assert!(request.command().is_err());
         }
         for (method, params) in [
-            ("set_mode", json!({"conversation_id":"c","mode":"auto"})),
-            (
-                "set_mode",
-                json!({"conversation_id":"c","mode":"plan","accept":true}),
-            ),
             (
                 "decide_plan",
                 json!({"conversation_id":"c","plan_id":"native-id","decision":"implement"}),
@@ -1623,7 +1580,6 @@ mod tests {
             | Command::PrepareRestart
             | Command::Shutdown
             | Command::MaintenanceStatus
-            | Command::SetMode { .. }
             | Command::DecidePlan { .. }
             | Command::ChangeGoal { .. }
             | Command::TerminalPermissions(_)
