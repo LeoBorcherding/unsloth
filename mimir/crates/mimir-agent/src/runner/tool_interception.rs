@@ -231,11 +231,21 @@ async fn request_tool_approval(
                 context: effective.context,
             })
         }
-        Bounded::Completed(Ok(_)) => Err(effective_pre_failure(
-            effective,
-            ToolResult::error(format!("Tool execution was not approved: {reason}"))
-                .with_retry_policy(ToolRetryPolicy::PolicyDenied),
-        )),
+        Bounded::Completed(Ok(AskUserResponse { answers })) => {
+            let said = answers
+                .iter()
+                .filter_map(|answer| answer.freeform_text.as_deref())
+                .map(str::trim)
+                .find(|text| !text.is_empty());
+            let message = said.map_or_else(
+                || format!("Tool execution was not approved: {reason}"),
+                |said| format!("The user denied this tool call and said: {said}"),
+            );
+            Err(effective_pre_failure(
+                effective,
+                ToolResult::error(message).with_retry_policy(ToolRetryPolicy::PolicyDenied),
+            ))
+        }
         Bounded::Completed(Err(_)) | Bounded::Cancelled => Err(effective_pre_failure(
             effective,
             ToolResult::error("Tool approval was cancelled")
