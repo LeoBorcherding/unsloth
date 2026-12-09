@@ -86,6 +86,38 @@ pub(super) fn native_state() -> api::ViewState {
     .unwrap()
 }
 #[test]
+fn state_projects_the_todo_list_with_bounded_text() {
+    let mut native = native_state();
+    assert_eq!(state(&native)["todos"], Value::Null);
+    native.todos = Some(api::TodoList {
+        items: vec![
+            api::TodoItem {
+                step: "Write tests".into(),
+                active_form: "Writing tests".into(),
+                status: api::TodoStatus::InProgress,
+                blocked_by: vec![],
+            },
+            api::TodoItem {
+                step: "x".repeat(5000),
+                active_form: "Shipping".into(),
+                status: api::TodoStatus::Pending,
+                blocked_by: vec![1],
+            },
+        ],
+        next_step: Some("Run the suite".into()),
+    });
+    let todos = &state(&native)["todos"];
+    assert_eq!(
+        todos["items"][0],
+        json!({"step":"Write tests","active_form":"Writing tests","status":"in_progress","blocked_by":[]})
+    );
+    assert_eq!(todos["items"][1]["step"].as_str().unwrap().len(), 1024);
+    assert_eq!(todos["items"][1]["blocked_by"], json!([1]));
+    assert_eq!(todos["next_step"], "Run the suite");
+    assert_eq!(todos["clipped"], true);
+}
+
+#[test]
 fn execution_preparation_projects_exact_native_request_and_retry_state() {
     let mut native = native_state();
     native.execution_preparation = Some(api::ExecutionPreparation {

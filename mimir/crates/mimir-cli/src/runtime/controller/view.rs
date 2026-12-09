@@ -803,7 +803,9 @@ impl ViewLog {
                 ) => true,
                 SessionEvent::Tool(ToolEvent::Finished(tool)) => matches!(
                     tool.name.as_str(),
-                    mimir_tools::tool_names::UPDATE_GOAL | mimir_tools::tool_names::FINISH_GOAL
+                    mimir_tools::tool_names::UPDATE_GOAL
+                        | mimir_tools::tool_names::FINISH_GOAL
+                        | mimir_tools::tool_names::UPDATE_STATUS
                 ),
                 _ => false,
             };

@@ -76,6 +76,28 @@ fn goal(goal: &api::GoalInfo) -> Value {
     value
 }
 
+const MAX_TODOS: usize = 128;
+const MAX_TODO_TEXT: usize = 1024;
+fn todos(list: &api::TodoList) -> Value {
+    let mut clipped = list.items.len() > MAX_TODOS;
+    let mut text = |value: &str| {
+        let (shown, omitted) = prefix(value, MAX_TODO_TEXT);
+        clipped |= omitted;
+        shown.to_string()
+    };
+    let items: Vec<_> = list
+        .items
+        .iter()
+        .take(MAX_TODOS)
+        .map(|item| {
+            json!({"step":text(&item.step),"active_form":text(&item.active_form),
+                "status":item.status,"blocked_by":item.blocked_by})
+        })
+        .collect();
+    let next_step = list.next_step.as_deref().map(&mut text);
+    json!({"items":items,"next_step":next_step,"clipped":clipped})
+}
+
 pub fn state(state: &api::ViewState) -> Value {
     json!({
         "info": state.info,
@@ -99,6 +121,7 @@ pub fn state(state: &api::ViewState) -> Value {
         "requests": state.requests.iter().map(|request| json!({
             "id": request.id, "status": request.status, "submission_key":request.submission_key
         })).collect::<Vec<_>>(),
+        "todos": state.todos.as_ref().map(todos),
         "plan": state.plan.as_ref().map(plan),
         "action_disabled_reason": if state.active_request.is_some() || state.requests.iter().any(|request| matches!(request.status,api::RequestStatus::Queued)) {Some("busy")} else {None},
 

@@ -149,6 +149,7 @@ impl InspectionSession {
             execution_preparation: None,
             active_request: Some("executing-request".into()),
             requests: vec![],
+            todos: None,
             plan: None,
             goal: None,
             goal_controls: wit::GoalControls {

@@ -976,6 +976,11 @@ pub(super) fn view_state(
                 }
             })
             .collect(),
+        todos: controller
+            .tool_runtime
+            .state()
+            .get_status_update()
+            .map(todo_list),
         plan: projection.latest_plan_lifecycle.as_ref().map(|plan| {
             let mut snapshot = snapshot_plan(&controller.cwd, &controller.session_id, Some(plan))
                 .ok()
@@ -1106,6 +1111,33 @@ pub(super) fn snapshot_plan(
         fingerprint: document.fingerprint(),
         action_disabled_reason: plan_disabled_reason(lifecycle.status),
     }))
+}
+
+fn todo_list(snapshot: mimir_tools::status_update::StatusSnapshot) -> api::TodoList {
+    use mimir_tools::status_update::StatusItemStatus as Status;
+    api::TodoList {
+        items: snapshot
+            .items
+            .into_iter()
+            .map(|item| api::TodoItem {
+                step: item.step,
+                active_form: item.active_form,
+                status: match item.status {
+                    Status::Pending => api::TodoStatus::Pending,
+                    Status::InProgress => api::TodoStatus::InProgress,
+                    Status::Completed => api::TodoStatus::Completed,
+                    Status::Cancelled => api::TodoStatus::Cancelled,
+                    Status::Failed => api::TodoStatus::Failed,
+                },
+                blocked_by: item
+                    .blocked_by
+                    .into_iter()
+                    .map(|position| u32::try_from(position).unwrap_or(u32::MAX))
+                    .collect(),
+            })
+            .collect(),
+        next_step: snapshot.next_step,
+    }
 }
 
 fn plan_disabled_reason(status: mimir_memory::PlanLifecycleStatus) -> Option<String> {

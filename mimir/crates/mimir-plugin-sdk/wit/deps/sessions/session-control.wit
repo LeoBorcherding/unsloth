@@ -187,6 +187,19 @@ interface session-control {
         /// The submitter's opaque key, when the prompt was submitted with one.
         submission-key: option<string>,
     }
+    enum todo-status { pending, in-progress, completed, cancelled, failed }
+    record todo-item {
+        step: string,
+        /// Present-tense label for an in-progress item.
+        active-form: string,
+        status: todo-status,
+        /// 1-based positions in the list that must finish first. Only pending
+        /// items have blockers.
+        blocked-by: list<u32>,
+    }
+    /// The model's current `update_status` list: progress it reports, never
+    /// proof that work is done.
+    record todo-list { items: list<todo-item>, next-step: option<string> }
     enum plan-status { review-pending, saved-stopped, accepted, implementing, completed, abandoned }
     /// Implement continues this conversation; implement-fresh first clears the
     /// model's context so the plan is implemented from the plan alone.
@@ -487,6 +500,9 @@ interface session-control {
         execution-preparation: option<execution-preparation>,
         active-request: option<string>,
         requests: list<request-info>,
+        /// Absent until the model publishes a list. A new request clears a
+        /// finished list; implementing a plan replaces it with the plan's stages.
+        todos: option<todo-list>,
         plan: option<plan-artifact>,
         goal: option<goal-info>,
         goal-controls: goal-controls,

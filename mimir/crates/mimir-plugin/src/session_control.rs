@@ -26,6 +26,9 @@ pub use crate::carrier::bindings::mimir::sessions::session_control::{
     ViewItem, ViewObservation, ViewStart, ViewState,
 };
 pub use crate::carrier::bindings::mimir::sessions::session_control::{FilePage, ProjectFile};
+pub use crate::carrier::bindings::mimir::sessions::session_control::{
+    TodoItem, TodoList, TodoStatus,
+};
 pub use crate::input_types::{
     FileSelection, Image, ReferenceKind, SkillSelection, SubagentSelection, TextRange,
 };
