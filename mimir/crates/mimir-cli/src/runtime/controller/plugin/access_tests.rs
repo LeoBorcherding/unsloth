@@ -733,7 +733,7 @@ async fn state_reports_requests_their_submission_keys_and_the_plan() {
         ("plan-1", "Ship it")
     );
     assert_eq!(plan.status, api::PlanStatus::ReviewPending);
-    assert!(state.goal.is_none() && state.user_request.is_none());
+    assert!(state.goal.is_none() && state.user_requests.is_empty());
     session.shutdown().await;
 }
 

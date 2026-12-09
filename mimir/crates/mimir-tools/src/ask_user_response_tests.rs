@@ -29,7 +29,8 @@ fn answer() -> AskUserAnswer {
 #[tokio::test]
 async fn malformed_answers_do_not_consume_the_waiting_question() {
     let runtime = crate::ToolRuntimeState::new();
-    let wait = runtime.begin_ask_user(vec![question()]).unwrap();
+    let requests = runtime.user_requests().clone();
+    let wait = runtime.begin_ask_user(vec![question()]);
     let id = wait.request().id.clone();
     let mut invalid = vec![Vec::new(), vec![answer(), answer()]];
     for mutate in [
@@ -48,18 +49,20 @@ async fn malformed_answers_do_not_consume_the_waiting_question() {
         invalid.push(vec![candidate]);
     }
     for answers in invalid {
-        assert!(!runtime.answer_ask_user(&id, AskUserResponse { answers }));
-        assert_eq!(runtime.pending_user_request().unwrap().id, id);
+        assert!(!requests.answer(&id, None, AskUserResponse { answers }));
+        assert_eq!(requests.pending()[0].id, id);
     }
-    assert!(runtime.answer_ask_user(
+    assert!(requests.answer(
         &id,
+        None,
         AskUserResponse {
             answers: vec![answer()]
         }
     ));
     assert!(wait.await.is_ok());
-    assert!(!runtime.answer_ask_user(
+    assert!(!requests.answer(
         &id,
+        None,
         AskUserResponse {
             answers: vec![answer()]
         }
@@ -89,7 +92,11 @@ async fn accepted_long_question_controls_round_trip_without_truncation() {
         ctx.extensions
             .insert(RequestPublisher(std::sync::Arc::new(move |_, request| {
                 assert_eq!(request.questions, vec![published_question.clone()]);
-                assert!(runtime.answer_ask_user(&request.id, response.clone()));
+                assert!(
+                    runtime
+                        .user_requests()
+                        .answer(&request.id, None, response.clone())
+                );
             })));
         let result = tokio::time::timeout(
             std::time::Duration::from_secs(5),
@@ -102,7 +109,7 @@ async fn accepted_long_question_controls_round_trip_without_truncation() {
             AskUserResponse::from_details(result.metadata.as_ref().unwrap()),
             Some(expected)
         );
-        assert!(ctx.tool_runtime.pending_user_request().is_none());
+        assert!(ctx.tool_runtime.user_requests().is_empty());
     }
 }
 

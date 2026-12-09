@@ -239,6 +239,7 @@ impl MimirAgentBuilder {
             observation_agent_id: self.session.id.clone(),
             observation_parent_agent_id: None,
             cache_scope_id: workspace_cache_scope(&self.session.cwd),
+            child_attempt: None,
         })
     }
 
@@ -246,7 +247,11 @@ impl MimirAgentBuilder {
         &self,
         request: SubagentBuildRequest,
     ) -> color_eyre::Result<mimir_agent::Agent> {
-        let SubagentBuildRequest { run_id, launch } = request;
+        let SubagentBuildRequest {
+            run_id,
+            launch,
+            attempt,
+        } = request;
         let artifact_dir = self.session.subagent_tool_output_artifact_dir(&run_id)?;
 
         let thinking_effort = launch
@@ -279,6 +284,7 @@ impl MimirAgentBuilder {
             observation_agent_id: run_id,
             observation_parent_agent_id: Some(self.session.id.clone()),
             cache_scope_id: workspace_cache_scope(&self.session.cwd),
+            child_attempt: Some(attempt),
         })
     }
 
@@ -327,6 +333,7 @@ struct AgentBuild<'a> {
     observation_agent_id: String,
     observation_parent_agent_id: Option<String>,
     cache_scope_id: String,
+    child_attempt: Option<Arc<dyn Fn() -> u32 + Send + Sync>>,
 }
 
 impl MimirAgentBuilder {
@@ -353,6 +360,7 @@ impl MimirAgentBuilder {
             observation_agent_id,
             observation_parent_agent_id,
             cache_scope_id,
+            child_attempt,
         } = request;
         let session = &self.session;
         let summary_connection = self
@@ -442,12 +450,22 @@ impl MimirAgentBuilder {
         }
 
         if let Some(runtime) = &self.tool_runtime {
-            builder = if root {
-                builder.tool_runtime(runtime.clone())
-            } else {
-                // Subagents share the root agent's file access, so no agent
-                // reads another's write half done.
-                builder.file_access(runtime.file_access())
+            builder = match child_attempt {
+                None => builder.tool_runtime(runtime.clone()),
+                Some(attempt) => {
+                    // Subagents share the root agent's file access, so no agent
+                    // reads another's write half done, and ask the session's user.
+                    let root = runtime.state();
+                    builder.tool_runtime_state(
+                        mimir_tools::ToolRuntimeState::new()
+                            .with_file_access(root.file_access().clone())
+                            .with_child_requests(
+                                root.user_requests().clone(),
+                                session_id.clone(),
+                                attempt,
+                            ),
+                    )
+                }
             };
         }
         let tool_extensions = self.agent_tool_extensions();

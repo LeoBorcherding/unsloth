@@ -255,11 +255,10 @@ impl wit::HostSession for GuestStore {
     fn answer(
         &mut self,
         handle: Resource<wit::Session>,
-        request_id: String,
         user_request_id: String,
         answers: Vec<wit::Answer>,
     ) -> Result<(), SessionError> {
-        session(self, &handle)?.answer(&request_id, &user_request_id, answers)
+        session(self, &handle)?.answer(&user_request_id, answers)
     }
     fn cancel_all(&mut self, handle: Resource<wit::Session>) {
         if let Ok(session) = session(self, &handle) {

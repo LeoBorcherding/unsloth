@@ -874,12 +874,12 @@ async fn studio_local_question_gap_keeps_protection_until_cancellation_cleanup()
         server.event("inference").await;
         server.inference.add_permits(1);
         loop {
-            if controller
+            if !controller
                 .view_state()
                 .await
                 .unwrap()
-                .user_request
-                .is_some()
+                .user_requests
+                .is_empty()
             {
                 break;
             }
@@ -900,8 +900,8 @@ async fn studio_local_question_gap_keeps_protection_until_cancellation_cleanup()
                 .view_state()
                 .await
                 .unwrap()
-                .user_request
-                .is_none()
+                .user_requests
+                .is_empty()
         );
         assert!(server.studio.protection("local-boundary").is_none());
         assert_eq!(server.evidence.lock().unwrap().releases.len(), 1);
@@ -1648,6 +1648,170 @@ async fn studio_local_runtime_shutdown_stops_a_retained_dev_server() {
         );
         assert_stopped(port, pid);
         drop(attachment);
+        runtime.shutdown().await.unwrap();
+    })
+    .await
+    .unwrap();
+}
+
+/// A delegated child whose shell call needs approval, behind an interceptor
+/// that asks before every shell call.
+async fn child_awaiting_shell_approval(
+    server: &mut Server,
+    controller: &Arc<SessionController>,
+    marker: &std::path::Path,
+) -> (
+    mimir_agent::InterceptionRegistration,
+    crate::runtime::controller::requests::InputReceipt,
+) {
+    let registration = controller.tool_interception.intercept_tool_pre_execution(
+        mimir_agent::InterceptionOwner::native("child-approval-test"),
+        mimir_agent::InterceptionPlacement::Normal,
+        |input| async move {
+            Ok(if input.tool_name() == "shell" {
+                mimir_agent::ToolPreExecutionOutcome::Ask(input, "Runs a command".into())
+            } else {
+                mimir_agent::ToolPreExecutionOutcome::Continue(input)
+            })
+        },
+    );
+    server
+        .script
+        .lock()
+        .unwrap()
+        .push_back(json!({"index":0,"id":"delegate","type":"function",
+        "function":{"name":"agent","arguments":json!({
+            "operation":{"kind":"launch","agent":"general-purpose"},
+            "brief":{"objective":"Write the marker"},
+            "description":"Write the marker",
+            "run_in_background":false,
+        }).to_string()}}));
+    server.shell_call(
+        "child-shell",
+        &json!({"command": format!("printf approved > '{}'", marker.display())}),
+    );
+    let request = controller
+        .submit(
+            mimir_agent::RunInput::new("Delegate the marker."),
+            InputDelivery::Start,
+        )
+        .await
+        .unwrap();
+    server.answer().await;
+    server.answer().await;
+    (registration, request)
+}
+
+/// The root session's pending requests, once one is pending.
+async fn pending_on_root(
+    access: &super::super::plugin::SessionAccess,
+) -> Vec<mimir_plugin::session_control::PendingUserRequest> {
+    use mimir_plugin::session_control::PluginSession as _;
+    tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        loop {
+            let pending = access.state().await.unwrap().user_requests;
+            if !pending.is_empty() {
+                break pending;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("the child's approval is pending on the root session")
+}
+
+fn child_source(pending: &mimir_plugin::session_control::PendingUserRequest) -> (String, u32) {
+    match &pending.source {
+        mimir_plugin::session_control::UserRequestSource::Child(child) => {
+            (child.handle.clone(), child.attempt)
+        }
+        mimir_plugin::session_control::UserRequestSource::Main => {
+            panic!("the approval belongs to the child")
+        }
+    }
+}
+
+#[tokio::test]
+async fn studio_local_child_approval_reaches_the_root_and_its_answer_unblocks_the_child() {
+    use mimir_plugin::session_control::PluginSession as _;
+    tokio::time::timeout(std::time::Duration::from_secs(60), async {
+        let mut server = Server::new().await;
+        let temp = tempfile::tempdir().unwrap();
+        let (runtime, attachment) = server.controller(temp.path()).await;
+        let controller = &attachment.controller;
+        let access = super::super::plugin::SessionAccess::Ambient(Arc::downgrade(controller));
+        let marker = temp.path().join("marker");
+        let (_registration, mut request) =
+            child_awaiting_shell_approval(&mut server, controller, &marker).await;
+        let pending = pending_on_root(&access).await;
+        assert_eq!(pending.len(), 1);
+        let child = controller.subagents().children().remove(0).snapshot;
+        assert_eq!(child_source(&pending[0]), (child.id, child.attempt));
+        let details = access
+            .approval_details(&pending[0].request.id)
+            .unwrap()
+            .expect("the child's proposed action is readable by its ID");
+        assert_eq!(details.tool, "shell");
+        assert_eq!(details.reason, "Runs a command");
+        assert!(!marker.exists());
+        access
+            .answer(
+                &pending[0].request.id,
+                vec![mimir_plugin::session_control::Answer {
+                    question_id: "approve_tool_execution".into(),
+                    selected_options: vec!["Approve".into()],
+                    freeform_text: None,
+                    none_of_above: false,
+                }],
+            )
+            .unwrap();
+        server.answer().await;
+        server.answer().await;
+        assert!(request.completion.outcome().await.unwrap().is_ok());
+        assert_eq!(std::fs::read_to_string(&marker).unwrap(), "approved");
+        assert!(access.state().await.unwrap().user_requests.is_empty());
+        attachment.release().await.unwrap();
+        runtime.shutdown().await.unwrap();
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn studio_local_stopping_a_child_withdraws_its_approval() {
+    use mimir_plugin::session_control::PluginSession as _;
+    tokio::time::timeout(std::time::Duration::from_secs(60), async {
+        let mut server = Server::new().await;
+        let temp = tempfile::tempdir().unwrap();
+        let (runtime, attachment) = server.controller(temp.path()).await;
+        let controller = &attachment.controller;
+        let access = super::super::plugin::SessionAccess::Ambient(Arc::downgrade(controller));
+        let marker = temp.path().join("marker");
+        let (_registration, mut request) =
+            child_awaiting_shell_approval(&mut server, controller, &marker).await;
+        let pending = pending_on_root(&access).await;
+        let (handle, attempt) = child_source(&pending[0]);
+        assert!(matches!(
+            access.stop_child(&handle, attempt).unwrap(),
+            mimir_plugin::session_control::ChildControl::Accepted
+        ));
+        tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            while !access.state().await.unwrap().user_requests.is_empty() {
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("stopping the child withdraws its approval");
+        assert!(
+            access
+                .approval_details(&pending[0].request.id)
+                .unwrap()
+                .is_none()
+        );
+        server.answer().await;
+        assert!(request.completion.outcome().await.unwrap().is_ok());
+        assert!(!marker.exists());
+        attachment.release().await.unwrap();
         runtime.shutdown().await.unwrap();
     })
     .await

@@ -104,8 +104,14 @@ pub fn state(state: &api::ViewState) -> Value {
 
         "goal": state.goal.as_ref().map(goal),
         "goal_controls": state.goal_controls,
-        "pending_user_request": state.user_request.is_some(),
-        "user_request": state.user_request,
+        "user_requests": state.user_requests.iter().map(|pending| json!({
+            "id": pending.request.id,
+            "questions": pending.request.questions,
+            "source": match &pending.source {
+                api::UserRequestSource::Main => json!({"kind":"main"}),
+                api::UserRequestSource::Child(child) => json!({"kind":"child","handle":child.handle,"attempt":child.attempt}),
+            },
+        })).collect::<Vec<_>>(),
     })
 }
 
@@ -153,8 +159,8 @@ pub fn child_detail(
 
 #[derive(Default)]
 pub struct Projection {
-    // Ephemeral identity captured by this native view, not another request store.
-    answer_target: Option<(String, String, String)>,
+    // Conversation and pending request IDs captured by this native view, not another request store.
+    answerable: (String, Vec<String>),
     blocks: HashMap<String, u64>,
     // Only running tool presentation: native identity and final output remain authoritative.
     tools: HashMap<String, (Value, String, String)>,
@@ -163,24 +169,23 @@ pub struct Projection {
     children: HashMap<String, u32>,
 }
 impl Projection {
-    pub fn matches_answer(&self, conversation: &str, request: &str, question: &str) -> bool {
-        self.answer_target
-            .as_ref()
-            .is_some_and(|(c, r, q)| c == conversation && r == request && q == question)
+    pub fn matches_answer(&self, conversation: &str, user_request: &str) -> bool {
+        let (captured, pending) = &self.answerable;
+        captured == conversation && pending.iter().any(|id| id == user_request)
     }
     fn capture_answer(&mut self, state: &api::ViewState) {
-        self.answer_target = state
-            .active_request
-            .as_ref()
-            .zip(state.user_request.as_ref())
-            .map(|(request, question)| {
-                (state.info.id.clone(), request.clone(), question.id.clone())
-            });
+        self.answerable = (
+            state.info.id.clone(),
+            state
+                .user_requests
+                .iter()
+                .map(|pending| pending.request.id.clone())
+                .collect(),
+        );
     }
     pub fn event(&mut self, event: &api::ViewEvent) -> Option<Value> {
         match &event.item {
             api::ViewItem::Start(start) | api::ViewItem::Reset(start) => {
-                self.answer_target = None;
                 self.blocks.clear();
                 self.tools.clear();
                 self.children.clear();
@@ -245,13 +250,6 @@ impl Projection {
         }
     }
     fn completed(&mut self, value: &api::Completion) -> Value {
-        if self
-            .answer_target
-            .as_ref()
-            .is_some_and(|(_, request, _)| request == &value.request_id)
-        {
-            self.answer_target = None;
-        }
         let failed = value.error.is_some()
             || matches!(
                 value.stop_reason.as_str(),

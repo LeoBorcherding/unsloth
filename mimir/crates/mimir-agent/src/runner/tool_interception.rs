@@ -179,20 +179,10 @@ async fn request_tool_approval(
         reason: reason.clone(),
         input_json: (input_json.len() <= 64 * 1024).then_some(input_json),
     };
-    let response = match request
+    let response = request
         .tool_ctx
         .tool_runtime
-        .begin_tool_approval(questions.clone(), approval)
-    {
-        Ok(response) => response,
-        Err(error) => {
-            return Err(effective_pre_failure(
-                effective,
-                ToolResult::error(format!("Tool approval could not be requested: {error}"))
-                    .with_retry_policy(ToolRetryPolicy::PolicyDenied),
-            ));
-        }
-    };
+        .begin_tool_approval(questions.clone(), approval);
     let events = request
         .tool_ctx
         .extensions
@@ -231,11 +221,21 @@ async fn request_tool_approval(
                 context: effective.context,
             })
         }
-        Bounded::Completed(Ok(_)) => Err(effective_pre_failure(
-            effective,
-            ToolResult::error(format!("Tool execution was not approved: {reason}"))
-                .with_retry_policy(ToolRetryPolicy::PolicyDenied),
-        )),
+        Bounded::Completed(Ok(AskUserResponse { answers })) => {
+            let said = answers
+                .iter()
+                .filter_map(|answer| answer.freeform_text.as_deref())
+                .map(str::trim)
+                .find(|text| !text.is_empty());
+            let message = said.map_or_else(
+                || format!("Tool execution was not approved: {reason}"),
+                |said| format!("The user denied this tool call and said: {said}"),
+            );
+            Err(effective_pre_failure(
+                effective,
+                ToolResult::error(message).with_retry_policy(ToolRetryPolicy::PolicyDenied),
+            ))
+        }
         Bounded::Completed(Err(_)) | Bounded::Cancelled => Err(effective_pre_failure(
             effective,
             ToolResult::error("Tool approval was cancelled")

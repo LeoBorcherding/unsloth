@@ -413,7 +413,7 @@ async fn attaching_during_a_question_restores_it_and_observes_an_external_answer
     let runtime = app.session.runtime_state.clone().unwrap();
     let request = tokio::time::timeout(Duration::from_secs(2), async {
         loop {
-            if let Some(request) = runtime.pending_user_request() {
+            if let Some(request) = runtime.user_requests().pending().pop() {
                 break request;
             }
             tokio::task::yield_now().await;
@@ -433,8 +433,9 @@ async fn attaching_during_a_question_restores_it_and_observes_an_external_answer
         Some(request.id.as_str())
     );
     assert!(app.state.view.is_streaming);
-    assert!(runtime.answer_ask_user(
+    assert!(runtime.user_requests().answer(
         &request.id,
+        None,
         mimir_tools::ask_user::AskUserResponse {
             answers: vec![mimir_tools::ask_user::AskUserAnswer {
                 question_id: "provider".into(),

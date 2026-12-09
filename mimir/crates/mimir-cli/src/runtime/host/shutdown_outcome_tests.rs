@@ -1677,6 +1677,7 @@ async fn real_guest_tool_is_model_invoked_by_parent_and_subagent() {
     let child = builder
         .build_subagent(crate::subagents::runs::SubagentBuildRequest {
             run_id: "guest-tool-child".to_string(),
+            attempt: std::sync::Arc::new(|| 1),
             launch: crate::subagents::runs::SubagentLaunch {
                 agent: "general-purpose".to_string(),
                 role: None,

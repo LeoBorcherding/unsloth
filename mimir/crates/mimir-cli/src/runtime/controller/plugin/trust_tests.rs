@@ -422,6 +422,7 @@ fn assert_child_inherits(runtime: &RuntimeHost, session: &SessionConfig, trusted
     let child = builder
         .build_subagent(SubagentBuildRequest {
             run_id: "trust-child".into(),
+            attempt: std::sync::Arc::new(|| 1),
             launch: SubagentLaunch {
                 agent: "general".into(),
                 role: None,

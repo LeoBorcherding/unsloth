@@ -48,7 +48,7 @@ pub(super) fn native_state() -> api::ViewState {
         "active_request":"request",
         "requests":[{"id":"request","status":"running","submission_key":"submission"}],
         "plan":{"id":"plan","name":"Public Plan","path":"/project/plan.md","markdown":"# Public Plan\nKeep exact content.","status":"completed","fingerprint":"a".repeat(64),"sections":[],"stages":[],"action_disabled_reason":"plan_finished"},
-        "goal":null,"goal_controls":{"revision":"native-controls","actions":[]},"user_request":null
+        "goal":null,"goal_controls":{"revision":"native-controls","actions":[]},"user_requests":[]
     }))
     .unwrap()
 }

@@ -20,12 +20,11 @@ impl App {
             if executing && !self.state.view.is_streaming {
                 self.state.view.begin_stream();
             }
-            if let Some(request) = self
-                .session
-                .runtime_state
-                .as_ref()
-                .and_then(mimir_tools::ToolRuntimeState::pending_user_request)
-            {
+            if let Some(request) = self.session.runtime_state.as_ref().and_then(|state| {
+                state.user_requests().pending().into_iter().find(|request| {
+                    request.source == mimir_tools::ask_user::UserRequestSource::Main
+                })
+            }) {
                 self.state.transcript.restore_user_request(&request);
             }
         }
@@ -155,12 +154,11 @@ impl App {
                 }
                 if matches!(event.as_ref(), mimir_agent::events::SessionEvent::Tool(
                     mimir_agent::events::ToolEvent::Finished(tool)) if tool.name == mimir_tools::tool_names::ASK_USER)
-                    && self
+                    && !self
                         .session
                         .runtime_state
                         .as_ref()
-                        .and_then(mimir_tools::ToolRuntimeState::pending_user_request)
-                        .is_none()
+                        .is_some_and(mimir_tools::ToolRuntimeState::has_pending_user_request)
                 {
                     self.state.transcript.settle_restored_question();
                 }
