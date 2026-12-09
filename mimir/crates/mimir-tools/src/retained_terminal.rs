@@ -187,6 +187,8 @@ pub struct RetainedTerminalSnapshot {
     pub session_id: u32,
     /// Opaque identity of this launch, independent of recycled numeric IDs.
     pub launch_id: uuid::Uuid,
+    /// Unix milliseconds when it was launched.
+    pub started_at_ms: u64,
     pub cwd: String,
     pub command: String,
     pub status: RetainedTerminalStatus,
@@ -603,6 +605,7 @@ impl ToolRuntimeState {
                 RetainedTerminalSnapshot {
                     session_id: terminal.session_id,
                     launch_id: terminal.launch_id,
+                    started_at_ms: terminal.started_at_ms,
                     cwd: terminal.cwd.clone(),
                     command: terminal.command.clone(),
                     status: terminal.status,

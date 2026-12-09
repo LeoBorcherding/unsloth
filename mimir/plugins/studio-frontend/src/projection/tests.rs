@@ -966,6 +966,10 @@ fn saved_tool_fallback_is_complete() {
 fn terminals_project_status_and_a_bounded_command() {
     let mut native = api::TerminalInfo {
         launch_id: "launch".into(),
+        agent: api::SessionAgent::Child(api::ChildAttemptRef {
+            handle: "agent-1".into(),
+            attempt: 2,
+        }),
         session_id: 3,
         command: "npm run dev".into(),
         cwd: "/project".into(),
@@ -977,7 +981,8 @@ fn terminals_project_status_and_a_bounded_command() {
     };
     assert_eq!(
         terminal(&native),
-        json!({"launch_id":"launch","session_id":3,"command":"npm run dev","cwd":"/project",
+        json!({"launch_id":"launch","agent":{"kind":"child","handle":"agent-1","attempt":2},
+            "session_id":3,"command":"npm run dev","cwd":"/project",
             "status":"terminated","exit_code":null,"duration_ms":1200,
             "termination_reason":"stopped_by_user","unread_output":true,"clipped":false})
     );

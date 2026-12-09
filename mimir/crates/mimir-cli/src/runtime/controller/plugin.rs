@@ -656,8 +656,26 @@ impl PluginSession for SessionAccess {
     }
 
     fn terminals(&self) -> Result<Vec<api::TerminalInfo>, SessionError> {
-        let terminals = self.controller()?.retained_terminal_snapshots();
-        Ok(terminals.into_iter().map(terminal_info).collect())
+        let mut terminals = terminal_owners(&*self.controller()?)
+            .into_iter()
+            .flat_map(|(agent, runtime)| {
+                runtime
+                    .retained_terminal_snapshots(TERMINAL_LIMIT)
+                    .into_iter()
+                    .map(move |terminal| (agent.clone(), terminal))
+            })
+            .collect::<Vec<_>>();
+        terminals.sort_by_key(|(_, terminal)| {
+            (
+                terminal.status != mimir_tools::RetainedTerminalStatus::Running,
+                std::cmp::Reverse(terminal.started_at_ms),
+            )
+        });
+        terminals.truncate(TERMINAL_LIMIT);
+        Ok(terminals
+            .into_iter()
+            .map(|(agent, terminal)| terminal_info(agent, terminal))
+            .collect())
     }
 
     fn terminal_tail(
@@ -666,23 +684,33 @@ impl PluginSession for SessionAccess {
         max_bytes: u32,
     ) -> Result<Option<String>, SessionError> {
         let launch_id = launch(launch_id)?;
-        self.controller()?
-            .tool_runtime
-            .state()
-            .retained_terminal_tail(launch_id, max_bytes as usize)
-            .map_err(|_| SessionError::Failed("terminal output could not be read".into()))
+        for (_, runtime) in terminal_owners(&*self.controller()?) {
+            let tail = runtime
+                .retained_terminal_tail(launch_id, max_bytes as usize)
+                .map_err(|_| SessionError::Failed("terminal output could not be read".into()))?;
+            if tail.is_some() {
+                return Ok(tail);
+            }
+        }
+        Ok(None)
     }
 
     async fn stop_terminal(&self, launch_id: &str) -> Result<bool, SessionError> {
         let launch_id = launch(launch_id)?;
-        let runtime = self.controller()?.tool_runtime.state();
-        runtime
-            .stop_retained_terminal(launch_id, mimir_tools::TerminationReason::StoppedByUser)
-            .await
-            .map_err(|_| {
-                SessionError::Failed("the terminal's processes could not be stopped".into())
-            })?
-            .ok_or_else(|| SessionError::NotFound("no retained terminal has that launch id".into()))
+        for (_, runtime) in terminal_owners(&*self.controller()?) {
+            let stopped = runtime
+                .stop_retained_terminal(launch_id, mimir_tools::TerminationReason::StoppedByUser)
+                .await
+                .map_err(|_| {
+                    SessionError::Failed("the terminal's processes could not be stopped".into())
+                })?;
+            if let Some(stopped) = stopped {
+                return Ok(stopped);
+            }
+        }
+        Err(SessionError::NotFound(
+            "no retained terminal has that launch id".into(),
+        ))
     }
 
     async fn submitted_request(
@@ -976,9 +1004,9 @@ pub(super) fn view_state(
             .map(|request| api::PendingUserRequest {
                 request: crate::runtime::host::observation::guest_user_request(request),
                 source: match &request.source {
-                    mimir_tools::ask_user::UserRequestSource::Main => api::UserRequestSource::Main,
+                    mimir_tools::ask_user::UserRequestSource::Main => api::SessionAgent::Main,
                     mimir_tools::ask_user::UserRequestSource::Child { handle, attempt } => {
-                        api::UserRequestSource::Child(api::ChildAttemptRef {
+                        api::SessionAgent::Child(api::ChildAttemptRef {
                             handle: handle.clone(),
                             attempt: *attempt,
                         })
@@ -1158,10 +1186,35 @@ fn launch(id: &str) -> Result<uuid::Uuid, SessionError> {
     uuid::Uuid::parse_str(id).map_err(|_| SessionError::Invalid("launch id is not a UUID".into()))
 }
 
-fn terminal_info(terminal: mimir_tools::RetainedTerminalSnapshot) -> api::TerminalInfo {
+const TERMINAL_LIMIT: usize = 32;
+
+/// Every agent of the session whose terminals the host retains: the main
+/// agent, then each child whose agent is held.
+fn terminal_owners(
+    controller: &super::SessionController,
+) -> Vec<(api::SessionAgent, mimir_tools::ToolRuntimeState)> {
+    std::iter::once((api::SessionAgent::Main, controller.tool_runtime.state()))
+        .chain(
+            controller
+                .subagents()
+                .child_tool_runtimes()
+                .into_iter()
+                .map(|(handle, attempt, runtime)| {
+                    let agent = api::SessionAgent::Child(api::ChildAttemptRef { handle, attempt });
+                    (agent, runtime)
+                }),
+        )
+        .collect()
+}
+
+fn terminal_info(
+    agent: api::SessionAgent,
+    terminal: mimir_tools::RetainedTerminalSnapshot,
+) -> api::TerminalInfo {
     use mimir_tools::RetainedTerminalStatus as Status;
     api::TerminalInfo {
         launch_id: terminal.launch_id.to_string(),
+        agent,
         session_id: terminal.session_id,
         command: terminal.command,
         cwd: terminal.cwd,

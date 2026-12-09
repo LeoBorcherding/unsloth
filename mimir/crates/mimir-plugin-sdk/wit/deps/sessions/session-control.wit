@@ -441,11 +441,12 @@ interface session-control {
     }
     variant view-child { child(child-info), oversized(child-header) }
     record child-attempt-ref { handle: string, attempt: u32 }
-    /// The agent waiting on a user request.
-    variant user-request-source { main, child(child-attempt-ref) }
+    /// One agent of this session: its main agent or one attempt of a child.
+    variant session-agent { main, child(child-attempt-ref) }
     record pending-user-request {
         request: user-request,
-        source: user-request-source,
+        /// Exactly the attempt waiting on it.
+        source: session-agent,
     }
     /// A terminal attempt's result, read without delivering it to the parent.
     record child-outcome {
@@ -498,12 +499,15 @@ interface session-control {
         /// The person stopped it with `stop-terminal`.
         stopped-by-user,
     }
-    /// A background shell process the session's own model started and the
-    /// host still retains. Subagents' processes are not included.
+    /// A background shell process an agent of this session started and the
+    /// host still retains.
     record terminal-info {
         /// Identity of this launch; `session-id` numbers are reused.
         launch-id: string,
-        /// The number the model uses for it in shell tool calls.
+        /// The agent that owns it. For a child, its current attempt: a
+        /// continued child keeps the terminals of its earlier attempts.
+        agent: session-agent,
+        /// The number its owning agent uses for it in shell tool calls.
         session-id: u32,
         command: string,
         cwd: string,
@@ -800,16 +804,18 @@ interface session-control {
         /// Stop exactly this attempt of a child, never the parent, a sibling or
         /// a newer attempt.
         stop-child: func(handle: string, attempt: u32, source: control-source) -> result<child-control, session-error>;
-        /// Retained background terminals, running ones first, newest first;
-        /// at most 32.
+        /// Retained background terminals of the main agent and of every child
+        /// whose agent the host still holds, running ones first, newest
+        /// first; at most 32.
         terminals: func() -> result<list<terminal-info>, session-error>;
         /// The most recent output of one launch, at most `max-bytes` and
         /// 4 KiB. Reading never consumes the model's unread output. Absent
         /// once the launch is no longer retained.
         terminal-tail: func(launch-id: string, max-bytes: u32) -> result<option<string>, session-error>;
-        /// Stop one running launch and await its process tree. True when this
-        /// call stopped it, false when it had already ended; not-found when
-        /// it is not retained. The model sees the launch as terminated.
+        /// Stop one running launch of any agent and await its process tree.
+        /// True when this call stopped it, false when it had already ended;
+        /// not-found when it is not retained. The owning agent's model sees
+        /// the launch as terminated by the user.
         stop-terminal: async func(context: borrow<call-context>, launch-id: string) -> result<bool, session-error>;
         /// Release this attachment and await the cleanup it starts. Closing the
         /// last owner stops the session's work and releases its execution

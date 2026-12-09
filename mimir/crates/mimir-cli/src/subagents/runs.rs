@@ -1698,6 +1698,25 @@ impl SubagentRuns {
         children.into_iter().map(|(_, child)| child).collect()
     }
 
+    /// Each child whose agent is held, with its current attempt and that
+    /// agent's tool runtime, which owns the child's background terminals.
+    pub(crate) fn child_tool_runtimes(&self) -> Vec<(String, u32, mimir_tools::ToolRuntimeState)> {
+        let state = self
+            .inner
+            .state
+            .lock()
+            .expect("subagent state lock poisoned");
+        state
+            .records
+            .iter()
+            .filter_map(|(run_id, record)| {
+                let agent = record.retained.as_ref()?.agent.as_ref()?;
+                let attempt = state.assignments.current_attempt(run_id)?.attempt;
+                Some((run_id.clone(), attempt, agent.tool_runtime_state()))
+            })
+            .collect()
+    }
+
     pub(crate) fn child(&self, run_id: &str) -> Option<ChildView> {
         let state = self
             .inner

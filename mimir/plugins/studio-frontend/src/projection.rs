@@ -147,15 +147,23 @@ pub fn user_requests(state: &api::ViewState) -> Vec<Value> {
     state
         .user_requests
         .iter()
-        .map(|pending| json!({
-            "id": pending.request.id,
-            "questions": pending.request.questions,
-            "source": match &pending.source {
-                api::UserRequestSource::Main => json!({"kind":"main"}),
-                api::UserRequestSource::Child(child) => json!({"kind":"child","handle":child.handle,"attempt":child.attempt}),
-            },
-        }))
+        .map(|pending| {
+            json!({
+                "id": pending.request.id,
+                "questions": pending.request.questions,
+                "source": agent(&pending.source),
+            })
+        })
         .collect()
+}
+
+fn agent(agent: &api::SessionAgent) -> Value {
+    match agent {
+        api::SessionAgent::Main => json!({"kind":"main"}),
+        api::SessionAgent::Child(child) => {
+            json!({"kind":"child","handle":child.handle,"attempt":child.attempt})
+        }
+    }
 }
 
 pub fn child(value: &api::ViewChild) -> Value {
@@ -185,7 +193,7 @@ pub fn child(value: &api::ViewChild) -> Value {
 
 pub fn terminal(terminal: &api::TerminalInfo) -> Value {
     let (command, clipped) = prefix(&terminal.command, 4096);
-    json!({"launch_id":terminal.launch_id,"session_id":terminal.session_id,
+    json!({"launch_id":terminal.launch_id,"agent":agent(&terminal.agent),"session_id":terminal.session_id,
         "command":command,"cwd":terminal.cwd,"status":terminal.status,
         "exit_code":terminal.exit_code,"duration_ms":terminal.duration_ms,
         "termination_reason":terminal.termination_reason,

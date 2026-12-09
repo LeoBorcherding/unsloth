@@ -28,7 +28,7 @@ impl SessionPresentation {
             connection: host.connected_provider.clone(),
             prompt_context: host.prompt_context_snapshot(),
             plugin_names: host.plugin_names(),
-            runtime_state: session.agent().map(|agent| agent.user_request_state()),
+            runtime_state: session.agent().map(|agent| agent.tool_runtime_state()),
             stream_kind: session.active_stream_kind(),
             stream_goal: session.active_stream_goal_id().cloned(),
             goal: session.goal_context(),
