@@ -58,14 +58,6 @@ enum Action {
     State {
         handle: String,
     },
-    InspectExtensions {
-        handle: String,
-        operation_id: Option<String>,
-    },
-    ReloadPlugins {
-        handle: String,
-        operation_id: String,
-    },
     Children {
         handle: String,
     },
@@ -241,8 +233,6 @@ impl Fixture {
                     json!({"live":live,"saved":saved})
                 },
                 Action::State { handle } => json!(self.session(&handle)?.state(context).await?),
-                Action::InspectExtensions { handle, operation_id } => json!(self.session(&handle)?.inspect_extensions(context, operation_id).await?),
-                Action::ReloadPlugins { handle, operation_id } => json!(self.session(&handle)?.reload_plugins(context, operation_id).await?),
                 Action::Children { handle } => {
                     json!(self.session(&handle)?.children(context).await?)
                 }

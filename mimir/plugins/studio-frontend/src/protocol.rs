@@ -150,14 +150,6 @@ pub enum Command {
         conversation_id: String,
         configuration: ConfigurationChange,
     },
-    InspectExtensions {
-        conversation_id: String,
-        operation_id: Option<String>,
-    },
-    ReloadPlugins {
-        conversation_id: String,
-        operation_id: String,
-    },
     Overlap(String),
     Skills(String),
     Files {
@@ -466,34 +458,6 @@ struct ClosePublicEntry {
     transfer_id: String,
 }
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct InspectExtensions {
-    conversation_id: String,
-    operation_id: Option<String>,
-}
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Operation {
-    conversation_id: String,
-    operation_id: String,
-}
-
-fn operation_id(value: &str) -> Result<(), Error> {
-    if value.len() != 36
-        || !value.bytes().enumerate().all(|(index, byte)| {
-            if [8, 13, 18, 23].contains(&index) {
-                byte == b'-'
-            } else {
-                byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte)
-            }
-        })
-    {
-        return Err(Error::invalid());
-    }
-    Ok(())
-}
-
 fn bounded(value: &str, max: usize) -> Result<(), Error> {
     if value.is_empty() || value.len() > max || value.contains('\0') {
         Err(Error::invalid())
@@ -515,14 +479,6 @@ fn conversation(params: Value) -> Result<String, Error> {
     let params: Conversation = decode(params)?;
     bounded(&params.conversation_id, MAX_ID)?;
     Ok(params.conversation_id)
-}
-
-/// `{conversation_id, operation_id}` with a UUID operation ID.
-fn operation(params: Value) -> Result<(String, String), Error> {
-    let params: Operation = decode(params)?;
-    bounded(&params.conversation_id, MAX_ID)?;
-    operation_id(&params.operation_id)?;
-    Ok((params.conversation_id, params.operation_id))
 }
 
 fn configuration(change: &ConfigurationChange) -> Result<(), Error> {
@@ -667,18 +623,6 @@ fn change_goal(params: Value) -> Result<Command, Error> {
         conversation_id: params.conversation_id,
         revision: params.revision,
         change,
-    })
-}
-
-fn inspect_extensions(params: Value) -> Result<Command, Error> {
-    let params: InspectExtensions = decode(params)?;
-    bounded(&params.conversation_id, MAX_ID)?;
-    if let Some(id) = &params.operation_id {
-        operation_id(id)?;
-    }
-    Ok(Command::InspectExtensions {
-        conversation_id: params.conversation_id,
-        operation_id: params.operation_id,
     })
 }
 
@@ -948,19 +892,12 @@ const METHODS: &[(&str, Parse)] = &[
     ("models.refresh", |p| {
         conversation(p).map(Command::RefreshModels)
     }),
-    ("plugins.reload", |p| {
-        operation(p).map(|(conversation_id, operation_id)| Command::ReloadPlugins {
-            conversation_id,
-            operation_id,
-        })
-    }),
     ("command", invoke),
     ("command_receipt", receipt),
     ("diagnostics", diagnostics),
     ("files", files),
     ("change_goal", change_goal),
     ("configure", configure),
-    ("extensions.inspect", inspect_extensions),
     ("prompt", prompt),
     ("withdraw", withdraw),
     ("cancel", cancel),
@@ -1439,38 +1376,6 @@ mod tests {
     }
 
     #[test]
-    fn maintenance_commands_have_exact_scope_and_canonical_operation_identity() {
-        let operation = "84c1b18e-61dc-4bc1-b366-dc80e6db9c37";
-        for params in [
-            json!({"conversation_id":"target"}),
-            json!({"conversation_id":"target","operation_id":operation}),
-        ] {
-            let request: Request = serde_json::from_value(
-                json!({"id":1,"method":"extensions.inspect","params":params}),
-            )
-            .unwrap();
-            assert!(
-                matches!(request.command().unwrap().1, Command::InspectExtensions { conversation_id, .. } if conversation_id == "target")
-            );
-        }
-        let request: Request = serde_json::from_value(json!({"id":1,"method":"plugins.reload","params":{"conversation_id":"target","operation_id":operation}})).unwrap();
-        assert!(
-            matches!(request.command().unwrap().1, Command::ReloadPlugins { conversation_id, operation_id } if conversation_id == "target" && operation_id == operation)
-        );
-        for params in [
-            json!({"conversation_id":"target"}),
-            json!({"conversation_id":"target","operation_id":"not-a-uuid"}),
-            json!({"conversation_id":"target","operation_id":operation,"all_sessions":true}),
-            json!({"conversation_id":"target","operation_id":operation.to_uppercase()}),
-        ] {
-            let request: Request =
-                serde_json::from_value(json!({"id":1,"method":"plugins.reload","params":params}))
-                    .unwrap();
-            assert_eq!(request.command().unwrap_err().1.code, "invalid");
-        }
-    }
-
-    #[test]
     fn overlap_confirmation_is_a_strict_optional_boolean() {
         for confirmed in [false, true] {
             let request: Request = serde_json::from_value(json!({"id":1,"method":"prompt","params":{
@@ -1603,20 +1508,6 @@ mod tests {
                 assert_eq!(configuration.provider.as_deref(), Some("p"));
                 assert_eq!(configuration.model.as_deref(), Some("alias/path"));
                 assert_eq!(configuration.reasoning.as_deref(), Some("high"));
-            }
-            Command::InspectExtensions {
-                conversation_id,
-                operation_id,
-            } => {
-                assert_eq!(conversation_id, expected);
-                assert!(operation_id.is_none());
-            }
-            Command::ReloadPlugins {
-                conversation_id,
-                operation_id,
-            } => {
-                assert_eq!(conversation_id, expected);
-                assert_eq!(operation_id, "84c1b18e-61dc-4bc1-b366-dc80e6db9c37");
             }
             Command::List { cwd, cursor } => {
                 assert_eq!(cwd.as_deref(), Some(expected));
@@ -1766,18 +1657,8 @@ mod tests {
                 "native-id",
             ),
             (
-                "extensions.inspect",
-                json!({"conversation_id":"native-id"}),
-                "native-id",
-            ),
-            (
                 "overlap",
                 json!({"conversation_id":"native-id"}),
-                "native-id",
-            ),
-            (
-                "plugins.reload",
-                json!({"conversation_id":"native-id","operation_id":"84c1b18e-61dc-4bc1-b366-dc80e6db9c37"}),
                 "native-id",
             ),
             (

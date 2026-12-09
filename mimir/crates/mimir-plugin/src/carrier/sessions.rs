@@ -403,36 +403,6 @@ impl wit::HostSessionWithStore<GuestStore> for HasSelf<GuestStore> {
         result
     }
 
-    async fn inspect_extensions(
-        accessor: &Accessor<GuestStore>,
-        handle: Resource<wit::Session>,
-        context: CallContext,
-        operation_id: Option<String>,
-    ) -> Result<wit::ExtensionInspection, SessionError> {
-        let session = accessor.with(|mut access| {
-            let store = access.get();
-            operation(store, &context)?;
-            session(store, &handle)
-        })?;
-        session.inspect_extensions(operation_id).await
-    }
-
-    async fn reload_plugins(
-        accessor: &Accessor<GuestStore>,
-        handle: Resource<wit::Session>,
-        context: CallContext,
-        operation_id: String,
-    ) -> Result<wit::PluginReloadStatus, SessionError> {
-        let session = accessor.with(|mut access| {
-            let store = access.get();
-            operation(store, &context)?;
-            session(store, &handle)
-        })?;
-        // Admission belongs to native. Losing/cancelling the reply must not
-        // cancel an already-admitted reconciliation or retarget another session.
-        session.reload_plugins(operation_id).await
-    }
-
     async fn command(
         accessor: &Accessor<GuestStore>,
         handle: Resource<wit::Session>,

@@ -10,17 +10,16 @@ pub use crate::carrier::bindings::mimir::sessions::session_control::{
     CommandResult, Compaction, CompactionBasis, CompactionMeasurement, CompactionTrigger,
     Completion, Configuration, ConfigurationChange, ContextRevision, ContextSelection,
     ContextSnapshot, Delivery, DisplayEntry, DisplayItem, EntryAnchor, EntryHeader, EntryPage,
-    EntrySelection, ExecutionPreparation, ExecutionPreparationPhase, ExtensionDiagnostics,
-    ExtensionFrontend, ExtensionInspection, ExtensionLifetime, FollowUpKind, GoalAction,
+    EntrySelection, ExecutionPreparation, ExecutionPreparationPhase, FollowUpKind, GoalAction,
     GoalAdmission, GoalCause, GoalChange, GoalControls, GoalInfo, GoalPhase, GoalStart, Input,
     JournalCut, JournalRef, McpRemote, McpServer, McpStdio, McpTransport, Mode, ModelChoice,
     Notice, PageEntry, PendingFollowUp, PlanArtifact, PlanDecision, PlanLifecycle, PlanStatus,
-    PluginInventoryEntry, PluginReloadError, PluginReloadPhase, PluginReloadStatus, PluginSnapshot,
-    ProviderChoice, Question, QuestionOption, Quiescence, ReasoningControl, RequestInfo,
-    RequestStatus, Retirement, SessionError, SessionInfo, SessionPage, SkillDescription,
-    SnapshotEmphasis, SnapshotSpan, SnapshotTone, SubagentCompletion, SubagentDescription,
-    SummaryDefault, SummaryTarget, UserRequest, ViewActivity, ViewActivityItem, ViewCheckpoint,
-    ViewChild, ViewDetail, ViewEvent, ViewItem, ViewObservation, ViewStart, ViewState,
+    PluginSnapshot, ProviderChoice, Question, QuestionOption, Quiescence, ReasoningControl,
+    RequestInfo, RequestStatus, Retirement, SessionError, SessionInfo, SessionPage,
+    SkillDescription, SnapshotEmphasis, SnapshotSpan, SnapshotTone, SubagentCompletion,
+    SubagentDescription, SummaryDefault, SummaryTarget, UserRequest, ViewActivity,
+    ViewActivityItem, ViewCheckpoint, ViewChild, ViewDetail, ViewEvent, ViewItem, ViewObservation,
+    ViewStart, ViewState,
 };
 pub use crate::carrier::bindings::mimir::sessions::session_control::{FilePage, ProjectFile};
 pub use crate::input_types::{
@@ -136,16 +135,6 @@ pub trait PluginSession: Send + Sync {
     /// # Errors
     /// Returns an error if the session has retired.
     fn subagents(&self) -> Result<Vec<SubagentDescription>, SessionError>;
-    /// Read-only inventory of native package, selection and live owners.
-    async fn inspect_extensions(
-        &self,
-        operation_id: Option<String>,
-    ) -> Result<ExtensionInspection, SessionError>;
-    /// Deduplicated reconciliation through the native controller's idle boundary.
-    async fn reload_plugins(
-        &self,
-        operation_id: String,
-    ) -> Result<PluginReloadStatus, SessionError>;
     /// Read the request saved with this key anywhere in the journal, without admission.
     async fn submitted_request(
         &self,

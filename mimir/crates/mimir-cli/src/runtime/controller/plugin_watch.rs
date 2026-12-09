@@ -7,14 +7,14 @@
 //! the session opens is picked up by `/plugins reload`.
 
 use std::{
-    collections::VecDeque,
-    sync::{Arc, Weak},
+    sync::{
+        Arc, Weak,
+        atomic::Ordering::{AcqRel, Release},
+    },
     time::Duration,
 };
 
-use mimir_plugin::session_control::{
-    PluginReloadError, PluginReloadPhase, PluginReloadStatus, SessionError,
-};
+use mimir_plugin::session_control::SessionError;
 
 use notify::{RecursiveMode, Watcher};
 
@@ -24,139 +24,20 @@ const DEBOUNCE: Duration = Duration::from_millis(300);
 const BUSY_RETRY: Duration = Duration::from_secs(1);
 const RELOAD_DEFERRED: &str = "Plugins will reload when the current work finishes.";
 
-#[derive(Default)]
-pub(super) struct PluginReloads {
-    generation: u64,
-    records: VecDeque<PluginReloadStatus>,
-}
-
 impl SessionController {
-    pub(crate) fn plugin_reload_status(
-        &self,
-        operation_id: Option<&str>,
-    ) -> Option<PluginReloadStatus> {
-        let reloads = self
-            .plugin_reloads
-            .lock()
-            .expect("plugin reload mutex poisoned");
-        match operation_id {
-            Some(id) => reloads
-                .records
-                .iter()
-                .find(|status| status.operation_id == id),
-            None => reloads.records.back(),
+    /// Human routing. The reply is not the reload's owner: dropping it leaves
+    /// the reconciliation and its idle retry alive in this controller.
+    pub(crate) async fn reload_plugins(self: &Arc<Self>) -> Result<String, String> {
+        if self.is_retiring() {
+            return Err(SessionError::Closed.message());
         }
-        .cloned()
-    }
-
-    fn update_plugin_reload(
-        &self,
-        operation_id: &str,
-        outcome: Option<&Result<super::super::host::ReconcileOutcome, String>>,
-    ) -> PluginReloadStatus {
-        let mut reloads = self
-            .plugin_reloads
-            .lock()
-            .expect("plugin reload mutex poisoned");
-        let status = reloads
-            .records
-            .iter_mut()
-            .find(|status| status.operation_id == operation_id)
-            .expect("admitted reload retained until completion");
-        if let Some(Ok(outcome)) = outcome {
-            status.changed = u32::try_from(outcome.changed).unwrap_or(u32::MAX);
-            status.diagnostic_count = u32::try_from(outcome.diagnostics.len()).unwrap_or(u32::MAX);
-            status.status = if outcome.failed {
-                PluginReloadPhase::Failed
-            } else {
-                PluginReloadPhase::Applied
-            };
-            status.error = outcome.failed.then_some(PluginReloadError::ReconcileFailed);
-        } else {
-            status.status = PluginReloadPhase::Failed;
-            status.error = Some(if self.is_retiring() {
-                PluginReloadError::SessionClosed
-            } else {
-                PluginReloadError::ReconcileFailed
-            });
+        if self.plugin_reload_pending.swap(true, AcqRel) {
+            return Err("a plugin reload is already pending for this session".into());
         }
-        status.clone()
-    }
-
-    /// One admitted native operation. The reply is not its owner: losing it
-    /// leaves evidence and the existing idle retry alive in this controller.
-    pub(crate) async fn request_plugin_reload(
-        self: &Arc<Self>,
-        operation_id: String,
-    ) -> Result<PluginReloadStatus, SessionError> {
-        self.reload_operation(operation_id, false)
-            .await
-            .map(|(status, _)| status)
-    }
-
-    async fn reload_operation(
-        self: &Arc<Self>,
-        operation_id: String,
-        human_output: bool,
-    ) -> Result<(PluginReloadStatus, Result<String, String>), SessionError> {
-        let id = uuid::Uuid::parse_str(&operation_id)
-            .map_err(|_| SessionError::Invalid("reload operation id must be a UUID".into()))?;
-        if id.to_string() != operation_id {
-            return Err(SessionError::Invalid(
-                "reload operation id must be a canonical UUID".into(),
-            ));
-        }
-        let activity = {
-            let mut reloads = self
-                .plugin_reloads
-                .lock()
-                .expect("plugin reload mutex poisoned");
-            if let Some(status) = reloads
-                .records
-                .iter()
-                .find(|status| status.operation_id == operation_id)
-            {
-                return Ok((
-                    status.clone(),
-                    Ok("Plugin reload already admitted; inspect its structured status.".into()),
-                ));
-            }
-            if self.is_retiring() {
-                return Err(SessionError::Closed);
-            }
-            if reloads.records.back().is_some_and(|status| {
-                matches!(
-                    status.status,
-                    PluginReloadPhase::Reconciling | PluginReloadPhase::Deferred
-                )
-            }) {
-                return Err(SessionError::Busy(
-                    "a plugin reload is already pending for this session".into(),
-                ));
-            }
-            // Pin native admission before publishing a pending operation. Keep it
-            // through deferred retry, independently of the caller's reply waiter.
-            let activity = self
-                .begin_command_activity()
-                .map_err(|_| SessionError::Closed)?;
-            reloads.generation = reloads
-                .generation
-                .checked_add(1)
-                .ok_or_else(|| SessionError::Failed("reload generation exhausted".into()))?;
-            let generation = reloads.generation;
-            if reloads.records.len() == 16 {
-                reloads.records.pop_front();
-            }
-            reloads.records.push_back(PluginReloadStatus {
-                operation_id: operation_id.clone(),
-                generation,
-                session_id: self.session_id.clone(),
-                status: PluginReloadPhase::Reconciling,
-                changed: 0,
-                diagnostic_count: 0,
-                error: None,
-            });
-            activity
+        // Pin native admission while the reload is pending, through deferred retry.
+        let Ok(activity) = self.begin_command_activity() else {
+            self.plugin_reload_pending.store(false, Release);
+            return Err(SessionError::Closed.message());
         };
         let (reply, result) = tokio::sync::oneshot::channel();
         let controller = Arc::downgrade(self);
@@ -168,47 +49,25 @@ impl SessionController {
             let outcome = session.reconcile_plugins().await;
             if outcome.as_ref().err().is_some_and(|error| is_busy(error)) && !session.is_retiring()
             {
-                let status = {
-                    let mut reloads = session
-                        .plugin_reloads
-                        .lock()
-                        .expect("plugin reload mutex poisoned");
-                    let status = reloads.records.back_mut().expect("admitted reload");
-                    status.status = PluginReloadPhase::Deferred;
-                    status.clone()
-                };
-                let _ = reply.send((status, Ok(RELOAD_DEFERRED.to_string())));
+                let _ = reply.send(Ok(RELOAD_DEFERRED.to_string()));
                 drop(session);
                 let outcome = reconcile_when_idle(&controller).await;
                 if let Some(session) = controller.upgrade() {
-                    session.update_plugin_reload(&operation_id, outcome.as_ref());
-                    // SDK consumers reconcile safe retained status. Native
-                    // human diagnostics must not leak through their Session View.
-                    if human_output {
-                        match outcome {
-                            Some(Ok(outcome)) => session.display(super::reload_message(&outcome)),
-                            Some(Err(error)) => {
-                                session.display(format!("Plugin reload failed: {error}"));
-                            }
-                            None => {}
+                    session.plugin_reload_pending.store(false, Release);
+                    match outcome {
+                        Some(Ok(outcome)) => session.display(super::reload_message(&outcome)),
+                        Some(Err(error)) => {
+                            session.display(format!("Plugin reload failed: {error}"));
                         }
+                        None => {}
                     }
                 }
             } else {
-                let status = session.update_plugin_reload(&operation_id, Some(&outcome));
-                let message = outcome.map(|outcome| super::reload_message(&outcome));
-                let _ = reply.send((status, message));
+                session.plugin_reload_pending.store(false, Release);
+                let _ = reply.send(outcome.map(|outcome| super::reload_message(&outcome)));
             }
         });
-        result.await.map_err(|_| SessionError::Closed)
-    }
-
-    /// Human routing shares the same operation and retry, never parses its text.
-    pub(crate) async fn reload_plugins(self: &Arc<Self>) -> Result<String, String> {
-        self.reload_operation(uuid::Uuid::new_v4().to_string(), true)
-            .await
-            .map_err(|error| error.message())?
-            .1
+        result.await.map_err(|_| SessionError::Closed.message())?
     }
 
     /// Best effort: without a watcher, `/plugins reload` still works.

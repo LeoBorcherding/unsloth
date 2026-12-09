@@ -772,12 +772,6 @@ impl Runtime {
             }
             | Command::SetMode {
                 conversation_id, ..
-            }
-            | Command::InspectExtensions {
-                conversation_id, ..
-            }
-            | Command::ReloadPlugins {
-                conversation_id, ..
             } => Some(conversation_id),
             Command::TerminalPermissions(params) => Some(&params.conversation_id),
             Command::Models(id) | Command::RefreshModels(id) => Some(id),
@@ -799,37 +793,79 @@ impl Runtime {
             let result = async {
                 let session = attachment.as_ref().map(|(_, session)| session);
                 Ok(match command {
-                    Command::Configure { configuration, .. } => json!(session.unwrap()
-                        .configure(context, configuration.into()).await.map_err(native_error)?),
-                    Command::SetMode { conversation_id, mode } => {
-                        let configuration = session.unwrap().configure(context, api::ConfigurationChange {
-                            mode: Some(match mode { Mode::Build => api::Mode::Build, Mode::Plan => api::Mode::Plan }),
-                            provider: None, model: None, reasoning: None, preserve_thinking: None,
-                        }).await.map_err(native_error)?;
+                    Command::Configure { configuration, .. } => json!(
+                        session
+                            .unwrap()
+                            .configure(context, configuration.into())
+                            .await
+                            .map_err(native_error)?
+                    ),
+                    Command::SetMode {
+                        conversation_id,
+                        mode,
+                    } => {
+                        let configuration = session
+                            .unwrap()
+                            .configure(
+                                context,
+                                api::ConfigurationChange {
+                                    mode: Some(match mode {
+                                        Mode::Build => api::Mode::Build,
+                                        Mode::Plan => api::Mode::Plan,
+                                    }),
+                                    provider: None,
+                                    model: None,
+                                    reasoning: None,
+                                    preserve_thinking: None,
+                                },
+                            )
+                            .await
+                            .map_err(native_error)?;
                         json!({"conversation_id":conversation_id,"mode":configuration.mode})
                     }
-                    Command::TerminalPermissions(params) => terminal_permissions(context, session.unwrap(), params).await?,
-                    Command::Models(_) => json!(session.unwrap().models(context).await.map_err(native_error)?),
-                    Command::RefreshModels(_) => json!(session.unwrap().refresh_models(context).await.map_err(native_error)?),
-                    Command::InspectExtensions { conversation_id, operation_id } => {
-                        let session = session.unwrap();
-                        let inventory = session.inspect_extensions(context, operation_id).await.map_err(native_error)?;
-                        let (skills, omitted_skills) = projection::skills(session.skills().map_err(native_error)?);
-                        json!({"conversation_id":conversation_id,"inventory":inventory,"skills":skills,"omitted_skills":omitted_skills})
+                    Command::TerminalPermissions(params) => {
+                        terminal_permissions(context, session.unwrap(), params).await?
                     }
-                    Command::ReloadPlugins { operation_id, .. } => json!(session.unwrap().reload_plugins(context, operation_id).await.map_err(native_error)?),
+                    Command::Models(_) => json!(
+                        session
+                            .unwrap()
+                            .models(context)
+                            .await
+                            .map_err(native_error)?
+                    ),
+                    Command::RefreshModels(_) => json!(
+                        session
+                            .unwrap()
+                            .refresh_models(context)
+                            .await
+                            .map_err(native_error)?
+                    ),
                     Command::Project(operation) => crate::project_files::execute(operation).await?,
                     Command::SyncProviders(snapshot) => {
                         connections.lock().await.sync(context, snapshot).await?;
                         json!({})
                     }
-                    Command::Catalog(cwd) => json!(api::catalog(context, cwd, Some(true)).await.map_err(native_error)?),
-                    Command::List { cwd, cursor } => json!(api::list(context, cwd, cursor).await.map_err(native_error)?),
+                    Command::Catalog(cwd) => json!(
+                        api::catalog(context, cwd, Some(true))
+                            .await
+                            .map_err(native_error)?
+                    ),
+                    Command::List { cwd, cursor } => json!(
+                        api::list(context, cwd, cursor)
+                            .await
+                            .map_err(native_error)?
+                    ),
                     _ => unreachable!("retained command was validated before polling"),
                 })
-            }.await;
-            Completion::Reply { id, attachment, result }
-        }.boxed_local())
+            }
+            .await;
+            Completion::Reply {
+                id,
+                attachment,
+                result,
+            }
+        }
+        .boxed_local())
     }
     fn invoke<'a>(
         &mut self,
@@ -937,8 +973,6 @@ impl Runtime {
             | Command::Models(_)
             | Command::RefreshModels(_)
             | Command::TerminalPermissions(_)
-            | Command::InspectExtensions { .. }
-            | Command::ReloadPlugins { .. }
             | Command::Project(_)
             | Command::SyncProviders(_)
             | Command::Catalog(_)
@@ -1525,8 +1559,6 @@ impl Runtime {
             | Command::Models(_)
             | Command::RefreshModels(_)
             | Command::TerminalPermissions(_)
-            | Command::InspectExtensions { .. }
-            | Command::ReloadPlugins { .. }
             | Command::Project(_)
             | Command::SyncProviders(_)
             | Command::Catalog(_)

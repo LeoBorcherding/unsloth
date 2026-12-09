@@ -597,32 +597,6 @@ impl PluginSession for SessionAccess {
         context::snapshot(&controller, selection).await
     }
 
-    async fn inspect_extensions(
-        &self,
-        operation_id: Option<String>,
-    ) -> Result<api::ExtensionInspection, SessionError> {
-        if let Some(id) = &operation_id {
-            let parsed = uuid::Uuid::parse_str(id)
-                .map_err(|_| SessionError::Invalid("reload operation id must be a UUID".into()))?;
-            if parsed.to_string() != *id {
-                return Err(SessionError::Invalid(
-                    "reload operation id must be a canonical UUID".into(),
-                ));
-            }
-        }
-        Ok(self
-            .controller()?
-            .inspect_extensions(operation_id.as_deref())
-            .await)
-    }
-
-    async fn reload_plugins(
-        &self,
-        operation_id: String,
-    ) -> Result<api::PluginReloadStatus, SessionError> {
-        self.controller()?.request_plugin_reload(operation_id).await
-    }
-
     fn skills(&self) -> Result<Vec<api::SkillDescription>, SessionError> {
         Ok(skill_descriptions(
             &self.controller()?.presentation().prompt_context,

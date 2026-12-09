@@ -252,15 +252,6 @@ impl PluginSession for InspectionSession {
     fn subagents(&self) -> Result<Vec<wit::SubagentDescription>, SessionError> {
         unreachable!("not exercised")
     }
-    async fn inspect_extensions(
-        &self,
-        _: Option<String>,
-    ) -> Result<wit::ExtensionInspection, SessionError> {
-        unreachable!("not exercised")
-    }
-    async fn reload_plugins(&self, _: String) -> Result<wit::PluginReloadStatus, SessionError> {
-        unreachable!("not exercised")
-    }
     async fn submitted_request(&self, _: String) -> Result<Option<String>, SessionError> {
         unreachable!("not exercised")
     }

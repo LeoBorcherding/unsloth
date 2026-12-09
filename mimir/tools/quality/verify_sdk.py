@@ -123,20 +123,6 @@ def frontend_counter_smoke(cli: Path, cwd: Path, env: dict[str, str]) -> None:
         if (refreshed["configuration"] != session["configuration"]
                 or refreshed["selection_unavailable"] != session["selection_unavailable"]):
             raise RuntimeError("model refresh changed the session's explicit selection")
-        inspection = call("inspect_extensions", handle="one")
-        if inspection["frontend"] != "headless" or not inspection["session_live_available"]:
-            raise RuntimeError(f"native headless inventory unavailable: {inspection}")
-        selected_frontend = next(entry for entry in inspection["plugins"] if entry["id"] == "example.external-frontend")
-        if not selected_frontend["selected_frontend"] or not selected_frontend["live"]:
-            raise RuntimeError(f"selected process frontend missing from native inventory: {selected_frontend}")
-        operation = "84c1b18e-61dc-4bc1-b366-dc80e6db9c37"
-        status = call("reload_plugins", handle="one", operation_id=operation)
-        if status["status"] != "applied" or status["operation_id"] != operation or status["session_id"] != session["info"]["id"]:
-            raise RuntimeError(f"scoped native reload failed: {status}")
-        if call("reload_plugins", handle="one", operation_id=operation) != status:
-            raise RuntimeError("retained operation UUID did not deduplicate native reload")
-        if call("inspect_extensions", handle="one", operation_id=operation)["reload"] != status:
-            raise RuntimeError("native reload status reconciliation did not preserve identity")
         catalog = call("commands", handle="one")
         if "counter" not in {command["name"] for command in catalog}:
             raise RuntimeError(f"command catalog omitted counter: {catalog}")

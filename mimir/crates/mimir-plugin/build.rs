@@ -49,7 +49,6 @@ fn main() {
         ("session-control", "display-entry"),
         ("session-control", "view-child"),
         ("session-control", "view-state"),
-        ("session-control", "extension-inspection"),
     ] {
         let interface = resolve
             .interfaces

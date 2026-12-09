@@ -236,13 +236,7 @@ def main() -> None:
     # only; any provider/catalog HTTP traffic is counted and fails the final check.
     (agent / "settings.json").write_text(json.dumps({
         "defaultProvider": "studio-offline", "defaultModel": "global-model",
-        "defaultProjectTrust": "always", "model": {"thinkingEffort": "high"},
-        "plugins": {"example.disabled": {"enabled": False, "config": {"private": "SECRET_CANARY"}}}}))
-    disabled_package = agent / "plugins/example.disabled"
-    disabled_package.mkdir(parents = True)
-    (disabled_package / "plugin.wasm").write_bytes(b"disabled package must never execute")
-    (disabled_package / "mimir-plugin.toml").write_text(
-        'manifest_version = 1\nid = "example.disabled"\nversion = "1.0.0"\nartifact = "plugin.wasm"\nfrontends = ["headless"]\n')
+        "defaultProjectTrust": "always", "model": {"thinkingEffort": "high"}}))
     (agent / "models.json").write_text(json.dumps({"providers": {"studio-offline": {
         "name": "Offline metadata only", "baseUrl": f"http://127.0.0.1:{server.server_port}",
         "api": "openai-chat-completions", "auth": "none",
@@ -255,10 +249,6 @@ def main() -> None:
         "defaultModel": "project-model", "model": {"thinkingEffort": "low"},
         "hiddenModels": {"studio-offline": ["global-model"]},
         "skills": {"studio-disabled": {"enabled": False}}}))
-    skill = first / ".mimir/skills/studio-effective"
-    skill.mkdir(parents = True)
-    (skill / "SKILL.md").write_text(
-        '---\nname: studio-effective\ndescription: SECRET_CANARY private summary\n---\nSECRET_CANARY skill body\n')
     for project, name in [(first, "studio-enabled"), (first, "studio-disabled"), (second, "studio-second")]:
         skill = project / ".agents/skills" / name
         skill.mkdir(parents = True)
@@ -336,68 +326,6 @@ def main() -> None:
         assert configured["running_configuration"] is None
         checked("native configuration response, default reset, same identity retention and invalid/error isolation without inference")
         checked("native canonical identities, independent conversations and saved ancestor distrust overridden by effective grant")
-        inspection = owner.call("extensions.inspect", {"conversation_id": id1})
-        assert inspection["inventory"]["frontend"] == "headless", inspection
-        assert inspection["inventory"]["reload"] is None
-        plugins = {entry["id"]: entry for entry in inspection["inventory"]["plugins"]}
-        frontend = plugins["studio.frontend"]
-        assert frontend["installed"] and frontend["enabled"] and frontend["selected"]
-        assert frontend["selected_frontend"] and frontend["live"] and frontend["mounted"]
-        disabled = plugins["example.disabled"]
-        assert disabled["installed"] and not disabled["enabled"] and not disabled["selected"] and not disabled["live"]
-        skill_names = {skill["name"] for skill in inspection["skills"]}
-        assert "studio-effective" in skill_names and "studio-disabled" not in skill_names
-        assert all(set(skill) == {"name", "bundled", "source"} for skill in inspection["skills"])
-        encoded = json.dumps(inspection)
-        assert "SECRET_CANARY" not in encoded and str(sandbox) not in encoded
-        operation = str(uuid.uuid4())
-        reloaded = owner.call("plugins.reload", {"conversation_id": id1, "operation_id": operation})
-        assert reloaded["operation_id"] == operation and reloaded["session_id"] == id1 and reloaded["status"] == "applied", reloaded
-        assert owner.call("plugins.reload", {"conversation_id": id1, "operation_id": operation}) == reloaded
-        assert owner.call("extensions.inspect", {"conversation_id": id1, "operation_id": operation})["inventory"]["reload"] == reloaded
-        assert owner.call("extensions.inspect", {"conversation_id": id2})["inventory"]["reload"] is None
-        assert owner.call("extensions.inspect", {"conversation_id": id1, "operation_id": str(uuid.uuid4())})["inventory"]["reload"] is None
-        policy = json.loads(before_settings)
-        policy["plugins"]["studio.frontend"] = {"enabled": False}
-        (agent / "settings.json").write_text(json.dumps(policy))
-        retained = owner.call("plugins.reload", {"conversation_id": id1, "operation_id": str(uuid.uuid4())})
-        assert retained["status"] == "applied", retained
-        state = owner.call("extensions.inspect", {"conversation_id": id1})
-        kept = next(entry for entry in state["inventory"]["plugins"] if entry["id"] == "studio.frontend")
-        assert kept["selected_frontend"] and kept["live"] and kept["pending"] and not kept["enabled"] and not kept["selected"], kept
-        assert kept["mount_id"] == frontend["mount_id"]
-        assert owner.call("extensions.inspect", {"conversation_id": id1, "operation_id": operation})["inventory"]["reload"] == reloaded
-        assert owner.call("ping")["plugin"] == "studio.frontend"
-        (agent / "settings.json").write_bytes(before_settings)
-        checked("native headless inventory, effective-only safe skills, disabled non-live package, scoped reload identity and pinned selected frontend")
-        frontend_manifest = agent / "plugins/studio.frontend/mimir-plugin.toml"
-        original_manifest = frontend_manifest.read_bytes()
-        assert b'lifetime = "runtime"' in original_manifest
-        frontend_manifest.write_bytes(original_manifest.replace(b'lifetime = "runtime"', b'lifetime = "session"'))
-        changed = owner.call("extensions.inspect", {"conversation_id": id1})
-        rows = {entry["lifetime"]: entry for entry in changed["inventory"]["plugins"] if entry["id"] == "studio.frontend"}
-        assert set(rows) == {"session", "runtime"}, rows
-        pinned, desired = rows["runtime"], rows["session"]
-        assert pinned["selected_frontend"] and pinned["live"] and pinned["pending"] and not pinned["installed"] and not pinned["selected"], pinned
-        assert pinned["mount_id"] == frontend["mount_id"]
-        assert desired["installed"] and desired["selected"] and not desired["selected_frontend"] and not desired["mounted"], desired
-        changed_reload = owner.call("plugins.reload", {"conversation_id": id1, "operation_id": str(uuid.uuid4())})
-        assert changed_reload["status"] == "applied", changed_reload
-        for identifier in [id1, id2]:
-            state = owner.call("extensions.inspect", {"conversation_id": identifier})
-            rows = {entry["lifetime"]: entry for entry in state["inventory"]["plugins"] if entry["id"] == "studio.frontend"}
-            assert set(rows) == {"session", "runtime"}, rows
-            assert rows["runtime"]["selected_frontend"] and rows["runtime"]["live"] and rows["runtime"]["mount_id"] == frontend["mount_id"], rows
-            assert not rows["runtime"]["installed"] and not rows["runtime"]["selected"] and rows["runtime"]["pending"], rows
-            assert rows["session"]["installed"] and rows["session"]["selected"] and not rows["session"]["selected_frontend"], rows
-            assert rows["session"]["mounted"] == (identifier == id1), rows
-        assert owner.call("ping")["plugin"] == "studio.frontend"
-        frontend_manifest.write_bytes(original_manifest)
-        restored = owner.call("plugins.reload", {"conversation_id": id1, "operation_id": str(uuid.uuid4())})
-        assert restored["status"] == "applied", restored
-        restored_rows = [entry for entry in owner.call("extensions.inspect", {"conversation_id": id1})["inventory"]["plugins"] if entry["id"] == "studio.frontend"]
-        assert len(restored_rows) == 1 and restored_rows[0]["lifetime"] == "runtime" and restored_rows[0]["mount_id"] == frontend["mount_id"], restored_rows
-        checked("native installed lifetime change preserves exact pinned runtime frontend beside the distinct session owner through scoped reload")
         skills1 = owner.call("skills", {"conversation_id": id1})["skills"]
         skills2 = owner.call("skills", {"conversation_id": id2})["skills"]
         enabled = next(skill for skill in skills1 if skill["qualified_name"] == "studio-enabled")
