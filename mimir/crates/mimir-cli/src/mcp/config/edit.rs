@@ -107,18 +107,6 @@ impl McpEdit {
         serde_json::to_string_pretty(&raw).expect("JSON values serialize")
     }
 
-    /// The dedicated editor must be able to receive/reopen every committed draft.
-    pub(crate) fn editor_json(&self) -> Result<String, String> {
-        bounded_editor_json(self.json())
-    }
-
-    /// Source-local cumulative state from this exact retained snapshot, not a
-    /// later inventory read or a claim about higher overrides/runtime application.
-    pub(crate) fn configured_state(&self) -> Option<McpConfigState> {
-        self.original()
-            .map(|raw| self.validate(raw).unwrap_or(McpConfigState::Invalid))
-    }
-
     pub(crate) fn save(&self, text: &str, project_trusted: bool) -> Result<Self, String> {
         writable(self.scope, project_trusted)?;
         if text.len() > EDITOR_LIMIT {

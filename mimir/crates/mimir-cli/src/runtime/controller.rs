@@ -4,10 +4,8 @@ pub(crate) use commands::{
     CommandCompletion, MAX_PROMPT_IMAGES, RequestCompletion, SessionCommandCompletion,
     lower_session_command, plugin_input,
 };
-mod extension_inspection;
 mod extensions;
 mod goals;
-mod mcp_operations;
 pub(crate) use goals::UserCancellationFailure;
 mod execution;
 mod models;
@@ -259,9 +257,8 @@ pub(crate) struct SessionController {
     plugin_watch: StdMutex<Option<notify::RecommendedWatcher>>,
     /// Cross-process execution ownership, released only after cleanup settles.
     lease: StdMutex<Option<mimir_memory::SessionLease>>,
-    /// Native operation evidence, including the existing deferred idle retry.
-    plugin_reloads: StdMutex<plugin_watch::PluginReloads>,
-    mcp_operations: StdMutex<mcp_operations::McpOperations>,
+    /// A human reload is pending, including its deferred idle retry.
+    plugin_reload_pending: std::sync::atomic::AtomicBool,
 }
 
 fn reload_message(outcome: &super::host::ReconcileOutcome) -> String {
@@ -415,8 +412,7 @@ impl SessionController {
             subagents: StdMutex::new(subagents),
             plugin_watch: StdMutex::new(None),
             lease: StdMutex::new(None),
-            plugin_reloads: StdMutex::new(plugin_watch::PluginReloads::default()),
-            mcp_operations: StdMutex::new(mcp_operations::McpOperations::default()),
+            plugin_reload_pending: std::sync::atomic::AtomicBool::new(false),
         }
     }
 

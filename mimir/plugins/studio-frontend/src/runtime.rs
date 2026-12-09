@@ -47,12 +47,6 @@ enum Completion {
         attachment: Option<(String, Rc<api::Session>)>,
         result: Result<Value, Error>,
     },
-    Mcp {
-        id: protocol::RequestId,
-        conversation: String,
-        session: Rc<api::Session>,
-        result: Result<api::McpOperation, Error>,
-    },
     Invoked {
         id: protocol::RequestId,
         conversation: String,
@@ -358,20 +352,6 @@ async fn terminal_permissions(
     Ok(json!({"conversation_id":params.conversation_id,"mode":effective}))
 }
 
-fn mcp_error(error: api::McpError) -> Error {
-    // The dedicated native MCP boundary guarantees sanitized actionable text.
-    let (code, message) = match error {
-        api::McpError::Closed => ("closed", "Conversation or MCP edit has closed.".into()),
-        api::McpError::NotFound(message) => ("not_found", message),
-        api::McpError::Conflict(message) => ("conflict", message),
-        api::McpError::Invalid(message) => ("invalid", message),
-        api::McpError::Denied(message) => ("denied", message),
-        api::McpError::Busy(message) => ("busy", message),
-        api::McpError::Failed(message) => ("failed", message),
-    };
-    Error::new(code, message)
-}
-
 fn prompt_error(error: api::SessionError) -> Error {
     match error {
         api::SessionError::Busy(_) => Error::new(
@@ -380,13 +360,6 @@ fn prompt_error(error: api::SessionError) -> Error {
         ),
         error => native_error(error),
     }
-}
-fn draft(id: &str, draft: api::McpDraft, json: String) -> Value {
-    json!({"edit_id":id,"source":draft.source,"name":draft.name,"revision":draft.revision,"json":json})
-}
-struct Edit {
-    conversation: String,
-    native: api::McpEdit,
 }
 
 impl From<ConfigurationChange> for api::ConfigurationChange {
@@ -434,8 +407,6 @@ struct Runtime {
     next_subscription: u64,
     maintenance_admitted: bool,
     cleanup_failed: bool,
-    edits: HashMap<String, Edit>,
-    next_edit: u64,
 }
 
 fn response(id: protocol::RequestId, result: Result<Value, Error>) -> Vec<u8> {
@@ -490,8 +461,6 @@ impl Runtime {
     }
     /// Drops the per-conversation state that outlives no attachment.
     fn forget(&mut self, conversation: &str) {
-        self.edits
-            .retain(|_, edit| edit.conversation != conversation);
         self.diagnostics.remove(conversation);
         self.receipts.remove(conversation);
     }
@@ -803,12 +772,6 @@ impl Runtime {
             }
             | Command::SetMode {
                 conversation_id, ..
-            }
-            | Command::InspectExtensions {
-                conversation_id, ..
-            }
-            | Command::ReloadPlugins {
-                conversation_id, ..
             } => Some(conversation_id),
             Command::TerminalPermissions(params) => Some(&params.conversation_id),
             Command::Models(id) | Command::RefreshModels(id) => Some(id),
@@ -830,37 +793,79 @@ impl Runtime {
             let result = async {
                 let session = attachment.as_ref().map(|(_, session)| session);
                 Ok(match command {
-                    Command::Configure { configuration, .. } => json!(session.unwrap()
-                        .configure(context, configuration.into()).await.map_err(native_error)?),
-                    Command::SetMode { conversation_id, mode } => {
-                        let configuration = session.unwrap().configure(context, api::ConfigurationChange {
-                            mode: Some(match mode { Mode::Build => api::Mode::Build, Mode::Plan => api::Mode::Plan }),
-                            provider: None, model: None, reasoning: None, preserve_thinking: None,
-                        }).await.map_err(native_error)?;
+                    Command::Configure { configuration, .. } => json!(
+                        session
+                            .unwrap()
+                            .configure(context, configuration.into())
+                            .await
+                            .map_err(native_error)?
+                    ),
+                    Command::SetMode {
+                        conversation_id,
+                        mode,
+                    } => {
+                        let configuration = session
+                            .unwrap()
+                            .configure(
+                                context,
+                                api::ConfigurationChange {
+                                    mode: Some(match mode {
+                                        Mode::Build => api::Mode::Build,
+                                        Mode::Plan => api::Mode::Plan,
+                                    }),
+                                    provider: None,
+                                    model: None,
+                                    reasoning: None,
+                                    preserve_thinking: None,
+                                },
+                            )
+                            .await
+                            .map_err(native_error)?;
                         json!({"conversation_id":conversation_id,"mode":configuration.mode})
                     }
-                    Command::TerminalPermissions(params) => terminal_permissions(context, session.unwrap(), params).await?,
-                    Command::Models(_) => json!(session.unwrap().models(context).await.map_err(native_error)?),
-                    Command::RefreshModels(_) => json!(session.unwrap().refresh_models(context).await.map_err(native_error)?),
-                    Command::InspectExtensions { conversation_id, operation_id } => {
-                        let session = session.unwrap();
-                        let inventory = session.inspect_extensions(context, operation_id).await.map_err(native_error)?;
-                        let (skills, omitted_skills) = projection::skills(session.skills().map_err(native_error)?);
-                        json!({"conversation_id":conversation_id,"inventory":inventory,"skills":skills,"omitted_skills":omitted_skills})
+                    Command::TerminalPermissions(params) => {
+                        terminal_permissions(context, session.unwrap(), params).await?
                     }
-                    Command::ReloadPlugins { operation_id, .. } => json!(session.unwrap().reload_plugins(context, operation_id).await.map_err(native_error)?),
+                    Command::Models(_) => json!(
+                        session
+                            .unwrap()
+                            .models(context)
+                            .await
+                            .map_err(native_error)?
+                    ),
+                    Command::RefreshModels(_) => json!(
+                        session
+                            .unwrap()
+                            .refresh_models(context)
+                            .await
+                            .map_err(native_error)?
+                    ),
                     Command::Project(operation) => crate::project_files::execute(operation).await?,
                     Command::SyncProviders(snapshot) => {
                         connections.lock().await.sync(context, snapshot).await?;
                         json!({})
                     }
-                    Command::Catalog(cwd) => json!(api::catalog(context, cwd, Some(true)).await.map_err(native_error)?),
-                    Command::List { cwd, cursor } => json!(api::list(context, cwd, cursor).await.map_err(native_error)?),
+                    Command::Catalog(cwd) => json!(
+                        api::catalog(context, cwd, Some(true))
+                            .await
+                            .map_err(native_error)?
+                    ),
+                    Command::List { cwd, cursor } => json!(
+                        api::list(context, cwd, cursor)
+                            .await
+                            .map_err(native_error)?
+                    ),
                     _ => unreachable!("retained command was validated before polling"),
                 })
-            }.await;
-            Completion::Reply { id, attachment, result }
-        }.boxed_local())
+            }
+            .await;
+            Completion::Reply {
+                id,
+                attachment,
+                result,
+            }
+        }
+        .boxed_local())
     }
     fn invoke<'a>(
         &mut self,
@@ -906,33 +911,6 @@ impl Runtime {
                 session,
                 operation,
                 compression,
-                result,
-            }
-        }
-        .boxed_local())
-    }
-    fn mcp_run<'a>(
-        &mut self,
-        context: &'a CallContext,
-        id: protocol::RequestId,
-        conversation: String,
-        operation: String,
-        name: Option<String>,
-        reconnect: bool,
-    ) -> Result<LocalBoxFuture<'a, Completion>, Error> {
-        let session = self.session(&conversation)?.clone();
-        self.interrupt(&conversation);
-        Ok(async move {
-            let result = if reconnect {
-                session.mcp_reconnect(context, operation, name).await
-            } else {
-                session.mcp_apply(context, operation).await
-            }
-            .map_err(mcp_error);
-            Completion::Mcp {
-                id,
-                conversation,
-                session,
                 result,
             }
         }
@@ -984,14 +962,6 @@ impl Runtime {
                 tail,
             } => admit(MAX_PENDING_COMMANDS)
                 .and_then(|()| self.invoke(context, id, conversation_id, operation_id, name, tail)),
-            Command::McpRun {
-                conversation_id,
-                operation_id,
-                name,
-                reconnect,
-            } => admit(MAX_PENDING_COMMANDS).and_then(|()| {
-                self.mcp_run(context, id, conversation_id, operation_id, name, reconnect)
-            }),
             Command::Close(conversation) => {
                 admit(MAX_PENDING_COMMANDS).and_then(|()| self.close(context, id, conversation))
             }
@@ -1003,8 +973,6 @@ impl Runtime {
             | Command::Models(_)
             | Command::RefreshModels(_)
             | Command::TerminalPermissions(_)
-            | Command::InspectExtensions { .. }
-            | Command::ReloadPlugins { .. }
             | Command::Project(_)
             | Command::SyncProviders(_)
             | Command::Catalog(_)
@@ -1174,17 +1142,6 @@ impl Runtime {
                     self.interrupt(&conversation);
                 }
                 (id, result)
-            }
-            Completion::Mcp {
-                id,
-                conversation,
-                session,
-                result,
-            } => {
-                if self.is_current(&conversation, &session) {
-                    self.interrupt(&conversation);
-                }
-                (id, result.map(|operation| json!(operation)))
             }
             Completion::Invoked {
                 id,
@@ -1438,7 +1395,6 @@ impl Runtime {
                     self.public_entries.close(&owner.content);
                 }
                 self.sessions.clear();
-                self.edits.clear();
                 self.closing.clear();
                 self.diagnostics.clear();
                 self.receipts.clear();
@@ -1575,85 +1531,6 @@ impl Runtime {
                         .is_some_and(|n| n > 0);
                 json!({"conversation_id":conversation_id,"kind":kind,"data":data,"clipped":clipped})
             }
-            Command::McpRelease {
-                conversation_id,
-                edit_id,
-            } => {
-                self.session(&conversation_id)?;
-                self.edits
-                    .get(&edit_id)
-                    .filter(|edit| edit.conversation == conversation_id)
-                    .ok_or_else(Error::not_found)?;
-                self.edits.remove(&edit_id);
-                json!({"released":true})
-            }
-            Command::McpInspectOperation {
-                conversation_id,
-                operation_id,
-            } => {
-                json!(
-                    self.session(&conversation_id)?
-                        .mcp_inspect_operation(&operation_id)
-                        .map_err(mcp_error)?
-                )
-            }
-            Command::McpInventory(id) => {
-                json!(self.session(&id)?.mcp_inventory().map_err(mcp_error)?)
-            }
-            Command::McpEdit {
-                conversation_id,
-                source,
-                name,
-            } => {
-                // Independent writers retain independent native revisions, even for
-                // the same target. Never evict a still-open browser draft silently.
-                if self.edits.len() >= 128 {
-                    return Err(Error::limit());
-                }
-                let native = self
-                    .session(&conversation_id)?
-                    .mcp_edit(&source, &name)
-                    .map_err(mcp_error)?;
-                let (metadata, json) = native.read().map_err(mcp_error)?;
-                self.next_edit = self.next_edit.checked_add(1).ok_or_else(Error::limit)?;
-                let id = format!("edit-{}", self.next_edit);
-                let result = draft(&id, metadata, json);
-                // Do not retain a resource if the browser cannot receive its ID.
-                protocol::encode(&json!({"id":protocol::MAX_REQUEST_ID,"result":&result}))
-                    .map_err(|_| Error::limit())?;
-                self.edits.insert(
-                    id,
-                    Edit {
-                        conversation: conversation_id,
-                        native,
-                    },
-                );
-                result
-            }
-            Command::McpSave {
-                conversation_id,
-                edit_id,
-                revision,
-                json,
-            } => {
-                self.interrupt(&conversation_id);
-                self.session(&conversation_id)?;
-                let edit = self
-                    .edits
-                    .get(&edit_id)
-                    .filter(|edit| edit.conversation == conversation_id)
-                    .ok_or_else(Error::not_found)?;
-                let (metadata, json) = edit
-                    .native
-                    .save(context, &revision, &json)
-                    .map_err(mcp_error)?;
-                let configured_state = json!(metadata.configured_state);
-                let inventory = self
-                    .session(&conversation_id)
-                    .and_then(|session| session.mcp_inventory().map_err(mcp_error))
-                    .map(|inventory| json!(inventory));
-                protocol::saved_result(draft(&edit_id, metadata, json), configured_state, inventory)
-            }
             Command::CloseView(subscription) => {
                 self.views
                     .remove(&subscription)
@@ -1664,7 +1541,6 @@ impl Runtime {
             Command::Prompt { .. }
             | Command::Overlap(_)
             | Command::Invoke { .. }
-            | Command::McpRun { .. }
             | Command::Create { .. }
             | Command::Open(..)
             | Command::State(_)
@@ -1683,8 +1559,6 @@ impl Runtime {
             | Command::Models(_)
             | Command::RefreshModels(_)
             | Command::TerminalPermissions(_)
-            | Command::InspectExtensions { .. }
-            | Command::ReloadPlugins { .. }
             | Command::Project(_)
             | Command::SyncProviders(_)
             | Command::Catalog(_)
@@ -1729,7 +1603,6 @@ impl Runtime {
     async fn close_all(&mut self, context: &CallContext) -> Result<(), String> {
         self.views.clear();
         self.frames.clear();
-        self.edits.clear();
         for owner in self.sessions.values() {
             self.public_entries.close(&owner.content);
         }

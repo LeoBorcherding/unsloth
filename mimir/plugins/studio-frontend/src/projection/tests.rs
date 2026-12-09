@@ -4,39 +4,6 @@ use mimir_plugin_sdk::public_rows::message;
 #[path = "question_tests.rs"]
 mod questions;
 
-#[test]
-fn effective_skills_are_bounded_and_never_expose_private_descriptions_paths_or_bodies() {
-    let effective = (0..130)
-        .map(|index| api::SkillDescription {
-            name: if index == 0 {
-                "λ".repeat(300)
-            } else {
-                format!("skill-{index}")
-            },
-            description: "SECRET_DESCRIPTION".into(),
-            path: (index != 1).then(|| "/SECRET_PATH/SKILL.md".into()),
-            bundled: index == 0,
-        })
-        .collect();
-    let (summaries, omitted) = skills(effective);
-    assert_eq!(summaries.len(), 128);
-    assert_eq!(omitted, 2);
-    assert_eq!(summaries[0]["name"].as_str().unwrap().len(), 512);
-    assert_eq!(summaries[0]["source"], "native");
-    assert_eq!(summaries[1]["source"], "plugin");
-    assert_eq!(summaries[0]["bundled"], true);
-    assert!(
-        summaries
-            .iter()
-            .all(|summary| summary.as_object().unwrap().len() == 3)
-    );
-    assert!(
-        !serde_json::to_string(&summaries)
-            .unwrap()
-            .contains("SECRET")
-    );
-}
-
 pub(super) fn style() -> presentation::ToolPresentation {
     serde_json::from_value(json!({"title":"Execute","running_title":"Writing file","display_kind":"shell","summary":null,
         "locations":[],"result_state":"normal","preview":"full","subagent":null,"semantic_content":"report_markdown",

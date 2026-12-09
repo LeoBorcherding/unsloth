@@ -160,14 +160,6 @@ async fn delayed_native_cleanup_blocks_configured_replacement_until_joined() {
         ),
         "the configured generation must not be replaced before cleanup settles"
     );
-    assert!(
-        fixture
-            .controller
-            .mcp
-            .management_snapshot()
-            .unwrap()
-            .cleanup_pending
-    );
     fixture.assert_lease_held();
     fixture.gate.release.cancel();
     assert!(fixture.controller.mcp.reload().await.is_empty());

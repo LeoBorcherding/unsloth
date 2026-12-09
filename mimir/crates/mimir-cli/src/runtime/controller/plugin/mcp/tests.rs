@@ -129,7 +129,6 @@ async fn exercise() {
     assert_rejected_admissions(&first, &first_controller, &fixture).await;
 
     assert_owner_changes_preserve_grants(&first, &first_controller, &fixture).await;
-    assert_settings_operations_preserve_grants(&first, &first_controller, &fixture).await;
 
     assert_cancelled_admission(&first, &first_controller).await;
 
@@ -167,7 +166,7 @@ async fn assert_independent_access(
             .status()
             .iter()
             .filter(|s| s.name != "configured")
-            .all(|s| s.state == crate::mcp::McpConnectionState::Connected)
+            .all(|s| s.state.as_str() == "connected")
     );
 
     let listed = gateway(&first_controller.mcp, "alpha", "list_tools").await;
@@ -246,136 +245,6 @@ async fn assert_rejected_admissions(
             .any(|header| header.contains(SECRET)),
         "authorization reached the real HTTP server"
     );
-}
-
-#[expect(
-    clippy::too_many_lines,
-    reason = "the shared scenario keeps every settings operation and its grant assertions together"
-)]
-async fn assert_settings_operations_preserve_grants(
-    session: &Arc<dyn api::PluginSession>,
-    controller: &SessionController,
-    fixture: &HttpFixture,
-) {
-    let path = controller
-        .runtime
-        .config_store()
-        .agent_dir()
-        .join("mcp.json");
-    let original = std::fs::read_to_string(&path).unwrap();
-    let operation = || uuid::Uuid::new_v4().to_string();
-    let applied = session.mcp_apply(operation()).await.unwrap();
-    assert_eq!(applied.status, api::McpOperationStatus::Completed);
-    assert_eq!(
-        applied.configured_tools, 1,
-        "native discovery counts only configured tools"
-    );
-    assert_eq!(
-        applied.applied_revision.as_deref(),
-        Some(applied.saved_revision.as_str())
-    );
-    let headers = fixture.headers.lock().unwrap().len();
-    let transient = session
-        .mcp_reconnect(operation(), Some("alpha".into()))
-        .await
-        .unwrap();
-    assert_eq!(transient.status, api::McpOperationStatus::Failed);
-    assert_eq!(
-        headers,
-        fixture.headers.lock().unwrap().len(),
-        "configured reconnect never touches a transient transport"
-    );
-    let deletes = || {
-        fixture
-            .headers
-            .lock()
-            .unwrap()
-            .iter()
-            .filter(|header| header.starts_with("DELETE "))
-            .count()
-    };
-    let previous = deletes();
-    let reconnected = session.mcp_reconnect(operation(), None).await.unwrap();
-    assert_eq!(reconnected.status, api::McpOperationStatus::Completed);
-    assert_eq!(reconnected.configured_tools, 1);
-    assert_eq!(
-        deletes(),
-        previous + 1,
-        "only the configured connection was retired/reconnected"
-    );
-    assert!(
-        !gateway(&controller.mcp, "alpha", "call_tool")
-            .await
-            .is_error
-    );
-    assert!(!gateway(&controller.mcp, "beta", "call_tool").await.is_error);
-
-    let mut conflict: Value = serde_json::from_str(&original).unwrap();
-    conflict["mcpServers"]["alpha"] = json!({"transport":"http","url":fixture.url});
-    std::fs::write(&path, conflict.to_string()).unwrap();
-    let failed_id = operation();
-    let failed = session.mcp_apply(failed_id.clone()).await.unwrap();
-    assert_eq!(failed.status, api::McpOperationStatus::Failed);
-    assert_eq!(
-        session
-            .mcp_inspect_operation(failed_id)
-            .unwrap()
-            .operation
-            .unwrap()
-            .status,
-        api::McpOperationStatus::Failed
-    );
-    assert_names(&controller.mcp, &["configured", "alpha", "beta"]);
-    assert!(
-        session
-            .mcp_inventory()
-            .unwrap()
-            .live
-            .iter()
-            .any(|row| row.name == "alpha"
-                && row.ownership == api::McpOwnership::Attachment
-                && row.status.as_ref().unwrap().connected)
-    );
-    assert_redacted(failed.error.as_deref().unwrap(), &fixture.url);
-
-    let unavailable = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let url = format!(
-        "http://{}/mcp?secret={SECRET}",
-        unavailable.local_addr().unwrap()
-    );
-    drop(unavailable);
-    let mut partial: Value = serde_json::from_str(&original).unwrap();
-    partial["mcpServers"]["unavailable"] =
-        json!({"transport":"http","url":url,"connectTimeoutMs":300});
-    std::fs::write(&path, partial.to_string()).unwrap();
-    let failed = session.mcp_apply(operation()).await.unwrap();
-    assert_eq!(failed.status, api::McpOperationStatus::Failed);
-    assert_eq!(failed.configured_tools, 1);
-    assert_eq!(
-        failed.applied_revision.as_deref(),
-        Some(failed.saved_revision.as_str()),
-        "installed definitions are distinct from connection success"
-    );
-    let live = session.mcp_inventory().unwrap();
-    assert!(live.live.iter().any(|row| row.name == "unavailable"
-        && !row.pending_apply
-        && !row.status.as_ref().unwrap().connected));
-    let reconnect = session.mcp_reconnect(operation(), None).await.unwrap();
-    assert_eq!(reconnect.status, api::McpOperationStatus::Failed);
-    assert_eq!(reconnect.configured_tools, 1);
-    assert!(
-        !gateway(&controller.mcp, "alpha", "call_tool")
-            .await
-            .is_error
-    );
-    assert_redacted(reconnect.error.as_deref().unwrap(), &url);
-    std::fs::write(&path, &original).unwrap();
-    assert_eq!(
-        session.mcp_apply(operation()).await.unwrap().status,
-        api::McpOperationStatus::Completed
-    );
-    assert_names(&controller.mcp, &["configured", "alpha", "beta"]);
-    assert_eq!(std::fs::read_to_string(path).unwrap(), original);
 }
 
 async fn assert_owner_changes_preserve_grants(

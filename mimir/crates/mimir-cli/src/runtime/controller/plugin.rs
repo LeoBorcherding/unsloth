@@ -19,7 +19,6 @@ mod children;
 mod context;
 mod entries;
 mod mcp;
-pub(super) mod mcp_config;
 #[cfg(test)]
 mod skill_tests;
 #[cfg(test)]
@@ -211,49 +210,6 @@ impl PluginSession for SessionAccess {
 
     async fn refresh_models(&self) -> Result<Vec<api::ProviderChoice>, SessionError> {
         self.controller()?.refresh_models().await
-    }
-
-    fn mcp_inventory(&self) -> Result<api::McpInventory, api::McpError> {
-        let controller = self.controller().map_err(|_| api::McpError::Closed)?;
-        Ok(mcp_config::inventory(&controller))
-    }
-    async fn mcp_apply(&self, operation_id: String) -> Result<api::McpOperation, api::McpError> {
-        self.controller()
-            .map_err(|_| api::McpError::Closed)?
-            .request_mcp_operation(operation_id, api::McpOperationKind::Apply, None)
-            .await
-    }
-    async fn mcp_reconnect(
-        &self,
-        operation_id: String,
-        name: Option<String>,
-    ) -> Result<api::McpOperation, api::McpError> {
-        self.controller()
-            .map_err(|_| api::McpError::Closed)?
-            .request_mcp_operation(operation_id, api::McpOperationKind::Reconnect, name)
-            .await
-    }
-    fn mcp_inspect_operation(
-        &self,
-        operation_id: String,
-    ) -> Result<api::McpOperationInspection, api::McpError> {
-        let controller = self.controller().map_err(|_| api::McpError::Closed)?;
-        super::mcp_operations::validate_id(&operation_id)?;
-        Ok(api::McpOperationInspection {
-            operation: controller.mcp_operation(&operation_id),
-            inventory: mcp_config::inventory(&controller),
-        })
-    }
-    fn mcp_edit(
-        &self,
-        source: &str,
-        name: &str,
-    ) -> Result<Arc<dyn api::PluginMcpEdit>, api::McpError> {
-        mcp_config::begin(
-            &self.controller().map_err(|_| api::McpError::Closed)?,
-            source,
-            name,
-        )
     }
 
     fn quiescence(&self) -> Result<api::Quiescence, SessionError> {
@@ -639,32 +595,6 @@ impl PluginSession for SessionAccess {
     ) -> Result<api::ContextSnapshot, SessionError> {
         let controller = self.controller()?;
         context::snapshot(&controller, selection).await
-    }
-
-    async fn inspect_extensions(
-        &self,
-        operation_id: Option<String>,
-    ) -> Result<api::ExtensionInspection, SessionError> {
-        if let Some(id) = &operation_id {
-            let parsed = uuid::Uuid::parse_str(id)
-                .map_err(|_| SessionError::Invalid("reload operation id must be a UUID".into()))?;
-            if parsed.to_string() != *id {
-                return Err(SessionError::Invalid(
-                    "reload operation id must be a canonical UUID".into(),
-                ));
-            }
-        }
-        Ok(self
-            .controller()?
-            .inspect_extensions(operation_id.as_deref())
-            .await)
-    }
-
-    async fn reload_plugins(
-        &self,
-        operation_id: String,
-    ) -> Result<api::PluginReloadStatus, SessionError> {
-        self.controller()?.request_plugin_reload(operation_id).await
     }
 
     fn skills(&self) -> Result<Vec<api::SkillDescription>, SessionError> {

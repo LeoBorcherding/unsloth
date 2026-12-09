@@ -178,32 +178,6 @@ impl PluginSession for InspectionSession {
     async fn refresh_models(&self) -> Result<Vec<wit::ProviderChoice>, SessionError> {
         unreachable!("not exercised")
     }
-    fn mcp_inventory(&self) -> Result<wit::McpInventory, wit::McpError> {
-        unreachable!("not exercised")
-    }
-    async fn mcp_apply(&self, _: String) -> Result<wit::McpOperation, wit::McpError> {
-        unreachable!("not exercised")
-    }
-    async fn mcp_reconnect(
-        &self,
-        _: String,
-        _: Option<String>,
-    ) -> Result<wit::McpOperation, wit::McpError> {
-        unreachable!("not exercised")
-    }
-    fn mcp_inspect_operation(
-        &self,
-        _: String,
-    ) -> Result<wit::McpOperationInspection, wit::McpError> {
-        unreachable!("not exercised")
-    }
-    fn mcp_edit(
-        &self,
-        _: &str,
-        _: &str,
-    ) -> Result<Arc<dyn crate::session_control::PluginMcpEdit>, wit::McpError> {
-        unreachable!("not exercised")
-    }
     fn quiescence(&self) -> Result<wit::Quiescence, SessionError> {
         unreachable!("not exercised")
     }
@@ -276,15 +250,6 @@ impl PluginSession for InspectionSession {
         unreachable!("not exercised")
     }
     fn subagents(&self) -> Result<Vec<wit::SubagentDescription>, SessionError> {
-        unreachable!("not exercised")
-    }
-    async fn inspect_extensions(
-        &self,
-        _: Option<String>,
-    ) -> Result<wit::ExtensionInspection, SessionError> {
-        unreachable!("not exercised")
-    }
-    async fn reload_plugins(&self, _: String) -> Result<wit::PluginReloadStatus, SessionError> {
         unreachable!("not exercised")
     }
     async fn submitted_request(&self, _: String) -> Result<Option<String>, SessionError> {
