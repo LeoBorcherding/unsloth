@@ -1,26 +1,38 @@
-#[derive(Clone)]
-struct ToolCallThenEndProvider {
-    tool: &'static str,
-    input: serde_json::Value,
+/// Answers each run's first request with the next scripted tool call and
+/// every other request with the end of the turn.
+#[derive(Clone, Default)]
+struct ScriptedToolProvider {
+    script: Arc<Mutex<VecDeque<(&'static str, serde_json::Value)>>>,
     requests: Arc<Mutex<Vec<CompletionRequest>>>,
 }
 
-impl ToolCallThenEndProvider {
+impl ScriptedToolProvider {
     fn new(tool: &'static str, input: serde_json::Value) -> Self {
-        Self {
-            tool,
-            input,
-            requests: Arc::default(),
-        }
+        let provider = Self::default();
+        provider.next_call(tool, input);
+        provider
     }
 
-    /// The text the model reads for its one tool call, guidance included.
+    fn next_call(&self, tool: &'static str, input: serde_json::Value) {
+        self.script
+            .lock()
+            .expect("script mutex")
+            .push_back((tool, input));
+    }
+
+    fn requests(&self) -> Vec<CompletionRequest> {
+        self.requests.lock().expect("request capture mutex").clone()
+    }
+
+    /// The text the model reads for the newest tool call, guidance included.
     fn tool_result_seen_by_model(&self) -> String {
-        let requests = self.requests.lock().expect("request capture mutex");
-        assert_eq!(requests.len(), 2, "the model is asked again after the call");
-        requests[1]
+        let requests = self.requests();
+        requests
+            .last()
+            .expect("the model is asked again after the call")
             .messages
             .iter()
+            .rev()
             .find_map(|message| message.as_tool_result())
             .expect("the follow-up request carries the tool result")
             .model_content_text()
@@ -28,9 +40,9 @@ impl ToolCallThenEndProvider {
 }
 
 #[async_trait]
-impl Provider for ToolCallThenEndProvider {
+impl Provider for ScriptedToolProvider {
     fn name(&self) -> &'static str {
-        "tool-call-then-end"
+        "scripted-tool"
     }
 
     fn context_window(&self, _: &str) -> u64 {
@@ -46,21 +58,27 @@ impl Provider for ToolCallThenEndProvider {
     }
 
     async fn complete(&self, request: CompletionRequest) -> Result<CompletionStream> {
-        let first = {
+        let answers_a_tool_result = request
+            .messages
+            .last()
+            .is_some_and(|message| message.as_tool_result().is_some());
+        let call = {
             let mut requests = self.requests.lock().expect("request capture mutex");
             requests.push(request);
-            requests.len() == 1
+            (!answers_a_tool_result)
+                .then(|| self.script.lock().expect("script mutex").pop_front())
+                .flatten()
+                .map(|call| (format!("call-{}", requests.len()), call))
         };
-        Ok(if first {
-            streaming_tool_call_response(self.tool, self.input.clone())
-        } else {
-            streaming_text_response(StopReason::EndTurn)
+        Ok(match call {
+            Some((id, (tool, input))) => streaming_tool_call_response_with_id(&id, tool, input),
+            None => streaming_text_response(StopReason::EndTurn),
         })
     }
 }
 
 async fn model_reads_after_refusal(
-    provider: &ToolCallThenEndProvider,
+    provider: &ScriptedToolProvider,
     tool: impl mimir_tools::Tool + 'static,
     interception: crate::AgentInterception,
     answer: Option<mimir_tools::ask_user::AskUserAnswer>,
@@ -136,7 +154,7 @@ fn asking_interception(
 
 #[tokio::test]
 async fn a_call_a_plugin_refuses_reads_as_that_call_refused() {
-    let provider = ToolCallThenEndProvider::new("FastTool", serde_json::json!({}));
+    let provider = ScriptedToolProvider::new("FastTool", serde_json::json!({}));
     let interception = crate::AgentInterception::default();
     let _deny = interception.intercept_tool_pre_execution(
         crate::InterceptionOwner::native("refuses"),
@@ -154,7 +172,7 @@ async fn a_call_a_plugin_refuses_reads_as_that_call_refused() {
 
 #[tokio::test]
 async fn a_deny_without_a_reason_reads_as_the_user_denying_that_call() {
-    let provider = ToolCallThenEndProvider::new("FastTool", serde_json::json!({}));
+    let provider = ScriptedToolProvider::new("FastTool", serde_json::json!({}));
     let (interception, _ask) = asking_interception("Runs a command");
     let seen = model_reads_after_refusal(
         &provider,
@@ -169,7 +187,7 @@ async fn a_deny_without_a_reason_reads_as_the_user_denying_that_call() {
 
 #[tokio::test]
 async fn a_deny_with_a_reason_reads_as_the_user_denying_that_call_and_why() {
-    let provider = ToolCallThenEndProvider::new("FastTool", serde_json::json!({}));
+    let provider = ScriptedToolProvider::new("FastTool", serde_json::json!({}));
     let (interception, _ask) = asking_interception("Runs a command");
     let seen = model_reads_after_refusal(
         &provider,
@@ -187,7 +205,7 @@ async fn a_deny_with_a_reason_reads_as_the_user_denying_that_call_and_why() {
 
 #[tokio::test]
 async fn a_refused_shell_launch_reads_as_that_launch_refused() {
-    let provider = ToolCallThenEndProvider::new(
+    let provider = ScriptedToolProvider::new(
         mimir_tools::tool_names::SHELL,
         serde_json::json!({"action": "run", "command": "echo never"}),
     );
@@ -214,7 +232,7 @@ async fn a_refused_shell_launch_reads_as_that_launch_refused() {
 
 #[tokio::test]
 async fn a_tool_the_mode_forbids_still_reads_as_unavailable() {
-    let provider = ToolCallThenEndProvider::new(
+    let provider = ScriptedToolProvider::new(
         mimir_tools::tool_names::EDIT_FILE,
         serde_json::json!({"path": "notes.txt", "old_string": "a", "new_string": "b"}),
     );

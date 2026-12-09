@@ -88,7 +88,7 @@ pub use tool_updates::{ToolUpdate, ToolUpdateEmitter};
 #[doc(inline)]
 pub use mimir_types::{ValidationOutcome, WorkspaceMutation, WorkspaceRuntimeState};
 #[doc(inline)]
-pub use retained_terminal::{RetainedTerminalSnapshot, RetainedTerminalStatus};
+pub use retained_terminal::{RetainedTerminalSnapshot, RetainedTerminalStatus, TerminationReason};
 #[doc(inline)]
 pub use runtime_observation::{RuntimeObservation, RuntimeObservationKind};
 #[doc(inline)]

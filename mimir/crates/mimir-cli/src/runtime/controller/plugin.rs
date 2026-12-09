@@ -677,7 +677,7 @@ impl PluginSession for SessionAccess {
         let launch_id = launch(launch_id)?;
         let runtime = self.controller()?.tool_runtime.state();
         runtime
-            .stop_retained_terminal(launch_id, "stopped_by_user")
+            .stop_retained_terminal(launch_id, mimir_tools::TerminationReason::StoppedByUser)
             .await
             .map_err(|_| {
                 SessionError::Failed("the terminal's processes could not be stopped".into())
@@ -1173,8 +1173,23 @@ fn terminal_info(terminal: mimir_tools::RetainedTerminalSnapshot) -> api::Termin
         },
         exit_code: terminal.exit_code,
         duration_ms: terminal.duration_ms,
-        termination_reason: terminal.termination_reason,
+        termination_reason: terminal.termination_reason.map(termination_reason),
         unread_output: terminal.has_unread_output,
+    }
+}
+
+fn termination_reason(reason: mimir_tools::TerminationReason) -> api::TerminationReason {
+    use mimir_tools::TerminationReason as Reason;
+    match reason {
+        Reason::Completed => api::TerminationReason::Completed,
+        Reason::Failed => api::TerminationReason::Failed,
+        Reason::WaitFailed => api::TerminationReason::WaitFailed,
+        Reason::Timeout => api::TerminationReason::Timeout,
+        Reason::CleanupFailed => api::TerminationReason::CleanupFailed,
+        Reason::Cancelled => api::TerminationReason::Cancelled,
+        Reason::SessionTerminated => api::TerminationReason::SessionTerminated,
+        Reason::StoppedByAgent => api::TerminationReason::StoppedByAgent,
+        Reason::StoppedByUser => api::TerminationReason::StoppedByUser,
     }
 }
 

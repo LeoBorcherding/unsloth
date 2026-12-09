@@ -972,7 +972,7 @@ fn terminals_project_status_and_a_bounded_command() {
         status: api::TerminalStatus::Terminated,
         exit_code: None,
         duration_ms: 1200,
-        termination_reason: Some("stopped_by_user".into()),
+        termination_reason: Some(api::TerminationReason::StoppedByUser),
         unread_output: true,
     };
     assert_eq!(

@@ -1394,8 +1394,8 @@ async fn studio_local_reply_keeps_retained_dev_server_for_the_next_turn() {
             mimir_tools::RetainedTerminalStatus::Terminated
         );
         assert_eq!(
-            terminal.termination_reason.as_deref(),
-            Some("user_terminated")
+            terminal.termination_reason,
+            Some(mimir_tools::TerminationReason::StoppedByAgent)
         );
         assert_stopped(port, pid);
         assert!(server.studio.protection("local-boundary").is_none());

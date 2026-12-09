@@ -19,9 +19,10 @@ pub use crate::carrier::bindings::mimir::sessions::session_control::{
     ProviderChoice, Question, QuestionOption, Quiescence, ReasoningControl, RequestInfo,
     RequestStatus, Retirement, SessionError, SessionInfo, SessionPage, SkillDescription,
     SnapshotEmphasis, SnapshotSpan, SnapshotTone, SubagentCompletion, SubagentDescription,
-    SummaryDefault, SummaryTarget, TerminalInfo, TerminalStatus, TodoItem, TodoList, TodoStatus,
-    UserRequest, UserRequestSource, ViewActivity, ViewActivityItem, ViewCheckpoint, ViewChild,
-    ViewDetail, ViewEvent, ViewItem, ViewObservation, ViewStart, ViewState,
+    SummaryDefault, SummaryTarget, TerminalInfo, TerminalStatus, TerminationReason, TodoItem,
+    TodoList, TodoStatus, UserRequest, UserRequestSource, ViewActivity, ViewActivityItem,
+    ViewCheckpoint, ViewChild, ViewDetail, ViewEvent, ViewItem, ViewObservation, ViewStart,
+    ViewState,
 };
 pub use crate::input_types::{
     FileSelection, Image, ReferenceKind, SkillSelection, SubagentSelection, TextRange,

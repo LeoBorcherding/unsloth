@@ -49,6 +49,48 @@ impl RetainedTerminalStatus {
     }
 }
 
+/// Why a retained terminal stopped running. Where someone stopped it, the
+/// code names who.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TerminationReason {
+    /// The process exited with status zero.
+    Completed,
+    /// The process exited with a failure status.
+    Failed,
+    /// Its exit status could not be read.
+    WaitFailed,
+    /// Its lifetime ran out.
+    Timeout,
+    /// Its process tree could not be stopped.
+    CleanupFailed,
+    /// The shell call that launched it was cancelled before it returned.
+    Cancelled,
+    /// Its request was cancelled or its session closed.
+    SessionTerminated,
+    /// The agent that owns it terminated it with the shell tool.
+    StoppedByAgent,
+    /// The person stopped it.
+    StoppedByUser,
+}
+
+impl TerminationReason {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Completed => "completed",
+            Self::Failed => "failed",
+            Self::WaitFailed => "wait_failed",
+            Self::Timeout => "timeout",
+            Self::CleanupFailed => "cleanup_failed",
+            Self::Cancelled => "cancelled",
+            Self::SessionTerminated => "session_terminated",
+            Self::StoppedByAgent => "stopped_by_agent",
+            Self::StoppedByUser => "stopped_by_user",
+        }
+    }
+}
+
 /// Shell-state changes observed when a retained command completes.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct RetainedShellState {
@@ -92,7 +134,7 @@ pub(crate) struct RetainedTerminal {
     pub exit_code: Option<i32>,
     pub duration_ms: Option<u64>,
     pub shell_state: RetainedShellState,
-    pub termination_reason: Option<String>,
+    pub termination_reason: Option<TerminationReason>,
     pub timeout: RetainedTerminalTimeout,
 }
 
@@ -150,7 +192,7 @@ pub struct RetainedTerminalSnapshot {
     pub status: RetainedTerminalStatus,
     pub exit_code: Option<i32>,
     pub duration_ms: u64,
-    pub termination_reason: Option<String>,
+    pub termination_reason: Option<TerminationReason>,
     /// Output the model has not read yet; presentation (`/ps`, tails) never
     /// consumes it.
     pub has_unread_output: bool,
@@ -358,7 +400,7 @@ impl ToolRuntimeState {
         status: RetainedTerminalStatus,
         exit_code: Option<i32>,
         duration_ms: u64,
-        reason: &str,
+        reason: TerminationReason,
     ) {
         let (signal, command) = {
             let mut registry = self.retained_terminals.registry.lock();
@@ -372,7 +414,7 @@ impl ToolRuntimeState {
             entry.terminal.status = status;
             entry.terminal.exit_code = exit_code;
             entry.terminal.duration_ms = Some(duration_ms);
-            entry.terminal.termination_reason = Some(reason.to_string());
+            entry.terminal.termination_reason = Some(reason);
             (
                 Arc::clone(&entry.output_changed),
                 entry.terminal.command.clone(),
@@ -515,9 +557,9 @@ impl ToolRuntimeState {
                 None,
                 unix_time_millis().saturating_sub(terminal.started_at_ms),
                 if cleanup_failed {
-                    "cleanup_failed"
+                    TerminationReason::CleanupFailed
                 } else {
-                    "session_terminated"
+                    TerminationReason::SessionTerminated
                 },
             );
         }
@@ -568,7 +610,7 @@ impl ToolRuntimeState {
                     duration_ms: terminal
                         .duration_ms
                         .unwrap_or_else(|| now.saturating_sub(terminal.started_at_ms)),
-                    termination_reason: terminal.termination_reason.clone(),
+                    termination_reason: terminal.termination_reason,
                     has_unread_output: log_len > terminal.read_offset,
                 }
             })
@@ -619,7 +661,7 @@ impl ToolRuntimeState {
     pub async fn stop_retained_terminal(
         &self,
         launch_id: uuid::Uuid,
-        reason: &str,
+        reason: TerminationReason,
     ) -> std::io::Result<Option<bool>> {
         let Some(terminal) = self
             .retained_terminals
@@ -706,7 +748,7 @@ mod tests {
             exit_code: Some(0),
             duration_ms: Some(1),
             shell_state: RetainedShellState::default(),
-            termination_reason: Some("completed".into()),
+            termination_reason: Some(TerminationReason::Completed),
             timeout: RetainedTerminalTimeout {
                 requested_seconds: 120,
                 granted_ms: 120_000,
@@ -867,8 +909,8 @@ mod tests {
                 let terminal = state.retained_terminal(session_id).unwrap();
                 assert_eq!(terminal.status, RetainedTerminalStatus::Terminated);
                 assert_eq!(
-                    terminal.termination_reason.as_deref(),
-                    Some("session_terminated")
+                    terminal.termination_reason,
+                    Some(TerminationReason::SessionTerminated)
                 );
                 assert!(log.exists(), "explicit cleanup preserves unread output");
             }
@@ -929,7 +971,7 @@ mod tests {
             RetainedTerminalStatus::Failed,
             Some(7),
             99,
-            "late completion",
+            TerminationReason::Completed,
         );
         state.update_retained_terminal_shell_state(
             &original,
@@ -987,7 +1029,7 @@ mod tests {
                 exit_code: Some(0),
                 duration_ms: Some(1),
                 shell_state: RetainedShellState::default(),
-                termination_reason: Some("completed".to_string()),
+                termination_reason: Some(TerminationReason::Completed),
                 timeout: RetainedTerminalTimeout {
                     requested_seconds: 120,
                     granted_ms: 120_000,
@@ -1035,7 +1077,7 @@ mod tests {
             RetainedTerminalStatus::Completed,
             Some(0),
             1,
-            "completed",
+            TerminationReason::Completed,
         );
     }
 }

@@ -476,6 +476,28 @@ interface session-control {
     }
 
     enum terminal-status { running, completed, failed, terminated }
+    /// Why a terminal stopped running. Where someone stopped it, the case
+    /// names who.
+    enum termination-reason {
+        /// The process exited with status zero.
+        completed,
+        /// The process exited with a failure status.
+        failed,
+        /// Its exit status could not be read.
+        wait-failed,
+        /// Its lifetime ran out.
+        timeout,
+        /// Its process tree could not be stopped.
+        cleanup-failed,
+        /// The shell call that launched it was cancelled before it returned.
+        cancelled,
+        /// Its request was cancelled or its session closed.
+        session-terminated,
+        /// The agent that owns it terminated it with the shell tool.
+        stopped-by-agent,
+        /// The person stopped it with `stop-terminal`.
+        stopped-by-user,
+    }
     /// A background shell process the session's own model started and the
     /// host still retains. Subagents' processes are not included.
     record terminal-info {
@@ -489,7 +511,8 @@ interface session-control {
         exit-code: option<s32>,
         /// Elapsed while running, then the process's total duration.
         duration-ms: u64,
-        termination-reason: option<string>,
+        /// Absent while it runs.
+        termination-reason: option<termination-reason>,
         /// The model has output from it that it has not read yet.
         unread-output: bool,
     }

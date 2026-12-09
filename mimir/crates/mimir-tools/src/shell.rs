@@ -13,7 +13,9 @@ use serde::Deserialize;
 use serde_json::Value;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
 
-use crate::retained_terminal::{RetainedShellState, RetainedTerminal, RetainedTerminalTimeout};
+use crate::retained_terminal::{
+    RetainedShellState, RetainedTerminal, RetainedTerminalTimeout, TerminationReason,
+};
 
 use crate::runtime_state::{ToolRuntimeState, WeakToolRuntimeState, unix_time_millis};
 use crate::tool_primitives::process_control;
@@ -446,7 +448,7 @@ fn complete_retained_terminal(
     status: RetainedTerminalStatus,
     exit_code: Option<i32>,
     started: Instant,
-    reason: &'static str,
+    reason: TerminationReason,
 ) {
     let state = prepared.complete(runtime);
     runtime.update_retained_terminal_shell_state(terminal, state);
@@ -530,7 +532,7 @@ async fn run_command(input: &ShellInput, ctx: &ToolContext) -> ToolResult {
     }
     if let Err(error) = ctx
         .tool_runtime
-        .stop_retained_terminal(launched.launch_id, "cancelled")
+        .stop_retained_terminal(launched.launch_id, TerminationReason::Cancelled)
         .await
     {
         return ToolResult::error(format!("Shell retirement failed: {error}"));
@@ -678,24 +680,34 @@ async fn start_retained_command(
                 Ok(Ok(exit)) if exit.success() => (
                     RetainedTerminalStatus::Completed,
                     exit.code(),
-                    "completed",
+                    TerminationReason::Completed,
                     true,
                 ),
-                Ok(Ok(exit)) => (RetainedTerminalStatus::Failed, exit.code(), "failed", true),
-                Ok(Err(_)) => (RetainedTerminalStatus::Failed, None, "wait_failed", false),
+                Ok(Ok(exit)) => (
+                    RetainedTerminalStatus::Failed,
+                    exit.code(),
+                    TerminationReason::Failed,
+                    true,
+                ),
+                Ok(Err(_)) => (
+                    RetainedTerminalStatus::Failed,
+                    None,
+                    TerminationReason::WaitFailed,
+                    false,
+                ),
                 Err(_) => {
                     let _ = monitored.terminate().await;
                     let exit = child.wait().await.ok();
                     (
                         RetainedTerminalStatus::Terminated,
                         exit.and_then(|exit| exit.code()),
-                        "timeout",
+                        TerminationReason::Timeout,
                         exit.is_some(),
                     )
                 }
             };
 
-        let reader_deadline = if reason == "timeout" {
+        let reader_deadline = if reason == TerminationReason::Timeout {
             tokio::time::Instant::now() + OUTPUT_SETTLE_GRACE
         } else {
             deadline
@@ -727,7 +739,7 @@ async fn start_retained_command(
             reader_tasks.abort_all();
             while reader_tasks.join_next().await.is_some() {}
             status = RetainedTerminalStatus::Terminated;
-            reason = "timeout";
+            reason = TerminationReason::Timeout;
         }
         drop(log);
         drop(launch_request);
@@ -738,12 +750,12 @@ async fn start_retained_command(
         match ownership.retire(deadline).await {
             Ok(true) => {
                 status = RetainedTerminalStatus::Terminated;
-                reason = "timeout";
+                reason = TerminationReason::Timeout;
             }
             Ok(false) => {}
             Err(_) => {
                 status = RetainedTerminalStatus::Failed;
-                reason = "cleanup_failed";
+                reason = TerminationReason::CleanupFailed;
             }
         }
         if let Some(runtime) = runtime.upgrade() {
@@ -800,7 +812,7 @@ async fn terminate_session(input: &ShellInput, ctx: &ToolContext) -> ToolResult 
     };
     if let Err(error) = ctx
         .tool_runtime
-        .stop_retained_terminal(terminal.launch_id, "user_terminated")
+        .stop_retained_terminal(terminal.launch_id, TerminationReason::StoppedByAgent)
         .await
     {
         return ToolResult::error(format!("Shell retirement failed: {error}"));
@@ -926,7 +938,7 @@ fn terminal_result(
         "duration_ms": duration_ms,
         "terminationReason": terminal.termination_reason,
         "hasUnreadOutput": has_unread_output,
-        "timedOut": terminal.termination_reason.as_deref() == Some("timeout"),
+        "timedOut": terminal.termination_reason == Some(TerminationReason::Timeout),
         "requestedTimeoutSeconds": terminal.timeout.requested_seconds,
         "grantedTimeoutSeconds": std::time::Duration::from_millis(terminal.timeout.granted_ms).as_secs_f64(),
         "deadlineLimited": terminal.timeout.deadline_limited,
@@ -965,7 +977,7 @@ fn terminal_result(
         wait_info.map(|wait| wait.requested_ms),
         wait_info.map(|wait| wait.effective_ms),
         terminal.exit_code,
-        terminal.termination_reason
+        terminal.termination_reason.map(TerminationReason::as_str)
     ))
 }
 
@@ -988,7 +1000,7 @@ fn terminal_result_content(
                 "(Background terminal completed with no new output)".to_string()
             }
             (RetainedTerminalStatus::Terminated, _)
-                if terminal.termination_reason.as_deref() == Some("timeout") =>
+                if terminal.termination_reason == Some(TerminationReason::Timeout) =>
             {
                 "(Background terminal timed out with no new output)".to_string()
             }
@@ -2068,7 +2080,7 @@ mod tests {
             )
             .await;
         assert_eq!(metadata(&stopped)["status"], "terminated");
-        assert_eq!(metadata(&stopped)["terminationReason"], "user_terminated");
+        assert_eq!(metadata(&stopped)["terminationReason"], "stopped_by_agent");
         ctx.tool_runtime.settle_shell().await;
     }
 
