@@ -235,7 +235,10 @@ interface agent-types {
         tool-name: string,
         input: json-value,
     }
-    enum tool-retry-policy { retryable, contract-rejected, policy-denied }
+    /// `policy-denied`: the tool is unavailable in the current mode or policy.
+    /// `refused`: a policy, plugin or the user refused this one call; the
+    /// tool stays available.
+    enum tool-retry-policy { retryable, contract-rejected, policy-denied, refused }
     record tool-result {
         content: string,
 

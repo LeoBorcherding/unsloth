@@ -763,7 +763,7 @@ fn invocation_guard_error(
     if approved_input.is_some_and(|approved| approved != input) {
         return Some(
             ToolResult::error("Permission denied: tool input changed after approval")
-                .with_retry_policy(ToolRetryPolicy::PolicyDenied),
+                .with_retry_policy(ToolRetryPolicy::Refused),
         );
     }
     None

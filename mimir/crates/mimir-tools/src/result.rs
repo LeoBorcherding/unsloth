@@ -31,6 +31,9 @@ pub enum ToolRetryPolicy {
     ContractRejected,
     /// Tool is unavailable or hidden in the current mode.
     PolicyDenied,
+    /// A policy, plugin or the user refused this one call; the tool stays
+    /// available.
+    Refused,
     /// The tool's provider is down; no call succeeds until it is back.
     Unavailable,
 }
@@ -43,6 +46,7 @@ impl ToolRetryPolicy {
             Self::Retryable => "retryable",
             Self::ContractRejected => "contract_rejected",
             Self::PolicyDenied => "policy_denied",
+            Self::Refused => "refused",
             Self::Unavailable => "unavailable",
         }
     }

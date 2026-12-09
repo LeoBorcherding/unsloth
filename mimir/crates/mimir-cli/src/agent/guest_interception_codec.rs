@@ -408,6 +408,7 @@ pub(super) fn tool_result_to_wit(result: &ToolResult) -> Result<wit::ToolResult,
             }
             ToolRetryPolicy::ContractRejected => wit::ToolRetryPolicy::ContractRejected,
             ToolRetryPolicy::PolicyDenied => wit::ToolRetryPolicy::PolicyDenied,
+            ToolRetryPolicy::Refused => wit::ToolRetryPolicy::Refused,
         },
         model_guidance: result.model_guidance.clone(),
     })
@@ -452,6 +453,7 @@ pub(super) fn apply_tool_result(
         (wit::ToolRetryPolicy::Retryable, _) => ToolRetryPolicy::Retryable,
         (wit::ToolRetryPolicy::ContractRejected, _) => ToolRetryPolicy::ContractRejected,
         (wit::ToolRetryPolicy::PolicyDenied, _) => ToolRetryPolicy::PolicyDenied,
+        (wit::ToolRetryPolicy::Refused, _) => ToolRetryPolicy::Refused,
     };
     result.model_guidance = effective.model_guidance;
     Ok(result)
