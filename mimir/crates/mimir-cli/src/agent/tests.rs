@@ -524,6 +524,7 @@ fn build_summary_parent_and_child(
                 plan_eligible: false,
                 connection: child_connection,
                 effective_tools: Vec::new(),
+                can_modify_workspace: false,
                 mcp_servers: mimir_agent::profiles::AgentMcpScope::None,
                 preloaded_skills: Vec::new(),
                 reasoning_level: None,

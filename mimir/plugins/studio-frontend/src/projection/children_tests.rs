@@ -4,7 +4,8 @@ fn info(attempt: u32) -> api::ChildInfo {
     serde_json::from_value(json!({
         "handle":"agent-exact","attempt":attempt,"profile":"general","description":"Inspect parser",
         "model":"offline","status":"running","background":true,"spawned_by":"invocation",
-        "completion_pending":false,"cut":{"journal":{"child":"agent-exact"},"leaf":"child-leaf"},
+        "completion_pending":false,"can_modify_workspace":false,
+        "cut":{"journal":{"child":"agent-exact"},"leaf":"child-leaf"},
         "presentation":{"attempt":attempt,"agent_id":"agent-exact","agent":"general","model":"offline",
             "description":"Inspect parser","status":"running","continued":attempt>1,"background":true,
             "turns":1,"timeout_ms":null,"remaining_ms":null,"phase":"working","tool_uses":0,
@@ -50,6 +51,7 @@ fn atomic_start_reset_child_updates_and_checkpoints_keep_exact_attempts() {
     assert_eq!(public["children"][0]["handle"], "agent-exact");
     assert_eq!(public["children"][0]["attempt"], 1);
     assert_eq!(public["children"][0]["cut"]["leaf"], "child-leaf");
+    assert_eq!(public["children"][0]["can_modify_workspace"], false);
     let earlier = projection.event(&child_live(1, "old result", 2)).unwrap();
     assert_eq!(
         earlier["child"],

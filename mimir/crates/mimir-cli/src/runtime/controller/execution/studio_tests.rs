@@ -1865,7 +1865,13 @@ async fn studio_local_a_running_childs_terminal_is_listed_and_stopped_from_the_r
         // The child asks the model again while its watcher keeps running.
         server.event("inference").await;
 
-        let child = controller.subagents().children().remove(0).snapshot;
+        let child = controller.subagents().children().remove(0);
+        assert_eq!(
+            child.can_modify_workspace,
+            Some(true),
+            "a general-purpose child runs commands"
+        );
+        let child = child.snapshot;
         let terminals = access.terminals().unwrap();
         let [terminal] = terminals.as_slice() else {
             panic!("the child's terminal is listed: {terminals:?}");
@@ -1902,6 +1908,44 @@ async fn studio_local_a_running_childs_terminal_is_listed_and_stopped_from_the_r
             child_next.contains(&line),
             "the child's next request reads {line}: {child_next}"
         );
+        attachment.release().await.unwrap();
+        runtime.shutdown().await.unwrap();
+    })
+    .await
+    .unwrap();
+}
+
+/// An explore child is given only tools that read the workspace.
+#[tokio::test]
+async fn studio_local_an_explore_child_cannot_modify_the_workspace() {
+    tokio::time::timeout(std::time::Duration::from_secs(60), async {
+        let mut server = Server::new().await;
+        let temp = tempfile::tempdir().unwrap();
+        let (runtime, attachment) = server.controller(temp.path()).await;
+        let controller = &attachment.controller;
+        server.script.lock().unwrap().push_back(
+            json!({"index":0,"id":"delegate","type":"function",
+            "function":{"name":"agent","arguments":json!({
+                "operation":{"kind":"launch","agent":"explore"},
+                "brief":{"objective":"Find the parser"},
+                "description":"Find the parser",
+                "run_in_background":false,
+            }).to_string()}}),
+        );
+        let mut request = controller
+            .submit(
+                mimir_agent::RunInput::new("Delegate the search."),
+                InputDelivery::Start,
+            )
+            .await
+            .unwrap();
+        for _ in 0..3 {
+            server.answer().await;
+        }
+        assert!(request.completion.outcome().await.unwrap().is_ok());
+        let child = controller.subagents().children().remove(0);
+        assert_eq!(child.snapshot.agent, "explore");
+        assert_eq!(child.can_modify_workspace, Some(false));
         attachment.release().await.unwrap();
         runtime.shutdown().await.unwrap();
     })

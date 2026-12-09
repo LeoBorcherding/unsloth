@@ -1527,6 +1527,7 @@ fn child_info(child: &ChildView) -> api::ChildInfo {
         background: snapshot.background,
         spawned_by: snapshot.parent_invocation_id.clone(),
         completion_pending: child.completion_pending,
+        can_modify_workspace: child.can_modify_workspace,
     }
 }
 

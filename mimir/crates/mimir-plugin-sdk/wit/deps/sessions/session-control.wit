@@ -415,6 +415,11 @@ interface session-control {
         spawned-by: option<string>,
         /// The parent has not yet received this attempt's terminal result.
         completion-pending: bool,
+        /// Whether the tools this attempt was given can change the workspace:
+        /// a tool that runs commands or reaches MCP servers, or one that writes
+        /// files outside Plan mode. Absent when the host does not know, as for
+        /// a child restored from an earlier process.
+        can-modify-workspace: option<bool>,
         presentation: subagent-run-presentation,
         /// What the attempt is doing now, such as the running tool's title or
         /// the end of its streamed text, or how it ended. Views publish a

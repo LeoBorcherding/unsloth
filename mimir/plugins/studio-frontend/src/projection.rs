@@ -181,6 +181,7 @@ pub fn child(value: &api::ViewChild) -> Value {
                 "completion_pending":info.completion_pending,"cut":info.cut,
                 "profile":profile,"description":description,"model":model.map(|m|m.0),
                 "activity":activity.map(|a|a.0),"background":info.background,
+                "can_modify_workspace":info.can_modify_workspace,
                 "clipped":pc || dc || model.is_some_and(|m|m.1) || activity.is_some_and(|a|a.1) || presentation["clipped"] == true,
                 "presentation":presentation})
         }
