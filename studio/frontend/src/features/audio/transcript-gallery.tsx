@@ -71,6 +71,7 @@ import {
   type TranscriptSource,
   formatTimestamp,
 } from "./transcript-model";
+import type { TranscriptDiscardPrompt } from "./hooks/use-transcription";
 import type { TranscriptRecord } from "./transcript-stream";
 
 export function TranscriptExportItems({
@@ -190,7 +191,7 @@ export function TranscriptGallery({
   latest: TranscriptRecord | null;
   onSelect: (record: TranscriptRecord) => void;
   onDelete: (ids: string[] | null) => void;
-  canSelect: () => boolean;
+  canSelect: () => boolean | Promise<boolean>;
   sendHandlersFor: TranscriptSendHandlers;
 }) {
   const [records, setRecords] = useState<TranscriptRecord[]>([]);
@@ -442,7 +443,9 @@ export function TranscriptGallery({
               type="button"
               className={CLIP_ROW_SELECT}
               onClick={() => {
-                if (canSelect()) onSelect(record);
+                void Promise.resolve(canSelect()).then((ok) => {
+                  if (ok) onSelect(record);
+                });
               }}
             >
               <span className="grid min-w-0 flex-1 gap-0.5">
@@ -502,5 +505,38 @@ export function TranscriptGallery({
         </AlertDialogContent>
       </AlertDialog>
     </div>
+  );
+}
+
+export function TranscriptDiscardDialog({
+  prompt,
+  onAnswer,
+}: {
+  prompt: TranscriptDiscardPrompt | null;
+  onAnswer: (discard: boolean) => void;
+}) {
+  return (
+    <AlertDialog
+      open={prompt !== null}
+      onOpenChange={(open) => {
+        if (!open) onAnswer(false);
+      }}
+    >
+      <AlertDialogContent>
+        <AlertDialogHeader>
+          <AlertDialogTitle>Unsaved transcript</AlertDialogTitle>
+          <AlertDialogDescription>{prompt?.message}</AlertDialogDescription>
+        </AlertDialogHeader>
+        <AlertDialogFooter>
+          <AlertDialogCancel>Keep transcript</AlertDialogCancel>
+          <AlertDialogAction
+            variant="destructive"
+            onClick={() => onAnswer(true)}
+          >
+            {prompt?.action}
+          </AlertDialogAction>
+        </AlertDialogFooter>
+      </AlertDialogContent>
+    </AlertDialog>
   );
 }

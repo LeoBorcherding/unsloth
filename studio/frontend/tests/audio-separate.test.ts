@@ -4,6 +4,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
+import ts from "@typescript/typescript6";
+
 import { readSrc, registerBundlerResolver } from "./helpers/kit.ts";
 
 registerBundlerResolver();
@@ -133,8 +135,120 @@ test("a group cut by the page boundary waits for the next page, which the page l
   );
   assert.match(
     page,
-    /if \(tailHidden\) void loadMore\(\);\s*\}, \[tailHidden, clips, loadMore\]\)/,
+    /if \(!tailHidden\) return;[\s\S]*?void loadMore\(\)\.then\(\(loaded\) => \{[\s\S]*?\}\);\s*\}, \[tailHidden, clips, loadMore\]\)/,
   );
+});
+
+test("a run the next page added nothing to shows short instead of paging the whole gallery", () => {
+  // Three of four stems, oldest on the page: cut by the boundary, or a deleted stem? Only the
+  // next page can tell. Once it arrives with nothing for the run, the run shows as it is.
+  const clips = [
+    clip("n", "vocals", { group_id: "new", settings: { stems: ["vocals"] } }),
+    ...["vocals", "drums", "bass"].map((role) =>
+      clip(`o-${role}`, role, {
+        group_id: "old",
+        settings: { stems: ["vocals", "drums", "bass", "other"] },
+      }),
+    ),
+  ];
+  assert.deepEqual(ids(groupSeparationClips(clips, true)), ["new"]);
+  assert.deepEqual(ids(groupSeparationClips(clips, true, new Set(["old"]))), [
+    "new",
+    "old",
+  ]);
+  // Settling another run leaves a cut tail hidden.
+  assert.deepEqual(ids(groupSeparationClips(clips, true, new Set(["new"]))), ["new"]);
+  const page = readSrc("features/audio/pages/separate-page.tsx");
+  assert.match(
+    page,
+    /asked\?\.groupId === tail\.groupId && asked\.stems === tail\.stems\.length/,
+  );
+  assert.match(page, /groupSeparationClips\(clips, hasMore, settled\)/);
+});
+
+/** Runs the first function argument of the call to `callee` whose text includes `marker`. */
+function callbackFrom(
+  file: string,
+  callee: string,
+  marker: string,
+  scope: Record<string, unknown>,
+) {
+  const text = readSrc(file);
+  const tree = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
+  let body: string | undefined;
+  const visit = (node: ts.Node) => {
+    if (
+      !body &&
+      ts.isCallExpression(node) &&
+      node.expression.getText(tree) === callee &&
+      node.arguments[0]?.getText(tree).includes(marker)
+    )
+      body = node.arguments[0].getText(tree);
+    ts.forEachChild(node, visit);
+  };
+  visit(tree);
+  assert.ok(body, `no ${callee} with ${marker} in ${file}`);
+  const { outputText } = ts.transpileModule(`return (${body});`, {
+    compilerOptions: { target: ts.ScriptTarget.ES2022 },
+  });
+  return new Function(...Object.keys(scope), outputText)(...Object.values(scope));
+}
+
+test("only a page load that completed can settle a short run", async () => {
+  const clips = ["vocals", "drums", "bass"].map((role) =>
+    clip(`o-${role}`, role, {
+      group_id: "old",
+      settings: { stems: ["vocals", "drums", "bass", "other"] },
+    }),
+  );
+  for (const loaded of [false, true]) {
+    const asked: unknown[] = [];
+    const effect = callbackFrom("features/audio/pages/separate-page.tsx", "useEffect", "tailHidden", {
+      tailHidden: true,
+      clips,
+      groupSeparationClips,
+      loadMore: async () => loaded,
+      setAsked: (value: unknown) => asked.push(value),
+    });
+    effect();
+    await new Promise((resolve) => setImmediate(resolve));
+    // A failed fetch or a load skipped behind another one checked no page.
+    assert.deepEqual(asked, loaded ? [{ groupId: "old", stems: 3 }] : []);
+  }
+
+  const galleryCache = { clips: [] as unknown[], nextCursor: "c1", hasMore: true };
+  const gallery = (listAudioGallery: () => Promise<unknown>, busy = false) =>
+    callbackFrom("features/audio/hooks/use-audio-gallery.tsx", "useCallback", "listAudioGallery(0, PAGE_SIZE, cursor)", {
+      loadingMoreRef: { current: busy },
+      galleryRefreshGeneration: { current: 0 },
+      galleryCache,
+      listAudioGallery,
+      PAGE_SIZE: 50,
+      audioGalleryCursor: () => null,
+      setClips: () => {},
+      setHasMore: () => {},
+    });
+  const page = async () => ({ audio: [clip("x", "vocals")], has_more: false });
+  assert.equal(await gallery(async () => Promise.reject(new Error("offline")))(), false);
+  assert.equal(await gallery(page, true)(), false);
+  assert.equal(await gallery(page)(), true);
+
+  for (const result of [false, true]) {
+    const visible = callbackFrom("features/audio/hooks/use-audio-gallery.tsx", "useCallback", "loadGalleryUntil", {
+      visibleLoad: { current: false },
+      galleryCache: { clips: [], hasMore: true },
+      clipWorkflow: () => "separate",
+      workflow: "separate",
+      loadGalleryUntil: async ({ loadMore }: { loadMore: () => Promise<void> }) => {
+        await loadMore();
+        return false;
+      },
+      loadMore: async () => result,
+      loadingMoreRef: { current: false },
+      current: { current: { enabled: true, workflow: "separate" } },
+    });
+    assert.equal(await visible(), result);
+  }
 });
 
 test("Generate says what the track needs, in order", () => {

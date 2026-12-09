@@ -20,6 +20,15 @@ export function audioModelLabel(id: string): string {
   return leaf.replace(/_\d{10,}$/, "");
 }
 
+/** True when focus sits where the user types, so a clip landing must leave the caret there. */
+export function userIsTyping(
+  active: { matches(selector: string): boolean; isContentEditable?: boolean } | null,
+): boolean {
+  return Boolean(
+    active && (active.matches("input, textarea") || active.isContentEditable),
+  );
+}
+
 export function loadedAudioKind(audioType: string | null | undefined): string {
   if (audioType === AUDIO_CPP_TTS_AUDIO_TYPE) return "speech";
   if (audioType === AUDIO_CPP_MUSIC_AUDIO_TYPE) return "music";

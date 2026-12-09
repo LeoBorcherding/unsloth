@@ -7,7 +7,7 @@ import test from "node:test";
 import { readSrc, registerBundlerResolver } from "./helpers/kit.ts";
 
 registerBundlerResolver();
-const { applyStemGain, volumeIsWritable } =
+const { applyStemGain, leadOf, playStems, volumeIsWritable } =
   await import("../src/features/audio/hooks/use-stem-transport.ts");
 
 test("stems play plain elements, and only iOS builds a Web Audio graph for the gains", () => {
@@ -50,4 +50,33 @@ test("a media element that ignores volume writes (iOS Safari) is detected", () =
     set volume(_value: number) {},
   };
   assert.equal(volumeIsWritable(pinned), false);
+});
+
+test("a stem that will not decode neither stops the others nor leads the clock", async () => {
+  const played: string[] = [];
+  const stem = (name: string, broken = false) => ({
+    error: broken ? { code: 4 } : null,
+    play: () => {
+      if (broken) return Promise.reject(new DOMException("no", "NotSupportedError"));
+      played.push(name);
+      return Promise.resolve();
+    },
+  });
+  const vocals = stem("vocals", true);
+  const drums = stem("drums");
+  const bass = stem("bass");
+  assert.equal(await playStems([vocals, drums, bass]), true);
+  assert.deepEqual(played, ["drums", "bass"]);
+  assert.equal(await playStems([stem("a", true), stem("b", true)]), false);
+  const voices = [vocals, drums, bass].map((element) => ({ element }));
+  assert.equal(leadOf(voices), drums);
+  assert.equal(leadOf([{ element: vocals }]), undefined);
+  const hook = readSrc("features/audio/hooks/use-stem-transport.ts");
+  assert.match(
+    hook,
+    /const started = await playStems\(voices\.map\(\(voice\) => voice\.element\)\);\s*if \(!started && token === startToken\.current\) stopAll\(\);/,
+  );
+  assert.match(hook, /const lead = leadOf\(voices\);/);
+  assert.match(hook, /event\.currentTarget === leadOf\(voices\)\) onEnded\(\)/);
+  assert.doesNotMatch(hook, /voices\[0\]|voicesRef\.current\[0\]/);
 });

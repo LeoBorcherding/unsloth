@@ -46,7 +46,11 @@ import {
   SPEECH_TEXT_EXAMPLES,
   TTS_MAX_TOKENS,
 } from "../audio-workspace-constants";
-import { audioModelLabel, formatClipDuration } from "../audio-workspace-utils";
+import {
+  audioModelLabel,
+  formatClipDuration,
+  userIsTyping,
+} from "../audio-workspace-utils";
 import {
   ClipCard,
   type ClipSendHandlers,
@@ -457,18 +461,20 @@ export function TtsFooter({
     <div className="flex w-full flex-col gap-2.5">
       {busy === "generating" && generationPresentation ? (
         <>
-          <output
-            aria-live="polite"
-            aria-atomic="true"
-            className="text-center text-ui-12 text-muted-foreground"
-          >
-            {generationPresentation.status}
+          <p className="text-center text-ui-12 text-muted-foreground">
+            <output aria-live="polite" aria-atomic="true">
+              {generationPresentation.status}
+            </output>
+            {/* Outside the live region: a timer inside it is re-announced every second. */}
             {elapsedSeconds !== null ? (
-              <span className="ml-1.5 font-mono tabular-nums">
+              <span
+                aria-hidden="true"
+                className="ml-1.5 font-mono tabular-nums"
+              >
                 {formatClipDuration(elapsedSeconds)}
               </span>
             ) : null}
-          </output>
+          </p>
           <Progress
             indeterminate
             aria-label="Audio task in progress"
@@ -664,7 +670,7 @@ export function TtsOutput({
   }) {
   const focusFreshClip = (element: HTMLElement | null) => {
     if (!element) return;
-    element.focus();
+    if (!userIsTyping(document.activeElement)) element.focus();
     onFreshClipFocused();
   };
   const customPlayer =
