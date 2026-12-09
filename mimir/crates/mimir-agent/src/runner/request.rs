@@ -29,7 +29,7 @@ use super::{
     tool_invocation::tool_presentation,
 };
 
-/// Primary requests share one lane: modes and goals only append runtime context.
+/// Primary requests share one lane: modes and goals append runtime context.
 const PRIMARY_CACHE_LANE: &str = "primary";
 
 pub(super) const ASSISTANT_RETRY_MAX_RETRIES: u32 = 3;
@@ -139,9 +139,23 @@ pub(super) fn build_completion_request_with_prompt_context(
 ) -> Result<CompletionRequestBundle> {
     let model = super::resolved_model(agent);
 
-    // Every mode and goal state sees the same definitions; the active mode is
-    // enforced when a call is made, so switching never changes the prefix.
-    let tool_snapshot = agent.tools.snapshot_where(mimir_tools::Tool::is_available);
+    // Every mode sees the same definitions; the active mode is enforced when a
+    // call is made, so switching never changes the prefix. The goal tools are
+    // offered only to a goal run, where they can act; a run with no goal never
+    // sees them.
+    let goal_run = agent
+        .runtime
+        .tool_extensions
+        .get::<mimir_types::GoalContext>()
+        .is_some();
+    let tool_snapshot = agent.tools.snapshot_where(|tool| {
+        tool.is_available()
+            && (goal_run
+                || !matches!(
+                    tool.name(),
+                    mimir_tools::tool_names::UPDATE_GOAL | mimir_tools::tool_names::FINISH_GOAL
+                ))
+    });
     let tool_contracts = tool_snapshot
         .iter()
         .map(|tool| tool.descriptor().contract().clone())
@@ -2107,6 +2121,23 @@ mod tests {
             .tool(mimir_tools::file_read::ReadFileTool)
             .build()
             .expect("goal request agent should build");
+        let ordinary = build_completion_request_with_guidance(
+            &agent,
+            vec![Message::user("hello")],
+            Vec::new(),
+            SessionMode::Build,
+            &ExecutionController::new(None),
+        )
+        .request;
+        assert_eq!(
+            ordinary
+                .tools
+                .iter()
+                .map(|tool| tool.name.as_str())
+                .collect::<Vec<_>>(),
+            [mimir_tools::tool_names::READ_FILE],
+            "a run without a goal is not offered the goal tools"
+        );
         let id = mimir_types::GoalId::new("goal-test");
         let controller = mimir_types::GoalController::restored(mimir_types::GoalRecord {
             id: id.clone(),

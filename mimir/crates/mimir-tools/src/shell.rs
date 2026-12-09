@@ -968,7 +968,7 @@ fn terminal_result(
     };
     let display = vec![mimir_types::DisplayContent::text(&result.content)];
     let result = result.with_display_content(display);
-    result.with_shell_metadata(metadata).with_model_guidance(format!(
+    let mut guidance = format!(
         "Retained terminal status:\n- session_id: {:?}\n- status: {status}\n- wait_outcome: {}\n- requested_yield_time_ms: {:?}\n- effective_yield_time_ms: {:?}\n- exit_code: {:?}\n- process_duration_ms: {duration_ms}\n- termination_reason: {}\n- has_unread_output: {has_unread_output}",
         retained_session_id,
         wait_outcome.as_str(),
@@ -978,8 +978,21 @@ fn terminal_result(
         terminal
             .termination_reason
             .map_or("none", TerminationReason::for_model)
-    ))
+    );
+    if initial_response
+        && terminal.status == RetainedTerminalStatus::Running
+        && ctx.tool_runtime.is_child()
+    {
+        guidance.push_str("\n\n");
+        guidance.push_str(CHILD_TERMINAL_LIFETIME);
+    }
+    result
+        .with_shell_metadata(metadata)
+        .with_model_guidance(guidance)
 }
+
+/// A subagent's retained processes are stopped when its attempt settles.
+const CHILD_TERMINAL_LIFETIME: &str = "This command runs until you finish your task and is stopped then. Use it before you finish, and do not report it as still running.";
 
 fn terminal_result_content(
     terminal: &RetainedTerminal,
@@ -2029,6 +2042,42 @@ mod tests {
     }
 
     #[cfg(unix)]
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_subagent_is_told_its_background_command_ends_with_its_task() {
+        let main = test_ctx("retained-shell-main-lifetime");
+        let mut child = test_ctx("retained-shell-child-lifetime");
+        child.tool_runtime = crate::ToolRuntimeState::new().with_child_requests(
+            main.tool_runtime.user_requests().clone(),
+            "agent-1".into(),
+            std::sync::Arc::new(|| 1),
+        );
+        let run = serde_json::json!({"command": "exec sleep 30", "yield_time_ms": 250});
+        for (ctx, told) in [(&main, false), (&child, true)] {
+            let started = ShellTool.execute(run.clone(), ctx).await;
+            let guidance = started.model_guidance.clone().unwrap_or_default();
+            assert!(guidance.contains("- status: running"), "{guidance}");
+            assert_eq!(
+                guidance.contains(CHILD_TERMINAL_LIFETIME),
+                told,
+                "{guidance}"
+            );
+            let session = started.metadata.unwrap()["sessionId"].clone();
+            let stopped = ShellTool
+                .execute(
+                    serde_json::json!({"action": "terminate", "session_id": session}),
+                    ctx,
+                )
+                .await;
+            assert!(
+                !stopped
+                    .model_guidance
+                    .unwrap_or_default()
+                    .contains(CHILD_TERMINAL_LIFETIME)
+            );
+        }
+    }
+
     #[tokio::test(start_paused = true)]
     async fn explicit_server_lifetime_outlives_the_former_cap_until_terminated() {
         let ctx = test_ctx("retained-shell-lifetime");
