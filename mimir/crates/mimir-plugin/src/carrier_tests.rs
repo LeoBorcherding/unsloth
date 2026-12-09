@@ -487,7 +487,7 @@ fn superseded_observer_major_is_rejected_before_instantiation() {
     assert!(
         error
             .message
-            .contains("supported compatible line: mimir:observations/session-observer@9.0.0"),
+            .contains("supported compatible line: mimir:observations/session-observer@10.0.0"),
         "{error}"
     );
     assert_eq!(runtime.live_instance_count(), 0);
@@ -541,7 +541,7 @@ fn malformed_optional_exports_reject_before_trapping_initializers_run() {
         ));
     }
     cases.push((
-        r#"(instance (export "mimir:observations/session-observer@9.0.0"))"#.into(),
+        r#"(instance (export "mimir:observations/session-observer@10.0.0"))"#.into(),
         "observe",
     ));
     for (export, expected) in cases {
