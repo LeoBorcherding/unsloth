@@ -314,6 +314,7 @@ async fn prepare_expiring_goal(controller: &SessionController) {
         .lower_goal(
             crate::commands::GoalCommand::Start {
                 objective: "expired goal".into(),
+                done_when: Vec::new(),
                 duration: None,
             },
             Some(RunInput::new("expired goal")),
@@ -718,6 +719,7 @@ async fn pending_goal_controller(
         .execute_goal(
             crate::commands::GoalCommand::Start {
                 objective: "original objective".into(),
+                done_when: Vec::new(),
                 duration: None,
             },
             Some(RunInput::new("original objective")),

@@ -711,6 +711,7 @@ async fn rejected_goal_steering_queues_an_ordinary_follow_up() {
         .lower_goal(
             crate::commands::GoalCommand::Start {
                 objective: "finish cleanly".to_string(),
+                done_when: Vec::new(),
                 duration: None,
             },
             Some(mimir_agent::RunInput::new("finish cleanly")),
@@ -764,6 +765,7 @@ async fn goal_controls_leave_an_unrelated_root_running() {
         .lower_goal(
             crate::commands::GoalCommand::Start {
                 objective: "separate goal".into(),
+                done_when: Vec::new(),
                 duration: None,
             },
             Some(mimir_agent::RunInput::new("separate goal")),
@@ -782,6 +784,7 @@ async fn goal_controls_leave_an_unrelated_root_running() {
     for command in [
         crate::commands::GoalCommand::Start {
             objective: "conflict".into(),
+            done_when: Vec::new(),
             duration: None,
         },
         crate::commands::GoalCommand::Resume { duration: None },

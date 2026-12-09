@@ -151,12 +151,121 @@ pub struct GoalCompletion {
     pub completed_at: String,
 }
 
+/// One done-when criterion the user wrote, with the latest completion
+/// review's judgment of it.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct GoalCriterion {
+    pub text: String,
+    /// What the latest review observed that meets the criterion; absent
+    /// while it is unmet or not yet reviewed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub evidence: Option<String>,
+}
+
+impl GoalCriterion {
+    #[must_use]
+    pub fn unmet(text: impl Into<String>) -> Self {
+        Self {
+            text: text.into(),
+            evidence: None,
+        }
+    }
+
+    #[must_use]
+    pub const fn is_met(&self) -> bool {
+        self.evidence.is_some()
+    }
+}
+
+/// What the user asks of a goal: set when it starts, replaced by an edit.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GoalTerms {
+    objective: String,
+    done_when: Vec<String>,
+}
+
+impl GoalTerms {
+    /// Trimmed terms with a non-empty objective and non-empty criteria.
+    ///
+    /// # Errors
+    ///
+    /// Returns the user-facing reason when the objective or a criterion is blank.
+    pub fn new(
+        objective: impl Into<String>,
+        done_when: impl IntoIterator<Item = String>,
+    ) -> Result<Self, &'static str> {
+        let objective = objective.into().trim().to_string();
+        if objective.is_empty() {
+            return Err("Goal objective must not be empty");
+        }
+        let done_when = done_when
+            .into_iter()
+            .map(|criterion| criterion.trim().to_string())
+            .collect::<Vec<_>>();
+        if done_when.iter().any(String::is_empty) {
+            return Err("Done-when criteria must not be empty");
+        }
+        Ok(Self {
+            objective,
+            done_when,
+        })
+    }
+
+    #[must_use]
+    pub fn objective(&self) -> &str {
+        &self.objective
+    }
+
+    #[must_use]
+    pub fn done_when(&self) -> &[String] {
+        &self.done_when
+    }
+}
+
+/// The completion review's answer for one goal revision.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GoalVerdict {
+    done_when: Vec<GoalCriterion>,
+    gap: Option<String>,
+}
+
+impl GoalVerdict {
+    /// Judges `done_when` (the goal's criteria in order) with an optional open
+    /// gap. An unmet criterion always leaves a gap, so acceptance implies
+    /// every criterion is met.
+    #[must_use]
+    pub fn new(done_when: Vec<GoalCriterion>, gap: Option<String>) -> Self {
+        let gap = gap.or_else(|| {
+            done_when
+                .iter()
+                .find(|criterion| !criterion.is_met())
+                .map(|criterion| format!("Not yet met: {}", criterion.text))
+        });
+        Self { done_when, gap }
+    }
+
+    #[must_use]
+    pub fn done_when(&self) -> &[GoalCriterion] {
+        &self.done_when
+    }
+
+    /// The most important open gap; `None` accepts the goal.
+    #[must_use]
+    pub fn gap(&self) -> Option<&str> {
+        self.gap.as_deref()
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct GoalRecord {
     pub id: GoalId,
     pub revision: u64,
     pub objective: String,
+    /// The user's acceptance criteria, judged by every completion review.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub done_when: Vec<GoalCriterion>,
     pub phase: GoalPhase,
     pub cause: GoalCause,
     pub reason: Option<String>,
@@ -267,14 +376,37 @@ impl GoalController {
     /// # Errors
     ///
     /// Returns an error for unavailable state, a stale revision, or a terminal goal.
-    pub fn edit(&self, expected_revision: u64, objective: String) -> Result<GoalRecord, String> {
+    pub fn edit(&self, expected_revision: u64, terms: GoalTerms) -> Result<GoalRecord, String> {
         self.change(expected_revision, move |record| {
             if let Some(reason) = GoalControlAction::Edit.refusal(Some(record)) {
                 return Err(reason.to_string());
             }
             let remains_stopped = matches!(record.phase, GoalPhase::Paused | GoalPhase::Blocked);
-            record.objective = objective;
-            record.review_gap = None;
+            // A criterion kept word for word keeps its last verdict; the open gap
+            // belonged to the old terms.
+            let done_when = terms
+                .done_when
+                .into_iter()
+                .map(|text| {
+                    record
+                        .done_when
+                        .iter()
+                        .find(|criterion| criterion.text == text)
+                        .cloned()
+                        .unwrap_or_else(|| GoalCriterion::unmet(text))
+                })
+                .collect::<Vec<_>>();
+            if record.objective != terms.objective
+                || record
+                    .done_when
+                    .iter()
+                    .map(|c| &c.text)
+                    .ne(done_when.iter().map(|c| &c.text))
+            {
+                record.review_gap = None;
+            }
+            record.objective = terms.objective;
+            record.done_when = done_when;
             if !remains_stopped {
                 record.phase = GoalPhase::Active;
                 record.reason = None;
@@ -343,45 +475,42 @@ impl GoalController {
         })
     }
 
-    /// Completes the goal with the reviewed checklist.
+    /// Applies a completion review: the criteria take their new verdicts, and
+    /// the goal completes with `completion` or keeps working on the gap.
     ///
     /// # Errors
     ///
-    /// Returns an error for unavailable state, a stale revision, or a goal that is not active.
-    pub fn complete(
+    /// Returns an error for unavailable state, a stale revision, a goal that is
+    /// not active, or a verdict on different criteria.
+    pub fn review(
         &self,
         expected_revision: u64,
+        verdict: GoalVerdict,
         completion: GoalCompletion,
     ) -> Result<GoalRecord, String> {
         self.change(expected_revision, move |record| {
             if record.phase != GoalPhase::Active {
-                return Err("Only an active goal can complete".to_string());
+                return Err("Only an active goal can be reviewed".to_string());
             }
-            record.phase = GoalPhase::Complete;
-            record.cause = GoalCause::ReviewAccepted;
-            record.reason = None;
-            record.review_gap = None;
-            record.completion = Some(completion);
-            Ok(())
-        })
-    }
-
-    /// Keeps the goal working on the gap the completion review found.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error for unavailable state, a stale revision, or a goal that is not active.
-    pub fn request_more_work(
-        &self,
-        expected_revision: u64,
-        gap: String,
-    ) -> Result<GoalRecord, String> {
-        self.change(expected_revision, move |record| {
-            if record.phase != GoalPhase::Active {
-                return Err("Only an active goal can be sent back to work".to_string());
+            if record
+                .done_when
+                .iter()
+                .map(|criterion| &criterion.text)
+                .ne(verdict.done_when.iter().map(|criterion| &criterion.text))
+            {
+                return Err("The review judged different criteria".to_string());
             }
-            record.cause = GoalCause::ReviewGap;
-            record.review_gap = Some(gap);
+            record.done_when = verdict.done_when;
+            if let Some(gap) = verdict.gap {
+                record.cause = GoalCause::ReviewGap;
+                record.review_gap = Some(gap);
+            } else {
+                record.phase = GoalPhase::Complete;
+                record.cause = GoalCause::ReviewAccepted;
+                record.reason = None;
+                record.review_gap = None;
+                record.completion = Some(completion);
+            }
             Ok(())
         })
     }
@@ -480,6 +609,7 @@ mod tests {
             id: GoalId::new("goal-test"),
             revision: 1,
             objective: "deliver".to_string(),
+            done_when: Vec::new(),
             phase: GoalPhase::Active,
             cause: GoalCause::Started,
             reason: None,
@@ -532,7 +662,7 @@ mod tests {
                 let owner = GoalController::new(source.clone());
                 let outcome = match action {
                     Action::Start => continue, // GoalRuntime owns start preparation.
-                    Action::Edit => owner.edit(1, "edited".into()),
+                    Action::Edit => owner.edit(1, terms("edited")),
                     Action::Pause => owner.pause(1, GoalCause::UserPaused, None),
                     Action::Resume => owner.resume(1, None),
                     Action::Clear => owner.clear(1),
@@ -558,11 +688,23 @@ mod tests {
         }
     }
 
+    fn terms(objective: &str) -> GoalTerms {
+        GoalTerms::new(objective, Vec::new()).unwrap()
+    }
+
+    fn gap(text: &str) -> GoalVerdict {
+        GoalVerdict::new(Vec::new(), Some(text.into()))
+    }
+
+    fn accept() -> GoalVerdict {
+        GoalVerdict::new(Vec::new(), None)
+    }
+
     #[test]
     fn review_gaps_keep_working_until_a_reviewed_completion() {
         let controller = GoalController::new(record());
         let gap = controller
-            .request_more_work(1, "Verify the real entry point".into())
+            .review(1, gap("Verify the real entry point"), completion())
             .unwrap();
         assert_eq!(gap.phase, GoalPhase::Active);
         assert_eq!(gap.cause, GoalCause::ReviewGap);
@@ -574,7 +716,9 @@ mod tests {
         let encoded = serde_json::to_value(&round).unwrap();
         assert_eq!(encoded["reviewGap"], "Verify the real entry point");
         let restored = GoalController::restored(serde_json::from_value(encoded).unwrap());
-        let complete = restored.complete(round.revision, completion()).unwrap();
+        let complete = restored
+            .review(round.revision, accept(), completion())
+            .unwrap();
         assert_eq!(complete.phase, GoalPhase::Complete);
         assert!(complete.review_gap.is_none());
         assert_eq!(complete.completion, Some(completion()));
@@ -583,15 +727,19 @@ mod tests {
     #[test]
     fn stale_verdicts_cannot_override_an_edit_or_a_stopped_goal() {
         let controller = GoalController::new(record());
-        let edited = controller.edit(1, "deliver safely".to_string()).unwrap();
-        assert!(controller.complete(1, completion()).is_err());
+        let edited = controller.edit(1, terms("deliver safely")).unwrap();
+        assert!(controller.review(1, accept(), completion()).is_err());
         let paused = controller
             .pause(edited.revision, GoalCause::UserPaused, None)
             .unwrap();
-        assert!(controller.complete(paused.revision, completion()).is_err());
         assert!(
             controller
-                .request_more_work(paused.revision, "gap".into())
+                .review(paused.revision, accept(), completion())
+                .is_err()
+        );
+        assert!(
+            controller
+                .review(paused.revision, gap("gap"), completion())
                 .is_err()
         );
     }
@@ -604,7 +752,7 @@ mod tests {
             stopped.reason = Some("waiting for user".to_string());
             let controller = GoalController::new(stopped);
 
-            let edited = controller.edit(1, "deliver safely".to_string()).unwrap();
+            let edited = controller.edit(1, terms("deliver safely")).unwrap();
 
             assert_eq!(edited.phase, phase);
             assert_eq!(edited.reason.as_deref(), Some("waiting for user"));
@@ -621,12 +769,73 @@ mod tests {
         let controller = GoalController::new(old.clone());
         assert!(
             controller
-                .edit(1, "New objective".into())
+                .edit(1, terms("New objective"))
                 .unwrap()
                 .review_gap
                 .is_none()
         );
         let controller = GoalController::new(old);
         assert!(controller.clear(1).unwrap().review_gap.is_none());
+    }
+
+    #[test]
+    fn criteria_keep_the_latest_verdict_and_acceptance_needs_every_one() {
+        let mut source = record();
+        source.done_when = vec![
+            GoalCriterion::unmet("CSV export works"),
+            GoalCriterion::unmet("JSON export unchanged"),
+        ];
+        let controller = GoalController::new(source);
+        let judged = |first: Option<&str>, second: Option<&str>| {
+            vec![
+                GoalCriterion {
+                    text: "CSV export works".into(),
+                    evidence: first.map(Into::into),
+                },
+                GoalCriterion {
+                    text: "JSON export unchanged".into(),
+                    evidence: second.map(Into::into),
+                },
+            ]
+        };
+
+        let partial = GoalVerdict::new(judged(Some("csv written"), None), None);
+        assert_eq!(partial.gap(), Some("Not yet met: JSON export unchanged"));
+        let gap = controller.review(1, partial, completion()).unwrap();
+        assert_eq!(gap.phase, GoalPhase::Active);
+        assert_eq!(gap.done_when, judged(Some("csv written"), None));
+
+        let edited = controller
+            .edit(
+                gap.revision,
+                GoalTerms::new(
+                    "deliver",
+                    ["CSV export works".to_string(), "Docs updated".to_string()],
+                )
+                .unwrap(),
+            )
+            .unwrap();
+        assert_eq!(edited.done_when[0].evidence.as_deref(), Some("csv written"));
+        assert!(!edited.done_when[1].is_met());
+        assert!(edited.review_gap.is_none());
+        assert!(
+            controller
+                .review(
+                    edited.revision,
+                    GoalVerdict::new(judged(None, None), None),
+                    completion()
+                )
+                .is_err(),
+            "a verdict on other criteria never applies"
+        );
+    }
+
+    #[test]
+    fn terms_reject_blank_objectives_and_criteria() {
+        assert!(GoalTerms::new("  ", Vec::new()).is_err());
+        assert!(GoalTerms::new("ship", [" ".to_string()]).is_err());
+        let terms = GoalTerms::new(" ship ", [" tests pass ".to_string()]).unwrap();
+        assert_eq!(terms.objective(), "ship");
+        assert_eq!(terms.done_when(), ["tests pass"]);
     }
 }

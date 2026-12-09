@@ -137,6 +137,7 @@ fn prepare_goal_agent(controller: &SessionController, resume: bool) -> Arc<tokio
                 .lower_goal(
                     crate::commands::GoalCommand::Start {
                         objective: "finish safely".into(),
+                        done_when: Vec::new(),
                         duration: None,
                     },
                     Some(RunInput::new("finish safely")),
@@ -493,7 +494,15 @@ async fn plugin_goal_controls_reject_stale_goal_activity_and_owner_identities() 
         let record = context.controller.snapshot().unwrap();
         context
             .controller
-            .request_more_work(record.revision, "exercise entry point".into())
+            .review(
+                record.revision,
+                mimir_types::GoalVerdict::new(Vec::new(), Some("exercise entry point".into())),
+                mimir_types::GoalCompletion {
+                    checklist: Vec::new(),
+                    limitations: None,
+                    completed_at: "2026-09-28T10:30:00Z".into(),
+                },
+            )
             .unwrap();
     }
     controller.persist_goal_changes().await.unwrap();
@@ -567,6 +576,7 @@ async fn native_goal_admission_matrix_preserves_busy_and_model_guards() {
             review_gap: None,
             work_rounds_started: 1,
             completion: None,
+            done_when: Vec::new(),
             requested_duration: None,
             started_at: "2026-10-13T05:00:00Z".into(),
         });

@@ -200,6 +200,7 @@ mod tests {
             review_gap: None,
             work_rounds_started: 4,
             completion: None,
+            done_when: Vec::new(),
             requested_duration: None,
             started_at: "2026-09-28T10:00:00Z".into(),
         };
@@ -227,6 +228,7 @@ mod tests {
             review_gap: None,
             work_rounds_started: 3,
             completion: None,
+            done_when: Vec::new(),
             requested_duration: mimir_types::GoalDuration::from_seconds(1_800),
             started_at: "2026-09-28T10:00:00Z".into(),
         };

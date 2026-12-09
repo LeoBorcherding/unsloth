@@ -22,9 +22,14 @@ pub(crate) fn lower(
     expected_revision: Option<u64>,
 ) -> Result<GoalAction, &'static str> {
     match command {
-        GoalCommand::Start { duration, .. } => runtime
+        GoalCommand::Start {
+            done_when,
+            duration,
+            ..
+        } => runtime
             .prepare(
                 start_input.expect("goal start has structured input"),
+                done_when,
                 duration,
                 outer_timeout,
             )

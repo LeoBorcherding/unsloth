@@ -2,8 +2,8 @@ use std::time::Duration;
 
 use mimir_agent::{ExecutionBudgetSource, ExecutionWindow, RunInput};
 use mimir_types::{
-    GoalCause, GoalContext, GoalController, GoalDuration, GoalId, GoalPhase, GoalRecord,
-    PromptIntent, TaskIntent,
+    GoalCause, GoalContext, GoalController, GoalCriterion, GoalDuration, GoalId, GoalPhase,
+    GoalRecord, GoalTerms, PromptIntent, TaskIntent,
 };
 
 #[derive(Debug, Clone)]
@@ -82,6 +82,7 @@ impl GoalRuntime {
     pub(crate) fn prepare(
         &self,
         input: RunInput,
+        done_when: Vec<String>,
         duration: Option<GoalDuration>,
         outer_timeout: Option<Duration>,
     ) -> Result<PreparedGoal, &'static str> {
@@ -89,15 +90,17 @@ impl GoalRuntime {
         {
             return Err(reason);
         }
-        let objective = input.visible_text().trim().to_string();
-        if objective.is_empty() {
-            return Err("Goal objective must not be empty");
-        }
+        let terms = GoalTerms::new(input.visible_text(), done_when)?;
         let id = GoalId::new(format!("goal-{}", mimir_memory::new_session_id()));
         let record = GoalRecord {
             id: id.clone(),
             revision: 1,
-            objective,
+            objective: terms.objective().to_string(),
+            done_when: terms
+                .done_when()
+                .iter()
+                .map(|criterion| GoalCriterion::unmet(criterion.as_str()))
+                .collect(),
             phase: GoalPhase::Active,
             cause: GoalCause::Started,
             reason: None,
@@ -174,24 +177,23 @@ impl GoalRuntime {
         objective: String,
         expected_revision: Option<u64>,
     ) -> Result<GoalRecord, &'static str> {
-        let objective = if objective.trim().len() == objective.len() {
-            objective
-        } else {
-            objective.trim().to_owned()
-        };
-        if objective.is_empty() {
-            return Err("Goal objective must not be empty");
-        }
         let active = self.active.as_ref().ok_or("No goal is available to edit")?;
         let record = active
             .context
             .controller
             .snapshot()
             .ok_or("Goal state is unavailable")?;
+        let terms = GoalTerms::new(
+            objective,
+            record
+                .done_when
+                .iter()
+                .map(|criterion| criterion.text.clone()),
+        )?;
         active
             .context
             .controller
-            .edit(expected_revision.unwrap_or(record.revision), objective)
+            .edit(expected_revision.unwrap_or(record.revision), terms)
             .map_err(|_| "Goal edit transition failed")
     }
 
@@ -333,12 +335,25 @@ fn execution_window(
 mod tests {
     use super::*;
 
+    fn gap(text: &str) -> mimir_types::GoalVerdict {
+        mimir_types::GoalVerdict::new(Vec::new(), Some(text.into()))
+    }
+
+    fn completion() -> mimir_types::GoalCompletion {
+        mimir_types::GoalCompletion {
+            checklist: Vec::new(),
+            limitations: None,
+            completed_at: "2026-09-28T10:30:00Z".into(),
+        }
+    }
+
     #[test]
     fn creation_starts_active_and_uses_the_earlier_outer_window() {
         let mut runtime = GoalRuntime::default();
         let prepared = runtime
             .prepare(
                 RunInput::new("deliver"),
+                Vec::new(),
                 GoalDuration::from_seconds(1_800),
                 Some(Duration::from_secs(30)),
             )
@@ -357,7 +372,7 @@ mod tests {
     fn ordinary_active_prompt_steers_without_editing_objective() {
         let mut runtime = GoalRuntime::default();
         let prepared = runtime
-            .prepare(RunInput::new("deliver"), None, None)
+            .prepare(RunInput::new("deliver"), Vec::new(), None, None)
             .unwrap();
         runtime.commit(prepared);
         let input = runtime.route_prompt(RunInput::new("Preserve JSON"));
@@ -369,13 +384,13 @@ mod tests {
     fn restart_during_work_restores_paused_and_resume_keeps_the_review_gap() {
         let mut source = GoalRuntime::default();
         let prepared = source
-            .prepare(RunInput::new("deliver"), None, None)
+            .prepare(RunInput::new("deliver"), Vec::new(), None, None)
             .unwrap();
         source.commit(prepared);
         let context = source.context().unwrap();
         context
             .controller
-            .request_more_work(1, "run the CLI".to_string())
+            .review(1, gap("run the CLI"), completion())
             .unwrap();
 
         let mut restored = GoalRuntime::default();
@@ -396,14 +411,14 @@ mod tests {
     fn explicit_edit_replaces_objective_and_drops_the_review_gap() {
         let mut runtime = GoalRuntime::default();
         let prepared = runtime
-            .prepare(RunInput::new("deliver"), None, None)
+            .prepare(RunInput::new("deliver"), Vec::new(), None, None)
             .unwrap();
         runtime.commit(prepared);
         runtime
             .context()
             .unwrap()
             .controller
-            .request_more_work(1, "run the CLI".to_string())
+            .review(1, gap("run the CLI"), completion())
             .unwrap();
         runtime.edit("deliver safely".to_string(), None).unwrap();
         let record = runtime.record().unwrap();
@@ -416,7 +431,7 @@ mod tests {
     fn editing_a_paused_goal_keeps_it_paused_until_resume() {
         let mut runtime = GoalRuntime::default();
         let prepared = runtime
-            .prepare(RunInput::new("deliver"), None, None)
+            .prepare(RunInput::new("deliver"), Vec::new(), None, None)
             .unwrap();
         runtime.commit(prepared);
         runtime.pause(None).unwrap();
@@ -432,7 +447,7 @@ mod tests {
     fn resume_is_hidden_and_request_local_by_intent() {
         let mut runtime = GoalRuntime::default();
         let prepared = runtime
-            .prepare(RunInput::new("deliver"), None, None)
+            .prepare(RunInput::new("deliver"), Vec::new(), None, None)
             .unwrap();
         runtime.commit(prepared);
         runtime.pause(None).unwrap();
@@ -447,7 +462,7 @@ mod tests {
     fn restored_running_goal_stays_paused_for_restart_after_cancel_cleanup() {
         let mut source = GoalRuntime::default();
         let prepared = source
-            .prepare(RunInput::new("deliver"), None, None)
+            .prepare(RunInput::new("deliver"), Vec::new(), None, None)
             .unwrap();
         source.commit(prepared);
 
@@ -469,7 +484,7 @@ mod tests {
         let mut runtime = GoalRuntime::default();
         runtime.commit(
             runtime
-                .prepare(RunInput::new("deliver"), None, None)
+                .prepare(RunInput::new("deliver"), Vec::new(), None, None)
                 .unwrap(),
         );
         let stale = runtime.record().unwrap().revision;
@@ -477,7 +492,7 @@ mod tests {
             .context()
             .unwrap()
             .controller
-            .request_more_work(stale, "check entry point".into())
+            .review(stale, gap("check entry point"), completion())
             .unwrap();
         let latest = runtime.record().unwrap();
         assert!(runtime.edit("wrong".into(), Some(stale)).is_err());
@@ -493,7 +508,7 @@ mod tests {
     fn explicit_pause_and_clear_causes_survive_cancel_cleanup() {
         let mut paused = GoalRuntime::default();
         let prepared = paused
-            .prepare(RunInput::new("deliver"), None, None)
+            .prepare(RunInput::new("deliver"), Vec::new(), None, None)
             .unwrap();
         paused.commit(prepared);
         paused.pause(None).unwrap();
@@ -502,7 +517,7 @@ mod tests {
 
         let mut cleared = GoalRuntime::default();
         let prepared = cleared
-            .prepare(RunInput::new("deliver"), None, None)
+            .prepare(RunInput::new("deliver"), Vec::new(), None, None)
             .unwrap();
         cleared.commit(prepared);
         cleared.clear_record(None).unwrap();

@@ -1,7 +1,9 @@
 //! Persistent goal lifecycle tools and the reviewed completion handshake.
 
 use async_trait::async_trait;
-use mimir_types::{GoalCause, GoalCompletion, GoalContext, GoalPhase, GoalRecord, GoalRequirement};
+use mimir_types::{
+    GoalCause, GoalCompletion, GoalContext, GoalPhase, GoalRecord, GoalRequirement, GoalVerdict,
+};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -123,14 +125,6 @@ struct FinishGoalInput {
     checklist: Vec<GoalRequirement>,
     #[serde(default)]
     limitations: Option<String>,
-}
-
-/// The completion review's answer.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum GoalVerdict {
-    Accept,
-    /// One concrete gap between the objective and the evidence.
-    Gap(String),
 }
 
 /// Why the completion review returned no verdict.
@@ -329,17 +323,15 @@ impl Tool for FinishGoalTool {
             return ToolResult::error("Cancelled");
         }
         let applied = match &verdict {
-            Ok(GoalVerdict::Accept) => goal.controller.complete(
+            Ok(verdict) => goal.controller.review(
                 record.revision,
+                verdict.clone(),
                 GoalCompletion {
                     checklist,
                     limitations,
                     completed_at: chrono::Utc::now().to_rfc3339(),
                 },
             ),
-            Ok(GoalVerdict::Gap(gap)) => goal
-                .controller
-                .request_more_work(record.revision, gap.clone()),
             Err(GoalReviewError::TimeLimit) => {
                 goal.controller
                     .pause(record.revision, GoalCause::TimeLimit, None)
@@ -358,11 +350,11 @@ impl Tool for FinishGoalTool {
         };
         // The transcript renders an accepted goal's card from this record.
         let metadata = json!({ GOAL_DETAILS_KEY: record });
-        match verdict {
-            Ok(GoalVerdict::Accept) => ToolResult::success("Accepted.")
+        match verdict.as_ref().map(GoalVerdict::gap) {
+            Ok(None) => ToolResult::success("Accepted.")
                 .with_model_guidance(CLOSING_REPORT_REQUEST)
                 .with_metadata(metadata),
-            Ok(GoalVerdict::Gap(gap)) => ToolResult::success(format!(
+            Ok(Some(gap)) => ToolResult::success(format!(
                 "Not complete yet: {gap}\nClose this gap and verify it, then call finish_goal again."
             ))
             .with_metadata(metadata),
@@ -388,6 +380,7 @@ mod tests {
             id: GoalId::new("goal-test"),
             revision: 1,
             objective: "Deliver the change".to_string(),
+            done_when: Vec::new(),
             phase: GoalPhase::Active,
             cause: mimir_types::GoalCause::Started,
             reason: None,
@@ -451,7 +444,7 @@ mod tests {
     #[tokio::test]
     async fn accepted_review_completes_the_goal_and_asks_for_the_report() {
         let (ctx, goal) = context();
-        let reviewer = serve(&ctx, Ok(GoalVerdict::Accept));
+        let reviewer = serve(&ctx, Ok(GoalVerdict::new(Vec::new(), None)));
         let result = FinishGoalTool::new(|_| Vec::new())
             .execute(serde_json::from_str(CHECKLIST).unwrap(), &ctx)
             .await;
@@ -477,7 +470,13 @@ mod tests {
     #[tokio::test]
     async fn a_review_gap_keeps_the_goal_active_and_a_failed_or_timed_out_review_pauses_it() {
         let (ctx, goal) = context();
-        serve(&ctx, Ok(GoalVerdict::Gap("Run the CLI entry point".into())));
+        serve(
+            &ctx,
+            Ok(GoalVerdict::new(
+                Vec::new(),
+                Some("Run the CLI entry point".into()),
+            )),
+        );
         let result = FinishGoalTool::new(|_| Vec::new())
             .execute(serde_json::from_str(CHECKLIST).unwrap(), &ctx)
             .await;
@@ -519,9 +518,12 @@ mod tests {
             let request = requests.recv().await.unwrap();
             let current = controller.snapshot().unwrap();
             controller
-                .edit(current.revision, "A new objective".into())
+                .edit(
+                    current.revision,
+                    mimir_types::GoalTerms::new("A new objective", Vec::new()).unwrap(),
+                )
                 .unwrap();
-            let _ = request.reply.send(Ok(GoalVerdict::Accept));
+            let _ = request.reply.send(Ok(GoalVerdict::new(Vec::new(), None)));
         });
         let result = FinishGoalTool::new(|_| Vec::new())
             .execute(serde_json::from_str(CHECKLIST).unwrap(), &ctx)

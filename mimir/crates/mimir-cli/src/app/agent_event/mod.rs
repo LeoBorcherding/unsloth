@@ -506,15 +506,21 @@ mod tests {
         );
         let mut goal = crate::goal::GoalRuntime::default();
         let prepared = goal
-            .prepare(mimir_agent::RunInput::new("Add CSV export"), None, None)
+            .prepare(
+                mimir_agent::RunInput::new("Add CSV export"),
+                Vec::new(),
+                None,
+                None,
+            )
             .unwrap();
         goal.commit(prepared);
         let record = goal
             .context()
             .unwrap()
             .controller
-            .complete(
+            .review(
                 1,
+                mimir_types::GoalVerdict::new(Vec::new(), None),
                 mimir_types::GoalCompletion {
                     checklist: vec![mimir_types::GoalRequirement {
                         requirement: "CSV export".into(),

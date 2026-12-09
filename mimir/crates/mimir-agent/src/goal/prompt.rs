@@ -20,6 +20,18 @@ Finish
 Time
 - Watch the time remaining. When the finalization reserve is active, integrate and verify what you have, then call finish_goal or summarize honestly what is done and what remains. Running out of time never counts as completion.";
 
+const DONE_WHEN_GUIDANCE: &str = "\n\nDone when\n- goal_state.doneWhen lists the user's acceptance criteria. The goal is complete only when every one holds. Name each one, worded as written, as a requirement in your finish_goal checklist; the reviewer judges each criterion separately.";
+
+/// The goal contract for `record`: the shared text, plus a paragraph for each
+/// term the user set, so a goal without them sends the shared text alone.
+pub(crate) fn execution(record: &mimir_types::GoalRecord) -> String {
+    let mut text = GOAL_PROMPT.to_string();
+    if !record.done_when.is_empty() {
+        text.push_str(DONE_WHEN_GUIDANCE);
+    }
+    text
+}
+
 pub(crate) const CONTINUE_GUIDANCE: &str =
     "Continue working toward the goal: take the next step the evidence supports.";
 
@@ -67,6 +79,7 @@ mod tests {
             id: mimir_types::GoalId::new("goal"),
             revision: 2,
             objective: "Ship CSV export".into(),
+            done_when: Vec::new(),
             phase: mimir_types::GoalPhase::Active,
             cause: mimir_types::GoalCause::NaturalContinuation,
             reason: None,

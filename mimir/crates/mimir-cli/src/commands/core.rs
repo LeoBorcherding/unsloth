@@ -42,6 +42,7 @@ pub enum GoalCommand {
     Show,
     Start {
         objective: String,
+        done_when: Vec<String>,
         duration: Option<GoalDuration>,
     },
     Resume {
@@ -146,6 +147,7 @@ fn nonempty_goal(
     }
     Ok(GoalCommand::Start {
         objective: objective.to_string(),
+        done_when: Vec::new(),
         duration,
     })
 }
@@ -213,6 +215,7 @@ mod tests {
             parse_goal_command("30m finish parser"),
             Ok(GoalCommand::Start {
                 objective: "finish parser".into(),
+                done_when: Vec::new(),
                 duration: GoalDuration::from_seconds(1_800)
             })
         );

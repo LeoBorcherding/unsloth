@@ -149,6 +149,7 @@ fn lifecycle_payload_fixtures() -> Vec<SessionEntryPayload> {
                 review_gap: None,
                 work_rounds_started: 1,
                 completion: None,
+                done_when: Vec::new(),
                 requested_duration: None,
                 started_at: "2026-09-28T10:00:00Z".into(),
             },

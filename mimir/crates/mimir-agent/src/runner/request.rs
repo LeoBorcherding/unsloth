@@ -1070,6 +1070,11 @@ fn contract_options_for_turn(
     execution: &ExecutionController,
     prompt_context: mimir_tools::prompt_context::PromptContextSnapshot,
 ) -> AgentContractOptions {
+    let goal = agent
+        .runtime
+        .tool_extensions
+        .get::<mimir_types::GoalContext>()
+        .and_then(|goal| goal.controller.snapshot());
     AgentContractOptions {
         mode,
         provider: agent.model_provider_id(&super::resolved_model(agent)).ok(),
@@ -1081,22 +1086,23 @@ fn contract_options_for_turn(
             let mut context = plan_lifecycle_context(agent)
                 .into_iter()
                 .collect::<Vec<_>>();
-            if let Some(task) = agent
-                .runtime
-                .tool_extensions
-                .get::<mimir_types::GoalContext>()
-                && let Some(record) = task.controller.snapshot()
-            {
-                let text = serde_json::json!({
+            if let Some(record) = &goal {
+                let mut state = serde_json::json!({
                     "objective": record.objective,
                     "phase": record.phase,
                     "cause": record.cause,
                     "reason": record.reason,
                     "round": record.work_rounds_started,
                     "reviewGap": record.review_gap,
-                })
-                .to_string();
-                context.push(ContractBlock::new("goal_state", text));
+                });
+                if !record.done_when.is_empty() {
+                    state["doneWhen"] = record
+                        .done_when
+                        .iter()
+                        .map(|criterion| criterion.text.as_str())
+                        .collect();
+                }
+                context.push(ContractBlock::new("goal_state", state.to_string()));
             }
             if let Some(catalog) = agent
                 .runtime
@@ -1109,11 +1115,7 @@ fn contract_options_for_turn(
             context
         },
 
-        goal: agent
-            .runtime
-            .tool_extensions
-            .get::<mimir_types::GoalContext>()
-            .is_some(),
+        goal: goal.as_ref().map(crate::goal::prompt::execution),
         request_guidance,
     }
 }
@@ -2111,6 +2113,7 @@ mod tests {
             review_gap: None,
             work_rounds_started: 2,
             completion: None,
+            done_when: Vec::new(),
             requested_duration: duration,
             started_at: "2026-09-28T10:00:00Z".into(),
         });

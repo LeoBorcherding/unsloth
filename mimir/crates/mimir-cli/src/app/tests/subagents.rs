@@ -94,6 +94,7 @@ async fn automatic_completion_follow_up_keeps_goal_context_and_status() {
         .lower_goal(
             crate::commands::GoalCommand::Start {
                 objective: "integrate delegated work".to_string(),
+                done_when: Vec::new(),
                 duration: mimir_types::GoalDuration::from_seconds(1_800),
             },
             Some(mimir_agent::RunInput::new("integrate delegated work")),
@@ -141,6 +142,7 @@ async fn paused_goal_never_auto_starts_a_subagent_completion_follow_up() {
         .lower_goal(
             crate::commands::GoalCommand::Start {
                 objective: "integrate safely".to_string(),
+                done_when: Vec::new(),
                 duration: None,
             },
             Some(mimir_agent::RunInput::new("integrate safely")),
@@ -1299,6 +1301,7 @@ async fn subagent_wait_clears_for_plan_review_and_paused_goal() {
                     review_gap: None,
                     work_rounds_started: 1,
                     completion: None,
+                    done_when: Vec::new(),
                     requested_duration: None,
                     started_at: "2026-09-28T10:00:00Z".into(),
                 }));

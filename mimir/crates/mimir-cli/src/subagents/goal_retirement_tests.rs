@@ -145,6 +145,7 @@ fn goal_controller() -> (
         .lower_goal(
             crate::commands::GoalCommand::Start {
                 objective: "finish goal".into(),
+                done_when: Vec::new(),
                 duration: None,
             },
             Some(mimir_agent::RunInput::new("finish goal")),

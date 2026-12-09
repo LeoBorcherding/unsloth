@@ -532,6 +532,7 @@ impl PluginSession for SessionAccess {
                 (
                     GoalCommand::Start {
                         objective: objective.clone(),
+                        done_when: Vec::new(),
                         duration: duration(duration_seconds)?,
                     },
                     Some(mimir_agent::RunInput::new(objective)),
