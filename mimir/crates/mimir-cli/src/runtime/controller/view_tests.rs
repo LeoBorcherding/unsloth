@@ -1568,6 +1568,7 @@ async fn a_view_reports_display_children_state_and_ends_at_retirement() {
     let child = details(&child);
     assert_eq!(child.handle, "agent-child");
     assert_eq!(child.attempt, 1);
+    assert_eq!(child.activity.as_deref(), Some("completed"));
     assert_eq!(
         child.status,
         mimir_plugin::presentation_types::SubagentRunStatus::Completed

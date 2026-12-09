@@ -56,6 +56,9 @@ pub(crate) const COMPLETION_FOLLOW_UP_MAX_ITEMS: usize = 4;
 const CHANGED_FILE_LIMIT: usize = 32;
 const COMPLETION_CHANGED_FILE_LIMIT: usize = 8;
 const FAILED_OUTPUT_PREVIEW_CHARS: usize = 1_000;
+/// Streamed text and tool progress change a child's activity many times a
+/// second; views see those changes at most this often.
+const STREAMED_ACTIVITY_INTERVAL: Duration = Duration::from_secs(1);
 
 fn resolve_execution_window(
     definition_timeout: Option<NonZeroU64>,
@@ -501,6 +504,7 @@ struct StoredSnapshot {
 
     finished_at: Option<Instant>,
     activity: String,
+    activity_published_at: Option<Instant>,
 }
 
 enum RunCommand {
@@ -671,6 +675,7 @@ impl SubagentRuns {
                         finished_after: Some(Duration::ZERO),
                         finished_at: Some(now),
                         activity: status.as_str().to_string(),
+                        activity_published_at: None,
                     },
                     dependency_results: Vec::new(),
                     prior_attempt: None,
@@ -1126,6 +1131,7 @@ impl SubagentRuns {
                         finished_after: None,
                         finished_at: None,
                         activity: "queued".to_string(),
+                        activity_published_at: None,
                     },
 
                     dependency_results: Vec::new(),
@@ -2151,6 +2157,7 @@ impl SubagentRuns {
                     finished_after: snapshot.status.is_terminal().then_some(snapshot.elapsed),
                     finished_at: snapshot.status.is_terminal().then(Instant::now),
                     activity: snapshot.activity,
+                    activity_published_at: None,
                 },
                 dependency_results: Vec::new(),
                 prior_attempt: None,
@@ -2685,10 +2692,12 @@ impl SubagentRuns {
     }
 
     fn observe_event(&self, run_id: &str, event: &SessionEvent) {
+        let mut publish = false;
         self.update(run_id, |record, attempt| {
             if attempt.status.is_terminal() {
                 return;
             }
+            let previous = record.snapshot.activity.clone();
             match event {
                 SessionEvent::Turn(mimir_agent::TurnEvent::Started { .. }) => {
                     record.snapshot.turns = record.snapshot.turns.saturating_add(1);
@@ -2776,7 +2785,25 @@ impl SubagentRuns {
                 }
                 _ => {}
             }
+            let streamed = matches!(
+                event,
+                SessionEvent::Stream(mimir_agent::StreamEvent::TextDelta { .. })
+                    | SessionEvent::Tool(mimir_agent::ToolEvent::Progress { .. })
+            );
+            let now = Instant::now();
+            publish = record.snapshot.activity != previous
+                && (!streamed
+                    || record
+                        .snapshot
+                        .activity_published_at
+                        .is_none_or(|at| now.duration_since(at) >= STREAMED_ACTIVITY_INTERVAL));
+            if publish {
+                record.snapshot.activity_published_at = Some(now);
+            }
         });
+        if publish {
+            self.notify_change(run_id);
+        }
     }
 
     fn update(

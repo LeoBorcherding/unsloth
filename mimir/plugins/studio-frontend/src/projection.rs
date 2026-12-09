@@ -153,10 +153,15 @@ pub fn child(value: &api::ViewChild) -> Value {
             let (profile, pc) = prefix(&info.profile, 512);
             let (description, dc) = prefix(&info.description, 512);
             let model = info.model.as_deref().map(|model| prefix(model, 512));
+            let activity = info
+                .activity
+                .as_deref()
+                .map(|activity| prefix(activity, 512));
             json!({"handle":info.handle,"attempt":info.attempt,"status":info.status,
                 "completion_pending":info.completion_pending,"cut":info.cut,
                 "profile":profile,"description":description,"model":model.map(|m|m.0),
-                "background":info.background,"clipped":pc || dc || model.is_some_and(|m|m.1) || presentation["clipped"] == true,
+                "activity":activity.map(|a|a.0),"background":info.background,
+                "clipped":pc || dc || model.is_some_and(|m|m.1) || activity.is_some_and(|a|a.1) || presentation["clipped"] == true,
                 "presentation":presentation})
         }
         api::ViewChild::Oversized(header) => json!({

@@ -425,6 +425,11 @@ interface session-control {
         /// The parent has not yet received this attempt's terminal result.
         completion-pending: bool,
         presentation: subagent-run-presentation,
+        /// What the attempt is doing now, such as the running tool's title or
+        /// the end of its streamed text, or how it ended. Views publish a
+        /// change at once, except streamed text and tool progress, at most
+        /// once a second.
+        activity: option<string>,
         /// The child's saved journal: when read directly, its latest cut; in a
         /// view, the last cut published before this item, so a later
         /// checkpoint of this journal always extends it. Absent in a view when

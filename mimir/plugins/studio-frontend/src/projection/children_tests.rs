@@ -225,3 +225,21 @@ fn oversized_completion_batch_keeps_historical_inspector_targets() {
         assert_eq!(row["child"]["presentation"]["clipped"], false);
     }
 }
+
+#[test]
+fn child_items_carry_the_native_activity_line() {
+    let mut running = info(1);
+    assert_eq!(
+        child(&api::ViewChild::Child(running.clone()))["activity"],
+        Value::Null
+    );
+    running.activity = Some("Run tests".into());
+    assert_eq!(
+        child(&api::ViewChild::Child(running.clone()))["activity"],
+        "Run tests"
+    );
+    running.activity = Some("é".repeat(400));
+    let clipped = child(&api::ViewChild::Child(running));
+    assert_eq!(clipped["activity"].as_str().unwrap().len(), 512);
+    assert_eq!(clipped["clipped"], true);
+}

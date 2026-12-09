@@ -1517,6 +1517,7 @@ fn child_info(child: &ChildView) -> api::ChildInfo {
     api::ChildInfo {
         cut: None,
         presentation: subagent_to_wit(&snapshot.presentation()),
+        activity: (!snapshot.activity.is_empty()).then(|| snapshot.activity.clone()),
         handle: snapshot.id.clone(),
         attempt: snapshot.attempt,
         profile: snapshot.agent.clone(),
