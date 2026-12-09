@@ -136,6 +136,7 @@ async fn an_sdk_plugin_wraps_refuses_or_passes_parent_and_subagent_shell_launche
                 reasoning_level: None,
                 definition_timeout: std::num::NonZeroU64::new(60),
             },
+            attempt: std::sync::Arc::new(|| 1),
         })
         .expect("subagent should build");
     let from_child = shell(&child, "printf child").await;
