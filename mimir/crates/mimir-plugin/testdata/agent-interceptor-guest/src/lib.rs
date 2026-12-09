@@ -43,6 +43,15 @@ impl exports::mimir::plugin_core::lifecycle::Guest for AgentInterceptorGuest {
     )]
     async fn activate(_context: &runtime::CallContext) {
         use ai::{Placement::Normal, Point};
+        if runtime::configuration().contains("askBeforeWrites") {
+            agent_interception::register(
+                callback("ask-before-writes"),
+                Point::ToolPreExecution,
+                Normal,
+            )
+            .expect("approval fixture registration should succeed");
+            return;
+        }
         for (id, point) in [
             ("turn-input", Point::TurnInput),
             ("model-request", Point::ModelRequest),
@@ -129,7 +138,7 @@ impl exports::mimir::agent::tool_pre_execution_handler::Guest for AgentIntercept
         mut input: ai::ToolPreExecution,
     ) -> Result<ai::ToolPreExecutionOutcome, String> {
         match input.tool_name.as_str() {
-            "ask" => {
+            "ask" | "write_file" => {
                 input.context.push("guest-ask-context".into());
                 Ok(ai::ToolPreExecutionOutcome::Ask(
                     ai::ToolPreExecutionDecision {

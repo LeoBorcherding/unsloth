@@ -77,6 +77,9 @@ def main():
     parser.add_argument("--mimir", type=Path, required=True)
     parser.add_argument("--package", type=Path, required=True)
     parser.add_argument("--out", type=Path, required=True)
+    parser.add_argument("--interceptor-guest", type=Path,
+        default=Path(__file__).resolve().parents[3] / "target/wasm32-wasip2/guest/guest_agent_interceptor.wasm",
+        help="Interceptor guest from `cargo guests`; installed to ask before the child's write_file.")
     parser.add_argument("--component-cache", type=Path,
         help="Copy an existing behaviorless Wasmtime cache into the isolated sandbox; installation and all workload assertions still run.")
     args = parser.parse_args()
@@ -100,6 +103,11 @@ def main():
     (agent / "models.json").write_text(json.dumps({"providers": {"child-test": {
         "name": "Deterministic child fixture", "baseUrl": provider.url, "api": "openai-chat-completions", "auth": "none",
         "models": {"offline": {"name": "Offline", "limit": {"context": 128000}, "input": ["text"]}}}}}))
+    approvals = out / "approval-package"
+    approvals.mkdir()
+    shutil.copyfile(args.interceptor_guest, approvals / "plugin.wasm")
+    (approvals / "mimir-plugin.toml").write_text('manifest_version = 1\nid = "dev.mimir.ask-before-writes"\n'
+        'version = "1.0.0"\nartifact = "plugin.wasm"\nconfiguration = { askBeforeWrites = true }\n')
     (project / "oversized.txt").write_text("PUBLIC_TOOL_DETAIL\n" + ("x" * 100 + "\n") * 400)
 
     def launch(label):
@@ -115,11 +123,12 @@ def main():
             and (not terminal or f["event"]["child"]["status"] not in ["queued", "running"]))["event"]["child"]
 
     try:
-        installed = subprocess.run([str(binary), "plugin", "install", str(package)], env=env, cwd=home,
-            capture_output=True, text=True, timeout=180)
-        (out / "install.stdout.log").write_text(installed.stdout)
-        (out / "install.stderr.log").write_text(installed.stderr)
-        assert installed.returncode == 0, installed.stderr
+        for index, plugin in enumerate([package, approvals]):
+            installed = subprocess.run([str(binary), "plugin", "install", str(plugin)], env=env, cwd=home,
+                capture_output=True, text=True, timeout=180)
+            (out / f"install-{index}.stdout.log").write_text(installed.stdout)
+            (out / f"install-{index}.stderr.log").write_text(installed.stderr)
+            assert installed.returncode == 0, installed.stderr
         frontend = launch("owner")
         conversation = frontend.call("create", {"cwd": str(project)})["info"]["id"]
         opened = frontend.call("view", {"conversation_id": conversation})
@@ -152,7 +161,23 @@ def main():
             key = "child" if "<delegated_task>" in json.dumps(body["messages"]) else "root"
             assert key not in streams
             streams[key] = stream
-        tool(provider, streams["child"], "read-large", "read_file", {"paths": ["oversized.txt"]})
+        tool(provider, streams["child"], "ask-write", "write_file", {"path": "approval.txt", "content": "denied\n"})
+        asked = summary(lambda s: s["waiting"])
+        pending = asked["waiting"][0]["request_id"]
+        assert asked["waiting"] == [{"kind": "approval", "source": {"kind": "child", "handle": handle, "attempt": 1},
+            "request_id": pending}], asked
+        frontend.events = [f for f in frontend.events if f.get("subscription") != "summaries"]
+        frontend.event(lambda f: f.get("subscription") == opened["subscription"] and f["event"].get("type") == "state"
+            and [r["id"] for r in f["event"]["state"]["user_requests"]] == [pending])
+        frontend.call("answer", {"conversation_id": conversation, "subscription": opened["subscription"],
+            "user_request_id": pending, "answers": [{"question_id": "approve_tool_execution",
+            "selected_options": ["Deny"], "freeform_text": None}]})
+        summary(lambda s: s["waiting"] == [])
+        assert not (project / "approval.txt").exists()
+        report["summary_waiting_on_child"] = asked["waiting"]
+        report["checks"].append("a child's pending approval reaches the summary's waiting reasons with its child source, and leaves once answered")
+        _, child_stream = request(provider, child=True)
+        tool(provider, child_stream, "read-large", "read_file", {"paths": ["oversized.txt"]})
         _, child_stream = request(provider, child=True)
         retained = "FIRST_EXACT_OUTCOME\n" + "r" * 40000
         provider.complete(child_stream, retained)
