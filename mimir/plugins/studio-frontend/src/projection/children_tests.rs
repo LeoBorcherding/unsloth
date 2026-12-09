@@ -4,7 +4,7 @@ fn info(attempt: u32) -> api::ChildInfo {
     serde_json::from_value(json!({
         "handle":"agent-exact","attempt":attempt,"profile":"general","description":"Inspect parser",
         "model":"offline","status":"running","background":true,"spawned_by":"invocation",
-        "completion_pending":false,"can_modify_workspace":false,
+        "completion_pending":false,"can_modify_workspace":false,"ended_by":null,
         "cut":{"journal":{"child":"agent-exact"},"leaf":"child-leaf"},
         "presentation":{"attempt":attempt,"agent_id":"agent-exact","agent":"general","model":"offline",
             "description":"Inspect parser","status":"running","continued":attempt>1,"background":true,
@@ -13,13 +13,17 @@ fn info(attempt: u32) -> api::ChildInfo {
     })).unwrap()
 }
 fn child_live(attempt: u32, text: &str, position: u64) -> api::ViewEvent {
-    let mut event = tests::live(
+    child_observation(
+        attempt,
         observed::Event::TextDelta(observed::IndexedValue {
             index: 0,
             value: text.into(),
         }),
         position,
-    );
+    )
+}
+fn child_observation(attempt: u32, event: observed::Event, position: u64) -> api::ViewEvent {
+    let mut event = tests::live(event, position);
     if let api::ViewItem::Observation(value) = &mut event.item {
         value.child_attempt = Some(attempt);
         value.observation.source.agent_id = "agent-exact".into();
@@ -246,4 +250,76 @@ fn child_items_carry_the_native_activity_line() {
     let clipped = child(&api::ViewChild::Child(running));
     assert_eq!(clipped["activity"].as_str().unwrap().len(), 512);
     assert_eq!(clipped["clipped"], true);
+}
+
+#[test]
+fn a_child_item_says_who_or_what_ended_the_attempt() {
+    let mut projection = Projection::default();
+    let mut item = |status: &str, ended_by: Option<api::ChildEnd>| {
+        let mut info = info(1);
+        info.status = serde_json::from_value(json!(status)).unwrap();
+        info.ended_by = ended_by;
+        let event = projection
+            .event(&api::ViewEvent {
+                position: 1,
+                item: api::ViewItem::Child(api::ViewChild::Child(info)),
+            })
+            .unwrap();
+        event["child"].clone()
+    };
+    assert_eq!(item("running", None)["ended_by"], Value::Null);
+    assert_eq!(item("completed", None)["ended_by"], Value::Null);
+    assert_eq!(
+        item("stopped", Some(api::ChildEnd::User))["ended_by"],
+        json!({"kind":"user","message":null})
+    );
+    assert_eq!(
+        item("stopped", Some(api::ChildEnd::Parent))["ended_by"],
+        json!({"kind":"parent","message":null})
+    );
+    let failed = item(
+        "failed",
+        Some(api::ChildEnd::Failure("Provider returned 500".into())),
+    );
+    assert_eq!(
+        failed["ended_by"],
+        json!({"kind":"failure","message":"Provider returned 500"})
+    );
+    assert_eq!(failed["clipped"], false);
+    let long = item("failed", Some(api::ChildEnd::Failure("é".repeat(400))));
+    assert_eq!(
+        long["ended_by"]["message"].as_str().unwrap(),
+        "é".repeat(256)
+    );
+    assert_eq!(
+        long["clipped"], true,
+        "a clipped failure message is disclosed"
+    );
+}
+
+#[test]
+fn child_detail_reads_why_the_current_attempt_ended() {
+    let mut stopped = info(1);
+    stopped.status = presentation::SubagentRunStatus::Stopped;
+    stopped.ended_by = Some(api::ChildEnd::User);
+    assert_eq!(
+        child_detail(&[stopped], None, "agent-exact", 1)["child"]["ended_by"],
+        json!({"kind":"user","message":null})
+    );
+}
+
+#[test]
+fn only_the_root_run_error_leaves_the_fixed_notice() {
+    let mut projection = Projection::default();
+    let error = || {
+        observed::Event::RunError(observed::RunError {
+            message: "cancelled".into(),
+        })
+    };
+    let root = projection.event(&tests::live(error(), 1)).unwrap();
+    assert_eq!(
+        root["rows"][0]["text"],
+        "Mimir reported a runtime interruption. Awaiting terminal cleanup."
+    );
+    assert_eq!(projection.event(&child_observation(1, error(), 2)), None);
 }

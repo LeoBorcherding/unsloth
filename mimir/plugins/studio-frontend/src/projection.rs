@@ -178,12 +178,27 @@ pub fn child(value: &api::ViewChild) -> Value {
                 .activity
                 .as_deref()
                 .map(|activity| prefix(activity, 512));
+            let (ended_by, ec) = info.ended_by.as_ref().map_or((Value::Null, false), |end| {
+                let (kind, message) = match end {
+                    api::ChildEnd::User => ("user", None),
+                    api::ChildEnd::Parent => ("parent", None),
+                    api::ChildEnd::Conversation => ("conversation", None),
+                    api::ChildEnd::Goal => ("goal", None),
+                    api::ChildEnd::Failure(error) => ("failure", Some(prefix(error, 512))),
+                    api::ChildEnd::Deadline => ("deadline", None),
+                    api::ChildEnd::Restart => ("restart", None),
+                };
+                (
+                    json!({"kind":kind,"message":message.map(|m|m.0)}),
+                    message.is_some_and(|m| m.1),
+                )
+            });
             json!({"handle":info.handle,"attempt":info.attempt,"status":info.status,
                 "completion_pending":info.completion_pending,"cut":info.cut,
                 "profile":profile,"description":description,"model":model.map(|m|m.0),
                 "activity":activity.map(|a|a.0),"background":info.background,
-                "can_modify_workspace":info.can_modify_workspace,
-                "clipped":pc || dc || model.is_some_and(|m|m.1) || activity.is_some_and(|a|a.1) || presentation["clipped"] == true,
+                "can_modify_workspace":info.can_modify_workspace,"ended_by":ended_by,
+                "clipped":pc || dc || ec || model.is_some_and(|m|m.1) || activity.is_some_and(|a|a.1) || presentation["clipped"] == true,
                 "presentation":presentation})
         }
         api::ViewChild::Oversized(header) => json!({
@@ -478,7 +493,8 @@ impl Projection {
                 row["tool"]["row_group"] = json!(value.style.group.as_ref().map(|group|json!({"key":prefix(&group.key,128).0,"label":prefix(&group.label,256).0,"item":prefix(&group.item,256).0})));
                 vec![row.clone()]
             }
-            observed::Event::RunError(_) => vec![row(
+            // A child's item says who or what ended it in `ended_by`.
+            observed::Event::RunError(_) if identity.is_none() => vec![row(
                 &id,
                 "notice",
                 "Mimir reported a runtime interruption. Awaiting terminal cleanup.",

@@ -191,6 +191,7 @@ impl AssignmentLedger {
             changed_files: Vec::new(),
             usage: Usage::default(),
             error: None,
+            stop_requested_by: None,
         });
         self.worker_assignments
             .insert(worker.to_string(), assignment_id);

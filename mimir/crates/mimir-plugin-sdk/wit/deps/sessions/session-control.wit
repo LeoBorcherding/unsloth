@@ -405,6 +405,24 @@ interface session-control {
         completion: future<result<_, session-error>>,
     }
 
+    /// Why a child attempt ended without completing; its `status` says how.
+    variant child-end {
+        /// The person stopped this attempt (`stop-child` with source `user`).
+        user,
+        /// Its parent agent, or a plugin acting as the parent, stopped it.
+        parent,
+        /// The conversation stopped all of its work, as when its request is
+        /// cancelled or it closes.
+        conversation,
+        /// The goal it worked for was paused, blocked, completed or cleared.
+        goal,
+        /// It failed with this error.
+        failure(string),
+        /// Its execution window ran out.
+        deadline,
+        /// Mimir stopped while the attempt was active.
+        restart,
+    }
     /// A native delegated agent owned by this conversation. Children cannot
     /// ask the user questions or start children of their own; their tool
     /// approvals appear in `view-state.user-requests`.
@@ -426,6 +444,11 @@ interface session-control {
         /// files outside Plan mode. Absent when the host does not know, as for
         /// a child restored from an earlier process.
         can-modify-workspace: option<bool>,
+        /// Who or what ended this attempt when it did not complete. Absent
+        /// while it is queued or running, once it completed, and when the
+        /// host does not know, as for a stop saved before Mimir recorded who
+        /// asked for it.
+        ended-by: option<child-end>,
         presentation: subagent-run-presentation,
         /// What the attempt is doing now, such as the running tool's title or
         /// the end of its streamed text, or how it ended. Views publish a

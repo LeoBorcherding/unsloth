@@ -2551,6 +2551,7 @@ fn a_huge_restored_child_is_published_as_a_header() {
             snapshot: huge_child("agent-restored"),
             completion_pending: false,
             can_modify_workspace: None,
+            ended_by: None,
         },
         ChildCut::Saved(Some("child-leaf".into())),
     );

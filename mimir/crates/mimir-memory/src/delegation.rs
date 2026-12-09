@@ -390,7 +390,9 @@ fn should_compact(state: &JournalState) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use mimir_types::{DelegationAttemptRef, DelegationOperationKind, SubagentBrief, Usage};
+    use mimir_types::{
+        DelegationAttemptRef, DelegationOperationKind, SubagentBrief, SubagentStopSource, Usage,
+    };
 
     use super::*;
 
@@ -428,6 +430,7 @@ mod tests {
             changed_files: Vec::new(),
             usage: Usage::default(),
             error: None,
+            stop_requested_by: None,
         }
     }
 
@@ -475,6 +478,25 @@ mod tests {
             SubagentRunStatus::Interrupted
         );
         assert!(store.path.starts_with(temp.path()));
+    }
+
+    #[tokio::test]
+    async fn a_stopped_attempt_keeps_who_stopped_it_and_an_older_line_reads_unknown() {
+        let temp = tempfile::tempdir().unwrap();
+        let store = DelegationStore::new(temp.path(), "parent-a").unwrap();
+        let mut stopped = record(SubagentRunStatus::Stopped);
+        stopped.stop_requested_by = Some(SubagentStopSource::User);
+        store.append(&stopped).await.unwrap();
+        let restarted = DelegationStore::new(temp.path(), "parent-a").unwrap();
+        assert_eq!(
+            restarted.load().unwrap()[0].stop_requested_by,
+            Some(SubagentStopSource::User)
+        );
+
+        let mut older = serde_json::to_value(record(SubagentRunStatus::Stopped)).unwrap();
+        older.as_object_mut().unwrap().remove("stopRequestedBy");
+        let older = serde_json::from_value::<DelegationAttemptRecord>(older).unwrap();
+        assert_eq!(older.stop_requested_by, None);
     }
 
     #[tokio::test]

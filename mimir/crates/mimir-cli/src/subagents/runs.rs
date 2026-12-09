@@ -18,7 +18,7 @@ use mimir_agent::profiles::AgentMcpScope;
 pub(crate) use mimir_types::SubagentRunStatus;
 use mimir_types::{
     DelegationAttemptRecord, DelegationAttemptRef, SessionMode, StopReason,
-    SubagentRunPresentation, TaskIntent,
+    SubagentRunPresentation, SubagentStopSource, TaskIntent,
 };
 use tokio::{
     sync::{mpsc, oneshot, watch},
@@ -217,6 +217,42 @@ pub(crate) struct ChildView {
     /// Whether the current attempt's tools can change the workspace; unknown
     /// for a child restored without its launch.
     pub can_modify_workspace: Option<bool>,
+    pub ended_by: Option<ChildEnd>,
+}
+
+/// Who or what ended an attempt that did not complete.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum ChildEnd {
+    Stopped(SubagentStopSource),
+    Failed(String),
+    Deadline,
+    Restart,
+}
+
+impl ChildEnd {
+    /// `None` while the attempt runs, once it completed, and when who stopped
+    /// it was not saved.
+    fn of(attempt: &DelegationAttemptRecord) -> Option<Self> {
+        match attempt.status {
+            SubagentRunStatus::Queued
+            | SubagentRunStatus::Running
+            | SubagentRunStatus::Completed => None,
+            SubagentRunStatus::Stopped => attempt.stop_requested_by.map(Self::Stopped),
+            SubagentRunStatus::Failed => attempt.error.clone().map(Self::Failed),
+            SubagentRunStatus::Deadline => Some(Self::Deadline),
+            SubagentRunStatus::Interrupted => Some(Self::Restart),
+        }
+    }
+}
+
+/// Every cancellation of an attempt records who asked first.
+fn request_stop(
+    record: &RunRecord,
+    attempt: &mut DelegationAttemptRecord,
+    source: SubagentStopSource,
+) {
+    attempt.stop_requested_by.get_or_insert(source);
+    record.cancel.cancel();
 }
 
 type ChangeObserver = Arc<dyn Fn(&SubagentRuns, &str) + Send + Sync>;
@@ -1650,14 +1686,18 @@ impl SubagentRuns {
             .lock()
             .expect("subagent state lock poisoned");
         let (record, current) = state
-            .record(run_id)
+            .record_mut(run_id)
             .ok_or_else(|| format!("Unknown subagent '{run_id}'"))?;
         let refused = if current.attempt != attempt {
             Some(AttemptRefusal::AttemptChanged)
         } else if current.status.is_terminal() {
             Some(AttemptRefusal::Terminal)
         } else {
-            record.cancel.cancel();
+            let source = match source {
+                ControlSource::Parent => SubagentStopSource::Parent,
+                ControlSource::User => SubagentStopSource::User,
+            };
+            request_stop(record, current, source);
             None
         };
         let snapshot = record.snapshot.snapshot(current);
@@ -1702,6 +1742,7 @@ impl SubagentRuns {
                         snapshot: record.snapshot.snapshot(attempt),
                         completion_pending: state.pending_completions.contains(run_id),
                         can_modify_workspace: record.can_modify_workspace(),
+                        ended_by: ChildEnd::of(attempt),
                     },
                 ))
             })
@@ -1740,6 +1781,7 @@ impl SubagentRuns {
             snapshot: record.snapshot.snapshot(attempt),
             completion_pending: state.pending_completions.contains(run_id),
             can_modify_workspace: record.can_modify_workspace(),
+            ended_by: ChildEnd::of(attempt),
         })
     }
 
@@ -1769,19 +1811,22 @@ impl SubagentRuns {
 
     /// Stops every queued or running child while retaining its lifecycle record.
     pub(crate) fn stop_all(&self) -> usize {
-        let state = self
+        let mut state = self
             .inner
             .state
             .lock()
             .expect("subagent state lock poisoned");
+        let RunsState {
+            records,
+            assignments,
+            ..
+        } = &mut *state;
         let mut stopped = 0;
-        for (run_id, record) in &state.records {
-            if state
-                .assignments
-                .current_attempt(run_id)
-                .is_some_and(|attempt| !attempt.status.is_terminal())
+        for (run_id, record) in records.iter() {
+            if let Some(attempt) = assignments.current_attempt_mut(run_id)
+                && !attempt.status.is_terminal()
             {
-                record.cancel.cancel();
+                request_stop(record, attempt, SubagentStopSource::Conversation);
                 stopped += 1;
             }
         }
@@ -1825,17 +1870,15 @@ impl SubagentRuns {
                 .collect::<Vec<_>>();
             let mut stopped = 0;
             for run_id in &owned {
-                let is_terminal = state
-                    .assignments
-                    .current_attempt(run_id)
-                    .is_none_or(|attempt| attempt.status.is_terminal());
-                let record = state
+                state
                     .records
                     .get_mut(run_id)
-                    .expect("goal-owned subagent remains present while locked");
-                record.completion_suppressed = true;
-                if !is_terminal {
-                    record.cancel.cancel();
+                    .expect("goal-owned subagent remains present while locked")
+                    .completion_suppressed = true;
+                if let Some((record, attempt)) = state.record_mut(run_id)
+                    && !attempt.status.is_terminal()
+                {
+                    request_stop(record, attempt, SubagentStopSource::Goal);
                     stopped += 1;
                 }
             }
@@ -2235,6 +2278,7 @@ impl SubagentRuns {
                     ..mimir_types::Usage::default()
                 },
                 error: None,
+                stop_requested_by: None,
             });
         state.records.insert(
             run_id.clone(),

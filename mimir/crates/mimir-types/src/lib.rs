@@ -42,6 +42,7 @@ pub use compaction::ContextTokenBreakdown;
 #[doc(inline)]
 pub use delegation::{
     DelegationAttemptRecord, DelegationAttemptRef, DelegationOperationKind, DelegationStep,
+    SubagentStopSource,
 };
 #[doc(inline)]
 pub use error::{

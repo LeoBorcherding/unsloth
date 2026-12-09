@@ -161,6 +161,7 @@ def main():
         provider.complete(child_stream, retained)
         first = child_event(frontend, handle, terminal=True)
         assert first["status"] == "completed", first
+        assert first["ended_by"] is None, first
         assert summary(lambda s: s["children"] == [])["running"] is True, "finished children leave the summary"
         report["checks"].append("summaries follow the running conversation and list only working children")
         assert first["completion_pending"] is True
@@ -256,13 +257,14 @@ def main():
         assert stopped["control"] == "accepted", stopped
         third = child_event(frontend, handle, attempt=3, terminal=True)
         assert third["status"] == "stopped", third
+        assert third["ended_by"] == {"kind": "user", "message": None}, third
         tool(provider, streams["root"], "parent-third-boundary", "wait_for_updates", {"timeout_seconds": 1})
         body, stream = request(provider)
         stop_note = "<attempt>3</attempt>\n<stopped/>"
         assert stop_note in text(body), text(body)
         assert text(body).count(note) == 1, "each user action reaches the parent once; history keeps the first note"
         report["parent_notes"] = [note, stop_note]
-        report["checks"].append("the parent is told once that the user messaged attempt 2 and stopped attempt 3")
+        report["checks"].append("the parent is told once that the user messaged attempt 2 and stopped attempt 3, and attempt 3 reads ended by the user")
         provider.complete(stream, "Parent completed after inspecting the attempts.")
         frontend.completed(admitted["request_id"])
         final = frontend.call("view", {"conversation_id": conversation})
@@ -278,9 +280,11 @@ def main():
         fresh.call("open", {"conversation_id": conversation})
         assert fresh.call("child_detail", params)["outcome"] == detail["outcome"]
         assert fresh.call("child_detail", {**params, "attempt": 2})["outcome"]["result"] == "SECOND_EXACT_OUTCOME"
+        reopened_third = fresh.call("child_detail", {**params, "attempt": 3})["child"]
+        assert reopened_third["ended_by"] == {"kind": "user", "message": None}, reopened_third
         fresh.call("close", {"conversation_id": conversation})
         fresh.finish()
-        report["checks"].append("compact historical root completion identities and exact outcomes survive actual native process reopen")
+        report["checks"].append("compact historical root completion identities, exact outcomes and who stopped the current attempt survive actual native process reopen")
         report["status"] = "passed"
     except BaseException as exc:
         report["status"] = "failed"

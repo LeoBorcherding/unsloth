@@ -6,8 +6,8 @@ use async_trait::async_trait;
 use mimir_runtime::ServiceKey;
 
 pub use crate::carrier::bindings::mimir::sessions::session_control::{
-    AcceptedAnswer, Answer, ApprovalDetails, ChildAttemptRef, ChildControl, ChildHeader, ChildInfo,
-    ChildOutcome, CommandResult, Compaction, CompactionBasis, CompactionMeasurement,
+    AcceptedAnswer, Answer, ApprovalDetails, ChildAttemptRef, ChildControl, ChildEnd, ChildHeader,
+    ChildInfo, ChildOutcome, CommandResult, Compaction, CompactionBasis, CompactionMeasurement,
     CompactionTrigger, Completion, Configuration, ConfigurationChange, ContextRevision,
     ContextSelection, ContextSnapshot, ControlSource, Delivery, DisplayEntry, DisplayItem,
     EntryAnchor, EntryHeader, EntryPage, EntrySelection, ExecutionPreparation,
