@@ -614,79 +614,6 @@ interface session-control {
     }
 
 
-    /// Sanitized native configuration errors. Text never includes raw definitions.
-    variant mcp-error { closed, not-found(string), conflict(string), invalid(string), denied(string), busy(string), failed(string) }
-    enum mcp-scope { global, workspace }
-    enum mcp-config-state { enabled, disabled, tombstoned, invalid, trust-blocked, limit-exceeded }
-    enum mcp-ownership { configured, session, attachment }
-    record mcp-document {
-        source: string, scope: mcp-scope, label: string, trusted: bool,
-        writable: bool, exists: bool, diagnostics: list<string>,
-    }
-    record mcp-config-entry {
-        source: string, name: string, state: mcp-config-state, contributes: bool,
-        /// Redacted metadata encoded as JSON; never raw transport values.
-        definition-json: string, diagnostics: list<string>,
-    }
-    record mcp-field-origin { field: string, source: string }
-    record mcp-effective {
-        name: string, source: string, state: mcp-config-state,
-        transport: option<string>, field-origins: list<mcp-field-origin>,
-    }
-    record mcp-live-status { connected: bool, tools: option<u32>, error: option<string> }
-    record mcp-live {
-        name: string, ownership: mcp-ownership, status: option<mcp-live-status>,
-        pending-apply: bool, diagnostics: list<string>,
-    }
-    enum mcp-operation-kind { apply, reconnect }
-    enum mcp-operation-status { running, completed, failed }
-    /// Last 16 admitted operations in this live incarnation. Refusals are not retained.
-    record mcp-operation {
-        operation-id: string, session-id: string, kind: mcp-operation-kind,
-        name: option<string>, status: mcp-operation-status, error: option<string>,
-        saved-revision: string, applied-revision: option<string>,
-        live-available: bool, configured-tools: u32,
-    }
-    record mcp-operation-inspection {
-        /// None means unknown, never proof of non-admission or permission to replay.
-        operation: option<mcp-operation>, inventory: mcp-inventory,
-    }
-    record mcp-inventory {
-        /// Opaque native layered saved/desired snapshot token, including exact
-        /// source documents and resolved/expanded configuration inputs. Whitespace,
-        /// disabled or shadowed document changes can change it without changing live connections.
-        saved-revision: string,
-        /// Actual installed configuration revision, not proof of successful connection.
-        /// Absent if no complete valid configured state has been observed.
-        applied-revision: option<string>,
-        configured-tools: u32,
-        documents: list<mcp-document>, entries: list<mcp-config-entry>,
-        effective: list<mcp-effective>, live: list<mcp-live>,
-        /// False means the native live owner could not be observed; an empty list
-        /// is then unknown, not proof of no applied servers.
-        live-available: bool, diagnostics: list<string>,
-    }
-    /// Metadata only: raw JSON is returned separately for an explicit editor.
-    record mcp-draft {
-        source: string, name: string, revision: string,
-        /// Cumulative configured state at this source from the retained snapshot,
-        /// not later inventory/higher overrides/live apply; none for an absent entry.
-        configured-state: option<mcp-config-state>,
-    }
-    /// Activation-owned, non-owning session access; dropping never applies changes.
-    /// Exact native target/inherited persistence snapshots are retained by the host.
-    resource mcp-edit {
-        read: func() -> result<tuple<mcp-draft, string>, mcp-error>;
-        /// Compare opaque revision and exact native persistence snapshot. Success
-        /// replaces this edit's snapshot with the actual committed revision; failure
-        /// retains it. Submitted/normalized/JSON-string-encoded JSON must each fit
-        /// 512 KiB before commit. Inherited validation inputs and target are locked
-        /// together. No runtime apply, prompt cancellation, or session recreation.
-        /// Returns only the committed draft. Read optional inventory separately;
-        /// an unavailable inventory must not obscure a successful save.
-        save: func(context: borrow<call-context>, revision: string, json: string) -> result<tuple<mcp-draft, string>, mcp-error>;
-    }
-
     /// Authoritative native eligibility, not transcript or inference silence.
     /// The incarnation-local monotonic epoch advances on every native admission,
     /// including work that starts and finishes entirely between reads. A changed
@@ -711,18 +638,6 @@ interface session-control {
         /// operation retries that retirement, never cancels newly admitted work.
         /// Non-owning current handles cannot conditionally retire a session.
         close-if-quiescent: async func(context: borrow<call-context>, epoch: u64) -> result<retirement, session-error>;
-        /// Read-only native scoped configuration and configured/applied distinction.
-        mcp-inventory: func() -> result<mcp-inventory, mcp-error>;
-        /// Native safe-idle admission; never cancel work to apply. Losing the reply
-        /// does not cancel an admitted operation. Canonical UUIDs deduplicate while retained.
-        mcp-apply: async func(context: borrow<call-context>, operation-id: string) -> result<mcp-operation, mcp-error>;
-        /// Reconnect installed configured servers only; never reload files or transient grants.
-        mcp-reconnect: async func(context: borrow<call-context>, operation-id: string, name: option<string>) -> result<mcp-operation, mcp-error>;
-        /// Exact read-only lookup; unknown IDs are not replayed or admitted.
-        mcp-inspect-operation: func(operation-id: string) -> result<mcp-operation-inspection, mcp-error>;
-        /// The opaque source must come from this session's native inventory.
-        /// Missing names create drafts in that document; paths are never accepted.
-        mcp-edit: func(source: string, name: string) -> result<mcp-edit, mcp-error>;
         /// Effective session registry, including resolved names and availability.
         /// Commands that need the native terminal UI are omitted.
         commands: func() -> result<list<descriptor>, session-error>;

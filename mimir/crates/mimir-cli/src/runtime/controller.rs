@@ -7,7 +7,6 @@ pub(crate) use commands::{
 mod extension_inspection;
 mod extensions;
 mod goals;
-mod mcp_operations;
 pub(crate) use goals::UserCancellationFailure;
 mod execution;
 mod models;
@@ -261,7 +260,6 @@ pub(crate) struct SessionController {
     lease: StdMutex<Option<mimir_memory::SessionLease>>,
     /// Native operation evidence, including the existing deferred idle retry.
     plugin_reloads: StdMutex<plugin_watch::PluginReloads>,
-    mcp_operations: StdMutex<mcp_operations::McpOperations>,
 }
 
 fn reload_message(outcome: &super::host::ReconcileOutcome) -> String {
@@ -416,7 +414,6 @@ impl SessionController {
             plugin_watch: StdMutex::new(None),
             lease: StdMutex::new(None),
             plugin_reloads: StdMutex::new(plugin_watch::PluginReloads::default()),
-            mcp_operations: StdMutex::new(mcp_operations::McpOperations::default()),
         }
     }
 

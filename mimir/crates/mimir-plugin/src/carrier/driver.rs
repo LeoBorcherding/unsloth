@@ -130,7 +130,6 @@ impl Driver {
         let runs = store.take_agent_runs();
         let processes = store.take_processes();
         // Activation recovery awaits these with the guest's other retirements.
-        store.mcp_edits.clear();
         for (_, attachment) in store.mcp_attachments.drain() {
             store
                 .retirements

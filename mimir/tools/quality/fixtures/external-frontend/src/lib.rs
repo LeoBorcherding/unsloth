@@ -66,10 +66,6 @@ enum Action {
         handle: String,
         operation_id: String,
     },
-    McpInventory { handle: String },
-    McpApply { handle: String, operation_id: String },
-    McpReconnect { handle: String, operation_id: String, name: Option<String> },
-    McpInspectOperation { handle: String, operation_id: String },
     Children {
         handle: String,
     },
@@ -247,10 +243,6 @@ impl Fixture {
                 Action::State { handle } => json!(self.session(&handle)?.state(context).await?),
                 Action::InspectExtensions { handle, operation_id } => json!(self.session(&handle)?.inspect_extensions(context, operation_id).await?),
                 Action::ReloadPlugins { handle, operation_id } => json!(self.session(&handle)?.reload_plugins(context, operation_id).await?),
-                Action::McpInventory { handle } => json!(self.session(&handle)?.mcp_inventory().map_err(|e| format!("{e:?}"))?),
-                Action::McpApply { handle, operation_id } => json!(self.session(&handle)?.mcp_apply(context, operation_id).await.map_err(|e| format!("{e:?}"))?),
-                Action::McpReconnect { handle, operation_id, name } => json!(self.session(&handle)?.mcp_reconnect(context, operation_id, name).await.map_err(|e| format!("{e:?}"))?),
-                Action::McpInspectOperation { handle, operation_id } => json!(self.session(&handle)?.mcp_inspect_operation(&operation_id).map_err(|e| format!("{e:?}"))?),
                 Action::Children { handle } => {
                     json!(self.session(&handle)?.children(context).await?)
                 }
