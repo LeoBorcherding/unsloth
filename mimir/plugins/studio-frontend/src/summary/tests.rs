@@ -97,10 +97,13 @@ fn waiting_names_each_reason_the_person_must_act_on() {
         "stages":[],"action_disabled_reason":null}))
         .unwrap(),
     );
-    idle.goal = Some(serde_json::from_value(json!({"id":"goal","revision":3,"objective":"Ship",
+    idle.goal = Some(
+        serde_json::from_value(json!({"id":"goal","revision":3,"objective":"Ship",
         "done_when":[],"phase":"blocked","cause":"blocked","reason":"Needs a token",
         "review_gap":null,"rounds":2,"max_rounds":null,"started_at":"2026-12-09T09:00:00+00:00",
-        "completion":null,"alternative":null,"accepted_alternatives":[]})).unwrap());
+        "completion":null,"alternative":null,"accepted_alternatives":[]}))
+        .unwrap(),
+    );
     let mut watched = Watched::default();
     watched.apply(&api::ViewItem::State(idle.clone()));
     let summary = watched
@@ -138,4 +141,25 @@ fn queued_work_counts_as_running() {
     let mut watched = Watched::default();
     watched.apply(&start(queued, vec![]));
     assert_eq!(watched.summary(no_approvals).unwrap()["running"], true);
+}
+
+#[test]
+fn a_goal_paused_for_the_person_waits_but_their_own_pause_does_not() {
+    let mut paused = state();
+    paused.goal = Some(
+        serde_json::from_value(json!({"id":"goal","revision":5,"objective":"Ship",
+        "done_when":[],"phase":"paused","cause":"round_limit","reason":null,
+        "review_gap":null,"rounds":30,"max_rounds":30,"started_at":"2026-12-09T09:00:00+00:00",
+        "completion":null,"alternative":null,"accepted_alternatives":[]}))
+        .unwrap(),
+    );
+    let mut watched = Watched::default();
+    watched.apply(&api::ViewItem::State(paused.clone()));
+    assert_eq!(
+        watched.summary(no_approvals).unwrap()["waiting"],
+        json!([{"kind":"goal_paused","source":{"kind":"main"},"cause":"round_limit","reason":null}])
+    );
+    paused.goal.as_mut().unwrap().cause = api::GoalCause::UserPaused;
+    watched.apply(&api::ViewItem::State(paused));
+    assert_eq!(watched.summary(no_approvals).unwrap()["waiting"], json!([]));
 }
