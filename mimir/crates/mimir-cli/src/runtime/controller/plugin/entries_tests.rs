@@ -148,6 +148,8 @@ fn wit_size(message: &Message) -> u32 {
     let entry = api::DisplayEntry {
         answer: None,
         id: "x".repeat(36),
+        // A saved entry's time has this fixed width.
+        at: "2026-12-09T13:52:03.681Z".into(),
         item: api::DisplayItem::Message(
             crate::agent::guest_interception_codec::message_to_wit(message).unwrap(),
         ),
@@ -749,8 +751,12 @@ async fn goal_changes_page_as_goal_events_with_their_save_time() {
             if event.kind == api::GoalEventKind::CriteriaMet
                 && event.newly_met == [0]
                 && event.goal.revision == 3
-                && !event.at.is_empty()
     ));
+    assert!(
+        chrono::DateTime::parse_from_rfc3339(&entry.at).is_ok(),
+        "the goal row carries the time it was saved: {}",
+        entry.at
+    );
     fixture.close().await;
 }
 

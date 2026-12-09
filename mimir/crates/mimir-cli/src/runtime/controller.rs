@@ -318,7 +318,7 @@ impl SessionController {
         host.session.attach_agent(agent);
         if let Some(agent) = host.session.agent() {
             *self.user_requests.lock().unwrap() =
-                agent.user_request_state().user_requests().clone();
+                agent.tool_runtime_state().user_requests().clone();
         }
         self.publish_presentation(&host);
     }
@@ -877,7 +877,7 @@ impl SessionController {
             .agent()
             .map_or_else(
                 || host.tool_runtime.state(),
-                |agent| agent.user_request_state(),
+                |agent| agent.tool_runtime_state(),
             )
             .user_requests()
             .clone();

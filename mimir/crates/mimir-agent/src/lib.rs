@@ -730,9 +730,10 @@ impl Agent {
         }
     }
 
-    /// Returns shared question state for input adapters without borrowing an active run.
+    /// Returns the agent's shared tool runtime state (its questions, approvals and
+    /// background terminals) without borrowing an active run.
     #[must_use]
-    pub fn user_request_state(&self) -> mimir_tools::ToolRuntimeState {
+    pub fn tool_runtime_state(&self) -> mimir_tools::ToolRuntimeState {
         self.runtime.tools.tool_runtime.clone()
     }
 

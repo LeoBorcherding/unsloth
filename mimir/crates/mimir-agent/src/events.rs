@@ -135,6 +135,9 @@ pub enum ToolEvent {
         id: String,
         input: serde_json::Value,
         presentation: ToolPresentation,
+        /// The one workspace file this call writes, relative to the working
+        /// directory; `None` for a tool without a single target.
+        target_path: Option<String>,
     },
     Finished(FinishedTool),
 

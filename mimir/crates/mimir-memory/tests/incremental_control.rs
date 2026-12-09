@@ -71,3 +71,45 @@ async fn repeated_control_reads_and_linear_appends_do_not_rescan_history() {
         0
     );
 }
+
+#[tokio::test]
+async fn the_latest_plan_counts_each_document_proposed_for_it() {
+    use mimir_memory::{PlanLifecycleStatus as Status, SessionPlanLifecycle};
+    let temp = tempfile::tempdir().unwrap();
+    let store = JsonlSessionStore::with_cwd(temp.path(), "/workspace/app");
+    let lifecycle = |plan: &str, status, fingerprint: char| {
+        SessionAppendItem::PlanLifecycle(SessionPlanLifecycle {
+            artifact: mimir_types::PlanArtifactIdentity::new(plan, plan, plan),
+            status,
+            fingerprint: fingerprint.to_string().repeat(64),
+            markdown: Some(format!("# {plan}")),
+        })
+    };
+    let version = async |store: &JsonlSessionStore| {
+        store
+            .control_state("plans")
+            .await
+            .unwrap()
+            .latest_plan_version
+    };
+    assert_eq!(version(&store).await, 0, "no plan yet");
+    for (item, expected) in [
+        (lifecycle("first", Status::ReviewPending, 'a'), 1),
+        (lifecycle("first", Status::ReviewPending, 'b'), 2),
+        (lifecycle("first", Status::ReviewPending, 'b'), 2),
+        (lifecycle("first", Status::Accepted, 'b'), 2),
+        (lifecycle("second", Status::ReviewPending, 'c'), 1),
+        (lifecycle("second", Status::ReviewPending, 'd'), 2),
+    ] {
+        store
+            .append_entries("plans", SessionAppendParent::Active, &[item])
+            .await
+            .unwrap();
+        assert_eq!(version(&store).await, expected, "after each append");
+    }
+    let reopened = JsonlSessionStore::with_cwd(temp.path(), "/workspace/app");
+    assert_eq!(version(&reopened).await, 2, "a cold read agrees");
+    let target = reopened.active_leaf_target("plans").await.unwrap();
+    let projection = reopened.project_session("plans", target).await.unwrap();
+    assert_eq!(projection.control_state().latest_plan_version, 2);
+}

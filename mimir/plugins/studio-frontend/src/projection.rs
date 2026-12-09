@@ -26,6 +26,7 @@ fn plan(value: &api::PlanArtifact) -> Value {
     let (markdown, clipped) = prefix(&value.markdown, MAX_PLAN_TEXT);
     json!({"id":value.id,"name":value.name,"path":value.path,"markdown":markdown,
         "status":value.status,"revision":revision(value.status,&value.fingerprint),
+        "version":value.version,
         "sections":if clipped {Vec::new()} else {value.sections.clone()},
         "stages":if clipped {Vec::new()} else {value.stages.clone()}, "clipped":clipped,
         "action_disabled_reason":if clipped {Some("plan_content_clipped")} else {value.action_disabled_reason.as_deref()}})
@@ -147,15 +148,23 @@ pub fn user_requests(state: &api::ViewState) -> Vec<Value> {
     state
         .user_requests
         .iter()
-        .map(|pending| json!({
-            "id": pending.request.id,
-            "questions": pending.request.questions,
-            "source": match &pending.source {
-                api::UserRequestSource::Main => json!({"kind":"main"}),
-                api::UserRequestSource::Child(child) => json!({"kind":"child","handle":child.handle,"attempt":child.attempt}),
-            },
-        }))
+        .map(|pending| {
+            json!({
+                "id": pending.request.id,
+                "questions": pending.request.questions,
+                "source": agent(&pending.source),
+            })
+        })
         .collect()
+}
+
+fn agent(agent: &api::SessionAgent) -> Value {
+    match agent {
+        api::SessionAgent::Main => json!({"kind":"main"}),
+        api::SessionAgent::Child(child) => {
+            json!({"kind":"child","handle":child.handle,"attempt":child.attempt})
+        }
+    }
 }
 
 pub fn child(value: &api::ViewChild) -> Value {
@@ -173,6 +182,7 @@ pub fn child(value: &api::ViewChild) -> Value {
                 "completion_pending":info.completion_pending,"cut":info.cut,
                 "profile":profile,"description":description,"model":model.map(|m|m.0),
                 "activity":activity.map(|a|a.0),"background":info.background,
+                "can_modify_workspace":info.can_modify_workspace,
                 "clipped":pc || dc || model.is_some_and(|m|m.1) || activity.is_some_and(|a|a.1) || presentation["clipped"] == true,
                 "presentation":presentation})
         }
@@ -185,7 +195,7 @@ pub fn child(value: &api::ViewChild) -> Value {
 
 pub fn terminal(terminal: &api::TerminalInfo) -> Value {
     let (command, clipped) = prefix(&terminal.command, 4096);
-    json!({"launch_id":terminal.launch_id,"session_id":terminal.session_id,
+    json!({"launch_id":terminal.launch_id,"agent":agent(&terminal.agent),"session_id":terminal.session_id,
         "command":command,"cwd":terminal.cwd,"status":terminal.status,
         "exit_code":terminal.exit_code,"duration_ms":terminal.duration_ms,
         "termination_reason":terminal.termination_reason,
@@ -404,7 +414,7 @@ impl Projection {
                 return Some(event);
             }
             observed::Event::ToolStarted(value) => {
-                let public = tool_row(
+                let mut public = tool_row(
                     &format!("tool:{}", value.invocation_id),
                     None,
                     request,
@@ -417,6 +427,13 @@ impl Projection {
                     "running",
                     "",
                     live_argument(&value.input_json),
+                );
+                // Bounded like other text, but never cut: a cut path names another file.
+                public["tool"]["target_path"] = json!(
+                    value
+                        .target_path
+                        .as_deref()
+                        .filter(|path| path.len() <= 4096)
                 );
                 self.tools.insert(
                     tool_key(source, &value.id),

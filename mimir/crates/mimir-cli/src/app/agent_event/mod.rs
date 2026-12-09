@@ -892,6 +892,7 @@ mod tests {
         });
 
         app.handle_agent_event(Some(SessionEvent::Tool(ToolEvent::Started {
+            target_path: None,
             invocation_id: "invocation-1".into(),
             id: "tool-1".to_string(),
             name: "read_file".to_string(),
@@ -980,6 +981,7 @@ mod tests {
             ("blocked", "search_contents_by_grep"),
         ] {
             app.handle_agent_event(Some(SessionEvent::Tool(ToolEvent::Started {
+                target_path: None,
                 invocation_id: "invocation-2".into(),
                 id: id.to_string(),
                 name: name.to_string(),
@@ -1023,6 +1025,7 @@ mod tests {
         let mut app = app();
 
         app.handle_agent_event(Some(SessionEvent::Tool(ToolEvent::Started {
+            target_path: None,
             invocation_id: "invocation-3".into(),
             id: "tool-1".to_string(),
             name: "Read".to_string(),
@@ -1030,6 +1033,7 @@ mod tests {
             presentation: ToolPresentation::new(mimir_types::ToolDisplayKind::Generic, "Test tool"),
         })));
         app.handle_agent_event(Some(SessionEvent::Tool(ToolEvent::Started {
+            target_path: None,
             invocation_id: "invocation-4".into(),
             id: "tool-1".to_string(),
             name: "Read".to_string(),

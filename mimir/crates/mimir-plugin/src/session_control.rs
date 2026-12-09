@@ -17,11 +17,12 @@ pub use crate::carrier::bindings::mimir::sessions::session_control::{
     McpTransport, Mode, ModelChoice, Notice, PageEntry, PendingFollowUp, PendingUserRequest,
     PlanArtifact, PlanDecision, PlanLifecycle, PlanStatus, PluginSnapshot, ProjectFile,
     ProviderChoice, Question, QuestionOption, Quiescence, ReasoningControl, RequestInfo,
-    RequestStatus, Retirement, SessionError, SessionInfo, SessionPage, SkillDescription,
-    SnapshotEmphasis, SnapshotSpan, SnapshotTone, SubagentCompletion, SubagentDescription,
-    SummaryDefault, SummaryTarget, TerminalInfo, TerminalStatus, TodoItem, TodoList, TodoStatus,
-    UserRequest, UserRequestSource, ViewActivity, ViewActivityItem, ViewCheckpoint, ViewChild,
-    ViewDetail, ViewEvent, ViewItem, ViewObservation, ViewStart, ViewState,
+    RequestStatus, Retirement, SessionAgent, SessionError, SessionInfo, SessionPage,
+    SkillDescription, SnapshotEmphasis, SnapshotSpan, SnapshotTone, SubagentCompletion,
+    SubagentDescription, SummaryDefault, SummaryTarget, TerminalInfo, TerminalStatus,
+    TerminationReason, TodoItem, TodoList, TodoStatus, UserRequest, ViewActivity, ViewActivityItem,
+    ViewCheckpoint, ViewChild, ViewDetail, ViewEvent, ViewItem, ViewObservation, ViewStart,
+    ViewState,
 };
 pub use crate::input_types::{
     FileSelection, Image, ReferenceKind, SkillSelection, SubagentSelection, TextRange,

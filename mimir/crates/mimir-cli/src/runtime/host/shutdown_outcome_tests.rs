@@ -1719,6 +1719,7 @@ async fn real_guest_tool_is_model_invoked_by_parent_and_subagent() {
                 plan_eligible: false,
                 connection: connection.clone(),
                 effective_tools: vec!["GuestEcho".to_string()],
+                can_modify_workspace: true,
                 mcp_servers: mimir_agent::profiles::AgentMcpScope::None,
                 preloaded_skills: Vec::new(),
                 reasoning_level: None,

@@ -1929,7 +1929,7 @@ mod tests {
         );
         assert!(matches!(
             results[0].result.retry_policy,
-            ToolRetryPolicy::PolicyDenied
+            ToolRetryPolicy::Refused
         ));
     }
 
@@ -2486,10 +2486,7 @@ mod tests {
         assert_eq!(executions, 1);
         assert!(!results[0].result.is_error, "{}", results[0].result.content);
         assert!(results[1].result.is_error);
-        assert_eq!(
-            results[1].result.content,
-            "Tool execution was not approved: One call only"
-        );
+        assert_eq!(results[1].result.content, "The user denied this tool call.");
     }
 
     #[tokio::test]
@@ -2507,7 +2504,7 @@ mod tests {
                 result.content,
                 "The user denied this tool call and said: Use the staging database instead."
             );
-            assert_eq!(result.retry_policy, ToolRetryPolicy::PolicyDenied);
+            assert_eq!(result.retry_policy, ToolRetryPolicy::Refused);
         }
     }
 

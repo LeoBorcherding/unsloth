@@ -134,6 +134,7 @@ mod tests {
             snapshots: vec![RetainedTerminalSnapshot {
                 session_id: 1234,
                 launch_id: uuid::Uuid::new_v4(),
+                started_at_ms: 0,
                 cwd: "/repo".into(),
                 command: "sleep 20".into(),
                 status: RetainedTerminalStatus::Running,

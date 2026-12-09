@@ -1179,6 +1179,7 @@ pub(super) fn launch(description: &str, background: bool, timeout_seconds: u32) 
         plan_eligible: false,
         connection: test_connection(),
         effective_tools: Vec::new(),
+        can_modify_workspace: false,
         mcp_servers: mimir_agent::profiles::AgentMcpScope::None,
         preloaded_skills: Vec::new(),
         reasoning_level: None,
@@ -3464,6 +3465,7 @@ fn file_change_events_become_typed_completion_facts() {
     runs.observe_event(
         "agent-change",
         &SessionEvent::Tool(mimir_agent::ToolEvent::Started {
+            target_path: None,
             name: "edit_file".to_string(),
             id: "edit-1".to_string(),
             invocation_id: "invocation-edit-1".to_string(),

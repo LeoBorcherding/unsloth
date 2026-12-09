@@ -60,6 +60,12 @@ pub(super) fn annotate_tool_error_counts(
                 "Tool '{tool_name}' cannot run while its provider is down. Continue other work; do not call it again until it is back."
             )
         }
+        // The result already says which call was refused and why; the tool
+        // stays available, so no tool-level guidance applies.
+        ToolRetryPolicy::Refused => {
+            state.tool_error_counts.remove(&key);
+            return;
+        }
     };
     result.model_guidance.get_or_insert(guidance);
 }

@@ -239,6 +239,7 @@ async fn plan_proposal_thin_app_flow_persists_and_opens_review() {
         text: "draft text that stays transcript text".to_string(),
     })));
     app.handle_agent_event(Some(SessionEvent::Tool(ToolEvent::Started {
+        target_path: None,
         invocation_id: "read-invocation-1".into(),
         name: "read_file".to_string(),
         id: "tool-1".to_string(),

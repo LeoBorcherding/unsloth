@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """The person lists, tails and stops the conversation's background terminals.
 
-A gated loopback provider has the model start a real background shell. The
-person reads it through the plugin, stops it, and the model's next request
-reports it terminated. No live provider credentials or GPU are used.
+A gated loopback provider has the model, then a subagent, start a real
+background shell. The person reads each through the plugin, stops it, and the
+owning agent's next request reports it terminated by the user. No live provider
+credentials or GPU are used.
 """
 from __future__ import annotations
 
@@ -14,7 +15,7 @@ from pathlib import Path
 import subprocess
 import uuid
 
-from children import text, tool
+from children import request, text, tool
 from reconnect import Consumer, Provider, digest
 
 
@@ -61,6 +62,7 @@ def main():
         terminal = listed[0]
         assert terminal["status"] == "running" and terminal["command"] == command, terminal
         assert terminal["cwd"] == str(project) and terminal["termination_reason"] is None, terminal
+        assert terminal["agent"] == {"kind": "main"}, terminal
         launch = {"conversation_id": conversation, "launch_id": terminal["launch_id"]}
         tail = frontend.call("terminal_tail", {**launch, "max_bytes": 64})
         assert tail == {**launch, "output": "listening on 5173\n"}, tail
@@ -81,11 +83,48 @@ def main():
         body, stream = provider.pending.get(timeout=60)
         execution = [line for line in text(body).splitlines()
             if line.startswith("- session ") and command.splitlines()[0][:20] in line]
-        assert execution and "terminated" in execution[-1], execution
+        assert execution and "terminated by the user" in execution[-1], execution
         report["model_sees"] = execution[-1]
-        report["checks"].append("the model's next request reports the terminal terminated")
+        report["checks"].append("the model's next request reports the terminal terminated by the user")
         provider.complete(stream, "Stopped.")
         frontend.completed(admitted["request_id"])
+
+        delegated = frontend.call("prompt", {"conversation_id": conversation, "submission_key": "watch",
+            "text": "Delegate a watcher."})
+        _, root_stream = request(provider)
+        tool(provider, root_stream, "delegate", "agent", {"operation": {"kind": "launch", "agent": "general-purpose"},
+            "brief": {"objective": "Start the watcher."}, "description": "Watcher", "run_in_background": False})
+        _, child_stream = request(provider, child=True)
+        watcher = "printf 'watching\\n'; sleep 120"
+        tool(provider, child_stream, "watch", "shell", {"command": watcher, "yield_time_ms": 250, "timeout_seconds": 300})
+        _, child_stream = request(provider, child=True)
+        listed = frontend.call("terminals", {"conversation_id": conversation})["terminals"]
+        owned = [item for item in listed if item["command"] == watcher]
+        assert len(owned) == 1 and owned[0]["status"] == "running", listed
+        child = frontend.event(lambda f: f.get("event", {}).get("type") == "child")["event"]["child"]
+        assert owned[0]["agent"] == {"kind": "child", "handle": child["handle"], "attempt": 1}, owned
+        assert listed[0] == owned[0], "the running child terminal is listed first"
+        child_launch = {"conversation_id": conversation, "launch_id": owned[0]["launch_id"]}
+        tail = frontend.call("terminal_tail", {**child_launch, "max_bytes": 64})
+        assert tail == {**child_launch, "output": "watching\n"}, tail
+        report["child_running"] = owned[0]
+        report["checks"].append("a subagent's background shell is listed with its owner and tailed")
+
+        assert frontend.call("stop_terminal", child_launch) == {**child_launch, "stopped": True}
+        stopped = [item for item in frontend.call("terminals", {"conversation_id": conversation})["terminals"]
+            if item["launch_id"] == owned[0]["launch_id"]][0]
+        assert stopped["termination_reason"] == "stopped_by_user", stopped
+        tool(provider, child_stream, "look", "read_file", {"paths": ["missing.txt"]})
+        body, child_stream = request(provider, child=True)
+        execution = [line for line in text(body).splitlines()
+            if line.startswith("- session ") and "watching" in line]
+        assert execution and "terminated by the user" in execution[-1], execution
+        report["child_sees"] = execution[-1]
+        report["checks"].append("the person stops the subagent's shell and the subagent's next request says so")
+        provider.complete(child_stream, "Watcher stopped.")
+        _, root_stream = request(provider)
+        provider.complete(root_stream, "Done.")
+        frontend.completed(delegated["request_id"])
         frontend.call("close", {"conversation_id": conversation})
         frontend.finish()
         report["status"] = "passed"

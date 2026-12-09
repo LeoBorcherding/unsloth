@@ -127,7 +127,7 @@ mod tests {
         let mut lifecycle = document.lifecycle(mimir_memory::PlanLifecycleStatus::ReviewPending);
         lifecycle.artifact.plan_id = "durable-id".into();
         let snapshot =
-            super::super::plugin::snapshot_plan(temp.path(), "snapshot", Some(&lifecycle))
+            super::super::plugin::snapshot_plan(temp.path(), "snapshot", Some(&lifecycle), 1)
                 .unwrap()
                 .unwrap();
         assert_eq!(snapshot.id, "durable-id");
@@ -157,14 +157,15 @@ mod tests {
             "---\nsessionId: snapshot\n---\n## Summary\n---",
         )
         .unwrap();
-        let error = super::super::plugin::snapshot_plan(temp.path(), "snapshot", Some(&lifecycle))
-            .unwrap_err();
+        let error =
+            super::super::plugin::snapshot_plan(temp.path(), "snapshot", Some(&lifecycle), 1)
+                .unwrap_err();
         assert!(error.contains("invalid body"));
         assert!(error.contains(document.path.to_str().unwrap()));
         lifecycle.status = mimir_memory::PlanLifecycleStatus::Completed;
         std::fs::remove_file(&document.path).unwrap();
         let completed =
-            super::super::plugin::snapshot_plan(temp.path(), "snapshot", Some(&lifecycle))
+            super::super::plugin::snapshot_plan(temp.path(), "snapshot", Some(&lifecycle), 1)
                 .unwrap()
                 .unwrap();
         assert_eq!(

@@ -1394,8 +1394,8 @@ async fn studio_local_reply_keeps_retained_dev_server_for_the_next_turn() {
             mimir_tools::RetainedTerminalStatus::Terminated
         );
         assert_eq!(
-            terminal.termination_reason.as_deref(),
-            Some("user_terminated")
+            terminal.termination_reason,
+            Some(mimir_tools::TerminationReason::StoppedByAgent)
         );
         assert_stopped(port, pid);
         assert!(server.studio.protection("local-boundary").is_none());
@@ -1722,10 +1722,10 @@ async fn pending_on_root(
 
 fn child_source(pending: &mimir_plugin::session_control::PendingUserRequest) -> (String, u32) {
     match &pending.source {
-        mimir_plugin::session_control::UserRequestSource::Child(child) => {
+        mimir_plugin::session_control::SessionAgent::Child(child) => {
             (child.handle.clone(), child.attempt)
         }
-        mimir_plugin::session_control::UserRequestSource::Main => {
+        mimir_plugin::session_control::SessionAgent::Main => {
             panic!("the approval belongs to the child")
         }
     }
@@ -1817,6 +1817,135 @@ async fn studio_local_stopping_a_child_withdraws_its_approval() {
         server.answer().await;
         assert!(request.completion.outcome().await.unwrap().is_ok());
         assert!(!marker.exists());
+        attachment.release().await.unwrap();
+        runtime.shutdown().await.unwrap();
+    })
+    .await
+    .unwrap();
+}
+
+/// A running child's background command is listed with the child as its
+/// owner, and the person's Stop reaches the child's next model request.
+#[cfg(unix)]
+#[tokio::test]
+async fn studio_local_a_running_childs_terminal_is_listed_and_stopped_from_the_root() {
+    use mimir_plugin::session_control::{self as api, PluginSession as _};
+    tokio::time::timeout(std::time::Duration::from_secs(60), async {
+        let mut server = Server::new().await;
+        let temp = tempfile::tempdir().unwrap();
+        let (runtime, attachment) = server.controller(temp.path()).await;
+        let controller = &attachment.controller;
+        let access = super::super::plugin::SessionAccess::Ambient(Arc::downgrade(controller));
+        server
+            .script
+            .lock()
+            .unwrap()
+            .push_back(json!({"index":0,"id":"delegate","type":"function",
+            "function":{"name":"agent","arguments":json!({
+                "operation":{"kind":"launch","agent":"general-purpose"},
+                "brief":{"objective":"Start the watcher"},
+                "description":"Start the watcher",
+                "run_in_background":false,
+            }).to_string()}}));
+        let command = "printf 'watching\\n'; sleep 60";
+        server.shell_call(
+            "child-watcher",
+            &json!({"command": command, "yield_time_ms": 250, "timeout_seconds": 600}),
+        );
+        server.shell_call("child-next", &json!({"command": "true"}));
+        let mut request = controller
+            .submit(
+                mimir_agent::RunInput::new("Delegate the watcher."),
+                InputDelivery::Start,
+            )
+            .await
+            .unwrap();
+        server.answer().await;
+        server.answer().await;
+        // The child asks the model again while its watcher keeps running.
+        server.event("inference").await;
+
+        let child = controller.subagents().children().remove(0);
+        assert_eq!(
+            child.can_modify_workspace,
+            Some(true),
+            "a general-purpose child runs commands"
+        );
+        let child = child.snapshot;
+        let terminals = access.terminals().unwrap();
+        let [terminal] = terminals.as_slice() else {
+            panic!("the child's terminal is listed: {terminals:?}");
+        };
+        assert!(matches!(
+            &terminal.agent,
+            api::SessionAgent::Child(owner) if owner.handle == child.id && owner.attempt == child.attempt
+        ));
+        assert_eq!(terminal.command, command);
+        assert!(matches!(terminal.status, api::TerminalStatus::Running));
+        assert_eq!(
+            access
+                .terminal_tail(&terminal.launch_id, 4096)
+                .unwrap()
+                .as_deref(),
+            Some("watching\n")
+        );
+        assert!(access.stop_terminal(&terminal.launch_id).await.unwrap());
+        assert!(matches!(
+            access.terminals().unwrap()[0].termination_reason,
+            Some(api::TerminationReason::StoppedByUser)
+        ));
+
+        server.inference.add_permits(1);
+        server.answer().await;
+        server.answer().await;
+        assert!(request.completion.outcome().await.unwrap().is_ok());
+        let child_next = server.evidence.lock().unwrap().inference[3].to_string();
+        let line = format!(
+            "- session {} terminated by the user: printf 'watching\\\\n'; sleep 60",
+            terminal.session_id
+        );
+        assert!(
+            child_next.contains(&line),
+            "the child's next request reads {line}: {child_next}"
+        );
+        attachment.release().await.unwrap();
+        runtime.shutdown().await.unwrap();
+    })
+    .await
+    .unwrap();
+}
+
+/// An explore child is given only tools that read the workspace.
+#[tokio::test]
+async fn studio_local_an_explore_child_cannot_modify_the_workspace() {
+    tokio::time::timeout(std::time::Duration::from_secs(60), async {
+        let mut server = Server::new().await;
+        let temp = tempfile::tempdir().unwrap();
+        let (runtime, attachment) = server.controller(temp.path()).await;
+        let controller = &attachment.controller;
+        server.script.lock().unwrap().push_back(
+            json!({"index":0,"id":"delegate","type":"function",
+            "function":{"name":"agent","arguments":json!({
+                "operation":{"kind":"launch","agent":"explore"},
+                "brief":{"objective":"Find the parser"},
+                "description":"Find the parser",
+                "run_in_background":false,
+            }).to_string()}}),
+        );
+        let mut request = controller
+            .submit(
+                mimir_agent::RunInput::new("Delegate the search."),
+                InputDelivery::Start,
+            )
+            .await
+            .unwrap();
+        for _ in 0..3 {
+            server.answer().await;
+        }
+        assert!(request.completion.outcome().await.unwrap().is_ok());
+        let child = controller.subagents().children().remove(0);
+        assert_eq!(child.snapshot.agent, "explore");
+        assert_eq!(child.can_modify_workspace, Some(false));
         attachment.release().await.unwrap();
         runtime.shutdown().await.unwrap();
     })

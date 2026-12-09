@@ -62,6 +62,7 @@ fn responding() -> SessionEvent {
 
 fn tool_started(invocation: &str) -> SessionEvent {
     SessionEvent::Tool(ToolEvent::Started {
+        target_path: None,
         invocation_id: invocation.into(),
         name: "read_file".into(),
         id: format!("call-{invocation}"),
@@ -136,6 +137,7 @@ fn state_with_plan(plan: Option<&str>) -> api::ViewState {
             sections: Vec::new(),
             stages: Vec::new(),
             status: api::PlanStatus::ReviewPending,
+            version: 1,
             fingerprint: String::new(),
             action_disabled_reason: None,
         }),
@@ -420,6 +422,7 @@ fn compact_capture_keeps_tool_results_and_accepted_answers_by_exact_invocation()
             &delivery,
             source(ROOT, None),
             SessionEvent::Tool(ToolEvent::Started {
+                target_path: None,
                 invocation_id: invocation.into(),
                 id: "reused-call".into(),
                 name: "ask_user".into(),
@@ -2544,6 +2547,7 @@ fn a_huge_restored_child_is_published_as_a_header() {
         &crate::subagents::runs::ChildView {
             snapshot: huge_child("agent-restored"),
             completion_pending: false,
+            can_modify_workspace: None,
         },
         ChildCut::Saved(Some("child-leaf".into())),
     );

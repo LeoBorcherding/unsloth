@@ -1111,10 +1111,10 @@ async fn the_sessions_own_terminals_can_be_read_and_stopped_by_launch() {
     assert!(session.access.stop_terminal(&id).await.unwrap());
     let stopped = session.access.terminals().unwrap();
     assert!(matches!(stopped[0].status, api::TerminalStatus::Terminated));
-    assert_eq!(
-        stopped[0].termination_reason.as_deref(),
-        Some("stopped_by_user")
-    );
+    assert!(matches!(
+        stopped[0].termination_reason,
+        Some(api::TerminationReason::StoppedByUser)
+    ));
     assert!(
         !session.access.stop_terminal(&id).await.unwrap(),
         "already ended"

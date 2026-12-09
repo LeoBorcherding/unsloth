@@ -4,7 +4,8 @@ fn info(attempt: u32) -> api::ChildInfo {
     serde_json::from_value(json!({
         "handle":"agent-exact","attempt":attempt,"profile":"general","description":"Inspect parser",
         "model":"offline","status":"running","background":true,"spawned_by":"invocation",
-        "completion_pending":false,"cut":{"journal":{"child":"agent-exact"},"leaf":"child-leaf"},
+        "completion_pending":false,"can_modify_workspace":false,
+        "cut":{"journal":{"child":"agent-exact"},"leaf":"child-leaf"},
         "presentation":{"attempt":attempt,"agent_id":"agent-exact","agent":"general","model":"offline",
             "description":"Inspect parser","status":"running","continued":attempt>1,"background":true,
             "turns":1,"timeout_ms":null,"remaining_ms":null,"phase":"working","tool_uses":0,
@@ -50,6 +51,7 @@ fn atomic_start_reset_child_updates_and_checkpoints_keep_exact_attempts() {
     assert_eq!(public["children"][0]["handle"], "agent-exact");
     assert_eq!(public["children"][0]["attempt"], 1);
     assert_eq!(public["children"][0]["cut"]["leaf"], "child-leaf");
+    assert_eq!(public["children"][0]["can_modify_workspace"], false);
     let earlier = projection.event(&child_live(1, "old result", 2)).unwrap();
     assert_eq!(
         earlier["child"],
@@ -147,6 +149,7 @@ fn saved_terminal_completion_is_compact_and_historical_without_invented_cut() {
     run.status = presentation::SubagentRunStatus::Completed;
     let usage: agent::Usage = serde_json::from_value(json!({"input_tokens":0,"output_tokens":0,"reasoning_tokens":0,"cache_read_tokens":0,"cache_write_tokens":0,"total_tokens":0,"provider_usage":mimir_plugin_sdk::json::encode(Value::Null)})).unwrap();
     let rows = entry(&api::DisplayEntry {
+        at: "2026-12-09T10:24:00.000Z".into(),
         id: "root-completion".into(),
         answer: None,
         item: api::DisplayItem::SubagentCompletions(vec![api::SubagentCompletion {
@@ -211,6 +214,7 @@ fn oversized_completion_batch_keeps_historical_inspector_targets() {
         })
         .collect();
     let rows = entry(&api::DisplayEntry {
+        at: "2026-12-09T10:24:00.000Z".into(),
         id: "batch".into(),
         answer: None,
         item: api::DisplayItem::SubagentCompletions(completions),

@@ -177,6 +177,8 @@ pub(crate) struct SubagentLaunch {
     pub plan_eligible: bool,
     pub connection: Connection,
     pub effective_tools: Vec<String>,
+    /// Whether `effective_tools` can change the workspace in `mode`.
+    pub can_modify_workspace: bool,
     pub mcp_servers: AgentMcpScope,
     pub preloaded_skills: Vec<RunSkill>,
     pub reasoning_level: Option<String>,
@@ -212,6 +214,9 @@ pub(crate) struct AttemptDelivery {
 pub(crate) struct ChildView {
     pub snapshot: SubagentSnapshot,
     pub completion_pending: bool,
+    /// Whether the current attempt's tools can change the workspace; unknown
+    /// for a child restored without its launch.
+    pub can_modify_workspace: Option<bool>,
 }
 
 type ChangeObserver = Arc<dyn Fn(&SubagentRuns, &str) + Send + Sync>;
@@ -483,6 +488,12 @@ struct RunRecord {
 struct RetainedChild {
     launch: SubagentLaunch,
     agent: Option<Arc<Agent>>,
+}
+
+impl RunRecord {
+    fn can_modify_workspace(&self) -> Option<bool> {
+        Some(self.retained.as_ref()?.launch.can_modify_workspace)
+    }
 }
 
 struct StoredSnapshot {
@@ -1690,12 +1701,32 @@ impl SubagentRuns {
                     ChildView {
                         snapshot: record.snapshot.snapshot(attempt),
                         completion_pending: state.pending_completions.contains(run_id),
+                        can_modify_workspace: record.can_modify_workspace(),
                     },
                 ))
             })
             .collect::<Vec<_>>();
         children.sort_by_key(|(ordinal, _)| *ordinal);
         children.into_iter().map(|(_, child)| child).collect()
+    }
+
+    /// Each child whose agent is held, with its current attempt and that
+    /// agent's tool runtime, which owns the child's background terminals.
+    pub(crate) fn child_tool_runtimes(&self) -> Vec<(String, u32, mimir_tools::ToolRuntimeState)> {
+        let state = self
+            .inner
+            .state
+            .lock()
+            .expect("subagent state lock poisoned");
+        state
+            .records
+            .iter()
+            .filter_map(|(run_id, record)| {
+                let agent = record.retained.as_ref()?.agent.as_ref()?;
+                let attempt = state.assignments.current_attempt(run_id)?.attempt;
+                Some((run_id.clone(), attempt, agent.tool_runtime_state()))
+            })
+            .collect()
     }
 
     pub(crate) fn child(&self, run_id: &str) -> Option<ChildView> {
@@ -1708,6 +1739,7 @@ impl SubagentRuns {
         Some(ChildView {
             snapshot: record.snapshot.snapshot(attempt),
             completion_pending: state.pending_completions.contains(run_id),
+            can_modify_workspace: record.can_modify_workspace(),
         })
     }
 

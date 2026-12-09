@@ -38,6 +38,7 @@ fn profile(files: Vec<presentation::FileChangeFile>) -> presentation::ToolOutput
 }
 fn saved(id: &str, profile: Option<presentation::ToolOutputProfile>) -> api::DisplayEntry {
     api::DisplayEntry {
+        at: "2026-12-09T10:24:00.000Z".into(),
         id: format!("entry-{id}"),
         answer: None,
         item: api::DisplayItem::Message(agent::Message::ToolResult(agent::ToolResultMessage {

@@ -95,6 +95,7 @@ fn saved_answer_metadata_is_typed_lossless_and_does_not_decode_private_details()
         }]),
     };
     let saved = api::DisplayEntry {
+        at: "2026-12-09T10:24:00.000Z".into(),
         id: "native-entry".into(),
         answer: Some(answer.clone()),
         item: api::DisplayItem::Message(agent::Message::ToolResult(agent::ToolResultMessage {
