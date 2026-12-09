@@ -2383,6 +2383,145 @@ mod tests {
         }
     }
 
+    /// Runs `calls` `StrictSchema` calls in one batch under an interceptor that
+    /// asks for each, answering the approval for call `index` with `decide(index)`.
+    async fn run_asked_batch(
+        calls: usize,
+        decide: impl Fn(usize) -> mimir_tools::ask_user::AskUserAnswer,
+    ) -> (Vec<ToolExecutionResult>, usize) {
+        let executions = Arc::new(AtomicUsize::new(0));
+        let interception = crate::AgentInterception::default();
+        let _registration = interception.intercept_tool_pre_execution(
+            crate::InterceptionOwner::native("approval-test"),
+            crate::InterceptionPlacement::Normal,
+            |input| async move {
+                Ok(crate::ToolPreExecutionOutcome::Ask(
+                    input,
+                    "One call only".into(),
+                ))
+            },
+        );
+        let agent = Agent::builder()
+            .provider(mimir_test_support::NoopProvider::new())
+            .tool(StrictSchemaTool(Arc::clone(&executions)))
+            .agent_interception(interception)
+            .build()
+            .expect("agent should build");
+        let state = tool_state(&agent);
+        let (events_tx, mut events_rx) = tokio::sync::mpsc::unbounded_channel();
+        let _observation = agent.observation_broker().observe_matching(
+            crate::ObservationOwner::native("approval-events"),
+            |_, event| {
+                matches!(
+                    event,
+                    crate::SessionEvent::Tool(crate::ToolEvent::ApprovalRequested { .. })
+                )
+            },
+            move |observation| {
+                let events_tx = events_tx.clone();
+                async move {
+                    events_tx
+                        .send(observation.event)
+                        .map_err(|error| error.to_string())
+                }
+            },
+        );
+        state.tool_ctx.extensions.insert(agent.event_emitter());
+        let blocks = (0..calls)
+            .map(|index| {
+                (
+                    format!("call-{index}"),
+                    "StrictSchema".to_string(),
+                    json!({"value": format!("file-{index}.txt")}),
+                )
+            })
+            .collect::<Vec<_>>();
+        let run = run_tools_parallel(
+            &agent,
+            &state.tool_ctx,
+            &blocks,
+            tool_batch_metadata(&state, ToolInvocationOrigin::Model),
+        );
+        let answer = async {
+            let mut asked = Vec::new();
+            while asked.len() < calls {
+                let Some(crate::SessionEvent::Tool(crate::ToolEvent::ApprovalRequested {
+                    id,
+                    questions,
+                    ..
+                })) = events_rx.recv().await
+                else {
+                    panic!("every approval is published");
+                };
+                let index = (0..calls)
+                    .find(|index| questions[0].prompt.contains(&format!("file-{index}.txt")))
+                    .expect("the approval names its call");
+                asked.push((index, id));
+            }
+            // Answer in reverse order: each request is independent of the others.
+            for (index, id) in asked.into_iter().rev() {
+                assert!(state.tool_ctx.tool_runtime.answer_ask_user(
+                    &id,
+                    mimir_tools::ask_user::AskUserResponse {
+                        answers: vec![decide(index)],
+                    }
+                ));
+            }
+        };
+        let (results, ()) = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            tokio::join!(run, answer)
+        })
+        .await
+        .expect("every approval in the batch is asked and settles");
+        (results, executions.load(Ordering::SeqCst))
+    }
+
+    fn approval_answer(
+        choice: Option<&str>,
+        text: Option<&str>,
+    ) -> mimir_tools::ask_user::AskUserAnswer {
+        mimir_tools::ask_user::AskUserAnswer {
+            question_id: "approve_tool_execution".into(),
+            selected_options: choice.into_iter().map(str::to_owned).collect(),
+            freeform_text: text.map(str::to_owned),
+            none_of_above: false,
+        }
+    }
+
+    #[tokio::test]
+    async fn approvals_in_one_batch_are_asked_and_answered_independently() {
+        let (results, executions) = run_asked_batch(2, |index| {
+            approval_answer(Some(if index == 0 { "Approve" } else { "Deny" }), None)
+        })
+        .await;
+        assert_eq!(executions, 1);
+        assert!(!results[0].result.is_error, "{}", results[0].result.content);
+        assert!(results[1].result.is_error);
+        assert_eq!(
+            results[1].result.content,
+            "Tool execution was not approved: One call only"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_typed_deny_reason_reaches_the_model() {
+        for choice in [Some("Deny"), None] {
+            let (results, executions) = run_asked_batch(1, |_| {
+                approval_answer(choice, Some(" Use the staging database instead. "))
+            })
+            .await;
+            assert_eq!(executions, 0);
+            let result = &results[0].result;
+            assert!(result.is_error);
+            assert!(result.model_content.is_none());
+            assert_eq!(
+                result.content,
+                "The user denied this tool call and said: Use the staging database instead."
+            );
+            assert_eq!(result.retry_policy, ToolRetryPolicy::PolicyDenied);
+        }
+    }
+
     #[tokio::test]
     async fn pre_tool_allow_preserves_execution() {
         let calls = Arc::new(AtomicUsize::new(0));
