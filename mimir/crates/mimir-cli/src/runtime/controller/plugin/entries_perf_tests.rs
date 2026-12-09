@@ -74,19 +74,12 @@ async fn view_state_follows_durable_requests_and_branch_selection() {
             SessionAppendItem::PromptCommand(second),
             SessionAppendItem::PlanLifecycle(plan),
             SessionAppendItem::GoalChange(mimir_types::GoalChange {
-                goal: mimir_types::GoalRecord {
-                    id: mimir_types::GoalId::new("goal-1"),
-                    revision: 1,
-                    objective: "deliver".into(),
-                    phase: mimir_types::GoalPhase::Active,
-                    cause: mimir_types::GoalCause::Started,
-                    reason: None,
-                    review_gap: None,
-                    work_rounds_started: 1,
-                    completion: None,
-                    requested_duration: None,
-                    started_at: "2026-10-13T05:00:00Z".into(),
-                },
+                goal: serde_json::from_value(serde_json::json!({"id": "goal-1", "revision": 1,
+                    "objective": "deliver", "phase": "active", "cause": "started", "reason": null,
+                    "workRoundsStarted": 1, "completion": null,
+                    "startedAt": "2026-10-13T05:00:00Z"}))
+                .unwrap(),
+                newly_met: Vec::new(),
             }),
         ])
         .await;

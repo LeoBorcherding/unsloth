@@ -4,8 +4,10 @@ use mimir_provider::{
     CompletionInstructions, CompletionRequest, CompletionResponse, CompletionStream,
     StreamAccumulator, catalog::CatalogModel,
 };
-use mimir_tools::goal::{GoalReviewRequest, GoalVerdict};
-use mimir_types::{Message, MimirError, StreamEvent, text::truncate_middle_with_marker};
+use mimir_tools::goal::GoalReviewRequest;
+use mimir_types::{
+    GoalCriterion, GoalVerdict, Message, MimirError, StreamEvent, text::truncate_middle_with_marker,
+};
 use tokio_util::sync::CancellationToken;
 
 use crate::{Agent, ExecutionController};
@@ -28,7 +30,7 @@ pub(crate) async fn review(
 ) -> Result<GoalVerdict, MimirError> {
     let model = crate::runner::resolved_model(agent);
     let evidence = review_evidence(&agent.conversation.messages.lock());
-    let stable = review_prompt();
+    let stable = review_prompt(&request.goal.done_when);
     let model_selection = agent.model_selection(&model)?;
     let cache_policy = model_selection.model.cache_hints;
     let cache_affinity = crate::cache_affinity::for_request(
@@ -38,7 +40,7 @@ pub(crate) async fn review(
             provider_id: &model_selection.provider_id,
             model: &model_selection.model.id,
             lane: "goal-review",
-            stable_prompt_hash: &crate::cache_affinity::shape_hash(stable),
+            stable_prompt_hash: &crate::cache_affinity::shape_hash(&stable),
             tool_schema_hash: &crate::cache_affinity::shape_hash("[]"),
         },
         cache_policy,
@@ -108,7 +110,7 @@ pub(crate) async fn review(
             }
         }
     };
-    parse_verdict(&response.message.display_text())
+    parse_verdict(&response.message.display_text(), &request.goal.done_when)
 }
 
 #[derive(Debug)]
@@ -219,8 +221,16 @@ async fn wait_for_deadline(grant: Option<crate::execution::RunnerGrant>) {
     }
 }
 
-fn review_prompt() -> &'static str {
-    r#"[GOAL_REVIEW]
+/// Criteria add one paragraph; a goal without them keeps the plain prompt.
+fn review_prompt(done_when: &[GoalCriterion]) -> std::borrow::Cow<'static, str> {
+    if done_when.is_empty() {
+        REVIEW_PROMPT.into()
+    } else {
+        format!("{REVIEW_PROMPT}{CRITERIA_INSTRUCTIONS}").into()
+    }
+}
+
+const REVIEW_PROMPT: &str = r#"[GOAL_REVIEW]
 You decide whether a goal is complete. You receive the objective, the implementer's checklist (each requirement with the evidence it claims), and the recent transcript with tool calls and their results. You cannot run anything or open files; judge only from the transcript.
 
 - For each checklist entry, confirm its evidence appears in observed tool results (commands and their output, test results, file contents), not only in the implementer's own statements.
@@ -232,14 +242,35 @@ You decide whether a goal is complete. You receive the objective, the implemente
 
 Accept when every requirement of the objective is backed by observed results. Otherwise name the single most important gap as one concrete, checkable action, for example "Run the CLI with --format csv and show the output".
 
-Reply with exactly one JSON object and nothing else: {"verdict":"accept","reason":"brief evidence basis"} or {"verdict":"gap","reason":"the one concrete gap"}."#
-}
+Reply with exactly one JSON object and nothing else: {"verdict":"accept","reason":"brief evidence basis"} or {"verdict":"gap","reason":"the one concrete gap"}."#;
+
+const CRITERIA_INSTRUCTIONS: &str = r#"
+
+The request also lists done-when criteria: the user's acceptance test. Judge each one on its own against observed results; it is met only when the transcript shows it holds. Accept only when every criterion is met. Add "criteria" to your JSON object: one entry per criterion, in the order given, each {"met":true,"evidence":"the observed result that shows it, in a few words"} or {"met":false}."#;
 
 fn review_request_text(request: &GoalReviewRequest, evidence: &str) -> String {
     let mut text = format!(
-        "[GOAL_REVIEW_REQUEST]\nObjective:\n{}\n\nPrevious gap: {}\n\nChecklist:\n",
-        request.goal.objective,
-        request.goal.review_gap.as_deref().unwrap_or("none"),
+        "[GOAL_REVIEW_REQUEST]\nObjective:\n{}\n\n",
+        request.goal.objective
+    );
+    if !request.goal.done_when.is_empty() {
+        text.push_str("Done-when criteria:\n");
+        for (index, criterion) in request.goal.done_when.iter().enumerate() {
+            let _ = writeln!(text, "{}. {}", index + 1, criterion.text);
+        }
+        text.push('\n');
+    }
+    if !request.goal.accepted_alternatives.is_empty() {
+        text.push_str("Alternatives the user accepted, which change the goal's terms:\n");
+        for alternative in &request.goal.accepted_alternatives {
+            let _ = writeln!(text, "- {alternative}");
+        }
+        text.push('\n');
+    }
+    let _ = write!(
+        text,
+        "Previous gap: {}\n\nChecklist:\n",
+        request.goal.review_gap.as_deref().unwrap_or("none")
     );
     for (index, entry) in request.checklist.iter().enumerate() {
         let _ = writeln!(
@@ -356,7 +387,7 @@ fn review_message_text(message: &Message) -> String {
     text
 }
 
-fn parse_verdict(text: &str) -> Result<GoalVerdict, MimirError> {
+fn parse_verdict(text: &str, done_when: &[GoalCriterion]) -> Result<GoalVerdict, MimirError> {
     let trimmed = text.trim();
     let value: serde_json::Value = serde_json::from_str(trimmed).map_err(|error| {
         MimirError::Provider(format!(
@@ -371,13 +402,39 @@ fn parse_verdict(text: &str) -> Result<GoalVerdict, MimirError> {
         .filter(|reason| !reason.is_empty())
         .unwrap_or("The checklist lacks observed evidence")
         .to_string();
-    match verdict {
-        Some("accept") => Ok(GoalVerdict::Accept),
-        Some("gap") => Ok(GoalVerdict::Gap(reason)),
-        _ => Err(MimirError::Provider(
-            "The completion review returned an unknown verdict".to_string(),
-        )),
-    }
+    let gap = match verdict {
+        Some("accept") => None,
+        Some("gap") => Some(reason),
+        _ => {
+            return Err(MimirError::Provider(
+                "The completion review returned an unknown verdict".to_string(),
+            ));
+        }
+    };
+    // A criterion counts as met only with observed evidence; a missing or
+    // malformed judgment leaves it unmet.
+    let judged = value.get("criteria").and_then(serde_json::Value::as_array);
+    let done_when = done_when
+        .iter()
+        .enumerate()
+        .map(|(index, criterion)| {
+            let judgment = judged.and_then(|judged| judged.get(index));
+            let met = judgment
+                .and_then(|judgment| judgment.get("met"))
+                .and_then(serde_json::Value::as_bool)
+                == Some(true);
+            let evidence = judgment
+                .and_then(|judgment| judgment.get("evidence"))
+                .and_then(serde_json::Value::as_str)
+                .map(str::trim)
+                .filter(|evidence| met && !evidence.is_empty());
+            GoalCriterion {
+                text: criterion.text.clone(),
+                evidence: evidence.map(str::to_string),
+            }
+        })
+        .collect();
+    Ok(GoalVerdict::new(done_when, gap))
 }
 
 #[cfg(test)]
@@ -386,7 +443,7 @@ mod tests {
 
     #[test]
     fn review_checks_each_requirement_against_observed_results() {
-        let prompt = review_prompt();
+        let prompt = review_prompt(&[]);
         assert!(prompt.contains("observed tool results"));
         assert!(prompt.contains("A requirement missing from the checklist is a gap"));
         assert!(prompt.contains(r#"{"verdict":"gap""#));
@@ -395,14 +452,17 @@ mod tests {
                 id: mimir_types::GoalId::new("goal"),
                 revision: 3,
                 objective: "Add CSV export".into(),
+                done_when: Vec::new(),
                 phase: mimir_types::GoalPhase::Active,
                 cause: mimir_types::GoalCause::ReviewGap,
                 reason: None,
                 review_gap: Some("Run the CLI".into()),
                 work_rounds_started: 2,
                 completion: None,
-                requested_duration: None,
+                max_rounds: None,
                 started_at: "2026-09-28T10:00:00Z".into(),
+                alternative: None,
+                accepted_alternatives: Vec::new(),
             },
             checklist: vec![mimir_types::GoalRequirement {
                 requirement: "CSV export".into(),
@@ -423,15 +483,70 @@ mod tests {
     #[test]
     fn review_protocol_accepts_only_two_structured_outcomes() {
         assert_eq!(
-            parse_verdict(r#"{"verdict":"accept","reason":"tests pass"}"#).unwrap(),
-            GoalVerdict::Accept
+            parse_verdict(r#"{"verdict":"accept","reason":"tests pass"}"#, &[]).unwrap(),
+            GoalVerdict::new(Vec::new(), None)
         );
         assert_eq!(
-            parse_verdict(r#"{"verdict":"gap","reason":"missing restore test"}"#).unwrap(),
-            GoalVerdict::Gap("missing restore test".to_string())
+            parse_verdict(r#"{"verdict":"gap","reason":"missing restore test"}"#, &[])
+                .unwrap()
+                .gap(),
+            Some("missing restore test")
         );
-        assert!(parse_verdict("accept").is_err());
-        assert!(parse_verdict(r#"{"verdict":"maybe"}"#).is_err());
+        assert!(parse_verdict("accept", &[]).is_err());
+        assert!(parse_verdict(r#"{"verdict":"maybe"}"#, &[]).is_err());
+    }
+
+    #[test]
+    fn criteria_are_judged_one_by_one_and_only_observed_evidence_meets_them() {
+        let done_when = [
+            GoalCriterion::unmet("Partial file survives"),
+            GoalCriterion::unmet("Resumes with a Range request"),
+            GoalCriterion::unmet("Hub tests pass"),
+        ];
+        assert_eq!(review_prompt(&[]), REVIEW_PROMPT);
+        assert!(review_prompt(&done_when).contains(r#"Add "criteria""#));
+        let verdict = parse_verdict(
+            r#"{"verdict":"accept","reason":"done","criteria":[{"met":true,"evidence":"test_partial_kept passed"},{"met":true,"evidence":" "}]}"#,
+            &done_when,
+        )
+        .unwrap();
+        let met = verdict
+            .done_when()
+            .iter()
+            .map(|criterion| criterion.evidence.as_deref())
+            .collect::<Vec<_>>();
+        assert_eq!(met, [Some("test_partial_kept passed"), None, None]);
+        assert_eq!(
+            verdict.gap(),
+            Some("Not yet met: Resumes with a Range request"),
+            "an accept with unmet criteria is a gap"
+        );
+
+        let request = GoalReviewRequest {
+            goal: mimir_types::GoalRecord {
+                id: mimir_types::GoalId::new("goal"),
+                revision: 1,
+                objective: "Resume downloads".into(),
+                done_when: done_when.to_vec(),
+                phase: mimir_types::GoalPhase::Active,
+                cause: mimir_types::GoalCause::Started,
+                reason: None,
+                review_gap: None,
+                work_rounds_started: 1,
+                completion: None,
+                max_rounds: None,
+                started_at: "2026-09-28T10:00:00Z".into(),
+                alternative: None,
+                accepted_alternatives: Vec::new(),
+            },
+            checklist: Vec::new(),
+            limitations: None,
+            reply: tokio::sync::oneshot::channel().0,
+        };
+        let text = review_request_text(&request, "EVIDENCE");
+        assert!(text.contains(
+            "Done-when criteria:\n1. Partial file survives\n2. Resumes with a Range request\n3. Hub tests pass\n\nPrevious gap: none"
+        ));
     }
 
     #[tokio::test]

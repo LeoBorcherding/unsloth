@@ -98,8 +98,9 @@ fn waiting_names_each_reason_the_person_must_act_on() {
         .unwrap(),
     );
     idle.goal = Some(serde_json::from_value(json!({"id":"goal","revision":3,"objective":"Ship",
-        "requested_duration_seconds":null,"phase":"blocked","cause":"manual","reason":"Needs a token",
-        "review_gap":null,"work_turns":2,"started_at":"2026-12-09T09:00:00+00:00","completion":null})).unwrap());
+        "done_when":[],"phase":"blocked","cause":"blocked","reason":"Needs a token",
+        "review_gap":null,"rounds":2,"max_rounds":null,"started_at":"2026-12-09T09:00:00+00:00",
+        "completion":null,"alternative":null,"accepted_alternatives":[]})).unwrap());
     let mut watched = Watched::default();
     watched.apply(&api::ViewItem::State(idle.clone()));
     let summary = watched

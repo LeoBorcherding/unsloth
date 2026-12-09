@@ -127,10 +127,9 @@ fn agent_builds_receive_isolated_tool_extension_maps() {
     builder.tool_extensions.insert(41_u8);
 
     let parent_extensions = builder.agent_tool_extensions();
-    parent_extensions.insert(mimir_types::GoalContext::new(
-        mimir_types::GoalId::new("goal-parent"),
-        None,
-    ));
+    parent_extensions.insert(mimir_types::GoalContext::new(mimir_types::GoalId::new(
+        "goal-parent",
+    )));
     let child_extensions = builder.agent_tool_extensions();
 
     assert_eq!(child_extensions.get::<u8>().as_deref(), Some(&41));

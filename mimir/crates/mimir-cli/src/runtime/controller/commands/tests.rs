@@ -773,7 +773,8 @@ fn native_session_commands_share_one_lowering_contract() {
     let goal = lower_session_command(
         crate::commands::SessionCommand::Goal(crate::commands::GoalCommand::Start {
             objective: "finish safely".into(),
-            duration: None,
+            done_when: Vec::new(),
+            max_rounds: None,
         }),
         RunInput::new("/goal finish safely"),
     );

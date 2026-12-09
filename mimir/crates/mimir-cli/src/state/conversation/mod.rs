@@ -1058,7 +1058,7 @@ fn transcript_item_from_display_item(
         SessionDisplayItem::BranchSummary(summary) => {
             Some(TranscriptItem::BranchSummary(summary.clone()))
         }
-        SessionDisplayItem::PluginSnapshot(_) => None,
+        SessionDisplayItem::PluginSnapshot(_) | SessionDisplayItem::Goal(_) => None,
     }
 }
 

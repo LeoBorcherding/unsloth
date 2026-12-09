@@ -1137,6 +1137,13 @@ async fn handle_stop_reason_base(
                         .any(|call| is_substantive_tool_name(&call.name));
                     state.goal_idle_rounds = if idle { state.goal_idle_rounds + 1 } else { 0 };
                     state.goal_round_first_tool_call = state.tool_calls.len();
+                    if record.rounds_exhausted() {
+                        task.controller
+                            .pause(record.revision, mimir_types::GoalCause::RoundLimit, None)
+                            .map_err(MimirError::Config)?;
+                        agent.flush_goal_changes().await?;
+                        return Ok(TurnAction::Break);
+                    }
                     if state.goal_idle_rounds >= GOAL_IDLE_ROUND_LIMIT {
                         task.controller
                             .pause(

@@ -83,7 +83,7 @@ impl SessionController {
         }
         let action = match command {
             GoalCommand::Start { .. } => api::GoalAction::Start,
-            GoalCommand::Edit { .. } => api::GoalAction::Edit,
+            GoalCommand::Edit { .. } | GoalCommand::EditTerms { .. } => api::GoalAction::Edit,
             GoalCommand::Pause => api::GoalAction::Pause,
             GoalCommand::Resume { .. } => api::GoalAction::Resume,
             GoalCommand::Clear => api::GoalAction::Clear,

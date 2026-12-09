@@ -283,10 +283,12 @@ impl SessionController {
             let owns_root = record
                 .as_ref()
                 .is_some_and(|goal| host.session().active_stream_goal_id() == Some(&goal.id));
-            let edit_root = lifecycle
-                .active_request
-                .clone()
-                .filter(|_| matches!(command, GoalCommand::Edit { .. }) && owns_root);
+            let edit_root = lifecycle.active_request.clone().filter(|_| {
+                matches!(
+                    command,
+                    GoalCommand::Edit { .. } | GoalCommand::EditTerms { .. }
+                ) && owns_root
+            });
             let captured_cancel = (matches!(command, GoalCommand::Pause | GoalCommand::Clear)
                 && owns_root
                 && lifecycle.active_request.is_some())

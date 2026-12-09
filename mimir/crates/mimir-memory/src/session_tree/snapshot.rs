@@ -211,6 +211,16 @@ pub enum SessionDisplayItem {
     BranchSummary(String),
 
     PluginSnapshot(super::PluginDisplaySnapshot),
+    Goal(SessionGoalEvent),
+}
+
+/// A goal change a reader sees, with the time it was saved.
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+pub struct SessionGoalEvent {
+    pub event: mimir_types::GoalEvent,
+    /// RFC 3339 time the change was saved.
+    pub at: String,
+    pub change: mimir_types::GoalChange,
 }
 
 /// Persisted detail for a visible compaction checkpoint.
@@ -633,6 +643,9 @@ fn has_display_item(entry: &SessionEntry) -> bool {
         || entry.compaction().is_some()
         || entry.branch_summary().is_some()
         || entry.plan_lifecycle().is_some()
+        || entry
+            .goal_change()
+            .is_some_and(|change| change.event().is_some())
         || entry.prompt_command().is_some_and(|command| {
             command.status == super::PromptCommandStatus::Started
                 && !command.subagent_completions.is_empty()
@@ -691,6 +704,15 @@ fn display_item_from_entry(entry: &SessionEntry) -> Option<SessionDisplayItem> {
     }
     if let Some(lifecycle) = entry.plan_lifecycle() {
         return Some(SessionDisplayItem::PlanLifecycle(lifecycle.clone()));
+    }
+    if let Some(change) = entry.goal_change() {
+        return change.event().map(|event| {
+            SessionDisplayItem::Goal(SessionGoalEvent {
+                event,
+                at: entry.timestamp().to_string(),
+                change: change.clone(),
+            })
+        });
     }
     entry.prompt_command().and_then(|command| {
         (command.status == super::PromptCommandStatus::Started

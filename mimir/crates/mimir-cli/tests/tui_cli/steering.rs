@@ -13,7 +13,7 @@ fn goal_steering_waits_beside_the_composer_and_commits_once() {
     let sandbox = ProcessSandbox::offline(provider.base_url());
     let mut tui = PtyProcess::spawn(&sandbox, &[], 16, 100);
     tui.wait_for_screen("offline");
-    tui.type_text("/goal 30m Finish the steering check.");
+    tui.type_text("/goal 30t Finish the steering check.");
     tui.send(ENTER);
     let first = provider.request_showing(|| tui.screen());
     tui.wait_until(|screen| screen.contains("Esc: interrupt"), "busy goal run");

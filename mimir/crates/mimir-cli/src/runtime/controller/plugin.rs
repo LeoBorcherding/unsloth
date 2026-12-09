@@ -464,40 +464,49 @@ impl PluginSession for SessionAccess {
         change: api::GoalChange,
     ) -> Result<Option<String>, SessionError> {
         use super::goals::GoalCommandError;
-        use crate::commands::GoalCommand;
-        let duration = |seconds: Option<u64>| {
-            seconds
-                .map(|seconds| {
-                    mimir_types::GoalDuration::from_seconds(seconds).ok_or_else(|| {
-                        SessionError::Invalid("goal duration must be at least 30 minutes".into())
+        use crate::commands::{GoalCommand, GoalGuidance};
+        let terms = |terms: api::GoalTerms| {
+            let max_rounds = terms
+                .max_rounds
+                .map(|max| {
+                    std::num::NonZeroU32::new(max).ok_or_else(|| {
+                        SessionError::Invalid("a goal round limit must be at least 1".into())
                     })
                 })
-                .transpose()
+                .transpose()?;
+            mimir_types::GoalTerms::new(terms.objective, terms.done_when, max_rounds)
+                .map_err(|reason| SessionError::Invalid(reason.into()))
         };
         let (command, input) = match change {
-            api::GoalChange::Start(api::GoalStart {
-                objective,
-                duration_seconds,
-            }) => {
-                let objective = objective.trim().to_string();
-                if objective.is_empty() {
-                    return Err(SessionError::Invalid(
-                        "goal objective must not be empty".into(),
-                    ));
-                }
+            api::GoalChange::Start(start) => {
+                let start = terms(start)?;
                 (
                     GoalCommand::Start {
-                        objective: objective.clone(),
-                        duration: duration(duration_seconds)?,
+                        objective: start.objective().to_string(),
+                        done_when: start.done_when().to_vec(),
+                        max_rounds: start.max_rounds(),
                     },
-                    Some(mimir_agent::RunInput::new(objective)),
+                    Some(mimir_agent::RunInput::new(start.objective())),
                 )
             }
-            api::GoalChange::Edit(objective) => (GoalCommand::Edit { objective }, None),
+            api::GoalChange::Edit(edit) => {
+                let edit = terms(edit)?;
+                (
+                    GoalCommand::EditTerms {
+                        objective: edit.objective().to_string(),
+                        done_when: edit.done_when().to_vec(),
+                        max_rounds: edit.max_rounds(),
+                    },
+                    None,
+                )
+            }
             api::GoalChange::Pause => (GoalCommand::Pause, None),
-            api::GoalChange::Resume(seconds) => (
+            api::GoalChange::Resume(guidance) => (
                 GoalCommand::Resume {
-                    duration: duration(seconds)?,
+                    guidance: guidance.map(|guidance| match guidance {
+                        api::GoalGuidance::AcceptAlternative => GoalGuidance::AcceptAlternative,
+                        api::GoalGuidance::Text(text) => GoalGuidance::Text(text),
+                    }),
                 },
                 None,
             ),
@@ -1005,12 +1014,40 @@ const fn goal_cause(cause: mimir_types::GoalCause) -> api::GoalCause {
         Cause::UserInput => api::GoalCause::UserInput,
         Cause::Manual => api::GoalCause::Manual,
         Cause::TimeLimit => api::GoalCause::TimeLimit,
+        Cause::RoundLimit => api::GoalCause::RoundLimit,
         Cause::NoProgress => api::GoalCause::NoProgress,
         Cause::RuntimeFailure => api::GoalCause::RuntimeFailure,
         Cause::Restart => api::GoalCause::Restart,
         Cause::Blocked => api::GoalCause::Blocked,
         Cause::ReviewUnavailable => api::GoalCause::ReviewUnavailable,
         Cause::Cleared => api::GoalCause::Cleared,
+        Cause::AlternativeAccepted => api::GoalCause::AlternativeAccepted,
+    }
+}
+
+fn goal_event(goal: &mimir_memory::SessionGoalEvent) -> api::GoalEvent {
+    use mimir_types::GoalEvent as Event;
+    api::GoalEvent {
+        kind: match goal.event {
+            Event::Started => api::GoalEventKind::Started,
+            Event::Edited => api::GoalEventKind::Edited,
+            Event::Paused => api::GoalEventKind::Paused,
+            Event::Resumed => api::GoalEventKind::Resumed,
+            Event::Cleared => api::GoalEventKind::Cleared,
+            Event::Blocked => api::GoalEventKind::Blocked,
+            Event::CriteriaMet => api::GoalEventKind::CriteriaMet,
+            Event::RoundLimit => api::GoalEventKind::RoundLimit,
+            Event::Verified => api::GoalEventKind::Verified,
+            Event::AlternativeAccepted => api::GoalEventKind::AlternativeAccepted,
+        },
+        at: goal.at.clone(),
+        newly_met: goal
+            .change
+            .newly_met
+            .iter()
+            .map(|&index| u32::try_from(index).expect("criteria fit in u32"))
+            .collect(),
+        goal: goal_info(&goal.change.goal),
     }
 }
 
@@ -1020,9 +1057,14 @@ fn goal_info(record: &mimir_types::GoalRecord) -> api::GoalInfo {
         id: record.id.as_str().to_string(),
         revision: record.revision,
         objective: record.objective.clone(),
-        requested_duration_seconds: record
-            .requested_duration
-            .map(mimir_types::GoalDuration::seconds),
+        done_when: record
+            .done_when
+            .iter()
+            .map(|criterion| api::GoalCriterion {
+                text: criterion.text.clone(),
+                evidence: criterion.evidence.clone(),
+            })
+            .collect(),
         phase: match record.phase {
             Phase::Active => api::GoalPhase::Active,
             Phase::Paused => api::GoalPhase::Paused,
@@ -1033,12 +1075,15 @@ fn goal_info(record: &mimir_types::GoalRecord) -> api::GoalInfo {
         cause: goal_cause(record.cause),
         reason: record.reason.clone(),
         review_gap: record.review_gap.clone(),
-        work_turns: record.work_rounds_started,
+        rounds: record.work_rounds_started,
+        max_rounds: record.max_rounds.map(std::num::NonZeroU32::get),
         started_at: record.started_at.clone(),
         completion: record
             .completion
             .as_ref()
             .map(crate::runtime::host::observation::guest_goal_completion),
+        alternative: record.alternative.clone(),
+        accepted_alternatives: record.accepted_alternatives.clone(),
     }
 }
 

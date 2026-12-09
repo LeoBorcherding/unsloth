@@ -179,6 +179,8 @@ interface session-control {
         user-input,
         manual,
         time-limit,
+        /// The goal used every round its limit allows.
+        round-limit,
         /// Consecutive rounds ended without doing any work.
         no-progress,
         runtime-failure,
@@ -187,21 +189,38 @@ interface session-control {
         /// The completion review could not run.
         review-unavailable,
         cleared,
+        /// The user resumed the goal by accepting the model's alternative.
+        alternative-accepted,
+    }
+    /// A done-when criterion the user wrote, with the latest completion
+    /// review's judgment of it.
+    record goal-criterion {
+        text: string,
+        /// What the latest review observed that meets it; absent while unmet.
+        evidence: option<string>,
     }
     /// The session's goal.
     record goal-info {
         id: string,
         revision: u64,
         objective: string,
-        requested-duration-seconds: option<u64>,
+        done-when: list<goal-criterion>,
         phase: goal-phase,
         cause: goal-cause,
         reason: option<string>,
         /// The completion review's open gap, until it is closed.
         review-gap: option<string>,
-        work-turns: u32,
+        /// Work rounds started so far.
+        rounds: u32,
+        /// The most rounds the goal may start; absent for no limit.
+        max-rounds: option<u32>,
         started-at: string,
         completion: option<goal-completion>,
+        /// While the goal waits for the user (`reason` says what the model
+        /// needs), a path the model can take itself if the user accepts it.
+        alternative: option<string>,
+        /// Alternatives the user accepted; they change the goal's terms.
+        accepted-alternatives: list<string>,
     }
     enum goal-action { start, edit, pause, resume, clear }
     record goal-admission {
@@ -215,18 +234,27 @@ interface session-control {
         revision: string,
         actions: list<goal-admission>,
     }
-    record goal-start {
+    /// What the user asks of a goal. Criteria are non-blank; a round limit is
+    /// at least 1.
+    record goal-terms {
         objective: string,
-        /// Absent for an unbounded goal.
-        duration-seconds: option<u64>,
+        done-when: list<string>,
+        max-rounds: option<u32>,
+    }
+    /// What the user says when resuming a goal that waits for them.
+    variant goal-guidance {
+        /// Take the goal's proposed `alternative`.
+        accept-alternative,
+        /// The user's own words, delivered to the model as their message.
+        text(string),
     }
     variant goal-change {
-        start(goal-start),
-        /// Replaces the objective; a paused goal stays paused.
-        edit(string),
+        start(goal-terms),
+        /// Replaces the terms; a criterion kept word for word keeps its
+        /// verdict, and a paused goal stays paused.
+        edit(goal-terms),
         pause,
-        /// Optionally sets a new time budget in seconds.
-        resume(option<u64>),
+        resume(option<goal-guidance>),
         clear,
     }
     /// Hard tail bounds, trimming whole tool exchanges rather than exceeding N.
@@ -307,6 +335,19 @@ interface session-control {
         lines: list<list<snapshot-span>>,
         fallback: string,
     }
+    /// What a goal change means to someone reading the session.
+    enum goal-event-kind { started, edited, paused, resumed, cleared, blocked, criteria-met, round-limit, verified, alternative-accepted }
+    /// A saved goal change worth a transcript line; round starts are not.
+    record goal-event {
+        kind: goal-event-kind,
+        /// RFC 3339 time the change was saved.
+        at: string,
+        /// Indexes into the goal's done-when criteria that this change's
+        /// review newly found met.
+        newly-met: list<u32>,
+        /// The goal as the change left it.
+        goal: goal-info,
+    }
     variant display-item {
         message(message),
         subagent-completions(list<subagent-completion>),
@@ -314,6 +355,7 @@ interface session-control {
         compaction(compaction),
         branch-summary(string),
         plugin-snapshot(plugin-snapshot),
+        goal-event(goal-event),
     }
     /// One public transcript entry. `id` is its immutable journal entry.
     record display-entry { id: string, item: display-item, answer: option<accepted-answer> }

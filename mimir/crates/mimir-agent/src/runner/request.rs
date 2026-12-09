@@ -1070,6 +1070,11 @@ fn contract_options_for_turn(
     execution: &ExecutionController,
     prompt_context: mimir_tools::prompt_context::PromptContextSnapshot,
 ) -> AgentContractOptions {
+    let goal = agent
+        .runtime
+        .tool_extensions
+        .get::<mimir_types::GoalContext>()
+        .and_then(|goal| goal.controller.snapshot());
     AgentContractOptions {
         mode,
         provider: agent.model_provider_id(&super::resolved_model(agent)).ok(),
@@ -1081,22 +1086,29 @@ fn contract_options_for_turn(
             let mut context = plan_lifecycle_context(agent)
                 .into_iter()
                 .collect::<Vec<_>>();
-            if let Some(task) = agent
-                .runtime
-                .tool_extensions
-                .get::<mimir_types::GoalContext>()
-                && let Some(record) = task.controller.snapshot()
-            {
-                let text = serde_json::json!({
+            if let Some(record) = &goal {
+                let mut state = serde_json::json!({
                     "objective": record.objective,
                     "phase": record.phase,
                     "cause": record.cause,
                     "reason": record.reason,
                     "round": record.work_rounds_started,
                     "reviewGap": record.review_gap,
-                })
-                .to_string();
-                context.push(ContractBlock::new("goal_state", text));
+                });
+                if !record.done_when.is_empty() {
+                    state["doneWhen"] = record
+                        .done_when
+                        .iter()
+                        .map(|criterion| criterion.text.as_str())
+                        .collect();
+                }
+                if let Some(max) = record.max_rounds {
+                    state["maxRounds"] = max.get().into();
+                }
+                if !record.accepted_alternatives.is_empty() {
+                    state["acceptedAlternatives"] = record.accepted_alternatives.clone().into();
+                }
+                context.push(ContractBlock::new("goal_state", state.to_string()));
             }
             if let Some(catalog) = agent
                 .runtime
@@ -1109,11 +1121,7 @@ fn contract_options_for_turn(
             context
         },
 
-        goal: agent
-            .runtime
-            .tool_extensions
-            .get::<mimir_types::GoalContext>()
-            .is_some(),
+        goal: goal.as_ref().map(crate::goal::prompt::execution),
         request_guidance,
     }
 }
@@ -2100,7 +2108,6 @@ mod tests {
             .build()
             .expect("goal request agent should build");
         let id = mimir_types::GoalId::new("goal-test");
-        let duration = mimir_types::GoalDuration::from_seconds(1_800);
         let controller = mimir_types::GoalController::restored(mimir_types::GoalRecord {
             id: id.clone(),
             revision: 7,
@@ -2111,15 +2118,17 @@ mod tests {
             review_gap: None,
             work_rounds_started: 2,
             completion: None,
-            requested_duration: duration,
+            done_when: Vec::new(),
+            max_rounds: None,
             started_at: "2026-09-28T10:00:00Z".into(),
+            alternative: None,
+            accepted_alternatives: Vec::new(),
         });
         agent
             .runtime
             .tool_extensions
             .insert(mimir_types::GoalContext::with_controller(
                 id,
-                duration,
                 controller.clone(),
             ));
         let build_request = || {
@@ -2153,7 +2162,12 @@ mod tests {
             assert!(local.contains(expected), "missing {expected}");
         }
         controller
-            .block(7, "Waiting for a user decision".to_string())
+            .ask_user(
+                7,
+                mimir_types::GoalStop::Block,
+                "Waiting for a user decision".to_string(),
+                None,
+            )
             .unwrap();
         let second = build_request();
         assert_eq!(

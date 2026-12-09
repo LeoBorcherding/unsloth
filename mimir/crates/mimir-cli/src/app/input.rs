@@ -165,7 +165,18 @@ impl App {
                 crate::goal::GoalViewAction::Resume => {
                     self.execute_session_command(
                         crate::commands::SessionCommand::Goal(
-                            crate::commands::GoalCommand::Resume { duration: None },
+                            crate::commands::GoalCommand::Resume { guidance: None },
+                        ),
+                        None,
+                    )
+                    .await;
+                }
+                crate::goal::GoalViewAction::AcceptAlternative => {
+                    self.execute_session_command(
+                        crate::commands::SessionCommand::Goal(
+                            crate::commands::GoalCommand::Resume {
+                                guidance: Some(crate::commands::GoalGuidance::AcceptAlternative),
+                            },
                         ),
                         None,
                     )

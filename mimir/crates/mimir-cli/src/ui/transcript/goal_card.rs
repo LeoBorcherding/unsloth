@@ -114,8 +114,11 @@ mod tests {
                 limitations: Some("Excel dialect is not supported.".into()),
                 completed_at: "2026-09-28T10:12:30Z".into(),
             }),
-            requested_duration: None,
+            done_when: Vec::new(),
+            max_rounds: None,
             started_at: "2026-09-28T10:00:00Z".into(),
+            alternative: None,
+            accepted_alternatives: Vec::new(),
         }
     }
 
