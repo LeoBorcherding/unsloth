@@ -105,14 +105,15 @@ fn attach_control_details(state: &mut Value, session: &api::Session) {
             }
         }
     }
-    let Some(id) = state["user_request"]["id"].as_str() else {
-        return;
-    };
-    if let Ok(Some(detail)) = session.approval_details(id) {
-        state["user_request"]["approval"] = json!({
-            "tool": detail.tool, "cwd": detail.cwd, "reason": detail.reason,
-            "input": detail.input_json.as_deref().and_then(|text| serde_json::from_str::<Value>(text).ok()),
-        });
+    for request in state["user_requests"].as_array_mut().into_iter().flatten() {
+        if let Some(id) = request["id"].as_str()
+            && let Ok(Some(detail)) = session.approval_details(id)
+        {
+            request["approval"] = json!({
+                "tool": detail.tool, "cwd": detail.cwd, "reason": detail.reason,
+                "input": detail.input_json.as_deref().and_then(|text| serde_json::from_str::<Value>(text).ok()),
+            });
+        }
     }
 }
 
@@ -1485,7 +1486,6 @@ impl Runtime {
             Command::Answer {
                 conversation_id,
                 subscription,
-                request_id,
                 user_request_id,
                 answers,
             } => {
@@ -1497,23 +1497,21 @@ impl Runtime {
                 };
                 let view = self.views.get(&subscription).ok_or_else(stale)?;
                 if view.conversation != conversation_id
-                    || !view.projection.matches_answer(
-                        &conversation_id,
-                        &request_id,
-                        &user_request_id,
-                    )
+                    || !view
+                        .projection
+                        .matches_answer(&conversation_id, &user_request_id)
                 {
                     return Err(stale());
                 }
-                // The incarnation-pinned native handle checks active execution,
-                // cancellation, exact pending ID and all answer controls atomically.
+                // The incarnation-pinned native handle checks cancellation,
+                // exact pending ID and all answer controls atomically.
                 self.session(&conversation_id)?
-                    .answer(&request_id, &user_request_id, &answers)
+                    .answer(&user_request_id, &answers)
                     .map_err(|error| match error {
                         api::SessionError::NotFound(_) | api::SessionError::Closed => stale(),
                         _ => native_error(error),
                     })?;
-                json!({"conversation_id":conversation_id,"subscription":subscription,"request_id":request_id,"user_request_id":user_request_id,"accepted":true})
+                json!({"conversation_id":conversation_id,"subscription":subscription,"user_request_id":user_request_id,"accepted":true})
             }
             Command::Commands(id) => {
                 control::catalog(&id, &self.session(&id)?.commands().map_err(native_error)?)?

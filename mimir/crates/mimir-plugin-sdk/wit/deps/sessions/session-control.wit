@@ -397,7 +397,8 @@ interface session-control {
     }
 
     /// A native delegated agent owned by this conversation. Children cannot
-    /// ask the user questions or start children of their own.
+    /// ask the user questions or start children of their own; their tool
+    /// approvals appear in `view-state.user-requests`.
     record child-info {
         handle: string,
         /// Continuing a child starts a new attempt under the same handle.
@@ -431,6 +432,13 @@ interface session-control {
         bytes: u64,
     }
     variant view-child { child(child-info), oversized(child-header) }
+    record child-attempt-ref { handle: string, attempt: u32 }
+    /// The agent waiting on a user request.
+    variant user-request-source { main, child(child-attempt-ref) }
+    record pending-user-request {
+        request: user-request,
+        source: user-request-source,
+    }
     /// A terminal attempt's result, read without delivering it to the parent.
     record child-outcome {
         handle: string,
@@ -490,8 +498,9 @@ interface session-control {
         plan: option<plan-artifact>,
         goal: option<goal-info>,
         goal-controls: goal-controls,
-        /// A pending question or tool approval; reply with `answer`.
-        user-request: option<user-request>,
+        /// Pending questions and tool approvals, oldest first. Each waits for
+        /// its own `answer`.
+        user-requests: list<pending-user-request>,
     }
     /// Entries through `cut` are saved and readable. Replace provisional
     /// content of its journal received before this point, except the rows of
@@ -800,10 +809,10 @@ interface session-control {
         /// does. Start and resume return the accepted request id. Views report
         /// every resulting goal change in their state.
         change-goal: async func(context: borrow<call-context>, revision: string, change: goal-change) -> result<option<string>, session-error>;
-        /// Matches this incarnation's exact active execution and pending question.
+        /// Matches this incarnation's exact pending question or tool approval.
         /// Stale, cancelled, terminal or malformed answers leave the waiter intact.
         /// Success is native acceptance, not completed execution or a saved checkpoint.
-        answer: func(request-id: string, user-request-id: string, answers: list<answer>) -> result<_, session-error>;
+        answer: func(user-request-id: string, answers: list<answer>) -> result<_, session-error>;
         /// Removes only the named pending input. False if it is already claimed.
         withdraw: async func(context: borrow<call-context>, id: string) -> result<bool, session-error>;
         /// True only when this call newly cancels the named admitted request.

@@ -76,10 +76,10 @@ async fn busy_requests_queues_questions_and_command_cleanup_are_not_cancelled() 
     // Independent fixture proves an unanswered native question fences apply.
     let (question_controller, _question_temp) = fixture();
     let state = question_controller.tool_runtime.state();
-    let pending = state.begin_ask_user(vec![]).unwrap();
+    let pending = state.begin_ask_user(vec![]);
     let question = pending.request().id.clone();
     refused(&question_controller).await;
-    assert_eq!(state.pending_user_request().unwrap().id, question);
+    assert_eq!(state.user_requests().pending()[0].id, question);
     drop(pending);
     let _boundary = question_controller.host_operation.lock().await;
     refused(&question_controller).await;

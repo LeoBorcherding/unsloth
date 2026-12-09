@@ -1069,11 +1069,7 @@ mod tests {
             .await
         });
         tokio::time::timeout(Duration::from_secs(1), async {
-            while runtime
-                .pending_user_request()
-                .map(|request| request.questions)
-                .is_none()
-            {
+            while runtime.user_requests().is_empty() {
                 tokio::task::yield_now().await;
             }
         })
@@ -1088,8 +1084,9 @@ mod tests {
             }],
         };
 
-        assert!(runtime.answer_ask_user(
-            &runtime.pending_user_request().unwrap().id,
+        assert!(runtime.user_requests().answer(
+            &runtime.user_requests().pending()[0].id,
+            None,
             response.clone()
         ));
         cancel_token.cancel();

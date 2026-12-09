@@ -447,7 +447,9 @@ impl MimirAgentBuilder {
             } else {
                 // Subagents share the root agent's file access, so no agent
                 // reads another's write half done.
-                builder.file_access(runtime.file_access())
+                builder.tool_runtime_state(
+                    mimir_tools::ToolRuntimeState::new().with_file_access(runtime.file_access()),
+                )
             };
         }
         let tool_extensions = self.agent_tool_extensions();

@@ -101,7 +101,6 @@ enum Action {
     },
     Answer {
         handle: String,
-        request: String,
         user_request: String,
         answers: Vec<api::Answer>,
     },
@@ -296,11 +295,10 @@ impl Fixture {
                 ),
                 Action::Answer {
                     handle,
-                    request,
                     user_request,
                     answers,
                 } => {
-                    self.session(&handle)?.answer(&request, &user_request, &answers)?;
+                    self.session(&handle)?.answer(&user_request, &answers)?;
                     json!(true)
                 }
                 Action::DecidePlan {

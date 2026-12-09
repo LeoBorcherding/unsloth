@@ -142,7 +142,7 @@ fn state_with_plan(plan: Option<&str>) -> api::ViewState {
             revision: "test".into(),
             actions: vec![],
         },
-        user_request: None,
+        user_requests: Vec::new(),
     }
 }
 
@@ -1560,9 +1560,9 @@ fn pending(items: &[api::ViewItem]) -> Vec<Option<String>> {
         .filter_map(|item| match item {
             api::ViewItem::State(state) => Some(
                 state
-                    .user_request
-                    .as_ref()
-                    .map(|request| request.id.clone()),
+                    .user_requests
+                    .first()
+                    .map(|pending| pending.request.id.clone()),
             ),
             api::ViewItem::Observation(observed) => match &observed.observation.event {
                 Observed::UserRequestReady(ready) => Some(Some(ready.request.id.clone())),
@@ -1588,14 +1588,14 @@ async fn a_view_after_eviction_announces_pending_questions_and_approvals() {
     };
     assert_eq!(start.activity.len(), MAX_RECORDS + 1);
 
-    let tools = controller.user_requests.lock().unwrap().clone().unwrap();
+    let tools = controller.tool_runtime.state();
     let question = |id: &str| mimir_tools::ask_user::AskUserQuestion {
         id: id.into(),
         prompt: "Which path?".into(),
         allow_multiple: false,
         options: Vec::new(),
     };
-    let wait = tools.begin_ask_user(vec![question("path")]).unwrap();
+    let wait = tools.begin_ask_user(vec![question("path")]);
     let request = wait.request().clone();
     observe(
         &controller.updates,
@@ -1613,7 +1613,6 @@ async fn a_view_after_eviction_announces_pending_questions_and_approvals() {
     );
 
     assert!(controller.answer_user_request(
-        None,
         &request.id,
         mimir_tools::ask_user::AskUserResponse {
             answers: vec![mimir_tools::ask_user::AskUserAnswer {
@@ -1633,9 +1632,7 @@ async fn a_view_after_eviction_announces_pending_questions_and_approvals() {
         "the answered question leaves pending state: {items:?}"
     );
 
-    let approval = tools
-        .begin_ask_user(vec![question("approve_tool_execution")])
-        .unwrap();
+    let approval = tools.begin_ask_user(vec![question("approve_tool_execution")]);
     let approval_id = approval.request().id.clone();
     observe(
         &controller.updates,

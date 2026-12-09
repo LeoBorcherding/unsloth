@@ -26,7 +26,7 @@ impl Overlap {
         if other.info.id != target_id
             && other.info.cwd == self.cwd
             && (other.active_request.is_some()
-                || other.user_request.is_some()
+                || !other.user_requests.is_empty()
                 || other.requests.iter().any(|request| {
                     matches!(
                         request.status,
@@ -62,7 +62,7 @@ mod tests {
         serde_json::from_value(json!({
             "info":{"id":id,"cwd":cwd,"title":null,"live":true},
             "configuration":{"provider":null,"model":null,"reasoning":null,"mode":"build"},
-            "active_request":null,"requests":[],"plan":null,"goal":null,"user_request":null,
+            "active_request":null,"requests":[],"plan":null,"goal":null,"user_requests":[],
             "goal_controls":{"revision":"fixture-revision","actions":[]}
         }))
         .unwrap()
@@ -118,7 +118,7 @@ mod tests {
             assert_eq!(overlap.check().is_err(), busy);
         }
         let mut value = serde_json::to_value(state("other", "/project")).unwrap();
-        value["user_request"] = json!({"id":"question","questions":[]});
+        value["user_requests"] = json!([{"request":{"id":"question","questions":[]},"source":{"child":{"handle":"child","attempt":1}}}]);
         let other = serde_json::from_value(value).unwrap();
         let mut overlap = Overlap::new(&target);
         overlap.include("target", &other);

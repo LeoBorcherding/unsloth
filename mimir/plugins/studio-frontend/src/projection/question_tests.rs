@@ -2,12 +2,18 @@ use super::*;
 
 fn waiting() -> api::ViewState {
     let mut state = native_state();
-    state.user_request = Some(serde_json::from_value(json!({"id":"question", "questions":[
-        {"id":"path","prompt":"Which path?","allow_multiple":true,"options":[{"label":"src","description":"Sources"},{"label":"tests","description":"Tests"}]}]})).unwrap());
+    state.user_requests = serde_json::from_value(json!([
+        {"request":{"id":"question","questions":[
+            {"id":"path","prompt":"Which path?","allow_multiple":true,"options":[{"label":"src","description":"Sources"},{"label":"tests","description":"Tests"}]}]},
+         "source":"main"},
+        {"request":{"id":"child-approval","questions":[]},
+         "source":{"child":{"handle":"child-handle","attempt":2}}}
+    ]))
+    .unwrap();
     state
 }
 #[test]
-fn question_controls_and_view_target_follow_native_state_and_terminal_cleanup() {
+fn pending_requests_project_in_order_with_source_and_bind_this_views_answers() {
     let mut projection = Projection::default();
     let state = waiting();
     let event = projection
@@ -16,29 +22,28 @@ fn question_controls_and_view_target_follow_native_state_and_terminal_cleanup() 
             item: api::ViewItem::State(state.clone()),
         })
         .unwrap();
-    assert_eq!(event["state"]["pending_user_request"], true);
+    let requests = &event["state"]["user_requests"];
+    assert_eq!(requests[0]["id"], "question");
+    assert_eq!(requests[0]["source"], json!({"kind":"main"}));
+    assert_eq!(requests[0]["questions"][0]["prompt"], "Which path?");
+    assert_eq!(requests[0]["questions"][0]["allow_multiple"], true);
     assert_eq!(
-        event["state"]["user_request"]["questions"][0]["prompt"],
-        "Which path?"
-    );
-    assert_eq!(
-        event["state"]["user_request"]["questions"][0]["allow_multiple"],
-        true
-    );
-    assert_eq!(
-        event["state"]["user_request"]["questions"][0]["options"][0]["description"],
+        requests[0]["questions"][0]["options"][0]["description"],
         "Sources"
     );
-    assert!(projection.matches_answer("conversation", "request", "question"));
-    for (conversation, request, question) in [
-        ("other", "request", "question"),
-        ("conversation", "other", "question"),
-        ("conversation", "request", "other"),
-    ] {
-        assert!(!projection.matches_answer(conversation, request, question));
+    assert_eq!(requests[1]["id"], "child-approval");
+    assert_eq!(
+        requests[1]["source"],
+        json!({"kind":"child","handle":"child-handle","attempt":2})
+    );
+    for question in ["question", "child-approval"] {
+        assert!(projection.matches_answer("conversation", question));
+        assert!(!projection.matches_answer("other", question));
     }
-    let mut replaced = state.clone();
-    replaced.user_request.as_mut().unwrap().id = "replacement".into();
+    assert!(!projection.matches_answer("conversation", "other"));
+    let mut replaced = state;
+    replaced.user_requests.truncate(1);
+    replaced.user_requests[0].request.id = "replacement".into();
     projection.event(&api::ViewEvent {
         position: 2,
         item: api::ViewItem::Reset(api::ViewStart {
@@ -54,25 +59,17 @@ fn question_controls_and_view_target_follow_native_state_and_terminal_cleanup() 
             },
         }),
     });
-    assert!(!projection.matches_answer("conversation", "request", "question"));
-    assert!(projection.matches_answer("conversation", "request", "replacement"));
+    assert!(!projection.matches_answer("conversation", "question"));
+    assert!(!projection.matches_answer("conversation", "child-approval"));
+    assert!(projection.matches_answer("conversation", "replacement"));
     projection.event(&api::ViewEvent {
         position: 3,
-        item: api::ViewItem::Completed(api::Completion {
-            request_id: "request".into(),
-            stop_reason: "cancelled".into(),
-            error: None,
-        }),
-    });
-    assert!(!projection.matches_answer("conversation", "request", "replacement"));
-    projection.event(&api::ViewEvent {
-        position: 4,
         item: api::ViewItem::State(native_state()),
     });
-    assert!(projection.answer_target.is_none());
+    assert!(!projection.matches_answer("conversation", "replacement"));
     assert_eq!(
-        super::super::state(&native_state())["user_request"],
-        Value::Null
+        super::super::state(&native_state())["user_requests"],
+        json!([])
     );
 }
 
@@ -241,5 +238,5 @@ fn child_answer_activity_keeps_exact_attempt_and_receipt_without_root_answer_aut
     assert_eq!(public["rows"][1]["answer"], json!(answer));
     assert_eq!(public["rows"][1]["text"], "  exact child answer  ");
     assert!(!public.to_string().contains("PRIVATE_"));
-    assert!(!projection.matches_answer("conversation", "child-request", "child-question"));
+    assert!(!projection.matches_answer("conversation", "child-question"));
 }

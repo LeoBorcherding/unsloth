@@ -25,6 +25,9 @@ pub use crate::carrier::bindings::mimir::sessions::session_control::{
     UserRequest, ViewActivity, ViewActivityItem, ViewCheckpoint, ViewChild, ViewDetail, ViewEvent,
     ViewItem, ViewObservation, ViewStart, ViewState,
 };
+pub use crate::carrier::bindings::mimir::sessions::session_control::{
+    ChildAttemptRef, PendingUserRequest, UserRequestSource,
+};
 pub use crate::carrier::bindings::mimir::sessions::session_control::{FilePage, ProjectFile};
 pub use crate::input_types::{
     FileSelection, Image, ReferenceKind, SkillSelection, SubagentSelection, TextRange,
@@ -234,16 +237,11 @@ pub trait PluginSession: Send + Sync {
         revision: String,
         change: GoalChange,
     ) -> Result<Option<String>, SessionError>;
-    /// Answer the currently pending request using its host-assigned identity.
+    /// Answer one pending request by its host-assigned identity.
     ///
     /// # Errors
     /// Returns an error if the request expired or the answer is invalid.
-    fn answer(
-        &self,
-        request_id: &str,
-        user_request_id: &str,
-        answers: Vec<Answer>,
-    ) -> Result<(), SessionError>;
+    fn answer(&self, user_request_id: &str, answers: Vec<Answer>) -> Result<(), SessionError>;
     async fn withdraw(&self, id: &str) -> Result<bool, SessionError>;
     async fn cancel_request(&self, id: &str) -> Result<bool, SessionError>;
     fn cancel_all(&self);

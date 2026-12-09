@@ -145,7 +145,7 @@ impl App {
         };
         if self
             .controller()
-            .answer_user_request(None, request_id, response.clone())
+            .answer_user_request(request_id, response.clone())
         {
             self.state
                 .transcript

@@ -137,9 +137,9 @@ def main():
         request, stream = start(owner, question, "question")
         tool_response(provider, stream, "ask_user", {"questions":[{"id":"confirm","prompt":"Proceed?"}]}, "question-call")
         question_event = owner.event(lambda frame: frame.get("event", {}).get("type") == "state"
-                                     and frame["event"]["state"].get("pending_user_request"))
+                                     and frame["event"]["state"].get("user_requests"))
         report["ownership"].append({"question":question_event})
-        assert owner.call("state", {"conversation_id":question})["pending_user_request"]
+        assert owner.call("state", {"conversation_id":question})["user_requests"]
         refused(owner, question, request, "native pending question with concurrent idle conversation")
         stop(owner, question, request)
         drain(owner, [idle, question], "prepare_restart")

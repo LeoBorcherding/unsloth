@@ -179,20 +179,10 @@ async fn request_tool_approval(
         reason: reason.clone(),
         input_json: (input_json.len() <= 64 * 1024).then_some(input_json),
     };
-    let response = match request
+    let response = request
         .tool_ctx
         .tool_runtime
-        .begin_tool_approval(questions.clone(), approval)
-    {
-        Ok(response) => response,
-        Err(error) => {
-            return Err(effective_pre_failure(
-                effective,
-                ToolResult::error(format!("Tool approval could not be requested: {error}"))
-                    .with_retry_policy(ToolRetryPolicy::PolicyDenied),
-            ));
-        }
-    };
+        .begin_tool_approval(questions.clone(), approval);
     let events = request
         .tool_ctx
         .extensions

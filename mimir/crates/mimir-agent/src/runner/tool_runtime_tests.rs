@@ -2290,7 +2290,7 @@ mod tests {
                 tool_batch_metadata(&state, ToolInvocationOrigin::Model),
             );
             let answer = async {
-                let runtime = &state.tool_ctx.tool_runtime;
+                let requests = state.tool_ctx.tool_runtime.user_requests();
                 let Some(crate::SessionEvent::Tool(crate::ToolEvent::ApprovalRequested {
                     id,
                     questions,
@@ -2299,7 +2299,7 @@ mod tests {
                 else {
                     panic!("approval must be published before waiting for input")
                 };
-                let pending = runtime.pending_user_request().unwrap();
+                let pending = requests.pending().remove(0);
                 assert_eq!(id, pending.id);
                 let detail = pending
                     .approval
@@ -2310,22 +2310,17 @@ mod tests {
                     detail.input_json.as_deref(),
                     Some(input.to_string().as_str())
                 );
-                assert_eq!(
-                    runtime
-                        .pending_user_request()
-                        .map(|request| request.questions)
-                        .as_ref(),
-                    Some(&questions)
-                );
+                assert_eq!(pending.questions, questions);
                 assert_eq!(executions.load(Ordering::SeqCst), 0);
                 assert!(questions[0].prompt.contains("approval-sentinel.txt"));
                 match choice {
                     "cancel" => state.tool_ctx.cancel_token.cancel(),
                     "drop" => {
-                        runtime.cancel_user_request(&runtime.pending_user_request().unwrap().id);
+                        requests.withdraw(&id);
                     }
-                    _ => assert!(runtime.answer_ask_user(
+                    _ => assert!(requests.answer(
                         &id,
+                        None,
                         AskUserResponse {
                             answers: vec![AskUserAnswer {
                                 question_id: questions[0].id.clone(),
@@ -2366,14 +2361,7 @@ mod tests {
                     Some("Blocked")
                 );
             }
-            assert!(
-                state
-                    .tool_ctx
-                    .tool_runtime
-                    .pending_user_request()
-                    .map(|request| request.questions)
-                    .is_none()
-            );
+            assert!(state.tool_ctx.tool_runtime.user_requests().is_empty());
             let settled = tokio::time::timeout(std::time::Duration::from_secs(5), events_rx.recv())
                 .await
                 .expect("settlement event must arrive");
@@ -2460,8 +2448,9 @@ mod tests {
             }
             // Answer in reverse order: each request is independent of the others.
             for (index, id) in asked.into_iter().rev() {
-                assert!(state.tool_ctx.tool_runtime.answer_ask_user(
+                assert!(state.tool_ctx.tool_runtime.user_requests().answer(
                     &id,
+                    None,
                     mimir_tools::ask_user::AskUserResponse {
                         answers: vec![decide(index)],
                     }

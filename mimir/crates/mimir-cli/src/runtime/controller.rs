@@ -238,7 +238,7 @@ pub(crate) struct SessionController {
     context_window: std::sync::atomic::AtomicU64,
     presentation: StdMutex<Arc<SessionPresentation>>,
     stream_control: StdMutex<Option<mimir_agent::AgentStreamControl>>,
-    user_requests: StdMutex<Option<mimir_tools::ToolRuntimeState>>,
+    user_requests: StdMutex<mimir_tools::ask_user::UserRequests>,
     commands: crate::commands::HumanCommandRegistry,
     tool_runtime: Arc<mimir_agent::ToolExecutionRuntime>,
     tool_catalog: mimir_tools::ToolCatalog,
@@ -319,8 +319,10 @@ impl SessionController {
     pub(crate) fn attach_test_agent(&self, agent: Arc<mimir_agent::Agent>) {
         let mut host = self.host_for_test();
         host.session.attach_agent(agent);
-        *self.user_requests.lock().unwrap() =
-            host.session.agent().map(|agent| agent.user_request_state());
+        if let Some(agent) = host.session.agent() {
+            *self.user_requests.lock().unwrap() =
+                agent.user_request_state().user_requests().clone();
+        }
         self.publish_presentation(&host);
     }
 
@@ -361,7 +363,7 @@ impl SessionController {
                 .as_ref()
                 .map_or(0, crate::llm::connection::Connection::context_window),
         );
-        let user_requests = Some(host.tool_runtime.state());
+        let user_requests = host.tool_runtime.state().user_requests().clone();
 
         let mut presentation = SessionPresentation::from_host(&host);
         presentation.mode = config.selected.mode;
@@ -522,7 +524,6 @@ impl SessionController {
 
     pub(crate) fn answer_user_request(
         &self,
-        expected_request: Option<&str>,
         id: &str,
         response: mimir_tools::ask_user::AskUserResponse,
     ) -> bool {
@@ -534,8 +535,6 @@ impl SessionController {
                 .lock()
                 .expect("session lifecycle mutex poisoned");
             if lifecycle.ensure_active().is_err()
-                || expected_request
-                    .is_some_and(|request| lifecycle.active_request.as_deref() != Some(request))
                 || self
                     .prompt_cancel
                     .lock()
@@ -547,14 +546,7 @@ impl SessionController {
             self.user_requests
                 .lock()
                 .expect("session question state mutex poisoned")
-                .as_ref()
-                .is_some_and(|state| {
-                    state.answer_ask_user_for_request(
-                        id,
-                        lifecycle.active_request.clone(),
-                        response,
-                    )
-                })
+                .answer(id, lifecycle.active_request.clone(), response)
         };
         if answered {
             self.publish_update(SessionUpdate::State);
@@ -887,8 +879,12 @@ impl SessionController {
             .expect("session question state mutex poisoned") = host
             .session()
             .agent()
-            .map(|agent| agent.user_request_state())
-            .or_else(|| Some(host.tool_runtime.state()));
+            .map_or_else(
+                || host.tool_runtime.state(),
+                |agent| agent.user_request_state(),
+            )
+            .user_requests()
+            .clone();
         let context_window = host
             .connected_provider
             .as_ref()

@@ -218,7 +218,6 @@ pub enum Command {
     Answer {
         conversation_id: String,
         subscription: String,
-        request_id: String,
         user_request_id: String,
         answers: Vec<api::Answer>,
     },
@@ -463,7 +462,6 @@ struct ChangeGoal {
 struct Answer {
     conversation_id: String,
     subscription: String,
-    request_id: String,
     user_request_id: String,
     answers: Vec<QuestionAnswer>,
 }
@@ -877,7 +875,6 @@ fn answer(params: Value) -> Result<Command, Error> {
     for identity in [
         &params.conversation_id,
         &params.subscription,
-        &params.request_id,
         &params.user_request_id,
     ] {
         bounded(identity, MAX_ID)?;
@@ -903,7 +900,6 @@ fn answer(params: Value) -> Result<Command, Error> {
     Ok(Command::Answer {
         conversation_id: params.conversation_id,
         subscription: params.subscription,
-        request_id: params.request_id,
         user_request_id: params.user_request_id,
         answers,
     })
@@ -1516,7 +1512,7 @@ mod tests {
             let text = "t".repeat(text_bytes);
             let wire = json!({"id":1,"method":"answer","params":{
                 "conversation_id":"conversation","subscription":"view-1",
-                "request_id":"request","user_request_id":"question",
+                "user_request_id":"question",
                 "answers":[{"question_id":question,"selected_options":[label],"freeform_text":text}]
             }});
             let frame = encode(&wire).unwrap();
@@ -1533,14 +1529,14 @@ mod tests {
         }
         assert!(encode(&json!({"id":1,"method":"answer","params":{
             "conversation_id":"conversation","subscription":"view-1",
-            "request_id":"request","user_request_id":"question",
+            "user_request_id":"question",
             "answers":[{"question_id":"path","selected_options":[],"freeform_text":"x".repeat(MAX_FRAME)}]
         }})).is_err(), "the transport envelope remains bounded");
     }
 
     #[test]
     fn answer_requires_exact_bounded_target_and_controls() {
-        let valid = json!({"conversation_id":"conversation","subscription":"view-1","request_id":"request","user_request_id":"question","answers":[{"question_id":"path","selected_options":[],"freeform_text":"src"}]});
+        let valid = json!({"conversation_id":"conversation","subscription":"view-1","user_request_id":"question","answers":[{"question_id":"path","selected_options":[],"freeform_text":"src"}]});
         let decode = |params| {
             serde_json::from_value::<Request>(json!({"id":1,"method":"answer","params":params}))
                 .unwrap()
@@ -1550,7 +1546,6 @@ mod tests {
         for field in [
             "conversation_id",
             "subscription",
-            "request_id",
             "user_request_id",
             "answers",
         ] {
@@ -1908,13 +1903,11 @@ mod tests {
             Command::Answer {
                 conversation_id,
                 subscription,
-                request_id,
                 user_request_id,
                 answers,
             } => {
                 assert_eq!(conversation_id, expected);
                 assert_eq!(subscription, "view-1");
-                assert_eq!(request_id, "request");
                 assert_eq!(user_request_id, "question");
                 assert_eq!(answers[0].freeform_text.as_deref(), Some("src"));
                 assert!(!answers[0].none_of_above);
@@ -2064,7 +2057,7 @@ mod tests {
             ),
             (
                 "answer",
-                json!({"conversation_id":"native-id","subscription":"view-1","request_id":"request","user_request_id":"question","answers":[{"question_id":"path","selected_options":[],"freeform_text":"src"}]}),
+                json!({"conversation_id":"native-id","subscription":"view-1","user_request_id":"question","answers":[{"question_id":"path","selected_options":[],"freeform_text":"src"}]}),
                 "native-id",
             ),
             (

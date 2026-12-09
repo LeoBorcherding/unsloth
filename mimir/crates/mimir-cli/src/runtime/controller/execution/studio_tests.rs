@@ -874,12 +874,12 @@ async fn studio_local_question_gap_keeps_protection_until_cancellation_cleanup()
         server.event("inference").await;
         server.inference.add_permits(1);
         loop {
-            if controller
+            if !controller
                 .view_state()
                 .await
                 .unwrap()
-                .user_request
-                .is_some()
+                .user_requests
+                .is_empty()
             {
                 break;
             }
@@ -900,8 +900,8 @@ async fn studio_local_question_gap_keeps_protection_until_cancellation_cleanup()
                 .view_state()
                 .await
                 .unwrap()
-                .user_request
-                .is_none()
+                .user_requests
+                .is_empty()
         );
         assert!(server.studio.protection("local-boundary").is_none());
         assert_eq!(server.evidence.lock().unwrap().releases.len(), 1);
@@ -1714,7 +1714,7 @@ async fn studio_local_child_approval_reaches_the_root_and_its_answer_unblocks_th
             child_awaiting_shell_approval(&mut server, controller, &marker).await;
         let pending = tokio::time::timeout(std::time::Duration::from_secs(10), async {
             loop {
-                if let Some(pending) = controller.view_state().await.unwrap().user_request {
+                if let Some(pending) = controller.view_state().await.unwrap().user_requests.pop() {
                     break pending;
                 }
                 tokio::time::sleep(std::time::Duration::from_millis(20)).await;
@@ -1724,8 +1724,7 @@ async fn studio_local_child_approval_reaches_the_root_and_its_answer_unblocks_th
         .expect("the child's approval is pending on the root session");
         assert!(!marker.exists());
         assert!(controller.answer_user_request(
-            None,
-            &pending.id,
+            &pending.request.id,
             mimir_tools::ask_user::AskUserResponse {
                 answers: vec![mimir_tools::ask_user::AskUserAnswer {
                     question_id: "approve_tool_execution".into(),

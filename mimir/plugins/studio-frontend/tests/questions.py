@@ -89,12 +89,16 @@ def main():
         stream.put(None)
         waiting = owner.event(lambda frame: frame.get("subscription") == live
                               and frame.get("event", {}).get("type") == "state"
-                              and frame["event"]["state"].get("user_request") is not None)
-        pending = waiting["event"]["state"]["user_request"]["id"]
+                              and frame["event"]["state"].get("user_requests"))
+        assert len(waiting["event"]["state"]["user_requests"]) == 1, waiting
+        pending_request = waiting["event"]["state"]["user_requests"][0]
+        pending = pending_request["id"]
         report.update(conversation_id=conversation, subscription=live, request_id=request,
                       user_request_id=pending, waiting_position=waiting["position"])
-        assert waiting["event"]["state"]["user_request"]["questions"] == question["questions"], waiting
-        answer = {"conversation_id": conversation, "subscription": live, "request_id": request,
+        assert pending_request["questions"] == question["questions"], waiting
+        assert pending_request["source"] == {"kind": "main"}, waiting
+        assert "approval" not in pending_request, waiting
+        answer = {"conversation_id": conversation, "subscription": live,
                   "user_request_id": pending, "answers": [
                       {"question_id": "q" * id_bytes, "selected_options": ["l" * label_bytes],
                        "freeform_text": "t" * text_bytes, "none_of_above": False}
@@ -103,9 +107,9 @@ def main():
         # compete with the retained subscription and are then physically dropped.
         for index in range(12):
             probe = owner.call("view", {"conversation_id": conversation})
-            assert probe["event"]["state"]["user_request"]["id"] == pending
+            assert [r["id"] for r in probe["event"]["state"]["user_requests"]] == [pending]
             owner.call("close_view", {"subscription": probe["subscription"]})
-            owner.call("answer", dict(answer, request_id="stale-" + str(index)), error="stale_answer")
+            owner.call("answer", dict(answer, user_request_id="stale-" + str(index)), error="stale_answer")
         checked("12 transient views and stale commands preserve the waiting question")
         # A compatible reopen keeps the native request, but revokes every old
         # answer capability. Each displaced tab must be told to resubscribe.
@@ -113,7 +117,7 @@ def main():
         before = len(provider.calls)
         reopened = owner.call("open", {"conversation_id": conversation})
         assert reopened["active_request"] == request
-        assert reopened["user_request"]["id"] == pending
+        assert [r["id"] for r in reopened["user_requests"]] == [pending]
         owner.call("ping")  # Drain invalidation frames before checking the set.
         invalidations = [frame for frame in owner.events
                          if frame.get("event", {}).get("type") == "invalidated"]
@@ -125,7 +129,7 @@ def main():
         renewed = [owner.call("view", {"conversation_id": conversation}) for _ in old_views]
         for view in renewed:
             assert view["event"]["state"]["active_request"] == request
-            assert view["event"]["state"]["user_request"]["id"] == pending
+            assert [r["id"] for r in view["event"]["state"]["user_requests"]] == [pending]
             assert view["subscription"] not in old_views
         live, *peers = [view["subscription"] for view in renewed]
         answer["subscription"] = live
@@ -138,14 +142,14 @@ def main():
         wrong_label["answers"][2]["selected_options"] = ["not-an-offered-label"]
         owner.call("answer", wrong_label, error="invalid_answer")
         ack = owner.call("answer", answer)
-        assert ack == {key: answer[key] for key in ["conversation_id", "subscription", "request_id", "user_request_id"]} | {"accepted": True}, ack
+        assert ack == {key: answer[key] for key in ["conversation_id", "subscription", "user_request_id"]} | {"accepted": True}, ack
         continuation = provider.request()  # Intentionally withhold all response bytes.
         checked("exact answer acknowledgement and held actual provider continuation")
         cleared = owner.event(lambda frame: frame.get("subscription") == live
                               and frame.get("position", 0) > waiting["position"]
                               and frame.get("event", {}).get("type") == "state"
                               and frame["event"]["state"].get("active_request") == request
-                              and frame["event"]["state"].get("user_request") is None)
+                              and frame["event"]["state"].get("user_requests") == [])
         accepted = owner.event(lambda frame: frame.get("subscription") == live
                                and any(row.get("answer") for row in frame.get("event", {}).get("rows", [])))
         checkpoint = owner.event(lambda frame: frame.get("subscription") == live
@@ -170,7 +174,7 @@ def main():
         provider.complete(continuation, "Fixture completed after acceptance was observed.")
         owner.completed(request)
         state = owner.call("state", {"conversation_id": conversation})
-        assert state["active_request"] is None and state["user_request"] is None
+        assert state["active_request"] is None and state["user_requests"] == []
         assert len(provider.calls) == 2, provider.calls
         owner.finish()
         checked("duplicate rejected, exactly two provider requests, terminal cleanup and clean EOF")

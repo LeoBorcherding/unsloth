@@ -594,10 +594,8 @@ impl PluginSession for SessionAccess {
             .user_requests
             .lock()
             .expect("session question state mutex poisoned")
-            .as_ref()
-            .and_then(mimir_tools::ToolRuntimeState::pending_user_request);
+            .get(id);
         Ok(request
-            .filter(|request| request.id == id)
             .and_then(|request| request.approval)
             .map(|details| api::ApprovalDetails {
                 tool: details.tool,
@@ -811,12 +809,7 @@ impl PluginSession for SessionAccess {
         Ok(configuration(&selected))
     }
 
-    fn answer(
-        &self,
-        request_id: &str,
-        user_request_id: &str,
-        answers: Vec<api::Answer>,
-    ) -> Result<(), SessionError> {
+    fn answer(&self, user_request_id: &str, answers: Vec<api::Answer>) -> Result<(), SessionError> {
         let controller = self.controller()?;
         let response = mimir_tools::ask_user::AskUserResponse {
             answers: answers
@@ -833,9 +826,7 @@ impl PluginSession for SessionAccess {
             .user_requests
             .lock()
             .expect("session question state mutex poisoned")
-            .as_ref()
-            .and_then(mimir_tools::ToolRuntimeState::pending_user_request)
-            .filter(|pending| pending.id == user_request_id)
+            .get(user_request_id)
             .ok_or_else(|| {
                 SessionError::NotFound("question request is no longer pending".into())
             })?;
@@ -843,7 +834,7 @@ impl PluginSession for SessionAccess {
             SessionError::Invalid("answer does not match pending question controls".into())
         })?;
         controller
-            .answer_user_request(Some(request_id), user_request_id, response)
+            .answer_user_request(user_request_id, response)
             .then_some(())
             .ok_or_else(|| SessionError::NotFound("question request is no longer pending".into()))
     }
@@ -926,12 +917,11 @@ pub(super) fn view_state(
         .lifecycle
         .lock()
         .expect("session lifecycle mutex poisoned");
-    let user_request = controller
+    let user_requests = controller
         .user_requests
         .lock()
         .expect("session question state mutex poisoned")
-        .as_ref()
-        .and_then(mimir_tools::ToolRuntimeState::pending_user_request);
+        .pending();
     let queued = controller.follow_ups.ids();
     api::ViewState {
         info: api::SessionInfo {
@@ -1000,9 +990,21 @@ pub(super) fn view_state(
                 presentation.stream_goal.as_ref(),
             )
         },
-        user_request: user_request
-            .as_ref()
-            .map(crate::runtime::host::observation::guest_user_request),
+        user_requests: user_requests
+            .iter()
+            .map(|request| api::PendingUserRequest {
+                request: crate::runtime::host::observation::guest_user_request(request),
+                source: match &request.source {
+                    mimir_tools::ask_user::UserRequestSource::Main => api::UserRequestSource::Main,
+                    mimir_tools::ask_user::UserRequestSource::Child { handle, attempt } => {
+                        api::UserRequestSource::Child(api::ChildAttemptRef {
+                            handle: handle.clone(),
+                            attempt: *attempt,
+                        })
+                    }
+                },
+            })
+            .collect(),
     }
 }
 
