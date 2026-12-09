@@ -297,78 +297,6 @@ fn native_error(error: api::SessionError) -> Error {
     Error::new(code, message)
 }
 
-async fn terminal_permissions(
-    context: &CallContext,
-    session: &api::Session,
-    params: protocol::TerminalPermissions,
-) -> Result<Value, Error> {
-    let (name, tail) = match params.mode {
-        None => ("studio.sandbox-terminal:terminal-permissions-status", ""),
-        Some(mode) => (
-            "studio.sandbox-terminal:terminal-permissions",
-            mode.as_str(),
-        ),
-    };
-    let effective = match session.command(context, name.into(), tail.into()).await {
-        Ok(api::CommandResult::Display(text)) => {
-            let mode: protocol::TerminalMode = serde_json::from_value(Value::String(text))
-                .map_err(|_| {
-                    Error::new(
-                        "failed",
-                        "The terminal plugin returned an unknown permission level.",
-                    )
-                })?;
-            if params.mode.is_some_and(|expected| mode != expected) {
-                return Err(Error::new(
-                    "failed",
-                    "The terminal plugin did not apply the chosen permission level.",
-                ));
-            }
-            Some(mode.as_str())
-        }
-        Ok(_) => {
-            return Err(Error::new(
-                "failed",
-                "The terminal plugin did not report its permission level.",
-            ));
-        }
-        Err(failure @ api::SessionError::Failed(_)) => {
-            // Discovery can shorten display names. Always invoke the qualified command.
-            let local = name.rsplit(':').next().unwrap_or(name);
-            let listed = session
-                .commands()
-                .map_err(native_error)?
-                .iter()
-                .any(|descriptor| descriptor.name == name || descriptor.name == local);
-            if listed {
-                if params.mode.is_some()
-                    && session
-                        .state(context)
-                        .await
-                        .map_err(native_error)?
-                        .active_request
-                        .is_some()
-                {
-                    return Err(Error::new(
-                        "busy",
-                        "Finish or stop the current task before changing terminal permissions.",
-                    ));
-                }
-                return Err(native_error(failure));
-            }
-            if params.mode.is_some() {
-                return Err(Error::new(
-                    "unsupported_command",
-                    "Terminal permissions are unavailable for this conversation.",
-                ));
-            }
-            None
-        }
-        Err(other) => return Err(native_error(other)),
-    };
-    Ok(json!({"conversation_id":params.conversation_id,"mode":effective}))
-}
-
 fn prompt_error(error: api::SessionError) -> Error {
     match error {
         api::SessionError::Busy(_) => Error::new(
@@ -843,7 +771,6 @@ impl Runtime {
             Command::Configure {
                 conversation_id, ..
             } => Some(conversation_id),
-            Command::TerminalPermissions(params) => Some(&params.conversation_id),
             Command::Models(id) | Command::RefreshModels(id) => Some(id),
             Command::Catalog(_)
             | Command::SyncProviders(_)
@@ -870,9 +797,6 @@ impl Runtime {
                             .await
                             .map_err(native_error)?
                     ),
-                    Command::TerminalPermissions(params) => {
-                        terminal_permissions(context, session.unwrap(), params).await?
-                    }
                     Command::Models(_) => json!(
                         session
                             .unwrap()
@@ -1023,7 +947,6 @@ impl Runtime {
             command @ (Command::Configure { .. }
             | Command::Models(_)
             | Command::RefreshModels(_)
-            | Command::TerminalPermissions(_)
             | Command::Project(_)
             | Command::SyncProviders(_)
             | Command::Catalog(_)
@@ -1652,7 +1575,6 @@ impl Runtime {
             | Command::Configure { .. }
             | Command::Models(_)
             | Command::RefreshModels(_)
-            | Command::TerminalPermissions(_)
             | Command::Project(_)
             | Command::SyncProviders(_)
             | Command::Catalog(_)
