@@ -804,9 +804,10 @@ def test_catalog_falls_back_to_a_names_line_when_shares_get_too_small():
 def test_catalog_counts_only_names_that_cannot_fit():
     candidates = [{"name": f"skill-{index:04d}", "description": "x"} for index in range(400)]
 
-    *lines, marker = skills.format_skill_catalog(candidates).splitlines()
+    catalog = skills.format_skill_catalog(candidates)
+    *lines, marker = catalog.splitlines()
 
-    assert len("\n".join(lines).encode("utf-8")) <= skills.MAX_SKILL_CATALOG_BYTES
+    assert len(catalog.encode("utf-8")) <= skills.MAX_SKILL_CATALOG_BYTES
     shown = sum(line.count("skill-") for line in lines)
     assert marker == f"- {400 - shown} more enabled skills not listed; mention one as @skill-name."
 
@@ -868,6 +869,19 @@ def test_catalog_never_keeps_a_description_shorter_than_the_minimum(budget):
             continue
         kept = line.split(": ", 1)[1].removesuffix("...")
         assert len(kept.encode("utf-8")) >= skills.MIN_SKILL_CATALOG_DESCRIPTION_BYTES
+
+
+@pytest.mark.parametrize("count", [140, 300, 2000])
+def test_catalog_with_shares_smaller_than_a_name_falls_back_to_names(count):
+    candidates = [
+        {"name": f"skill-{index:04d}", "description": "word " * 80} for index in range(count)
+    ]
+
+    catalog = skills.format_skill_catalog(candidates)
+
+    assert len(catalog.encode("utf-8")) <= skills.MAX_SKILL_CATALOG_BYTES
+    assert "..." not in catalog
+    assert catalog.splitlines()[-1].endswith("mention one as @skill-name.")
 
 
 def test_catalog_trims_an_oversized_entry_without_hiding_later_skills():

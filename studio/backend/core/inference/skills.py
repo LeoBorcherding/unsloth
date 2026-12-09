@@ -1218,8 +1218,16 @@ def format_skill_catalog(
     # Over budget: trim every description to an equal share instead of dropping whole
     # ones, so each skill keeps the opening words that say what it is for.
     cap = _fair_share_cap([len(line.encode("utf-8")) for _, line in entries], budget)
-    trimmed = [(name, line, _trim_catalog_line(line, cap)) for name, line in entries]
-    if all(
+    floor = MIN_SKILL_CATALOG_DESCRIPTION_BYTES + len(_CATALOG_ELLIPSIS)
+    fits = all(
+        cap >= len(f"- {name}: ".encode("utf-8")) + floor
+        for name, line in entries
+        if len(line.encode("utf-8")) > cap
+    )
+    trimmed = (
+        [(name, line, _trim_catalog_line(line, cap)) for name, line in entries] if fits else []
+    )
+    if fits and all(
         short == line
         or _description_bytes(short, len(f"- {name}: ")) >= MIN_SKILL_CATALOG_DESCRIPTION_BYTES
         for name, line, short in trimmed
@@ -1247,11 +1255,19 @@ def format_skill_catalog(
             named.append(name)
         else:
             dropped += 1
-    lines += names_line(named)
-    if dropped:
+
+    def marker(count: int) -> list[str]:
         # read_skill accepts any enabled name, so the model must know the list is cut.
-        lines.append(f"- {dropped} more enabled skills not listed; mention one as @skill-name.")
-    return "\n".join(lines)
+        return (
+            [f"- {count} more enabled skills not listed; mention one as @skill-name."]
+            if count
+            else []
+        )
+
+    while dropped and named and size(lines + names_line(named) + marker(dropped)) > budget:
+        named.pop()
+        dropped += 1
+    return "\n".join(lines + names_line(named) + marker(dropped))
 
 
 def _normalize_resource_path(resource: str) -> PurePosixPath:
