@@ -49,12 +49,12 @@ pub use session_tree::{
     SessionCompactionDisplay, SessionCompactionMeasurement, SessionCompactionMeasurementBasis,
     SessionCompactionRef, SessionCompactionTrigger, SessionControlSnapshot, SessionDisplayCut,
     SessionDisplayEntry, SessionDisplayEntryRef, SessionDisplayItem, SessionEntry,
-    SessionFileContextRecord, SessionFileContextSource, SessionForkOrigin, SessionHeader,
-    SessionLeafTarget, SessionMoveOutcome, SessionPlanLifecycle, SessionProjectionSnapshot,
-    SessionPromptCommand, SessionRequestState, SessionRevision, SessionRevisionLeaf,
-    SessionRunLifecycle, SessionSelection, SessionTranscript, SessionTranscriptCounts,
-    SessionTreeRow, SessionTreeRowContent, SessionTreeRowKind, SessionTreeSnapshot,
-    SessionTreeToolInvocation, TerminalRun,
+    SessionFileContextRecord, SessionFileContextSource, SessionForkOrigin, SessionGoalEvent,
+    SessionHeader, SessionLeafTarget, SessionMoveOutcome, SessionPlanLifecycle,
+    SessionProjectionSnapshot, SessionPromptCommand, SessionRequestState, SessionRevision,
+    SessionRevisionLeaf, SessionRunLifecycle, SessionSelection, SessionTranscript,
+    SessionTranscriptCounts, SessionTreeRow, SessionTreeRowContent, SessionTreeRowKind,
+    SessionTreeSnapshot, SessionTreeToolInvocation, TerminalRun,
 };
 #[doc(inline)]
 pub use usage_journal::{

@@ -351,6 +351,11 @@ pub fn entry(entry: &api::DisplayEntry) -> Vec<Value> {
             vec![row(id, "notice", &value.fallback, Some(id), None)]
         }
         api::DisplayItem::PlanLifecycle(value) => return vec![plan_row(id, value)],
+        api::DisplayItem::GoalEvent(value) => {
+            let mut row = row(id, "goal", "", Some(id), None);
+            row["goal_event"] = json!(value);
+            vec![row]
+        }
         api::DisplayItem::Compaction(_) => vec![row(
             id,
             "notice",

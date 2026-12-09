@@ -1025,6 +1025,31 @@ const fn goal_cause(cause: mimir_types::GoalCause) -> api::GoalCause {
     }
 }
 
+fn goal_event(goal: &mimir_memory::SessionGoalEvent) -> api::GoalEvent {
+    use mimir_types::GoalEvent as Event;
+    api::GoalEvent {
+        kind: match goal.event {
+            Event::Started => api::GoalEventKind::Started,
+            Event::Edited => api::GoalEventKind::Edited,
+            Event::Paused => api::GoalEventKind::Paused,
+            Event::Resumed => api::GoalEventKind::Resumed,
+            Event::Cleared => api::GoalEventKind::Cleared,
+            Event::Blocked => api::GoalEventKind::Blocked,
+            Event::CriteriaMet => api::GoalEventKind::CriteriaMet,
+            Event::RoundLimit => api::GoalEventKind::RoundLimit,
+            Event::Verified => api::GoalEventKind::Verified,
+        },
+        at: goal.at.clone(),
+        newly_met: goal
+            .change
+            .newly_met
+            .iter()
+            .map(|&index| u32::try_from(index).expect("criteria fit in u32"))
+            .collect(),
+        goal: goal_info(&goal.change.goal),
+    }
+}
+
 fn goal_info(record: &mimir_types::GoalRecord) -> api::GoalInfo {
     use mimir_types::GoalPhase as Phase;
     api::GoalInfo {

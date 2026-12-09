@@ -726,6 +726,35 @@ async fn pages_carry_every_public_entry_kind_with_its_journal_identity() {
 }
 
 #[tokio::test]
+async fn goal_changes_page_as_goal_events_with_their_save_time() {
+    let fixture = Fixture::new();
+    fixture
+        .append(&[SessionAppendItem::GoalChange(mimir_types::GoalChange {
+            goal: serde_json::from_value(serde_json::json!({"id": "goal-1", "revision": 3,
+                    "objective": "deliver", "phase": "active", "cause": "review_gap",
+                    "reason": null, "workRoundsStarted": 2, "completion": null,
+                    "doneWhen": [{"text": "tests pass", "evidence": "9 passed"}],
+                    "startedAt": "2026-10-13T05:00:00Z"}))
+            .unwrap(),
+            newly_met: vec![0],
+        })])
+        .await;
+    let page = fixture.latest(16).await;
+    let [api::PageEntry::Entry(entry)] = page.entries.as_slice() else {
+        panic!("one goal entry")
+    };
+    assert!(matches!(
+        &entry.item,
+        api::DisplayItem::GoalEvent(event)
+            if event.kind == api::GoalEventKind::CriteriaMet
+                && event.newly_met == [0]
+                && event.goal.revision == 3
+                && !event.at.is_empty()
+    ));
+    fixture.close().await;
+}
+
+#[tokio::test]
 async fn a_cut_stays_readable_while_work_and_branch_changes_continue() {
     let fixture = Fixture::new();
     let journal = fixture

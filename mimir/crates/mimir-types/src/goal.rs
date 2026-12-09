@@ -279,6 +279,48 @@ impl GoalRecord {
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct GoalChange {
     pub goal: GoalRecord,
+    /// Indexes into `goal.done_when` of criteria this change's review newly
+    /// found met.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub newly_met: Vec<usize>,
+}
+
+/// What a goal change means to someone reading the session.
+#[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum GoalEvent {
+    Started,
+    Edited,
+    Paused,
+    Resumed,
+    Cleared,
+    Blocked,
+    CriteriaMet,
+    RoundLimit,
+    Verified,
+}
+
+impl GoalChange {
+    /// The event a reader sees, if any: round starts and reviews that meet no
+    /// new criterion are bookkeeping.
+    #[must_use]
+    pub fn event(&self) -> Option<GoalEvent> {
+        let goal = &self.goal;
+        Some(match (goal.phase, goal.cause) {
+            (_, GoalCause::Started) => GoalEvent::Started,
+            (_, GoalCause::Edited) => GoalEvent::Edited,
+            (_, GoalCause::Cleared) => GoalEvent::Cleared,
+            (GoalPhase::Complete, _) => GoalEvent::Verified,
+            (GoalPhase::Blocked, _) => GoalEvent::Blocked,
+            (GoalPhase::Paused, GoalCause::RoundLimit) => GoalEvent::RoundLimit,
+            (GoalPhase::Paused, _) => GoalEvent::Paused,
+            (GoalPhase::Active, GoalCause::Resumed) => GoalEvent::Resumed,
+            (GoalPhase::Active, GoalCause::ReviewGap) if !self.newly_met.is_empty() => {
+                GoalEvent::CriteriaMet
+            }
+            _ => return None,
+        })
+    }
 }
 
 #[derive(Debug, Default)]
@@ -295,6 +337,7 @@ impl GoalController {
     pub fn new(record: GoalRecord) -> Self {
         let change = GoalChange {
             goal: record.clone(),
+            newly_met: Vec::new(),
         };
         Self(Arc::new(Mutex::new(GoalControllerState {
             record: Some(record),
@@ -344,10 +387,24 @@ impl GoalController {
         let mut snapshot = current.clone();
         mutate(&mut snapshot)?;
         snapshot.revision = snapshot.revision.saturating_add(1);
-        state.record = Some(snapshot.clone());
+        let newly_met = snapshot
+            .done_when
+            .iter()
+            .enumerate()
+            .filter(|(_, criterion)| {
+                criterion.is_met()
+                    && !current
+                        .done_when
+                        .iter()
+                        .any(|before| before.is_met() && before.text == criterion.text)
+            })
+            .map(|(index, _)| index)
+            .collect();
         state.pending.push(GoalChange {
             goal: snapshot.clone(),
+            newly_met,
         });
+        state.record = Some(snapshot.clone());
         Ok(snapshot)
     }
 

@@ -962,3 +962,29 @@ fn saved_tool_fallback_is_complete() {
     assert_eq!(rows[0]["tool"]["output"], "fallback".repeat(MAX_TEXT));
     assert!(!serde_json::to_string(&rows).unwrap().contains("PRIVATE_"));
 }
+
+#[test]
+fn goal_events_become_goal_rows_with_the_native_goal() {
+    let saved = api::DisplayEntry {
+        answer: None,
+        id: "goal-entry".into(),
+        item: api::DisplayItem::GoalEvent(
+            serde_json::from_value(json!({
+                "kind":"criteria_met","at":"2026-10-13T05:04:00Z","newly_met":[0],
+                "goal":{"id":"goal-1","revision":4,"objective":"Export CSV",
+                    "phase":"active","cause":"review_gap","reason":null,
+                    "review_gap":"run the CLI","rounds":2,"started_at":"2026-10-13T05:00:00Z",
+                    "completion":null}
+            }))
+            .unwrap(),
+        ),
+    };
+    let rows = entry(&saved);
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0]["entry_id"], "goal-entry");
+    assert_eq!(rows[0]["kind"], "goal");
+    assert_eq!(rows[0]["goal_event"]["kind"], "criteria_met");
+    assert_eq!(rows[0]["goal_event"]["at"], "2026-10-13T05:04:00Z");
+    assert_eq!(rows[0]["goal_event"]["newly_met"], json!([0]));
+    assert_eq!(rows[0]["goal_event"]["goal"]["objective"], "Export CSV");
+}

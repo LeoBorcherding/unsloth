@@ -153,6 +153,7 @@ fn lifecycle_payload_fixtures() -> Vec<SessionEntryPayload> {
                 max_rounds: None,
                 started_at: "2026-09-28T10:00:00Z".into(),
             },
+            newly_met: Vec::new(),
         }),
         SessionEntryPayload::PluginSnapshot(PluginDisplaySnapshot {
             plugin_id: "plugin-1".into(),
@@ -723,6 +724,7 @@ fn started_subagent_completion_projects_one_typed_display_notice() {
             | SessionDisplayItem::PlanLifecycle(_)
             | SessionDisplayItem::Compaction(_)
             | SessionDisplayItem::PluginSnapshot(_)
+            | SessionDisplayItem::Goal(_)
             | SessionDisplayItem::BranchSummary(_) => None,
         })
         .collect::<Vec<_>>();

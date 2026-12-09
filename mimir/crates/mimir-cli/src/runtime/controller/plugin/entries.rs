@@ -418,6 +418,7 @@ pub(super) fn display_entry(
         SessionDisplayItem::PluginSnapshot(snapshot) => {
             api::DisplayItem::PluginSnapshot(plugin_snapshot(snapshot))
         }
+        SessionDisplayItem::Goal(goal) => api::DisplayItem::GoalEvent(super::goal_event(goal)),
     };
     let answer = match &entry.item {
         SessionDisplayItem::Message(Message::ToolResult(result)) => {

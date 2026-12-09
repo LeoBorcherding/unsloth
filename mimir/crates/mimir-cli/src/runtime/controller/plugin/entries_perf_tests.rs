@@ -79,6 +79,7 @@ async fn view_state_follows_durable_requests_and_branch_selection() {
                     "workRoundsStarted": 1, "completion": null,
                     "startedAt": "2026-10-13T05:00:00Z"}))
                 .unwrap(),
+                newly_met: Vec::new(),
             }),
         ])
         .await;
