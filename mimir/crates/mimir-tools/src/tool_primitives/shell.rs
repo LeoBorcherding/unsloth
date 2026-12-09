@@ -228,6 +228,29 @@ pub fn wrap_state_command(shell: ShellKind, command: &str) -> String {
     }
 }
 
+/// Like [`wrap_state_command`], and also records the environment the command
+/// starts with next to the state file, with the `.start` extension. A launcher
+/// may start the command from its own base environment, so the final
+/// environment alone cannot tell the command's exports from the launcher's.
+/// Only POSIX shells record it; other shells keep the final environment only.
+#[must_use]
+pub fn wrap_launched_state_command(shell: ShellKind, command: &str) -> String {
+    let wrapped = wrap_state_command(shell, command);
+    match shell {
+        ShellKind::Sh | ShellKind::Bash | ShellKind::Zsh => format!(
+            r#"{{
+printf 'cwd='
+pwd
+printf 'exitCode=0\n'
+printf '{RAW_ENV_BEGIN}\n'
+env
+}} > "${{{STATE_FILE_ENV}}}.start"
+{wrapped}"#
+        ),
+        ShellKind::PowerShell | ShellKind::Cmd => wrapped,
+    }
+}
+
 /// Parses a state payload read from the private side-channel file.
 #[must_use]
 pub fn parse_state_payload(payload_text: &str) -> Option<ShellStatePayload> {

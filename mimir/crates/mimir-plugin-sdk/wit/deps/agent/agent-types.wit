@@ -9,6 +9,7 @@ interface agent-types {
         tool-execution,
         tool-post-execution,
         turn-stopping,
+        shell-launch,
     }
     enum placement { normal, prepend }
 
@@ -273,5 +274,21 @@ interface agent-types {
         tool-calls: list<finished-tool>,
     }
     variant turn-stopping-outcome { continue, stop, steer(string) }
+
+    enum mode { build, plan }
+    /// One native shell command about to start.
+    record shell-launch {
+        tool-call-id: string,
+        command: string,
+        /// Host path the command starts in.
+        working-directory: string,
+        mode: mode,
+    }
+    /// A trusted program that starts the command. Mimir runs
+    /// `program arguments... <shell> <shell-arguments...>`.
+    record shell-launcher {
+        program: string,
+        arguments: list<string>,
+    }
 
 }

@@ -5,6 +5,7 @@ use std::sync::Arc;
 
 use mimir_provider::{CompletionRequest, CompletionStream};
 use mimir_tools::ToolResult;
+use mimir_tools::shell::{ShellLaunch, ShellLauncher};
 
 use super::{
     AgentInterception, GuestInterceptionIdentity, InterceptionOwner, InterceptionPlacement,
@@ -193,6 +194,30 @@ impl GuestInterception<'_> {
             Some(self.identity),
             &self.interception.core.turn_stopping,
             Arc::new(move |input| Box::pin(callback(input))),
+        )
+    }
+
+    /// Registers a shell-launch callback in its stable guest slot.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the same guest identity is already live at this point.
+    pub fn intercept_shell_launch<F, Fut>(
+        self,
+        owner: InterceptionOwner,
+        placement: InterceptionPlacement,
+        callback: F,
+    ) -> Result<InterceptionRegistration, String>
+    where
+        F: Fn(ShellLaunch) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = Result<Option<ShellLauncher>, String>> + Send + 'static,
+    {
+        self.interception.try_register(
+            owner,
+            placement,
+            Some(self.identity),
+            &self.interception.core.shell_launch,
+            Arc::new(move |launch| Box::pin(callback(launch))),
         )
     }
 }

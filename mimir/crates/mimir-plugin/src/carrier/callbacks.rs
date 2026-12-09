@@ -272,6 +272,34 @@ impl GuestInterceptor {
     }
 
     /// # Errors
+    /// Returns the guest's refusal, or an error if the activation retires, the
+    /// invocation is cancelled, or its guest callback fails.
+    pub async fn intercept_shell_launch(
+        &self,
+        callback: GuestAgentInterceptorCallback,
+        input: agent_types::ShellLaunch,
+        context: mimir_tools::ToolContext,
+    ) -> Result<Option<agent_types::ShellLauncher>, String> {
+        self.invoke_agent_callback(
+            Invocation {
+                point: "shell-launch",
+                tool_context: Some(context),
+                ..Default::default()
+            },
+            callback,
+            move |guest, store, call_context, callback| {
+                Box::pin(async move {
+                    guest
+                        .shell_launch()?
+                        .call_intercept_shell_launch(store, callback, call_context, input)
+                        .await
+                })
+            },
+        )
+        .await
+    }
+
+    /// # Errors
     /// Returns an error if the activation retires, the invocation is cancelled,
     /// or its guest callback fails.
     pub async fn intercept_tool_pre_execution(

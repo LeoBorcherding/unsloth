@@ -309,6 +309,33 @@ fn register(
                     }
                 })
         }
+        wit::Point::ShellLaunch => {
+            interception
+                .guest(identity)
+                .intercept_shell_launch(owner, placement, move |launch| {
+                    let guest = guest.clone();
+                    let callback = callback;
+                    async move {
+                        let input = wit::ShellLaunch {
+                            tool_call_id: launch.context.tool_call_id.clone().unwrap_or_default(),
+                            command: launch.command,
+                            working_directory: launch.working_directory.display().to_string(),
+                            mode: match launch.context.session_mode {
+                                mimir_types::SessionMode::Build => wit::Mode::Build,
+                                mimir_types::SessionMode::Plan => wit::Mode::Plan,
+                            },
+                        };
+                        let context = super::guest_tools::callback_context(&launch.context)?;
+                        let launcher = guest
+                            .intercept_shell_launch(callback, input, context)
+                            .await?;
+                        Ok(launcher.map(|launcher| mimir_tools::shell::ShellLauncher {
+                            program: launcher.program,
+                            arguments: launcher.arguments,
+                        }))
+                    }
+                })
+        }
     }
 }
 

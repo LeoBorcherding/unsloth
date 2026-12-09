@@ -68,5 +68,6 @@ world component-full {
     export mimir:agent/tool-execution-handler@6.0.0;
     export mimir:agent/tool-post-execution-handler@6.0.0;
     export mimir:agent/turn-stopping-handler@6.0.0;
+    export mimir:agent/shell-launch-handler@6.0.0;
     export mimir:model-provider/provider-handler@5.0.0;
 }

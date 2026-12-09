@@ -528,6 +528,10 @@ async fn run_single_tool(
         .tool_ctx
         .extensions
         .insert(ToolInvocationLineage(lineage));
+    request
+        .tool_ctx
+        .extensions
+        .insert::<Arc<dyn mimir_tools::shell::ShellLaunchPolicy>>(Arc::new(interception.clone()));
     let tool = pinned.tool();
 
     let (tool_input, input_repairs) = pinned.descriptor().normalize_input(request.tool_input);

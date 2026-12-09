@@ -514,6 +514,7 @@ fn malformed_optional_exports_reject_before_trapping_initializers_run() {
             "intercept-tool-post-execution",
         ),
         ("turn-stopping-handler", "intercept-turn-stopping"),
+        ("shell-launch-handler", "intercept-shell-launch"),
         ("tui-input-handler", "input"),
     ] {
         let package = match interface {
@@ -1921,6 +1922,7 @@ async fn real_guest_registers_and_executes_every_agent_interception_point() {
                     .unwrap();
                 assert!(matches!(outcome, ai::TurnStoppingOutcome::Continue));
             }
+            ai::Point::ShellLaunch => unreachable!("the fixture registers no shell-launch handler"),
         }
     }
 

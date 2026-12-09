@@ -21,6 +21,7 @@ use std::{
 use futures::FutureExt;
 use mimir_provider::{CompletionRequest, CompletionStream};
 use mimir_tools::ToolResult;
+use mimir_tools::shell::{ShellLaunch, ShellLauncher};
 use mimir_types::StopReason;
 use tokio::sync::{Notify, mpsc};
 use tokio_util::sync::CancellationToken;
@@ -746,6 +747,9 @@ pub enum TurnStoppingOutcome {
 type TurnStoppingCallback =
     Arc<dyn Fn(TurnStopping) -> CallbackFuture<TurnStoppingOutcome> + Send + Sync>;
 
+type ShellLaunchCallback =
+    Arc<dyn Fn(ShellLaunch) -> CallbackFuture<Option<ShellLauncher>> + Send + Sync>;
+
 /// Effective stopping decision after serial interception.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TurnStoppingDecision {
@@ -901,6 +905,7 @@ struct InterceptionCore {
     tool_execution: Mutex<Registry<ToolExecutionCallback>>,
     tool_post: Mutex<Registry<ToolPostCallback>>,
     turn_stopping: Mutex<Registry<TurnStoppingCallback>>,
+    shell_launch: Mutex<Registry<ShellLaunchCallback>>,
 }
 
 impl InterceptionCore {
@@ -935,6 +940,7 @@ enum Point {
     ToolExecution,
     ToolPost,
     TurnStopping,
+    ShellLaunch,
 }
 
 impl Point {
@@ -947,6 +953,7 @@ impl Point {
             Self::ToolExecution => "tool-execution",
             Self::ToolPost => "tool-post-execution",
             Self::TurnStopping => "turn-stopping",
+            Self::ShellLaunch => "shell-launch",
         }
     }
 }
@@ -1185,6 +1192,64 @@ impl AgentInterception {
             &self.core.turn_stopping,
             Arc::new(move |input| Box::pin(callback(input))),
         )
+    }
+
+    /// Registers a listener that may wrap or refuse each shell launch.
+    #[must_use]
+    pub fn intercept_shell_launch<F, Fut>(
+        &self,
+        owner: InterceptionOwner,
+        placement: InterceptionPlacement,
+        callback: F,
+    ) -> InterceptionRegistration
+    where
+        F: Fn(ShellLaunch) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = Result<Option<ShellLauncher>, String>> + Send + 'static,
+    {
+        self.register(
+            owner,
+            placement,
+            &self.core.shell_launch,
+            Arc::new(move |launch| Box::pin(callback(launch))),
+        )
+    }
+
+    /// Asks every shell-launch listener in order. A refusal stops the launch.
+    /// Launchers do not nest, so a second launcher refuses it too.
+    ///
+    /// # Errors
+    ///
+    /// Returns the refusing listener's failure, or a failure attributed to the
+    /// second listener that returned a launcher.
+    ///
+    /// # Panics
+    ///
+    /// Panics if an interception registry mutex is poisoned.
+    pub async fn shell_launch(
+        &self,
+        launch: ShellLaunch,
+    ) -> Result<Option<ShellLauncher>, InterceptionFailure> {
+        let entries = self
+            .core
+            .shell_launch
+            .lock()
+            .expect("shell-launch registry lock")
+            .snapshot();
+        let mut chosen = None;
+        for entry in &entries.entries {
+            if let Some(launcher) = invoke(Point::ShellLaunch, entry, launch.clone()).await? {
+                if chosen.is_some() {
+                    return Err(failure(
+                        Point::ShellLaunch,
+                        &entry.calls,
+                        "another plugin already wraps this shell launch, and launchers do not nest"
+                            .to_string(),
+                    ));
+                }
+                chosen = Some(launcher);
+            }
+        }
+        Ok(chosen)
     }
 
     ///
@@ -1461,6 +1526,15 @@ impl AgentInterception {
     }
 }
 
+#[async_trait::async_trait]
+impl mimir_tools::shell::ShellLaunchPolicy for AgentInterception {
+    async fn launcher(&self, launch: ShellLaunch) -> Result<Option<ShellLauncher>, String> {
+        self.shell_launch(launch)
+            .await
+            .map_err(|failure| failure.message)
+    }
+}
+
 fn pin_model_stream(
     mut stream: CompletionStream,
     entries: DispatchSnapshot<ModelStreamCallback>,
@@ -1522,6 +1596,7 @@ fn point_registry_remove<C: Send + Sync + 'static>(
     remove!(tool_execution);
     remove!(tool_post);
     remove!(turn_stopping);
+    remove!(shell_launch);
     None
 }
 
