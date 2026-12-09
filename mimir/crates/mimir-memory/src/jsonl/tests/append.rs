@@ -1771,6 +1771,8 @@ async fn goal_changes_reload_as_transcript_events_and_stay_out_of_model_context(
         max_rounds: std::num::NonZeroU32::new(3),
         completion: None,
         started_at: "2026-09-28T10:00:00Z".into(),
+        alternative: None,
+        accepted_alternatives: Vec::new(),
     });
     let revision = || controller.snapshot().unwrap().revision;
     let gap = |evidence| GoalVerdict::new(judged(evidence), Some("run the hub suite".into()));
@@ -1791,9 +1793,14 @@ async fn goal_changes_reload_as_transcript_events_and_stay_out_of_model_context(
         .unwrap();
     controller.resume(revision()).unwrap();
     controller
-        .block(revision(), "needs a token".into())
+        .ask_user(
+            revision(),
+            mimir_types::GoalStop::Block,
+            "needs a token".into(),
+            Some("Test against the public mirror".into()),
+        )
         .unwrap();
-    controller.resume(revision()).unwrap();
+    controller.accept_alternative(revision()).unwrap();
     controller
         .pause(revision(), GoalCause::RoundLimit, None)
         .unwrap();
@@ -1837,7 +1844,7 @@ async fn goal_changes_reload_as_transcript_events_and_stay_out_of_model_context(
             (GoalEvent::Paused, vec![]),
             (GoalEvent::Resumed, vec![]),
             (GoalEvent::Blocked, vec![]),
-            (GoalEvent::Resumed, vec![]),
+            (GoalEvent::AlternativeAccepted, vec![]),
             (GoalEvent::RoundLimit, vec![]),
             (GoalEvent::Edited, vec![]),
             (GoalEvent::Resumed, vec![]),

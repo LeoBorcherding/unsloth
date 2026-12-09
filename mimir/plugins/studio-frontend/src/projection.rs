@@ -50,8 +50,14 @@ fn goal(goal: &api::GoalInfo) -> Value {
     let mut value = serde_json::to_value(goal).expect("native goal serializes");
     let mut remaining = MAX_GOAL_TEXT;
     let mut clipped = false;
-    for field in ["objective", "reason", "review_gap"] {
+    for field in ["objective", "reason", "review_gap", "alternative"] {
         goal_text(&mut value[field], &mut remaining, &mut clipped);
+    }
+    for alternative in value["accepted_alternatives"]
+        .as_array_mut()
+        .expect("native accepted alternatives")
+    {
+        goal_text(alternative, &mut remaining, &mut clipped);
     }
     for criterion in value["done_when"].as_array_mut().expect("native criteria") {
         for field in ["text", "evidence"] {

@@ -3,6 +3,7 @@ use mimir_types::{GoalPhase, GoalRecord};
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum GoalViewAction {
     Resume,
+    AcceptAlternative,
     Edit,
     Pause,
     Clear,
@@ -12,6 +13,7 @@ impl GoalViewAction {
     pub(crate) const fn label(self) -> &'static str {
         match self {
             Self::Resume => "Resume",
+            Self::AcceptAlternative => "Accept alternative",
             Self::Edit => "Edit objective",
             Self::Pause => "Pause",
             Self::Clear => "Clear",
@@ -54,6 +56,12 @@ impl GoalViewState {
             GoalPhase::Active => &[
                 GoalViewAction::Edit,
                 GoalViewAction::Pause,
+                GoalViewAction::Clear,
+            ],
+            GoalPhase::Paused | GoalPhase::Blocked if self.record.alternative.is_some() => &[
+                GoalViewAction::Resume,
+                GoalViewAction::AcceptAlternative,
+                GoalViewAction::Edit,
                 GoalViewAction::Clear,
             ],
             GoalPhase::Paused | GoalPhase::Blocked => &[

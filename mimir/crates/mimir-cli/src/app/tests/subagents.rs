@@ -1304,6 +1304,8 @@ async fn subagent_wait_clears_for_plan_review_and_paused_goal() {
                     done_when: Vec::new(),
                     max_rounds: None,
                     started_at: "2026-09-28T10:00:00Z".into(),
+                    alternative: None,
+                    accepted_alternatives: Vec::new(),
                 }));
         }
         let goal = app.controller().host_for_test().session.goal_context();

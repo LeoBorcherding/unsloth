@@ -6,7 +6,7 @@ mod tui;
 
 pub(crate) use guest::service as guest_service;
 
-pub(crate) use core::{GoalCommand, SessionCommand, init_run_input};
+pub(crate) use core::{GoalCommand, GoalGuidance, SessionCommand, init_run_input};
 pub(crate) use registry::{
     AcceptedCommand, CommandArgument, CommandAvailability, CommandDescriptor, CommandGeneration,
     CommandOutcome, CommandOwner, CommandRegistryError, CommandSnapshot, HumanCommandRegistry,

@@ -508,7 +508,7 @@ impl PluginSession for SessionAccess {
         change: api::GoalChange,
     ) -> Result<Option<String>, SessionError> {
         use super::goals::GoalCommandError;
-        use crate::commands::GoalCommand;
+        use crate::commands::{GoalCommand, GoalGuidance};
         let terms = |terms: api::GoalTerms| {
             let max_rounds = terms
                 .max_rounds
@@ -545,7 +545,15 @@ impl PluginSession for SessionAccess {
                 )
             }
             api::GoalChange::Pause => (GoalCommand::Pause, None),
-            api::GoalChange::Resume => (GoalCommand::Resume, None),
+            api::GoalChange::Resume(guidance) => (
+                GoalCommand::Resume {
+                    guidance: guidance.map(|guidance| match guidance {
+                        api::GoalGuidance::AcceptAlternative => GoalGuidance::AcceptAlternative,
+                        api::GoalGuidance::Text(text) => GoalGuidance::Text(text),
+                    }),
+                },
+                None,
+            ),
             api::GoalChange::Clear => (GoalCommand::Clear, None),
         };
         let controller = self.controller()?;
@@ -1039,6 +1047,7 @@ const fn goal_cause(cause: mimir_types::GoalCause) -> api::GoalCause {
         Cause::Blocked => api::GoalCause::Blocked,
         Cause::ReviewUnavailable => api::GoalCause::ReviewUnavailable,
         Cause::Cleared => api::GoalCause::Cleared,
+        Cause::AlternativeAccepted => api::GoalCause::AlternativeAccepted,
     }
 }
 
@@ -1055,6 +1064,7 @@ fn goal_event(goal: &mimir_memory::SessionGoalEvent) -> api::GoalEvent {
             Event::CriteriaMet => api::GoalEventKind::CriteriaMet,
             Event::RoundLimit => api::GoalEventKind::RoundLimit,
             Event::Verified => api::GoalEventKind::Verified,
+            Event::AlternativeAccepted => api::GoalEventKind::AlternativeAccepted,
         },
         at: goal.at.clone(),
         newly_met: goal
@@ -1098,6 +1108,8 @@ fn goal_info(record: &mimir_types::GoalRecord) -> api::GoalInfo {
             .completion
             .as_ref()
             .map(crate::runtime::host::observation::guest_goal_completion),
+        alternative: record.alternative.clone(),
+        accepted_alternatives: record.accepted_alternatives.clone(),
     }
 }
 

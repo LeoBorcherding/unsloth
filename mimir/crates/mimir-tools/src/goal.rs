@@ -2,7 +2,8 @@
 
 use async_trait::async_trait;
 use mimir_types::{
-    GoalCause, GoalCompletion, GoalContext, GoalPhase, GoalRecord, GoalRequirement, GoalVerdict,
+    GoalCause, GoalCompletion, GoalContext, GoalPhase, GoalRecord, GoalRequirement, GoalStop,
+    GoalVerdict,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -39,7 +40,9 @@ enum UpdateGoalAction {
 #[serde(deny_unknown_fields)]
 struct UpdateGoalInput {
     action: UpdateGoalAction,
-    message: String,
+    need: String,
+    #[serde(default)]
+    alternative: Option<String>,
 }
 
 pub struct UpdateGoalTool;
@@ -69,16 +72,25 @@ impl Tool for UpdateGoalTool {
             "additionalProperties": false,
             "properties": {
                 "action": {"type": "string", "enum": ["pause", "blocked"]},
-                "message": {"type": "string", "minLength": 1}
+                "need": {
+                    "type": "string",
+                    "minLength": 1,
+                    "description": "What you need from the user: the decision, access or input, and why the goal cannot continue without it."
+                },
+                "alternative": {
+                    "type": "string",
+                    "minLength": 1,
+                    "description": "Optional. One path you can carry out yourself if the user agrees, as a short imperative such as \"Test against the public mirror instead of the gated model\". Offer it only when it changes what the goal delivers or verifies, or needs the user's consent. If the user accepts it, the goal resumes on that basis."
+                }
             },
-            "required": ["action", "message"]
+            "required": ["action", "need"]
         })
     }
 
     fn contract(&self) -> ToolContract {
         crate::compact_contract(
             self,
-            "Only during a /goal run, shown by the goal_execution runtime section. Pause it when continuing would need an unsafe or irreversible guess; block it on a confirmed external prerequisite such as missing access. Never use either for difficulty or an actionable failure.",
+            "Only during a /goal run, shown by the goal_execution runtime section. Stops the goal until the user responds. Pause it when continuing would need an unsafe or irreversible guess; block it on a confirmed external prerequisite such as missing access. Never stop for difficulty, an actionable failure, or a reversible choice within the goal: make that choice yourself and note it as an assumption.",
         )
     }
 
@@ -87,10 +99,14 @@ impl Tool for UpdateGoalTool {
             Ok(input) => input,
             Err(error) => return rejected(format!("Invalid update_goal input: {error}")),
         };
-        let message = input.message.trim().to_string();
-        if message.is_empty() {
-            return rejected("message must not be empty");
+        let need = input.need.trim().to_string();
+        if need.is_empty() {
+            return rejected("need must not be empty");
         }
+        let alternative = input
+            .alternative
+            .map(|text| text.trim().to_string())
+            .filter(|text| !text.is_empty());
         let goal = match goal(ctx) {
             Ok(goal) => goal,
             Err(result) => return result,
@@ -98,22 +114,16 @@ impl Tool for UpdateGoalTool {
         let Some(record) = goal.controller.snapshot() else {
             return rejected("Goal state is unavailable");
         };
-        let result = match input.action {
-            UpdateGoalAction::Pause => {
-                goal.controller
-                    .pause(record.revision, GoalCause::UserInput, Some(message.clone()))
-            }
-            UpdateGoalAction::Blocked => goal.controller.block(record.revision, message.clone()),
+        let (stop, state) = match input.action {
+            UpdateGoalAction::Pause => (GoalStop::Pause, "paused"),
+            UpdateGoalAction::Blocked => (GoalStop::Block, "blocked"),
         };
-        match result {
-            Ok(record) => {
-                let state = match input.action {
-                    UpdateGoalAction::Pause => "paused",
-                    UpdateGoalAction::Blocked => "blocked",
-                };
-                ToolResult::success(format!("Goal {state}: {message}"))
-                    .with_metadata(json!({ GOAL_DETAILS_KEY: record }))
-            }
+        match goal
+            .controller
+            .ask_user(record.revision, stop, need.clone(), alternative)
+        {
+            Ok(record) => ToolResult::success(format!("Goal {state}: {need}"))
+                .with_metadata(json!({ GOAL_DETAILS_KEY: record })),
             Err(error) => rejected(error),
         }
     }
@@ -389,6 +399,8 @@ mod tests {
             completion: None,
             max_rounds: None,
             started_at: "2026-09-28T10:00:00Z".to_string(),
+            alternative: None,
+            accepted_alternatives: Vec::new(),
         }
     }
 
@@ -427,13 +439,20 @@ mod tests {
             let (ctx, goal) = context();
             let result = UpdateGoalTool
                 .execute(
-                    json!({"action": action, "message": "Choose the public format"}),
+                    json!({
+                        "action": action,
+                        "need": "Choose the public format",
+                        "alternative": "Use CSV"
+                    }),
                     &ctx,
                 )
                 .await;
             assert!(!result.is_error, "{}", result.content);
             assert!(result.content.ends_with(": Choose the public format"));
-            assert_eq!(goal.controller.snapshot().unwrap().phase, phase);
+            let record = goal.controller.snapshot().unwrap();
+            assert_eq!(record.phase, phase);
+            assert_eq!(record.reason.as_deref(), Some("Choose the public format"));
+            assert_eq!(record.alternative.as_deref(), Some("Use CSV"));
         }
     }
 

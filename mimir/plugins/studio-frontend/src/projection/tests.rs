@@ -141,7 +141,7 @@ fn native_goal_lifecycle_and_reviewed_evidence_are_not_inferred_from_turns() {
     native.goal = Some(serde_json::from_value(json!({
         "id":"goal-1","revision":8,"objective":"Export CSV","done_when":[{"text":"CSV exported","evidence":"3 rows"}],"max_rounds":null,
         "phase":"complete","cause":"review_accepted","reason":null,"review_gap":null,
-        "rounds":3,"started_at":"2026-10-13T05:00:00Z",
+        "rounds":3,"started_at":"2026-10-13T05:00:00Z","alternative":null,"accepted_alternatives":[],
         "completion":{"checklist":[{"requirement":"CSV exported","evidence":"shell test observed header and 3 rows"}],"limitations":null,"completed_at":"2026-10-13T05:10:00Z"}
     })).unwrap());
     native.goal_controls =
@@ -184,7 +184,7 @@ fn oversized_goal_display_fits_frames_without_changing_native_admission_or_compl
     native.goal = Some(serde_json::from_value(json!({
         "id":"goal-exact","revision":42,"objective":"🦀".repeat(100_000),"done_when":[],"max_rounds":5,
         "phase":"complete","cause":"review_accepted",
-        "reason":escaped,"review_gap":escaped,"rounds":3,"started_at":"2026-10-13T05:00:00Z",
+        "reason":escaped,"review_gap":escaped,"rounds":3,"started_at":"2026-10-13T05:00:00Z","alternative":null,"accepted_alternatives":[],
         "completion":{"checklist":checklist,"limitations":escaped,"completed_at":"2026-10-13T05:10:00Z"}
     })).unwrap());
     let raw = serde_json::to_value(&native).unwrap();
@@ -975,7 +975,7 @@ fn goal_events_become_goal_rows_with_the_native_goal() {
                 "goal":{"id":"goal-1","revision":4,"objective":"Export CSV",
                     "done_when":[{"text":"CSV exported","evidence":"3 rows"}],"max_rounds":null,
                     "phase":"active","cause":"review_gap","reason":null,
-                    "review_gap":"run the CLI","rounds":2,"started_at":"2026-10-13T05:00:00Z",
+                    "review_gap":"run the CLI","rounds":2,"started_at":"2026-10-13T05:00:00Z","alternative":null,"accepted_alternatives":[],
                     "completion":null}
             }))
             .unwrap(),

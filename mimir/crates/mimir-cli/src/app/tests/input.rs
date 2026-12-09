@@ -787,7 +787,7 @@ async fn goal_controls_leave_an_unrelated_root_running() {
             done_when: Vec::new(),
             max_rounds: None,
         },
-        crate::commands::GoalCommand::Resume,
+        crate::commands::GoalCommand::Resume { guidance: None },
     ] {
         assert!(
             controller

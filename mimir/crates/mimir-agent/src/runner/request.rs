@@ -1105,6 +1105,9 @@ fn contract_options_for_turn(
                 if let Some(max) = record.max_rounds {
                     state["maxRounds"] = max.get().into();
                 }
+                if !record.accepted_alternatives.is_empty() {
+                    state["acceptedAlternatives"] = record.accepted_alternatives.clone().into();
+                }
                 context.push(ContractBlock::new("goal_state", state.to_string()));
             }
             if let Some(catalog) = agent
@@ -2118,6 +2121,8 @@ mod tests {
             done_when: Vec::new(),
             max_rounds: None,
             started_at: "2026-09-28T10:00:00Z".into(),
+            alternative: None,
+            accepted_alternatives: Vec::new(),
         });
         agent
             .runtime
@@ -2157,7 +2162,12 @@ mod tests {
             assert!(local.contains(expected), "missing {expected}");
         }
         controller
-            .block(7, "Waiting for a user decision".to_string())
+            .ask_user(
+                7,
+                mimir_types::GoalStop::Block,
+                "Waiting for a user decision".to_string(),
+                None,
+            )
             .unwrap();
         let second = build_request();
         assert_eq!(

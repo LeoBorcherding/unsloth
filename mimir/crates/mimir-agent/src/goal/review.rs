@@ -260,6 +260,13 @@ fn review_request_text(request: &GoalReviewRequest, evidence: &str) -> String {
         }
         text.push('\n');
     }
+    if !request.goal.accepted_alternatives.is_empty() {
+        text.push_str("Alternatives the user accepted, which change the goal's terms:\n");
+        for alternative in &request.goal.accepted_alternatives {
+            let _ = writeln!(text, "- {alternative}");
+        }
+        text.push('\n');
+    }
     let _ = write!(
         text,
         "Previous gap: {}\n\nChecklist:\n",
@@ -454,6 +461,8 @@ mod tests {
                 completion: None,
                 max_rounds: None,
                 started_at: "2026-09-28T10:00:00Z".into(),
+                alternative: None,
+                accepted_alternatives: Vec::new(),
             },
             checklist: vec![mimir_types::GoalRequirement {
                 requirement: "CSV export".into(),
@@ -527,6 +536,8 @@ mod tests {
                 completion: None,
                 max_rounds: None,
                 started_at: "2026-09-28T10:00:00Z".into(),
+                alternative: None,
+                accepted_alternatives: Vec::new(),
             },
             checklist: Vec::new(),
             limitations: None,

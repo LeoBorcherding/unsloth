@@ -143,6 +143,12 @@ fn body_lines(
     if let Some(gap) = &record.review_gap {
         lines.push(Line::from(format!("Review gap: {}", terminal_text(gap))));
     }
+    if let Some(alternative) = &record.alternative {
+        lines.push(Line::from(format!(
+            "Alternative: {}",
+            terminal_text(alternative)
+        )));
+    }
     if let Some(completion) = &record.completion {
         lines.push(Line::from(""));
         lines.push(Line::from(Span::styled(
@@ -194,6 +200,8 @@ mod tests {
             done_when: Vec::new(),
             max_rounds: None,
             started_at: "2026-09-28T10:00:00Z".into(),
+            alternative: None,
+            accepted_alternatives: Vec::new(),
         });
 
         let rendered = body_lines(&view, None, 80)
@@ -225,6 +233,8 @@ mod tests {
             done_when: Vec::new(),
             max_rounds: None,
             started_at: "2026-09-28T10:00:00Z".into(),
+            alternative: None,
+            accepted_alternatives: Vec::new(),
         });
 
         let rendered = body_lines(
@@ -265,6 +275,8 @@ mod tests {
             done_when: Vec::new(),
             max_rounds: None,
             started_at: "2026-09-28T10:00:00Z".into(),
+            alternative: None,
+            accepted_alternatives: Vec::new(),
         });
 
         let rows = body_lines(&view, None, 40)

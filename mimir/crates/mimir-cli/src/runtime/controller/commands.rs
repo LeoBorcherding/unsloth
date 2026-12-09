@@ -451,7 +451,7 @@ impl SessionController {
                 let started = matches!(
                     command,
                     crate::commands::GoalCommand::Start { .. }
-                        | crate::commands::GoalCommand::Resume
+                        | crate::commands::GoalCommand::Resume { .. }
                 );
                 let show = command == crate::commands::GoalCommand::Show;
                 if started && !self.has_agent().await {
@@ -614,7 +614,8 @@ impl SessionController {
                 crate::commands::SessionCommand::Goal(command),
             )) if !matches!(
                 command,
-                crate::commands::GoalCommand::Start { .. } | crate::commands::GoalCommand::Resume
+                crate::commands::GoalCommand::Start { .. }
+                    | crate::commands::GoalCommand::Resume { .. }
             ) =>
             {
                 let record = self.execute_goal(command, None, None).await?.record;

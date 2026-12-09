@@ -105,6 +105,15 @@ pub enum GoalCause {
     /// The completion review could not run.
     ReviewUnavailable,
     Cleared,
+    /// The user resumed the goal by accepting the model's proposed alternative.
+    AlternativeAccepted,
+}
+
+/// How the model stops a goal to wait for the user.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GoalStop {
+    Pause,
+    Block,
 }
 
 /// One requirement of the objective, in the user's terms, with the evidence
@@ -264,6 +273,13 @@ pub struct GoalRecord {
     pub completion: Option<GoalCompletion>,
     /// RFC 3339 time the goal started.
     pub started_at: String,
+    /// A path the model can take itself if the user agrees, proposed while
+    /// the goal waits for the user.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub alternative: Option<String>,
+    /// Alternatives the user accepted; they change the goal's terms.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub accepted_alternatives: Vec<String>,
 }
 
 impl GoalRecord {
@@ -298,6 +314,7 @@ pub enum GoalEvent {
     CriteriaMet,
     RoundLimit,
     Verified,
+    AlternativeAccepted,
 }
 
 impl GoalChange {
@@ -315,6 +332,7 @@ impl GoalChange {
             (GoalPhase::Paused, GoalCause::RoundLimit) => GoalEvent::RoundLimit,
             (GoalPhase::Paused, _) => GoalEvent::Paused,
             (GoalPhase::Active, GoalCause::Resumed) => GoalEvent::Resumed,
+            (GoalPhase::Active, GoalCause::AlternativeAccepted) => GoalEvent::AlternativeAccepted,
             (GoalPhase::Active, GoalCause::ReviewGap) if !self.newly_met.is_empty() => {
                 GoalEvent::CriteriaMet
             }
@@ -491,18 +509,29 @@ impl GoalController {
         })
     }
 
+    /// Stops an active goal until the user provides `need`, optionally
+    /// proposing an alternative the model can carry out if the user accepts it.
     ///
     /// # Errors
     ///
     /// Returns an error for unavailable state, a stale revision, or a goal that is not active.
-    pub fn block(&self, expected_revision: u64, reason: String) -> Result<GoalRecord, String> {
+    pub fn ask_user(
+        &self,
+        expected_revision: u64,
+        stop: GoalStop,
+        need: String,
+        alternative: Option<String>,
+    ) -> Result<GoalRecord, String> {
         self.change(expected_revision, move |record| {
             if record.phase != GoalPhase::Active {
-                return Err("Only an active goal can be blocked".to_string());
+                return Err("Only an active goal can wait for the user".to_string());
             }
-            record.phase = GoalPhase::Blocked;
-            record.cause = GoalCause::Blocked;
-            record.reason = Some(reason);
+            (record.phase, record.cause) = match stop {
+                GoalStop::Pause => (GoalPhase::Paused, GoalCause::UserInput),
+                GoalStop::Block => (GoalPhase::Blocked, GoalCause::Blocked),
+            };
+            record.reason = Some(need);
+            record.alternative = alternative;
             Ok(())
         })
     }
@@ -512,13 +541,29 @@ impl GoalController {
     ///
     /// Returns an error for unavailable state, a stale revision, or a goal that is neither paused nor blocked.
     pub fn resume(&self, expected_revision: u64) -> Result<GoalRecord, String> {
-        self.change(expected_revision, move |record| {
-            if let Some(reason) = GoalControlAction::Resume.refusal(Some(record)) {
-                return Err(reason.to_string());
-            }
-            record.phase = GoalPhase::Active;
+        self.change(expected_revision, |record| {
+            resume(record)?;
             record.cause = GoalCause::Resumed;
-            record.reason = None;
+            Ok(())
+        })
+    }
+
+    /// Resumes the goal on the model's proposed alternative, which becomes
+    /// part of the goal's terms.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for unavailable state, a stale revision, a goal that
+    /// cannot resume, or one without a proposed alternative.
+    pub fn accept_alternative(&self, expected_revision: u64) -> Result<GoalRecord, String> {
+        self.change(expected_revision, |record| {
+            let alternative = record
+                .alternative
+                .clone()
+                .ok_or_else(|| "The goal has no proposed alternative".to_string())?;
+            resume(record)?;
+            record.accepted_alternatives.push(alternative);
+            record.cause = GoalCause::AlternativeAccepted;
             Ok(())
         })
     }
@@ -576,6 +621,7 @@ impl GoalController {
             record.cause = GoalCause::Cleared;
             record.review_gap = None;
             record.reason = None;
+            record.alternative = None;
             record.completion = None;
             Ok(())
         })
@@ -605,6 +651,16 @@ impl GoalController {
             .pending
             .retain(|change| change.goal.revision > revision);
     }
+}
+
+fn resume(record: &mut GoalRecord) -> Result<(), String> {
+    if let Some(reason) = GoalControlAction::Resume.refusal(Some(record)) {
+        return Err(reason.to_string());
+    }
+    record.phase = GoalPhase::Active;
+    record.reason = None;
+    record.alternative = None;
+    Ok(())
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -653,6 +709,8 @@ mod tests {
             completion: None,
             max_rounds: None,
             started_at: "2026-09-28T10:00:00Z".to_string(),
+            alternative: None,
+            accepted_alternatives: Vec::new(),
         }
     }
 
@@ -893,5 +951,49 @@ mod tests {
             .unwrap();
         assert!(GoalControlAction::Resume.refusal(Some(&raised)).is_none());
         assert!(controller.resume(raised.revision).is_ok());
+    }
+
+    #[test]
+    fn accepting_the_proposed_alternative_resumes_on_changed_terms() {
+        let controller = GoalController::new(record());
+        assert!(controller.accept_alternative(1).is_err());
+        let blocked = controller
+            .ask_user(
+                1,
+                GoalStop::Block,
+                "The gated model needs a token".into(),
+                Some("Test against the public mirror".into()),
+            )
+            .unwrap();
+        assert_eq!(blocked.phase, GoalPhase::Blocked);
+        assert_eq!(
+            blocked.alternative.as_deref(),
+            Some("Test against the public mirror")
+        );
+        let resumed = controller.accept_alternative(blocked.revision).unwrap();
+        assert_eq!(resumed.phase, GoalPhase::Active);
+        assert_eq!(resumed.cause, GoalCause::AlternativeAccepted);
+        assert_eq!(
+            resumed.accepted_alternatives,
+            ["Test against the public mirror"]
+        );
+        assert!(resumed.alternative.is_none() && resumed.reason.is_none());
+
+        let paused = controller
+            .ask_user(
+                resumed.revision,
+                GoalStop::Pause,
+                "Pick a format".into(),
+                None,
+            )
+            .unwrap();
+        assert_eq!(paused.cause, GoalCause::UserInput);
+        assert!(controller.accept_alternative(paused.revision).is_err());
+        let plain = controller.resume(paused.revision).unwrap();
+        assert_eq!(plain.cause, GoalCause::Resumed);
+        assert_eq!(
+            plain.accepted_alternatives,
+            ["Test against the public mirror"]
+        );
     }
 }

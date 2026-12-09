@@ -35,8 +35,8 @@ pub(crate) fn lower(
             )
             .map(GoalAction::Start),
         GoalCommand::Show => Ok(GoalAction::Show(runtime.record())),
-        GoalCommand::Resume => runtime
-            .resume(outer_timeout, expected_revision)
+        GoalCommand::Resume { guidance } => runtime
+            .resume(guidance, outer_timeout, expected_revision)
             .map(GoalAction::Resume),
         GoalCommand::Edit { objective } => runtime
             .edit(

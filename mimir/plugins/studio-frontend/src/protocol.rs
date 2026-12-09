@@ -459,6 +459,13 @@ struct ChangeGoal {
     objective: Option<String>,
     done_when: Option<Vec<String>>,
     max_rounds: Option<u32>,
+    guidance: Option<GoalGuidance>,
+}
+#[derive(Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+enum GoalGuidance {
+    AcceptAlternative,
+    Text { text: String },
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -763,18 +770,28 @@ fn change_goal(params: Value) -> Result<Command, Error> {
     {
         return Err(Error::invalid());
     }
+    if let Some(GoalGuidance::Text { text }) = &params.guidance {
+        bounded(text, 64 * 1024)?;
+        if text.trim().is_empty() {
+            return Err(Error::invalid());
+        }
+    }
     let sets_terms = params.done_when.is_some() || params.max_rounds.is_some();
+    let guidance = params.guidance.map(|guidance| match guidance {
+        GoalGuidance::AcceptAlternative => api::GoalGuidance::AcceptAlternative,
+        GoalGuidance::Text { text } => api::GoalGuidance::Text(text),
+    });
     let terms = |objective| GoalTerms {
         objective,
         done_when: params.done_when.unwrap_or_default(),
         max_rounds: params.max_rounds,
     };
-    let change = match (params.action, params.objective) {
-        (GoalAction::Start, Some(objective)) => GoalChange::Start(terms(objective)),
-        (GoalAction::Edit, Some(objective)) => GoalChange::Edit(terms(objective)),
-        (GoalAction::Pause, None) if !sets_terms => GoalChange::Pause,
-        (GoalAction::Resume, None) if !sets_terms => GoalChange::Resume,
-        (GoalAction::Clear, None) if !sets_terms => GoalChange::Clear,
+    let change = match (params.action, params.objective, guidance) {
+        (GoalAction::Start, Some(objective), None) => GoalChange::Start(terms(objective)),
+        (GoalAction::Edit, Some(objective), None) => GoalChange::Edit(terms(objective)),
+        (GoalAction::Pause, None, None) if !sets_terms => GoalChange::Pause,
+        (GoalAction::Resume, None, guidance) if !sets_terms => GoalChange::Resume(guidance),
+        (GoalAction::Clear, None, None) if !sets_terms => GoalChange::Clear,
         _ => return Err(Error::invalid()),
     };
     Ok(Command::ChangeGoal {
@@ -1460,7 +1477,7 @@ mod tests {
             ),
             ("edit", json!({"objective":"changed"})),
             ("pause", json!({})),
-            ("resume", json!({})),
+            ("resume", json!({"guidance":{"kind":"accept_alternative"}})),
             ("clear", json!({})),
         ] {
             let mut params =
@@ -1492,8 +1509,8 @@ mod tests {
                     assert_eq!(value.objective, "changed");
                     assert!(value.done_when.is_empty() && value.max_rounds.is_none());
                 }
-                ("pause", GoalChange::Pause)
-                | ("resume", GoalChange::Resume)
+                ("resume", GoalChange::Resume(Some(api::GoalGuidance::AcceptAlternative)))
+                | ("pause", GoalChange::Pause)
                 | ("clear", GoalChange::Clear) => {}
                 _ => panic!("action payload changed"),
             }
@@ -1506,6 +1523,8 @@ mod tests {
             json!({"conversation_id":"c","revision":"r","action":"pause","objective":"hidden"}),
             json!({"conversation_id":"c","revision":"r","action":"resume","duration_seconds":1800}),
             json!({"conversation_id":"c","revision":"r","action":"resume","max_rounds":3}),
+            json!({"conversation_id":"c","revision":"r","action":"resume","guidance":{"kind":"text","text":" "}}),
+            json!({"conversation_id":"c","revision":"r","action":"pause","guidance":{"kind":"accept_alternative"}}),
             json!({"conversation_id":"c","revision":"r","action":"start","objective":"x","max_rounds":0}),
             json!({"conversation_id":"c","revision":"r","action":"start","objective":"x","done_when":[" "]}),
             json!({"conversation_id":"c","revision":"r","action":"complete"}),

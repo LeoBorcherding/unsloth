@@ -549,7 +549,7 @@ async fn plugin_goal_controls_reject_stale_goal_activity_and_owner_identities() 
         "idle -> busy -> idle cannot reuse controls"
     );
     assert!(
-        matches!(session.change_goal(paused.goal_controls.revision, api::GoalChange::Resume).await, Err(api::SessionError::Invalid(message)) if message.contains("stale"))
+        matches!(session.change_goal(paused.goal_controls.revision, api::GoalChange::Resume(None)).await, Err(api::SessionError::Invalid(message)) if message.contains("stale"))
     );
     // A replacement native owner cannot accept the previous owner's identity.
     let old = settled.goal_controls.revision;
@@ -590,6 +590,8 @@ async fn native_goal_admission_matrix_preserves_busy_and_model_guards() {
             done_when: Vec::new(),
             max_rounds: None,
             started_at: "2026-10-13T05:00:00Z".into(),
+            alternative: None,
+            accepted_alternatives: Vec::new(),
         });
         for connected in [false, true] {
             for busy in [false, true] {

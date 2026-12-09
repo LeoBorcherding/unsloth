@@ -37,6 +37,13 @@ Adapt or omit sections based on what the repository contains:
 - After writing `AGENTS.md`, summarize what was created and mention important unknowns that were intentionally left out.
 "#;
 
+/// What the user says when resuming a goal that waits for them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum GoalGuidance {
+    AcceptAlternative,
+    Text(String),
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum GoalCommand {
     Show,
@@ -45,7 +52,9 @@ pub enum GoalCommand {
         done_when: Vec<String>,
         max_rounds: Option<NonZeroU32>,
     },
-    Resume,
+    Resume {
+        guidance: Option<GoalGuidance>,
+    },
     /// Replaces the objective and keeps the other terms.
     Edit {
         objective: String,
@@ -102,11 +111,16 @@ pub(crate) fn parse_goal_command(tail: &str) -> Result<GoalCommand, SessionComma
         return Ok(GoalCommand::Clear);
     }
     if tail == "resume" {
-        return Ok(GoalCommand::Resume);
+        return Ok(GoalCommand::Resume { guidance: None });
     }
-    if tail.starts_with("resume ") {
-        return Err(SessionCommandParseError {
-            message: "Usage: /goal resume",
+    if tail == "accept" {
+        return Ok(GoalCommand::Resume {
+            guidance: Some(GoalGuidance::AcceptAlternative),
+        });
+    }
+    if let Some(text) = tail.strip_prefix("resume ").map(str::trim) {
+        return Ok(GoalCommand::Resume {
+            guidance: Some(GoalGuidance::Text(text.to_string())),
         });
     }
     if let Some(objective) = tail.strip_prefix("edit ").map(str::trim) {
@@ -184,7 +198,22 @@ mod tests {
     #[test]
     fn goal_parser_covers_compact_lifecycle_and_turn_limits() {
         assert_eq!(parse_goal_command(""), Ok(GoalCommand::Show));
-        assert_eq!(parse_goal_command("resume"), Ok(GoalCommand::Resume));
+        assert_eq!(
+            parse_goal_command("resume"),
+            Ok(GoalCommand::Resume { guidance: None })
+        );
+        assert_eq!(
+            parse_goal_command("resume use the staging token"),
+            Ok(GoalCommand::Resume {
+                guidance: Some(GoalGuidance::Text("use the staging token".into()))
+            })
+        );
+        assert_eq!(
+            parse_goal_command("accept"),
+            Ok(GoalCommand::Resume {
+                guidance: Some(GoalGuidance::AcceptAlternative)
+            })
+        );
         assert_eq!(
             parse_goal_command("edit also test cancellation"),
             Ok(GoalCommand::Edit {
@@ -202,7 +231,7 @@ mod tests {
             })
         );
 
-        for invalid in ["edit", "resume 2h", "0t task", "30m task", "2t"] {
+        for invalid in ["edit", "0t task", "30m task", "2t"] {
             assert!(parse_goal_command(invalid).is_err(), "{invalid}");
         }
     }

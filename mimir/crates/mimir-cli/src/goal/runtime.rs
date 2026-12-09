@@ -1,6 +1,8 @@
 use std::time::Duration;
 
 use mimir_agent::{ExecutionBudgetSource, ExecutionWindow, RunInput};
+
+use crate::commands::GoalGuidance;
 use mimir_types::{
     GoalCause, GoalContext, GoalController, GoalCriterion, GoalId, GoalPhase, GoalRecord,
     GoalTerms, PromptIntent, TaskIntent,
@@ -108,6 +110,8 @@ impl GoalRuntime {
             completion: None,
             max_rounds: terms.max_rounds(),
             started_at: chrono::Utc::now().to_rfc3339(),
+            alternative: None,
+            accepted_alternatives: Vec::new(),
         };
         let context = GoalContext::with_controller(id, GoalController::new(record));
         Ok(prepared(
@@ -119,6 +123,7 @@ impl GoalRuntime {
 
     pub(crate) fn resume(
         &self,
+        guidance: Option<GoalGuidance>,
         outer_timeout: Option<Duration>,
         expected_revision: Option<u64>,
     ) -> Result<PreparedGoal, &'static str> {
@@ -135,13 +140,24 @@ impl GoalRuntime {
             return Err(reason);
         }
         let controller = GoalController::restored(record.clone());
-        controller
-            .resume(expected_revision.unwrap_or(record.revision))
-            .map_err(|_| "Goal resume transition failed")?;
+        let revision = expected_revision.unwrap_or(record.revision);
+        let text = match guidance {
+            None => controller.resume(revision).map(|_| String::new()),
+            Some(GoalGuidance::Text(text)) => controller.resume(revision).map(|_| text),
+            Some(GoalGuidance::AcceptAlternative) => {
+                controller.accept_alternative(revision).map(|resumed| {
+                    format!(
+                        "I accept your alternative: {}. Carry it out and continue the goal on that basis.",
+                        resumed.accepted_alternatives.last().expect("accepted alternative")
+                    )
+                })
+            }
+        }
+        .map_err(|_| "Goal resume transition failed")?;
         Ok(prepared(
             GoalContext::with_controller(record.id, controller),
             execution_window(outer_timeout),
-            RunInput::new("").with_prompt_intent(PromptIntent::Continue),
+            RunInput::new(text).with_prompt_intent(PromptIntent::Continue),
         ))
     }
 
@@ -379,7 +395,7 @@ mod tests {
         let paused = restored.record().unwrap();
         assert_eq!(paused.phase, GoalPhase::Paused);
         assert_eq!(paused.cause, GoalCause::Restart);
-        let resumed = restored.resume(None, None).unwrap();
+        let resumed = restored.resume(None, None, None).unwrap();
         restored.commit(resumed.clone());
         let record = restored.record().unwrap();
         assert_eq!(record.phase, GoalPhase::Active);
@@ -425,7 +441,7 @@ mod tests {
 
         assert_eq!(edited.phase, GoalPhase::Paused);
         assert_eq!(edited.objective, "deliver safely");
-        assert!(runtime.resume(None, None).is_ok());
+        assert!(runtime.resume(None, None, None).is_ok());
     }
 
     #[test]
@@ -437,7 +453,7 @@ mod tests {
         runtime.commit(prepared);
         runtime.pause(None).unwrap();
 
-        let resumed = runtime.resume(None, None).unwrap();
+        let resumed = runtime.resume(None, None, None).unwrap();
 
         assert!(resumed.input().visible_text().is_empty());
         assert_eq!(resumed.input().prompt_intent(), PromptIntent::Continue);
@@ -489,7 +505,7 @@ mod tests {
         assert!(runtime.clear_record(Some(stale)).is_err());
         assert_eq!(runtime.record(), Some(latest.clone()));
         runtime.pause(Some(latest.revision)).unwrap();
-        assert!(runtime.resume(None, Some(stale)).is_err());
+        assert!(runtime.resume(None, None, Some(stale)).is_err());
         assert_eq!(runtime.record().unwrap().phase, GoalPhase::Paused);
     }
 
@@ -514,5 +530,57 @@ mod tests {
         let record = cleared.record().unwrap();
         assert_eq!(record.phase, GoalPhase::Cleared);
         assert_eq!(record.cause, GoalCause::Cleared);
+    }
+
+    #[test]
+    fn resume_guidance_reaches_the_model_as_the_users_decision() {
+        let mut runtime = GoalRuntime::default();
+        runtime.commit(
+            runtime
+                .prepare(RunInput::new("deliver"), Vec::new(), None, None)
+                .unwrap(),
+        );
+        let ask = |runtime: &GoalRuntime| {
+            let record = runtime.record().unwrap();
+            runtime
+                .context()
+                .unwrap()
+                .controller
+                .ask_user(
+                    record.revision,
+                    mimir_types::GoalStop::Block,
+                    "The gated model needs a token".into(),
+                    Some("Test against the public mirror".into()),
+                )
+                .unwrap();
+        };
+        ask(&runtime);
+        let accepted = runtime
+            .resume(Some(GoalGuidance::AcceptAlternative), None, None)
+            .unwrap();
+        runtime.commit(accepted.clone());
+        assert_eq!(
+            accepted.input().visible_text(),
+            "I accept your alternative: Test against the public mirror. Carry it out and continue the goal on that basis."
+        );
+        assert_eq!(accepted.input().prompt_intent(), PromptIntent::Continue);
+        let record = runtime.record().unwrap();
+        assert_eq!(record.cause, GoalCause::AlternativeAccepted);
+        assert_eq!(
+            record.accepted_alternatives,
+            ["Test against the public mirror"]
+        );
+
+        ask(&runtime);
+        let own = runtime
+            .resume(
+                Some(GoalGuidance::Text("Use my staging token".into())),
+                None,
+                None,
+            )
+            .unwrap();
+        assert_eq!(own.input().visible_text(), "Use my staging token");
+        runtime.commit(own);
+        assert_eq!(runtime.record().unwrap().cause, GoalCause::Resumed);
     }
 }

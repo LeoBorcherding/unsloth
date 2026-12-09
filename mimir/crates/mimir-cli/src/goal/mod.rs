@@ -45,6 +45,12 @@ pub(crate) fn render(record: &mimir_types::GoalRecord) -> String {
     if let Some(gap) = &record.review_gap {
         let _ = writeln!(text, "Review gap: {gap}");
     }
+    if let Some(alternative) = &record.alternative {
+        let _ = writeln!(text, "Alternative: {alternative} (/goal accept)");
+    }
+    for alternative in &record.accepted_alternatives {
+        let _ = writeln!(text, "Accepted: {alternative}");
+    }
     if record.cause == mimir_types::GoalCause::Edited
         && matches!(
             record.phase,
@@ -100,6 +106,7 @@ pub(crate) const fn cause_label(cause: mimir_types::GoalCause) -> &'static str {
         mimir_types::GoalCause::Blocked => "Blocked",
         mimir_types::GoalCause::ReviewUnavailable => "Completion review unavailable",
         mimir_types::GoalCause::Cleared => "Cleared",
+        mimir_types::GoalCause::AlternativeAccepted => "Alternative accepted",
     }
 }
 
@@ -201,6 +208,8 @@ mod tests {
             done_when: Vec::new(),
             max_rounds: None,
             started_at: "2026-09-28T10:00:00Z".into(),
+            alternative: None,
+            accepted_alternatives: Vec::new(),
         };
         let text = band(
             &record,
@@ -229,6 +238,8 @@ mod tests {
             done_when: Vec::new(),
             max_rounds: std::num::NonZeroU32::new(5),
             started_at: "2026-09-28T10:00:00Z".into(),
+            alternative: None,
+            accepted_alternatives: Vec::new(),
         };
 
         let text = render(&record);

@@ -85,7 +85,7 @@ impl SessionController {
             GoalCommand::Start { .. } => api::GoalAction::Start,
             GoalCommand::Edit { .. } | GoalCommand::EditTerms { .. } => api::GoalAction::Edit,
             GoalCommand::Pause => api::GoalAction::Pause,
-            GoalCommand::Resume => api::GoalAction::Resume,
+            GoalCommand::Resume { .. } => api::GoalAction::Resume,
             GoalCommand::Clear => api::GoalAction::Clear,
             GoalCommand::Show => {
                 return Err(GoalCommandError::Invalid(

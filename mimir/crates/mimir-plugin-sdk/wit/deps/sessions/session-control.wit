@@ -228,6 +228,8 @@ interface session-control {
         /// The completion review could not run.
         review-unavailable,
         cleared,
+        /// The user resumed the goal by accepting the model's alternative.
+        alternative-accepted,
     }
     /// A done-when criterion the user wrote, with the latest completion
     /// review's judgment of it.
@@ -253,6 +255,11 @@ interface session-control {
         max-rounds: option<u32>,
         started-at: string,
         completion: option<goal-completion>,
+        /// While the goal waits for the user (`reason` says what the model
+        /// needs), a path the model can take itself if the user accepts it.
+        alternative: option<string>,
+        /// Alternatives the user accepted; they change the goal's terms.
+        accepted-alternatives: list<string>,
     }
     enum goal-action { start, edit, pause, resume, clear }
     record goal-admission {
@@ -273,13 +280,20 @@ interface session-control {
         done-when: list<string>,
         max-rounds: option<u32>,
     }
+    /// What the user says when resuming a goal that waits for them.
+    variant goal-guidance {
+        /// Take the goal's proposed `alternative`.
+        accept-alternative,
+        /// The user's own words, delivered to the model as their message.
+        text(string),
+    }
     variant goal-change {
         start(goal-terms),
         /// Replaces the terms; a criterion kept word for word keeps its
         /// verdict, and a paused goal stays paused.
         edit(goal-terms),
         pause,
-        resume,
+        resume(option<goal-guidance>),
         clear,
     }
     /// Hard tail bounds, trimming whole tool exchanges rather than exceeding N.
@@ -361,7 +375,7 @@ interface session-control {
         fallback: string,
     }
     /// What a goal change means to someone reading the session.
-    enum goal-event-kind { started, edited, paused, resumed, cleared, blocked, criteria-met, round-limit, verified }
+    enum goal-event-kind { started, edited, paused, resumed, cleared, blocked, criteria-met, round-limit, verified, alternative-accepted }
     /// A saved goal change worth a transcript line; round starts are not.
     record goal-event {
         kind: goal-event-kind,
