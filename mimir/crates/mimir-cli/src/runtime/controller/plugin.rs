@@ -704,12 +704,18 @@ impl PluginSession for SessionAccess {
         handle: &str,
         attempt: u32,
         text: String,
+        source: api::ControlSource,
     ) -> Result<api::ChildControl, SessionError> {
-        children::steer(&*self.controller()?, handle, attempt, text)
+        children::steer(&*self.controller()?, handle, attempt, text, source)
     }
 
-    fn stop_child(&self, handle: &str, attempt: u32) -> Result<api::ChildControl, SessionError> {
-        children::stop(&*self.controller()?, handle, attempt)
+    fn stop_child(
+        &self,
+        handle: &str,
+        attempt: u32,
+        source: api::ControlSource,
+    ) -> Result<api::ChildControl, SessionError> {
+        children::stop(&*self.controller()?, handle, attempt, source)
     }
 
     async fn submitted_request(

@@ -2056,7 +2056,8 @@ async fn child_drain_boundary(cancel_before_seal: bool) {
     if cancel_before_seal {
         assert!(controller.cancel_request(lease.id()).await.unwrap());
     } else {
-        runs.stop(&child, 1).unwrap();
+        runs.stop(&child, 1, crate::subagents::runs::ControlSource::Parent)
+            .unwrap();
     }
     tokio::time::timeout(
         std::time::Duration::from_secs(2),

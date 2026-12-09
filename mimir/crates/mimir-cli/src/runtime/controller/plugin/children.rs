@@ -1,5 +1,5 @@
 //! Parent-scoped reads and attempt-bound controls of native children.
-use crate::subagents::runs::{AttemptDelivery, AttemptRefusal};
+use crate::subagents::runs::{AttemptDelivery, AttemptRefusal, ControlSource};
 
 use super::{super::SessionController, SessionError, api};
 
@@ -34,12 +34,13 @@ pub(super) fn steer(
     handle: &str,
     attempt: u32,
     text: String,
+    source: api::ControlSource,
 ) -> Result<api::ChildControl, SessionError> {
     if text.trim().is_empty() {
         return Err(SessionError::Invalid("guidance is empty".into()));
     }
     let runs = known(controller, handle, attempt)?;
-    runs.steer(handle, attempt, text)
+    runs.steer(handle, attempt, text, control_source(source))
         .map(|delivery| control(&delivery))
         .map_err(SessionError::Failed)
 }
@@ -48,9 +49,10 @@ pub(super) fn stop(
     controller: &SessionController,
     handle: &str,
     attempt: u32,
+    source: api::ControlSource,
 ) -> Result<api::ChildControl, SessionError> {
     known(controller, handle, attempt)?
-        .stop(handle, attempt)
+        .stop(handle, attempt, control_source(source))
         .map(|delivery| control(&delivery))
         .map_err(SessionError::Failed)
 }
@@ -70,6 +72,13 @@ fn known(
         )));
     }
     Ok(runs)
+}
+
+const fn control_source(source: api::ControlSource) -> ControlSource {
+    match source {
+        api::ControlSource::Parent => ControlSource::Parent,
+        api::ControlSource::User => ControlSource::User,
+    }
 }
 
 fn control(delivery: &AttemptDelivery) -> api::ChildControl {

@@ -74,6 +74,8 @@ pub use plan::{
     PromptCommandTextRange, PromptIntent, SubagentRunPresentation, SubagentRunStatus, TaskIntent,
 };
 #[doc(inline)]
+pub use plan::{UserSubagentAction, UserSubagentActionKind};
+#[doc(inline)]
 pub use runtime_context::{
     MAX_WORKSPACE_FACTS, ValidationOutcome, WorkspaceMutation, WorkspaceRuntimeState,
 };

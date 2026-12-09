@@ -362,16 +362,18 @@ impl wit::HostSession for GuestStore {
         child: String,
         attempt: u32,
         text: String,
+        source: wit::ControlSource,
     ) -> Result<wit::ChildControl, SessionError> {
-        session(self, &handle)?.steer_child(&child, attempt, text)
+        session(self, &handle)?.steer_child(&child, attempt, text, source)
     }
     fn stop_child(
         &mut self,
         handle: Resource<wit::Session>,
         child: String,
         attempt: u32,
+        source: wit::ControlSource,
     ) -> Result<wit::ChildControl, SessionError> {
-        session(self, &handle)?.stop_child(&child, attempt)
+        session(self, &handle)?.stop_child(&child, attempt, source)
     }
     fn drop(&mut self, handle: Resource<wit::Session>) -> wasmtime::Result<()> {
         match self

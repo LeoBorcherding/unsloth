@@ -1030,30 +1030,42 @@ async fn child_controls_are_parent_scoped_and_fenced_to_one_attempt() {
         Err(SessionError::Invalid(_))
     ));
     assert!(matches!(
-        session.access.stop_child("agent-done", 1),
+        session
+            .access
+            .stop_child("agent-done", 1, api::ControlSource::User),
         Ok(api::ChildControl::Terminal)
     ));
     assert!(matches!(
-        session.access.stop_child("agent-done", 2),
+        session
+            .access
+            .stop_child("agent-done", 2, api::ControlSource::User),
         Ok(api::ChildControl::AttemptChanged(1))
     ));
     assert!(matches!(
-        session.access.steer_child("agent-done", 1, "more".into()),
+        session
+            .access
+            .steer_child("agent-done", 1, "more".into(), api::ControlSource::User),
         Ok(api::ChildControl::Terminal)
     ));
     assert!(matches!(
-        session.access.steer_child("agent-done", 1, " ".into()),
+        session
+            .access
+            .steer_child("agent-done", 1, " ".into(), api::ControlSource::User),
         Err(SessionError::Invalid(_))
     ));
     assert!(matches!(
-        session.access.stop_child("agent-done", 0),
+        session
+            .access
+            .stop_child("agent-done", 0, api::ControlSource::User),
         Err(SessionError::Invalid(_))
     ));
     for result in [
-        session.access.stop_child("agent-missing", 1),
         session
             .access
-            .steer_child("agent-missing", 1, "text".into()),
+            .stop_child("agent-missing", 1, api::ControlSource::User),
+        session
+            .access
+            .steer_child("agent-missing", 1, "text".into(), api::ControlSource::User),
     ] {
         assert!(matches!(result, Err(SessionError::NotFound(_))));
     }

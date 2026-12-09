@@ -5,7 +5,7 @@ use mimir_types::{
     AcceptedPlanContext, GoalContext, ImageDetail, ImageSource, PlanArtifactIdentity, PluginNotice,
     PromptCommandLineRange, PromptCommandReference, PromptCommandReferenceKind, PromptCommandSkill,
     PromptCommandSubagentCompletion, PromptCommandSubagentMention, PromptCommandTextRange,
-    PromptIntent, SubagentRunPresentation, TaskIntent,
+    PromptIntent, SubagentRunPresentation, TaskIntent, UserSubagentAction,
 };
 
 const MAX_SESSION_WORKER_CONTEXT: usize = 8;
@@ -19,6 +19,7 @@ pub struct RunInput {
     subagent_mentions: Vec<RunSubagentMention>,
     subagent_completions: Vec<PromptCommandSubagentCompletion>,
     plugin_notices: Vec<PluginNotice>,
+    user_subagent_actions: Vec<UserSubagentAction>,
     session_workers: Vec<SubagentRunPresentation>,
     omitted_session_workers: usize,
     images: Vec<RunImage>,
@@ -132,6 +133,7 @@ impl RunInput {
             subagent_mentions: Vec::new(),
             subagent_completions: Vec::new(),
             plugin_notices: Vec::new(),
+            user_subagent_actions: Vec::new(),
             session_workers: Vec::new(),
             omitted_session_workers: 0,
             images: Vec::new(),
@@ -202,6 +204,17 @@ impl RunInput {
         input.subagent_completions.extend(completions);
         input.plugin_notices.extend(notices);
         input
+    }
+
+    /// Adds the user's direct actions on subagents, which the parent reads as
+    /// hidden boundary context.
+    #[must_use]
+    pub fn with_user_subagent_actions(
+        mut self,
+        actions: impl IntoIterator<Item = UserSubagentAction>,
+    ) -> Self {
+        self.user_subagent_actions.extend(actions);
+        self
     }
 
     /// Sets the bounded point-in-time snapshot of session workers.
@@ -382,10 +395,17 @@ impl RunInput {
         &self.plugin_notices
     }
 
+    #[must_use]
+    pub fn user_subagent_actions(&self) -> &[UserSubagentAction] {
+        &self.user_subagent_actions
+    }
+
     /// Returns whether this input carries boundary updates rather than only user text.
     #[must_use]
     pub fn has_boundary_updates(&self) -> bool {
-        !self.subagent_completions.is_empty() || !self.plugin_notices.is_empty()
+        !self.subagent_completions.is_empty()
+            || !self.plugin_notices.is_empty()
+            || !self.user_subagent_actions.is_empty()
     }
 
     /// Returns the point-in-time session worker snapshot.

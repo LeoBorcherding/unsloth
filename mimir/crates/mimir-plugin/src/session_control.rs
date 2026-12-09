@@ -25,10 +25,10 @@ pub use crate::carrier::bindings::mimir::sessions::session_control::{
     UserRequest, ViewActivity, ViewActivityItem, ViewCheckpoint, ViewChild, ViewDetail, ViewEvent,
     ViewItem, ViewObservation, ViewStart, ViewState,
 };
-pub use crate::carrier::bindings::mimir::sessions::session_control::{FilePage, ProjectFile};
 pub use crate::carrier::bindings::mimir::sessions::session_control::{
-    TodoItem, TodoList, TodoStatus,
+    ControlSource, TodoItem, TodoList, TodoStatus,
 };
+pub use crate::carrier::bindings::mimir::sessions::session_control::{FilePage, ProjectFile};
 pub use crate::input_types::{
     FileSelection, Image, ReferenceKind, SkillSelection, SubagentSelection, TextRange,
 };
@@ -271,12 +271,18 @@ pub trait PluginSession: Send + Sync {
         handle: &str,
         attempt: u32,
         text: String,
+        source: ControlSource,
     ) -> Result<ChildControl, SessionError>;
     /// Request cancellation of exactly one attempt.
     ///
     /// # Errors
     /// Returns an error if the session retired or the child is unknown.
-    fn stop_child(&self, handle: &str, attempt: u32) -> Result<ChildControl, SessionError>;
+    fn stop_child(
+        &self,
+        handle: &str,
+        attempt: u32,
+        source: ControlSource,
+    ) -> Result<ChildControl, SessionError>;
 }
 
 /// Shared session creation and restoration. Implementations reuse one live

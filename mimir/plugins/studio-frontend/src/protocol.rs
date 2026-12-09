@@ -246,6 +246,13 @@ pub enum Command {
         handle: String,
         attempt: u32,
     },
+    /// Stops the attempt, or messages it as the user when `message` is set.
+    ControlChild {
+        conversation_id: String,
+        handle: String,
+        attempt: u32,
+        message: Option<String>,
+    },
 }
 
 // A command may contain raw configuration secrets. Never derive field Debug.
@@ -488,6 +495,14 @@ struct ChildDetail {
     conversation_id: String,
     handle: String,
     attempt: u32,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct MessageChild {
+    conversation_id: String,
+    handle: String,
+    attempt: u32,
+    text: String,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -975,17 +990,48 @@ fn read_entries(params: Value) -> Result<Command, Error> {
     })
 }
 
-fn child_detail(params: Value) -> Result<Command, Error> {
-    let params: ChildDetail = decode(params)?;
-    bounded(&params.conversation_id, MAX_ID)?;
-    bounded(&params.handle, MAX_ID)?;
-    if params.attempt == 0 {
+fn child_target(conversation_id: &str, handle: &str, attempt: u32) -> Result<(), Error> {
+    bounded(conversation_id, MAX_ID)?;
+    bounded(handle, MAX_ID)?;
+    if attempt == 0 {
         return Err(Error::invalid());
     }
+    Ok(())
+}
+
+fn child_detail(params: Value) -> Result<Command, Error> {
+    let params: ChildDetail = decode(params)?;
+    child_target(&params.conversation_id, &params.handle, params.attempt)?;
     Ok(Command::ChildDetail {
         conversation_id: params.conversation_id,
         handle: params.handle,
         attempt: params.attempt,
+    })
+}
+
+fn message_child(params: Value) -> Result<Command, Error> {
+    let params: MessageChild = decode(params)?;
+    child_target(&params.conversation_id, &params.handle, params.attempt)?;
+    bounded(&params.text, 64 * 1024)?;
+    if params.text.trim().is_empty() {
+        return Err(Error::invalid());
+    }
+    Ok(Command::ControlChild {
+        conversation_id: params.conversation_id,
+        handle: params.handle,
+        attempt: params.attempt,
+        message: Some(params.text),
+    })
+}
+
+fn stop_child(params: Value) -> Result<Command, Error> {
+    let params: ChildDetail = decode(params)?;
+    child_target(&params.conversation_id, &params.handle, params.attempt)?;
+    Ok(Command::ControlChild {
+        conversation_id: params.conversation_id,
+        handle: params.handle,
+        attempt: params.attempt,
+        message: None,
     })
 }
 
@@ -1101,6 +1147,8 @@ const METHODS: &[(&str, Parse)] = &[
     ("close_public_entry", close_public_entry),
     ("read_entries", read_entries),
     ("child_detail", child_detail),
+    ("message_child", message_child),
+    ("stop_child", stop_child),
     ("close_view", close_view),
 ];
 
@@ -1975,7 +2023,8 @@ mod tests {
             | Command::Invoke { .. }
             | Command::Receipt { .. }
             | Command::Diagnostics { .. }
-            | Command::ChildDetail { .. } => panic!("unexpected method"),
+            | Command::ChildDetail { .. }
+            | Command::ControlChild { .. } => panic!("unexpected method"),
         }
     }
 
@@ -2103,6 +2152,33 @@ mod tests {
             serde_json::to_value(selection.cut).unwrap(),
             json!({"journal":{"child":"agent-exact"},"leaf":"captured"})
         );
+        for (method, text) in [
+            ("stop_child", None),
+            ("message_child", Some("Use the fixture")),
+        ] {
+            let mut params = json!({"conversation_id":"c","handle":"agent-exact","attempt":2});
+            if let Some(text) = text {
+                params["text"] = json!(text);
+            }
+            let request: Request =
+                serde_json::from_value(json!({"id":1,"method":method,"params":params})).unwrap();
+            let (
+                _,
+                Command::ControlChild {
+                    handle,
+                    attempt,
+                    message,
+                    ..
+                },
+            ) = request.command().unwrap()
+            else {
+                panic!("{method}")
+            };
+            assert_eq!(
+                (handle.as_str(), attempt, message.as_deref()),
+                ("agent-exact", 2, text)
+            );
+        }
         let request: Request =
             serde_json::from_value(json!({"id":1,"method":"child_detail","params":{
                 "conversation_id":"c","handle":"agent-exact","attempt":1
@@ -2146,7 +2222,18 @@ mod tests {
             ("launch_child", json!({})),
             ("continue_child", json!({})),
             ("steer_child", json!({})),
-            ("stop_child", json!({})),
+            (
+                "stop_child",
+                json!({"conversation_id":"c","handle":"agent-exact","attempt":0}),
+            ),
+            (
+                "message_child",
+                json!({"conversation_id":"c","handle":"agent-exact","attempt":1,"text":"  "}),
+            ),
+            (
+                "message_child",
+                json!({"conversation_id":"c","handle":"agent-exact","attempt":1}),
+            ),
         ] {
             let request: Request =
                 serde_json::from_value(json!({"id":1,"method":method,"params":params})).unwrap();

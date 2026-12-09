@@ -86,9 +86,11 @@ async fn steering_silent_children_updates_activity_without_child_events() {
     );
 
     for id in [&running, &queued] {
-        runs.steer(id, 1, "Inspect the failing test").unwrap();
+        runs.steer(id, 1, "Inspect the failing test", ControlSource::Parent)
+            .unwrap();
         assert_eq!(runs.snapshot(id).unwrap().activity, "guidance queued");
-        runs.steer(id, 1, "Inspect the failing test").unwrap();
+        runs.steer(id, 1, "Inspect the failing test", ControlSource::Parent)
+            .unwrap();
         assert_eq!(runs.snapshot(id).unwrap().activity, "guidance queued");
         runs.observe_event(
             id,

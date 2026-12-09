@@ -220,7 +220,7 @@ async fn accepted_steering_refreshes_the_watchdog_while_building() {
             .unwrap(),
     )
     .await;
-    runs.steer(&run_id, 1, "Keep building")
+    runs.steer(&run_id, 1, "Keep building", ControlSource::Parent)
         .expect("running child should accept guidance");
     wait_for_snapshot(&runs, &run_id, |snapshot| {
         snapshot.activity == "guidance queued"
@@ -2157,10 +2157,20 @@ async fn queued_guidance_is_in_the_first_model_request() {
         runs.snapshot(&queued).unwrap().status,
         SubagentRunStatus::Queued
     );
-    runs.steer(&queued, 1, "First guidance: inspect ownership")
-        .unwrap();
-    runs.steer(&queued, 1, "Second guidance: cite evidence")
-        .unwrap();
+    runs.steer(
+        &queued,
+        1,
+        "First guidance: inspect ownership",
+        ControlSource::Parent,
+    )
+    .unwrap();
+    runs.steer(
+        &queued,
+        1,
+        "Second guidance: cite evidence",
+        ControlSource::Parent,
+    )
+    .unwrap();
     observed.release(1);
     let _ = wait_outcome(&runs, &first).await;
     tokio::time::timeout(TEST_TIMEOUT, async {
@@ -2200,21 +2210,29 @@ async fn stopping_a_queued_run_never_builds_it() {
         .launch(launch("cancelled while queued", true, 5))
         .expect("second run should queue")
         .id;
-    runs.steer(&queued_id, 1, "Guidance retained until admission")
-        .expect("queued child should accept guidance");
+    runs.steer(
+        &queued_id,
+        1,
+        "Guidance retained until admission",
+        ControlSource::Parent,
+    )
+    .expect("queued child should accept guidance");
     assert_eq!(
         runs.snapshot(&queued_id).expect("queued snapshot").activity,
         "guidance queued"
     );
 
-    runs.stop(&queued_id, 1).expect("queued run should stop");
+    runs.stop(&queued_id, 1, ControlSource::Parent)
+        .expect("queued run should stop");
     tokio::time::timeout(TEST_TIMEOUT, runs.wait_for_stopped())
         .await
         .unwrap()
         .unwrap();
     let stopped = runs.outcome(&queued_id).unwrap().unwrap();
     assert_eq!(stopped.snapshot.status, SubagentRunStatus::Stopped);
-    let delivery = runs.steer(&queued_id, 1, "too late").unwrap();
+    let delivery = runs
+        .steer(&queued_id, 1, "too late", ControlSource::Parent)
+        .unwrap();
     assert_eq!(delivery.refused, Some(AttemptRefusal::Terminal));
 
     active_release
@@ -2269,7 +2287,7 @@ async fn background_stops_notify_once_but_foreground_stop_does_not() {
         .expect("background run should launch")
         .id;
     let (_, _, running_release) = next_build_start(&mut starts).await;
-    runs.stop(&running_background, 1)
+    runs.stop(&running_background, 1, ControlSource::Parent)
         .expect("running background should stop");
     assert_eq!(
         wait_outcome(&runs, &running_background)
@@ -2301,7 +2319,7 @@ async fn background_stops_notify_once_but_foreground_stop_does_not() {
             .status,
         SubagentRunStatus::Queued
     );
-    runs.stop(&queued_background, 1)
+    runs.stop(&queued_background, 1, ControlSource::Parent)
         .expect("queued background should stop");
     assert_eq!(
         wait_outcome(&runs, &queued_background)
@@ -2317,7 +2335,7 @@ async fn background_stops_notify_once_but_foreground_stop_does_not() {
     assert_eq!(queued_completion.run_id, queued_background);
     assert!(runs.claim_completion(&queued_completion.run_id));
 
-    runs.stop(&foreground, 1)
+    runs.stop(&foreground, 1, ControlSource::Parent)
         .expect("foreground run should stop without notifying");
     assert_eq!(
         wait_outcome(&runs, &foreground).await.snapshot.status,
@@ -2407,7 +2425,9 @@ async fn background_completion_signals_once_and_retains_the_full_result() {
         .expect("completed run should have an outcome");
     assert_eq!(retained.result, completed.result);
     assert_eq!(
-        runs.steer(&background_id, 1, "too late").unwrap().refused,
+        runs.steer(&background_id, 1, "too late", ControlSource::Parent)
+            .unwrap()
+            .refused,
         Some(AttemptRefusal::Terminal)
     );
 
@@ -2684,7 +2704,7 @@ async fn reopening_running_worker_stays_interrupted_until_explicit_continuation(
         .durable(&handle)
         .unwrap();
     assert_eq!(record.status, mimir_types::SubagentRunStatus::Running);
-    original.stop(&handle, 1).unwrap();
+    original.stop(&handle, 1, ControlSource::Parent).unwrap();
     let _ = wait_outcome(&original, &handle).await;
     drop(release);
     drop(original);
@@ -2714,7 +2734,7 @@ async fn reopening_running_worker_stays_interrupted_until_explicit_continuation(
     assert_eq!(visible[0].attempt, Some(1));
     assert_eq!(
         reopened
-            .steer(&handle, 1, "resume implicitly")
+            .steer(&handle, 1, "resume implicitly", ControlSource::Parent)
             .unwrap()
             .refused,
         Some(AttemptRefusal::Terminal)
@@ -3577,8 +3597,13 @@ async fn steering_remains_available_at_the_soft_boundary() {
         .id;
     wait_for_snapshot(&runs, &run_id, |snapshot| snapshot.tool_uses == 1).await;
 
-    runs.steer(&run_id, 1, "focus on boundary safety")
-        .expect("running subagent should accept guidance");
+    runs.steer(
+        &run_id,
+        1,
+        "focus on boundary safety",
+        ControlSource::Parent,
+    )
+    .expect("running subagent should accept guidance");
     wait_for_snapshot(&runs, &run_id, |snapshot| {
         snapshot.activity == "guidance queued"
     })
@@ -3919,7 +3944,7 @@ async fn a_stale_attempt_stop_never_cancels_a_continued_attempt_and_reads_never_
     while observed_provider.call_count() < 2 {
         tokio::task::yield_now().await;
     }
-    let stale = runs.stop(&run_id, 1).unwrap();
+    let stale = runs.stop(&run_id, 1, ControlSource::Parent).unwrap();
     assert_eq!(stale.refused, Some(AttemptRefusal::AttemptChanged));
     assert_eq!(stale.snapshot.attempt, 2);
     assert_eq!(
@@ -3927,15 +3952,22 @@ async fn a_stale_attempt_stop_never_cancels_a_continued_attempt_and_reads_never_
         SubagentRunStatus::Running,
         "a delayed stop for attempt 1 leaves attempt 2 running"
     );
-    assert_eq!(runs.stop(&run_id, 2).unwrap().refused, None);
+    assert_eq!(
+        runs.stop(&run_id, 2, ControlSource::Parent)
+            .unwrap()
+            .refused,
+        None
+    );
     let stopped = wait_outcome(&runs, &run_id).await;
     assert_eq!(stopped.snapshot.attempt, 2);
     assert_eq!(stopped.snapshot.status, SubagentRunStatus::Stopped);
     assert_eq!(
-        runs.stop(&run_id, 2).unwrap().refused,
+        runs.stop(&run_id, 2, ControlSource::Parent)
+            .unwrap()
+            .refused,
         Some(AttemptRefusal::Terminal)
     );
-    assert!(runs.stop(&run_id, 0).is_err());
+    assert!(runs.stop(&run_id, 0, ControlSource::Parent).is_err());
     let changes = changes.lock().expect("change lock").clone();
     assert!(changes.contains(&(run_id.clone(), 1)));
     assert_eq!(

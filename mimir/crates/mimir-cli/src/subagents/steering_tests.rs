@@ -56,7 +56,7 @@ async fn guidance_is_not_delivered_while_the_real_driver_is_cleaning_up() {
         let id = runs.launch_with_cleanup_barrier(cleanup.clone());
         wait_for_calls(&observed, 1).await;
         if stopped {
-            runs.stop(&id, 1).unwrap();
+            runs.stop(&id, 1, ControlSource::Parent).unwrap();
         } else {
             observed.release(1);
         }
@@ -245,9 +245,18 @@ async fn invalid_guidance_inputs_remain_contract_errors() {
             mimir_tools::ToolRetryPolicy::ContractRejected
         );
     }
-    assert!(runs.steer("agent-known", 0, "fact").is_err());
-    assert!(runs.steer("agent-known", 1, "  ").is_err());
-    assert!(runs.steer("agent-unknown", 1, "fact").is_err());
+    assert!(
+        runs.steer("agent-known", 0, "fact", ControlSource::Parent)
+            .is_err()
+    );
+    assert!(
+        runs.steer("agent-known", 1, "  ", ControlSource::Parent)
+            .is_err()
+    );
+    assert!(
+        runs.steer("agent-unknown", 1, "fact", ControlSource::Parent)
+            .is_err()
+    );
 }
 
 #[tokio::test]
@@ -302,4 +311,89 @@ async fn launch_continue_and_replace_receipts_expose_the_admitted_attempt() {
         release.send(()).unwrap();
         wait_outcome(&runs, &handle).await;
     }
+}
+
+fn user_text(request: &CompletionRequest) -> String {
+    request
+        .messages
+        .iter()
+        .filter(|message| message.role() == Role::User)
+        .map(mimir_types::Message::model_text)
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn user_guidance_reads_as_the_users_and_the_parent_learns_of_it_once() {
+    let runs = SubagentRuns::new("session-a", 1, |_| {});
+    let provider = ReleasingCaptureProvider::default();
+    let observed = provider.clone();
+    runs.set_builder(move |_| {
+        let provider = provider.clone();
+        async move { build_test_agent(provider) }
+    });
+    let id = runs.launch(launch("user steered", true, 30)).unwrap().id;
+    wait_for_calls(&observed, 1).await;
+
+    let delivery = runs
+        .steer(&id, 1, "Use the fixture in tests/data", ControlSource::User)
+        .unwrap();
+    assert_eq!(delivery.refused, None);
+    runs.steer(&id, 1, "Parent detail", ControlSource::Parent)
+        .unwrap();
+    observed.release(1);
+    wait_for_calls(&observed, 2).await;
+    let seen = user_text(&observed.requests()[1]);
+    assert!(
+        seen.contains(
+            "<user_guidance>\nThe user, not your parent agent, sent you this message:\nUse the fixture in tests/data\n</user_guidance>"
+        ),
+        "{seen}"
+    );
+    assert!(seen.contains("Parent detail"), "{seen}");
+    assert!(!seen.contains(
+        "<user_guidance>\nThe user, not your parent agent, sent you this message:\nParent detail"
+    ));
+
+    assert_eq!(
+        runs.take_user_actions(),
+        [mimir_types::UserSubagentAction {
+            agent_id: id.clone(),
+            attempt: 1,
+            kind: mimir_types::UserSubagentActionKind::Messaged(
+                "Use the fixture in tests/data".into()
+            ),
+        }],
+        "only the user's message is reported to the parent"
+    );
+    assert!(
+        runs.take_user_actions().is_empty(),
+        "each action is reported once"
+    );
+
+    assert_eq!(
+        runs.stop(&id, 2, ControlSource::User).unwrap().refused,
+        Some(AttemptRefusal::AttemptChanged)
+    );
+    assert!(
+        runs.take_user_actions().is_empty(),
+        "a refused stop is not reported"
+    );
+    assert_eq!(
+        runs.stop(&id, 1, ControlSource::User).unwrap().refused,
+        None
+    );
+    assert_eq!(
+        runs.take_user_actions(),
+        [mimir_types::UserSubagentAction {
+            agent_id: id.clone(),
+            attempt: 1,
+            kind: mimir_types::UserSubagentActionKind::Stopped,
+        }]
+    );
+    observed.release(1);
+    assert_eq!(
+        wait_outcome(&runs, &id).await.snapshot.status,
+        SubagentRunStatus::Stopped
+    );
 }

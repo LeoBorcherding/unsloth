@@ -459,6 +459,11 @@ interface session-control {
         changed-files: list<string>,
         usage: usage,
     }
+    /// Who steers or stops a child. Parent guidance reads as the parent's own.
+    /// The child reads user guidance as a message from the user, and the
+    /// parent is told at its next model boundary that the user messaged or
+    /// stopped that child.
+    enum control-source { parent, user }
     /// Acceptance is not proof of delivery or cleanup: the view reports the
     /// attempt's settled status.
     variant child-control {
@@ -841,10 +846,10 @@ interface session-control {
         /// normal completion.
         child-outcome: func(handle: string, attempt: u32) -> result<option<child-outcome>, session-error>;
         /// Queue guidance for exactly this attempt of a child.
-        steer-child: func(handle: string, attempt: u32, text: string) -> result<child-control, session-error>;
+        steer-child: func(handle: string, attempt: u32, text: string, source: control-source) -> result<child-control, session-error>;
         /// Stop exactly this attempt of a child, never the parent, a sibling or
         /// a newer attempt.
-        stop-child: func(handle: string, attempt: u32) -> result<child-control, session-error>;
+        stop-child: func(handle: string, attempt: u32, source: control-source) -> result<child-control, session-error>;
         /// Release this attachment and await the cleanup it starts. Closing the
         /// last owner stops the session's work and releases its execution
         /// lease before returning, so another process can open it. Other

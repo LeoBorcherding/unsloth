@@ -246,13 +246,24 @@ pub(super) fn guest_agent_run_service(
                 Ok(())
             },
             move |attempt, message| {
-                let delivery = steer_runs.steer(&steer_id, attempt, message)?;
+                let delivery = steer_runs.steer(
+                    &steer_id,
+                    attempt,
+                    message,
+                    crate::subagents::runs::ControlSource::Parent,
+                )?;
                 guest_guidance_delivery(&delivery)
             },
             // A plugin's run handle stops whichever attempt it last admitted.
             move || {
                 let run = cancel_runs.snapshot(&cancel_id).ok_or("unknown run")?;
-                cancel_runs.stop(&cancel_id, run.attempt).map(|_| ())
+                cancel_runs
+                    .stop(
+                        &cancel_id,
+                        run.attempt,
+                        crate::subagents::runs::ControlSource::Parent,
+                    )
+                    .map(|_| ())
             },
             move || {
                 collect_runs

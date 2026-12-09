@@ -1654,6 +1654,30 @@ impl Runtime {
                     .map(|inventory| json!(inventory));
                 protocol::saved_result(draft(&edit_id, metadata, json), configured_state, inventory)
             }
+            Command::ControlChild {
+                conversation_id,
+                handle,
+                attempt,
+                message,
+            } => {
+                let session = self.session(&conversation_id)?;
+                let source = api::ControlSource::User;
+                let control = match &message {
+                    Some(text) => session.steer_child(&handle, attempt, text, source),
+                    None => session.stop_child(&handle, attempt, source),
+                }
+                .map_err(native_error)?;
+                let (control, current_attempt) = match control {
+                    api::ChildControl::Accepted => ("accepted", None),
+                    api::ChildControl::AttemptChanged(current) => {
+                        ("attempt_changed", Some(current))
+                    }
+                    api::ChildControl::Terminal => ("terminal", None),
+                    api::ChildControl::Finalizing => ("finalizing", None),
+                };
+                json!({"conversation_id":conversation_id,"handle":handle,"attempt":attempt,
+                    "control":control,"current_attempt":current_attempt})
+            }
             Command::CloseView(subscription) => {
                 self.views
                     .remove(&subscription)
