@@ -293,6 +293,12 @@ impl ToolRuntimeState {
         self.user_requests.begin(source, questions, approval)
     }
 
+    /// Whether this runtime is a subagent's; its retained processes end when
+    /// its attempt does.
+    pub(crate) const fn is_child(&self) -> bool {
+        matches!(self.request_origin, RequestOrigin::Child { .. })
+    }
+
     /// The session's pending user requests, shared with its whole agent tree.
     #[must_use]
     pub fn user_requests(&self) -> &ask_user::UserRequests {
