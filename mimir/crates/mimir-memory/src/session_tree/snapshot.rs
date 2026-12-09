@@ -63,6 +63,8 @@ pub struct SessionControlSnapshot {
     pub prompt_commands: Vec<SessionRequestState>,
     pub latest_plan_lifecycle: Option<SessionPlanLifecycle>,
     pub goal: Option<mimir_types::GoalRecord>,
+    /// Time of the newest entry on the active branch.
+    pub updated_at: Option<chrono::DateTime<chrono::Utc>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -83,8 +85,20 @@ impl SessionControlSnapshot {
                 .rev()
                 .find_map(|entry| entry.goal_change())
                 .map(|change| change.goal.clone()),
+            updated_at: path.iter().filter_map(|entry| entry_time(entry)).max(),
         }
     }
+
+    /// Keeps `updated_at` current as entries are appended to the active branch.
+    pub(crate) fn saw(&mut self, entry: &SessionEntry) {
+        self.updated_at = self.updated_at.max(entry_time(entry));
+    }
+}
+
+fn entry_time(entry: &SessionEntry) -> Option<chrono::DateTime<chrono::Utc>> {
+    chrono::DateTime::parse_from_rfc3339(entry.timestamp())
+        .ok()
+        .map(|time| time.with_timezone(&chrono::Utc))
 }
 
 fn request_states<'a>(
@@ -115,6 +129,7 @@ impl SessionProjectionSnapshot {
             prompt_commands: request_states(self.prompt_commands.iter()),
             latest_plan_lifecycle: self.latest_plan_lifecycle.clone(),
             goal: self.goal.clone(),
+            updated_at: None,
         }
     }
 }

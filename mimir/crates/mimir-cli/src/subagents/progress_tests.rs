@@ -86,9 +86,11 @@ async fn steering_silent_children_updates_activity_without_child_events() {
     );
 
     for id in [&running, &queued] {
-        runs.steer(id, 1, "Inspect the failing test").unwrap();
+        runs.steer(id, 1, "Inspect the failing test", ControlSource::Parent)
+            .unwrap();
         assert_eq!(runs.snapshot(id).unwrap().activity, "guidance queued");
-        runs.steer(id, 1, "Inspect the failing test").unwrap();
+        runs.steer(id, 1, "Inspect the failing test", ControlSource::Parent)
+            .unwrap();
         assert_eq!(runs.snapshot(id).unwrap().activity, "guidance queued");
         runs.observe_event(
             id,
@@ -173,4 +175,47 @@ async fn queued_admission_and_continuation_expose_new_attempt_identity() {
     let (_, _, release) = next_build_start(&mut starts).await;
     release.send(()).unwrap();
     wait_outcome(&runs, &b).await;
+}
+
+#[test]
+fn activity_changes_are_announced_and_streamed_text_at_most_once_a_second() {
+    let runs = SubagentRuns::new("activity-session", 1, |_| {});
+    let announced = Arc::new(Mutex::new(Vec::new()));
+    let observed = Arc::clone(&announced);
+    runs.observe_changes(move |runs, handle| {
+        observed
+            .lock()
+            .unwrap()
+            .push(runs.child(handle).unwrap().snapshot.activity);
+    });
+    runs.insert_snapshot_for_test(running_snapshot("worker", true));
+    let text = |delta: &str| {
+        SessionEvent::Stream(mimir_agent::StreamEvent::TextDelta {
+            index: 0,
+            text: delta.to_string(),
+        })
+    };
+
+    runs.observe_event("worker", &text("Reading the fixture"));
+    runs.observe_event("worker", &text("Reading the fixture again"));
+    runs.observe_event("worker", &model_request_started());
+    runs.observe_event("worker", &model_request_started());
+    runs.observe_event(
+        "worker",
+        &SessionEvent::Run(RunEvent::Status("compacting history".to_string())),
+    );
+
+    assert_eq!(
+        *announced.lock().unwrap(),
+        [
+            "Reading the fixture",
+            "waiting for model",
+            "compacting history"
+        ],
+        "unchanged activity is not announced and streamed text waits its interval"
+    );
+    assert_eq!(
+        runs.child("worker").unwrap().snapshot.activity,
+        "compacting history"
+    );
 }

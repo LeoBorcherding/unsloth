@@ -20,4 +20,6 @@ mod retention;
 #[cfg(target_os = "wasi")]
 mod runtime;
 #[cfg(any(target_os = "wasi", test))]
+mod summary;
+#[cfg(any(target_os = "wasi", test))]
 mod transfer;

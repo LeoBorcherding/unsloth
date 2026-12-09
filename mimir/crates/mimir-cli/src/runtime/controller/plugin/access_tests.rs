@@ -1030,36 +1030,108 @@ async fn child_controls_are_parent_scoped_and_fenced_to_one_attempt() {
         Err(SessionError::Invalid(_))
     ));
     assert!(matches!(
-        session.access.stop_child("agent-done", 1),
+        session
+            .access
+            .stop_child("agent-done", 1, api::ControlSource::User),
         Ok(api::ChildControl::Terminal)
     ));
     assert!(matches!(
-        session.access.stop_child("agent-done", 2),
+        session
+            .access
+            .stop_child("agent-done", 2, api::ControlSource::User),
         Ok(api::ChildControl::AttemptChanged(1))
     ));
     assert!(matches!(
-        session.access.steer_child("agent-done", 1, "more".into()),
+        session
+            .access
+            .steer_child("agent-done", 1, "more".into(), api::ControlSource::User),
         Ok(api::ChildControl::Terminal)
     ));
     assert!(matches!(
-        session.access.steer_child("agent-done", 1, " ".into()),
+        session
+            .access
+            .steer_child("agent-done", 1, " ".into(), api::ControlSource::User),
         Err(SessionError::Invalid(_))
     ));
     assert!(matches!(
-        session.access.stop_child("agent-done", 0),
+        session
+            .access
+            .stop_child("agent-done", 0, api::ControlSource::User),
         Err(SessionError::Invalid(_))
     ));
     for result in [
-        session.access.stop_child("agent-missing", 1),
         session
             .access
-            .steer_child("agent-missing", 1, "text".into()),
+            .stop_child("agent-missing", 1, api::ControlSource::User),
+        session
+            .access
+            .steer_child("agent-missing", 1, "text".into(), api::ControlSource::User),
     ] {
         assert!(matches!(result, Err(SessionError::NotFound(_))));
     }
     assert!(matches!(
         session.access.child_outcome("agent-missing", 1),
         Err(SessionError::NotFound(_))
+    ));
+    session.shutdown().await;
+}
+
+#[tokio::test]
+async fn the_sessions_own_terminals_can_be_read_and_stopped_by_launch() {
+    use mimir_tools::Tool as _;
+    let temp = tempfile::tempdir().unwrap();
+    let session = live_session(&temp, "terminals");
+    assert!(session.access.terminals().unwrap().is_empty());
+    let ctx = mimir_tools::ToolContext {
+        working_dir: temp.path().into(),
+        session_id: "terminals".into(),
+        cancel_token: CancellationToken::new(),
+        tool_call_id: None,
+        invocation_id: None,
+        invocation_deadline: None,
+        session_mode: mimir_types::SessionMode::Build,
+        tool_runtime: session.live.tool_runtime_for_test(),
+        extensions: mimir_tools::Extensions::default(),
+    };
+    let command = "printf 'serving\\n'; sleep 60";
+    let input = serde_json::json!({"command":command,"yield_time_ms":250,"timeout_seconds":120});
+    let launched = mimir_tools::shell::ShellTool.execute(input, &ctx).await;
+    assert!(!launched.is_error, "{}", launched.content);
+    let terminals = session.access.terminals().unwrap();
+    let [terminal] = terminals.as_slice() else {
+        panic!("one terminal: {terminals:?}");
+    };
+    assert!(matches!(terminal.status, api::TerminalStatus::Running));
+    assert_eq!(terminal.command, command);
+    assert_eq!(terminal.termination_reason, None);
+    let id = terminal.launch_id.clone();
+    let tail = session.access.terminal_tail(&id, 4).unwrap().unwrap();
+    assert_eq!(tail, "ing\n");
+
+    assert!(session.access.stop_terminal(&id).await.unwrap());
+    let stopped = session.access.terminals().unwrap();
+    assert!(matches!(stopped[0].status, api::TerminalStatus::Terminated));
+    assert_eq!(
+        stopped[0].termination_reason.as_deref(),
+        Some("stopped_by_user")
+    );
+    assert!(
+        !session.access.stop_terminal(&id).await.unwrap(),
+        "already ended"
+    );
+    assert_eq!(
+        session.access.terminal_tail(&id, 4096).unwrap().as_deref(),
+        Some("serving\n")
+    );
+    let unknown = uuid::Uuid::new_v4().to_string();
+    assert!(matches!(
+        session.access.stop_terminal(&unknown).await,
+        Err(SessionError::NotFound(_))
+    ));
+    assert_eq!(session.access.terminal_tail(&unknown, 4096).unwrap(), None);
+    assert!(matches!(
+        session.access.stop_terminal("session-1").await,
+        Err(SessionError::Invalid(_))
     ));
     session.shutdown().await;
 }

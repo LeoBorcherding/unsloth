@@ -632,12 +632,48 @@ impl PluginSession for SessionAccess {
         handle: &str,
         attempt: u32,
         text: String,
+        source: api::ControlSource,
     ) -> Result<api::ChildControl, SessionError> {
-        children::steer(&*self.controller()?, handle, attempt, text)
+        children::steer(&*self.controller()?, handle, attempt, text, source)
     }
 
-    fn stop_child(&self, handle: &str, attempt: u32) -> Result<api::ChildControl, SessionError> {
-        children::stop(&*self.controller()?, handle, attempt)
+    fn stop_child(
+        &self,
+        handle: &str,
+        attempt: u32,
+        source: api::ControlSource,
+    ) -> Result<api::ChildControl, SessionError> {
+        children::stop(&*self.controller()?, handle, attempt, source)
+    }
+
+    fn terminals(&self) -> Result<Vec<api::TerminalInfo>, SessionError> {
+        let terminals = self.controller()?.retained_terminal_snapshots();
+        Ok(terminals.into_iter().map(terminal_info).collect())
+    }
+
+    fn terminal_tail(
+        &self,
+        launch_id: &str,
+        max_bytes: u32,
+    ) -> Result<Option<String>, SessionError> {
+        let launch_id = launch(launch_id)?;
+        self.controller()?
+            .tool_runtime
+            .state()
+            .retained_terminal_tail(launch_id, max_bytes as usize)
+            .map_err(|_| SessionError::Failed("terminal output could not be read".into()))
+    }
+
+    async fn stop_terminal(&self, launch_id: &str) -> Result<bool, SessionError> {
+        let launch_id = launch(launch_id)?;
+        let runtime = self.controller()?.tool_runtime.state();
+        runtime
+            .stop_retained_terminal(launch_id, "stopped_by_user")
+            .await
+            .map_err(|_| {
+                SessionError::Failed("the terminal's processes could not be stopped".into())
+            })?
+            .ok_or_else(|| SessionError::NotFound("no retained terminal has that launch id".into()))
     }
 
     async fn submitted_request(
@@ -859,6 +895,7 @@ pub(super) fn view_state(
             cwd: controller.cwd.display().to_string(),
             title: None,
             live: !lifecycle.retiring,
+            updated_at: projection.updated_at.map(|time| time.to_rfc3339()),
         },
         configuration: configuration(&controller.configuration()),
         selection_unavailable: controller.configuration().unavailable,
@@ -896,6 +933,11 @@ pub(super) fn view_state(
                 }
             })
             .collect(),
+        todos: controller
+            .tool_runtime
+            .state()
+            .get_status_update()
+            .map(todo_list),
         plan: projection.latest_plan_lifecycle.as_ref().map(|plan| {
             let mut snapshot = snapshot_plan(&controller.cwd, &controller.session_id, Some(plan))
                 .ok()
@@ -1040,6 +1082,57 @@ pub(super) fn snapshot_plan(
     }))
 }
 
+fn todo_list(snapshot: mimir_tools::status_update::StatusSnapshot) -> api::TodoList {
+    use mimir_tools::status_update::StatusItemStatus as Status;
+    api::TodoList {
+        items: snapshot
+            .items
+            .into_iter()
+            .map(|item| api::TodoItem {
+                step: item.step,
+                active_form: item.active_form,
+                status: match item.status {
+                    Status::Pending => api::TodoStatus::Pending,
+                    Status::InProgress => api::TodoStatus::InProgress,
+                    Status::Completed => api::TodoStatus::Completed,
+                    Status::Cancelled => api::TodoStatus::Cancelled,
+                    Status::Failed => api::TodoStatus::Failed,
+                },
+                blocked_by: item
+                    .blocked_by
+                    .into_iter()
+                    .map(|position| u32::try_from(position).unwrap_or(u32::MAX))
+                    .collect(),
+            })
+            .collect(),
+        next_step: snapshot.next_step,
+    }
+}
+
+fn launch(id: &str) -> Result<uuid::Uuid, SessionError> {
+    uuid::Uuid::parse_str(id).map_err(|_| SessionError::Invalid("launch id is not a UUID".into()))
+}
+
+fn terminal_info(terminal: mimir_tools::RetainedTerminalSnapshot) -> api::TerminalInfo {
+    use mimir_tools::RetainedTerminalStatus as Status;
+    api::TerminalInfo {
+        launch_id: terminal.launch_id.to_string(),
+        session_id: terminal.session_id,
+        command: terminal.command,
+        cwd: terminal.cwd,
+        status: match terminal.status {
+            Status::Running => api::TerminalStatus::Running,
+            Status::Completed => api::TerminalStatus::Completed,
+            Status::Failed => api::TerminalStatus::Failed,
+            Status::Terminated => api::TerminalStatus::Terminated,
+        },
+        exit_code: terminal.exit_code,
+        duration_ms: terminal.duration_ms,
+        termination_reason: terminal.termination_reason,
+        unread_output: terminal.has_unread_output,
+    }
+}
+
 fn plan_disabled_reason(status: mimir_memory::PlanLifecycleStatus) -> Option<String> {
     use mimir_memory::PlanLifecycleStatus as Status;
     match status {
@@ -1169,6 +1262,7 @@ impl SessionControl for RuntimeHost {
                         .cwd
                         .map_or_else(String::new, |cwd| cwd.display().to_string()),
                     title: (!info.title.is_empty()).then_some(info.title),
+                    updated_at: Some(info.updated_at.to_rfc3339()),
                 })
                 .collect(),
             next_cursor: listing.next_cursor,

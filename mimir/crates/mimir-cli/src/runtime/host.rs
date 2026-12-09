@@ -1648,7 +1648,9 @@ impl SessionHost {
             .map(|snapshot| (snapshot.id, snapshot.attempt))
             .collect::<Vec<_>>();
         for (id, attempt) in &active {
-            let _ = self.subagents.stop(id, *attempt);
+            let _ =
+                self.subagents
+                    .stop(id, *attempt, crate::subagents::runs::ControlSource::Parent);
         }
         active.into_iter().map(|(id, _)| id).collect()
     }

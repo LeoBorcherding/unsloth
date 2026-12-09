@@ -100,6 +100,7 @@ pub struct TerminalPermissions {
 pub enum Command {
     Ping,
     ConnectionFormats,
+    Summaries,
     SyncProviders(crate::connections::Snapshot),
     PrepareRestart,
     Shutdown,
@@ -141,10 +142,6 @@ pub enum Command {
     Receipt {
         conversation_id: String,
         operation_id: String,
-    },
-    Diagnostics {
-        conversation_id: String,
-        kind: DiagnosticKind,
     },
     Configure {
         conversation_id: String,
@@ -210,6 +207,23 @@ pub enum Command {
         conversation_id: String,
         handle: String,
         attempt: u32,
+    },
+    /// Stops the attempt, or messages it as the user when `message` is set.
+    ControlChild {
+        conversation_id: String,
+        handle: String,
+        attempt: u32,
+        message: Option<String>,
+    },
+    Terminals(String),
+    TerminalTail {
+        conversation_id: String,
+        launch_id: String,
+        max_bytes: u32,
+    },
+    StopTerminal {
+        conversation_id: String,
+        launch_id: String,
     },
 }
 
@@ -309,20 +323,6 @@ struct Subscription {
     subscription: String,
 }
 
-#[derive(Debug, Clone, Copy, Deserialize, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum DiagnosticKind {
-    Context,
-    Tokens,
-    Retry,
-    Execution,
-}
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Diagnostics {
-    conversation_id: String,
-    kind: DiagnosticKind,
-}
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct NativeCommand {
@@ -423,6 +423,21 @@ struct ChildDetail {
     conversation_id: String,
     handle: String,
     attempt: u32,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Terminal {
+    conversation_id: String,
+    launch_id: String,
+    max_bytes: Option<u32>,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct MessageChild {
+    conversation_id: String,
+    handle: String,
+    attempt: u32,
+    text: String,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -561,15 +576,6 @@ fn receipt(params: Value) -> Result<Command, Error> {
     Ok(Command::Receipt {
         conversation_id: params.conversation_id,
         operation_id: params.operation_id,
-    })
-}
-
-fn diagnostics(params: Value) -> Result<Command, Error> {
-    let params: Diagnostics = decode(params)?;
-    bounded(&params.conversation_id, MAX_ID)?;
-    Ok(Command::Diagnostics {
-        conversation_id: params.conversation_id,
-        kind: params.kind,
     })
 }
 
@@ -809,17 +815,73 @@ fn read_entries(params: Value) -> Result<Command, Error> {
     })
 }
 
-fn child_detail(params: Value) -> Result<Command, Error> {
-    let params: ChildDetail = decode(params)?;
-    bounded(&params.conversation_id, MAX_ID)?;
-    bounded(&params.handle, MAX_ID)?;
-    if params.attempt == 0 {
+fn child_target(conversation_id: &str, handle: &str, attempt: u32) -> Result<(), Error> {
+    bounded(conversation_id, MAX_ID)?;
+    bounded(handle, MAX_ID)?;
+    if attempt == 0 {
         return Err(Error::invalid());
     }
+    Ok(())
+}
+
+fn child_detail(params: Value) -> Result<Command, Error> {
+    let params: ChildDetail = decode(params)?;
+    child_target(&params.conversation_id, &params.handle, params.attempt)?;
     Ok(Command::ChildDetail {
         conversation_id: params.conversation_id,
         handle: params.handle,
         attempt: params.attempt,
+    })
+}
+
+fn message_child(params: Value) -> Result<Command, Error> {
+    let params: MessageChild = decode(params)?;
+    child_target(&params.conversation_id, &params.handle, params.attempt)?;
+    bounded(&params.text, 64 * 1024)?;
+    if params.text.trim().is_empty() {
+        return Err(Error::invalid());
+    }
+    Ok(Command::ControlChild {
+        conversation_id: params.conversation_id,
+        handle: params.handle,
+        attempt: params.attempt,
+        message: Some(params.text),
+    })
+}
+
+fn stop_child(params: Value) -> Result<Command, Error> {
+    let params: ChildDetail = decode(params)?;
+    child_target(&params.conversation_id, &params.handle, params.attempt)?;
+    Ok(Command::ControlChild {
+        conversation_id: params.conversation_id,
+        handle: params.handle,
+        attempt: params.attempt,
+        message: None,
+    })
+}
+
+fn terminal(params: Value, tail: bool) -> Result<Command, Error> {
+    let params: Terminal = decode(params)?;
+    bounded(&params.conversation_id, MAX_ID)?;
+    bounded(&params.launch_id, MAX_ID)?;
+    Ok(if tail {
+        let max_bytes = params.max_bytes.unwrap_or(4096);
+        if !(1..=4096).contains(&max_bytes) {
+            return Err(Error::invalid());
+        }
+        Command::TerminalTail {
+            conversation_id: params.conversation_id,
+            launch_id: params.launch_id,
+            max_bytes,
+        }
+    } else {
+        if params.max_bytes.is_some() {
+            return Err(Error::invalid());
+        }
+        Command::StopTerminal {
+            conversation_id: params.conversation_id,
+            launch_id: params.launch_id,
+        }
     })
 }
 
@@ -845,6 +907,7 @@ const METHODS: &[(&str, Parse)] = &[
     ("connection_formats", |p| {
         empty(p).map(|()| Command::ConnectionFormats)
     }),
+    ("summaries", |p| empty(p).map(|()| Command::Summaries)),
     ("sync_providers", |p| {
         crate::connections::parse(p).map(Command::SyncProviders)
     }),
@@ -890,7 +953,6 @@ const METHODS: &[(&str, Parse)] = &[
     }),
     ("command", invoke),
     ("command_receipt", receipt),
-    ("diagnostics", diagnostics),
     ("files", files),
     ("change_goal", change_goal),
     ("configure", configure),
@@ -905,6 +967,11 @@ const METHODS: &[(&str, Parse)] = &[
     ("close_public_entry", close_public_entry),
     ("read_entries", read_entries),
     ("child_detail", child_detail),
+    ("message_child", message_child),
+    ("stop_child", stop_child),
+    ("terminals", |p| conversation(p).map(Command::Terminals)),
+    ("terminal_tail", |p| terminal(p, true)),
+    ("stop_terminal", |p| terminal(p, false)),
     ("close_view", close_view),
 ];
 
@@ -1271,7 +1338,7 @@ mod tests {
     }
 
     #[test]
-    fn native_commands_and_diagnostics_have_exact_bounded_inputs() {
+    fn native_commands_have_exact_bounded_inputs() {
         for (method, params) in [
             ("commands", json!({"conversation_id":"c"})),
             (
@@ -1281,19 +1348,6 @@ mod tests {
             (
                 "command",
                 json!({"conversation_id":"c","operation_id":"operation","name":"qualified:command","tail":"arguments"}),
-            ),
-            (
-                "diagnostics",
-                json!({"conversation_id":"c","kind":"context"}),
-            ),
-            (
-                "diagnostics",
-                json!({"conversation_id":"c","kind":"tokens"}),
-            ),
-            ("diagnostics", json!({"conversation_id":"c","kind":"retry"})),
-            (
-                "diagnostics",
-                json!({"conversation_id":"c","kind":"execution"}),
             ),
         ] {
             let request: Request =
@@ -1310,19 +1364,6 @@ mod tests {
                     assert_eq!(operation_id, "operation");
                     assert_eq!(name, "qualified:command");
                     assert_eq!(tail, "arguments");
-                }
-                Command::Diagnostics {
-                    conversation_id,
-                    kind,
-                } => {
-                    assert_eq!(conversation_id, "c");
-                    assert!(matches!(
-                        kind,
-                        DiagnosticKind::Context
-                            | DiagnosticKind::Tokens
-                            | DiagnosticKind::Retry
-                            | DiagnosticKind::Execution
-                    ));
                 }
                 Command::Receipt {
                     conversation_id,
@@ -1348,13 +1389,6 @@ mod tests {
         for text in ["/unknown", "  /quit", "\n/compress"] {
             let request: Request = serde_json::from_value(json!({"id":1,"method":"prompt","params":{"conversation_id":"c","submission_key":"k","text":text}})).unwrap();
             assert_eq!(request.command().unwrap_err().1.code, "command_required");
-        }
-        for kind in ["history", "settings", "raw_context"] {
-            let request: Request = serde_json::from_value(
-                json!({"id":1,"method":"diagnostics","params":{"conversation_id":"c","kind":kind}}),
-            )
-            .unwrap();
-            assert_eq!(request.command().unwrap_err().1.code, "invalid");
         }
     }
     #[test]
@@ -1482,6 +1516,7 @@ mod tests {
             | Command::Overlap(value)
             | Command::Skills(value)
             | Command::Subagents(value)
+            | Command::Terminals(value)
             | Command::View(value)
             | Command::Close(value)
             | Command::CloseView(value) => assert_eq!(value, expected),
@@ -1582,6 +1617,7 @@ mod tests {
             }
             Command::Ping
             | Command::ConnectionFormats
+            | Command::Summaries
             | Command::SyncProviders(_)
             | Command::Project(_)
             | Command::PrepareRestart
@@ -1594,8 +1630,10 @@ mod tests {
             | Command::Commands(_)
             | Command::Invoke { .. }
             | Command::Receipt { .. }
-            | Command::Diagnostics { .. }
-            | Command::ChildDetail { .. } => panic!("unexpected method"),
+            | Command::ChildDetail { .. }
+            | Command::ControlChild { .. }
+            | Command::TerminalTail { .. }
+            | Command::StopTerminal { .. } => panic!("unexpected method"),
         }
     }
 
@@ -1713,6 +1751,33 @@ mod tests {
             serde_json::to_value(selection.cut).unwrap(),
             json!({"journal":{"child":"agent-exact"},"leaf":"captured"})
         );
+        for (method, text) in [
+            ("stop_child", None),
+            ("message_child", Some("Use the fixture")),
+        ] {
+            let mut params = json!({"conversation_id":"c","handle":"agent-exact","attempt":2});
+            if let Some(text) = text {
+                params["text"] = json!(text);
+            }
+            let request: Request =
+                serde_json::from_value(json!({"id":1,"method":method,"params":params})).unwrap();
+            let (
+                _,
+                Command::ControlChild {
+                    handle,
+                    attempt,
+                    message,
+                    ..
+                },
+            ) = request.command().unwrap()
+            else {
+                panic!("{method}")
+            };
+            assert_eq!(
+                (handle.as_str(), attempt, message.as_deref()),
+                ("agent-exact", 2, text)
+            );
+        }
         let request: Request =
             serde_json::from_value(json!({"id":1,"method":"child_detail","params":{
                 "conversation_id":"c","handle":"agent-exact","attempt":1
@@ -1756,11 +1821,73 @@ mod tests {
             ("launch_child", json!({})),
             ("continue_child", json!({})),
             ("steer_child", json!({})),
-            ("stop_child", json!({})),
+            (
+                "stop_child",
+                json!({"conversation_id":"c","handle":"agent-exact","attempt":0}),
+            ),
+            (
+                "message_child",
+                json!({"conversation_id":"c","handle":"agent-exact","attempt":1,"text":"  "}),
+            ),
+            (
+                "message_child",
+                json!({"conversation_id":"c","handle":"agent-exact","attempt":1}),
+            ),
         ] {
             let request: Request =
                 serde_json::from_value(json!({"id":1,"method":method,"params":params})).unwrap();
             assert_eq!(request.command().unwrap_err().1.code, "invalid");
+        }
+    }
+
+    #[test]
+    fn terminal_methods_take_one_launch_and_a_bounded_tail() {
+        let command = |method: &str, params: Value| {
+            serde_json::from_value::<Request>(json!({"id":1,"method":method,"params":params}))
+                .unwrap()
+                .command()
+                .map(|(_, command)| command)
+                .map_err(|(_, error)| error.code)
+        };
+        let Ok(Command::TerminalTail { max_bytes, .. }) = command(
+            "terminal_tail",
+            json!({"conversation_id":"c","launch_id":"l"}),
+        ) else {
+            panic!("tail")
+        };
+        assert_eq!(max_bytes, 4096);
+        let Ok(Command::StopTerminal {
+            conversation_id,
+            launch_id,
+        }) = command(
+            "stop_terminal",
+            json!({"conversation_id":"c","launch_id":"l"}),
+        )
+        else {
+            panic!("stop")
+        };
+        assert_eq!((conversation_id.as_str(), launch_id.as_str()), ("c", "l"));
+        for (method, params) in [
+            (
+                "terminal_tail",
+                json!({"conversation_id":"c","launch_id":"l","max_bytes":0}),
+            ),
+            (
+                "terminal_tail",
+                json!({"conversation_id":"c","launch_id":"l","max_bytes":4097}),
+            ),
+            ("terminal_tail", json!({"conversation_id":"c"})),
+            (
+                "stop_terminal",
+                json!({"conversation_id":"c","launch_id":"l","max_bytes":1}),
+            ),
+            (
+                "stop_terminal",
+                json!({"conversation_id":"c","launch_id":"l".repeat(129)}),
+            ),
+            ("terminals", json!({})),
+        ] {
+            assert_eq!(command(method, params).err().as_deref(), Some("invalid"));
         }
     }
 }

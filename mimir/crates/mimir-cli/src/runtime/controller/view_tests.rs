@@ -113,6 +113,7 @@ fn state_with_plan(plan: Option<&str>) -> api::ViewState {
             cwd: String::new(),
             title: None,
             live: true,
+            updated_at: None,
         },
         configuration: api::Configuration {
             preserve_thinking: None,
@@ -126,6 +127,7 @@ fn state_with_plan(plan: Option<&str>) -> api::ViewState {
         execution_preparation: None,
         active_request: None,
         requests: Vec::new(),
+        todos: None,
         plan: plan.map(|plan| api::PlanArtifact {
             id: plan.into(),
             name: plan.into(),
@@ -860,6 +862,97 @@ fn durable_goal_round_boundary_announces_state_before_provider_output() {
     );
 }
 
+#[tokio::test]
+async fn a_finished_status_update_publishes_the_todo_list() {
+    use mimir_tools::status_update::{StatusItem, StatusItemStatus, StatusSnapshot};
+    let temp = tempfile::tempdir().unwrap();
+    let (runtime, controller) = plain_controller(&temp);
+    let mut view = controller.open_view(api::ViewDetail::Lifecycle).unwrap();
+    let api::ViewItem::Start(start) = next(&mut view).await else {
+        panic!("a view starts with its capture");
+    };
+    assert!(
+        start.state.todos.is_none(),
+        "no list before the model publishes one"
+    );
+
+    controller
+        .tool_runtime_for_test()
+        .set_status_update(StatusSnapshot {
+            analysis: Some("private reasoning".into()),
+            items: vec![
+                StatusItem {
+                    step: "Write tests".into(),
+                    active_form: "Writing tests".into(),
+                    status: StatusItemStatus::InProgress,
+                    blocked_by: Vec::new(),
+                },
+                StatusItem {
+                    step: "Ship".into(),
+                    active_form: "Shipping".into(),
+                    status: StatusItemStatus::Pending,
+                    blocked_by: vec![1],
+                },
+            ],
+            next_step: Some("Run the suite".into()),
+        });
+    observe(
+        &controller.updates,
+        source(ROOT, None),
+        SessionEvent::Tool(ToolEvent::Finished(mimir_agent::FinishedTool {
+            name: mimir_tools::tool_names::UPDATE_STATUS.into(),
+            id: "status-call".into(),
+            invocation_id: "status-invocation".into(),
+            display_content: Vec::new(),
+            input: serde_json::Value::Null,
+            result: String::new(),
+            model_result: String::new(),
+            is_error: false,
+            details: serde_json::Value::Null,
+            output_profile: mimir_tools::ToolOutputProfile::default(),
+            presentation: mimir_types::ToolPresentation::new(
+                mimir_types::ToolDisplayKind::Status,
+                "Status",
+            ),
+            duration: std::time::Duration::ZERO,
+        })),
+    );
+    let todos = loop {
+        if let api::ViewItem::State(state) = next(&mut view).await {
+            break state.todos.expect("the published state carries the list");
+        }
+    };
+    let items: Vec<_> = todos
+        .items
+        .iter()
+        .map(|item| {
+            (
+                item.step.as_str(),
+                item.active_form.as_str(),
+                item.status,
+                item.blocked_by.clone(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        items,
+        [
+            (
+                "Write tests",
+                "Writing tests",
+                api::TodoStatus::InProgress,
+                vec![]
+            ),
+            ("Ship", "Shipping", api::TodoStatus::Pending, vec![1]),
+        ]
+    );
+    assert_eq!(todos.next_step.as_deref(), Some("Run the suite"));
+
+    controller.retire();
+    controller.shutdown().await.unwrap();
+    runtime.shutdown().await.unwrap();
+}
+
 /// A view child's full details.
 fn details(child: &api::ViewChild) -> &api::ChildInfo {
     match child {
@@ -1476,6 +1569,7 @@ async fn a_view_reports_display_children_state_and_ends_at_retirement() {
     let child = details(&child);
     assert_eq!(child.handle, "agent-child");
     assert_eq!(child.attempt, 1);
+    assert_eq!(child.activity.as_deref(), Some("completed"));
     assert_eq!(
         child.status,
         mimir_plugin::presentation_types::SubagentRunStatus::Completed

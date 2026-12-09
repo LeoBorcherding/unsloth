@@ -1792,7 +1792,8 @@ async fn studio_local_stopping_a_child_withdraws_its_approval() {
         let pending = pending_on_root(&access).await;
         let (handle, attempt) = child_source(&pending[0]);
         assert!(matches!(
-            access.stop_child(&handle, attempt).unwrap(),
+            access
+                .stop_child(&handle, attempt, mimir_plugin::session_control::ControlSource::User).unwrap(),
             mimir_plugin::session_control::ChildControl::Accepted
         ));
         tokio::time::timeout(std::time::Duration::from_secs(10), async {

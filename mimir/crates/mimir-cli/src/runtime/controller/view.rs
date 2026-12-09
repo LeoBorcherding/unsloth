@@ -803,7 +803,9 @@ impl ViewLog {
                 ) => true,
                 SessionEvent::Tool(ToolEvent::Finished(tool)) => matches!(
                     tool.name.as_str(),
-                    mimir_tools::tool_names::UPDATE_GOAL | mimir_tools::tool_names::FINISH_GOAL
+                    mimir_tools::tool_names::UPDATE_GOAL
+                        | mimir_tools::tool_names::FINISH_GOAL
+                        | mimir_tools::tool_names::UPDATE_STATUS
                 ),
                 _ => false,
             };
@@ -1515,6 +1517,7 @@ fn child_info(child: &ChildView) -> api::ChildInfo {
     api::ChildInfo {
         cut: None,
         presentation: subagent_to_wit(&snapshot.presentation()),
+        activity: (!snapshot.activity.is_empty()).then(|| snapshot.activity.clone()),
         handle: snapshot.id.clone(),
         attempt: snapshot.attempt,
         profile: snapshot.agent.clone(),

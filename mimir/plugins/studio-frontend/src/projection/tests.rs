@@ -53,6 +53,38 @@ pub(super) fn native_state() -> api::ViewState {
     .unwrap()
 }
 #[test]
+fn state_projects_the_todo_list_with_bounded_text() {
+    let mut native = native_state();
+    assert_eq!(state(&native)["todos"], Value::Null);
+    native.todos = Some(api::TodoList {
+        items: vec![
+            api::TodoItem {
+                step: "Write tests".into(),
+                active_form: "Writing tests".into(),
+                status: api::TodoStatus::InProgress,
+                blocked_by: vec![],
+            },
+            api::TodoItem {
+                step: "x".repeat(5000),
+                active_form: "Shipping".into(),
+                status: api::TodoStatus::Pending,
+                blocked_by: vec![1],
+            },
+        ],
+        next_step: Some("Run the suite".into()),
+    });
+    let todos = &state(&native)["todos"];
+    assert_eq!(
+        todos["items"][0],
+        json!({"step":"Write tests","active_form":"Writing tests","status":"in_progress","blocked_by":[]})
+    );
+    assert_eq!(todos["items"][1]["step"].as_str().unwrap().len(), 1024);
+    assert_eq!(todos["items"][1]["blocked_by"], json!([1]));
+    assert_eq!(todos["next_step"], "Run the suite");
+    assert_eq!(todos["clipped"], true);
+}
+
+#[test]
 fn execution_preparation_projects_exact_native_request_and_retry_state() {
     let mut native = native_state();
     native.execution_preparation = Some(api::ExecutionPreparation {
@@ -937,4 +969,28 @@ fn saved_tool_fallback_is_complete() {
     assert_eq!(rows[0]["tool"]["clipped"], false);
     assert_eq!(rows[0]["tool"]["output"], "fallback".repeat(MAX_TEXT));
     assert!(!serde_json::to_string(&rows).unwrap().contains("PRIVATE_"));
+}
+#[test]
+fn terminals_project_status_and_a_bounded_command() {
+    let mut native = api::TerminalInfo {
+        launch_id: "launch".into(),
+        session_id: 3,
+        command: "npm run dev".into(),
+        cwd: "/project".into(),
+        status: api::TerminalStatus::Terminated,
+        exit_code: None,
+        duration_ms: 1200,
+        termination_reason: Some("stopped_by_user".into()),
+        unread_output: true,
+    };
+    assert_eq!(
+        terminal(&native),
+        json!({"launch_id":"launch","session_id":3,"command":"npm run dev","cwd":"/project",
+            "status":"terminated","exit_code":null,"duration_ms":1200,
+            "termination_reason":"stopped_by_user","unread_output":true,"clipped":false})
+    );
+    native.command = "x".repeat(5000);
+    let projected = terminal(&native);
+    assert_eq!(projected["command"].as_str().unwrap().len(), 4096);
+    assert_eq!(projected["clipped"], true);
 }

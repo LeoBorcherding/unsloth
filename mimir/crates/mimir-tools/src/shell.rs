@@ -528,33 +528,14 @@ async fn run_command(input: &ShellInput, ctx: &ToolContext) -> ToolResult {
         () = ctx.cancel_token.cancelled() => {}
         result = initial => return result,
     }
-    if let Err(error) = stop_retained(ctx, &launched, "cancelled").await {
+    if let Err(error) = ctx
+        .tool_runtime
+        .stop_retained_terminal(launched.launch_id, "cancelled")
+        .await
+    {
         return ToolResult::error(format!("Shell retirement failed: {error}"));
     }
     drain_session(ctx, &launched, Duration::ZERO, true, wait_info).await
-}
-
-/// Stops a launch that is still running and records why.
-async fn stop_retained(
-    ctx: &ToolContext,
-    launched: &RetainedTerminal,
-    reason: &str,
-) -> std::io::Result<()> {
-    let Some(terminal) = ctx.tool_runtime.retained_terminal_state(launched) else {
-        return Ok(());
-    };
-    if terminal.status != RetainedTerminalStatus::Running {
-        return Ok(());
-    }
-    terminal.terminate().await?;
-    ctx.tool_runtime.finish_retained_terminal(
-        &terminal,
-        RetainedTerminalStatus::Terminated,
-        None,
-        unix_time_millis().saturating_sub(terminal.started_at_ms),
-        reason,
-    );
-    Ok(())
 }
 
 #[expect(
@@ -817,7 +798,11 @@ async fn terminate_session(input: &ShellInput, ctx: &ToolContext) -> ToolResult 
     let Some(terminal) = ctx.tool_runtime.retained_terminal(session_id) else {
         return ToolResult::error(format!("Unknown retained session: {session_id}"));
     };
-    if let Err(error) = stop_retained(ctx, &terminal, "user_terminated").await {
+    if let Err(error) = ctx
+        .tool_runtime
+        .stop_retained_terminal(terminal.launch_id, "user_terminated")
+        .await
+    {
         return ToolResult::error(format!("Shell retirement failed: {error}"));
     }
     drain_session(ctx, &terminal, Duration::ZERO, false, None).await

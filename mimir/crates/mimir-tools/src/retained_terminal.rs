@@ -614,6 +614,38 @@ impl ToolRuntimeState {
         Ok(Some(text[first..].to_string()))
     }
 
+    /// Stops one running launch, awaits its process tree and records `reason`.
+    /// `Some(false)` when it had already ended; `None` when it is not retained.
+    pub async fn stop_retained_terminal(
+        &self,
+        launch_id: uuid::Uuid,
+        reason: &str,
+    ) -> std::io::Result<Option<bool>> {
+        let Some(terminal) = self
+            .retained_terminals
+            .registry
+            .lock()
+            .entries
+            .iter()
+            .find(|entry| entry.terminal.launch_id == launch_id)
+            .map(|entry| entry.terminal.clone())
+        else {
+            return Ok(None);
+        };
+        if terminal.status != RetainedTerminalStatus::Running {
+            return Ok(Some(false));
+        }
+        terminal.terminate().await?;
+        self.finish_retained_terminal(
+            &terminal,
+            RetainedTerminalStatus::Terminated,
+            None,
+            unix_time_millis().saturating_sub(terminal.started_at_ms),
+            reason,
+        );
+        Ok(Some(true))
+    }
+
     /// Returns one retained shell session by its numeric identifier.
     #[must_use]
     pub(crate) fn retained_terminal(&self, session_id: u32) -> Option<RetainedTerminal> {

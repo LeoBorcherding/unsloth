@@ -98,6 +98,10 @@ def main():
         assert pending_request["questions"] == question["questions"], waiting
         assert pending_request["source"] == {"kind": "main"}, waiting
         assert "approval" not in pending_request, waiting
+        owner.call("summaries")
+        asked = owner.event(lambda frame: frame.get("subscription") == "summaries"
+                            and frame["event"]["type"] == "summary" and frame["event"]["summary"]["waiting"])
+        assert asked["event"]["summary"]["waiting"] == [{"kind": "question", "from": "main", "request_id": pending}], asked
         answer = {"conversation_id": conversation, "subscription": live,
                   "user_request_id": pending, "answers": [
                       {"question_id": "q" * id_bytes, "selected_options": ["l" * label_bytes],

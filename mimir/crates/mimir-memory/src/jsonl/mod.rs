@@ -1091,6 +1091,7 @@ impl ControlState {
 
     fn append(&mut self, entry: &SessionEntry) {
         metrics::JSONL_CONTROL_ENTRIES.increment();
+        self.snapshot.saw(entry);
         if let Some(command) = entry.prompt_command() {
             let state = crate::SessionRequestState {
                 command_id: command.command_id.clone(),

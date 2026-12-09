@@ -76,6 +76,28 @@ fn goal(goal: &api::GoalInfo) -> Value {
     value
 }
 
+const MAX_TODOS: usize = 128;
+const MAX_TODO_TEXT: usize = 1024;
+fn todos(list: &api::TodoList) -> Value {
+    let mut clipped = list.items.len() > MAX_TODOS;
+    let mut text = |value: &str| {
+        let (shown, omitted) = prefix(value, MAX_TODO_TEXT);
+        clipped |= omitted;
+        shown.to_string()
+    };
+    let items: Vec<_> = list
+        .items
+        .iter()
+        .take(MAX_TODOS)
+        .map(|item| {
+            json!({"step":text(&item.step),"active_form":text(&item.active_form),
+                "status":item.status,"blocked_by":item.blocked_by})
+        })
+        .collect();
+    let next_step = list.next_step.as_deref().map(&mut text);
+    json!({"items":items,"next_step":next_step,"clipped":clipped})
+}
+
 pub fn state(state: &api::ViewState) -> Value {
     json!({
         "info": state.info,
@@ -99,6 +121,7 @@ pub fn state(state: &api::ViewState) -> Value {
         "requests": state.requests.iter().map(|request| json!({
             "id": request.id, "status": request.status, "submission_key":request.submission_key
         })).collect::<Vec<_>>(),
+        "todos": state.todos.as_ref().map(todos),
         "plan": state.plan.as_ref().map(plan),
         "action_disabled_reason": if state.active_request.is_some() || state.requests.iter().any(|request| matches!(request.status,api::RequestStatus::Queued)) {Some("busy")} else {None},
 
@@ -122,10 +145,15 @@ pub fn child(value: &api::ViewChild) -> Value {
             let (profile, pc) = prefix(&info.profile, 512);
             let (description, dc) = prefix(&info.description, 512);
             let model = info.model.as_deref().map(|model| prefix(model, 512));
+            let activity = info
+                .activity
+                .as_deref()
+                .map(|activity| prefix(activity, 512));
             json!({"handle":info.handle,"attempt":info.attempt,"status":info.status,
                 "completion_pending":info.completion_pending,"cut":info.cut,
                 "profile":profile,"description":description,"model":model.map(|m|m.0),
-                "background":info.background,"clipped":pc || dc || model.is_some_and(|m|m.1) || presentation["clipped"] == true,
+                "activity":activity.map(|a|a.0),"background":info.background,
+                "clipped":pc || dc || model.is_some_and(|m|m.1) || activity.is_some_and(|a|a.1) || presentation["clipped"] == true,
                 "presentation":presentation})
         }
         api::ViewChild::Oversized(header) => json!({
@@ -133,6 +161,15 @@ pub fn child(value: &api::ViewChild) -> Value {
             "completion_pending":header.completion_pending,"cut":header.cut,"oversized":true
         }),
     }
+}
+
+pub fn terminal(terminal: &api::TerminalInfo) -> Value {
+    let (command, clipped) = prefix(&terminal.command, 4096);
+    json!({"launch_id":terminal.launch_id,"session_id":terminal.session_id,
+        "command":command,"cwd":terminal.cwd,"status":terminal.status,
+        "exit_code":terminal.exit_code,"duration_ms":terminal.duration_ms,
+        "termination_reason":terminal.termination_reason,
+        "unread_output":terminal.unread_output,"clipped":clipped})
 }
 
 pub fn child_detail(
