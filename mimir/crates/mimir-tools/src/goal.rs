@@ -80,7 +80,7 @@ impl Tool for UpdateGoalTool {
                 "alternative": {
                     "type": "string",
                     "minLength": 1,
-                    "description": "Optional. One path you can carry out yourself if the user agrees, as a short imperative such as \"Test against the public mirror instead of the gated model\". Offer it only when it changes what the goal delivers or verifies, or needs the user's consent. If the user accepts it, the goal resumes on that basis."
+                    "description": "Optional. Work you will do yourself instead if the user agrees, written as your own action, such as \"Test against the public mirror instead of the gated model\". Offer it only when it changes what the goal delivers or verifies. Omit it when the only way forward is for the user to provide or decide something; put that in need. If the user accepts it, the goal resumes on that basis."
                 }
             },
             "required": ["action", "need"]
