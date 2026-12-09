@@ -214,8 +214,24 @@ test("the built-in container row shows only when MXC runs in it", () => {
     false,
   );
   assert.equal(view.optInChecked, false);
-  assert.equal(view.optInDisabled, false);
   assert.equal(view.showPrepareButton, false);
+});
+
+test("the built-in container disables the opt-in only while it is off", () => {
+  const off = windowsView(
+    windows({ allowDaclFallback: false, builtinContainer: true }),
+    null,
+    false,
+  );
+  assert.equal(off.optInDisabled, true);
+  assert.equal(off.showPrepareButton, false);
+  // Already on: left enabled so the owner can turn it back off.
+  const on = windowsView(
+    windows({ allowDaclFallback: true, builtinContainer: true }),
+    null,
+    false,
+  );
+  assert.equal(on.optInDisabled, false);
 });
 
 test("a save in flight disables both switches", () => {

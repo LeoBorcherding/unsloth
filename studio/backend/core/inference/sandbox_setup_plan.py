@@ -377,6 +377,35 @@ def windows_builtin_container_update() -> tuple[str, str] | None:
     return f"{build}.{ubr}", f"{build}.{needed}"
 
 
+def builtin_container_verdict(python, *, installed: bool, dacl_on: bool) -> bool | None:
+    """wxc-exec does not name its tier, but with the fallback off it runs only in BaseContainer."""
+    from .mxc_probe import NO_BUILTIN_CONTAINER_REASON
+
+    if not installed or dacl_on:
+        return None
+    if python.available and python.backend == "mxc-processcontainer":
+        return True
+    if python.reason == NO_BUILTIN_CONTAINER_REASON:
+        return False
+    return None
+
+
+def windows_builtin_container_in_use() -> bool:
+    """Python's tool calls already run in Windows' built-in container, so the fallback adds nothing."""
+    from . import mxc_policy, os_sandbox
+
+    try:
+        python = os_sandbox.capability_snapshot(
+            execution_kind = "python",
+            selected_executable = os_sandbox.tool_isolation_target("python"),
+        )
+    except Exception:  # noqa: BLE001 - unknown is not in use
+        return False
+    # The probe cache is keyed on the opt-in; read it after too, so a save in between never counts.
+    dacl_on = mxc_policy.dacl_fallback_enabled()
+    return builtin_container_verdict(python, installed = True, dacl_on = dacl_on) is True
+
+
 def windows_runtime_supported() -> bool:
     """The MXC runtime Unsloth installs is built for x64 and ARM64 Windows 11 build 26100 or newer."""
     return windows_runtime_unsupported() is None
@@ -443,6 +472,14 @@ def _windows_plan() -> SetupPlan:
     unsupported = windows_runtime_unsupported()
     if unsupported is not None:
         return SetupPlan(platform = sys.platform, reason = _UNSUPPORTED_NOTES[unsupported])
+    installed = windows_runtime_installed()
+    opted_in = mxc_policy.dacl_fallback_enabled()
+    # Before the pin split: with either pin, a passing Python probe here means nothing to set up.
+    if installed and not opted_in and windows_builtin_container_in_use():
+        return SetupPlan(
+            platform = sys.platform,
+            reason = "Windows' built-in container already isolates tool calls on this PC.",
+        )
     if not mxc_runtime.selected_pin().has_host_prep:
         # MXC 1.1.0 runs only in Windows' built-in container: no fallback sandbox to allow or prepare.
         step = tuple(windows_runtime_install_command())
@@ -455,18 +492,16 @@ def _windows_plan() -> SetupPlan:
             reason = (
                 "MXC is installed, but its live check did not pass; installing again checks which MXC "
                 "this Windows can run."
-                if windows_runtime_installed()
+                if installed
                 else "The MXC runtime is not installed."
             ),
         )
-    installed = windows_runtime_installed()
     missing = None
     if installed:
         try:
             missing = mxc_runtime.probe_host_prep_steps(env = mxc_adapter._control_environment())
         except Exception:  # noqa: BLE001 - unknown: prepare anyway, the helper is idempotent
             missing = None
-    opted_in = mxc_policy.dacl_fallback_enabled()
     locked_off = not opted_in and saved.locked_by_environment(mxc_policy.DACL_FALLBACK_ENV)
     steps: list[tuple[str, ...]] = []
     if not installed:
