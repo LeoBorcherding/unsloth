@@ -422,6 +422,7 @@ mod tests {
     fn record_read_tool_fixture(recorder: &AgentTraceRecorder) {
         recorder.record(&SessionEvent::Tool(
             mimir_agent::events::ToolEvent::Started {
+                target_path: None,
                 invocation_id: "read-invocation".into(),
                 name: mimir_tools::tool_names::READ_FILE.to_string(),
                 id: "tool-1".to_string(),
@@ -451,6 +452,7 @@ mod tests {
     fn record_grep_tool_fixture(recorder: &AgentTraceRecorder) {
         recorder.record(&SessionEvent::Tool(
             mimir_agent::events::ToolEvent::Started {
+                target_path: None,
                 invocation_id: "search-invocation".into(),
                 name: mimir_tools::tool_names::GREP.to_string(),
                 id: "tool-2".to_string(),

@@ -304,6 +304,7 @@ async fn escape_idle_does_not_quit() {
 async fn expired_user_request_submit_exits_question_ui() {
     let mut app = App::new_with_events(EventHandler::new_for_test());
     app.handle_agent_event(Some(SessionEvent::Tool(ToolEvent::Started {
+        target_path: None,
         invocation_id: "ask-invocation-1".into(),
         name: "ask_user".to_string(),
         id: "ask-1".to_string(),
@@ -464,6 +465,7 @@ async fn attaching_during_a_question_restores_it_and_observes_an_external_answer
 async fn user_request_notes_accept_text_after_tab() {
     let mut app = App::new_with_events(EventHandler::new_for_test());
     app.handle_agent_event(Some(SessionEvent::Tool(ToolEvent::Started {
+        target_path: None,
         invocation_id: "ask-invocation-2".into(),
         name: "ask_user".to_string(),
         id: "ask-1".to_string(),
@@ -524,6 +526,7 @@ async fn user_request_notes_accept_text_after_tab() {
 async fn inactive_user_request_notes_keep_left_right_question_navigation() {
     let mut app = App::new_with_events(EventHandler::new_for_test());
     app.handle_agent_event(Some(SessionEvent::Tool(ToolEvent::Started {
+        target_path: None,
         invocation_id: "ask-invocation-3".into(),
         name: "ask_user".to_string(),
         id: "ask-navigation".to_string(),
@@ -562,6 +565,7 @@ async fn inactive_user_request_notes_keep_left_right_question_navigation() {
 async fn user_request_large_paste_is_restored_as_text() {
     let mut app = App::new_with_events(EventHandler::new_for_test());
     app.handle_agent_event(Some(SessionEvent::Tool(ToolEvent::Started {
+        target_path: None,
         invocation_id: "ask-invocation-4".into(),
         name: "ask_user".to_string(),
         id: "ask-1".to_string(),

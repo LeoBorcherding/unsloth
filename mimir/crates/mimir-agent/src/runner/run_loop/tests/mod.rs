@@ -28,3 +28,4 @@ include!("backpressure.rs");
 include!("goals.rs");
 include!("refusals.rs");
 include!("stopped_terminals.rs");
+include!("tool_targets.rs");

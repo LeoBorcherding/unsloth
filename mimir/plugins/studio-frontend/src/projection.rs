@@ -414,7 +414,7 @@ impl Projection {
                 return Some(event);
             }
             observed::Event::ToolStarted(value) => {
-                let public = tool_row(
+                let mut public = tool_row(
                     &format!("tool:{}", value.invocation_id),
                     None,
                     request,
@@ -427,6 +427,13 @@ impl Projection {
                     "running",
                     "",
                     live_argument(&value.input_json),
+                );
+                // Bounded like other text, but never cut: a cut path names another file.
+                public["tool"]["target_path"] = json!(
+                    value
+                        .target_path
+                        .as_deref()
+                        .filter(|path| path.len() <= 4096)
                 );
                 self.tools.insert(
                     tool_key(source, &value.id),

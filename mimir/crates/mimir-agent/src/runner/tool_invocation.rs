@@ -791,12 +791,16 @@ struct ToolStartedEmitter {
     tool_name: String,
     tool_id: String,
     invocation_id: String,
+    tool: Option<mimir_tools::PinnedTool>,
+    working_dir: std::path::PathBuf,
     started: Arc<tokio::sync::OnceCell<Result<ToolPresentation, String>>>,
 }
 
 impl ToolStartedEmitter {
     fn new(request: &ToolRunRequest) -> Self {
         Self {
+            tool: request.tool.clone(),
+            working_dir: request.tool_ctx.working_dir.clone(),
             events: request
                 .tool_ctx
                 .extensions
@@ -854,6 +858,9 @@ impl ToolStartedEmitter {
                             id: self.tool_id.clone(),
                             invocation_id: self.invocation_id.clone(),
                             presentation: presentation.clone(),
+                            target_path: self.tool.as_ref().and_then(|tool| {
+                                tool.tool().written_file(input, &self.working_dir)
+                            }),
                             input: super::tool_events::started_tool_input(
                                 &self.runtime.tool_runtime,
                                 &self.tool_name,

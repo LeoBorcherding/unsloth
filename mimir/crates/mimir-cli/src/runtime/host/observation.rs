@@ -121,12 +121,14 @@ pub(super) fn guest_observation_event(
                 invocation_id,
                 input,
                 presentation,
+                target_path,
             } => guest::Event::ToolStarted(guest::ToolStarted {
                 name: name.clone(),
                 id: id.clone(),
                 invocation_id: invocation_id.clone(),
                 input_json: json_value(input),
                 presentation: guest_tool_presentation(presentation),
+                target_path: target_path.clone(),
             }),
             ToolEvent::Finished(finished) => {
                 guest::Event::ToolFinished(guest_finished_tool(finished))

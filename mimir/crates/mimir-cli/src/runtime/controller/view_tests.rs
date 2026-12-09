@@ -62,6 +62,7 @@ fn responding() -> SessionEvent {
 
 fn tool_started(invocation: &str) -> SessionEvent {
     SessionEvent::Tool(ToolEvent::Started {
+        target_path: None,
         invocation_id: invocation.into(),
         name: "read_file".into(),
         id: format!("call-{invocation}"),
@@ -421,6 +422,7 @@ fn compact_capture_keeps_tool_results_and_accepted_answers_by_exact_invocation()
             &delivery,
             source(ROOT, None),
             SessionEvent::Tool(ToolEvent::Started {
+                target_path: None,
                 invocation_id: invocation.into(),
                 id: "reused-call".into(),
                 name: "ask_user".into(),

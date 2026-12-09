@@ -699,9 +699,11 @@ fn tool_restyle_preserves_exact_invocation_and_checkpoint_retains_only_live_tool
         invocation_id: "invocation".into(),
         input_json: "PRIVATE_INPUT".into(),
         presentation: style(),
+        target_path: Some("src/parser.rs".into()),
     });
     let public = projection.event(&live(started, 1)).unwrap();
     assert_eq!(public["rows"][0]["tool"]["title"], "Writing file");
+    assert_eq!(public["rows"][0]["tool"]["target_path"], "src/parser.rs");
     let checkpoint = api::ViewCheckpoint {
         cut: api::JournalCut {
             journal: api::JournalRef::Root,
@@ -801,6 +803,7 @@ fn live_tool_rows_carry_only_the_bounded_command_argument() {
             invocation_id: "invocation".into(),
             input_json: input.to_string(),
             presentation: style(),
+            target_path: None,
         }),
         observed::Event::ToolFinished(observed::ToolFinished {
             name: "shell".into(),
@@ -837,6 +840,7 @@ fn live_tool_rows_carry_only_the_bounded_command_argument() {
         invocation_id: "other".into(),
         input_json: "PRIVATE_INPUT".into(),
         presentation: style(),
+        target_path: None,
     });
     let public = Projection::default().event(&live(unparsed, 1)).unwrap();
     assert_eq!(public["rows"][0]["tool"]["argument"], Value::Null);

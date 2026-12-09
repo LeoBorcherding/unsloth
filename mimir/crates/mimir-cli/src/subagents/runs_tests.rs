@@ -3465,6 +3465,7 @@ fn file_change_events_become_typed_completion_facts() {
     runs.observe_event(
         "agent-change",
         &SessionEvent::Tool(mimir_agent::ToolEvent::Started {
+            target_path: None,
             name: "edit_file".to_string(),
             id: "edit-1".to_string(),
             invocation_id: "invocation-edit-1".to_string(),

@@ -175,7 +175,7 @@ pub fn tool_row(
     });
     json!({"id":id,"entry_id":entry,"request_id":request,"at":null,"kind":"tool","tool":{
         "invocation_id":identity.invocation,"call_id":identity.call,"request_id":request,"name":identity.name,"title":title,
-        "argument":argument,"status":status,"output":output,"clipped":false,
+        "argument":argument,"target_path":null,"status":status,"output":output,"clipped":false,
         "historical":entry.is_some(),"output_profile":null,
         "quiet":style.is_some_and(|p| p.quiet),"row_group":group,
         "semantic_content":style.and_then(|p| p.semantic_content),
