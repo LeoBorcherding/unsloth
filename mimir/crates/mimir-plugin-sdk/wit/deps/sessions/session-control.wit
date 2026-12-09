@@ -120,6 +120,9 @@ interface session-control {
         request-id: string,
         user-request-id: string,
         answers: list<answer>,
+        /// The questions these answers respond to, in the same order, saved with
+        /// them. Absent for answers saved before Mimir recorded the questions.
+        questions: option<list<question>>,
     }
     enum request-status { queued, running, completed, cancelled, failed, interrupted }
     enum follow-up-kind { queue, steer }
@@ -685,8 +688,12 @@ interface session-control {
         /// Effective session registry, including resolved names and availability.
         /// Commands that need the native terminal UI are omitted.
         commands: func() -> result<list<descriptor>, session-error>;
-        /// Unknown commands and native terminal UI actions are errors, never
-        /// model prompts. Acceptance pins the contribution generation.
+        /// Resolves `name` as the terminal UI resolves `/name`: a native name or
+        /// alias, a plugin's qualified `plugin-id:name`, or its short name when
+        /// nothing else claims it. Unknown commands and native terminal UI actions
+        /// are `not-found`; a short name two plugins share is `invalid` and names
+        /// both qualified forms. Never a model prompt. Acceptance pins the
+        /// contribution generation.
         command: async func(context: borrow<call-context>, name: string, tail: string) -> result<command-result, session-error>;
         /// Connect all declarations before publishing any. Names must be unique
         /// across configured servers and all live attachments, even if identical.
@@ -827,4 +834,10 @@ interface session-control {
     /// An explicit summary default must also match the live launch default.
     /// Busy when another Mimir process owns it, regardless of trust.
     open: async func(context: borrow<call-context>, id: string, project-trust: option<bool>, summary: summary-default) -> result<session, session-error>;
+    /// Delete a saved session from disk: its journal, its subagents' journals
+    /// and delegation records, and its raw tool-output artifacts. Retained
+    /// terminals live only while a session is open, so a closed one has none.
+    /// Busy while the session is open or running in any Mimir process; close it
+    /// first. Its working directory and any files the model wrote are untouched.
+    delete: async func(context: borrow<call-context>, id: string) -> result<_, session-error>;
 }

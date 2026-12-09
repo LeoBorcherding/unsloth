@@ -218,6 +218,41 @@ fn coarse_mode_entry_round_trips_with_exact_wire_shape() {
 }
 
 #[test]
+fn a_selected_branch_reports_its_own_newest_entry_time() {
+    let transcript = transcript(vec![
+        SessionEntry::new_mode(
+            "root".into(),
+            None,
+            "2026-06-24T12:00:00.000Z".into(),
+            SessionMode::Build,
+        ),
+        SessionEntry::new_mode(
+            "older".into(),
+            Some("root".into()),
+            "2026-06-24T12:05:00.000Z".into(),
+            SessionMode::Plan,
+        ),
+        SessionEntry::new_mode(
+            "newer".into(),
+            Some("root".into()),
+            "2026-06-24T12:09:00.000Z".into(),
+            SessionMode::Plan,
+        ),
+    ]);
+    for (leaf, expected) in [
+        ("older", "2026-06-24T12:05:00+00:00"),
+        ("newer", "2026-06-24T12:09:00+00:00"),
+    ] {
+        let target = SessionLeafTarget::Entry(leaf.into());
+        let snapshot =
+            SessionProjectionSnapshot::from_transcript("session-a", 4, &transcript, &target)
+                .unwrap();
+        let updated_at = snapshot.control_state().updated_at.unwrap();
+        assert_eq!(updated_at.to_rfc3339(), expected);
+    }
+}
+
+#[test]
 fn mode_reducers_and_projections_follow_the_selected_branch() {
     let transcript = transcript(vec![
         message_entry("root", None, Message::user("request")),

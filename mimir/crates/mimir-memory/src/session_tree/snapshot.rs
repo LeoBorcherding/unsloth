@@ -55,6 +55,8 @@ pub struct SessionProjectionSnapshot {
     pub workspace_runtime_state: WorkspaceRuntimeState,
     pub transcript_counts: SessionTranscriptCounts,
     pub usage: Usage,
+    /// Time of the newest entry on the active branch.
+    pub updated_at: Option<chrono::DateTime<chrono::Utc>>,
 }
 
 /// Saved control state without prompt bodies, attachments, or transcript payloads.
@@ -129,7 +131,7 @@ impl SessionProjectionSnapshot {
             prompt_commands: request_states(self.prompt_commands.iter()),
             latest_plan_lifecycle: self.latest_plan_lifecycle.clone(),
             goal: self.goal.clone(),
-            updated_at: None,
+            updated_at: self.updated_at,
         }
     }
 }
@@ -386,6 +388,10 @@ impl SessionProjectionSnapshot {
             workspace_runtime_state,
             transcript_counts,
             usage,
+            updated_at: active_path
+                .iter()
+                .filter_map(|entry| entry_time(entry))
+                .max(),
         }
     }
 }

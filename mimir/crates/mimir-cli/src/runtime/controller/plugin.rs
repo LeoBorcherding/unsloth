@@ -289,21 +289,7 @@ impl PluginSession for SessionAccess {
         cancel: tokio_util::sync::CancellationToken,
     ) -> futures::future::BoxFuture<'static, Result<api::CommandResult, SessionError>> {
         let controller = self.controller();
-        Box::pin(async move {
-            controller?
-                .invoke_command(&name, &tail, &cancel)
-                .await
-                .map_err(|error| {
-                    if error.contains("already active")
-                        || error.contains("already queued")
-                        || error == "session admission is reserved for configuration or maintenance"
-                    {
-                        SessionError::Busy(error)
-                    } else {
-                        SessionError::Failed(error)
-                    }
-                })
-        })
+        Box::pin(async move { controller?.invoke_command(&name, &tail, &cancel).await })
     }
 
     async fn tools(
@@ -868,6 +854,12 @@ pub(super) fn accepted_answer(
                 none_of_above: answer.none_of_above,
             })
             .collect(),
+        questions: mimir_tools::ask_user::questions_from_details(details).map(|questions| {
+            questions
+                .iter()
+                .map(crate::runtime::host::observation::guest_question)
+                .collect()
+        }),
     })
 }
 
@@ -1373,6 +1365,45 @@ impl SessionControl for RuntimeHost {
             summary,
         )
         .await
+    }
+
+    async fn delete(&self, id: String) -> Result<(), SessionError> {
+        let failed = |error: mimir_types::MimirError| SessionError::Failed(error.to_string());
+        let info = JsonlSessionStore::discover_session(self.session_discovery.root(), &id, None)
+            .await
+            .map_err(failed)?
+            .ok_or_else(|| SessionError::NotFound("saved session does not exist".into()))?;
+        let dir = info
+            .path
+            .as_deref()
+            .and_then(std::path::Path::parent)
+            .ok_or_else(|| SessionError::Failed("saved session has no folder".into()))?;
+        // Every executable open holds this lease until the session has shut down.
+        let _lease = mimir_memory::SessionLease::try_acquire(dir, &id)
+            .map_err(failed)?
+            .ok_or_else(|| {
+                SessionError::Busy("this conversation is open; close it before deleting".into())
+            })?;
+        // The journal goes last: an interrupted delete leaves it listed to retry.
+        for owned in [
+            crate::session::tool_output_artifact_dir(dir, &id).map_err(failed)?,
+            crate::session::subagent_journal_dir(dir, &id),
+        ] {
+            if let Err(error) = tokio::fs::remove_dir_all(&owned).await
+                && error.kind() != std::io::ErrorKind::NotFound
+            {
+                return Err(SessionError::Failed(error.to_string()));
+            }
+        }
+        mimir_memory::DelegationStore::new(dir.join("delegations"), &id)
+            .map_err(failed)?
+            .delete()
+            .await
+            .map_err(failed)?;
+        JsonlSessionStore::new(dir)
+            .delete_session(&id)
+            .await
+            .map_err(failed)
     }
 }
 

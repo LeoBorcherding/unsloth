@@ -21,6 +21,11 @@ pub(crate) fn tool_output_artifact_dir(
         .join(session_id))
 }
 
+/// The directory holding a session's native child journals.
+pub(crate) fn subagent_journal_dir(session_dir: &Path, session_id: &str) -> PathBuf {
+    session_dir.join("subagents").join(session_id)
+}
+
 /// One child's marker-protected artifact subtree under its parent session's
 /// artifact directory.
 pub(crate) fn subagent_tool_output_artifact_dir(
@@ -343,7 +348,7 @@ impl SessionConfig {
 
     /// The directory holding this session's native child journals.
     pub(crate) fn subagent_journal_dir(&self) -> PathBuf {
-        self.dir.join("subagents").join(&self.id)
+        subagent_journal_dir(&self.dir, &self.id)
     }
 
     /// Returns the full JSONL path for this session.

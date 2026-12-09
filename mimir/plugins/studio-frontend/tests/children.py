@@ -43,28 +43,6 @@ def text(body):
     return "\n".join(found)
 
 
-def expanded(frontend, conversation, rows):
-    """Rows with each oversized entry replaced by its public rows."""
-    result = []
-    for row in rows:
-        if row["kind"] != "content_ref":
-            result.append(row)
-            continue
-        identity = {"conversation_id": conversation, "transfer_id": "children-" + row["entry_id"]}
-        frontend.call("open_public_entry", {**identity, **row["content_ref"]})
-        chunks = []
-        try:
-            while True:
-                chunk = frontend.call("read_public_entry", identity)
-                chunks.append(chunk["data"])
-                if chunk["done"]:
-                    break
-        finally:
-            frontend.call("close_public_entry", identity)
-        result.extend(json.loads("".join(chunks)))
-    return result
-
-
 def request(provider, child=False):
     body, stream = provider.pending.get(timeout=TIMEOUT)
     is_child = "<delegated_task>" in json.dumps(body["messages"])
@@ -198,7 +176,7 @@ def main():
         assert again == detail, "inspection cannot consume a parent completion"
         rows, pages = frontend.history(conversation, first["cut"])
         assert all(page["bytes"] <= 1024 for page in pages)
-        full = expanded(frontend, conversation, rows)
+        full = frontend.expanded(conversation, rows)
         assert any("PUBLIC_TOOL_DETAIL" in row.get("tool", {}).get("output", "") for row in full), full
         assert json.dumps(retained)[1:-1] in json.dumps(full), "oversized entries hydrate whole, never clipped"
         report["first_cut"] = first["cut"]
@@ -288,7 +266,7 @@ def main():
         provider.complete(stream, "Parent completed after inspecting the attempts.")
         frontend.completed(admitted["request_id"])
         final = frontend.call("view", {"conversation_id": conversation})
-        root_rows = expanded(frontend, conversation, frontend.history(conversation, final["event"]["root"]["cut"])[0])
+        root_rows = frontend.expanded(conversation, frontend.history(conversation, final["event"]["root"]["cut"])[0])
         identities = {(r["child"]["handle"], r["child"]["attempt"]) for r in root_rows if r["kind"] == "child"}
         assert {(handle, 1), (handle, 2)} <= identities, root_rows
         assert all(r["child"]["historical"] and r["child"]["cut"] is None for r in root_rows if r["kind"] == "child")

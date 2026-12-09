@@ -9,12 +9,12 @@ import argparse
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import uuid
 import struct
 import time
 import smoke
-from children import expanded
 from reconnect import Consumer, Provider, digest, delta
 
 
@@ -82,6 +82,9 @@ def main():
         assert shown["outcome"] == "display" and shown["text"] == "guest:public alias", shown
         handled = command("plan", "", "handled-operation")
         assert handled["outcome"] == "handled" and "request_id" not in handled and "text" not in handled, handled
+        qualified = command("fixture.commands:say", "qualified alias", "qualified-operation")
+        assert qualified["outcome"] == "display" and qualified["text"] == "guest:qualified alias", qualified
+        command("other.plugin:echo", error="unsupported_command")
         command("unknown", error="unsupported_command")
         command("quit", error="unsupported_command")
         call("prompt", {"submission_key":"forbidden-slash", "text":"  /unknown"}, "command_required")
@@ -134,7 +137,7 @@ def main():
             frame = owner.frame()
             trace.append({"process":owner.label,"response":frame})
             if "subscription" in frame:
-                owner.events.append(frame)
+                owner.observe(frame)
                 continue
             assert frame["id"] == held_id, frame
             assert frame["result"]["outcome"] == "display" and frame["result"]["text"] == "guest:held", frame
@@ -186,7 +189,7 @@ def main():
             return {**row, "content_ref": {**row["content_ref"], "cut": None}} if row and row["kind"] == "content_ref" else row
         for row in original:
             assert stable(by_id.get(row["id"])) == stable(row), (row, by_id.get(row["id"]))
-        hydrated = expanded(owner, conversation, current)
+        hydrated = owner.expanded(conversation, current)
         assert any(row.get("text") == "Conversation context compacted." for row in hydrated), hydrated
         checked("real-native-compression-completion-and-public-history-preservation")
         # Reattach a fresh atomic view before inspecting a deliberately discarded
@@ -195,6 +198,16 @@ def main():
         receipt = call("command_receipt", {"operation_id":"display-operation"})
         assert receipt["result"] == shown
         checked("fresh-view-and-lost-command-response-read-only-recovery")
+        for index in range(150):
+            bulk = command("echo", str(index), f"bulk-{index}")
+            assert bulk["outcome"] == "display" and bulk["text"] == f"guest:{index}", bulk
+        retried = command("operation", operation="retried-operation")
+        command("operation", operation="retried-operation", error="conflict")
+        assert call("command_receipt", {"operation_id":"retried-operation"}) == {"conversation_id":conversation,
+            "operation_id":"retried-operation", "status":"completed", "result":retried}
+        call("command_receipt", {"operation_id":"bulk-0"}, error="not_found")
+        assert call("command_receipt", {"operation_id":"bulk-149"})["result"]["text"] == "guest:149"
+        checked("150-sequential-commands-free-old-receipts-and-a-retry-runs-once")
         independent = owner.call("create", {"cwd":str(project)})["info"]["id"]
         independent_view = owner.call("view", {"conversation_id":independent})["subscription"]
         (project / "held-command.release").unlink()
@@ -247,6 +260,29 @@ def main():
         assert not Path(f"/proc/{eof_pid}").exists()
         processes.remove(reopened)
         checked("eof-awaits-held-invocation-and-native-process-cleanup")
+        manifest = (args.commands_package / "mimir-plugin.toml").read_text()
+        assert 'id = "fixture.commands"' in manifest, manifest
+        second = out / "second-commands-package"
+        second.mkdir()
+        shutil.copy(args.commands_package / "plugin.wasm", second / "plugin.wasm")
+        (second / "mimir-plugin.toml").write_text(manifest.replace('id = "fixture.commands"', 'id = "fixture.second"'))
+        install = subprocess.run([str(binary), "plugin", "install", str(second)], cwd=home, env=env,
+                                 capture_output=True, timeout=args.install_timeout)
+        assert install.returncode == 0, install.stderr.decode(errors="replace")
+        shared = Consumer(binary, env, home, out, "shared", trace)
+        processes.append(shared)
+        owner = shared
+        conversation = shared.call("create", {"cwd":str(project)})["info"]["id"]
+        listed = {d["name"] for d in call("commands")["commands"]}
+        assert {"fixture.commands:echo", "fixture.second:echo"} <= listed and "echo" not in listed, listed
+        ambiguous = command("echo", "either", "ambiguous-operation", error="ambiguous_command")
+        assert ambiguous["message"] == "Command /echo is ambiguous. Use /fixture.commands:echo or /fixture.second:echo.", ambiguous
+        assert call("command_receipt", {"operation_id":"ambiguous-operation"})["error"]["code"] == "ambiguous_command"
+        for plugin in ["fixture.commands", "fixture.second"]:
+            assert command(f"{plugin}:echo", plugin)["text"] == f"guest:{plugin}"
+        shared.finish()
+        processes.remove(shared)
+        checked("qualified-names-run-each-plugin-and-a-shared-short-name-is-ambiguous")
         report["status"] = "passed"
     except BaseException as error:
         report["status"] = "failed"

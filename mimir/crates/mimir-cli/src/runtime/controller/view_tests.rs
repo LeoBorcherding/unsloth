@@ -2210,6 +2210,10 @@ async fn coherent_through(
     for item in until_completed(view, marker).await {
         let state = match item {
             api::ViewItem::Reset(start) => {
+                assert!(
+                    start.state.info.updated_at.is_some(),
+                    "a branch reset carries its newest entry time"
+                );
                 cut = start.root.cut;
                 start.state
             }

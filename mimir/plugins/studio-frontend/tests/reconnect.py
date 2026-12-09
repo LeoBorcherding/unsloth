@@ -126,7 +126,7 @@ class Consumer(Frontend):
             frame = self.frame()
             self.trace.append({"process": self.label, "response": frame})
             assert "subscription" in frame, frame
-            self.events.append(frame)
+            self.observe(frame)
 
     def completed(self, request):
         frame = self.event(lambda frame: frame.get("event", {}).get("type") == "completed"
@@ -137,6 +137,27 @@ class Consumer(Frontend):
     def page(self, conversation, cut, anchor = "latest"):
         return self.call("read_entries", {"conversation_id": conversation, "cut": cut,
                                          "anchor": anchor, "max_entries": 1, "max_bytes": 1024})
+
+    def expanded(self, conversation, rows):
+        """Rows with each oversized entry replaced by its public rows."""
+        result = []
+        for row in rows:
+            if row["kind"] != "content_ref":
+                result.append(row)
+                continue
+            identity = {"conversation_id": conversation, "transfer_id": "expanded-" + row["entry_id"]}
+            self.call("open_public_entry", {**identity, **row["content_ref"]})
+            chunks = []
+            try:
+                while True:
+                    chunk = self.call("read_public_entry", identity)
+                    chunks.append(chunk["data"])
+                    if chunk["done"]:
+                        break
+            finally:
+                self.call("close_public_entry", identity)
+            result.extend(json.loads("".join(chunks)))
+        return result
 
     def history(self, conversation, cut):
         # Native entries without visible rows must still advance the anchor.
@@ -254,9 +275,11 @@ def main():
         capture = owner.call("view", {"conversation_id": conversation})
         cut = capture["event"]["root"]["cut"]
         rows, pages = owner.history(conversation, cut)
-        answer = [row for row in rows if row["kind"] == "assistant" and row.get("text", "").startswith("retained-answer-")]
-        assert len(answer) == 1 and answer[0]["entry_id"] is not None and answer[0]["clipped"], answer
-        assert len(pages) > 1 and any(not page["rows"] for page in pages), pages
+        answer = [row for row in owner.expanded(conversation, rows)
+                  if row["kind"] == "assistant" and row.get("text", "").startswith("retained-answer-")]
+        assert len(answer) == 1 and answer[0]["entry_id"] is not None and not answer[0]["clipped"], answer
+        assert answer[0]["text"] == "retained-answer-" + "z" * 100000, "saved text is lossless"
+        assert len(pages) > 1 and any(not owner.expanded(conversation, page["rows"]) for page in pages), pages
         assert len({row["id"] for row in rows}) == len(rows)
         old_rows, _ = owner.history(conversation, old_cut)
         assert not any(row.get("text", "").startswith("retained-answer-") for row in old_rows)
@@ -304,7 +327,7 @@ def main():
         assert reopened["active_request"] is None
         assert_identity(restarted, conversation, "lost-ack", original, "Restart must not replay this.")
         restart_view = restarted.call("view", {"conversation_id": conversation})
-        assert not restart_view["event"]["recovering"]
+        assert restart_view["event"]["type"] == "start"
         restored, _ = restarted.history(conversation, restart_view["event"]["root"]["cut"])
         assert restored == rows, "reopen changed authoritative saved history"
         checked("completed process/plugin restart returns original identity without inference and preserves canonical history")
@@ -381,7 +404,6 @@ def main():
         time.sleep(2)
         reset = final.event(lambda frame: frame.get("subscription") == slow_start["subscription"]
                             and frame.get("event", {}).get("type") == "reset")
-        assert reset["event"]["recovering"], reset
         assert reset["event"]["state"]["active_request"] == slow_request
         recovering_cut = reset["event"]["root"]["cut"]
         # Saved history at this capture cannot include the unfinished response.
@@ -394,16 +416,18 @@ def main():
         assert checkpoint["position"] > reset["position"]
         final.completed(slow_request)
         saved, _ = final.history(conversation, checkpoint["event"]["cut"])
-        reset_answers = [row for row in saved if row.get("text", "").startswith("reset-answer-")]
-        assert len(reset_answers) == 1 and reset_answers[0]["clipped"] and reset_answers[0]["entry_id"], reset_answers
+        reset_answers = [row for row in final.expanded(conversation, saved) if row.get("text", "").startswith("reset-answer-")]
+        assert len(reset_answers) == 1 and not reset_answers[0]["clipped"] and reset_answers[0]["entry_id"], reset_answers
+        assert reset_answers[0]["text"] == "reset-answer-" + "r" * 32 * 6000, "saved response is lossless"
         positions = [frame["response"]["position"] for frame in trace
                      if frame.get("process") == final.label and "response" in frame
                      and frame["response"].get("subscription") == slow_start["subscription"]
                      and "position" in frame["response"]]
-        assert positions == sorted(set(positions)), positions
+        # Every part of one fragmented event shares its position.
+        assert positions == sorted(positions), positions
         report["slow_reader"] = {"reset_position": reset["position"], "checkpoint_position": checkpoint["position"],
                                   "recovering_cut": recovering_cut, "saved_entry": reset_answers[0]["entry_id"]}
-        checked("actual pipe-backpressured slow reader resets recovering, immutable incomplete cut, ordered checkpoint and one saved clipped response")
+        checked("actual pipe-backpressured slow reader resets recovering, immutable incomplete cut, ordered checkpoint and one saved lossless response")
         final.finish()
         assert (project / "preserved.txt").read_text() == "preserve saved project data\n"
         for name, data in saved_policy.items():

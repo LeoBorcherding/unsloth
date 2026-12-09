@@ -290,6 +290,8 @@ pub trait SessionControl: Send + Sync {
         project_trust: Option<bool>,
         summary: SummaryDefault,
     ) -> Result<Arc<dyn PluginSession>, SessionError>;
+    /// Delete a saved session that no process has open.
+    async fn delete(&self, id: String) -> Result<(), SessionError>;
 }
 
 impl SessionError {

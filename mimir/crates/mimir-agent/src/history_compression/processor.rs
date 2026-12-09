@@ -3855,6 +3855,7 @@ mod tests {
             workspace_runtime_state: mimir_types::WorkspaceRuntimeState::default(),
             transcript_counts: mimir_memory::SessionTranscriptCounts::default(),
             usage: mimir_types::Usage::default(),
+            updated_at: None,
         };
         let mut facts = CheckpointFacts::default();
 
@@ -3947,6 +3948,7 @@ mod tests {
             workspace_runtime_state: mimir_types::WorkspaceRuntimeState::default(),
             transcript_counts: mimir_memory::SessionTranscriptCounts::default(),
             usage: mimir_types::Usage::default(),
+            updated_at: None,
         };
         let mut facts = CheckpointFacts::default();
 
@@ -5736,6 +5738,7 @@ mod tests {
             workspace_runtime_state: mimir_types::WorkspaceRuntimeState::default(),
             transcript_counts: mimir_memory::SessionTranscriptCounts::default(),
             usage: mimir_types::Usage::default(),
+            updated_at: None,
         })
     }
 
@@ -6343,6 +6346,7 @@ mod tests {
             workspace_runtime_state: mimir_types::WorkspaceRuntimeState::default(),
             transcript_counts: SessionTranscriptCounts::default(),
             usage: mimir_types::Usage::default(),
+            updated_at: None,
         });
         (snapshot, artifact)
     }
