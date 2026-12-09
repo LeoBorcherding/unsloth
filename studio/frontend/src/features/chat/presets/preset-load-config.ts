@@ -66,7 +66,7 @@ export type PresetLoadConfig = Pick<
   | "nCpuMoe"
 >;
 
-const VALID_KV_CACHE_DTYPES = new Set<string>(KV_CACHE_DTYPES);
+const VALID_KV_CACHE_DTYPES = new Set<string>(["f16", ...KV_CACHE_DTYPES]);
 const VALID_SPECULATIVE_TYPES = new Set<string>(SPECULATIVE_TYPES);
 
 export const EMPTY_PRESET_LOAD_CONFIG: PresetLoadConfig = {

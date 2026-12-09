@@ -311,7 +311,8 @@ function autoFieldProps(served: number | null | undefined) {
     : { placeholder: "auto" };
 }
 
-const KV_CACHE_DTYPE_DEFAULT = "f16";
+// Null on the wire: the loader picks f16, or q8_0 when f16 does not fit the context.
+const KV_CACHE_DTYPE_AUTO = "auto";
 const MLX_SPECULATIVE_TYPE_LABELS: Record<
   (typeof MLX_SPECULATIVE_TYPES)[number],
   string
@@ -2251,6 +2252,7 @@ function GgufAdvancedSettings({
     parallelSlots: number | null;
     nBatch: number | null;
     nUbatch: number | null;
+    kvCacheDtype: string | null;
   } | null;
 }) {
   const batchAdviceId = useId();
@@ -2277,14 +2279,15 @@ function GgufAdvancedSettings({
         <div className="flex min-w-0 items-center gap-1.5">
           <span className={LABEL_CLASS}>KV Cache Dtype</span>
           <InfoHint>
-            Lower KV cache precision to save VRAM, at some cost to quality. f16
-            is the default; q8_0 through iq4_nl are quantized.
+            Lower KV cache precision to save VRAM, at some cost to quality. Auto
+            uses f16, or q8_0 when f16 does not fit the context; pick f16 to keep
+            it. q8_0 through iq4_nl are quantized.
           </InfoHint>
         </div>
         <Select
-          value={config.kvCacheDtype ?? KV_CACHE_DTYPE_DEFAULT}
+          value={config.kvCacheDtype ?? KV_CACHE_DTYPE_AUTO}
           onValueChange={(v) =>
-            update({ kvCacheDtype: v === KV_CACHE_DTYPE_DEFAULT ? null : v })
+            update({ kvCacheDtype: v === KV_CACHE_DTYPE_AUTO ? null : v })
           }
         >
           <SelectTrigger
@@ -2296,9 +2299,10 @@ function GgufAdvancedSettings({
             <SelectValue />
           </SelectTrigger>
           <SelectContent className="menu-soft-surface ring-0 border-0 rounded-lg">
-            <SelectItem value={KV_CACHE_DTYPE_DEFAULT}>
-              {KV_CACHE_DTYPE_DEFAULT}
+            <SelectItem value={KV_CACHE_DTYPE_AUTO}>
+              {served?.kvCacheDtype ? `Auto (${served.kvCacheDtype})` : "Auto"}
             </SelectItem>
+            <SelectItem value="f16">f16</SelectItem>
             {kvCacheDtypeOptions(llamaBackend, config.kvCacheDtype).map((dtype) => (
               <SelectItem key={dtype} value={dtype}>
                 {dtype}
@@ -2413,15 +2417,16 @@ function GgufAdvancedSettings({
             <span className={LABEL_CLASS_WRAP}>Spec Decoding KV Cache Dtype</span>
             <InfoHint>
               KV cache precision for the draft model's own context, separate
-              from the KV Cache Dtype above. f16 is the default; quantizing it
-              saves VRAM on a drafter the target verifies anyway.
+              from the KV Cache Dtype above. Auto uses f16 (on Vulkan it follows
+              the main KV type); quantizing it saves VRAM on a drafter the
+              target verifies anyway.
             </InfoHint>
           </div>
           <Select
-            value={config.specDraftCacheDtype ?? KV_CACHE_DTYPE_DEFAULT}
+            value={config.specDraftCacheDtype ?? KV_CACHE_DTYPE_AUTO}
             onValueChange={(v) =>
               update({
-                specDraftCacheDtype: v === KV_CACHE_DTYPE_DEFAULT ? null : v,
+                specDraftCacheDtype: v === KV_CACHE_DTYPE_AUTO ? null : v,
               })
             }
           >
@@ -2434,9 +2439,8 @@ function GgufAdvancedSettings({
               <SelectValue />
             </SelectTrigger>
             <SelectContent className="menu-soft-surface ring-0 border-0 rounded-lg">
-              <SelectItem value={KV_CACHE_DTYPE_DEFAULT}>
-                {KV_CACHE_DTYPE_DEFAULT}
-              </SelectItem>
+              <SelectItem value={KV_CACHE_DTYPE_AUTO}>Auto</SelectItem>
+              <SelectItem value="f16">f16</SelectItem>
               {kvCacheDtypeOptions(
                 llamaBackend,
                 config.specDraftCacheDtype,
@@ -4879,6 +4883,7 @@ export function ModelConfigPage({
                         nBatch: loadedConfig?.nBatch == null ? loadedEffectiveNBatch : null,
                         nUbatch:
                           loadedConfig?.nUbatch == null ? loadedEffectiveNUbatch : null,
+                        kvCacheDtype: loadedConfig?.kvCacheDtype == null ? effectiveKv : null,
                       }
                     : null
                 }

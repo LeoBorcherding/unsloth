@@ -174,6 +174,7 @@ def test_a_stepped_explicit_context_tells_the_user(tmp_path):
 
     assert "KV cache was set to q8_0" in (stepped.last_load_warning or "")
     assert "UNSLOTH_KV_STEP=off" in stepped.last_load_warning
+    assert "Set the KV cache type to f16" in stepped.last_load_warning
     assert "KV cache was set" not in (auto.last_load_warning or "")
 
 

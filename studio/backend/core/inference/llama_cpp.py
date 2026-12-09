@@ -37804,8 +37804,9 @@ class LlamaCppBackend:
                         _kv_step_note = (
                             f"The {requested_ctx:,}-token context does not fit with an f16 KV "
                             f"cache, so the KV cache was set to {cache_type_kv}; long-context "
-                            "generation is slower. Pick a KV cache type, a smaller context, or "
-                            f"set {_KV_STEP_ENV}=off to keep f16."
+                            "generation is slower. Set the KV cache type to f16 (or "
+                            f"{_KV_STEP_ENV}=off for every load) to keep f16, or pick a "
+                            "smaller context."
                         )
                         if self._last_load_warning is None:
                             self._record_load_warning(_kv_step_note)

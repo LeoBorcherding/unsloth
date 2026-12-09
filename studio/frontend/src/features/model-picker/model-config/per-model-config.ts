@@ -353,7 +353,7 @@ export function loadedContextFields(resp: {
   };
 }
 
-// Matches studio/backend/core/inference/llama_cpp.py _valid_cache_types (f16 is the UI default).
+// Matches studio/backend/core/inference/llama_cpp.py _valid_cache_types; f16 and Auto have their own entries.
 export const KV_CACHE_DTYPES = [
   "bf16",
   "q8_0",
@@ -407,7 +407,8 @@ export function normalizeMlxKvQuant(
   const name = String(supersededBits);
   return VALID_MLX_KV_QUANTS.has(name) ? (name as MlxKvQuant) : null;
 }
-const VALID_KV_CACHE_DTYPES = new Set<string>(KV_CACHE_DTYPES);
+// f16 is not a dropdown option of its own here but is a valid pick; null means Auto.
+const VALID_KV_CACHE_DTYPES = new Set<string>(["f16", ...KV_CACHE_DTYPES]);
 
 export type MlxOffload = "off" | number | null;
 
