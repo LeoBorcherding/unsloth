@@ -89,6 +89,21 @@ impl TerminationReason {
             Self::StoppedByUser => "stopped_by_user",
         }
     }
+
+    /// How the owning agent's model reads it.
+    pub(crate) const fn for_model(self) -> &'static str {
+        match self {
+            Self::Completed => "the process exited successfully",
+            Self::Failed => "the process exited with a failure status",
+            Self::WaitFailed => "its exit status could not be read",
+            Self::Timeout => "it ran out of time",
+            Self::CleanupFailed => "its processes could not be stopped",
+            Self::Cancelled => "the shell call that started it was cancelled",
+            Self::SessionTerminated => "its request was cancelled or the session closed",
+            Self::StoppedByAgent => "you terminated it",
+            Self::StoppedByUser => "the user stopped it",
+        }
+    }
 }
 
 /// Shell-state changes observed when a retained command completes.

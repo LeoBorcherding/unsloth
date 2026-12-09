@@ -74,7 +74,7 @@ async fn a_terminal_the_user_stopped_reads_as_stopped_by_the_user() {
     assert_eq!(line, "- session N terminated by the user: sleep 30");
     assert_eq!(
         inspected,
-        "Process terminated with session ID N\n(Background terminal terminated with no new output)\n\nRetained terminal status:\n- session_id: Some(N)\n- status: terminated\n- wait_outcome: process_exited\n- requested_yield_time_ms: Some(10000)\n- effective_yield_time_ms: Some(10000)\n- exit_code: None\n- process_duration_ms: <ms>\n- termination_reason: Some(\"stopped_by_user\")\n- has_unread_output: false"
+        "Process terminated with session ID N\n(Background terminal terminated with no new output)\n\nRetained terminal status:\n- session_id: Some(N)\n- status: terminated\n- wait_outcome: process_exited\n- requested_yield_time_ms: Some(10000)\n- effective_yield_time_ms: Some(10000)\n- exit_code: None\n- process_duration_ms: <ms>\n- termination_reason: the user stopped it\n- has_unread_output: false"
     );
 }
 
@@ -86,6 +86,6 @@ async fn a_terminal_the_agent_terminated_reads_as_stopped_by_the_agent() {
     assert_eq!(line, "- session N terminated: sleep 30");
     assert_eq!(
         terminated,
-        "Process terminated with session ID N\n(Background terminal terminated with no new output)\n\nRetained terminal status:\n- session_id: Some(N)\n- status: terminated\n- wait_outcome: process_exited\n- requested_yield_time_ms: None\n- effective_yield_time_ms: None\n- exit_code: None\n- process_duration_ms: <ms>\n- termination_reason: Some(\"stopped_by_agent\")\n- has_unread_output: false"
+        "Process terminated with session ID N\n(Background terminal terminated with no new output)\n\nRetained terminal status:\n- session_id: Some(N)\n- status: terminated\n- wait_outcome: process_exited\n- requested_yield_time_ms: None\n- effective_yield_time_ms: None\n- exit_code: None\n- process_duration_ms: <ms>\n- termination_reason: you terminated it\n- has_unread_output: false"
     );
 }

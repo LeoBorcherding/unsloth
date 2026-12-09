@@ -967,13 +967,15 @@ fn terminal_result(
     let display = vec![mimir_types::DisplayContent::text(&result.content)];
     let result = result.with_display_content(display);
     result.with_shell_metadata(metadata).with_model_guidance(format!(
-        "Retained terminal status:\n- session_id: {:?}\n- status: {status}\n- wait_outcome: {}\n- requested_yield_time_ms: {:?}\n- effective_yield_time_ms: {:?}\n- exit_code: {:?}\n- process_duration_ms: {duration_ms}\n- termination_reason: {:?}\n- has_unread_output: {has_unread_output}",
+        "Retained terminal status:\n- session_id: {:?}\n- status: {status}\n- wait_outcome: {}\n- requested_yield_time_ms: {:?}\n- effective_yield_time_ms: {:?}\n- exit_code: {:?}\n- process_duration_ms: {duration_ms}\n- termination_reason: {}\n- has_unread_output: {has_unread_output}",
         retained_session_id,
         wait_outcome.as_str(),
         wait_info.map(|wait| wait.requested_ms),
         wait_info.map(|wait| wait.effective_ms),
         terminal.exit_code,
-        terminal.termination_reason.map(TerminationReason::as_str)
+        terminal
+            .termination_reason
+            .map_or("none", TerminationReason::for_model)
     ))
 }
 
