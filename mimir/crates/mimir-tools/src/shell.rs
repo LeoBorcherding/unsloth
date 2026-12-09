@@ -429,6 +429,7 @@ fn register_retained_terminal(
         duration_ms: None,
         shell_state: RetainedShellState::default(),
         termination_reason: None,
+        requested_stop: None,
         timeout,
     };
     if ctx.tool_runtime.track_retained_terminal(terminal.clone()) {
@@ -452,18 +453,13 @@ fn complete_retained_terminal(
 ) {
     let state = prepared.complete(runtime);
     runtime.update_retained_terminal_shell_state(terminal, state);
-    if runtime
-        .retained_terminal_state(terminal)
-        .is_some_and(|terminal| terminal.status == RetainedTerminalStatus::Running)
-    {
-        runtime.finish_retained_terminal(
-            terminal,
-            status,
-            exit_code,
-            u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
-            reason,
-        );
-    }
+    runtime.finish_retained_terminal(
+        terminal,
+        status,
+        exit_code,
+        u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
+        reason,
+    );
 }
 
 async fn run_command(input: &ShellInput, ctx: &ToolContext) -> ToolResult {

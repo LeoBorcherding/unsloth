@@ -135,6 +135,9 @@ pub(crate) struct RetainedTerminal {
     pub duration_ms: Option<u64>,
     pub shell_state: RetainedShellState,
     pub termination_reason: Option<TerminationReason>,
+    /// Why someone asked it to stop. The exit that stop causes reports this
+    /// reason, whichever task records the outcome first.
+    pub requested_stop: Option<TerminationReason>,
     pub timeout: RetainedTerminalTimeout,
 }
 
@@ -395,7 +398,9 @@ impl ToolRuntimeState {
         entry.terminal.shell_state = shell_state;
     }
 
-    /// Records a retained process terminal state while preserving it for inspection.
+    /// Records a running process's outcome, preserved for inspection. The
+    /// first outcome wins; after a requested stop it is that stop's, with no
+    /// exit code, unless cleanup failed.
     pub(crate) fn finish_retained_terminal(
         &self,
         terminal: &RetainedTerminal,
@@ -404,7 +409,7 @@ impl ToolRuntimeState {
         duration_ms: u64,
         reason: TerminationReason,
     ) {
-        let (signal, command) = {
+        let (signal, command, status) = {
             let mut registry = self.retained_terminals.registry.lock();
             let Some(entry) = registry
                 .entries
@@ -413,6 +418,15 @@ impl ToolRuntimeState {
             else {
                 return;
             };
+            if entry.terminal.status != RetainedTerminalStatus::Running {
+                return;
+            }
+            let (status, exit_code, reason) = match entry.terminal.requested_stop {
+                Some(requested) if reason != TerminationReason::CleanupFailed => {
+                    (RetainedTerminalStatus::Terminated, None, requested)
+                }
+                _ => (status, exit_code, reason),
+            };
             entry.terminal.status = status;
             entry.terminal.exit_code = exit_code;
             entry.terminal.duration_ms = Some(duration_ms);
@@ -420,6 +434,7 @@ impl ToolRuntimeState {
             (
                 Arc::clone(&entry.output_changed),
                 entry.terminal.command.clone(),
+                status,
             )
         };
         signal.notify_one();
@@ -540,6 +555,7 @@ impl ToolRuntimeState {
             .collect::<Vec<_>>();
         let mut terminations = tokio::task::JoinSet::new();
         for terminal in running {
+            self.request_stop(&terminal, TerminationReason::SessionTerminated);
             terminations.spawn(async move {
                 let cleanup_failed = terminal.terminate().await.is_err();
                 (terminal, cleanup_failed)
@@ -677,7 +693,7 @@ impl ToolRuntimeState {
         else {
             return Ok(None);
         };
-        if terminal.status != RetainedTerminalStatus::Running {
+        if !self.request_stop(&terminal, reason) {
             return Ok(Some(false));
         }
         terminal.terminate().await?;
@@ -689,6 +705,24 @@ impl ToolRuntimeState {
             reason,
         );
         Ok(Some(true))
+    }
+
+    /// Marks a running launch as stopping for `reason`; false once it ended or
+    /// a stop was already requested.
+    fn request_stop(&self, terminal: &RetainedTerminal, reason: TerminationReason) -> bool {
+        let mut registry = self.retained_terminals.registry.lock();
+        registry
+            .entries
+            .iter_mut()
+            .find(|entry| entry.terminal.same_launch(terminal))
+            .is_some_and(|entry| {
+                let stoppable = entry.terminal.status == RetainedTerminalStatus::Running
+                    && entry.terminal.requested_stop.is_none();
+                if stoppable {
+                    entry.terminal.requested_stop = Some(reason);
+                }
+                stoppable
+            })
     }
 
     /// Returns one retained shell session by its numeric identifier.
@@ -752,11 +786,69 @@ mod tests {
             duration_ms: Some(1),
             shell_state: RetainedShellState::default(),
             termination_reason: Some(TerminationReason::Completed),
+            requested_stop: None,
             timeout: RetainedTerminalTimeout {
                 requested_seconds: 120,
                 granted_ms: 120_000,
                 deadline_limited: false,
             },
+        }
+    }
+
+    #[test]
+    fn a_stop_keeps_its_reason_whichever_task_records_the_exit_first() {
+        let tempdir = tempfile::tempdir().expect("tempdir");
+        for supervisor_first in [true, false] {
+            let state = ToolRuntimeState::default();
+            let session_id = state.allocate_terminal_session_id().expect("terminal ID");
+            let log_path = tempdir.path().join(format!("{supervisor_first}.log"));
+            std::fs::write(&log_path, b"").expect("log");
+            let running = RetainedTerminal {
+                status: RetainedTerminalStatus::Running,
+                exit_code: None,
+                duration_ms: None,
+                termination_reason: None,
+                ..completed_terminal(session_id, log_path)
+            };
+            assert!(state.track_retained_terminal(running.clone()));
+            assert!(state.request_stop(&running, TerminationReason::StoppedByUser));
+            assert!(!state.request_stop(&running, TerminationReason::StoppedByAgent));
+
+            let supervisor = || {
+                state.finish_retained_terminal(
+                    &running,
+                    RetainedTerminalStatus::Failed,
+                    Some(143),
+                    5,
+                    TerminationReason::Failed,
+                );
+            };
+            let stop = || {
+                state.finish_retained_terminal(
+                    &running,
+                    RetainedTerminalStatus::Terminated,
+                    None,
+                    6,
+                    TerminationReason::StoppedByUser,
+                );
+            };
+            if supervisor_first {
+                supervisor();
+                stop();
+            } else {
+                stop();
+                supervisor();
+            }
+
+            let stopped = state
+                .retained_terminal(session_id)
+                .expect("stopped terminal");
+            assert_eq!(stopped.status, RetainedTerminalStatus::Terminated);
+            assert_eq!(stopped.exit_code, None);
+            assert_eq!(
+                stopped.termination_reason,
+                Some(TerminationReason::StoppedByUser)
+            );
         }
     }
 
@@ -1033,6 +1125,7 @@ mod tests {
                 duration_ms: Some(1),
                 shell_state: RetainedShellState::default(),
                 termination_reason: Some(TerminationReason::Completed),
+                requested_stop: None,
                 timeout: RetainedTerminalTimeout {
                     requested_seconds: 120,
                     granted_ms: 120_000,
@@ -1063,6 +1156,7 @@ mod tests {
             duration_ms: None,
             shell_state: RetainedShellState::default(),
             termination_reason: None,
+            requested_stop: None,
             timeout: RetainedTerminalTimeout {
                 requested_seconds: 120,
                 granted_ms: 120_000,
