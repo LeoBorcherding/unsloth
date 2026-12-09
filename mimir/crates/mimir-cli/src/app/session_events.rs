@@ -28,6 +28,36 @@ impl App {
                 self.state.transcript.restore_user_request(&request);
             }
         }
+        self.sync_child_user_requests();
+    }
+
+    /// Shows the subagents' pending requests from the session's request list,
+    /// in its order, each named by its subagent. Children announce no events
+    /// to this view, so the list is read again on every scheduled refresh.
+    pub(super) fn sync_child_user_requests(&mut self) {
+        use mimir_tools::ask_user::UserRequestSource;
+        let Some(state) = self.session.runtime_state.as_ref() else {
+            return;
+        };
+        let pending = state
+            .user_requests()
+            .pending()
+            .into_iter()
+            .filter_map(|request| {
+                let UserRequestSource::Child { handle, attempt } = &request.source else {
+                    return None;
+                };
+                let child = self.subagents.child(handle).map_or_else(
+                    || format!("Subagent {handle}"),
+                    |child| format!("Subagent \"{}\"", child.snapshot.description),
+                );
+                let child = format!("{child}, attempt {attempt}");
+                Some((request, child))
+            })
+            .collect::<Vec<_>>();
+        if self.state.transcript.sync_child_user_requests(pending) {
+            self.state.request_redraw();
+        }
     }
 
     pub(super) async fn handle_session_update(

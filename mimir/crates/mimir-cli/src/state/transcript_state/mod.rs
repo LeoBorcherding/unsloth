@@ -763,6 +763,34 @@ impl TranscriptState {
         }
     }
 
+    /// Mirrors the children's pending requests, each named by its subagent.
+    pub(crate) fn sync_child_user_requests(
+        &mut self,
+        pending: impl IntoIterator<Item = (mimir_tools::ask_user::UserRequest, String)>,
+    ) -> bool {
+        let changed =
+            self.active_requests
+                .sync_children(pending.into_iter().map(|(request, child)| {
+                    let name = request
+                        .approval
+                        .as_ref()
+                        .map_or(mimir_tools::tool_names::ASK_USER, |approval| {
+                            approval.tool.as_str()
+                        });
+                    let update = ToolStartedUpdate::from_arguments(
+                        &request.id,
+                        name,
+                        &serde_json::json!({"questions": request.questions}),
+                        ToolPresentation::new(ToolDisplayKind::UserRequest, "Ask user"),
+                    );
+                    (update, child)
+                }));
+        if changed {
+            self.mark_progressing_changed();
+        }
+        changed
+    }
+
     pub(crate) fn settle_restored_question(&mut self) {
         if self.active_requests.settle_restored_question() {
             self.mark_progressing_changed();

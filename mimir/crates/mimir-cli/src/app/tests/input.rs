@@ -2018,3 +2018,97 @@ async fn f2_and_the_footer_notice_open_the_warnings_viewer() {
     .await;
     assert!(matches!(app.state.view.overlay, Overlay::Warnings(_)));
 }
+
+#[tokio::test]
+async fn a_subagents_approval_is_named_and_answered_from_the_terminal_ui() {
+    use mimir_tools::ask_user::{
+        AskUserOption, AskUserQuestion, AskUserResponse, ToolApprovalDetails,
+    };
+    let mut app = App::new_with_events(EventHandler::new_for_test());
+    attach_ask_user_agent(&mut app, Arc::new(std::sync::atomic::AtomicUsize::new(0)));
+    let root = app.session.runtime_state.clone().unwrap();
+    let child = mimir_tools::ToolRuntimeState::new().with_child_requests(
+        root.user_requests().clone(),
+        "agent-7".into(),
+        Arc::new(|| 2),
+    );
+    let option = |label: &str| AskUserOption {
+        label: label.into(),
+        description: String::new(),
+    };
+    let wait = child.begin_tool_approval(
+        vec![AskUserQuestion {
+            id: "approve_tool_execution".into(),
+            prompt: "Allow `shell` to run? command: make test — Runs a command".into(),
+            allow_multiple: false,
+            options: vec![option("Approve"), option("Deny")],
+        }],
+        ToolApprovalDetails {
+            tool: "shell".into(),
+            cwd: "/project".into(),
+            reason: "Runs a command".into(),
+            input_json: None,
+        },
+    );
+
+    app.refresh_scheduled_state();
+    let shown = app
+        .state
+        .transcript
+        .active_user_request()
+        .expect("the subagent's approval is shown");
+    assert_eq!(shown.child(), Some("Subagent agent-7, attempt 2"));
+    assert_eq!(
+        shown.current_question_prompt(),
+        Some("Allow `shell` to run? command: make test — Runs a command")
+    );
+
+    app.handle_key_events(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE))
+        .await
+        .unwrap();
+    let AskUserResponse { answers } = tokio::time::timeout(Duration::from_secs(2), wait)
+        .await
+        .expect("the subagent receives the answer")
+        .expect("the approval was answered");
+    assert_eq!(answers[0].selected_options, ["Approve"]);
+    assert!(app.state.transcript.active_user_request().is_none());
+    app.refresh_scheduled_state();
+    assert!(
+        app.state.transcript.active_user_request().is_none(),
+        "an answered request is not shown again"
+    );
+}
+
+#[tokio::test]
+async fn a_subagents_withdrawn_approval_leaves_the_terminal_ui() {
+    let mut app = App::new_with_events(EventHandler::new_for_test());
+    attach_ask_user_agent(&mut app, Arc::new(std::sync::atomic::AtomicUsize::new(0)));
+    let root = app.session.runtime_state.clone().unwrap();
+    let child = mimir_tools::ToolRuntimeState::new().with_child_requests(
+        root.user_requests().clone(),
+        "agent-7".into(),
+        Arc::new(|| 1),
+    );
+    let wait = child.begin_tool_approval(
+        vec![mimir_tools::ask_user::AskUserQuestion {
+            id: "approve_tool_execution".into(),
+            prompt: "Allow `shell` to run?".into(),
+            allow_multiple: false,
+            options: Vec::new(),
+        }],
+        mimir_tools::ask_user::ToolApprovalDetails {
+            tool: "shell".into(),
+            cwd: "/project".into(),
+            reason: "Runs a command".into(),
+            input_json: None,
+        },
+    );
+    app.refresh_scheduled_state();
+    assert!(app.state.transcript.active_user_request().is_some());
+    drop(wait);
+    app.refresh_scheduled_state();
+    assert!(
+        app.state.transcript.active_user_request().is_none(),
+        "a request the subagent no longer waits on is withdrawn"
+    );
+}

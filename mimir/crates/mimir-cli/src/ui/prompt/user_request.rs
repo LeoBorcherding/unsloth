@@ -384,11 +384,15 @@ fn user_request_title(request: &ActiveRequest) -> String {
     } else {
         format!("{} unanswered", request.unanswered_count())
     };
-    format!(
+    let question = format!(
         "Question {}/{} ({answer_status})",
         request.current_question_index().saturating_add(1),
         request.question_count()
-    )
+    );
+    match request.child() {
+        Some(child) => format!("{child} · {question}"),
+        None => question,
+    }
 }
 
 fn user_request_footer(request: &ActiveRequest) -> String {

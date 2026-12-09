@@ -150,6 +150,27 @@ impl ActiveRequests {
         true
     }
 
+    /// Shows each child request not shown before, after the requests already
+    /// shown, and withdraws shown child requests that are no longer pending.
+    pub(super) fn sync_children(
+        &mut self,
+        pending: impl IntoIterator<Item = (ToolStartedUpdate, String)>,
+    ) -> bool {
+        let pending = pending.into_iter().collect::<Vec<_>>();
+        let before = self.requests.len();
+        self.requests.retain(|request| {
+            request.child.is_none() || pending.iter().any(|(update, _)| update.id == request.id())
+        });
+        let mut changed = before != self.requests.len();
+        for (update, child) in pending {
+            if self.start_approval(update) {
+                self.requests.last_mut().expect("just added approval").child = Some(child);
+                changed = true;
+            }
+        }
+        changed
+    }
+
     pub(super) fn finish_tool(&mut self, id: &str) -> bool {
         if !self.ids.has_seen(id) || self.ids.is_completed(id) {
             return false;
