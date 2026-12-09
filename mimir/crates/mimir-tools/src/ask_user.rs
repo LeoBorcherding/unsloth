@@ -7,13 +7,14 @@ pub struct UserRequest {
     pub questions: Vec<AskUserQuestion>,
     #[serde(skip)]
     pub approval: Option<ToolApprovalDetails>,
+    /// The agent waiting on it.
     #[serde(skip)]
-    pub source: UserRequestSource,
+    pub source: SessionAgent,
 }
 
-/// The agent waiting on a user request.
+/// One agent of a session: its main agent or one attempt of a delegated child.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum UserRequestSource {
+pub enum SessionAgent {
     Main,
     /// Exactly this attempt of a delegated child.
     Child {
@@ -37,7 +38,7 @@ pub struct UserRequests(std::sync::Arc<parking_lot::Mutex<Vec<Pending>>>);
 impl UserRequests {
     pub(crate) fn begin(
         &self,
-        source: UserRequestSource,
+        source: SessionAgent,
         questions: Vec<AskUserQuestion>,
         approval: Option<ToolApprovalDetails>,
     ) -> AskUserWait {
@@ -83,7 +84,7 @@ impl UserRequests {
         self.0.lock().is_empty()
     }
 
-    pub(crate) fn any_from(&self, source: impl Fn(&UserRequestSource) -> bool) -> bool {
+    pub(crate) fn any_from(&self, source: impl Fn(&SessionAgent) -> bool) -> bool {
         self.0
             .lock()
             .iter()

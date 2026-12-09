@@ -65,6 +65,7 @@ pub use catalog::{
     ToolFilterContribution, ToolGeneration, ToolInspection, ToolOwner, ToolSuppression,
 };
 
+pub use ask_user::SessionAgent;
 #[doc(inline)]
 pub use context::{
     Extensions, InvocationDeadline, ShellOutputDelta, ShellOutputStream, ToolContext,

@@ -21,9 +21,11 @@ impl App {
                 self.state.view.begin_stream();
             }
             if let Some(request) = self.session.runtime_state.as_ref().and_then(|state| {
-                state.user_requests().pending().into_iter().find(|request| {
-                    request.source == mimir_tools::ask_user::UserRequestSource::Main
-                })
+                state
+                    .user_requests()
+                    .pending()
+                    .into_iter()
+                    .find(|request| request.source == mimir_tools::SessionAgent::Main)
             }) {
                 self.state.transcript.restore_user_request(&request);
             }
@@ -35,7 +37,7 @@ impl App {
     /// in its order, each named by its subagent. Children announce no events
     /// to this view, so the list is read again on every scheduled refresh.
     pub(super) fn sync_child_user_requests(&mut self) {
-        use mimir_tools::ask_user::UserRequestSource;
+        use mimir_tools::SessionAgent;
         let Some(state) = self.session.runtime_state.as_ref() else {
             return;
         };
@@ -43,21 +45,27 @@ impl App {
             .user_requests()
             .pending()
             .into_iter()
-            .filter_map(|request| {
-                let UserRequestSource::Child { handle, attempt } = &request.source else {
-                    return None;
-                };
-                let child = self.subagents.child(handle).map_or_else(
-                    || format!("Subagent {handle}"),
-                    |child| format!("Subagent \"{}\"", child.snapshot.description),
-                );
-                let child = format!("{child}, attempt {attempt}");
-                Some((request, child))
+            .filter(|request| matches!(request.source, SessionAgent::Child { .. }))
+            .map(|request| {
+                let child = self.agent_label(&request.source);
+                (request, child)
             })
             .collect::<Vec<_>>();
         if self.state.transcript.sync_child_user_requests(pending) {
             self.state.request_redraw();
         }
+    }
+
+    /// Names an agent of this session for the person.
+    pub(super) fn agent_label(&self, agent: &mimir_tools::SessionAgent) -> String {
+        let mimir_tools::SessionAgent::Child { handle, attempt } = agent else {
+            return "main agent".into();
+        };
+        let child = self.subagents.child(handle).map_or_else(
+            || format!("Subagent {handle}"),
+            |child| format!("Subagent \"{}\"", child.snapshot.description),
+        );
+        format!("{child}, attempt {attempt}")
     }
 
     pub(super) async fn handle_session_update(
