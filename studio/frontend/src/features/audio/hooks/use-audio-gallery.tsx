@@ -227,9 +227,10 @@ export function useAudioGallery({
     [ensureClipSrc],
   );
 
+  /** True only when a page was fetched and applied. */
   const loadMore = useCallback(async () => {
     // Dedupe: repeated near-bottom scrolls would append the same page twice.
-    if (loadingMoreRef.current) return;
+    if (loadingMoreRef.current) return false;
     loadingMoreRef.current = true;
     const refreshGeneration = galleryRefreshGeneration.current;
     const cursor = galleryCache.nextCursor;
@@ -239,7 +240,7 @@ export function useAudioGallery({
         refreshGeneration !== galleryRefreshGeneration.current ||
         cursor !== galleryCache.nextCursor
       )
-        return;
+        return false;
       galleryCache.nextCursor = audioGalleryCursor(page);
       const known = new Set(galleryCache.clips.map((clip) => clip.id));
       galleryCache.clips = [
@@ -249,7 +250,9 @@ export function useAudioGallery({
       galleryCache.hasMore = page.has_more;
       setClips(galleryCache.clips);
       setHasMore(page.has_more);
+      return true;
     } catch {
+      return false;
     } finally {
       loadingMoreRef.current = false;
     }
@@ -648,9 +651,11 @@ export function useWorkflowHistory({
   const visibleLoad = useRef(false);
   const current = useRef({ workflow, enabled });
   current.current = { workflow, enabled };
+  /** True when at least one page was fetched and applied. */
   const loadMoreVisible = useCallback(async () => {
-    if (visibleLoad.current) return;
+    if (visibleLoad.current) return false;
     visibleLoad.current = true;
+    let loaded = false;
     // Counted like visibleClips: hidden edit originals add no row.
     const countVisible = () =>
       galleryCache.clips.filter(
@@ -663,7 +668,9 @@ export function useWorkflowHistory({
         count: () => galleryCache.clips.length,
         hasMore: () => galleryCache.hasMore,
         refresh: async () => {},
-        loadMore,
+        loadMore: async () => {
+          if (await loadMore()) loaded = true;
+        },
         busy: () => loadingMoreRef.current,
         cancelled: () =>
           !current.current.enabled || current.current.workflow !== workflow,
@@ -671,6 +678,7 @@ export function useWorkflowHistory({
     } finally {
       visibleLoad.current = false;
     }
+    return loaded;
   }, [workflow, loadMore, loadingMoreRef]);
 
   return {

@@ -449,8 +449,10 @@ export function SeparateOutput({
   useEffect(() => {
     if (!tailHidden) return;
     const tail = groupSeparationClips(clips).at(-1);
-    void loadMore().then(() => {
-      if (tail) setAsked({ groupId: tail.groupId, stems: tail.stems.length });
+    // A failed or skipped load checked nothing, so it settles nothing.
+    void loadMore().then((loaded) => {
+      if (loaded && tail)
+        setAsked({ groupId: tail.groupId, stems: tail.stems.length });
     });
   }, [tailHidden, clips, loadMore]);
   const selected =
