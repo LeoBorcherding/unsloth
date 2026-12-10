@@ -1,12 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-"""Per-family training recipes for text-diffusion language models.
-
-A profile names the checkpoints it handles (``model_types`` / ``architectures``), how they load, which
-LoRA targets are safe, and the training objective. ``DiffusionTrainer`` calls ``profile.compute_loss``
-on ordinary SFT batches (``input_ids``, ``attention_mask``, ``labels`` with -100 outside the response).
-"""
+"""Per-family diffusion recipes; compute_loss gets SFT batches with labels -100 outside the response."""
 
 from dataclasses import dataclass, field
 from typing import Optional
@@ -50,6 +45,8 @@ class DiffusionProfile:
     quant_skip_modules: Optional[list] = None
     # Profile-specific defaults a DiffusionConfig field left at None falls back to.
     defaults: dict = field(default_factory = dict)
+    # diffusion_compile = "full" allowed; off for data-dependent MoE dispatch (per-expert token gathers).
+    compile_backbone: bool = False
 
     def matches(self, config) -> bool:
         model_type = getattr(config, "model_type", None)
@@ -89,7 +86,7 @@ class DiffusionProfile:
         args,
         num_items_in_batch = None,
     ):
-        """Returns (loss, outputs_or_None, metrics: dict[str, float])."""
+        """Returns (loss, outputs_or_None, metrics: dict[str, float | 0-dim tensor])."""
         raise NotImplementedError(
             f"Unsloth: diffusion profile {self.name} has no training objective."
         )
@@ -138,8 +135,7 @@ def _load_builtin_profiles():
 
 
 def unwrap_diffusion_model(model):
-    """The module holding config / heads / Unsloth attributes under DDP, FSDP and PEFT wrappers. Forwards
-    still go through the wrapper so gradients synchronise."""
+    """Config/heads module under DDP/FSDP/PEFT; forwards use the wrapper so gradients sync."""
     while hasattr(model, "module") and isinstance(model.module, torch.nn.Module):
         model = model.module
     if hasattr(model, "get_base_model"):
@@ -175,9 +171,8 @@ def sample_noise_level(
 
 
 def restore_rotary_buffers(model):
-    """4.x remote code keeps RoPE frequencies in a non-persistent buffer filled in __init__; transformers 5 builds
-    on the meta device and only re-fills it through `_init_weights`, which these classes override, so `inv_freq`
-    comes back zero (GPU) or uninitialised (CPU) and positions are silently ignored. Recompute it."""
+    """4.x remote code fills RoPE inv_freq in __init__; transformers 5 meta-device init refills it
+    only via overridden _init_weights, so positions are silently ignored; recompute it."""
     repaired = 0
     for module in model.modules():
         init_fn = getattr(module, "rope_init_fn", None)

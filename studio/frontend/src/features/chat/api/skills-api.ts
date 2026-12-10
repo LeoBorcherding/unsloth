@@ -3,7 +3,9 @@
 
 import { authFetch } from "@/features/auth";
 import { AUTH_SESSION_CLEARED_EVENT } from "@/features/auth/session";
+import { formatApiErrorBody } from "@/lib/format-fastapi-error";
 import { useEffect, useSyncExternalStore } from "react";
+import { useSkillsSwitchStore } from "../stores/skills-switch-store";
 import { refreshContextUsage } from "../utils/refresh-context-usage";
 import { SKILL_MENTION_PATTERN } from "./skill-tools";
 
@@ -23,6 +25,7 @@ export type SkillRecord = {
   compatibility?: string | null;
   metadata?: Record<string, string> | null;
   allowed_tools?: string | null;
+  user_invocable?: boolean | null;
   path?: string | null;
 };
 
@@ -33,6 +36,11 @@ export type SkillDraft = {
 };
 
 export type SkillManifest = SkillRecord & { instructions: string };
+
+export type SkillImportResult = {
+  imported: SkillRecord[];
+  failed: { name: string; error: string }[];
+};
 
 type SkillsSnapshot = {
   skills: readonly SkillRecord[];
@@ -67,11 +75,9 @@ function publish(next: SkillsSnapshot): void {
 async function parseResponse<T>(response: Response): Promise<T> {
   const body = await response.json().catch(() => null);
   if (!response.ok) {
-    const detail =
-      body && typeof body === "object" && "detail" in body
-        ? String(body.detail)
-        : `Request failed (${response.status})`;
-    throw new Error(detail);
+    throw new Error(
+      formatApiErrorBody(body) ?? `Request failed (${response.status})`,
+    );
   }
   return body as T;
 }
@@ -126,10 +132,24 @@ export function listSkills(force = false): Promise<readonly SkillRecord[]> {
   return request;
 }
 
+// Pin an unset switch first, or unticking the last skill would read as Skills off.
+function pinSkillsSwitch(): void {
+  const { on, setOn } = useSkillsSwitchStore.getState();
+  if (on !== null) {
+    return;
+  }
+  setOn(
+    snapshot.skills.some(
+      (skill) => skill.valid && !skill.shadowed && skill.enabled,
+    ),
+  );
+}
+
 export async function setSkillEnabled(
   name: string,
   enabled: boolean,
 ): Promise<SkillRecord> {
+  pinSkillsSwitch();
   const response = await authFetch(
     `/api/skills/${encodeURIComponent(name)}/enabled`,
     {
@@ -152,6 +172,9 @@ export async function setSkillEnabled(
   });
   channel?.postMessage("changed");
   void refreshContextUsage({ invalidate: true });
+  if (updated.enabled) {
+    useSkillsSwitchStore.getState().setOn(true);
+  }
   return updated;
 }
 
@@ -159,6 +182,7 @@ export async function setSkillEnabled(
 export async function setAllSkillsEnabled(
   enabled: boolean | null,
 ): Promise<readonly SkillRecord[]> {
+  pinSkillsSwitch();
   const epoch = sessionEpoch;
   const response = await authFetch("/api/skills", {
     method: "PUT",
@@ -173,6 +197,10 @@ export async function setAllSkillsEnabled(
   publish({ skills, loading: false, initialized: true, error: null });
   channel?.postMessage("changed");
   void refreshContextUsage({ invalidate: true });
+  // Reset to defaults (null) unsets it again.
+  if (enabled !== false) {
+    useSkillsSwitchStore.getState().setOn(enabled);
+  }
   return skills;
 }
 
@@ -219,11 +247,33 @@ export async function updateSkill(
 }
 
 export async function deleteSkill(name: string): Promise<void> {
+  pinSkillsSwitch();
   const response = await authFetch(`/api/skills/${encodeURIComponent(name)}`, {
     method: "DELETE",
   });
   await parseResponse<unknown>(response);
   await skillsMutated();
+}
+
+export async function importSkills(file: File): Promise<SkillImportResult> {
+  const form = new FormData();
+  form.append("file", file);
+  // No Content-Type: the browser sets the multipart boundary.
+  const response = await authFetch("/api/skills/import", {
+    method: "POST",
+    body: form,
+  });
+  const result = await parseResponse<SkillImportResult>(response);
+  await skillsMutated();
+  return result;
+}
+
+export async function exportSkill(name: string): Promise<Blob> {
+  const response = await authFetch(
+    `/api/skills/${encodeURIComponent(name)}/export`,
+  );
+  if (!response.ok) await parseResponse<unknown>(response);
+  return response.blob();
 }
 
 // authFetch has no deadline, so a hung /api/skills must not stall the send.

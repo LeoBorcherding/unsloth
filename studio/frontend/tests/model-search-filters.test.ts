@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
-import ts from "typescript";
+import ts from "@typescript/typescript6";
 import {
   filterModelListing,
   hasModelSearchFilters,
@@ -49,7 +49,7 @@ test("parameter ranges are inclusive and exclude unknown counts only when active
   ]) {
     assert.equal(matchesRange(count, 2e9, 8e9), false);
   }
-  assert.equal(hasModelSearchFilters({ organizationsOnly: false }), false);
+  assert.equal(hasModelSearchFilters({ uploaders: undefined }), false);
   assert.equal(hasModelSearchFilters({ minParams: 0 }), true);
 });
 
@@ -96,7 +96,7 @@ test("combined filters use actual parameters, GGUF context, and organization own
         maxParams: 8e9,
         minContext: 32768,
         maxContext: 131072,
-        organizationsOnly: true,
+        uploaders: ["unsloth", "organization"],
       },
       async (path) => {
         requests.push(path);
@@ -318,6 +318,7 @@ function channelIterator(listings: Record<string, unknown[]>) {
     "makeSortFetch",
     "UNSLOTH_CHANNEL_PREFETCH",
     "UNSLOTH_FILTER_REJECT_LIMIT",
+    "hubListingSort",
     `${
       ts.transpileModule(source.slice(start, end), {
         compilerOptions: { target: ts.ScriptTarget.ES2022 },
@@ -330,6 +331,7 @@ function channelIterator(listings: Record<string, unknown[]>) {
     () => undefined,
     60,
     limit,
+    (sortBy: string) => sortBy,
   );
   return { fn, limit };
 }
@@ -362,4 +364,70 @@ test("rejected Unsloth rows stop delaying other publishers after a bounded scan"
   );
   assert.equal(rows.length, limit + 1);
   assert.deepEqual(rows.at(-1), { name: "Qwen/match" });
+});
+
+test("uploaders split Unsloth, other organizations and personal accounts", async () => {
+  const rows = [
+    { name: "unsloth/a" },
+    { name: "Qwen/b" },
+    { name: "someone/c" },
+  ];
+  const requests: string[] = [];
+  const fetchJson = async (path: string) => {
+    requests.push(path);
+    return path.includes("/organizations/Qwen/") ? {} : null;
+  };
+  const names = async (uploaders: ("unsloth" | "organization" | "personal")[]) =>
+    (await collect(filterModelListing(listing(rows), { uploaders }, fetchJson)))
+      .filter(Boolean)
+      .map((m) => (m as { name: string }).name);
+  assert.deepEqual(await names(["personal"]), ["someone/c"]);
+  assert.deepEqual(await names(["unsloth", "personal"]), ["unsloth/a", "someone/c"]);
+  assert.deepEqual(await names(["organization"]), ["Qwen/b"]);
+  requests.length = 0;
+  // Organizations and personal accounts together need no lookup.
+  assert.deepEqual(await names(["organization", "personal"]), ["Qwen/b", "someone/c"]);
+  assert.deepEqual(await names(["unsloth"]), ["unsloth/a"]);
+  assert.deepEqual(requests, []);
+});
+
+test("ModelScope rows filter by their listed parameters and relayed config", async () => {
+  const rows = [
+    { name: "Qwen/Qwen3-8B", safetensors: { total: 8_190_735_360 } },
+    { name: "unsloth/Qwen3-8B-GGUF", gguf: { total: 8_190_735_360 } },
+    { name: "Qwen/Qwen3-32B", safetensors: { total: 32_762_123_264 } },
+    { name: "someone/no-params" },
+  ];
+  const fetched: string[] = [];
+  const kept = await collect(
+    filterModelListing(
+      listing(rows),
+      { minParams: 4e9, maxParams: 16e9, minContext: 32_768 },
+      async (path) => {
+        fetched.push(path);
+        return { max_position_embeddings: 40_960 };
+      },
+    ),
+  );
+  assert.deepEqual(
+    kept.filter(Boolean).map((row) => (row as { name: string }).name),
+    ["Qwen/Qwen3-8B", "unsloth/Qwen3-8B-GGUF"],
+  );
+  assert.deepEqual(fetched.sort(), [
+    "/Qwen/Qwen3-8B/resolve/main/config.json",
+    "/unsloth/Qwen3-8B-GGUF/resolve/main/config.json",
+  ]);
+});
+
+test("the Hub's size and context limits are offered on ModelScope too", () => {
+  const toolbar = readFileSync(
+    new URL("../src/features/hub/catalog/models-toolbar.tsx", import.meta.url),
+    "utf8",
+  );
+  const page = readFileSync(
+    new URL("../src/features/hub/hub-page.tsx", import.meta.url),
+    "utf8",
+  );
+  assert.match(toolbar, /showModelFilters=\{showCapabilities\}/);
+  assert.doesNotMatch(page, /NO_SEARCH_FILTERS/);
 });

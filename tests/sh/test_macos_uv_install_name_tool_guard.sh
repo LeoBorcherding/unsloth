@@ -1,9 +1,8 @@
 #!/bin/bash
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
-# Regression coverage for uv's unconditional macOS install_name_tool patch. A consumer
-# Mac without CLT must never execute Apple's developer-tool shim, while a selected CLT
-# or full Xcode installation must retain uv's real libpython patch.
+# A Mac without CLT must never execute Apple's install_name_tool shim, while a selected CLT
+# or Xcode must keep uv's real libpython patch.
 set -e
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
@@ -21,7 +20,7 @@ assert_empty() {
 }
 
 _EXTRACTED_HELPERS=$(mktemp)
-for _f in _macos_has_selected_install_name_tool _run_uv_venv; do
+for _f in _macos_has_selected_install_name_tool _run_uv_venv _run_uv_venv_once _uv_python_dir_fallback _uv_python_dir_is_writable _uv_cache_root_is_writable; do
     sed -n "/^$_f()/,/^}/p" "$INSTALL_SH" >> "$_EXTRACTED_HELPERS"
 done
 if ! grep -q '^_macos_has_selected_install_name_tool()' "$_EXTRACTED_HELPERS" \
@@ -55,6 +54,8 @@ TOOL_EOF
 
 cat > "$_BIN/uv" <<'UV_EOF'
 #!/bin/sh
+# The writable-Python-dir fallback asks this after a failure; no answer means no retry.
+[ "$1 $2" = "python dir" ] && exit 0
 printf '%s\n' "$*" >> "$CASE_DIR/uv.log"
 
 printf 'argc=%s\n' "$#" >> "$CASE_DIR/uv-argv.log"
@@ -67,8 +68,6 @@ exit "${FAKE_UV_RC:-0}"
 UV_EOF
 chmod +x "$_BIN/xcode-select" "$_BIN/install_name_tool" "$_BIN/uv"
 
-# Each named layout owns its expected uv status and real-tool count; callers pass only
-# the shell and scenario rather than a positional clump of correlated expectations.
 run_case() {
     _shell="$1"; _layout="$2"
     _uv_rc=0; _expected_rc=0; _expected_tool=0; _developer_override=""; _dev=""
@@ -191,7 +190,7 @@ done
 
 echo "=== call-site and trap cleanup coverage ==="
 _outside=$(awk '
-    /^_run_uv_venv\(\)/ { in_helper=1 }
+    /^_run_uv_venv_once\(\)/ { in_helper=1 }
     in_helper && /^}/ { in_helper=0; next }
     !in_helper && /run_install_cmd .*uv venv/ { print }
 ' "$INSTALL_SH")

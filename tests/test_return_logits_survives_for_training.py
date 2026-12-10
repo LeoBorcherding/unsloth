@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""A user's UNSLOTH_RETURN_LOGITS=1 must survive trainer.train() (#3071): for_training() may only undo
-for_inference()'s forced "1". Methods are lifted out with ``ast`` so this runs without ``import unsloth``.
+"""A user's UNSLOTH_RETURN_LOGITS=1 must survive trainer.train() (#3071): mode switches never write the flag
+beyond defaulting it to "0". Methods are lifted out with ``ast`` so this runs without ``import unsloth``.
 """
 
 from __future__ import annotations
@@ -12,7 +12,6 @@ import functools
 import inspect
 import os
 import sys
-import textwrap
 import types
 from pathlib import Path
 
@@ -20,7 +19,6 @@ import pytest
 
 MODELS = Path(__file__).resolve().parents[1] / "unsloth" / "models"
 FLAG = "UNSLOTH_RETURN_LOGITS"
-MARK = "_UNSLOTH_RETURN_LOGITS_BEFORE_INFERENCE"
 
 
 class _Namespace(dict):
@@ -45,6 +43,41 @@ def _torch_or_stub():
     except ImportError:
         return types.SimpleNamespace(nn = types.SimpleNamespace(Module = type("_NoTorch", (), {})))
     return torch
+
+
+class _RelativeImports(ast.NodeTransformer):
+    """Rewrite `from ..pkg.mod import a` as `a = _relative_import("pkg.mod", "a")`."""
+
+    def visit_ImportFrom(self, node):
+        if not node.level:
+            return node
+        assigns = []
+        for alias in node.names:
+            key = (node.module or "", alias.name)
+            call = ast.Call(
+                func = ast.Name("_relative_import", ast.Load()),
+                args = [ast.Constant(key[0]), ast.Constant(key[1])],
+                keywords = [],
+            )
+            target = ast.Name(alias.asname or alias.name, ast.Store())
+            assigns.append(ast.copy_location(ast.Assign(targets = [target], value = call), node))
+        return assigns
+
+
+def _resolve_relative_imports(module):
+    return ast.fix_missing_locations(_RelativeImports().visit(module))
+
+
+def _relative_importer(table):
+    def resolve(module, name):
+        # Raised only when a fake reaches the import, so guarded branches it never takes need no stub.
+        assert (
+            module,
+            name,
+        ) in table, f"stub the relative import {(module, name)} lifted from unsloth/models"
+        return table[(module, name)]
+
+    return resolve
 
 
 def _fast_base_model():
@@ -74,8 +107,44 @@ def _fast_base_model():
         ):
             node.decorator_list = []
             wanted.insert(0, node)
-    namespace = _Namespace(os = os, inspect = inspect, torch = _torch_or_stub(), functools = functools)
-    module = ast.fix_missing_locations(ast.Module(body = wanted, type_ignores = []))
+    # Follows lifted helpers (_utils.py and vision.py's own, #20739) so guards such as #15137 run, not None.
+    helpers = {n.name: n for n in utils.body if isinstance(n, ast.FunctionDef)}
+    for node in tree.body:
+        if isinstance(node, ast.FunctionDef) and node.name not in ("for_inference", "for_training"):
+            helpers[node.name] = node
+        elif (
+            isinstance(node, ast.Assign)
+            and len(node.targets) == 1
+            and isinstance(node.targets[0], ast.Name)
+        ):
+            helpers[node.targets[0].id] = node
+    # Helpers that import a sibling module (a relative import has no package in this namespace): stubbed with what
+    # they return for these fakes. A model split by hand (apply_pipeline_parallel) keeps no UNSLOTH_PP_SIZE replica.
+    stubbed = {
+        "_pipeline_keeps_replica": lambda model: False,
+        "enable_fp8_lora": lambda model: [],
+        "restore_fp8_lora_for_inference": lambda model: None,
+        # for_training frees kept decode graphs and their cache; none exist for these fakes.
+        "_decode_graphs": types.SimpleNamespace(release_for_training = lambda model: None),
+    }
+    # Lifted relative imports resolve here (#18285); missing ones fail naming what to stub.
+    relative = {("kernels.dequant_cache", "clear_dequant_cache"): lambda: None}
+    lifted = {n.name for n in wanted} | set(stubbed)
+    todo = list(wanted)
+    while todo:
+        for ref in ast.walk(todo.pop()):
+            if isinstance(ref, ast.Name) and ref.id in helpers and ref.id not in lifted:
+                node = helpers[ref.id]
+                if isinstance(node, ast.FunctionDef):
+                    node.decorator_list = []
+                lifted.add(ref.id)
+                wanted.insert(0, node)
+                todo.append(node)
+    namespace = _Namespace(
+        os = os, inspect = inspect, torch = _torch_or_stub(), functools = functools, **stubbed
+    )
+    namespace["_relative_import"] = _relative_importer(relative)
+    module = _resolve_relative_imports(ast.Module(body = wanted, type_ignores = []))
     exec(compile(module, str(MODELS / "vision.py"), "exec"), namespace)
     for name in ("for_inference", "for_training"):
         methods[name] = namespace[name]
@@ -108,42 +177,42 @@ def fbm(monkeypatch):
     monkeypatch.setitem(sys.modules, "unsloth_zoo", zoo)
     monkeypatch.setitem(sys.modules, "unsloth_zoo.training_utils", utils)
     monkeypatch.delenv(FLAG, raising = False)
-    monkeypatch.delenv(MARK, raising = False)
+    monkeypatch.delenv("UNSLOTH_VISION_GRADIENT_CHECKPOINTING", raising = False)
     return _fast_base_model()
 
 
-def test_for_training_keeps_a_user_set_flag(fbm, monkeypatch):
-    monkeypatch.setenv(FLAG, "1")
-    fbm.for_training(_Model())
-    assert os.environ[FLAG] == "1"
+def _cycle(fbm, model):
     # The trainer's own cycle: for_training in __init__, for_inference, for_training in train().
-    model = _Model()
     fbm.for_training(model)
     fbm.for_inference(model)
     fbm.for_training(model)
-    assert os.environ[FLAG] == "1"
-    assert MARK not in os.environ
 
 
-@pytest.mark.parametrize("before", [None, "0"])
-def test_for_training_undoes_the_flag_for_inference_forced(fbm, monkeypatch, before):
-    # Default training must go back to the fused CE path after generation / GRPO rollouts.
-    if before is not None:
-        monkeypatch.setenv(FLAG, before)
+@pytest.mark.parametrize("user_flag", ["0", "1"])
+def test_mode_switches_keep_a_user_set_flag(fbm, monkeypatch, user_flag):
+    monkeypatch.setenv(FLAG, user_flag)
+    model = _Model()
+    _cycle(fbm, model)
+    fbm.for_inference(model)
+    assert os.environ[FLAG] == user_flag
+
+
+def test_flag_set_after_for_inference_is_kept(fbm):
+    # model.generate() / for_inference() first, then the flag, then train(): the residual #3071 path.
     model = _Model()
     fbm.for_inference(model)
+    assert FLAG not in os.environ
+    os.environ[FLAG] = "1"
+    fbm.for_training(model)
     assert os.environ[FLAG] == "1"
-    fbm.for_inference(model)  # repeated calls (every GRPO step) keep the first saved value
-    fbm.for_training(model)
-    assert os.environ[FLAG] == "0"
-    assert MARK not in os.environ
-    fbm.for_training(model)
-    assert os.environ[FLAG] == "0"
 
 
-def test_for_training_still_defaults_an_unset_flag_to_zero(fbm):
-    fbm.for_training(_Model())
-    assert os.environ[FLAG] == "0"
+def test_lifted_for_inference_runs_its_real_helpers(fbm):
+    # The lifted for_inference calls the real _utils.py guards, not a None the namespace made up.
+    model = _Model()
+    model._unsloth_pp = True
+    with pytest.raises(RuntimeError, match = "pipeline parallel"):
+        fbm.for_inference(model)
 
 
 def _fast_llama_for_training():
@@ -158,6 +227,11 @@ def _fast_llama_for_training():
         resolve_training_gradient_checkpointing = lambda model, flag, checkpointing = None: False,
         arm_gradient_checkpointing = lambda model, checkpointing = None: False,
         set_module_gradient_checkpointing = lambda module, flag: None,
+        _tensor_parallel_for_training = lambda model: None,  # tp_replica.py: no tp model here
+        enable_fp8_lora = lambda model: [],
+        _decode_graphs = types.SimpleNamespace(
+            release_for_training = lambda model: None
+        ),  # no graphs held here
     )
     module = ast.fix_missing_locations(ast.Module(body = [fn], type_ignores = []))
     exec(compile(module, str(MODELS / "llama.py"), "exec"), namespace)
@@ -165,69 +239,46 @@ def _fast_llama_for_training():
 
 
 @pytest.mark.parametrize("before", [None, "0", "1"])
-def test_fast_language_model_for_training_undoes_generate(fbm, monkeypatch, before):
-    # FastModel-backed models (Qwen3.5, Gemma 3/4) run FastBaseModel.for_inference() in generate().
+def test_fast_language_model_after_fastmodel_generate(fbm, monkeypatch, before):
+    # FastModel-backed models (Qwen3.5, Gemma 3/4) run FastBaseModel.for_inference() in generate(),
+    # then FastLanguageModel.for_training(): the flag is whatever the user left, "0" when unset.
     if before is not None:
         monkeypatch.setenv(FLAG, before)
     model = _Model()
     fbm.for_inference(model)
-    assert os.environ[FLAG] == "1"
     _fast_llama_for_training()(model)
-    assert os.environ[FLAG] == (before or "0")
-    assert MARK not in os.environ
-
-
-def test_fast_language_model_for_training_leaves_a_user_flag(fbm, monkeypatch):
-    monkeypatch.setenv(FLAG, "1")
-    _fast_llama_for_training()(_Model())
+    assert os.environ.get(FLAG, "0") == (before or "0")
+    os.environ[FLAG] = "1"
+    _fast_llama_for_training()(model)
     assert os.environ[FLAG] == "1"
 
 
-def _trailing_for_inference_block():
+def test_unset_flag_defaults_to_zero_for_training(fbm):
+    # Default training keeps the fused CE path after generation / GRPO rollouts.
+    model = _Model()
+    fbm.for_inference(model)
+    fbm.for_training(model)
+    assert os.environ[FLAG] == "0"
+    fbm.for_inference(model)
+    assert os.environ[FLAG] == "0"
+
+
+def _template():
     tree = ast.parse((MODELS / "rl.py").read_text(encoding = "utf-8"))
-    template = next(
+    return next(
         n.value.value
         for n in tree.body
         if isinstance(n, ast.Assign)
         and any(getattr(t, "id", None) == "RLTrainer_replacement" for t in n.targets)
     )
-    lines = template.splitlines()
-    start = next(i for i, line in enumerate(lines) if 'hasattr(model, "for_inference")' in line)
-    block = [lines[start]]
-    indent = len(lines[start]) - len(lines[start].lstrip())
-    for line in lines[start + 1 :]:
-        if line.strip() and len(line) - len(line.lstrip()) <= indent:
-            break
-        block.append(line)
-    # The template is filled with str.format: a literal brace in the block breaks every trainer.
-    return textwrap.dedent("\n".join(block)).format()
-
-
-def test_trainer_init_leaves_the_flag_for_train(fbm, monkeypatch):
-    model = _Model()
-    model.for_inference = lambda: fbm.for_inference(model)
-    monkeypatch.setenv(FLAG, "0")
-    exec(_trailing_for_inference_block(), {"os": os, "model": model})
-    assert model.training is False
-    assert os.environ[FLAG] == "0"
-    assert MARK not in os.environ
-    os.environ[FLAG] = "1"
-    fbm.for_training(model)
-    assert os.environ[FLAG] == "1"
 
 
 def _prepare_for_training_mode():
-    tree = ast.parse((MODELS / "rl.py").read_text(encoding = "utf-8"))
-    template = next(
-        n.value.value
-        for n in tree.body
-        if isinstance(n, ast.Assign)
-        and any(getattr(t, "id", None) == "RLTrainer_replacement" for t in n.targets)
-    )
-    lines = template.splitlines()
+    lines = _template().splitlines()
     start = lines.index("def prepare_for_training_mode(f):")
     end = lines.index("    return wrapper", start)
-    namespace = _Namespace(os = os, functools = __import__("functools"))
+    namespace = _Namespace(os = os, functools = functools)
+    # The template is filled with str.format: a literal brace in the block breaks every trainer.
     exec("\n".join(lines[start : end + 1]).format(), namespace)
     return namespace["prepare_for_training_mode"]
 
@@ -255,23 +306,34 @@ def test_flag_set_between_two_train_calls_is_kept(fbm):
     assert seen == ["0", "1"]
 
 
-def _logits_check():
+def test_generated_trainer_init_never_writes_the_flag():
+    # Never set the flag in init (it leaks into later trainers); eval forces it per call.
     tree = ast.parse((MODELS / "rl.py").read_text(encoding = "utf-8"))
-    return next(
-        n.value.value
-        for n in ast.walk(tree)
-        if isinstance(n, ast.Assign)
-        and any(getattr(t, "id", None) == "logits_check" for t in n.targets)
+    patcher = next(
+        n
+        for n in tree.body
+        if isinstance(n, ast.FunctionDef) and n.name == "_patch_trl_rl_trainers_impl"
     )
+    assert FLAG not in ast.unparse(patcher)
+    assert FLAG not in _template()
 
 
-@pytest.mark.parametrize("user_flag", [None, "1"])
-def test_compute_metrics_auto_flag_does_not_outlive_the_trainer_init(fbm, monkeypatch, user_flag):
-    # compute_metrics forces "1" while building the trainer; training (and the next trainer's
-    # padding-free gate) must see the user's value, not a leaked "1".
-    if user_flag is not None:
-        monkeypatch.setenv(FLAG, user_flag)
-    exec(_logits_check(), {"os": os, "compute_metrics": object()})
-    assert os.environ[FLAG] == "1"
-    fbm.for_training(_Model())
-    assert os.environ[FLAG] == (user_flag or "0")
+def test_train_restores_eval_without_a_replica_on_a_parallel_trainer():
+    # Parallel trainers must not call for_inference on restore: it is refused for pp x tp.
+    calls = []
+    model = _Model()
+    model.for_inference = lambda: calls.append("for_inference")
+    model.for_training = lambda use_gradient_checkpointing = None: model.train()
+
+    class _Trainer:
+        args = types.SimpleNamespace(gradient_checkpointing = False)
+        _unsloth_tensor_parallel = True
+
+        def train(self):
+            return "trained"
+
+    trainer = _Trainer()
+    trainer.model = model
+    model.eval()
+    assert _prepare_for_training_mode()(_Trainer.train)(trainer) == "trained"
+    assert model.training is False and calls == []
