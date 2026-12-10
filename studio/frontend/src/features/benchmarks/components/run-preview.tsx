@@ -24,7 +24,7 @@ import {
   type ChatFeatures,
   chatFeaturesText,
   modelShort,
-  SESSION_PROMPT_ID,
+  isSessionSet,
   SESSION_THREADS,
   pinnedFields,
   variedFields,
@@ -206,8 +206,13 @@ export function RunPreviewCard({
     hasModel && active.length > 0 && !metadataPending && !metadataError;
   const perRow = config.warmup + config.repetitions;
   const shown = settings.filter((b) => SHOWN_SETTINGS.includes(b.field));
-  const session = (live?.run.config.promptSet ?? config.promptSet) === SESSION_PROMPT_ID;
-  const previewFeatures = useChatSessionFeatures(session && !live);
+  const session = isSessionSet(live?.run.config.promptSet ?? config.promptSet);
+  // Another model's turns take its own capabilities and on-load switches, known once it loads.
+  const otherModel =
+    Boolean(tuneModel) &&
+    (tuneModel !== status?.active_model ||
+      (config.tuneVariant ?? null) !== (status?.gguf_variant ?? null));
+  const previewFeatures = useChatSessionFeatures(session && !live && !otherModel);
   const chatFeatures = live ? (live.run.meta.chat ?? null) : previewFeatures;
 
   return (
@@ -284,6 +289,9 @@ export function RunPreviewCard({
             label="Chat"
             value={<span title={chatFeaturesText(chatFeatures)}>{chatFeaturesText(chatFeatures)}</span>}
           />
+        )}
+        {session && !live && otherModel && (
+          <MetaRow label="Chat" value="Chat's switches for this model, read when it loads" />
         )}
       </section>
 

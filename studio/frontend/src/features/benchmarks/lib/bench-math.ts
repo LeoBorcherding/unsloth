@@ -4,6 +4,8 @@
 // Presets, prompts and the numbers behind the chart. Kept free of React and of `@/`
 // imports so node --test can load it directly.
 
+import { SESSION_IMAGE_THREADS, type SessionTurnSpec } from "./session-images.ts";
+
 /** Load overrides one variant applies on top of the model's current load. */
 export interface VariantLoad {
   speculative_type?: string | null;
@@ -854,6 +856,20 @@ export const SESSION_THREADS: readonly (readonly string[])[] = [
   ],
 ];
 
+export const SESSION_IMAGE_PROMPT_ID = "session-images";
+
+/** A set that sends chat's request turn by turn rather than a bare prompt. */
+export function isSessionSet(setId: string): boolean {
+  return setId === SESSION_PROMPT_ID || setId === SESSION_IMAGE_PROMPT_ID;
+}
+
+/** The conversations a session set replays, or null for a single-prompt set. */
+export function sessionThreadsFor(setId: string): readonly (readonly SessionTurnSpec[])[] | null {
+  if (setId === SESSION_IMAGE_PROMPT_ID) return SESSION_IMAGE_THREADS;
+  if (setId === SESSION_PROMPT_ID) return SESSION_THREADS.map((t) => t.map((text) => ({ text })));
+  return null;
+}
+
 export const PROMPT_SETS: PromptSet[] = [
   {
     id: "chat",
@@ -896,6 +912,12 @@ export const PROMPT_SETS: PromptSet[] = [
     name: "Chat session",
     hint: "What chat sends, with its tools and settings, over a history that grows each turn",
     prompts: SESSION_THREADS.map((thread) => thread[0]),
+  },
+  {
+    id: SESSION_IMAGE_PROMPT_ID,
+    name: "Chat session with images",
+    hint: "The chat session with pictures attached, for vision models: each turn re-sends the images in its history",
+    prompts: SESSION_IMAGE_THREADS.map((thread) => thread[0].text),
   },
 ];
 
@@ -991,6 +1013,8 @@ export interface ChatFeatures {
   permissionMode: string | null;
   /** Chat's fixed seed, which turns llama-server's prompt cache off; null when chat draws one per request. */
   seed?: number | null;
+  /** Pictures attached to the first turn. */
+  images?: number;
 }
 
 export interface BenchConfig {
@@ -1498,6 +1522,7 @@ export function chatFeaturesText(f: ChatFeatures): string {
     f.tools.length ? `tools ${f.tools.join(", ")}` : "tools off",
     ...(f.mcp ? ["MCP on"] : []),
     ...(f.rag ? ["documents on"] : []),
+    ...(f.images ? [`${f.images} image${f.images === 1 ? "" : "s"} attached`] : []),
     ...(f.reasoning ? [`thinking ${f.reasoning}`] : []),
     f.systemPrompt ? "system prompt on" : "no system prompt",
     ...(f.permissionMode ? [`permissions ${f.permissionMode}`] : []),
