@@ -21,6 +21,7 @@ export {
   initializeLocale,
   isLocalePreference,
   setLocale,
+  setSystemLanguages,
   subscribeLocale,
   useLocale,
   useLocaleCatalogFailed,
@@ -40,6 +41,7 @@ export {
 } from "./messages";
 export type { Locale, TranslationKey } from "./messages";
 export { formatRelativeTime } from "./relative-time";
+export { systemLanguage, systemLanguages } from "./system-languages";
 export type {
   DeepPartialMessageTree,
   InterpolationValues,

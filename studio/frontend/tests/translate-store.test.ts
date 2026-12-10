@@ -9,6 +9,7 @@ import * as languages from "../src/features/translate/languages.ts";
 import * as models from "../src/features/translate/models.ts";
 import * as history from "../src/features/translate/translate-history.ts";
 import * as text from "../src/features/translate/translate-text.ts";
+import * as systemLanguagesModule from "../src/i18n/system-languages.ts";
 import * as accountTransition from "../src/lib/account-transition.ts";
 import { installLocalStorageFake } from "./helpers/kit.ts";
 import { loadWithStubs } from "./helpers/module-stubs.ts";
@@ -91,6 +92,7 @@ const loadStore = () => loadWithStubs<{
   translationIsStale: (state: Record<string, any>) => boolean;
 }>(new URL("../src/features/translate/translate-store.ts", import.meta.url), {
   zustand,
+  "@/i18n/system-languages": systemLanguagesModule,
   "@/lib/account-transition": { ...accountTransition, accountTransitionPending: () => accountPending },
   "./languages": languages,
   "./models": models,
@@ -758,4 +760,14 @@ test("a queued model save sends the pick another tab made meanwhile", async () =
   await busy;
   await settle();
   assert.equal((shared.translate as { modelId: string }).modelId, models.DEFAULT_TRANSLATE_MODEL);
+});
+
+test("the default target keeps the system language behind a Windows spell check language", () => {
+  storage.clear();
+  systemLanguagesModule.setSystemLanguages(["de-DE", "en-US"]);
+  try {
+    assert.equal(loadStore().useTranslateStore.getState().prefs.target, "de");
+  } finally {
+    systemLanguagesModule.setSystemLanguages(null);
+  }
 });

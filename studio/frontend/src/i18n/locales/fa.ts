@@ -3167,6 +3167,10 @@ export const fa = {
         noResults: "هیچ زبان منطبقی وجود ندارد",
         spellCheck: "بررسی املا",
         spellCheckDescription: "هنگام تایپ، زیر واژه‌های غلط خط کشیده شود.",
+        spellCheckLanguage: "زبان بررسی املا",
+        spellCheckLanguageDescription: "واژه‌نامه‌ای که برای خط کشیدن زیر واژه‌های غلط به کار می‌رود.",
+        spellCheckLanguageSystem: "زبان سیستم",
+        spellCheckLanguageSaveError: "ذخیرهٔ زبان بررسی املا ممکن نشد.",
       },
       layout: {
         title: "چیدمان",
