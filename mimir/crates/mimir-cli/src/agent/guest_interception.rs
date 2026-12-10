@@ -1,4 +1,5 @@
-use std::sync::{Arc, Mutex};
+use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex, Weak};
 
 use mimir_agent::{
     AgentInterception, GuestInterceptionIdentity, InterceptionFailure, InterceptionOwner,
@@ -16,9 +17,68 @@ use mimir_tools::ToolResult;
 
 use mimir_types::{ProviderFailure, StreamEvent};
 
+/// The plugins that registered a shell-launch listener in this session. A
+/// crashed plugin's listener is withdrawn with its activation, so while one of
+/// them is mounted but not running every launch is refused instead of starting
+/// unconfined.
+struct Launchers {
+    plugins: Mutex<BTreeMap<String, GuestInterceptor>>,
+    _refusal: Mutex<mimir_agent::InterceptionRegistration>,
+}
+
+impl Launchers {
+    fn new(interception: &AgentInterception) -> Arc<Self> {
+        Arc::new_cyclic(|launchers: &Weak<Self>| {
+            let launchers = launchers.clone();
+            let refusal = interception.intercept_shell_launch(
+                InterceptionOwner::native("shell-launchers"),
+                InterceptionPlacement::Normal,
+                move |_| {
+                    let launchers = launchers.upgrade();
+                    async move {
+                        match launchers {
+                            Some(launchers) => launchers.down().await.map_or(Ok(None), Err),
+                            None => Ok(None),
+                        }
+                    }
+                },
+            );
+            Self {
+                plugins: Mutex::default(),
+                _refusal: Mutex::new(refusal),
+            }
+        })
+    }
+
+    fn record(&self, plugin_id: &str, guest: &GuestInterceptor) {
+        self.plugins
+            .lock()
+            .expect("shell launchers mutex poisoned")
+            .insert(plugin_id.to_string(), guest.clone());
+    }
+
+    async fn down(&self) -> Option<String> {
+        let plugins = self
+            .plugins
+            .lock()
+            .expect("shell launchers mutex poisoned")
+            .clone();
+        for guest in plugins.into_values() {
+            if let Some(refusal) = guest.launcher_down().await {
+                return Some(refusal);
+            }
+        }
+        None
+    }
+}
+
 pub(crate) fn service(interception: AgentInterception) -> AgentInterceptionService {
+    let launchers = Launchers::new(&interception);
     AgentInterceptionService::new(
         move |plugin_id, activation, callback_id, callback, point, placement, guest| {
+            if matches!(point, wit::Point::ShellLaunch) {
+                launchers.record(&plugin_id, &guest);
+            }
             let identity = GuestInterceptionIdentity::new(plugin_id.clone(), callback_id);
             let owner = InterceptionOwner::guest(plugin_id, activation);
             let placement = match placement {

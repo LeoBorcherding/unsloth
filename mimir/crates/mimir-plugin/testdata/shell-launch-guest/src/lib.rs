@@ -28,6 +28,11 @@ impl ShellLaunch for Launcher {
         _: &str,
         launch: agent_types::ShellLaunch,
     ) -> Result<Option<agent_types::ShellLauncher>, String> {
+        assert!(
+            !launch.command.contains("crash"),
+            "the fixture crashes on `{}`",
+            launch.command
+        );
         if launch.command.contains("refuse") {
             return Err(format!("the fixture refuses `{}`", launch.command));
         }
