@@ -851,9 +851,10 @@ interface session-control {
         /// once the launch is no longer retained.
         terminal-tail: func(launch-id: string, max-bytes: u32) -> result<option<string>, session-error>;
         /// Stop one running launch of any agent and await its process tree.
-        /// True when this call stopped it, false when it had already ended;
+        /// True when it was still running, false when it had already ended;
         /// not-found when it is not retained. The owning agent's model sees
-        /// the launch as terminated by the user.
+        /// the launch as terminated by the user, unless a stop already under
+        /// way gave another reason.
         stop-terminal: async func(context: borrow<call-context>, launch-id: string) -> result<bool, session-error>;
         /// Release this attachment and await the cleanup it starts. Closing the
         /// last owner stops the session's work and releases its execution

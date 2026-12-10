@@ -690,8 +690,9 @@ impl ToolRuntimeState {
         Ok(Some(text[first..].to_string()))
     }
 
-    /// Stops one running launch, awaits its process tree and records `reason`.
-    /// `Some(false)` when it had already ended; `None` when it is not retained.
+    /// Stops one running launch, awaits its process tree and records the first
+    /// stop's reason. `Some(false)` when it had already ended; `None` when it
+    /// is not retained.
     pub async fn stop_retained_terminal(
         &self,
         launch_id: uuid::Uuid,
@@ -722,8 +723,9 @@ impl ToolRuntimeState {
         Ok(Some(true))
     }
 
-    /// Marks a running launch as stopping for `reason`; false once it ended or
-    /// a stop was already requested.
+    /// Marks a running launch as stopping, keeping the first stop's `reason`;
+    /// false once it ended. Every caller that finds it running awaits its
+    /// termination, so a later stop also waits for, or retries, an earlier one.
     fn request_stop(&self, terminal: &RetainedTerminal, reason: TerminationReason) -> bool {
         let mut registry = self.retained_terminals.registry.lock();
         registry
@@ -731,12 +733,11 @@ impl ToolRuntimeState {
             .iter_mut()
             .find(|entry| entry.terminal.same_launch(terminal))
             .is_some_and(|entry| {
-                let stoppable = entry.terminal.status == RetainedTerminalStatus::Running
-                    && entry.terminal.requested_stop.is_none();
-                if stoppable {
-                    entry.terminal.requested_stop = Some(reason);
+                let running = entry.terminal.status == RetainedTerminalStatus::Running;
+                if running {
+                    entry.terminal.requested_stop.get_or_insert(reason);
                 }
-                stoppable
+                running
             })
     }
 
@@ -827,7 +828,7 @@ mod tests {
             };
             assert!(state.track_retained_terminal(running.clone()));
             assert!(state.request_stop(&running, TerminationReason::StoppedByUser));
-            assert!(!state.request_stop(&running, TerminationReason::StoppedByAgent));
+            assert!(state.request_stop(&running, TerminationReason::StoppedByAgent));
 
             let supervisor = || {
                 state.finish_retained_terminal(

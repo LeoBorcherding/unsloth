@@ -2041,6 +2041,101 @@ mod tests {
         assert!(ctx.tool_runtime.retained_terminals().is_empty());
     }
 
+    /// A background launch that outlives its termination grace, so a stop is
+    /// still in progress for a while after it begins.
+    #[cfg(target_os = "linux")]
+    async fn term_ignoring_launch(name: &str) -> (ToolContext, RetainedTerminal) {
+        let ctx = test_ctx(name);
+        let started = ShellTool
+            .execute(
+                serde_json::json!({
+                    "command": "trap '' TERM; while :; do sleep 0.01; done",
+                    "yield_time_ms": 250
+                }),
+                &ctx,
+            )
+            .await;
+        let session = started.metadata.unwrap()["sessionId"].as_u64().unwrap();
+        let terminal = ctx
+            .tool_runtime
+            .retained_terminal(u32::try_from(session).unwrap())
+            .unwrap();
+        (ctx, terminal)
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn a_stop_during_another_stop_returns_once_the_launch_has_ended() {
+        let (ctx, terminal) = term_ignoring_launch("concurrent-stop").await;
+        let runtime = ctx.tool_runtime.clone();
+        let launch = terminal.launch_id;
+        let first = tokio::spawn(async move {
+            runtime
+                .stop_retained_terminal(launch, TerminationReason::StoppedByUser)
+                .await
+                .unwrap()
+        });
+        terminal.stop.cancelled().await;
+
+        let second = ctx
+            .tool_runtime
+            .stop_retained_terminal(launch, TerminationReason::StoppedByAgent)
+            .await
+            .unwrap();
+        let stopped = ctx
+            .tool_runtime
+            .retained_terminal(terminal.session_id)
+            .unwrap();
+        assert_eq!(second, Some(true));
+        assert_eq!(stopped.status, RetainedTerminalStatus::Terminated);
+        assert_eq!(
+            stopped.termination_reason,
+            Some(TerminationReason::StoppedByUser),
+            "the first stop's reason is kept"
+        );
+        assert_eq!(first.await.unwrap(), Some(true));
+        assert_eq!(
+            ctx.tool_runtime
+                .stop_retained_terminal(launch, TerminationReason::StoppedByAgent)
+                .await
+                .unwrap(),
+            Some(false),
+            "an ended launch reports it had already ended"
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn a_stop_abandoned_before_the_launch_ended_can_be_retried() {
+        let (ctx, terminal) = term_ignoring_launch("abandoned-stop").await;
+        let runtime = ctx.tool_runtime.clone();
+        let launch = terminal.launch_id;
+        let abandoned = tokio::spawn(async move {
+            runtime
+                .stop_retained_terminal(launch, TerminationReason::StoppedByUser)
+                .await
+        });
+        terminal.stop.cancelled().await;
+        abandoned.abort();
+        assert!(abandoned.await.unwrap_err().is_cancelled());
+        let status = |ctx: &ToolContext| {
+            ctx.tool_runtime
+                .retained_terminal(terminal.session_id)
+                .unwrap()
+                .status
+        };
+        assert_eq!(status(&ctx), RetainedTerminalStatus::Running);
+
+        assert_eq!(
+            ctx.tool_runtime
+                .stop_retained_terminal(launch, TerminationReason::StoppedByAgent)
+                .await
+                .unwrap(),
+            Some(true)
+        );
+        assert_eq!(status(&ctx), RetainedTerminalStatus::Terminated);
+    }
+
     #[cfg(unix)]
     #[cfg(unix)]
     #[tokio::test]
