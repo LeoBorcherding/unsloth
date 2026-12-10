@@ -7,12 +7,6 @@ use super::{
 };
 use wasmtime::component::Accessor;
 
-fn launcher_down(plugin_id: &str) -> String {
-    format!(
-        "the plugin `{plugin_id}`, which starts shell commands, stopped working; commands cannot run until it restarts or the user disables it"
-    )
-}
-
 impl GuestInterceptor {
     pub(super) fn endpoint(&self) -> Result<Endpoint, String> {
         self.mount_failure.ensure_healthy()?;
@@ -31,15 +25,16 @@ impl GuestInterceptor {
         self.mount_failure.outage()
     }
 
-    /// Why a shell launch must not start while this launcher's plugin is
-    /// mounted but not running, as after a carrier failure until a restart
-    /// activates it again. `None` while it runs, and once it is disabled,
-    /// uninstalled or replaced.
-    pub async fn launcher_down(&self) -> Option<String> {
-        self.mount_failure
-            .down()
-            .await
-            .map(|plugin_id| launcher_down(&plugin_id))
+    /// Whether this callback's plugin is mounted but not running, as after a
+    /// carrier failure until a restart activates it again. False while it
+    /// runs, and once it is disabled, uninstalled or replaced.
+    pub async fn is_down(&self) -> bool {
+        self.mount_failure.is_down().await
+    }
+
+    #[must_use]
+    pub fn plugin_id(&self) -> String {
+        self.mount_failure.plugin_id()
     }
 
     #[cfg(test)]
@@ -314,13 +309,6 @@ impl GuestInterceptor {
             },
         )
         .await
-        .map_err(|error| {
-            if self.outage().is_some() {
-                launcher_down(&self.mount_failure.plugin_id())
-            } else {
-                error
-            }
-        })
     }
 
     /// # Errors

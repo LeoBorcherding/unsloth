@@ -13,7 +13,10 @@ async fn open_host(agent_dir: &std::path::Path, id: &str) -> (RuntimeHost, Sessi
     (runtime, host)
 }
 
-fn builder(runtime: &RuntimeHost, host: &SessionHost) -> crate::agent::MimirAgentBuilder {
+pub(super) fn builder(
+    runtime: &RuntimeHost,
+    host: &SessionHost,
+) -> crate::agent::MimirAgentBuilder {
     let connection = test_connection();
     let (builder, warning) = crate::agent::MimirAgentBuilder::for_session(
         host.session_config.clone(),
@@ -35,7 +38,10 @@ fn builder(runtime: &RuntimeHost, host: &SessionHost) -> crate::agent::MimirAgen
         )
 }
 
-fn parent(builder: &crate::agent::MimirAgentBuilder, host: &SessionHost) -> mimir_agent::Agent {
+pub(super) fn parent(
+    builder: &crate::agent::MimirAgentBuilder,
+    host: &SessionHost,
+) -> mimir_agent::Agent {
     builder
         .build_parent(ParentAgentBuild {
             connection: &test_connection(),
@@ -151,7 +157,10 @@ async fn an_sdk_plugin_wraps_refuses_or_passes_parent_and_subagent_shell_launche
     assert!(runtime.close_session(&mut host).await.completed());
 }
 
-async fn launcher_mount_until(host: &SessionHost, active: bool) -> Arc<mimir_runtime::MountHandle> {
+pub(super) async fn plugin_mount_until(
+    host: &SessionHost,
+    active: bool,
+) -> Arc<mimir_runtime::MountHandle> {
     let mount = Arc::clone(&host.plugin_mounts()[0].1);
     tokio::time::timeout(std::time::Duration::from_secs(10), async {
         while mount.active_generation().await.is_some() != active {
@@ -159,7 +168,7 @@ async fn launcher_mount_until(host: &SessionHost, active: bool) -> Arc<mimir_run
         }
     })
     .await
-    .expect("the launcher mount should reach the expected state");
+    .expect("the plugin mount should reach the expected state");
     mount
 }
 
@@ -177,7 +186,7 @@ async fn a_crashed_launcher_refuses_launches_until_it_restarts_or_is_disabled() 
 
     let crashed = shell(&parent, "touch crash").await;
     assert_eq!(crashed.result, DOWN);
-    launcher_mount_until(&host, false).await;
+    plugin_mount_until(&host, false).await;
 
     let refused = shell(&parent, "touch while-down").await;
     assert_eq!(refused.result, DOWN);
@@ -192,7 +201,7 @@ async fn a_crashed_launcher_refuses_launches_until_it_restarts_or_is_disabled() 
     );
     assert!(!host.session_config.cwd.join("while-down").exists());
 
-    launcher_mount_until(&host, true).await;
+    plugin_mount_until(&host, true).await;
     let restarted = shell(&parent, "printf restarted").await;
     assert!(
         restarted.result.contains("launched by guest: build"),
@@ -201,7 +210,7 @@ async fn a_crashed_launcher_refuses_launches_until_it_restarts_or_is_disabled() 
     );
 
     shell(&parent, "touch crash").await;
-    launcher_mount_until(&host, false).await;
+    plugin_mount_until(&host, false).await;
     assert_eq!(shell(&parent, "touch still-down").await.result, DOWN);
     std::fs::write(
         tempdir.path().join("settings.json"),

@@ -931,7 +931,10 @@ impl SessionHost {
                         })
                     },
                     observation_service,
-                    crate::agent::guest_interception::service(self.agent_interception.clone()),
+                    crate::agent::guest_interception::service(
+                        self.agent_interception.clone(),
+                        self.interactive,
+                    ),
                 ),
             )),
             Arc::new(ServiceAttachment::new(

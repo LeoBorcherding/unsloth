@@ -137,6 +137,13 @@ impl exports::mimir::agent::tool_pre_execution_handler::Guest for AgentIntercept
         _context: &runtime::CallContext,
         mut input: ai::ToolPreExecution,
     ) -> Result<ai::ToolPreExecutionOutcome, String> {
+        assert!(
+            !input.input.nodes.iter().any(|node| matches!(
+                node,
+                mimir::json::types::JsonNode::StringValue(value) if value.contains("crash")
+            )),
+            "the fixture crashes on input naming `crash`"
+        );
         match input.tool_name.as_str() {
             "ask" | "write_file" => {
                 input.context.push("guest-ask-context".into());
