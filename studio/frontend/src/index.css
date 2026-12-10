@@ -7245,9 +7245,12 @@ html:not([data-chat-welcome]) :is([data-wallpaper-workspace], [data-chat-content
 html:not([data-chat-welcome]) :is([data-wallpaper-workspace], [data-chat-content-root])[data-wallpaper-ready][data-wallpaper-ready] .aui-thread-root:not(.chat-full-view-dock *) > .aui-thread-viewport {
   background: transparent;
 }
-/* A shadow on the glyphs, not a halo behind the row: a halo reads as a dark oval over a photo. */
+/* Shadows that follow the glyphs and artwork, not a halo behind the row: a halo reads as a dark oval over a photo. */
 :is([data-wallpaper-workspace], [data-chat-content-root])[data-wallpaper-ready][data-wallpaper-image] .unsloth-welcome-greeting {
   text-shadow: 0 1px 8px var(--background);
+}
+:is([data-wallpaper-workspace], [data-chat-content-root])[data-wallpaper-ready][data-wallpaper-image] .unsloth-welcome-greeting img {
+  filter: drop-shadow(0 1px 8px var(--background));
 }
 :is([data-wallpaper-workspace], [data-chat-content-root])[data-wallpaper-ready][data-wallpaper-ready] .unsloth-composer-surface,
 .wallpaper-preview-composer {
