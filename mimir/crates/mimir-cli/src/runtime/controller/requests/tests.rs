@@ -745,7 +745,8 @@ async fn existing_view_refreshes_goal_controls_after_edit_guidance_consumption()
     controller
         .execute_goal(
             crate::commands::GoalCommand::Edit {
-                objective: "edited objective".into(),
+                objective: Some("edited objective".into()),
+                max_rounds: None,
             },
             None,
             Some(&before.goal_controls.revision),

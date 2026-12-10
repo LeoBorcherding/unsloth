@@ -804,11 +804,13 @@ async fn goal_controls_leave_an_unrelated_root_running() {
     }
     for command in [
         crate::commands::GoalCommand::Edit {
-            objective: "separate edited goal".into(),
+            objective: Some("separate edited goal".into()),
+            max_rounds: None,
         },
         crate::commands::GoalCommand::Pause,
         crate::commands::GoalCommand::Edit {
-            objective: "separate paused goal".into(),
+            objective: Some("separate paused goal".into()),
+            max_rounds: None,
         },
         crate::commands::GoalCommand::Clear,
     ] {
@@ -848,7 +850,8 @@ async fn goal_edit_steers_and_pause_cancels_the_matching_root() {
     controller
         .execute_goal(
             crate::commands::GoalCommand::Edit {
-                objective: "new objective".into(),
+                objective: Some("new objective".into()),
+                max_rounds: None,
             },
             None,
             None,

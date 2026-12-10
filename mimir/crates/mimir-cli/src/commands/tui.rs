@@ -88,7 +88,9 @@ fn session_commands() -> Vec<NativeCommand> {
         native_command(
             "goal",
             "Run an autonomous objective",
-            CommandArgument::prompt("[turns]t objective|resume|edit objective|pause|clear"),
+            CommandArgument::prompt(
+                "[turns]t objective|resume|edit [turns]t objective|pause|clear",
+            ),
             8,
             [],
             |tail| {
