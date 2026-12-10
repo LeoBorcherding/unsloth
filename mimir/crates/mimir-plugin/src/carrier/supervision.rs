@@ -340,13 +340,23 @@ impl MountFailure {
         }
     }
 
-    /// Whether the plugin is still mounted but not running: failed, or not
-    /// yet active again after a restart. A retired mount is not down.
+    /// Whether the plugin is still mounted but not running: this activation
+    /// failed, or none is active while a restart is pending. A retired mount is
+    /// not down.
     pub(super) async fn is_down(&self) -> bool {
-        let Some(mount) = self.supervisor().mount.upgrade() else {
+        let (failed, mount) = {
+            let supervisor = self.supervisor();
+            let failed = supervisor.generation == self.generation
+                && supervisor
+                    .failure
+                    .as_ref()
+                    .is_some_and(|(failed, _)| *failed == self.generation);
+            (failed, supervisor.mount.upgrade())
+        };
+        let Some(mount) = mount else {
             return false;
         };
-        mount.retirement().await.is_none() && mount.active_generation().await.is_none()
+        mount.retirement().await.is_none() && (failed || mount.active_generation().await.is_none())
     }
 
     pub(super) fn plugin_id(&self) -> String {

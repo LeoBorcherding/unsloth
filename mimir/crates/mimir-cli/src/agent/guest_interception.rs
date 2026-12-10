@@ -79,9 +79,7 @@ impl Standins {
                                 return Ok(ToolPreExecutionOutcome::Continue(input));
                             };
                             Ok(match Self::down(&standins.approvers).await {
-                                Some(plugin_id) => {
-                                    approver_down(&plugin_id, input, standins.can_ask)
-                                }
+                                Some(plugin_id) => standins.approver_down(&plugin_id, input).await,
                                 None => ToolPreExecutionOutcome::Continue(input),
                             })
                         }
@@ -108,22 +106,31 @@ impl Standins {
         }
         None
     }
-}
 
-/// The decision a call gets while the plugin that decides its approval is not
-/// running.
-fn approver_down(
-    plugin_id: &str,
-    input: ToolPreExecution,
-    can_ask: bool,
-) -> ToolPreExecutionOutcome {
-    let reason = format!(
-        "The plugin `{plugin_id}`, which decides approvals, stopped working, so this call needs your approval"
-    );
-    if can_ask {
-        ToolPreExecutionOutcome::Ask(input, reason)
-    } else {
-        ToolPreExecutionOutcome::Deny(input, reason)
+    /// The decision a call gets while the plugin that decides its approval is
+    /// not running. A shell run whose launch will be refused is not asked
+    /// about: the refusal is its one answer.
+    async fn approver_down(
+        &self,
+        plugin_id: &str,
+        input: ToolPreExecution,
+    ) -> ToolPreExecutionOutcome {
+        let starts_shell = input.tool_name() == mimir_tools::tool_names::SHELL
+            && input
+                .input
+                .get("action")
+                .is_none_or(|action| action == "run");
+        if starts_shell && Self::down(&self.launchers).await.is_some() {
+            return ToolPreExecutionOutcome::Continue(input);
+        }
+        let reason = format!(
+            "The plugin `{plugin_id}`, which decides approvals, stopped working, so this call needs your approval"
+        );
+        if self.can_ask {
+            ToolPreExecutionOutcome::Ask(input, reason)
+        } else {
+            ToolPreExecutionOutcome::Deny(input, reason)
+        }
     }
 }
 
@@ -166,7 +173,7 @@ pub(crate) fn service(interception: AgentInterception, can_ask: bool) -> AgentIn
     reason = "each interception point has a distinct typed adapter in this exhaustive dispatch"
 )]
 fn register(
-    standins: &Standins,
+    standins: &Arc<Standins>,
     identity: GuestInterceptionIdentity,
     owner: InterceptionOwner,
     placement: InterceptionPlacement,
@@ -175,7 +182,7 @@ fn register(
     guest: GuestInterceptor,
 ) -> Result<mimir_agent::InterceptionRegistration, String> {
     let interception = &standins.interception;
-    let can_ask = standins.can_ask;
+    let standins = Arc::downgrade(standins);
     match point {
         wit::Point::TurnInput => {
             interception
@@ -288,6 +295,7 @@ fn register(
             placement,
             move |input| {
                 let guest = guest.clone();
+                let standins = standins.clone();
                 let callback = callback;
                 async move {
                     let decided = match guest
@@ -299,7 +307,10 @@ fn register(
                         .await
                     {
                         Err(_) if guest.outage().is_some() => {
-                            return Ok(approver_down(&guest.plugin_id(), input, can_ask));
+                            let Some(standins) = standins.upgrade() else {
+                                return Err("the session is closing".to_string());
+                            };
+                            return Ok(standins.approver_down(&guest.plugin_id(), input).await);
                         }
                         decided => decided?,
                     };

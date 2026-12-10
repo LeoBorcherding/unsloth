@@ -196,3 +196,41 @@ async fn running_approval_plugins_decide_before_a_crashed_one_is_stood_in_for() 
     drop(parent);
     assert!(runtime.close_session(&mut host).await.completed());
 }
+
+#[tokio::test]
+async fn a_crashed_launcher_that_decides_approvals_refuses_shell_runs_without_asking() {
+    const LAUNCHER: &str = "com.example.shell-launch";
+    const REFUSED: &str = "Shell launch refused: the plugin `com.example.shell-launch`, which starts shell commands, stopped working; commands cannot run until it restarts or the user disables it";
+    const ASKED: &str = "The plugin `com.example.shell-launch`, which decides approvals, stopped working, so this call needs your approval";
+    let tempdir = tempfile::tempdir().unwrap();
+    install_guest(
+        tempdir.path(),
+        LAUNCHER,
+        &mimir_test_support::guest("shell_launch"),
+    );
+    let (runtime, mut host) = open_host(tempdir.path(), "crashed-launcher", true, &[]).await;
+    let parent = parent(&builder(&runtime, &host), &host);
+    let cwd = host.session_config.cwd.clone();
+
+    let (crashed, asked) = call(&parent, SHELL, shell("touch pre-crash"), "Approve").await;
+    assert_eq!(asked, None);
+    assert_eq!(crashed.result, REFUSED);
+    assert!(!cwd.join("pre-crash").exists());
+    plugin_mount_until(&host, false).await;
+
+    let (refused, asked) = call(&parent, SHELL, shell("touch down"), "Approve").await;
+    assert_eq!(asked, None);
+    assert_eq!(refused.result, REFUSED);
+    assert!(!cwd.join("down").exists());
+
+    let inspect = serde_json::json!({ "action": "inspect", "session_id": 1 });
+    let (_, asked) = call(&parent, SHELL, inspect, "Deny").await;
+    assert_eq!(asked.as_deref(), Some(ASKED));
+    let edit = serde_json::json!({ "path": "edit.txt", "content": "edit" });
+    let (edited, asked) = call(&parent, WRITE_FILE, edit, "Approve").await;
+    assert_eq!(asked.as_deref(), Some(ASKED));
+    assert!(!edited.is_error, "{}", edited.result);
+
+    drop(parent);
+    assert!(runtime.close_session(&mut host).await.completed());
+}
