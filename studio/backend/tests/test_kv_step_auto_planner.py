@@ -588,6 +588,7 @@ def _qwen4_plan(
     caps = None,
     qwen4 = True,
     cuda_step = False,
+    weights_gib = 8,
     **load_kwargs,
 ):
     _gate(monkeypatch, marker, caps)
@@ -596,7 +597,9 @@ def _qwen4_plan(
     if qwen4:
         monkeypatch.setattr(LlamaCppBackend, "_moe_cache_on_any_spill", lambda self, _path: True)
     # f16 plans ~150K on this card, q8_0 the whole 262K.
-    return _plan(tmp_path, 8, backend_kwargs = dict(native_ctx = QWEN4_TARGET), **load_kwargs)[1]
+    return _plan(
+        tmp_path, weights_gib, backend_kwargs = dict(native_ctx = QWEN4_TARGET), **load_kwargs
+    )[1]
 
 
 def test_qwen4_on_a_cuda_501_build_keeps_the_f16_floor_by_default(tmp_path, monkeypatch):
@@ -634,6 +637,37 @@ def test_qwen4_keeps_the_f16_floor_off_a_fast_cuda_build(tmp_path, monkeypatch, 
     cmd = _qwen4_plan(tmp_path, monkeypatch, marker, caps = caps)
 
     assert _kv(cmd) == (None, None) and 140_000 < _ctx(cmd) < QWEN4_TARGET, cmd
+
+
+# 20 GiB of weights: f16 plans ~103K, short of 131K but past 64K.
+@pytest.mark.parametrize(
+    "marker, caps",
+    [
+        ({**_NEW_CUDA, "backend": "rocm"}, None),
+        ({**_NEW_CUDA, "backend": "vulkan"}, None),
+        ({**_NEW_CUDA, "backend": "metal"}, None),
+        (_OLD_CUDA, None),
+        (_NEW_CUDA, {0: 61}),
+    ],
+    ids = ["rocm", "vulkan", "metal", "old_build", "sm_61"],
+)
+def test_qwen4_keeps_f16_from_64k_off_a_fast_cuda_build(tmp_path, monkeypatch, marker, caps):
+    cmd = _qwen4_plan(tmp_path, monkeypatch, marker, caps = caps, weights_gib = 20)
+
+    assert _kv(cmd) == (None, None), cmd
+    assert lc._QWEN4_KV_F16_ENOUGH_SLOW_QUANT_CTX <= _ctx(cmd) < lc._QWEN4_KV_F16_ENOUGH_CTX, cmd
+
+
+def test_qwen4_on_a_cuda_501_build_still_steps_below_131k(tmp_path, monkeypatch):
+    cmd = _qwen4_plan(tmp_path, monkeypatch, _NEW_CUDA, weights_gib = 20)
+
+    assert _kv(cmd) == ("q8_0", "q8_0") and _ctx(cmd) > lc._QWEN4_KV_F16_ENOUGH_CTX, cmd
+
+
+def test_qwen4_off_a_fast_cuda_build_still_steps_below_64k(tmp_path, monkeypatch):
+    cmd = _qwen4_plan(tmp_path, monkeypatch, {**_NEW_CUDA, "backend": "rocm"}, weights_gib = 30)
+
+    assert _kv(cmd) == ("q8_0", "q8_0") and _ctx(cmd) > lc._QWEN4_KV_F16_ENOUGH_SLOW_QUANT_CTX, cmd
 
 
 @pytest.mark.parametrize(

@@ -5263,6 +5263,8 @@ _QWEN4_CACHED_SPILL_MTP_MIN_RESIDENT_SHARE = 0.3
 _FLASHNEXT_SPILL_MTP_MIN_RESIDENT_SHARE = 0.5
 # f16 KV is kept once it reaches this: a quantized KV cache decodes slower at depth.
 _QWEN4_KV_F16_ENOUGH_CTX = 131072
+# Off a #501 CUDA build q8_0 cost 15-25% decode against f16 (R9700, ROCm, b13121), so f16 is kept from 64K.
+_QWEN4_KV_F16_ENOUGH_SLOW_QUANT_CTX = _QWEN4_RESIDENT_MIN_CTX
 # Qwen3.8-Flash-Next (qwen4exp, not Qwen4): q8_0 KV decodes 18% faster than f16 at depth 0 and no slower at 16K/64K (RTX 4090, UD-Q2_K_XL).
 _FLASHNEXT_CACHE_KV_ENV = "UNSLOTH_FLASHNEXT_CACHE_KV"
 _FLASHNEXT_CACHE_KV_TYPE = "q8_0"
@@ -34197,7 +34199,13 @@ class LlamaCppBackend:
                                     else 0
                                 ),
                                 f16_enough = (
-                                    _QWEN4_KV_F16_ENOUGH_CTX
+                                    (
+                                        _QWEN4_KV_F16_ENOUGH_CTX
+                                        if self._cuda_quant_kv_decodes_near_f16(
+                                            binary, gpu_ids = [g[0] for g in gpus]
+                                        )
+                                        else _QWEN4_KV_F16_ENOUGH_SLOW_QUANT_CTX
+                                    )
                                     if _qwen4_ctx_policy
                                     and not explicit_ctx
                                     and not _kv_step_cuda_q8
