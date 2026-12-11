@@ -19,7 +19,7 @@ import {
 import { statusCapabilities } from "@/features/chat/lib/status-capabilities";
 import { getImageInputUnavailableReason } from "@/features/chat/utils/image-input-support";
 import { modelReadsSamplingSeed } from "@/features/chat/types/runtime";
-import type { ChatFeatures } from "../lib/bench-math";
+import { type ChatFeatures, chatFeatures } from "../lib/bench-math";
 import { targetChatState } from "../lib/session-target";
 
 type ChatState = ReturnType<typeof useChatRuntimeStore.getState>;
@@ -163,36 +163,4 @@ export async function chatSessionFields(
   };
   const system = replay.messages[0]?.role === "system";
   return { fields, features: chatFeatures(fields, system) };
-}
-
-export function chatFeatures(fields: Record<string, unknown>, systemPrompt: boolean): ChatFeatures {
-  const enabled = fields.enable_tools === true && Array.isArray(fields.enabled_tools)
-    ? (fields.enabled_tools as unknown[]).filter((x): x is string => typeof x === "string")
-    : [];
-  const effort = typeof fields.reasoning_effort === "string" ? fields.reasoning_effort : null;
-  const thinking =
-    fields.enable_thinking === false
-      ? "off"
-      : fields.enable_thinking === true || effort
-        ? effort ?? "on"
-        : null;
-  return {
-    tools: enabled,
-    mcp: fields.mcp_enabled === true,
-    rag: fields.rag_scope !== undefined,
-    reasoning: thinking,
-    systemPrompt,
-    permissionMode: typeof fields.permission_mode === "string" ? fields.permission_mode : null,
-    seed: typeof fields.seed === "number" ? fields.seed : null,
-    images: imageParts(fields.messages),
-  };
-}
-
-function imageParts(messages: unknown): number {
-  if (!Array.isArray(messages)) return 0;
-  let n = 0;
-  for (const m of messages as { content?: unknown }[])
-    if (Array.isArray(m.content))
-      n += (m.content as { type?: string }[]).filter((p) => p.type === "image_url").length;
-  return n;
 }

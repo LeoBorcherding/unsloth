@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
+  chatFeatures,
   chatFeaturesText,
   isSessionSet,
   PROMPT_SETS,
@@ -252,4 +253,19 @@ test("the run's chat line says how many pictures went out", () => {
   assert.match(chatFeaturesText({ ...base, images: 1 }), /1 image attached/);
   assert.match(chatFeaturesText({ ...base, images: 2 }), /2 images attached/);
   assert.doesNotMatch(chatFeaturesText(base), /image/);
+});
+
+test("the chat line counts the pictures a request carries, as chat's replay sends them", () => {
+  const png = { type: "image_url", image_url: { url: "data:image/png;base64,AAAA" } };
+  const fields = {
+    messages: [
+      { role: "system", content: "Be brief." },
+      { role: "user", content: [{ type: "text", text: "What does this show?" }, png] },
+      { role: "assistant", content: "A chart." },
+      { role: "user", content: [{ type: "text", text: "And this one?" }, png] },
+    ],
+  };
+  assert.equal(chatFeatures(fields, true).images, 2);
+  assert.equal(chatFeatures({ messages: [{ role: "user", content: "hi" }] }, false).images, 0);
+  assert.equal(chatFeatures({}, false).images, 0);
 });

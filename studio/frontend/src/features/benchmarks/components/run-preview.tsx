@@ -19,6 +19,7 @@ import { HugeiconsIcon } from "@hugeicons/react";
 import { type ReactElement, type ReactNode, useEffect, useState } from "react";
 import { useChatSettings } from "../api/chat-base";
 import { chatSessionFields, userMessage } from "../api/chat-session";
+import { sceneDataUrl } from "../api/session-images";
 import {
   type BaseSetting,
   type ChatFeatures,
@@ -26,6 +27,7 @@ import {
   modelShort,
   isSessionSet,
   SESSION_THREADS,
+  sessionThreadsFor,
   pinnedFields,
   variedFields,
 } from "../lib/bench-math";
@@ -58,7 +60,7 @@ function MetaRow({
 }
 
 /** What a chat-session turn would send with chat's settings right now, rebuilt as they change. */
-function useChatSessionFeatures(on: boolean): ChatFeatures | null {
+function useChatSessionFeatures(on: boolean, setId: string): ChatFeatures | null {
   const [features, setFeatures] = useState<ChatFeatures | null>(null);
   useEffect(() => {
     if (!on) {
@@ -70,7 +72,10 @@ function useChatSessionFeatures(on: boolean): ChatFeatures | null {
     const read = () => {
       window.clearTimeout(timer);
       timer = window.setTimeout(() => {
-        chatSessionFields([userMessage("preview", SESSION_THREADS[0][0])])
+        // The selected set's own first turn, picture included, so the line describes what runs.
+        const first = sessionThreadsFor(setId)?.[0]?.[0] ?? { text: SESSION_THREADS[0][0] };
+        (first.image ? sceneDataUrl(first.image) : Promise.resolve(undefined))
+          .then((image) => chatSessionFields([userMessage("preview", first.text, image)]))
           .then((r) => alive && setFeatures(r.features))
           .catch(() => alive && setFeatures(null));
       }, 250);
@@ -106,7 +111,7 @@ function useChatSessionFeatures(on: boolean): ChatFeatures | null {
       window.clearTimeout(timer);
       unsubscribe();
     };
-  }, [on]);
+  }, [on, setId]);
   return features;
 }
 
@@ -212,7 +217,7 @@ export function RunPreviewCard({
     Boolean(tuneModel) &&
     (tuneModel !== status?.active_model ||
       (config.tuneVariant ?? null) !== (status?.gguf_variant ?? null));
-  const previewFeatures = useChatSessionFeatures(session && !live && !otherModel);
+  const previewFeatures = useChatSessionFeatures(session && !live && !otherModel, config.promptSet);
   const chatFeatures = live ? (live.run.meta.chat ?? null) : previewFeatures;
 
   return (
