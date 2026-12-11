@@ -11,6 +11,7 @@ export interface StatusCapabilityFields {
   reasoning_always_on?: boolean;
   reasoning_style?: ReasoningStyle;
   reasoning_effort_levels?: string[];
+  reasoning_effort_default?: string | null;
   supports_preserve_thinking?: boolean;
   supports_tools?: boolean;
 }
@@ -21,6 +22,7 @@ export interface StatusCapabilities {
   reasoningStyle: ReasoningStyle;
   supportsReasoningOff: boolean;
   reasoningEffortLevels: readonly ReasoningEffort[];
+  reasoningEffortDefault: ReasoningEffort | null;
   supportsPreserveThinking: boolean;
   supportsTools: boolean;
 }
@@ -36,6 +38,7 @@ export function statusCapabilities(status: StatusCapabilityFields): StatusCapabi
       status.reasoning_effort_levels && status.reasoning_effort_levels.length > 0
         ? (status.reasoning_effort_levels as ReasoningEffort[])
         : (["low", "medium", "high"] as const),
+    reasoningEffortDefault: (status.reasoning_effort_default ?? null) as ReasoningEffort | null,
     supportsPreserveThinking: status.supports_preserve_thinking ?? false,
     supportsTools: status.supports_tools ?? false,
   };

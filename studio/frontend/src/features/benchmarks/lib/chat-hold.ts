@@ -27,6 +27,7 @@ export const HELD_CHAT_KEYS = [
   "reasoningStyle",
   "reasoningAlwaysOn",
   "reasoningEffortLevels",
+  "reasoningEffortDefault",
   "supportsReasoningOff",
   "supportsPreserveThinking",
 ] as const;

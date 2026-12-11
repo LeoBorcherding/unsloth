@@ -113,6 +113,7 @@ test("a status maps to chat's capabilities the way chat adopts it", () => {
     reasoningStyle: "enable_thinking",
     supportsReasoningOff: true,
     reasoningEffortLevels: ["low", "medium", "high"],
+    reasoningEffortDefault: null,
     supportsPreserveThinking: false,
     supportsTools: false,
   });

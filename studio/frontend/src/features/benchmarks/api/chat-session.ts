@@ -130,14 +130,13 @@ export async function chatSessionFields(
     const content = (m.content as readonly { type: string; text?: string }[]) ?? [];
     return { role: m.role, content: content.map((p) => p.text ?? "").join("\n") };
   });
-  const [replay, extras] = await Promise.all([
-    chat.buildLocalTokenCountHistory(
-      history as unknown as Parameters<typeof chat.buildLocalTokenCountHistory>[0],
-      undefined,
-      state,
-    ),
-    chat.buildLocalTokenCountExtras(undefined, plain, state),
-  ]);
+  // A character chat's history asks its extras for rolling compaction; the flag is not a request field.
+  const { rolling, ...replay } = await chat.buildLocalTokenCountHistory(
+    history as unknown as Parameters<typeof chat.buildLocalTokenCountHistory>[0],
+    undefined,
+    state,
+  );
+  const extras = await chat.buildLocalTokenCountExtras(undefined, plain, rolling, state);
   // Chat sends the newest turn's picture on its own too; local backends read it from there.
   const latest = history.at(-1);
   const image =
