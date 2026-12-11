@@ -667,6 +667,7 @@ class UnslothTrainer:
         self.training_thread = None
         self.training_progress = TrainingProgress()
         self.progress_callbacks = []
+        self.extra_hf_callbacks: list = []
         self.is_training = False
         self.should_stop = False
         self.save_on_stop = True
@@ -4903,6 +4904,8 @@ class UnslothTrainer:
                 self.trainer = HFTrainer(**trainer_kwargs)
                 self.trainer.add_callback(self._create_progress_callback())
                 self._attach_early_stopping(training_args)
+                for _cb in self.extra_hf_callbacks:
+                    self.trainer.add_callback(_cb)
                 # Unsloth publishes progress itself, so HF's stdout callbacks are pure duplication in a log that has
                 # no terminal; --verbose keeps them.
                 _drop_hf_stdout_callbacks(self.trainer)
@@ -4953,6 +4956,8 @@ class UnslothTrainer:
                 self.trainer = HFTrainer(**trainer_kwargs)
                 self.trainer.add_callback(self._create_progress_callback())
                 self._attach_early_stopping(training_args)
+                for _cb in self.extra_hf_callbacks:
+                    self.trainer.add_callback(_cb)
                 _drop_hf_stdout_callbacks(self.trainer)
 
                 batch_size = training_args.get("batch_size", 2)
@@ -5014,6 +5019,8 @@ class UnslothTrainer:
                 self.trainer = Seq2SeqTrainer(**trainer_kwargs)
                 self.trainer.add_callback(self._create_progress_callback())
                 self._attach_early_stopping(training_args)
+                for _cb in self.extra_hf_callbacks:
+                    self.trainer.add_callback(_cb)
                 _drop_hf_stdout_callbacks(self.trainer)
 
                 batch_size = training_args.get("batch_size", 2)
@@ -5770,6 +5777,8 @@ class UnslothTrainer:
 
             self.trainer.add_callback(self._create_progress_callback())
             self._attach_early_stopping(training_args)
+            for _cb in self.extra_hf_callbacks:
+                self.trainer.add_callback(_cb)
             # Unsloth publishes progress itself, so HF's stdout callbacks are pure duplication in a log that has no
             # terminal; --verbose keeps them.
             _drop_hf_stdout_callbacks(self.trainer)
