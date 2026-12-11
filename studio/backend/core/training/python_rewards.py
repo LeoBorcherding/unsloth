@@ -397,6 +397,8 @@ def _unlinked_open_bytes(pid: int, extra = ()) -> int:
             [lsof, "-nP", "+L1", "-a", "-p", ",".join(map(str, _worker_pids(pid, extra))), "-Fs"],
             capture_output = True,
             text = True,
+            encoding = "utf-8",
+            errors = "replace",
             timeout = 10,
             check = False,
         ).stdout
