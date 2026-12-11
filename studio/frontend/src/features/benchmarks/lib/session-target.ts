@@ -6,10 +6,11 @@
 // loaded it, so a reasoning or tool model isn't benchmarked with a text-only chat model's switches off.
 
 import {
-  reasoningEnabledOnLoad,
+  reasoningDefaultOnLoad,
   type StatusCapabilityFields,
   statusCapabilities,
 } from "../../chat/lib/status-capabilities.ts";
+import { resolveReasoningEnabledOnLoad } from "../../model-picker/components/model-selector/reasoning-enabled-pin.ts";
 
 export interface TargetStatus extends StatusCapabilityFields {
   active_model?: string | null;
@@ -70,7 +71,16 @@ export function targetChatState<S extends TargetChatBase>(
     ...chat,
     ...caps,
     ...onLoad.tools,
-    reasoningEnabled: reasoningEnabledOnLoad(caps, onLoad.pinnedThinking, chat.reasoningEnabled),
+    // Chat's fresh-load rule: always-on thinks, then the model's pin, then its own default.
+    reasoningEnabled: resolveReasoningEnabledOnLoad({
+      reasoningAlwaysOn: caps.reasoningAlwaysOn,
+      supportsReasoning: caps.supportsReasoning,
+      supportsReasoningOff: caps.supportsReasoningOff,
+      pinned: onLoad.pinnedThinking,
+      reloadingSameModel: false,
+      previousEnabled: chat.reasoningEnabled,
+      reasoningDefault: reasoningDefaultOnLoad(id, caps.supportsReasoning),
+    }),
     reasoningEffort: onLoad.reasoningEffort,
     preserveThinking: onLoad.preserveThinking,
     params: { ...chat.params, checkpoint: id },

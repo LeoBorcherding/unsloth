@@ -52,3 +52,19 @@ export function reasoningEnabledOnLoad(
   if (caps.reasoningStyle === "reasoning_effort") return true;
   return pinned ?? current;
 }
+
+/** A fresh load's thinking default: on, except Qwen3.5/3.6 models of 9B or under. Mirrors llama_cpp.py. */
+export function reasoningDefaultOnLoad(modelId: string, supportsReasoning: boolean): boolean {
+  if (!supportsReasoning) return false;
+  const mid = modelId.toLowerCase();
+  if (!mid.includes("qwen3.5") && !mid.includes("qwen3.6")) return true;
+  // Anchored so "qwen3.5" itself does not match; scanned right to left, the trailing boundary stops "8bit".
+  const sizeRe = /(?:^|[-_.])(\d+\.?\d*)\s*([bm])(?:$|[-_.])/;
+  const sizeMatch = mid
+    .replace(/\\/g, "/")
+    .split("/")
+    .reduceRight<RegExpMatchArray | null>((found, seg) => found ?? seg.match(sizeRe), null);
+  if (!sizeMatch) return true;
+  const size = Number.parseFloat(sizeMatch[1]);
+  return (sizeMatch[2] === "m" ? size / 1000 : size) > 9;
+}

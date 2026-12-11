@@ -219,6 +219,21 @@ test("a remembered thinking switch for the target wins, as on a chat load", () =
   assert.equal(s.reasoningEnabled, false);
 });
 
+test("with no pin the target thinks by its own default, not chat's switch", () => {
+  const thinkingOff = { ...textOnlyChat, reasoningEnabled: false };
+  // A model that thinks by default thinks, even with chat's switch off.
+  assert.equal(targetChatState(thinkingOff, visionToolStatus, onLoad).reasoningEnabled, true);
+  // A small Qwen3.5 starts with thinking off, even with chat's switch on.
+  const small = { ...visionToolStatus, active_model: "unsloth/Qwen3.5-4B-GGUF" };
+  assert.equal(targetChatState(textOnlyChat, small, onLoad).reasoningEnabled, false);
+  // An always-on model thinks whatever its pin says.
+  const alwaysOn = { ...small, reasoning_always_on: true };
+  assert.equal(
+    targetChatState(textOnlyChat, alwaysOn, { ...onLoad, pinnedThinking: false }).reasoningEnabled,
+    true,
+  );
+});
+
 test("a target without tools turns chat's tool pills off for its turns", () => {
   const toolChat = { ...textOnlyChat, supportsTools: true, toolsEnabled: true };
   const s = targetChatState(
