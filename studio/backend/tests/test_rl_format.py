@@ -279,6 +279,7 @@ def test_the_reasoning_format_refuses_turns_its_template_drops():
 
 def test_the_reasoning_format_refuses_eval_rows_it_would_drop_turns_from(monkeypatch):
     # Tool-free training rows don't vouch for a separate eval set.
+    pytest.importorskip("trl")
     from datasets import Dataset
 
     from core.training import rl
