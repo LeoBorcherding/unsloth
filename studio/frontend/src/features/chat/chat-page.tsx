@@ -41,6 +41,7 @@ import {
   loadVoiceMode,
   requestVoiceThreadReset,
 } from "@/features/chat/voice/voice-loop-bridge";
+import { clearHeldTurn } from "@/features/chat/adapters/studio-voice-loop-adapter";
 import {
   type ComposerModelPickerSource,
   ComposerModelPickerContext,
@@ -102,6 +103,7 @@ import { ChatHeaderMenu, ChatTitleMenu } from "./components/chat-header-menu";
 import { EditorPreviewPanel } from "./editor-preview/editor-preview-panel";
 import { DeleteChatFilesSwitch } from "./components/delete-chat-files-switch";
 import { chatLocalModelOptions } from "./local-model-options";
+import { releaseVoiceDecision } from "./voice/voice-decide-model";
 import {
   type NativeIntent,
   NativeAttachmentTargetContext,
@@ -410,19 +412,9 @@ const FullViewChatBar = lazyWithoutSuspense(() =>
 const FullViewChatButton = lazyWithoutSuspense(() =>
   import("@/features/browser/full-view-chat").then((module) => module.FullViewChatButton),
 );
-const SttModelSelector = lazy(() =>
+const VoicePanel = lazy(() =>
   loadVoiceMode().then((module) => ({
-    default: module.SttModelSelector,
-  })),
-);
-const VoiceModelSelector = lazy(() =>
-  loadVoiceMode().then((module) => ({
-    default: module.VoiceModelSelector,
-  })),
-);
-const VadModelSelector = lazy(() =>
-  loadVoiceMode().then((module) => ({
-    default: module.VadModelSelector,
+    default: module.VoicePanel,
   })),
 );
 
@@ -738,23 +730,9 @@ const ARTIFACT_SURFACE_POP_DELAY_MS = 150;
 
 const SingleContent = memo(function SingleContent({
   threadId,
-  editorPreviewOpen,
-  previewChatKey,
-  previewThreadId,
-  closeEditorPreview,
 }: {
   threadId?: string;
-} & ({
-  editorPreviewOpen?: never;
-  previewChatKey?: never;
-  previewThreadId?: never;
-  closeEditorPreview?: never;
-} | {
-  previewChatKey: string;
-  previewThreadId?: string | null;
-  editorPreviewOpen: boolean;
-  closeEditorPreview: () => void;
-})): ReactElement {
+}): ReactElement {
   const activeThreadId = useChatRuntimeStore((state) => state.activeThreadId);
   const isMobile = useIsMobile();
   const chatActive = useChatActive();
@@ -783,7 +761,6 @@ const SingleContent = memo(function SingleContent({
       ? state.sessions[openResearchRunId]?.run.threadId
       : undefined,
   );
-  const showEditorPreview = editorPreviewOpen && chatActive && !isMobile;
   const artifactPanelRef = useRef<PanelImperativeHandle | null>(null);
   // Sampled on drag end, not onResize: that fires through the open/close animations too.
   const artifactPanelWidthRef = useRef<string | null>(null);
@@ -798,22 +775,19 @@ const SingleContent = memo(function SingleContent({
     openResearchThreadId &&
       openResearchThreadId === (threadId ?? activeThreadId),
   );
-  const showResearchPanel = researchMatchesThread && !showEditorPreview && !isMobile;
+  const showResearchPanel = researchMatchesThread && !isMobile;
   const browserOverlaid = useContext(BrowserOverlaidContext);
-  const showBrowserPanel = !showEditorPreview && !showResearchPanel && !isMobile && !browserOverlaid && browserOpen;
+  const showBrowserPanel = !showResearchPanel && !isMobile && !browserOverlaid && browserOpen;
   const handledBrowserOpenRef = useRef(browserOpenSequence);
   useEffect(() => {
     if (handledBrowserOpenRef.current === browserOpenSequence) return;
     handledBrowserOpenRef.current = browserOpenSequence;
     if (!browserOpen || browserOverlaid) return;
-    if (showEditorPreview) closeEditorPreview();
     if (researchMatchesThread && !isMobile) closeResearchPanel();
   }, [
     browserOpenSequence,
     browserOpen,
     browserOverlaid,
-    showEditorPreview,
-    closeEditorPreview,
     researchMatchesThread,
     isMobile,
     closeResearchPanel,
@@ -833,13 +807,12 @@ const SingleContent = memo(function SingleContent({
     const size = artifactPanelRef.current?.getSize().asPercentage;
     if (size == null) return;
     if (size <= 5) {
-      if (showEditorPreview) closeEditorPreview();
-      else closeOrFloatBrowser();
+      closeOrFloatBrowser();
       return;
     }
     artifactPanelWidthRef.current = `${size}%`;
     if (browserDocked) useBrowserPrefsStore.getState().setDockWidth(size);
-  }, [browserDocked, closeEditorPreview, showEditorPreview]);
+  }, [browserDocked]);
   const defaultPanelSizeRef = useRef(ARTIFACT_PANEL_DEFAULT_SIZE);
   useEffect(() => {
     const dockWidth = useBrowserPrefsStore.getState().dockWidth;
@@ -849,7 +822,7 @@ const SingleContent = memo(function SingleContent({
         ? browserPanelDefaultSize(contextSurfaceRef.current?.closest<HTMLElement>(".chat-artifact-split"))
         : `${dockWidth}%`;
   });
-  const showContextPanel = showEditorPreview || showResearchPanel || browserDocked;
+  const showContextPanel = showResearchPanel || browserDocked;
 
   const artifactLayoutActive =
     showContextPanel || (!IMMEDIATE_CONTEXT_PANEL && isArtifactPanelLayoutActive);
@@ -950,12 +923,14 @@ const SingleContent = memo(function SingleContent({
       return;
     }
     // Thread birth (null -> __LOCALID_xxx) is not a switch: skip the reset but advance the ref.
+    // Birth follows a send that consumed any held fragment, so one still held belongs to a draft left for a saved chat.
     if (prev === null && current !== null) {
+      if (getVoiceMode() !== "off") clearHeldTurn();
       prevVoiceThreadIdRef.current = current;
       return;
     }
     if (getVoiceMode() !== "off") {
-      requestVoiceThreadReset();
+      requestVoiceThreadReset(prev);
     }
     prevVoiceThreadIdRef.current = current;
   }, [activeThreadId]);
@@ -1184,7 +1159,7 @@ const SingleContent = memo(function SingleContent({
                 ? "70%"
                 : "0%"
           }
-          collapsible={IMMEDIATE_CONTEXT_PANEL ? !showResearchPanel : showBrowserPanel || showEditorPreview}
+          collapsible={IMMEDIATE_CONTEXT_PANEL ? !showResearchPanel : showBrowserPanel}
           collapsedSize="0%"
           className={cn(
             "h-full min-h-0 min-w-0 overflow-visible",
@@ -1201,18 +1176,14 @@ const SingleContent = memo(function SingleContent({
             {...{ "data-browser-floating": browserFloating ? "" : undefined }}
             className={cn(
               "chat-artifact-pop-surface flex h-full min-h-0 min-w-0 flex-col overflow-visible",
-              (showEditorPreview || showResearchPanel || browserDocked) &&
+              (showResearchPanel || browserDocked) &&
                 (chatOnRight ? "border-r" : "border-l"),
-              (showEditorPreview || showResearchPanel || browserDocked) && "border-border/70",
-              showEditorPreview &&
-                "pt-[calc(var(--studio-content-top-inset,0px)+var(--studio-chat-header-height,48px))]",
+              (showResearchPanel || browserDocked) && "border-border/70",
               browserFloating && "chat-browser-floating",
             )}
             style={showBrowserPanel ? { transform: "none" } : undefined}
           >
-             {showEditorPreview ? (
-               <EditorPreviewPanel key={previewChatKey} threadId={previewThreadId} onClose={closeEditorPreview} />
-             ) : showResearchPanel && openResearchRunId ? (
+             {showResearchPanel && openResearchRunId ? (
                <ResearchActivityPanel
                  key={openResearchRunId}
                  runId={openResearchRunId}
@@ -3078,9 +3049,11 @@ const ContextPanel = lazy(() =>
   })),
 );
 
-function releaseVoiceDetector(): void {
+// Neither the speech detector nor the decision model has an idle unload tied to voice mode.
+function releaseVoiceModels(): void {
   void unloadVadModel();
   useChatRuntimeStore.getState().setVadSlotLoaded(false);
+  void releaseVoiceDecision();
 }
 
 // `search` comes from RootLayout so ChatPage stays mounted off-route; `active` is false there.
@@ -3094,10 +3067,8 @@ export function ChatPage({
   );
   const navigate = useNavigate();
 
-  const [editorPreviewOpen, setEditorPreviewOpen] = useState(Boolean(search.live));
-  useEffect(() => {
-    if (active && search.live) setEditorPreviewOpen(true);
-  }, [active, search.live]);
+  // Mobile only; elsewhere it is a browser tab.
+  const [editorPreviewOpen, setEditorPreviewOpen] = useState(false);
   const closeEditorPreview = useCallback(() => setEditorPreviewOpen(false), []);
   const settingsOpen = useChatRuntimeStore((s) => s.settingsPanelOpen);
   const setSettingsOpen = useChatRuntimeStore((s) => s.setSettingsPanelOpen);
@@ -3410,7 +3381,6 @@ export function ChatPage({
   const selectedVadModelId = useChatRuntimeStore((s) => s.selectedVadModelId);
   const setSelectedVadModelId = useChatRuntimeStore((s) => s.setSelectedVadModelId);
   const vadSlotLoaded = useChatRuntimeStore((s) => s.vadSlotLoaded);
-  const sttSlotLoaded = useChatRuntimeStore((s) => s.sttSlotLoaded);
   const setSelectedSttModelId = useChatRuntimeStore(
     (s) => s.setSelectedSttModelId,
   );
@@ -3418,8 +3388,9 @@ export function ChatPage({
     createVoiceSlotOwner({
       api: loadVoiceMode,
       pickedVoice: () => useChatRuntimeStore.getState().selectedVoiceModelId,
+      pickVoice: (id) => useChatRuntimeStore.getState().setSelectedVoiceModelId(id),
       hasChatModel: () => Boolean(useChatRuntimeStore.getState().params.checkpoint),
-      voiceOff: () => useChatRuntimeStore.getState().voiceMode === "off",
+      voiceOff: () => useChatRuntimeStore.getState().voiceMode !== "active",
       setLoaded: (loaded) =>
         useChatRuntimeStore.getState().setVoiceSlotLoaded(loaded),
       setLoading: (loading) =>
@@ -3443,9 +3414,7 @@ export function ChatPage({
     if (voiceSlot.loadedId !== selectedVoiceModelId) {
       useChatRuntimeStore.getState().setVoiceSlotLoaded(false);
     }
-    void (voiceSlot.pending ?? Promise.resolve(true)).then(() =>
-      voiceSlot.ensure(),
-    );
+    void voiceSlot.ensureAfterPending();
   }, [voiceMode, selectedVoiceModelId, hasChatCheckpoint, voiceSlot]);
 
   const prevVoiceModeRef = useRef(voiceMode);
@@ -3454,7 +3423,7 @@ export function ChatPage({
     prevVoiceModeRef.current = voiceMode;
     if (voiceMode !== "off") return;
     voiceSlot.unloadOwn();
-    if (was !== "off") releaseVoiceDetector();
+    if (was !== "off") releaseVoiceModels();
   }, [voiceMode, voiceSlot]);
 
   useEffect(() => {
@@ -3462,7 +3431,7 @@ export function ChatPage({
     return () => {
       voiceSlot.close();
       if (prevVoiceModeRef.current !== "off") {
-        releaseVoiceDetector();
+        releaseVoiceModels();
         endVoiceOnSignOut();
         useChatRuntimeStore.getState().setVoiceMode("off");
       }
@@ -4994,6 +4963,12 @@ export function ChatPage({
   );
 
   const { isMobile, pinned } = useSidebar();
+  // After the chat key effect, so the tab lands in the chat on screen.
+  useEffect(() => {
+    if (!active || !search.live) return;
+    if (isMobile) setEditorPreviewOpen(true);
+    else useBrowserStore.getState().openInternal("editor");
+  }, [active, search.live, isMobile]);
   // The tour hold is never persisted, so a tour cannot rewrite the user's pin.
   const showSidebarForTour = holdSidebarPinned;
   const restoreSidebarAfterTour = releaseSidebarPinned;
@@ -5537,27 +5512,16 @@ export function ChatPage({
             )}
             <Suspense fallback={null}>
               {view.mode !== "compare" && voiceMode !== "off" && (
-                <VadModelSelector
-                  value={selectedVadModelId}
-                  onValueChange={setSelectedVadModelId}
-                  loaded={vadSlotLoaded}
-                  disabled={!hasActiveModel}
-                />
-              )}
-              {view.mode !== "compare" && voiceMode !== "off" && (
-                <SttModelSelector
-                  value={selectedSttModelId}
-                  onValueChange={setSelectedSttModelId}
-                  disabled={!hasActiveModel}
-                  ready={sttSlotLoaded}
-                />
-              )}
-              {view.mode !== "compare" && voiceMode !== "off" && (
-                <VoiceModelSelector
-                  value={selectedVoiceModelId}
-                  onValueChange={setSelectedVoiceModelId}
-                  loading={voiceSlotLoading}
-                  loaded={voiceSlotLoaded}
+                <VoicePanel
+                  vadModelId={selectedVadModelId}
+                  onVadModelChange={setSelectedVadModelId}
+                  vadLoaded={vadSlotLoaded}
+                  sttModelId={selectedSttModelId}
+                  onSttModelChange={setSelectedSttModelId}
+                  ttsModelId={selectedVoiceModelId}
+                  onTtsModelChange={setSelectedVoiceModelId}
+                  ttsLoading={voiceSlotLoading}
+                  ttsLoaded={voiceSlotLoaded}
                   disabled={!hasActiveModel}
                 />
               )}
@@ -5656,7 +5620,7 @@ export function ChatPage({
             (view.mode === "project" && projectChatShownId != null) ? (
               <ChatFilesMenu />
             ) : null}
-            {view.mode === "single" ? (
+            {view.mode === "single" && isMobile ? (
               <Tooltip>
                 <TooltipPrimitive.Trigger asChild={true}>
                   <button
@@ -5862,13 +5826,7 @@ export function ChatPage({
                       ) : (
                         <>
                           <TemporaryChatSaveBridge />
-                          <SingleContent
-                            threadId={baseView.threadId}
-                            previewChatKey={previewChatKey}
-                            previewThreadId={previewThreadId}
-                            editorPreviewOpen={editorPreviewOpen}
-                            closeEditorPreview={closeEditorPreview}
-                          />
+                          <SingleContent threadId={baseView.threadId} />
                         </>
                       )}
                     </NativeAttachmentOwnerScopeContext.Provider>

@@ -5,11 +5,13 @@ type VoiceSlotApi = {
   loadVoice(id: string): Promise<void>;
   unloadVoice(id: string): Promise<void>;
   voiceServing(id: string): Promise<boolean>;
+  servedVoice?(): Promise<string | null>;
 };
 
 export type VoiceSlotOwnerDeps = {
   api: () => Promise<VoiceSlotApi>;
   pickedVoice: () => string;
+  pickVoice?: (id: string) => void;
   hasChatModel: () => boolean;
   voiceOff: () => boolean;
   setLoaded: (loaded: boolean) => void;
@@ -19,6 +21,7 @@ export type VoiceSlotOwnerDeps = {
 
 export type VoiceSlotOwner = {
   ensure(): Promise<boolean>;
+  ensureAfterPending(): Promise<boolean>;
   unloadOwn(): void;
   open(): void;
   close(): void;
@@ -39,12 +42,14 @@ export function createVoiceSlotOwner(deps: VoiceSlotOwnerDeps): VoiceSlotOwner {
   let owned = false;
   let pending: Promise<boolean> | null = null;
   let closed = false;
-  const stale = () => closed || deps.voiceOff();
+  // Bumped whenever voice lets go, so a load in flight is dropped even if voice is back on by the time it settles.
+  let epoch = 0;
 
   const unloadOwn = () => {
     const id = owned ? loaded : null;
     loaded = null;
     owned = false;
+    epoch += 1;
     deps.setLoaded(false);
     if (id) {
       void serial(() =>
@@ -55,10 +60,13 @@ export function createVoiceSlotOwner(deps: VoiceSlotOwnerDeps): VoiceSlotOwner {
 
   const ensure = (): Promise<boolean> => {
     if (pending) return pending;
+    const start = epoch;
+    const stale = () => closed || deps.voiceOff() || epoch !== start;
     const run = serial(async () => {
       const id = deps.pickedVoice();
       try {
-        const { loadVoice, unloadVoice, voiceServing } = await deps.api();
+        const { loadVoice, unloadVoice, voiceServing, servedVoice } =
+          await deps.api();
         if (await voiceServing(id)) {
           if (stale()) return false;
           if (owned && loaded && loaded !== id) {
@@ -71,6 +79,17 @@ export function createVoiceSlotOwner(deps: VoiceSlotOwnerDeps): VoiceSlotOwner {
           loaded = id;
           // A pick changed during the check: the new voice is not loaded yet.
           deps.setLoaded(deps.pickedVoice() === id);
+          return true;
+        }
+        // A voice already serving becomes the pick instead of a second voice loading beside it.
+        const served =
+          loaded === null && deps.pickVoice ? await servedVoice?.() : null;
+        if (served) {
+          if (stale()) return false;
+          loaded = served;
+          owned = false;
+          deps.pickVoice?.(served);
+          deps.setLoaded(true);
           return true;
         }
         // Queued behind a load that voice off already undid: never start another.
@@ -108,6 +127,12 @@ export function createVoiceSlotOwner(deps: VoiceSlotOwnerDeps): VoiceSlotOwner {
 
   return {
     ensure,
+    ensureAfterPending() {
+      const start = epoch;
+      return (pending ?? Promise.resolve(true)).then(() =>
+        start === epoch ? ensure() : false,
+      );
+    },
     unloadOwn,
     open() {
       closed = false;

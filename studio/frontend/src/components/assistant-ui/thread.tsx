@@ -230,9 +230,11 @@ import {
   loadVoiceMode,
   noteTypedSend,
   requestVoiceToggle,
+  requestVoiceTypedSubmit,
   useVoiceRequested,
   voiceLoopSupported,
 } from "@/features/chat/voice/voice-loop-bridge";
+import { VoicePauseStopButton } from "@/components/assistant-ui/voice-pause-stop-button";
 import {
   PromptStorageDialog,
   exportConversationShareGPT,
@@ -536,7 +538,7 @@ import {
   MoreHorizontalIcon,
   PlusSignIcon,
   Cancel01Icon,
-  WinkingIcon,
+  MaskTheater02Icon,
 } from "@hugeicons/core-free-icons";
 import { FolderAddIcon, FolderAttachmentIcon } from "@/lib/folder-icons";
 import { Copy01Icon } from "@/lib/copy-icon";
@@ -2594,6 +2596,8 @@ export const Thread: FC<{
               <ThreadScrollToBottom />
             </ThreadPrimitive.ViewportFooter>
           </AuiIf>
+
+          <div className="aui-scroll-stabilizer" aria-hidden={true} />
               </>,
               viewportEl,
             )}
@@ -6023,6 +6027,12 @@ const Composer: FC<{
     }
     wasDictatingRef.current = false;
     if (!sendAfterDictationRef.current) return;
+    // The loop appends the utterance itself; submitting the box too would queue a copy behind the reply.
+    if (voiceEngaged) {
+      sendAfterDictationRef.current = false;
+      heldTextRef.current = null;
+      return;
+    }
     // A partial transcript stays in the composer but must not send half a message. Settled before
     // the hold below.
     const text = composerText;
@@ -6058,7 +6068,7 @@ const Composer: FC<{
     sendAfterDictationRef.current = false;
     heldTextRef.current = null;
     formRef.current?.requestSubmit();
-  }, [isDictating, aui, composerIdentity, dictationBlocked, composerText]);
+  }, [isDictating, aui, composerIdentity, dictationBlocked, composerText, voiceEngaged]);
 
   const handleSubmit = useCallback(
     (event: {
@@ -6079,6 +6089,13 @@ const Composer: FC<{
       }
       if (isResearchActive) {
         event.preventDefault();
+        return;
+      }
+      // The loop delivers the spoken words (sending the box too doubled them); typed words it sends itself.
+      if (voiceEngaged && isDictating) {
+        event.preventDefault();
+        if (requestVoiceTypedSubmit(composerText)) return;
+        aui.composer().stopDictation();
         return;
       }
       noteTypedSend();
@@ -6353,6 +6370,8 @@ const Composer: FC<{
       steerParkedSend,
       hasPendingQueueStart,
       threadIsRunning,
+      voiceEngaged,
+      isDictating,
     ],
   );
 
@@ -6534,6 +6553,7 @@ const Composer: FC<{
 
   const composerContent = (
     <>
+      {!showDictationUi && !overlay ? <CharacterSpeakerBar /> : null}
       {!showDictationUi ? attachments : null}
       {!isDictating ? <ComposerDraftPreview text={composerText} /> : null}
       <div
@@ -6691,7 +6711,6 @@ const Composer: FC<{
     >
       {!showDictationUi ? toolStatus : null}
       <PromptQueueStack queueThreadIds={promptQueueThreadIds} />
-      <CharacterSpeakerBar />
       {/* Chat with files card. Stays mounted while dictating to keep indexing state. */}
       <div className={showDictationUi ? "hidden" : "contents"}>
         {documentsBar}
@@ -7712,7 +7731,7 @@ const ComposerToolsMenu: FC<{
     ),
     characters: (
       <DropdownMenuItem onSelect={() => setCharacterPickerOpen(true)}>
-        <HugeiconsIcon icon={WinkingIcon} strokeWidth={2} />
+        <HugeiconsIcon icon={MaskTheater02Icon} strokeWidth={2} />
         {t("characters.plusMenu")}
       </DropdownMenuItem>
     ),
@@ -8092,6 +8111,7 @@ const ComposerRightControls: FC<{
     },
   );
   const voiceEngaged = useChatRuntimeStore((s) => s.voiceMode !== "off");
+  const voiceActive = useChatRuntimeStore((s) => s.voiceMode === "active");
   const voiceRequested = useVoiceRequested();
   return (
     <div
@@ -8102,6 +8122,7 @@ const ComposerRightControls: FC<{
       {voiceRequested && (
         <Suspense fallback={null}>
           <VoiceEngine />
+          <VoiceMuteButton />
           <VoiceControlButton />
         </Suspense>
       )}
@@ -8136,37 +8157,43 @@ const ComposerRightControls: FC<{
           )}
         </ComposerPrimitive.If>
       )}
-      <AuiIf
-        condition={({ thread }) =>
-          !thread.isRunning && !isQueueRunning && !isResearchActive
-        }
-      >
-        <ComposerPrimitive.Send asChild={true}>
-          <TooltipIconButton
-            tooltip={
-              pendingSend
-                ? "Waiting for documents…"
-                : t("promptQueue.sendTooltip", { shortcut: shortcutLabels.send })
-            }
-            side="bottom"
-            type="submit"
-            variant="primary"
-            size="icon"
-            // Stay clickable while docs index so a click can queue; disable once a send is parked.
-            disabled={disabled || pendingSend}
-            onClick={(event) => onSendClick?.(event)}
-            className="aui-composer-send ml-1.5 size-9 rounded-full"
-            aria-label={t("promptQueue.sendLabel")}
-          >
-            {pendingSend ? (
-              <Spinner className="size-[calc(18px*var(--ui-space-scale,1))]" />
-            ) : (
-              <ArrowUpIcon className="unsloth-send-icon aui-composer-send-icon size-[calc(21px*var(--ui-space-scale,1))] stroke-2" />
-            )}
-          </TooltipIconButton>
-        </ComposerPrimitive.Send>
-      </AuiIf>
-      {isQueueRunning && !isResearchActive ? (
+      {/* Active voice owns the send slot so the controls keep their width under the orb;
+          a research run keeps its own Stop, and configuring still types and sends. */}
+      {voiceActive && !isResearchActive ? (
+        <VoicePauseStopButton />
+      ) : (
+        <AuiIf
+          condition={({ thread }) =>
+            !thread.isRunning && !isQueueRunning && !isResearchActive
+          }
+        >
+          <ComposerPrimitive.Send asChild={true}>
+            <TooltipIconButton
+              tooltip={
+                pendingSend
+                  ? "Waiting for documents…"
+                  : t("promptQueue.sendTooltip", { shortcut: shortcutLabels.send })
+              }
+              side="bottom"
+              type="submit"
+              variant="primary"
+              size="icon"
+              // Stay clickable while docs index so a click can queue; disable once a send is parked.
+              disabled={disabled || pendingSend}
+              onClick={(event) => onSendClick?.(event)}
+              className="aui-composer-send ml-1.5 size-9 rounded-full"
+              aria-label={t("promptQueue.sendLabel")}
+            >
+              {pendingSend ? (
+                <Spinner className="size-[calc(18px*var(--ui-space-scale,1))]" />
+              ) : (
+                <ArrowUpIcon className="unsloth-send-icon aui-composer-send-icon size-[calc(21px*var(--ui-space-scale,1))] stroke-2" />
+              )}
+            </TooltipIconButton>
+          </ComposerPrimitive.Send>
+        </AuiIf>
+      )}
+      {!voiceActive && isQueueRunning && !isResearchActive ? (
         <AuiIf condition={({ thread }) => !thread.isRunning}>
           {queueEntry?.paused && queueDisabled ? (
             <TooltipIconButton
@@ -8225,7 +8252,7 @@ const ComposerRightControls: FC<{
             <HugeiconsIcon icon={StopIcon} className="composer-glyph-snap size-3.5 fill-current" />
           )}
         </Button>
-      ) : (
+      ) : voiceActive ? null : (
         <AuiIf condition={({ thread }) => thread.isRunning}>
           {/* Classed so the narrow-screen rules can treat this like the
               sibling send/stop buttons; it is the flex item, not the button. */}
@@ -9260,6 +9287,11 @@ const VoiceEngine = lazy(() =>
 const VoiceControlButton = lazy(() =>
   loadVoiceMode().then((module) => ({
     default: module.VoiceControlButton,
+  })),
+);
+const VoiceMuteButton = lazy(() =>
+  loadVoiceMode().then((module) => ({
+    default: module.VoiceMuteButton,
   })),
 );
 const VoiceOrb = lazy(() =>

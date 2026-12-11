@@ -254,3 +254,73 @@ test("a serving check for a voice the user has since switched away from does not
   await run;
   assert.equal(loaded, false);
 });
+
+test("a load that settles after voice was turned off and on again is still unloaded", async () => {
+  const h = harness();
+  const run = h.owner.ensure();
+  await h.loadStarted();
+  h.owner.unloadOwn();
+  h.finish();
+  assert.equal(await run, false);
+  assert.equal(h.owner.loadedId, null);
+  assert.deepEqual(h.calls, ["load kokoro", "unload kokoro"]);
+});
+
+test("ensureAfterPending does not start a load once voice let go of the pending one", async () => {
+  const h = harness();
+  const first = h.owner.ensure();
+  await h.loadStarted();
+  const after = h.owner.ensureAfterPending();
+  h.owner.unloadOwn();
+  h.finish();
+  assert.equal(await first, false);
+  assert.equal(await after, false);
+  assert.deepEqual(h.calls, ["load kokoro", "unload kokoro"]);
+});
+
+test("ensureAfterPending loads once the pending check has settled", async () => {
+  const h = harness();
+  const run = h.owner.ensureAfterPending();
+  await h.loadStarted();
+  h.finish();
+  assert.equal(await run, true);
+  assert.equal(h.owner.loadedId, "kokoro");
+});
+
+test("a voice already serving becomes the pick and is never unloaded", async () => {
+  const calls: string[] = [];
+  let picked = "kokoro";
+  let loaded = false;
+  const owner = createVoiceSlotOwner({
+    api: async () => ({
+      voiceServing: async (id) => id === "piper",
+      servedVoice: async () => "piper",
+      loadVoice: async (id) => {
+        calls.push(`load ${id}`);
+      },
+      unloadVoice: async (id) => {
+        calls.push(`unload ${id}`);
+      },
+    }),
+    pickedVoice: () => picked,
+    pickVoice: (id) => {
+      picked = id;
+    },
+    hasChatModel: () => true,
+    voiceOff: () => false,
+    setLoaded: (value) => {
+      loaded = value;
+    },
+    setLoading: () => {},
+    onError: (error) => {
+      throw error;
+    },
+  });
+  assert.equal(await owner.ensure(), true);
+  assert.equal(picked, "piper");
+  assert.equal(loaded, true);
+  assert.equal(owner.loadedId, "piper");
+  owner.unloadOwn();
+  await new Promise((r) => setTimeout(r, 0));
+  assert.deepEqual(calls, []);
+});

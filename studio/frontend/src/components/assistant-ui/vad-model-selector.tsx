@@ -6,16 +6,15 @@ import { audioModelsForTask } from "@/features/audio/catalog";
 import { audioRowMatchesWorkflow } from "@/features/audio/picker-filter";
 import { ModelSelector } from "@/features/model-picker";
 import { AUDIO_CATALOG } from "@/features/model-picker/components/model-selector/model-catalog";
+import { useT } from "@/i18n";
 import { toast } from "@/lib/toast";
-import { cn } from "@/lib/utils";
-import { type FC, useMemo, useState } from "react";
+import { type FC, useMemo } from "react";
 
 interface VadModelSelectorProps {
   value: string;
   onValueChange: (id: string) => void;
-  disabled?: boolean;
   loaded?: boolean;
-  className?: string;
+  onClose?: () => void;
 }
 
 const detectRow = (row: Parameters<typeof audioRowMatchesWorkflow>[0]) =>
@@ -24,45 +23,34 @@ const detectRow = (row: Parameters<typeof audioRowMatchesWorkflow>[0]) =>
 export const VadModelSelector: FC<VadModelSelectorProps> = ({
   value,
   onValueChange,
-  disabled = false,
   loaded = false,
-  className,
+  onClose,
 }) => {
-  const [open, setOpen] = useState(false);
+  const t = useT();
   const models = useMemo(() => audioModelsForTask("vad"), []);
-
   return (
-    <div
-      className={cn(
-        "flex min-w-0 items-center gap-1",
-        disabled && "pointer-events-none opacity-50",
-      )}
-      aria-disabled={disabled || undefined}
-      title={disabled ? "Select a chat model first" : undefined}
-    >
-      <ModelSelector
-        models={models}
-        rowFilter={detectRow}
-        value={value}
-        loaded={loaded}
-        loadedModelIdOverride={loaded ? value : undefined}
-        onValueChange={(id) => {
-          if (!isAudioCppFolderId(id)) {
-            toast.info(
-              "Voice mode detects speech with the GGUF audio detectors only.",
-            );
-            return;
-          }
-          onValueChange(id);
-        }}
-        variant="ghost"
-        className={cn("!h-8.5", className)}
-        task={["voice-activity-detection"]}
-        catalog={AUDIO_CATALOG}
-        placeholder="Select speech detector"
-        open={!disabled && open}
-        onOpenChange={(next) => setOpen(!disabled && next)}
-      />
-    </div>
+    <ModelSelector
+      models={models}
+      rowFilter={detectRow}
+      value={value}
+      loaded={loaded}
+      loadedModelIdOverride={loaded ? value : undefined}
+      onValueChange={(id) => {
+        if (!isAudioCppFolderId(id)) {
+          toast.info(t("voicePanel.ggufDetectorsOnly"));
+          return;
+        }
+        onValueChange(id);
+      }}
+      variant="ghost"
+      className="!h-8.5"
+      task={["voice-activity-detection"]}
+      catalog={AUDIO_CATALOG}
+      embedded={true}
+      open={true}
+      onOpenChange={(next) => {
+        if (!next) onClose?.();
+      }}
+    />
   );
 };

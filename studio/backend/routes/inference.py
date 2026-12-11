@@ -11486,7 +11486,7 @@ def _format_available_models(ids: list[str]) -> str:
 
 
 async def _unavailable_model_message(requested_model: str) -> str:
-    """A named model usually fails because it is not downloaded here, which /inference/load cannot fix."""
+    """A named model usually fails because it is not downloaded here, which POST /models/load cannot fix."""
     from core.inference.local_model_resolver import (
         MISS_VARIANT_NOT_FOUND,
         describe_local_miss,
@@ -15288,14 +15288,26 @@ def _estimate_gguf_required_gb(
             and not _draft_pinned_to_cpu
         )
         # Auto skips DFlash when extras own --spec-type or name their own drafter; the loader uses that one.
-        # Auto only prices DFlash under the loader's UNSLOTH_AUTO_DFLASH opt-in; otherwise it launches MTP.
+        # Unset Qwen4 may load DFlash by free VRAM, which this estimate can't read: charge the larger drafter.
         _auto_dflash = (
             _spec_mode == "auto"
-            and _auto_dflash_enabled()
             and not _extra_args_own_spec
             and not _extras_own_drafter
             and not _draft_pinned_to_cpu
         )
+        if _auto_dflash and not _auto_dflash_enabled():
+            from core.inference.llama_cpp import _auto_dflash_mode, _is_qwen4_family
+            _auto_dflash = _auto_dflash_mode() == "spill" and _is_qwen4_family(
+                (
+                    getattr(config, "identifier", None),
+                    getattr(config, "gguf_hf_repo", None),
+                    getattr(config, "gguf_file", None),
+                ),
+                (),
+            )
+            _auto_dflash_undecided = _auto_dflash
+        else:
+            _auto_dflash_undecided = False
         # Mirrors load_model's #11308 rule: Auto on tensor split runs a loadable MTP sidecar, not DFlash.
         if _auto_dflash:
             from core.inference.llama_server_args import _effective_tensor_parallel
@@ -15415,6 +15427,19 @@ def _estimate_gguf_required_gb(
                     and _same_file_key(str(_manual_draft)) != _same_file_key(str(_configured))
                 ):
                     _sized_attrs.append("gguf_dflash_file")
+                    _mtp = getattr(config, "gguf_mtp_file", None)
+                    if (
+                        _auto_dflash_undecided
+                        and not _forced_dflash
+                        and _configured
+                        and _mtp
+                        and Path(_configured).is_file()
+                        and Path(_mtp).is_file()
+                        and _mtp_drafter_loads_standalone(str(_mtp))
+                        and LlamaCppBackend._get_gguf_size_bytes(str(_mtp))
+                        > LlamaCppBackend._get_gguf_size_bytes(str(_configured))
+                    ):
+                        _sized_attrs[-1] = "gguf_mtp_file"
             else:
                 # The launch drops a drafter it cannot open, so charging one would refuse
                 # a load that fits.
@@ -20422,7 +20447,16 @@ async def load_model_gated(
     from core.inference.llama_cpp import GpuMemoryShortError
     from core.inference.llama_keepwarm import inference_lifecycle_gate, model_load_gate
 
-    if request.voice and not await asyncio.to_thread(_is_voice_model, request):
+    if request.voice and account_access.managed_account():
+        # Checked before the voice lookup below reaches the Hub: a managed account names only models it
+        # may use, and the lookup runs with that account's token, never the owner's.
+        await asyncio.to_thread(account_access.require_model_access, request.model_path)
+        voice_probe = request.model_copy(
+            update = {"hf_token": account_access.account_hf_token(request.hf_token)}
+        )
+    else:
+        voice_probe = request
+    if request.voice and not await asyncio.to_thread(_is_voice_model, voice_probe):
         raise HTTPException(
             status_code = 400,
             detail = "Only an audio.cpp speech or transcription model can load as voice mode's voice.",
@@ -21022,13 +21056,51 @@ def _primary_model_label() -> Optional[str]:
     return getattr(_peek_inference_backend(), "active_model_name", None)
 
 
-def _is_voice_model(request: LoadRequest) -> bool:
+def _voice_task(request: LoadRequest) -> Optional[str]:
+    """``tts`` or ``asr`` for an audio.cpp model voice mode can load, else None."""
     from core.inference.audio_cpp_models import resolve
+
     try:
         model = resolve(request.model_path, request.gguf_variant, request.hf_token)
     except Exception:  # noqa: BLE001 - unresolvable is not a voice
-        return False
-    return model is not None and not model.unsupported and model.task in ("tts", "asr")
+        return None
+    if model is None or model.unsupported or model.task not in ("tts", "asr"):
+        return None
+    return model.task
+
+
+def _is_voice_model(request: LoadRequest) -> bool:
+    """``voice`` keeps a slot with multi-model off, so it is honoured for voice mode's models only."""
+    return _voice_task(request) is not None
+
+
+def _retire_other_voices(request: LoadRequest) -> None:
+    """One kept voice per role: a new speaking (or listening) model replaces the one already kept."""
+    from core.inference.gpu_arbiter import note_evictions
+
+    task = _voice_task(request)
+    if task is None:
+        return
+    # visible() is every slot for the owner: another account's kept voice is not the caller's to retire.
+    account = current_account_id()
+    doomed = [
+        slot
+        for slot in model_slots.visible()
+        if slot.voice
+        and slot.account == account
+        and slot.request is not None
+        and _voice_task(slot.request) == task
+    ]
+    for slot in doomed:
+        reports = _kept_slot_reports(slot)
+        # A voice a request still holds stays; the next load of this role retires it.
+        if not model_slots.claim_victim(slot):
+            continue
+        try:
+            model_slots.drop(slot)
+        except Exception as exc:  # noqa: BLE001 - a voice that would not stop is still unrouted
+            logger.warning("Could not unload the previous voice model: %s", exc)
+        note_evictions(reports)
 
 
 def _orchestrator_chat_report(backend, account) -> Optional[dict]:
@@ -21317,6 +21389,8 @@ async def _select_load_slot(request: LoadRequest) -> Optional[_ExtraSlot]:
     )
     if not occupied or await asyncio.to_thread(_loaded_satisfies, requested):
         return None
+    if request.voice:
+        await asyncio.to_thread(_retire_other_voices, request)
     slot = _ExtraSlot(
         await asyncio.to_thread(LlamaCppBackend),
         await asyncio.to_thread(InferenceOrchestrator),
@@ -25147,6 +25221,19 @@ async def clear_api_monitor(current_subject: str = Depends(get_current_subject))
     return {"cleared": True}
 
 
+@studio_router.delete("/monitor/{entry_id}")
+async def delete_api_monitor_entry(
+    entry_id: str, current_subject: str = Depends(get_current_subject)
+):
+    """Drop one row of this caller's API history, scoped exactly like ``DELETE /monitor``."""
+    outcome = api_monitor.remove(entry_id, subject = current_subject)
+    if outcome == "missing":
+        raise HTTPException(status_code = 404, detail = "Monitor entry not found")
+    if outcome == "running":
+        raise HTTPException(status_code = 409, detail = "This request is still running")
+    return {"removed": True}
+
+
 @studio_router.get("/monitor/{entry_id}")
 async def get_api_monitor_entry(
     entry_id: str,
@@ -25317,7 +25404,7 @@ async def generate_stream(
             )
         raise HTTPException(
             status_code = 400,
-            detail = "No model loaded. Call POST /inference/load first.",
+            detail = "No model loaded. Call POST /models/load first.",
             headers = problem_headers("not_loaded", kind = "llm"),
         )
     # Decode image if provided (vision models)
@@ -26020,6 +26107,15 @@ async def get_load_progress(current_subject: str = Depends(get_current_subject))
         backend = loading[0].orchestrator if loading else _peek_inference_backend()
         managed = getattr(backend, "_managed_engine", None)
         if managed is not None and backend.loading_models:
+            figures = getattr(managed, "download_bytes", None)
+            if managed.phase == "downloading" and figures:
+                done, total = figures
+                return LoadProgressResponse(
+                    phase = "downloading",
+                    bytes_loaded = done,
+                    bytes_total = total,
+                    fraction = min(1.0, done / total),
+                )
             return LoadProgressResponse(phase = managed.phase)
         llama_backend = loading[0].llama if loading else get_llama_cpp_backend()
         progress = llama_backend.load_progress()
@@ -29999,6 +30095,419 @@ async def vad_detect(
     ):
         account_access.note_resident_account("vad", loaded)
     return JSONResponse(content = result)
+
+
+# Voice mode's small text models, on ``router`` so ``/v1/voice/*`` mirrors them; ``log`` opts a call into
+# the voice decision log (the app sends it from its settings toggle, an API client has to ask).
+class VoiceJudgeRequest(BaseModel):
+    text: str
+    log: bool = False
+    thread_id: Optional[str] = None
+
+
+class VoiceTraceRequest(BaseModel):
+    event: str
+    detail: dict | None = None
+    t: float | None = None
+
+
+class VoiceFillerRequest(BaseModel):
+    text: str
+    prev_q: bool = False
+    log: bool = False
+    thread_id: Optional[str] = None
+
+
+class VoiceInterjectRequest(BaseModel):
+    prompt: str
+    utterance: str
+    elapsed_s: float = 2.0
+    log: bool = False
+    thread_id: Optional[str] = None
+
+
+class VoiceOutcomeRequest(BaseModel):
+    id: str
+    outcome: str
+    detail: dict | None = None
+
+
+def _voice_model_or_503(name: str):
+    """The voice models and the release generation this request began at."""
+    from core.inference.voice_models import get_voice_models
+
+    models = get_voice_models()
+    since = models.release_generation
+    models.note_voice_user(current_account_id())
+    if not models.available(name):
+        raise HTTPException(
+            status_code = 503, detail = f"Voice {name} model is unavailable: {models.reason(name)}"
+        )
+    return models, since
+
+
+async def _voice_decide(models, since: int, fn, *args):
+    from core.inference.voice_decisions import DecisionUnavailable
+    try:
+        return await asyncio.to_thread(models.fenced, since, fn, *args)
+    except DecisionUnavailable as exc:
+        headers = {"Retry-After": str(int(exc.retry_after))} if exc.retry_after else None
+        raise HTTPException(status_code = 503, detail = str(exc), headers = headers) from exc
+
+
+def _voice_log_source(request: Request) -> str:
+    return "api" if request.url.path.startswith("/v1/") else "app"
+
+
+async def _voice_log_row(
+    request: Request, payload, model: str, inputs: dict, verdict: str, confidence, ms: float
+) -> Optional[str]:
+    if not payload.log:
+        return None
+    from core.inference import voice_log
+    return await asyncio.to_thread(
+        voice_log.append,
+        model,
+        inputs,
+        verdict,
+        confidence,
+        ms,
+        thread_id = payload.thread_id,
+        source = _voice_log_source(request),
+        account = current_account_id(),
+    )
+
+
+@studio_router.get("/voice/models/status")
+async def voice_models_status(current_subject: str = Depends(get_current_subject)):
+    from core.inference.voice_models import get_voice_models
+
+    status = await asyncio.to_thread(get_voice_models().status)
+    status["trace"] = bool(os.environ.get("UNSLOTH_VAD_DEBUG_DIR"))
+    return JSONResponse(content = status)
+
+
+class VoiceDecisionPick(BaseModel):
+    name: Optional[str] = None
+
+
+# folder -> (mtime, bytes): a GET lists every folder, and walking each checkpoint's files every time is slow.
+_decision_size_cache: dict[str, tuple[float, int]] = {}
+
+
+def _decision_folder_size(folder: Path, mtime: float) -> int:
+    cached = _decision_size_cache.get(str(folder))
+    if cached is None or cached[0] != mtime:
+        cached = (mtime, sum(p.stat().st_size for p in folder.rglob("*") if p.is_file()))
+        _decision_size_cache[str(folder)] = cached
+    return cached[1]
+
+
+def _decision_row_meta(checkpoint) -> dict:
+    """The picker row's badges: family and parameter size, a current GGUF export, size on disk, age."""
+    import re
+
+    family, params, gguf, size, mtime = "Laya", None, None, checkpoint.download_bytes or None, None
+    folder = Path(checkpoint.source).expanduser()
+    if checkpoint.layout == "clef":
+        family = "Clef"
+    if folder.is_dir():
+        if checkpoint.layout == "clef":
+            try:
+                config = json.loads(
+                    (folder / "unsloth_decision_config.json").read_text(encoding = "utf-8")
+                )
+                base = str(config.get("base_model") or "").rsplit("/", 1)[-1]
+                named = re.match(r"[A-Za-z]+", base)
+                family = named.group(0) if named else family
+                found = re.search(r"(\d+(?:\.\d+)?)[Bb]\b", base)
+                params = f"{found.group(1)}B" if found else None
+            except (OSError, ValueError, AttributeError):
+                pass
+        try:
+            from core.export.decision import current_export
+            export = current_export(folder, checkpoint.layout)
+            gguf = export["quantizations"][0] if export else None
+        except (OSError, ValueError, KeyError, IndexError, TypeError):
+            gguf = None
+        try:
+            mtime = folder.stat().st_mtime
+            size = _decision_folder_size(folder, mtime)
+        except OSError:
+            pass
+    return {"family": family, "params": params, "gguf": gguf, "size_bytes": size, "mtime": mtime}
+
+
+def _voice_decision_response() -> dict:
+    from core.inference import voice_decisions
+    from core.inference.voice_models import get_voice_models
+    from core.systemone import catalog
+    from routes.settings import clef_availability
+
+    clef_reason = catalog.clef_unsupported_reason(wait = False)
+    stock = [c for c in catalog.CHECKPOINTS.values() if c.layout == "laya"]
+    folders = catalog.folder_decisions()
+
+    def kind(c) -> str:
+        if catalog.is_fine_tune_name(c.name):
+            return "fine_tune"
+        return "folder" if c.name.startswith(catalog.FOLDER_PREFIX) else "catalog"
+
+    models = [
+        {
+            "name": c.name,
+            "label": c.label or (Path(c.source).name if kind(c) == "fine_tune" else c.name),
+            "description": c.description,
+            "kind": kind(c),
+            "path": c.source if kind(c) != "catalog" else None,
+            "available": True,
+            "unavailable_reason": None,
+            **clef_availability(c, clef_reason),
+            **_decision_row_meta(c),
+        }
+        for c in [*stock, *catalog.fine_tunes(), *folders]
+    ]
+    return {
+        "current": voice_decisions.checkpoint_name(),
+        "source": voice_decisions.checkpoint_source(),
+        "launch_default": (os.environ.get(voice_decisions.ENV_CHECKPOINT) or "").strip() or None,
+        "models": models,
+        **get_voice_models().decision_state(),
+    }
+
+
+VOICE_DECISION_QUEUE_SECONDS = 600.0
+
+
+def _warm_voice_decision() -> None:
+    from core.inference import voice_decisions
+    from core.inference.voice_models import get_voice_models
+    from core.systemone import laya_runtime
+
+    models = get_voice_models()
+    since = models.release_generation
+    pick = voice_decisions.checkpoint_name()
+    deadline = time.monotonic() + VOICE_DECISION_QUEUE_SECONDS
+    while True:
+        try:
+            models.fenced(since, models.judge, "hello")
+            return
+        except voice_decisions.DecisionUnavailable as exc:
+            # Voice mode ended while it waited: nothing to warm, and not an error.
+            if models.release_generation != since:
+                return
+            loading = laya_runtime.status()["loading_model"]
+            # Picked while the previous pick still loads: wait for it, then load this one.
+            if (
+                loading not in (None, pick)
+                and voice_decisions.checkpoint_name() == pick
+                and time.monotonic() < deadline
+            ):
+                time.sleep(exc.retry_after or 5)
+                continue
+            error: Exception = exc
+        except Exception as exc:  # noqa: BLE001 - the state reports it
+            error = exc
+        # A load still running is not a failure: it keeps going in the runtime.
+        if "still loading" not in str(error) and "reloading" not in str(error):
+            models.note_decision_error(str(error))
+        return
+
+
+@studio_router.get("/voice/decision", dependencies = [Depends(auth_policy.require_owner)])
+async def voice_decision_get(current_subject: str = Depends(get_current_subject)):
+    """The checkpoint voice mode decides with, where it came from, its load state and the choices."""
+    return JSONResponse(content = await asyncio.to_thread(_voice_decision_response))
+
+
+@studio_router.put("/voice/decision", dependencies = [Depends(auth_policy.require_owner)])
+async def voice_decision_put(
+    payload: VoiceDecisionPick, current_subject: str = Depends(get_current_subject)
+):
+    """Switch the decision checkpoint live; it starts loading now, so the next turn uses it."""
+    from core.inference import voice_decisions
+    from core.inference.voice_models import get_voice_models
+
+    try:
+        await asyncio.to_thread(voice_decisions.set_checkpoint, payload.name)
+    except ValueError as exc:
+        raise HTTPException(status_code = 400, detail = str(exc)) from exc
+    # The models lock is held through a cold load (downloads included): never on the event loop.
+    await asyncio.to_thread(get_voice_models().switch_decision)
+    threading.Thread(target = _warm_voice_decision, daemon = True).start()
+    return JSONResponse(content = await asyncio.to_thread(_voice_decision_response))
+
+
+@studio_router.post("/voice/decision/release")
+async def voice_decision_release(current_subject: str = Depends(get_current_subject)):
+    """Voice mode ended: free the Decision model's memory unless another account is still in voice mode."""
+    from core.inference.voice_models import get_voice_models
+
+    account = current_account_id()
+    # unload waits out a running decision: never on the event loop.
+    released = await asyncio.to_thread(get_voice_models().release_decision, account)
+    return JSONResponse(content = {"released": released})
+
+
+@studio_router.get("/voice/trace")
+async def voice_trace_enabled(current_subject: str = Depends(get_current_subject)):
+    """Whether loop events are recorded; reads no decision model."""
+    return JSONResponse(content = {"trace": bool(os.environ.get("UNSLOTH_VAD_DEBUG_DIR"))})
+
+
+@studio_router.post("/voice/trace")
+async def voice_trace(
+    payload: VoiceTraceRequest, current_subject: str = Depends(get_current_subject)
+):
+    """Append one loop event to ``voice-trace.jsonl`` beside the VAD debug clips; a no-op without that dir."""
+    folder = os.environ.get("UNSLOTH_VAD_DEBUG_DIR")
+    if not folder:
+        return JSONResponse(content = {"ok": False})
+    line = json.dumps(
+        {"at": time.time(), "t": payload.t, "event": payload.event, "detail": payload.detail or {}}
+    )
+
+    def _append() -> None:
+        root = Path(folder)
+        root.mkdir(parents = True, exist_ok = True)
+        with open(root / "voice-trace.jsonl", "a", encoding = "utf-8") as f:
+            f.write(line + "\n")
+
+    await asyncio.to_thread(_append)
+    return JSONResponse(content = {"ok": True})
+
+
+@router.post("/voice/judge")
+async def voice_judge(
+    payload: VoiceJudgeRequest,
+    request: Request,
+    current_subject: str = Depends(get_current_subject),
+):
+    """``{p_complete, ms, id}``: P(the user has finished the turn) for the transcript so far."""
+    from core.inference.voice_log import judge_verdict
+
+    models, since = await asyncio.to_thread(_voice_model_or_503, "judge")
+    t0 = time.perf_counter()
+    p = await _voice_decide(models, since, models.judge, payload.text)
+    ms = round((time.perf_counter() - t0) * 1000, 2)
+    row_id = await _voice_log_row(
+        request, payload, "judge", {"text": payload.text}, judge_verdict(p), p, ms
+    )
+    return JSONResponse(content = {"p_complete": round(p, 4), "ms": ms, "id": row_id})
+
+
+@router.post("/voice/filler")
+async def voice_filler(
+    payload: VoiceFillerRequest,
+    request: Request,
+    current_subject: str = Depends(get_current_subject),
+):
+    """``{say, class, confidence, phrase, slot, echo, ms, id}``: the filler to speak while the reply is generated."""
+    models, since = await asyncio.to_thread(_voice_model_or_503, "filler")
+    result = await _voice_decide(models, since, models.filler, payload.text, payload.prev_q)
+    inputs = {"text": payload.text, "prev_q": payload.prev_q, "class": result.get("class")}
+    result["id"] = await _voice_log_row(
+        request,
+        payload,
+        "filler",
+        inputs,
+        "say" if result.get("say") else "quiet",
+        result.get("confidence"),
+        float(result.get("ms") or 0),
+    )
+    return JSONResponse(content = result)
+
+
+@router.post("/voice/interject")
+async def voice_interject(
+    payload: VoiceInterjectRequest,
+    request: Request,
+    current_subject: str = Depends(get_current_subject),
+):
+    """``{action, confidence, probs, merged_prompt, ms, id}``: restart, ignore or queue an utterance mid-reply."""
+    models, since = await asyncio.to_thread(_voice_model_or_503, "interject")
+    t0 = time.perf_counter()
+    result = await _voice_decide(
+        models, since, models.interject, payload.prompt, payload.utterance, payload.elapsed_s
+    )
+    # Timed here for both backends, as the judge is: the tfidf one does not time itself.
+    result["ms"] = round((time.perf_counter() - t0) * 1000, 2)
+    inputs = {
+        "prompt": payload.prompt,
+        "utterance": payload.utterance,
+        "elapsed_s": payload.elapsed_s,
+    }
+    result["id"] = await _voice_log_row(
+        request,
+        payload,
+        "interject",
+        inputs,
+        str(result.get("action")),
+        result.get("confidence"),
+        result["ms"],
+    )
+    return JSONResponse(content = result)
+
+
+@router.post("/voice/outcome")
+async def voice_outcome(
+    payload: VoiceOutcomeRequest, current_subject: str = Depends(get_current_subject)
+):
+    """What happened after a logged verdict, keyed by the ``id`` the call returned."""
+    from core.inference import voice_log
+
+    if not await asyncio.to_thread(
+        voice_log.set_outcome, payload.id, payload.outcome, payload.detail, current_account_id()
+    ):
+        raise HTTPException(status_code = 404, detail = "Not found")
+    return JSONResponse(content = {"ok": True})
+
+
+@studio_router.get("/voice/laya/stats", dependencies = [Depends(auth_policy.require_owner)])
+async def voice_laya_stats(current_subject: str = Depends(get_current_subject)):
+    from core.inference import voice_log
+    return JSONResponse(
+        content = await asyncio.to_thread(voice_log.stats, account = current_account_id())
+    )
+
+
+@studio_router.get("/voice/laya/export", dependencies = [Depends(auth_policy.require_owner)])
+async def voice_laya_export(
+    model: str = Query("all", pattern = "^(all|judge|filler|interject)$"),
+    only: str = Query("disagreements", pattern = "^(all|disagreements)$"),
+    thread_id: Optional[str] = Query(None, max_length = 256),
+    since: Optional[str] = Query(None, max_length = 64),
+    mix: bool = False,
+    current_subject: str = Depends(get_current_subject),
+):
+    """JSONL in the training-row shape (``text``, ``label`` plus the log fields), as a download."""
+    from core.inference import voice_log
+
+    rows = await asyncio.to_thread(
+        voice_log.export_rows,
+        model = model,
+        only = only,
+        thread_id = thread_id,
+        since = since,
+        mix = mix,
+        account = current_account_id(),
+    )
+    name = f"laya-{model}-{only}.jsonl"
+    return Response(
+        content = voice_log.to_jsonl(rows),
+        media_type = "application/jsonl",
+        headers = {
+            "Content-Disposition": f'attachment; filename="{name}"',
+            "X-Row-Count": str(len(rows)),
+        },
+    )
+
+
+@studio_router.delete("/voice/laya/log", dependencies = [Depends(auth_policy.require_owner)])
+async def voice_laya_clear(current_subject: str = Depends(get_current_subject)):
+    from core.inference import voice_log
+    removed = await asyncio.to_thread(voice_log.clear, current_account_id())
+    return JSONResponse(content = {"removed": removed})
 
 
 @router.post("/audio/cancel")
@@ -36540,7 +37049,7 @@ async def produce_openai_chat_completions(
         backend = await asyncio.to_thread(get_inference_backend)
         if not backend.active_model_name:
             await _raise_no_model_loaded(
-                "No model loaded. Call POST /inference/load first.",
+                "No model loaded. Call POST /models/load first.",
                 _switch_model_for_payload(payload),
                 request,
                 status = 400,
