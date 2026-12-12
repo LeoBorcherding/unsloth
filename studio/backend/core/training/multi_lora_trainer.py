@@ -63,6 +63,11 @@ class _Member:
     kept_row_fraction: float = 1.0
 
 
+def _adam_betas(config: dict) -> tuple[float, float]:
+    beta1, beta2 = config.get("adam_beta1"), config.get("adam_beta2")
+    return (0.9 if beta1 is None else float(beta1), 0.999 if beta2 is None else float(beta2))
+
+
 def _send(
     event_queue,
     kind: str,
@@ -1590,13 +1595,15 @@ def _build_sft_trainer(
                 # adamw_bnb_8bit is the same optimizer as adamw_8bit (Studio relabels it).
                 if optim in ("adamw_8bit", "adamw_bnb_8bit"):
                     import bitsandbytes as bnb
-                    self.optimizer = bnb.optim.AdamW8bit(groups)
+                    self.optimizer = bnb.optim.AdamW8bit(groups, betas = _adam_betas(config))
                 elif optim == "adamw_4bit_unsloth":
                     from unsloth.optimizers.adamw_4bit import AdamW4bit
-                    self.optimizer = AdamW4bit(groups)
+                    self.optimizer = AdamW4bit(groups, betas = _adam_betas(config))
                 elif optim in ("adamw_torch", "adamw_torch_fused"):
                     fused = optim == "adamw_torch_fused" and device.type == "cuda"
-                    self.optimizer = torch.optim.AdamW(groups, fused = fused)
+                    self.optimizer = torch.optim.AdamW(
+                        groups, betas = _adam_betas(config), fused = fused
+                    )
                 elif optim == "muon":
                     from unsloth.optimizers.muon import UnslothMuon
 

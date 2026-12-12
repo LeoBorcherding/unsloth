@@ -126,6 +126,7 @@ from trl import SFTTrainer, SFTConfig
 from .resume import SessionEta
 from .training import (
     TrainingProgress,
+    _optimizer_overrides,
     apply_save_strategy,
     create_mlx_trainer_adapter,
     should_use_mlx_training_backend,
@@ -1500,6 +1501,7 @@ class UnslothTrainer:
         apply_save_strategy(
             config, training_args.get("save_steps", 0), training_args.get("save_total_limit", 2)
         )
+        config.update(_optimizer_overrides(training_args))
         if extra_args:
             config.update(extra_args)
 
@@ -5399,6 +5401,8 @@ class UnslothTrainer:
                     logger.info(
                         f"Sequence packing: {'enabled' if packing_enabled else 'disabled'}\n"
                     )
+
+            config_args.update(_optimizer_overrides(training_args))
 
             # Audio codec overrides - BiCodec/DAC use the text SFTTrainer path
             if self._audio_type == "bicodec":
