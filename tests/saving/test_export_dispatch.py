@@ -869,7 +869,10 @@ def test_non_peft_gguf_converts_the_loaded_rope_settings_not_the_files(
     monkeypatch.setattr(save_mod, "save_to_gguf", _save_to_gguf)
 
     save_mod.unsloth_save_pretrained_gguf(
-        model, str(tmp_path / "export" / "model"), tokenizer = _FakeTokenizer(), quantization_method = "q8_0"
+        model,
+        str(tmp_path / "export" / "model"),
+        tokenizer = _FakeTokenizer(),
+        quantization_method = "q8_0",
     )
 
     seen = json.loads(converter_saw["config.json"])

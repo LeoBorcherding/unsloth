@@ -4567,7 +4567,9 @@ def _sync_rope_section(target, effective, baseline):
             target[key] = effective[key]
             changed = True
     rope = next((effective[key] for key in _GGUF_ROPE_DICT_KEYS if effective.get(key)), None)
-    if rope and rope != next((baseline[key] for key in _GGUF_ROPE_DICT_KEYS if baseline.get(key)), None):
+    if rope and rope != next(
+        (baseline[key] for key in _GGUF_ROPE_DICT_KEYS if baseline.get(key)), None
+    ):
         # The converter reads rope_parameters before rope_scaling: neither may keep the stale value.
         for key in _GGUF_ROPE_DICT_KEYS:
             if key in target or effective.get(key):
@@ -4588,7 +4590,9 @@ def _sync_staged_rope_config(model, staged_directory):
     except Exception:
         return
     changed = _sync_rope_section(on_disk, effective, baseline)
-    if isinstance(on_disk.get("text_config"), dict) and isinstance(effective.get("text_config"), dict):
+    if isinstance(on_disk.get("text_config"), dict) and isinstance(
+        effective.get("text_config"), dict
+    ):
         changed |= _sync_rope_section(
             on_disk["text_config"], effective["text_config"], baseline.get("text_config") or {}
         )
