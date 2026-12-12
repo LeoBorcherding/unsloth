@@ -57,6 +57,11 @@ import { resolveCtxPinSeed } from "./resolve-ctx-pin-seed";
 import { engineLaunchFieldsFrom } from "./engine-launch-fields";
 import { mlxOffloadStateFrom } from "./mlx-runtime-state";
 import { resolveLlamaExtraArgsSeed } from "./resolve-llama-extra-args-seed";
+import {
+  reasoningDefaultOnLoad,
+  reasoningEnabledOnLoad,
+  statusCapabilities,
+} from "./status-capabilities";
 import { shouldSeedVisionSwitch } from "./resolve-vision-switch-seed";
 
 type LocalReasoningEffort = Extract<ReasoningEffort, "low" | "medium" | "high">;
@@ -238,16 +243,16 @@ export function applyActiveModelStatusToStore(
   if (hydratingExistingModel) {
     showLoadWarning(status.memory_warning);
   }
-  const supportsReasoning = status.supports_reasoning ?? false;
-  const reasoningAlwaysOn = status.reasoning_always_on ?? false;
-  const reasoningStyle = status.reasoning_style ?? "enable_thinking";
-  const reasoningEffortLevels =
-    status.reasoning_effort_levels && status.reasoning_effort_levels.length > 0
-      ? (status.reasoning_effort_levels as ReasoningEffort[])
-      : (["low", "medium", "high"] as const);
-  const supportsPreserveThinking = status.supports_preserve_thinking ?? false;
+  const caps = statusCapabilities(status);
+  const {
+    supportsReasoning,
+    reasoningAlwaysOn,
+    reasoningStyle,
+    reasoningEffortLevels,
+    supportsPreserveThinking,
+    supportsTools,
+  } = caps;
   const preserveThinkingOnLoad = resolvePreserveThinkingOnLoad(status);
-  const supportsTools = status.supports_tools ?? false;
   const storedReasoningEnabled = loadOptionalBool(CHAT_REASONING_ENABLED_KEY);
   // Page-start adoption keeps the restored chat / installation value; the pin seeds loads only.
   const pinnedThinking = options.adoptingExistingServerModel
@@ -481,26 +486,17 @@ export function applyActiveModelStatusToStore(
   };
 
   useChatRuntimeStore.setState({
-    supportsReasoning,
-    reasoningAlwaysOn,
-    reasoningStyle,
-    supportsReasoningOff: reasoningStyle !== "reasoning_effort",
-    reasoningEffortLevels,
-    reasoningEffortDefault: (status.reasoning_effort_default ?? null) as ReasoningEffort | null,
+    ...caps,
     reasoningEffort: clampedReasoningEffort,
-    supportsPreserveThinking,
     ...(hydratingExistingModel && {
       preserveThinking: preserveThinkingOnLoad,
     }),
-    supportsTools,
     ...resolveToolsEnabledOnLoad(supportsTools, checkpointId),
-    reasoningEnabled: supportsReasoning
-      ? reasoningStyle === "reasoning_effort"
-        ? true
-        : hydratingExistingModel && pinnedThinking !== null
-          ? pinnedThinking
-          : useChatRuntimeStore.getState().reasoningEnabled
-      : true,
+    reasoningEnabled: reasoningEnabledOnLoad(
+      caps,
+      hydratingExistingModel ? pinnedThinking : null,
+      useChatRuntimeStore.getState().reasoningEnabled,
+    ),
     ...loadedContextFields(status),
     ...(status.is_gguf
       ? {}
@@ -775,26 +771,9 @@ export function applyActiveModelStatusToStore(
     storedReasoningEnabled === null &&
     pinnedThinking === null
   ) {
-    // Anchored size regex; mirrors use-chat-model-runtime.ts and the inline regex in llama_cpp.py.
-    let reasoningDefault = true;
-    const mid = checkpointId.toLowerCase();
-    if (mid.includes("qwen3.5") || mid.includes("qwen3.6")) {
-      // Scan segments right to left; the trailing boundary prevents matching "8bit".
-      const sizeRe = /(?:^|[-_.])(\d+\.?\d*)\s*([bm])(?:$|[-_.])/;
-      const sizeMatch = mid
-        .replace(/\\/g, "/")
-        .split("/")
-        .reduceRight<RegExpMatchArray | null>(
-          (found, seg) => found ?? seg.match(sizeRe),
-          null,
-        );
-      if (sizeMatch) {
-        const size = Number.parseFloat(sizeMatch[1]);
-        const sizeB = sizeMatch[2] === "m" ? size / 1000 : size;
-        if (sizeB <= 9) reasoningDefault = false;
-      }
-    }
-    useChatRuntimeStore.setState({ reasoningEnabled: reasoningDefault });
+    useChatRuntimeStore.setState({
+      reasoningEnabled: reasoningDefaultOnLoad(checkpointId, supportsReasoning),
+    });
   }
 
   noteLoadedModelReasoningMode(

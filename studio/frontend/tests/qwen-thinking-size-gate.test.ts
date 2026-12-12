@@ -4,22 +4,13 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { test } from "node:test";
 
-// Mirrors the gate in use-chat-model-runtime.ts, apply-inference-status-to-store.ts and llama_cpp.py.
+import { reasoningDefaultOnLoad } from "../src/features/chat/lib/status-capabilities.ts";
+
+// The gate both chat load paths share; llama_cpp.py keeps its own copy of the pattern.
 const SIZE_RE = /(?:^|[-_.])(\d+\.?\d*)\s*([bm])(?:$|[-_.])/;
 
 function thinkingDefaultOff(modelId: string): boolean {
-  const mid = modelId.toLowerCase();
-  if (!mid.includes("qwen3.5") && !mid.includes("qwen3.6")) return false;
-  const sizeMatch = mid
-    .replace(/\\/g, "/")
-    .split("/")
-    .reduceRight<RegExpMatchArray | null>(
-      (found, seg) => found ?? seg.match(SIZE_RE),
-      null,
-    );
-  if (!sizeMatch) return false;
-  const size = Number.parseFloat(sizeMatch[1]);
-  return (sizeMatch[2] === "m" ? size / 1000 : size) <= 9;
+  return !reasoningDefaultOnLoad(modelId, true);
 }
 
 test("35B-A3B keeps thinking on: total params win over MoE active params", () => {
@@ -74,14 +65,11 @@ test("non-qwen3.5/3.6 models are never gated", () => {
   assert.equal(thinkingDefaultOff(""), false);
 });
 
-test("all four copies of the gate pattern stay in sync", () => {
+test("the frontend and backend copies of the gate pattern stay in sync", () => {
   const here = path.dirname(fileURLToPath(import.meta.url));
   const read = (rel: string) => readFileSync(path.join(here, rel), "utf8");
   const patterns = [
-    read("../src/features/chat/hooks/use-chat-model-runtime.ts").match(
-      /const sizeRe = \/(.+?)\/;/,
-    ),
-    read("../src/features/chat/lib/apply-inference-status-to-store.ts").match(
+    read("../src/features/chat/lib/status-capabilities.ts").match(
       /const sizeRe = \/(.+?)\/;/,
     ),
     read("../../backend/core/inference/llama_cpp.py").match(

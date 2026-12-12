@@ -4,6 +4,8 @@
 // Presets, prompts and the numbers behind the chart. Kept free of React and of `@/`
 // imports so node --test can load it directly.
 
+import { SESSION_IMAGE_THREADS, type SessionTurnSpec } from "./session-images.ts";
+
 /** Load overrides one variant applies on top of the model's current load. */
 export interface VariantLoad {
   speculative_type?: string | null;
@@ -916,6 +918,20 @@ export const SESSION_THREADS: readonly (readonly string[])[] = [
   ],
 ];
 
+export const SESSION_IMAGE_PROMPT_ID = "session-images";
+
+/** A set that sends chat's request turn by turn rather than a bare prompt. */
+export function isSessionSet(setId: string): boolean {
+  return setId === SESSION_PROMPT_ID || setId === SESSION_IMAGE_PROMPT_ID;
+}
+
+/** The conversations a session set replays, or null for a single-prompt set. */
+export function sessionThreadsFor(setId: string): readonly (readonly SessionTurnSpec[])[] | null {
+  if (setId === SESSION_IMAGE_PROMPT_ID) return SESSION_IMAGE_THREADS;
+  if (setId === SESSION_PROMPT_ID) return SESSION_THREADS.map((t) => t.map((text) => ({ text })));
+  return null;
+}
+
 export const PROMPT_SETS: PromptSet[] = [
   {
     id: "chat",
@@ -958,6 +974,12 @@ export const PROMPT_SETS: PromptSet[] = [
     name: "Chat session",
     hint: "What chat sends, with its tools and settings, over a history that grows each turn",
     prompts: SESSION_THREADS.map((thread) => thread[0]),
+  },
+  {
+    id: SESSION_IMAGE_PROMPT_ID,
+    name: "Chat session with images",
+    hint: "The chat session with pictures attached, for vision models: each turn re-sends the images in its history",
+    prompts: SESSION_IMAGE_THREADS.map((thread) => thread[0].text),
   },
 ];
 
@@ -1053,6 +1075,8 @@ export interface ChatFeatures {
   permissionMode: string | null;
   /** Chat's fixed seed, which turns llama-server's prompt cache off; null when chat draws one per request. */
   seed?: number | null;
+  /** Pictures attached to the first turn. */
+  images?: number;
 }
 
 export interface BenchConfig {
@@ -1573,6 +1597,39 @@ export function acceptText(r: AggRow): string {
   return `${Math.round(r.acceptRate * 100)}% · ${r.accepted}/${r.drafted} drafted, ${r.draftingRuns} of ${r.completions} ${unit}`;
 }
 
+/** What a chat-session request turned on, read back from the fields it sent. */
+export function chatFeatures(fields: Record<string, unknown>, systemPrompt: boolean): ChatFeatures {
+  const enabled = fields.enable_tools === true && Array.isArray(fields.enabled_tools)
+    ? (fields.enabled_tools as unknown[]).filter((x): x is string => typeof x === "string")
+    : [];
+  const effort = typeof fields.reasoning_effort === "string" ? fields.reasoning_effort : null;
+  const thinking =
+    fields.enable_thinking === false
+      ? "off"
+      : fields.enable_thinking === true || effort
+        ? effort ?? "on"
+        : null;
+  return {
+    tools: enabled,
+    mcp: fields.mcp_enabled === true,
+    rag: fields.rag_scope !== undefined,
+    reasoning: thinking,
+    systemPrompt,
+    permissionMode: typeof fields.permission_mode === "string" ? fields.permission_mode : null,
+    seed: typeof fields.seed === "number" ? fields.seed : null,
+    images: imageParts(fields.messages),
+  };
+}
+
+function imageParts(messages: unknown): number {
+  if (!Array.isArray(messages)) return 0;
+  let n = 0;
+  for (const m of messages as { content?: unknown }[])
+    if (Array.isArray(m.content))
+      n += (m.content as { type?: string }[]).filter((p) => p.type === "image_url").length;
+  return n;
+}
+
 /** "baseline", "+12%", or "tie (+3%)" when the gap is inside the run-to-run spread. */
 export function vsBaselineText(r: AggRow): string {
   if (r.isBaseline) return "baseline";
@@ -1615,6 +1672,7 @@ export function chatFeaturesText(f: ChatFeatures): string {
     f.tools.length ? `tools ${f.tools.join(", ")}` : "tools off",
     ...(f.mcp ? ["MCP on"] : []),
     ...(f.rag ? ["documents on"] : []),
+    ...(f.images ? [`${f.images} image${f.images === 1 ? "" : "s"} attached`] : []),
     ...(f.reasoning ? [`thinking ${f.reasoning}`] : []),
     f.systemPrompt ? "system prompt on" : "no system prompt",
     ...(f.permissionMode ? [`permissions ${f.permissionMode}`] : []),

@@ -7,9 +7,22 @@
 // tool loop. No thread id is sent, so nothing lands in chat's history, memory or search.
 
 import type { ThreadMessage } from "@assistant-ui/react";
-import { useChatRuntimeStore } from "@/features/chat";
+import { type InferenceStatusResponse, useChatRuntimeStore } from "@/features/chat";
+// eslint-disable-next-line no-restricted-imports -- Leaf module; the model-picker index pulls in chat.
+import { pinnedReasoningEnabled } from "@/features/model-picker/components/model-selector/reasoning-enabled-pin";
+import { clampLocalReasoningEffort } from "@/features/chat/lib/apply-inference-status-to-store";
+import { reasoningEffortOnLoad } from "@/features/chat/provider-capabilities";
+import {
+  resolvePreserveThinkingOnLoad,
+  resolveToolsEnabledOnLoad,
+} from "@/features/chat/stores/chat-runtime-store";
+import { statusCapabilities } from "@/features/chat/lib/status-capabilities";
+import { getImageInputUnavailableReason } from "@/features/chat/utils/image-input-support";
 import { modelReadsSamplingSeed } from "@/features/chat/types/runtime";
-import { type ChatFeatures, sessionRequestBody } from "../lib/bench-math";
+import { type ChatFeatures, chatFeatures, sessionRequestBody } from "../lib/bench-math";
+import { targetChatState } from "../lib/session-target";
+
+type ChatState = ReturnType<typeof useChatRuntimeStore.getState>;
 
 export interface SessionToolCall {
   id: string;
@@ -20,15 +33,61 @@ export interface SessionToolCall {
   provenance?: unknown;
 }
 
-export function userMessage(id: string, text: string): ThreadMessage {
+/** A user turn, with a picture attached the way chat's composer attaches one. */
+export function userMessage(id: string, text: string, image?: string): ThreadMessage {
   return {
     id,
     role: "user",
     createdAt: new Date(0),
     content: [{ type: "text", text }],
-    attachments: [],
+    attachments: image
+      ? [
+          {
+            id: `${id}-image`,
+            type: "image",
+            name: "image.png",
+            contentType: "image/png",
+            status: { type: "complete" },
+            content: [{ type: "image", image }],
+          },
+        ]
+      : [],
     metadata: { custom: {} },
   } as unknown as ThreadMessage;
+}
+
+/** Chat's state as it would stand with the sweep's model loaded in it, for a model chat hasn't loaded. */
+export function sessionTargetState(status: InferenceStatusResponse): ChatState {
+  const chat = useChatRuntimeStore.getState();
+  const id = status.active_model ?? chat.params.checkpoint;
+  const caps = statusCapabilities(status);
+  const effortStyle =
+    caps.reasoningStyle === "enable_thinking_effort" || caps.reasoningStyle === "reasoning_effort";
+  return targetChatState(chat, status, {
+    tools: resolveToolsEnabledOnLoad(caps.supportsTools, id),
+    pinnedThinking: pinnedReasoningEnabled(id),
+    reasoningEffort: effortStyle
+      ? reasoningEffortOnLoad(
+          chat.reasoningEffort,
+          caps.reasoningEffortLevels,
+          status.reasoning_effort_default,
+          true,
+        )
+      : clampLocalReasoningEffort(chat.reasoningEffort),
+    preserveThinking: resolvePreserveThinkingOnLoad(status),
+  }) as ChatState;
+}
+
+/** Chat's own refusal for an image to this served model, or null when it reads images. */
+export function sessionImageBlock(served: InferenceStatusResponse, state: ChatState): string | null {
+  return getImageInputUnavailableReason({
+    activeModel: state.models.find((m) => m.id === (served.active_model ?? state.params.checkpoint)),
+    isExternalModel: false,
+    loadedIsMultimodal: Boolean(served.is_vision),
+    modelLoaded: Boolean(served.active_model),
+    visionDisabledByUser: served.vision_disabled_by_user ?? null,
+    mmprojFallbackReason: served.mmproj_fallback_reason ?? null,
+  });
 }
 
 /** The reply in the shape chat stores it, so the next turn replays it as chat would. */
@@ -64,6 +123,7 @@ export function assistantMessage(
  *  Max Tokens, which the sweep sets. */
 export async function chatSessionFields(
   history: readonly ThreadMessage[],
+  state: ChatState = useChatRuntimeStore.getState(),
 ): Promise<{ fields: Record<string, unknown>; features: ChatFeatures }> {
   const chat = await import("@/features/chat/api/chat-adapter");
   const plain = history.map((m) => {
@@ -73,42 +133,31 @@ export async function chatSessionFields(
   const replay = await chat.buildLocalTokenCountHistory(
     history as unknown as Parameters<typeof chat.buildLocalTokenCountHistory>[0],
     undefined,
+    state,
   );
   // A character chat asks for rolling compaction through its extras, as chat's reply does.
-  const extras = await chat.buildLocalTokenCountExtras(undefined, plain, replay.rolling);
-  const state = useChatRuntimeStore.getState();
+  const extras = await chat.buildLocalTokenCountExtras(undefined, plain, replay.rolling, state);
+  // Chat sends the newest turn's picture on its own too; local backends read it from there.
+  const latest = history.at(-1);
+  const image =
+    latest?.role === "user"
+      ? chat.findLatestUserImageBase64([latest] as unknown as Parameters<
+          typeof chat.findLatestUserImageBase64
+        >[0])
+      : undefined;
   // Sent only when the loaded model reads one, as chat's request does.
   const activeModel = state.models.find((m) => m.id === state.params.checkpoint);
   const seed = modelReadsSamplingSeed(activeModel, state.loadedEngine) ? state.params.seed : null;
-  const fields = sessionRequestBody({
-    replay,
-    extras,
-    reasoning: chat.buildLocalTokenCountReasoning(state),
-    permissionMode: state.permissionMode,
-    seed,
-  });
+  const fields = {
+    ...sessionRequestBody({
+      replay,
+      extras,
+      reasoning: chat.buildLocalTokenCountReasoning(state),
+      permissionMode: state.permissionMode,
+      seed,
+    }),
+    ...(image ? { image_base64: image } : {}),
+  };
   const system = replay.messages[0]?.role === "system";
   return { fields, features: chatFeatures(fields, system) };
-}
-
-export function chatFeatures(fields: Record<string, unknown>, systemPrompt: boolean): ChatFeatures {
-  const enabled = fields.enable_tools === true && Array.isArray(fields.enabled_tools)
-    ? (fields.enabled_tools as unknown[]).filter((x): x is string => typeof x === "string")
-    : [];
-  const effort = typeof fields.reasoning_effort === "string" ? fields.reasoning_effort : null;
-  const thinking =
-    fields.enable_thinking === false
-      ? "off"
-      : fields.enable_thinking === true || effort
-        ? effort ?? "on"
-        : null;
-  return {
-    tools: enabled,
-    mcp: fields.mcp_enabled === true,
-    rag: fields.rag_scope !== undefined,
-    reasoning: thinking,
-    systemPrompt,
-    permissionMode: typeof fields.permission_mode === "string" ? fields.permission_mode : null,
-    seed: typeof fields.seed === "number" ? fields.seed : null,
-  };
 }

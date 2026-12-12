@@ -20,8 +20,11 @@ import {
   assistantMessage,
   chatSessionFields,
   type SessionToolCall,
+  sessionImageBlock,
+  sessionTargetState,
   userMessage,
 } from "./chat-session";
+import { sceneDataUrl } from "./session-images";
 import { holdChatSettings } from "../lib/chat-hold";
 import {
   type ChatSampling,
@@ -45,9 +48,10 @@ import {
   heldFromChat,
   pinFromServed,
   promptsFor,
-  SESSION_PROMPT_ID,
-  SESSION_THREADS,
+  isSessionSet,
+  SESSION_IMAGE_PROMPT_ID,
   SESSION_TURNS,
+  sessionThreadsFor,
   servedMismatch,
   variantLoad,
   withPin,
@@ -426,7 +430,9 @@ export async function runBenchmark(
   const originalLoad = chatBaseLoad(original);
   const prompts = promptsFor(config.promptSet, config.customPrompt);
   // A chat session sends what chat would, turn by turn, over a history that grows.
-  const session = config.promptSet === SESSION_PROMPT_ID;
+  const session = isSessionSet(config.promptSet);
+  const threads = sessionThreadsFor(config.promptSet) ?? [];
+  const withImages = config.promptSet === SESSION_IMAGE_PROMPT_ID;
   if (prompts.length === 0)
     throw new BenchSetupError("The custom prompt is empty.");
 
@@ -523,6 +529,12 @@ export async function runBenchmark(
       (original.gguf_variant ?? null) === (status.gguf_variant ?? null);
     const chatHeld = sameModel ? heldFromChat(config.sweep, base, servedSubset(original)) : {};
     let pin: VariantLoad | null = Object.keys(chatHeld).length ? { ...chatHeld } : null;
+    // Another model's turns carry its own capabilities and the switches chat would give it on load.
+    const sessionState = session && !sameModel ? sessionTargetState(status) : undefined;
+    if (withImages) {
+      const block = sessionImageBlock(status, sessionState ?? useChatRuntimeStore.getState());
+      if (block) throw new BenchSetupError(`${block} The image session needs a model that reads images.`);
+    }
     let pinnedFromRow = false;
     for (const variant of config.variants) {
       if (signal.aborted) throw abortError();
@@ -596,6 +608,19 @@ export async function runBenchmark(
         });
         continue;
       }
+      // A row that loads without vision (a Vision off row, a projector that failed) can't take the pictures.
+      const noImages = withImages
+        ? sessionImageBlock(served, sessionState ?? useChatRuntimeStore.getState())
+        : null;
+      if (noImages) {
+        setOutcome({
+          label: variant.label,
+          state: "skipped",
+          reason: noImages,
+          served: servedSubset(served),
+        });
+        continue;
+      }
       // VRAM after the load, so offload rows can show what each placement costs.
       const vram = await readVramUsedGb(signal);
       const servedInfo = {
@@ -660,17 +685,19 @@ export async function runBenchmark(
               },
             ];
           // Each lane and run starts a conversation; its turns go in order, as a person's would.
-          const thread = SESSION_THREADS[first % SESSION_THREADS.length];
+          const thread = threads[first % threads.length];
           const turns: Turn[] = [];
           const history: ThreadMessage[] = [];
           for (let t = 0; t < Math.min(SESSION_TURNS, thread.length); t++) {
-            history.push(userMessage(`bench-u${k}-${t}`, thread[t]));
-            const { fields, features } = await chatSessionFields(history);
+            const spec = thread[t];
+            const image = spec.image ? await sceneDataUrl(spec.image) : undefined;
+            history.push(userMessage(`bench-u${k}-${t}`, spec.text, image));
+            const { fields, features } = await chatSessionFields(history, sessionState);
             if (run && !run.meta.chat) run.meta.chat = features;
             const c = await limit("A session turn", (s) =>
               streamOnce(modelId, null, config, sampling, s, events.leaseHolder, fields),
             );
-            turns.push({ c, promptIndex: first % SESSION_THREADS.length, turn: t });
+            turns.push({ c, promptIndex: first % threads.length, turn: t });
             history.push(
               assistantMessage(`bench-a${k}-${t}`, c.text, c.reasoning, c.serverTools),
             );

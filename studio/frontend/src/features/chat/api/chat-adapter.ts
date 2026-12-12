@@ -1955,7 +1955,7 @@ function extractImageBase64(input: string): string | undefined {
   return input;
 }
 
-function findLatestUserImageBase64(messages: RunMessages): string | undefined {
+export function findLatestUserImageBase64(messages: RunMessages): string | undefined {
   messages = messages.map(modelVisibleMessage);
   for (let i = messages.length - 1; i >= 0; i -= 1) {
     const message = messages[i];
@@ -2341,13 +2341,13 @@ function localTargetReadsImages(
 export async function buildLocalTokenCountHistory(
   rawMessages: RunMessages,
   threadId: string | undefined,
+  runtimeState = useChatRuntimeStore.getState(),
 ): Promise<{
   messages: OpenAIChatMessage[];
   studio_tool_history?: true;
   /** A character chat: its extras must ask for rolling compaction, as the reply does. */
   rolling: boolean;
 }> {
-  const runtimeState = useChatRuntimeStore.getState();
   const { params } = runtimeState;
   const activeModel = runtimeState.models.find(
     (model) => model.id === runtimeState.params.checkpoint,
@@ -2449,8 +2449,8 @@ export async function buildLocalTokenCountExtras(
   threadId: string | undefined,
   messages: readonly { role?: string; content?: unknown }[] = [],
   rolling = false,
+  state = useChatRuntimeStore.getState(),
 ): Promise<Record<string, unknown>> {
-  const state = useChatRuntimeStore.getState();
   const {
     supportsTools,
     toolsEnabled,
