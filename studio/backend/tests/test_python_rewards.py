@@ -1706,6 +1706,26 @@ def test_a_reward_that_leaves_its_session_does_not_outlive_a_batch_timeout():
         worker.close()
 
 
+@_needs_os_sandbox
+def test_a_reward_that_leaves_its_session_dies_with_an_orphaned_worker():
+    # The host dies (no close, no heartbeat): only the worker is left to find the escapee, and a
+    # second worker's sandbox is not touched.
+    escape = _ESCAPE.format(linger = 0, wait = 0)
+    orphan = _os_sandboxed([_spec("escape", escape)])
+    other = _os_sandboxed([_spec("escape", escape)])
+    try:
+        pid = int(orphan.score(["escape"], [], [[{"content": "x"}]], {})["escape"][0])
+        kept = int(other.score(["escape"], [], [[{"content": "x"}]], {})["escape"][0])
+        orphan._closed.set()
+        stale = time.time() - 62
+        os.utime(os.path.join(orphan._workdir, "alive"), (stale, stale))
+        orphan._proc.wait(timeout = 15)
+        assert _gone_within(pid), "a reward's setsid grandchild outlived its orphaned worker"
+        os.kill(kept, 0)
+    finally:
+        other.close()
+
+
 def test_a_slow_escape_seen_in_the_tree_is_killed_without_an_os_sandbox(worker_factory):
     # No sandbox to ask: the host kills what it saw in the tree before it left.
     pytest.importorskip("psutil")

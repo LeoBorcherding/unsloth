@@ -119,6 +119,7 @@ def test_rule_types(body, text, reference, expected):
         (_md("t", "type: exact_match\ncompare_to: image"), "TRL reserves"),
         (_md("t", "type: exact_match\ncompare_to: tools"), "Studio uses"),
         (_md("t", "type: exact_match\ncompare_to: chat_template_kwargs"), "Studio uses"),
+        (_md("t", "type: exact_match\ncompare_to: _studio_source"), "Studio uses"),
         (
             _md("t", "type: numeric\ncompare_to: _studio_prefill\nbands: [{within: 0, score: 1}]"),
             "Studio uses",
