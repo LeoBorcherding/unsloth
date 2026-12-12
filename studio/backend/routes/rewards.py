@@ -4,7 +4,7 @@
 from typing import Any, Literal, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
-from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictStr
+from pydantic import BaseModel, ConfigDict, Field, JsonValue, StrictBool, StrictStr
 from starlette.concurrency import run_in_threadpool
 
 from auth.authentication import get_current_subject
@@ -67,6 +67,9 @@ class RewardPreviewRequest(BaseModel):
     completion: StrictStr = Field(..., max_length = 64 * 1024)
     reference: Optional[StrictStr] = Field(None, max_length = 16 * 1024)
     explain: StrictBool = False
+    # One raw dataset row and the run's role mapping, scored through training's row conversion.
+    row: Optional[dict[StrictStr, JsonValue]] = Field(None, max_length = 1024)
+    mapping: Optional[dict[StrictStr, StrictStr]] = Field(None, max_length = 1024)
 
 
 class RewardPreviewScore(BaseModel):
@@ -129,19 +132,28 @@ async def import_reward_zip_route(
 def preview_rewards(
     payload: RewardPreviewRequest, current_subject: str = Depends(get_current_subject)
 ) -> dict[str, Any]:
-    scores = []
+    specs = []
     try:
         for item in payload.rewards:
             if item.markdown is not None:
-                spec = parse_reward_markdown(item.markdown)
+                specs.append(parse_reward_markdown(item.markdown))
             elif item.name:
-                spec = get_reward(item.name)
+                specs.append(get_reward(item.name))
             else:
                 raise RewardError("Each preview item needs a name or markdown.")
-            [result] = preview_scores(
-                [spec], payload.completion, payload.reference, explain = payload.explain
-            )
-            scores.append({**result, "weighted": result["score"] * item.weight})
+        # One call, so a row goes through training's conversion once for every reward.
+        results = preview_scores(
+            specs,
+            payload.completion,
+            payload.reference,
+            payload.row,
+            payload.mapping,
+            explain = payload.explain,
+        )
+        scores = [
+            {**result, "weighted": result["score"] * item.weight}
+            for result, item in zip(results, payload.rewards)
+        ]
     except RewardError as exc:
         raise _http_error(exc) from exc
     return {"scores": scores, "total": sum(s["weighted"] for s in scores)}

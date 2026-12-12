@@ -755,30 +755,31 @@ def score_rule(
 PREFILL_COLUMN = "_studio_prefill"
 
 
+def _reward_text_and_reference(rule: dict, completion: Any, i: int, kwargs: dict) -> tuple:
+    """Completion ``i`` with its prompt's prefill, and its row's compare_to cell."""
+    column = rule.get("compare_to")
+    references = kwargs.get(column) if column else None
+    ref = references[i] if isinstance(references, (list, tuple)) and i < len(references) else None
+    text = completion_text(completion)
+    prefills = kwargs.get(PREFILL_COLUMN)
+    if isinstance(prefills, (list, tuple)) and i < len(prefills) and prefills[i]:
+        text = prefills[i] + text
+    return text, ref
+
+
 def make_reward_func(spec: dict) -> Callable[..., list[float]]:
     """A TRL reward function; its __name__ becomes the rewards/<name>/mean log key."""
     rule = spec["rule"]
-    column = rule.get("compare_to")
 
     def reward(
         prompts = None,
         completions = None,
         **kwargs,
     ) -> list[float]:
-        references = kwargs.get(column) if column else None
-        prefills = kwargs.get(PREFILL_COLUMN)
-        out = []
-        for i, completion in enumerate(completions or []):
-            ref = (
-                references[i]
-                if isinstance(references, (list, tuple)) and i < len(references)
-                else None
-            )
-            text = completion_text(completion)
-            if isinstance(prefills, (list, tuple)) and i < len(prefills) and prefills[i]:
-                text = prefills[i] + text
-            out.append(float(score_rule(rule, text, ref)))
-        return out
+        return [
+            float(score_rule(rule, *_reward_text_and_reference(rule, completion, i, kwargs)))
+            for i, completion in enumerate(completions or [])
+        ]
 
     reward.__name__ = spec["name"].replace("-", "_")
     return reward
@@ -788,15 +789,32 @@ def preview_scores(
     specs: list[dict],
     text: str,
     reference: Any = None,
+    row: Optional[dict] = None,
+    mapping: Optional[dict] = None,
     *,
     explain: bool = False,
 ) -> list[dict]:
+    """Score ``text`` as a GRPO run would. With a raw dataset ``row`` the inputs come from
+    training's row conversion and ``reference`` replaces its answer cell; without one,
+    ``reference`` is every compared column."""
+    from core.training.rl import grpo_reward_inputs, reward_keep_columns
+
+    if row is not None:
+        try:
+            _, kwargs = grpo_reward_inputs(row, specs, mapping, reference)
+        except ValueError as exc:
+            raise RewardError(str(exc)) from exc
+    else:
+        kwargs = {c: [reference] for c in reward_keep_columns(specs)}
+    completion = [{"role": "assistant", "content": text}]
     results = []
     for spec in specs:
+        # The text and reference make_reward_func would score for this one completion.
+        scored, ref = _reward_text_and_reference(spec["rule"], completion, 0, kwargs)
         explanation = {} if explain else None
         result = {
             "name": spec["name"],
-            "score": score_rule(spec["rule"], text, reference, explanation = explanation),
+            "score": float(score_rule(spec["rule"], scored, ref, explanation = explanation)),
         }
         if explain:
             result["explanation"] = explanation
