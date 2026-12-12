@@ -664,8 +664,7 @@ def test_the_warmup_status_is_the_counted_shape_the_train_page_draws_as_a_bar():
     from pathlib import Path
 
     ts = (
-        Path(__file__).resolve().parents[2]
-        / "frontend/src/features/studio/preparation-progress.ts"
+        Path(__file__).resolve().parents[2] / "frontend/src/features/studio/preparation-progress.ts"
     ).read_text()
     source = re.search(r"const COUNTED_PREPARATION_RE =\s*/(.+)/;", ts).group(1)
     counted = re.compile(source.replace("(?<", "(?P<"))
@@ -675,4 +674,15 @@ def test_the_warmup_status_is_the_counted_shape_the_train_page_draws_as_a_bar():
         assert (match["percent"], match["current"], match["total"]) == (pct, str(step), str(steps))
     # The status route maps these words to other phases; the warm-up must stay in `training`.
     lowered = rl_format.warmup_status(5, 100).lower()
-    assert not any(k in lowered for k in ("loading", "importing", "preparing", "initializing", "configuring", "saving", "merging"))
+    assert not any(
+        k in lowered
+        for k in (
+            "loading",
+            "importing",
+            "preparing",
+            "initializing",
+            "configuring",
+            "saving",
+            "merging",
+        )
+    )
