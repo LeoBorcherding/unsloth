@@ -778,7 +778,7 @@ _dir=$(make_mock_amd_smi "10.1")
 _result=$(run_func "$_dir")
 assert_eq "ROCm 10.1 -> rocm7.2 (capped)" "https://download.pytorch.org/whl/rocm7.2" "$_result"
 _result=$(run_func_stderr "$_dir")
-assert_contains "ROCm 10.1 cap names the opt-in index" "$_result" "UNSLOTH_TORCH_INDEX_URL=https://stable.repo.amd.com/rocm/whl-next/"
+assert_contains "ROCm 10.1 cap names the opt-in switch" "$_result" "UNSLOTH_ROCM_TORCH=rocm10.1"
 rm -rf "$_dir"
 _dir=$(make_mock_amd_smi "8.0")
 _result=$(run_func_stderr "$_dir")

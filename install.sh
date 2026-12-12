@@ -5083,9 +5083,14 @@ _amd_sole_index_arch() {
 
 # KFD's sole wheel-backed arch, only when this process can reach the GPU (lspci too old to name it).
 _amd_kfd_sole_index_arch() {
+    _amd_sole_index_arch "$(_amd_kfd_reachable_gfx 2>/dev/null || true)"
+}
+
+# Every arch KFD reports, only when this process can reach the GPU.
+_amd_kfd_reachable_gfx() {
     [ -e /dev/kfd ] || return 1
     _amd_visible_masks_select_no_gpu && return 1
-    _amd_sole_index_arch "$(_kfd_gfx_targets 2>/dev/null || true)"
+    _kfd_gfx_targets
 }
 
 # Mirrors install.ps1 $archFamilyMap.
@@ -5861,7 +5866,7 @@ get_torch_index_url() {
                 echo "[INFO] No validated PyTorch for ROCm ${_rocm_tag#rocm}; capping to the $_rocm_selected_tag index (its wheels bundle their own runtime, so this is expected)." >&2
                 case "$_rocm_tag" in
                     rocm[1-9][0-9].*)
-                        echo "[INFO] AMD's own ROCm 10 PyTorch is opt-in: export UNSLOTH_TORCH_INDEX_URL=${_AMD_WHL_NEXT_URL:-https://stable.repo.amd.com/rocm/whl-next/} and re-run." >&2 ;;
+                        echo "[INFO] AMD's own ROCm 10 PyTorch is opt-in: export UNSLOTH_ROCM_TORCH=rocm10.1 and re-run." >&2 ;;
                 esac
             fi
             echo "$_rocm_index"
@@ -6592,6 +6597,29 @@ _ti_family_trim="${_ti_family_trim#"${_ti_family_trim%%[![:space:]]*}"}"; _ti_fa
 if [ -n "$_ti_url_trim" ] || [ -n "$_ti_family_trim" ]; then
     _torch_index_pinned=true
 fi
+# UNSLOTH_ROCM_TORCH=rocm10.1 opts into AMD's ROCm 10 torch (install.ps1 reads the same switch); unset
+# keeps an installed +rocm10.1.0, which the default rocm7.2 window would otherwise replace with 2.11.
+_rocm_torch_req=$(printf '%s' "${UNSLOTH_ROCM_TORCH:-}" | tr -d '[:space:]' | tr '[:upper:]' '[:lower:]')
+_rocm_torch_whl_next=false
+case "$_rocm_torch_req" in
+    rocm10.1|rocm10.1.0) _rocm_torch_whl_next=true ;;
+    ""|default) : ;;
+    *) echo "[WARN] UNSLOTH_ROCM_TORCH=$_rocm_torch_req is not a known set (known: default, rocm10.1); using the default." >&2 ;;
+esac
+if [ -z "$_rocm_torch_req" ]; then
+    case "${_PREV_TORCH_VER:-}" in *+rocm10.1.0) _rocm_torch_whl_next=true ;; esac
+fi
+if [ "$_rocm_torch_whl_next" = true ] && [ "$_torch_index_pinned" = false ] && [ "$SKIP_TORCH" = false ] \
+   && [ "$(uname -s)" = Linux ] && [ "$(uname -m)" = x86_64 ] \
+   && _has_amd_rocm_gpu && ! _nvidia_gpu_wins_over_amd; then
+    export UNSLOTH_TORCH_INDEX_URL="$_AMD_WHL_NEXT_URL"
+    _torch_index_pinned=true
+    if [ -n "$_rocm_torch_req" ]; then
+        echo "[INFO] UNSLOTH_ROCM_TORCH=$_rocm_torch_req: installing AMD's ROCm 10.1 PyTorch from $_AMD_WHL_NEXT_URL" >&2
+    else
+        echo "[INFO] Keeping AMD's ROCm 10.1 PyTorch ($_PREV_TORCH_VER); set UNSLOTH_ROCM_TORCH=default to switch back." >&2
+    fi
+fi
 [ "$_torch_index_pinned" = true ] || _maybe_bootstrap_rocm_wsl || true
 
 # A file outlives the command substitution. mktemp -d, never $$: a predictable /tmp path can be
@@ -6865,7 +6893,8 @@ case "$_torch_index_leaf" in
         if [ -z "$_TORCH_EXTRA" ]; then
             # KFD too: these wheels carry their own runtime, so a host with no rocminfo is normal here.
             _awn_probe=$(_probe_amd_gfx_arch 2>/dev/null || true)
-            [ -n "$_awn_probe" ] || _awn_probe=$(_kfd_gfx_targets 2>/dev/null || true)
+            # Every arch, not the sole one: a mixed host needs each card's extra.
+            [ -n "$_awn_probe" ] || _awn_probe=$(_amd_kfd_reachable_gfx 2>/dev/null || true)
             _TORCH_EXTRA=$(_amd_whl_next_device_extra "$_awn_probe")
             if [ "$_TORCH_EXTRA" = device-all ]; then
                 echo "[WARN] AMD ROCm 10 index: no GPU arch this index builds was read; installing every arch (device-all)." >&2

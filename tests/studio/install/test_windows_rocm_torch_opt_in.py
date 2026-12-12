@@ -291,3 +291,24 @@ class TestPowerShellTablesMatch:
             )
         }
         assert _ps_sets(path) == expected
+
+
+# Linux: an unpinned update keeps a +rocm10.1.0 torch that install.sh's UNSLOTH_ROCM_TORCH=rocm10.1 put in.
+@pytest.mark.parametrize(
+    "tag, hip, family, switch, keeps",
+    [
+        ("rocm10.1.0", "7.16.26385", None, "", True),
+        ("rocm10.1.0", "7.16.26385", None, "default", False),
+        ("rocm10.1.0", "7.16.26385", "whl-next", "", False),
+        ("rocm10.1.0", "", None, "", False),
+        ("rocm7.2", "7.2.26015", None, "", False),
+    ],
+)
+def test_linux_update_keeps_rocm10_torch(monkeypatch, tag, hip, family, switch, keeps):
+    monkeypatch.setenv("UNSLOTH_ROCM_TORCH", switch)
+    monkeypatch.setattr(stack_mod, "_explicit_torch_index_family", lambda: family)
+    monkeypatch.setattr(stack_mod, "_installed_torch_local_tag", lambda: tag)
+    monkeypatch.setattr(
+        stack_mod, "_probe_torch_runtime", lambda: (True, True, f"2.14.0+{tag}", hip, "")
+    )
+    assert stack_mod._linux_keeps_rocm10_torch() is keeps

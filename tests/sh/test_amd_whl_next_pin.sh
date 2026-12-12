@@ -41,7 +41,7 @@ run_case() {
     # $1 leaf, $2 preset extra, $3 probe output, $4 KFD output; prints constraints and extra
     bash -c "$CONSTS
         _probe_amd_gfx_arch() { printf '%s' \"\$P\"; }
-        _kfd_gfx_targets() { printf '%s' \"\$K\"; }
+        _amd_kfd_reachable_gfx() { [ -n \"\$K\" ] && printf '%s' \"\$K\"; }
         $FN_EXTRA
         TORCH_CONSTRAINT=default; TORCHVISION_CONSTRAINT=default; TORCHAUDIO_CONSTRAINT=default
         _torch_index_leaf=\"\$1\"; _TORCH_EXTRA=\"\$2\"
@@ -56,5 +56,30 @@ assert_eq "nothing readable -> device-all"                  "$SET|device-all"   
 assert_eq "rocm7.2 leaf unchanged" \
     'torch>=2.11.0,<2.12.0|torchvision>=0.26.0,<0.27.0|torchaudio>=2.11.0,<2.12.0|' "$(P=gfx1200 K= run_case rocm7.2 '')"
 assert_eq "cpu leaf untouched"     'default|default|default|'                        "$(P=gfx1200 K= run_case cpu '')"
+
+echo ""
+echo "=== UNSLOTH_ROCM_TORCH switch and the sticky re-run ==="
+SWITCH_BLOCK=$(awk '/^# UNSLOTH_ROCM_TORCH=rocm10.1 opts into/ {p=1} p && /_maybe_bootstrap_rocm_wsl/ {exit} p {print}' "$INSTALL_SH")
+[ -n "$SWITCH_BLOCK" ] || { echo "FAIL: UNSLOTH_ROCM_TORCH block not found in install.sh"; exit 1; }
+run_switch() {
+    # $1 UNSLOTH_ROCM_TORCH, $2 previous torch, $3 pre-pinned (true/false), $4 amd (0/1), $5 nvidia wins (0/1)
+    UNSLOTH_ROCM_TORCH="$1" bash -c "$CONSTS
+        uname() { case \"\$1\" in -s) echo Linux ;; -m) echo x86_64 ;; esac; }
+        _has_amd_rocm_gpu() { [ \"$4\" = 1 ]; }
+        _nvidia_gpu_wins_over_amd() { [ \"$5\" = 1 ]; }
+        SKIP_TORCH=false; _PREV_TORCH_VER=\"$2\"; _torch_index_pinned=$3; UNSLOTH_TORCH_INDEX_URL=
+        $SWITCH_BLOCK
+        echo \"\$_torch_index_pinned|\$UNSLOTH_TORCH_INDEX_URL\"" 2>/dev/null
+}
+W='https://stable.repo.amd.com/rocm/whl-next/'
+assert_eq "rocm10.1 pins the ROCm 10 index"              "true|$W"  "$(run_switch rocm10.1 '' false 1 0)"
+assert_eq "rocm10.1.0 is the same set"                   "true|$W"  "$(run_switch ' ROCm10.1.0 ' '' false 1 0)"
+assert_eq "unset keeps an installed +rocm10.1.0"         "true|$W"  "$(run_switch '' 2.14.0+rocm10.1.0 false 1 0)"
+assert_eq "default leaves an installed +rocm10.1.0"      "false|"   "$(run_switch default 2.14.0+rocm10.1.0 false 1 0)"
+assert_eq "unset on a 7.2 install stays default"         "false|"   "$(run_switch '' 2.11.0+rocm7.2 false 1 0)"
+assert_eq "unknown value falls back to default"          "false|"   "$(run_switch rocm10.2 '' false 1 0)"
+assert_eq "an explicit index pin wins"                   "true|"    "$(run_switch rocm10.1 '' true 1 0)"
+assert_eq "no AMD GPU: ignored"                          "false|"   "$(run_switch rocm10.1 '' false 0 0)"
+assert_eq "NVIDIA wins the host: ignored"                "false|"   "$(run_switch rocm10.1 '' false 1 1)"
 
 summary

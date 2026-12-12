@@ -5972,6 +5972,19 @@ def _rocm_windows_opt_in_fused_sdpa_gate(gfx_arch: "str | None") -> bool:
     return False
 
 
+def _linux_keeps_rocm10_torch() -> bool:
+    """A working +rocm10.1.0 torch (install.sh's UNSLOTH_ROCM_TORCH=rocm10.1) is kept by an unpinned update:
+    the Strix / RDNA 4 reroute and the generic rocm7.2 window would otherwise swap it for 2.11."""
+    if _explicit_torch_index_family() is not None:
+        return False
+    if os.environ.get("UNSLOTH_ROCM_TORCH", "").strip().lower() == "default":
+        return False
+    if _installed_torch_local_tag() != "rocm10.1.0":
+        return False
+    _ran, _importable, _ver, _hip, _cuda = _probe_torch_runtime()
+    return bool(_ran and _importable and _hip)
+
+
 def _ensure_rocm_torch() -> "bool | None":
     """False when a Linux repair is needed but the mirror cannot express its index; the caller aborts."""
     global _rocm_windows_torch_installed
@@ -6009,6 +6022,9 @@ def _ensure_rocm_torch() -> "bool | None":
             _install_bnb_windows_rocm()
             return
     if IS_MACOS:
+        return
+    if not IS_WINDOWS and _linux_keeps_rocm10_torch():
+        _safe_print("   torch already runs on AMD's ROCm 10.1 wheels; keeping it.\n")
         return
 
     if IS_WINDOWS:
