@@ -19,7 +19,7 @@ import {
 import { statusCapabilities } from "@/features/chat/lib/status-capabilities";
 import { getImageInputUnavailableReason } from "@/features/chat/utils/image-input-support";
 import { modelReadsSamplingSeed } from "@/features/chat/types/runtime";
-import { type ChatFeatures, chatFeatures } from "../lib/bench-math";
+import { type ChatFeatures, chatFeatures, sessionRequestBody } from "../lib/bench-math";
 import { targetChatState } from "../lib/session-target";
 
 type ChatState = ReturnType<typeof useChatRuntimeStore.getState>;
@@ -130,13 +130,13 @@ export async function chatSessionFields(
     const content = (m.content as readonly { type: string; text?: string }[]) ?? [];
     return { role: m.role, content: content.map((p) => p.text ?? "").join("\n") };
   });
-  // A character chat's history asks its extras for rolling compaction; the flag is not a request field.
-  const { rolling, ...replay } = await chat.buildLocalTokenCountHistory(
+  const replay = await chat.buildLocalTokenCountHistory(
     history as unknown as Parameters<typeof chat.buildLocalTokenCountHistory>[0],
     undefined,
     state,
   );
-  const extras = await chat.buildLocalTokenCountExtras(undefined, plain, rolling, state);
+  // A character chat asks for rolling compaction through its extras, as chat's reply does.
+  const extras = await chat.buildLocalTokenCountExtras(undefined, plain, replay.rolling, state);
   // Chat sends the newest turn's picture on its own too; local backends read it from there.
   const latest = history.at(-1);
   const image =
@@ -145,19 +145,17 @@ export async function chatSessionFields(
           typeof chat.findLatestUserImageBase64
         >[0])
       : undefined;
-  const reasoning = chat.buildLocalTokenCountReasoning(state);
-  const { thread_id: _thread, max_tokens: _max, ...tools } = extras;
-  // Chat's own rule: "ask" sends true, "full" false, "auto" and "off" omit it.
-  const mode = state.permissionMode;
   // Sent only when the loaded model reads one, as chat's request does.
   const activeModel = state.models.find((m) => m.id === state.params.checkpoint);
   const seed = modelReadsSamplingSeed(activeModel, state.loadedEngine) ? state.params.seed : null;
-  const fields: Record<string, unknown> = {
-    ...replay,
-    ...tools,
-    ...reasoning,
-    ...(mode === "auto" || mode === "off" ? {} : { confirm_tool_calls: mode === "ask" }),
-    ...(typeof seed === "number" ? { seed } : {}),
+  const fields = {
+    ...sessionRequestBody({
+      replay,
+      extras,
+      reasoning: chat.buildLocalTokenCountReasoning(state),
+      permissionMode: state.permissionMode,
+      seed,
+    }),
     ...(image ? { image_base64: image } : {}),
   };
   const system = replay.messages[0]?.role === "system";
