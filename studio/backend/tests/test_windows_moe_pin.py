@@ -425,7 +425,13 @@ def test_the_windows_rule_is_never_flagged(monkeypatch, tmp_path):
     ) == (True, False)
 
 
-def _cuda_backend(monkeypatch, tmp_path, *, n_experts = 256, integrated = ()):
+def _cuda_backend(
+    monkeypatch,
+    tmp_path,
+    *,
+    n_experts = 256,
+    integrated = (),
+):
     _linux_build(monkeypatch, tmp_path, _CUDA, integrated = integrated)
     b = LlamaCppBackend.__new__(LlamaCppBackend)
     b._n_experts = n_experts
@@ -439,7 +445,9 @@ def test_linux_cuda_moe_ignores_the_share_cap(monkeypatch, tmp_path):
 
 
 def test_linux_cuda_dense_keeps_the_share_cap(monkeypatch, tmp_path):
-    assert not _cuda_backend(monkeypatch, tmp_path, n_experts = 0)._moe_pin_ignores_share([(0, 15000)])
+    assert not _cuda_backend(monkeypatch, tmp_path, n_experts = 0)._moe_pin_ignores_share(
+        [(0, 15000)]
+    )
 
 
 def test_integrated_cuda_keeps_the_share_cap(monkeypatch, tmp_path):
