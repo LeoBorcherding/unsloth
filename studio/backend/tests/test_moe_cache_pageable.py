@@ -497,3 +497,142 @@ def test_the_cuda_toolkit_probe_reads_the_nvcc_stamp(tmp_path):
         (lib_dir / name).write_bytes(b"\x00junk" + payload + b"\x00junk")
         assert lc._ggml_cuda_toolkit(lib_dir) == expected, name
     assert lc._ggml_cuda_toolkit(tmp_path / "missing") is None
+
+
+_REAL_COPY_FITS = LlamaCppBackend._rocm_expert_copy_fits
+
+
+def _avail_when_judging_copy(monkeypatch, mib):
+    monkeypatch.setattr(
+        LlamaCppBackend, "_available_system_memory_mib", staticmethod(lambda: 10**7)
+    )
+
+    def fits(self, *a):
+        self._available_system_memory_mib = lambda: mib
+        try:
+            return _REAL_COPY_FITS(self, *a)
+        finally:
+            del self._available_system_memory_mib
+
+    monkeypatch.setattr(LlamaCppBackend, "_rocm_expert_copy_fits", fits)
+
+
+@pytest.mark.parametrize("short_mib", [1024, 4096])
+def test_the_prompt_cache_shrinks_to_keep_the_rocm_copy(
+    tmp_path, _rocm_cache_env, monkeypatch, short_mib
+):
+    # #22880: a prompt cache grown first left the ROCm experts copy no room (~2x slower decode).
+    (tmp_path / "roomy").mkdir()
+    _avail_when_judging_copy(monkeypatch, 10**7)
+    backend, cmd = _spilled_qwen4(tmp_path / "roomy")
+    full_cache = int(_flag(cmd, "--cache-ram"))
+    assert full_cache >= 2 * short_mib, cmd
+    full_peak = backend._host_peak_estimate_bytes
+    _rocm_cache_env.clear()
+    _avail_when_judging_copy(monkeypatch, (full_peak + 2 * GIB) // 1024**2 - short_mib)
+    backend, cmd = _spilled_qwen4(tmp_path)
+    assert placement._has_moe_cache(cmd), cmd
+    assert lc._MOE_CACHE_MATERIALIZE_ENV not in _rocm_cache_env, _rocm_cache_env
+    cache = int(_flag(cmd, "--cache-ram"))
+    assert full_cache - short_mib - 1 <= cache <= full_cache - short_mib, (cache, full_cache)
+    assert (
+        backend._host_peak_estimate_bytes + 2 * GIB <= (full_peak + 2 * GIB) - short_mib * 1024**2
+    )
+
+
+def test_the_prompt_cache_is_kept_when_no_cache_size_fits_the_rocm_copy(
+    tmp_path, _rocm_cache_env, monkeypatch
+):
+    (tmp_path / "roomy").mkdir()
+    _avail_when_judging_copy(monkeypatch, 10**7)
+    _backend, cmd = _spilled_qwen4(tmp_path / "roomy")
+    full_cache = _flag(cmd, "--cache-ram")
+    _rocm_cache_env.clear()
+    _avail_when_judging_copy(monkeypatch, 1024)
+    _backend, cmd = _spilled_qwen4(tmp_path)
+    assert placement._has_moe_cache(cmd), cmd
+    assert _rocm_cache_env.get(lc._MOE_CACHE_MATERIALIZE_ENV) == "0", _rocm_cache_env
+    assert _flag(cmd, "--cache-ram") == full_cache, cmd
+
+
+def test_the_keep_resident_lock_is_priced_when_sizing_for_the_rocm_copy(
+    tmp_path, _rocm_cache_env, monkeypatch
+):
+    import utils.model_memory_settings as mms
+
+    monkeypatch.setattr(mms, "get_model_memory_settings", lambda: (True, False))
+    (tmp_path / "roomy").mkdir()
+    _avail_when_judging_copy(monkeypatch, 10**7)
+    backend, cmd = _spilled_qwen4(tmp_path / "roomy")
+    assert lc._argv_locks_pages(cmd), cmd
+    full_cache = int(_flag(cmd, "--cache-ram"))
+    full_peak = backend._host_peak_estimate_bytes
+    short_mib = 1024
+    _rocm_cache_env.clear()
+    _avail_when_judging_copy(monkeypatch, (full_peak + 2 * GIB) // 1024**2 - short_mib)
+    backend, cmd = _spilled_qwen4(tmp_path)
+    assert lc._MOE_CACHE_MATERIALIZE_ENV not in _rocm_cache_env, _rocm_cache_env
+    assert int(_flag(cmd, "--cache-ram")) <= full_cache - short_mib, cmd
+
+
+@pytest.mark.parametrize("source", ["request", "extra_args"])
+def test_a_named_load_mode_never_reaches_the_rocm_mapped_cache_sizer(
+    tmp_path, _rocm_cache_env, monkeypatch, source
+):
+    # Named load modes drop the mapped plan; if that changes, the sizer must price their lock too.
+    kwargs = (
+        {"load_mode": "mmap+mlock"}
+        if source == "request"
+        else {"extra_args": ["--load-mode", "mmap+mlock"]}
+    )
+    backend, cmd = _spilled_qwen4(tmp_path, **kwargs)
+    assert lc._argv_locks_pages(cmd), cmd
+    assert not placement._has_moe_cache(cmd), cmd
+
+
+def test_a_stripped_mlock_is_not_priced_when_sizing_for_the_rocm_copy(
+    tmp_path, _rocm_cache_env, monkeypatch
+):
+    import utils.model_memory_settings as mms
+
+    monkeypatch.setattr(mms, "get_model_memory_settings", lambda: (False, True))
+    (tmp_path / "roomy").mkdir()
+    _avail_when_judging_copy(monkeypatch, 10**7)
+    backend, cmd = _spilled_qwen4(tmp_path / "roomy", extra_args = ["--mlock"])
+    assert not lc._argv_locks_pages(cmd), cmd
+    full_cache = int(_flag(cmd, "--cache-ram"))
+    full_peak = backend._host_peak_estimate_bytes
+    short_mib = 1024
+    _rocm_cache_env.clear()
+    _avail_when_judging_copy(monkeypatch, (full_peak + 2 * GIB) // 1024**2 - short_mib)
+    backend, cmd = _spilled_qwen4(tmp_path, extra_args = ["--mlock"])
+    assert lc._MOE_CACHE_MATERIALIZE_ENV not in _rocm_cache_env, _rocm_cache_env
+    cache = int(_flag(cmd, "--cache-ram"))
+    assert full_cache - short_mib - 1 <= cache <= full_cache - short_mib, (cache, full_cache)
+
+
+@pytest.mark.parametrize("extra_args", [[], ["--mlock"]], ids = ["plain", "mlock"])
+@pytest.mark.parametrize("settings", [(False, False), (True, False), (False, True), (True, True)])
+def test_the_launch_never_refuses_a_rocm_copy_the_sizer_kept(
+    tmp_path, _rocm_cache_env, monkeypatch, settings, extra_args
+):
+    import utils.model_memory_settings as mms
+
+    monkeypatch.setattr(mms, "get_model_memory_settings", lambda: settings)
+    (tmp_path / "roomy").mkdir()
+    _avail_when_judging_copy(monkeypatch, 10**7)
+    backend, cmd = _spilled_qwen4(tmp_path / "roomy", extra_args = list(extra_args))
+    if not placement._has_moe_cache(cmd):
+        pytest.skip("no mapped expert cache for this argv")
+    full_cache = int(_flag(cmd, "--cache-ram"))
+    full_room = (backend._host_peak_estimate_bytes + 2 * GIB) // 1024**2
+    shrunk = 0
+    for short_mib in (512, 2048, full_cache // 2, full_cache - 256, 20 * 1024):
+        (tmp_path / str(short_mib)).mkdir()
+        _rocm_cache_env.clear()
+        _avail_when_judging_copy(monkeypatch, full_room - short_mib)
+        _backend, cmd = _spilled_qwen4(tmp_path / str(short_mib), extra_args = list(extra_args))
+        if int(_flag(cmd, "--cache-ram")) < full_cache:
+            shrunk += 1
+            assert lc._MOE_CACHE_MATERIALIZE_ENV not in _rocm_cache_env, (short_mib, cmd)
+    assert shrunk, settings
