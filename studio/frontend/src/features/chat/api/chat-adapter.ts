@@ -19,7 +19,7 @@ import {
   consumePendingReplace,
   replaceSystemNote,
   fillerSystemNote,
-} from "@/features/chat/voice/thinking-filler";
+} from "@/features/chat/voice/voice-notes";
 import { externalModelLabel } from "../lib/external-model-label";
 import { mlxRuntimeStateFrom } from "../lib/mlx-runtime-state";
 import { minPSamplingPayload } from "../lib/min-p-policy";
