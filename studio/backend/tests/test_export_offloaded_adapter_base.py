@@ -219,3 +219,13 @@ def test_variant_shards_beside_the_default_set_are_not_counted(monkeypatch, tmp_
         (base / f"model-0000{i}-of-00002.safetensors").unlink()
     # A repo with only a variant set still gets a size.
     assert mod._checkpoint_weight_bytes(str(base), None, False) == 300
+
+
+def test_an_optimizer_sidecar_is_not_counted_as_the_weights(monkeypatch, tmp_path):
+    _install_export_backend_stubs(monkeypatch)
+    mod = _load_module("test_core_export_offloaded_adapter", "core/export/export.py", monkeypatch)
+    base = tmp_path / "base"
+    base.mkdir()
+    (base / "pytorch_model.bin").write_bytes(b"\0" * 500)
+    (base / "optimizer.safetensors").write_bytes(b"\0" * 900)
+    assert mod._checkpoint_weight_bytes(str(base), None, False) == 500
