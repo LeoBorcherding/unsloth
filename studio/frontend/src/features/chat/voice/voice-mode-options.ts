@@ -23,6 +23,11 @@ export const VOICE_TURN_ENDINGS: readonly VoiceTurnEnding[] = ["smartTurn", "sma
 export const DEFAULT_VOICE_TURN_ENDING: VoiceTurnEnding = "smartTurn";
 
 /** How a transcribed turn is checked before it's sent. A fixed pause never holds a turn. */
+// Fixed pause waits its full pause, question or not.
+export function endsEarlyOnQuestion(turnEnding: VoiceTurnEnding): boolean {
+  return turnEnding !== "wait";
+}
+
 export function turnCheck(turnEnding: VoiceTurnEnding, soundedFinished: boolean): "none" | "fused" | "cutOff" | "judge" {
   if (turnEnding === "wait") return "none";
   if (!soundedFinished) return "judge";

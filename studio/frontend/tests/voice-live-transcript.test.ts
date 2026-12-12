@@ -105,3 +105,32 @@ test("a model that is not ready yet is asked again: only a refusal turns live of
   await assert.rejects(live.finish());
   assert.equal(refused, 0);
 });
+
+test("drop settles only once the server has answered the DELETE", async () => {
+  const { openLiveTranscript } = await load();
+  let events!: ReadableStreamDefaultController<Uint8Array>;
+  let answer!: () => void;
+  const deletes: string[] = [];
+  const fetcher = (async (url: string, init?: RequestInit) => {
+    if (url.includes("/live?")) {
+      return new Response(new ReadableStream<Uint8Array>({ start: (c) => void (events = c) }));
+    }
+    if (init?.method === "DELETE") {
+      deletes.push(url);
+      await new Promise<void>((r) => (answer = r));
+    }
+    return new Response(null, { status: 204 });
+  }) as never;
+  const live = openLiveTranscript({ params: new URLSearchParams({ model: "m" }), sampleRate: 16000, onText: () => {}, fetcher });
+  live.finish().catch(() => {});
+  events.enqueue(new TextEncoder().encode(`data: ${JSON.stringify({ type: "ready", id: "s1" })}\n\n`));
+  await settle();
+  let dropped = false;
+  const drop = live.drop().then(() => void (dropped = true));
+  await settle();
+  assert.deepEqual(deletes, ["/api/inference/audio/stt/live/s1"]);
+  assert.equal(dropped, false);
+  answer();
+  await drop;
+  assert.equal(dropped, true);
+});

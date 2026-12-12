@@ -43,7 +43,7 @@ import {
   publishSttDecision,
   publishVadDecision,
 } from "@/features/chat/voice/voice-decisions";
-import { turnCheck } from "@/features/chat/voice/voice-mode-options";
+import { endsEarlyOnQuestion, turnCheck } from "@/features/chat/voice/voice-mode-options";
 import {
   getVoiceParkedText,
   getVoiceReplyText,
@@ -730,7 +730,7 @@ export class StudioVoiceLoopAdapter implements DictationAdapter {
       ended = true;
       if (bargePaused && !bargedIn) requestVoiceBargeAbort();
       utteranceInFlight = false;
-      live?.session.drop();
+      void live?.session.drop();
       live = null;
       if (!transcript && liveShown) emitSpeech(heldTurn?.text ?? "", false);
       if (liveSession === handle) liveSession = null;
@@ -852,9 +852,10 @@ export class StudioVoiceLoopAdapter implements DictationAdapter {
       let dropped = false;
       const vad = detectClip(wav, bargedIn);
       let heard: Promise<string> | null = null;
+      let released: Promise<void> | null = null;
       if (live && live.modelId !== modelId) {
         // The sidecar refuses to load another model while a live session is open.
-        live.session.drop();
+        released = live.session.drop();
         live = null;
       }
       if (live) {
@@ -874,6 +875,7 @@ export class StudioVoiceLoopAdapter implements DictationAdapter {
             voiceTrace("stt.liveFailed", { message: error instanceof Error ? error.message : String(error) });
           }
         }
+        await released;
         return (await transcribeAudioBlob(wav, { model: modelId })).trim();
       });
       text.catch(() => {});
@@ -1495,13 +1497,14 @@ export class StudioVoiceLoopAdapter implements DictationAdapter {
                 void finalize();
                 return;
               }
-              if (!bargedIn && questionKey === key && sinceVoice >= TURN_END_AFTER_MS) {
+              const onQuestion = !bargedIn && endsEarlyOnQuestion(ports.settings().turnEnding);
+              if (onQuestion && questionKey === key && sinceVoice >= TURN_END_AFTER_MS) {
                 voiceTrace("turn.endByQuestion", { turnId, sinceVoice: Math.round(sinceVoice) });
                 soundedFinished = true;
                 void finalize();
                 return;
               }
-              if (!bargedIn && questionReadKey !== key) {
+              if (onQuestion && questionReadKey !== key) {
                 questionReadKey = key;
                 analysis.text.then(
                   (text) => {

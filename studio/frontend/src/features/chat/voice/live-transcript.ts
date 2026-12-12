@@ -7,7 +7,8 @@ export type LiveTranscript = {
   feed(samples: Float32Array): void;
   /** Rejects on failure: callers fall back to the recording. */
   finish(): Promise<string>;
-  drop(): void;
+  /** Settles once the server has let the session go. */
+  drop(): Promise<void>;
 };
 
 type Fetcher = typeof authFetch;
@@ -178,13 +179,13 @@ export function openLiveTranscript(options: {
     }
   })();
 
-  const drop = () => {
+  const drop = async (): Promise<void> => {
     if (settled) return;
     const session = id;
     fail(new Error("The live transcript was dropped."));
     // Explicit DELETE: a proxy can hold the stream open.
     if (session) {
-      void fetcher(`/api/inference/audio/stt/live/${session}`, { method: "DELETE" }, { retryNetworkErrors: false }).catch(() => {});
+      await fetcher(`/api/inference/audio/stt/live/${session}`, { method: "DELETE" }, { retryNetworkErrors: false }).catch(() => {});
     }
   };
 
@@ -205,7 +206,7 @@ export function openLiveTranscript(options: {
       if (!ending) {
         ending = true;
         pump();
-        giveUp = setTimeout(drop, FINISH_TIMEOUT_MS);
+        giveUp = setTimeout(() => void drop(), FINISH_TIMEOUT_MS);
       }
       return done;
     },

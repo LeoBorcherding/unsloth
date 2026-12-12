@@ -138,3 +138,43 @@ def test_opening_live_refuses_for_good_only_a_model_that_cannot_stream(monkeypat
             )
         )
     assert refused.value.status_code == status
+
+
+def test_dropping_a_live_session_answers_once_the_sidecar_has_let_it_go(monkeypatch):
+    """A fallback transcription right after the DELETE must not find the model busy."""
+    import asyncio
+    import threading
+    import time
+
+    from routes import inference
+
+    released = threading.Event()
+    closed = []
+
+    class Session:
+        def close(self):
+            closed.append(True)
+            threading.Timer(0.2, released.set).start()
+
+    monkeypatch.setitem(inference._live_stt_sessions, "s1", (Session(), "me", released))
+    began = time.monotonic()
+    asyncio.run(inference.stt_live_drop("s1", current_subject = "me"))
+    assert closed and released.is_set()
+    assert time.monotonic() - began >= 0.15
+
+
+def test_another_account_cannot_drop_a_live_session(monkeypatch):
+    import asyncio
+    import threading
+
+    from routes import inference
+
+    closed = []
+
+    class Session:
+        def close(self):
+            closed.append(True)
+
+    monkeypatch.setitem(inference._live_stt_sessions, "s1", (Session(), "me", threading.Event()))
+    asyncio.run(inference.stt_live_drop("s1", current_subject = "someone-else"))
+    assert closed == []

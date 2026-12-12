@@ -30009,7 +30009,8 @@ async def stt_model_capabilities(
     return await asyncio.to_thread(stt_capabilities.capabilities_for, model, engine)
 
 
-_live_stt_sessions: dict[str, tuple[Any, str]] = {}
+# id -> (session, opener, set once the sidecar has let the session go)
+_live_stt_sessions: dict[str, tuple[Any, str, threading.Event]] = {}
 # One post of mic audio; 1 s of 48 kHz speech is under 100 kB.
 _LIVE_STT_POST_BYTES = 4 * 1024 * 1024
 
@@ -30066,7 +30067,8 @@ async def stt_live_open(
     if loaded is not None:
         account_access.note_resident_account(f"stt:{serving}", loaded)
     session_id = uuid.uuid4().hex
-    _live_stt_sessions[session_id] = (session, current_subject)
+    released = threading.Event()
+    _live_stt_sessions[session_id] = (session, current_subject, released)
     loop = asyncio.get_running_loop()
     queue: asyncio.Queue = asyncio.Queue()
 
@@ -30089,6 +30091,7 @@ async def stt_live_open(
         finally:
             _live_stt_sessions.pop(session_id, None)
             sidecar.close_live(session)
+            released.set()
             hand(None)
 
     threading.Thread(target = pump, name = "stt-live", daemon = True).start()
@@ -30143,6 +30146,8 @@ async def stt_live_drop(session_id: str, current_subject: str = Depends(get_curr
     held = _live_stt_sessions.get(session_id)
     if held is not None and held[1] == current_subject:
         held[0].close()
+        # Answer once the sidecar is free, so a fallback transcription isn't refused as busy.
+        await asyncio.to_thread(held[2].wait, 5)
     return Response(status_code = 204)
 
 
