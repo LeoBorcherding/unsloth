@@ -5820,6 +5820,7 @@ class DiffusionBackend:
         self._unload_waiters = 0
         # _generate_lock serialises generations and is the ONLY lock the denoise holds.
         self._generate_lock = threading.Lock()
+        self._reclaim_lock = threading.Lock()
         self._card_replicas_lock = threading.Lock()
         self._card_replicas_next: Any = None
         self._card_replica_pool: Any = None
@@ -21057,19 +21058,28 @@ class DiffusionBackend:
             # Wait for denoise to exit first: _unload_locked uninstalls process-wide state it uses.
             with self._model_transition_slot():
                 with self._lock:
+                    tore_down = self._state is not None
                     try:
                         self._unload_locked()
                     finally:
                         # In a finally: clear_gpu_cache() can raise on a sticky CUDA fault, leaving the fence up.
                         self._release_teardown_locked()
-            # The cancelled load may have started the early probe warm-up outside the lock: unload returns with no
-            # probe kernels compiling or launching on the card it hands back.
+                # Taken before the slot drops, so an unload queued behind this one returns only once it has reclaimed.
+                self._reclaim_lock.acquire()
             try:
-                int8_gemm_mod = sys.modules.get(f"{__package__}.diffusion_int8_gemm")
-                if int8_gemm_mod is not None:
-                    int8_gemm_mod.join_early_probe_prewarm()
-            except Exception:  # noqa: BLE001
-                pass
+                # The cancelled load may have started the early probe warm-up outside the lock: unload returns with no
+                # probe kernels compiling or launching on the card it hands back.
+                try:
+                    int8_gemm_mod = sys.modules.get(f"{__package__}.diffusion_int8_gemm")
+                    if int8_gemm_mod is not None:
+                        int8_gemm_mod.join_early_probe_prewarm()
+                except Exception:  # noqa: BLE001
+                    pass
+                if tore_down:
+                    # Hook cycles still pinned during _unload_locked's gc only become garbage here.
+                    self._reclaim_freed_memory()
+            finally:
+                self._reclaim_lock.release()
         finally:
             if fenced:
                 with self._load_cancel_lock:
@@ -21155,6 +21165,10 @@ class DiffusionBackend:
         batch_idle_race.disarm()
         self._state = None
         del state
+        self._reclaim_freed_memory()
+
+    @staticmethod
+    def _reclaim_freed_memory() -> None:
         try:
             clear_gpu_cache()
         finally:
