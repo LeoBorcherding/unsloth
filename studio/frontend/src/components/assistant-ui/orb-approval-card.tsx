@@ -53,15 +53,16 @@ export const OrbApprovalCard: FC<{ id: string; more: number }> = ({
       </span>
       <span className="flex shrink-0 items-center gap-2">
         {disclosed ? (
-          <Button size="xs" onClick={() => setVoiceOrbCollapsed(true)}>
+          <Button type="button" size="xs" onClick={() => setVoiceOrbCollapsed(true)}>
             {t("voiceControls.backToChat")}
           </Button>
         ) : (
-          <Button size="xs" disabled={pending} onClick={() => decide("allow")}>
+          <Button type="button" size="xs" disabled={pending} onClick={() => decide("allow")}>
             {t("browser.agent.allow")}
           </Button>
         )}
         <Button
+          type="button"
           size="xs"
           variant="destructive"
           disabled={pending}

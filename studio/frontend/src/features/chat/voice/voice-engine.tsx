@@ -1903,6 +1903,7 @@ export const VoiceMuteButton: FC = () => {
   const label = muted ? t("voiceControls.unmute") : t("voiceControls.mute");
   return (
     <TooltipIconButton
+      type="button"
       tooltip={label}
       aria-label={label}
       variant="ghost"
@@ -1982,7 +1983,9 @@ export const VoiceControlButton: FC = () => {
 
   if (voiceMode === "active" && !collapsed) {
     return (
+      // These sit inside the composer form: a default submit button resent the last typed turn.
       <TooltipIconButton
+        type="button"
         tooltip={t("voiceControls.backToChat")}
         aria-label={t("voiceControls.backToChat")}
         variant="ghost"
@@ -2001,6 +2004,7 @@ export const VoiceControlButton: FC = () => {
 
   return (
     <TooltipIconButton
+      type="button"
       tooltip={isTauri ? t("voiceControls.holdToFloat", { action: tooltip }) : tooltip}
       aria-label={tooltip}
       data-voice-start={active ? undefined : ""}
