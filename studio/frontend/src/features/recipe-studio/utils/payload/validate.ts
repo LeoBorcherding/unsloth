@@ -88,17 +88,49 @@ export function validateModelAliasLinks(
   }
 }
 
+/** An LLM step on an image preset would get text from the chat model, and the reverse fails. */
+export function validateModelAliasKinds(
+  configs: Record<string, NodeConfig>,
+  modelConfigConfigs: ModelConfig[],
+  errors: string[],
+): void {
+  const imagePresets = new Set(
+    modelConfigConfigs
+      .filter((config) => config.generation === "image")
+      .map((config) => config.name),
+  );
+  for (const config of Object.values(configs)) {
+    if (config.kind === "llm" && imagePresets.has(config.model_alias)) {
+      errors.push(
+        `LLM ${config.name}: ${config.model_alias} is an image model preset; pick a text one.`,
+      );
+    }
+    if (
+      config.kind === "image" &&
+      config.model_alias &&
+      modelConfigConfigs.some((preset) => preset.name === config.model_alias) &&
+      !imagePresets.has(config.model_alias)
+    ) {
+      errors.push(
+        `Image ${config.name}: ${config.model_alias} is a text model preset; pick an image one.`,
+      );
+    }
+  }
+}
+
 export function validateModelConfigProviders(
   modelConfigConfigs: ModelConfig[],
   modelAliases: Set<string>,
   modelProviderNames: Set<string>,
   localProviderNames: Set<string>,
   errors: string[],
+  defaultProvider = "",
 ): void {
   for (const config of modelConfigConfigs) {
     const provider = config.provider.trim();
     const alias = config.name;
-    const isLocal = localProviderNames.has(provider);
+    // Data Designer sends a config with no provider to the first connection.
+    const isLocal = localProviderNames.has(provider || defaultProvider);
     const isUsed = modelAliases.has(alias);
     const model = config.model.trim();
     const isLegacyLocalPlaceholder = model.toLowerCase() === "local";
@@ -107,7 +139,7 @@ export function validateModelConfigProviders(
       errors.push(`Model config ${alias}: model is required.`);
       continue;
     }
-    if (isLocal && isUsed && !model) {
+    if (isLocal && isUsed && !model && config.generation !== "image") {
       errors.push(`Model config ${alias}: choose a local model.`);
     }
     if (!isLocal && isUsed && !model) {
@@ -124,8 +156,11 @@ export function validateUsedProviders(
   modelConfigConfigs: ModelConfig[],
   errors: string[],
 ): void {
+  const defaultProvider = modelProviderConfigs[0]?.name ?? "";
   const usedProviders = new Set(
-    modelConfigConfigs.map((config) => config.provider.trim()).filter(Boolean),
+    modelConfigConfigs
+      .map((config) => config.provider.trim() || defaultProvider)
+      .filter(Boolean),
   );
   for (const provider of modelProviderConfigs) {
     if (!usedProviders.has(provider.name)) {
