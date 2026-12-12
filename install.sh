@@ -6157,17 +6157,31 @@ _AMD_WHL_NEXT_TORCH="2.14.0+rocm10.1.0"
 _AMD_WHL_NEXT_TORCHVISION="0.29.0a0+rocm10.1.0"
 _AMD_WHL_NEXT_TORCHAUDIO="2.11.0.3+rocm10.1.0"
 
-# The torch extra for the probed arches on the whl-next index, or device-all when any is unknown.
+_amd_whl_next_has_gfx() {
+    case "$1" in
+        gfx908|gfx90a|gfx942|gfx950|gfx101[012]|gfx103[0-6]|gfx110[0-3]|gfx115[0-3]|gfx120[01]|gfx1250) return 0 ;;
+    esac
+    return 1
+}
+
+# The torch extra for the probed arches the whl-next index builds: device-all when nothing was probed,
+# empty when none of them is built there (gfx906, gfx90c), so a card it cannot run never costs device-all.
 _amd_whl_next_device_extra() {
     _awn_out=""
+    _awn_seen=false
     for _awn_gfx in $(printf '%s\n' "$1" | sed 's/:.*$//' | tr '[:upper:]' '[:lower:]' | awk 'NF && !seen[$0]++'); do
-        case "$_awn_gfx" in
-            gfx908|gfx90a|gfx942|gfx950|gfx101[012]|gfx103[0-6]|gfx110[0-3]|gfx115[0-3]|gfx120[01]|gfx1250) ;;
-            *) echo "device-all"; return ;;
-        esac
+        _awn_seen=true
+        _amd_whl_next_has_gfx "$_awn_gfx" || continue
         _awn_out="${_awn_out:+$_awn_out,}device-$_awn_gfx"
     done
-    echo "${_awn_out:-device-all}"
+    if [ "$_awn_seen" = false ]; then echo "device-all"; else echo "$_awn_out"; fi
+}
+
+# The probed arches the whl-next index has no build for, space separated.
+_amd_whl_next_missing_gfx() {
+    for _awm_gfx in $(printf '%s\n' "$1" | sed 's/:.*$//' | tr '[:upper:]' '[:lower:]' | awk 'NF && !seen[$0]++'); do
+        _amd_whl_next_has_gfx "$_awm_gfx" || printf '%s ' "$_awm_gfx"
+    done
 }
 
 # The device extra TheRock publishes for a gfx, or non-zero when it builds none. Only arches
@@ -6609,18 +6623,37 @@ esac
 if [ -z "$_rocm_torch_req" ]; then
     case "${_PREV_TORCH_VER:-}" in *+rocm10.1.0) _rocm_torch_whl_next=true ;; esac
 fi
-if [ "$_rocm_torch_whl_next" = true ] && [ "$_torch_index_pinned" = false ] && [ "$SKIP_TORCH" = false ] \
-   && [ "$(uname -s)" = Linux ] && [ "$(uname -m)" = x86_64 ] \
-   && _has_amd_rocm_gpu && ! _nvidia_gpu_wins_over_amd; then
-    export UNSLOTH_TORCH_INDEX_URL="$_AMD_WHL_NEXT_URL"
-    _torch_index_pinned=true
-    if [ -n "$_rocm_torch_req" ]; then
-        echo "[INFO] UNSLOTH_ROCM_TORCH=$_rocm_torch_req: installing AMD's ROCm 10.1 PyTorch from $_AMD_WHL_NEXT_URL" >&2
+# WSL first: until its ROCm userspace is in, _has_amd_rocm_gpu cannot see the card.
+[ "$_torch_index_pinned" = true ] || _maybe_bootstrap_rocm_wsl || true
+if [ "$_rocm_torch_whl_next" = true ]; then
+    _rtw_skip=""
+    if [ "$_torch_index_pinned" = true ]; then
+        _rtw_skip="UNSLOTH_TORCH_INDEX_URL or UNSLOTH_TORCH_INDEX_FAMILY is set"
+    elif [ "$SKIP_TORCH" = true ]; then
+        _rtw_skip="torch is not being installed"
+    elif [ "$(uname -s)" != Linux ] || [ "$(uname -m)" != x86_64 ]; then
+        _rtw_skip="AMD's ROCm 10 wheels are Linux x86_64 only here"
+    elif ! _has_amd_rocm_gpu || _nvidia_gpu_wins_over_amd; then
+        _rtw_skip="no AMD GPU is the torch target"
     else
-        echo "[INFO] Keeping AMD's ROCm 10.1 PyTorch ($_PREV_TORCH_VER); set UNSLOTH_ROCM_TORCH=default to switch back." >&2
+        _rtw_gfx=$(_probe_amd_gfx_arch 2>/dev/null || true)
+        [ -n "$_rtw_gfx" ] || _rtw_gfx=$(_amd_kfd_reachable_gfx 2>/dev/null || true)
+        if [ -n "$_rtw_gfx" ] && [ -z "$(_amd_whl_next_device_extra "$_rtw_gfx")" ]; then
+            _rtw_skip="AMD's ROCm 10 index has no build for $(_amd_whl_next_missing_gfx "$_rtw_gfx" | sed 's/ $//')"
+        fi
+    fi
+    if [ -z "$_rtw_skip" ]; then
+        export UNSLOTH_TORCH_INDEX_URL="$_AMD_WHL_NEXT_URL"
+        _torch_index_pinned=true
+        if [ -n "$_rocm_torch_req" ]; then
+            echo "[INFO] UNSLOTH_ROCM_TORCH=$_rocm_torch_req: installing AMD's ROCm 10.1 PyTorch from $_AMD_WHL_NEXT_URL" >&2
+        else
+            echo "[INFO] Keeping AMD's ROCm 10.1 PyTorch ($_PREV_TORCH_VER); set UNSLOTH_ROCM_TORCH=default to switch back." >&2
+        fi
+    elif [ -n "$_rocm_torch_req" ]; then
+        echo "[WARN] UNSLOTH_ROCM_TORCH=$_rocm_torch_req ignored: $_rtw_skip." >&2
     fi
 fi
-[ "$_torch_index_pinned" = true ] || _maybe_bootstrap_rocm_wsl || true
 
 # A file outlives the command substitution. mktemp -d, never $$: a predictable /tmp path can be
 # pre-created as a symlink.
@@ -6835,6 +6868,11 @@ while [ -n "$_torch_index_leaf" ] && [ "${_torch_index_leaf%/}" != "$_torch_inde
 done
 _torch_index_leaf="${_torch_index_leaf##*/}"
 _torch_index_leaf=$(printf '%s' "$_torch_index_leaf" | tr '[:upper:]' '[:lower:]')
+# UNSLOTH_AMD_WHL_NEXT_MIRROR can end in any path segment; it still takes the whl-next pins and bnb.
+_tiu_trim="$TORCH_INDEX_URL"; _awn_url_trim="$_AMD_WHL_NEXT_URL"
+while [ "${_tiu_trim%/}" != "$_tiu_trim" ]; do _tiu_trim="${_tiu_trim%/}"; done
+while [ "${_awn_url_trim%/}" != "$_awn_url_trim" ]; do _awn_url_trim="${_awn_url_trim%/}"; done
+[ -z "$_tiu_trim" ] || [ "$_tiu_trim" != "$_awn_url_trim" ] || _torch_index_leaf=whl-next
 if [ -n "${UNSLOTH_TORCH_BACKEND:-}" ]; then
     _torch_backend_was_stated=true
     _torch_backend_stated_value=$(printf '%s' "$UNSLOTH_TORCH_BACKEND" | tr '[:upper:]' '[:lower:]')
@@ -6896,6 +6934,9 @@ case "$_torch_index_leaf" in
             # Every arch, not the sole one: a mixed host needs each card's extra.
             [ -n "$_awn_probe" ] || _awn_probe=$(_amd_kfd_reachable_gfx 2>/dev/null || true)
             _TORCH_EXTRA=$(_amd_whl_next_device_extra "$_awn_probe")
+            _awn_missing=$(_amd_whl_next_missing_gfx "$_awn_probe" | sed 's/ $//')
+            [ -z "$_awn_missing" ] || echo "[WARN] AMD ROCm 10 index has no build for $_awn_missing; torch will not run on that GPU." >&2
+            [ -n "$_TORCH_EXTRA" ] || _TORCH_EXTRA=device-all
             if [ "$_TORCH_EXTRA" = device-all ]; then
                 echo "[WARN] AMD ROCm 10 index: no GPU arch this index builds was read; installing every arch (device-all)." >&2
                 echo "[WARN] Set UNSLOTH_TORCH_EXTRA=device-gfxNNNN to install one arch's kernels." >&2

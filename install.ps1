@@ -9520,9 +9520,9 @@ main()
     # UNSLOTH_ROCM_TORCH picks one exact multi-arch trio; unset keeps an installed opt-in trio, else the default.
     # Same table as _ROCM_WINDOWS_OPT_IN_TORCH_SETS in studio/install_python_stack.py; both files carry this function.
     function Get-RocmWindowsTorchSet {
-        param([string]$Requested, [string]$InstalledTorchVersion, [string]$DefaultIndexBase, [string]$MultiArchMirror)
+        param([string]$Requested, [string]$InstalledTorchVersion, [string]$DefaultIndexBase, [string]$WhlNextMirror)
         $default = @{ Name = "rocm7.14"; IndexBase = $DefaultIndexBase; Tag = "rocm7.14.0"; Torch = "2.11.0"; Vision = "0.26.0"; Audio = "2.11.0"; OptIn = $false; Unknown = $false }
-        $nextBase = if ($MultiArchMirror) { $MultiArchMirror.TrimEnd('/') } else { "https://stable.repo.amd.com/rocm/whl-next" }
+        $nextBase = if ($WhlNextMirror) { $WhlNextMirror.TrimEnd('/') } else { "https://stable.repo.amd.com/rocm/whl-next" }
         # torch.version.hip reads 7.16 on this set, so bitsandbytes' rocm715 library loads (4-bit measured on gfx1201).
         $optIn = @(
             @{ Name = "rocm10.1"; IndexBase = $nextBase; Tag = "rocm10.1.0"; Torch = "2.14.0"; Vision = "0.29.0a0"; Audio = "2.11.0.3"; OptIn = $true; Unknown = $false }
@@ -9539,7 +9539,7 @@ main()
         return $default
     }
     $RocmTorchSet = Get-RocmWindowsTorchSet -Requested $env:UNSLOTH_ROCM_TORCH -InstalledTorchVersion $script:PrevTorchVer `
-        -DefaultIndexBase $MultiArchIndexBase -MultiArchMirror $env:UNSLOTH_ROCM_WINDOWS_MULTIARCH_MIRROR
+        -DefaultIndexBase $MultiArchIndexBase -WhlNextMirror $env:UNSLOTH_AMD_WHL_NEXT_MIRROR
     $MultiArchIndexBase = $RocmTorchSet.IndexBase
     $MultiArchTag = $RocmTorchSet.Tag
     $MultiArchTorchVersion = $RocmTorchSet.Torch

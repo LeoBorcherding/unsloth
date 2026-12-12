@@ -17,7 +17,7 @@ lift_constraint_case() {
          p {buf=buf "\n" $0} p && /^esac$/ {if (buf ~ /whl-next\)/) {print buf; exit} p=0}' "$INSTALL_SH"
 }
 
-FN_EXTRA=$(lift_fn _amd_whl_next_device_extra)
+FN_EXTRA=$(lift_fn _amd_whl_next_has_gfx; lift_fn _amd_whl_next_device_extra; lift_fn _amd_whl_next_missing_gfx)
 CONSTS=$(grep -E '^_AMD_WHL_NEXT_[A-Z]+=' "$INSTALL_SH" || true)
 CASE_BLOCK=$(lift_constraint_case)
 [ -n "$FN_EXTRA" ] || { echo "FAIL: _amd_whl_next_device_extra not found in install.sh"; exit 1; }
@@ -31,9 +31,14 @@ assert_eq "rocminfo names each agent twice" "device-gfx1201"             "$(run_
 assert_eq "ISA suffix stripped"           "device-gfx90a"                "$(run_extra 'gfx90a:sramecc+:xnack-')"
 assert_eq "upper case"                    "device-gfx1151"               "$(run_extra GFX1151)"
 assert_eq "mixed host keeps both"         "device-gfx1100,device-gfx1201" "$(run_extra "$(printf 'gfx1100\ngfx1201\n')")"
-# gfx906 has no whl-next build: an unknown arch must not drop to a partial extra.
-assert_eq "unknown arch -> device-all"    "device-all"                   "$(run_extra "$(printf 'gfx1201\ngfx906\n')")"
+# gfx906 and gfx90c have no whl-next build: dropped, never a reason for device-all.
+assert_eq "unbuilt card dropped from a mixed host" "device-gfx1201"     "$(run_extra "$(printf 'gfx1201\ngfx906\n')")"
+assert_eq "APU iGPU dropped beside a dGPU" "device-gfx1100"             "$(run_extra "$(printf 'gfx90c\ngfx1100\n')")"
+assert_eq "only unbuilt cards -> empty"   ""                             "$(run_extra gfx906)"
 assert_eq "nothing read -> device-all"    "device-all"                   "$(run_extra '')"
+run_missing() { bash -c "$FN_EXTRA"'
+    _amd_whl_next_missing_gfx "$1"' _ "$1"; }
+assert_eq "missing lists the unbuilt cards" "gfx906 gfx90c "            "$(run_missing "$(printf 'gfx906\ngfx1100\ngfx90c\n')")"
 
 echo ""
 echo "=== constraint arm ==="
@@ -53,24 +58,31 @@ assert_eq "whl-next pins the 10.1 set, extra from rocminfo" "$SET|device-gfx1200
 assert_eq "no rocminfo: extra from KFD"                     "$SET|device-gfx1201" "$(P= K=gfx1201 run_case whl-next '')"
 assert_eq "a set UNSLOTH_TORCH_EXTRA wins"                  "$SET|device-gfx1100" "$(P=gfx1200 K= run_case whl-next device-gfx1100)"
 assert_eq "nothing readable -> device-all"                  "$SET|device-all"     "$(P= K= run_case whl-next '')"
+assert_eq "explicit pin on an unbuilt card -> device-all"   "$SET|device-all"     "$(P=gfx906 K= run_case whl-next '')"
+assert_eq "mixed host: unbuilt card skipped"                "$SET|device-gfx1100" "$(P="$(printf 'gfx906\ngfx1100')" K= run_case whl-next '')"
 assert_eq "rocm7.2 leaf unchanged" \
     'torch>=2.11.0,<2.12.0|torchvision>=0.26.0,<0.27.0|torchaudio>=2.11.0,<2.12.0|' "$(P=gfx1200 K= run_case rocm7.2 '')"
 assert_eq "cpu leaf untouched"     'default|default|default|'                        "$(P=gfx1200 K= run_case cpu '')"
 
 echo ""
 echo "=== UNSLOTH_ROCM_TORCH switch and the sticky re-run ==="
-SWITCH_BLOCK=$(awk '/^# UNSLOTH_ROCM_TORCH=rocm10.1 opts into/ {p=1} p && /_maybe_bootstrap_rocm_wsl/ {exit} p {print}' "$INSTALL_SH")
+SWITCH_BLOCK=$(awk '/^# UNSLOTH_ROCM_TORCH=rocm10.1 opts into/ {p=1} /^# A file outlives the command substitution/ {exit} p {print}' "$INSTALL_SH")
 [ -n "$SWITCH_BLOCK" ] || { echo "FAIL: UNSLOTH_ROCM_TORCH block not found in install.sh"; exit 1; }
 run_switch() {
-    # $1 UNSLOTH_ROCM_TORCH, $2 previous torch, $3 pre-pinned (true/false), $4 amd (0/1), $5 nvidia wins (0/1)
-    UNSLOTH_ROCM_TORCH="$1" bash -c "$CONSTS
+    # $1 UNSLOTH_ROCM_TORCH, $2 previous torch, $3 pre-pinned (true/false), $4 amd (0/1), $5 nvidia wins (0/1), $6 probed gfx
+    UNSLOTH_ROCM_TORCH="$1" G="${6:-gfx1200}" bash -c "$CONSTS
         uname() { case \"\$1\" in -s) echo Linux ;; -m) echo x86_64 ;; esac; }
         _has_amd_rocm_gpu() { [ \"$4\" = 1 ]; }
         _nvidia_gpu_wins_over_amd() { [ \"$5\" = 1 ]; }
+        _maybe_bootstrap_rocm_wsl() { :; }
+        _probe_amd_gfx_arch() { printf '%s' \"\$G\"; }
+        _amd_kfd_reachable_gfx() { return 1; }
+        $FN_EXTRA
         SKIP_TORCH=false; _PREV_TORCH_VER=\"$2\"; _torch_index_pinned=$3; UNSLOTH_TORCH_INDEX_URL=
         $SWITCH_BLOCK
-        echo \"\$_torch_index_pinned|\$UNSLOTH_TORCH_INDEX_URL\"" 2>/dev/null
+        echo \"\$_torch_index_pinned|\$UNSLOTH_TORCH_INDEX_URL\"" 2>"$_SW_ERR"
 }
+_SW_ERR=$(mktemp); trap 'rm -f "$_SW_ERR"' EXIT
 W='https://stable.repo.amd.com/rocm/whl-next/'
 assert_eq "rocm10.1 pins the ROCm 10 index"              "true|$W"  "$(run_switch rocm10.1 '' false 1 0)"
 assert_eq "rocm10.1.0 is the same set"                   "true|$W"  "$(run_switch ' ROCm10.1.0 ' '' false 1 0)"
@@ -80,6 +92,27 @@ assert_eq "unset on a 7.2 install stays default"         "false|"   "$(run_switc
 assert_eq "unknown value falls back to default"          "false|"   "$(run_switch rocm10.2 '' false 1 0)"
 assert_eq "an explicit index pin wins"                   "true|"    "$(run_switch rocm10.1 '' true 1 0)"
 assert_eq "no AMD GPU: ignored"                          "false|"   "$(run_switch rocm10.1 '' false 0 0)"
+assert_contains "no AMD GPU: says why"                   "$(cat "$_SW_ERR")" "ignored: no AMD GPU"
 assert_eq "NVIDIA wins the host: ignored"                "false|"   "$(run_switch rocm10.1 '' false 1 1)"
+assert_eq "gfx906 only: refused"                         "false|"   "$(run_switch rocm10.1 '' false 1 0 gfx906)"
+assert_contains "gfx906 only: names the card"            "$(cat "$_SW_ERR")" "no build for gfx906"
+assert_eq "gfx906 beside a built card: opts in"          "true|$W"  "$(run_switch rocm10.1 '' false 1 0 "$(printf 'gfx906\ngfx1100')")"
+assert_eq "nothing probed: opts in (device-all later)"   "true|$W"  "$(run_switch rocm10.1 '' false 1 0 ' ')"
+run_switch '' 2.14.0+rocm10.1.0 false 1 0 gfx906 >/dev/null
+assert_eq "sticky keep that cannot apply stays quiet"    ""         "$(cat "$_SW_ERR")"
+
+echo ""
+echo "=== a mirror of the whl-next index keeps the whl-next leaf ==="
+LEAF_BLOCK=$(awk '/^_torch_index_leaf="\$\{TORCH_INDEX_URL%%/ {p=1} p && /^if \[ -n "\$\{UNSLOTH_TORCH_BACKEND:-\}" \]; then$/ {exit} p {print}' "$INSTALL_SH")
+[ -n "$LEAF_BLOCK" ] || { echo "FAIL: leaf block not found in install.sh"; exit 1; }
+run_leaf() { # $1 TORCH_INDEX_URL, $2 UNSLOTH_AMD_WHL_NEXT_MIRROR
+    UNSLOTH_AMD_WHL_NEXT_MIRROR="$2" bash -c "$CONSTS
+        TORCH_INDEX_URL=\"$1\"
+        $LEAF_BLOCK
+        echo \"\$_torch_index_leaf\""; }
+assert_eq "AMD's own URL"                 "whl-next" "$(run_leaf "$W" '')"
+assert_eq "mirror with another leaf"      "whl-next" "$(run_leaf https://m.example/amd-next/ https://m.example/amd-next)"
+assert_eq "mirror set, other index used"  "rocm7.2"  "$(run_leaf https://download.pytorch.org/whl/rocm7.2 https://m.example/amd-next/)"
+assert_eq "unrelated index untouched"     "cu130"    "$(run_leaf https://download.pytorch.org/whl/cu130/ '')"
 
 summary

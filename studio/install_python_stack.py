@@ -360,8 +360,8 @@ _ROCM_WINDOWS_OPT_IN_TORCH_SETS: "tuple[_RocmWindowsTorchSet, ...]" = (
     # torch.version.hip reads 7.16 here, so bnb's rocm715 DLL loads (4-bit measured on gfx1201).
     _RocmWindowsTorchSet(
         "rocm10.1",
-        os.environ.get("UNSLOTH_ROCM_WINDOWS_MULTIARCH_MIRROR")
-        or "https://stable.repo.amd.com/rocm/whl-next",
+        # install.sh's mirror variable; a whl-multi-arch mirror does not carry this index.
+        (os.environ.get("UNSLOTH_AMD_WHL_NEXT_MIRROR") or "https://stable.repo.amd.com/rocm/whl-next").rstrip("/"),
         "rocm10.1.0",
         "2.14.0",
         "0.29.0a0",
@@ -5977,9 +5977,15 @@ def _linux_keeps_rocm10_torch() -> bool:
     the Strix / RDNA 4 reroute and the generic rocm7.2 window would otherwise swap it for 2.11."""
     if _explicit_torch_index_family() is not None:
         return False
-    if os.environ.get("UNSLOTH_ROCM_TORCH", "").strip().lower() == "default":
+    # Same rule as install.sh: only unset or rocm10.1 keeps it; default or an unknown value switches back.
+    if os.environ.get("UNSLOTH_ROCM_TORCH", "").strip().lower() not in ("", "rocm10.1", "rocm10.1.0"):
         return False
     if _installed_torch_local_tag() != "rocm10.1.0":
+        if os.environ.get("UNSLOTH_ROCM_TORCH", "").strip():
+            _safe_print(
+                "   UNSLOTH_ROCM_TORCH=rocm10.1 is applied by install.sh on Linux; "
+                "re-run it with that variable set to switch.\n"
+            )
         return False
     _ran, _importable, _ver, _hip, _cuda = _probe_torch_runtime()
     return bool(_ran and _importable and _hip)
@@ -6025,6 +6031,7 @@ def _ensure_rocm_torch() -> "bool | None":
         return
     if not IS_WINDOWS and _linux_keeps_rocm10_torch():
         _safe_print("   torch already runs on AMD's ROCm 10.1 wheels; keeping it.\n")
+        _ensure_linux_rocm_bnb(_runtime_target_is_gfx906())
         return
 
     if IS_WINDOWS:
@@ -6621,8 +6628,13 @@ def _ensure_rocm_torch() -> "bool | None":
             )
             rocm_torch_ready = True
 
+    if rocm_torch_ready:
+        _ensure_linux_rocm_bnb(_runtime_is_gfx906)
+
+
+def _ensure_linux_rocm_bnb(runtime_is_gfx906: bool) -> None:
     # gfx906 has no prebuilt bnb kernels; reinstalling would clobber a source-built bnb every update.
-    if rocm_torch_ready and _runtime_is_gfx906:
+    if runtime_is_gfx906:
         _safe_print(
             _dim(
                 "   gfx906: skipping prebuilt bitsandbytes (no gfx906 kernels). "
@@ -6639,7 +6651,7 @@ def _ensure_rocm_torch() -> "bool | None":
                 capture_output = True,
             )
     # The pre-release bnb wheel needs pip, not uv.
-    elif rocm_torch_ready:
+    else:
         _bnb_url = _bnb_rocm_prerelease_url()
         # --force-reinstall from a URL fetches 43 MB before deciding, twice per pass.
         if _bnb_rocm_install_is_current(_bnb_url):

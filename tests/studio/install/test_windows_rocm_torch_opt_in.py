@@ -53,8 +53,18 @@ def host(monkeypatch):
         "UNSLOTH_ROCM_TORCH",
         "UNSLOTH_ROCM_WINDOWS_MIRROR",
         "UNSLOTH_ROCM_WINDOWS_MULTIARCH_MIRROR",
+        "UNSLOTH_AMD_WHL_NEXT_MIRROR",
     ):
         monkeypatch.delenv(name, raising = False)
+    # Built at import, so a mirror in the developer's shell would leak in.
+    monkeypatch.setattr(
+        stack_mod,
+        "_ROCM_WINDOWS_OPT_IN_TORCH_SETS",
+        tuple(
+            s._replace(index_base = _NEXT.rstrip("/"))
+            for s in stack_mod._ROCM_WINDOWS_OPT_IN_TORCH_SETS
+        ),
+    )
     monkeypatch.setattr(stack_mod, "_ROCM_WINDOWS_INDEX_BASE", "https://repo.amd.com/rocm/whl")
     monkeypatch.setattr(
         stack_mod, "_ROCM_WINDOWS_MULTIARCH_INDEX_BASE", "https://repo.amd.com/rocm/whl-multi-arch"
@@ -299,6 +309,9 @@ class TestPowerShellTablesMatch:
     [
         ("rocm10.1.0", "7.16.26385", None, "", True),
         ("rocm10.1.0", "7.16.26385", None, "default", False),
+        ("rocm10.1.0", "7.16.26385", None, "rocm10.1", True),
+        # Same as install.sh: an unknown value is the default, so it switches back.
+        ("rocm10.1.0", "7.16.26385", None, "rocm7.14", False),
         ("rocm10.1.0", "7.16.26385", "whl-next", "", False),
         ("rocm10.1.0", "", None, "", False),
         ("rocm7.2", "7.2.26015", None, "", False),
@@ -312,3 +325,32 @@ def test_linux_update_keeps_rocm10_torch(monkeypatch, tag, hip, family, switch, 
         stack_mod, "_probe_torch_runtime", lambda: (True, True, f"2.14.0+{tag}", hip, "")
     )
     assert stack_mod._linux_keeps_rocm10_torch() is keeps
+
+
+def test_linux_rocm10_request_without_it_installed_points_at_install_sh(monkeypatch, capsys):
+    monkeypatch.setenv("UNSLOTH_ROCM_TORCH", "rocm10.1")
+    monkeypatch.setattr(stack_mod, "_explicit_torch_index_family", lambda: None)
+    monkeypatch.setattr(stack_mod, "_installed_torch_local_tag", lambda: "rocm7.2")
+    assert stack_mod._linux_keeps_rocm10_torch() is False
+    assert "applied by install.sh" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("gfx906", [False, True])
+def test_linux_kept_rocm10_torch_still_repairs_bitsandbytes(monkeypatch, gfx906):
+    """Keeping torch must not skip the bnb check every other Linux update runs."""
+    monkeypatch.delenv("UNSLOTH_ROCM_TORCH_INSTALLED", raising = False)
+    for name, value in (
+        ("IS_WINDOWS", False),
+        ("IS_MACOS", False),
+        ("_TORCH_BACKEND", "rocm"),
+    ):
+        monkeypatch.setattr(stack_mod, name, value)
+    monkeypatch.setattr(stack_mod, "_explicit_unknown_family_torch_index_url", lambda: None)
+    monkeypatch.setattr(stack_mod, "_explicit_torch_index_family", lambda: None)
+    monkeypatch.setattr(stack_mod, "_explicit_torch_index_is_unusable", lambda: False)
+    monkeypatch.setattr(stack_mod, "_linux_keeps_rocm10_torch", lambda: True)
+    monkeypatch.setattr(stack_mod, "_runtime_target_is_gfx906", lambda: gfx906)
+    calls = []
+    monkeypatch.setattr(stack_mod, "_ensure_linux_rocm_bnb", calls.append)
+    assert stack_mod._ensure_rocm_torch() is None
+    assert calls == [gfx906]
