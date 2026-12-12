@@ -701,24 +701,133 @@ def _restore_expert_preloads(preloaded):
             new._is_hf_initialized = old._is_hf_initialized
 
 
-def quantize_moe_experts_if_requested(model, full_finetuning = False) -> int:
-    """UNSLOTH_MOE_EXPERTS_QUANTIZE=nvfp4|mxfp4|nf4: round-to-nearest the 16-bit routed-expert stacks after load."""
+_ONE_EXPERT_NF4_REASON = (
+    "one expert per rank under expert parallel (a 4-bit expert shard keeps 2 per rank)"
+)
+
+
+def _keep_one_expert_preloads_dense(one_expert, had_quant_state, summary):
+    reverted, nbytes, modules = 0, 0, {}
+    for module, name, old, _ in one_expert:
+        if module._parameters.get(name) is old:
+            continue
+        module._parameters[name] = old
+        modules[id(module)] = module
+        reverted += 1
+        nbytes += old.numel() * old.element_size()
+    for key, module in modules.items():
+        if not had_quant_state.get(key, False):
+            module.__dict__.pop("quant_state", None)
+    if not reverted:
+        return 0
+    if summary is None:
+        print(
+            f"Unsloth: UNSLOTH_MOE_EXPERTS_QUANTIZE=nf4 left {reverted} routed-expert stacks in 16 bit: "
+            f"{_ONE_EXPERT_NF4_REASON}."
+        )
+        return reverted
+    summary["converted"] = summary.get("converted", reverted) - reverted
+    entry = summary.setdefault("dense", {}).setdefault(_ONE_EXPERT_NF4_REASON, [0, 0])
+    entry[0] += reverted
+    entry[1] += nbytes
+    return reverted
+
+
+def _fp8_converted_from_16bit(model) -> bool:
+    """The load_in_fp8 conversion of a 16-bit checkpoint ran: its torchao float8 config is on the loaded model."""
+    from .loader_utils import _is_fp8_weight_quant_config, _quant_config_dict, _quant_method_name
+
+    config = getattr(model, "config", None)
+    quant = getattr(config, "quantization_config", None) or getattr(
+        getattr(config, "text_config", None), "quantization_config", None
+    )
+    if not quant:
+        return False
+    try:
+        return _quant_method_name(
+            _quant_config_dict(quant)
+        ) == "torchao" and _is_fp8_weight_quant_config(quant)
+    except Exception:
+        return False
+
+
+# Capabilities where block-FP8 experts are measured no slower per step than bf16 (none yet: model dependent on sm120).
+_FP8_EXPERTS_MEASURED = ()
+
+
+def _fp8_experts_keep_16bit_reason(pe, model):
+    """None when the block-FP8 experts run the fused kernel at no step-time cost here, else why they stay 16 bit."""
+    try:
+        stack = next(iter(pe.iter_dense_expert_stacks(model)), None)
+    except Exception:
+        stack = None
+    if stack is None:
+        return None  # nothing to quantize
+    device = stack[1].gate_up_proj.device
+    import torch
+
+    if device.type != "cuda" or torch.version.hip is not None:
+        return "the fused FP8 expert GEMM is CUDA only"
+    capability = tuple(torch.cuda.get_device_capability(device))
+    if capability not in _FP8_EXPERTS_MEASURED:
+        return f"slower per step than bf16 experts, or not measured, on sm{capability[0]}{capability[1]}"
+    try:
+        from unsloth_zoo.temporary_patches.moe_fp8_grouped import fp8_fused_enabled
+        if not fp8_fused_enabled(device):
+            return "the fused FP8 expert GEMM is unavailable here"
+    except Exception as exc:
+        return f"the fused FP8 expert GEMM is unavailable here ({type(exc).__name__})"
+    return None
+
+
+def quantize_moe_experts_if_requested(
+    model,
+    full_finetuning = False,
+    load_in_fp8 = False,
+) -> int:
+    """UNSLOTH_MOE_EXPERTS_QUANTIZE=nvfp4|mxfp4|nf4|fp8_block: round-to-nearest the 16-bit routed-expert stacks after
+    load. load_in_fp8 on a 16-bit checkpoint converts only nn.Linear, so its routed-expert stacks (most of an MoE's
+    weights) take block FP8 here, the layout block-FP8 checkpoints ship, unless the variable says otherwise."""
     pe = _zoo()
+    env = os.environ.get("UNSLOTH_MOE_EXPERTS_QUANTIZE", "").strip()
+    fp8_default = (
+        load_in_fp8 not in (False, None) and env == "" and _fp8_converted_from_16bit(model)
+    )
     if pe is None or not hasattr(pe, "experts_quantize_format"):
-        if os.environ.get("UNSLOTH_MOE_EXPERTS_QUANTIZE", "").strip() not in ("", "0"):
+        if env not in ("", "0"):
             print(
                 "Unsloth: UNSLOTH_MOE_EXPERTS_QUANTIZE needs a newer unsloth_zoo; experts stay 16 bit."
             )
         return 0
-    fmt = pe.experts_quantize_format()
+    if fp8_default:
+        fmt = "fp8_block" if "fp8_block" in getattr(pe, "EXPERTS_QUANTIZE_FORMATS", ()) else None
+        if fmt is not None and not (
+            full_finetuning or os.environ.get("UNSLOTH_ENABLE_FULL_FINETUNING", "0") == "1"
+        ):
+            reason = _fp8_experts_keep_16bit_reason(pe, model)
+            if reason is not None:
+                print(
+                    f"Unsloth: load_in_fp8 keeps the routed experts in 16 bit ({reason}). "
+                    "Set UNSLOTH_MOE_EXPERTS_QUANTIZE=fp8_block to store them in block FP8: about half their "
+                    "memory. Larger MoE steps measured faster, small ones slower."
+                )
+                return 0
+    else:
+        fmt = pe.experts_quantize_format()
     if fmt is None:
         return 0
     if full_finetuning or os.environ.get("UNSLOTH_ENABLE_FULL_FINETUNING", "0") == "1":
+        if fp8_default:
+            return 0  # the experts train: they stay 16 bit, as before
         print(
             "Unsloth: UNSLOTH_MOE_EXPERTS_QUANTIZE is ignored for full finetuning (the experts train)."
         )
         return 0
     preloaded = _expert_preloads(model)
+    one_expert = (
+        [entry for entry in preloaded if entry[3][0] // entry[3][1] < 2] if fmt == "nf4" else []
+    )
+    had_quant_state = {id(entry[0]): "quant_state" in entry[0].__dict__ for entry in one_expert}
     summary = (
         {} if "summary" in inspect.signature(pe.quantize_moe_expert_stacks).parameters else None
     )
@@ -726,6 +835,7 @@ def quantize_moe_experts_if_requested(model, full_finetuning = False) -> int:
         count = pe.quantize_moe_expert_stacks(model, fmt)
     else:
         count = pe.quantize_moe_expert_stacks(model, fmt, summary = summary)
+    count -= _keep_one_expert_preloads_dense(one_expert, had_quant_state, summary)
     _restore_expert_preloads(preloaded)
     for line in _quantize_summary_lines(fmt, count, summary):
         print(line)

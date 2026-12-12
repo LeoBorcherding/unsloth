@@ -22,6 +22,8 @@ __all__ = [
     "inkling2_owns_modelopt_quantization",
     "drop_inkling2_quantization_config",
     "register_inkling2_expert_dequantization",
+    "inkling2_expert_dequantization_available",
+    "raise_if_inkling2_unsupported",
     "patch_inkling2_model",
     "checkpoint_inkling2_message_inputs",
     "inkling2_lora_target_modules",
@@ -88,6 +90,19 @@ def _get(cfg, key):
 
 def is_inkling2_config(config) -> bool:
     return bool(_model_types(config) & INKLING2_MODEL_TYPES)
+
+
+# The release's float32 tensors, in checkpoint and transformers names; vLLM refuses a mismatched release dtype.
+_INKLING2_RELEASE_FLOAT32 = re.compile(
+    r"(^|\.)(attn_res\.|middle_cycle_cross_pass_|(attention|mlp|final|message)_input\.)"
+    r"|\.mlp\.gate\.(bias|e_score_correction_bias)$"
+    r"|_weight_(amax|outer_scale_denominator)$"
+)
+
+
+def inkling2_release_dtype(key, dtype):
+    import torch
+    return torch.float32 if _INKLING2_RELEASE_FLOAT32.search(key) else dtype
 
 
 def raise_if_merging_inkling2(model, save_method):
@@ -514,9 +529,28 @@ def save_inkling2_merged_16bit(
         dequantize_experts = os.environ.get("UNSLOTH_INKLING2_DEQUANTIZE_EXPERTS", "0") == "1"
     expert_names = {hf_name(key)[0] for key in weight_map if _EXPERT_KEY.search(key)}
     expert_lora = sorted(set(deltas) & expert_names)
+    # Experts-only NF4 trained against NF4 experts. Like every QLoRA merged_16bit export, LoRA merges into the
+    # released weights by default; UNSLOTH_QLORA_MERGE_BASE=dequant merges into what training saw instead.
+    from unsloth.models.inkling2_packed import inkling2_nf4_expert_dense, inkling2_nf4_expert_stacks
+
+    nf4_experts = {_peft_name(k): p for k, p in inkling2_nf4_expert_stacks(model).items()}
+    nf4_base = bool(nf4_experts) and os.environ.get(
+        "UNSLOTH_QLORA_MERGE_BASE", "auto"
+    ).strip().lower() in ("dequant", "dequantized", "4bit")
+    if nf4_base:
+        print(
+            f"Unsloth: merging into the {len(nf4_experts)} NF4 Inkling 2 expert stacks this model trained against "
+            "(UNSLOTH_QLORA_MERGE_BASE=dequant), not the released ones."
+        )
+    elif nf4_experts:
+        print(
+            "Unsloth: the merged export reads the released Inkling 2 experts, not the NF4 copies this model trained "
+            "against, as QLoRA merged exports do; UNSLOTH_QLORA_MERGE_BASE=dequant merges into the NF4 ones."
+        )
     keep_experts = (
         not float32
         and not dequantize_experts
+        and not nf4_base
         and not expert_lora
         and os.path.isfile(os.path.join(source, "hf_quant_config.json"))
         and any(_EXPERT_KEY.search(key) and key + "_scale" in weight_map for key in weight_map)
@@ -533,19 +567,25 @@ def save_inkling2_merged_16bit(
 
     def merged_experts(key):
         name, converter = hf_name(key)
-        found = {
-            p: tensor(key + p[len("weight") :])
-            for p in patterns
-            if key + p[len("weight") :] in weight_map
-        }
-        W = dequant.convert(found, patterns, ["out"], model = None)["out"].to(expert_dtype)
+        interleaved = converter is not None and any(
+            isinstance(op, Interleave) for op in converter.operations
+        )
+        live = nf4_experts.get(name) if nf4_base else None
+        if live is not None:
+            W = inkling2_nf4_expert_dense(live).to(expert_dtype)
+            if interleaved:  # the model holds gate / up halved, the checkpoint interleaves them
+                W = Interleave(dim = 1, inverse = True).convert({"x": W}, ["x"], ["x"])["x"]
+        else:
+            found = {
+                p: tensor(key + p[len("weight") :])
+                for p in patterns
+                if key + p[len("weight") :] in weight_map
+            }
+            W = dequant.convert(found, patterns, ["out"], model = None)["out"].to(expert_dtype)
         delta = deltas.get(name)
         if delta is None:
             return W
         used.add(name)
-        interleaved = converter is not None and any(
-            isinstance(op, Interleave) for op in converter.operations
-        )
         step = 8
         for start in range(0, W.shape[0], step):
             experts = slice(start, start + step)
@@ -817,6 +857,27 @@ def _has_dequant_op(transform) -> bool:
         type(op).__name__ == "Inkling2LoopDequantizeExperts"
         for op in getattr(transform, "operations", ())
     )
+
+
+def inkling2_expert_dequantization_available() -> bool:
+    """True when transformers ships the dequantizing expert converters of ``inkling2_loop_text`` (5.24 onwards).
+    Probed, not version-gated: dev builds report a version above the release whether or not they carry them."""
+    try:
+        from transformers import conversion_mapping as cm
+        loop_text = cm.get_checkpoint_conversion_mapping("inkling2_loop_text")
+    except Exception:
+        return False
+    dequant = [t for t in loop_text or () if _is_expert_transform(t)]
+    return len(dequant) == 2 and all(_has_dequant_op(t) for t in dequant)
+
+
+def raise_if_inkling2_unsupported() -> None:
+    """Name the transformers minimum before a load that would otherwise fail later (shape mismatches, unknown type)."""
+    if inkling2_expert_dequantization_available():
+        return
+    from ._transformers_minimum import transformers_minimum_error
+
+    raise transformers_minimum_error("Inkling 2", "5.24.0")
 
 
 def register_inkling2_expert_dequantization() -> bool:
@@ -1244,6 +1305,12 @@ def _weak_or_dead(obj):
     return (lambda: None) if obj is None else weakref.ref(obj)
 
 
+# Keys whose residual forward runs eager_attention_forward (inkling2_flex.ATTN_KEY sends non-language callers there).
+_MESSAGE_EAGER_ATTENTION = ("eager", "unsloth_inkling2_flex")
+# Under flex the recompute costs ~0.2% step time (A100), so it engages only from this many tokens (~7 GB saved on Mini).
+_FLEX_MESSAGE_CHECKPOINT_MIN_TOKENS = 8192
+
+
 class _CheckpointedMessageInput:
     """Inkling-2-Mini's loop message residual runs in the text model's forward, between the checkpointed decoder
     layers, so everything its fp32 attention saves for backward stays on the GPU for the whole step: about 50 MB per
@@ -1256,7 +1323,8 @@ class _CheckpointedMessageInput:
     run-to-run different first-step gradients on a model split over two GPUs, where the engine runs each device's
     backward on its own thread. The checkpoint is reentrant or not as the model's layers are (``autograd.grad`` needs
     non-reentrant), and a module whose weights accelerate offloads keeps its hooked forward (the hook loads them).
-    UNSLOTH_INKLING2_MESSAGE_CHECKPOINT=0 keeps the stock residual.
+    UNSLOTH_INKLING2_MESSAGE_CHECKPOINT=0 keeps the stock residual; under flex it engages from
+    UNSLOTH_INKLING2_MESSAGE_CHECKPOINT_MIN_TOKENS (batch x sequence, default 8192) tokens.
 
     Installed as the residual's instance ``forward``. ``copy.deepcopy`` of the residual (or the model) binds the copy to
     the copied residual and owner, and the residual pickles: the residual and owner are weak references at run time,
@@ -1323,12 +1391,22 @@ class _CheckpointedMessageInput:
             or not tm.training
             or not torch.is_grad_enabled()
             or torch.compiler.is_compiling()
-            or getattr(getattr(mi, "config", None), "_attn_implementation", "eager") != "eager"
+            or getattr(getattr(mi, "config", None), "_attn_implementation", "eager")
+            not in _MESSAGE_EAGER_ATTENTION
             or os.environ.get("UNSLOTH_INKLING2_MESSAGE_CHECKPOINT", "1") == "0"
             or _weights_offloaded(mi)
         ):
             return self._call_original(mi, *args, **kwargs)
         block_states, partial_block_states, loop_layer_idx = args
+        min_tokens = int(
+            os.environ.get(
+                "UNSLOTH_INKLING2_MESSAGE_CHECKPOINT_MIN_TOKENS",
+                _FLEX_MESSAGE_CHECKPOINT_MIN_TOKENS,
+            )
+        )
+        flex = getattr(mi.config, "_attn_implementation", "eager") != "eager"
+        if flex and block_states.shape[:-2].numel() < min_tokens:
+            return self._call_original(mi, *args, **kwargs)
         device = mi.query.device
         # Where accelerate's hook would put the inputs (a split model); autograd follows the moves.
         block_states = block_states.to(device)
