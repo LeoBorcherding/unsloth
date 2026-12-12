@@ -4650,30 +4650,121 @@ def _check_gguf_quantization_methods(quantization_method, imatrix_file):
         _check_quant_method(quant_method, has_imatrix)
 
 
-def _gguf_reuses_loaded_checkpoint(model, state_dict = None):
-    """Whether a non-PEFT GGUF export can convert the loaded folder: only while the live weights are still that folder's."""
+def _has_meta_parameters(model):
+    try:
+        return any(
+            getattr(getattr(tensor, "device", None), "type", None) == "meta"
+            for _name, tensor in model.named_parameters()
+        )
+    except Exception:
+        return False
+
+
+def _offloaded_hub_snapshot(model, repo_id):
+    """The cached Hub snapshot an offloaded model was loaded from, else None. Accelerate leaves offloaded parameters on the meta device, where `save_pretrained` cannot read them, but the load read every shard into the cache, so the converter can read them there."""
+    if not _has_meta_parameters(model):
+        return None
+    try:
+        from huggingface_hub import hf_hub_download
+
+        config = hf_hub_download(
+            str(repo_id),
+            "config.json",
+            subfolder = getattr(model, "_unsloth_hub_subfolder", None),
+            revision = getattr(getattr(model, "config", None), "_commit_hash", None),
+            cache_dir = getattr(model, "_unsloth_hub_cache_dir", None),
+            local_files_only = True,
+        )
+        snapshot = os.path.dirname(config)
+        variant = getattr(model, "_unsloth_hub_variant", None)
+        # convert_hf_to_gguf reads either format, sharded or not.
+        for single in ("model.safetensors", "pytorch_model.bin"):
+            index = os.path.join(
+                snapshot, _weights_name_with_variant(single + ".index.json", variant)
+            )
+            weights = {_weights_name_with_variant(single, variant)}
+            if os.path.isfile(index):
+                with open(index, "r", encoding = "utf-8") as file:
+                    weights = set(json.load(file).get("weight_map", {}).values())
+                if not weights or not all(
+                    os.path.isfile(os.path.join(snapshot, shard)) for shard in weights
+                ):
+                    return None
+            elif not os.path.isfile(os.path.join(snapshot, next(iter(weights)))):
+                continue
+            return snapshot if _converter_weight_files(snapshot) == weights else None
+        return None
+    except Exception:
+        return None
+
+
+def _weights_name_with_variant(name, variant):
+    """transformers' `_add_variant`: `model.safetensors` -> `model.fp16.safetensors`."""
+    if not variant:
+        return name
+    stem, extension = name.rsplit(".", 1)
+    return f"{stem}.{variant}.{extension}"
+
+
+def _converter_weight_files(folder):
+    """The weight files convert_hf_to_gguf reads from a folder: every `model*.safetensors`, else every `pytorch_model*.bin`. A snapshot also holding another variant's weights would mix both into one GGUF."""
+    names = os.listdir(folder)
+    safetensors = {n for n in names if n.startswith("model") and n.endswith(".safetensors")}
+    return safetensors or {n for n in names if n.startswith("pytorch_model") and n.endswith(".bin")}
+
+
+def _gguf_reused_checkpoint_dir(model, state_dict = None):
+    """The folder a non-PEFT GGUF export converts instead of saving the model, else None. Only when the weights to export are that folder's: full finetuning trains them in place, and a `state_dict` replaces them."""
     if isinstance(model, (PeftModel, PeftModelForCausalLM)):
-        return False
+        return None
     if state_dict is not None or getattr(model, "_unsloth_full_finetuning", False):
-        return False
+        return None
     if getattr(model, "_unsloth_peft_unloaded", False):
-        return False
+        return None
     # REAP pruned in memory: the loaded folder still holds every expert.
     if getattr(model, "_unsloth_reap_report", None) and not getattr(
         model, "_unsloth_reap_saved", None
     ):
-        return False
+        return None
     # The loaded folder holds the stock MTP head; a trained one needs a fresh checkpoint.
     if _attached_mtp_head(model) is not None:
-        return False
+        return None
     # A ModelScope load keeps its snapshot here, since `_name_or_path` holds the repo id (#3726).
     name_or_path = getattr(model, "_unsloth_modelscope_snapshot", None) or getattr(
         getattr(model, "config", None), "_name_or_path", None
     )
     try:
-        return bool(name_or_path and os.path.isdir(str(name_or_path)))
+        if not name_or_path:
+            return None
+        if os.path.isdir(str(name_or_path)):
+            folder = os.path.join(
+                str(name_or_path), getattr(model, "_unsloth_hub_subfolder", None) or ""
+            )
+            folder = folder.rstrip(os.sep) if os.path.isdir(folder) else None
+        else:
+            folder = _offloaded_hub_snapshot(model, name_or_path)
+        if folder is None or _vocab_resized_since_load(model, folder):
+            return None
+        return folder
+    except Exception:
+        return None
+
+
+def _vocab_resized_since_load(model, folder):
+    """Whether the embedding rows differ from the folder's vocab_size: `resize_model_vocab` or added tokens changed tensors the folder doesn't hold, so converting it would drop them."""
+    try:
+        with open(os.path.join(folder, "config.json"), "r", encoding = "utf-8") as file:
+            on_disk = json.load(file)
+        vocab = on_disk.get("vocab_size") or (on_disk.get("text_config") or {}).get("vocab_size")
+        rows = model.get_input_embeddings().weight.shape[0]
     except Exception:
         return False
+    return isinstance(vocab, int) and int(rows) != vocab
+
+
+def _gguf_reuses_loaded_checkpoint(model, state_dict = None):
+    """Whether a non-PEFT GGUF export converts the folder the model was loaded from."""
+    return _gguf_reused_checkpoint_dir(model, state_dict) is not None
 
 
 def _gguf_writes_16bit_checkpoint(model, state_dict = None):
@@ -4717,9 +4808,7 @@ def _staged_checkpoint_copy_bytes(
     try:
         if not _gguf_reuses_loaded_checkpoint(model, state_dict):
             return 0
-        source = os.path.abspath(
-            str(getattr(model, "_unsloth_modelscope_snapshot", None) or model.config._name_or_path)
-        )
+        source = os.path.abspath(_gguf_reused_checkpoint_dir(model, state_dict))
         linked = []
         for root, _dirs, files in os.walk(source):
             for name in files:
@@ -4790,6 +4879,51 @@ def _stage_reused_checkpoint(source, gguf_directory):
         shutil.rmtree(staging, ignore_errors = True)
         raise
     return staging
+
+
+_GGUF_ROPE_DICT_KEYS = ("rope_parameters", "rope_scaling")
+_GGUF_ROPE_SCALAR_KEYS = ("rope_theta", "max_position_embeddings")
+
+
+def _sync_rope_section(target, effective, baseline):
+    changed = False
+    for key in _GGUF_ROPE_SCALAR_KEYS:
+        if effective.get(key) is not None and effective.get(key) != baseline.get(key):
+            target[key] = effective[key]
+            changed = True
+    rope = next((effective[key] for key in _GGUF_ROPE_DICT_KEYS if effective.get(key)), None)
+    if rope and rope != next(
+        (baseline[key] for key in _GGUF_ROPE_DICT_KEYS if baseline.get(key)), None
+    ):
+        # The converter reads rope_parameters before rope_scaling: neither may keep the stale value.
+        for key in _GGUF_ROPE_DICT_KEYS:
+            if key in target or effective.get(key):
+                target[key] = rope
+        changed = True
+    return changed
+
+
+def _sync_staged_rope_config(model, staged_directory):
+    """Write the loaded model's RoPE settings into the staged config.json. A `rope_scaling` override or the auto extension for a longer `max_seq_length` lives only on `model.config`, so the reused checkpoint's config.json would make the GGUF lose it. Compared against the file read back through the same config class, so transformers' own normalisation (v5 folds `rope_theta` into `rope_parameters`) is not mistaken for an override. Only RoPE keys: the rest of the effective config (a bitsandbytes `quantization_config`) is not what the files hold."""
+    path = os.path.join(staged_directory, "config.json")
+    try:
+        config = model.config
+        effective = config.to_dict()
+        with open(path, "r", encoding = "utf-8") as file:
+            on_disk = json.load(file)
+        baseline = type(config).from_dict(dict(on_disk)).to_dict()
+    except Exception:
+        return
+    changed = _sync_rope_section(on_disk, effective, baseline)
+    if isinstance(on_disk.get("text_config"), dict) and isinstance(
+        effective.get("text_config"), dict
+    ):
+        changed |= _sync_rope_section(
+            on_disk["text_config"], effective["text_config"], baseline.get("text_config") or {}
+        )
+    if changed:
+        with open(path, "w", encoding = "utf-8") as file:
+            json.dump(on_disk, file, indent = 2, sort_keys = True)
 
 
 def _drop_staged_checkpoint(staged_directory):
@@ -5675,9 +5809,7 @@ def unsloth_save_pretrained_gguf(
                 ) from e
         else:
             # Non-PEFT model: convert the loaded checkpoint in place when it still holds the weights to export.
-            original_path = getattr(self, "_unsloth_modelscope_snapshot", None) or getattr(
-                self.config, "_name_or_path", None
-            )
+            original_path = _gguf_reused_checkpoint_dir(self, state_dict)
             from unsloth.models.gguf_packed import is_gguf_packed_model, write_gguf_dense_base
             if is_gguf_packed_model(self):
                 # Packed GGUF linears are uint8 blocks to save_pretrained: the converter reads the dequantized
@@ -5698,7 +5830,7 @@ def unsloth_save_pretrained_gguf(
                         f"Failed to save model: {_describe_exception(e)}"
                         f"{_offloaded_parameter_hint(self)}"
                     ) from e
-            elif _gguf_reuses_loaded_checkpoint(self, state_dict):
+            elif original_path is not None:
                 print(
                     f"Unsloth: Model is not a PEFT model. Using existing checkpoint at {original_path}"
                 )
@@ -5706,6 +5838,7 @@ def unsloth_save_pretrained_gguf(
                 try:
                     staged_directory = _stage_reused_checkpoint(original_path, gguf_directory)
                     save_directory = staged_directory
+                    _sync_staged_rope_config(self, staged_directory)
                     # Persist tokenizer fixes (BOS stripping) so the GGUF converter reads the corrected chat template.
                     if tokenizer is not None:
                         tokenizer.save_pretrained(save_directory)
