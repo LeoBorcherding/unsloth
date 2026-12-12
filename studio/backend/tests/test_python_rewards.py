@@ -1881,6 +1881,5 @@ def test_a_reward_keeping_the_heartbeat_fresh_does_not_outlive_its_host(mode):
 
 def test_only_a_final_hash_line_is_read_as_the_answer():
     from core.training.python_rewards import _final_answers
-
     answers = ["48/2 = 24 clips.\n#### 72\n", "#### Working\nreal body 5", "#### 7"]
     assert _final_answers({"answer": answers})["answer"] == ["72", "#### Working\nreal body 5", "7"]
