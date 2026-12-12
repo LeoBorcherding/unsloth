@@ -4394,7 +4394,9 @@ def _offloaded_hub_snapshot(model, repo_id):
         variant = getattr(model, "_unsloth_hub_variant", None)
         # convert_hf_to_gguf reads either format, sharded or not.
         for single in ("model.safetensors", "pytorch_model.bin"):
-            index = os.path.join(snapshot, _weights_name_with_variant(single + ".index.json", variant))
+            index = os.path.join(
+                snapshot, _weights_name_with_variant(single + ".index.json", variant)
+            )
             weights = {_weights_name_with_variant(single, variant)}
             if os.path.isfile(index):
                 with open(index, "r", encoding = "utf-8") as file:

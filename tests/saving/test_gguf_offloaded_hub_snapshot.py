@@ -194,7 +194,9 @@ def _variant_snapshot(snapshot):
             path.unlink()
     shards = [f"model.fp16-0000{i}-of-00002.safetensors" for i in (1, 2)]
     weight_map = {f"w{i}": shards[i % 2] for i in range(4)}
-    (snapshot / "model.safetensors.index.fp16.json").write_text(json.dumps({"weight_map": weight_map}))
+    (snapshot / "model.safetensors.index.fp16.json").write_text(
+        json.dumps({"weight_map": weight_map})
+    )
     for shard in shards:
         (snapshot / shard).write_bytes(b"\0" * 8)
     return shards
