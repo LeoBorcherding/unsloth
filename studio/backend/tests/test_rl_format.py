@@ -641,3 +641,19 @@ def test_a_lora_run_with_kl_beta_is_warned_the_reference_predates_the_warmup(
     settings = {"reasoning_format": True, "format_warmup_steps": 30, "beta": beta}
     _, _, warnings = _build(log = log, settings = settings, model = model)
     assert warnings == ([rl_format.warmup_beta_warning()] if warned else [])
+
+
+def test_the_frontend_preview_shows_the_system_prompt_training_uses():
+    # The Train page previews the reasoning prompt from its own copy of this string.
+    import json
+    import re
+    from pathlib import Path
+
+    from core.training.rl_format import SYSTEM_PROMPT
+
+    ts = (Path(__file__).resolve().parents[2] / "frontend/src/config/training.ts").read_text(
+        encoding = "utf-8"
+    )
+    literal = re.search(r'GRPO_REASONING_SYSTEM_PROMPT =\s*("(?:[^"\\]|\\.)*");', ts)
+    assert literal, "GRPO_REASONING_SYSTEM_PROMPT is no longer a single string literal"
+    assert json.loads(literal.group(1)) == SYSTEM_PROMPT
