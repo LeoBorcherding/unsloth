@@ -1098,6 +1098,8 @@ _UV_MARKER_EXISTED=false
 _UV_MARKER_PREVIOUS=""
 # One flag for both rollbacks so a signal cannot restore half a committed install.
 _STUDIO_INSTALL_COMMITTED=false
+# An earlier UNSLOTH_FORCE_ROCM_TORCH=1 remembered in the venv being replaced; read before it moves aside.
+_ROCM_TORCH_RECORDED=false
 
 _start_studio_venv_replacement() {
     _existing_dir="$1"
@@ -3690,6 +3692,7 @@ _python_request() {  # requested version -> what uv is asked for
 }
 
 _uv_version_ok() {  # uv command, floor (defaults to UV_MIN_VERSION)
+    _uv_is_astral "$1" || return 1
     _floor=${2:-$UV_MIN_VERSION}
     _raw=$("$1" --version 2>/dev/null | awk '{print $2}') || return 1
     [ -n "$_raw" ] || return 1
@@ -3817,14 +3820,14 @@ _uv_probe_terminate() {
 _uv_probe_exec() {
     _upe_secs="${_UV_PROBE_SECONDS:-20}"
     if command -v timeout >/dev/null 2>&1 && timeout -k 1 5 true >/dev/null 2>&1; then
-        timeout -k 5 "$_upe_secs" "$1" --version >/dev/null 2>&1 </dev/null
+        timeout -k 5 "$_upe_secs" "$1" "${2:---version}" >"${3:-/dev/null}" 2>/dev/null </dev/null
         return $?
     fi
     # Monitor mode gives the probe its own process group so signals reach its children.
     _upe_monitor=off
     case "$-" in *m*) _upe_monitor=on ;; esac
     [ "$_upe_monitor" = on ] || set -m 2>/dev/null || :
-    "$1" --version >/dev/null 2>&1 </dev/null &
+    "$1" "${2:---version}" >"${3:-/dev/null}" 2>/dev/null </dev/null &
     _upe_pid=$!
     [ "$_upe_monitor" = on ] || set +m 2>/dev/null || :
     _upe_target="$_upe_pid"
@@ -3860,6 +3863,28 @@ _uv_probe_exec() {
     _UV_PROBE_PID=""
     unset _upe_pid _upe_waited _upe_target _upe_pgid _upe_self
     return $_upe_rc
+}
+
+# Asks --help, not --version: another program named uv (#21474) answers --version too.
+# Read through a file, not $(), so a lingering child cannot hang the install; setup.sh mirrors this.
+_uv_is_astral() {
+    # No temp file to ask with: refuse the uv, and say it went unchecked.
+    _UV_ASTRAL_UNCHECKED=false
+    if ! _uia_file=$(mktemp 2>/dev/null); then
+        _UV_ASTRAL_UNCHECKED=true
+        return 1
+    fi
+    _uia_rc=1
+    # Match only the venv line: COLUMNS wraps descriptions and CLICOLOR_FORCE colours the name.
+    _uia_esc=$(printf '\033')
+    if _uv_probe_exec "$1" --help "$_uia_file" \
+       && grep -Eq "^[[:space:]]*(${_uia_esc}\[[0-9;]*m)*venv(${_uia_esc}\[[0-9;]*m)*([[:space:]]|\$)" \
+            "$_uia_file" 2>/dev/null; then
+        _uia_rc=0
+    fi
+    rm -f "$_uia_file" 2>/dev/null || :
+    unset _uia_file _uia_esc
+    return $_uia_rc
 }
 
 _uv_install_pinned() {
@@ -3965,7 +3990,13 @@ https://github.com/astral-sh/uv/releases/download/$UV_PINNED_VERSION"
 # Only installed when no usable uv is on PATH; never written to a shell profile.
 _STUDIO_UV_DIR=""
 _STUDIO_UV_STALE=false
-if [ "$_STUDIO_KEEPS_TOOLS" = true ] && [ -z "${UV_INSTALL_DIR:-}${UV_UNMANAGED_INSTALL:-}${XDG_BIN_HOME:-}" ]; then
+# A non-astral uv on PATH (#21474) is the user's: the pinned uv goes to Studio's own dir, not ~/.local/bin, and a copy left there stays fresh, as Studio puts it first at runtime.
+_UV_PATH_FOREIGN=""
+if command -v uv >/dev/null 2>&1 && ! _uv_is_astral uv; then
+    _UV_PATH_FOREIGN=$(command -v uv)
+fi
+if { [ "$_STUDIO_KEEPS_TOOLS" = true ] || [ -n "$_UV_PATH_FOREIGN" ] || [ -x "$STUDIO_HOME/uv/uv" ]; } \
+   && [ -z "${UV_INSTALL_DIR:-}${UV_UNMANAGED_INSTALL:-}${XDG_BIN_HOME:-}" ]; then
     _STUDIO_UV_DIR="$STUDIO_HOME/uv"
     if [ -x "$_STUDIO_UV_DIR/uv" ]; then
         # Studio puts this one first at runtime, so a stale copy is replaced even when PATH has a good uv.
@@ -4026,8 +4057,15 @@ if ! command -v uv >/dev/null 2>&1 || ! _uv_version_ok uv || [ "$_STUDIO_UV_STAL
     fi
     if [ "$_uv_refreshed" = false ] && [ "$_uv_present_before" = false ]; then
         tauri_log "ERROR" "Could not install uv"
-        step "error" "could not download uv, and none is installed" "$C_ERR"
-        substep "Check the network, or install uv manually: https://docs.astral.sh/uv/"
+        if [ -n "$_UV_PATH_FOREIGN" ]; then
+            _uv_foreign_why="is a different program"
+            [ "${_UV_ASTRAL_UNCHECKED:-false}" = false ] || _uv_foreign_why="could not be checked (mktemp failed)"
+            step "error" "could not download uv; the uv at $_UV_PATH_FOREIGN $_uv_foreign_why" "$C_ERR"
+            substep "Check the network, or put astral's uv ahead of it on PATH: https://docs.astral.sh/uv/"
+        else
+            step "error" "could not download uv, and none is installed" "$C_ERR"
+            substep "Check the network, or install uv manually: https://docs.astral.sh/uv/"
+        fi
         exit 1
     fi
     # Kept a uv below the floor: its bundled roots still trust the compromised emSign CA, so the OS
@@ -4044,6 +4082,25 @@ if ! command -v uv >/dev/null 2>&1 || ! _uv_version_ok uv || [ "$_STUDIO_UV_STAL
     # And put the pinned destination back in front. UV_INSTALL_DIR and friends can put uv somewhere other than ~/.local/bin, and both the line above and astral's env file prepend ~/.local/bin, so a stale uv there would shadow the pinned one we just verified.
     if [ -n "${_UNSLOTH_UV_BIN_DIR:-}" ] && [ "$_UNSLOTH_UV_BIN_DIR" != "$HOME/.local/bin" ]; then
         export PATH="$_UNSLOTH_UV_BIN_DIR:$PATH"
+    fi
+fi
+# The uv that runs next must be astral's (#21474); astral's installer may put it in a dir off PATH, behind the other program.
+if [ -n "$_UV_PATH_FOREIGN" ] && ! _uv_is_astral uv; then
+    for _uv_final_dir in "${_UNSLOTH_UV_BIN_DIR:-}" "${_STUDIO_UV_DIR:-}" "${UV_INSTALL_DIR:-}" \
+        "${UV_UNMANAGED_INSTALL:-}" "${XDG_BIN_HOME:-}"; do
+        if [ -n "$_uv_final_dir" ] && [ -x "$_uv_final_dir/uv" ] && _uv_is_astral "$_uv_final_dir/uv"; then
+            export PATH="$_uv_final_dir:$PATH"
+            break
+        fi
+    done
+    unset _uv_final_dir
+    if ! _uv_is_astral uv; then
+        tauri_log "ERROR" "Could not install uv"
+        _uv_foreign_why="is a different program"
+        [ "${_UV_ASTRAL_UNCHECKED:-false}" = false ] || _uv_foreign_why="could not be checked (mktemp failed)"
+        step "error" "the uv at $_UV_PATH_FOREIGN $_uv_foreign_why, and astral's uv is not on PATH" "$C_ERR"
+        substep "Put astral's uv ahead of it on PATH and re-run: https://docs.astral.sh/uv/"
+        exit 1
     fi
 fi
 
@@ -4082,6 +4139,8 @@ if [ -x "$VENV_DIR/bin/python" ] || _dir_has_entries "$VENV_DIR"; then
     # _run_bounded the fallback: without version.py it hits `import torch`, which can wedge.
     [ -n "$_PREV_TORCH_VER" ] || _PREV_TORCH_VER=$(_run_bounded "$VENV_DIR/bin/python" -I -c \
         "import torch; print(torch.__version__)" 2>/dev/null | tail -n 1 || true)
+    # Mirrors install_manifest.ROCM_TORCH_MARKER.
+    if [ -f "$VENV_DIR/.unsloth-rocm-torch-requested" ]; then _ROCM_TORCH_RECORDED=true; fi
     _PREV_PACKAGE_VERSION=$(_dist_version_from_disk "$VENV_DIR" "$PACKAGE_NAME")
     [ -z "$_PREV_PACKAGE_VERSION" ] || substep "found $PACKAGE_NAME $_PREV_PACKAGE_VERSION"
     # New layout already exists — replace only after preserving rollback copy, unless the caller asked for no copy at all, in which case this line would be contradicted by the "discarded" one _start_studio_venv_replacement prints a moment later. install.ps1 varies its twin the same way.
@@ -4175,8 +4234,44 @@ _macos_has_selected_install_name_tool() {
     return 1
 }
 
-# Without a real install_name_tool, shim a failing one for uv only, so uv keeps its warning path.
+# uv writes a downloaded Python through <dir>, <dir>/.temp and <dir>/.lock; probe the nearest
+# existing ancestor so a missing <dir> is not created here.
+_uv_python_dir_is_writable() {
+    _uvp_probe=$1
+    while [ ! -e "$_uvp_probe" ] && [ "$_uvp_probe" != / ]; do
+        _uvp_probe=$(dirname "$_uvp_probe")
+    done
+    [ -d "$_uvp_probe" ] && _uv_cache_root_is_writable "$_uvp_probe" || return 1
+    if [ -d "$1/.temp" ]; then _uv_cache_root_is_writable "$1/.temp" || return 1; fi
+    if [ -e "$1/.lock" ]; then [ -w "$1/.lock" ] || return 1; fi
+    return 0
+}
+
+# A sudo run (macOS sudo keeps HOME) can leave uv's Python directory root-owned, failing every
+# download with os error 13 (#22156). Only after uv failed, and only for an unwritable default,
+# download into this install instead; a Python already there keeps working as before.
+_uv_python_dir_fallback() {
+    case "${UV_PYTHON_INSTALL_DIR-}" in *[![:space:]]*) return 1 ;; esac
+    _uvp_dir=$(uv python dir 2>/dev/null | tail -n 1)
+    case "$_uvp_dir" in /*) ;; *) return 1 ;; esac
+    _uv_python_dir_is_writable "$_uvp_dir" && return 1
+    UV_PYTHON_INSTALL_DIR="$STUDIO_HOME/python"
+    # Created even before a download: Studio reads it as this choice at runtime.
+    mkdir -p "$UV_PYTHON_INSTALL_DIR" 2>/dev/null || { unset UV_PYTHON_INSTALL_DIR; return 1; }
+    export UV_PYTHON_INSTALL_DIR
+    step "uv python" "$_uvp_dir is not writable (owned by another user?); using $UV_PYTHON_INSTALL_DIR" "$C_WARN"
+    return 0
+}
+
 _run_uv_venv() {  # label, uv-venv args...
+    _run_uv_venv_once "$@" && return 0
+    _uvv_rc=$?
+    _uv_python_dir_fallback || return "$_uvv_rc"
+    _run_uv_venv_once "$@"
+}
+
+# Without a real install_name_tool, shim a failing one for uv only, so uv keeps its warning path.
+_run_uv_venv_once() {  # label, uv-venv args...
     _uvv_label="$1"
     shift
     if [ "$OS" != "macos" ] || _macos_has_selected_install_name_tool; then
@@ -4365,6 +4460,9 @@ TORCHVISION_CONSTRAINT="torchvision>=0.19,<${_TORCHVISION_CEILING}"
 TORCHAUDIO_CONSTRAINT="torchaudio>=2.4,<${_TORCHAUDIO_CEILING}"
 _CU130_TORCH_CEILING="2.15.0"
 _CU130_NEW_INSTALL_TORCH="torch>=2.13.0,<2.14.0"
+# Apple Silicon: 2.13 is the first with fused MPS attention (mflux needs >=2.13); 2.15 lacks cp310/torchvision.
+_MACOS_TORCH_CEILING="2.15.0"
+_MACOS_NEW_INSTALL_TORCH="torch>=2.14.1,<2.15.0"
 
 # ── Resolve repo root (for --local installs) ──
 _REPO_ROOT="$(cd "$(dirname "$0" 2>/dev/null || echo ".")" && pwd)"
@@ -4400,12 +4498,15 @@ _ensure_rocm_probe_env() {
     fi
 }
 
-# True when the run was told to install ROCm torch even with CUDA usable (#10450).
+# True when the run (unset: an earlier =1, remembered) asks for ROCm torch even with CUDA usable (#10450).
 # Mirrors install_python_stack._rocm_torch_explicitly_requested; keep the two in step.
 _rocm_torch_explicitly_requested() {
     case "$(printf '%s' "${UNSLOTH_FORCE_ROCM_TORCH:-}" \
             | sed 's/^[[:space:]]*//; s/[[:space:]]*$//' | tr '[:upper:]' '[:lower:]')" in
         1|true|yes|on) return 0 ;;
+        '') [ "${_ROCM_TORCH_RECORDED:-false}" = true ] && \
+            case "$(printf '%s' "${UNSLOTH_TORCH_BACKEND:-}" | tr '[:upper:]' '[:lower:]')" in
+                ''|rocm) true ;; *) false ;; esac ;;
         *) return 1 ;;
     esac
 }
@@ -4542,6 +4643,14 @@ _amd_gfx_is_shadowing_integrated() {
     return 1
 }
 
+# Mirrors _STRIX_APU_GFX in install_python_stack.py.
+_amd_gfx_is_strix_apu() {
+    case "$1" in
+        gfx1150|gfx1151|gfx1152) return 0 ;;
+    esac
+    return 1
+}
+
 # The card to install for when enumeration put an integrated GPU first (#7776): one arch picks
 # the wheel family, so letting the APU decide strands the discrete card. gfx906 is never a
 # candidate, since naming it on a mixed host strands BOTH cards. A third argument of "torch"
@@ -4552,9 +4661,9 @@ _amd_prefer_discrete_gfx() {
     _apdg_devs="$1"
     _apdg_sel="$2"
     _apdg_strix=""
-    case "${3:-}:$_apdg_sel" in
-        torch:gfx1150|torch:gfx1151|torch:gfx1152) _apdg_strix=1 ;;
-    esac
+    if [ "${3:-}" = torch ] && _amd_gfx_is_strix_apu "$_apdg_sel"; then
+        _apdg_strix=1
+    fi
     # Strix defers only to a generic rocm7.13+ index (AMD's Strix fixes); otherwise it keeps its wheels.
     if [ -n "$_apdg_strix" ]; then
         case "${_torch_index_leaf:-}" in
@@ -4580,8 +4689,7 @@ _amd_prefer_discrete_gfx() {
         _amd_gfx_is_shadowing_integrated "$_apdg_g" && continue
         [ "$_apdg_g" = gfx906 ] && continue
         # No `case` here: bash 3.2 (macOS /bin/sh) misparses its `)` inside `$(...)`.
-        if [ -n "$_apdg_strix" ] && { [ "$_apdg_g" = gfx1150 ] || [ "$_apdg_g" = gfx1151 ] || \
-           [ "$_apdg_g" = gfx1152 ]; }; then
+        if [ -n "$_apdg_strix" ] && _amd_gfx_is_strix_apu "$_apdg_g"; then
             continue
         fi
         printf '%s\n' "$_apdg_g"
@@ -4600,12 +4708,20 @@ _amd_request_has_a_wheel_route() {
     _AMD_REQUEST_TARGET_GFX=""
     # Only a probe-resolved target may clear a safety gate; a declared one just routes.
     _AMD_REQUEST_TARGET_SOURCE=""
-    _amd_visible_masks_select_no_gpu && return 1
+    # Why the last call said no, for _notice_mixed_host_amd.
+    _AMD_REQUEST_DECLINE=""
+    if _amd_visible_masks_select_no_gpu; then
+        _AMD_REQUEST_DECLINE="ROCR_VISIBLE_DEVICES / HIP_VISIBLE_DEVICES (or CUDA_VISIBLE_DEVICES) hides every AMD GPU"
+        return 1
+    fi
     # A declared arch decides, but only after hardware corroborates there is an AMD GPU.
     _arwr_decl=$(printf '%s' "${UNSLOTH_ROCM_GFX_ARCH:-}" \
         | tr '[:upper:]' '[:lower:]' | sed 's/:.*$//' | tr -d '[:space:]')
     if [ -n "$_arwr_decl" ]; then
-        _amd_hardware_corroborated || _kfd_gfx_targets 2>/dev/null | grep -q . || return 1
+        if ! _amd_hardware_corroborated && ! _kfd_gfx_targets 2>/dev/null | grep -q .; then
+            _AMD_REQUEST_DECLINE="UNSLOTH_ROCM_GFX_ARCH=$_arwr_decl is set, but no AMD GPU was found"
+            return 1
+        fi
         if [ -n "${HIP_VISIBLE_DEVICES+x}" ] || [ -n "${ROCR_VISIBLE_DEVICES+x}" ] || \
            [ -n "${CUDA_VISIBLE_DEVICES+x}" ]; then
             _arwr_dd=$(_amd_ordered_gfx_devices 2>/dev/null | sed 's/:.*$//' \
@@ -4613,6 +4729,7 @@ _amd_request_has_a_wheel_route() {
             [ -n "$_arwr_dd" ] || _arwr_dd=$(_kfd_gfx_targets 2>/dev/null | sed 's/:.*$//' \
                 | tr '[:upper:]' '[:lower:]' | awk 'NF')
             if [ -n "$_arwr_dd" ] && [ -z "$(_amd_runtime_gfx_target "$_arwr_dd")" ]; then
+                _AMD_REQUEST_DECLINE="the GPU visibility masks leave no AMD GPU for UNSLOTH_ROCM_GFX_ARCH=$_arwr_decl"
                 return 1
             fi
         fi
@@ -4621,17 +4738,24 @@ _amd_request_has_a_wheel_route() {
             _AMD_REQUEST_TARGET_SOURCE=declared
             return 0
         fi
+        _AMD_REQUEST_DECLINE="there are no ROCm PyTorch wheels for $_arwr_decl (UNSLOTH_ROCM_GFX_ARCH)"
         return 1
     fi
     _arwr_all=$(_probe_amd_gfx_arch physical 2>/dev/null || true)
     [ -n "$_arwr_all" ] || _arwr_all=$(_kfd_gfx_targets 2>/dev/null || true)
     if [ -z "$_arwr_all" ]; then
-        _amd_hardware_corroborated || return 1
+        if ! _amd_hardware_corroborated; then
+            _AMD_REQUEST_DECLINE="no AMD GPU was found"
+            return 1
+        fi
         _arwr_all=$(_infer_linux_amd_gfx_arch 2>/dev/null || true)
     fi
     _arwr_archs=$(printf '%s\n' "$_arwr_all" | sed 's/:.*$//' \
         | tr '[:upper:]' '[:lower:]' | awk 'NF')
-    [ -n "$_arwr_archs" ] || return 1
+    if [ -z "$_arwr_archs" ]; then
+        _AMD_REQUEST_DECLINE="an AMD GPU was found, but its gfx arch could not be read"
+        return 1
+    fi
     # Physical count before masks: gfx906's rocm6.3 tag requires it to be the sole arch.
     _arwr_count=$(printf '%s\n' "$_arwr_archs" | sort -u | wc -l | tr -d ' ')
     # Fails closed: a wrong yes replaces a working CUDA stack with kernel-less wheels.
@@ -4651,17 +4775,34 @@ _amd_request_has_a_wheel_route() {
     elif [ "$_arwr_count" -eq 1 ]; then
         _arwr_sel=$(_amd_runtime_gfx_target "$_arwr_archs")
     else
+        _AMD_REQUEST_DECLINE="AMD GPUs of different archs ($(printf '%s\n' "$_arwr_archs" | sort -u | tr '\n' ' ' | sed 's/ $//')) and no device order to tell which one ROCm would use"
         return 1
     fi
-    [ -n "$_arwr_sel" ] || return 1
+    if [ -z "$_arwr_sel" ]; then
+        _AMD_REQUEST_DECLINE="the GPU visibility masks leave no AMD GPU"
+        return 1
+    fi
     _arwr_pref="$_arwr_devs"
     [ -n "$_arwr_pref" ] || _arwr_pref="$_arwr_archs"
     _arwr_sel=$(_amd_prefer_discrete_gfx "$_arwr_pref" "$_arwr_sel")
-    [ "$_arwr_sel" = gfx906 ] && [ "$_arwr_count" -gt 1 ] && return 1
-    _amd_gfx_has_wheel_route "$_arwr_sel" || return 1
+    if [ "$_arwr_sel" = gfx906 ] && [ "$_arwr_count" -gt 1 ]; then
+        _AMD_REQUEST_DECLINE="gfx906 only has ROCm 6.3 wheels, which need it to be the only AMD arch on the host"
+        return 1
+    fi
+    if ! _amd_gfx_has_wheel_route "$_arwr_sel"; then
+        _AMD_REQUEST_DECLINE="there are no ROCm PyTorch wheels for $_arwr_sel"
+        return 1
+    fi
     _AMD_REQUEST_TARGET_GFX="$_arwr_sel"
     _AMD_REQUEST_TARGET_SOURCE=probe
     return 0
+}
+
+_rocm_wsl_runtime_present() {
+    for _rwp_d in /opt/rocm/lib /opt/rocm/lib64 /opt/rocm-*/lib /opt/rocm-*/lib64; do
+        { [ -e "$_rwp_d/librocdxg.so" ] || [ -e "$_rwp_d/librocdxg.so.1" ]; } && return 0
+    done
+    return 1
 }
 
 # Single answer to "does NVIDIA win" so index selection and reroutes agree (#10450).
@@ -4978,6 +5119,13 @@ _amd_sole_index_arch() {
     [ "$(printf '%s\n' "$_sia" | awk 'END{print NR}')" -eq 1 ] || return 1
     _amd_arch_index_family_for_gfx "$_sia" >/dev/null 2>&1 || return 1
     printf '%s\n' "$_sia"
+}
+
+# KFD's sole wheel-backed arch, only when this process can reach the GPU (lspci too old to name it).
+_amd_kfd_sole_index_arch() {
+    [ -e /dev/kfd ] || return 1
+    _amd_visible_masks_select_no_gpu && return 1
+    _amd_sole_index_arch "$(_kfd_gfx_targets 2>/dev/null || true)"
 }
 
 # Mirrors install.ps1 $archFamilyMap.
@@ -5577,8 +5725,8 @@ get_torch_index_url() {
     # Here too: UNSLOTH_TORCH_BACKEND=cuda would make _ensure_rocm_torch return early (#10450).
     if [ "$_nvidia_detected" -eq 1 ] && _rocm_torch_explicitly_requested && \
        _amd_request_has_a_wheel_route; then
-        echo "[INFO] UNSLOTH_FORCE_ROCM_TORCH is set and an AMD GPU is present -- selecting ROCm PyTorch over CUDA." >&2
-        echo "[INFO] One torch install serves one vendor: the NVIDIA card will not be available to training until this is unset and the installer re-run." >&2
+        echo "[INFO] UNSLOTH_FORCE_ROCM_TORCH is set (or remembered from an earlier run) and an AMD GPU is present -- selecting ROCm PyTorch over CUDA." >&2
+        echo "[INFO] One torch install serves one vendor: the NVIDIA card will not be available to training until the installer is re-run with UNSLOTH_FORCE_ROCM_TORCH=0." >&2
         _nvidia_detected=0
     fi
     if [ "$_nvidia_detected" -eq 0 ]; then
@@ -5599,6 +5747,12 @@ get_torch_index_url() {
                [ -n "$_amd_inferred_gfx" ] && \
                _amd_arch_index_family_for_gfx "$_amd_inferred_gfx" >/dev/null 2>&1; then
                 echo "[WARN] AMD GPU detected but rocminfo/amd-smi can't read its gfx arch -- inferring $_amd_inferred_gfx from hardware IDs." >&2
+                echo "$_base/cpu"; return
+            fi
+            # Same deferral when only KFD names the arch; the reroute reads it too.
+            _amd_kfd_gfx=$(_amd_kfd_sole_index_arch 2>/dev/null) || _amd_kfd_gfx=""
+            if [ -n "$_amd_kfd_gfx" ]; then
+                echo "[WARN] AMD GPU detected but rocminfo/amd-smi can't read its gfx arch -- the kernel driver (KFD) reports $_amd_kfd_gfx." >&2
                 echo "$_base/cpu"; return
             fi
             # Repairing rocminfo cannot help here: the arch would read fine and still have no wheels (#8529). Advice only, same CPU index either way.
@@ -5873,6 +6027,96 @@ _warn_if_cuda_mask_hides_amd() {
     echo "" >&2
 }
 
+# The route's answer as "<0|1>|<target gfx>|<why not>", in a subshell so its globals stay put.
+_amd_route_answer() {
+    (
+        if _amd_request_has_a_wheel_route >/dev/null 2>&1; then _ara_rc=0; else _ara_rc=1; fi
+        printf '%s|%s|%s' "$_ara_rc" "${_AMD_REQUEST_TARGET_GFX:-}" "${_AMD_REQUEST_DECLINE:-}"
+    )
+}
+
+# Mixed NVIDIA + AMD host that kept CUDA torch (#12248), one block: with UNSLOTH_FORCE_ROCM_TORCH,
+# why it didn't take; without, that the AMD card was skipped and how to use it. $2 = kept-cuda when
+# the fallback swapped a CPU index back to CUDA. --tauri prints to stdout, all Desktop's log shows.
+_notice_mixed_host_amd() {
+    _has_usable_nvidia_gpu >/dev/null 2>&1 || return 0
+    case "$(uname -m)" in x86_64|amd64) _nma_x86=true ;; *) _nma_x86=false ;; esac
+    _nma_route=$(_amd_route_answer)
+    _nma_ok=${_nma_route%%|*}
+    _nma_rest=${_nma_route#*|}
+    _nma_gfx=${_nma_rest%%|*}
+    _nma_why=${_nma_rest#*|}
+    if _rocm_torch_explicitly_requested; then
+        _torch_index_url_is_rocm "${1:-}" && return 0
+        _nma_force=true
+        if [ "$_nma_x86" = false ]; then
+            _nma_why="ROCm PyTorch wheels are x86_64 only"
+        elif [ "$_nma_ok" = 0 ]; then
+            # The route picked a card; a gate in get_torch_index_url turned it down and printed why.
+            _nma_why="ROCm PyTorch was ruled out for $_nma_gfx (see the warning above)"
+        fi
+        [ -n "$_nma_why" ] || _nma_why="no AMD GPU with ROCm PyTorch wheels was found"
+        _nma_card=false
+        { [ -n "$_nma_gfx" ] || _amd_gpu_present_via_pci; } && _nma_card=true
+    else
+        case "$(_torch_index_url_leaf "${1:-}")" in cu[0-9]*) ;; *) return 0 ;; esac
+        # Never advertise a switch that would keep CUDA anyway.
+        [ "$_nma_x86" = true ] && [ "$_nma_ok" = 0 ] && [ -n "$_nma_gfx" ] || return 0
+        # The flag would train on an iGPU here (a Ryzen iGPU, or Strix next to an RTX eGPU).
+        if _amd_gfx_is_shadowing_integrated "$_nma_gfx" || _amd_gfx_is_strix_apu "$_nma_gfx"; then
+            return 0
+        fi
+        _nma_force=false
+        _nma_card=true
+    fi
+    _ensure_rocm_probe_env
+    {
+        _nma_wsl=""
+        echo ""
+        if [ "$_nma_force" = true ]; then
+            echo "[WARN] UNSLOTH_FORCE_ROCM_TORCH is set (or remembered from an earlier run), but ROCm PyTorch can't be used here: ${_nma_why}."
+            if [ "${2:-}" = kept-cuda ]; then
+                echo "[WARN] Keeping the CUDA build rather than installing CPU PyTorch on a machine with a working NVIDIA GPU."
+            fi
+            # WSL sees the AMD GPU only through librocdxg, and _maybe_bootstrap_rocm_wsl skips it beside NVIDIA.
+            if [ "${OS:-}" = wsl ] && ! _rocm_wsl_runtime_present; then
+                _nma_wsl=$(_wsl_amd_gpu_name 2>/dev/null) || _nma_wsl=""
+                if [ -z "$_nma_wsl" ] && \
+                   grep -qiE 'Ryzen AI Max|Radeon 80[0-9][05]S|Strix Halo' /proc/cpuinfo 2>/dev/null; then
+                    _nma_wsl="an AMD GPU"
+                fi
+                if [ -n "$_nma_wsl" ]; then
+                    echo "[WARN] WSL: Windows reports ${_nma_wsl}, but ROCm-on-WSL (librocdxg) isn't installed; this installer skips that setup while an NVIDIA GPU is usable."
+                    echo "[WARN] To set it up (sudo, large download): run scripts/install_rocm_wsl_strixhalo.sh from the unsloth repo, then re-run this installer."
+                fi
+            fi
+        else
+            echo "[INFO] An AMD GPU ($_nma_gfx) was also found. CUDA PyTorch was installed for the NVIDIA GPU,"
+            echo "[INFO] so training will not use the AMD GPU (one torch install serves one vendor)."
+            echo "[INFO] To train on the AMD GPU instead, re-run this installer with UNSLOTH_FORCE_ROCM_TORCH=1;"
+            echo "[INFO] the NVIDIA GPU then drops out of training until it is unset and the installer re-run."
+            if [ -n "${HIP_VISIBLE_DEVICES+x}" ] || [ -n "${ROCR_VISIBLE_DEVICES+x}" ]; then
+                echo "[INFO] HIP_VISIBLE_DEVICES / ROCR_VISIBLE_DEVICES only choose among AMD GPUs; they do not"
+                echo "[INFO] select ROCm PyTorch, so UNSLOTH_FORCE_ROCM_TORCH=1 is needed as well."
+            fi
+        fi
+        # The WSL lines above already name the setup; native ROCm advice would contradict them.
+        if [ "$_nma_card" = true ] && [ -z "$_nma_wsl" ]; then
+            if ! command -v rocminfo >/dev/null 2>&1 && ! command -v amd-smi >/dev/null 2>&1; then
+                echo "[INFO] ROCm is not installed for the AMD GPU (no rocminfo or amd-smi); install it first:"
+                echo "[INFO]   https://unsloth.ai/docs/get-started/install/amd"
+            else
+                _closed_amd_nodes="$(_amd_nodes_closed_to_this_user || true)"
+                [ -z "$_closed_amd_nodes" ] || _print_closed_amd_node_repairs rocm
+            fi
+        fi
+        if [ "$_nma_card" = true ]; then
+            echo "[INFO] GGUF chat can already run on the AMD GPU: Settings > System > GGUF inference engine > Compute backend."
+        fi
+        echo ""
+    } | if [ "${TAURI_MODE:-false}" = true ]; then cat; else cat >&2; fi
+}
+
 _is_pip_rocm_family_leaf() {
     case "$1" in
         gfx[0-9]*) return 0 ;;
@@ -5939,6 +6183,28 @@ _cu130_torch213_platform() {
     case "$_ARCH" in x86_64|amd64|aarch64|arm64) ;; *) echo "no"; return ;; esac
     _ctr_py=$("$VENV_DIR/bin/python" -c "import sys; print('%d.%d' % sys.version_info[:2])" 2>/dev/null || echo "")
     [ "$_ctr_py" = "3.13" ] && echo "yes" || echo "no"
+}
+
+# /cpu leaf on arm64 macOS with a Python 2.13 has wheels for; alone sets the preservation window.
+_macos_torch213_platform() {
+    [ "$(_torch_index_url_leaf "$1")" = "cpu" ] || { echo "no"; return; }
+    [ "$OS" = "macos" ] && [ "$_ARCH" = "arm64" ] || { echo "no"; return; }
+    _mtr_py=$("$VENV_DIR/bin/python" -c "import sys; print('%d.%d' % sys.version_info[:2])" 2>/dev/null || echo "")
+    case "$_mtr_py" in 3.10|3.11|3.12|3.13|3.14) echo "yes" ;; *) echo "no" ;; esac
+}
+
+_macos_product_major() {
+    _mpm=$(sw_vers -productVersion 2>/dev/null) || _mpm=""
+    _mpm="${_mpm%%.*}"
+    case "$_mpm" in ''|*[!0-9]*) echo "" ;; *) echo "$_mpm" ;; esac
+}
+
+# New installs only: torch 2.13's macOS wheels are macosx_14_0 and it has no cp313t build.
+_macos_torch213_host_ok() {
+    _mth_major=$(_macos_product_major)
+    [ -n "$_mth_major" ] && [ "$_mth_major" -ge 14 ] 2>/dev/null || { echo "no"; return; }
+    _mth_gil=$("$VENV_DIR/bin/python" -c "import sysconfig; print('gil-disabled' if sysconfig.get_config_var('Py_GIL_DISABLED') else 'gil-enabled')" 2>/dev/null || echo "")
+    [ "$_mth_gil" = "gil-enabled" ] && echo "yes" || echo "no"
 }
 
 # `studio update` runs the installed release's setup, which would downgrade a newer torch;
@@ -6538,6 +6804,18 @@ if [ "$_torch_index_pinned" = false ] && [ "$SKIP_TORCH" = false ] && \
             _linux_inferred_gfx=$(_infer_linux_amd_gfx_arch 2>/dev/null || true)
             _linux_inferred_gfx=$(_amd_sole_index_arch "$_linux_inferred_gfx") \
                 || _linux_inferred_gfx=""
+            # pci.ids too old to name the card ("Device [1002:7590]"): take KFD's arch, never over a declared one.
+            _amd_kfd_spoof=""
+            if [ -z "$_linux_inferred_gfx" ] && [ -z "${UNSLOTH_ROCM_GFX_ARCH:-}" ] && \
+               [ "${_amd_no_rocm_version_reroute:-false}" != true ]; then
+                _linux_inferred_gfx=$(_amd_kfd_sole_index_arch 2>/dev/null) || _linux_inferred_gfx=""
+                # KFD is immune to the override, so one naming another arch is a spoof the wheels cannot serve.
+                _amd_kfd_hsa=$(_hsa_override_gfx_arch "${HSA_OVERRIDE_GFX_VERSION:-}")
+                if [ -n "$_linux_inferred_gfx" ] && [ -n "$_amd_kfd_hsa" ] && \
+                   [ "$_amd_kfd_hsa" != "$_linux_inferred_gfx" ]; then
+                    _amd_kfd_spoof=1
+                fi
+            fi
             if [ "${_amd_no_rocm_version_reroute:-false}" = true ]; then
                 _linux_inferred_gfx="${_amd_probed_gfx_first:-}"
             fi
@@ -6574,8 +6852,8 @@ if [ "$_torch_index_pinned" = false ] && [ "$SKIP_TORCH" = false ] && \
                     if [ -n "$_linux_inferred_gfx" ]; then
                         export UNSLOTH_ROCM_GFX_ARCH="$_linux_inferred_gfx"
                     fi
-                    if [ "${_amd_no_rocm_version_reroute:-false}" = true ] && \
-                       [ -n "${_amd_spoof_physical:-}" ]; then
+                    if { [ "${_amd_no_rocm_version_reroute:-false}" = true ] && \
+                         [ -n "${_amd_spoof_physical:-}" ]; } || [ -n "$_amd_kfd_spoof" ]; then
                         unset HSA_OVERRIDE_GFX_VERSION
                         echo "  [WARN] Clearing HSA_OVERRIDE_GFX_VERSION for the rest of this install:" >&2
                         echo "  [WARN] these wheels carry $_linux_inferred_gfx kernels, so the runtime has" >&2
@@ -6612,14 +6890,15 @@ if [ "$_torch_index_pinned" = false ] && [ "$SKIP_TORCH" = false ] && \
     esac
 fi
 
+_force_rocm_kept_cuda=""
 if [ "$_torch_index_pinned" = false ] && [ "$SKIP_TORCH" = false ] && \
    _rocm_torch_explicitly_requested && _has_usable_nvidia_gpu; then
     if ! _torch_index_url_is_rocm "$TORCH_INDEX_URL"; then
         _cuda_fallback_index=$(UNSLOTH_FORCE_ROCM_TORCH=0 get_torch_index_url)
         if [ -n "$_cuda_fallback_index" ] && \
            [ "$_cuda_fallback_index" != "$TORCH_INDEX_URL" ]; then
-            echo "[WARN] UNSLOTH_FORCE_ROCM_TORCH is set, but no ROCm wheel index could be selected for this host." >&2
-            echo "[WARN] Keeping the CUDA build rather than installing CPU PyTorch on a machine with a working NVIDIA GPU." >&2
+            # _notice_mixed_host_amd says why, after the AMD diagnostics.
+            _force_rocm_kept_cuda=kept-cuda
             TORCH_INDEX_URL="$_cuda_fallback_index"
         fi
     fi
@@ -6984,6 +7263,7 @@ fi  # _torch_index_pinned guard (Radeon + Strix reroute)
 # New installs on this route get 2.13; preservation keeps 2.4-2.14 installs on their release.
 _PRESERVE_TORCH_CONSTRAINT="$TORCH_CONSTRAINT"
 _CU130_NEW_INSTALL_ROUTE=false
+_MACOS_NEW_INSTALL_ROUTE=false
 if [ "$SKIP_TORCH" = false ] && [ "$(_cu130_torch213_platform "$TORCH_INDEX_URL")" = "yes" ]; then
     _PRESERVE_TORCH_CONSTRAINT="torch>=2.4,<${_CU130_TORCH_CEILING}"
     # An existing home never takes 2.13 unasked, even when its torch could not be read or kept.
@@ -6994,13 +7274,25 @@ if [ "$SKIP_TORCH" = false ] && [ "$(_cu130_torch213_platform "$TORCH_INDEX_URL"
        && [ "$(_pypi_unsloth_admits_torch "2.13.0")" = "yes" ]; then
         _CU130_NEW_INSTALL_ROUTE=true
     fi
+elif [ "$SKIP_TORCH" = false ] && [ "$(_macos_torch213_platform "$TORCH_INDEX_URL")" = "yes" ]; then
+    # Same policy as cu130: keep a resident 2.4-2.14, move only a fresh home (or an explicit upgrade).
+    _PRESERVE_TORCH_CONSTRAINT="${TORCH_CONSTRAINT%%,*},<${_MACOS_TORCH_CEILING}"
+    if [ "$(printf '%s' "$PACKAGE_NAME" | tr '[:upper:]' '[:lower:]')" = "unsloth" ] \
+       && { [ "$_EXISTING_INSTALL" = false ] || [ "${UNSLOTH_TORCH_UPGRADE:-0}" = "1" ]; } \
+       && [ "${_torch_index_pinned:-false}" = false ] \
+       && [ "$(_macos_torch213_host_ok)" = "yes" ] \
+       && [ "$(_pypi_unsloth_admits_torch "2.14.1")" = "yes" ]; then
+        # an index set with UNSLOTH_TORCH_INDEX_URL (a mirror or snapshot) may not carry 2.14: only the chosen one moves
+        _MACOS_NEW_INSTALL_ROUTE=true
+    fi
 fi
 _PREV_TORCH_PIN=""
 _PREV_FALLBACK_CONSTRAINT="$TORCH_CONSTRAINT"
 if [ "$SKIP_TORCH" = false ]; then
     _prev_pin=$(_previous_torch_pin "$_PREV_TORCH_VER" "$_PRESERVE_TORCH_CONSTRAINT")
     if [ -z "$_prev_pin" ] && [ "${UNSLOTH_TORCH_UPGRADE:-0}" = "1" ] \
-       && [ "$_CU130_NEW_INSTALL_ROUTE" = false ] && [ -n "$_PREV_TORCH_VER" ] \
+       && [ "$_CU130_NEW_INSTALL_ROUTE" = false ] && [ "$_MACOS_NEW_INSTALL_ROUTE" = false ] \
+       && [ -n "$_PREV_TORCH_VER" ] \
        && [ "$(_torch_release_in_window "${_PREV_TORCH_VER%%+*}" "$TORCH_CONSTRAINT")" != "yes" ]; then
         _prev_pin=$(_previous_torch_pin "$_PREV_TORCH_VER" "$_PRESERVE_TORCH_CONSTRAINT" keep)
     fi
@@ -7013,6 +7305,10 @@ fi
 if [ -z "$_PREV_TORCH_PIN" ] && [ "$_CU130_NEW_INSTALL_ROUTE" = true ]; then
     TORCH_CONSTRAINT="$_CU130_NEW_INSTALL_TORCH"
     TORCHVISION_CONSTRAINT="torchvision>=0.28.0,<0.29.0"
+fi
+if [ -z "$_PREV_TORCH_PIN" ] && [ "$_MACOS_NEW_INSTALL_ROUTE" = true ]; then
+    TORCH_CONSTRAINT="$_MACOS_NEW_INSTALL_TORCH"
+    TORCHVISION_CONSTRAINT="torchvision>=0.29.0,<0.30.0"
 fi
 
 _TAURI_TORCH_INDEX_FAMILY=$(_tauri_torch_index_family "$TORCH_INDEX_URL")
@@ -7409,8 +7705,8 @@ if ! _run_may_open_kfd; then
     _closed_amd_nodes=$(printf '%s\n' "$_closed_amd_nodes" | grep -vx /dev/kfd || true)
 fi
 # Only group membership repairs this (#10466). /dev/kfd stops ROCm; a render node also stops Vulkan.
-if [ "$_amd_node_diag_route" = true ] && _run_may_open_a_gpu_node && \
-   [ -n "$_closed_amd_nodes" ]; then
+# Reads $_closed_amd_nodes; "rocm" means the caller is about ROCm torch, which opens /dev/kfd.
+_print_closed_amd_node_repairs() {
     substep "An AMD GPU is present but this account cannot open its device nodes:" "$C_WARN"
     printf '%s\n' "$_closed_amd_nodes" | while IFS= read -r _n; do
         substep "  $_n"
@@ -7530,7 +7826,7 @@ if [ "$_amd_node_diag_route" = true ] && _run_may_open_a_gpu_node && \
         substep "  changing group membership."
     fi
     if ! _amd_render_node_present; then
-        if _run_may_open_kfd; then
+        if [ "${1:-}" = rocm ] || _run_may_open_kfd; then
             _amd_map_devices="--device /dev/kfd --device /dev/dri"
         else
             _amd_map_devices="--device /dev/dri"
@@ -7539,6 +7835,10 @@ if [ "$_amd_node_diag_route" = true ] && _run_may_open_a_gpu_node && \
         substep "  Vulkan both open one, so the device mapping needs fixing too; under"
         substep "  Docker that is $_amd_map_devices."
     fi
+}
+if [ "$_amd_node_diag_route" = true ] && _run_may_open_a_gpu_node && \
+   [ -n "$_closed_amd_nodes" ]; then
+    _print_closed_amd_node_repairs
 elif [ "$_amd_node_diag_route" = true ] && _run_may_open_a_gpu_node && \
      [ "$OS" != "macos" ] && \
      ! _amd_render_node_present && _kfd_topology_has_an_amd_gpu; then
@@ -7550,6 +7850,10 @@ elif [ "$_amd_node_diag_route" = true ] && _run_may_open_a_gpu_node && \
     substep "An AMD GPU is in the KFD topology but no AMD render node" "$C_WARN"
     substep "  (/dev/dri/renderD*) is present, and ROCm and Vulkan both open one, so the"
     substep "  device mapping needs fixing; under Docker that is $_amd_map_devices."
+fi
+# After the AMD diagnostics: the notice reuses their node-repair text, and the index is final here.
+if [ "$SKIP_TORCH" = false ] && [ "$_torch_index_pinned" = false ]; then
+    _notice_mixed_host_amd "$TORCH_INDEX_URL" "$_force_rocm_kept_cuda"
 fi
 
 # ── Install unsloth directly into the venv (no activation needed) ──
@@ -7594,6 +7898,28 @@ print(path if path.is_file() else '')
 
 _bootstrap_packaged_mlx_override
 
+_drop_unavailable_mlx_override() {
+    _NO_MLX_OVERRIDE_FILE=""
+    [ "$OS" = "macos" ] && [ "$_ARCH" = "arm64" ] || return 0
+    _dum_major=$(_macos_product_major)
+    if [ -n "$_dum_major" ] && [ "$_dum_major" -ge 14 ] \
+       && "$_VENV_PY" -I -c 'import sys; sys.exit(sys.version_info < (3, 10))' 2>/dev/null; then
+        return 0
+    fi
+    if [ -z "$_UV_OVERRIDE_TMPDIR" ]; then
+        _dum_tmp_root=${TMPDIR:-/tmp}
+        case "$_dum_tmp_root" in *[[:space:]]*) _dum_tmp_root=/tmp ;; esac
+        _UV_OVERRIDE_TMPDIR=$(mktemp -d "$_dum_tmp_root/unsloth_uv.XXXXXX" 2>/dev/null) \
+            || { _UV_OVERRIDE_TMPDIR=""; return 0; }
+    fi
+    _dum_file="$_UV_OVERRIDE_TMPDIR/overrides-darwin-arm64-no-mlx.txt"
+    printf '%s; sys_platform == "never"\n' mlx mlx-lm mlx-vlm bitsandbytes > "$_dum_file" || return 0
+    _NO_MLX_OVERRIDE_FILE="$_dum_file"
+    export UV_OVERRIDE="${UV_OVERRIDE:+$UV_OVERRIDE }$_NO_MLX_OVERRIDE_FILE"
+}
+
+_drop_unavailable_mlx_override
+
 # -I hides a PYTHONPATH torch from the install but not from `import torch` at runtime: say so once.
 _TORCH_SHADOW_WARNED=false
 _warn_torch_shadowed() {
@@ -7634,6 +7960,8 @@ for _p in ('torch', 'torchvision', 'torchaudio'):
             _ov_dir=""
             _ov_dir_ok=1
             for _ov_file in ${UV_OVERRIDE:-}; do
+                # Only inherited files can have relative includes.
+                [ "$_ov_file" != "${_NO_MLX_OVERRIDE_FILE:-}" ] || continue
                 [ -f "$_ov_file" ] || continue
                 _ov_this=$(CDPATH= cd -- "$(dirname -- "$_ov_file")" 2>/dev/null && pwd) || _ov_this=""
                 if [ -z "$_ov_this" ]; then
@@ -7672,8 +8000,8 @@ _unsloth_desktop_install_spec=""
 if [ -n "${UNSLOTH_DESKTOP_BACKEND_VERSION:-}" ]; then
     _unsloth_desktop_install_spec="unsloth>=${UNSLOTH_DESKTOP_BACKEND_VERSION}"
 fi
-_unsloth_release_install_spec="${_unsloth_desktop_install_spec:-unsloth>=2026.11.6}"
-_unsloth_zoo_install_spec="unsloth-zoo>=2026.11.6"
+_unsloth_release_install_spec="${_unsloth_desktop_install_spec:-unsloth>=2026.12.7}"
+_unsloth_zoo_install_spec="unsloth-zoo>=2026.12.6"
 
 # An index lagging PyPI (mirror, delayed feed, cutoff) may lack these floors (#14031): lower them to its newest release.
 # The marker tells Desktop preflight this older backend is the newest available, so it is not repaired forever.
@@ -7873,7 +8201,13 @@ if [ "$_MIGRATED" = true ]; then
     fi
 elif [ -n "$TORCH_INDEX_URL" ]; then
     if [ "$SKIP_TORCH" = true ]; then
-        substep "skipping PyTorch (--no-torch or Intel Mac x86_64)." "$C_WARN"
+        if [ "$_NO_TORCH_FLAG" != true ]; then
+            substep "skipping PyTorch (Intel Mac x86_64)." "$C_WARN"
+        elif [ "$TAURI_MODE" = true ]; then
+            substep "Chat only (no training) install: skipping PyTorch. Use Upgrade to full install in Settings to add training." "$C_WARN"
+        else
+            substep "Chat only (no training) install: skipping PyTorch (--no-torch)." "$C_WARN"
+        fi
     elif [ "$_amd_gpu_radeon" = true ]; then
         _radeon_url=$(get_radeon_wheel_url "$_torch_index_leaf")
         if [ -n "$_radeon_url" ]; then
@@ -8382,6 +8716,10 @@ if [ -n "$_WITH_LLAMA_CPP_DIR" ]; then
     fi
     _WITH_LLAMA_CPP_DIR="$(CDPATH= cd -P -- "$_WITH_LLAMA_CPP_DIR" && pwd -P)"
 fi
+# Carry a remembered UNSLOTH_FORCE_ROCM_TORCH=1 into the replacement venv; the pass then syncs it from the variable.
+if [ "$_ROCM_TORCH_RECORDED" = true ] && [ -d "$VENV_DIR" ]; then
+    : > "$VENV_DIR/.unsloth-rocm-torch-requested" 2>/dev/null || true
+fi
 if [ "$STUDIO_LOCAL_INSTALL" = true ]; then
     _run_setup_with_studio_home env \
     SKIP_STUDIO_BASE="$_SKIP_BASE" \
@@ -8611,10 +8949,11 @@ if ! _path_has_dir "$_UNSLOTH_LOGIN_PATH" "$_LOCAL_BIN"; then  # not on a new sh
         fi
 fi
 
-# Persist uv's destination too, as astral's installer did; honour both of its opt-outs.
+# Also persist uv's destination, as astral's installer does, but never Studio's own: in a shell it would shadow the user's uv (#21474).
 if [ -n "${_UNSLOTH_UV_BIN_DIR:-}" ] \
    && [ -z "${UV_NO_MODIFY_PATH:-}" ] && [ -z "${UV_UNMANAGED_INSTALL:-}" ] \
-   && [ "$_STUDIO_HOME_REDIRECT" != "env" ]; then
+   && [ "$_STUDIO_HOME_REDIRECT" != "env" ] \
+   && [ "$_UNSLOTH_UV_BIN_DIR" != "${_STUDIO_UV_DIR:-}" ]; then
     if _unsloth_conda_env_active; then
         _uv_repoint_literal=$(printf '%s' "$_UNSLOTH_UV_BIN_DIR" | sed 's/[\\"$`]/\\&/g')
         # Also match the $HOME-relative spelling the shim block writes, across every astral startup file.
