@@ -281,9 +281,13 @@ def test_gfx1200_refusal_wins_over_a_cached_pass(fresh_verdicts, monkeypatch, ca
     monkeypatch.setattr(torch.version, "hip", "7.2.0")
     monkeypatch.setattr(check, "_arch", lambda index: "gfx1200")
     monkeypatch.setattr(
-        torch.cuda, "get_device_properties", lambda index: types.SimpleNamespace(name = "Radeon RX 9060 XT")
+        torch.cuda,
+        "get_device_properties",
+        lambda index: types.SimpleNamespace(name = "Radeon RX 9060 XT"),
     )
-    check._cache_write(check._cache_key(0, "gfx1200"), "flash: 8 cases passed | efficient: 8 cases passed")
+    check._cache_write(
+        check._cache_key(0, "gfx1200"), "flash: 8 cases passed | efficient: 8 cases passed"
+    )
     monkeypatch.setattr(check, "_run_children", _no_children)
     v = check.rocm_sdpa_verdict(0)
     assert (v["flash"], v["efficient"], v["source"]) == (False, False, "arch")
