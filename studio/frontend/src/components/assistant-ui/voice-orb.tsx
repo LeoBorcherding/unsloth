@@ -20,6 +20,7 @@ import {
   orbStackLayout,
 } from "@/features/chat/voice/orb-stack-layout";
 import { pendingApproval } from "@/features/chat/voice/orb-widget";
+import { lastUserUtterance, showsHeardCaption } from "@/features/chat/voice/heard-caption";
 import { type VoiceDecisions, useVoiceDecisions } from "@/features/chat/voice/voice-decisions";
 import {
   describeToolCall,
@@ -44,8 +45,9 @@ import {
   MicOffIcon,
   PhoneOffIcon,
 } from "lucide-react";
+import { useAuiState } from "@assistant-ui/react";
 import { AnimatePresence, motion } from "motion/react";
-import { Component, type FC, createRef, useEffect, useRef, useState } from "react";
+import { Component, type FC, createRef, useEffect, useId, useRef, useState } from "react";
 import { OrbApprovalCard } from "./orb-approval-card";
 
 export type { SpectrumReader, VoiceOrbState };
@@ -61,6 +63,9 @@ const orbMeta: Record<VoiceOrbState, { label: TranslationKey; icon: IconKind }> 
   synthesizing: { label: "voiceOrb.states.synthesizing", icon: "synth" },
   speaking: { label: "voiceOrb.states.speaking", icon: "waveform" },
   paused: { label: "voiceOrb.states.paused", icon: "pause" },
+  switching: { label: "voiceOrb.states.switching", icon: "spinner" },
+  downloading: { label: "voiceOrb.states.downloading", icon: "spinner" },
+  needsDownload: { label: "voiceOrb.states.needsDownload", icon: "mic-off" },
 };
 
 type IconKind = "mic" | "mic-off" | "wave" | "dots" | "brain" | "spinner" | "pencil" | "waveform" | "synth" | "pause";
@@ -72,7 +77,7 @@ const DEBOSS_BOX = "0 1px 0.5px rgba(255,255,255,0.22), 0 -1px 1.5px rgba(0,0,0,
 
 // A CSS keyframe, not a scripted tween: scripted dots over the pulsing body dropped frames in the desktop webview.
 const Dots: FC = () => (
-  <div style={{ display: "flex", alignItems: "center", gap: 9 }}>
+  <div className="voice-orb-dots" style={{ display: "flex", alignItems: "center", gap: 9 }}>
     {[0, 1, 2].map((i) => (
       <span
         key={i}
@@ -93,7 +98,6 @@ const Dots: FC = () => (
 // Wide enough for the edge's full reach (70 + 3 + BLOB_AMP_PX), or the peaks are cut flat.
 const ORB_BOX = 196;
 const ORB_R = 70;
-const BLOB_AMP = BLOB_AMP_PX;
 const VAD_RIPPLE_BOX = 184;
 const BLOB_FRAME_MS = 1000 / 61;
 const BLOB_ATTACK = 0.45;
@@ -109,7 +113,7 @@ const blobControls = createBlobControls();
 function blobPath(bands: Float32Array, level: number, k = 1): string {
   const c = (ORB_BOX * k) / 2;
   foldControls(bands, 0, blobControls);
-  return `path("${blobBezierPath(blobControls, ORB_R + level * 3, BLOB_AMP, c, c, k)}")`;
+  return `path("${blobBezierPath(blobControls, ORB_R + level * 3, BLOB_AMP_PX, c, c, k)}")`;
 }
 
 function easeBands(raw: Float32Array, eased: Float32Array, dtMs: number): void {
@@ -130,6 +134,14 @@ function easeBands(raw: Float32Array, eased: Float32Array, dtMs: number): void {
 
 let blobLevel = 0;
 
+// Mirrors index.css: the app's Reduce motion setting beats the OS one.
+function reducedMotion(query: MediaQueryList | undefined): boolean {
+  const html = document.documentElement.classList;
+  if (html.contains("force-reduced-motion")) return true;
+  if (html.contains("force-motion")) return false;
+  return query?.matches === true;
+}
+
 function useBlobClip(
   ref: React.RefObject<HTMLDivElement | null>,
   side: "input" | "output" | undefined,
@@ -148,9 +160,16 @@ function useBlobClip(
     }
     let raf = 0;
     let last = Number.NEGATIVE_INFINITY;
+    const reduce = window.matchMedia?.("(prefers-reduced-motion: reduce)");
     const tick = (now: number) => {
       raf = requestAnimationFrame(tick);
       if (now - last < BLOB_FRAME_MS) return;
+      if (reducedMotion(reduce) || el.getClientRects().length === 0) {
+        last = Number.NEGATIVE_INFINITY;
+        el.style.clipPath = plain;
+        if (!live) cancelAnimationFrame(raf);
+        return;
+      }
       const dt = last === Number.NEGATIVE_INFINITY ? BLOB_FRAME_MS : now - last;
       last = now;
       if (live) {
@@ -263,36 +282,20 @@ const VadRipple: FC = () => {
   );
 };
 
+const SizedGlyph: FC<{ children: React.ReactNode }> = ({ children }) => (
+  <span style={{ color: HOLE, filter: DEBOSS, display: "grid", width: 46, height: 46 }}>{children}</span>
+);
+
 const OrbIcon: FC<{ icon: IconKind }> = ({ icon }) => {
   if (icon === "wave") return <AudioLinesIcon size={46} strokeWidth={2.4} color={HOLE} style={{ filter: DEBOSS }} />;
   if (icon === "dots") return <Dots />;
-  if (icon === "brain")
-    return (
-      <span
-        style={{
-          color: HOLE,
-          filter: DEBOSS,
-          display: "grid",
-          width: 46,
-          height: 46,
-        }}
-      >
-        <BulbIcon className="h-full w-full" viewBox="-80 -80 1184 1184" />
-      </span>
-    );
+  if (icon === "brain") return <SizedGlyph><BulbIcon className="h-full w-full" viewBox="-80 -80 1184 1184" /></SizedGlyph>;
   if (icon === "spinner")
     return (
-      <motion.div
-        animate={{ rotate: 360 }}
-        transition={{
-          duration: 1.1,
-          repeat: Number.POSITIVE_INFINITY,
-          ease: "linear",
-        }}
-        style={{ display: "grid", placeItems: "center" }}
-      >
+      // CSS spin: reduced motion slows it, where a tween would stop dead.
+      <div className="grid animate-spin place-items-center [animation-duration:1.1s]">
         <Loader2Icon size={46} strokeWidth={2.4} color={HOLE} style={{ filter: DEBOSS }} />
-      </motion.div>
+      </div>
     );
   if (icon === "pencil")
     return (
@@ -318,17 +321,9 @@ const OrbIcon: FC<{ icon: IconKind }> = ({ icon }) => {
       </svg>
     );
   return (
-    <span
-      style={{
-        color: HOLE,
-        filter: DEBOSS,
-        display: "grid",
-        width: 46,
-        height: 46,
-      }}
-    >
+    <SizedGlyph>
       <DictateMicIcon className="h-full w-full" />
-    </span>
+    </SizedGlyph>
   );
 };
 
@@ -491,6 +486,7 @@ const HELP_ROWS: { color: string; name?: TranslationKey; text: TranslationKey }[
 
 const VoiceHelpButton: FC = () => {
   const t = useT();
+  const titleId = useId();
   return (
     <Popover>
       <PopoverTrigger asChild>
@@ -505,9 +501,10 @@ const VoiceHelpButton: FC = () => {
       <PopoverContent
         align="center"
         sideOffset={8}
+        aria-labelledby={titleId}
         className="menu-soft-surface w-80 border-0 p-3 text-ui-13 ring-0"
       >
-        <div className="pb-2 text-ui-11 font-semibold uppercase tracking-wide text-muted-foreground">
+        <div id={titleId} className="pb-2 text-ui-11 font-semibold uppercase tracking-wide text-muted-foreground">
           {t("voiceOrb.help.title")}
         </div>
         <ul className="flex flex-col gap-2">
@@ -604,6 +601,23 @@ function latestDecision(d: VoiceDecisions, t: Translate): LatestDecision | undef
     .filter((x): x is LatestDecision => Boolean(x))
     .sort((a, b) => b.at - a.at)[0];
 }
+
+const HeardCaption: FC<{ text: string }> = ({ text }) => (
+  <div className="flex h-9 items-center justify-center">
+    <AnimatePresence mode="wait">
+      <motion.p
+        key={text}
+        initial={{ opacity: 0, y: 4 }}
+        animate={{ opacity: 1, y: 0 }}
+        exit={{ opacity: 0, y: -4 }}
+        transition={{ duration: 0.2 }}
+        className="line-clamp-2 max-w-[min(calc(28rem*var(--ui-space-scale,1)),80vw)] text-center text-ui-13 leading-snug text-foreground/70 italic"
+      >
+        {`\u201c${text}\u201d`}
+      </motion.p>
+    </AnimatePresence>
+  </div>
+);
 
 const VoiceDecisionCaption: FC = () => {
   const t = useT();
@@ -806,13 +820,15 @@ export const VoiceOrb: FC = () => {
   const showCaption = useVoiceSettingsStore((s) => s.showVoiceCaption);
   const decisions = useVoiceDecisions();
   const hasDecision = Boolean(decisions.turn || decisions.filler || decisions.interject || decisions.vad || decisions.stt);
+  const heard = useAuiState(({ thread }) => lastUserUtterance(thread.messages));
+  const showHeard = showOverlay && !(showCaption && hasDecision) && showsHeardCaption(orbState) && heard !== "";
   // Filtered below to the voiced chat: the store also holds Compare panes' and background chats' calls.
   const confirmations = useChatRuntimeStore((s) => s.toolConfirmations);
   const voiceThreadId = useChatRuntimeStore((s) => s.activeThreadId);
   const approval = pendingApproval(confirmations, voiceThreadId, (id) => describeToolCall(id) !== null);
   const stack = orbStackLayout({
     arcs: showOverlay && showArcs,
-    chip: showOverlay && showCaption && hasDecision,
+    chip: (showOverlay && showCaption && hasDecision) || showHeard,
     card: showOverlay && approval !== null,
   });
   const rootRef = useRef<HTMLDivElement | null>(null);
@@ -856,6 +872,8 @@ export const VoiceOrb: FC = () => {
           "transition-opacity duration-200 ease-out will-change-[opacity]",
           showOverlay ? "pointer-events-auto opacity-100" : "pointer-events-none opacity-0",
         )}
+        // Faded out, not gone: inert keeps buttons out of tab order and status silent.
+        inert={!showOverlay}
         ref={rootRef}
       >
         <div
@@ -875,6 +893,8 @@ export const VoiceOrb: FC = () => {
                 {/* Live caption: names the current state so the color never needs a
                 legend. Studio heading font (Hellix / Space Grotesk) to match chrome. */}
                 <div className="flex h-5 items-center gap-2">
+                  {/* Region is never re-keyed, so each state change is announced. */}
+                  <span role="status" className="flex items-center">
                   <AnimatePresence mode="wait">
                     {meta && (
                       <motion.span
@@ -883,20 +903,22 @@ export const VoiceOrb: FC = () => {
                         animate={{ opacity: 1, y: 0 }}
                         exit={{ opacity: 0, y: -3 }}
                         transition={{ duration: 0.09 }}
-                        className="text-ui-13 font-medium uppercase tracking-[0.28em] text-foreground/55"
+                        // Letter spacing breaks joined and stacked scripts; reset it for them.
+                        className="text-ui-13 font-medium uppercase tracking-[0.28em] text-foreground/55 [&:is(:lang(ar),:lang(fa),:lang(hi),:lang(th))]:tracking-normal"
                         style={{ fontFamily: "var(--font-heading)" }}
                       >
                         {meta.label}
                       </motion.span>
                     )}
                   </AnimatePresence>
+                  </span>
                   {showOverlay && <VoiceHelpButton />}
                   {showOverlay && <VoiceEndButton />}
                 </div>
               </StackItem>
               {stack.chip !== null && (
                 <StackItem y={stack.chip}>
-                  <VoiceDecisionCaption />
+                  {showHeard ? <HeardCaption text={heard} /> : <VoiceDecisionCaption />}
                 </StackItem>
               )}
               {stack.card !== null && approval && (

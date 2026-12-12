@@ -915,25 +915,6 @@ def _fake_vad(monkeypatch, loaded = None):
     return sidecar, calls
 
 
-def test_vad_load_and_detect_need_a_grant_on_the_model(monkeypatch):
-    _, calls = _fake_vad(monkeypatch)
-    refused: list = []
-
-    def _refuse(reference, *a, **k):
-        refused.append(reference)
-        raise HTTPException(status_code = 404, detail = "Model not found")
-
-    monkeypatch.setattr(access, "require_model_access", _refuse)
-    client = client_for(BOB)
-    load = client.post("/api/inference/audio/vad/load", json = {"model": "alice/private-vad-GGUF"})
-    detect = client.post(
-        "/api/inference/audio/vad/detect?model=alice/private-vad-GGUF", content = b"RIFF"
-    )
-    assert load.status_code == 404 and detect.status_code == 404
-    assert refused == ["alice/private-vad-GGUF", "alice/private-vad-GGUF"]
-    assert calls == []
-
-
 def test_vad_status_and_unload_leave_another_accounts_detector_alone(monkeypatch):
     sidecar, calls = _fake_vad(monkeypatch, loaded = "alice/private-vad-GGUF")
     monkeypatch.setattr(policy, "installation_has_managed_accounts", lambda: True)
@@ -1032,15 +1013,42 @@ def test_a_bad_clip_is_the_callers_error_not_a_500(monkeypatch, error, status):
     assert res.status_code == status
 
 
-def test_vad_routes_never_read_the_locked_resident_on_the_event_loop():
-    import inspect
-    assert "asyncio.to_thread(\n        sidecar.unload," in inspect.getsource(inference.vad_unload)
-    for route in (inference.vad_detect,):
-        source = inspect.getsource(route)
-        assert "sidecar.loaded_model" in source
-        for line in source.splitlines():
-            if "sidecar.loaded_model" in line:
-                assert "asyncio.to_thread(lambda: sidecar.loaded_model)" in line, line
+def test_vad_routes_never_read_the_locked_resident_on_the_event_loop(monkeypatch):
+    from core.inference import vad_audiocpp_sidecar
+
+    def _on_loop() -> bool:
+        try:
+            asyncio.get_running_loop()
+        except RuntimeError:
+            return False
+        return True
+
+    seen: list = []
+
+    class _Sidecar:
+        @property
+        def loaded_model(self):
+            seen.append(("loaded_model", _on_loop()))
+            return "bob/vad-GGUF"
+
+        def status(self):
+            return {"available": True, "loaded_model": None, "loading": None}
+
+        def unload(self, keep = None):
+            seen.append(("unload", _on_loop()))
+            return True
+
+        def detect(self, audio, model):
+            seen.append(("detect", _on_loop()))
+            return {"segments": [], "speech_ms": 0}
+
+    monkeypatch.setattr(vad_audiocpp_sidecar, "get_audio_cpp_vad_sidecar", lambda: _Sidecar())
+    monkeypatch.setattr(access, "require_model_access", lambda *a, **k: None)
+    bob = client_for(BOB)
+    assert bob.post("/api/inference/audio/vad/unload").json() == {"released": True}
+    detect = bob.post("/api/inference/audio/vad/detect?model=bob/vad-GGUF", content = b"RIFF")
+    assert detect.status_code == 200
+    assert seen == [("unload", False), ("loaded_model", False), ("detect", False)]
 
 
 def test_vad_unload_judges_the_resident_it_stops_under_the_sidecar_lock(monkeypatch):

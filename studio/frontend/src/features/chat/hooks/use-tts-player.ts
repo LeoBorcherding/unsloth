@@ -1,18 +1,41 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-import { generateStudioTtsAudio } from "@/features/chat/adapters/studio-speech-synthesis-adapter";
+import {
+  generateStudioTtsClip,
+  type TtsTiming,
+  uploadVoiceReference,
+} from "@/features/chat/adapters/studio-speech-synthesis-adapter";
 import { useChatRuntimeStore } from "@/features/chat/stores/chat-runtime-store";
-import { translate } from "@/i18n";
+import { getLocale, translate } from "@/i18n";
 import { toast } from "@/lib/toast";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { speakableReply, splitIntoSentences, splitStreaming, stripForSpeech } from "../voice/speech-text";
+import { splitSpoken, splitStreaming, splitStreamingSpans, stripForSpeech, type SpokenSentence } from "../voice/speech-text";
+import type { PlayedChunk, PlayedEntry } from "../voice/heard-cut";
 import { cleanTtsClip } from "../voice/tts-clip-clean";
-import { planTtsChunk } from "../voice/tts-chunk-plan";
-import { getVoicePlayContext } from "../voice/voice-loop-bridge";
+import { firstClauseCut, pauseAfterChunk, planTtsChunk, spokenChunk } from "../voice/tts-chunk-plan";
+import { useVoiceSettingsStore, voiceTtsOptionsKey } from "../../settings/stores/voice-settings-store";
+import { detectTranslateLanguage } from "../../translate/detect-language";
+import { voiceModeRequestOptions } from "../voice/voice-tts-options";
+import { normalizeForSpeech } from "../voice/speech-normalize";
+import { getVoicePlayContext, settleVoiceTurn } from "../voice/voice-loop-bridge";
 import { outputSpectrumNode } from "../voice/voice-spectrum";
 import { voiceTrace } from "../voice/voice-trace";
-import { voiceSpeakerFor, voiceTtsCanClone } from "../voice/voice-models";
+import {
+  VOICE_REFERENCE_SECONDS,
+  VOICE_REFERENCE_TEXT,
+  type VoiceReference,
+  voicePinGeneration,
+  wavSeconds,
+  withVoicePin,
+} from "../voice/voice-pin";
+import {
+  cutAbortsSpeechRequest,
+  isChatModelVoice,
+  voiceSpeakerFor,
+  voiceTtsCanClone,
+  voiceVariesPerSentence,
+} from "../voice/voice-models";
 import { asideBlocked, createClipLedger, type ClipLedger } from "../voice/tts-clip-ledger";
 import { createWarmJoin } from "../voice/aside-warm";
 
@@ -47,16 +70,100 @@ function envelopeOf(buffer: AudioBuffer): Float32Array {
   return env;
 }
 
-interface Stream {
+/** Speaker time in performance.now() ms; `start` is AudioContext seconds. */
+export function audibleAt(
+  start: number,
+  ctx: Pick<AudioContext, "currentTime"> &
+    Partial<Pick<AudioContext, "outputLatency" | "baseLatency" | "getOutputTimestamp">>,
+  now: number,
+): number {
+  const stamp = ctx.getOutputTimestamp?.();
+  // Zeros from a suspended or unsupported context: count from now instead.
+  if (stamp?.contextTime && stamp.performanceTime) {
+    return stamp.performanceTime + (start - stamp.contextTime) * 1000;
+  }
+  return now + (start - ctx.currentTime + (ctx.outputLatency ?? 0) + (ctx.baseLatency ?? 0)) * 1000;
+}
+
+export interface SentenceEntry {
+  text: string;
+  source: number;
+  from: number;
+  to: number;
+}
+
+export interface SentenceQueue {
+  sentences: SentenceEntry[];
+  sources: number;
+  /** Clause sent ahead of sentence 0, until it settles. */
+  head: string | null;
+}
+
+/** With `clause`, the unsettled first sentence's head goes out now. */
+export function queueSentences(
+  q: SentenceQueue,
+  settled: readonly string[],
+  partial: string,
+  clause: boolean,
+): { mismatch: boolean; head: string | null } {
+  let mismatch = false;
+  while (q.sources < settled.length) {
+    const source = q.sources++;
+    const text = settled[source] ?? "";
+    if (source === 0 && q.head !== null) {
+      const head = q.head;
+      q.head = null;
+      if (text.startsWith(head)) {
+        const from = text.length - text.slice(head.length).trimStart().length;
+        if (from < text.length) q.sentences.push({ text: text.slice(from), source, from, to: text.length });
+        continue;
+      }
+      // Settled differently: speak it whole, repeating a few words.
+      mismatch = true;
+    }
+    q.sentences.push({ text, source, from: 0, to: text.length });
+  }
+  if (!clause || q.sources > 0 || q.sentences.length > 0) return { mismatch, head: null };
+  const cut = firstClauseCut(partial);
+  if (cut === null) return { mismatch, head: null };
+  const head = partial.slice(0, cut).trimEnd();
+  q.head = head;
+  q.sentences.push({ text: head, source: 0, from: 0, to: head.length });
+  return { mismatch, head };
+}
+
+interface Stream extends SentenceQueue {
   reqId: number;
-  sentences: string[];
+  /** Offset of the stream text in the reply: 0, or the old length on run-flicker. */
+  base: number;
+  spans: SpokenSentence[];
+  /** Every scheduled clip, on the AudioContext clock; never pruned. */
+  log: PlayedChunk[];
+  /** Chat model spoke the reply (feedClip): clips carry no text timing. */
+  untimed: boolean;
+  turnId: string | null;
+  audible: boolean;
+  /** Read once per stream: a sent clause is always followed by its remainder. */
+  clause: boolean;
   next: number;
   final: boolean;
+  decoding: number;
+  clips: Promise<void>;
+}
+
+function voiceModeTtsOptions(modelId: string | null | undefined) {
+  if (!modelId || isChatModelVoice(modelId)) return undefined;
+  return voiceModeRequestOptions(
+    useVoiceSettingsStore.getState().voiceTtsOptions[voiceTtsOptionsKey(modelId)],
+  );
 }
 
 function currentVoiceKey(): string {
   const { selectedVoiceModelId, selectedVoiceId, selectedVoiceSpeaker } = useChatRuntimeStore.getState();
-  return `${selectedVoiceModelId ?? ""}\u0000${selectedVoiceId ?? ""}\u0000${selectedVoiceSpeaker ?? ""}`;
+  // Fillers cached at another speed or language must not play.
+  const options = JSON.stringify(voiceModeTtsOptions(selectedVoiceModelId) ?? {});
+  // A model with no preset speaker redraws its voice each session.
+  return `${selectedVoiceModelId ?? ""}\u0000${selectedVoiceId ?? ""}\u0000${selectedVoiceSpeaker ?? ""}\u0000${voicePinGeneration()}\u0000${options}`;
 }
 
 const ASIDE_MAX_LATE_MS = 4000;
@@ -64,10 +171,12 @@ const ASIDE_MAX_LATE_MS = 4000;
 export function useTtsPlayer(onPlaybackEnd?: () => void): {
   isSpeaking: boolean;
   isPlaying: boolean;
-  speak(text: string): void;
-  beginStream(): void;
+  speak(text: string, meta?: StreamMeta): void;
+  beginStream(meta?: StreamMeta): void;
   feedText(text: string): void;
   endStream(finalText: string): void;
+  feedClip(wavBase64: string): void;
+  endClips(): void;
   sayAside(text: string, opts?: AsideOptions): void;
   warmAsides(texts: readonly string[]): Promise<void>;
   stop(): void;
@@ -76,6 +185,8 @@ export function useTtsPlayer(onPlaybackEnd?: () => void): {
   /** Survives stop(), so a reply that starts while held stays silent until holdPlayback(false). */
   holdPlayback(held: boolean): void;
   primeAudio(): void;
+  playbackPosition(): number;
+  playedLog(): { log: PlayedChunk[]; base: number } | null;
 } {
   const [isSpeaking, setIsSpeaking] = useState(false);
   const [isPlaying, setIsPlaying] = useState(false);
@@ -84,8 +195,6 @@ export function useTtsPlayer(onPlaybackEnd?: () => void): {
   const playHeadRef = useRef(0);
   const streamRef = useRef<Stream | null>(null);
   const asideCacheRef = useRef(new Map<string, AudioBuffer>());
-  // The voice the cached asides were made in: a new pick (model, saved voice or speaker)
-  // starts the cache over, so a filler never speaks in the voice the user moved away from.
   const asideVoiceRef = useRef("");
   const asides = useCallback((): Map<string, AudioBuffer> => {
     const voice = currentVoiceKey();
@@ -106,6 +215,11 @@ export function useTtsPlayer(onPlaybackEnd?: () => void): {
   const failedReqRef = useRef(-1);
   // ensure() keeps no failure state: one failed voice load per reply, not one load and toast per sentence.
   const slotFailedReqRef = useRef(-1);
+  const replyLanguageRef = useRef<{ reqId: number; text: string; language: string | null }>({
+    reqId: -1,
+    text: "",
+    language: null,
+  });
   const rafRef = useRef<number | null>(null);
   const pausedRef = useRef(false);
   const heldRef = useRef(false);
@@ -154,7 +268,9 @@ export function useTtsPlayer(onPlaybackEnd?: () => void): {
       pausedRef.current = false;
       if (!heldRef.current) void getVoicePlayContext()?.resume().catch(() => {});
     }
-    abortRef.current?.abort();
+    if (cutAbortsSpeechRequest(useChatRuntimeStore.getState().selectedVoiceModelId)) {
+      abortRef.current?.abort();
+    }
     abortRef.current = null;
     ledger.clear();
     playHeadRef.current = 0;
@@ -166,18 +282,65 @@ export function useTtsPlayer(onPlaybackEnd?: () => void): {
     setIsPlaying(false);
   }, [ledger]);
 
+  // One sentence is often too short to tell, so detect over the reply so far; the UI locale is the fallback.
+  const replyLanguage = useCallback((sentence: string, reqId: number): string => {
+    const prev = replyLanguageRef.current;
+    const same = prev.reqId === reqId;
+    const text = same ? `${prev.text} ${sentence}`.slice(-2000) : sentence;
+    const language = detectTranslateLanguage(text) ?? (same ? prev.language : null);
+    replyLanguageRef.current = { reqId, text, language };
+    return language ?? getLocale();
+  }, []);
+
   const synthesize = useCallback(
-    async (sentence: string, reqId: number): Promise<AudioBuffer | null> => {
+    async (
+      sentence: string,
+      reqId: number,
+      onResponse?: (timing?: TtsTiming) => void,
+    ): Promise<AudioBuffer | null> => {
       const ctx = getVoicePlayContext();
       if (!ctx) return null;
-      const request = () => {
-        const { selectedVoiceModelId, selectedVoiceId, selectedVoiceSpeaker } =
+      const request = async () => {
+        const { selectedVoiceModelId, selectedVoiceId, selectedVoiceSpeaker, params } =
           useChatRuntimeStore.getState();
-        return generateStudioTtsAudio(sentence, abortRef.current?.signal, undefined, undefined, {
-          model: selectedVoiceModelId,
-          voiceId: voiceTtsCanClone(selectedVoiceModelId) ? selectedVoiceId : "",
-          speaker: voiceSpeakerFor(selectedVoiceModelId, selectedVoiceSpeaker),
-        });
+        // Normalized for the request only; the reply and heard-cut log keep the original.
+        const { speechNormalize, dictationLanguage } = useVoiceSettingsStore.getState();
+        const language = dictationLanguage === "auto" ? replyLanguage(sentence, reqId) : dictationLanguage;
+        const spoken = speechNormalize ? normalizeForSpeech(sentence, language) : sentence;
+        const signal = abortRef.current?.signal;
+        // The chat model's voice uses params.checkpoint, which may be a kept slot.
+        const model = isChatModelVoice(selectedVoiceModelId) ? params.checkpoint : selectedVoiceModelId;
+        const voiceId = voiceTtsCanClone(selectedVoiceModelId) ? selectedVoiceId : "";
+        const speaker = voiceSpeakerFor(selectedVoiceModelId, selectedVoiceSpeaker);
+        const speak = (reference: VoiceReference | null) =>
+          generateStudioTtsClip(spoken, signal, {
+            model,
+            voiceId,
+            speaker,
+            reference: reference ?? undefined,
+            audioOptions: voiceModeTtsOptions(selectedVoiceModelId),
+          });
+        const clip =
+          !voiceId && !speaker && voiceVariesPerSentence(selectedVoiceModelId)
+            ? await withVoicePin(model, speak, async () => {
+                // Not on the reply's signal: a barge-in must not lose the session voice.
+                const drawn = await generateStudioTtsClip(VOICE_REFERENCE_TEXT, undefined, {
+                  model,
+                  voiceId: "",
+                });
+                const wav = wavBytesFromDataUrl(drawn.url);
+                const seconds = wavSeconds(wav);
+                if (seconds === null || seconds < VOICE_REFERENCE_SECONDS.min || seconds > VOICE_REFERENCE_SECONDS.max) {
+                  voiceTrace("tts.voicePinSkipped", { model, seconds });
+                  return null;
+                }
+                const inputId = await uploadVoiceReference(wav);
+                voiceTrace("tts.voicePinned", { model, inputId, seconds: Math.round(seconds * 10) / 10 });
+                return { inputId, text: VOICE_REFERENCE_TEXT };
+              })
+            : await speak(null);
+        onResponse?.(clip.timing);
+        return clip.url;
       };
       // Owned per sentence so "switch model by request" can't swap the chat for it; retried while a new pick loads.
       for (let tries = 0; ; tries++) {
@@ -227,13 +390,13 @@ export function useTtsPlayer(onPlaybackEnd?: () => void): {
       cleaned.forEach((data, c) => out.getChannelData(c).set(data));
       return out;
     },
-    [],
+    [replyLanguage],
   );
 
   const schedule = useCallback(
-    (buffer: AudioBuffer, text: string) => {
+    (buffer: AudioBuffer, text: string, entries: readonly PlayedEntry[] = []): number | null => {
       const ctx = getVoicePlayContext();
-      if (!ctx) return;
+      if (!ctx) return null;
       // WebKit parks the context when another surface takes the audio session; start() on it is silent.
       if (ctx.state !== "running" && !pausedRef.current && !heldRef.current)
         void ctx.resume().catch(() => {});
@@ -241,12 +404,32 @@ export function useTtsPlayer(onPlaybackEnd?: () => void): {
       source.buffer = buffer;
       source.connect(outputSpectrumNode(ctx));
       const start = Math.max(ctx.currentTime + 0.02, playHeadRef.current);
+      voiceTrace("tts.scheduled", {
+        inMs: Math.round((start - ctx.currentTime) * 1000),
+        seconds: Math.round(buffer.duration * 1000) / 1000,
+      });
       ledger.add({ source, start, duration: buffer.duration, text, env: envelopeOf(buffer) });
+      streamRef.current?.log.push({ entries, start, duration: buffer.duration });
       playHeadRef.current = start + buffer.duration;
       if (rafRef.current === null) rafRef.current = requestAnimationFrame(meter);
+      return start;
     },
     [meter, ledger],
   );
+
+  // The first reply clip ends the voice turn; asides don't count.
+  const markAudible = useCallback((st: Stream, start: number | null) => {
+    const ctx = getVoicePlayContext();
+    if (st.audible || start === null || !ctx) return;
+    st.audible = true;
+    if (!st.turnId) return;
+    voiceTrace("turn.firstAudible", {
+      turnId: st.turnId,
+      at: Math.round(audibleAt(start, ctx, performance.now())),
+      held: pausedRef.current || heldRef.current,
+    });
+    settleVoiceTurn(st.turnId);
+  }, []);
 
   const run = useCallback(
     async (reqId: number) => {
@@ -262,7 +445,7 @@ export function useTtsPlayer(onPlaybackEnd?: () => void): {
             await sleep(40);
             continue;
           }
-          const pending = st.sentences.slice(st.next).map(stripForSpeech);
+          const pending = st.sentences.slice(st.next).map((s) => stripForSpeech(s.text));
           const take = planTtsChunk({
             pending,
             first,
@@ -278,22 +461,29 @@ export function useTtsPlayer(onPlaybackEnd?: () => void): {
           waitSince = null;
           const i = st.next;
           st.next += take;
-          const text = pending.slice(0, take).filter(Boolean).join(" ");
+          const text = spokenChunk(pending.slice(0, take));
           if (!text) continue;
+          const entries = st.sentences.slice(i, i + take).map((piece, k) => playedEntry(st, piece, pending[k].length));
           first = false;
           try {
             voiceTrace("tts.sentence", { i, sentences: take, chars: text.length, text });
+            if (st.turnId) voiceTrace("turn.ttsSent", { turnId: st.turnId, i });
             realSynthRef.current = true;
             let buffer: AudioBuffer | null;
             try {
-              buffer = await synthesize(text, reqId);
+              buffer = await synthesize(text, reqId, (timing) => {
+                if (st.turnId) voiceTrace("turn.ttsReceived", { turnId: st.turnId, i, timing });
+              });
             } finally {
               realSynthRef.current = false;
             }
             if (!live()) return;
             if (buffer) {
               voiceTrace("tts.clip", { i, sentences: take, seconds: Math.round(buffer.duration * 100) / 100 });
-              schedule(buffer, text);
+              const start = schedule(buffer, text, entries);
+              // A clause head gets the comma pause it lost when sent alone.
+              if (start !== null) playHeadRef.current += pauseAfterChunk(text) / 1000;
+              markAudible(st, start);
             }
           } catch (error) {
             if (!live()) return;
@@ -308,7 +498,7 @@ export function useTtsPlayer(onPlaybackEnd?: () => void): {
               });
             }
           }
-        } else if (st.final) {
+        } else if (st.final && st.decoding === 0) {
           break;
         } else {
           await sleep(40);
@@ -326,19 +516,40 @@ export function useTtsPlayer(onPlaybackEnd?: () => void): {
       voiceTrace("tts.streamDone", { latencyMs: Math.round(latencyMs) });
       await sleep(Math.max(250, latencyMs + 150));
       if (!live()) return;
+      const done = streamRef.current;
+      if (done?.turnId && !done.audible) {
+        voiceTrace("turn.end", { turnId: done.turnId, reason: "noTts" });
+        settleVoiceTurn(done.turnId);
+      }
       streamRef.current = null;
       setIsSpeaking(false);
       setIsPlaying(false);
       onEndRef.current?.();
     },
-    [synthesize, schedule, ledger],
+    [synthesize, schedule, markAudible, ledger],
   );
 
-  const beginStream = useCallback(() => {
+  const beginStream = useCallback((meta?: StreamMeta) => {
     stop();
     const reqId = reqRef.current;
     abortRef.current = new AbortController();
-    streamRef.current = { reqId, sentences: [], next: 0, final: false };
+    streamRef.current = {
+      reqId,
+      turnId: meta?.turnId ?? null,
+      base: meta?.base ?? 0,
+      spans: [],
+      log: [],
+      untimed: false,
+      audible: false,
+      clause: useVoiceSettingsStore.getState().clauseFirstChunk,
+      sentences: [],
+      sources: 0,
+      head: null,
+      next: 0,
+      final: false,
+      decoding: 0,
+      clips: Promise.resolve(),
+    };
     setIsSpeaking(true);
     void run(reqId);
   }, [stop, run]);
@@ -346,13 +557,15 @@ export function useTtsPlayer(onPlaybackEnd?: () => void): {
   const feedText = useCallback((text: string) => {
     const st = streamRef.current;
     if (!st || st.reqId !== reqRef.current) return;
-    const { complete } = splitStreaming(text);
-    while (st.sentences.length < complete.length) {
-      st.sentences.push(complete[st.sentences.length] ?? "");
-    }
+    const { complete, partial } = splitStreamingSpans(text);
+    st.spans = complete;
+    queueAndTrace(
+      st,
+      complete.map((s) => s.text),
+      partial,
+    );
   }, []);
 
-  // Asides used to queue behind sentences and came out late: one plays only on an empty timeline, from cache.
   const sayAside = useCallback(
     (text: string, opts?: AsideOptions) => {
       const st = streamRef.current;
@@ -414,16 +627,18 @@ export function useTtsPlayer(onPlaybackEnd?: () => void): {
     [synthesize, schedule, asides, keepAside, ledger],
   );
 
+  const warmingRef = useRef(new Set<string>());
   const warmJoinRef = useRef(createWarmJoin());
   const warmAsides = useCallback(
     (texts: readonly string[]) => warmJoinRef.current(currentVoiceKey(), async () => {
       let added = 0;
       const voice = currentVoiceKey();
       for (const text of texts) {
-        if (asides().has(text)) continue;
+        if (asides().has(text) || warmingRef.current.has(text)) continue;
         if (voice !== currentVoiceKey()) break;
         // A live reply owns the synthesizer; the next idle call carries on.
         if (streamRef.current || realSynthRef.current) break;
+        warmingRef.current.add(text);
         try {
           const buffer = await synthesize(text, reqRef.current);
           if (buffer && voice === currentVoiceKey()) {
@@ -432,6 +647,8 @@ export function useTtsPlayer(onPlaybackEnd?: () => void): {
           }
         } catch {
           break;
+        } finally {
+          warmingRef.current.delete(text);
         }
       }
       if (added) voiceTrace("tts.warm", { added, cached: asides().size, of: texts.length });
@@ -443,17 +660,56 @@ export function useTtsPlayer(onPlaybackEnd?: () => void): {
   const endStream = useCallback((finalText: string) => {
     const st = streamRef.current;
     if (!st || st.reqId !== reqRef.current) return;
-    const all = splitIntoSentences(speakableReply(finalText));
-    while (st.sentences.length < all.length) {
-      st.sentences.push(all[st.sentences.length] ?? "");
-    }
+    st.spans = splitSpoken(finalText);
+    queueAndTrace(
+      st,
+      st.spans.map((s) => s.text),
+      "",
+    );
     st.final = true;
     voiceTrace("tts.streamEnd", { sentences: st.sentences.length, tail: finalText.slice(-60) });
   }, []);
 
+  const feedClip = useCallback(
+    (wavBase64: string) => {
+      const st = streamRef.current;
+      const ctx = getVoicePlayContext();
+      if (!st || st.reqId !== reqRef.current || st.final || !ctx) return;
+      const reqId = st.reqId;
+      st.untimed = true;
+      st.decoding += 1;
+      // Decoded off the chain, scheduled on it, so chunks stay in order.
+      const decoded = ctx
+        .decodeAudioData(wavBytesFromDataUrl(`data:audio/wav;base64,${wavBase64}`))
+        .catch((error: unknown) => {
+          voiceTrace("tts.spokenDecodeFailed", { message: error instanceof Error ? error.message : String(error) });
+          return null;
+        });
+      st.clips = st.clips.then(async () => {
+        try {
+          const buffer = await decoded;
+          if (buffer && reqRef.current === reqId) {
+            voiceTrace("tts.spokenClip", { seconds: Math.round(buffer.duration * 100) / 100 });
+            markAudible(st, schedule(buffer, ""));
+          }
+        } finally {
+          st.decoding -= 1;
+        }
+      });
+    },
+    [schedule, markAudible],
+  );
+
+  const endClips = useCallback(() => {
+    const st = streamRef.current;
+    if (!st || st.reqId !== reqRef.current) return;
+    st.final = true;
+    voiceTrace("tts.spokenEnd", { decoding: st.decoding });
+  }, []);
+
   const speak = useCallback(
-    (text: string) => {
-      beginStream();
+    (text: string, meta?: StreamMeta) => {
+      beginStream(meta);
       endStream(text);
     },
     [beginStream, endStream],
@@ -484,6 +740,17 @@ export function useTtsPlayer(onPlaybackEnd?: () => void): {
     else if (!pausedRef.current) void ctx.resume().catch(() => {});
   }, [ledger]);
 
+  // Audible position, not scheduled: same latency correction as the stream end.
+  const playbackPosition = useCallback((): number => {
+    const ctx = getVoicePlayContext();
+    return ctx ? ctx.currentTime - ((ctx.outputLatency ?? 0) + (ctx.baseLatency ?? 0)) : 0;
+  }, []);
+
+  const playedLog = useCallback((): { log: PlayedChunk[]; base: number } | null => {
+    const st = streamRef.current;
+    return st && !st.untimed ? { log: [...st.log], base: st.base } : null;
+  }, []);
+
   useEffect(() => stop, [stop]);
 
   useEffect(() => {
@@ -506,6 +773,8 @@ export function useTtsPlayer(onPlaybackEnd?: () => void): {
     beginStream,
     feedText,
     endStream,
+    feedClip,
+    endClips,
     sayAside,
     warmAsides,
     stop,
@@ -513,7 +782,30 @@ export function useTtsPlayer(onPlaybackEnd?: () => void): {
     resumePlayback,
     holdPlayback,
     primeAudio,
+    playbackPosition,
+    playedLog,
   };
+}
+
+// Only a sentence-final piece carries the sentence end offset.
+function playedEntry(st: Stream, piece: SentenceEntry, chars: number): PlayedEntry {
+  const span = st.spans[piece.source];
+  const start = span?.start ?? 0;
+  const whole = span !== undefined && piece.to === span.text.length;
+  return { source: piece.source, from: start + piece.from, to: whole ? span.end : start + piece.to, chars };
+}
+
+function queueAndTrace(st: Stream, settled: readonly string[], partial: string): void {
+  const had = st.sentences.length;
+  const { mismatch, head } = queueSentences(st, settled, partial, st.clause && !st.final);
+  if (head !== null) voiceTrace("tts.clauseHead", { chars: head.length });
+  if (mismatch) voiceTrace("tts.clauseMismatch", { sentence: settled[0]?.slice(0, 80) });
+  if (had === 0 && st.sentences.length > 0 && st.turnId) voiceTrace("turn.firstChunk", { turnId: st.turnId });
+}
+
+export interface StreamMeta {
+  turnId?: string;
+  base?: number;
 }
 
 export interface AsideOptions {

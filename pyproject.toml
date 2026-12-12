@@ -89,6 +89,8 @@ studio = [
     "backend/assets/characters/*",
     # Served locally instead of from a CDN; without them /docs and /redoc render blank.
     "backend/assets/docs_ui/*",
+    # Detectors that ship with Studio (Earshot VAD); without them voice mode has no default detector.
+    "backend/assets/audio/**/*",
     "backend/assets/pdf/*",
     "backend/assets/tokenizers/cl100k_base.tiktoken.gz",
     "backend/assets/tokenizers/tiktoken.LICENSE",

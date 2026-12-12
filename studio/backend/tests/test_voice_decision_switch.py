@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import threading
 from types import SimpleNamespace
 
 import pytest
@@ -68,13 +69,13 @@ def test_route_sets_and_reports_the_pick(checkpoints, monkeypatch):
     from core.systemone import catalog, laya_runtime
     from routes import inference
 
-    switched = []
+    switched, warmed = [], threading.Event()
     fake = SimpleNamespace(
         release_generation = 0,
         fenced = lambda since, fn, *args: fn(*args),
         switch_decision = lambda: switched.append(True),
         decision_state = lambda: {"state": "loading", "error": None},
-        judge = lambda text: 0.5,
+        warm_decision = warmed.set,
     )
     monkeypatch.setattr(vm, "get_voice_models", lambda: fake)
     monkeypatch.setattr(catalog, "fine_tunes", lambda: [])
@@ -90,9 +91,7 @@ def test_route_sets_and_reports_the_pick(checkpoints, monkeypatch):
         "env",
         "laya-ft:v4",
     )
-    stock = {m["name"]: m for m in got["models"]}["laya-multilingual"]
-    assert (stock["family"], stock["gguf"], stock["mtime"]) == ("Laya", None, None)
-    assert stock["size_bytes"] > 0
+    assert got["models"] == []
 
     put = client.put("/api/inference/voice/decision", json = {"name": "laya-ft:v3"})
     assert put.status_code == 200
@@ -102,10 +101,49 @@ def test_route_sets_and_reports_the_pick(checkpoints, monkeypatch):
         "loading",
     )
     assert switched == [True]
+    assert warmed.wait(5)
 
     assert client.put("/api/inference/voice/decision", json = {"name": "nope"}).status_code == 400
     cleared = client.put("/api/inference/voice/decision", json = {"name": None}).json()
     assert (cleared["current"], cleared["source"]) == ("laya-ft:v4", "env")
+
+
+def test_a_stock_checkpoint_is_not_offered_and_reads_as_not_set_up(monkeypatch, tmp_path):
+    from core.inference import voice_models as vm
+    from core.systemone import catalog
+    from routes import inference
+
+    with pytest.raises(ValueError, match = "not trained for voice mode"):
+        vd.set_checkpoint("laya-english")
+    with pytest.raises(ValueError, match = "not trained for voice mode"):
+        vd.set_checkpoint("default")
+
+    from storage.studio_db import upsert_app_settings
+
+    upsert_app_settings({vd.SETTING_KEY: "laya-english"}, read_back = False)
+    monkeypatch.setenv(vd.ENV_CHECKPOINT, "laya-multilingual")
+    monkeypatch.delenv(vm.ENV_DIR, raising = False)
+    monkeypatch.delenv(vm.ENV_HUB, raising = False)
+    assert (vd.checkpoint_name(), vd.checkpoint_source()) == (None, None)
+
+    models = vm.VoiceModels()
+    monkeypatch.setattr(vm, "get_voice_models", lambda: models)
+    monkeypatch.setattr(catalog, "fine_tunes", lambda: [])
+    monkeypatch.setattr(catalog, "folder_decisions", lambda: [])
+    client = _voice_client([inference.router, inference.studio_router])
+    # 503 makes the browser fall back to its normal pause.
+    assert (
+        client.post("/api/inference/voice/judge", json = {"text": "Tell me a joke."}).status_code
+        == 503
+    )
+    assert "decision" not in models._models
+
+    got = client.get("/api/inference/voice/decision").json()
+    assert (got["current"], got["source"], got["launch_default"]) == (None, None, None)
+    assert got["builtin_configured"] is False
+    assert got["models"] == []
+    put = client.put("/api/inference/voice/decision", json = {"name": "laya-english"})
+    assert put.status_code == 400 and "not trained for voice mode" in put.json()["detail"]
 
 
 def _clef_folder(folder):
@@ -145,7 +183,6 @@ def test_custom_folder_decision_models_are_found_and_kept_in_bounds(monkeypatch,
 def test_a_refused_warm_up_reports_an_error(checkpoints, monkeypatch, tmp_path):
     from core.inference import voice_models as vm
     from core.systemone import laya_runtime
-    from routes import inference
 
     def ask(self, state, question):
         raise RuntimeError("Decision model unavailable: Unload the resident chat model first.")
@@ -158,7 +195,7 @@ def test_a_refused_warm_up_reports_an_error(checkpoints, monkeypatch, tmp_path):
     )
     models = vm.VoiceModels(root = tmp_path)
     monkeypatch.setattr(vm, "get_voice_models", lambda: models)
-    inference._warm_voice_decision()
+    models.warm_decision()
     assert models.decision_state() == {
         "state": "error",
         "error": "Decision model unavailable: Unload the resident chat model first.",
@@ -264,41 +301,106 @@ def test_a_loading_decision_checkpoint_answers_503(monkeypatch):
     assert r.status_code == 500
 
 
-def test_decision_voice_raises_unavailable_while_loading():
+def test_decision_voice_raises_unavailable_while_loading(checkpoints):
     from core.systemone import laya_runtime
 
-    def decide(checkpoint, state, question):
+    def loading(checkpoint, state, question):
         raise laya_runtime.Unavailable(503, "model_loading", "laya-ft:v4 is loading", 5)
 
-    voice = vd.DecisionVoice.__new__(vd.DecisionVoice)
-    voice.checkpoint, voice._decide = object(), decide
     with pytest.raises(vd.DecisionUnavailable) as err:
-        voice.judge("hi")
+        vd.DecisionVoice("laya-ft:v4", decide = loading).judge("hi")
     assert err.value.retry_after == 5 and isinstance(err.value, RuntimeError)
+    assert err.value.loading is True
+
+    def busy(checkpoint, state, question):
+        raise laya_runtime.Unavailable(409, "gpu_busy", "Unload the resident chat model first.", 1)
+
+    with pytest.raises(vd.DecisionUnavailable) as err:
+        vd.DecisionVoice("laya-ft:v4", decide = busy).judge("hi")
+    assert err.value.loading is False
+
+
+def test_a_question_for_a_model_that_did_not_load_says_why(monkeypatch, tmp_path):
+    from core.inference import voice_models as vm
+    from routes import inference
+
+    monkeypatch.delenv(vd.ENV_CHECKPOINT, raising = False)
+    models = vm.VoiceModels(root = tmp_path / "nope")
+    with pytest.raises(vm.VoiceModelUnavailable, match = "judge model is unavailable: FileNotFound"):
+        models.judge("hi")
+
+    def gone(text):
+        raise vm.VoiceModelUnavailable("Voice judge model is unavailable: switched")
+
+    fake = SimpleNamespace(
+        available = lambda name: True,
+        reason = lambda name: "",
+        judge = gone,
+        release_generation = 0,
+        fenced = lambda since, fn, *args: fn(*args),
+        note_voice_user = lambda account: None,
+    )
+    monkeypatch.setattr(vm, "get_voice_models", lambda: fake)
+    r = _voice_client([inference.router]).post("/api/inference/voice/judge", json = {"text": "hi"})
+    assert (r.status_code, r.json()["detail"]) == (
+        503,
+        "Voice judge model is unavailable: switched",
+    )
 
 
 def test_retiring_a_voice_skips_one_a_request_holds(monkeypatch):
-    from core.inference import model_slots
+    from core.inference import audio_cpp_models, model_slots
+    from models.inference import LoadRequest
     from routes import inference
+    from utils import multi_model_settings
 
-    def slot(refs, account = "owner"):
-        return SimpleNamespace(
-            voice = True, request = SimpleNamespace(), refs = refs, generations = set(), account = account
+    def kept_voice(refs, account = "owner"):
+        return model_slots.ExtraSlot(
+            SimpleNamespace(is_loaded = False, is_active = False),
+            SimpleNamespace(active_model_name = None),
+            account,
+            request = LoadRequest(model_path = "audio-cpp/Kokoro-82M-GGUF", voice = True),
+            refs = refs,
+            voice = True,
         )
 
-    busy, idle, alices = slot(1), slot(0), slot(0, "alice")
-    monkeypatch.setattr(model_slots, "slots", [busy, idle, alices])
-    monkeypatch.setattr(model_slots, "visible", lambda: [busy, idle, alices])
-    monkeypatch.setattr(inference, "current_account_id", lambda: "owner")
-    dropped = []
-    monkeypatch.setattr(model_slots, "drop", dropped.append)
-    monkeypatch.setattr(inference, "_voice_task", lambda request: "tts")
-    monkeypatch.setattr(inference, "_kept_slot_reports", lambda slot: [])
+    held, idle, alices = kept_voice(refs = 1), kept_voice(refs = 0), kept_voice(0, "alice")
+    dropped, reached = [], []
 
-    inference._retire_other_voices(SimpleNamespace())
+    def stop_before_the_new_slot(*args, **kwargs):
+        reached.append(True)
+        raise RuntimeError("stop before the new slot starts")
+
+    monkeypatch.setattr(model_slots, "slots", [held, idle, alices])
+    monkeypatch.setattr(model_slots, "drop", dropped.append)
+    monkeypatch.setattr(
+        audio_cpp_models,
+        "resolve",
+        lambda path, *a, **k: SimpleNamespace(task = "tts", unsupported = None)
+        if path.startswith("audio-cpp/")
+        else None,
+    )
+    monkeypatch.setattr(multi_model_settings, "get_multi_model_enabled", lambda: True)
+    monkeypatch.setattr(
+        inference, "get_inference_backend", lambda: SimpleNamespace(active_model_name = "org/Chat")
+    )
+    monkeypatch.setattr(inference, "LlamaCppBackend", stop_before_the_new_slot)
+
+    from auth.authentication import get_current_subject
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    app = FastAPI()
+    for router in (inference.router, inference.studio_router):
+        app.include_router(router, prefix = "/api/inference")
+    app.dependency_overrides[get_current_subject] = lambda: "tester"
+    TestClient(app, raise_server_exceptions = False).post(
+        "/api/inference/load", json = {"model_path": "audio-cpp/Other-TTS", "voice": True}
+    )
+    assert reached == [True]
     # Alice's kept voice is not the owner's to retire, though the owner sees every slot.
     assert dropped == [idle]
-    assert model_slots.slots == [busy, alices]
+    assert model_slots.slots == [held, alices]
 
 
 def test_a_symlinked_child_outside_the_folder_is_not_listed(monkeypatch, tmp_path):
@@ -394,9 +496,9 @@ def test_the_trace_probe_loads_no_decision_model(monkeypatch, tmp_path):
 
     monkeypatch.setattr(voice_models, "get_voice_models", fail)
     client = _voice_client([inference.studio_router])
-    monkeypatch.delenv("UNSLOTH_VAD_DEBUG_DIR", raising = False)
+    monkeypatch.delenv("UNSLOTH_VOICE_TRACE_DIR", raising = False)
     assert client.get("/api/inference/voice/trace").json() == {"trace": False}
-    monkeypatch.setenv("UNSLOTH_VAD_DEBUG_DIR", str(tmp_path))
+    monkeypatch.setenv("UNSLOTH_VOICE_TRACE_DIR", str(tmp_path))
     assert client.get("/api/inference/voice/trace").json() == {"trace": True}
 
 
@@ -436,20 +538,41 @@ def test_a_d1_in_a_custom_folder_keeps_the_mlx_backend(monkeypatch, tmp_path):
     assert found == [("my-clef", "clef", "pytorch"), ("my-d1", "clef", "mlx")]
 
 
-def test_the_decision_switch_takes_the_models_lock_off_the_event_loop():
-    import inspect
+def test_the_decision_switch_takes_the_models_lock_off_the_event_loop(checkpoints, monkeypatch):
+    import asyncio
 
+    from core.inference import voice_models as vm
+    from core.systemone import catalog, laya_runtime
     from routes import inference
 
-    source = inspect.getsource(inference.voice_decision_put)
-    assert "await asyncio.to_thread(get_voice_models().switch_decision)" in source
-    assert "\n    get_voice_models().switch_decision()" not in source
+    where = []
+
+    def switch_decision():
+        try:
+            asyncio.get_running_loop()
+        except RuntimeError:
+            where.append("worker thread")
+        else:
+            where.append("event loop")
+
+    fake = SimpleNamespace(
+        switch_decision = switch_decision,
+        decision_state = lambda: {"state": "loading", "error": None},
+        warm_decision = lambda: None,
+    )
+    monkeypatch.setattr(vm, "get_voice_models", lambda: fake)
+    monkeypatch.setattr(catalog, "fine_tunes", lambda: [])
+    monkeypatch.setattr(laya_runtime, "select", lambda *a, **k: None)
+    put = _voice_client([inference.studio_router]).put(
+        "/api/inference/voice/decision", json = {"name": "laya-ft:v3"}
+    )
+    assert put.status_code == 200
+    assert where == ["worker thread"]
 
 
 def test_a_pick_made_while_the_last_one_loads_waits_then_loads(checkpoints, monkeypatch, tmp_path):
     from core.inference import voice_models as vm
     from core.systemone import laya_runtime
-    from routes import inference
 
     runtime = {
         "loaded_model": None,
@@ -473,17 +596,16 @@ def test_a_pick_made_while_the_last_one_loads_waits_then_loads(checkpoints, monk
 
     monkeypatch.setattr(vd.DecisionVoice, "ask", ask)
     monkeypatch.setattr(laya_runtime, "status", lambda: dict(runtime))
-    monkeypatch.setattr(inference.time, "sleep", sleep)
+    monkeypatch.setattr(vm.time, "sleep", sleep)
     models = vm.VoiceModels(root = tmp_path)
     monkeypatch.setattr(vm, "get_voice_models", lambda: models)
-    inference._warm_voice_decision()
+    models.warm_decision()
     assert asks == ["laya-ft:v4", "laya-ft:v4"]
     assert models.decision_state() == {"state": "loaded", "error": None}
 
 
 def test_a_hub_cache_snapshot_is_labelled_by_its_repo_id(monkeypatch, tmp_path):
     from core.systemone import catalog, laya_runtime
-    from routes import inference
 
     monkeypatch.setattr(laya_runtime, "is_cached", lambda checkpoint: True)
     root = (tmp_path / "hub" / "models--unsloth--voice-decisions-v4-qwen").resolve()
@@ -491,7 +613,7 @@ def test_a_hub_cache_snapshot_is_labelled_by_its_repo_id(monkeypatch, tmp_path):
     monkeypatch.setattr(catalog, "_custom_roots", lambda: [(root, True)])
     assert [c.label for c in catalog.folder_decisions()] == ["unsloth/voice-decisions-v4-qwen"]
     monkeypatch.setattr(catalog, "fine_tunes", lambda: [])
-    rows = [m for m in inference._voice_decision_response()["models"] if m["kind"] == "folder"]
+    rows = [m for m in vd.picker_state()["models"] if m["kind"] == "folder"]
     assert [m["label"] for m in rows] == ["unsloth/voice-decisions-v4-qwen"]
     assert catalog.folder_label(tmp_path / "plain") == "plain"
 
@@ -595,7 +717,6 @@ def test_a_warm_up_that_outlives_ending_voice_mode_leaves_nothing_loaded(
     """The pick's warm-up loads on its own thread: a release during that load unloads it again, quietly."""
     from core.inference import voice_models as vm
     from core.systemone import catalog, laya_runtime
-    from routes import inference
 
     pick = catalog.resolve("laya-ft:v4")
     monkeypatch.setattr(laya_runtime, "_agent", None)
@@ -612,7 +733,7 @@ def test_a_warm_up_that_outlives_ending_voice_mode_leaves_nothing_loaded(
         return {"type": "noul", "noul": 0.9, "confidence": 0.9}
 
     monkeypatch.setattr(vd.DecisionVoice, "ask", ask)
-    inference._warm_voice_decision()
+    models.warm_decision()
     assert laya_runtime._loaded is None and laya_runtime._agent is None
     assert models.decision_state()["error"] is None
 
@@ -632,8 +753,6 @@ def test_a_warm_up_that_outlives_ending_voice_mode_leaves_nothing_loaded(
             "error": None,
         },
     )
-    monkeypatch.setattr(
-        inference.time, "sleep", lambda s: pytest.fail("waited after voice mode ended")
-    )
-    inference._warm_voice_decision()
+    monkeypatch.setattr(vm.time, "sleep", lambda s: pytest.fail("waited after voice mode ended"))
+    models.warm_decision()
     assert models._decision_error is None

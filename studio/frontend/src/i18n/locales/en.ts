@@ -891,6 +891,14 @@ export const en = {
     usingTool: "Using tool: {tool}",
     more: "+{n} more",
   },
+  voice: {
+    interrupted: {
+      spokenUpTo: "Interrupted after “…{words}”",
+      none: "Interrupted before any of it was spoken",
+      useFull: "Use the full reply",
+      restoreFailed: "Couldn't restore the full reply. Try again.",
+    },
+  },
   // The voice orb's caption while a held voice turn waits for the user's own send.
   voiceOrb: {
     waitingForSend: "Waiting for you to send",
@@ -898,14 +906,17 @@ export const en = {
       waiting: "Select a model",
       listening: "Listening",
       hearing: "Hearing you",
-      loading: "Warming up",
-      transcribing: "Transcribing",
-      thinking: "Thinking",
-      generating: "Writing the answer",
-      synthesizing: "Generating voice",
+      loading: "Warming up…",
+      transcribing: "Transcribing…",
+      thinking: "Thinking…",
+      generating: "Writing the answer…",
+      synthesizing: "Generating voice…",
       speaking: "Speaking",
       paused: "Paused",
       muted: "Muted",
+      switching: "Switching chat model…",
+      downloading: "Downloading the transcriber…",
+      needsDownload: "Download the transcriber to talk",
     },
     help: {
       aria: "What voice mode is detecting",
@@ -929,6 +940,8 @@ export const en = {
     },
     holdToStopAria: "{label}, hold to stop",
     holdToStopTip: "{label} · hold to stop",
+    approvalGone: "This request is no longer waiting for an answer.",
+    approvalRetry: "Couldn't send your decision. Try again.",
     decisions: {
       turnSent: "{pct}% sent",
       turnWaiting: "{pct}% waiting",
@@ -963,10 +976,13 @@ export const en = {
     backToChat: "Back to chat",
     openOrb: "Open voice orb",
     start: "Start voice mode",
+    setUp: "Voice mode: choose models and start",
     end: "End voice mode",
     holdToFloat: "{action} · hold to float",
-    synthFailed: "Could not synthesize speech",
-    transcriptionFailed: "Transcription failed.",
+    synthFailed: "Could not synthesize speech. Try again.",
+    transcriptionFailed: "Transcription failed. Try again.",
+    micAccessFailed: "Could not access the microphone for voice mode.",
+    loadFailed: "Couldn't load the voice model. Try again, or pick another voice.",
   },
   context: {
     title: "Context",
@@ -1029,6 +1045,15 @@ export const en = {
     ready: "{n} ready",
     loading: "loading",
     error: "error",
+    notStarted: "not started",
+    chatModelLoading: "switching chat model…",
+    chatModelWaiting: "waiting for a chat model",
+    downloadingTranscriber: "downloading transcriber…",
+    downloadNeeded: "download needed",
+    transcriberMissing: "{model} isn't downloaded yet, so voice mode can't hear you.",
+    startHint: "Models load when you start voice mode.",
+    startHintDownload: "Start downloads the transcriber first ({size}).",
+    startHintDownloadUnsized: "Start downloads the transcriber first.",
     back: "Back to voice models",
     selectChatModelFirst: "Select a chat model first",
     roles: {
@@ -1040,22 +1065,44 @@ export const en = {
     },
     state: {
       loaded: "Loaded",
-      loading: "Loading",
+      loading: "Loading…",
       notLoaded: "Not loaded",
+      loadsOnStart: "Loads on start",
+      downloadsOnStart: "Downloads on start",
+      downloading: "Downloading…",
+      notSetUp: "Not set up",
       error: "Error",
     },
     builtinClassifiers: "Built-in classifiers",
+    decideNotSetUp: "The built-in classifiers aren't installed on this server. Voice mode works without them, or you can pick a decision model.",
+    speedValue: "{speed}×",
+    optionsLoading: "Loading voice options…",
+    optionsUnavailable: "Voice options show up once this model is downloaded.",
+    moreOptions: "More options",
+    moreOptionsChanged: "· {n} changed",
+    optionsApplyNext: "Changes apply from the next sentence.",
+    resetOptions: "Reset to defaults",
     modelsOwnVoice: "Model's own voice",
-    randomEachSentence: "Random voice each sentence",
+    chatModelVoice: "Chat model's voice",
+    chatModelVoiceHint: "Hears you and answers in its own voice",
+    chatModelCannotSpeak: "The chat model can't answer in speech. Load LFM3-Audio-2B or LFM3-Omni-2B, or pick another voice.",
+    lfmGgufCannotSpeak: "GGUF builds of LFM3 can't answer in their own voice (LFM3-Audio's runs on audio.cpp as a voice only). Load the safetensors LFM3 model for that, or pick another voice.",
+    speakerFemale: "Female",
+    speakerMale: "Male",
+    newVoiceEachSession: "New voice each session",
     builtinSpeakers: "Built-in",
+    builtinDetectors: "Built-in",
+    thinkFirst: "Think before answering",
+    thinkFirstHint: "Slower to start speaking",
+    thinkNeedsChatThinking: "Turn on Thinking in the model menu first",
     savedVoices: "Saved voices",
     decideHint: "A switch starts loading now; the next decision uses it.",
     decideGroupFineTunes: "Fine-tuned",
     decideOwnerOnly: "Only the installation owner can change this",
     decideUnavailable: "Unavailable",
-    decideSwitchFailed: "Couldn't switch the decision model",
+    decideSwitchFailed: "Couldn't switch the decision model. Try again.",
     tabRecommended: "Recommended",
-    searchPlaceholder: "Search decision models",
+    searchPlaceholder: "Search decision models…",
     filterAria: "Filter by family",
     filterAll: "All",
     sortAria: "Sort decision models",
@@ -2219,7 +2266,7 @@ export const en = {
         micTargetAsrDescription:
           "The mic button types what you say into the message box.",
         micTargetModelDescription:
-          "With an audio-input model loaded, the mic records a clip and attaches it to your message. Other models still get dictation.",
+          "With an audio-input model loaded, the mic records a clip and attaches it to your message, and voice mode sends each turn's speech along with its transcript. Other models still get dictation.",
         micTargetModelUnavailable:
           "Load a model that accepts audio input (for example LFM3-Omni) to send it your voice.",
         micRecordForModel: "Record audio for the model",
@@ -2283,6 +2330,10 @@ export const en = {
           "Local dictation runs entirely offline, but it needs the {model} speech model first. About {size}, fetched once into your Hugging Face cache.",
         sttDownloadConfirmBodyUnsized:
           "Local dictation runs entirely offline, but it needs the {model} speech model first. It is fetched once into your Hugging Face cache.",
+        sttDownloadConfirmBodyVoice:
+          "Voice mode needs the {model} speech model to hear you. About {size}, fetched once into your Hugging Face cache.",
+        sttDownloadConfirmBodyVoiceUnsized:
+          "Voice mode needs the {model} speech model to hear you. It is fetched once into your Hugging Face cache.",
         sttOpenVoiceSettings: "Open Voice settings",
         sttDownloadStarted: "Downloading {model}",
         sttDownloading: "Downloading… {progress}%",
@@ -2307,6 +2358,8 @@ export const en = {
           "Microphone access was blocked. Allow microphone access for this Unsloth page, then try again.",
         micAccessBlockedDesktop:
           "Microphone access was blocked. Try again and choose Allow, or enable the microphone in your system privacy settings.",
+        audioNotStarted:
+          "Your browser blocked audio for voice mode. Allow sound (autoplay) for this site, then start voice mode again.",
         micAccessUnsupported:
           "Microphone access is not supported in this browser or context.",
         systemDefault: "System default",
@@ -2415,6 +2468,90 @@ export const en = {
       },
       voiceMode: {
         sectionTitle: "Voice mode",
+        voice: {
+          label: "Speaking voice",
+          description: "How {model} sounds in voice mode. You can set it before the model loads; the voice panel shows the same choices.",
+          modelDefaultNamed: "Model default ({name})",
+        },
+        switches: {
+          clauseFirstChunk: {
+            label: "Start speaking sooner",
+            description:
+              "Starts speaking the first phrase of a reply before the sentence is finished, then pauses briefly. Replies start about 0.3 s sooner.",
+          },
+          speechNormalize: {
+            label: "Read numbers as words",
+            description:
+              "Turns prices, times, dates, fractions, phone numbers and Roman numerals into words before they're read aloud. English only.",
+          },
+          heardCut: {
+            label: "Keep only what you heard",
+            description:
+              "When you interrupt a reply, the chat model remembers only the part that was spoken before you cut in.",
+          },
+        },
+        turnEnding: {
+          label: "End of your turn",
+          options: {
+            smartTurn: {
+              label: "Smart Turn",
+              description:
+                "A small model listens for when you've finished, so replies start about 0.3 s sooner than with a fixed pause. If it can't tell you're done, it waits out the pause, then checks your words: with the decision model if you've set one, otherwise by whether they sound cut off.",
+            },
+            smartTurnJudge: {
+              label: "Smart Turn + decision model",
+              description:
+                "Also asks the decision model to confirm when Smart Turn thinks you've finished. In testing, this held back more finished turns without catching more cut-offs. Without a decision model, it works like Smart Turn.",
+            },
+            wait: {
+              label: "Fixed pause",
+              description: "One second of silence ends your turn.",
+            },
+          },
+          judgeBar: {
+            label: "How sure the decision model must be",
+            description:
+              "Higher waits more often in case you keep going, so fewer replies cut in mid-thought, but you wait longer after you've finished.",
+          },
+        },
+        decisionModel: {
+          label: "Decision model (optional)",
+          description:
+            "After a pause Smart Turn didn't treat as the end, it reads what you said and waits if you were mid-thought. It also picks filler lines and decides what happens when you talk over a reply.",
+          noneDescription:
+            "Voice mode works without one. After a pause, it waits only if your words seem cut off. A decision model catches more pauses mid-sentence.",
+          none: "None",
+          loading: "Loading the decision model",
+        },
+        replyInstruction: {
+          label: "How replies are spoken",
+          options: {
+            conversation: {
+              label: "Conversation",
+              description:
+                "Short spoken answers that lead with the answer. Copes with misheard words, says a quick line before using a tool, and only shows code or links when you ask.",
+            },
+            spoken: {
+              label: "Spoken reply",
+              description:
+                "One to three short sentences in plain speech, starting with the short version when there's more to say. Code or lists only when you ask.",
+            },
+            custom: {
+              label: "Custom",
+              description: "Your own instruction, sent after the chat's instructions while voice mode is on.",
+            },
+            none: {
+              label: "None",
+              description: "The chat model gets no speaking instruction, so replies run as long as they would in a typed chat.",
+            },
+          },
+          custom: {
+            label: "Your instruction",
+            placeholder: "For example: Answer in one short sentence, like a friend would.",
+            hint: "{n} of {max} characters",
+            empty: "Nothing is sent until you write an instruction.",
+          },
+        },
         arcsLabel: "Show decision arcs",
         arcsDescription: "The turn, filler and interrupt arcs around the voice orb.",
         captionLabel: "Show decision caption",
@@ -2452,13 +2589,13 @@ export const en = {
         sinceLast: "Since last export",
         exportButton: "Export JSONL",
         exported: "Exported {n} rows",
-        exportFailed: "Could not export the voice log.",
+        exportFailed: "Could not export the voice log. Try again.",
         clearLabel: "Clear log",
         clearDescription: "Deletes every logged decision and transcript",
         clearButton: "Clear log",
         clearConfirmTitle: "Clear the voice decision log?",
         clearConfirmDescription: "{rows} rows and their transcripts are deleted from this computer. This cannot be undone.",
-        clearFailed: "Could not clear the voice log.",
+        clearFailed: "Could not clear the voice log. Try again.",
       },
     },
     general: {

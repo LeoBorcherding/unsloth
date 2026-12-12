@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
-"""Voice mode's three small CPU models: turn judge, filler picker, interject decision.
+"""Voice mode's turn judge, filler and interject models: built-in, or one Decision checkpoint.
 
 Each loads on first use; a failed load is unavailable with its reason until a retry after ``LOAD_RETRY_SECONDS``.
 """
@@ -26,6 +26,8 @@ MODELS = ("judge", "filler", "interject")
 LOAD_RETRY_SECONDS = 30.0
 # A voice call within this long keeps the Decision model loaded when another account ends voice mode.
 VOICE_USER_WINDOW_S = 300.0
+# How long a pick waits behind the previous pick's load before it reports an error.
+DECISION_QUEUE_SECONDS = 600.0
 
 JUDGE_MAX_LENGTH = 64
 JUDGE_THREADS = 4
@@ -415,6 +417,15 @@ def _softmax(x):
     return e / e.sum(-1, keepdims = True)
 
 
+def _onnx_feed(e, names = None) -> dict:
+    import numpy as np
+    feed = {
+        "input_ids": np.array([e.ids], dtype = np.int64),
+        "attention_mask": np.array([e.attention_mask], dtype = np.int64),
+    }
+    return feed if names is None else {k: v for k, v in feed.items() if k in names}
+
+
 class _OnnxClassifier:
     def __init__(self, d: Path):
         from tokenizers import Tokenizer
@@ -426,16 +437,8 @@ class _OnnxClassifier:
         self.inputs = {x.name for x in self.session.get_inputs()}
 
     def classify(self, text: str, prev_q: bool) -> tuple[str, float]:
-        import numpy as np
-
         e = self.tok.encode(featurize(text, prev_q))
-        feed = {
-            "input_ids": np.array([e.ids], dtype = np.int64),
-            "attention_mask": np.array([e.attention_mask], dtype = np.int64),
-        }
-        p = _softmax(
-            self.session.run(None, {k: v for k, v in feed.items() if k in self.inputs})[0][0]
-        )
+        p = _softmax(self.session.run(None, _onnx_feed(e, self.inputs))[0][0])
         i = int(p.argmax())
         return self.classes[i], float(p[i])
 
@@ -535,16 +538,8 @@ class _OnnxEchoTagger:
         self.session = _ort_session(d / "model_int8.onnx")
 
     def extract(self, text: str) -> tuple[Optional[str], float]:
-        import numpy as np
-
         e = self.tok.encode(text)
-        logits = self.session.run(
-            None,
-            {
-                "input_ids": np.array([e.ids], dtype = np.int64),
-                "attention_mask": np.array([e.attention_mask], dtype = np.int64),
-            },
-        )[0][0]
+        logits = self.session.run(None, _onnx_feed(e))[0][0]
         p = _softmax(logits)
         pred = p.argmax(-1)
         spans: list[tuple[list[int], list[float]]] = []
@@ -843,16 +838,8 @@ class _OnnxJudge:
         self("warm up")
 
     def __call__(self, text: str) -> float:
-        import numpy as np
-
         e = self.tok.encode(text)
-        feed = {
-            "input_ids": np.array([e.ids], dtype = np.int64),
-            "attention_mask": np.array([e.attention_mask], dtype = np.int64),
-        }
-        p = _softmax(
-            self.session.run(None, {k: v for k, v in feed.items() if k in self.inputs})[0][0]
-        )
+        p = _softmax(self.session.run(None, _onnx_feed(e, self.inputs))[0][0])
         return float(p[1])
 
 
@@ -885,6 +872,10 @@ def _load_judge(root: Path):
     if (onnx / "onnx" / "model_int8.onnx").exists():
         return _OnnxJudge(onnx)
     return _TorchJudge(root / "models" / "modernbert_base")
+
+
+class VoiceModelUnavailable(RuntimeError):
+    """A question to a model that is not loaded; the message says why."""
 
 
 class VoiceModels:
@@ -970,6 +961,37 @@ class VoiceModels:
         from core.inference import voice_decisions
         self._decision_error = (voice_decisions.checkpoint_name() or "", message)
 
+    def warm_decision(self) -> None:
+        from core.inference import voice_decisions
+        from core.systemone import laya_runtime
+
+        since = self.release_generation
+        pick = voice_decisions.checkpoint_name()
+        deadline = time.monotonic() + DECISION_QUEUE_SECONDS
+        while True:
+            try:
+                self.fenced(since, self.judge, "hello")
+                return
+            except voice_decisions.DecisionUnavailable as exc:
+                # Voice mode ended while it waited: nothing to warm, and not an error.
+                if self.release_generation != since:
+                    return
+                loading = laya_runtime.status()["loading_model"]
+                # Picked while the previous pick still loads: wait for it, then load this one.
+                if (
+                    loading not in (None, pick)
+                    and voice_decisions.checkpoint_name() == pick
+                    and time.monotonic() < deadline
+                ):
+                    time.sleep(exc.retry_after or 5)
+                    continue
+                # A load still running is not a failure; it keeps going.
+                if not exc.loading:
+                    self.note_decision_error(str(exc))
+            except Exception as exc:  # noqa: BLE001 - the state reports it
+                self.note_decision_error(str(exc))
+            return
+
     def decision_state(self) -> dict:
         """Where voice mode's decisions stand, read without loading anything."""
         from core.inference import voice_decisions
@@ -1033,10 +1055,19 @@ class VoiceModels:
                 self._errors[name] = f"{type(exc).__name__}: {exc}"
                 self._failed_at[name] = time.monotonic()
                 return None
+            self._errors.pop(name, None)
             return self._models[name]
 
     def available(self, name: str) -> bool:
         return self._get(name) is not None
+
+    def _require(self, name: str) -> Any:
+        model = self._get(name)
+        if model is None:
+            raise VoiceModelUnavailable(
+                f"Voice {name} model is unavailable: {self._errors.get(name, '')}"
+            )
+        return model
 
     def reason(self, name: str) -> str:
         self._get(name)
@@ -1070,12 +1101,6 @@ class VoiceModels:
         out["backends"]["filler_echo"] = getattr(filler, "echo_backend", None)
         out["errors"] = dict(self._errors)
         return out
-
-    def _require(self, name: str) -> Any:
-        model = self._get(name)
-        if model is None:
-            raise RuntimeError(self.reason(name) or f"voice {name} model is unavailable")
-        return model
 
     def judge(self, text: str) -> float:
         return self._require("judge")(text)

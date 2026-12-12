@@ -14,15 +14,52 @@ let voiceTogglesPending = 0;
 let voiceRequested = false;
 const voiceRequestedListeners = new Set<() => void>();
 let voicePlayCtx: AudioContext | null = null;
+let voiceCaptureCtx: AudioContext | null = null;
 let voiceThreadReset: ((prevThreadId: string | null) => void) | null = null;
 let voiceResume: (() => void) | null = null;
 let voiceBargeIn: (() => void) | null = null;
 let voiceBargeAbort: (() => void) | null = null;
-let voiceSubmit: ((text?: string) => void) | null = null;
+let voiceSubmit: ((text?: string, meta?: VoiceSubmitMeta) => void) | null = null;
 let voicePlayback: (() => boolean) | null = null;
 let voiceListen: (() => DictationAdapter.Session | null) | null = null;
 
 export const loadVoiceMode = () => import("./voice-engine");
+
+// Only recent replies can still be cut or saved, so the oldest entries go.
+const HEARD_CUTS_KEPT = 64;
+
+function setRecent<V>(map: Map<string, V>, key: string, value: V): void {
+  map.delete(key);
+  map.set(key, value);
+  if (map.size > HEARD_CUTS_KEPT) map.delete(map.keys().next().value as string);
+}
+
+const pendingHeardCuts = new Map<string, { offset: number }>();
+
+export function setPendingHeardCut(messageId: string, cut: { offset: number }): void {
+  setRecent(pendingHeardCuts, messageId, cut);
+}
+
+export function pendingHeardCut(messageId: string): { offset: number } | null {
+  return pendingHeardCuts.get(messageId) ?? null;
+}
+
+export function clearPendingHeardCut(messageId: string): void {
+  pendingHeardCuts.delete(messageId);
+}
+
+// null marks a cleared cut; a missing key means none was written.
+const writtenHeardCuts = new Map<string, { offset: number; at: number } | null>();
+
+export function noteWrittenHeardCut(messageId: string, heard: { offset: number; at: number } | null): void {
+  setRecent(writtenHeardCuts, messageId, heard);
+}
+
+export function writtenHeardMetadata(messageId: string): Record<string, unknown> | undefined {
+  if (!writtenHeardCuts.has(messageId)) return undefined;
+  const heard = writtenHeardCuts.get(messageId);
+  return heard ? { voiceHeard: heard } : {};
+}
 
 export function useVoiceRequested(): boolean {
   return useSyncExternalStore(
@@ -50,6 +87,29 @@ export function getVoicePlayContext(): AudioContext | null {
   if (!Ctor) return null;
   if (!voicePlayCtx) voicePlayCtx = new Ctor();
   return voicePlayCtx;
+}
+
+/** Call inside the click that turns voice mode on: Safari and Firefox start audio only in a user gesture. */
+export function primeVoiceCapture(): void {
+  if (typeof window === "undefined") return;
+  const Ctor =
+    window.AudioContext ??
+    (window as unknown as { webkitAudioContext?: typeof AudioContext })
+      .webkitAudioContext;
+  if (!Ctor) return;
+  if (!voiceCaptureCtx || voiceCaptureCtx.state === "closed") {
+    try {
+      voiceCaptureCtx = new Ctor();
+    } catch {
+      voiceCaptureCtx = null;
+      return;
+    }
+  }
+  void voiceCaptureCtx.resume().catch(() => {});
+}
+
+export function getVoiceCaptureContext(): AudioContext | null {
+  return voiceCaptureCtx && voiceCaptureCtx.state !== "closed" ? voiceCaptureCtx : null;
 }
 
 export function voiceLoopSupported(): boolean {
@@ -82,6 +142,10 @@ export function onVoiceOff(listener: () => void): () => void {
 export function setLoopMode(next: VoiceMode): void {
   const turnedOff = next === "off" && voiceMode !== "off";
   if (turnedOff) offEpoch++;
+  if (next === "off" && voiceCaptureCtx) {
+    void voiceCaptureCtx.close().catch(() => {});
+    voiceCaptureCtx = null;
+  }
   voiceMode = next;
   if (turnedOff) for (const listener of [...voiceOffListeners]) listener();
 }
@@ -117,11 +181,20 @@ export function requestVoiceToggle(): void {
   }
   voiceTogglesPending += 1;
   void getVoicePlayContext()?.resume().catch(() => {});
+  primeVoiceCapture();
   if (!voiceRequested) {
     voiceRequested = true;
     for (const listener of voiceRequestedListeners) listener();
   }
   void loadVoiceMode().catch(() => {});
+}
+
+/** Also drops toggles queued while the engine loads, so none replays to turn voice on. */
+export function requestVoiceOff(): void {
+  voiceTogglesPending = 0;
+  if (voiceMode === "off") return;
+  if (voiceToggle) voiceToggle();
+  else setLoopMode("off");
 }
 
 export function registerVoiceThreadReset(fn: ((prevThreadId: string | null) => void) | null): void {
@@ -177,7 +250,7 @@ export function requestVoiceBargeAbort(): void {
   voiceBargeAbort?.();
 }
 
-export type ToolCallInfo = { toolName: string; args: unknown };
+type ToolCallInfo = { toolName: string; args: unknown };
 let toolCallDescriber: ((toolCallId: string) => ToolCallInfo | null) | null = null;
 
 export function registerToolCallDescriber(
@@ -200,13 +273,60 @@ export function requestVoiceEarlyInterject(fragment: string): void {
   voiceEarlyInterject?.(fragment);
 }
 
-export function registerVoiceSubmit(fn: ((text?: string) => void) | null): void {
+// confirmedEarly: Smart Turn ended the turn, so no coalesce window is needed.
+export type VoiceSubmitMeta = { turnId?: string; confirmedEarly?: boolean };
+
+export function registerVoiceSubmit(fn: ((text?: string, meta?: VoiceSubmitMeta) => void) | null): void {
   voiceSubmit = fn;
 }
 
 // A no-op outside voice mode: that is what leaves the plain Dictate button filling the composer without sending.
-export function requestVoiceSubmit(text?: string): void {
-  voiceSubmit?.(text);
+export function requestVoiceSubmit(text?: string, meta?: VoiceSubmitMeta): void {
+  voiceSubmit?.(text, meta);
+}
+
+// Unsent until its run starts; live until its first audio plays.
+export type VoiceTurnEnd = "barged" | "cancelled" | "noTts" | "typed" | "superseded";
+let unsentTurnId: string | null = null;
+let liveTurnId: string | null = null;
+
+export function noteVoiceTurn(turnId: string | undefined): void {
+  if (turnId) unsentTurnId ??= turnId;
+}
+
+export function sendVoiceTurn(): string | null {
+  if (!unsentTurnId) return null;
+  liveTurnId = unsentTurnId;
+  unsentTurnId = null;
+  return liveTurnId;
+}
+
+export function liveVoiceTurn(): string | null {
+  return liveTurnId;
+}
+
+export function settleVoiceTurn(turnId: string | null | undefined): void {
+  if (turnId && liveTurnId === turnId) liveTurnId = null;
+}
+
+export function dropVoiceTurn(turnId: string | undefined): boolean {
+  if (!turnId || unsentTurnId !== turnId) return false;
+  unsentTurnId = null;
+  return true;
+}
+
+/** The dropped utterance's run never starts. */
+export function dropUnsentVoiceTurn(): string | null {
+  const turnId = unsentTurnId;
+  unsentTurnId = null;
+  return turnId;
+}
+
+export function endVoiceTurns(liveOnly = false): string[] {
+  const ended = [liveTurnId, liveOnly ? null : unsentTurnId].filter((id): id is string => Boolean(id));
+  liveTurnId = null;
+  if (!liveOnly) unsentTurnId = null;
+  return ended;
 }
 
 let voiceTypedSubmit: ((box: string) => boolean) | null = null;
@@ -277,4 +397,16 @@ export function registerVoiceListen(
 
 export function startVoiceListen(): DictationAdapter.Session | null {
   return voiceListen?.() ?? null;
+}
+
+let voiceSpokenAudio: ((threadId: string | null, wavBase64: string) => void) | null = null;
+
+export function registerVoiceSpokenAudio(
+  fn: ((threadId: string | null, wavBase64: string) => void) | null,
+): void {
+  voiceSpokenAudio = fn;
+}
+
+export function publishVoiceSpokenAudio(threadId: string | null, wavBase64: string): void {
+  voiceSpokenAudio?.(threadId, wavBase64);
 }

@@ -990,20 +990,31 @@ export const es419 = {
     usingTool: "Usando herramienta: {tool}",
     more: "+{n} más",
   },
+  voice: {
+    interrupted: {
+      spokenUpTo: "Interrumpido tras «…{words}»",
+      none: "Interrumpido antes de decir nada",
+      useFull: "Usar la respuesta completa",
+      restoreFailed: "No se pudo restaurar la respuesta completa. Inténtalo de nuevo.",
+    },
+  },
   voiceOrb: {
     waitingForSend: "Esperando a que envíes",
     states: {
       waiting: "Selecciona un modelo",
       listening: "Escuchando",
       hearing: "Te estoy oyendo",
-      loading: "Preparando",
-      transcribing: "Transcribiendo",
-      thinking: "Pensando",
-      generating: "Escribiendo la respuesta",
-      synthesizing: "Generando voz",
+      loading: "Preparando…",
+      transcribing: "Transcribiendo…",
+      thinking: "Pensando…",
+      generating: "Escribiendo la respuesta…",
+      synthesizing: "Generando voz…",
       speaking: "Hablando",
       paused: "En pausa",
       muted: "Silenciado",
+      switching: "Cambiando el modelo de chat…",
+      downloading: "Descargando el transcriptor…",
+      needsDownload: "Descarga el transcriptor para hablar",
     },
     help: {
       aria: "Qué está detectando el modo de voz",
@@ -1032,6 +1043,8 @@ export const es419 = {
     },
     holdToStopAria: "{label}, mantén presionado para detener",
     holdToStopTip: "{label} · mantén presionado para detener",
+    approvalGone: "Esta solicitud ya no espera respuesta.",
+    approvalRetry: "No se pudo enviar tu decisión. Inténtalo de nuevo.",
     decisions: {
       turnSent: "{pct}% enviado",
       turnWaiting: "{pct}% en espera",
@@ -1067,8 +1080,11 @@ export const es419 = {
     start: "Iniciar modo de voz",
     end: "Finalizar modo de voz",
     holdToFloat: "{action} · mantén presionado para hacerlo flotante",
-    synthFailed: "No se pudo sintetizar la voz",
-    transcriptionFailed: "La transcripción falló.",
+    synthFailed: "No se pudo sintetizar la voz. Inténtalo de nuevo.",
+    transcriptionFailed: "La transcripción falló. Inténtalo de nuevo.",
+    micAccessFailed: "No se pudo acceder al micrófono para el modo de voz.",
+    loadFailed: "No se pudo cargar el modelo de voz. Inténtalo de nuevo o elige otra voz.",
+    setUp: "Modo de voz: elige los modelos y empieza",
   },
   context: {
     title: "Contexto",
@@ -1130,6 +1146,12 @@ export const es419 = {
     ready: "{n} listos",
     loading: "cargando",
     error: "error",
+    notStarted: "sin iniciar",
+    downloadNeeded: "falta descargar",
+    transcriberMissing: "{model} aún no está descargado, así que el modo de voz no puede oírte.",
+    startHint: "Los modelos se cargan al iniciar el modo de voz.",
+    startHintDownload: "Al iniciar, primero se descarga el modelo de transcripción ({size}).",
+    startHintDownloadUnsized: "Al iniciar, primero se descarga el modelo de transcripción.",
     back: "Volver a los modelos de voz",
     selectChatModelFirst: "Primero selecciona un modelo de chat",
     roles: {
@@ -1141,23 +1163,38 @@ export const es419 = {
     },
     state: {
       loaded: "Cargado",
-      loading: "Cargando",
+      loading: "Cargando…",
       notLoaded: "No cargado",
+      loadsOnStart: "Se carga al iniciar",
+      downloadsOnStart: "Se descarga al iniciar",
+      downloading: "Descargando…",
+      notSetUp: "Sin configurar",
       error: "Error",
     },
     builtinClassifiers: "Clasificadores integrados",
+    decideNotSetUp: "Los clasificadores integrados no están instalados en este servidor. El modo de voz funciona sin ellos, o puedes elegir un modelo de decisión.",
+    speedValue: "{speed}×",
+    optionsLoading: "Cargando opciones de voz…",
+    optionsUnavailable: "Las opciones de voz aparecen cuando se descarga este modelo.",
+    moreOptions: "Más opciones",
+    moreOptionsChanged: "· {n} cambiadas",
+    optionsApplyNext: "Los cambios se aplican desde la siguiente oración.",
+    resetOptions: "Restablecer valores predeterminados",
     modelsOwnVoice: "Voz propia del modelo",
-    randomEachSentence: "Voz aleatoria en cada oración",
+    newVoiceEachSession: "Voz nueva en cada sesión",
     builtinSpeakers: "Integradas",
+    builtinDetectors: "Integrados",
+    thinkFirst: "Pensar antes de responder",
+    thinkFirstHint: "Tarda más en empezar a hablar",
     savedVoices: "Voces guardadas",
     decideHint:
       "Al cambiar, empieza a cargarse de inmediato; la siguiente decisión lo usará.",
     decideGroupFineTunes: "Ajustados",
     decideOwnerOnly: "Solo el propietario de la instalación puede cambiar esto",
     decideUnavailable: "No disponible",
-    decideSwitchFailed: "No se pudo cambiar el modelo de decisión",
+    decideSwitchFailed: "No se pudo cambiar el modelo de decisión. Inténtalo de nuevo.",
     tabRecommended: "Recomendados",
-    searchPlaceholder: "Buscar modelos de decisión",
+    searchPlaceholder: "Buscar modelos de decisión…",
     filterAria: "Filtrar por familia",
     filterAll: "Todos",
     sortAria: "Ordenar modelos de decisión",
@@ -1170,6 +1207,16 @@ export const es419 = {
     ggufDetectorsOnly:
       "El modo de voz solo detecta el habla con los detectores de audio GGUF.",
     cantListenWith: "El modo de voz todavía no puede escuchar con ese modelo.",
+    chatModelVoice: "Voz del modelo de chat",
+    chatModelVoiceHint: "Te escucha y responde con su propia voz",
+    chatModelCannotSpeak: "El modelo de chat no puede responder con voz. Carga LFM3-Audio-2B o LFM3-Omni-2B, o elige otra voz.",
+    lfmGgufCannotSpeak: "Las versiones GGUF de LFM3 no pueden responder con su propia voz (la de LFM3-Audio corre en audio.cpp solo como voz). Carga el modelo LFM3 en safetensors para eso, o elige otra voz.",
+    speakerFemale: "Femenina",
+    speakerMale: "Masculina",
+    chatModelLoading: "cambiando el modelo de chat…",
+    chatModelWaiting: "esperando un modelo de chat",
+    downloadingTranscriber: "descargando el transcriptor…",
+    thinkNeedsChatThinking: "Activa primero Thinking en el menú del modelo",
   },
   chatFiles: {
     search: "Buscar en nombres de archivo o prompts",
@@ -2414,6 +2461,10 @@ export const es419 = {
           "El dictado local funciona totalmente sin conexión, pero antes necesita el modelo de voz {model}. Ocupa unos {size} y se descarga una sola vez en tu caché de Hugging Face.",
         sttDownloadConfirmBodyUnsized:
           "El dictado local funciona totalmente sin conexión, pero antes necesita el modelo de voz {model}. Se descarga una sola vez en tu caché de Hugging Face.",
+        sttDownloadConfirmBodyVoice:
+          "El modo de voz necesita el modelo de voz {model} para oírte. Ocupa unos {size} y se descarga una sola vez en tu caché de Hugging Face.",
+        sttDownloadConfirmBodyVoiceUnsized:
+          "El modo de voz necesita el modelo de voz {model} para oírte. Se descarga una sola vez en tu caché de Hugging Face.",
         sttOpenVoiceSettings: "Abrir la configuración de Voz",
         sttDownloadStarted: "Descargando {model}",
         sttDownloading: "Descargando… {progress}%",
@@ -2440,6 +2491,8 @@ export const es419 = {
           "Se bloqueó el acceso al micrófono. Permite el acceso al micrófono para esta página de Unsloth y vuelve a intentarlo.",
         micAccessBlockedDesktop:
           "Se bloqueó el acceso al micrófono. Vuelve a intentarlo y elige Permitir, o activa el micrófono en la configuración de privacidad del sistema.",
+        audioNotStarted:
+          "El navegador bloqueó el audio del modo de voz. Permite el sonido (reproducción automática) en este sitio y vuelve a iniciar el modo de voz.",
         micAccessUnsupported:
           "El acceso al micrófono no es compatible con este navegador o contexto.",
         systemDefault: "Predeterminado del sistema",
@@ -2553,6 +2606,11 @@ export const es419 = {
       },
       voiceMode: {
         sectionTitle: "Modo de voz",
+        voice: {
+          label: "Voz al hablar",
+          description: "Cómo suena {model} en el modo de voz. Puedes configurarla antes de que cargue el modelo; el panel de voz muestra las mismas opciones.",
+          modelDefaultNamed: "Predeterminada del modelo ({name})",
+        },
         arcsLabel: "Mostrar arcos de decisión",
         arcsDescription:
           "Los arcos de turno, relleno e interrupción alrededor del orbe de voz.",
@@ -2592,7 +2650,7 @@ export const es419 = {
         sinceLast: "Desde la última exportación",
         exportButton: "Exportar JSONL",
         exported: "Se exportaron {n} filas",
-        exportFailed: "No se pudo exportar el registro de voz.",
+        exportFailed: "No se pudo exportar el registro de voz. Inténtalo de nuevo.",
         clearLabel: "Borrar registro",
         clearDescription:
           "Elimina todas las decisiones y transcripciones registradas",
@@ -2600,7 +2658,76 @@ export const es419 = {
         clearConfirmTitle: "¿Borrar el registro de decisiones de voz?",
         clearConfirmDescription:
           "Se eliminarán de esta computadora {rows} filas y sus transcripciones. Esta acción no se puede deshacer.",
-        clearFailed: "No se pudo borrar el registro de voz.",
+        clearFailed: "No se pudo borrar el registro de voz. Inténtalo de nuevo.",
+        switches: {
+          clauseFirstChunk: {
+            label: "Empezar a hablar antes",
+            description: "Envía a la voz la primera parte de una respuesta antes de que termine la frase, con una pausa breve después. Las respuestas empiezan unos 0,3 s antes.",
+          },
+          speechNormalize: {
+            label: "Leer los números como palabras",
+            description: "Convierte en palabras precios, horas, fechas, fracciones, números de teléfono y números romanos antes de que la voz los lea. Solo en inglés.",
+          },
+          heardCut: {
+            label: "Conservar solo lo que oíste",
+            description: "Cuando interrumpes una respuesta, el modelo de chat solo recuerda la parte que se dijo antes de que hablaras.",
+          },
+        },
+        turnEnding: {
+          label: "Fin de tu turno",
+          options: {
+            smartTurn: {
+              label: "Smart Turn",
+              description: "Un pequeño modelo de fin de turno escucha cuándo terminas, así la respuesta empieza unos 0,3 s antes que con la pausa fija. Si no te oye terminar, la pausa se agota y se revisan tus palabras: con el modelo de decisión si hay uno, si no, según si parecen cortadas.",
+            },
+            smartTurnJudge: {
+              label: "Smart Turn + modelo de decisión",
+              description: "También pide al modelo de decisión que confirme cuando Smart Turn te oye terminar. En pruebas retuvo más turnos terminados sin detectar más cortes. Sin modelo de decisión funciona como Smart Turn.",
+            },
+            wait: {
+              label: "Pausa fija",
+              description: "Un segundo de silencio termina tu turno.",
+            },
+          },
+          judgeBar: {
+            label: "Seguridad exigida al modelo de decisión",
+            description: "Un valor más alto mantiene más turnos abiertos para que sigas, así que menos respuestas empiezan a mitad de una idea, pero los turnos terminados esperan más.",
+          },
+        },
+        decisionModel: {
+          label: "Modelo de decisión (opcional)",
+          description: "Lee lo que dijiste tras una pausa que Smart Turn no consideró el final y mantiene tu turno si estabas a mitad de una idea. También elige las frases de relleno y qué hacer cuando hablas encima de la respuesta.",
+          noneDescription: "El modo de voz funciona sin él. Tras una pausa, tu turno solo se mantiene si la transcripción parece cortada; un modelo de decisión detecta más pausas a mitad de frase.",
+          none: "Ninguno",
+          loading: "Cargando el modelo de decisión",
+        },
+        replyInstruction: {
+          label: "Cómo se dicen las respuestas",
+          options: {
+            conversation: {
+              label: "Conversación",
+              description: "Respuestas habladas cortas, primero la respuesta. Cuenta con palabras mal oídas, dice una frase antes de usar una herramienta y muestra código o enlaces solo si los pides.",
+            },
+            spoken: {
+              label: "Respuesta hablada",
+              description: "De una a tres frases cortas en lenguaje sencillo, con una versión breve primero cuando la respuesta es larga. Código o listas solo si los pides.",
+            },
+            custom: {
+              label: "Personalizada",
+              description: "Tu propia instrucción, enviada después de las instrucciones del chat mientras el modo de voz está activo.",
+            },
+            none: {
+              label: "Ninguna",
+              description: "El modelo de chat no recibe ninguna instrucción sobre hablar; las respuestas son tan largas como en un chat escrito.",
+            },
+          },
+          custom: {
+            label: "Tu instrucción",
+            placeholder: "Por ejemplo: Responde en una frase corta, como lo haría un amigo.",
+            hint: "{n} de {max} caracteres",
+            empty: "No se envía nada hasta que escribas una instrucción.",
+          },
+        },
       },
     },
     general: {

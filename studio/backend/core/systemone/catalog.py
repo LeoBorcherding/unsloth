@@ -560,6 +560,24 @@ def clef_unsupported_reason(wait: bool = True) -> str | None:
         return None
 
 
+def clef_availability(checkpoint, reason: str | None) -> dict:
+    from . import laya_runtime
+
+    only_mlx = getattr(checkpoint, "backend", None) == laya_runtime.MLX
+    if only_mlx or getattr(checkpoint, "layout", "laya") == laya_runtime.GGUF:
+        only = {} if only_mlx and checkpoint.layout == "clef" else {"llama_cpp_only": True}
+        try:
+            laya_runtime.select(checkpoint, preference = "auto")
+        except laya_runtime.Unavailable as exc:
+            return {**only, "available": False, "unavailable_reason": exc.message}
+        return only
+    if reason is None or getattr(checkpoint, "layout", "laya") != "clef":
+        return {}
+    if laya_runtime.native_ready(checkpoint) or laya_runtime.mlx_ready(checkpoint):
+        return {}
+    return {"available": False, "unavailable_reason": reason}
+
+
 def is_fine_tune_name(name: object) -> bool:
     return isinstance(name, str) and name.startswith(FINE_TUNE_PREFIXES)
 
@@ -681,9 +699,10 @@ def folder_decisions() -> list[Checkpoint]:
     """Decision models in the custom folders: the folder itself, its children, and grandchildren when recursive."""
     seen: dict[str, Checkpoint] = {}
     for root, recursive in _custom_roots():
-        candidates = [root, *_subdirs(root)]
+        children = _subdirs(root)
+        candidates = [root, *children]
         if recursive:
-            candidates += [g for child in _subdirs(root) for g in _subdirs(child)]
+            candidates += [g for child in children for g in _subdirs(child)]
         for folder in candidates:
             # Resolved and kept under the root, as folder_decision checks, so every listed name loads.
             real = Path(os.path.realpath(folder))

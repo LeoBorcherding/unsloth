@@ -977,20 +977,31 @@ export const tr = {
     usingTool: "Araç kullanılıyor: {tool}",
     more: "+{n} tane daha",
   },
+  voice: {
+    interrupted: {
+      spokenUpTo: "“…{words}” kısmından sonra kesildi",
+      none: "Okunmadan önce kesildi",
+      useFull: "Yanıtın tamamını kullan",
+      restoreFailed: "Yanıtın tamamı geri yüklenemedi. Tekrar deneyin.",
+    },
+  },
   voiceOrb: {
     waitingForSend: "Göndermeniz bekleniyor",
     states: {
       waiting: "Bir model seçin",
       listening: "Dinleniyor",
       hearing: "Sizi duyuyor",
-      loading: "Hazırlanıyor",
-      transcribing: "Metne dönüştürülüyor",
-      thinking: "Düşünüyor",
-      generating: "Yanıt yazılıyor",
-      synthesizing: "Ses oluşturuluyor",
+      loading: "Hazırlanıyor…",
+      transcribing: "Metne dönüştürülüyor…",
+      thinking: "Düşünüyor…",
+      generating: "Yanıt yazılıyor…",
+      synthesizing: "Ses oluşturuluyor…",
       speaking: "Konuşuyor",
       paused: "Duraklatıldı",
       muted: "Sessize alındı",
+      switching: "Sohbet modeli değiştiriliyor…",
+      downloading: "Döküm modeli indiriliyor…",
+      needsDownload: "Konuşmak için döküm modelini indirin",
     },
     help: {
       aria: "Ses modu neleri algılıyor",
@@ -1019,6 +1030,8 @@ export const tr = {
     },
     holdToStopAria: "{label}, durdurmak için basılı tutun",
     holdToStopTip: "{label} · durdurmak için basılı tutun",
+    approvalGone: "Bu istek artık yanıt beklemiyor.",
+    approvalRetry: "Kararınız gönderilemedi. Tekrar deneyin.",
     decisions: {
       turnSent: "%{pct} gönderildi",
       turnWaiting: "%{pct} bekliyor",
@@ -1054,8 +1067,11 @@ export const tr = {
     start: "Ses modunu başlat",
     end: "Ses modunu kapat",
     holdToFloat: "{action} · kayan pencere için basılı tutun",
-    synthFailed: "Konuşma sentezlenemedi",
-    transcriptionFailed: "Metne dönüştürme başarısız oldu.",
+    synthFailed: "Konuşma sentezlenemedi. Tekrar deneyin.",
+    transcriptionFailed: "Metne dönüştürme başarısız oldu. Tekrar deneyin.",
+    micAccessFailed: "Sesli mod için mikrofona erişilemedi.",
+    loadFailed: "Ses modeli yüklenemedi. Tekrar deneyin veya başka bir ses seçin.",
+    setUp: "Sesli mod: modelleri seçin ve başlayın",
   },
   context: {
     title: "Bağlam",
@@ -1117,6 +1133,12 @@ export const tr = {
     ready: "{n} hazır",
     loading: "yükleniyor",
     error: "hata",
+    notStarted: "başlatılmadı",
+    downloadNeeded: "indirme gerekli",
+    transcriberMissing: "{model} henüz indirilmedi, bu yüzden sesli mod sizi duyamıyor.",
+    startHint: "Modeller, ses modunu başlattığınızda yüklenir.",
+    startHintDownload: "Başlatınca önce transkripsiyon modeli indirilir ({size}).",
+    startHintDownloadUnsized: "Başlatınca önce transkripsiyon modeli indirilir.",
     back: "Ses modellerine dön",
     selectChatModelFirst: "Önce bir sohbet modeli seçin",
     roles: {
@@ -1128,23 +1150,38 @@ export const tr = {
     },
     state: {
       loaded: "Yüklendi",
-      loading: "Yükleniyor",
+      loading: "Yükleniyor…",
       notLoaded: "Yüklenmedi",
+      loadsOnStart: "Başlatınca yüklenir",
+      downloadsOnStart: "Başlatınca indirilir",
+      downloading: "İndiriliyor…",
+      notSetUp: "Kurulmadı",
       error: "Hata",
     },
     builtinClassifiers: "Yerleşik sınıflandırıcılar",
+    decideNotSetUp: "Yerleşik sınıflandırıcılar bu sunucuda kurulu değil. Ses modu onlar olmadan da çalışır veya bir karar modeli seçebilirsiniz.",
+    speedValue: "{speed}×",
+    optionsLoading: "Ses seçenekleri yükleniyor…",
+    optionsUnavailable: "Ses seçenekleri bu model indirildikten sonra görünür.",
+    moreOptions: "Diğer seçenekler",
+    moreOptionsChanged: "· {n} değiştirildi",
+    optionsApplyNext: "Değişiklikler bir sonraki cümleden itibaren geçerli olur.",
+    resetOptions: "Varsayılanlara sıfırla",
     modelsOwnVoice: "Modelin kendi sesi",
-    randomEachSentence: "Her cümlede rastgele ses",
+    newVoiceEachSession: "Her oturumda yeni ses",
     builtinSpeakers: "Yerleşik",
+    builtinDetectors: "Yerleşik",
+    thinkFirst: "Yanıtlamadan önce düşün",
+    thinkFirstHint: "Konuşmaya daha geç başlar",
     savedVoices: "Kayıtlı sesler",
     decideHint:
       "Değiştirdiğinizde hemen yüklenmeye başlar; sonraki karar onu kullanır.",
     decideGroupFineTunes: "İnce ayarlı",
     decideOwnerOnly: "Bunu yalnızca kurulum sahibi değiştirebilir",
     decideUnavailable: "Kullanılamıyor",
-    decideSwitchFailed: "Karar modeli değiştirilemedi",
+    decideSwitchFailed: "Karar modeli değiştirilemedi. Tekrar deneyin.",
     tabRecommended: "Önerilen",
-    searchPlaceholder: "Karar modellerinde ara",
+    searchPlaceholder: "Karar modellerinde ara…",
     filterAria: "Aileye göre filtrele",
     filterAll: "Tümü",
     sortAria: "Karar modellerini sırala",
@@ -1158,6 +1195,16 @@ export const tr = {
     ggufDetectorsOnly:
       "Ses modu konuşmayı yalnızca GGUF ses algılayıcılarıyla algılar.",
     cantListenWith: "Ses modu henüz bu modelle dinleyemiyor.",
+    chatModelVoice: "Sohbet modelinin sesi",
+    chatModelVoiceHint: "Sizi duyar ve kendi sesiyle yanıt verir",
+    chatModelCannotSpeak: "Sohbet modeli sesli yanıt veremiyor. LFM3-Audio-2B veya LFM3-Omni-2B yükleyin ya da başka bir ses seçin.",
+    lfmGgufCannotSpeak: "LFM3'ün GGUF sürümleri kendi sesiyle yanıt veremez (LFM3-Audio, audio.cpp üzerinde yalnızca ses olarak çalışır). Bunun için LFM3'ün safetensors modelini yükleyin ya da başka bir ses seçin.",
+    speakerFemale: "Kadın",
+    speakerMale: "Erkek",
+    chatModelLoading: "sohbet modeli değiştiriliyor…",
+    chatModelWaiting: "bir sohbet modeli bekleniyor",
+    downloadingTranscriber: "döküm modeli indiriliyor…",
+    thinkNeedsChatThinking: "Önce model menüsünden Thinking'i açın",
   },
   chatFiles: {
     search: "Dosya adlarında veya istemlerde ara",
@@ -2392,6 +2439,10 @@ export const tr = {
           "Yerel dikte tamamen çevrimdışı çalışır, ancak önce {model} konuşma modeline ihtiyaç duyar. Yaklaşık {size} boyutundadır ve Hugging Face önbelleğinize bir kez indirilir.",
         sttDownloadConfirmBodyUnsized:
           "Yerel dikte tamamen çevrimdışı çalışır, ancak önce {model} konuşma modeline ihtiyaç duyar. Hugging Face önbelleğinize bir kez indirilir.",
+        sttDownloadConfirmBodyVoice:
+          "Ses modunun sizi duyabilmesi için {model} konuşma modeli gerekir. Yaklaşık {size} boyutundadır ve Hugging Face önbelleğinize bir kez indirilir.",
+        sttDownloadConfirmBodyVoiceUnsized:
+          "Ses modunun sizi duyabilmesi için {model} konuşma modeli gerekir. Hugging Face önbelleğinize bir kez indirilir.",
         sttOpenVoiceSettings: "Ses ayarlarını aç",
         sttDownloadStarted: "İndiriliyor: {model}",
         sttDownloading: "İndiriliyor… %{progress}",
@@ -2417,6 +2468,8 @@ export const tr = {
           "Mikrofon erişimi engellendi. Bu Unsloth sayfası için mikrofon erişimine izin verin ve yeniden deneyin.",
         micAccessBlockedDesktop:
           "Mikrofon erişimi engellendi. Yeniden deneyip İzin Ver'i seçin veya sistem gizlilik ayarlarınızda mikrofonu etkinleştirin.",
+        audioNotStarted:
+          "Tarayıcı ses modu için sesi engelledi. Bu site için sese (otomatik oynatma) izin verin, ardından ses modunu yeniden başlatın.",
         micAccessUnsupported:
           "Mikrofon erişimi bu tarayıcıda veya bu bağlamda desteklenmiyor.",
         systemDefault: "Sistem varsayılanı",
@@ -2530,6 +2583,11 @@ export const tr = {
       },
       voiceMode: {
         sectionTitle: "Ses modu",
+        voice: {
+          label: "Konuşma sesi",
+          description: "{model} sesli modda nasıl duyulur. Model yüklenmeden önce ayarlayabilirsiniz; ses panelinde aynı seçenekler bulunur.",
+          modelDefaultNamed: "Model varsayılanı ({name})",
+        },
         arcsLabel: "Karar yaylarını göster",
         arcsDescription:
           "Ses küresinin çevresindeki sıra, dolgu ve araya girme yayları.",
@@ -2568,7 +2626,7 @@ export const tr = {
         sinceLast: "Son dışa aktarmadan beri",
         exportButton: "JSONL olarak dışa aktar",
         exported: "{n} satır dışa aktarıldı",
-        exportFailed: "Ses günlüğü dışa aktarılamadı.",
+        exportFailed: "Ses günlüğü dışa aktarılamadı. Tekrar deneyin.",
         clearLabel: "Günlüğü temizle",
         clearDescription:
           "Kaydedilmiş tüm kararları ve metin dökümlerini siler",
@@ -2576,7 +2634,76 @@ export const tr = {
         clearConfirmTitle: "Ses kararı günlüğü temizlensin mi?",
         clearConfirmDescription:
           "{rows} satır ve metin dökümleri bu bilgisayardan silinir. Bu işlem geri alınamaz.",
-        clearFailed: "Ses günlüğü temizlenemedi.",
+        clearFailed: "Ses günlüğü temizlenemedi. Tekrar deneyin.",
+        switches: {
+          clauseFirstChunk: {
+            label: "Daha erken konuşmaya başla",
+            description: "Yanıtın ilk bölümünü cümle bitmeden sese gönderir ve ardından kısa bir duraklama ekler. Yanıtlar yaklaşık 0,3 sn daha erken başlar.",
+          },
+          speechNormalize: {
+            label: "Sayıları kelime olarak oku",
+            description: "Ses okumadan önce fiyatları, saatleri, tarihleri, kesirleri, telefon numaralarını ve Roma rakamlarını kelimelere çevirir. Yalnızca İngilizce.",
+          },
+          heardCut: {
+            label: "Yalnızca duyduğunuzu tut",
+            description: "Bir yanıtı böldüğünüzde sohbet modeli yalnızca siz araya girmeden önce söylenen kısmı hatırlar.",
+          },
+        },
+        turnEnding: {
+          label: "Sıranızın sonu",
+          options: {
+            smartTurn: {
+              label: "Smart Turn",
+              description: "Küçük bir sıra sonu modeli bitirdiğinizi dinler; böylece yanıt sabit duraklamaya göre yaklaşık 0,3 sn daha erken başlar. Bitirdiğinizi duymazsa duraklama dolar ve sözleriniz kontrol edilir: ayarlıysa karar modeliyle, değilse yarım kalmış görünüp görünmedikleriyle.",
+            },
+            smartTurnJudge: {
+              label: "Smart Turn + karar modeli",
+              description: "Smart Turn bitirdiğinizi duyduğunda karar modelinden de onay ister. Testlerde bu, daha fazla kesintiyi yakalamadan daha fazla biten sırayı tuttu. Karar modeli yoksa Smart Turn gibi çalışır.",
+            },
+            wait: {
+              label: "Sabit duraklama",
+              description: "Bir saniyelik sessizlik sıranızı bitirir.",
+            },
+          },
+          judgeBar: {
+            label: "Karar modeli bu kadar emin olmalı",
+            description: "Daha yüksek değer, devam edebilmeniz için daha fazla sırayı tutar; böylece daha az yanıt düşüncenizin ortasında başlar, ancak biten sıralar daha uzun bekler.",
+          },
+        },
+        decisionModel: {
+          label: "Karar modeli (isteğe bağlı)",
+          description: "Smart Turn'ün bitiş saymadığı bir duraklamadan sonra söylediklerinizi okur ve bir düşüncenin ortasındaysanız sıranızı tutar. Ayrıca dolgu cümlelerini ve yanıtın üzerine konuştuğunuzda ne yapılacağını seçer.",
+          noneDescription: "Sesli mod onsuz da çalışır. Bir duraklamadan sonra sıranız yalnızca döküm yarım kalmış görünüyorsa tutulur; karar modeli cümle ortasındaki daha fazla duraklamayı yakalar.",
+          none: "Yok",
+          loading: "Karar modeli yükleniyor",
+        },
+        replyInstruction: {
+          label: "Yanıtlar nasıl söylenir",
+          options: {
+            conversation: {
+              label: "Sohbet",
+              description: "Kısa sesli yanıtlar, önce cevap. Yanlış duyulan kelimeleri hesaba katar, bir araç çağrısından önce tek cümle söyler ve kodu ya da bağlantıları yalnızca siz isterseniz gösterir.",
+            },
+            spoken: {
+              label: "Sesli yanıt",
+              description: "Sade konuşmayla bir ila üç kısa cümle; yanıt uzunsa önce kısa bir özet. Kod veya listeler yalnızca siz isterseniz.",
+            },
+            custom: {
+              label: "Özel",
+              description: "Sesli mod çalışırken sohbetin talimatlarından sonra gönderilen kendi talimatınız.",
+            },
+            none: {
+              label: "Yok",
+              description: "Sohbet modeli konuşma hakkında talimat almaz; yanıtlar yazılı sohbetteki kadar uzun olur.",
+            },
+          },
+          custom: {
+            label: "Talimatınız",
+            placeholder: "Örneğin: Bir arkadaşın yapacağı gibi tek kısa cümleyle yanıt ver.",
+            hint: "{n} / {max} karakter",
+            empty: "Bir talimat yazana kadar hiçbir şey gönderilmez.",
+          },
+        },
       },
     },
     general: {

@@ -13,7 +13,10 @@ export type VoiceOrbState =
   | "speaking"
   | "hearing"
   | "loading"
-  | "paused";
+  | "paused"
+  | "switching"
+  | "downloading"
+  | "needsDownload";
 
 export type VoiceOrbInputs = {
   voiceMode: VoiceMode;
@@ -27,9 +30,11 @@ export type VoiceOrbInputs = {
   isReasoning: boolean;
   isSpeaking: boolean;
   voicePaused?: boolean;
+  chatSwitching?: boolean;
+  sttDownload?: "needed" | "downloading" | null;
 };
 
-export type VoiceOrbDecision =
+type VoiceOrbDecision =
   | { kind: "set"; state: VoiceOrbState | null }
   | { kind: "hold" };
 
@@ -40,7 +45,9 @@ const set = (state: VoiceOrbState | null): VoiceOrbDecision => ({
 
 export function deriveOrbState(inputs: VoiceOrbInputs): VoiceOrbDecision {
   if (inputs.voiceMode !== "active") return set(null);
-  if (!inputs.hasChatModel) return set("waiting");
+  if (!inputs.hasChatModel) return set(inputs.chatSwitching ? "switching" : "waiting");
+  if (inputs.sttDownload === "downloading") return set("downloading");
+  if (inputs.sttDownload === "needed") return set("needsDownload");
   if (inputs.voicePaused) return set("paused");
   // Grey-blue, not the lilac of TTS synthesis, so warming up never reads as ready or as speech.
   if (inputs.voiceSlotLoading || inputs.voiceInputsLoading) return set("loading");

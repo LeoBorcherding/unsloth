@@ -17,10 +17,11 @@ import { stripSearchImageTokens } from "../search-images/search-images";
 import { useExternalProvidersStore } from "../stores/external-providers-store";
 import { markdownToSpeechText } from "../utils/speech-text";
 import { splitIntoSentences } from "../voice/speech-text";
+import type { VoiceReference } from "../voice/voice-pin";
 import { canProbeLinuxVoice, linuxVoiceAvailable, speakLinuxVoice } from "../voice/linux-system-voice";
 import { ensureSpeechModel, SpeechModelNotLoadedError } from "../voice/speech-model-loader";
 import { type SpeechVoiceOverride, routeSpeech, speechIsAutomatic } from "../voice/speech-routing";
-import { planTtsChunk } from "../voice/tts-chunk-plan";
+import { planTtsChunk, spokenChunk } from "../voice/tts-chunk-plan";
 
 /** "default" resolves to the platform's default voice; undefined lets the browser pick. */
 export function findTtsVoice(
@@ -327,18 +328,49 @@ function readAloudError(
   return new Error(detail);
 }
 
+export type TtsTiming = { resolve_ms?: number; synth_ms?: number };
+
 export async function generateStudioTtsAudio(
   text: string,
   signal?: AbortSignal,
   voiceId?: string,
   speechModel?: { path: string; variant?: string; automatic: boolean },
-  voiceMode?: { model: string; voiceId: string; speaker?: string },
+  voiceMode?: StudioTtsOptions,
 ): Promise<string> {
-  const ttsStudioVoiceId = voiceMode
-    ? voiceMode.voiceId
+  return (await generateStudioTtsClip(text, signal, voiceMode, voiceId, speechModel)).url;
+}
+
+type StudioTtsOptions = {
+  model: string;
+  voiceId: string;
+  speaker?: string;
+  reference?: VoiceReference;
+  audioOptions?: Record<string, boolean | number | string>;
+};
+
+/** The picked speaker overrides any voice in the model options. */
+export function ttsAudioOptions(
+  options: Pick<StudioTtsOptions, "speaker" | "audioOptions"> | undefined,
+): { audio_options?: Record<string, boolean | number | string> } {
+  const merged = {
+    ...options?.audioOptions,
+    ...(options?.speaker ? { voice: options.speaker } : {}),
+  };
+  return Object.keys(merged).length ? { audio_options: merged } : {};
+}
+
+export async function generateStudioTtsClip(
+  text: string,
+  signal?: AbortSignal,
+  options?: StudioTtsOptions,
+  voiceId?: string,
+  speechModel?: { path: string; variant?: string; automatic: boolean },
+): Promise<{ url: string; timing?: TtsTiming }> {
+  const ttsStudioVoiceId = options
+    ? options.voiceId
     : voiceId || useVoiceSettingsStore.getState().ttsStudioVoiceId;
-  const model = voiceMode
-    ? voiceMode.model
+  const model = options
+    ? options.model
     : speechModel
     ? await ensureSpeechModel(speechModel.path, speechModel.variant, { automatic: speechModel.automatic, signal })
     : await resolveReadAloudModel(Boolean(ttsStudioVoiceId), signal);
@@ -353,7 +385,10 @@ export async function generateStudioTtsAudio(
       max_tokens: TTS_MAX_TOKENS,
       ...(model ? { model } : {}),
       ...(ttsStudioVoiceId ? { voice_id: ttsStudioVoiceId } : {}),
-      ...(voiceMode?.speaker ? { audio_options: { voice: voiceMode.speaker } } : {}),
+      ...(!ttsStudioVoiceId && options?.reference
+        ? { reference_input_id: options.reference.inputId, reference_text: options.reference.text }
+        : {}),
+      ...ttsAudioOptions(options),
     }),
     signal,
   });
@@ -364,23 +399,39 @@ export async function generateStudioTtsAudio(
       formatApiErrorBody(body) ?? `HTTP ${response.status}`,
       model,
       ttsStudioVoiceId,
-      !voiceMode,
+      !options,
       Boolean(voiceId),
     );
   }
   const data = (await response.json()) as {
     audio?: { data?: string };
     choices?: { finish_reason?: string }[];
+    timing?: TtsTiming | null;
   };
   if (!data.audio?.data) {
     throw new Error("The TTS model returned no audio.");
   }
   if (data.choices?.[0]?.finish_reason === "length") {
     toast.warning(
-      "Read aloud stopped at the speech model's length limit before the end of the reply.",
+      options
+        ? "Speech stopped at the speech model's length limit before the end of the text."
+        : "Read aloud stopped at the speech model's length limit before the end of the reply.",
     );
   }
-  return `data:audio/wav;base64,${data.audio.data}`;
+  return { url: `data:audio/wav;base64,${data.audio.data}`, timing: data.timing ?? undefined };
+}
+
+export async function uploadVoiceReference(wav: ArrayBuffer, signal?: AbortSignal): Promise<string> {
+  const response = await authFetch("/api/inference/audio/inputs?name=voice-mode.wav", {
+    method: "POST",
+    headers: { "Content-Type": "audio/wav" },
+    body: wav,
+    signal,
+  });
+  if (!response.ok) throw new Error(`HTTP ${response.status}`);
+  const record = (await response.json()) as { id?: string };
+  if (!record.id) throw new Error("The server kept no clip.");
+  return record.id;
 }
 
 export async function generateCustomTtsAudio(
@@ -497,7 +548,7 @@ export function readAloudChunks(text: string): string[] {
         waitedMs: 0,
       }),
     );
-    chunks.push(pending.splice(0, take).join(" "));
+    chunks.push(spokenChunk(pending.splice(0, take)));
   }
   return chunks;
 }

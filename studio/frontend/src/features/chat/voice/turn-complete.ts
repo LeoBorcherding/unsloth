@@ -27,7 +27,7 @@ export function looksUnfinished(text: string): boolean {
   if (!t) return false;
   if (/[,;:\-–—]$|\.\.\.$|…$/.test(t)) return true;
   if (/[.!?]["')\]]?$/.test(t)) return false;
-  const words = t.toLowerCase().replace(/[^\p{L}\p{N}'\s]/gu, " ").split(/\s+/).filter(Boolean);
+  const words = wordsOf(t);
   const last = words[words.length - 1] ?? "";
   if (words.length >= 3 && QUESTION_START.test(words[0]) && QUESTION_END.has(last)) return false;
   if (DANGLING.has(last)) return true;
@@ -45,11 +45,26 @@ export function isBackchannel(text: string): boolean {
   return words.length > 0 && words.every((w) => BACKCHANNEL.has(w) || /^(m+|h+m+|u+h+|a+h+|o+h+)$/.test(w));
 }
 
+const plainSpeech = (t: string) => t.toLowerCase().replace(/[^\p{L}\s]/gu, " ").trim().replace(/\s+/g, " ");
+
+const ACKNOWLEDGEMENTS = new Set([
+  "okay", "ok", "right", "sure", "alright", "all right", "i see", "got it", "wow", "really", "cool",
+  "nice", "true", "interesting", "makes sense", "go on",
+]);
+const ANSWER_WORDS = new Set(["yes", "yeah", "yep"]);
+
+/** Whole transcript only: "okay, stop" is a request. */
+export function isAcknowledgement(transcript: string, reply: string): boolean {
+  const said = plainSpeech(transcript);
+  if (ACKNOWLEDGEMENTS.has(said)) return true;
+  return ANSWER_WORDS.has(said) && !reply.trim().endsWith("?");
+}
+
 // Only ever dropped as the whole transcript.
 const STT_NOISE = new Set(["you", "thank you", "thank you very much", "thanks", "thanks for watching", "bye", "the end"]);
 
 export function isSttNoise(text: string): boolean {
-  return STT_NOISE.has(text.toLowerCase().replace(/[^\p{L}\s]/gu, " ").trim().replace(/\s+/g, " "));
+  return STT_NOISE.has(plainSpeech(text));
 }
 
 export function joinTurn(held: string, next: string): string {

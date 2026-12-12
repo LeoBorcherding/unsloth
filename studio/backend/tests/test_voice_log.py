@@ -206,13 +206,45 @@ def test_an_outcome_for_a_deleted_chat_is_not_written():
     assert not vl.outcomes_path().exists() or "secret words" not in vl.outcomes_path().read_text()
 
 
-def test_the_chat_delete_route_scopes_the_log_to_the_caller():
-    import inspect
+def test_the_chat_delete_route_scopes_the_log_to_the_caller(monkeypatch):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
 
+    from auth.authentication import get_current_subject
     from routes import chat_history
-    assert "_remove_voice_log_rows, payload.ids, current_account_id()" in inspect.getsource(
-        chat_history.delete_threads
-    )
+
+    alice = vl.append("judge", {"text": "alice"}, "sent", 0.9, 1.0, thread_id = "t1", account = "alice")
+    vl.append("judge", {"text": "bob"}, "sent", 0.9, 1.0, thread_id = "t1", account = "bob")
+    app = FastAPI()
+    app.include_router(chat_history.router, prefix = "/api/chat")
+    app.dependency_overrides[get_current_subject] = lambda: "tester"
+    monkeypatch.setattr(chat_history, "current_account_id", lambda: "bob")
+
+    deleted = TestClient(app).request("DELETE", "/api/chat/threads", json = {"ids": ["t1"]})
+    assert deleted.status_code == 200
+    assert [r["id"] for r in vl.read_rows()] == [alice]
+
+
+def test_loop_events_are_recorded_only_beside_the_debug_clips(tmp_path, monkeypatch):
+    from core.inference import voice_log
+
+    monkeypatch.delenv(voice_log.TRACE_DIR_ENV, raising = False)
+    assert voice_log.trace_enabled() is False
+    assert voice_log.append_trace("turn.end", {"p": 0.9}, 12.5) is False
+
+    folder = tmp_path / "debug"
+    monkeypatch.setenv(voice_log.TRACE_DIR_ENV, str(folder))
+    assert voice_log.trace_enabled() is True
+    assert voice_log.append_trace("turn.end", {"p": 0.9}, 12.5) is True
+    assert voice_log.append_trace("stt", None, None) is True
+    rows = [
+        json.loads(line)
+        for line in (folder / "voice-trace.jsonl").read_text(encoding = "utf-8").splitlines()
+    ]
+    assert [(r["event"], r["detail"], r["t"]) for r in rows] == [
+        ("turn.end", {"p": 0.9}, 12.5),
+        ("stt", {}, None),
+    ]
 
 
 def test_an_outcome_reported_after_the_last_export_is_in_the_next_one(monkeypatch):

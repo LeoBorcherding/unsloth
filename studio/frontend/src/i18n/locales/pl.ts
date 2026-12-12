@@ -991,20 +991,31 @@ export const pl = {
     usingTool: "Używa narzędzia: {tool}",
     more: "+{n} więcej",
   },
+  voice: {
+    interrupted: {
+      spokenUpTo: "Przerwano po „…{words}”",
+      none: "Przerwano przed wypowiedzeniem",
+      useFull: "Użyj pełnej odpowiedzi",
+      restoreFailed: "Nie udało się przywrócić pełnej odpowiedzi. Spróbuj ponownie.",
+    },
+  },
   voiceOrb: {
     waitingForSend: "Czeka, aż wyślesz",
     states: {
       waiting: "Wybierz model",
       listening: "Słucha",
       hearing: "Słyszy cię",
-      loading: "Rozgrzewa się",
-      transcribing: "Transkrybuje",
-      thinking: "Myśli",
-      generating: "Pisze odpowiedź",
-      synthesizing: "Generuje głos",
+      loading: "Rozgrzewa się…",
+      transcribing: "Transkrybuje…",
+      thinking: "Myśli…",
+      generating: "Pisze odpowiedź…",
+      synthesizing: "Generuje głos…",
       speaking: "Mówi",
       paused: "Wstrzymano",
       muted: "Wyciszono",
+      switching: "Przełączanie modelu czatu…",
+      downloading: "Pobieranie transkrybera…",
+      needsDownload: "Pobierz transkryber, aby mówić",
     },
     help: {
       aria: "Co wykrywa tryb głosowy",
@@ -1033,6 +1044,8 @@ export const pl = {
     },
     holdToStopAria: "{label}, przytrzymaj, aby zatrzymać",
     holdToStopTip: "{label} · przytrzymaj, aby zatrzymać",
+    approvalGone: "To żądanie nie czeka już na odpowiedź.",
+    approvalRetry: "Nie udało się wysłać Twojej decyzji. Spróbuj ponownie.",
     decisions: {
       turnSent: "{pct}% wysłano",
       turnWaiting: "{pct}% czeka",
@@ -1068,8 +1081,11 @@ export const pl = {
     start: "Uruchom tryb głosowy",
     end: "Zakończ tryb głosowy",
     holdToFloat: "{action} · przytrzymaj, aby odpiąć",
-    synthFailed: "Nie udało się zsyntetyzować mowy",
-    transcriptionFailed: "Transkrypcja nie powiodła się.",
+    synthFailed: "Nie udało się zsyntetyzować mowy. Spróbuj ponownie.",
+    transcriptionFailed: "Transkrypcja nie powiodła się. Spróbuj ponownie.",
+    micAccessFailed: "Tryb głosowy nie mógł uzyskać dostępu do mikrofonu.",
+    loadFailed: "Nie udało się wczytać modelu głosu. Spróbuj ponownie lub wybierz inny głos.",
+    setUp: "Tryb głosowy: wybierz modele i zacznij",
   },
   context: {
     title: "Kontekst",
@@ -1131,6 +1147,12 @@ export const pl = {
     ready: "Gotowe: {n}",
     loading: "ładowanie",
     error: "błąd",
+    notStarted: "nie uruchomiono",
+    downloadNeeded: "wymaga pobrania",
+    transcriberMissing: "Model {model} nie jest jeszcze pobrany, więc tryb głosowy Cię nie słyszy.",
+    startHint: "Modele załadują się po uruchomieniu trybu głosowego.",
+    startHintDownload: "Przy starcie najpierw pobierany jest model transkrypcji ({size}).",
+    startHintDownloadUnsized: "Przy starcie najpierw pobierany jest model transkrypcji.",
     back: "Wróć do modeli głosowych",
     selectChatModelFirst: "Najpierw wybierz model czatu",
     roles: {
@@ -1142,23 +1164,38 @@ export const pl = {
     },
     state: {
       loaded: "Załadowano",
-      loading: "Ładowanie",
+      loading: "Ładowanie…",
       notLoaded: "Nie załadowano",
+      loadsOnStart: "Załaduje się przy starcie",
+      downloadsOnStart: "Pobierany przy starcie",
+      downloading: "Pobieranie…",
+      notSetUp: "Nie skonfigurowano",
       error: "Błąd",
     },
     builtinClassifiers: "Wbudowane klasyfikatory",
+    decideNotSetUp: "Wbudowane klasyfikatory nie są zainstalowane na tym serwerze. Tryb głosowy działa bez nich, możesz też wybrać model decyzyjny.",
+    speedValue: "{speed}×",
+    optionsLoading: "Wczytywanie opcji głosu…",
+    optionsUnavailable: "Opcje głosu pojawią się po pobraniu tego modelu.",
+    moreOptions: "Więcej opcji",
+    moreOptionsChanged: "· zmienione: {n}",
+    optionsApplyNext: "Zmiany obowiązują od następnego zdania.",
+    resetOptions: "Przywróć domyślne",
     modelsOwnVoice: "Własny głos modelu",
-    randomEachSentence: "Losowy głos w każdym zdaniu",
+    newVoiceEachSession: "Nowy głos w każdej sesji",
     builtinSpeakers: "Wbudowane",
+    builtinDetectors: "Wbudowane",
+    thinkFirst: "Myśl przed odpowiedzią",
+    thinkFirstHint: "Zaczyna mówić później",
     savedVoices: "Zapisane głosy",
     decideHint:
       "Po przełączeniu ładowanie zaczyna się od razu; użyje go następna decyzja.",
     decideGroupFineTunes: "Dostrojone",
     decideOwnerOnly: "Tylko właściciel instalacji może to zmienić",
     decideUnavailable: "Niedostępne",
-    decideSwitchFailed: "Nie udało się przełączyć modelu decyzyjnego",
+    decideSwitchFailed: "Nie udało się przełączyć modelu decyzyjnego. Spróbuj ponownie.",
     tabRecommended: "Polecane",
-    searchPlaceholder: "Szukaj modeli decyzyjnych",
+    searchPlaceholder: "Szukaj modeli decyzyjnych…",
     filterAria: "Filtruj według rodziny",
     filterAll: "Wszystkie",
     sortAria: "Sortuj modele decyzyjne",
@@ -1172,6 +1209,16 @@ export const pl = {
       "Tryb głosowy wykrywa mowę wyłącznie detektorami audio GGUF.",
     cantListenWith:
       "Tryb głosowy nie potrafi jeszcze słuchać za pomocą tego modelu.",
+    chatModelVoice: "Głos modelu czatu",
+    chatModelVoiceHint: "Słyszy cię i odpowiada własnym głosem",
+    chatModelCannotSpeak: "Model czatu nie potrafi odpowiadać mową. Załaduj LFM3-Audio-2B lub LFM3-Omni-2B albo wybierz inny głos.",
+    lfmGgufCannotSpeak: "Wersje GGUF modelu LFM3 nie potrafią odpowiadać własnym głosem (wersja LFM3-Audio działa w audio.cpp tylko jako głos). Załaduj do tego model LFM3 w formacie safetensors albo wybierz inny głos.",
+    speakerFemale: "Żeński",
+    speakerMale: "Męski",
+    chatModelLoading: "przełączanie modelu czatu…",
+    chatModelWaiting: "czekanie na model czatu",
+    downloadingTranscriber: "pobieranie transkrybera…",
+    thinkNeedsChatThinking: "Najpierw włącz Thinking w menu modelu",
   },
   chatFiles: {
     search: "Szukaj w nazwach plików lub promptach",
@@ -2415,6 +2462,10 @@ export const pl = {
           "Dyktowanie lokalne działa całkowicie offline, ale najpierw wymaga modelu mowy {model}. Około {size}, pobierane jednorazowo do pamięci podręcznej Hugging Face.",
         sttDownloadConfirmBodyUnsized:
           "Dyktowanie lokalne działa całkowicie offline, ale najpierw wymaga modelu mowy {model}. Jest on pobierany jednorazowo do pamięci podręcznej Hugging Face.",
+        sttDownloadConfirmBodyVoice:
+          "Tryb głosowy potrzebuje modelu mowy {model}, aby cię słyszeć. Około {size}, pobierane jednorazowo do pamięci podręcznej Hugging Face.",
+        sttDownloadConfirmBodyVoiceUnsized:
+          "Tryb głosowy potrzebuje modelu mowy {model}, aby cię słyszeć. Jest on pobierany jednorazowo do pamięci podręcznej Hugging Face.",
         sttOpenVoiceSettings: "Otwórz ustawienia Głos",
         sttDownloadStarted: "Pobieranie modelu {model}",
         sttDownloading: "Pobieranie… {progress}%",
@@ -2440,6 +2491,8 @@ export const pl = {
           "Zablokowano dostęp do mikrofonu. Zezwól na dostęp do mikrofonu dla tej strony Unsloth i spróbuj ponownie.",
         micAccessBlockedDesktop:
           "Zablokowano dostęp do mikrofonu. Spróbuj ponownie i wybierz Zezwól lub włącz mikrofon w systemowych ustawieniach prywatności.",
+        audioNotStarted:
+          "Przeglądarka zablokowała dźwięk trybu głosowego. Zezwól tej witrynie na dźwięk (autoodtwarzanie), a potem uruchom tryb głosowy ponownie.",
         micAccessUnsupported:
           "Dostęp do mikrofonu nie jest obsługiwany w tej przeglądarce lub w tym kontekście.",
         systemDefault: "Domyślny systemu",
@@ -2554,6 +2607,11 @@ export const pl = {
       },
       voiceMode: {
         sectionTitle: "Tryb głosowy",
+        voice: {
+          label: "Głos mówienia",
+          description: "Jak brzmi {model} w trybie głosowym. Możesz to ustawić przed załadowaniem modelu; panel głosu pokazuje te same opcje.",
+          modelDefaultNamed: "Domyślny modelu ({name})",
+        },
         arcsLabel: "Pokazuj łuki decyzji",
         arcsDescription:
           "Łuki kolejki, wtrącenia i przerwania wokół kuli głosowej.",
@@ -2592,14 +2650,83 @@ export const pl = {
         sinceLast: "Od ostatniego eksportu",
         exportButton: "Eksportuj JSONL",
         exported: "Wyeksportowano wiersze: {n}",
-        exportFailed: "Nie udało się wyeksportować dziennika głosowego.",
+        exportFailed: "Nie udało się wyeksportować dziennika głosowego. Spróbuj ponownie.",
         clearLabel: "Wyczyść dziennik",
         clearDescription: "Usuwa wszystkie zapisane decyzje i transkrypcje",
         clearButton: "Wyczyść dziennik",
         clearConfirmTitle: "Wyczyścić dziennik decyzji głosowych?",
         clearConfirmDescription:
           "Wiersze ({rows}) i ich transkrypcje zostaną usunięte z tego komputera. Tej operacji nie można cofnąć.",
-        clearFailed: "Nie udało się wyczyścić dziennika głosowego.",
+        clearFailed: "Nie udało się wyczyścić dziennika głosowego. Spróbuj ponownie.",
+        switches: {
+          clauseFirstChunk: {
+            label: "Zaczynaj mówić wcześniej",
+            description: "Wysyła pierwszy fragment odpowiedzi do głosu, zanim zdanie się skończy, z krótką pauzą po nim. Odpowiedzi zaczynają się około 0,3 s wcześniej.",
+          },
+          speechNormalize: {
+            label: "Czytaj liczby słownie",
+            description: "Zamienia ceny, godziny, daty, ułamki, numery telefonów i liczby rzymskie na słowa, zanim głos je przeczyta. Tylko po angielsku.",
+          },
+          heardCut: {
+            label: "Zachowaj tylko to, co usłyszałeś",
+            description: "Gdy przerwiesz odpowiedź, model czatu zapamięta tylko część wypowiedzianą, zanim się wtrąciłeś.",
+          },
+        },
+        turnEnding: {
+          label: "Koniec twojej tury",
+          options: {
+            smartTurn: {
+              label: "Smart Turn",
+              description: "Mały model końca tury nasłuchuje, kiedy kończysz, więc odpowiedź zaczyna się około 0,3 s wcześniej niż przy stałej pauzie. Gdy nie usłyszy, że skończyłeś, pauza mija, a twoje słowa są sprawdzane: przez model decyzyjny, jeśli jest ustawiony, a w przeciwnym razie pod kątem tego, czy wyglądają na urwane.",
+            },
+            smartTurnJudge: {
+              label: "Smart Turn + model decyzyjny",
+              description: "Prosi też model decyzyjny o zgodę, gdy Smart Turn usłyszy, że skończyłeś. W testach wstrzymywało to więcej zakończonych tur bez wychwytywania większej liczby urwań. Bez modelu decyzyjnego działa jak Smart Turn.",
+            },
+            wait: {
+              label: "Stała pauza",
+              description: "Sekunda ciszy kończy twoją turę.",
+            },
+          },
+          judgeBar: {
+            label: "Tak pewny musi być model decyzyjny",
+            description: "Wyższa wartość wstrzymuje więcej tur, abyś mógł mówić dalej, więc mniej odpowiedzi zaczyna się w połowie myśli, ale zakończone tury czekają dłużej.",
+          },
+        },
+        decisionModel: {
+          label: "Model decyzyjny (opcjonalny)",
+          description: "Odczytuje, co powiedziałeś po pauzie, której Smart Turn nie uznał za koniec, i wstrzymuje twoją turę, jeśli byłeś w połowie myśli. Wybiera też wtrącenia i decyduje, co zrobić, gdy mówisz w trakcie odpowiedzi.",
+          noneDescription: "Tryb głosowy działa bez niego. Po pauzie twoja tura jest wstrzymywana tylko wtedy, gdy transkrypcja wygląda na urwaną; model decyzyjny wychwytuje więcej pauz w środku zdania.",
+          none: "Brak",
+          loading: "Wczytywanie modelu decyzyjnego",
+        },
+        replyInstruction: {
+          label: "Jak wypowiadane są odpowiedzi",
+          options: {
+            conversation: {
+              label: "Rozmowa",
+              description: "Krótkie odpowiedzi mówione, najpierw sedno. Liczy się ze źle usłyszanymi słowami, mówi jedno zdanie przed użyciem narzędzia i pokazuje kod lub linki tylko na prośbę.",
+            },
+            spoken: {
+              label: "Odpowiedź mówiona",
+              description: "Od jednego do trzech krótkich zdań prostym językiem, z krótką wersją na początku, gdy odpowiedź jest długa. Kod lub listy tylko na prośbę.",
+            },
+            custom: {
+              label: "Własna",
+              description: "Twoja własna instrukcja, wysyłana po instrukcjach czatu, gdy działa tryb głosowy.",
+            },
+            none: {
+              label: "Brak",
+              description: "Model czatu nie dostaje żadnej instrukcji o mówieniu; odpowiedzi są tak długie jak w czacie pisanym.",
+            },
+          },
+          custom: {
+            label: "Twoja instrukcja",
+            placeholder: "Na przykład: Odpowiadaj jednym krótkim zdaniem, jak przyjaciel.",
+            hint: "{n} z {max} znaków",
+            empty: "Nic nie zostanie wysłane, dopóki nie napiszesz instrukcji.",
+          },
+        },
       },
     },
     general: {

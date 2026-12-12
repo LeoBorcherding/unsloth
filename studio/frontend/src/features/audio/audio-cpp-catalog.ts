@@ -327,16 +327,16 @@ export const AUDIO_CPP_MODELS: readonly AudioCppModel[] = [
     languages: VOXTRAL_LANGUAGES,
   },
   { id: folder("PulseVAD-GGUF"), task: "vad" },
+  { id: folder("FireRedVAD-GGUF"), task: "vad" },
 ];
 
 /** Shared-repo folders the pickers leave out, and why. The nightly catalog check warns on a folder in neither list (the backend catalog lists it). */
 export const AUDIO_CPP_UNOFFERED_FOLDERS: Readonly<Record<string, string>> = {
   // Offer it on Transcribe once the Hub's main branch carries it (only on spec-refresh-v0.9.2 for now).
   "VibeVoice-ASR-Streaming-7B-GGUF": "not on the Hub's main branch yet",
-  "Smart-Turn-v3-GGUF": "needs a newer audio runtime",
+  "Smart-Turn-v3-GGUF": "voice mode loads it itself, to hear the end of a turn",
   "AST-AudioSet-GGUF": "needs a newer audio runtime",
   "CED-GGUF": "needs a newer audio runtime",
-  "FireRedVAD-GGUF": "needs a newer audio runtime",
   "MicroWakeWord-GGUF": "needs a newer audio runtime",
   "Phonon-2-GGUF": "needs a newer audio runtime",
   "Sherpa-KWS-GGUF": "needs a newer audio runtime",

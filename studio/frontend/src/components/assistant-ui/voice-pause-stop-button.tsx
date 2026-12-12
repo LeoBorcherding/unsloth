@@ -97,6 +97,7 @@ export const VoicePauseStopButton: FC = () => {
   };
 
   const holding = phase !== "idle";
+  const fadeMs = holding ? HOLD_TO_STOP_MS : 150;
   const armed = phase === "armed";
   const label = paused ? t("voiceOrb.bar.resume") : t("voiceOrb.bar.pause");
   return (
@@ -106,8 +107,8 @@ export const VoicePauseStopButton: FC = () => {
           type="button"
           variant="default"
           size="icon"
+          // No aria-pressed: the label already flips between Pause and Resume.
           aria-label={t("voiceOrb.holdToStopAria", { label })}
-          aria-pressed={paused}
           className={cn(
             "aui-composer-cancel relative ml-1.5 size-9 select-none overflow-hidden rounded-full transition-colors duration-150",
             armed &&
@@ -136,7 +137,7 @@ export const VoicePauseStopButton: FC = () => {
               className="col-start-1 row-start-1 grid place-items-center transition-opacity"
               style={{
                 opacity: holding ? 0 : 1,
-                transitionDuration: `${holding ? HOLD_TO_STOP_MS : 150}ms`,
+                transitionDuration: `${fadeMs}ms`,
               }}
             >
               {paused ? (
@@ -149,13 +150,10 @@ export const VoicePauseStopButton: FC = () => {
               className="col-start-1 row-start-1 grid place-items-center transition-opacity"
               style={{
                 opacity: holding ? 1 : 0,
-                transitionDuration: `${holding ? HOLD_TO_STOP_MS : 150}ms`,
+                transitionDuration: `${fadeMs}ms`,
               }}
             >
-              <HugeiconsIcon
-                icon={StopIcon}
-                className="composer-glyph-snap size-3.5 fill-current"
-              />
+              <HugeiconsIcon icon={StopIcon} className="composer-glyph-snap size-3.5 fill-current" aria-hidden="true" />
             </span>
           </span>
           <svg

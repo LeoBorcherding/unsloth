@@ -16,13 +16,22 @@ import { voiceTrace } from "./voice-trace";
 const TIMEOUT_MS = 400;
 // Asked while the chat model generates on the same GPU, where a cold call took 500 ms.
 const INTERJECT_TIMEOUT_MS = 1500;
-export const JUDGE_SEND_THRESHOLD = 0.65;
 
-async function post<T>(
-  path: string,
-  body: unknown,
-  timeoutMs = TIMEOUT_MS,
-): Promise<T | null> {
+// A 503 means the model is not installed; rest that path. A loading model sends Retry-After instead.
+const UNAVAILABLE_REST_MS = 60_000;
+const unavailableUntil = new Map<string, number>();
+
+export function clearVoiceModelRest(): void {
+  unavailableUntil.clear();
+}
+
+function restAfter503(res: Response): number {
+  const seconds = Number(res.headers.get("Retry-After"));
+  return seconds > 0 ? Math.min(seconds * 1000, UNAVAILABLE_REST_MS) : UNAVAILABLE_REST_MS;
+}
+
+async function post<T>(path: string, body: unknown, timeoutMs = TIMEOUT_MS): Promise<T | null> {
+  if ((unavailableUntil.get(path) ?? 0) > Date.now()) return null;
   const ctl = new AbortController();
   const timer = setTimeout(() => ctl.abort(), timeoutMs);
   const call = (async () => {
@@ -33,6 +42,7 @@ async function post<T>(
         body: JSON.stringify(body),
         signal: ctl.signal,
       });
+      if (res.status === 503) unavailableUntil.set(path, Date.now() + restAfter503(res));
       if (!res.ok) return null;
       return (await res.json()) as T;
     } catch {
@@ -114,6 +124,8 @@ export async function warmTurnModel(
 
 export interface JudgeAnswer {
   p: number;
+  /** Verdict from the server, which owns the bar (threshold). */
+  finished: boolean;
   id: string | null;
 }
 
@@ -121,15 +133,14 @@ export async function judgeTurnComplete(
   text: string,
 ): Promise<JudgeAnswer | null> {
   const fields = logFields();
-  const r = await post<{ p_complete: number; id?: string | null }>("judge", {
+  const r = await post<{ p_complete: number; finished: boolean; id?: string | null }>("judge", {
     text,
     ...fields,
   });
-  if (typeof r?.p_complete !== "number") return null;
-  publishTurnDecision(r.p_complete, r.p_complete >= JUDGE_SEND_THRESHOLD);
-  if (fields.log)
-    voiceTrace("laya.judge", { id: r.id ?? null, p: r.p_complete });
-  return { p: r.p_complete, id: r.id ?? null };
+  if (typeof r?.p_complete !== "number" || typeof r.finished !== "boolean") return null;
+  publishTurnDecision(r.p_complete, r.finished);
+  if (fields.log) voiceTrace("laya.judge", { id: r.id ?? null, p: r.p_complete });
+  return { p: r.p_complete, finished: r.finished, id: r.id ?? null };
 }
 
 export async function fillerFromModel(

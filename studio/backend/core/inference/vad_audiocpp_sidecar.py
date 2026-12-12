@@ -3,50 +3,130 @@
 
 from __future__ import annotations
 
-import json
-import tempfile
 import threading
-import wave
-from contextlib import contextmanager
+from dataclasses import dataclass
 from pathlib import Path
-from typing import Callable, Iterator, Optional
+from typing import Optional
 
-from core.inference import audio_cpp_files
-from core.inference.audio_cpp_models import (
-    AUDIO_CPP_REPO,
-    AudioCppModel,
-    AudioCppModelError,
-    forget,
-    parse_identifier,
-    require_runnable,
-    resolve,
-    split_variant_ref,
+from core.inference.clip_audiocpp_sidecar import (
+    CLIP_SAMPLE_RATE,
+    AudioCppClipSidecar,
+    ClipModelNotDownloadedError,
+    ClipError,
+    ClipUnavailableError,
+    resolve_hub_model,
 )
-from core.inference.audio_cpp_server import (
-    AudioCppServer,
-    AudioCppUnavailableError,
-    find_audio_cpp_server_binary,
-)
+from core.inference.audio_cpp_models import AudioCppModel, AudioCppVariant, RepoFile
+from core.inference.audio_cpp_server import find_audio_cpp_server_binary, runtime_release_key
 from loggers import get_logger
 
 logger = get_logger(__name__)
 
-DEFAULT_VAD_MODEL = f"{AUDIO_CPP_REPO}/PulseVAD-GGUF"
-_RUN_PATH = "/v1/tasks/run"
-_DETECT_TIMEOUT_SECONDS = 30.0
-MAX_CLIP_BYTES = 16 * 1024 * 1024
+_HUB_BARS = (300.0, 200.0)
 
 
-class VadError(Exception):
-    """A request-shaped failure (bad model id, not downloaded); the route maps it to a 4xx."""
+@dataclass(frozen = True)
+class BuiltinDetector:
+    id: str
+    family: str
+    display_name: str
+    bars: tuple[float, float] = _HUB_BARS
+    min_runtime: Optional[tuple[int, int, int]] = None
 
 
-class VadModelNotDownloadedError(VadError):
-    pass
+BUILTIN_PREFIX = "builtin/"
+BUILTIN_DETECTORS: dict[str, BuiltinDetector] = {
+    d.id: d
+    for d in (
+        # Earshot's 16 ms frames read short words 220-285 ms, not 300: lower bars.
+        BuiltinDetector(
+            "builtin/earshot-vad", "earshot_vad", "Earshot VAD", (200.0, 150.0), (0, 9, 3)
+        ),
+        BuiltinDetector("builtin/silero-vad", "silero_vad", "Silero VAD"),
+        BuiltinDetector("builtin/marblenet-vad", "marblenet_vad", "MarbleNet VAD"),
+    )
+}
+DEFAULT_VAD_MODEL = "builtin/earshot-vad"
+_ASSETS = Path(__file__).resolve().parents[2] / "assets" / "audio"
+_WEIGHT_SUFFIXES = (".safetensors", ".gguf")
 
 
-class VadUnavailableError(VadError):
-    """The audio runtime cannot run VAD here."""
+def _canonical(model: Optional[str]) -> str:
+    return ((model or "").strip() or DEFAULT_VAD_MODEL).lower()
+
+
+def is_builtin_id(model: Optional[str]) -> bool:
+    return _canonical(model).startswith(BUILTIN_PREFIX)
+
+
+def builtin_detector(model: Optional[str]) -> Optional[BuiltinDetector]:
+    return BUILTIN_DETECTORS.get(_canonical(model))
+
+
+def _weights(detector: BuiltinDetector, binary: Optional[str]) -> list[Path]:
+    roots = [_ASSETS / detector.family]
+    if binary:
+        runtime = Path(binary).resolve().parent
+        roots.append(runtime / "assets" / "framework" / "models" / detector.family)
+    for root in roots:
+        try:
+            files = sorted(
+                p for p in root.iterdir() if p.is_file() and p.suffix.lower() in _WEIGHT_SUFFIXES
+            )
+        except OSError:
+            continue
+        if files:
+            return files
+    return []
+
+
+def speech_bars(model_id: str) -> dict:
+    detector = BUILTIN_DETECTORS.get(model_id)
+    utterance_ms, barge_ms = detector.bars if detector else _HUB_BARS
+    return {"utterance_ms": utterance_ms, "barge_ms": barge_ms}
+
+
+def detectors() -> list[dict]:
+    listed = []
+    for d in BUILTIN_DETECTORS.values():
+        try:
+            _builtin_model(d)
+            available = True
+        except ClipUnavailableError:
+            available = False
+        listed.append({"id": d.id, "label": d.display_name, "available": available})
+    return listed
+
+
+def _builtin_model(detector: BuiltinDetector) -> AudioCppModel:
+    binary = find_audio_cpp_server_binary()
+    # An unknown release (a custom build) is not an old one.
+    release = runtime_release_key(binary) if binary else None
+    if detector.min_runtime and release is not None and release < detector.min_runtime:
+        raise ClipUnavailableError(
+            f"{detector.display_name} needs a newer audio runtime. Update the audio runtime from "
+            "the update banner, or run `unsloth studio update`."
+        )
+    weights = _weights(detector, binary)
+    if not weights:
+        raise ClipUnavailableError(f"{detector.display_name} is not included in this install.")
+    files = tuple(RepoFile(p.name, p.stat().st_size) for p in weights)
+    # A package variant: the runtime loads the whole folder.
+    variant = AudioCppVariant("builtin", files, "")
+    folder = weights[0].parent
+    return AudioCppModel(
+        id = detector.id,
+        repo_id = None,
+        folder = "",
+        display_name = detector.display_name,
+        family = detector.family,
+        task = "vad",
+        server_task = "vad",
+        variant = variant,
+        variants = (variant,),
+        default_variant = variant.key,
+        local_path = str(folder),
+    )
 
 
 def resolve_vad_model(
@@ -56,41 +136,15 @@ def resolve_vad_model(
     hf_token: Optional[str] = None,
 ) -> AudioCppModel:
     identifier = (model or "").strip() or DEFAULT_VAD_MODEL
-    base, variant = split_variant_ref(identifier)
-    if parse_identifier(base) is None:
-        raise VadError(f"'{model}' is not an audio GGUF the audio runtime can detect speech with.")
-    found = resolve(base, variant, hf_token, network = network)
-    if found is None and not network:
-        raise VadModelNotDownloadedError(f"VAD model '{base}' is not downloaded yet.")
-    if found is None:
-        raise VadError(f"'{model}' is not an audio GGUF the audio runtime can detect speech with.")
-    try:
-        require_runnable(found, "vad")
-    except AudioCppModelError as exc:
-        raise VadError(str(exc)) from exc
-    return found
-
-
-@contextmanager
-def _temp_wav(wav_bytes: bytes) -> Iterator[Path]:
-    with tempfile.NamedTemporaryFile(prefix = "unsloth-vad-", suffix = ".wav", delete = False) as f:
-        f.write(wav_bytes)
-        path = Path(f.name)
-    try:
-        yield path
-    finally:
-        try:
-            path.unlink()
-        except OSError:
-            pass
-
-
-def _wav_rate(path: Path) -> int:
-    try:
-        with wave.open(str(path), "rb") as w:
-            return w.getframerate()
-    except (wave.Error, OSError):
-        return 16000
+    builtin = builtin_detector(identifier)
+    if builtin is not None:
+        return _builtin_model(builtin)
+    if is_builtin_id(identifier):
+        # Hub-shaped, but not a Hub id: never look it up.
+        raise ClipError(f"'{model}' is not a detector Unsloth Studio includes.")
+    return resolve_hub_model(
+        identifier, "vad", "detect speech with", network = network, hf_token = hf_token
+    )
 
 
 def segments_from_result(payload: dict, fallback_rate: int) -> dict:
@@ -113,126 +167,48 @@ def segments_from_result(payload: dict, fallback_rate: int) -> dict:
     return {"segments": segments, "speech_ms": round(speech_ms, 1), "sample_rate": rate}
 
 
-class AudioCppVadSidecar:
-    def __init__(self) -> None:
-        self._lock = threading.RLock()
-        self._server: Optional[AudioCppServer] = None
-        self._model: Optional[AudioCppModel] = None
-        self._loading: Optional[str] = None
+class AudioCppVadSidecar(AudioCppClipSidecar):
+    label = "speech detector"
 
-    @property
-    def loaded_model(self) -> Optional[str]:
-        # Lock-free, like the STT sidecars: a detect holds the lock for a whole clip.
-        model, server = self._model, self._server
-        return model.id if model and server is not None and server.process.poll() is None else None
-
-    def is_loading(self) -> bool:
-        return self._loading is not None
-
-    def status(self) -> dict:
-        return {
-            "available": find_audio_cpp_server_binary() is not None,
-            "loaded_model": self.loaded_model,
-            "loading": self._loading,
-            "default_model": DEFAULT_VAD_MODEL,
-        }
-
-    def _server_alive(self) -> bool:
-        server = self._server
-        return server is not None and server.process.poll() is None
-
-    def _release_locked(self) -> bool:
-        """Returns whether the server process outlived its stop."""
-        server = self._server
-        if server is not None:
-            try:
-                server.stop()
-            except Exception:  # noqa: BLE001 - a dying child is already gone
-                pass
-        self._server = None
-        self._model = None
-        return server is not None and server.process.poll() is None
-
-    def unload(
+    def _resolve(
         self,
-        keep: Optional[Callable[[Optional[str]], bool]] = None,
-        strict: bool = False,
-    ) -> bool:
-        with self._lock:
-            # keep() judges the resident under the lock a load takes, so a detector swapped in meanwhile is never stopped.
-            if keep is not None and keep(self.loaded_model):
-                return False
-            had = self._server is not None
-            survived = self._release_locked()
-        # strict: an audio.cpp update must not replace the tree under a live server.
-        if strict and survived:
-            raise RuntimeError("the voice speech detector did not stop")
-        return had
+        model: Optional[str],
+        *,
+        network: bool,
+        hf_token: Optional[str] = None,
+    ) -> AudioCppModel:
+        return resolve_vad_model(model, network = network, hf_token = hf_token)
 
-    def load(self, model: Optional[str]) -> str:
-        entry = resolve_vad_model(model, network = False)
-        with self._lock:
-            if self._model is not None and self._model.id == entry.id and self._server_alive():
-                return entry.id
-            self._loading = entry.id
-            try:
-                try:
-                    path = audio_cpp_files.materialize(entry)
-                except FileNotFoundError:
-                    raise VadModelNotDownloadedError(
-                        f"VAD model '{entry.display_name}' is not downloaded yet."
-                    ) from None
-                except AudioCppUnavailableError as exc:
-                    raise VadUnavailableError(str(exc)) from exc
-                self._release_locked()
-                try:
-                    # A tiny model: on the CPU it never holds GPU memory chat or training needs.
-                    server = AudioCppServer.start(entry, path, force_cpu = True)
-                except AudioCppUnavailableError as exc:
-                    raise VadUnavailableError(str(exc)) from exc
-                self._server = server
-                self._model = entry
-            finally:
-                self._loading = None
-        return entry.id
+    def _known_cpu_id(self, model: Optional[str]) -> Optional[str]:
+        builtin = builtin_detector(model)
+        return builtin.id if builtin else None
+
+    def _weights_path(self, entry: AudioCppModel):
+        return entry.local_path if entry.id in BUILTIN_DETECTORS else super()._weights_path(entry)
 
     def download(
         self,
         model: Optional[str],
         hf_token: Optional[str] = None,
     ) -> str:
-        from core.inference import audio_cpp_backend
+        builtin = builtin_detector(model)
+        if builtin is not None:
+            # Nothing to fetch; still raises if this install cannot run it.
+            return _builtin_model(builtin).id
+        return super().download(model, hf_token)
 
-        # A private or gated repo needs the caller's token for the lookup too, not only the download.
-        entry = resolve_vad_model(model, network = True, hf_token = hf_token)
-        audio_cpp_backend.AudioCppBackend._download_missing(entry, hf_token)
-        # The load right after reads the cache-only resolution, which still remembers the miss.
-        forget(entry.id)
-        return entry.id
+    def status(self) -> dict:
+        return {**self.state(), "default_model": DEFAULT_VAD_MODEL, "detectors": detectors()}
 
     def detect(
         self,
-        wav_bytes: bytes,
+        audio: bytes,
         model: Optional[str] = None,
     ) -> dict:
-        if len(wav_bytes) > MAX_CLIP_BYTES:
-            raise VadError("Audio clip is too long for a speech check.")
-        from core.inference.stt_ggml_sidecar import _pcm_to_wav_bytes
-        from core.inference.stt_sidecar import _decode_audio_bounded
-
-        wav_bytes = _pcm_to_wav_bytes(_decode_audio_bounded(wav_bytes))
-        # Loaded under the same hold as the run: another model's load cannot swap the server between.
-        with self._lock:
-            model_id = self.load(model)
-            server = self._server
-            if server is None or not self._server_alive():
-                raise VadUnavailableError("The speech detector is not running.")
-            with _temp_wav(wav_bytes) as path:
-                body = {"model": server.model_id, "request": {"audio": str(path)}}
-                _, data = server.post_json(_RUN_PATH, body, timeout = _DETECT_TIMEOUT_SECONDS)
-                payload = json.loads(data.decode("utf-8"))
-                result = segments_from_result(payload, _wav_rate(path))
+        model_id, payload, _ = self.run_clip(audio, model)
+        result = segments_from_result(payload, CLIP_SAMPLE_RATE)
         result["model"] = model_id
+        result["bars"] = speech_bars(model_id)
         return result
 
 

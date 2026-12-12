@@ -114,14 +114,57 @@ def test_voice_models_routes_through_the_checkpoint(monkeypatch, tmp_path):
 
 
 def test_unset_env_keeps_the_v1_loaders(monkeypatch, tmp_path):
+    import sys
+
+    import numpy as np
+
     from core.inference import voice_models as vm
 
     monkeypatch.delenv(vd.ENV_CHECKPOINT, raising = False)
+    judge = tmp_path / "judge" / "models" / vm.JUDGE_ONNX
+    (judge / "onnx").mkdir(parents = True)
+    (judge / "onnx" / "model_int8.onnx").write_bytes(b"")
+    (judge / "tokenizer.json").write_text("{}")
+
+    class _Tokenizer:
+        def __init__(self, path):
+            pass
+
+        def enable_truncation(
+            self,
+            n,
+            direction = "right",
+        ):
+            pass
+
+        def encode(self, text):
+            return SimpleNamespace(ids = [1, 2, 3], attention_mask = [1, 1, 1])
+
+    class _Session:
+        def __init__(self, path, so, providers):
+            pass
+
+        def get_inputs(self):
+            return [SimpleNamespace(name = "input_ids"), SimpleNamespace(name = "attention_mask")]
+
+        def run(self, outputs, feed):
+            return [np.array([[0.0, 2.0]], dtype = np.float32)]
+
+    monkeypatch.setitem(
+        sys.modules, "tokenizers", SimpleNamespace(Tokenizer = SimpleNamespace(from_file = _Tokenizer))
+    )
+    monkeypatch.setitem(
+        sys.modules,
+        "onnxruntime",
+        SimpleNamespace(
+            SessionOptions = lambda: SimpleNamespace(intra_op_num_threads = 0),
+            InferenceSession = _Session,
+        ),
+    )
     models = vm.VoiceModels(root = tmp_path)
-    assert (
-        models.available("judge") is False
-    )  # nothing under tmp_path, and no checkpoint configured
-    assert "decision" not in models._models
+    assert models.available("judge") is True
+    assert models.backend("judge") == "onnx"
+    assert models.judge("are you done") == pytest.approx(0.8808, abs = 1e-4)
 
 
 def test_a_non_owner_first_call_resolves_the_installation_wide_pick(monkeypatch, tmp_path):
@@ -143,6 +186,36 @@ def test_a_non_owner_first_call_resolves_the_installation_wide_pick(monkeypatch,
 
     assert run_as(alice, models.available, "judge")
     assert run_as(OWNER, models.available, "judge")
+
+
+def test_row_meta_reuses_the_folder_size_until_the_folder_changes(monkeypatch, tmp_path):
+    import os
+
+    folder = tmp_path / "laya-ft"
+    folder.mkdir()
+    (folder / "model.safetensors").write_bytes(b"x" * 10)
+    checkpoint = SimpleNamespace(source = str(folder), layout = "laya", download_bytes = None)
+    vd._folder_bytes.cache_clear()
+    walks = []
+    real_rglob = type(folder).rglob
+    monkeypatch.setattr(
+        type(folder), "rglob", lambda self, p: walks.append(p) or real_rglob(self, p)
+    )
+    assert vd.row_meta(checkpoint)["size_bytes"] == 10
+    assert vd.row_meta(checkpoint)["size_bytes"] == 10 and len(walks) == 1
+    (folder / "extra.bin").write_bytes(b"y" * 5)
+    stamp = folder.stat().st_mtime_ns + 1_000_000_000
+    os.utime(folder, ns = (stamp, stamp))
+    assert vd.row_meta(checkpoint)["size_bytes"] == 15 and len(walks) == 2
+
+
+def test_row_meta_reads_past_a_broken_clef_config(tmp_path):
+    folder = tmp_path / "clef"
+    folder.mkdir()
+    (folder / "unsloth_decision_config.json").write_text("[1, 2]", encoding = "utf-8")
+    checkpoint = SimpleNamespace(source = str(folder), layout = "clef", download_bytes = None)
+    meta = vd.row_meta(checkpoint)
+    assert meta["family"] == "Clef" and meta["params"] is None
 
 
 def _laya_tokenizer():

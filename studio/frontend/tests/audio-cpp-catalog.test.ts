@@ -627,8 +627,10 @@ test("every Settings dictation path carries the saved quant", () => {
 
   // the prompt fetches the requester's pin, not the current Voice setting.
   const prompt = readSrc("features/settings/components/stt-download-prompt.tsx");
-  assert.match(prompt, /hfApiToken\(hfToken\),\s*undefined,\s*request\.ggufVariant,/);
-  assert.match(prompt, /const variant = pending\?\.ggufVariant \?\? null;/);
+  const downloadNow = readSrc("features/settings/lib/stt-download-now.ts");
+  assert.match(downloadNow, /hfApiToken\(hfToken\),\s*undefined,\s*request\.ggufVariant,/);
+  assert.match(prompt, /downloadSttNow\(request\)/);
+  assert.match(prompt, /const variant = shown\?\.ggufVariant \?\? null;/);
   assert.doesNotMatch(prompt, /sttGgufVariant/);
   assert.match(prompt, /candidate\.quant === \(variant \?\? listing\.default_variant\)/);
   assert.match(adapter, /requestSttDownload\(sessionModel, \{ ggufVariant: sessionVariant \}\)/);
@@ -659,7 +661,7 @@ test("every Settings dictation path carries the saved quant", () => {
   );
   assert.match(voiceTab, /!loaded &&\s*landedPinned\s*\)/);
   assert.match(
-    prompt,
+    downloadNow,
     /trackSttDownload\(request\.model, \{\s*ggufVariant: request\.ggufVariant \?\? null,\s*downloadId: download\.download_id,/,
   );
   assert.match(mirror, /sttModelVariant\(model, sttGgufVariant\)/);

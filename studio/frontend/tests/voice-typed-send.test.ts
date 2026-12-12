@@ -2,7 +2,6 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
 import test from "node:test";
 
 import { isTypedVoiceSubmit } from "../src/features/chat/voice/typed-send.ts";
@@ -10,9 +9,6 @@ import {
   registerVoiceTypedSubmit,
   requestVoiceTypedSubmit,
 } from "../src/features/chat/voice/voice-loop-bridge.ts";
-
-const SRC = new URL("../src/", import.meta.url);
-const read = (relative: string) => readFileSync(new URL(relative, SRC), "utf8");
 
 function composer(state: { paused: boolean; held?: string; parked?: string }) {
   const sent: string[] = [];
@@ -68,20 +64,11 @@ test("an unmounted loop leaves the old end-the-turn behaviour", () => {
   assert.equal(requestVoiceTypedSubmit("typed"), false);
 });
 
-test("the composer asks the loop to send typed text before ending dictation", () => {
-  const src = read("components/assistant-ui/thread.tsx");
-  const branch = src.slice(src.indexOf("if (voiceEngaged && isDictating) {"));
-  const typed = branch.indexOf("requestVoiceTypedSubmit(composerText)");
-  const stop = branch.indexOf("aui.composer().stopDictation()");
-  assert.ok(typed > 0 && typed < stop);
-});
-
-test("the engine registers the typed send, cancels the session and skips the interject model", () => {
-  const src = read("features/chat/voice/voice-engine.tsx");
-  assert.match(src, /registerVoiceTypedSubmit\(\(box\) =>/);
-  assert.match(src, /cancelVoiceSession\(\);\s*submitTranscript\(box, true\)/);
+test("the composer is emptied once the loop has taken a typed turn", async () => {
+  const { readFileSync } = await import("node:fs");
+  const thread = readFileSync(new URL("../src/components/assistant-ui/thread.tsx", import.meta.url), "utf8");
   assert.match(
-    src,
-    /if \(!typed && thread\.getState\(\)\.isRunning && \(latestAssistantIsReasoning\(\) \|\| replyNotStarted\(\)\)\)/,
+    thread,
+    /if \(requestVoiceTypedSubmit\(composerText\)\) \{\s*aui\.composer\(\)\.setText\(""\);\s*return;\s*\}/,
   );
 });

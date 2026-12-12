@@ -15,9 +15,15 @@ export const OrbApprovalCard: FC<{ id: string; more: number }> = ({
 }) => {
   const t = useT();
   const [pending, setPending] = useState(false);
+  const [failure, setFailure] = useState<"retry" | "gone" | null>(null);
   const decide = (decision: "allow" | "deny") => {
     setPending(true);
-    void decideToolCall(id, decision).finally(() => setPending(false));
+    setFailure(null);
+    void decideToolCall(id, decision)
+      .then((result) => {
+        if (result === "retry" || result === "gone") setFailure(result);
+      })
+      .finally(() => setPending(false));
   };
   const brief = toolBrief(id);
   // An image share is decided on the chat card, which carries its disclosure.
@@ -47,15 +53,16 @@ export const OrbApprovalCard: FC<{ id: string; more: number }> = ({
       </span>
       <span className="flex shrink-0 items-center gap-2">
         {disclosed ? (
-          <Button size="xs" onClick={() => setVoiceOrbCollapsed(true)}>
+          <Button type="button" size="xs" onClick={() => setVoiceOrbCollapsed(true)}>
             {t("voiceControls.backToChat")}
           </Button>
         ) : (
-          <Button size="xs" disabled={pending} onClick={() => decide("allow")}>
+          <Button type="button" size="xs" disabled={pending} onClick={() => decide("allow")}>
             {t("browser.agent.allow")}
           </Button>
         )}
         <Button
+          type="button"
           size="xs"
           variant="destructive"
           disabled={pending}
@@ -64,6 +71,11 @@ export const OrbApprovalCard: FC<{ id: string; more: number }> = ({
           {t("browser.agent.deny")}
         </Button>
       </span>
+      {failure ? (
+        <p role="alert" className="w-full text-right text-ui-12 text-destructive">
+          {t(failure === "gone" ? "voiceOrb.approvalGone" : "voiceOrb.approvalRetry")}
+        </p>
+      ) : null}
     </div>
   );
 };

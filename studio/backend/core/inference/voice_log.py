@@ -17,7 +17,7 @@ from typing import Any, Optional
 
 from core.inference.voice_models import MODELS
 
-# Must match JUDGE_SEND_THRESHOLD in the frontend client.
+# /voice/judge reports ``finished`` against this bar.
 JUDGE_SEND_THRESHOLD = 0.65
 
 # A verdict is wrong when the outcome contradicts it; "restart" and a quiet filler have no observable error yet.
@@ -36,6 +36,7 @@ ERROR_KINDS: dict[str, dict[tuple[str, str], str]] = {
 _LOCK = threading.Lock()
 # (account, thread) deleted in this process: a decision still in flight then must not log its words again.
 _DELETED: set[tuple[str, str]] = set()
+_accounts: Optional[tuple[Path, dict[str, Optional[str]]]] = None
 
 
 def log_dir() -> Path:
@@ -57,6 +58,20 @@ def outcomes_path() -> Path:
     return log_dir() / "laya-outcomes.jsonl"
 
 
+def _append_locked(path: Path, row: dict) -> None:
+    path.parent.mkdir(parents = True, exist_ok = True)
+    with open(path, "a", encoding = "utf-8") as f:
+        f.write(json.dumps(row, ensure_ascii = False) + "\n")
+
+
+def _accounts_locked() -> dict[str, Optional[str]]:
+    global _accounts
+    path = log_path()
+    if _accounts is None or _accounts[0] != path:
+        _accounts = (path, {r["id"]: r.get("account") for r in _read_lines(path) if r.get("id")})
+    return _accounts[1]
+
+
 def _read_lines(path: Path) -> list[dict]:
     try:
         with open(path, encoding = "utf-8") as f:
@@ -75,6 +90,25 @@ def _read_lines(path: Path) -> list[dict]:
         if isinstance(row, dict):
             out.append(row)
     return out
+
+
+TRACE_DIR_ENV = "UNSLOTH_VOICE_TRACE_DIR"
+
+
+def trace_enabled() -> bool:
+    return bool(os.environ.get(TRACE_DIR_ENV))
+
+
+def append_trace(event: str, detail: Optional[dict], t: Optional[float]) -> bool:
+    folder = os.environ.get(TRACE_DIR_ENV)
+    if not folder:
+        return False
+    root = Path(folder)
+    root.mkdir(parents = True, exist_ok = True)
+    line = json.dumps({"at": time.time(), "t": t, "event": event, "detail": detail or {}})
+    with open(root / "voice-trace.jsonl", "a", encoding = "utf-8") as f:
+        f.write(line + "\n")
+    return True
 
 
 def judge_verdict(p_complete: float) -> str:
@@ -112,9 +146,9 @@ def append(
         if thread_id and (account or OWNER_ACCOUNT_ID, str(thread_id)) in _DELETED:
             return row_id
         path = log_path()
-        path.parent.mkdir(parents = True, exist_ok = True)
-        with open(path, "a", encoding = "utf-8") as f:
-            f.write(json.dumps(row, ensure_ascii = False) + "\n")
+        _append_locked(path, row)
+        if _accounts is not None and _accounts[0] == path:
+            _accounts[1][row_id] = account
     return row_id
 
 
@@ -135,13 +169,10 @@ def set_outcome(
     row = {"id": row_id, "outcome": outcome, "detail": detail or None, "at": time.time()}
     # Under the lock delete_thread_rows takes, so an outcome racing a chat delete cannot leave its words behind.
     with _LOCK:
-        logged = next((r for r in _read_lines(log_path()) if r.get("id") == row_id), None)
-        if logged is None or not _owned_by(logged, account):
+        accounts = _accounts_locked()
+        if row_id not in accounts or not _owned_by({"account": accounts[row_id]}, account):
             return False
-        path = outcomes_path()
-        path.parent.mkdir(parents = True, exist_ok = True)
-        with open(path, "a", encoding = "utf-8") as f:
-            f.write(json.dumps(row, ensure_ascii = False) + "\n")
+        _append_locked(outcomes_path(), row)
     return True
 
 
@@ -303,7 +334,9 @@ def _rewrite(path: Path, rows: list[dict]) -> None:
 
 def clear(account: Optional[str] = None) -> int:
     """Drop every row (with ``account``, only that account's) and their outcomes."""
+    global _accounts
     with _LOCK:
+        _accounts = None
         rows = _read_lines(log_path())
         keep = [r for r in rows if account is not None and not _owned_by(r, account)]
         if not keep:
@@ -332,9 +365,11 @@ def delete_thread_rows(thread_ids, account: Optional[str] = None) -> int:
     def doomed(r) -> bool:
         return r.get("thread_id") in ids and _owned_by(r, account)
 
+    global _accounts
     with _LOCK:
         if account is not None:
             _DELETED.update((account, t) for t in ids)
+        _accounts = None
         rows = _read_lines(log_path())
         keep = [r for r in rows if not doomed(r)]
         if len(keep) == len(rows):

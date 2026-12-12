@@ -1727,6 +1727,30 @@ def _speech_reply_audio(item: dict) -> dict:
     return {"data": item.get("speech"), "format": "wav", "sample_rate": item.get("sample_rate")}
 
 
+def _speech_stream_audio(item: dict, ui_events: bool) -> dict:
+    """Unsloth Studio plays each chunk as a WAV; OpenAI clients join deltas, so they get PCM16."""
+    if ui_events:
+        return _speech_reply_audio(item)
+    from core.inference.speech_wav import speech_pcm16
+
+    return {"data": speech_pcm16(item), "format": "pcm16", "sample_rate": item.get("sample_rate")}
+
+
+def _joined_speech_reply(items: list) -> dict:
+    if not items:
+        return {}
+    if len(items) == 1:
+        return _speech_reply_audio(items[0])
+    import base64
+
+    from core.inference.speech_wav import join_speech
+
+    wav, sample_rate = join_speech(items)
+    return _speech_reply_audio(
+        {"speech": base64.b64encode(wav).decode("ascii"), "sample_rate": sample_rate}
+    )
+
+
 def _chat_reasoning_chunk(completion_id, created, model_name, text) -> str:
     """Reasoning delta with empty content alongside, so strict OpenAI adapters do not drop it."""
     return _chat_chunk_sse(
@@ -3734,6 +3758,7 @@ from models.inference import (
     SearchImagesLookupRequest,
     TranscribeRequest,
     SttLoadRequest,
+    ClipModelRequest,
     validate_stt_context_length,
     GenerateRequest,
     DiffusionLoadRequest,
@@ -3785,6 +3810,7 @@ from models.inference import (
     AudioVoice,
     AudioVoiceCreate,
     AudioVoiceListResponse,
+    AudioModelOptionsResponse,
     AudioVoicePatch,
     AudioCatalogModel,
     AudioCatalogResponse,
@@ -7205,6 +7231,15 @@ _AUDIO_INPUT_SYSTEM_PROMPT = "You are an assistant that transcribes speech accur
 
 def _audio_input_system_prompt(system_prompt: str, request: Any) -> str:
     return _apply_current_date_prompt(system_prompt or _AUDIO_INPUT_SYSTEM_PROMPT, request)
+
+
+# Not empty: an empty prompt falls back to the transcription instruction.
+_AUDIO_ANSWER_SYSTEM_PROMPT = "You are a helpful assistant."
+
+
+def _audio_turn_asks(chat_messages: list) -> bool:
+    last = next((m for m in reversed(chat_messages) if m.get("role") == "user"), None)
+    return bool(last and str(last.get("content") or "").strip())
 
 
 # Ollama applies the Modelfile SYSTEM only when `req.Messages[0].Role != "system"` (its
@@ -26306,6 +26341,7 @@ async def _generate_tts_wav(
     voice: Optional[str] = None,
 ) -> tuple[bytes, int, str, Optional[str]]:
     """Shared core of the three audio generation routes; a named target is budgeted after preflight."""
+    resolve_started = time.perf_counter()
     workflow = (run_inputs or {}).get("workflow")
     if workflow == "speak" and (run_inputs or {}).get("audio_inputs"):
         # Speaking in a saved voice is cloning, as _audio_request_problem reads it.
@@ -26338,6 +26374,9 @@ async def _generate_tts_wav(
         await _route_to_kept_audio_model(workflow or "speak")
     # Recheck once a context exists: before the restore, nothing loaded passes everything.
     _raise_if_prompt_leaves_no_speech_budget(text)
+    timing = {"resolve_ms": round((time.perf_counter() - resolve_started) * 1000, 1)}
+    if stats_holder is not None:
+        stats_holder["timing"] = timing
 
     # Created before the backend pick so the GGUF lambda can close over it; the registration
     # that arms it is below, once the model name is known.
@@ -26504,8 +26543,10 @@ async def _generate_tts_wav(
         # of the request timeout after the chat had already reported it stopped.
         _audio_watcher = asyncio.create_task(_await_disconnect_then_cancel(request, _audio_cancel))
         try:
+            synth_started = time.perf_counter()
             with _direct_llama_request(_direct_llama_tts):
                 wav_bytes, sample_rate = await asyncio.to_thread(gen)
+            timing["synth_ms"] = round((time.perf_counter() - synth_started) * 1000, 1)
         except Exception as e:
             # An idle auto-unload cancels through the backend without setting this route's event.
             if _audio_cancel.is_set() or isinstance(e, AudioGenerationCancelledError):
@@ -26652,10 +26693,13 @@ async def generate_audio(
     text = last_user_msg["content"]
     # /chat/completions hands its own request here: no saved voice, and the clip is kept.
     voice_id = payload.voice_id if isinstance(payload, AudioGenerateRequest) else None
+    reference_input_id = (
+        payload.reference_input_id if isinstance(payload, AudioGenerateRequest) else None
+    )
     persist = payload.persist if isinstance(payload, AudioGenerateRequest) else True
 
     run = None
-    if voice_id:
+    if voice_id or reference_input_id:
         from fastapi.exceptions import RequestValidationError
         from pydantic import ValidationError
 
@@ -26666,7 +26710,12 @@ async def generate_audio(
                 text = text,
                 language = payload.audio_language,
                 instructions = payload.audio_instructions,
-                inputs = AudioRunInputs(reference = AudioSourceRef(voice_id = voice_id)),
+                inputs = AudioRunInputs(
+                    reference = AudioSourceRef(voice_id = voice_id)
+                    if voice_id
+                    else AudioSourceRef(input_id = reference_input_id),
+                    reference_text = None if voice_id else payload.reference_text,
+                ),
                 options = payload.audio_options,
                 seed = payload.seed,
                 max_tokens = _effective_max_tokens(payload),
@@ -26722,6 +26771,7 @@ async def generate_audio(
             "clip_id": persisted_clip.get("id") if persisted_clip else None,
             "seed": stats.get("seed"),
             "ignored_options": list(stats.get("ignored_options") or []),
+            "timing": tts_stats.get("timing"),
             "audio": {"data": audio_b64, "format": "wav", "sample_rate": sample_rate},
             "choices": [
                 {
@@ -29306,6 +29356,7 @@ async def stt_load(
                 cancel_event,
                 device = payload.device,
                 **({"context_length": payload.context_length} if engine == "mtmd" else {}),
+                **({"live": True} if engine == "audiocpp" and payload.live else {}),
             )
         )
     except SttModelNotDownloadedError as e:
@@ -29958,15 +30009,188 @@ async def stt_model_capabilities(
     return await asyncio.to_thread(stt_capabilities.capabilities_for, model, engine)
 
 
-class VadLoadRequest(BaseModel):
-    model: Optional[str] = None
+# id -> (session, opener, set once the sidecar has let the session go)
+_live_stt_sessions: dict[str, tuple[Any, str, threading.Event]] = {}
+# One post of mic audio; 1 s of 48 kHz speech is under 100 kB.
+_LIVE_STT_POST_BYTES = 4 * 1024 * 1024
 
 
-def _vad_http_error(exc: Exception) -> HTTPException:
-    from core.inference.vad_audiocpp_sidecar import (
-        VadError,
-        VadModelNotDownloadedError,
-        VadUnavailableError,
+def _sse(event: dict) -> bytes:
+    return f"data: {json.dumps(event)}\n\n".encode("utf-8")
+
+
+@studio_router.post("/audio/stt/live")
+async def stt_live_open(
+    request: Request,
+    model: Optional[str] = Query(None, max_length = 512),
+    engine: Optional[str] = Query(None, max_length = 64),
+    sample_rate: int = Query(16000, ge = 8000, le = 192000),
+    language: Optional[str] = Query(None, max_length = 32),
+    current_subject: str = Depends(get_current_subject),
+):
+    """Live transcription: ``ready``, ``delta`` as words come in, ``done``; 409 if unsupported."""
+    if account_access.managed_account():
+        await asyncio.to_thread(
+            account_access.require_model_access, _stt_repo_reference(model, engine)
+        )
+    from core.inference.stt_audiocpp_sidecar import SttLiveUnsupportedError
+    from core.inference.stt_live import LiveTranscriptError
+    from core.inference.stt_sidecar import (
+        SttModelBusyError,
+        SttModelIdError,
+        SttModelNotDownloadedError,
+        SttUnavailableError,
+    )
+
+    serving = _resolve_serving_stt_engine(engine)
+    if serving != "audiocpp":
+        raise HTTPException(status_code = 409, detail = "This transcriber does not transcribe live.")
+    sidecar = _stt_sidecar_for(serving)
+    try:
+        session = await asyncio.to_thread(sidecar.open_live, model, sample_rate, language)
+    except SttLiveUnsupportedError as e:
+        raise HTTPException(status_code = 409, detail = str(e))
+    except (SttModelNotDownloadedError, SttModelBusyError) as e:
+        # Not 409: the page stops asking a model that answers it, and this one is on its way or busy.
+        raise HTTPException(status_code = 503, detail = str(e))
+    except SttUnavailableError as e:
+        from core.inference.audio_cpp_server import UPDATE_IN_PROGRESS
+
+        # 501 turns live off for the page; an audio runtime update is over in a moment.
+        raise HTTPException(status_code = 503 if UPDATE_IN_PROGRESS.is_set() else 501, detail = str(e))
+    except SttModelIdError as e:
+        raise HTTPException(status_code = 422, detail = str(e))
+    except Exception as e:
+        logger.error(f"STT live open error: {e}", exc_info = True)
+        raise HTTPException(status_code = 500, detail = safe_error_detail(e))
+    loaded = sidecar.loaded_model
+    if loaded is not None:
+        account_access.note_resident_account(f"stt:{serving}", loaded)
+    session_id = uuid.uuid4().hex
+    released = threading.Event()
+    _live_stt_sessions[session_id] = (session, current_subject, released)
+    loop = asyncio.get_running_loop()
+    queue: asyncio.Queue = asyncio.Queue()
+
+    def hand(event: Optional[dict]) -> None:
+        try:
+            loop.call_soon_threadsafe(queue.put_nowait, event)
+        except RuntimeError:
+            pass
+
+    def pump() -> None:
+        # Ends the session even if the client never reads the reply.
+        try:
+            for event in session.events():
+                hand(event)
+        except LiveTranscriptError as exc:
+            hand({"type": "error", "message": str(exc)})
+        except Exception as exc:  # noqa: BLE001 - reported to the client
+            logger.error(f"STT live session error: {exc}", exc_info = True)
+            hand({"type": "error", "message": safe_error_detail(exc)})
+        finally:
+            # Popped last: a DELETE in between must still find the session and wait.
+            sidecar.close_live(session)
+            released.set()
+            _live_stt_sessions.pop(session_id, None)
+            hand(None)
+
+    threading.Thread(target = pump, name = "stt-live", daemon = True).start()
+    label = str(loaded or model or "")
+
+    async def stream():
+        monitor_id = None
+        if not getattr(request.state, "skip_api_monitor", False):
+            monitor_id = api_monitor.start(
+                endpoint = request.url.path,
+                method = request.method,
+                via_api_key = _request_used_api_key(request),
+                model = public_model_id(label) or label,
+                prompt = "live audio",
+                subject = current_subject,
+            )
+        outcome = "cancelled"
+        try:
+            yield _sse({"type": "ready", "id": session_id})
+            while True:
+                try:
+                    event = await asyncio.wait_for(queue.get(), timeout = 0.5)
+                except asyncio.TimeoutError:
+                    # Nobody else stops the session once the client is gone.
+                    if await request.is_disconnected():
+                        break
+                    continue
+                if event is None:
+                    break
+                if event["type"] == "done":
+                    api_monitor.set_reply(monitor_id, event["text"])
+                    outcome = "completed"
+                elif event["type"] == "error":
+                    outcome = event["message"]
+                yield _sse(event)
+        finally:
+            session.close()
+            if outcome in ("completed", "cancelled"):
+                api_monitor.finish(monitor_id, outcome)
+            else:
+                api_monitor.fail(monitor_id, outcome)
+
+    return StreamingResponse(
+        stream(),
+        media_type = "text/event-stream",
+        headers = {"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )
+
+
+@studio_router.delete("/audio/stt/live/{session_id}", status_code = 204)
+async def stt_live_drop(session_id: str, current_subject: str = Depends(get_current_subject)):
+    held = _live_stt_sessions.get(session_id)
+    if held is not None and held[1] == current_subject:
+        held[0].close()
+        # Answer once the sidecar is free, so a fallback transcription isn't refused as busy.
+        await asyncio.to_thread(held[2].wait, 5)
+    return Response(status_code = 204)
+
+
+@studio_router.post("/audio/stt/live/{session_id}/audio", status_code = 204)
+async def stt_live_audio(
+    session_id: str,
+    request: Request,
+    last: bool = Query(False),
+    current_subject: str = Depends(get_current_subject),
+):
+    """Next live audio: mono 16-bit little-endian PCM at the opened rate; ``last`` ends speech."""
+    from core.inference.stt_live import LiveTranscriptError
+
+    held = _live_stt_sessions.get(session_id)
+    if held is None or held[1] != current_subject:
+        raise HTTPException(status_code = 404, detail = "This live session has ended.")
+    session = held[0]
+    pcm = bytearray()
+    async for part in request.stream():
+        pcm += part
+        if len(pcm) > _LIVE_STT_POST_BYTES:
+            raise HTTPException(status_code = 413, detail = "Audio is too large for one post.")
+    if len(pcm) % 2:
+        raise HTTPException(status_code = 400, detail = "Audio must be whole 16-bit samples.")
+
+    def send() -> None:
+        session.feed(bytes(pcm))
+        if last:
+            session.finish()
+
+    try:
+        await asyncio.to_thread(send)
+    except LiveTranscriptError as e:
+        raise HTTPException(status_code = 409, detail = str(e))
+    return Response(status_code = 204)
+
+
+def _clip_http_error(exc: Exception, what: str) -> HTTPException:
+    from core.inference.clip_audiocpp_sidecar import (
+        ClipModelNotDownloadedError,
+        ClipError,
+        ClipUnavailableError,
     )
     from core.inference.stt_sidecar import (
         SttAudioDecodeError,
@@ -29979,33 +30203,74 @@ def _vad_http_error(exc: Exception) -> HTTPException:
         return HTTPException(status_code = 413, detail = str(exc))
     if isinstance(exc, SttAudioDecodeError):
         return HTTPException(status_code = 400, detail = str(exc))
-    if isinstance(exc, VadModelNotDownloadedError):
+    if isinstance(exc, ClipModelNotDownloadedError):
         return HTTPException(status_code = 409, detail = str(exc))
     # No audio decoder (PyAV) means the detector can't run on this install.
     if isinstance(exc, SttUnavailableError):
         return HTTPException(status_code = 501, detail = str(exc))
-    if isinstance(exc, VadUnavailableError):
+    if isinstance(exc, ClipUnavailableError):
         from core.inference.audio_cpp_server import UPDATE_IN_PROGRESS
 
-        # 501 turns the detector off for the page; an audio.cpp update is over in a moment.
+        # 501 turns the helper off for the page; 503 is a retry during an update.
         return HTTPException(
             status_code = 503 if UPDATE_IN_PROGRESS.is_set() else 501, detail = str(exc)
         )
-    if isinstance(exc, VadError):
+    if isinstance(exc, ClipError):
         return HTTPException(status_code = 422, detail = str(exc))
-    logger.error(f"VAD error: {exc}", exc_info = True)
+    logger.error(f"{what} error: {exc}", exc_info = True)
     return HTTPException(status_code = 500, detail = safe_error_detail(exc))
 
 
-def _require_vad_access(model: Optional[str]) -> None:
-    """The detector is install-wide, so a managed account needs a grant on the model it names, as for STT."""
+async def _require_hub_audio_model_access(identifier: str) -> None:
     if not account_access.managed_account():
         return
     from core.inference.audio_cpp_models import repo_of
-    from core.inference.vad_audiocpp_sidecar import DEFAULT_VAD_MODEL
+    await asyncio.to_thread(account_access.require_model_access, repo_of(identifier) or identifier)
 
-    reference = (model or "").strip() or DEFAULT_VAD_MODEL
-    account_access.require_model_access(repo_of(reference) or reference)
+
+async def _load_clip_sidecar(
+    sidecar, model: Optional[str], hf_token, what: str, modality: str
+) -> JSONResponse:
+    from core.inference.clip_audiocpp_sidecar import ClipModelNotDownloadedError
+
+    try:
+        try:
+            loaded = await asyncio.to_thread(sidecar.load, model)
+        except ClipModelNotDownloadedError:
+            token = account_access.account_hf_token(hf_token)
+            await asyncio.to_thread(sidecar.download, model, token)
+            loaded = await asyncio.to_thread(sidecar.load, model)
+    except Exception as exc:  # noqa: BLE001 - mapped to the status
+        raise _clip_http_error(exc, what)
+    # A later load may have swapped the model after this one released the sidecar lock.
+    if await asyncio.to_thread(lambda: sidecar.loaded_model) == loaded:
+        account_access.note_resident_account(modality, loaded)
+    return JSONResponse(content = {"loaded_model": loaded})
+
+
+async def _claim_clip_load(
+    sidecar, before: Optional[str], loaded: Optional[str], modality: str
+) -> None:
+    """A run that loaded the model owns it; one that only used it does not."""
+    if (
+        loaded
+        and loaded != before
+        and await asyncio.to_thread(lambda: sidecar.loaded_model) == loaded
+    ):
+        account_access.note_resident_account(modality, loaded)
+
+
+async def _clip_body(request: Request) -> bytes:
+    from core.inference.clip_audiocpp_sidecar import MAX_CLIP_BYTES
+
+    chunks: list[bytes] = []
+    size = 0
+    async for chunk in request.stream():
+        size += len(chunk)
+        if size > MAX_CLIP_BYTES:
+            raise HTTPException(status_code = 413, detail = "Audio is too large.")
+        chunks.append(chunk)
+    return b"".join(chunks)
 
 
 @studio_router.get("/audio/vad/status")
@@ -30021,33 +30286,26 @@ async def vad_status(current_subject: str = Depends(get_current_subject)):
     return JSONResponse(content = status)
 
 
+async def _require_vad_model_access(model: Optional[str]) -> None:
+    from core.inference.vad_audiocpp_sidecar import is_builtin_id
+    if is_builtin_id(model):
+        return
+    await _require_hub_audio_model_access((model or "").strip())
+
+
 @studio_router.post("/audio/vad/load")
 async def vad_load(
-    payload: VadLoadRequest,
+    payload: ClipModelRequest,
     current_subject: str = Depends(get_current_subject),
     hf_token: HfTokenArg = Depends(get_request_hf_token),
 ):
     """Download (if needed) and start the voice activity detector voice mode checks clips with."""
-    from core.inference.vad_audiocpp_sidecar import (
-        VadModelNotDownloadedError,
-        get_audio_cpp_vad_sidecar,
-    )
+    from core.inference.vad_audiocpp_sidecar import get_audio_cpp_vad_sidecar
 
-    await asyncio.to_thread(_require_vad_access, payload.model)
-    sidecar = get_audio_cpp_vad_sidecar()
-    try:
-        try:
-            loaded = await asyncio.to_thread(sidecar.load, payload.model)
-        except VadModelNotDownloadedError:
-            token = account_access.account_hf_token(hf_token)
-            await asyncio.to_thread(sidecar.download, payload.model, token)
-            loaded = await asyncio.to_thread(sidecar.load, payload.model)
-    except Exception as exc:  # noqa: BLE001 - mapped to the status the client acts on
-        raise _vad_http_error(exc)
-    # A later load may have swapped the detector after this one released the sidecar lock.
-    if await asyncio.to_thread(lambda: sidecar.loaded_model) == loaded:
-        account_access.note_resident_account("vad", loaded)
-    return JSONResponse(content = {"loaded_model": loaded})
+    await _require_vad_model_access(payload.model)
+    return await _load_clip_sidecar(
+        get_audio_cpp_vad_sidecar(), payload.model, hf_token, "VAD", "vad"
+    )
 
 
 @studio_router.post("/audio/vad/unload")
@@ -30069,31 +30327,80 @@ async def vad_detect(
     current_subject: str = Depends(get_current_subject),
 ):
     """Speech segments in a raw WAV body: ``{segments: [{start_s, end_s, confidence}], speech_ms}``."""
-    from core.inference.vad_audiocpp_sidecar import MAX_CLIP_BYTES, get_audio_cpp_vad_sidecar
+    from core.inference.vad_audiocpp_sidecar import get_audio_cpp_vad_sidecar
 
-    chunks: list[bytes] = []
-    size = 0
-    async for chunk in request.stream():
-        size += len(chunk)
-        if size > MAX_CLIP_BYTES:
-            raise HTTPException(status_code = 413, detail = "Audio is too large.")
-        chunks.append(chunk)
+    audio = await _clip_body(request)
     # detect loads the model it names, so it takes the same grant as an explicit load.
-    await asyncio.to_thread(_require_vad_access, model)
+    await _require_vad_model_access(model)
     sidecar = get_audio_cpp_vad_sidecar()
     before = await asyncio.to_thread(lambda: sidecar.loaded_model)
     try:
-        result = await asyncio.to_thread(sidecar.detect, b"".join(chunks), model)
+        result = await asyncio.to_thread(sidecar.detect, audio, model)
     except Exception as exc:  # noqa: BLE001 - mapped to the status the client acts on
-        raise _vad_http_error(exc)
-    # A detect that loaded the detector owns it as a load would; one that only used it claims nothing.
-    loaded = result.get("model")
-    if (
-        loaded
-        and loaded != before
-        and await asyncio.to_thread(lambda: sidecar.loaded_model) == loaded
-    ):
-        account_access.note_resident_account("vad", loaded)
+        raise _clip_http_error(exc, "VAD")
+    await _claim_clip_load(sidecar, before, result.get("model"), "vad")
+    return JSONResponse(content = result)
+
+
+async def _require_turn_model_access(model: Optional[str]) -> None:
+    from core.inference.turn_audiocpp_sidecar import DEFAULT_TURN_MODEL
+    await _require_hub_audio_model_access((model or "").strip() or DEFAULT_TURN_MODEL)
+
+
+@studio_router.get("/audio/turn/status")
+async def turn_status(current_subject: str = Depends(get_current_subject)):
+    from core.inference.turn_audiocpp_sidecar import get_audio_cpp_turn_sidecar
+
+    status = await asyncio.to_thread(get_audio_cpp_turn_sidecar().status)
+    if account_access.resident_hidden("turn", status.get("loaded_model")):
+        status = {**status, "loaded_model": None}
+    return JSONResponse(content = status)
+
+
+@studio_router.post("/audio/turn/load")
+async def turn_load(
+    payload: ClipModelRequest,
+    current_subject: str = Depends(get_current_subject),
+    hf_token: HfTokenArg = Depends(get_request_hf_token),
+):
+    from core.inference.turn_audiocpp_sidecar import get_audio_cpp_turn_sidecar
+    await _require_turn_model_access(payload.model)
+    return await _load_clip_sidecar(
+        get_audio_cpp_turn_sidecar(), payload.model, hf_token, "Turn detection", "turn"
+    )
+
+
+@studio_router.post("/audio/turn/unload")
+async def turn_unload(current_subject: str = Depends(get_current_subject)):
+    from core.inference.turn_audiocpp_sidecar import get_audio_cpp_turn_sidecar
+
+    # Another account's model is not ours to stop.
+    released = await asyncio.to_thread(
+        get_audio_cpp_turn_sidecar().unload,
+        lambda resident: account_access.resident_hidden("turn", resident),
+    )
+    return JSONResponse(content = {"released": released})
+
+
+@studio_router.post("/audio/turn/detect")
+async def turn_detect(
+    request: Request,
+    model: Optional[str] = Query(None, max_length = 512),
+    language: Optional[str] = Query(None, max_length = 35),
+    current_subject: str = Depends(get_current_subject),
+):
+    """Whether the speaker in a raw WAV body has finished; ``language`` sets the bar."""
+    from core.inference.turn_audiocpp_sidecar import get_audio_cpp_turn_sidecar
+
+    await _require_turn_model_access(model)
+    audio = await _clip_body(request)
+    sidecar = get_audio_cpp_turn_sidecar()
+    before = await asyncio.to_thread(lambda: sidecar.loaded_model)
+    try:
+        result = await asyncio.to_thread(sidecar.detect, audio, model, language)
+    except Exception as exc:  # noqa: BLE001 - mapped to the status
+        raise _clip_http_error(exc, "Turn detection")
+    await _claim_clip_load(sidecar, before, result.get("model"), "turn")
     return JSONResponse(content = result)
 
 
@@ -30148,11 +30455,15 @@ def _voice_model_or_503(name: str):
 
 async def _voice_decide(models, since: int, fn, *args):
     from core.inference.voice_decisions import DecisionUnavailable
+    from core.inference.voice_models import VoiceModelUnavailable
     try:
         return await asyncio.to_thread(models.fenced, since, fn, *args)
     except DecisionUnavailable as exc:
         headers = {"Retry-After": str(int(exc.retry_after))} if exc.retry_after else None
         raise HTTPException(status_code = 503, detail = str(exc), headers = headers) from exc
+    except VoiceModelUnavailable as exc:
+        # The model went away between check and call (pick switched).
+        raise HTTPException(status_code = 503, detail = str(exc)) from exc
 
 
 def _voice_log_source(request: Request) -> str:
@@ -30180,10 +30491,11 @@ async def _voice_log_row(
 
 @studio_router.get("/voice/models/status")
 async def voice_models_status(current_subject: str = Depends(get_current_subject)):
+    from core.inference import voice_log
     from core.inference.voice_models import get_voice_models
 
     status = await asyncio.to_thread(get_voice_models().status)
-    status["trace"] = bool(os.environ.get("UNSLOTH_VAD_DEBUG_DIR"))
+    status["trace"] = voice_log.trace_enabled()
     return JSONResponse(content = status)
 
 
@@ -30191,133 +30503,11 @@ class VoiceDecisionPick(BaseModel):
     name: Optional[str] = None
 
 
-# folder -> (mtime, bytes): a GET lists every folder, and walking each checkpoint's files every time is slow.
-_decision_size_cache: dict[str, tuple[float, int]] = {}
-
-
-def _decision_folder_size(folder: Path, mtime: float) -> int:
-    cached = _decision_size_cache.get(str(folder))
-    if cached is None or cached[0] != mtime:
-        cached = (mtime, sum(p.stat().st_size for p in folder.rglob("*") if p.is_file()))
-        _decision_size_cache[str(folder)] = cached
-    return cached[1]
-
-
-def _decision_row_meta(checkpoint) -> dict:
-    """The picker row's badges: family and parameter size, a current GGUF export, size on disk, age."""
-    import re
-
-    family, params, gguf, size, mtime = "Laya", None, None, checkpoint.download_bytes or None, None
-    folder = Path(checkpoint.source).expanduser()
-    if checkpoint.layout == "clef":
-        family = "Clef"
-    if folder.is_dir():
-        if checkpoint.layout == "clef":
-            try:
-                config = json.loads(
-                    (folder / "unsloth_decision_config.json").read_text(encoding = "utf-8")
-                )
-                base = str(config.get("base_model") or "").rsplit("/", 1)[-1]
-                named = re.match(r"[A-Za-z]+", base)
-                family = named.group(0) if named else family
-                found = re.search(r"(\d+(?:\.\d+)?)[Bb]\b", base)
-                params = f"{found.group(1)}B" if found else None
-            except (OSError, ValueError, AttributeError):
-                pass
-        try:
-            from core.export.decision import current_export
-            export = current_export(folder, checkpoint.layout)
-            gguf = export["quantizations"][0] if export else None
-        except (OSError, ValueError, KeyError, IndexError, TypeError):
-            gguf = None
-        try:
-            mtime = folder.stat().st_mtime
-            size = _decision_folder_size(folder, mtime)
-        except OSError:
-            pass
-    return {"family": family, "params": params, "gguf": gguf, "size_bytes": size, "mtime": mtime}
-
-
-def _voice_decision_response() -> dict:
-    from core.inference import voice_decisions
-    from core.inference.voice_models import get_voice_models
-    from core.systemone import catalog
-    from routes.settings import clef_availability
-
-    clef_reason = catalog.clef_unsupported_reason(wait = False)
-    stock = [c for c in catalog.CHECKPOINTS.values() if c.layout == "laya"]
-    folders = catalog.folder_decisions()
-
-    def kind(c) -> str:
-        if catalog.is_fine_tune_name(c.name):
-            return "fine_tune"
-        return "folder" if c.name.startswith(catalog.FOLDER_PREFIX) else "catalog"
-
-    models = [
-        {
-            "name": c.name,
-            "label": c.label or (Path(c.source).name if kind(c) == "fine_tune" else c.name),
-            "description": c.description,
-            "kind": kind(c),
-            "path": c.source if kind(c) != "catalog" else None,
-            "available": True,
-            "unavailable_reason": None,
-            **clef_availability(c, clef_reason),
-            **_decision_row_meta(c),
-        }
-        for c in [*stock, *catalog.fine_tunes(), *folders]
-    ]
-    return {
-        "current": voice_decisions.checkpoint_name(),
-        "source": voice_decisions.checkpoint_source(),
-        "launch_default": (os.environ.get(voice_decisions.ENV_CHECKPOINT) or "").strip() or None,
-        "models": models,
-        **get_voice_models().decision_state(),
-    }
-
-
-VOICE_DECISION_QUEUE_SECONDS = 600.0
-
-
-def _warm_voice_decision() -> None:
-    from core.inference import voice_decisions
-    from core.inference.voice_models import get_voice_models
-    from core.systemone import laya_runtime
-
-    models = get_voice_models()
-    since = models.release_generation
-    pick = voice_decisions.checkpoint_name()
-    deadline = time.monotonic() + VOICE_DECISION_QUEUE_SECONDS
-    while True:
-        try:
-            models.fenced(since, models.judge, "hello")
-            return
-        except voice_decisions.DecisionUnavailable as exc:
-            # Voice mode ended while it waited: nothing to warm, and not an error.
-            if models.release_generation != since:
-                return
-            loading = laya_runtime.status()["loading_model"]
-            # Picked while the previous pick still loads: wait for it, then load this one.
-            if (
-                loading not in (None, pick)
-                and voice_decisions.checkpoint_name() == pick
-                and time.monotonic() < deadline
-            ):
-                time.sleep(exc.retry_after or 5)
-                continue
-            error: Exception = exc
-        except Exception as exc:  # noqa: BLE001 - the state reports it
-            error = exc
-        # A load still running is not a failure: it keeps going in the runtime.
-        if "still loading" not in str(error) and "reloading" not in str(error):
-            models.note_decision_error(str(error))
-        return
-
-
 @studio_router.get("/voice/decision", dependencies = [Depends(auth_policy.require_owner)])
 async def voice_decision_get(current_subject: str = Depends(get_current_subject)):
     """The checkpoint voice mode decides with, where it came from, its load state and the choices."""
-    return JSONResponse(content = await asyncio.to_thread(_voice_decision_response))
+    from core.inference import voice_decisions
+    return JSONResponse(content = await asyncio.to_thread(voice_decisions.picker_state))
 
 
 @studio_router.put("/voice/decision", dependencies = [Depends(auth_policy.require_owner)])
@@ -30332,10 +30522,11 @@ async def voice_decision_put(
         await asyncio.to_thread(voice_decisions.set_checkpoint, payload.name)
     except ValueError as exc:
         raise HTTPException(status_code = 400, detail = str(exc)) from exc
+    models = get_voice_models()
     # The models lock is held through a cold load (downloads included): never on the event loop.
-    await asyncio.to_thread(get_voice_models().switch_decision)
-    threading.Thread(target = _warm_voice_decision, daemon = True).start()
-    return JSONResponse(content = await asyncio.to_thread(_voice_decision_response))
+    await asyncio.to_thread(models.switch_decision)
+    threading.Thread(target = models.warm_decision, daemon = True).start()
+    return JSONResponse(content = await asyncio.to_thread(voice_decisions.picker_state))
 
 
 @studio_router.post("/voice/decision/release")
@@ -30352,7 +30543,8 @@ async def voice_decision_release(current_subject: str = Depends(get_current_subj
 @studio_router.get("/voice/trace")
 async def voice_trace_enabled(current_subject: str = Depends(get_current_subject)):
     """Whether loop events are recorded; reads no decision model."""
-    return JSONResponse(content = {"trace": bool(os.environ.get("UNSLOTH_VAD_DEBUG_DIR"))})
+    from core.inference import voice_log
+    return JSONResponse(content = {"trace": voice_log.trace_enabled()})
 
 
 @studio_router.post("/voice/trace")
@@ -30360,21 +30552,10 @@ async def voice_trace(
     payload: VoiceTraceRequest, current_subject: str = Depends(get_current_subject)
 ):
     """Append one loop event to ``voice-trace.jsonl`` beside the VAD debug clips; a no-op without that dir."""
-    folder = os.environ.get("UNSLOTH_VAD_DEBUG_DIR")
-    if not folder:
-        return JSONResponse(content = {"ok": False})
-    line = json.dumps(
-        {"at": time.time(), "t": payload.t, "event": payload.event, "detail": payload.detail or {}}
-    )
+    from core.inference import voice_log
 
-    def _append() -> None:
-        root = Path(folder)
-        root.mkdir(parents = True, exist_ok = True)
-        with open(root / "voice-trace.jsonl", "a", encoding = "utf-8") as f:
-            f.write(line + "\n")
-
-    await asyncio.to_thread(_append)
-    return JSONResponse(content = {"ok": True})
+    ok = await asyncio.to_thread(voice_log.append_trace, payload.event, payload.detail, payload.t)
+    return JSONResponse(content = {"ok": ok})
 
 
 @router.post("/voice/judge")
@@ -30383,17 +30564,23 @@ async def voice_judge(
     request: Request,
     current_subject: str = Depends(get_current_subject),
 ):
-    """``{p_complete, ms, id}``: P(the user has finished the turn) for the transcript so far."""
+    """``{p_complete, finished, ms, id}``; ``finished`` is p_complete against the server's bar."""
     from core.inference.voice_log import judge_verdict
 
     models, since = await asyncio.to_thread(_voice_model_or_503, "judge")
     t0 = time.perf_counter()
     p = await _voice_decide(models, since, models.judge, payload.text)
     ms = round((time.perf_counter() - t0) * 1000, 2)
-    row_id = await _voice_log_row(
-        request, payload, "judge", {"text": payload.text}, judge_verdict(p), p, ms
+    verdict = judge_verdict(p)
+    row_id = await _voice_log_row(request, payload, "judge", {"text": payload.text}, verdict, p, ms)
+    return JSONResponse(
+        content = {
+            "p_complete": round(p, 4),
+            "finished": verdict == "finished",
+            "ms": ms,
+            "id": row_id,
+        }
     )
-    return JSONResponse(content = {"p_complete": round(p, 4), "ms": ms, "id": row_id})
 
 
 @router.post("/voice/filler")
@@ -37287,12 +37474,14 @@ async def produce_openai_chat_completions(
                 system_prompt, chat_messages, _ = await _extract_content_parts_async(
                     payload.messages
                 )
-                # A spoken reply answers the question, so the transcription default does not apply.
-                system_prompt = (
-                    _apply_current_date_prompt(system_prompt, request)
-                    if _speak
-                    else _audio_input_system_prompt(system_prompt, request)
-                )
+                if _speak:
+                    system_prompt = _apply_current_date_prompt(system_prompt, request)
+                elif _audio_turn_asks(chat_messages):
+                    system_prompt = _apply_current_date_prompt(
+                        system_prompt or _AUDIO_ANSWER_SYSTEM_PROMPT, request
+                    )
+                else:
+                    system_prompt = _audio_input_system_prompt(system_prompt, request)
             except _DecodedAudioTooLongError as e:
                 # A limit the caller can act on, not a server fault.
                 api_monitor.fail(monitor_id, str(e))
@@ -37395,7 +37584,9 @@ async def produce_openai_chat_completions(
                                     completion_id,
                                     created,
                                     model_name,
-                                    delta = ChoiceDelta(audio = _speech_reply_audio(chunk_text)),
+                                    delta = ChoiceDelta(
+                                        audio = _speech_stream_audio(chunk_text, _ui_events)
+                                    ),
                                     finish_reason = None,
                                 )
                                 continue
@@ -37479,7 +37670,7 @@ async def produce_openai_chat_completions(
                 _tracker = _TrackedCancel.for_payload(cancel_event, payload, *_cancel_keys)
                 _tracker.__enter__()
                 try:
-                    _speech_reply = {}
+                    _speech_chunks: list = []
 
                     def _drain_audio_input():
                         text_parts = []
@@ -37487,7 +37678,7 @@ async def produce_openai_chat_completions(
                             if isinstance(chunk_text, GenStreamError):
                                 return chunk_text
                             if isinstance(chunk_text, dict):
-                                _speech_reply.update(_speech_reply_audio(chunk_text))
+                                _speech_chunks.append(chunk_text)
                                 continue
                             text_parts.append(chunk_text)
                         return "".join(text_parts)
@@ -37557,7 +37748,7 @@ async def produce_openai_chat_completions(
                         CompletionChoice(
                             message = CompletionMessage(
                                 content = _audio_msg["content"],
-                                audio = _speech_reply or None,
+                                audio = _joined_speech_reply(_speech_chunks) or None,
                                 tool_calls = _audio_msg.get("tool_calls"),
                             ),
                             finish_reason = _audio_json_finish,
@@ -58375,6 +58566,47 @@ async def media_catalog(current_subject: str = Depends(get_current_subject)):
             detail = "Unsloth Studio could not list image and video models right now.",
         ) from None
     return MediaCatalogResponse(models = rows)
+
+
+# Any repo id plus a variant fits; longer is not a model id.
+_AUDIO_MODEL_ID_MAX = 512
+
+
+@studio_router.get("/audio/model-options", response_model = AudioModelOptionsResponse)
+async def get_audio_model_options(
+    request: Request,
+    model: Optional[str] = Query(None, max_length = _AUDIO_MODEL_ID_MAX),
+    current_subject: str = Depends(get_current_subject),
+):
+    """Speakers and options; from disk, or the Hub spec if not downloaded."""
+    from core.inference import audio_cpp_models
+    from core.inference.audio_cpp_backend import model_info_fields
+
+    model = (model or "").strip()
+    if not model:
+        raise HTTPException(status_code = 400, detail = "Name a speech model.")
+    await _require_hub_audio_model_access(model)
+    hf_token = _auto_download_hf_token(request)
+
+    def _read():
+        found = audio_cpp_models.resolve(model, hf_token = hf_token, network = False)
+        if found is None or found.unsupported:
+            found = audio_cpp_models.resolve(model, hf_token = hf_token)
+        return found
+
+    try:
+        found = await asyncio.to_thread(_read)
+    except Exception:  # noqa: BLE001 - no exception text reaches the client
+        logger.debug("audio model options failed", exc_info = True)
+        found = None
+    if found is None or found.unsupported:
+        raise HTTPException(status_code = 404, detail = "This model's voice options are not available.")
+    fields = model_info_fields(found)
+    return AudioModelOptionsResponse(
+        model = model,
+        audio_family = fields.get("audio_family"),
+        audio_options = fields.get("audio_options") or [],
+    )
 
 
 @router.get("/audio/voices", response_model = AudioVoiceListResponse)

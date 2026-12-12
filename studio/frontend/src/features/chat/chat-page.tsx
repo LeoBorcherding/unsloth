@@ -40,7 +40,10 @@ import {
   getVoiceMode,
   loadVoiceMode,
   requestVoiceThreadReset,
+  requestVoicePauseToggle,
+  requestVoiceToggle,
 } from "@/features/chat/voice/voice-loop-bridge";
+import { isAudioCppFolderId } from "@/features/audio/audio-cpp-catalog";
 import { clearHeldTurn } from "@/features/chat/adapters/studio-voice-loop-adapter";
 import {
   type ComposerModelPickerSource,
@@ -49,8 +52,16 @@ import {
 import { ComposerModelPicker } from "@/components/assistant-ui/composer-model-picker/composer-model-picker";
 import { rowReachPx } from "@/components/assistant-ui/distant-rows";
 import { LibraryAttachmentTargetContext } from "@/features/library";
+import {
+  VOICE_DEFAULT_TTS_MODEL,
+  chatModelCannotSpeakKey,
+  isChatModelVoice,
+} from "@/features/chat/voice/voice-models";
+import { birthKeepsTurn } from "./voice/first-send";
 import { createVoiceSlotOwner } from "@/features/chat/voice/voice-slot-owner";
 import { unloadVadModel } from "@/features/chat/voice/vad-client";
+import { unloadTurnModel } from "@/features/chat/voice/turn-end";
+import { unloadSttModel } from "@/features/chat/adapters/studio-model-dictation-adapter";
 import { usePlatformStore } from "@/config/env";
 import { CopyableErrorChip } from "@/components/ui/copyable-error-chip";
 import {
@@ -182,7 +193,7 @@ import {
   TemporaryChatSaveBridge,
 } from "./components/temporary-chat-save";
 import { ChatFilesBridge, ChatFilesMenu } from "./components/chat-files-menu";
-import { useT } from "@/i18n";
+import { translate, useT } from "@/i18n";
 import { Tooltip as TooltipPrimitive } from "radix-ui";
 import {
   type CSSProperties,
@@ -923,9 +934,9 @@ const SingleContent = memo(function SingleContent({
       return;
     }
     // Thread birth (null -> __LOCALID_xxx) is not a switch: skip the reset but advance the ref.
-    // Birth follows a send that consumed any held fragment, so one still held belongs to a draft left for a saved chat.
+    // A held fragment after a typed send is a draft left for a saved chat; after voice's own first send it is still being said.
     if (prev === null && current !== null) {
-      if (getVoiceMode() !== "off") clearHeldTurn();
+      if (getVoiceMode() !== "off" && !birthKeepsTurn()) clearHeldTurn();
       prevVoiceThreadIdRef.current = current;
       return;
     }
@@ -3049,10 +3060,15 @@ const ContextPanel = lazy(() =>
   })),
 );
 
-// Neither the speech detector nor the decision model has an idle unload tied to voice mode.
+// Voice off lets go of the listening models; the speech detector and decision model have no idle unload.
 function releaseVoiceModels(): void {
+  void unloadSttModel().catch(() => {});
   void unloadVadModel();
-  useChatRuntimeStore.getState().setVadSlotLoaded(false);
+  void unloadTurnModel();
+  const store = useChatRuntimeStore.getState();
+  store.setVadSlotLoaded(false);
+  store.setSttSlotLoaded(false);
+  store.setSttSlotDownload(null);
   void releaseVoiceDecision();
 }
 
@@ -3390,13 +3406,23 @@ export function ChatPage({
       pickedVoice: () => useChatRuntimeStore.getState().selectedVoiceModelId,
       pickVoice: (id) => useChatRuntimeStore.getState().setSelectedVoiceModelId(id),
       hasChatModel: () => Boolean(useChatRuntimeStore.getState().params.checkpoint),
+      chatModelVoice: {
+        is: isChatModelVoice,
+        fallback: VOICE_DEFAULT_TTS_MODEL,
+        busy: () => {
+          const s = useChatRuntimeStore.getState();
+          return !s.params.checkpoint || s.modelLoading;
+        },
+        cannotSpeak: () =>
+          toast.info(translate(chatModelCannotSpeakKey(useChatRuntimeStore.getState().params.checkpoint))),
+      },
       voiceOff: () => useChatRuntimeStore.getState().voiceMode !== "active",
       setLoaded: (loaded) =>
         useChatRuntimeStore.getState().setVoiceSlotLoaded(loaded),
       setLoading: (loading) =>
         useChatRuntimeStore.getState().setVoiceSlotLoading(loading),
       onError: (error) =>
-        toast.error("Voice model failed to load", {
+        toast.error(translate("voiceControls.loadFailed"), {
           description: error instanceof Error ? error.message : undefined,
         }),
     }),
@@ -3409,15 +3435,19 @@ export function ChatPage({
   }, [voiceSlot]);
 
   const hasChatCheckpoint = useChatRuntimeStore((s) => Boolean(s.params.checkpoint));
+  const voiceFollowsChat = useChatRuntimeStore((s) =>
+    isChatModelVoice(s.selectedVoiceModelId) ? `${s.params.checkpoint}|${s.modelLoading}` : "",
+  );
   useEffect(() => {
     if (voiceMode !== "active" || !hasChatCheckpoint) return;
     if (voiceSlot.loadedId !== selectedVoiceModelId) {
       useChatRuntimeStore.getState().setVoiceSlotLoaded(false);
     }
     void voiceSlot.ensureAfterPending();
-  }, [voiceMode, selectedVoiceModelId, hasChatCheckpoint, voiceSlot]);
+  }, [voiceMode, selectedVoiceModelId, hasChatCheckpoint, voiceFollowsChat, voiceSlot]);
 
   const prevVoiceModeRef = useRef(voiceMode);
+
   useEffect(() => {
     const was = prevVoiceModeRef.current;
     prevVoiceModeRef.current = voiceMode;
@@ -3425,6 +3455,28 @@ export function ChatPage({
     voiceSlot.unloadOwn();
     if (was !== "off") releaseVoiceModels();
   }, [voiceMode, voiceSlot]);
+
+  // Off the chat route a running voice pauses and resumes on return, unless the user paused it.
+  const pausedOffRouteRef = useRef(false);
+  useEffect(() => {
+    const mode = getVoiceMode();
+    if (mode === "configuring") {
+      if (!active) requestVoiceToggle();
+      return;
+    }
+    if (mode !== "active") {
+      pausedOffRouteRef.current = false;
+      return;
+    }
+    const paused = useChatRuntimeStore.getState().voicePaused;
+    if (!active && !paused) {
+      pausedOffRouteRef.current = true;
+      requestVoicePauseToggle();
+    } else if (active && pausedOffRouteRef.current) {
+      pausedOffRouteRef.current = false;
+      if (paused) requestVoicePauseToggle();
+    }
+  }, [active]);
 
   useEffect(() => {
     voiceSlot.open();
@@ -5511,19 +5563,8 @@ export function ChatPage({
               />
             )}
             <Suspense fallback={null}>
-              {view.mode !== "compare" && voiceMode !== "off" && (
-                <VoicePanel
-                  vadModelId={selectedVadModelId}
-                  onVadModelChange={setSelectedVadModelId}
-                  vadLoaded={vadSlotLoaded}
-                  sttModelId={selectedSttModelId}
-                  onSttModelChange={setSelectedSttModelId}
-                  ttsModelId={selectedVoiceModelId}
-                  onTtsModelChange={setSelectedVoiceModelId}
-                  ttsLoading={voiceSlotLoading}
-                  ttsLoaded={voiceSlotLoaded}
-                  disabled={!hasActiveModel}
-                />
+              {view.mode !== "compare" && voiceMode === "active" && (
+                <VoicePanel />
               )}
             </Suspense>
             {view.mode !== "compare" && currentProjectId && (

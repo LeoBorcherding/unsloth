@@ -993,20 +993,31 @@ export const nl = {
     usingTool: "Tool gebruiken: {tool}",
     more: "+{n} meer",
   },
+  voice: {
+    interrupted: {
+      spokenUpTo: "Onderbroken na ‘…{words}’",
+      none: "Onderbroken voordat het werd uitgesproken",
+      useFull: "Volledig antwoord gebruiken",
+      restoreFailed: "Het volledige antwoord kon niet worden hersteld. Probeer het opnieuw.",
+    },
+  },
   voiceOrb: {
     waitingForSend: "Wacht tot je verstuurt",
     states: {
       waiting: "Selecteer een model",
       listening: "Luistert",
       hearing: "Hoort je",
-      loading: "Opwarmen",
-      transcribing: "Transcriberen",
-      thinking: "Denkt na",
-      generating: "Schrijft het antwoord",
-      synthesizing: "Stem genereren",
+      loading: "Opwarmen…",
+      transcribing: "Transcriberen…",
+      thinking: "Denkt na…",
+      generating: "Schrijft het antwoord…",
+      synthesizing: "Stem genereren…",
       speaking: "Spreekt",
       paused: "Gepauzeerd",
       muted: "Gedempt",
+      switching: "Chatmodel wisselen…",
+      downloading: "Transcriber downloaden…",
+      needsDownload: "Download de transcriber om te praten",
     },
     help: {
       aria: "Wat de spraakmodus detecteert",
@@ -1035,6 +1046,8 @@ export const nl = {
     },
     holdToStopAria: "{label}, ingedrukt houden om te stoppen",
     holdToStopTip: "{label} · ingedrukt houden om te stoppen",
+    approvalGone: "Dit verzoek wacht niet meer op een antwoord.",
+    approvalRetry: "Je beslissing kon niet worden verzonden. Probeer het opnieuw.",
     decisions: {
       turnSent: "{pct}% verzonden",
       turnWaiting: "{pct}% wacht",
@@ -1070,8 +1083,11 @@ export const nl = {
     start: "Spraakmodus starten",
     end: "Spraakmodus beëindigen",
     holdToFloat: "{action} · ingedrukt houden om te laten zweven",
-    synthFailed: "Kan geen spraak synthetiseren",
-    transcriptionFailed: "Transcriptie mislukt.",
+    synthFailed: "Kan geen spraak synthetiseren. Probeer het opnieuw.",
+    transcriptionFailed: "Transcriptie mislukt. Probeer het opnieuw.",
+    micAccessFailed: "Kan de microfoon niet openen voor de spraakmodus.",
+    loadFailed: "Het spraakmodel kon niet worden geladen. Probeer het opnieuw of kies een andere stem.",
+    setUp: "Spraakmodus: kies modellen en start",
   },
   context: {
     title: "Context",
@@ -1133,6 +1149,12 @@ export const nl = {
     ready: "{n} gereed",
     loading: "laden",
     error: "fout",
+    notStarted: "niet gestart",
+    downloadNeeded: "download nodig",
+    transcriberMissing: "{model} is nog niet gedownload, dus de spraakmodus kan je niet horen.",
+    startHint: "De modellen worden geladen wanneer je de spraakmodus start.",
+    startHintDownload: "Bij het starten wordt eerst het transcriptiemodel gedownload ({size}).",
+    startHintDownloadUnsized: "Bij het starten wordt eerst het transcriptiemodel gedownload.",
     back: "Terug naar spraakmodellen",
     selectChatModelFirst: "Selecteer eerst een chatmodel",
     roles: {
@@ -1144,23 +1166,38 @@ export const nl = {
     },
     state: {
       loaded: "Geladen",
-      loading: "Laden",
+      loading: "Laden…",
       notLoaded: "Niet geladen",
+      loadsOnStart: "Laadt bij start",
+      downloadsOnStart: "Wordt gedownload bij starten",
+      downloading: "Downloaden…",
+      notSetUp: "Niet ingesteld",
       error: "Fout",
     },
     builtinClassifiers: "Ingebouwde classificatoren",
+    decideNotSetUp: "De ingebouwde classificatoren zijn niet op deze server geïnstalleerd. De spraakmodus werkt ook zonder, of je kunt een beslissingsmodel kiezen.",
+    speedValue: "{speed}×",
+    optionsLoading: "Stemopties laden…",
+    optionsUnavailable: "Stemopties verschijnen zodra dit model is gedownload.",
+    moreOptions: "Meer opties",
+    moreOptionsChanged: "· {n} gewijzigd",
+    optionsApplyNext: "Wijzigingen gelden vanaf de volgende zin.",
+    resetOptions: "Standaardwaarden herstellen",
     modelsOwnVoice: "Eigen stem van het model",
-    randomEachSentence: "Willekeurige stem per zin",
+    newVoiceEachSession: "Nieuwe stem per sessie",
     builtinSpeakers: "Ingebouwd",
+    builtinDetectors: "Ingebouwd",
+    thinkFirst: "Nadenken voor het antwoorden",
+    thinkFirstHint: "Begint later met spreken",
     savedVoices: "Opgeslagen stemmen",
     decideHint:
       "Na het wisselen begint het laden meteen; de volgende beslissing gebruikt het.",
     decideGroupFineTunes: "Gefinetuned",
     decideOwnerOnly: "Alleen de eigenaar van de installatie kan dit wijzigen",
     decideUnavailable: "Niet beschikbaar",
-    decideSwitchFailed: "Kan het beslissingsmodel niet wisselen",
+    decideSwitchFailed: "Kan het beslissingsmodel niet wisselen. Probeer het opnieuw.",
     tabRecommended: "Aanbevolen",
-    searchPlaceholder: "Beslissingsmodellen zoeken",
+    searchPlaceholder: "Beslissingsmodellen zoeken…",
     filterAria: "Filteren op familie",
     filterAll: "Alle",
     sortAria: "Beslissingsmodellen sorteren",
@@ -1173,6 +1210,16 @@ export const nl = {
     ggufDetectorsOnly:
       "Spraakmodus detecteert spraak alleen met de GGUF-audiodetectoren.",
     cantListenWith: "Spraakmodus kan nog niet luisteren met dat model.",
+    chatModelVoice: "Stem van het chatmodel",
+    chatModelVoiceHint: "Hoort je en antwoordt met een eigen stem",
+    chatModelCannotSpeak: "Het chatmodel kan niet met spraak antwoorden. Laad LFM3-Audio-2B of LFM3-Omni-2B, of kies een andere stem.",
+    lfmGgufCannotSpeak: "GGUF-versies van LFM3 kunnen niet met hun eigen stem antwoorden (die van LFM3-Audio draait op audio.cpp alleen als stem). Laad daarvoor het safetensors-model van LFM3, of kies een andere stem.",
+    speakerFemale: "Vrouwelijk",
+    speakerMale: "Mannelijk",
+    chatModelLoading: "chatmodel wisselen…",
+    chatModelWaiting: "wacht op een chatmodel",
+    downloadingTranscriber: "transcriber downloaden…",
+    thinkNeedsChatThinking: "Zet eerst Thinking aan in het modelmenu",
   },
   chatFiles: {
     search: "Zoeken in bestandsnamen of prompts",
@@ -2417,6 +2464,10 @@ export const nl = {
           "Lokaal dicteren werkt volledig offline, maar vereist eerst het spraakmodel {model}. Ongeveer {size}, eenmalig opgehaald in je Hugging Face-cache.",
         sttDownloadConfirmBodyUnsized:
           "Lokaal dicteren werkt volledig offline, maar vereist eerst het spraakmodel {model}. Het wordt eenmalig opgehaald in je Hugging Face-cache.",
+        sttDownloadConfirmBodyVoice:
+          "De spraakmodus heeft het spraakmodel {model} nodig om je te horen. Ongeveer {size}, eenmalig opgehaald in je Hugging Face-cache.",
+        sttDownloadConfirmBodyVoiceUnsized:
+          "De spraakmodus heeft het spraakmodel {model} nodig om je te horen. Het wordt eenmalig opgehaald in je Hugging Face-cache.",
         sttOpenVoiceSettings: "Spraakinstellingen openen",
         sttDownloadStarted: "{model} downloaden",
         sttDownloading: "Downloaden… {progress}%",
@@ -2442,6 +2493,8 @@ export const nl = {
           "Microfoontoegang is geblokkeerd. Sta microfoontoegang toe voor deze Unsloth-pagina en probeer het opnieuw.",
         micAccessBlockedDesktop:
           "Microfoontoegang is geblokkeerd. Probeer het opnieuw en kies Toestaan, of schakel de microfoon in via de privacyinstellingen van je systeem.",
+        audioNotStarted:
+          "De browser heeft het geluid voor de spraakmodus geblokkeerd. Sta geluid (automatisch afspelen) toe voor deze site en start de spraakmodus opnieuw.",
         micAccessUnsupported:
           "Microfoontoegang wordt niet ondersteund in deze browser of context.",
         systemDefault: "Systeemstandaard",
@@ -2555,6 +2608,11 @@ export const nl = {
       },
       voiceMode: {
         sectionTitle: "Spraakmodus",
+        voice: {
+          label: "Spreekstem",
+          description: "Hoe {model} klinkt in de spraakmodus. Je kunt dit instellen voordat het model is geladen; het spraakpaneel toont dezelfde keuzes.",
+          modelDefaultNamed: "Modelstandaard ({name})",
+        },
         arcsLabel: "Beslissingsbogen tonen",
         arcsDescription:
           "De bogen voor beurt, opvulling en onderbreking rond de spraakbol.",
@@ -2593,7 +2651,7 @@ export const nl = {
         sinceLast: "Sinds de laatste export",
         exportButton: "JSONL exporteren",
         exported: "{n} rijen geëxporteerd",
-        exportFailed: "Kan het spraaklog niet exporteren.",
+        exportFailed: "Kan het spraaklog niet exporteren. Probeer het opnieuw.",
         clearLabel: "Log wissen",
         clearDescription:
           "Verwijdert alle gelogde beslissingen en transcripties",
@@ -2601,7 +2659,76 @@ export const nl = {
         clearConfirmTitle: "Het log van spraakbeslissingen wissen?",
         clearConfirmDescription:
           "{rows} rijen en hun transcripties worden van deze computer verwijderd. Dit kan niet ongedaan worden gemaakt.",
-        clearFailed: "Kan het spraaklog niet wissen.",
+        clearFailed: "Kan het spraaklog niet wissen. Probeer het opnieuw.",
+        switches: {
+          clauseFirstChunk: {
+            label: "Eerder beginnen met spreken",
+            description: "Stuurt het eerste stuk van een antwoord naar de stem voordat de zin af is, met een korte pauze erna. Antwoorden beginnen zo'n 0,3 s eerder.",
+          },
+          speechNormalize: {
+            label: "Getallen als woorden voorlezen",
+            description: "Schrijft prijzen, tijden, datums, breuken, telefoonnummers en Romeinse cijfers uit in woorden voordat de stem ze voorleest. Alleen Engels.",
+          },
+          heardCut: {
+            label: "Alleen bewaren wat je hoorde",
+            description: "Als je een antwoord onderbreekt, onthoudt het chatmodel alleen het deel dat werd uitgesproken voordat je ertussen kwam.",
+          },
+        },
+        turnEnding: {
+          label: "Einde van je beurt",
+          options: {
+            smartTurn: {
+              label: "Smart Turn",
+              description: "Een klein einde-van-beurtmodel luistert wanneer je klaar bent, zodat het antwoord zo'n 0,3 s eerder begint dan met de vaste pauze. Hoort het je niet afronden, dan loopt de pauze af en worden je woorden gecontroleerd: door het beslismodel als er een is ingesteld, anders op of ze afgebroken lijken.",
+            },
+            smartTurnJudge: {
+              label: "Smart Turn + beslismodel",
+              description: "Vraagt ook het beslismodel om akkoord als Smart Turn hoort dat je klaar bent. In tests hield dit meer afgeronde beurten vast zonder meer onderbrekingen te vangen. Zonder beslismodel werkt het als Smart Turn.",
+            },
+            wait: {
+              label: "Vaste pauze",
+              description: "Eén seconde stilte beëindigt je beurt.",
+            },
+          },
+          judgeBar: {
+            label: "Zo zeker moet het beslismodel zijn",
+            description: "Hoger houdt meer beurten open zodat je verder kunt praten, dus minder antwoorden beginnen midden in een gedachte, maar afgeronde beurten wachten langer.",
+          },
+        },
+        decisionModel: {
+          label: "Beslismodel (optioneel)",
+          description: "Leest wat je zei na een pauze die Smart Turn niet als einde zag, en houdt je beurt vast als je midden in een gedachte zat. Kiest ook opvullers en wat er gebeurt als je door het antwoord heen praat.",
+          noneDescription: "Spraakmodus werkt ook zonder. Na een pauze wordt je beurt alleen vastgehouden als de transcriptie afgebroken lijkt; een beslismodel vangt meer pauzes midden in een zin.",
+          none: "Geen",
+          loading: "Beslismodel laden",
+        },
+        replyInstruction: {
+          label: "Hoe antwoorden worden uitgesproken",
+          options: {
+            conversation: {
+              label: "Gesprek",
+              description: "Korte gesproken antwoorden, het antwoord eerst. Rekent op verkeerd verstane woorden, zegt één zin voor een toolaanroep en toont code of links alleen als je erom vraagt.",
+            },
+            spoken: {
+              label: "Gesproken antwoord",
+              description: "Eén tot drie korte zinnen in gewone taal, met eerst een korte versie als het antwoord lang is. Code of lijsten alleen als je erom vraagt.",
+            },
+            custom: {
+              label: "Aangepast",
+              description: "Je eigen instructie, verstuurd na de instructies van de chat zolang spraakmodus loopt.",
+            },
+            none: {
+              label: "Geen",
+              description: "Het chatmodel krijgt geen instructie over spreken; antwoorden zijn even lang als in een getypte chat.",
+            },
+          },
+          custom: {
+            label: "Je instructie",
+            placeholder: "Bijvoorbeeld: Antwoord in één korte zin, zoals een vriend zou doen.",
+            hint: "{n} van {max} tekens",
+            empty: "Er wordt niets verstuurd totdat je een instructie schrijft.",
+          },
+        },
       },
     },
     general: {

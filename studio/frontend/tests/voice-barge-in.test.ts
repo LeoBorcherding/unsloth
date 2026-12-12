@@ -10,6 +10,10 @@ import * as hearingHint from "../src/features/chat/voice/hearing-hint.ts";
 import * as heldEdit from "../src/features/chat/voice/held-edit.ts";
 import * as layaOutcomes from "../src/features/chat/voice/laya-outcomes.ts";
 import * as micHealth from "../src/features/chat/voice/mic-health.ts";
+import * as turnAudio from "../src/features/chat/voice/turn-audio.ts";
+import * as turnFuser from "../src/features/chat/voice/turn-fuser.ts";
+import * as voiceModeOptions from "../src/features/chat/voice/voice-mode-options.ts";
+import * as voiceModels from "../src/features/chat/voice/voice-models.ts";
 import * as turnComplete from "../src/features/chat/voice/turn-complete.ts";
 import { loadWithStubs } from "./helpers/module-stubs.ts";
 
@@ -25,6 +29,7 @@ function world() {
   const vad: { resolve: (r: { speech_ms: number }) => void }[] = [];
   class FakeAudioContext {
     sampleRate = 48000;
+    state = "running";
     destination = {};
     resume() {
       return Promise.resolve();
@@ -41,7 +46,7 @@ function world() {
       return p;
     }
     createGain() {
-      return { gain: { value: 1 }, connect() {} };
+      return { gain: { value: 1 }, connect() {}, disconnect() {} };
     }
   }
   const track = Object.assign(new EventTarget(), { readyState: "live", label: "mic", muted: false, stop() {} });
@@ -79,6 +84,15 @@ function world() {
       "@/features/chat/voice/clip-speculation": clipSpeculation,
       "@/features/chat/voice/hearing-hint": hearingHint,
       "@/features/chat/voice/held-edit": heldEdit,
+      "@/features/chat/voice/turn-audio": turnAudio,
+      "@/features/chat/voice/turn-fuser": turnFuser,
+      "@/features/chat/voice/voice-mode-options": voiceModeOptions,
+      "@/features/chat/voice/turn-end": loadWithStubs(new URL("../src/features/chat/voice/turn-end.ts", import.meta.url), {
+        "@/features/auth": { authFetch: () => Promise.reject(new Error("offline")) },
+      }),
+      "@/features/chat/voice/voice-models": voiceModels,
+      "@/features/settings/lib/stt-download-mirror": { isTrackingSttDownload: () => false },
+      "@/lib/api-base": { isTauri: false },
       "@/features/chat/voice/laya-outcomes": layaOutcomes,
       "@/features/chat/voice/mic-health": micHealth,
       "@/features/chat/voice/voice-decisions": { publishSttDecision: () => {}, publishVadDecision: () => {} },
@@ -106,6 +120,7 @@ function world() {
           }),
         loadVadModel: () => Promise.resolve("pulsevad"),
         markVadUnavailable: () => {},
+        minSpeechMs: (_bars: unknown, barge: boolean) => (barge ? 100 : 250),
         vadUnavailable: () => false,
       },
       "@/features/chat/voice/voice-loop-bridge": bridge,
@@ -125,6 +140,20 @@ function world() {
       "./studio-web-speech-dictation-adapter": { isMissingDeviceError: () => false },
     },
   );
+  const loopSettings = () => ({ micTarget: "stt", dictationLanguage: "", turnEnding: "wait", turnJudgeBar: 0.5, ...{ micDeviceId: "default", sttModel: "whisper" } });
+  adapter.setVoiceLoopPorts({
+    runtime: () => ({ sttSlotDownload: null, models: [], params: { checkpoint: "" }, ...runtime }) as never,
+    settings: () => loopSettings() as never,
+    onMicDeviceChange: () => () => {},
+    setHearing: () => {},
+    setTranscribing: () => {},
+    setHeldForEdit: () => {},
+    setSttSlotLoaded: () => {},
+    setSttSlotDownload: () => {},
+    setVadSlotLoaded: () => {},
+    setVoiceInputsLoading: () => {},
+    useVadFallback: () => {},
+  });
   bridge.setLoopMode("active");
   bridge.registerVoicePlayback(() => true);
   bridge.registerVoiceBargeIn(() => events.push("pause"));

@@ -983,20 +983,31 @@ export const vi = {
     usingTool: "Đang dùng công cụ: {tool}",
     more: "+{n} mục khác",
   },
+  voice: {
+    interrupted: {
+      spokenUpTo: "Đã ngắt sau “…{words}”",
+      none: "Đã ngắt trước khi được đọc",
+      useFull: "Dùng toàn bộ câu trả lời",
+      restoreFailed: "Không thể khôi phục câu trả lời đầy đủ. Hãy thử lại.",
+    },
+  },
   voiceOrb: {
     waitingForSend: "Đang chờ bạn gửi",
     states: {
       waiting: "Chọn một mô hình",
       listening: "Đang lắng nghe",
       hearing: "Đang nghe bạn nói",
-      loading: "Đang khởi động",
-      transcribing: "Đang chép lời",
-      thinking: "Đang suy nghĩ",
-      generating: "Đang viết câu trả lời",
-      synthesizing: "Đang tạo giọng nói",
+      loading: "Đang khởi động…",
+      transcribing: "Đang chép lời…",
+      thinking: "Đang suy nghĩ…",
+      generating: "Đang viết câu trả lời…",
+      synthesizing: "Đang tạo giọng nói…",
       speaking: "Đang nói",
       paused: "Đã tạm dừng",
       muted: "Đã tắt tiếng",
+      switching: "Đang chuyển mô hình trò chuyện…",
+      downloading: "Đang tải mô hình chép lời…",
+      needsDownload: "Tải mô hình chép lời xuống để nói",
     },
     help: {
       aria: "Chế độ giọng nói đang phát hiện gì",
@@ -1025,6 +1036,8 @@ export const vi = {
     },
     holdToStopAria: "{label}, giữ để dừng",
     holdToStopTip: "{label} · giữ để dừng",
+    approvalGone: "Yêu cầu này không còn chờ câu trả lời.",
+    approvalRetry: "Không gửi được quyết định của bạn. Hãy thử lại.",
     decisions: {
       turnSent: "{pct}% đã gửi",
       turnWaiting: "{pct}% đang chờ",
@@ -1060,8 +1073,11 @@ export const vi = {
     start: "Bắt đầu chế độ giọng nói",
     end: "Kết thúc chế độ giọng nói",
     holdToFloat: "{action} · giữ để thả nổi",
-    synthFailed: "Không thể tổng hợp giọng nói",
-    transcriptionFailed: "Chép lời thất bại.",
+    synthFailed: "Không thể tổng hợp giọng nói. Hãy thử lại.",
+    transcriptionFailed: "Chép lời thất bại. Hãy thử lại.",
+    micAccessFailed: "Không thể truy cập micrô cho chế độ giọng nói.",
+    loadFailed: "Không tải được mô hình giọng nói. Hãy thử lại hoặc chọn giọng khác.",
+    setUp: "Chế độ giọng nói: chọn mô hình và bắt đầu",
   },
   context: {
     title: "Ngữ cảnh",
@@ -1125,6 +1141,12 @@ export const vi = {
     ready: "{n} sẵn sàng",
     loading: "đang nạp",
     error: "lỗi",
+    notStarted: "chưa bắt đầu",
+    downloadNeeded: "cần tải xuống",
+    transcriberMissing: "{model} chưa được tải xuống nên chế độ giọng nói chưa thể nghe bạn.",
+    startHint: "Các mô hình được nạp khi bạn bắt đầu chế độ giọng nói.",
+    startHintDownload: "Khi bắt đầu, mô hình phiên âm sẽ được tải xuống trước ({size}).",
+    startHintDownloadUnsized: "Khi bắt đầu, mô hình phiên âm sẽ được tải xuống trước.",
     back: "Quay lại mô hình giọng nói",
     selectChatModelFirst: "Hãy chọn mô hình trò chuyện trước",
     roles: {
@@ -1136,23 +1158,38 @@ export const vi = {
     },
     state: {
       loaded: "Đã nạp",
-      loading: "Đang nạp",
+      loading: "Đang nạp…",
       notLoaded: "Chưa nạp",
+      loadsOnStart: "Nạp khi bắt đầu",
+      downloadsOnStart: "Tải xuống khi bắt đầu",
+      downloading: "Đang tải xuống…",
+      notSetUp: "Chưa thiết lập",
       error: "Lỗi",
     },
     builtinClassifiers: "Bộ phân loại tích hợp",
+    decideNotSetUp: "Bộ phân loại tích hợp chưa được cài trên máy chủ này. Chế độ giọng nói vẫn hoạt động khi không có chúng, hoặc bạn có thể chọn một mô hình quyết định.",
+    speedValue: "{speed}×",
+    optionsLoading: "Đang tải tùy chọn giọng nói…",
+    optionsUnavailable: "Tùy chọn giọng nói sẽ hiện khi mô hình này được tải xuống.",
+    moreOptions: "Tùy chọn khác",
+    moreOptionsChanged: "· Đã đổi {n}",
+    optionsApplyNext: "Thay đổi áp dụng từ câu tiếp theo.",
+    resetOptions: "Khôi phục mặc định",
     modelsOwnVoice: "Giọng riêng của mô hình",
-    randomEachSentence: "Giọng ngẫu nhiên cho mỗi câu",
+    newVoiceEachSession: "Giọng mới cho mỗi phiên",
     builtinSpeakers: "Tích hợp",
+    builtinDetectors: "Tích hợp",
+    thinkFirst: "Suy nghĩ trước khi trả lời",
+    thinkFirstHint: "Bắt đầu nói chậm hơn",
     savedVoices: "Giọng đã lưu",
     decideHint:
       "Khi chuyển, mô hình bắt đầu nạp ngay; quyết định tiếp theo sẽ dùng nó.",
     decideGroupFineTunes: "Đã tinh chỉnh",
     decideOwnerOnly: "Chỉ chủ sở hữu bản cài đặt mới có thể thay đổi mục này",
     decideUnavailable: "Không khả dụng",
-    decideSwitchFailed: "Không thể chuyển mô hình quyết định",
+    decideSwitchFailed: "Không thể chuyển mô hình quyết định. Hãy thử lại.",
     tabRecommended: "Đề xuất",
-    searchPlaceholder: "Tìm mô hình quyết định",
+    searchPlaceholder: "Tìm mô hình quyết định…",
     filterAria: "Lọc theo họ mô hình",
     filterAll: "Tất cả",
     sortAria: "Sắp xếp mô hình quyết định",
@@ -1165,6 +1202,16 @@ export const vi = {
     ggufDetectorsOnly:
       "Chế độ giọng nói chỉ phát hiện lời nói bằng các bộ phát hiện âm thanh GGUF.",
     cantListenWith: "Chế độ giọng nói chưa thể lắng nghe bằng mô hình đó.",
+    chatModelVoice: "Giọng của mô hình chat",
+    chatModelVoiceHint: "Nghe bạn và trả lời bằng giọng của chính nó",
+    chatModelCannotSpeak: "Mô hình chat không thể trả lời bằng giọng nói. Hãy tải LFM3-Audio-2B hoặc LFM3-Omni-2B, hoặc chọn giọng khác.",
+    lfmGgufCannotSpeak: "Bản GGUF của LFM3 không thể trả lời bằng giọng của chính nó (LFM3-Audio chạy trên audio.cpp chỉ như một giọng đọc). Hãy tải mô hình LFM3 dạng safetensors để làm điều đó, hoặc chọn giọng khác.",
+    speakerFemale: "Nữ",
+    speakerMale: "Nam",
+    chatModelLoading: "đang chuyển mô hình trò chuyện…",
+    chatModelWaiting: "đang chờ mô hình trò chuyện",
+    downloadingTranscriber: "đang tải mô hình chép lời…",
+    thinkNeedsChatThinking: "Hãy bật Thinking trong menu mô hình trước",
   },
   chatFiles: {
     search: "Tìm trong tên tệp hoặc lời nhắc",
@@ -2402,6 +2449,10 @@ export const vi = {
           "Đọc chính tả cục bộ chạy hoàn toàn ngoại tuyến, nhưng trước tiên cần mô hình giọng nói {model}. Khoảng {size}, chỉ tải một lần vào bộ nhớ đệm Hugging Face của bạn.",
         sttDownloadConfirmBodyUnsized:
           "Đọc chính tả cục bộ chạy hoàn toàn ngoại tuyến, nhưng trước tiên cần mô hình giọng nói {model}. Mô hình chỉ được tải một lần vào bộ nhớ đệm Hugging Face của bạn.",
+        sttDownloadConfirmBodyVoice:
+          "Chế độ giọng nói cần mô hình giọng nói {model} để nghe bạn. Khoảng {size}, chỉ tải một lần vào bộ nhớ đệm Hugging Face của bạn.",
+        sttDownloadConfirmBodyVoiceUnsized:
+          "Chế độ giọng nói cần mô hình giọng nói {model} để nghe bạn. Mô hình chỉ được tải một lần vào bộ nhớ đệm Hugging Face của bạn.",
         sttOpenVoiceSettings: "Mở cài đặt Giọng nói",
         sttDownloadStarted: "Đang tải xuống {model}",
         sttDownloading: "Đang tải xuống… {progress}%",
@@ -2427,6 +2478,8 @@ export const vi = {
           "Quyền truy cập micrô đã bị chặn. Hãy cho phép truy cập micrô cho trang Unsloth này, rồi thử lại.",
         micAccessBlockedDesktop:
           "Quyền truy cập micrô đã bị chặn. Hãy thử lại và chọn Cho phép, hoặc bật micrô trong cài đặt quyền riêng tư của hệ thống.",
+        audioNotStarted:
+          "Trình duyệt đã chặn âm thanh của chế độ giọng nói. Hãy cho phép âm thanh (tự động phát) cho trang này, rồi bật lại chế độ giọng nói.",
         micAccessUnsupported:
           "Trình duyệt hoặc ngữ cảnh này không hỗ trợ truy cập micrô.",
         systemDefault: "Mặc định của hệ thống",
@@ -2540,6 +2593,11 @@ export const vi = {
       },
       voiceMode: {
         sectionTitle: "Chế độ giọng nói",
+        voice: {
+          label: "Giọng nói",
+          description: "Giọng của {model} trong chế độ giọng nói. Bạn có thể đặt trước khi mô hình được tải; bảng giọng nói có cùng các lựa chọn.",
+          modelDefaultNamed: "Mặc định của mô hình ({name})",
+        },
         arcsLabel: "Hiện các cung quyết định",
         arcsDescription:
           "Các cung lượt, câu đệm và ngắt lời quanh quả cầu giọng nói.",
@@ -2579,14 +2637,83 @@ export const vi = {
         sinceLast: "Từ lần xuất gần nhất",
         exportButton: "Xuất JSONL",
         exported: "Đã xuất {n} hàng",
-        exportFailed: "Không thể xuất nhật ký giọng nói.",
+        exportFailed: "Không thể xuất nhật ký giọng nói. Hãy thử lại.",
         clearLabel: "Xóa nhật ký",
         clearDescription: "Xóa mọi quyết định và bản chép lời đã ghi",
         clearButton: "Xóa nhật ký",
         clearConfirmTitle: "Xóa nhật ký quyết định giọng nói?",
         clearConfirmDescription:
           "{rows} hàng cùng bản chép lời của chúng sẽ bị xóa khỏi máy tính này. Không thể hoàn tác thao tác này.",
-        clearFailed: "Không thể xóa nhật ký giọng nói.",
+        clearFailed: "Không thể xóa nhật ký giọng nói. Hãy thử lại.",
+        switches: {
+          clauseFirstChunk: {
+            label: "Bắt đầu nói sớm hơn",
+            description: "Gửi phần đầu của câu trả lời tới giọng nói trước khi câu kết thúc, kèm một khoảng nghỉ ngắn sau đó. Câu trả lời bắt đầu sớm hơn khoảng 0,3 giây.",
+          },
+          speechNormalize: {
+            label: "Đọc số thành chữ",
+            description: "Viết lại giá, giờ, ngày, phân số, số điện thoại và số La Mã thành chữ trước khi giọng nói đọc. Chỉ tiếng Anh.",
+          },
+          heardCut: {
+            label: "Chỉ giữ phần bạn đã nghe",
+            description: "Khi bạn ngắt một câu trả lời, mô hình trò chuyện chỉ nhớ phần đã được nói trước khi bạn chen vào.",
+          },
+        },
+        turnEnding: {
+          label: "Kết thúc lượt của bạn",
+          options: {
+            smartTurn: {
+              label: "Smart Turn",
+              description: "Một mô hình nhỏ nhận biết kết thúc lượt nghe khi bạn nói xong, nên câu trả lời bắt đầu sớm hơn khoảng 0,3 giây so với khoảng dừng cố định. Khi nó không nhận ra bạn đã xong, khoảng dừng hết và lời bạn được kiểm tra: bằng mô hình quyết định nếu có, nếu không thì theo việc chúng có vẻ bị ngắt hay không.",
+            },
+            smartTurnJudge: {
+              label: "Smart Turn + mô hình quyết định",
+              description: "Cũng hỏi mô hình quyết định có đồng ý không khi Smart Turn nhận ra bạn đã nói xong. Trong thử nghiệm, cách này giữ lại nhiều lượt đã xong hơn mà không bắt thêm được chỗ bị ngắt. Không có mô hình quyết định thì hoạt động như Smart Turn.",
+            },
+            wait: {
+              label: "Khoảng dừng cố định",
+              description: "Một giây im lặng sẽ kết thúc lượt của bạn.",
+            },
+          },
+          judgeBar: {
+            label: "Mức chắc chắn cần có của mô hình quyết định",
+            description: "Giá trị cao hơn giữ nhiều lượt hơn để bạn nói tiếp, nên ít câu trả lời bắt đầu khi bạn đang dở ý hơn, nhưng các lượt đã xong phải chờ lâu hơn.",
+          },
+        },
+        decisionModel: {
+          label: "Mô hình quyết định (tùy chọn)",
+          description: "Đọc những gì bạn nói sau một khoảng dừng mà Smart Turn không coi là kết thúc, và giữ lượt của bạn nếu bạn đang nói dở một ý. Mô hình này cũng chọn câu đệm và cách xử lý khi bạn nói chen vào câu trả lời.",
+          noneDescription: "Chế độ giọng nói vẫn hoạt động khi không có mô hình này. Sau một khoảng dừng, lượt của bạn chỉ được giữ khi bản ghi trông như bị ngắt; mô hình quyết định bắt được nhiều khoảng dừng giữa câu hơn.",
+          none: "Không có",
+          loading: "Đang tải mô hình quyết định",
+        },
+        replyInstruction: {
+          label: "Cách nói câu trả lời",
+          options: {
+            conversation: {
+              label: "Trò chuyện",
+              description: "Câu trả lời nói ngắn gọn, đưa đáp án trước. Tính đến từ bị nghe nhầm, nói một câu trước khi gọi công cụ và chỉ hiển thị mã hoặc liên kết khi bạn yêu cầu.",
+            },
+            spoken: {
+              label: "Trả lời bằng lời",
+              description: "Một đến ba câu ngắn bằng lời nói đơn giản, có bản tóm tắt trước khi câu trả lời dài. Chỉ có mã hoặc danh sách khi bạn yêu cầu.",
+            },
+            custom: {
+              label: "Tùy chỉnh",
+              description: "Chỉ dẫn riêng của bạn, gửi sau chỉ dẫn của cuộc trò chuyện khi chế độ giọng nói đang chạy.",
+            },
+            none: {
+              label: "Không có",
+              description: "Mô hình trò chuyện không nhận chỉ dẫn nào về việc nói; câu trả lời dài như khi trò chuyện bằng chữ.",
+            },
+          },
+          custom: {
+            label: "Chỉ dẫn của bạn",
+            placeholder: "Ví dụ: Trả lời bằng một câu ngắn, như một người bạn.",
+            hint: "{n}/{max} ký tự",
+            empty: "Không gửi gì cho đến khi bạn viết một chỉ dẫn.",
+          },
+        },
       },
     },
     general: {

@@ -984,20 +984,31 @@ export const cs = {
     usingTool: "Používá nástroj: {tool}",
     more: "+{n} další",
   },
+  voice: {
+    interrupted: {
+      spokenUpTo: "Přerušeno po „…{words}“",
+      none: "Přerušeno dřív, než zaznělo",
+      useFull: "Použít celou odpověď",
+      restoreFailed: "Celou odpověď se nepodařilo obnovit. Zkuste to znovu.",
+    },
+  },
   voiceOrb: {
     waitingForSend: "Čeká se, až odešlete",
     states: {
       waiting: "Vyberte model",
       listening: "Poslouchá",
       hearing: "Slyší vás",
-      loading: "Připravuje se",
-      transcribing: "Přepisuje",
-      thinking: "Přemýšlí",
-      generating: "Píše odpověď",
-      synthesizing: "Generuje hlas",
+      loading: "Připravuje se…",
+      transcribing: "Přepisuje…",
+      thinking: "Přemýšlí…",
+      generating: "Píše odpověď…",
+      synthesizing: "Generuje hlas…",
       speaking: "Mluví",
       paused: "Pozastaveno",
       muted: "Ztlumeno",
+      switching: "Přepínání modelu chatu…",
+      downloading: "Stahování přepisovače…",
+      needsDownload: "Pro mluvení stáhněte přepisovač",
     },
     help: {
       aria: "Co hlasový režim rozpoznává",
@@ -1026,6 +1037,8 @@ export const cs = {
     },
     holdToStopAria: "{label}, podržením zastavíte",
     holdToStopTip: "{label} · podržením zastavíte",
+    approvalGone: "Tento požadavek už nečeká na odpověď.",
+    approvalRetry: "Vaše rozhodnutí se nepodařilo odeslat. Zkuste to znovu.",
     decisions: {
       turnSent: "{pct}% odesláno",
       turnWaiting: "{pct}% čeká",
@@ -1061,8 +1074,11 @@ export const cs = {
     start: "Spustit hlasový režim",
     end: "Ukončit hlasový režim",
     holdToFloat: "{action} · podržením uvolníte do plovoucího okna",
-    synthFailed: "Řeč se nepodařilo syntetizovat",
-    transcriptionFailed: "Přepis se nezdařil.",
+    synthFailed: "Řeč se nepodařilo syntetizovat. Zkuste to znovu.",
+    transcriptionFailed: "Přepis se nezdařil. Zkuste to znovu.",
+    micAccessFailed: "Hlasový režim nemá přístup k mikrofonu.",
+    loadFailed: "Hlasový model se nepodařilo načíst. Zkuste to znovu nebo vyberte jiný hlas.",
+    setUp: "Hlasový režim: vyberte modely a začněte",
   },
   context: {
     title: "Kontext",
@@ -1124,6 +1140,12 @@ export const cs = {
     ready: "Připraveno: {n}",
     loading: "načítání",
     error: "chyba",
+    notStarted: "nespuštěno",
+    downloadNeeded: "je potřeba stáhnout",
+    transcriberMissing: "Model {model} ještě není stažený, takže vás hlasový režim neslyší.",
+    startHint: "Modely se načtou po spuštění hlasového režimu.",
+    startHintDownload: "Při spuštění se nejprve stáhne model pro přepis ({size}).",
+    startHintDownloadUnsized: "Při spuštění se nejprve stáhne model pro přepis.",
     back: "Zpět na hlasové modely",
     selectChatModelFirst: "Nejprve vyberte model pro chat",
     roles: {
@@ -1135,23 +1157,38 @@ export const cs = {
     },
     state: {
       loaded: "Načteno",
-      loading: "Načítání",
+      loading: "Načítání…",
       notLoaded: "Nenačteno",
+      loadsOnStart: "Načte se při spuštění",
+      downloadsOnStart: "Stáhne se při spuštění",
+      downloading: "Stahování…",
+      notSetUp: "Nenastaveno",
       error: "Chyba",
     },
     builtinClassifiers: "Vestavěné klasifikátory",
+    decideNotSetUp: "Vestavěné klasifikátory nejsou na tomto serveru nainstalovány. Hlasový režim funguje i bez nich, nebo můžete vybrat rozhodovací model.",
+    speedValue: "{speed}×",
+    optionsLoading: "Načítání možností hlasu…",
+    optionsUnavailable: "Možnosti hlasu se zobrazí po stažení tohoto modelu.",
+    moreOptions: "Další možnosti",
+    moreOptionsChanged: "· změněno: {n}",
+    optionsApplyNext: "Změny platí od další věty.",
+    resetOptions: "Obnovit výchozí",
     modelsOwnVoice: "Vlastní hlas modelu",
-    randomEachSentence: "Náhodný hlas pro každou větu",
+    newVoiceEachSession: "Nový hlas pro každou relaci",
     builtinSpeakers: "Vestavěné",
+    builtinDetectors: "Vestavěné",
+    thinkFirst: "Před odpovědí přemýšlet",
+    thinkFirstHint: "Začne mluvit později",
     savedVoices: "Uložené hlasy",
     decideHint:
       "Po přepnutí se model hned začne načítat; použije ho další rozhodnutí.",
     decideGroupFineTunes: "Doladěné",
     decideOwnerOnly: "Toto může změnit jen vlastník instalace",
     decideUnavailable: "Nedostupné",
-    decideSwitchFailed: "Rozhodovací model se nepodařilo přepnout",
+    decideSwitchFailed: "Rozhodovací model se nepodařilo přepnout. Zkuste to znovu.",
     tabRecommended: "Doporučené",
-    searchPlaceholder: "Hledat rozhodovací modely",
+    searchPlaceholder: "Hledat rozhodovací modely…",
     filterAria: "Filtrovat podle rodiny",
     filterAll: "Vše",
     sortAria: "Seřadit rozhodovací modely",
@@ -1164,6 +1201,16 @@ export const cs = {
     ggufDetectorsOnly:
       "Hlasový režim rozpoznává řeč pouze zvukovými detektory GGUF.",
     cantListenWith: "Hlasový režim zatím s tímto modelem neumí poslouchat.",
+    chatModelVoice: "Hlas chatovacího modelu",
+    chatModelVoiceHint: "Slyší vás a odpovídá vlastním hlasem",
+    chatModelCannotSpeak: "Chatovací model neumí odpovídat řečí. Načtěte LFM3-Audio-2B nebo LFM3-Omni-2B, nebo vyberte jiný hlas.",
+    lfmGgufCannotSpeak: "Verze GGUF modelu LFM3 neumí odpovídat vlastním hlasem (verze LFM3-Audio běží v audio.cpp jen jako hlas). Načtěte k tomu model LFM3 ve formátu safetensors, nebo vyberte jiný hlas.",
+    speakerFemale: "Ženský",
+    speakerMale: "Mužský",
+    chatModelLoading: "přepínání modelu chatu…",
+    chatModelWaiting: "čeká se na model chatu",
+    downloadingTranscriber: "stahování přepisovače…",
+    thinkNeedsChatThinking: "Nejdřív zapněte Thinking v nabídce modelu",
   },
   chatFiles: {
     search: "Hledat soubory nebo prompty",
@@ -2400,6 +2447,10 @@ export const cs = {
           "Místní diktování běží zcela offline, ale nejprve potřebuje model řeči {model}. Přibližně {size}, stáhne se jednou do vaší mezipaměti Hugging Face.",
         sttDownloadConfirmBodyUnsized:
           "Místní diktování běží zcela offline, ale nejprve potřebuje model řeči {model}. Stáhne se jednou do vaší mezipaměti Hugging Face.",
+        sttDownloadConfirmBodyVoice:
+          "Hlasový režim potřebuje model řeči {model}, aby vás slyšel. Přibližně {size}, stáhne se jednou do vaší mezipaměti Hugging Face.",
+        sttDownloadConfirmBodyVoiceUnsized:
+          "Hlasový režim potřebuje model řeči {model}, aby vás slyšel. Stáhne se jednou do vaší mezipaměti Hugging Face.",
         sttOpenVoiceSettings: "Otevřít nastavení Hlas",
         sttDownloadStarted: "Stahování: {model}",
         sttDownloading: "Stahování… {progress} %",
@@ -2425,6 +2476,8 @@ export const cs = {
           "Přístup k mikrofonu byl zablokován. Povolte přístup k mikrofonu pro tuto stránku Unsloth a zkuste to znovu.",
         micAccessBlockedDesktop:
           "Přístup k mikrofonu byl zablokován. Zkuste to znovu a zvolte Povolit, nebo mikrofon povolte v nastavení soukromí systému.",
+        audioNotStarted:
+          "Prohlížeč zablokoval zvuk pro hlasový režim. Povolte pro tento web zvuk (automatické přehrávání) a spusťte hlasový režim znovu.",
         micAccessUnsupported:
           "Přístup k mikrofonu není v tomto prohlížeči nebo kontextu podporován.",
         systemDefault: "Výchozí nastavení systému",
@@ -2539,6 +2592,11 @@ export const cs = {
       },
       voiceMode: {
         sectionTitle: "Hlasový režim",
+        voice: {
+          label: "Hlas řeči",
+          description: "Jak zní {model} v hlasovém režimu. Můžete ho nastavit ještě před načtením modelu; hlasový panel nabízí stejné volby.",
+          modelDefaultNamed: "Výchozí modelu ({name})",
+        },
         arcsLabel: "Zobrazit oblouky rozhodnutí",
         arcsDescription:
           "Oblouky tahu, výplně a přerušení kolem hlasové koule.",
@@ -2577,14 +2635,83 @@ export const cs = {
         sinceLast: "Od posledního exportu",
         exportButton: "Exportovat JSONL",
         exported: "Exportováno řádků: {n}",
-        exportFailed: "Hlasový záznam se nepodařilo exportovat.",
+        exportFailed: "Hlasový záznam se nepodařilo exportovat. Zkuste to znovu.",
         clearLabel: "Vymazat záznam",
         clearDescription: "Smaže všechna zaznamenaná rozhodnutí a přepisy",
         clearButton: "Vymazat záznam",
         clearConfirmTitle: "Vymazat záznam hlasových rozhodnutí?",
         clearConfirmDescription:
           "Z tohoto počítače se smažou řádky ({rows}) a jejich přepisy. Tuto akci nelze vrátit zpět.",
-        clearFailed: "Hlasový záznam se nepodařilo vymazat.",
+        clearFailed: "Hlasový záznam se nepodařilo vymazat. Zkuste to znovu.",
+        switches: {
+          clauseFirstChunk: {
+            label: "Začít mluvit dřív",
+            description: "Pošle první část odpovědi hlasu dřív, než je věta hotová, a za ní krátkou pauzu. Odpovědi začnou asi o 0,3 s dřív.",
+          },
+          speechNormalize: {
+            label: "Číst čísla slovy",
+            description: "Přepíše ceny, časy, data, zlomky, telefonní čísla a římské číslice na slova, než je hlas přečte. Jen angličtina.",
+          },
+          heardCut: {
+            label: "Ponechat jen to, co jste slyšeli",
+            description: "Když odpověď přerušíte, model chatu si zapamatuje jen část, která zazněla, než jste vstoupili do řeči.",
+          },
+        },
+        turnEnding: {
+          label: "Konec vašeho tahu",
+          options: {
+            smartTurn: {
+              label: "Smart Turn",
+              description: "Malý model konce tahu poslouchá, kdy domluvíte, takže odpověď začne asi o 0,3 s dřív než s pevnou pauzou. Když nepozná, že jste domluvili, pauza vyprší a vaše slova se zkontrolují: rozhodovacím modelem, pokud je nastaven, jinak podle toho, zda působí useknutě.",
+            },
+            smartTurnJudge: {
+              label: "Smart Turn + rozhodovací model",
+              description: "Také požádá rozhodovací model o souhlas, když Smart Turn pozná, že jste domluvili. V testech to podrželo víc dokončených tahů, aniž by zachytilo víc useknutí. Bez rozhodovacího modelu funguje jako Smart Turn.",
+            },
+            wait: {
+              label: "Pevná pauza",
+              description: "Sekunda ticha ukončí váš tah.",
+            },
+          },
+          judgeBar: {
+            label: "Takto si musí být rozhodovací model jistý",
+            description: "Vyšší hodnota podrží víc tahů, abyste mohli pokračovat, takže méně odpovědí začne uprostřed myšlenky, ale dokončené tahy čekají déle.",
+          },
+        },
+        decisionModel: {
+          label: "Rozhodovací model (volitelný)",
+          description: "Čte, co jste řekli po pauze, kterou Smart Turn nevyhodnotil jako konec, a podrží váš tah, pokud jste byli uprostřed myšlenky. Vybírá také vycpávkové věty a co dělat, když mluvíte do odpovědi.",
+          noneDescription: "Hlasový režim funguje i bez něj. Po pauze se váš tah podrží jen tehdy, když přepis působí useknutě; rozhodovací model zachytí víc pauz uprostřed věty.",
+          none: "Žádný",
+          loading: "Načítání rozhodovacího modelu",
+        },
+        replyInstruction: {
+          label: "Jak se odpovědi vyslovují",
+          options: {
+            conversation: {
+              label: "Konverzace",
+              description: "Krátké mluvené odpovědi, odpověď na začátku. Počítá se špatně slyšenými slovy, před voláním nástroje řekne jednu větu a kód nebo odkazy ukáže jen na požádání.",
+            },
+            spoken: {
+              label: "Mluvená odpověď",
+              description: "Jedna až tři krátké věty jednoduchou řečí, u dlouhé odpovědi nejdřív krátká verze. Kód nebo seznamy jen na požádání.",
+            },
+            custom: {
+              label: "Vlastní",
+              description: "Váš vlastní pokyn, odesílaný po pokynech chatu, dokud běží hlasový režim.",
+            },
+            none: {
+              label: "Žádný",
+              description: "Model chatu nedostane žádný pokyn k mluvení; odpovědi jsou stejně dlouhé jako v psaném chatu.",
+            },
+          },
+          custom: {
+            label: "Váš pokyn",
+            placeholder: "Například: Odpovídej jednou krátkou větou, jako by to řekl kamarád.",
+            hint: "{n} z {max} znaků",
+            empty: "Nic se neodešle, dokud nenapíšete pokyn.",
+          },
+        },
       },
     },
     general: {

@@ -755,6 +755,8 @@ _RUNTIME_GATED_FAMILIES = frozenset(
     (
         "mira_tts",
         "sopro_tts",
+        "firered_vad",
+        "smart_turn",
         "xtts_v2",
         "zonos3",
         "voice_isolator",
@@ -1037,6 +1039,8 @@ _FAMILY_LIST: tuple[AudioCppFamily, ...] = (
         for name in names
     ),
     AudioCppFamily("pulsevad", "vad"),
+    AudioCppFamily("firered_vad", "vad"),
+    AudioCppFamily("smart_turn", "turn"),
     *(
         AudioCppFamily(
             name,
@@ -1151,7 +1155,7 @@ def _family_from_spec_tasks(
     request = request if isinstance(request, list) else None
     # One page set per family. Speech first (with Clone when the spec clones), then music, then
     # transcription; a clone-only family loads as a cloning session and offers Clone alone.
-    for token in ("tts", "vdes", "gen", "asr", "clon", "sep", "s2s", "vad"):
+    for token in ("tts", "vdes", "gen", "asr", "clon", "sep", "vad", "s2s"):
         if token not in tokens or (token == "s2s" and not _enhances(spec)):
             continue
         if runtime_knows_family(family) is False:
@@ -3673,6 +3677,8 @@ def require_runnable(model: AudioCppModel, task: Optional[str] = None) -> None:
         raise AudioCppModelError(f"{model.display_name} is not a speech-to-text model.")
     if task == "vad" and model.task != "vad":
         raise AudioCppModelError(f"{model.display_name} is not a voice activity detection model.")
+    if task == "turn" and model.task != "turn":
+        raise AudioCppModelError(f"{model.display_name} is not a turn detection model.")
     # The main audio slot, which speech, music and separation models share.
     if task in ("tts", "music") and model.task not in ("tts", "music", "sep"):
         if model.task == "asr":

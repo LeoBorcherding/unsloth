@@ -19,10 +19,11 @@ export interface BargeGate {
   spanMs: number;
   quietMs: number;
   holdMs: number;
+  wasLoud: boolean;
 }
 
 export function createBargeGate(holdMs: number = BARGE_IN_MS): BargeGate {
-  return { bleed: -1, loudMs: 0, spanMs: 0, quietMs: 0, holdMs };
+  return { bleed: -1, loudMs: 0, spanMs: 0, quietMs: 0, holdMs, wasLoud: false };
 }
 
 export function resetBargeGate(gate: BargeGate): void {
@@ -37,7 +38,8 @@ export function stepBargeGate(
   frameMs: number,
 ): boolean {
   const threshold = Math.max(BARGE_IN_RMS, gate.bleed * BARGE_OVER_BLEED);
-  if (rms >= threshold) {
+  gate.wasLoud = rms >= threshold;
+  if (gate.wasLoud) {
     gate.loudMs += frameMs;
     gate.spanMs += frameMs;
     gate.quietMs = 0;
@@ -55,4 +57,24 @@ export function stepBargeGate(
   if (gate.bleed < 0) gate.bleed = rms;
   else gate.bleed += (rms - gate.bleed) * (rms < gate.bleed ? 0.3 : 0.05);
   return false;
+}
+
+/** Backs over short pauses to the lead-in words; the gate needs an unbroken loud run. */
+export function bargeOnset(
+  loud: readonly boolean[],
+  maxGap: number,
+  min: number,
+): number {
+  const floor = Math.max(0, loud.length - min);
+  const last = loud.lastIndexOf(true);
+  if (last < 0) return floor;
+  let first = last;
+  let gap = 0;
+  for (let i = last - 1; i >= 0; i--) {
+    if (loud[i]) {
+      first = i;
+      gap = 0;
+    } else if (++gap > maxGap) break;
+  }
+  return Math.max(0, Math.min(first - 1, floor));
 }

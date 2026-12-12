@@ -13,6 +13,13 @@ export type VoiceSlotOwnerDeps = {
   pickedVoice: () => string;
   pickVoice?: (id: string) => void;
   hasChatModel: () => boolean;
+  /** The chat model's own voice: a model that cannot speak hands over to the fallback. */
+  chatModelVoice?: {
+    is: (id: string) => boolean;
+    fallback: string;
+    busy: () => boolean;
+    cannotSpeak: () => void;
+  };
   voiceOff: () => boolean;
   setLoaded: (loaded: boolean) => void;
   setLoading: (loading: boolean) => void;
@@ -63,10 +70,17 @@ export function createVoiceSlotOwner(deps: VoiceSlotOwnerDeps): VoiceSlotOwner {
     const start = epoch;
     const stale = () => closed || deps.voiceOff() || epoch !== start;
     const run = serial(async () => {
-      const id = deps.pickedVoice();
+      let id = deps.pickedVoice();
       try {
         const { loadVoice, unloadVoice, voiceServing, servedVoice } =
           await deps.api();
+        const chat = deps.chatModelVoice;
+        if (chat?.is(id) && !(await voiceServing(id))) {
+          if (stale() || chat.busy()) return false;
+          id = chat.fallback;
+          deps.pickVoice?.(id);
+          chat.cannotSpeak();
+        }
         if (await voiceServing(id)) {
           if (stale()) return false;
           if (owned && loaded && loaded !== id) {

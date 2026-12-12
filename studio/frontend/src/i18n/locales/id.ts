@@ -983,20 +983,31 @@ export const id = {
     usingTool: "Menggunakan alat: {tool}",
     more: "+{n} lagi",
   },
+  voice: {
+    interrupted: {
+      spokenUpTo: "Terpotong setelah “…{words}”",
+      none: "Terpotong sebelum diucapkan",
+      useFull: "Gunakan balasan lengkap",
+      restoreFailed: "Tidak dapat memulihkan balasan lengkap. Coba lagi.",
+    },
+  },
   voiceOrb: {
     waitingForSend: "Menunggu Anda mengirim",
     states: {
       waiting: "Pilih model",
       listening: "Mendengarkan",
       hearing: "Mendengar Anda",
-      loading: "Bersiap",
-      transcribing: "Mentranskripsikan",
-      thinking: "Berpikir",
-      generating: "Menulis jawaban",
-      synthesizing: "Menghasilkan suara",
+      loading: "Bersiap…",
+      transcribing: "Mentranskripsikan…",
+      thinking: "Berpikir…",
+      generating: "Menulis jawaban…",
+      synthesizing: "Menghasilkan suara…",
       speaking: "Berbicara",
       paused: "Dijeda",
       muted: "Dibisukan",
+      switching: "Mengganti model obrolan…",
+      downloading: "Mengunduh transkriber…",
+      needsDownload: "Unduh transkriber untuk berbicara",
     },
     help: {
       aria: "Apa yang dideteksi mode suara",
@@ -1025,6 +1036,8 @@ export const id = {
     },
     holdToStopAria: "{label}, tahan untuk berhenti",
     holdToStopTip: "{label} · tahan untuk berhenti",
+    approvalGone: "Permintaan ini tidak lagi menunggu jawaban.",
+    approvalRetry: "Keputusan Anda gagal dikirim. Coba lagi.",
     decisions: {
       turnSent: "{pct}% terkirim",
       turnWaiting: "{pct}% menunggu",
@@ -1060,8 +1073,11 @@ export const id = {
     start: "Mulai mode suara",
     end: "Akhiri mode suara",
     holdToFloat: "{action} · tahan untuk mengambang",
-    synthFailed: "Tidak dapat menyintesis suara",
-    transcriptionFailed: "Transkripsi gagal.",
+    synthFailed: "Tidak dapat menyintesis suara. Coba lagi.",
+    transcriptionFailed: "Transkripsi gagal. Coba lagi.",
+    micAccessFailed: "Tidak dapat mengakses mikrofon untuk mode suara.",
+    loadFailed: "Model suara gagal dimuat. Coba lagi atau pilih suara lain.",
+    setUp: "Mode suara: pilih model dan mulai",
   },
   context: {
     title: "Konteks",
@@ -1123,6 +1139,12 @@ export const id = {
     ready: "{n} siap",
     loading: "memuat",
     error: "galat",
+    notStarted: "belum dimulai",
+    downloadNeeded: "perlu diunduh",
+    transcriberMissing: "{model} belum diunduh, jadi mode suara belum bisa mendengar Anda.",
+    startHint: "Model dimuat saat Anda memulai mode suara.",
+    startHintDownload: "Saat mulai, model transkripsi diunduh dulu ({size}).",
+    startHintDownloadUnsized: "Saat mulai, model transkripsi diunduh dulu.",
     back: "Kembali ke model suara",
     selectChatModelFirst: "Pilih model chat terlebih dahulu",
     roles: {
@@ -1134,23 +1156,38 @@ export const id = {
     },
     state: {
       loaded: "Dimuat",
-      loading: "Memuat",
+      loading: "Memuat…",
       notLoaded: "Belum dimuat",
+      loadsOnStart: "Dimuat saat dimulai",
+      downloadsOnStart: "Diunduh saat mulai",
+      downloading: "Mengunduh…",
+      notSetUp: "Belum disiapkan",
       error: "Galat",
     },
     builtinClassifiers: "Pengklasifikasi bawaan",
+    decideNotSetUp: "Pengklasifikasi bawaan belum terpasang di server ini. Mode suara tetap berfungsi tanpanya, atau Anda dapat memilih model keputusan.",
+    speedValue: "{speed}×",
+    optionsLoading: "Memuat opsi suara…",
+    optionsUnavailable: "Opsi suara muncul setelah model ini diunduh.",
+    moreOptions: "Opsi lainnya",
+    moreOptionsChanged: "· {n} diubah",
+    optionsApplyNext: "Perubahan berlaku mulai kalimat berikutnya.",
+    resetOptions: "Kembalikan ke default",
     modelsOwnVoice: "Suara bawaan model",
-    randomEachSentence: "Suara acak setiap kalimat",
+    newVoiceEachSession: "Suara baru setiap sesi",
     builtinSpeakers: "Bawaan",
+    builtinDetectors: "Bawaan",
+    thinkFirst: "Berpikir sebelum menjawab",
+    thinkFirstHint: "Lebih lambat mulai berbicara",
     savedVoices: "Suara tersimpan",
     decideHint:
       "Peralihan langsung mulai dimuat; keputusan berikutnya akan menggunakannya.",
     decideGroupFineTunes: "Hasil fine-tune",
     decideOwnerOnly: "Hanya pemilik instalasi yang dapat mengubah ini",
     decideUnavailable: "Tidak tersedia",
-    decideSwitchFailed: "Tidak dapat mengganti model keputusan",
+    decideSwitchFailed: "Tidak dapat mengganti model keputusan. Coba lagi.",
     tabRecommended: "Direkomendasikan",
-    searchPlaceholder: "Cari model keputusan",
+    searchPlaceholder: "Cari model keputusan…",
     filterAria: "Filter menurut keluarga",
     filterAll: "Semua",
     sortAria: "Urutkan model keputusan",
@@ -1163,6 +1200,16 @@ export const id = {
     ggufDetectorsOnly:
       "Mode suara hanya mendeteksi ucapan dengan detektor audio GGUF.",
     cantListenWith: "Mode suara belum dapat mendengarkan dengan model itu.",
+    chatModelVoice: "Suara model chat",
+    chatModelVoiceHint: "Mendengarmu dan menjawab dengan suaranya sendiri",
+    chatModelCannotSpeak: "Model chat tidak bisa menjawab dengan suara. Muat LFM3-Audio-2B atau LFM3-Omni-2B, atau pilih suara lain.",
+    lfmGgufCannotSpeak: "Versi GGUF LFM3 tidak bisa menjawab dengan suaranya sendiri (LFM3-Audio berjalan di audio.cpp hanya sebagai suara). Muat model LFM3 safetensors untuk itu, atau pilih suara lain.",
+    speakerFemale: "Perempuan",
+    speakerMale: "Laki-laki",
+    chatModelLoading: "mengganti model obrolan…",
+    chatModelWaiting: "menunggu model obrolan",
+    downloadingTranscriber: "mengunduh transkriber…",
+    thinkNeedsChatThinking: "Aktifkan Thinking di menu model terlebih dahulu",
   },
   chatFiles: {
     search: "Cari nama file atau prompt",
@@ -2395,6 +2442,10 @@ export const id = {
           "Dikte lokal berjalan sepenuhnya offline, tetapi memerlukan model ucapan {model} terlebih dahulu. Sekitar {size}, diambil sekali ke cache Hugging Face Anda.",
         sttDownloadConfirmBodyUnsized:
           "Dikte lokal berjalan sepenuhnya offline, tetapi memerlukan model ucapan {model} terlebih dahulu. Model diambil sekali ke cache Hugging Face Anda.",
+        sttDownloadConfirmBodyVoice:
+          "Mode suara memerlukan model ucapan {model} untuk mendengar Anda. Sekitar {size}, diambil sekali ke cache Hugging Face Anda.",
+        sttDownloadConfirmBodyVoiceUnsized:
+          "Mode suara memerlukan model ucapan {model} untuk mendengar Anda. Model diambil sekali ke cache Hugging Face Anda.",
         sttOpenVoiceSettings: "Buka pengaturan Suara",
         sttDownloadStarted: "Mengunduh {model}",
         sttDownloading: "Mengunduh… {progress}%",
@@ -2420,6 +2471,8 @@ export const id = {
           "Akses mikrofon diblokir. Izinkan akses mikrofon untuk halaman Unsloth ini, lalu coba lagi.",
         micAccessBlockedDesktop:
           "Akses mikrofon diblokir. Coba lagi dan pilih Izinkan, atau aktifkan mikrofon di pengaturan privasi sistem Anda.",
+        audioNotStarted:
+          "Browser memblokir audio untuk mode suara. Izinkan suara (putar otomatis) untuk situs ini, lalu mulai mode suara lagi.",
         micAccessUnsupported:
           "Akses mikrofon tidak didukung di browser atau konteks ini.",
         systemDefault: "Default sistem",
@@ -2532,6 +2585,11 @@ export const id = {
       },
       voiceMode: {
         sectionTitle: "Mode suara",
+        voice: {
+          label: "Suara bicara",
+          description: "Bagaimana {model} terdengar di mode suara. Anda bisa mengaturnya sebelum model dimuat; panel suara menampilkan pilihan yang sama.",
+          modelDefaultNamed: "Default model ({name})",
+        },
         arcsLabel: "Tampilkan busur keputusan",
         arcsDescription:
           "Busur giliran, pengisi, dan interupsi di sekitar orb suara.",
@@ -2571,7 +2629,7 @@ export const id = {
         sinceLast: "Sejak ekspor terakhir",
         exportButton: "Ekspor JSONL",
         exported: "{n} baris diekspor",
-        exportFailed: "Tidak dapat mengekspor log suara.",
+        exportFailed: "Tidak dapat mengekspor log suara. Coba lagi.",
         clearLabel: "Hapus log",
         clearDescription:
           "Menghapus setiap keputusan dan transkrip yang dicatat",
@@ -2579,7 +2637,76 @@ export const id = {
         clearConfirmTitle: "Hapus log keputusan suara?",
         clearConfirmDescription:
           "{rows} baris beserta transkripnya akan dihapus dari komputer ini. Tindakan ini tidak dapat dibatalkan.",
-        clearFailed: "Tidak dapat menghapus log suara.",
+        clearFailed: "Tidak dapat menghapus log suara. Coba lagi.",
+        switches: {
+          clauseFirstChunk: {
+            label: "Mulai berbicara lebih cepat",
+            description: "Mengirim bagian pertama balasan ke suara sebelum kalimat selesai, dengan jeda singkat setelahnya. Balasan mulai sekitar 0,3 dtk lebih cepat.",
+          },
+          speechNormalize: {
+            label: "Baca angka sebagai kata",
+            description: "Menulis ulang harga, waktu, tanggal, pecahan, nomor telepon, dan angka Romawi menjadi kata sebelum suara membacanya. Hanya bahasa Inggris.",
+          },
+          heardCut: {
+            label: "Simpan hanya yang Anda dengar",
+            description: "Saat Anda memotong balasan, model obrolan hanya mengingat bagian yang sudah diucapkan sebelum Anda menyela.",
+          },
+        },
+        turnEnding: {
+          label: "Akhir giliran Anda",
+          options: {
+            smartTurn: {
+              label: "Smart Turn",
+              description: "Model kecil penanda akhir giliran mendengarkan kapan Anda selesai, sehingga balasan mulai sekitar 0,3 dtk lebih cepat daripada jeda tetap. Jika tidak mendengar Anda selesai, jeda habis dan ucapan Anda diperiksa: oleh model keputusan jika ada, jika tidak berdasarkan apakah tampak terpotong.",
+            },
+            smartTurnJudge: {
+              label: "Smart Turn + model keputusan",
+              description: "Juga meminta persetujuan model keputusan saat Smart Turn mendengar Anda selesai. Dalam pengujian, ini menahan lebih banyak giliran yang selesai tanpa menangkap lebih banyak potongan. Tanpa model keputusan, cara kerjanya sama seperti Smart Turn.",
+            },
+            wait: {
+              label: "Jeda tetap",
+              description: "Satu detik hening mengakhiri giliran Anda.",
+            },
+          },
+          judgeBar: {
+            label: "Seyakin ini model keputusan harus",
+            description: "Nilai lebih tinggi menahan lebih banyak giliran agar Anda bisa melanjutkan, sehingga lebih sedikit balasan dimulai di tengah pikiran, tetapi giliran yang selesai menunggu lebih lama.",
+          },
+        },
+        decisionModel: {
+          label: "Model keputusan (opsional)",
+          description: "Membaca apa yang Anda ucapkan setelah jeda yang tidak dianggap akhir oleh Smart Turn, lalu menahan giliran Anda jika Anda masih di tengah pikiran. Juga memilih kalimat pengisi dan apa yang dilakukan saat Anda berbicara di atas balasan.",
+          noneDescription: "Mode suara tetap berjalan tanpanya. Setelah jeda, giliran Anda hanya ditahan saat transkrip tampak terpotong; model keputusan menangkap lebih banyak jeda di tengah kalimat.",
+          none: "Tidak ada",
+          loading: "Memuat model keputusan",
+        },
+        replyInstruction: {
+          label: "Cara balasan diucapkan",
+          options: {
+            conversation: {
+              label: "Percakapan",
+              description: "Balasan lisan yang singkat, jawaban dulu. Memperhitungkan kata yang salah dengar, mengucapkan satu kalimat sebelum memanggil alat, dan hanya menampilkan kode atau tautan jika Anda memintanya.",
+            },
+            spoken: {
+              label: "Balasan lisan",
+              description: "Satu sampai tiga kalimat pendek dengan bahasa lisan sederhana, dengan versi singkat dulu jika jawabannya panjang. Kode atau daftar hanya jika Anda memintanya.",
+            },
+            custom: {
+              label: "Kustom",
+              description: "Instruksi Anda sendiri, dikirim setelah instruksi obrolan selama mode suara berjalan.",
+            },
+            none: {
+              label: "Tidak ada",
+              description: "Model obrolan tidak menerima instruksi tentang berbicara; balasan sepanjang di obrolan ketik.",
+            },
+          },
+          custom: {
+            label: "Instruksi Anda",
+            placeholder: "Misalnya: Jawab dengan satu kalimat pendek, seperti seorang teman.",
+            hint: "{n} dari {max} karakter",
+            empty: "Tidak ada yang dikirim sampai Anda menulis instruksi.",
+          },
+        },
       },
     },
     general: {

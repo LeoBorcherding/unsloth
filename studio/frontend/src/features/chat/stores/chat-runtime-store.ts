@@ -23,6 +23,7 @@ import {
   migrateVoiceTtsModel,
 } from "@/features/chat/voice/voice-models";
 import { VOICE_DEFAULT_VAD_MODEL } from "@/features/chat/voice/vad-client";
+import { clearVoicePin } from "@/features/chat/voice/voice-pin";
 import { forgetThreadReads } from "../api/thread-read-cache.ts";
 import type { ImageDisclosure } from "../api/mcp-image";
 import type { SandboxPaths } from "../utils/sandbox-paths";
@@ -1419,6 +1420,19 @@ export function localMediaToolsForTurn(
     ...(s.localImageModelReady ? ["generate_image"] : []),
     ...(s.localVideoModelReady ? ["generate_video"] : []),
   ];
+}
+
+/** Whether a Studio turn runs the tool loop; voice reads it too, since the audio route skips that loop. */
+export function studioToolsOn(t: {
+  supportsTools: boolean;
+  toolsEnabled: boolean;
+  codeTools: boolean;
+  mcp: boolean;
+  rag: boolean;
+  deepResearch: boolean;
+  turnTools: boolean;
+}): boolean {
+  return t.supportsTools && (t.toolsEnabled || t.codeTools || t.mcp || t.rag || t.deepResearch || t.turnTools);
 }
 
 type MediaStatusSnapshot = {
@@ -3267,6 +3281,7 @@ type ChatRuntimeStore = {
   selectedVadModelId: string;
   vadSlotLoaded: boolean;
   sttSlotLoaded: boolean;
+  sttSlotDownload: "needed" | "downloading" | null;
   /** STT or the turn model still loading for this voice session: the mic drops frames until both are up. */
   voiceInputsLoading: boolean;
   voiceSlotLoading: boolean;
@@ -3292,8 +3307,9 @@ type ChatRuntimeStore = {
   setSelectedSttModelId: (id: string) => void;
   setSelectedVadModelId: (id: string) => void;
   setVadSlotLoaded: (loaded: boolean) => void;
-  setVoiceInputsLoading: (loading: boolean) => void;
   setSttSlotLoaded: (loaded: boolean) => void;
+  setSttSlotDownload: (state: "needed" | "downloading" | null) => void;
+  setVoiceInputsLoading: (loading: boolean) => void;
   setVoiceSlotLoading: (loading: boolean) => void;
   setVoiceSlotLoaded: (loaded: boolean) => void;
   setVoiceTranscribing: (transcribing: boolean) => void;
@@ -5296,6 +5312,7 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
   selectedVadModelId: loadString(CHAT_VAD_MODEL_ID_KEY, "") || VOICE_DEFAULT_VAD_MODEL,
   vadSlotLoaded: false,
   sttSlotLoaded: false,
+  sttSlotDownload: null,
   voiceInputsLoading: false,
   voiceSlotLoading: false,
   voiceSlotLoaded: false,
@@ -5500,12 +5517,14 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
       return { loadingModelPick: null };
     }),
   // Clears the orb's last state too: a stale "listening" came back over the welcome composer on reopen.
-  setVoiceMode: (voiceMode) =>
+  setVoiceMode: (voiceMode) => {
+    if (voiceMode === "off") clearVoicePin();
     set(
       voiceMode === "off"
         ? { voiceMode, voiceOrbCollapsed: false, voiceHearing: false, voiceOrbState: null, voicePaused: false }
         : { voiceMode },
-    ),
+    );
+  },
   setVoiceHearing: (voiceHearing) => set({ voiceHearing }),
   setVoiceHeldForEdit: (voiceHeldForEdit) => set({ voiceHeldForEdit }),
   setVoiceMuted: (voiceMuted) => set(voiceMuted ? { voiceMuted, voiceHearing: false } : { voiceMuted }),
@@ -5534,7 +5553,7 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
   setSelectedSttModelId: (selectedSttModelId) =>
     set(() => {
       saveString(CHAT_STT_MODEL_ID_KEY, selectedSttModelId);
-      return { selectedSttModelId, sttSlotLoaded: false };
+      return { selectedSttModelId, sttSlotLoaded: false, sttSlotDownload: null };
     }),
   setSelectedVadModelId: (selectedVadModelId) =>
     set(() => {
@@ -5543,6 +5562,7 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
     }),
   setVadSlotLoaded: (vadSlotLoaded) => set({ vadSlotLoaded }),
   setSttSlotLoaded: (sttSlotLoaded) => set({ sttSlotLoaded }),
+  setSttSlotDownload: (sttSlotDownload) => set({ sttSlotDownload }),
   setVoiceInputsLoading: (voiceInputsLoading) => set({ voiceInputsLoading }),
   setVoiceSlotLoading: (voiceSlotLoading) => set({ voiceSlotLoading }),
   setVoiceSlotLoaded: (voiceSlotLoaded) => set({ voiceSlotLoaded }),

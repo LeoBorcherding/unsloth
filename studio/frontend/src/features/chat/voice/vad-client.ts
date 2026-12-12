@@ -4,7 +4,42 @@
 import { AUDIO_CPP_REPO } from "@/features/audio/audio-cpp-catalog";
 import { authFetch } from "@/features/auth";
 
-export const VOICE_DEFAULT_VAD_MODEL = `${AUDIO_CPP_REPO}/PulseVAD-GGUF`;
+// Mirrors DEFAULT_VAD_MODEL in vad_audiocpp_sidecar.py; runs on the CPU.
+export const VOICE_DEFAULT_VAD_MODEL = "builtin/earshot-vad";
+const HUB_VAD_MODEL = `${AUDIO_CPP_REPO}/PulseVAD-GGUF`;
+const BUILTIN_PREFIX = "builtin/";
+
+export interface VadDetector {
+  id: string;
+  label: string;
+  available: boolean;
+}
+
+const isBuiltinVad = (id: string) => id.toLowerCase().startsWith(BUILTIN_PREFIX);
+
+/** Fallback if `pick` cannot run: the Hub detector for the default (older runtimes), else the default; Hub picks get none. */
+export function vadFallback(pick: string): string | null {
+  if (!isBuiltinVad(pick)) return null;
+  return pick.toLowerCase() === VOICE_DEFAULT_VAD_MODEL ? HUB_VAD_MODEL : VOICE_DEFAULT_VAD_MODEL;
+}
+
+export function vadDisplayName(id: string, detectors: readonly VadDetector[] = []): string {
+  const known = detectors.find((d) => d.id === id.toLowerCase());
+  if (known) return known.label;
+  const leaf = id.split(/[\\/]/).filter(Boolean).pop() ?? id;
+  if (!isBuiltinVad(id)) return leaf.replace(/-GGUF$/i, "");
+  return leaf
+    .split("-")
+    .map((word) => (word === "vad" ? "VAD" : word.charAt(0).toUpperCase() + word.slice(1)))
+    .join(" ");
+}
+
+export async function fetchVadDetectors(signal?: AbortSignal): Promise<VadDetector[]> {
+  const response = await authFetch("/api/inference/audio/vad/status", { signal });
+  if (!response.ok) return [];
+  const data = (await response.json()) as { detectors?: VadDetector[] };
+  return data.detectors ?? [];
+}
 
 export interface SpeechSegment {
   start_s: number;
@@ -17,6 +52,17 @@ export interface SpeechDetection {
   speech_ms: number;
   sample_rate: number;
   model: string;
+  bars?: { utterance_ms: number; barge_ms: number };
+}
+
+// Hub fallback bars: a barge-in probe holds ~250 ms, so the full bar always failed.
+const VAD_MIN_SPEECH_MS = 300;
+const BARGE_VAD_MIN_SPEECH_MS = 200;
+
+export function minSpeechMs(bars: SpeechDetection["bars"], barge: boolean): number {
+  return barge
+    ? (bars?.barge_ms ?? BARGE_VAD_MIN_SPEECH_MS)
+    : (bars?.utterance_ms ?? VAD_MIN_SPEECH_MS);
 }
 
 export class VadUnavailableError extends Error {}
@@ -44,6 +90,14 @@ async function detail(response: Response): Promise<string> {
 // A load (or a detect, which loads too) still in flight would restart the detector after an unload.
 const pendingLoads = new Set<Promise<unknown>>();
 
+// 501 and 422 mean no VAD here: callers fall back instead of retrying.
+async function assertOk(response: Response): Promise<void> {
+  if (response.ok) return;
+  const message = await detail(response);
+  if (response.status === 501 || response.status === 422) throw new VadUnavailableError(message);
+  throw new Error(message);
+}
+
 function track<T>(run: Promise<T>): Promise<T> {
   const tracked: Promise<unknown> = run
     .catch(() => {})
@@ -63,12 +117,7 @@ async function postVadLoad(model: string, signal?: AbortSignal): Promise<string>
     body: JSON.stringify({ model }),
     signal,
   });
-  if (!response.ok) {
-    const message = await detail(response);
-    if (response.status === 501 || response.status === 422)
-      throw new VadUnavailableError(message);
-    throw new Error(message);
-  }
+  await assertOk(response);
   const data = (await response.json()) as { loaded_model?: string };
   return data.loaded_model ?? model;
 }
@@ -103,11 +152,6 @@ async function runDetect(
       signal,
     },
   );
-  if (!response.ok) {
-    const message = await detail(response);
-    if (response.status === 501 || response.status === 422)
-      throw new VadUnavailableError(message);
-    throw new Error(message);
-  }
+  await assertOk(response);
   return (await response.json()) as SpeechDetection;
 }

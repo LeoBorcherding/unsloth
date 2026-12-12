@@ -4,6 +4,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
+import { VOICE_CHAT_MODEL_VOICE, VOICE_DEFAULT_TTS_MODEL } from "../src/features/chat/voice/voice-models.ts";
 import { createVoiceSlotOwner } from "../src/features/chat/voice/voice-slot-owner.ts";
 
 function harness() {
@@ -323,4 +324,68 @@ test("a voice already serving becomes the pick and is never unloaded", async () 
   owner.unloadOwn();
   await new Promise((r) => setTimeout(r, 0));
   assert.deepEqual(calls, []);
+});
+
+function chatVoiceOwner(serving: Set<string>, picked: { id: string }, busy = false) {
+  const calls: string[] = [];
+  const owner = createVoiceSlotOwner({
+    api: async () => ({
+      voiceServing: async (id) => serving.has(id),
+      loadVoice: async (id) => {
+        calls.push(`load ${id}`);
+        serving.add(id);
+      },
+      unloadVoice: async (id) => {
+        calls.push(`unload ${id}`);
+        serving.delete(id);
+      },
+    }),
+    pickedVoice: () => picked.id,
+    pickVoice: (id) => {
+      picked.id = id;
+    },
+    hasChatModel: () => true,
+    chatModelVoice: {
+      is: (id) => id === VOICE_CHAT_MODEL_VOICE,
+      fallback: VOICE_DEFAULT_TTS_MODEL,
+      busy: () => busy,
+      cannotSpeak: () => calls.push("cannotSpeak"),
+    },
+    voiceOff: () => false,
+    setLoaded: () => {},
+    setLoading: () => {},
+    onError: (error) => {
+      throw error;
+    },
+  });
+  return { owner, calls };
+}
+
+test("a chat-model voice that cannot speak hands over to the default voice", async () => {
+  const picked = { id: VOICE_CHAT_MODEL_VOICE };
+  const { owner, calls } = chatVoiceOwner(new Set(), picked);
+  assert.equal(await owner.ensure(), true);
+  assert.equal(picked.id, VOICE_DEFAULT_TTS_MODEL);
+  assert.deepEqual(calls, ["cannotSpeak", `load ${VOICE_DEFAULT_TTS_MODEL}`]);
+});
+
+test("a chat model still loading keeps its voice picked", async () => {
+  const picked = { id: VOICE_CHAT_MODEL_VOICE };
+  const { owner, calls } = chatVoiceOwner(new Set(), picked, true);
+  assert.equal(await owner.ensure(), false);
+  assert.equal(picked.id, VOICE_CHAT_MODEL_VOICE);
+  assert.deepEqual(calls, []);
+});
+
+test("switching an owned voice to the chat model's own voice unloads it", async () => {
+  const picked = { id: "audiocpp-kokoro" };
+  const { owner, calls } = chatVoiceOwner(new Set([VOICE_CHAT_MODEL_VOICE]), picked);
+  assert.equal(await owner.ensure(), true);
+  picked.id = VOICE_CHAT_MODEL_VOICE;
+  assert.equal(await owner.ensure(), true);
+  assert.equal(owner.loadedId, VOICE_CHAT_MODEL_VOICE);
+  assert.deepEqual(calls, ["load audiocpp-kokoro", "unload audiocpp-kokoro"]);
+  owner.unloadOwn();
+  await new Promise((r) => setTimeout(r, 0));
+  assert.deepEqual(calls, ["load audiocpp-kokoro", "unload audiocpp-kokoro"]);
 });

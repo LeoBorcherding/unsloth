@@ -6,20 +6,47 @@ import {
   loadModel,
   unloadModel,
 } from "@/features/chat/api/chat-api";
+import { useChatRuntimeStore } from "@/features/chat/stores/chat-runtime-store";
 import { getHfToken, hfApiToken } from "@/features/hub/stores/hf-token-store";
-import { servedVoiceTtsModel, voiceIdServes, voiceLoadNeedsCpu } from "./voice-models";
+import { translate } from "@/i18n";
+import {
+  chatModelCannotSpeakKey,
+  isChatModelVoice,
+  servedVoiceTtsModel,
+  voiceIdServes,
+  voiceLoadNeedsCpu,
+} from "./voice-models";
+
+// Older servers report "loaded" instead of "serving".
+const servingList = (status: Awaited<ReturnType<typeof getInferenceStatus>>) =>
+  status.serving ?? status.loaded ?? [];
 
 export async function voiceServing(id: string): Promise<boolean> {
+  if (isChatModelVoice(id)) {
+    const checkpoint = useChatRuntimeStore.getState().params.checkpoint || undefined;
+    if (!checkpoint) return false;
+    const status = await getInferenceStatus(undefined, checkpoint);
+    // An unserved (hosted) model gets the primary's status back: check routing before trusting speaks.
+    const want = checkpoint.toLowerCase();
+    const routed = [status.model_identifier, status.active_model].some((id) => id?.toLowerCase() === want);
+    return routed && Boolean(status.speaks);
+  }
   const status = await getInferenceStatus();
-  return (status.serving ?? status.loaded ?? []).some((s) => voiceIdServes(s, id));
+  return servingList(status).some((s) => voiceIdServes(s, id));
 }
 
 export async function servedVoice(): Promise<string | null> {
   const status = await getInferenceStatus();
-  return servedVoiceTtsModel(status.serving ?? status.loaded ?? []);
+  return servedVoiceTtsModel(servingList(status));
 }
 
 export async function loadVoice(id: string): Promise<void> {
+  if (isChatModelVoice(id)) {
+    if (await voiceServing(id)) return;
+    throw new Error(
+      translate(chatModelCannotSpeakKey(useChatRuntimeStore.getState().params.checkpoint)),
+    );
+  }
   const load = (audio_device: "auto" | "cpu") =>
     loadModel(
       {
@@ -43,6 +70,7 @@ export async function loadVoice(id: string): Promise<void> {
 }
 
 export async function unloadVoice(id: string): Promise<void> {
+  if (isChatModelVoice(id)) return;
   // Only voice mode speaks with it, so an in-flight sentence is cancelled rather than a 409.
   if (await voiceServing(id)) await unloadModel({ model_path: id, force_cancel_active: true });
 }

@@ -5,10 +5,8 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   createClipSpeculation,
-  SPECULATE_AFTER_MS,
   utteranceSpan,
 } from "../src/features/chat/voice/clip-speculation.ts";
-import { readSrc } from "./helpers/kit.ts";
 
 const frames = (pattern: string) => [...pattern].map((c) => c === "v");
 const quiet = (pattern: string) => [...pattern].map((c) => c !== "_");
@@ -56,20 +54,4 @@ test("the same clip is analysed once; another clip cancels the stale analysis", 
   spec.start("e", analyse("e"));
   spec.clear();
   assert.deepEqual(cancelled, ["a", "b", "e"]);
-});
-
-test("the loop analyses the clip during the silence hang and finalize reuses it", () => {
-  const loop = readSrc("features/chat/adapters/studio-voice-loop-adapter.ts");
-  const hang = Number(/const SILENCE_HANG_MS = (\d+);/.exec(loop)?.[1]);
-  assert.ok(SPECULATE_AFTER_MS < hang);
-  assert.match(
-    loop,
-    /sinceVoice >= SPECULATE_AFTER_MS\) \{\s*const span = utteranceSpan\(.*?\);\s*if \(span\) early\.start\(clipKey\(span\)/,
-  );
-  const finalize = loop.slice(loop.indexOf("const finalize = async () => {"));
-  assert.match(
-    finalize.slice(0, 2000),
-    /const ready = early\.take\(key\);\s*const analysis = ready \?\? analyseClip\(span\);/,
-  );
-  assert.match(loop, /cancel: \(\) => \{\s*teardown\(\);\s*early\.clear\(\);/);
 });

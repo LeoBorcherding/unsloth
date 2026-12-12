@@ -23,6 +23,8 @@ export interface VoiceDecisionStatus {
   models: VoiceDecisionModel[];
   state: VoiceLoadState;
   error: string | null;
+  // False when the server has no built-in classifier source; absent on old servers.
+  builtin_configured?: boolean;
 }
 
 const URL = "/api/inference/voice/decision";

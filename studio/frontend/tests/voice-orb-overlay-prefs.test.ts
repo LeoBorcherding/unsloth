@@ -9,8 +9,6 @@ import {
   readVoiceOrbOverlayPrefs,
 } from "../src/features/settings/stores/voice-orb-overlay-prefs.ts";
 
-import { readSrc } from "./helpers/kit.ts";
-
 test("the decision arcs and caption are hidden by default", () => {
   assert.deepEqual(DEFAULT_VOICE_ORB_OVERLAY_PREFS, {
     showVoiceArcs: false,
@@ -41,11 +39,4 @@ test("each toggle persists on its own", () => {
       showVoiceCaption: false,
     },
   );
-});
-
-// The store's side is a behaviour test in voice-settings-storage-sync; the orb needs a React render.
-test("the orb shows the arcs and the chip only when their toggles are on", () => {
-  const orb = readSrc("components/assistant-ui/voice-orb.tsx");
-  assert.match(orb, /showOverlay && showArcs && <VoiceDecisionRing \/>/);
-  assert.match(orb, /chip: showOverlay && showCaption && hasDecision/);
 });

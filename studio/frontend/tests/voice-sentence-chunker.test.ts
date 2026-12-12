@@ -2,7 +2,6 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
 import { test } from "node:test";
 
 import {
@@ -79,10 +78,15 @@ test("stripForSpeech still drops markup and emoji", () => {
   assert.equal(stripForSpeech("**bold** and `code` 😀"), "bold and code");
 });
 
+test("the word no ends a sentence; No. before a number does not", () => {
+  assert.deepEqual(splitIntoSentences("I said no. Then I left."), ["I said no.", "Then I left."]);
+  assert.deepEqual(splitIntoSentences("See No. 5 for it."), ["See No. 5 for it."]);
+});
+
 test("a Unicode minus before a number survives as a minus", () => {
   assert.equal(stripForSpeech("The temperature is −5 degrees."), "The temperature is -5 degrees.");
   assert.equal(stripForSpeech("The result is −2."), "The result is -2.");
-  assert.equal(stripForSpeech("Paris — the capital."), "Paris the capital.");
+  assert.equal(stripForSpeech("Paris — the capital."), "Paris — the capital.");
 });
 
 test("a streamed reply never queues a sentence the finished text splits differently", () => {
@@ -103,9 +107,11 @@ test("a streamed reply never queues a sentence the finished text splits differen
   }
 });
 
-test("the paused player does not resume itself when the next clip is scheduled", () => {
-  const player = readFileSync(new URL("../src/features/chat/hooks/use-tts-player.ts", import.meta.url), "utf8");
-  const schedule = player.slice(player.indexOf("const schedule = useCallback("));
-  assert.match(schedule.slice(0, 600), /if \(ctx\.state !== "running" && !pausedRef\.current[^)]*\)\s*void ctx\.resume\(\)/);
+test("inline code reads as a person says it", () => {
+  assert.equal(
+    stripForSpeech("Use `list.reverse()` to reverse in place, or `my_list[::-1]` for a copy."),
+    "Use list dot reverse to reverse in place, or my list for a copy.",
+  );
+  assert.equal(stripForSpeech("Set `os.environ` first."), "Set os dot environ first.");
+  assert.equal(stripForSpeech("Install `torch==2.4.1`."), "Install torch==2.4.1.");
 });
-
