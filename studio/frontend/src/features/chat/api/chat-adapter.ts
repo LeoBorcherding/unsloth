@@ -14,6 +14,7 @@ import { getVoiceMode, publishVoiceSpokenAudio } from "../voice/voice-loop-bridg
 import { reasoningForTurn, wantsSpokenReply } from "../voice/voice-models";
 import { withReplyInstruction } from "../voice/voice-instruction";
 import { useVoiceSettingsStore } from "../../settings/stores/voice-settings-store";
+import { isVoiceClip } from "@/features/chat/voice/voice-clip";
 import {
   consumePendingFiller,
   consumePendingReplace,
@@ -2112,7 +2113,7 @@ function userAudioClips(message: RunMessage, skipVoiceRecording = false): string
   }
   if ("attachments" in message) {
     for (const attachment of message.attachments ?? []) {
-      if (skipVoiceRecording && (attachment as { name?: string }).name === "voice.wav") continue;
+      if (skipVoiceRecording && isVoiceClip(attachment)) continue;
       for (const part of attachment.content ?? []) {
         const base64 = extractAudioPartBase64(part);
         if (base64) clips.push(base64);

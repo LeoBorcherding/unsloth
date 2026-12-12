@@ -149,6 +149,7 @@ import {
   withHeldTurnAudio,
   withoutAudioPlayer,
 } from "./turn-audio";
+import { voiceClipFile } from "./voice-clip";
 import {
   type FirstSend,
   attachVoiceClip,
@@ -596,7 +597,7 @@ export const VoiceEngine: FC = () => {
         voiceModeRef.current === "active" &&
         voiceNotesEpoch() === turn &&
         useChatRuntimeStore.getState().activeThreadId === fromThread;
-      void attachVoiceClip(composer, new File([bytes], "voice.wav", { type: "audio/wav" }), stillWanted, (error) =>
+      void attachVoiceClip(composer, voiceClipFile(bytes), stillWanted, (error) =>
         voiceTrace("engine.turnAudioAttachFailed", { message: String(error) }),
       ).then((kept) => {
         if (kept) then();

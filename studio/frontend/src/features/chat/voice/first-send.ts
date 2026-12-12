@@ -4,6 +4,7 @@
 // No heavy imports: the node test runner loads this file directly.
 
 import { withHeldTurnAudio } from "./turn-audio.ts";
+import { isVoiceClip } from "./voice-clip.ts";
 
 export interface FirstSend {
   text: string;
@@ -49,7 +50,7 @@ interface VoiceClipComposer {
 export function removeVoiceClip(composer: VoiceClipComposer, file?: File): Promise<void> {
   const voice = [...composer.getState().attachments]
     .reverse()
-    .find((a) => (file ? a.file === file : a.name === "voice.wav"));
+    .find((a) => (file ? a.file === file : isVoiceClip(a)));
   return voice ? composer.attachment({ id: voice.id }).remove().catch(() => {}) : Promise.resolve();
 }
 
