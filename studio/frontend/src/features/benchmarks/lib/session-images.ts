@@ -29,6 +29,9 @@ export interface Scene {
 
 export const SCENE_WIDTH = 640;
 export const SCENE_HEIGHT = 480;
+/** One detailed picture at four times the pixels, so the image's own prefill cost shows in a run. */
+export const LARGE_SCENE_WIDTH = 1280;
+export const LARGE_SCENE_HEIGHT = 960;
 
 const INK = "#1f2937";
 
@@ -97,12 +100,64 @@ export const THIS_WEEK_ORDERS = [
   ["Sat", 88],
 ] as const;
 
+/** The counter's price board: name, price in dollars, and the colour of its tile. */
+export const PRICE_BOARD = [
+  ["Sourdough", 6.5, "#b45309"],
+  ["Baguette", 3.25, "#d97706"],
+  ["Rye loaf", 5.75, "#78350f"],
+  ["Brioche", 4.5, "#f59e0b"],
+  ["Focaccia", 5.25, "#ca8a04"],
+  ["Ciabatta", 3.75, "#a16207"],
+  ["Croissant", 2.75, "#eab308"],
+  ["Pain au chocolat", 3.1, "#713f12"],
+  ["Almond croissant", 3.95, "#d6d3d1"],
+  ["Cinnamon roll", 3.5, "#c2410c"],
+  ["Danish", 3.25, "#fbbf24"],
+  ["Scone", 2.5, "#e7e5e4"],
+  ["Blueberry muffin", 2.95, "#4f46e5"],
+  ["Banana bread", 3.4, "#a3a3a3"],
+  ["Lemon tart", 4.25, "#facc15"],
+  ["Eclair", 3.8, "#451a03"],
+  ["Macaron", 1.75, "#f472b6"],
+  ["Brownie", 2.85, "#292524"],
+  ["Choc chip cookie", 1.5, "#92400e"],
+  ["Carrot cake slice", 4.6, "#ea580c"],
+  ["Cheesecake slice", 5.1, "#fef3c7"],
+  ["Apple pie slice", 4.4, "#65a30d"],
+  ["Bagel", 1.95, "#d4a373"],
+  ["Pretzel", 2.2, "#7c2d12"],
+] as const;
+
+function priceBoard(): Scene {
+  const cols = 6;
+  const pad = 30;
+  const top = 130;
+  const cardW = (LARGE_SCENE_WIDTH - pad * (cols + 1)) / cols;
+  const cardH = 180;
+  const shapes: Shape[] = [
+    { kind: "text", x: LARGE_SCENE_WIDTH / 2, y: 70, text: "Today at the counter", size: 48, fill: "#fef3c7", align: "center", bold: true },
+    { kind: "text", x: LARGE_SCENE_WIDTH / 2, y: 108, text: "All prices in US dollars", size: 22, fill: "#d6d3d1", align: "center" },
+  ];
+  PRICE_BOARD.forEach(([name, price, colour], i) => {
+    const x = pad + (i % cols) * (cardW + pad);
+    const y = top + Math.floor(i / cols) * (cardH + pad);
+    shapes.push(
+      { kind: "rect", x, y, w: cardW, h: cardH, fill: "#fafaf9" },
+      { kind: "circle", x: x + cardW / 2, y: y + 58, r: 40, fill: colour },
+      { kind: "text", x: x + cardW / 2, y: y + 130, text: name, size: 19, fill: INK, align: "center" },
+      { kind: "text", x: x + cardW / 2, y: y + 164, text: `$${price.toFixed(2)}`, size: 24, fill: "#b91c1c", align: "center", bold: true },
+    );
+  });
+  return { id: "price-board", width: LARGE_SCENE_WIDTH, height: LARGE_SCENE_HEIGHT, background: "#292524", shapes };
+}
+
 /** Counted by a test, so the questions about them have one right answer. */
 export const SHAPE_COUNTS = { circle: 3, square: 2, triangle: 4 } as const;
 
 export const SCENES: readonly Scene[] = [
   barChart("orders-last-week", "Orders per day, last week", LAST_WEEK_ORDERS),
   barChart("orders-this-week", "Orders per day, this week", THIS_WEEK_ORDERS),
+  priceBoard(),
   {
     id: "garden-plan",
     width: SCENE_WIDTH,
@@ -167,7 +222,10 @@ export interface SessionTurnSpec {
 export const SESSION_IMAGE_THREADS: readonly (readonly SessionTurnSpec[])[] = [
   [
     { text: "Here's a chart of last week's orders at my bakery. What does it tell you?", image: "orders-last-week" },
-    { text: "Which day was busiest, and how many more orders did it get than the quietest day?" },
+    {
+      text: "Here's the price board from the counter. Which item costs the most, and how many cost under $3? And which day on the chart was busiest?",
+      image: "price-board",
+    },
     { text: "And here's this week's chart. What changed compared with last week?", image: "orders-this-week" },
     {
       text: "If you can run code, plot both weeks as two lines on one chart, save it as orders.png and open it with view_image to check it reads well. If you can't, describe the chart I should make.",

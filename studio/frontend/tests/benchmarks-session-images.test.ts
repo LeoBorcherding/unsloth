@@ -17,7 +17,10 @@ import {
   sessionThreadsFor,
 } from "../src/features/benchmarks/lib/bench-math.ts";
 import {
+  LARGE_SCENE_HEIGHT,
+  LARGE_SCENE_WIDTH,
   LAST_WEEK_ORDERS,
+  PRICE_BOARD,
   SCENE_HEIGHT,
   SCENE_WIDTH,
   SCENES,
@@ -62,10 +65,15 @@ test("the image session opens every thread with a picture that exists, and repla
   assert.deepEqual(promptsFor(SESSION_IMAGE_PROMPT_ID, ""), threads.map((t) => t[0].text));
 });
 
-test("every scene fits its canvas", () => {
+test("every scene fits its canvas, and only the price board is the large size", () => {
+  assert.deepEqual(
+    SCENES.filter((s) => s.width === LARGE_SCENE_WIDTH).map((s) => s.id),
+    ["price-board"],
+  );
   for (const scene of SCENES) {
-    assert.equal(scene.width, SCENE_WIDTH);
-    assert.equal(scene.height, SCENE_HEIGHT);
+    const big = scene.width === LARGE_SCENE_WIDTH;
+    assert.equal(scene.width, big ? LARGE_SCENE_WIDTH : SCENE_WIDTH);
+    assert.equal(scene.height, big ? LARGE_SCENE_HEIGHT : SCENE_HEIGHT);
     for (const s of scene.shapes) {
       const pts: [number, number][] =
         s.kind === "rect"
@@ -88,6 +96,21 @@ test("the shapes picture holds exactly the counts its question has one answer fo
   assert.equal(shapes.filter((s) => s.kind === "circle").length, SHAPE_COUNTS.circle);
   assert.equal(shapes.filter((s) => s.kind === "rect").length, SHAPE_COUNTS.square);
   assert.equal(shapes.filter((s) => s.kind === "poly").length, SHAPE_COUNTS.triangle);
+});
+
+test("the price board shows every item and price, and its questions have one answer", () => {
+  const texts = (sceneById("price-board")?.shapes ?? []).flatMap((s) => (s.kind === "text" ? [s.text] : []));
+  for (const [name, price] of PRICE_BOARD) {
+    assert.ok(texts.includes(name), name);
+    assert.ok(texts.includes(`$${price.toFixed(2)}`), name);
+  }
+  const prices = PRICE_BOARD.map(([, p]) => p as number);
+  const top = Math.max(...prices);
+  assert.equal(prices.filter((p) => p === top).length, 1);
+  assert.equal(PRICE_BOARD.find(([, p]) => p === top)?.[0], "Sourdough");
+  // Nothing sits on the $3 line, so "under $3" has one count.
+  assert.ok(prices.every((p) => p !== 3));
+  assert.equal(prices.filter((p) => p < 3).length, 8);
 });
 
 test("the orders chart draws each day's value, bars to scale", () => {
@@ -269,4 +292,15 @@ test("the chat line counts the pictures a request carries, as chat's replay send
   assert.equal(chatFeatures(fields, true).images, 2);
   assert.equal(chatFeatures({ messages: [{ role: "user", content: "hi" }] }, false).images, 0);
   assert.equal(chatFeatures({}, false).images, 0);
+});
+
+test("the Benchmarks README shows a preview of every picture", async () => {
+  const { existsSync, readFileSync } = await import("node:fs");
+  const dir = new URL("../src/features/benchmarks/", import.meta.url);
+  const readme = readFileSync(new URL("README.md", dir), "utf8");
+  for (const scene of SCENES) {
+    const preview = `docs/session-images/${scene.id}.png`;
+    assert.ok(readme.includes(`(${preview})`), scene.id);
+    assert.ok(existsSync(new URL(preview, dir)), preview);
+  }
 });
