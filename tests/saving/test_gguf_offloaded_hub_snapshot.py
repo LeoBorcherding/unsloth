@@ -130,16 +130,18 @@ def test_an_offloaded_model_loaded_with_a_custom_cache_dir_finds_its_snapshot(
     assert unsloth_save._gguf_reused_checkpoint_dir(model) == str(hub_cache)
 
 
-def test_the_loader_records_only_an_explicit_cache_dir_and_subfolder(tmp_path):
+def test_the_loader_records_only_an_explicit_cache_dir_subfolder_and_variant(tmp_path):
     from unsloth.models.loader import _record_hub_location
 
     model = types.SimpleNamespace()
-    _record_hub_location(model, None, None)
+    _record_hub_location(model, None, None, None)
     assert not hasattr(model, "_unsloth_hub_cache_dir")
     assert not hasattr(model, "_unsloth_hub_subfolder")
-    _record_hub_location(model, tmp_path, "text")
+    assert not hasattr(model, "_unsloth_hub_variant")
+    _record_hub_location(model, tmp_path, "text", "fp16")
     assert model._unsloth_hub_cache_dir == str(tmp_path)
     assert model._unsloth_hub_subfolder == "text"
+    assert model._unsloth_hub_variant == "fp16"
 
 
 def test_an_offloaded_model_loaded_from_a_subfolder_converts_that_subfolder(hub_cache):
@@ -184,3 +186,39 @@ def test_a_resized_vocabulary_is_saved_not_read_from_the_loaded_folder(tmp_path)
     model.embed_tokens = torch.nn.Embedding(12, 4)
     model.get_input_embeddings = lambda: model.embed_tokens
     assert unsloth_save._gguf_reused_checkpoint_dir(model) is None
+
+
+def _variant_snapshot(snapshot):
+    for path in snapshot.iterdir():
+        if path.name != "config.json":
+            path.unlink()
+    shards = [f"model.fp16-0000{i}-of-00002.safetensors" for i in (1, 2)]
+    weight_map = {f"w{i}": shards[i % 2] for i in range(4)}
+    (snapshot / "model.safetensors.index.fp16.json").write_text(json.dumps({"weight_map": weight_map}))
+    for shard in shards:
+        (snapshot / shard).write_bytes(b"\0" * 8)
+    return shards
+
+
+def test_an_offloaded_variant_load_converts_its_variant_snapshot(hub_cache):
+    _variant_snapshot(hub_cache)
+    model = _offloaded_model()
+    assert unsloth_save._gguf_reused_checkpoint_dir(model) is None
+    model._unsloth_hub_variant = "fp16"
+    assert unsloth_save._gguf_reused_checkpoint_dir(model) == str(hub_cache)
+
+
+def test_a_single_file_variant_load_converts_its_variant_snapshot(hub_cache):
+    _variant_snapshot(hub_cache)
+    for path in hub_cache.glob("model*"):
+        path.unlink()
+    (hub_cache / "model.fp16.safetensors").write_bytes(b"\0" * 8)
+    model = _offloaded_model()
+    model._unsloth_hub_variant = "fp16"
+    assert unsloth_save._gguf_reused_checkpoint_dir(model) == str(hub_cache)
+
+
+def test_a_snapshot_holding_another_variants_weights_is_not_converted(hub_cache):
+    """convert_hf_to_gguf reads every model*.safetensors: both variants would land in one GGUF."""
+    (hub_cache / "model.fp16-00001-of-00001.safetensors").write_bytes(b"\0" * 8)
+    assert unsloth_save._gguf_reused_checkpoint_dir(_offloaded_model()) is None

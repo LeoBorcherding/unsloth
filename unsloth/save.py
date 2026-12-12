@@ -4391,23 +4391,39 @@ def _offloaded_hub_snapshot(model, repo_id):
             local_files_only = True,
         )
         snapshot = os.path.dirname(config)
+        variant = getattr(model, "_unsloth_hub_variant", None)
         # convert_hf_to_gguf reads either format, sharded or not.
         for single in ("model.safetensors", "pytorch_model.bin"):
-            index = os.path.join(snapshot, single + ".index.json")
+            index = os.path.join(snapshot, _weights_name_with_variant(single + ".index.json", variant))
+            weights = {_weights_name_with_variant(single, variant)}
             if os.path.isfile(index):
                 with open(index, "r", encoding = "utf-8") as file:
-                    shards = set(json.load(file).get("weight_map", {}).values())
-                return (
-                    snapshot
-                    if shards
-                    and all(os.path.isfile(os.path.join(snapshot, shard)) for shard in shards)
-                    else None
-                )
-            if os.path.isfile(os.path.join(snapshot, single)):
-                return snapshot
+                    weights = set(json.load(file).get("weight_map", {}).values())
+                if not weights or not all(
+                    os.path.isfile(os.path.join(snapshot, shard)) for shard in weights
+                ):
+                    return None
+            elif not os.path.isfile(os.path.join(snapshot, next(iter(weights)))):
+                continue
+            return snapshot if _converter_weight_files(snapshot) == weights else None
         return None
     except Exception:
         return None
+
+
+def _weights_name_with_variant(name, variant):
+    """transformers' `_add_variant`: `model.safetensors` -> `model.fp16.safetensors`."""
+    if not variant:
+        return name
+    stem, extension = name.rsplit(".", 1)
+    return f"{stem}.{variant}.{extension}"
+
+
+def _converter_weight_files(folder):
+    """The weight files convert_hf_to_gguf reads from a folder: every `model*.safetensors`, else every `pytorch_model*.bin`. A snapshot also holding another variant's weights would mix both into one GGUF."""
+    names = os.listdir(folder)
+    safetensors = {n for n in names if n.startswith("model") and n.endswith(".safetensors")}
+    return safetensors or {n for n in names if n.startswith("pytorch_model") and n.endswith(".bin")}
 
 
 def _gguf_reused_checkpoint_dir(model, state_dict = None):
