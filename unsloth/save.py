@@ -4556,6 +4556,47 @@ def _stage_reused_checkpoint(source, gguf_directory):
     return staging
 
 
+_GGUF_ROPE_DICT_KEYS = ("rope_parameters", "rope_scaling")
+_GGUF_ROPE_SCALAR_KEYS = ("rope_theta", "max_position_embeddings")
+
+
+def _sync_rope_section(target, effective, baseline):
+    changed = False
+    for key in _GGUF_ROPE_SCALAR_KEYS:
+        if effective.get(key) is not None and effective.get(key) != baseline.get(key):
+            target[key] = effective[key]
+            changed = True
+    rope = next((effective[key] for key in _GGUF_ROPE_DICT_KEYS if effective.get(key)), None)
+    if rope and rope != next((baseline[key] for key in _GGUF_ROPE_DICT_KEYS if baseline.get(key)), None):
+        # The converter reads rope_parameters before rope_scaling: neither may keep the stale value.
+        for key in _GGUF_ROPE_DICT_KEYS:
+            if key in target or effective.get(key):
+                target[key] = rope
+        changed = True
+    return changed
+
+
+def _sync_staged_rope_config(model, staged_directory):
+    """Write the loaded model's RoPE settings into the staged config.json. A `rope_scaling` override or the auto extension for a longer `max_seq_length` lives only on `model.config`, so the reused checkpoint's config.json would make the GGUF lose it. Compared against the file read back through the same config class, so transformers' own normalisation (v5 folds `rope_theta` into `rope_parameters`) is not mistaken for an override. Only RoPE keys: the rest of the effective config (a bitsandbytes `quantization_config`) is not what the files hold."""
+    path = os.path.join(staged_directory, "config.json")
+    try:
+        config = model.config
+        effective = config.to_dict()
+        with open(path, "r", encoding = "utf-8") as file:
+            on_disk = json.load(file)
+        baseline = type(config).from_dict(dict(on_disk)).to_dict()
+    except Exception:
+        return
+    changed = _sync_rope_section(on_disk, effective, baseline)
+    if isinstance(on_disk.get("text_config"), dict) and isinstance(effective.get("text_config"), dict):
+        changed |= _sync_rope_section(
+            on_disk["text_config"], effective["text_config"], baseline.get("text_config") or {}
+        )
+    if changed:
+        with open(path, "w", encoding = "utf-8") as file:
+            json.dump(on_disk, file, indent = 2, sort_keys = True)
+
+
 def _drop_staged_checkpoint(staged_directory):
     if staged_directory is not None:
         shutil.rmtree(staged_directory, ignore_errors = True)
@@ -5403,6 +5444,7 @@ def unsloth_save_pretrained_gguf(
             try:
                 staged_directory = _stage_reused_checkpoint(original_path, gguf_directory)
                 save_directory = staged_directory
+                _sync_staged_rope_config(self, staged_directory)
                 # Persist tokenizer fixes (BOS stripping) so the GGUF converter reads the corrected chat template.
                 if tokenizer is not None:
                     tokenizer.save_pretrained(save_directory)
