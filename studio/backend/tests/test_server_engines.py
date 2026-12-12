@@ -1737,3 +1737,70 @@ def test_strata_counts_tool_call_history_without_changing_the_chat_request():
         {"type": "tool_use", "id": "b", "name": "time", "input": {}},
     ]
     assert [m["content"][0]["tool_use_id"] for m in received["messages"][1:]] == ["b", "a"]
+
+
+@pytest.fixture()
+def strata_on_rocm(monkeypatch):
+    from utils.hardware import amd, hardware
+
+    strata = engine_specs.SERVER_ENGINES["strata"]
+    monkeypatch.setattr(engine_specs.platform, "system", lambda: "Linux")
+    monkeypatch.setattr(engine_specs.platform, "machine", lambda: "x86_64")
+    monkeypatch.setattr(engine_install, "gpu_platform", lambda: "rocm")
+    monkeypatch.setattr(engine_install, "_known_rocm_gpu_arches", lambda *, wait: {})
+    monkeypatch.setattr(type(strata), "install_reason", lambda self: None)
+    monkeypatch.setattr(hardware, "get_physical_gpu_count", lambda: 1)
+    for key in [k for k in os.environ if k.startswith("HSA_OVERRIDE_GFX_VERSION")]:
+        monkeypatch.delenv(key)
+
+    def kfd(*targets):
+        monkeypatch.setattr(amd, "amd_kfd_gpu_gfx_targets", lambda: list(targets))
+
+    return kfd
+
+
+def test_strata_is_not_offered_on_an_amd_gpu_it_has_no_build_for(strata_on_rocm):
+    strata_on_rocm("gfx90c")
+    reason = engine_install.support_reason("strata")
+    assert reason and "no build for this AMD GPU (found gfx90c)" in reason
+    strata_on_rocm("gfx1201")
+    assert engine_install.support_reason("strata") is None
+
+
+def test_strata_checks_the_picked_amd_gpu_on_an_apu_with_a_card(strata_on_rocm):
+    strata_on_rocm("gfx90c", "gfx1100")
+    assert engine_install.support_reason("strata") is None
+    assert "found gfx90c" in engine_install.support_reason("strata", 0)
+    assert engine_install.support_reason("strata", 1) is None
+
+
+def test_strata_judges_an_hsa_override_by_the_target_it_presents(strata_on_rocm, monkeypatch):
+    strata_on_rocm("gfx1034")
+    assert "found gfx1034" in engine_install.support_reason("strata")
+    monkeypatch.setenv("HSA_OVERRIDE_GFX_VERSION", "10.3.0")
+    assert engine_install.support_reason("strata") is None
+
+
+def test_strata_is_not_offered_when_unsloth_can_use_no_amd_gpu(strata_on_rocm, monkeypatch):
+    from utils.hardware import hardware
+
+    strata_on_rocm("gfx1100")
+    monkeypatch.setattr(hardware, "get_physical_gpu_count", lambda: 0)
+    monkeypatch.setattr(hardware, "DETECTION_COMPLETE", threading.Event())
+    assert engine_install.support_reason("strata") is None
+    hardware.DETECTION_COMPLETE.set()
+    assert "has no GPU to run on" in engine_install.support_reason("strata")
+
+
+def test_strata_reads_the_amd_inventory_where_there_is_no_kfd(strata_on_rocm, monkeypatch):
+    from utils.hardware import amd, hardware
+
+    monkeypatch.setattr(amd, "amd_kfd_gpu_gfx_targets", lambda: None)
+    monkeypatch.setattr(
+        hardware,
+        "get_physical_gpu_inventory",
+        lambda *, block = True: {"devices": [{"vendor": "amd", "gfx": "gfx90c"}]},
+    )
+    assert "found gfx90c" in engine_install.support_reason("strata")
+    # The inventory's order says nothing about which GPU a pick is.
+    assert engine_install.support_reason("strata", 0) is None

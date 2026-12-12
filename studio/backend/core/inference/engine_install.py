@@ -759,7 +759,19 @@ def support_reason(
                 return "Checking for a supported NVIDIA GPU."
             if not rows:
                 return f"{server.name} requires an NVIDIA GPU."
-        return server.install_reason()
+        elif server.rocm_gfx:
+            reason = _server_rocm_reason(server, gpu_id, wait)
+            if reason:
+                return reason
+        reason = server.install_reason()
+        if reason or gpu != "rocm":
+            return reason
+        from utils.hardware import hardware
+
+        # KFD lists an APU's iGPU even when Unsloth's torch cannot use it, so the load would find no GPU.
+        if hardware.DETECTION_COMPLETE.is_set() and hardware.get_physical_gpu_count() == 0:
+            return f"Unsloth cannot use this AMD GPU, so {server.name} has no GPU to run on."
+        return None
     if wsl_host.active():
         # WSL itself is not a prerequisite: installing the engine sets it up.
         reason = wsl_host.support_reason()
@@ -904,6 +916,39 @@ def _unsupported_amd_gpu(found: list[str]) -> str:
     return (
         "Requires an AMD Instinct MI200, MI300 or MI350, Radeon RX 7700 to 7900, Radeon RX 9000, or Ryzen AI Max or AI 300 GPU"
         + (f" (found {', '.join(found)})." if found else ".")
+    )
+
+
+def _server_rocm_reason(server, gpu_id: int | None, wait: bool) -> str | None:
+    """Refuses a server engine on AMD GPUs it ships no build for; an unknown target passes."""
+    from utils.hardware.amd import amd_kfd_gpu_gfx_targets, hsa_override_gfx_target
+
+    arches = _known_rocm_gpu_arches(wait = wait)
+    if not arches:
+        kernel = amd_kfd_gpu_gfx_targets()
+        override = hsa_override_gfx_target()
+        if override is None and any(
+            key.startswith("HSA_OVERRIDE_GFX_VERSION") for key in os.environ
+        ):
+            return None
+        if kernel is not None:
+            # ROCr presents a global override for every GPU KFD lists; the kernel's target ignores it.
+            arches = dict(enumerate([override] * len(kernel) if override else kernel))
+        elif gpu_id is None:
+            # No KFD (Windows): the OS inventory, which cannot name a selected GPU's target.
+            from utils.hardware.hardware import get_physical_gpu_inventory
+            devices = get_physical_gpu_inventory(block = wait).get("devices") or []
+            arches = dict(enumerate(d.get("gfx") for d in devices if d.get("vendor") == "amd"))
+    if gpu_id is not None:
+        selected = [arches[gpu_id]] if arches.get(gpu_id) else []
+    else:
+        selected = [target for target in arches.values() if target]
+    if not selected or any(target in server.rocm_gfx for target in selected):
+        return None
+    return (
+        f"{server.name} has no build for this AMD GPU (found {', '.join(sorted(set(selected)))}). "
+        "It runs on Radeon RX 6600 and newer and on Radeon 780M and newer integrated GPUs "
+        f"({', '.join(server.rocm_gfx)})."
     )
 
 

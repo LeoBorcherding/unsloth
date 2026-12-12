@@ -286,6 +286,20 @@ class Strata(ServerEngine):
     exact_token_count = True
     # --gpu takes nvidia-smi rows (KFD order on AMD), and Strata masks its engine to them.
     sets_device_mask = True
+    # The HIP builds in Strata's release feed; it has no CPU or Vulkan runtime to fall back on.
+    rocm_gfx = (
+        "gfx1030",
+        "gfx1031",
+        "gfx1032",
+        "gfx1100",
+        "gfx1101",
+        "gfx1102",
+        "gfx1103",
+        "gfx1150",
+        "gfx1151",
+        "gfx1200",
+        "gfx1201",
+    )
     stop_timeout = 60.0
     fingerprint = ("/health", lambda body: body.get("service") == "strata")
 
