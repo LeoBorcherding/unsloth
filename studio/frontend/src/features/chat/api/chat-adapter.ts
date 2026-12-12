@@ -12,7 +12,6 @@ import { readGenerationProgress } from "../lib/generation-progress";
 import { joinWavBase64 } from "../utils/wav-chunks";
 import { getVoiceMode, publishVoiceSpokenAudio } from "../voice/voice-loop-bridge";
 import { reasoningForTurn, wantsSpokenReply } from "../voice/voice-models";
-import { withReplyInstruction } from "../voice/voice-instruction";
 import { useVoiceSettingsStore } from "../../settings/stores/voice-settings-store";
 import { isVoiceClip } from "@/features/chat/voice/voice-clip";
 import {
@@ -2752,7 +2751,7 @@ async function withProjectInstructions(
     systemPrompt,
   });
   // Model-bound only, like AGENTS.md; copies and exports keep the chat's own.
-  return opts?.agentsMd ? withVoiceReplyShaping(instructions) : instructions;
+  return opts?.agentsMd ? await withVoiceReplyShaping(instructions) : instructions;
 }
 
 async function instructionParts(
@@ -2776,9 +2775,11 @@ async function instructionParts(
 }
 
 /** Goes last, in what is sent and in the token count alike. */
-function withVoiceReplyShaping(instructions: string): string {
+// Loaded on use: only a voice turn needs the reply instructions.
+async function withVoiceReplyShaping(instructions: string): Promise<string> {
   if (getVoiceMode() !== "active") return instructions;
   const { replyInstruction, replyInstructionCustom } = useVoiceSettingsStore.getState();
+  const { withReplyInstruction } = await import("../voice/voice-instruction");
   return withReplyInstruction(instructions, replyInstruction, replyInstructionCustom);
 }
 
