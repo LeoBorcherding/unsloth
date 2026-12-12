@@ -63,3 +63,12 @@ test("an unmounted loop leaves the old end-the-turn behaviour", () => {
   registerVoiceTypedSubmit(null);
   assert.equal(requestVoiceTypedSubmit("typed"), false);
 });
+
+test("the composer is emptied once the loop has taken a typed turn", async () => {
+  const { readFileSync } = await import("node:fs");
+  const thread = readFileSync(new URL("../src/components/assistant-ui/thread.tsx", import.meta.url), "utf8");
+  assert.match(
+    thread,
+    /if \(requestVoiceTypedSubmit\(composerText\)\) \{\s*aui\.composer\(\)\.setText\(""\);\s*return;\s*\}/,
+  );
+});

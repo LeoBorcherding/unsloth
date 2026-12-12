@@ -6101,7 +6101,11 @@ const Composer: FC<{
       // The loop delivers the spoken words (sending the box too doubled them); typed words it sends itself.
       if (voiceEngaged && isDictating) {
         event.preventDefault();
-        if (requestVoiceTypedSubmit(composerText)) return;
+        // Sent by the loop, so the box is emptied here: left in, Enter would send it again.
+        if (requestVoiceTypedSubmit(composerText)) {
+          aui.composer().setText("");
+          return;
+        }
         aui.composer().stopDictation();
         return;
       }
