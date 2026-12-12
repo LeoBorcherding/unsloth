@@ -4432,7 +4432,9 @@ def _gguf_reused_checkpoint_dir(model, state_dict = None):
         if not name_or_path:
             return None
         if os.path.isdir(str(name_or_path)):
-            folder = os.path.join(str(name_or_path), getattr(model, "_unsloth_hub_subfolder", None) or "")
+            folder = os.path.join(
+                str(name_or_path), getattr(model, "_unsloth_hub_subfolder", None) or ""
+            )
             folder = folder.rstrip(os.sep) if os.path.isdir(folder) else None
         else:
             folder = _offloaded_hub_snapshot(model, name_or_path)

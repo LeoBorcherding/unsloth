@@ -110,7 +110,6 @@ def _checkpoint_files(model_id: str, token, local_files_only: bool):
         folder = Path(model_id)
     elif local_files_only:
         from huggingface_hub import snapshot_download
-
         folder = Path(snapshot_download(model_id, token = token, local_files_only = True))
     else:
         info = HfApi(token = token).model_info(model_id, files_metadata = True)
@@ -125,17 +124,19 @@ def _checkpoint_dtype(model_id: str, folder, token) -> Optional[str]:
             path = folder / "config.json"
         else:
             from huggingface_hub import hf_hub_download
-
             path = Path(hf_hub_download(model_id, "config.json", token = token))
         config = json.loads(path.read_text(encoding = "utf-8"))
         text = config.get("text_config") or {}
-        return str(
-            config.get("dtype")
-            or config.get("torch_dtype")
-            or text.get("dtype")
-            or text.get("torch_dtype")
-            or ""
-        ) or None
+        return (
+            str(
+                config.get("dtype")
+                or config.get("torch_dtype")
+                or text.get("dtype")
+                or text.get("torch_dtype")
+                or ""
+            )
+            or None
+        )
     except Exception:
         return None
 
@@ -148,7 +149,9 @@ def _checkpoint_weight_bytes(model_id: str, token, local_files_only: bool) -> Op
         safetensors = sum(size for name, size in files if name.endswith(".safetensors"))
         # .bin only without safetensors: repos often ship both, and training_args.bin is not a weight.
         serialized = safetensors or sum(
-            size for name, size in files if name.startswith("pytorch_model") and name.endswith(".bin")
+            size
+            for name, size in files
+            if name.startswith("pytorch_model") and name.endswith(".bin")
         )
         if not serialized:
             return None

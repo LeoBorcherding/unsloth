@@ -177,11 +177,17 @@ def test_an_offline_cached_base_is_sized_from_its_snapshot(monkeypatch, tmp_path
     (snapshot / "model.safetensors").write_bytes(b"\0" * 400)
     asked = []
 
-    def _snapshot_download(repo_id, token = None, local_files_only = False):
+    def _snapshot_download(
+        repo_id,
+        token = None,
+        local_files_only = False,
+    ):
         asked.append((repo_id, local_files_only))
         return str(snapshot)
 
-    monkeypatch.setattr(sys.modules["huggingface_hub"], "snapshot_download", _snapshot_download, raising = False)
+    monkeypatch.setattr(
+        sys.modules["huggingface_hub"], "snapshot_download", _snapshot_download, raising = False
+    )
     assert mod._checkpoint_weight_bytes(BASE, None, True) == 400
     assert asked == [(BASE, True)]
 
