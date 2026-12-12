@@ -62,10 +62,14 @@ def _run(monkeypatch, softcap, name):
     def __init__(self):
         torch.nn.Module.__init__(self)
         self.proj = torch.nn.Linear(8, 8)
-        self.self_attn = types.SimpleNamespace(config = types.SimpleNamespace(attn_logit_softcapping = softcap))
+        self.self_attn = types.SimpleNamespace(
+            config = types.SimpleNamespace(attn_logit_softcapping = softcap)
+        )
 
     cls.__init__ = __init__
-    cls.forward = lambda self, hidden_states, attention_mask = None: self.proj(hidden_states) + hidden_states
+    cls.forward = (
+        lambda self, hidden_states, attention_mask = None: self.proj(hidden_states) + hidden_states
+    )
     M._wrap(cls, dict(M._COMPILE_OPTIONS))
     layer = cls()
     with torch.no_grad():
