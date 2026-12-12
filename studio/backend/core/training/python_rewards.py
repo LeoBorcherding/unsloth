@@ -608,6 +608,7 @@ class RewardWorker:
                     "specs": self.specs,
                     "unsloth_helpers": _unsloth_helpers_path(),
                     "memory_limit_bytes": _reward_as_bytes,
+                    "sandbox": self._prepared.backend,
                 },
             )
             record = self._prepared.execution_record
