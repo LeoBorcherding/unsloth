@@ -148,7 +148,10 @@ def test_bundled_rewards_read_gsm8k_style_references(user_root):
     assert rewards.score_rule(specs["numeric-close"]["rule"], GOOD, gsm8k) == 3.0
     # Only a final "#### <answer>" line is the answer; a "####" heading above the body is not.
     heading = "#### Working\nNatalia sold 48/2 = 24 clips in May, 72 in all."
-    assert rewards.score_rule(specs["exact-answer"]["rule"], "<answer>Working</answer>", heading) == 0.0
+    assert (
+        rewards.score_rule(specs["exact-answer"]["rule"], "<answer>Working</answer>", heading)
+        == 0.0
+    )
 
 
 def test_make_reward_func_reads_the_reference_column_and_conversational_completions():
