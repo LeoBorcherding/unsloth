@@ -47,7 +47,7 @@ _TRAINER_KWARGS = frozenset(
     {"trainer_state", "completion_ids", "log_extra", "log_metric", "environments"}
 )
 # The bundled exact-answer rule's reference_extract.
-_HASH_ANSWER = re.compile(r"####\s*(.+?)\s*$", re.DOTALL | re.MULTILINE)
+_HASH_ANSWER = re.compile(r"####[ \t]*([^\n]+?)\s*\Z")
 
 
 class PythonRewardError(RuntimeError):
