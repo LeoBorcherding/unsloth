@@ -821,6 +821,7 @@ class UnslothTrainer:
         self.training_thread = None
         self.training_progress = TrainingProgress()
         self.progress_callbacks = []
+        self.sample_callbacks: list[Callable[[dict], None]] = []
         self.is_training = False
         self.should_stop = False
         self.save_on_stop = True
@@ -1182,6 +1183,17 @@ class UnslothTrainer:
 
     def add_progress_callback(self, callback: Callable[[TrainingProgress], None]):
         self.progress_callbacks.append(callback)
+
+    def add_sample_callback(self, callback: Callable[[dict], None]):
+        """GRPO sample answers (one prompt's completions and their reward scores)."""
+        self.sample_callbacks.append(callback)
+
+    def _emit_samples(self, samples: dict) -> None:
+        for callback in self.sample_callbacks:
+            try:
+                callback(samples)
+            except Exception:  # noqa: BLE001 - display only
+                logger.debug("Sample callback failed", exc_info = True)
 
     def _update_progress(self, **kwargs):
         """Update training progress and notify callbacks"""
@@ -5796,6 +5808,7 @@ class UnslothTrainer:
                         config_args = config_args,
                         settings = rl_settings,
                         reward_specs = reward_specs,
+                        sample_sink = self._emit_samples if self.sample_callbacks else None,
                         on_warning = self._record_warning,
                         continues_adapter = getattr(self, "continues_adapter", False),
                         reward_worker = reward_worker,
