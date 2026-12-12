@@ -267,6 +267,10 @@ def grpo_reward_inputs(
     return [out.pop("prompt")], {k: [v] for k, v in out.items()}
 
 
+class _EmptyPreference(ValueError):
+    """A preference row whose chosen or rejected reply has nothing in it."""
+
+
 def format_rl_dataset(
     dataset,
     objective: str,
@@ -274,8 +278,11 @@ def format_rl_dataset(
     keep_columns: tuple[str, ...] = (),
     num_proc: Optional[int] = None,
     system_prompt: Optional[str] = None,
+    on_warning: Optional[Callable[[str], None]] = None,
 ):
-    """Shape a raw dataset into TRL conversational rows; ``system_prompt`` fills rows lacking one."""
+    """Shape a raw dataset into TRL conversational rows; ``system_prompt`` fills rows lacking one.
+    Preference rows with an empty chosen or rejected reply are skipped (and counted in a warning);
+    only a dataset with no usable row is refused."""
     columns = list(getattr(dataset, "column_names", None) or [])
     if not columns:
         raise ValueError(f"{objective.upper()} training needs a dataset with known columns.")
@@ -293,6 +300,8 @@ def format_rl_dataset(
                 f"not have (found columns: {', '.join(columns)}). Map the answer column under "
                 "Column roles."
             )
+
+    from core.training.rewards import reference_text
 
     def convert(row: dict) -> dict:
         value = row[roles["prompt"]] if "prompt" in roles else []
@@ -315,9 +324,8 @@ def format_rl_dataset(
         out: dict[str, Any] = {"prompt": prompt}
         if objective == "grpo":
             if "answer" in roles:
-                answer = row[roles["answer"]]
                 # Kept as None: "" would let an empty <answer></answer> match a missing label.
-                out["answer"] = None if answer is None else str(answer)
+                out["answer"] = reference_text(row[roles["answer"]])
         else:
             chosen_cell, rejected_cell = row[roles["chosen"]], row[roles["rejected"]]
             if "prompt" not in roles:
@@ -330,10 +338,7 @@ def format_rl_dataset(
             ):
                 if not _has_reply(branch) or cell is None:
                     # An empty cell (null, blank, [], replies with no text) has nothing to prefer.
-                    raise ValueError(
-                        f"{objective.upper()} needs a chosen and a rejected reply in every row; "
-                        f"a row has an empty {name} cell."
-                    )
+                    raise _EmptyPreference(name)
             from utils.datasets.chat_templates import _drop_none_values
 
             shared = 0
@@ -369,6 +374,11 @@ def format_rl_dataset(
             else:
                 out["chosen"] = _split_conversation(row[roles["chosen"]])[1]
                 out["rejected"] = _split_conversation(row[roles["rejected"]])[1]
+            # The reply trained on is the last one; an empty earlier assistant turn stays in the
+            # prompt as it is (dropping it would put two user turns together).
+            for name in ("chosen", "rejected"):
+                if not _has_reply(out[name]):
+                    raise _EmptyPreference(name)
         if not any(
             m["role"] != "system" and (m.get("tool_calls") or str(m.get("content") or "").strip())
             for m in out["prompt"]
@@ -388,11 +398,54 @@ def format_rl_dataset(
             out["chat_template_kwargs"] = {}
         return out
 
+    parallel = {"num_proc": num_proc} if num_proc and num_proc > 1 else {}
+    if objective != "grpo":
+
+        def usable(row: dict) -> bool:
+            try:
+                convert(row)
+            except _EmptyPreference:
+                return False
+            return True
+
+        source, total = dataset, len(dataset)
+        dataset = dataset.filter(usable, **parallel)
+        skipped = total - len(dataset)
+        if skipped and not len(dataset):
+            try:
+                convert(source[0])
+                empty = "chosen or rejected"
+            except _EmptyPreference as exc:
+                empty = str(exc)
+            raise ValueError(
+                f"{objective.upper()} needs a chosen and a rejected reply; every row has an empty "
+                f"one (the first has an empty {empty} reply)."
+            )
+        if skipped and on_warning is not None:
+            on_warning(
+                f"Skipped {skipped:,} of {total:,} rows with an empty chosen or rejected reply."
+            )
+
     drop = [c for c in columns if c not in extra]
-    kwargs = {"remove_columns": drop}
-    if num_proc and num_proc > 1:
-        kwargs["num_proc"] = num_proc
-    return dataset.map(convert, **kwargs), roles
+    out = dataset.map(convert, remove_columns = drop, **parallel)
+    if objective == "grpo":
+        out = _reference_columns_as_text(out, {"answer", *keep_columns})
+    return out, roles
+
+
+def _reference_columns_as_text(dataset, names):
+    # map() keeps a reused column's numeric type, which would turn "72" back into 72.0.
+    from datasets import Value
+
+    from core.training.rewards import reference_text
+
+    features = dataset.features.copy()
+    numeric = [c for c in names if c in features and features[c] != Value("string")]
+    if not numeric:
+        return dataset
+    for column in numeric:
+        features[column] = Value("string")
+    return dataset.map(lambda row: {c: reference_text(row[c]) for c in numeric}, features = features)
 
 
 def _has_tool_ended_prompts(dataset) -> bool:
@@ -710,8 +763,15 @@ def render_preference_rows(
     return dataset.map(render, remove_columns = [c for c in _TRL_ROW_COLUMNS if c in columns])
 
 
-def drop_long_prompts(dataset, tokenizer, max_prompt_length: int):
-    """TRL 0.28 removed max_prompt_length: drop overlong prompts so prompt + completion fits."""
+def drop_long_prompts(
+    dataset,
+    tokenizer,
+    max_prompt_length: int,
+    split: str = "training",
+    on_warning: Optional[Callable[[str], None]] = None,
+):
+    """TRL 0.28 removed max_prompt_length: drop overlong prompts so prompt + completion fits.
+    ``split`` names the data in the warning and the error ("training" or "eval")."""
     if tokenizer is None or not hasattr(dataset, "filter"):
         return dataset
     text_tokenizer = getattr(tokenizer, "tokenizer", tokenizer)
@@ -738,8 +798,14 @@ def drop_long_prompts(dataset, tokenizer, max_prompt_length: int):
     kept = dataset.filter(fits)
     if len(kept) == 0:
         raise ValueError(
-            f"Every prompt is longer than the prompt budget ({max_prompt_length} tokens). "
+            f"Every {split} prompt is longer than the prompt budget ({max_prompt_length} tokens). "
             "Raise the max prompt length or the context length."
+        )
+    dropped = len(dataset) - len(kept)
+    if dropped and on_warning is not None:
+        on_warning(
+            f"Skipped {dropped:,} of {len(dataset):,} {split} rows whose prompt is longer than "
+            f"the prompt budget ({max_prompt_length} tokens)."
         )
     return kept
 
@@ -802,15 +868,38 @@ def _build_config(config_cls, **kwargs):
     return build_training_args(config_cls, **kwargs)
 
 
-def rl_lengths(objective: str, max_seq_length: int, settings: dict) -> tuple[int, int]:
-    """(max_prompt_length, max_completion_length) within max_seq_length."""
+def rl_lengths(
+    objective: str,
+    max_seq_length: int,
+    settings: dict,
+    warn: Optional[Callable[[str], None]] = None,
+) -> tuple[int, int]:
+    """(max_prompt_length, max_completion_length) within max_seq_length. A set completion
+    length with no set prompt length keeps its value and the prompt gets the rest."""
     max_seq_length = max(int(max_seq_length or 2048), 64)
-    default_prompt = max_seq_length // (4 if objective == "grpo" else 2)
-    prompt = int(settings.get("max_prompt_length") or default_prompt)
-    prompt = min(max(prompt, 16), max_seq_length - 16)
-    completion = settings.get("max_completion_length")
-    completion = int(completion) if completion else max_seq_length - prompt
-    return prompt, max(16, min(completion, max_seq_length - prompt))
+    asked_prompt = settings.get("max_prompt_length")
+    asked_completion = settings.get("max_completion_length")
+    asked_prompt = int(asked_prompt) if asked_prompt else None
+    asked_completion = int(asked_completion) if asked_completion else None
+    if asked_completion is not None and asked_prompt is None:
+        completion = min(max(asked_completion, 16), max_seq_length - 16)
+        prompt = max_seq_length - completion
+    else:
+        default_prompt = max_seq_length // (4 if objective == "grpo" else 2)
+        prompt = min(max(asked_prompt or default_prompt, 16), max_seq_length - 16)
+        completion = asked_completion or max_seq_length - prompt
+        completion = max(16, min(completion, max_seq_length - prompt))
+    if warn is not None:
+        for name, asked, used in (
+            ("max prompt length", asked_prompt, prompt),
+            ("max completion length", asked_completion, completion),
+        ):
+            if asked is not None and asked != used:
+                warn(
+                    f"The {name} {asked} doesn't fit a max sequence length of "
+                    f"{max_seq_length} (prompt + completion); training uses {used}."
+                )
+    return prompt, completion
 
 
 def build_rl_trainer(
@@ -830,7 +919,9 @@ def build_rl_trainer(
     import trl
 
     max_seq_length = int(config_args.get("max_seq_length") or 2048)
-    max_prompt_length, max_completion_length = rl_lengths(objective, max_seq_length, settings)
+    max_prompt_length, max_completion_length = rl_lengths(
+        objective, max_seq_length, settings, on_warning
+    )
     beta = settings.get("beta")
     beta = DEFAULT_BETA[objective] if beta is None else float(beta)
 
@@ -866,9 +957,13 @@ def build_rl_trainer(
         if eval_dataset is not None:
             eval_dataset = render_preference_rows(eval_dataset, tokenizer, appends_eos)
         if "max_prompt_length" not in {f.name for f in dataclasses.fields(config_cls)}:
-            train_dataset = drop_long_prompts(train_dataset, tokenizer, max_prompt_length)
+            train_dataset = drop_long_prompts(
+                train_dataset, tokenizer, max_prompt_length, "training", on_warning
+            )
             if eval_dataset is not None:
-                eval_dataset = drop_long_prompts(eval_dataset, tokenizer, max_prompt_length)
+                eval_dataset = drop_long_prompts(
+                    eval_dataset, tokenizer, max_prompt_length, "eval", on_warning
+                )
         args = _build_config(
             config_cls,
             **_config_kwargs(
@@ -936,9 +1031,13 @@ def build_rl_trainer(
             },
         )
         # TRL 0.24+ (with Unsloth's generate rewrite) no longer truncates GRPO prompts at all.
-        train_dataset = drop_long_prompts(train_dataset, tokenizer, max_prompt_length)
+        train_dataset = drop_long_prompts(
+            train_dataset, tokenizer, max_prompt_length, "training", on_warning
+        )
         if eval_dataset is not None:
-            eval_dataset = drop_long_prompts(eval_dataset, tokenizer, max_prompt_length)
+            eval_dataset = drop_long_prompts(
+                eval_dataset, tokenizer, max_prompt_length, "eval", on_warning
+            )
         num_generations = int(settings.get("num_generations") or 4)
         grpo_base = {**base, "max_prompt_length": max_prompt_length}
         if base.get("fp16"):
