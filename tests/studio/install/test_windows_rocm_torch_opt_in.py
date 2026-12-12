@@ -284,7 +284,7 @@ def _ps_sets(path):
     return {
         m.group(1): (m.group(2), m.group(3), m.group(4), m.group(5))
         for m in re.finditer(
-            r'Name = "([^"]+)"; IndexBase = [^;]+; Tag = "([^"]+)"; Torch = "([^"]+)"; Vision = "([^"]+)"; Audio = "([^"]+)"',
+            r'Name = "([^"]+)"; IndexBase = [^;]+;(?: IndexUrl = [^;]+;)? Tag = "([^"]+)"; Torch = "([^"]+)"; Vision = "([^"]+)"; Audio = "([^"]+)"',
             body,
         )
     }

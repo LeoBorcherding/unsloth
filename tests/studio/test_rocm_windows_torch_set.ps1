@@ -54,9 +54,13 @@ foreach ($v in @("default", "rocm7.14", "rocm7.14.0")) {
 $s = Get-RocmWindowsTorchSet -Requested "rocm10.2" -InstalledTorchVersion "" -DefaultIndexBase $base -WhlNextMirror ""
 Check "an unknown value is the default, flagged" ((Trio $s) -eq $default -and $s.Unknown)
 $s = Get-RocmWindowsTorchSet -Requested "rocm10.1" -InstalledTorchVersion "" -DefaultIndexBase "https://m.example/amd" -WhlNextMirror "https://m.example/next/"
-Check "UNSLOTH_AMD_WHL_NEXT_MIRROR serves the 10.1 trio" ($s.IndexBase -eq "https://m.example/next")
+Check "UNSLOTH_AMD_WHL_NEXT_MIRROR serves the 10.1 trio" ($s.IndexUrl -eq "https://m.example/next/")
+$s = Get-RocmWindowsTorchSet -Requested "rocm10.1" -InstalledTorchVersion "" -DefaultIndexBase $base -WhlNextMirror "https://m.example/next/?token=ab/"
+Check "a mirror's query token is left whole" ($s.IndexUrl -eq "https://m.example/next/?token=ab/")
+$s = Get-RocmWindowsTorchSet -Requested "" -InstalledTorchVersion "" -DefaultIndexBase "https://m.example/amd?t=1" -WhlNextMirror ""
+Check "the default index URL joins before a query too" ($s.IndexUrl -eq "https://m.example/amd/?t=1")
 $s = Get-RocmWindowsTorchSet -Requested "rocm10.1" -InstalledTorchVersion "" -DefaultIndexBase "https://m.example/amd" -WhlNextMirror ""
-Check "a multi-arch mirror alone leaves the 10.1 trio on AMD's index" ($s.IndexBase -eq "https://stable.repo.amd.com/rocm/whl-next")
+Check "a multi-arch mirror alone leaves the 10.1 trio on AMD's index" ($s.IndexUrl -eq "https://stable.repo.amd.com/rocm/whl-next/")
 
 if ($failures) { Write-Host "$failures failed" -ForegroundColor Red; exit 1 }
 Write-Host "all passed"
