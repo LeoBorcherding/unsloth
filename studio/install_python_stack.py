@@ -361,7 +361,10 @@ _ROCM_WINDOWS_OPT_IN_TORCH_SETS: "tuple[_RocmWindowsTorchSet, ...]" = (
     _RocmWindowsTorchSet(
         "rocm10.1",
         # install.sh's mirror variable; a whl-multi-arch mirror does not carry this index.
-        (os.environ.get("UNSLOTH_AMD_WHL_NEXT_MIRROR") or "https://stable.repo.amd.com/rocm/whl-next").rstrip("/"),
+        (
+            os.environ.get("UNSLOTH_AMD_WHL_NEXT_MIRROR")
+            or "https://stable.repo.amd.com/rocm/whl-next"
+        ).rstrip("/"),
         "rocm10.1.0",
         "2.14.0",
         "0.29.0a0",
@@ -5978,7 +5981,11 @@ def _linux_keeps_rocm10_torch() -> bool:
     if _explicit_torch_index_family() is not None:
         return False
     # Same rule as install.sh: only unset or rocm10.1 keeps it; default or an unknown value switches back.
-    if os.environ.get("UNSLOTH_ROCM_TORCH", "").strip().lower() not in ("", "rocm10.1", "rocm10.1.0"):
+    if os.environ.get("UNSLOTH_ROCM_TORCH", "").strip().lower() not in (
+        "",
+        "rocm10.1",
+        "rocm10.1.0",
+    ):
         return False
     if _installed_torch_local_tag() != "rocm10.1.0":
         if os.environ.get("UNSLOTH_ROCM_TORCH", "").strip():
