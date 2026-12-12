@@ -89,3 +89,44 @@ def test_attention_without_softcap_still_switches(monkeypatch):
     M, calls = _run(monkeypatch, None, "Gemma3DecoderLayer")
     assert "cpp" in calls, calls
     assert M.CPP_WRAPPER_STATS["regions"] == 1
+
+
+def test_a_softcapped_layer_never_reuses_the_class_region(monkeypatch):
+    """Same class, uncapped layer builds the shared C++ region first: the capped layer still runs Python."""
+    M = _load()
+    calls = []
+
+    def fake_compile(fn, **kwargs):
+        cpp = bool((kwargs.get("options") or {}).get("cpp_wrapper"))
+        probe = getattr(fn, "__name__", "") == "_cpp_wrapper_probe_fn"
+
+        def compiled(*args, **kw):
+            calls.append("probe" if probe else "cpp" if cpp else "python")
+            return fn(*args, **kw)
+
+        return compiled
+
+    monkeypatch.setattr(torch, "compile", fake_compile)
+    cls = type("MixedDecoderLayer", (torch.nn.Module,), {})
+
+    def __init__(self, softcap):
+        torch.nn.Module.__init__(self)
+        self.proj = torch.nn.Linear(8, 8)
+        self.self_attn = types.SimpleNamespace(
+            config = types.SimpleNamespace(attn_logit_softcapping = softcap)
+        )
+
+    cls.__init__ = __init__
+    cls.forward = lambda self, hidden_states, attention_mask = None: (
+        self.proj(hidden_states) + hidden_states
+    )
+    M._wrap(cls, dict(M._COMPILE_OPTIONS))
+    plain_layer, capped_layer = cls(None), cls(50.0)
+    with torch.no_grad():
+        for _ in range(3):
+            plain_layer(torch.randn(2, 4, 8))
+        assert "cpp" in calls, calls
+        del calls[:]
+        for _ in range(3):
+            capped_layer(torch.randn(2, 4, 8))
+    assert calls and set(calls) == {"python"}, calls
