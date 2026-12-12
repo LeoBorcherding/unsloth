@@ -647,6 +647,49 @@ def render_grpo_prompts(
     return dataset.map(render, remove_columns = drop, **map_kwargs), True
 
 
+def reasoning_format_refusal(dataset) -> Optional[str]:
+    """The reasoning template renders only user and assistant text: no tool schemas or turns."""
+    columns = getattr(dataset, "column_names", None) or []
+    if "tools" in columns and any(_row_tools({"tools": t}) for t in dataset["tools"]):
+        has_tools = True
+    else:
+        has_tools = any(
+            isinstance(m, dict)
+            and (
+                m.get("role") in ("tool", "function")
+                or m.get("tool_calls")
+                or m.get("function_call")
+            )
+            for p in (dataset["prompt"] if "prompt" in columns else [])
+            if isinstance(p, list)
+            for m in p
+        )
+    if has_tools:
+        return (
+            "The reasoning format renders only user and assistant text, so this dataset's tool "
+            "schemas and tool turns would be lost. Turn the reasoning format off for it."
+        )
+    # The template renders a leading system turn, then user and assistant turns only.
+    dropped = sorted(
+        {
+            str(m.get("role"))
+            for p in (dataset["prompt"] if "prompt" in columns else [])
+            if isinstance(p, list)
+            for i, m in enumerate(p)
+            if isinstance(m, dict)
+            and m.get("role") not in ("user", "assistant")
+            and not (i == 0 and m.get("role") == "system")
+        }
+    )
+    if dropped:
+        return (
+            "The reasoning format renders a leading system turn and user and assistant text only, "
+            f"so this dataset's {', '.join(dropped)} turns would be lost. Turn the reasoning "
+            "format off for it."
+        )
+    return None
+
+
 def _row_tools(row: dict):
     from utils.datasets.chat_templates import _row_tools as sft_row_tools
     return sft_row_tools(row.get("tools"))
@@ -1007,6 +1050,32 @@ def rl_lengths(
     return prompt, completion
 
 
+def start_reward_worker(
+    reward_specs,
+    settings: Optional[dict] = None,
+    worker_cls = None,
+):
+    """Start the sandboxed worker for the run's Python rewards, or None when it has none.
+    Started before the format warm-up, so a reward that can't load costs no SFT steps."""
+    from core.inference.os_sandbox import SandboxUnavailableError
+    from core.training.python_rewards import PythonRewardError, RewardWorker, sandbox_refusal
+
+    python = [s for s in reward_specs or [] if s.get("kind") == "python"]
+    if not python:
+        return None
+    settings = settings or {}
+    mode = "auto" if settings.get("python_reward_isolation") == "auto" else "required"
+    try:
+        worker = (worker_cls or RewardWorker)(python, mode = mode).start()
+    except SandboxUnavailableError as exc:
+        raise PythonRewardError(sandbox_refusal(str(exc), exc.remediation)) from exc
+    if worker.isolation.get("os_isolation"):
+        logger.info("Python rewards run with %s", worker.isolation)
+    else:
+        logger.warning("Python rewards run WITHOUT OS isolation (%s)", worker.isolation)
+    return worker
+
+
 def _reward_funcs(
     reward_specs,
     worker_cls,
@@ -1015,24 +1084,19 @@ def _reward_funcs(
     *,
     mode = "required",
     isolation = None,
+    worker = None,
 ) -> list:
     """In ``reward_specs`` order, since TRL pairs ``reward_weights`` with them by position.
     ``mode`` is the os_sandbox mode: ``required`` refuses a host without OS isolation, ``auto``
-    is the user's opt-in to software safeguards. The worker's isolation is copied into ``isolation``."""
-    from core.inference.os_sandbox import SandboxUnavailableError
-    from core.training.python_rewards import PythonRewardError, sandbox_refusal
-
+    is the user's opt-in to software safeguards. ``worker`` is one already started for these
+    rewards. The worker's isolation is copied into ``isolation``."""
     python = [s for s in reward_specs if s.get("kind") == "python"]
     python_funcs = {}
     if python:
-        try:
-            worker = worker_cls(python, mode = mode).start()
-        except SandboxUnavailableError as exc:
-            raise PythonRewardError(sandbox_refusal(str(exc), exc.remediation)) from exc
-        if worker.isolation.get("os_isolation"):
-            logger.info("Python rewards run with %s", worker.isolation)
-        else:
-            logger.warning("Python rewards run WITHOUT OS isolation (%s)", worker.isolation)
+        if worker is None:
+            worker = start_reward_worker(
+                python, {"python_reward_isolation": mode}, worker_cls = worker_cls
+            )
         if isolation is not None:
             isolation.update(worker.isolation)
         python_funcs = dict(zip((s["name"] for s in python), make_python(python, worker)))
@@ -1061,8 +1125,10 @@ def build_rl_trainer(
     reward_specs: Optional[list[dict]] = None,
     on_warning: Optional[Callable[[str], None]] = None,
     continues_adapter: bool = False,
+    reward_worker = None,
 ):
-    """Build the TRL trainer for a non-SFT objective (PatchFastRL already swapped the classes)."""
+    """Build the TRL trainer for a non-SFT objective (PatchFastRL already swapped the classes).
+    ``reward_worker`` is the run's Python reward worker, when the caller started it already."""
     import trl
 
     max_seq_length = int(config_args.get("max_seq_length") or 2048)
@@ -1147,6 +1213,12 @@ def build_rl_trainer(
 
         if not reward_specs:
             raise ValueError("GRPO needs at least one reward selected.")
+        if settings.get("reasoning_format"):
+            # The eval rows are rendered with the same template, so they lose the same turns.
+            for rows in (train_dataset, eval_dataset):
+                refusal = reasoning_format_refusal(rows) if rows is not None else None
+                if refusal:
+                    raise ValueError(refusal)
         if tokenizer is not None:
             thinking = settings.get("enable_thinking")
             train_dataset, _ = render_grpo_prompts(
@@ -1261,6 +1333,7 @@ def build_rl_trainer(
                 make_reward_func,
                 mode = "auto" if settings.get("python_reward_isolation") == "auto" else "required",
                 isolation = reward_isolation,
+                worker = reward_worker,
             ),
         }
         trainer_cls = trl.GRPOTrainer
