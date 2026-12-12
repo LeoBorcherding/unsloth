@@ -354,3 +354,15 @@ def test_linux_kept_rocm10_torch_still_repairs_bitsandbytes(monkeypatch, gfx906)
     monkeypatch.setattr(stack_mod, "_ensure_linux_rocm_bnb", calls.append)
     assert stack_mod._ensure_rocm_torch() is None
     assert calls == [gfx906]
+
+
+def test_whl_next_mirror_query_token_survives(monkeypatch):
+    """A ?token= ending in "/" is not trimmed; only the path gets its slash."""
+    monkeypatch.setenv("UNSLOTH_ROCM_TORCH", "rocm10.1")
+    monkeypatch.setenv("UNSLOTH_AMD_WHL_NEXT_MIRROR", "https://m.example/next/?token=ab/")
+    monkeypatch.delenv("UNSLOTH_ROCM_WINDOWS_MIRROR", raising = False)
+    monkeypatch.delenv("UNSLOTH_ROCM_WINDOWS_MULTIARCH_MIRROR", raising = False)
+    fresh = _load_stack_module()
+    monkeypatch.setattr(fresh, "_ROCM_TORCH_SET_WARNED", False)
+    monkeypatch.setattr(fresh, "_installed_torch_local_tag", lambda: "")
+    assert fresh._windows_rocm_index_url("gfx1201") == "https://m.example/next/?token=ab/"

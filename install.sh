@@ -6646,7 +6646,7 @@ if [ "$_rocm_torch_whl_next" = true ]; then
         export UNSLOTH_TORCH_INDEX_URL="$_AMD_WHL_NEXT_URL"
         _torch_index_pinned=true
         if [ -n "$_rocm_torch_req" ]; then
-            echo "[INFO] UNSLOTH_ROCM_TORCH=$_rocm_torch_req: installing AMD's ROCm 10.1 PyTorch from $_AMD_WHL_NEXT_URL" >&2
+            echo "[INFO] UNSLOTH_ROCM_TORCH=$_rocm_torch_req: installing AMD's ROCm 10.1 PyTorch from $(_strip_index_url_credentials "$_AMD_WHL_NEXT_URL")" >&2
         else
             echo "[INFO] Keeping AMD's ROCm 10.1 PyTorch ($_PREV_TORCH_VER); set UNSLOTH_ROCM_TORCH=default to switch back." >&2
         fi

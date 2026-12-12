@@ -66,6 +66,8 @@ assert_eq "cpu leaf untouched"     'default|default|default|'                   
 
 echo ""
 echo "=== UNSLOTH_ROCM_TORCH switch and the sticky re-run ==="
+FN_STRIP=$(lift_fn _strip_index_url_credentials)
+[ -n "$FN_STRIP" ] || { echo "FAIL: _strip_index_url_credentials not found in install.sh"; exit 1; }
 SWITCH_BLOCK=$(awk '/^# UNSLOTH_ROCM_TORCH=rocm10.1 opts into/ {p=1} /^# A file outlives the command substitution/ {exit} p {print}' "$INSTALL_SH")
 [ -n "$SWITCH_BLOCK" ] || { echo "FAIL: UNSLOTH_ROCM_TORCH block not found in install.sh"; exit 1; }
 run_switch() {
@@ -75,6 +77,7 @@ run_switch() {
         _has_amd_rocm_gpu() { [ \"$4\" = 1 ]; }
         _nvidia_gpu_wins_over_amd() { [ \"$5\" = 1 ]; }
         _maybe_bootstrap_rocm_wsl() { :; }
+        $FN_STRIP
         _probe_amd_gfx_arch() { printf '%s' \"\$G\"; }
         _amd_kfd_reachable_gfx() { return 1; }
         $FN_EXTRA
@@ -98,6 +101,9 @@ assert_eq "gfx906 only: refused"                         "false|"   "$(run_switc
 assert_contains "gfx906 only: names the card"            "$(cat "$_SW_ERR")" "no build for gfx906"
 assert_eq "gfx906 beside a built card: opts in"          "true|$W"  "$(run_switch rocm10.1 '' false 1 0 "$(printf 'gfx906\ngfx1100')")"
 assert_eq "nothing probed: opts in (device-all later)"   "true|$W"  "$(run_switch rocm10.1 '' false 1 0 ' ')"
+UNSLOTH_AMD_WHL_NEXT_MIRROR='https://u:secret@m.example/next/?token=abc' run_switch rocm10.1 '' false 1 0 >/dev/null
+assert_not_contains "mirror credentials stay out of the log" "$(cat "$_SW_ERR")" "secret"
+assert_not_contains "mirror query token stays out of the log" "$(cat "$_SW_ERR")" "abc"
 run_switch '' 2.14.0+rocm10.1.0 false 1 0 gfx906 >/dev/null
 assert_eq "sticky keep that cannot apply stays quiet"    ""         "$(cat "$_SW_ERR")"
 

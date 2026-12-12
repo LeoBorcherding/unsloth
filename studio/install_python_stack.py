@@ -360,11 +360,9 @@ _ROCM_WINDOWS_OPT_IN_TORCH_SETS: "tuple[_RocmWindowsTorchSet, ...]" = (
     # torch.version.hip reads 7.16 here, so bnb's rocm715 DLL loads (4-bit measured on gfx1201).
     _RocmWindowsTorchSet(
         "rocm10.1",
-        # install.sh's mirror variable; a whl-multi-arch mirror does not carry this index.
-        (
-            os.environ.get("UNSLOTH_AMD_WHL_NEXT_MIRROR")
-            or "https://stable.repo.amd.com/rocm/whl-next"
-        ).rstrip("/"),
+        # install.sh's mirror variable; a whl-multi-arch mirror does not carry this index. Kept verbatim:
+        # _windows_rocm_index_url trims the path's slash without touching a ?token= query.
+        os.environ.get("UNSLOTH_AMD_WHL_NEXT_MIRROR") or "https://stable.repo.amd.com/rocm/whl-next",
         "rocm10.1.0",
         "2.14.0",
         "0.29.0a0",
