@@ -203,3 +203,19 @@ def test_an_fp32_base_is_sized_as_the_16bit_load(monkeypatch, tmp_path):
     assert mod._checkpoint_weight_bytes(str(base), None, False) == 400
     (base / "config.json").write_text(json.dumps({"text_config": {"dtype": "bfloat16"}}))
     assert mod._checkpoint_weight_bytes(str(base), None, False) == 800
+
+
+def test_variant_shards_beside_the_default_set_are_not_counted(monkeypatch, tmp_path):
+    """The export load passes no `variant`, so it reads only the default set."""
+    _install_export_backend_stubs(monkeypatch)
+    mod = _load_module("test_core_export_offloaded_adapter", "core/export/export.py", monkeypatch)
+    base = tmp_path / "base"
+    base.mkdir()
+    for i in (1, 2):
+        (base / f"model-0000{i}-of-00002.safetensors").write_bytes(b"\0" * 300)
+        (base / f"model.fp16-0000{i}-of-00002.safetensors").write_bytes(b"\0" * 150)
+    assert mod._checkpoint_weight_bytes(str(base), None, False) == 600
+    for i in (1, 2):
+        (base / f"model-0000{i}-of-00002.safetensors").unlink()
+    # A repo with only a variant set still gets a size.
+    assert mod._checkpoint_weight_bytes(str(base), None, False) == 300

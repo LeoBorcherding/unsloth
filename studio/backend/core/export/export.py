@@ -141,17 +141,29 @@ def _checkpoint_dtype(model_id: str, folder, token) -> Optional[str]:
         return None
 
 
+def _default_weight_bytes(files, suffix: str, stem: str) -> int:
+    """Bytes of the weight set a load without `variant` reads (`model.safetensors` or
+    `model-00001-of-00003.safetensors`); a repo can also ship variant sets such as
+    `model.fp16-*.safetensors`. Any file with the suffix when no default name is there."""
+    default = re.compile(rf"{re.escape(stem)}(-\d+-of-\d+)?{re.escape(suffix)}")
+    chosen = [size for name, size in files if default.fullmatch(name)]
+    if chosen:
+        return sum(chosen)
+    # .bin only by name: training_args.bin is not a weight.
+    return sum(
+        size
+        for name, size in files
+        if name.endswith(suffix) and (suffix != ".bin" or name.startswith(stem))
+    )
+
+
 def _checkpoint_weight_bytes(model_id: str, token, local_files_only: bool) -> Optional[int]:
     """Bytes a checkpoint's weights take once loaded for export, None when unknown. The export loads
     with `dtype=None`, which is 16-bit, so an fp32 checkpoint takes half its size on disk."""
     try:
         files, folder = _checkpoint_files(model_id, token, local_files_only)
-        safetensors = sum(size for name, size in files if name.endswith(".safetensors"))
-        # .bin only without safetensors: repos often ship both, and training_args.bin is not a weight.
-        serialized = safetensors or sum(
-            size
-            for name, size in files
-            if name.startswith("pytorch_model") and name.endswith(".bin")
+        serialized = _default_weight_bytes(files, ".safetensors", "model") or _default_weight_bytes(
+            files, ".bin", "pytorch_model"
         )
         if not serialized:
             return None
