@@ -303,17 +303,18 @@ export function buildRecipePayload(
   validateValidatorConfigs(configs, nameToConfig, errors);
   validateModelAliasLinks(modelAliases, modelConfigConfigs, errors);
   validateModelAliasKinds(configs, modelConfigConfigs, errors);
+  const defaultProvider = modelProviderConfigs[0]?.name ?? "";
   validateModelConfigProviders(
     modelConfigConfigs,
     modelAliases,
     modelProviderNames,
     localProviderNames,
     errors,
+    defaultProvider,
   );
   validateUsedProviders(modelProviderConfigs, modelConfigConfigs, errors);
   // A local image preset runs the loaded image model, so a chat model kept from Text mode doesn't go out.
   // Data Designer sends a preset with no provider to the first connection.
-  const defaultProvider = modelProviderConfigs[0]?.name ?? "";
   modelConfigConfigs.forEach((config, index) => {
     if (
       config.generation === "image" &&

@@ -124,11 +124,13 @@ export function validateModelConfigProviders(
   modelProviderNames: Set<string>,
   localProviderNames: Set<string>,
   errors: string[],
+  defaultProvider = "",
 ): void {
   for (const config of modelConfigConfigs) {
     const provider = config.provider.trim();
     const alias = config.name;
-    const isLocal = localProviderNames.has(provider);
+    // Data Designer sends a config with no provider to the first connection.
+    const isLocal = localProviderNames.has(provider || defaultProvider);
     const isUsed = modelAliases.has(alias);
     const model = config.model.trim();
     const isLegacyLocalPlaceholder = model.toLowerCase() === "local";
@@ -154,8 +156,11 @@ export function validateUsedProviders(
   modelConfigConfigs: ModelConfig[],
   errors: string[],
 ): void {
+  const defaultProvider = modelProviderConfigs[0]?.name ?? "";
   const usedProviders = new Set(
-    modelConfigConfigs.map((config) => config.provider.trim()).filter(Boolean),
+    modelConfigConfigs
+      .map((config) => config.provider.trim() || defaultProvider)
+      .filter(Boolean),
   );
   for (const provider of modelProviderConfigs) {
     if (!usedProviders.has(provider.name)) {

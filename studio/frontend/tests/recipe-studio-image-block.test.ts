@@ -357,3 +357,13 @@ test("an image preset with no provider is checked as local when the first connec
     ),
   );
 });
+
+test("an image preset with no provider and no model passes Check when the first connection is local", () => {
+  const recipe = JSON.parse(PRODUCT_PHOTOS);
+  const preset = recipe.recipe.model_configs[0];
+  delete preset.provider;
+  delete preset.model;
+
+  const { built } = rebuild(JSON.stringify(recipe));
+  assert.deepEqual(built.errors, []);
+});
