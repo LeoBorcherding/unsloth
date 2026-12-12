@@ -109,8 +109,7 @@ _HOST: Any = object()  # prefer_gpu_capable's default: read the vendors from thi
 
 
 def binary_gpu_backends(binary: Path | str) -> Optional[set[str]]:
-    """GPU backend libraries beside the binary; empty for a split build with only CPU
-    libraries, None when the layout says nothing (a static build or a wrapper)."""
+    """GPU libs beside the binary; empty if only CPU libs, None for a static build or wrapper."""
     try:
         names = [p.name for p in Path(binary).resolve().parent.iterdir() if p.is_file()]
     except OSError:
@@ -136,18 +135,30 @@ def _mask_hides_all(*names: str) -> bool:
 def _amd_mask_hides_all() -> bool:
     """HIP_ and ROCR_VISIBLE_DEVICES stack (ROCR filters the agents HIP then indexes), so an
     empty one at either layer hides everything; CUDA_VISIBLE_DEVICES stands in only when
-    neither is set (_active_gpu_visibility_mask)."""
-    if any(n in os.environ for n in ("HIP_VISIBLE_DEVICES", "ROCR_VISIBLE_DEVICES")):
-        return _mask_hides_all("HIP_VISIBLE_DEVICES") or _mask_hides_all("ROCR_VISIBLE_DEVICES")
+    neither is set (_active_gpu_visibility_mask). Windows HIP has no ROCr layer, so ROCR_ is ignored there."""
+    hip_masks = (
+        ("HIP_VISIBLE_DEVICES",)
+        if sys.platform == "win32"
+        else (
+            "HIP_VISIBLE_DEVICES",
+            "ROCR_VISIBLE_DEVICES",
+        )
+    )
+    if any(n in os.environ for n in hip_masks):
+        return any(_mask_hides_all(n) for n in hip_masks)
     return _mask_hides_all("CUDA_VISIBLE_DEVICES")
 
 
-def host_gpu_vendors() -> Optional[set[str]]:
-    """None means unknown and filters nothing; an empty set means GPUs exist but none is reachable."""
+def host_gpu_vendors(*, reachable: bool = True) -> Optional[set[str]]:
+    """None means unknown and filters nothing; an empty set means GPUs exist but none is reachable.
+    reachable=False keeps a GPU whose device nodes or masks shut it off (the card is there)."""
     vendors: set[str] = set()
     if sys.platform == "darwin":
         return {"apple"}
     if sys.platform == "win32":
+        if not reachable:
+            # The HIP SDK installs amdhip64.dll with no AMD card, so DLLs prove no device here.
+            return None
         system32 = Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32"
         for vendor, patterns in _WINDOWS_VENDOR_DLLS.items():
             if any(next(system32.glob(pattern), None) for pattern in patterns):
@@ -171,6 +182,8 @@ def host_gpu_vendors() -> Optional[set[str]]:
         wsl_nvidia = wsl and any(Path(_WSL_CUDA_LIB_DIR).glob("libcuda.so*"))
         vendors |= {v for v, on in (("amd", wsl_amd), ("nvidia", wsl_nvidia)) if on}
         detected = set(vendors)
+        if not reachable:
+            return detected or None
         # Hidden device nodes or a masking env var must not make a backend look runnable.
         if "nvidia" in vendors and (
             not (os.path.exists("/dev/nvidiactl") or wsl_nvidia)
@@ -183,6 +196,17 @@ def host_gpu_vendors() -> Optional[set[str]]:
             vendors.discard("amd")
         return vendors if detected else None
     return vendors or None
+
+
+def reachable_gpu_vendors() -> Optional[set[str]]:
+    """``host_gpu_vendors`` with the visibility masks applied on every OS (Windows detection only sees DLLs)."""
+    vendors = host_gpu_vendors()
+    if vendors is not None:
+        if _mask_hides_all("CUDA_VISIBLE_DEVICES"):
+            vendors = vendors - {"nvidia"}
+        if _amd_mask_hides_all():
+            vendors = vendors - {"amd"}
+    return vendors
 
 
 def _fits_host(backends: set[str], vendors: Optional[set[str]]) -> bool:

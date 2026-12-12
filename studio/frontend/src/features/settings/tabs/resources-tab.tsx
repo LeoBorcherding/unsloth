@@ -61,6 +61,7 @@ import { DeveloperModeSection } from "../components/developer-mode-section";
 import { EngineVersionsSection } from "../components/engine-versions-section";
 import { LlamaBackendSection } from "../components/llama-backend-section";
 import { ModelMemorySection } from "../components/model-memory-section";
+import { ProjectsHomeSetting } from "../components/projects-home-setting";
 import { SettingsRow } from "../components/settings-row";
 import { SettingsSection } from "../components/settings-section";
 import {
@@ -76,8 +77,13 @@ import {
   monitorRefreshMs,
 } from "@/components/monitor-refresh";
 import { useMonitorOverlayStore } from "../stores/monitor-overlay-store";
+import {
+  backendLabel as torchBackendLabel,
+  type OtherVendorGpuDevice,
+  otherVendorGpuRows,
+} from "../lib/other-vendor-gpus";
 import { MemoryShareBar } from "@/components/monitor-memory";
-import { inferenceGpuDisjoint, poolSplit } from "@/components/monitor-share";
+import { displayedInferenceCards, poolSplit } from "@/components/monitor-share";
 import { useLoadedModels } from "@/features/loaded-models/use-loaded-models";
 import {
   holdsModelsInVram,
@@ -281,9 +287,7 @@ interface GpuTorchMismatch {
   reason?: string;
   torch_version?: string | null;
   physical_count?: number;
-  /** An AMD device node this account cannot open, and the command that opens it. */
   permission_hint?: string | null;
-  /** The closed node fully explains a ROCm wheel, so the reinstall advice is wrong. */
   permission_hint_only?: boolean;
 }
 
@@ -299,6 +303,7 @@ type GpuPhysicalInventory = SystemGpuInfo & {
   physical_devices?: PhysicalGpuDevice[];
   mismatch?: GpuTorchMismatch | null;
   driver_warning?: GpuDriverWarning | null;
+  other_vendor_devices?: OtherVendorGpuDevice[];
 };
 
 export function ResourcesTab() {
@@ -683,10 +688,7 @@ export function ResourcesTab() {
     showShare: showUnslothShare,
     showBreakdown: showModelBreakdown,
     modelsInVram: discreteVram,
-    inferenceGpuElsewhere: inferenceGpuDisjoint(
-      systemInfo.gpu?.backend,
-      separateInferenceGpu?.backend,
-    ),
+    inferenceCards: displayedInferenceCards(systemInfo.gpu, systemInfo.inference_gpu),
     processGb: !hostUnread && processMb !== undefined ? processMb / 1024 : null,
     ramUsedGb: metrics.ramUsed,
     ramTotalGb: metrics.ramTotal,
@@ -709,6 +711,10 @@ export function ResourcesTab() {
   const physicalDevices = gpuMismatch
     ? (gpuInventory?.physical_devices ?? [])
     : [];
+  const otherVendorGpus = otherVendorGpuRows(
+    gpuInventory?.other_vendor_devices,
+    separateInferenceGpu?.available ? separateInferenceGpu : null,
+  );
   const rawDriverWarning = gpuInventory?.driver_warning ?? null;
   const driverWarning =
     rawDriverWarning?.driver_version &&
@@ -1032,6 +1038,42 @@ export function ResourcesTab() {
                       ? formatGiB(device.memory_total_gb)
                       : unknownLabel
                   } · ${t("settings.resources.gpu.unusableDevice")}`}
+                </span>
+              </div>
+            ))}
+          </div>
+        ) : null}
+        {otherVendorGpus.length > 0 ? (
+          <div className="flex flex-col gap-2 border-b border-border/60 py-3">
+            <p className="text-sm text-muted-foreground">
+              {t("settings.resources.gpu.otherVendorNote", {
+                backend: torchBackendLabel(gpuInventory?.backend),
+              })}
+            </p>
+            {otherVendorGpus.map((device) => (
+              <div
+                key={device.key}
+                className="flex min-w-0 items-center justify-between gap-4 text-xs text-muted-foreground opacity-70"
+              >
+                <span className="min-w-0 truncate">
+                  {device.name ??
+                    t("settings.resources.gpu.vendorDevice", {
+                      vendor: device.vendorLabel,
+                    })}
+                </span>
+                <span className="shrink-0 font-mono tabular-nums">
+                  {[
+                    device.qualifiedId,
+                    device.memoryTotalGb === null
+                      ? unknownLabel
+                      : formatGiB(device.memoryTotalGb),
+                    device.runsGguf
+                      ? t("settings.resources.gpu.runsGguf")
+                      : null,
+                    t("settings.resources.gpu.notTrainable"),
+                  ]
+                    .filter(Boolean)
+                    .join(" · ")}
                 </span>
               </div>
             ))}
@@ -1443,6 +1485,7 @@ export function ResourcesTab() {
               {t("settings.resources.storage.changeAction")}
             </Button>
           </SettingsCardRow>
+          {isOwner ? <ProjectsHomeSetting /> : null}
           <CacheStorageRows cache={cache} />
         </SettingsCard>
       </SettingsSection>
