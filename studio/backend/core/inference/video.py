@@ -153,6 +153,7 @@ from .diffusion_multigpu import (
     with_load_selection,
 )
 from .diffusion_memory import (
+    plan_memory_mode,
     DeviceMemory,
     commit_load_budget_fraction,
     release_load_budget_fraction,
@@ -1217,11 +1218,12 @@ def _decodes_untiled_when_fits(family: str, offload_policy: str, device: str, sp
 
 def _memory_mode_resolved(memory_mode: Any, plan: Any, offload_policy: str) -> tuple:
     """A ``fast`` that had to offload is a fallback valued at the engaged policy ("FAST -> GROUP", not "FAST -> FAST")."""
-    if plan.requested_mode == MEMORY_MODE_FAST and offload_policy != OFFLOAD_NONE:
+    fast = plan_memory_mode(plan) == MEMORY_MODE_FAST
+    if fast and offload_policy != OFFLOAD_NONE:
         return (memory_mode, offload_policy, "; ".join(plan.reasons), RESOLVED_FELL_BACK)
     return (
         memory_mode,
-        plan.requested_mode,
+        plan_memory_mode(plan),
         f"planned '{plan.offload_policy}' offload ({_video_plan_label(plan)}) from the family size table",
     )
 
@@ -2364,6 +2366,11 @@ def _release_video_expandable() -> None:
     try:
         from .diffusion_decode_segments import release_streamed
         release_streamed(owner = "video")
+    except Exception:  # noqa: BLE001 - teardown is best effort
+        pass
+    try:
+        from .video_stream_residency import release_card_cap
+        release_card_cap()
     except Exception:  # noqa: BLE001 - teardown is best effort
         pass
 
@@ -4924,8 +4931,10 @@ def _read_cast_cache(
             return []
         mapped: list = []
         if device is not None:
+            from .diffusion_cast_cache import cached_components
             from .video_small_host import converted_others_mib, loaded_mib, stage_misses
 
+            # A cached narrow cast is mapped by stage_misses, never converted: not priced here.
             others = converted_others_mib(
                 source,
                 cands + over_budget,
@@ -4934,7 +4943,7 @@ def _read_cast_cache(
                 if source and os.path.isdir(str(source))
                 else pipe_kwargs.get("cache_dir"),
                 revision = revision,
-                skip = tuple(pipe_kwargs),
+                skip = tuple(pipe_kwargs) + tuple(cached_components(narrow)),
             ) + sum(int(loaded_mib(c) or 0) for c in over_budget)
             done = stage_misses(
                 cands,
@@ -5487,9 +5496,11 @@ def _video_native_stream_build(
     config_kwargs: dict,
     skip: tuple = (),
     cancel_check: Any = None,
+    injected: Optional[dict] = None,
 ) -> dict[str, Any]:
     """``{component: module}`` for EVERY denoiser built per shard into the native cache when the dense load would
-    not fit host RAM (``video_native_stream``), or ``{}``. Raises only a cancel or an out-of-memory."""
+    not fit host RAM (``video_native_stream``), or ``{}``. ``injected``: the components loaded before it (their
+    mmapped weights are priced beside the dense load). Raises only a cancel or an out-of-memory."""
     if spec is None:
         return {}
     try:
@@ -5519,7 +5530,16 @@ def _video_native_stream_build(
         host_quant_device = _host_quant_device(target),
         logger = logger,
         cancel_check = cancel_check,
+        held_mib = _injected_mapped_mib(injected),
     )
+
+
+def _injected_mapped_mib(injected: Optional[dict]) -> int:
+    try:
+        from .video_load_host_ram import mapped_host_mib
+        return mapped_host_mib(injected or {})
+    except Exception:  # noqa: BLE001 - unpriced, as before
+        return 0
 
 
 # The planner DECIDED against the seed (not "never ran"); a load must not re-take it after teardown.
@@ -6559,7 +6579,7 @@ def _video_single_card_for_sidecar(
         from .video_ltx25 import LTX25_WORKER_RESIDENT_GB
 
         need = (getattr(plan, "estimates", None) or {}).get("multigpu_secondary_required_mib")
-        limit = secondary_resident_limit_mib(int(secondary), getattr(plan, "requested_mode", None))
+        limit = secondary_resident_limit_mib(int(secondary), plan_memory_mode(plan))
         context = int(LTX25_WORKER_RESIDENT_GB * 1024)
         if need is not None and limit is not None and int(need) + context <= int(limit):
             if logger is not None:
@@ -13062,6 +13082,7 @@ class VideoBackend:
                 config_kwargs = native_config_kwargs,
                 skip = tuple(pipe_kwargs),
                 cancel_check = lambda: self._raise_if_video_load_superseded(_load_token),
+                injected = pipe_kwargs,
             )
             self._raise_if_video_load_superseded(_load_token)
         if hosted_read_dit_gb is not None and not native_cache_hits:
@@ -13359,10 +13380,11 @@ class VideoBackend:
                         logger = logger,
                     )
                 else:
+                    from .video_ltx25_lowram import gguf_dit_dtype
                     ltx25_transformer = load_ltx25_transformer(
                         checkpoint_path,
                         base_repo = _base_local_dir or fetch_base,
-                        torch_dtype = dtype,
+                        torch_dtype = gguf_dit_dtype(kind, dtype, lowram_target is not None),
                         is_gguf = kind == "gguf",
                         hf_token = hf_token,
                         cache_dir = hub_cache_dir(),
@@ -14200,7 +14222,10 @@ class VideoBackend:
                     # Status shows the route runs eager (no compile on the per-layer cast hooks).
                     speed_optims += ("ltx25_lowram_eager",)
         if "compiled" in speed_optims and getattr(target, "device", None) == "cuda":
-            # The first clip compiles inline: start the workers and hash the keys while the load finishes.
+            # The first clip compiles inline: start the workers and hash the keys while the load finishes, as many
+            # workers as fit beside the mapped host weights its first onloads will pin.
+            from .video_load_host_ram import cap_compile_workers
+            cap_compile_workers(pipe, logger)
             _start_compile_prewarm(logger)
         with self._generate_lock:
             # A cancelled load must not place weights on a GPU the arbiter may have reassigned.
@@ -14624,7 +14649,7 @@ class VideoBackend:
                     variant_id = variant_id,
                     offload_policy = offload_policy,
                     vae_tiling = vae_tiling,
-                    memory_mode = plan.requested_mode,
+                    memory_mode = plan_memory_mode(plan),
                     speed_mode = effective_speed,
                     speed_optims = speed_optims,
                     backend_flags = backend_flags,
@@ -16101,6 +16126,12 @@ class VideoBackend:
                         "attention modules",
                         shared_qkv,
                     )
+            # Uncompiled blocks: AdaLN rows read through the index (bit-exact, raced per card), as H3-Image does
+            # outside its compile. A compiled block keeps the stock forward; a hooked block (streamed) is skipped.
+            if effective_speed != SPEED_OFF and "compiled" not in speed_optims:
+                from .video_minimax_h3_rowmod import install as install_h3_row_mod
+                if install_h3_row_mod(getattr(pipe, denoiser_component, None), logger = logger):
+                    speed_optims += ("h3_row_mod",)
         except Exception as exc:  # noqa: BLE001 -- optimisation only, never fail a load
             logger.warning("video.h3_speed_optims failed, continuing unoptimised: %s", exc)
         # Must precede the first forward and any graph capture.

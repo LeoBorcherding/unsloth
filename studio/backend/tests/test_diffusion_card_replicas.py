@@ -474,6 +474,22 @@ def test_a_planned_load_routes_through_the_line(monkeypatch):
     assert b._card_replica_pool is None
 
 
+@pytest.mark.parametrize("status", ["refused", "dead"])
+def test_a_plan_whose_every_replica_failed_lets_requests_coalesce_again(status):
+    cr = _cr()
+    plan = cr.ReplicaLoadPlan(0, (1,), "auto", "test plan")
+    b = _backend_stub(plan = plan)
+    assert b.card_replicas_serving()
+    pool = b._live_card_replica_pool(lambda **kw: kw)
+    assert pool is not None and b.card_replicas_serving()
+    for lane_status in ("spawning", "ready"):
+        pool.lanes[0].status = lane_status
+        assert b.card_replicas_serving(), lane_status
+    pool.lanes[0].status = status
+    assert not b.card_replicas_serving()
+    b._stop_card_replicas()
+
+
 def test_a_measured_load_stores_its_verdict_once(monkeypatch):
     cr = _cr()
     b = _backend_stub(measure_key = "k1")
@@ -760,6 +776,34 @@ def test_a_replica_cancelled_while_starting_stops_its_child(monkeypatch):
     with pytest.raises(cr.ReplicaFailure):
         cr.ReplicaProcess(1).start({}, lambda: bool(children))
     assert len(children) == 1 and children[0].returncode is not None and children[0].waited
+
+
+def test_a_replica_never_spawns_once_shutdown_has_begun(monkeypatch):
+    cr = _cr()
+    import utils.process_lifetime as pl
+
+    children: list = []
+    _fake_spawner(monkeypatch, children)
+    monkeypatch.setattr(pl, "is_process_shutting_down", lambda: True)
+    with pytest.raises(cr.ReplicaFailure, match = "shutting down"):
+        cr.ReplicaProcess(1).start({}, lambda: False)
+    assert children == []
+
+
+def test_a_replica_started_as_shutdown_begins_is_killed_and_forgotten(monkeypatch):
+    cr = _cr()
+    import utils.process_lifetime as pl
+
+    children: list = []
+    _fake_spawner(monkeypatch, children)
+    adopted, forgotten = [], []
+    monkeypatch.setattr(pl, "adopt_pid", adopted.append)
+    monkeypatch.setattr(pl, "forget_pid", forgotten.append)
+    monkeypatch.setattr(pl, "is_process_shutting_down", lambda: bool(adopted))
+    with pytest.raises(cr.ReplicaFailure, match = "began shutting down"):
+        cr.ReplicaProcess(1).start({}, lambda: False)
+    assert len(children) == 1 and children[0].returncode is not None and children[0].waited
+    assert adopted == forgotten == [children[0].pid]
 
 
 def test_a_lone_request_never_moves_automatics_placement(monkeypatch):
