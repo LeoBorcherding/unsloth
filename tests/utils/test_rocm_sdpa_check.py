@@ -276,8 +276,8 @@ def test_verdict_refuses_gfx1200_without_a_check(fresh_verdicts, monkeypatch, ca
 
 
 @needs_check
-def test_gfx1200_refusal_wins_over_a_cached_pass(fresh_verdicts, monkeypatch, capsys):
-    # A pass cached by a build without the refusal, or with UNSLOTH_ROCM_SDPA_CHECK=0, must not revive the kernels.
+def test_gfx1200_refusal_wins_over_a_cached_pass(fresh_verdicts, monkeypatch):
+    # A pass cached by a build without the refusal must not revive the kernels.
     monkeypatch.setattr(torch.version, "hip", "7.2.0")
     monkeypatch.setattr(check, "_arch", lambda index: "gfx1200")
     monkeypatch.setattr(
