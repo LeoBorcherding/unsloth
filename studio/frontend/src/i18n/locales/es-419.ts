@@ -1220,6 +1220,7 @@ export const es419 = {
       settings: "Configuración",
       api: "API",
       apiMonitor: "Monitor de API",
+      benchmarks: "Benchmarks",
       lightMode: "Modo claro",
       darkMode: "Modo oscuro",
       guidedTour: "Recorrido guiado",

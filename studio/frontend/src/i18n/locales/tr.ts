@@ -1208,6 +1208,7 @@ export const tr = {
       settings: "Ayarlar",
       api: "API",
       apiMonitor: "API İzleyicisi",
+      benchmarks: "Kıyaslamalar",
       lightMode: "Açık Mod",
       darkMode: "Koyu Mod",
       guidedTour: "Rehberli Tur",
