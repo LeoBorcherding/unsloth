@@ -4373,6 +4373,13 @@ def toolless_linux_amd(monkeypatch, tmp_path):
     kfd = tmp_path / "kfd"
     kfd.write_text("")
     monkeypatch.setattr(ilp, "_KFD_DEVICE", str(kfd), raising = False)
+    drm = tmp_path / "drm" / "renderD128" / "device"
+    drm.mkdir(parents = True)
+    (drm / "vendor").write_text("0x1002\n")
+    (tmp_path / "dri").mkdir()
+    (tmp_path / "dri" / "renderD128").write_text("")
+    monkeypatch.setattr(ilp, "_DRM_CLASS", str(tmp_path / "drm"), raising = False)
+    monkeypatch.setattr(ilp, "_DRI_DIR", str(tmp_path / "dri"), raising = False)
     return _host(is_linux = True, is_x86_64 = True, has_amd_gpu_without_rocm = True)
 
 
@@ -4428,3 +4435,16 @@ def test_kfd_targets_skip_cpu_and_nvidia_nodes(tmp_path, monkeypatch):
     nodes = _kfd_tree(tmp_path, (4318, 0), (4098, 90010), (4098, 110501))
     monkeypatch.setattr(ilp, "_KFD_TOPOLOGY_NODES", nodes, raising = False)
     assert ilp._kfd_rocm_gfx_targets() == ["gfx90a", "gfx1151"]
+
+
+def test_explicit_rocm_stays_unavailable_without_an_amd_render_node(
+    toolless_linux_amd, monkeypatch, tmp_path
+):
+    # HIP opens a render node too; a container that maps only /dev/kfd cannot run the bundle.
+    monkeypatch.setattr(ilp, "_DRI_DIR", str(tmp_path / "no-dri"))
+    assert _route(toolless_linux_amd, "rocm").host.has_rocm is False
+
+
+def test_an_nvidia_render_node_does_not_count(toolless_linux_amd, tmp_path):
+    (tmp_path / "drm" / "renderD128" / "device" / "vendor").write_text("0x10de\n")
+    assert _route(toolless_linux_amd, "rocm").host.has_rocm is False
