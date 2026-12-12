@@ -178,3 +178,47 @@ def test_another_account_cannot_drop_a_live_session(monkeypatch):
     monkeypatch.setitem(inference._live_stt_sessions, "s1", (Session(), "me", threading.Event()))
     asyncio.run(inference.stt_live_drop("s1", current_subject = "someone-else"))
     assert closed == []
+
+
+def test_a_finished_live_session_stays_findable_until_the_sidecar_has_let_it_go(monkeypatch):
+    """A DELETE racing the pump's exit must still find the session and wait for its release."""
+    import asyncio
+    import threading
+    from types import SimpleNamespace
+
+    from routes import inference
+
+    seen = {}
+    done = threading.Event()
+
+    class Session:
+        def events(self):
+            return iter(())
+
+        def close(self):
+            pass
+
+    def close_live(session):
+        sid = next(k for k, v in inference._live_stt_sessions.items() if v[0] is session)
+        seen["held_during_close"] = True
+        seen["released_before_close"] = inference._live_stt_sessions[sid][2].is_set()
+        done.set()
+
+    sidecar = SimpleNamespace(
+        open_live = lambda *_args: Session(), close_live = close_live, loaded_model = None
+    )
+    monkeypatch.setattr(inference.account_access, "managed_account", lambda: False)
+    monkeypatch.setattr(inference, "_resolve_serving_stt_engine", lambda engine: "audiocpp")
+    monkeypatch.setattr(inference, "_stt_sidecar_for", lambda engine: sidecar)
+    asyncio.run(
+        inference.stt_live_open(
+            SimpleNamespace(),
+            model = "m",
+            engine = None,
+            sample_rate = 16000,
+            language = None,
+            current_subject = "user",
+        )
+    )
+    assert done.wait(5)
+    assert seen == {"held_during_close": True, "released_before_close": False}

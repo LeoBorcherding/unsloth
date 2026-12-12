@@ -30089,9 +30089,10 @@ async def stt_live_open(
             logger.error(f"STT live session error: {exc}", exc_info = True)
             hand({"type": "error", "message": safe_error_detail(exc)})
         finally:
-            _live_stt_sessions.pop(session_id, None)
+            # Popped last: a DELETE in between must still find the session and wait.
             sidecar.close_live(session)
             released.set()
+            _live_stt_sessions.pop(session_id, None)
             hand(None)
 
     threading.Thread(target = pump, name = "stt-live", daemon = True).start()
