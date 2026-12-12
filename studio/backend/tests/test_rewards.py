@@ -173,10 +173,15 @@ def test_make_reward_func_reads_the_reference_column_and_conversational_completi
 
 def test_import_export_roundtrip_and_shadowing(client, user_root):
     raw = _md("exact-answer", "type: exact_match\nscore: {match: 9}")
-    created = client.post("/api/rewards", json = {"markdown": raw})
+    # A bundled name is taken too: shadowing it is an explicit overwrite, as in the editor.
+    assert client.post("/api/rewards", json = {"markdown": raw}).status_code == 409
+    assert not (user_root / "exact-answer").exists()
+    created = client.post("/api/rewards", json = {"markdown": raw, "overwrite": True})
     assert created.status_code == 201, created.text
     assert (user_root / "exact-answer" / "REWARD.md").is_file()
-    assert client.post("/api/rewards", json = {"markdown": raw}).status_code == 409
+    # The same markdown again is a no-op, not a clash.
+    again = client.post("/api/rewards", json = {"markdown": raw})
+    assert (again.status_code, again.json()["source"]) == (201, "user")
 
     listed = [r for r in client.get("/api/rewards").json() if r["name"] == "exact-answer"]
     assert [(r["source"], r["shadowed"]) for r in listed] == [("user", False), ("bundled", True)]
@@ -467,6 +472,21 @@ def test_json_rule_misses_on_deeply_nested_output():
 def test_compare_to_refuses_trl_dataset_keys(column):
     with pytest.raises(rewards.RewardError, match = "reserves that name"):
         rewards.validate_rule({"type": "exact_match", "compare_to": column})
+
+
+def test_compare_to_is_trimmed_so_a_stray_space_does_not_score_every_row_missing():
+    spec = rewards.parse_reward_markdown(
+        _md(
+            "exact",
+            "type: exact_match\nextract: {between: ['<answer>', '</answer>']}\n"
+            "compare_to: 'answer '\nmissing: -9\nscore: {match: 2}",
+        )
+    )
+    assert spec["rule"]["compare_to"] == "answer"
+    func = rewards.make_reward_func(spec)
+    assert func(prompts = [None], completions = ["<answer>72</answer>"], answer = ["72"]) == [2.0]
+    with pytest.raises(rewards.RewardError, match = "name a dataset column"):
+        rewards.validate_rule({"type": "exact_match", "compare_to": "  "})
 
 
 def test_failed_first_save_leaves_no_folder_and_can_be_retried(user_root, monkeypatch):
