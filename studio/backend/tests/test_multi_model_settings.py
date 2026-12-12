@@ -298,6 +298,24 @@ def test_the_gpu_count_skips_shared_memory_gpus(monkeypatch):
             {"backend": "cuda", "devices": [{"name": "RTX 5070"}]},
             1,
         ),
+        # Vulkan sees only a different card than torch (no Vulkan driver for the NVIDIA one).
+        (
+            {"backend": "cuda", "devices": [{"name": "NVIDIA GeForce RTX 5070"}]},
+            {"backend": "vulkan", "devices": [{"name": "AMD Radeon AI PRO R9700 (RADV GFX1201)"}]},
+            2,
+        ),
+        # Vulkan's driver suffix still matches torch's name: one card.
+        (
+            {"backend": "rocm", "devices": [{"name": "AMD Radeon AI PRO R9700"}]},
+            {"backend": "vulkan", "devices": [{"name": "AMD Radeon AI PRO R9700 (RADV GFX1201)"}]},
+            1,
+        ),
+        # Two identical cards on both sides stay two.
+        (
+            {"backend": "cuda", "devices": [{"name": "RTX 5070"}, {"name": "RTX 5070"}]},
+            {"backend": "vulkan", "devices": [{"name": "RTX 5070"}, {"name": "RTX 5070"}]},
+            2,
+        ),
         # Linux ROCm APU: unified_memory without shared_memory is still not a dedicated card.
         (
             {"backend": "rocm", "devices": [{"name": "Radeon 780M", "unified_memory": True}]},

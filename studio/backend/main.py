@@ -2973,19 +2973,30 @@ def _dedicated_inference_gpu_count() -> int:
     else:
         gpu_info, inference_gpu_info = _get_cached_system_gpu_info(logging.getLogger(__name__))
 
-    def dedicated(info: dict) -> int:
+    def dedicated(info: dict) -> list[str]:
         # A Linux ROCm APU is unified_memory without shared_memory.
-        return sum(
-            1
+        return [
+            _gpu_name_key(dev.get("name"))
             for dev in info.get("devices") or []
             if not dev.get("shared_memory") and not dev.get("unified_memory")
-        )
+        ]
 
-    # A CUDA llama.cpp beside ROCm/XPU torch lists only the NVIDIA cards; torch's cards are the other vendor.
-    if inference_gpu_info.get("backend") == "cuda" and gpu_info.get("backend") != "cuda":
-        return dedicated(inference_gpu_info) + dedicated(gpu_info)
-    # Every other inventory (Vulkan, cuda+vulkan, same backend) already holds torch's cards.
-    return max(dedicated(inference_gpu_info), dedicated(gpu_info))
+    # Either list can miss a card the other has (a CUDA llama.cpp beside ROCm torch, a GPU with no
+    # Vulkan driver), so count both and drop the cards they share, matched by name.
+    torch_cards = dedicated(gpu_info)
+    count = len(torch_cards)
+    for name in dedicated(inference_gpu_info):
+        match = next((t for t in torch_cards if t and name and (t in name or name in t)), None)
+        if match is None:
+            count += 1
+        else:
+            torch_cards.remove(match)
+    return count
+
+
+def _gpu_name_key(name: Any) -> str:
+    # Vulkan appends the driver ("AMD Radeon AI PRO R9700 (RADV GFX1201)"); torch doesn't.
+    return str(name or "").split(" (")[0].strip().lower()
 
 
 def _register_multi_model_gpu_count() -> None:
