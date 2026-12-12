@@ -2963,13 +2963,23 @@ def _get_cached_system_gpu_info(
 
 
 def _dedicated_inference_gpu_count() -> int:
-    """Dedicated cards llama.cpp or torch can load on, iGPUs not counted: decides the Keep multiple models loaded default."""
+    """Dedicated cards llama.cpp or torch can load on, APUs and iGPUs not counted: decides the Keep multiple models loaded default."""
     import logging
 
-    gpu_info, inference_gpu_info = _get_cached_system_gpu_info(logging.getLogger(__name__))
+    # Any age: loads read this, and a stale count beats re-running nvidia-smi under the cache lock. Cold, it probes once.
+    cached = _system_gpu_cache
+    if cached is not None:
+        gpu_info, inference_gpu_info = cached[1]
+    else:
+        gpu_info, inference_gpu_info = _get_cached_system_gpu_info(logging.getLogger(__name__))
 
     def dedicated(info: dict) -> int:
-        return sum(1 for dev in info.get("devices") or [] if not dev.get("shared_memory"))
+        # A Linux ROCm APU is unified_memory without shared_memory.
+        return sum(
+            1
+            for dev in info.get("devices") or []
+            if not dev.get("shared_memory") and not dev.get("unified_memory")
+        )
 
     # A CUDA llama.cpp beside ROCm/XPU torch lists only the NVIDIA cards; torch's cards are the other vendor.
     if inference_gpu_info.get("backend") == "cuda" and gpu_info.get("backend") != "cuda":

@@ -261,6 +261,7 @@ def test_the_gpu_count_skips_shared_memory_gpus(monkeypatch):
         {"index": 1, "name": "Radeon AI PRO R9700"},
         {"index": 2, "name": "Radeon 780M", "shared_memory": True},
     ]
+    monkeypatch.setattr(_main, "_system_gpu_cache", None)
     monkeypatch.setattr(
         _main, "_get_cached_system_gpu_info", lambda *_a, **_k: ({}, {"devices": devices})
     )
@@ -297,11 +298,66 @@ def test_the_gpu_count_skips_shared_memory_gpus(monkeypatch):
             {"backend": "cuda", "devices": [{"name": "RTX 5070"}]},
             1,
         ),
+        # Linux ROCm APU: unified_memory without shared_memory is still not a dedicated card.
+        (
+            {"backend": "rocm", "devices": [{"name": "Radeon 780M", "unified_memory": True}]},
+            {"backend": "cuda", "devices": [{"name": "RTX 5070"}]},
+            1,
+        ),
     ],
 )
 def test_the_gpu_count_spans_both_vendors_once(monkeypatch, gpu_info, inference_gpu_info, count):
     import main as _main
+
+    monkeypatch.setattr(_main, "_system_gpu_cache", None)
     monkeypatch.setattr(
         _main, "_get_cached_system_gpu_info", lambda *_a, **_k: (gpu_info, inference_gpu_info)
     )
     assert _main._dedicated_inference_gpu_count() == count
+
+
+def _probe_stubs(monkeypatch, _main, calls):
+    import utils.hardware as hw
+
+    def visible():
+        calls.append("probe")
+        return {"available": True, "backend": "rocm", "devices": [{"index": 0, "name": "R9700"}]}
+
+    monkeypatch.setattr(hw, "get_backend_visible_gpu_info", visible)
+    monkeypatch.setattr(hw, "get_visible_gpu_utilization", lambda: {"devices": []})
+    monkeypatch.setattr(hw, "get_vulkan_inference_gpu_info", lambda: None)
+    monkeypatch.setattr(
+        hw,
+        "get_cross_vendor_inference_gpu_info",
+        lambda: {"backend": "cuda", "devices": [{"index": 0, "name": "RTX 5070"}]},
+    )
+    monkeypatch.setattr(hw, "get_mixed_vulkan_inference_gpu_info", lambda _info: None)
+    monkeypatch.setattr(hw, "amd_driver_warning_report", lambda: {})
+    monkeypatch.setattr(_main, "_gguf_pin_support", lambda *_a, **_k: (False, False))
+
+
+def test_before_the_first_system_poll_the_default_probes_once(store, monkeypatch):
+    """Cold cache (no /api/system yet): the default still sees both cards, and the probe fills the cache."""
+    import main as _main
+
+    calls = []
+    _probe_stubs(monkeypatch, _main, calls)
+    monkeypatch.setattr(_main, "_system_gpu_cache", None)
+    _main._register_multi_model_gpu_count()
+    mms.invalidate_multi_model_cache()
+    assert mms.get_multi_model_mode() == "fit"
+    assert calls == ["probe"] and _main._system_gpu_cache is not None
+
+
+def test_a_stale_system_cache_is_read_without_probing(monkeypatch):
+    import main as _main
+
+    calls = []
+    _probe_stubs(monkeypatch, _main, calls)
+    two = (
+        {"backend": "rocm", "devices": [{"name": "R9700"}]},
+        {"backend": "cuda", "devices": [{"name": "RTX 5070"}]},
+    )
+    monkeypatch.setattr(_main, "_system_gpu_cache", (-1e9, two))
+    assert _main._dedicated_inference_gpu_count() == 2
+    assert calls == []
