@@ -11040,6 +11040,67 @@ def _installed_torch_is_rocm() -> bool | None:
         return None
 
 
+_KFD_DEVICE = "/dev/kfd"
+
+
+def _kfd_rocm_gfx_targets() -> list[str]:
+    """gfx arch of each AMD GPU node amdkfd enumerates, in node order; [] when unreadable."""
+    try:
+        nodes = sorted(
+            (p for p in _KFD_TOPOLOGY_NODES.iterdir() if p.name.isdigit()),
+            key = lambda p: int(p.name),
+        )
+    except OSError:
+        return []
+    targets: list[str] = []
+    for node in nodes:
+        try:
+            props = (node / "properties").read_text(encoding = "utf-8")
+        except (OSError, UnicodeDecodeError):
+            return []
+        version = re.search(r"\bgfx_target_version\s+(\d+)\b", props)
+        raw = int(version.group(1)) if version else 0
+        if not re.search(r"\bvendor_id\s+4098\b", props) or raw <= 0:
+            continue
+        major, minor, step = raw // 10000, (raw // 100) % 100, raw % 100
+        if minor > 9 or step > 15:
+            return []
+        targets.append(f"gfx{major}{minor}{step:x}")
+    return targets
+
+
+def _host_with_kernel_rocm(host: HostInfo) -> HostInfo:
+    """For an explicit ROCm choice only: the bundle carries its own HIP runtime, so an AMD GPU in
+    the amdkfd topology and an openable /dev/kfd are enough, with no rocminfo or amd-smi. Without
+    this, a host that dropped (or never had) system ROCm cannot pick ROCm again once the installed
+    bundle stops remembering its arch. Automatic still needs the tools."""
+    if host.has_rocm or not host.is_linux or not os.access(_KFD_DEVICE, os.R_OK | os.W_OK):
+        return host
+    targets = _kfd_rocm_gfx_targets()
+    if not targets:
+        return host
+    # KFD lists physical GPUs, unfiltered: keep an arch only when no mask or override can move it.
+    masked = any(
+        os.environ.get(_v) is not None
+        for _v in ("ROCR_VISIBLE_DEVICES", "HIP_VISIBLE_DEVICES", "CUDA_VISIBLE_DEVICES")
+    )
+    overridden = any(
+        _k.startswith("HSA_OVERRIDE_GFX_VERSION") and _v.strip() for _k, _v in os.environ.items()
+    )
+    target = (
+        None
+        if overridden or (masked and len(set(targets)) > 1)
+        else _pick_rocm_gfx_target("\n".join(targets))
+    )
+    return dataclasses_replace(
+        host,
+        has_rocm = True,
+        rocm_gfx_target = target,
+        rocm_gfx_targets = targets,
+        has_amd_gpu_without_rocm = False,
+    )
+
+
 def _rocm_torch_preferred() -> bool:
     if (os.environ.get("UNSLOTH_FORCE_ROCM_TORCH") or "").strip().lower() in (
         "1",
@@ -11087,7 +11148,7 @@ def route_backend_request(
         detected_host = host
     if backend == "rocm":
         detected_host = dataclasses_replace(
-            detected_host,
+            _host_with_kernel_rocm(detected_host),
             has_physical_nvidia = False,
             has_usable_nvidia = False,
         )
