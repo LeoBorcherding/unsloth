@@ -138,3 +138,25 @@ def test_the_loader_records_only_an_explicit_cache_dir(tmp_path):
     assert not hasattr(model, "_unsloth_hub_cache_dir")
     _record_hub_cache_dir(model, tmp_path)
     assert model._unsloth_hub_cache_dir == str(tmp_path)
+
+
+@pytest.mark.parametrize("rows, reused", [(10, True), (12, False)])
+def test_a_resized_vocabulary_is_saved_not_read_from_the_snapshot(hub_cache, rows, reused):
+    """`resize_model_vocab` changes the embeddings in memory only; the cached files still hold the old rows."""
+    (hub_cache / "config.json").write_text(json.dumps({"vocab_size": 10}))
+    model = _offloaded_model()
+    model.embed_tokens = torch.nn.Embedding(rows, 4)
+    model.get_input_embeddings = lambda: model.embed_tokens
+    expected = str(hub_cache) if reused else None
+    assert unsloth_save._gguf_reused_checkpoint_dir(model) == expected
+
+
+def test_a_resized_vocabulary_is_saved_not_read_from_the_loaded_folder(tmp_path):
+    folder = tmp_path / "checkpoint"
+    folder.mkdir()
+    (folder / "config.json").write_text(json.dumps({"text_config": {"vocab_size": 10}}))
+    model = _offloaded_model(meta = False)
+    model.config._name_or_path = str(folder)
+    model.embed_tokens = torch.nn.Embedding(12, 4)
+    model.get_input_embeddings = lambda: model.embed_tokens
+    assert unsloth_save._gguf_reused_checkpoint_dir(model) is None

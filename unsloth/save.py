@@ -4431,10 +4431,26 @@ def _gguf_reused_checkpoint_dir(model, state_dict = None):
         if not name_or_path:
             return None
         if os.path.isdir(str(name_or_path)):
-            return str(name_or_path)
-        return _offloaded_hub_snapshot(model, name_or_path)
+            folder = str(name_or_path)
+        else:
+            folder = _offloaded_hub_snapshot(model, name_or_path)
+        if folder is None or _vocab_resized_since_load(model, folder):
+            return None
+        return folder
     except Exception:
         return None
+
+
+def _vocab_resized_since_load(model, folder):
+    """Whether the embedding rows differ from the folder's vocab_size: `resize_model_vocab` or added tokens changed tensors the folder doesn't hold, so converting it would drop them."""
+    try:
+        with open(os.path.join(folder, "config.json"), "r", encoding = "utf-8") as file:
+            on_disk = json.load(file)
+        vocab = on_disk.get("vocab_size") or (on_disk.get("text_config") or {}).get("vocab_size")
+        rows = model.get_input_embeddings().weight.shape[0]
+    except Exception:
+        return False
+    return isinstance(vocab, int) and int(rows) != vocab
 
 
 def _gguf_reuses_loaded_checkpoint(model, state_dict = None):

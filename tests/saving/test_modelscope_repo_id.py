@@ -140,6 +140,7 @@ def test_gguf_still_converts_the_modelscope_snapshot(tmp_path):
             "PeftModelForCausalLM": _Peft,
             "_attached_mtp_head": lambda m: None,
             "_offloaded_hub_snapshot": lambda m, name: None,
+            "_vocab_resized_since_load": lambda m, folder: False,
         },
     )
     model = types.SimpleNamespace(config = types.SimpleNamespace(_name_or_path = "unsloth/x"))
