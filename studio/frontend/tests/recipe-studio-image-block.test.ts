@@ -342,3 +342,18 @@ test("an unused local image preset's settings are not checked", () => {
     [],
   );
 });
+
+test("an image preset with no provider is checked as local when the first connection is local", () => {
+  const recipe = JSON.parse(PRODUCT_PHOTOS);
+  const preset = recipe.recipe.model_configs[0];
+  delete preset.provider;
+  preset.model = "some/image-model";
+  preset.inference_parameters.extra_body = { size: "4096x4096" };
+
+  const { built } = rebuild(JSON.stringify(recipe));
+  assert.ok(
+    built.errors.includes(
+      "Model image_model: image size must be 256 to 2048 on each side, in steps of 16.",
+    ),
+  );
+});

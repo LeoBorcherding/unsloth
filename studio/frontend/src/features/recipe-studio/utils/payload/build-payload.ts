@@ -312,10 +312,12 @@ export function buildRecipePayload(
   );
   validateUsedProviders(modelProviderConfigs, modelConfigConfigs, errors);
   // A local image preset runs the loaded image model, so a chat model kept from Text mode doesn't go out.
+  // Data Designer sends a preset with no provider to the first connection.
+  const defaultProvider = modelProviderConfigs[0]?.name ?? "";
   modelConfigConfigs.forEach((config, index) => {
     if (
       config.generation === "image" &&
-      localProviderNames.has(config.provider.trim())
+      localProviderNames.has(config.provider.trim() || defaultProvider)
     ) {
       // An unused preset never reaches the endpoint, so only a used one is checked.
       if (modelAliases.has(config.name)) {
