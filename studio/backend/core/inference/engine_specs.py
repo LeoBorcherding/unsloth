@@ -57,6 +57,8 @@ class ServerEngine:
     body_omit: tuple = ()
     # The engine sets its own CUDA/HIP_VISIBLE_DEVICES from card numbers, so Studio sets no mask.
     sets_device_mask = False
+    # gfx targets the engine ships AMD builds for; empty: no per-card check on ROCm.
+    rocm_gfx: tuple = ()
 
     def digest(self) -> str:
         return hashlib.sha256(f"{self.id}:{self.version}".encode()).hexdigest()
