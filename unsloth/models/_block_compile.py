@@ -286,7 +286,7 @@ def _cudagraph_mode():
 # packed / padding-free LoRA rows are launch-bound (Colab L4, Qwen3-4B QLoRA 1.44 -> 1.29 s/step,
 # Llama-3.2-3B LoRA 0.93 -> 0.80), at a one-time C++ build of the block graphs (about a minute on a
 # cold cache, nothing on a warm one), so it starts once a run is long (_CPP_WRAPPER_AFTER).
-# UNSLOTH_BLOCK_CPP_WRAPPER: "1" on at once wherever Inductor allows it, unset / "0" off, "auto" for
+# UNSLOTH_BLOCK_CPP_WRAPPER: "1" on at once wherever Inductor allows it, "0" off, unset / "auto" for
 # NVIDIA CUDA on Linux from torch 2.14 with a C++ compiler. A failed C++ build keeps the Python wrapper.
 # torch 2.10 and 2.12 fail the switch-time trial below (a C++ backward asserts "CudaKernelParamCache
 # not populated"), so auto mode starts at 2.14, the oldest build where it passed.
@@ -301,13 +301,9 @@ _CPP_WRAPPER_AUTO_GPUS = (
 
 def _cpp_wrapper_reason():
     """Why blocks keep Inductor's Python wrapper (None: they use the C++ one)."""
-    value = os.environ.get("UNSLOTH_BLOCK_CPP_WRAPPER", "").strip().lower()
+    value = os.environ.get("UNSLOTH_BLOCK_CPP_WRAPPER", "auto").strip().lower()
     if value in ("0", "false", "no", "off"):
         return "UNSLOTH_BLOCK_CPP_WRAPPER=0"
-    if value not in ("1", "auto"):
-        # Off unless asked for: on a Colab L4 (Gemma-2-2B QLoRA) the C++ region grew allocated memory about
-        # 1 GiB per optimizer step until the run ran out of memory 4 to 22 steps after the auto switch.
-        return "off by default; UNSLOTH_BLOCK_CPP_WRAPPER=auto or 1 turns it on"
     try:
         import torch._inductor.config as inductor_config
         if not hasattr(inductor_config, "cpp_wrapper"):
@@ -528,6 +524,17 @@ def _install_cpp_wrapper_param_fix():
     run_triton_kernel_with_autotune._unsloth_saves_params = True
     lazy.run_triton_kernel_with_autotune = run_triton_kernel_with_autotune
     return True
+
+
+def _softcapped_attention(layer):
+    """Gemma-2 style attention logit softcapping. Under the C++ wrapper its blocks grew allocated memory
+    about 1 GiB per step until out of memory (Gemma-2-2B QLoRA, L4 and H100); Gemma-3 and Qwen3 stayed flat."""
+    attn = getattr(layer, "self_attn", None)
+    cap = getattr(attn, "attn_logit_softcapping", None)
+    if cap is None:
+        config = getattr(attn, "config", None) or getattr(layer, "config", None)
+        cap = getattr(config, "attn_logit_softcapping", None)
+    return cap is not None
 
 
 def _cpp_wrapper_probe_fn(x, w):
@@ -3894,6 +3901,14 @@ def _wrap(
     def cpp_in_use(self, hidden_states, args, kwargs, mode):
         """Counts this class's calls per layer and builds the C++ region once past the threshold."""
         if not cpp_wanted(kwargs):
+            return False
+        if cpp["region"] is None and _softcapped_attention(self):
+            cpp["on"] = False
+            _rank0_note(
+                "cpp_wrapper_softcap",
+                f"Unsloth: {cls.__name__} blocks keep Inductor's Python wrapper (softcapped attention leaks "
+                "memory under the C++ wrapper).",
+            )
             return False
         if cpp["region"] is None:
             if cpp["warm"] is None:

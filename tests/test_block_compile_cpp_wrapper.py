@@ -119,10 +119,8 @@ def test_reason_follows_the_switch_platform_torch_and_compiler(monkeypatch):
     monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
     monkeypatch.setattr(shutil, "which", lambda name: "/usr/bin/" + name)
     monkeypatch.setattr(torch.cuda, "get_device_name", lambda *a: "NVIDIA L4")
-    assert "off by default" in M._cpp_wrapper_reason()  # unset: off even on an L4
-    monkeypatch.setenv("UNSLOTH_BLOCK_CPP_WRAPPER", "auto")
     assert M._cpp_wrapper_reason() is None
-    # Auto mode (opt-in) only on the GPU class measured to gain; forcing it on still works anywhere.
+    # Auto mode only on the GPU class measured to gain; forcing it on still works anywhere.
     for name in (
         "NVIDIA L40S",
         "NVIDIA RTX PRO 6000 Blackwell Server Edition",
@@ -133,15 +131,12 @@ def test_reason_follows_the_switch_platform_torch_and_compiler(monkeypatch):
         assert "measured to gain" in M._cpp_wrapper_reason(), name
         monkeypatch.setenv("UNSLOTH_BLOCK_CPP_WRAPPER", "1")
         assert M._cpp_wrapper_reason() is None
-        monkeypatch.setenv("UNSLOTH_BLOCK_CPP_WRAPPER", "auto")
+        monkeypatch.delenv("UNSLOTH_BLOCK_CPP_WRAPPER")
     for name in ("NVIDIA A100-SXM4-40GB", "NVIDIA A100-SXM4-80GB", "NVIDIA A100 80GB PCIe"):
         monkeypatch.setattr(torch.cuda, "get_device_name", lambda *a, n = name: n)
         assert "needs torch >= 2.15.0" in M._cpp_wrapper_reason(), name
         monkeypatch.setattr(torch, "__version__", "2.15.0+cu130")
         assert M._cpp_wrapper_reason() is None, name
-        monkeypatch.delenv("UNSLOTH_BLOCK_CPP_WRAPPER")
-        assert "off by default" in M._cpp_wrapper_reason(), name  # unset: off on an A100 too
-        monkeypatch.setenv("UNSLOTH_BLOCK_CPP_WRAPPER", "auto")
         monkeypatch.setattr(torch, "__version__", "2.14.1+cu130")
     monkeypatch.setattr(torch.cuda, "get_device_name", lambda *a: "NVIDIA L4")
     monkeypatch.setattr(shutil, "which", lambda name: None)
