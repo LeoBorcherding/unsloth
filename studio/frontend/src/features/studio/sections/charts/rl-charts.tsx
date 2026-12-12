@@ -12,6 +12,7 @@ import {
 } from "@/components/ui/chart";
 import type { ChartConfig } from "@/components/ui/chart";
 import { type RlMetricPoint, rlChartKeys } from "@/features/training";
+import { REWARD_ISOLATION_KEY } from "@/features/training/lib/rl-chart-keys";
 import { type TranslationKey, useT } from "@/i18n";
 import { cn } from "@/lib/utils";
 import { type ReactElement, useMemo } from "react";
@@ -151,7 +152,7 @@ function RlChartCard({
   data,
 }: {
   spec: CardSpec;
-  data: Record<string, number>[];
+  data: Record<string, number | null>[];
 }): ReactElement {
   const t = useT();
   const { smoothing, showSmoothed } = useChartPreferencesStore(
@@ -176,7 +177,7 @@ function RlChartCard({
     smoothed: { label: t("studio.charts.smoothed"), color: "#f59e0b" },
   } satisfies ChartConfig;
   const rows = data.map((row, index) => {
-    const out: Record<string, number> = { step: row.step };
+    const out: Record<string, number | null> = { step: row.step };
     spec.series.forEach((s, i) => {
       if (row[s.key] !== undefined) {
         out[`s${i}`] = row[s.key];
@@ -189,9 +190,11 @@ function RlChartCard({
     return out;
   });
   const lastKey = smoothed ? "smoothed" : "s0";
+  // The latest scored value: an unscored step (null) has none to show.
   const latest = [...rows]
     .reverse()
-    .find((row) => row[lastKey] !== undefined)?.[lastKey];
+    .map((row) => row[lastKey])
+    .find((value) => typeof value === "number");
   const showPoint = rows.length <= 1 ? { r: 3, strokeWidth: 0 } : false;
 
   return (
@@ -262,6 +265,9 @@ function RlChartCard({
               <Line
                 key={s.key}
                 type="linear"
+                // Only the steps this metric was logged at, so a step it skipped is bridged while
+                // an unscored step (null) stays a gap.
+                data={rows.filter((row) => row[`s${i}`] !== undefined)}
                 dataKey={`s${i}`}
                 stroke={`var(--color-s${i})`}
                 strokeWidth={i === 0 ? 2 : 1.5}
@@ -269,7 +275,7 @@ function RlChartCard({
                 strokeDasharray={i === 0 ? undefined : "4 3"}
                 dot={showPoint}
                 activeDot={{ r: 3, strokeWidth: 0 }}
-                connectNulls={true}
+                connectNulls={false}
                 strokeLinecap="round"
                 strokeLinejoin="round"
                 isAnimationActive={false}
@@ -309,23 +315,35 @@ export function RlChartsGrid({
     [history, t],
   );
 
+  const noOsSandbox =
+    history[history.length - 1]?.values[REWARD_ISOLATION_KEY] === 0;
+
   if (cards.length === 0) {
     return null;
   }
   return (
-    <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
-      {cards.map((spec, i) => (
-        <div
-          key={spec.id}
-          // An odd last card spans the row rather than leaving half of it empty.
-          className={cn(
-            "min-w-0",
-            cards.length % 2 === 1 && i === cards.length - 1 && "lg:col-span-2",
-          )}
-        >
-          <RlChartCard spec={spec} data={data} />
-        </div>
-      ))}
-    </div>
+    <>
+      {noOsSandbox && (
+        <p className="text-ui-11p5 text-amber-700 dark:text-amber-300">
+          {t("rl.rewards.isolationSoftware")}
+        </p>
+      )}
+      <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
+        {cards.map((spec, i) => (
+          <div
+            key={spec.id}
+            // An odd last card spans the row rather than leaving half of it empty.
+            className={cn(
+              "min-w-0",
+              cards.length % 2 === 1 &&
+                i === cards.length - 1 &&
+                "lg:col-span-2",
+            )}
+          >
+            <RlChartCard spec={spec} data={data} />
+          </div>
+        ))}
+      </div>
+    </>
   );
 }
