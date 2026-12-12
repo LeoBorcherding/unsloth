@@ -130,14 +130,38 @@ def test_an_offloaded_model_loaded_with_a_custom_cache_dir_finds_its_snapshot(
     assert unsloth_save._gguf_reused_checkpoint_dir(model) == str(hub_cache)
 
 
-def test_the_loader_records_only_an_explicit_cache_dir(tmp_path):
-    from unsloth.models.loader import _record_hub_cache_dir
+def test_the_loader_records_only_an_explicit_cache_dir_and_subfolder(tmp_path):
+    from unsloth.models.loader import _record_hub_location
 
     model = types.SimpleNamespace()
-    _record_hub_cache_dir(model, None)
+    _record_hub_location(model, None, None)
     assert not hasattr(model, "_unsloth_hub_cache_dir")
-    _record_hub_cache_dir(model, tmp_path)
+    assert not hasattr(model, "_unsloth_hub_subfolder")
+    _record_hub_location(model, tmp_path, "text")
     assert model._unsloth_hub_cache_dir == str(tmp_path)
+    assert model._unsloth_hub_subfolder == "text"
+
+
+def test_an_offloaded_model_loaded_from_a_subfolder_converts_that_subfolder(hub_cache):
+    """The repo root holds other weights: converting them would silently export the wrong model."""
+    sub = hub_cache / "text"
+    sub.mkdir()
+    (sub / "config.json").write_text("{}")
+    (sub / "model.safetensors").write_bytes(b"\0" * 8)
+    model = _offloaded_model()
+    model._unsloth_hub_subfolder = "text"
+    assert unsloth_save._gguf_reused_checkpoint_dir(model) == str(sub)
+    (sub / "model.safetensors").unlink()
+    assert unsloth_save._gguf_reused_checkpoint_dir(model) is None
+
+
+def test_a_local_folder_loaded_from_a_subfolder_converts_that_subfolder(tmp_path):
+    folder = tmp_path / "checkpoint"
+    (folder / "text").mkdir(parents = True)
+    model = _offloaded_model(meta = False)
+    model.config._name_or_path = str(folder)
+    model._unsloth_hub_subfolder = "text"
+    assert unsloth_save._gguf_reused_checkpoint_dir(model) == str(folder / "text")
 
 
 @pytest.mark.parametrize("rows, reused", [(10, True), (12, False)])

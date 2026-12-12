@@ -104,27 +104,57 @@ _EXPORT_AUTO_OFFLOAD_KWARGS = {
 _EXPORT_RAM_HEADROOM_BYTES = 4 << 30
 
 
-def _checkpoint_weight_bytes(model_id: str, token, local_files_only: bool) -> Optional[int]:
-    """Bytes of a checkpoint's safetensors (every shard), None when unknown."""
+def _checkpoint_files(model_id: str, token, local_files_only: bool):
+    """([(name, size)], local folder or None) of a checkpoint: a folder, the cached Hub snapshot when offline, else the Hub listing."""
+    if Path(model_id).is_dir():
+        folder = Path(model_id)
+    elif local_files_only:
+        from huggingface_hub import snapshot_download
+
+        folder = Path(snapshot_download(model_id, token = token, local_files_only = True))
+    else:
+        info = HfApi(token = token).model_info(model_id, files_metadata = True)
+        return [(f.rfilename, f.size or 0) for f in info.siblings or []], None
+    # stat() follows the snapshot's symlinks to the blobs.
+    return [(p.name, p.stat().st_size) for p in folder.iterdir() if p.is_file()], folder
+
+
+def _checkpoint_dtype(model_id: str, folder, token) -> Optional[str]:
     try:
-        if Path(model_id).is_dir():
-            files = [(p.name, p.stat().st_size) for p in Path(model_id).iterdir() if p.is_file()]
-        elif local_files_only:
-            return None
+        if folder is not None:
+            path = folder / "config.json"
         else:
-            info = HfApi(token = token).model_info(model_id, files_metadata = True)
-            files = [(f.rfilename, f.size or 0) for f in info.siblings or []]
+            from huggingface_hub import hf_hub_download
+
+            path = Path(hf_hub_download(model_id, "config.json", token = token))
+        config = json.loads(path.read_text(encoding = "utf-8"))
+        text = config.get("text_config") or {}
+        return str(
+            config.get("dtype")
+            or config.get("torch_dtype")
+            or text.get("dtype")
+            or text.get("torch_dtype")
+            or ""
+        ) or None
+    except Exception:
+        return None
+
+
+def _checkpoint_weight_bytes(model_id: str, token, local_files_only: bool) -> Optional[int]:
+    """Bytes a checkpoint's weights take once loaded for export, None when unknown. The export loads
+    with `dtype=None`, which is 16-bit, so an fp32 checkpoint takes half its size on disk."""
+    try:
+        files, folder = _checkpoint_files(model_id, token, local_files_only)
         safetensors = sum(size for name, size in files if name.endswith(".safetensors"))
         # .bin only without safetensors: repos often ship both, and training_args.bin is not a weight.
-        return (
-            safetensors
-            or sum(
-                size
-                for name, size in files
-                if name.startswith("pytorch_model") and name.endswith(".bin")
-            )
-            or None
+        serialized = safetensors or sum(
+            size for name, size in files if name.startswith("pytorch_model") and name.endswith(".bin")
         )
+        if not serialized:
+            return None
+        if _checkpoint_dtype(model_id, folder, token) in ("float32", "float"):
+            return serialized // 2
+        return serialized
     except Exception:
         return None
 

@@ -4385,6 +4385,7 @@ def _offloaded_hub_snapshot(model, repo_id):
         config = hf_hub_download(
             str(repo_id),
             "config.json",
+            subfolder = getattr(model, "_unsloth_hub_subfolder", None),
             revision = getattr(getattr(model, "config", None), "_commit_hash", None),
             cache_dir = getattr(model, "_unsloth_hub_cache_dir", None),
             local_files_only = True,
@@ -4431,7 +4432,8 @@ def _gguf_reused_checkpoint_dir(model, state_dict = None):
         if not name_or_path:
             return None
         if os.path.isdir(str(name_or_path)):
-            folder = str(name_or_path)
+            folder = os.path.join(str(name_or_path), getattr(model, "_unsloth_hub_subfolder", None) or "")
+            folder = folder.rstrip(os.sep) if os.path.isdir(folder) else None
         else:
             folder = _offloaded_hub_snapshot(model, name_or_path)
         if folder is None or _vocab_resized_since_load(model, folder):

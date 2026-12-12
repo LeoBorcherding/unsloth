@@ -166,3 +166,34 @@ def test_weight_bytes_fall_back_to_bin_shards(monkeypatch, tmp_path):
     # Safetensors win when a repo ships both.
     (base / "model.safetensors").write_bytes(b"\0" * 70)
     assert mod._checkpoint_weight_bytes(str(base), None, False) == 70
+
+
+def test_an_offline_cached_base_is_sized_from_its_snapshot(monkeypatch, tmp_path):
+    _install_export_backend_stubs(monkeypatch)
+    mod = _load_module("test_core_export_offloaded_adapter", "core/export/export.py", monkeypatch)
+    snapshot = tmp_path / "snapshot"
+    snapshot.mkdir()
+    (snapshot / "config.json").write_text(json.dumps({"torch_dtype": "bfloat16"}))
+    (snapshot / "model.safetensors").write_bytes(b"\0" * 400)
+    asked = []
+
+    def _snapshot_download(repo_id, token = None, local_files_only = False):
+        asked.append((repo_id, local_files_only))
+        return str(snapshot)
+
+    monkeypatch.setattr(sys.modules["huggingface_hub"], "snapshot_download", _snapshot_download, raising = False)
+    assert mod._checkpoint_weight_bytes(BASE, None, True) == 400
+    assert asked == [(BASE, True)]
+
+
+def test_an_fp32_base_is_sized_as_the_16bit_load(monkeypatch, tmp_path):
+    """The export loads with dtype=None, which is 16-bit: an fp32 base takes half its file size."""
+    _install_export_backend_stubs(monkeypatch)
+    mod = _load_module("test_core_export_offloaded_adapter", "core/export/export.py", monkeypatch)
+    base = tmp_path / "base"
+    base.mkdir()
+    (base / "model.safetensors").write_bytes(b"\0" * 800)
+    (base / "config.json").write_text(json.dumps({"torch_dtype": "float32"}))
+    assert mod._checkpoint_weight_bytes(str(base), None, False) == 400
+    (base / "config.json").write_text(json.dumps({"text_config": {"dtype": "bfloat16"}}))
+    assert mod._checkpoint_weight_bytes(str(base), None, False) == 800
