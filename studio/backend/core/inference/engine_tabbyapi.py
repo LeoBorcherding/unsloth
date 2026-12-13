@@ -71,7 +71,7 @@ class TabbyAPI(ServerEngine):
         "gfx1200",
         "gfx1201",
     )
-    rocm_cards = "Radeon RX 5000 and newer and on Radeon 680M and newer integrated GPUs"
+    rocm_cards = "Radeon RX 5000 and newer and on Radeon 600M and newer integrated GPUs"
     exact_token_count = True
     fingerprint = (
         "/health",
