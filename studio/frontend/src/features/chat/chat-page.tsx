@@ -119,6 +119,7 @@ import {
   subscribeModelLifecycle,
 } from "@/lib/model-lifecycle-events";
 import { useDocumentFlag } from "@/lib/document-flag";
+import { residentGgufOnManagedEngine } from "@/lib/managed-engine";
 import { chatModelLoaded } from "./lib/chat-model-loaded";
 import { hasKnownContextWindow } from "./lib/context-window-known";
 import { isDownloadCancelled } from "@/lib/native-files";
@@ -3383,8 +3384,17 @@ export function ChatPage({
     isGguf: runtimeModelIsGguf,
     config: activeModelConfig,
   } = useActiveModelConfig();
+  // File format, not backend: a GGUF resident on Strata still lists the engines that take GGUF.
   const activeModelIsGguf =
-    runtimeCheckpoint != null && !isExternalModel && runtimeModelIsGguf;
+    runtimeCheckpoint != null &&
+    !isExternalModel &&
+    (runtimeModelIsGguf ||
+      residentGgufOnManagedEngine({
+        loadedEngine,
+        loadedIsGguf,
+        activeGgufVariant,
+        checkpoint: runtimeCheckpoint,
+      }));
   const activeModelIsDiffusion = useChatRuntimeStore(
     (s) => s.loadedIsDiffusion,
   );

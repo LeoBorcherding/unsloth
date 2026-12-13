@@ -4,13 +4,18 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { EngineStatus } from "../src/features/model-picker/api/engines.ts";
-import { installLocalStorageFake, registerStoreStubResolver } from "./helpers/kit.ts";
+import {
+  installLocalStorageFake,
+  readSrc,
+  registerStoreStubResolver,
+} from "./helpers/kit.ts";
 
 registerStoreStubResolver();
 installLocalStorageFake();
 
 const {
   ggufOnManagedEngine,
+  residentGgufOnManagedEngine,
   engineForModel,
   engineLoadsModel,
   engineDisplayName,
@@ -386,4 +391,51 @@ test("a GGUF model on Default keeps the llama.cpp controls; another engine hides
     assert.equal(ggufOnManagedEngine(false, engine), false);
   }
 
+});
+
+test("a GGUF resident on Strata is still a GGUF to the engine picker", () => {
+  // /api/inference/status after a Strata load: engine "strata", is_gguf false, gguf_variant set.
+  const strata = {
+    loadedEngine: "strata",
+    loadedIsGguf: false,
+    activeGgufVariant: "UD-Q4_K_XL",
+    checkpoint: "unsloth/Inkling-2-Mini-GGUF",
+  };
+  assert.equal(residentGgufOnManagedEngine(strata), true);
+  assert.deepEqual(
+    ids(enginesForModel(ALL, { isGguf: residentGgufOnManagedEngine(strata) })),
+    ["strata"],
+  );
+  assert.equal(
+    residentGgufOnManagedEngine({
+      loadedEngine: "strata",
+      loadedIsGguf: false,
+      activeGgufVariant: null,
+      checkpoint: "/models/tiny.Q4_K_M.GGUF",
+    }),
+    true,
+  );
+  // llama.cpp residents are already GGUF; safetensors and stack engines never are.
+  assert.equal(residentGgufOnManagedEngine({ ...strata, loadedEngine: "auto" }), false);
+  assert.equal(residentGgufOnManagedEngine({ ...strata, loadedIsGguf: true }), false);
+  for (const loadedEngine of ["vllm", "sglang"]) {
+    assert.equal(residentGgufOnManagedEngine({ ...strata, loadedEngine }), false);
+  }
+  assert.equal(
+    residentGgufOnManagedEngine({
+      loadedEngine: "tabbyapi",
+      loadedIsGguf: false,
+      activeGgufVariant: null,
+      checkpoint: "unsloth/Qwen3-0.6B-exl3",
+    }),
+    false,
+  );
+});
+
+test("the chat page hands the picker the resident's file format", () => {
+  const page = readSrc("features/chat/chat-page.tsx");
+  assert.match(
+    page,
+    /const activeModelIsGguf =[\s\S]{0,200}?runtimeModelIsGguf \|\|\s*residentGgufOnManagedEngine\(/,
+  );
 });
