@@ -108,13 +108,15 @@ class TabbyAPI(ServerEngine):
         """torch's per-GPU device extras: torch's code, the ROCm libraries' and the SDPA kernels."""
         from .engine_install import server_rocm_targets
 
-        targets = dict.fromkeys(
-            target for target in (server_rocm_targets() or {}).values() if target in self.rocm_gfx
-        )
-        if not targets:
+        found = server_rocm_targets() or {}
+        targets = dict.fromkeys(target for target in found.values() if target in self.rocm_gfx)
+        # The gate lets an unknown target through, so a load could pick a GPU with no device code.
+        unknown = [str(gpu) for gpu, target in found.items() if not target]
+        if unknown or not targets:
+            which = f"the gfx target of AMD GPU {', '.join(unknown)}" if unknown else "this AMD GPU"
             raise RuntimeError(
-                f"Unsloth could not tell which AMD GPU this is, so it cannot install {self.name}'s "
-                "GPU packages."
+                f"Unsloth could not identify {which}, so it cannot install {self.name}'s GPU "
+                "packages for it."
             )
         return [f"torch[device-{target}]" for target in targets]
 

@@ -2054,14 +2054,14 @@ def test_tabbyapi_follows_an_hsa_override_for_the_device_package(tabby_host, tmp
     assert install[-1] == "torch[device-gfx1030]"
 
 
-@pytest.mark.parametrize("targets", [("gfx906",), ("",), ()])
+@pytest.mark.parametrize("targets", [("gfx906",), ("",), (), ("gfx1201", "")])
 def test_tabbyapi_refuses_a_rocm_install_with_no_known_target(
     tabby_host, tmp_path, monkeypatch, targets
 ):
     tabby_host("Linux", "rocm", *targets)
     calls = []
     monkeypatch.setattr(engine_install, "_uv_executable", lambda: "uv")
-    with pytest.raises(RuntimeError, match = "could not tell which AMD GPU"):
+    with pytest.raises(RuntimeError, match = "could not identify"):
         engine_specs.SERVER_ENGINES["tabbyapi"].install(
             tmp_path / "env", calls.append, lambda *_: None
         )
