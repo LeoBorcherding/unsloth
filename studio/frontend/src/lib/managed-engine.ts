@@ -81,6 +81,21 @@ export function ggufOnManagedEngine(isGguf: boolean, engine: unknown): boolean {
   return isGguf && engineForModel(engine, true) !== "auto";
 }
 
+/** A managed engine's load reports is_gguf false (that flag means llama.cpp), so the variant or file name tells its GGUF. */
+export function residentGgufOnManagedEngine(x: {
+  loadedEngine: unknown;
+  loadedIsGguf?: boolean | null;
+  activeGgufVariant?: string | null;
+  checkpoint?: string | null;
+}): boolean {
+  if (x.loadedIsGguf === true) return false;
+  return ggufOnManagedEngine(
+    x.activeGgufVariant != null ||
+      String(x.checkpoint ?? "").toLowerCase().endsWith(".gguf"),
+    x.loadedEngine,
+  );
+}
+
 /** A GGUF pick is checked against llama.cpp's cards: a Vulkan build numbers them differently, and a CPU-only build pins none. */
 export function engineGpusPickable(
   isGguf: boolean,
