@@ -817,6 +817,9 @@ def _image_need(request: Any, gpu_ordinal: Optional[int]) -> Optional[tuple[int,
             # than pricing the pre-cast root checkpoint this request will not read.
             logger.info("gpu_residency: %s has no cached dense text encoder; unpriced", repo)
             return None
+        # from_pretrained reads <component>/<file> only; a root checkpoint is either priced
+        # above (seeded denoiser, planned encoder) or never read.
+        files = {rel: size for rel, size in files.items() if "/" in rel}
         weights = (
             resident_bytes_from_declared(repo, files.items(), prequant_bytes = prequant) or 0
         ) // mib

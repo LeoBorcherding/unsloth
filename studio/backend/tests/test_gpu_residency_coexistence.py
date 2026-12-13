@@ -2093,6 +2093,8 @@ class TestPipelineNeed(_GpuCacheResetMixin, unittest.TestCase):
             need = self._need()
         self.assertIsNotNone(need)
         self.assertGreaterEqual(need.weights_mib, 6000 + 100 + 8000)
+        # The unused root checkpoint beside the dense folder is not a companion.
+        self.assertLess(need.weights_mib, 6000 + 100 + 8000 + 4000)
 
 
 class TestFailedLoadPrice(_ArbiterResetMixin, unittest.TestCase):
