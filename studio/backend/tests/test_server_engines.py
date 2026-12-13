@@ -1957,3 +1957,123 @@ def test_strata_cannot_map_a_pick_through_a_multi_gpu_inventory(strata_on_rocm, 
     )
     # The inventory's order says nothing about which GPU a pick is.
     assert engine_install.support_reason("strata", 0) is None
+
+
+@pytest.fixture()
+def tabby_host(monkeypatch):
+    """Pins the OS, the GPU platform and the AMD targets KFD reports; nothing asks the host."""
+    from utils.hardware import amd, hardware
+
+    monkeypatch.setattr(engine_specs.platform, "machine", lambda: "x86_64")
+    monkeypatch.setattr(engine_install, "_known_rocm_gpu_arches", lambda *, wait: {})
+    monkeypatch.setattr(engine_install, "_driver_rows", lambda *args, **kwargs: [("580.95", "8.9")])
+    monkeypatch.setattr(hardware, "get_physical_gpu_count", lambda: 1)
+    monkeypatch.setattr(hardware, "_physical_gpu_inventory_cache", (0.0, {}))
+    for key in [k for k in os.environ if k.startswith("HSA_OVERRIDE_GFX_VERSION")]:
+        monkeypatch.delenv(key)
+
+    def host(system, gpu, *targets):
+        monkeypatch.setattr(engine_specs.platform, "system", lambda: system)
+        monkeypatch.setattr(engine_install, "gpu_platform", lambda: gpu)
+        nodes = _kfd_nodes(list(targets)) if system == "Linux" else None
+        monkeypatch.setattr(amd, "amd_kfd_gpu_nodes", lambda: nodes)
+        monkeypatch.setattr(
+            hardware,
+            "get_physical_gpu_inventory",
+            lambda *, block = True: {"devices": [{"vendor": "amd", "gfx": t} for t in targets]},
+        )
+
+    return host
+
+
+@pytest.mark.parametrize(
+    ("system", "gpu", "targets", "expected"),
+    [
+        ("Linux", "cuda", (), None),
+        ("Windows", "cuda", (), None),
+        ("Linux", "rocm", ("gfx1201",), None),
+        ("Linux", "rocm", ("gfx1100",), None),
+        ("Linux", "rocm", ("gfx1030",), None),
+        ("Linux", "rocm", ("gfx906",), "no build for this AMD GPU (found gfx906)"),
+        ("Linux", "rocm", ("gfx942",), "no build for this AMD GPU (found gfx942)"),
+        ("Linux", "rocm", ("gfx1033",), "no build for this AMD GPU (found gfx1033)"),
+        # A target nobody can name may be a supported card.
+        ("Linux", "rocm", ("",), None),
+        ("Windows", "rocm", ("gfx1201",), "runs on AMD GPUs only on Linux"),
+        ("Windows", "rocm", ("gfx906",), "runs on AMD GPUs only on Linux"),
+        ("Linux", "cpu", (), "requires a supported NVIDIA or AMD GPU"),
+        ("Windows", "cpu", (), "requires a supported NVIDIA or AMD GPU"),
+    ],
+)
+def test_tabbyapi_runs_on_linux_amd_gpus_it_ships_a_build_for(
+    tabby_host, system, gpu, targets, expected
+):
+    tabby_host(system, gpu, *targets)
+    reason = engine_install.support_reason("tabbyapi")
+    assert reason is None if expected is None else expected in reason
+
+
+def test_tabbyapi_judges_the_picked_amd_gpu(tabby_host):
+    tabby_host("Linux", "rocm", "gfx906", "gfx1201")
+    assert engine_install.support_reason("tabbyapi") is None
+    assert "found gfx906" in engine_install.support_reason("tabbyapi", 0)
+    assert engine_install.support_reason("tabbyapi", 1) is None
+
+
+def _install_calls(tmp_path, monkeypatch):
+    monkeypatch.setattr(engine_install, "_uv_executable", lambda: "uv")
+    monkeypatch.setattr(engine_install, "package_link_mode", lambda env_path: "copy")
+    calls = []
+    tabby = engine_specs.SERVER_ENGINES["tabbyapi"]
+    tabby.install(_launch(tmp_path).env_path, calls.append, lambda *_: None)
+    return calls
+
+
+def test_tabbyapi_installs_the_rocm_extra_from_amds_index(tabby_host, tmp_path, monkeypatch):
+    tabby_host("Linux", "rocm", "gfx1201", "gfx906", "gfx1201", "gfx1100")
+    fetch, venv, install, check = _install_calls(tmp_path, monkeypatch)
+    env = tmp_path / "env"
+    assert venv[-3:] == ["--python-preference", "only-managed", env / "venv"]
+    assert install[install.index(env / "venv" / "bin" / "python") + 1 :] == [
+        "--extra-index-url",
+        "https://stable.repo.amd.com/rocm/pytorch/whl-next/",
+        "--extra-index-url",
+        "https://stable.repo.amd.com/rocm/core/whl-next/",
+        f"{env / 'src'}[rocm]",
+        # One device package per supported target; gfx906 gets none.
+        "torch[device-gfx1201]",
+        "torch[device-gfx1100]",
+    ]
+    assert "ROCm" in check[-1]
+
+
+def test_tabbyapi_follows_an_hsa_override_for_the_device_package(tabby_host, tmp_path, monkeypatch):
+    tabby_host("Linux", "rocm", "gfx1034")
+    monkeypatch.setenv("HSA_OVERRIDE_GFX_VERSION", "10.3.0")
+    install = _install_calls(tmp_path, monkeypatch)[2]
+    assert install[-1] == "torch[device-gfx1030]"
+
+
+@pytest.mark.parametrize("targets", [("gfx906",), ("",), ()])
+def test_tabbyapi_refuses_a_rocm_install_with_no_known_target(
+    tabby_host, tmp_path, monkeypatch, targets
+):
+    tabby_host("Linux", "rocm", *targets)
+    calls = []
+    monkeypatch.setattr(engine_install, "_uv_executable", lambda: "uv")
+    with pytest.raises(RuntimeError, match = "could not tell which AMD GPU"):
+        engine_specs.SERVER_ENGINES["tabbyapi"].install(
+            tmp_path / "env", calls.append, lambda *_: None
+        )
+    # Refused before anything is downloaded.
+    assert calls == []
+
+
+def test_tabbyapi_cuda_install_is_unchanged(tabby_host, tmp_path, monkeypatch):
+    tabby_host("Linux", "cuda")
+    _fetch, venv, install, check = _install_calls(tmp_path, monkeypatch)
+    env = tmp_path / "env"
+    assert venv[-2:] == ["3.12", env / "venv"]
+    assert install[-3:] == ["--python", env / "venv" / "bin" / "python", f"{env / 'src'}[cu13]"]
+    assert "--extra-index-url" not in install
+    assert "CUDA" in check[-1]

@@ -947,8 +947,9 @@ def _hsa_override_target(value: str) -> tuple[bool, str | None]:
     return True, f"gfx{major}{minor}{step:x}"
 
 
-def _server_rocm_reason(server, gpu_id: int | None, wait: bool) -> str | None:
-    """Refuses a server engine on AMD GPUs it ships no build for; an unknown target passes."""
+def server_rocm_targets(gpu_id: int | None = None, *, wait: bool = True) -> dict | None:
+    """{GPU position: the gfx target ROCr presents to a server engine, None when unknown}, or None
+    while the first Windows inventory read is pending."""
     from utils.hardware.amd import amd_kfd_gpu_nodes
 
     arches = _known_rocm_gpu_arches(wait = wait)
@@ -975,7 +976,7 @@ def _server_rocm_reason(server, gpu_id: int | None, wait: bool) -> str | None:
                 arches[position] = target
         elif accepted and override is None and platform.system() != "Windows":
             # The Windows runtime ignores HSA_OVERRIDE_GFX_VERSION, so its inventory still names the cards.
-            return None
+            return {}
         else:
             # No KFD (Windows): the OS inventory, whose order names a pick only on a one-AMD-GPU host.
             from utils.hardware import hardware
@@ -983,12 +984,20 @@ def _server_rocm_reason(server, gpu_id: int | None, wait: bool) -> str | None:
             devices = hardware.get_physical_gpu_inventory(block = wait).get("devices") or []
             if hardware._physical_gpu_inventory_cache is None:
                 # The first read runs in the background; until it lands, nothing names the cards.
-                return "Checking for a supported AMD GPU."
+                return None
             amd = [d for d in devices if d.get("vendor") == "amd"]
             if gpu_id is None or len(amd) == 1:
                 arches = dict(
                     enumerate(d.get("gfx") or _gfx_from_gpu_name(d.get("name") or "") for d in amd)
                 )
+    return arches
+
+
+def _server_rocm_reason(server, gpu_id: int | None, wait: bool) -> str | None:
+    """Refuses a server engine on AMD GPUs it ships no build for; an unknown target passes."""
+    arches = server_rocm_targets(gpu_id, wait = wait)
+    if arches is None:
+        return "Checking for a supported AMD GPU."
     if gpu_id is not None:
         selected = [arches[gpu_id]] if arches.get(gpu_id) else []
     elif not all(arches.values()):
@@ -1000,8 +1009,7 @@ def _server_rocm_reason(server, gpu_id: int | None, wait: bool) -> str | None:
         return None
     return (
         f"{server.name} has no build for this AMD GPU (found {', '.join(sorted(set(selected)))}). "
-        "It runs on Radeon RX 6600 and newer and on Radeon 780M and newer integrated GPUs "
-        f"({', '.join(server.rocm_gfx)})."
+        f"It runs on {server.rocm_cards} ({', '.join(server.rocm_gfx)})."
     )
 
 

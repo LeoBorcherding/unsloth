@@ -330,7 +330,9 @@ client-owned tool calls and tool-call healing.
 The engine picker lists only the engines that load the selected model's format. An
 EXL3 checkpoint, which the Default backend cannot read, is offered ExLlamaV3. Server
 engines load a model at its stored precision and take none of the multi-GPU,
-precision, KV cache or seed options above. Unsloth installs ExLlamaV3 on Linux or Windows x64 with an NVIDIA GPU.
+precision, KV cache or seed options above. Unsloth installs ExLlamaV3 on Linux or Windows x64 with an NVIDIA GPU,
+and on Linux x86_64 with an AMD RDNA GPU (Radeon RX 5000 and newer, Radeon 680M and newer integrated),
+using AMD's pip-native ROCm 10 PyTorch. Windows AMD and Instinct (CDNA) GPUs are not supported.
 Strata uses its native release on Windows x64 and Linux x86_64.
 On Windows and Linux it requires a supported NVIDIA or AMD GPU. For Qwen4-35B-A3B,
 the pinned Strata release includes the Qwen4 optimizations and recognizes the

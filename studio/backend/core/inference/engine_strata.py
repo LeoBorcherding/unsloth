@@ -300,6 +300,7 @@ class Strata(ServerEngine):
         "gfx1200",
         "gfx1201",
     )
+    rocm_cards = "Radeon RX 6600 and newer and on Radeon 780M and newer integrated GPUs"
     stop_timeout = 60.0
     fingerprint = ("/health", lambda body: body.get("service") == "strata")
 

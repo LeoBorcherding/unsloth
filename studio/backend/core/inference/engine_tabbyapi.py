@@ -1,7 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""TabbyAPI, the ExLlamaV3 server: EXL3 and full-precision checkpoints on NVIDIA GPUs."""
+"""TabbyAPI, the ExLlamaV3 server: EXL3 and full-precision checkpoints on NVIDIA GPUs, and on
+AMD RDNA GPUs under Linux."""
 
 from __future__ import annotations
 
@@ -29,6 +30,11 @@ os.rename(os.path.join(target, root), os.path.join(target, "src"))
 print("Downloaded TabbyAPI source")
 """
 _ARCH_STRING = re.compile(r'^\s+arch_string\s*=\s*"(\w+)"', re.M)
+# The rocm extra pins AMD's pip-native ROCm 10 torch and runtime, which only these indexes carry.
+_ROCM_INDEXES = (
+    "https://stable.repo.amd.com/rocm/pytorch/whl-next/",
+    "https://stable.repo.amd.com/rocm/core/whl-next/",
+)
 
 
 class TabbyAPI(ServerEngine):
@@ -40,11 +46,43 @@ class TabbyAPI(ServerEngine):
     exllamav3 = "1.7.2"
     formats = ("exl3", "safetensors")
     systems = ("Linux", "Windows")
+    gpu_platforms = ("cuda", "rocm")
+    # The pinned ROCm exllamav3 wheel covers RDNA (gfx10-1, gfx10-3, gfx11, gfx12 generic), each with
+    # a torch device package on AMD's index. Not gfx1013 (no torch package) or gfx1033 (Steam Deck,
+    # miscomputes under ROCm); CDNA is wave64, which exllamav3 does not support.
+    rocm_gfx = (
+        "gfx1010",
+        "gfx1011",
+        "gfx1012",
+        "gfx1030",
+        "gfx1031",
+        "gfx1032",
+        "gfx1034",
+        "gfx1035",
+        "gfx1036",
+        "gfx1100",
+        "gfx1101",
+        "gfx1102",
+        "gfx1103",
+        "gfx1150",
+        "gfx1151",
+        "gfx1152",
+        "gfx1153",
+        "gfx1200",
+        "gfx1201",
+    )
+    rocm_cards = "Radeon RX 5000 and newer and on Radeon 680M and newer integrated GPUs"
     exact_token_count = True
     fingerprint = (
         "/health",
         lambda body: body.get("status") in ("healthy", "unhealthy") and "issues" in body,
     )
+
+    def support_reason(self, gpu_platform: str) -> Optional[str]:
+        reason = super().support_reason(gpu_platform)
+        if reason is None and gpu_platform == "rocm" and platform.system() != "Linux":
+            return f"{self.name} runs on AMD GPUs only on Linux; it has no Windows AMD build."
+        return reason
 
     def _cuda_extra(self) -> str:
         """CUDA 13 wheels need driver 580; older drivers get the CUDA 12 build."""
@@ -66,12 +104,28 @@ class TabbyAPI(ServerEngine):
             / ("Scripts/python.exe" if platform.system() == "Windows" else "bin/python")
         )
 
+    def _rocm_packages(self) -> list[str]:
+        """torch's per-GPU device extras: torch's code, the ROCm libraries' and the SDPA kernels."""
+        from .engine_install import server_rocm_targets
+
+        targets = dict.fromkeys(
+            target for target in (server_rocm_targets() or {}).values() if target in self.rocm_gfx
+        )
+        if not targets:
+            raise RuntimeError(
+                f"Unsloth could not tell which AMD GPU this is, so it cannot install {self.name}'s "
+                "GPU packages."
+            )
+        return [f"torch[device-{target}]" for target in targets]
+
     def install(self, env_path, run, progress):
-        from .engine_install import _uv_executable, package_link_mode
+        from .engine_install import _uv_executable, gpu_platform, package_link_mode
 
         uv = _uv_executable()
         if uv is None:
             raise RuntimeError("uv is unavailable. Repair the Unsloth installation and retry.")
+        rocm = gpu_platform() == "rocm"
+        packages = self._rocm_packages() if rocm else []
         progress("downloading", "Downloading ExLlamaV3")
         run(
             [
@@ -84,9 +138,12 @@ class TabbyAPI(ServerEngine):
             ]
         )
         progress("creating", "Creating the engine environment")
-        run([uv, "venv", "--python", "3.12", env_path / "venv"])
+        # Triton builds its HIP driver against Python.h, which a uv-managed CPython ships.
+        managed = ["--python-preference", "only-managed"] if rocm else []
+        run([uv, "venv", "--python", "3.12", *managed, env_path / "venv"])
         progress("installing", "Installing ExLlamaV3 and its PyTorch")
         python = self._python(env_path)
+        indexes = [arg for url in _ROCM_INDEXES for arg in ("--extra-index-url", url)] if rocm else []
         run(
             [
                 uv,
@@ -96,7 +153,9 @@ class TabbyAPI(ServerEngine):
                 package_link_mode(env_path),
                 "--python",
                 python,
-                f"{env_path / 'src'}[{self._cuda_extra()}]",
+                *indexes,
+                f"{env_path / 'src'}[{'rocm' if rocm else self._cuda_extra()}]",
+                *packages,
             ]
         )
         progress("checking", "Checking the installed engine")
@@ -107,7 +166,8 @@ class TabbyAPI(ServerEngine):
                 "-c",
                 "import exllamav3, torch\n"
                 "if not torch.cuda.is_available():\n"
-                "    raise RuntimeError('ExLlamaV3 could not initialize CUDA with the installed driver.')\n"
+                f"    raise RuntimeError('ExLlamaV3 could not initialize {'ROCm' if rocm else 'CUDA'} "
+                "with the installed driver.')\n"
                 "print(torch.__version__)",
             ]
         )
