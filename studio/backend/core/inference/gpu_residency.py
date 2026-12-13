@@ -593,15 +593,9 @@ def _prequant_transformer_bytes(
                         return None
                     scheme = picked
                 else:
-                    device_key = _smoke_cache_device_key(str(device), gpu_ordinal)
-                    if _probed_unusable(scheme, device_key):
-                        # AUTO walks past a failed INT8 smoke rung to FP8 only where
-                        # its ladder offers FP8 (sm_89 up; Ampere is INT8 only and
-                        # then needs the dense weights); an unreadable capability
-                        # keeps the walk.
-                        if "fp8" not in repos or _probed_unusable("fp8", device_key):
-                            return None
-                        scheme = "fp8"
+                    # The loader's AUTO pick has no ladder without a capability and
+                    # keeps the dense weights.
+                    return None
     except Exception:  # noqa: BLE001 - an unresolvable target cannot confirm the seed: unpriced
         return None
     if planned_te_files is None:

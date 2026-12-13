@@ -788,6 +788,10 @@ class TestPipelineNeed(_GpuCacheResetMixin, unittest.TestCase):
             ),
             patch("core.inference.diffusion_speed.compile_eligible", return_value = True),
             patch(
+                "core.inference.diffusion_transformer_quant._capability",
+                return_value = (8, 9),
+            ),
+            patch(
                 "core.inference.diffusion_prequant.resolve_prequant_source",
                 return_value = source,
             ),
@@ -1398,6 +1402,10 @@ class TestPipelineNeed(_GpuCacheResetMixin, unittest.TestCase):
             ),
             patch("core.inference.diffusion_speed.compile_eligible", return_value = True),
             patch(
+                "core.inference.diffusion_transformer_quant._capability",
+                return_value = (8, 9),
+            ),
+            patch(
                 "core.inference.diffusion_te_prequant.te_prequant_sources_for_base",
                 return_value = {
                     "text_encoder": SimpleNamespace(
@@ -1552,6 +1560,17 @@ class TestPipelineNeed(_GpuCacheResetMixin, unittest.TestCase):
         self.addCleanup(lambda: [p.stop() for p in reversed(patches)])
         self.assertIsNotNone(self._need(text_encoder_quant = "int8"))
 
+    def test_an_auto_root_int8_is_not_priced_when_the_capability_is_unknown(self):
+        # The loader's AUTO pick has no ladder without a capability and keeps the dense weights.
+        patches = self._flux3_root_only_int8()
+        patches.append(
+            patch("core.inference.diffusion_transformer_quant._capability", return_value = None)
+        )
+        for patcher in patches:
+            patcher.start()
+        self.addCleanup(lambda: [p.stop() for p in reversed(patches)])
+        self.assertIsNone(self._need(text_encoder_quant = "int8"))
+
     def test_a_root_transformer_is_unpriced_when_a_seed_gate_raises(self):
         # A gate that cannot run cannot confirm the loader seeds the root checkpoint.
         patches = self._flux3_root_only_int8()
@@ -1692,6 +1711,10 @@ class TestPipelineNeed(_GpuCacheResetMixin, unittest.TestCase):
                 return_value = True,
             ),
             patch("core.inference.diffusion_speed.compile_eligible", return_value = True),
+            patch(
+                "core.inference.diffusion_transformer_quant._capability",
+                return_value = (8, 9),
+            ),
             patch(
                 "core.inference.diffusion_transformer_quant._probed_unusable",
                 side_effect = lambda scheme, key: scheme == "int8",
