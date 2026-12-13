@@ -397,6 +397,9 @@ def _previous_runs_manifest(
     identity = (str(hub_cache), manifest.started_at, manifest.commit_hash)
     with _own_manifests_lock:
         seen_generation, seen = _own_manifests.get(key, (generation, set()))
+        if seen_generation > generation:
+            # A poll that started before a newer run claimed the key must not replace that run's entry.
+            return other
         if seen_generation != generation:
             seen = set()
         if not other:

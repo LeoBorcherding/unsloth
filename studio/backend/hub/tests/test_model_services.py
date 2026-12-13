@@ -8041,10 +8041,14 @@ def test_running_download_keeps_its_manifest_after_the_hub_head_moves(monkeypatc
     # A poll that could not resolve hashes (offline, a failed model_info) vouches for nothing.
     progress(frozenset(), generation = 9)
     assert progress(moved_hashes, generation = 9)["completed_bytes"] == 0
+    # A slow poll from an older run landing late does not replace the newer run's entry.
+    progress(pinned_hashes, generation = 10)
+    progress(pinned_hashes, generation = 9)
+    assert progress(moved_hashes, generation = 10)["completed_bytes"] == 500
     # A finished job forgets: the next run starts with nothing vouched for.
-    progress(pinned_hashes, generation = 7)
+    progress(pinned_hashes, generation = 11)
     progress(pinned_hashes, generation = None, state = "complete")
-    assert progress(moved_hashes, generation = 7)["completed_bytes"] == 0
+    assert progress(moved_hashes, generation = 11)["completed_bytes"] == 0
 
 
 def test_manifest_names_other_hashes():
