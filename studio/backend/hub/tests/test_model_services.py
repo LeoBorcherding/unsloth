@@ -8038,6 +8038,9 @@ def test_running_download_keeps_its_manifest_after_the_hub_head_moves(monkeypatc
     assert progress(moved_hashes, generation = 7)["completed_bytes"] == 500
     # A later run (an update) never saw this manifest match, so it is the previous download's.
     assert progress(moved_hashes, generation = 8)["completed_bytes"] == 0
+    # A poll that could not resolve hashes (offline, a failed model_info) vouches for nothing.
+    progress(frozenset(), generation = 9)
+    assert progress(moved_hashes, generation = 9)["completed_bytes"] == 0
     # A finished job forgets: the next run starts with nothing vouched for.
     progress(pinned_hashes, generation = 7)
     progress(pinned_hashes, generation = None, state = "complete")

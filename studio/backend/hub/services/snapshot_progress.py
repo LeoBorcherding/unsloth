@@ -400,8 +400,10 @@ def _previous_runs_manifest(
         if seen_generation != generation:
             seen = set()
         if not other:
-            seen.add(identity)
-            _own_manifests[key] = (generation, seen)
+            # Only a positive match vouches: unknown hashes on either side are no evidence of ownership either.
+            if expected_hashes and any(file.sha256 for file in manifest.expected_files or ()):
+                seen.add(identity)
+                _own_manifests[key] = (generation, seen)
             return False
         return identity not in seen
 
