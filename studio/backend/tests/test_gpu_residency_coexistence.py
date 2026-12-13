@@ -1552,6 +1552,20 @@ class TestPipelineNeed(_GpuCacheResetMixin, unittest.TestCase):
         self.addCleanup(lambda: [p.stop() for p in reversed(patches)])
         self.assertIsNotNone(self._need(text_encoder_quant = "int8"))
 
+    def test_a_root_transformer_is_unpriced_when_a_seed_gate_raises(self):
+        # A gate that cannot run cannot confirm the loader seeds the root checkpoint.
+        patches = self._flux3_root_only_int8()
+        patches.append(
+            patch(
+                "core.inference.diffusion_speed.compile_eligible",
+                side_effect = RuntimeError("probe unavailable"),
+            )
+        )
+        for patcher in patches:
+            patcher.start()
+        self.addCleanup(lambda: [p.stop() for p in reversed(patches)])
+        self.assertIsNone(self._need(text_encoder_quant = "int8"))
+
     def test_a_root_encoder_file_beside_the_base_is_not_the_hosted_artifact(self):
         # An explicit pick resolves the hosted FP8 repo's encoder, read from that repo's
         # cache or a mirror; a same-named file in a local base folder is not that artifact.
@@ -1576,6 +1590,40 @@ class TestPipelineNeed(_GpuCacheResetMixin, unittest.TestCase):
             patch("core.inference.gpu_residency._cached_pick", return_value = None),
         ):
             self.assertIsNone(self._need(text_encoder_quant = "int8"))
+
+    def test_a_hosted_root_encoder_is_priced_at_its_cached_copy(self):
+        # The base holds a stale 4000 MiB copy of the encoder name; the loader reads the
+        # 1000 MiB hosted artifact, so that is the size priced.
+        fam = self._flux3_snapshot(text_encoder_weights = False)
+        hosted = (
+            Path(self._tmp.name)
+            / "hosted"
+            / "flux-3-image-klein-text_encoder-INT8-ConvRot.safetensors"
+        )
+        _sparse(hosted, 1000)
+        with (
+            patch("core.inference.diffusion_families.detect_family_for_pick", return_value = fam),
+            patch(
+                "core.inference.diffusion_device.resolve_diffusion_device_target",
+                return_value = object(),
+            ),
+            patch(
+                "core.inference.diffusion_te_prequant.te_prequant_sources_for_base",
+                return_value = {
+                    "text_encoder": SimpleNamespace(
+                        kind = "repo",
+                        location = "unsloth/flux-3-image-klein-FP8",
+                        filename = "flux-3-image-klein-text_encoder-INT8-ConvRot.safetensors",
+                        fallback_filenames = (),
+                    )
+                },
+            ),
+            patch("core.inference.gpu_residency._cached_pick", return_value = str(hosted)),
+        ):
+            need = self._need(text_encoder_quant = "int8")
+        self.assertIsNotNone(need)
+        self.assertGreaterEqual(need.weights_mib, 6000 + 100 + 1000)
+        self.assertLess(need.weights_mib, 6000 + 100 + 4000)
 
     def test_an_auto_root_fp8_is_priced_when_the_int8_probe_failed(self):
         # AUTO walks past a failed INT8 smoke rung to FP8, so the FP8 seed prices the

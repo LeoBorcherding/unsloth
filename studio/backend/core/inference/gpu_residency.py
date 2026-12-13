@@ -292,8 +292,10 @@ def _planned_root_text_encoder_files(
     request: Any,
     gpu_ordinal: Any = None,
     base: Any = None,
-) -> frozenset:
-    """Candidate filenames of the pre-cast root text encoder this request resolves to, empty when it loads dense.
+) -> dict:
+    """Candidate filenames (lowercased) of the pre-cast root text encoder this request resolves to, each
+    mapped to the cached copy the loader reads (None when the source has no location to check); empty
+    when it loads dense.
 
     The resolved source's own candidates, so an automatic int8 pick (which drops the fp8 fallbacks) prices
     only the int8 file, never an fp8 checkpoint the loader will not read."""
@@ -312,7 +314,7 @@ def _planned_root_text_encoder_files(
             getattr(fam, "te_quant_auto", None),
         )
         if planned not in TE_PREQUANT_SCHEMES:
-            return frozenset()
+            return {}
         target = (
             resolve_diffusion_device_target(ordinal = gpu_ordinal)
             if gpu_ordinal is not None
@@ -324,7 +326,7 @@ def _planned_root_text_encoder_files(
             sources = te_prequant_sources_for_base(fam, base, te_quant_mode = planned, target = target)
         source = sources.get("text_encoder") if isinstance(sources, dict) else None
         if source is None:
-            return frozenset()
+            return {}
         names = te_candidate_filenames(source)
         if not names and getattr(source, "kind", None) == "path":
             names = (str(getattr(source, "location", "")).rsplit("/", 1)[-1],)
@@ -336,24 +338,33 @@ def _planned_root_text_encoder_files(
         if kind == "path":
             import os
             from pathlib import Path
-            if not location or not Path(os.path.expanduser(str(location))).is_file():
-                return frozenset()
-        elif kind == "repo":
+
+            path = Path(os.path.expanduser(str(location or "")))
+            if not location or not path.is_file():
+                return {}
+            return {str(name).lower(): str(path) for name in names if name}
+        if kind == "repo":
             from core.inference.diffusion_prequant import _first_mirrored
             from core.inference.diffusion_te_prequant import (
                 te_candidate_is_readable,
                 te_prequant_mirror_path,
             )
-            if not any(
-                te_prequant_mirror_path(location, name) is not None
-                or _first_mirrored(location, [name], te_candidate_is_readable) is not None
-                or _cached_pick(str(location), name) is not None
-                for name in names
-            ):
-                return frozenset()
-        return frozenset(str(name).lower() for name in names if name)
+
+            found = {}
+            for name in names:
+                if not name:
+                    continue
+                hit = (
+                    te_prequant_mirror_path(location, name)
+                    or _first_mirrored(location, [name], te_candidate_is_readable)
+                    or _cached_pick(str(location), name)
+                )
+                if hit is not None:
+                    found[str(name).lower()] = str(hit)
+            return found
+        return {str(name).lower(): None for name in names if name}
     except Exception:  # noqa: BLE001 - an unresolvable request stays unpriced on the dense side
-        return frozenset()
+        return {}
 
 
 def _root_text_encoder_bytes(
@@ -363,9 +374,17 @@ def _root_text_encoder_bytes(
 ) -> int:
     """Size of the largest pre-cast text encoder checkpoint at the root of ``root`` (FP8 repos ship
     <Model>-text_encoder-<SCHEME> beside text_encoder/), 0 when none is cached. With ``candidates``,
-    only those resolved-source filenames count."""
+    only those resolved-source filenames count, sized at the resolved copy when one is known."""
     from pathlib import Path
 
+    if isinstance(candidates, dict):
+        # The loader reads the hosted artifact, not a same-named file beside the base.
+        resolved = [path for path in candidates.values() if path]
+        if resolved:
+            try:
+                return max(Path(path).stat().st_size for path in resolved)
+            except OSError:
+                return 0
     if candidates is not None:
         names = {str(name).lower() for name in candidates if name}
     else:
@@ -403,6 +422,7 @@ def _prequant_transformer_bytes(
     dirs: list,
     gpu_ordinal: Any = None,
     base: Any = None,
+    planned_te_files: Any = None,
 ) -> Optional[int]:
     """Bytes of the cached prequantized transformer an int8 or fp8 load seeds from, for a base pipeline without
     its own transformer. None when the load reads the base transformer (bf16, a LoRA) or either side is not on disk."""
@@ -581,9 +601,10 @@ def _prequant_transformer_bytes(
                         if "fp8" not in repos or _probed_unusable("fp8", device_key):
                             return None
                         scheme = "fp8"
-    except Exception:  # noqa: BLE001 - an unresolvable target keeps the previous pricing
-        pass
-    planned_te_files = _planned_root_text_encoder_files(fam, request, gpu_ordinal, base)
+    except Exception:  # noqa: BLE001 - an unresolvable target cannot confirm the seed: unpriced
+        return None
+    if planned_te_files is None:
+        planned_te_files = _planned_root_text_encoder_files(fam, request, gpu_ordinal, base)
     if not any(
         _pipeline_complete(
             fam,
@@ -739,7 +760,9 @@ def _image_need(request: Any, gpu_ordinal: Optional[int]) -> Optional[tuple[int,
         prequant = 0
         root_te_files = _planned_root_text_encoder_files(fam, request, gpu_ordinal, base)
         if not any(_pipeline_complete(fam, d, root_text_encoder_files = root_te_files) for d in dirs):
-            prequant = _prequant_transformer_bytes(fam, request, dirs, gpu_ordinal, base)
+            prequant = _prequant_transformer_bytes(
+                fam, request, dirs, gpu_ordinal, base, planned_te_files = root_te_files
+            )
             if prequant is None:
                 logger.info("gpu_residency: %s is not a complete cached pipeline; unpriced", repo)
                 return None
