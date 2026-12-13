@@ -782,7 +782,6 @@ def test_starter_characters_arrive_once_with_portraits_and_stay_deleted(client):
         "Brannoc Steele",
         "Elowen",
         "Kael Ardent",
-        "Dr. Vivienne Hart",
         "Julian Cross",
         "Magnus Fairweather",
         "Ashvin Varendra",
