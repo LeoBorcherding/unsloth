@@ -59,6 +59,8 @@ class ServerEngine:
     sets_device_mask = False
     # gfx targets the engine ships AMD builds for; empty: no per-card check on ROCm.
     rocm_gfx: tuple = ()
+    # Those targets in card names, for the refusal.
+    rocm_cards = ""
 
     def digest(self) -> str:
         return hashlib.sha256(f"{self.id}:{self.version}".encode()).hexdigest()
