@@ -1591,6 +1591,41 @@ class TestPipelineNeed(_GpuCacheResetMixin, unittest.TestCase):
         ):
             self.assertIsNone(self._need(text_encoder_quant = "int8"))
 
+    def test_an_unreadable_hosted_root_encoder_is_not_priced(self):
+        # A cached .safetensors encoder this install cannot read is skipped by the loader,
+        # which then needs the dense encoder that is not cached: stay unpriced.
+        fam = self._flux3_snapshot(text_encoder_weights = False)
+        hosted = (
+            Path(self._tmp.name)
+            / "hosted"
+            / "flux-3-image-klein-text_encoder-INT8-ConvRot.safetensors"
+        )
+        _sparse(hosted, 1000)
+        with (
+            patch("core.inference.diffusion_families.detect_family_for_pick", return_value = fam),
+            patch(
+                "core.inference.diffusion_device.resolve_diffusion_device_target",
+                return_value = object(),
+            ),
+            patch(
+                "core.inference.diffusion_te_prequant.te_prequant_sources_for_base",
+                return_value = {
+                    "text_encoder": SimpleNamespace(
+                        kind = "repo",
+                        location = "unsloth/flux-3-image-klein-FP8",
+                        filename = "flux-3-image-klein-text_encoder-INT8-ConvRot.safetensors",
+                        fallback_filenames = (),
+                    )
+                },
+            ),
+            patch("core.inference.gpu_residency._cached_pick", return_value = str(hosted)),
+            patch(
+                "core.inference.diffusion_te_prequant.te_candidate_is_readable",
+                return_value = False,
+            ),
+        ):
+            self.assertIsNone(self._need(text_encoder_quant = "int8"))
+
     def test_a_hosted_root_encoder_is_priced_at_its_cached_copy(self):
         # The base holds a stale 4000 MiB copy of the encoder name; the loader reads the
         # 1000 MiB hosted artifact, so that is the size priced.

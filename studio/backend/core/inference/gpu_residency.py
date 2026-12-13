@@ -352,7 +352,8 @@ def _planned_root_text_encoder_files(
 
             found = {}
             for name in names:
-                if not name:
+                # The loader never resolves a candidate it cannot read.
+                if not name or not te_candidate_is_readable(name):
                     continue
                 hit = (
                     te_prequant_mirror_path(location, name)
