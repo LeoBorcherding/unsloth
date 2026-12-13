@@ -369,48 +369,6 @@ def manifest_names_other_hashes(
     return any(sha not in expected_hashes for sha in recorded)
 
 
-# Per running job key: its generation and the manifests that generation has seen name its own hashes.
-_own_manifests: dict[str, tuple[int, set[tuple[str, str, Optional[str]]]]] = {}
-_own_manifests_lock = threading.Lock()
-
-
-def _forget_own_manifests(job_key: str) -> None:
-    with _own_manifests_lock:
-        _own_manifests.pop(download_registry.normalize_job_key(job_key), None)
-
-
-def _previous_runs_manifest(
-    manifest: Optional[download_manifest.Manifest],
-    expected_hashes: "frozenset[str]",
-    *,
-    job_key: str,
-    generation: Optional[int],
-    hub_cache: Path,
-) -> bool:
-    """Whether a running job's ``manifest`` was left by an earlier download of another revision. One this run already saw match stays its own: the worker pins a commit, but ``expected_hashes`` follow the Hub head, which can move mid-download."""
-    if manifest is None:
-        return False
-    other = manifest_names_other_hashes(manifest, expected_hashes)
-    if generation is None:
-        return other
-    key = download_registry.normalize_job_key(job_key)
-    identity = (str(hub_cache), manifest.started_at, manifest.commit_hash)
-    with _own_manifests_lock:
-        seen_generation, seen = _own_manifests.get(key, (generation, set()))
-        if seen_generation > generation:
-            # A poll that started before a newer run claimed the key must not replace that run's entry.
-            return other
-        if seen_generation != generation:
-            seen = set()
-        if not other:
-            # Only a positive match vouches: unknown hashes on either side are no evidence of ownership either.
-            if expected_hashes and any(file.sha256 for file in manifest.expected_files or ()):
-                seen.add(identity)
-                _own_manifests[key] = (generation, seen)
-            return False
-        return identity not in seen
-
-
 def compute_snapshot_progress(
     *,
     repo_type: RepoType,
@@ -433,12 +391,6 @@ def compute_snapshot_progress(
 
     job_state = registry.get_job(job_key).state
     force_active = job_state in {"running", "cancelling"}
-    current_generation = getattr(registry, "current_generation", None)
-    generation = (
-        current_generation(job_key) if force_active and callable(current_generation) else None
-    )
-    if not force_active:
-        _forget_own_manifests(job_key)
     get_job_metadata = getattr(registry, "get_job_metadata", None)
     metadata = get_job_metadata(job_key) if callable(get_job_metadata) else None
     completed_baseline_bytes = max(
@@ -559,19 +511,13 @@ def compute_snapshot_progress(
             )
         )
         entry_manifest: "_Lazy[Optional[download_manifest.Manifest]]" = _Lazy(
-            lambda raw_manifest = raw_manifest, entry = entry: raw_manifest.get()
+            lambda raw_manifest = raw_manifest: raw_manifest.get()
             if manifest_matches_download(raw_manifest.get(), metadata)
             # A running update reads the previous download's manifest until its worker writes one: that manifest names the old revision, so the old copy read as this download, finished.
             and not (
                 force_active
                 and variant is not None
-                and _previous_runs_manifest(
-                    raw_manifest.get(),
-                    expected_hashes,
-                    job_key = job_key,
-                    generation = generation,
-                    hub_cache = entry.parent,
-                )
+                and manifest_names_other_hashes(raw_manifest.get(), expected_hashes)
             )
             else None
         )
