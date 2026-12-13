@@ -47,7 +47,10 @@ export function ConfigActions() {
   const applyYamlConfig = (content: string, filename: string) => {
     try {
       const config = parseYamlConfig(content);
-      const rl = parseYamlRlSettings(content);
+      const rl = parseYamlRlSettings(
+        content,
+        useTrainingConfigStore.getState().contextLength,
+      );
       // MLX has no RL trainer: an RL file loads its other settings for SFT.
       const isMac = usePlatformStore.getState().deviceType === "mac";
       const outcome = loadYamlTrainingConfig(config, rl, isMac);

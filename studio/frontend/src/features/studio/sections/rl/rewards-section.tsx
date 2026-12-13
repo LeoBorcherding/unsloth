@@ -29,12 +29,14 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
+import { GRPO_REASONING_SYSTEM_PROMPT } from "@/config/training";
 import {
   MAX_GRPO_REWARDS,
   type RewardPreviewScore,
   type RewardRecord,
   type RuleType,
   canEditReward,
+  configuredSystemPrompt,
   deleteReward,
   exportReward,
   formatScore,
@@ -103,6 +105,9 @@ const RewardEditorDialog = lazy(() =>
 
 const SAMPLE_COMPLETION =
   "<reasoning>\n48 + 24 = 72\n</reasoning>\n<answer>\n72\n</answer>";
+// The template already opens <start_working_out>, so the reply starts inside it.
+const REASONING_SAMPLE_COMPLETION =
+  "48 + 24 = 72<end_working_out><SOLUTION>72</SOLUTION>";
 
 const SANDBOX_NAME: Record<string, string> = {
   "mxc-processcontainer": "Windows MXC",
@@ -401,11 +406,13 @@ export function RewardsSection(): ReactElement {
     rewards,
     setRewards,
     mapping,
+    reasoning,
     grpoSystemPrompt,
     isolationMode,
     setIsolationMode,
   } = useTrainingConfigStore(
     useShallow((s) => ({
+      reasoning: s.grpoReasoningFormat,
       rewards: s.grpoRewards,
       setRewards: s.setGrpoRewards,
       mapping: s.rlRoleMapping,
@@ -429,7 +436,19 @@ export function RewardsSection(): ReactElement {
   // null: closed; undefined record: a new reward.
   const [editor, setEditor] = useState<{ record?: RewardRecord } | null>(null);
   const [copied, setCopied] = useState<string | null>(null);
-  const [completion, setCompletion] = useState(SAMPLE_COMPLETION);
+  const [completion, setCompletion] = useState(
+    reasoning ? REASONING_SAMPLE_COMPLETION : SAMPLE_COMPLETION,
+  );
+  useEffect(() => {
+    // Follow the format switch unless the sample was edited.
+    setCompletion((prev) =>
+      prev === SAMPLE_COMPLETION || prev === REASONING_SAMPLE_COMPLETION
+        ? reasoning
+          ? REASONING_SAMPLE_COMPLETION
+          : SAMPLE_COMPLETION
+        : prev,
+    );
+  }, [reasoning]);
   const [referenceEdit, setReferenceEdit] = useState<string | null>(null);
   const [codeFor, setCodeFor] = useState<RewardRecord | null>(null);
 
@@ -485,7 +504,12 @@ export function RewardsSection(): ReactElement {
           rewards.map((r) => byName.get(r.name)?.rule?.compare_to),
         ),
       mapping,
-      systemPrompt: grpoSystemPrompt,
+      // An empty prompt can survive turning the reasoning format on; training adds its prompt.
+      systemPrompt: configuredSystemPrompt(
+        grpoSystemPrompt,
+        reasoning,
+        GRPO_REASONING_SYSTEM_PROMPT,
+      ),
       pythonRewardIsolation: isolationMode,
     },
     completion,

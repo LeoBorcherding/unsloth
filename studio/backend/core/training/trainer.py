@@ -5309,6 +5309,10 @@ class UnslothTrainer:
             self.tokenizer = get_training_chat_template(
                 self.tokenizer, self.model_name, dataset_final_format
             )
+            rl_settings = training_args.get("rl_settings") or {}
+            if training_args.get("objective") == "grpo" and rl_settings.get("reasoning_format"):
+                from core.training.rl_format import apply_reasoning_template
+                apply_reasoning_template(self.tokenizer)
 
             data_collator = None
             audio_response_masker = None
@@ -5765,19 +5769,44 @@ class UnslothTrainer:
                     and getattr(rl_tokenizer, "chat_template", None)
                 ):
                     self.tokenizer.chat_template = rl_tokenizer.chat_template
-                logger.info(f"Configuring {objective.upper()} trainer\n")
-                self.trainer = build_rl_trainer(
-                    objective,
+                from core.training.rl_format import warmup_then_build
+
+                rl_train = dataset["dataset"] if isinstance(dataset, dict) else dataset
+                reward_specs = training_args.get("reward_specs") or []
+
+                def _status(message: str) -> None:
+                    self._update_progress(status_message = message)
+
+                self.trainer = warmup_then_build(
+                    objective = objective,
+                    rl_settings = rl_settings,
+                    resuming = bool(training_args.get("resume_from_checkpoint")),
                     model = self.model,
                     tokenizer = rl_tokenizer,
-                    train_dataset = dataset["dataset"] if isinstance(dataset, dict) else dataset,
+                    train_dataset = rl_train,
                     eval_dataset = eval_dataset,
                     config_args = config_args,
-                    settings = training_args.get("rl_settings") or {},
-                    reward_specs = training_args.get("reward_specs") or [],
+                    reward_specs = reward_specs,
+                    build = lambda reward_worker: build_rl_trainer(
+                        objective,
+                        model = self.model,
+                        tokenizer = rl_tokenizer,
+                        train_dataset = rl_train,
+                        eval_dataset = eval_dataset,
+                        config_args = config_args,
+                        settings = rl_settings,
+                        reward_specs = reward_specs,
+                        on_warning = self._record_warning,
+                        continues_adapter = getattr(self, "continues_adapter", False),
+                        reward_worker = reward_worker,
+                    ),
+                    should_stop = lambda: self.should_stop,
+                    on_status = _status,
                     on_warning = self._record_warning,
-                    continues_adapter = getattr(self, "continues_adapter", False),
                 )
+                if self.trainer is None:
+                    self._update_progress(is_training = False, status_message = "Training cancelled.")
+                    return
                 if rl_tokenizer is not self.tokenizer:
                     self.trainer.processing_class = self.tokenizer
             elif self.is_audio_vlm and not raw_text_mode:

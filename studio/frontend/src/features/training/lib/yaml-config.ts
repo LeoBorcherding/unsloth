@@ -2,6 +2,14 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import {
+  GRPO_DEFAULT_REWARDS,
+  GRPO_DEFAULT_SYSTEM_PROMPT,
+  GRPO_FORMAT_WARMUP_MIN_CONTEXT,
+  GRPO_FORMAT_WARMUP_STEPS,
+  GRPO_REASONING_REWARDS,
+  GRPO_REASONING_SYSTEM_PROMPT,
+} from "@/config/training";
+import {
   GRPO_VARIANTS,
   type GrpoPythonRewardIsolation,
   type GrpoRewardSelection,
@@ -150,6 +158,8 @@ export function serializeConfigToYaml(
             temperature: state.grpoTemperature,
             epsilon_high: state.grpoEpsilonHigh,
             mask_truncated_completions: state.grpoMaskTruncatedCompletions,
+            reasoning_format: state.grpoReasoningFormat,
+            format_warmup_steps: state.grpoFormatWarmupSteps,
             python_reward_isolation: state.grpoPythonRewardIsolation,
             enable_thinking: state.grpoEnableThinking,
             system_prompt: state.grpoSystemPrompt,
@@ -172,6 +182,8 @@ export interface YamlRlSettings {
   grpoTemperature?: number;
   grpoEpsilonHigh?: number | null;
   grpoMaskTruncatedCompletions?: boolean;
+  grpoReasoningFormat?: boolean;
+  grpoFormatWarmupSteps?: number;
   grpoPythonRewardIsolation?: GrpoPythonRewardIsolation;
   grpoEnableThinking?: boolean;
   grpoSystemPrompt?: string;
@@ -184,9 +196,18 @@ const numOrNull = (v: unknown): number | null | undefined =>
   v === null ? null : isNum(v) ? v : undefined;
 
 /** Objective and RL settings from a saved YAML (no rl section = SFT; mistyped fields dropped). */
-export function parseYamlRlSettings(text: string): YamlRlSettings {
+/** `currentContext` stands in for a file that leaves the context out, which keeps the store's. */
+export function parseYamlRlSettings(
+  text: string,
+  currentContext?: number,
+): YamlRlSettings {
   const parsed = yaml.load(text) as Record<string, unknown> | null;
-  return parseRlSection(parsed?.rl, false);
+  const training = parsed?.training as Record<string, unknown> | undefined;
+  return parseRlSection(
+    parsed?.rl,
+    training?.max_seq_length ?? currentContext,
+    false,
+  );
 }
 
 /** A saved run's objective, `rl_settings` and `reward_specs`. */
@@ -194,15 +215,22 @@ export function parseRunConfigRlSettings(
   config: Record<string, unknown>,
 ): YamlRlSettings {
   const settings = config.rl_settings;
-  return parseRlSection({
-    ...(settings !== null && typeof settings === "object" ? settings : {}),
-    objective: config.objective,
-    rewards: config.reward_specs,
-  });
+  return parseRlSection(
+    {
+      ...(settings !== null && typeof settings === "object" ? settings : {}),
+      objective: config.objective,
+      rewards: config.reward_specs,
+    },
+    config.max_seq_length,
+  );
 }
 
 // An imported file may raise Python reward isolation to "required", never lower it to "auto".
-function parseRlSection(rl: unknown, allowAutoIsolation = true): YamlRlSettings {
+function parseRlSection(
+  rl: unknown,
+  context?: unknown,
+  allowAutoIsolation = true,
+): YamlRlSettings {
   if (rl == null || typeof rl !== "object" || Array.isArray(rl)) {
     return { trainingObjective: "sft" };
   }
@@ -253,6 +281,24 @@ function parseRlSection(rl: unknown, allowAutoIsolation = true): YamlRlSettings 
       : undefined,
   );
   set("grpoEpsilonHigh", inRange(r.epsilon_high, 0, 1, true));
+  if (typeof r.reasoning_format === "boolean") {
+    out.grpoReasoningFormat = r.reasoning_format;
+  }
+  set(
+    "grpoFormatWarmupSteps",
+    // The backend's range: anything else would only fail at Start.
+    intInRange(r.format_warmup_steps, 0, 1000) ?? undefined,
+  );
+  // An omitted count gets the backend's default, not the store's 0, when the context is known
+  // to fit it; a written 0 stays.
+  if (
+    out.grpoReasoningFormat === true &&
+    out.grpoFormatWarmupSteps === undefined &&
+    isNum(context) &&
+    context >= GRPO_FORMAT_WARMUP_MIN_CONTEXT
+  ) {
+    out.grpoFormatWarmupSteps = GRPO_FORMAT_WARMUP_STEPS;
+  }
   if (typeof r.mask_truncated_completions === "boolean") {
     out.grpoMaskTruncatedCompletions = r.mask_truncated_completions;
   }
@@ -283,6 +329,17 @@ function parseRlSection(rl: unknown, allowAutoIsolation = true): YamlRlSettings 
         isNum(x.weight) && x.weight >= -10 && x.weight <= 10 ? x.weight : 1;
       return [{ name: x.name, weight }];
     });
+  }
+  // A config that names the format but not its prompt or rewards gets that format's, not
+  // whatever the store had.
+  if (out.grpoReasoningFormat !== undefined) {
+    const reasoning = out.grpoReasoningFormat;
+    out.grpoSystemPrompt ??= reasoning
+      ? GRPO_REASONING_SYSTEM_PROMPT
+      : GRPO_DEFAULT_SYSTEM_PROMPT;
+    out.grpoRewards ??= (
+      reasoning ? GRPO_REASONING_REWARDS : GRPO_DEFAULT_REWARDS
+    ).map((r) => ({ ...r }));
   }
   return out;
 }
