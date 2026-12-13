@@ -143,7 +143,9 @@ class TabbyAPI(ServerEngine):
         run([uv, "venv", "--python", "3.12", *managed, env_path / "venv"])
         progress("installing", "Installing ExLlamaV3 and its PyTorch")
         python = self._python(env_path)
-        indexes = [arg for url in _ROCM_INDEXES for arg in ("--extra-index-url", url)] if rocm else []
+        indexes = (
+            [arg for url in _ROCM_INDEXES for arg in ("--extra-index-url", url)] if rocm else []
+        )
         run(
             [
                 uv,
