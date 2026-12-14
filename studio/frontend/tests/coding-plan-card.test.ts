@@ -41,6 +41,17 @@ const card = loadWithStubs<typeof PlanCardModule>(
     },
     "./plan-model": planModel,
     "./plan-preview": preview,
+    "./session": {
+      chatName: (_state: unknown, chat: { id: string }) =>
+        chat.id === "fresh" ? "Word count CLI" : null,
+    },
+    "./shared-session": {
+      codingSession: {
+        subscribe: () => () => {},
+        getSnapshot: () => ({}),
+        openConversation: async (id: string) => void opened.push({ chat: id }),
+      },
+    },
     "./tool-report": {
       useDisclosure: () => [disclosure.open, () => {}] as const,
     },
@@ -119,6 +130,24 @@ test("the current plan is a document card: status, version, title, what it names
     assert.match(markup, new RegExp(`aria-label="${label}"`));
   assert.match(markup, />Copy plan file path</);
   assert.match(markup, />Open in panel</);
+});
+
+test("the Delivery Plan's text above its first step reads under Steps, before the steps", () => {
+  disclosure.open = false;
+  const markup = render({
+    plan: {
+      ...plan,
+      markdown: markdown.replace(
+        "## Delivery Plan\n",
+        "## Delivery Plan\nRun these against staging only.\n\n",
+      ),
+    },
+    current: true,
+  });
+  assert.match(
+    markup,
+    />Steps<\/h3>[\s\S]*Run these against staging only\.[\s\S]*Parse arguments/,
+  );
 });
 
 test("a plan without stages or a known version shows only what it has", () => {
@@ -235,4 +264,18 @@ test("a superseded revision reads as revised and never as the current plan", () 
   assert.match(markup, /data-plan-superseded="true"/);
   assert.equal(status(markup), "Revised");
   assert.match(markup, /version <\/span>v1/);
+});
+
+test("a plan handed to another chat says where it is being implemented and opens that chat", () => {
+  const markup = render({
+    plan: { ...plan, status: "saved_stopped", implemented_in: "fresh" },
+    current: true,
+  });
+  assert.equal(status(markup), "Implementing in another chat");
+  assert.match(markup, />Open Word count CLI</);
+  const unnamed = render({
+    plan: { ...plan, status: "saved_stopped", implemented_in: "unlisted" },
+    current: true,
+  });
+  assert.match(unnamed, />Open that chat</);
 });

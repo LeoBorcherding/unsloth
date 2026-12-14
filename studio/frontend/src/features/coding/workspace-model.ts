@@ -6,6 +6,7 @@
 
 import {
   type ChildAttempt,
+  type ChildEnd,
   type ChildIdentity,
   childDescription,
   childKey,
@@ -15,24 +16,33 @@ import type { GitChanges, GitWorkspace } from "./git-workspace-client.ts";
 import { goalActionDisabledReason } from "./goal.ts";
 import {
   type PlanDocument,
-  type PlanHistory,
+  type PlanRevision,
   type PlanProgress,
   type PlanStage,
   type StepStatus,
   parsePlan,
+  plainTitle,
   planHistory,
   planProgress,
   stageStatuses,
 } from "./plan-model.ts";
 import { type NativePlan, samePlanContent } from "./plan-types.ts";
-import { type OpenQuestionForm, openForm } from "./question-flow.ts";
+import {
+  type AnsweredQuestion,
+  type OpenQuestionForm,
+  openForm,
+} from "./question-flow.ts";
 import type { CodingRunState, QuestionAnswerForm } from "./run-session.ts";
 import type {
+  BackgroundTerminalEntry,
+  CodingRow,
+  ConversationSummary,
   GoalAction,
   NativeGoal,
   NativeUserRequest,
   UserRequestSource,
 } from "./run-types.ts";
+import { endStatus } from "./subagent.ts";
 import { type TodoSnapshot, toTodoSnapshot, todoCounts } from "./todos.ts";
 
 /** Who raised a request: the chat's own agent or one of its subagents. */
@@ -44,7 +54,7 @@ const requestOrigin = (source: UserRequestSource): RequestOrigin =>
 /** Approvals and questions name the pending request they wait on. */
 export type WaitReason =
   | { kind: "approval" | "question"; from: RequestOrigin; requestId: string }
-  | { kind: "plan" | "goal_blocked"; from: RequestOrigin };
+  | { kind: "plan" | "goal_blocked" | "goal_paused"; from: RequestOrigin };
 
 /** Waiting beats running, and running beats finished-unread. */
 export type ChatStatus =
@@ -72,26 +82,28 @@ export type SubagentStatus =
   | "running"
   | "waiting"
   | "done"
+  | "stopped"
   | "failed"
   | "unknown";
 export interface Subagent {
   /** Stable across renders; `childKey` of the identity. */
   id: string;
   identity: ChildIdentity;
-  parentChatId: string;
   /** The agent type, for example "Explore". */
   name: string;
   task: string;
+  /** The task the parent gave it, set only when another subagent of the chat shares its name. */
+  label: string | null;
   status: SubagentStatus;
   /** Its latest activity line, or how it ended; null before it reports one. */
   activity: string | null;
   model: string | null;
   tokens: number | null;
   elapsedMs: number | null;
-  /** Not on the wire yet. */
-  startedAt: number | null;
-  /** Permission profile label ("Read-only"); not on the wire yet. */
-  permissions: string | null;
+  /** The harness says its tools cannot change the workspace; false when it can or when unknown. */
+  readOnly: boolean;
+  /** Why it ended without completing; null while it runs, once it completed, or when unknown. */
+  end: ChildEnd | null;
 }
 
 const failedChild = new Set(["failed", "deadline", "interrupted"]);
@@ -99,50 +111,129 @@ const failedChild = new Set(["failed", "deadline", "interrupted"]);
 const agentName = (profile: string) =>
   profile[0].toUpperCase() + profile.slice(1).replaceAll(/[-_]/g, " ");
 
-export function toSubagent(
-  parentChatId: string,
-  child: ChildAttempt,
-): Subagent {
+export function toSubagent(child: ChildAttempt): Subagent {
   const presentation = child.presentation ?? null;
+  const end = child.ended_by ?? null;
   return {
     id: childKey(child),
     identity: { handle: child.handle, attempt: child.attempt },
-    parentChatId,
     name: agentName(presentation?.agent || child.profile || "Agent"),
     task: childDescription(child),
+    label: null,
     status:
       child.status === "queued" || child.status === "running"
         ? child.historical
           ? "unknown"
           : "running"
-        : failedChild.has(child.status)
-          ? "failed"
-          : "done",
+        : end
+          ? endStatus(end)
+          : failedChild.has(child.status)
+            ? "failed"
+            : child.status === "stopped"
+              ? "stopped"
+              : "done",
     activity: child.activity || null,
     model: child.model ?? presentation?.model ?? null,
-    tokens: presentation?.tokens ?? null,
-    elapsedMs: presentation?.elapsed_ms ?? null,
-    startedAt: null,
-    permissions: null,
+    // Zero is what Mimir reports for a run it has not measured, such as one restored after a restart.
+    tokens: presentation?.tokens || null,
+    elapsedMs: presentation?.elapsed_ms || null,
+    readOnly: child.can_modify_workspace === false,
+    end,
   };
 }
 
 /** A subagent with a pending request waits on the user, whatever its attempt reports. */
-export function toSubagents(
-  parentChatId: string,
-  children: readonly ChildAttempt[],
-  requests: readonly NativeUserRequest[],
+function withWaits(
+  agents: Subagent[],
+  waits: readonly { source: UserRequestSource }[],
 ): Subagent[] {
   const asking = new Set(
-    requests.flatMap((request) =>
-      request.source.kind === "child" ? [childKey(request.source)] : [],
+    waits.flatMap(({ source }) =>
+      source.kind === "child" ? [childKey(source)] : [],
     ),
   );
-  return children.map((child) => {
-    const agent = toSubagent(parentChatId, child);
-    return asking.has(agent.id) ? { ...agent, status: "waiting" } : agent;
+  return agents.map((agent) =>
+    asking.has(agent.id) ? { ...agent, status: "waiting" } : agent,
+  );
+}
+
+/** Subagents that share a name are told apart by their tasks. Attempts of one handle are one subagent. */
+function tellApart(agents: Subagent[], all: readonly Subagent[]): Subagent[] {
+  const handles = new Map<string, Set<string>>();
+  for (const agent of all)
+    handles.set(
+      agent.name,
+      (handles.get(agent.name) ?? new Set()).add(agent.identity.handle),
+    );
+  return agents.map((agent) =>
+    (handles.get(agent.name)?.size ?? 0) > 1
+      ? { ...agent, label: agent.task || null }
+      : agent,
+  );
+}
+
+/** `all` is every attempt of the chat, for naming when `children` is only some of them. */
+export const toSubagents = (
+  children: readonly ChildAttempt[],
+  requests: readonly NativeUserRequest[],
+  all: readonly ChildAttempt[] = children,
+): Subagent[] =>
+  withWaits(tellApart(children.map(toSubagent), all.map(toSubagent)), requests);
+
+// Chats that are not open, from their summaries
+
+/** The newest saved entry's time in ms, from the wire's RFC 3339 text. */
+export function toUpdatedAt(value: unknown): number | null {
+  const time = typeof value === "string" ? Date.parse(value) : Number.NaN;
+  return Number.isFinite(time) ? time : null;
+}
+
+const summaryWaitKind: Record<
+  ConversationSummary["waiting"][number]["kind"],
+  WaitReason["kind"]
+> = {
+  approval: "approval",
+  question: "question",
+  plan_review: "plan",
+  goal_blocked: "goal_blocked",
+  goal_paused: "goal_paused",
+};
+
+/** In the summary's order. */
+export function summaryWaitReasons(
+  waiting: ConversationSummary["waiting"],
+): WaitReason[] {
+  return waiting.flatMap((wait): WaitReason[] => {
+    const kind = summaryWaitKind[wait.kind];
+    const from = requestOrigin(wait.source);
+    if (kind === "approval" || kind === "question")
+      return wait.request_id
+        ? [{ kind, from, requestId: wait.request_id }]
+        : [];
+    return [{ kind, from }];
   });
 }
+
+/** A summary carries only queued and running attempts, with no timing or tokens. */
+export const summarySubagents = (summary: ConversationSummary): Subagent[] => {
+  const agents = summary.children.map(
+    (child): Subagent => ({
+      id: childKey(child),
+      identity: { handle: child.handle, attempt: child.attempt },
+      name: agentName(child.profile || "Agent"),
+      task: child.label ?? "",
+      label: null,
+      status: "running",
+      activity: child.activity,
+      model: null,
+      tokens: null,
+      elapsedMs: null,
+      readOnly: false,
+      end: null,
+    }),
+  );
+  return withWaits(tellApart(agents, agents), summary.waiting);
+};
 
 // Goal
 
@@ -154,76 +245,116 @@ export interface GoalCheck {
 interface GoalBase {
   id: string;
   objective: string;
-  /** Not separate from the objective on the wire yet. */
-  doneWhen: string | null;
+  /** Only the start of a long objective or its evidence reached Studio. */
+  clipped: boolean;
+  /** Rounds started; the design calls them turns. */
   turn: number;
-  /** The harness limits a goal by time, not turns. */
   maxTurns: number | null;
   startedAt: string;
+  /** The done-when criteria, or the reviewer's checklist once verified. */
+  checks: GoalCheck[];
 }
+/** Why a goal is paused: by the user, by a lost owner, by its turn limit, or for another reason. */
+export type GoalStop = "you" | "interrupted" | "turn_limit" | "other";
 export type Goal = GoalBase &
   (
-    | { status: "running"; checks: GoalCheck[] | null }
-    | { status: "paused"; interrupted: boolean; checks: GoalCheck[] | null }
+    | { status: "running" }
+    | {
+        status: "paused";
+        stop: GoalStop;
+        /** What the agent needs, or the pause's detail. */
+        reason: string | null;
+        alternative: string | null;
+      }
     | {
         status: "blocked";
+        /** What the agent needs from the user. */
         reason: string | null;
-        /** A suggested fix the user can apply; not on the wire yet. */
-        suggestedFix: string | null;
-        checks: GoalCheck[] | null;
+        /** A way forward the agent can take once the user accepts it. */
+        alternative: string | null;
       }
-    | {
-        status: "verified";
-        checks: GoalCheck[];
-        limitations: string | null;
-        completedAt: string;
-      }
-    /** Native says complete but sent no reviewer verdict. */
+    | { status: "verified"; limitations: string | null; completedAt: string }
+    /** Complete, but no reviewer checklist reached Studio. */
     | { status: "unverified" }
   );
 
+/** A criterion is met once a review gave it evidence. While the goal runs,
+ * the first unmet one is the one being worked on. */
+function goalChecks(goal: NativeGoal, running: boolean): GoalCheck[] {
+  const active = running
+    ? goal.done_when.findIndex((criterion) => criterion.evidence === null)
+    : -1;
+  return goal.done_when.map((criterion, index) => ({
+    text: criterion.text,
+    evidence: criterion.evidence,
+    status:
+      criterion.evidence !== null
+        ? "met"
+        : index === active
+          ? "active"
+          : "pending",
+  }));
+}
+
+const stops: Record<string, GoalStop> = {
+  user_paused: "you",
+  manual: "you",
+  restart: "interrupted",
+  round_limit: "turn_limit",
+};
+
 export function toGoal(goal: NativeGoal | null | undefined): Goal | null {
   if (!goal || goal.phase === "cleared") return null;
+  // A restart leaves an active goal that waits for an explicit resume.
+  const running = goal.phase === "active" && goal.cause !== "restart";
   const base: GoalBase = {
     id: goal.id,
     objective: goal.objective,
-    doneWhen: null,
-    turn: goal.work_turns,
-    maxTurns: null,
+    clipped: goal.display_clipped === true,
+    turn: goal.rounds,
+    maxTurns: goal.max_rounds,
     startedAt: goal.started_at,
+    checks: goalChecks(goal, running),
   };
+  if (running) return { ...base, status: "running" };
   switch (goal.phase) {
     case "complete":
-      return goal.completion
-        ? {
-            ...base,
-            status: "verified",
-            checks: goal.completion.checklist.map((item) => ({
+      if (!goal.completion) return { ...base, status: "unverified" };
+      return {
+        ...base,
+        status: "verified",
+        checks: goal.done_when.length
+          ? base.checks
+          : goal.completion.checklist.map((item) => ({
               text: item.requirement,
               status: "met",
               evidence: item.evidence || null,
             })),
-            limitations: goal.completion.limitations,
-            completedAt: goal.completion.completed_at,
-          }
-        : { ...base, status: "unverified" };
+        limitations: goal.completion.limitations,
+        completedAt: goal.completion.completed_at,
+      };
     case "blocked":
       return {
         ...base,
         status: "blocked",
         reason: goal.reason,
-        suggestedFix: null,
-        checks: null,
+        alternative: goal.alternative,
       };
-    case "paused":
-      return { ...base, status: "paused", interrupted: false, checks: null };
-    case "active":
-      // A restart leaves an active goal that waits for an explicit resume.
-      return goal.cause === "restart"
-        ? { ...base, status: "paused", interrupted: true, checks: null }
-        : { ...base, status: "running", checks: null };
+    default:
+      return {
+        ...base,
+        status: "paused",
+        stop: stops[goal.cause] ?? "other",
+        reason: goal.reason,
+        alternative: goal.alternative,
+      };
   }
 }
+
+/** The harness paused it for the person (a turn limit, a question, a restart);
+ * a goal the person paused waits on no one. */
+const goalWaitsOnYou = (goal: Goal | null) =>
+  goal?.status === "paused" && goal.stop !== "you";
 
 /** Goal actions the user can take right now. Others are not shown. */
 export function goalActions(state: CodingRunState): GoalAction[] {
@@ -234,8 +365,14 @@ export function goalActions(state: CodingRunState): GoalAction[] {
 
 // Plan
 
-/** A saved plan from an earlier session is still a plan awaiting review. */
-export type PlanStatus = "ready" | "building" | "done" | "abandoned";
+/** A saved plan from an earlier session is still a plan awaiting review, unless
+ * it was handed to another chat to implement (`elsewhere`). */
+export type PlanStatus =
+  | "ready"
+  | "building"
+  | "done"
+  | "abandoned"
+  | "elsewhere";
 export interface PlanStep extends PlanStage {
   /** From the task list while it is this plan's; null otherwise. */
   status: StepStatus | null;
@@ -245,15 +382,19 @@ export interface Plan {
   title: string;
   markdown: string;
   status: PlanStatus;
-  /** The current text's revision number; null while earlier history is not loaded. */
+  /** The harness's number for the current text; null when it sends none. */
   version: number | null;
   /** Null when the plan has no Delivery Plan stages. */
   steps: PlanStep[] | null;
   document: PlanDocument;
   /** Null unless the task list is this plan's stages. */
   progress: PlanProgress | null;
-  /** Revisions oldest first, and what the user decided while it was planned. */
-  history: PlanHistory | null;
+  /** The loaded revisions up to the current text, oldest first, numbered back from `version`. */
+  revisions: (PlanRevision & { version: number })[];
+  /** What the user decided while it was planned, as far as the rows are loaded. */
+  decisions: AnsweredQuestion[];
+  /** When the user approved the current text; null when unknown. */
+  approvedAt: string | null;
   native: NativePlan;
 }
 
@@ -267,28 +408,36 @@ const planStatus: Record<NativePlan["status"], PlanStatus> = {
 };
 
 export function toPlan(
-  state: Pick<CodingRunState, "native" | "rows" | "older" | "viewingEarlier">,
+  state: Pick<CodingRunState, "native" | "rows">,
 ): Plan | null {
   const plan = state.native?.plan;
   if (!plan) return null;
-  const status = planStatus[plan.status];
+  const status = plan.implemented_in ? "elsewhere" : planStatus[plan.status];
   const document = parsePlan(plan.markdown);
-  // Version numbers count from the first revision, so they need the whole history.
-  const history =
-    state.older || state.viewingEarlier ? null : planHistory(state.rows, plan.id);
-  const current = history?.revisions
-    .filter((revision) => samePlanContent(revision.plan, plan))
-    .at(-1);
   const statuses =
     document.stages && (status === "building" || status === "done")
       ? stageStatuses(document.stages, todoList(state))
       : null;
+  const loaded = planHistory(state.rows, plan.id);
+  const index = (loaded?.revisions ?? []).reduce(
+    (last, revision, at) => (samePlanContent(revision.plan, plan) ? at : last),
+    -1,
+  );
+  const version = plan.version ?? null;
+  // The harness numbers only the current text; earlier loaded revisions count back from it.
+  const revisions =
+    loaded && version !== null && index >= 0
+      ? loaded.revisions
+          .slice(0, index + 1)
+          .map((revision, at) => ({ ...revision, version: version - index + at }))
+          .filter((revision) => revision.version >= 1)
+      : [];
   return {
     id: plan.id,
-    title: plan.name,
+    title: plainTitle(plan.name),
     markdown: plan.markdown,
     status,
-    version: current?.version ?? null,
+    version,
     steps:
       document.stages?.map((stage, index) => ({
         ...stage,
@@ -296,7 +445,9 @@ export function toPlan(
       })) ?? null,
     document,
     progress: statuses ? planProgress(statuses) : null,
-    history,
+    revisions,
+    decisions: loaded?.decisions ?? [],
+    approvedAt: loaded?.revisions[index]?.approvedAt ?? null,
     native: plan,
   };
 }
@@ -311,6 +462,8 @@ interface ApprovalBase {
   from: RequestOrigin;
   tool: string;
   cwd: string;
+  /** `cwd` as the person reads it. */
+  where: string;
   reason: string;
   /** What the command does; null when Studio cannot tell. */
   effect: ApprovalEffect | null;
@@ -362,15 +515,18 @@ export function toApproval(request: NativeUserRequest): Approval | null {
     from: requestOrigin(request.source),
     tool: details.tool,
     cwd: details.cwd,
+    where: details.where ?? details.cwd,
     reason: details.reason,
     effect: policy?.effect ?? null,
     outsideProject: policy?.outside_project ?? null,
   };
   const input = details.input;
+  // Inspecting or stopping a retained shell session runs no command.
   if (
+    details.tool === "shell" &&
     isRecord(input) &&
     typeof input.command === "string" &&
-    Object.keys(input).length === 1
+    (input.action ?? "run") === "run"
   )
     return {
       ...base,
@@ -407,7 +563,10 @@ export type ComposerDecision =
       queue: RequestQueue;
     }
   | { kind: "question"; form: OpenQuestionForm; queue: RequestQueue }
-  | { kind: "plan"; plan: Plan };
+  | { kind: "plan"; plan: Plan }
+  /** `opening` is new each time the draft opens; `goal` is the one an edit replaces. */
+  | { kind: "goal_draft"; action: "start"; opening: object }
+  | { kind: "goal_draft"; action: "edit"; opening: object; goal: Goal };
 
 /** Pending requests own the composer even before their forms are answerable.
  * It shows the one the user paged to, else the oldest. */
@@ -446,7 +605,47 @@ export function composerDecision(
   }
   const plan = toPlan(state);
   if (plan?.status === "ready") return { kind: "plan", plan };
+  const draft = state.goalDraft;
+  if (draft?.action === "start")
+    return { kind: "goal_draft", action: "start", opening: draft };
+  const goal = toGoal(state.native?.goal);
+  if (draft?.action === "edit" && goal)
+    return { kind: "goal_draft", action: "edit", opening: draft, goal };
   return null;
+}
+
+/** The goal the prompt speaks to: none while a decision or a pending request owns it. */
+function promptGoal(
+  state: CodingRunState,
+  decision: ComposerDecision | null,
+): Goal | null {
+  return decision || state.native?.user_requests.length
+    ? null
+    : toGoal(state.native?.goal);
+}
+
+/** Sending resumes a blocked goal with the text as guidance. */
+export function promptResumesGoal(
+  state: CodingRunState,
+  decision = composerDecision(state),
+): boolean {
+  return (
+    promptGoal(state, decision)?.status === "blocked" &&
+    goalActionDisabledReason(state, "resume") === null
+  );
+}
+
+/** What the prompt says typing does. */
+export function composerPlaceholder(
+  state: CodingRunState | null,
+  decision: ComposerDecision | null,
+): string {
+  if (decision?.kind === "plan") return "Or say what to change…";
+  if (state && promptResumesGoal(state, decision))
+    return "Tell the agent how to continue; sending resumes the goal…";
+  if (state && promptGoal(state, decision)?.status === "running")
+    return "Steer the goal or queue a message…";
+  return "Do anything…";
 }
 
 // Strips above the composer, in display order.
@@ -459,12 +658,11 @@ export type DockStrip =
 export function dockStrips(state: CodingRunState): DockStrip[] {
   const strips: DockStrip[] = [];
   const goal = toGoal(state.native?.goal);
-  // A goal change in flight shows before native confirms a goal.
+  // A goal being started shows before the harness reports it.
   if (
-    state.native?.goal ||
-    state.goalNotice ||
-    state.goalChanging ||
-    state.reconcilingGoal
+    goal ||
+    state.goalChanging === "start" ||
+    state.reconcilingGoal === "start"
   )
     strips.push({ kind: "goal", goal });
   const plan = toPlan(state);
@@ -563,6 +761,67 @@ export function toTurnTiming(
       ? (response.output_tokens * 1000) / response.duration_ms
       : null,
   };
+}
+
+// Background commands
+
+export interface BackgroundTerminal {
+  launchId: string;
+  /** The command's first line. */
+  command: string;
+  /** When it started, on this browser's clock. */
+  startedAt: number | null;
+  /** The local address its output says it serves. */
+  url: string | null;
+  /** The handle of the subagent that started it; null for the main agent. */
+  owner: string | null;
+}
+
+/** Every agent's commands still running, newest first as the harness lists them. */
+export function toBackgroundTerminals(
+  entries: readonly BackgroundTerminalEntry[],
+  receivedAt: number,
+): BackgroundTerminal[] {
+  return entries.flatMap((entry) =>
+    entry.status === "running"
+      ? [
+          {
+            launchId: entry.launch_id,
+            command:
+              entry.command
+                .split("\n")
+                .map((line) => line.trim())
+                .find(Boolean) ?? entry.command,
+            startedAt:
+              typeof entry.duration_ms === "number"
+                ? receivedAt - entry.duration_ms
+                : null,
+            url: typeof entry.url === "string" ? entry.url : null,
+            owner: entry.agent?.kind === "child" ? entry.agent.handle : null,
+          },
+        ]
+      : [],
+  );
+}
+
+/** The files running write and edit calls are writing right now. */
+export function filesBeingWritten(rows: readonly CodingRow[]): Set<string> {
+  return new Set(
+    rows.flatMap((row) =>
+      row.tool?.status === "running" && row.tool.target_path
+        ? [row.tool.target_path]
+        : [],
+    ),
+  );
+}
+
+/** Writes, edits and commands that have ended; the checkout may have changed after each. */
+export function endedChanges(rows: readonly CodingRow[]): number {
+  return rows.filter(
+    ({ tool }) =>
+      (tool?.display_kind === "file_change" || tool?.display_kind === "shell") &&
+      (tool.status === "completed" || tool.status === "failed"),
+  ).length;
 }
 
 // Tasks
@@ -673,6 +932,7 @@ function waitReasons(state: CodingRunState, goal: Goal | null): WaitReason[] {
     reasons.push({ kind: "plan", from: "main" });
   if (goal?.status === "blocked")
     reasons.push({ kind: "goal_blocked", from: "main" });
+  if (goalWaitsOnYou(goal)) reasons.push({ kind: "goal_paused", from: "main" });
   return reasons;
 }
 
@@ -682,11 +942,7 @@ export function deriveWorkspace(
   const { run: state, git } = sources;
   const native = state.native;
   const goal = toGoal(native?.goal);
-  const subagents = toSubagents(
-    sources.conversationId,
-    sources.children,
-    native?.user_requests ?? [],
-  );
+  const subagents = toSubagents(sources.children, native?.user_requests ?? []);
   const runningAgents = subagents.filter(
     (agent) => agent.status === "running",
   ).length;

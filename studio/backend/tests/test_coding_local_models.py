@@ -146,7 +146,7 @@ async def test_native_admission_reuses_studio_launch_preferences_without_force_o
     assert not launch.force_alongside
     await serving.acquire(request, None)
     assert len(launches) == 1
-    with pytest.raises(CodingRuntimeError, match = "identity"):
+    with pytest.raises(CodingRuntimeError, match = "doesn't match the request"):
         await serving.acquire({**request, "api_model": "different"}, None)
     with pytest.raises(CodingRuntimeError) as changed:
         await serving.acquire({**request, "operation_id": "forged-op", "api_model": "different"}, None)

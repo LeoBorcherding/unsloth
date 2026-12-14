@@ -5,12 +5,16 @@
 // panel's subagent view over a fixture child view. Copy here is fixture content.
 
 import { SidebarProvider } from "@/components/ui/sidebar";
-import type { ChildAttempt } from "@/features/coding/child-types";
+import type { ChildAttempt, ChildEnd } from "@/features/coding/child-types";
 import { createChildView } from "@/features/coding/child-view";
 import { CodingWorkspace } from "@/features/coding/coding-workspace";
 import { useCodingPanel } from "@/features/coding/panel-controller";
 import type { CodingRun } from "@/features/coding/run-session";
-import type { CodingRow, EntryPage } from "@/features/coding/run-types";
+import type {
+  CodingRow,
+  EntryPage,
+  NativeUserRequest,
+} from "@/features/coding/run-types";
 import { TranscriptBlocks } from "@/features/coding/transcript";
 import {
   latestWindow,
@@ -29,6 +33,7 @@ const runner = (extra: Partial<ChildAttempt> = {}) =>
   childAttempt("runner", {
     cut: cut("runner"),
     model: "Qwen3.6-35B-A3B",
+    can_modify_workspace: false,
     profile: "test-runner",
     description: "Run the hub tests and report each failure",
     activity: "Found 1 failure · reading the fixture",
@@ -120,7 +125,11 @@ const childRows: CodingRow[] = [
 ];
 
 /** The panel opened on one agent, over a fixture child view that reads `rows`. */
-function fixtureRun(children: ChildAttempt[], rows: CodingRow[]): CodingRun {
+function fixtureRun(
+  children: ChildAttempt[],
+  rows: CodingRow[],
+  requests: NativeUserRequest[] = [],
+): CodingRun {
   const never = () => new Promise<never>(() => {});
   const view = createChildView("chat", {
     readEntries: async (_id, at): Promise<EntryPage> => ({
@@ -138,7 +147,7 @@ function fixtureRun(children: ChildAttempt[], rows: CodingRow[]): CodingRun {
   });
   view.capture(children, []);
   view.setConnected(true);
-  const state = runState();
+  const state = runState({}, { user_requests: requests });
   return {
     childView: view,
     subscribe: () => () => {},
@@ -233,23 +242,16 @@ const launch = (child: ChildAttempt): CodingRow => ({
 });
 
 /** The transcript's card for a request that started agents. */
-function AgentsCardFixture({ agents }: { agents: ChildAttempt[] }) {
-  const [view] = useState(() => {
-    const never = () => new Promise<never>(() => {});
-    const view = createChildView("chat", {
-      readEntries: never,
-      readPublicEntry: never,
-      readChild: never,
-    });
-    view.capture(agents, []);
-    view.setConnected(true);
-    return view;
-  });
+function AgentsCardFixture({
+  agents,
+  requests = [],
+}: { agents: ChildAttempt[]; requests?: NativeUserRequest[] }) {
+  const [run] = useState(() => fixtureRun(agents, [], requests));
   return (
     <div className="flex w-[620px] flex-col gap-3">
       <TranscriptBlocks
         blocks={projectTranscript(agents.map(launch), latestWindow())}
-        childView={view}
+        run={run}
       />
     </div>
   );
@@ -266,6 +268,19 @@ const finished = (child: ChildAttempt, activity: string, elapsed: number) => ({
   },
 });
 
+/** An attempt that ended without completing, as the harness recorded why. */
+const ended = (
+  child: ChildAttempt,
+  status: "stopped" | "failed",
+  end: ChildEnd,
+): ChildAttempt => ({
+  ...child,
+  status,
+  ended_by: end,
+  activity: status === "stopped" ? "Stopped" : "Failed",
+  presentation: child.presentation && { ...child.presentation, status },
+});
+
 export const agentSections: SmokeSection[] = [
   {
     id: "agents-card-running",
@@ -274,6 +289,31 @@ export const agentSections: SmokeSection[] = [
     render: () => (
       <AgentsCardFixture
         agents={[runner({ activity: null }), explore({ activity: null })]}
+      />
+    ),
+  },
+  {
+    id: "agents-card-same-profile",
+    title: "Transcript · two agents of one profile, told apart by their tasks",
+    width: 680,
+    render: () => (
+      <AgentsCardFixture
+        agents={[
+          runner(),
+          childAttempt("runner-2", {
+            ...runner(),
+            handle: "runner-2",
+            cut: cut("runner-2"),
+            description: "Run the CLI tests",
+            activity: "Running pytest tests/test_cli.py",
+            presentation: {
+              ...runner().presentation,
+              agent_id: "runner-2",
+              description: "Run the CLI tests",
+            } as ChildAttempt["presentation"],
+          }),
+          explore({ activity: null }),
+        ]}
       />
     ),
   },
@@ -290,6 +330,62 @@ export const agentSections: SmokeSection[] = [
             "No other retry paths outside hub/workers",
             51_000,
           ),
+        ]}
+      />
+    ),
+  },
+  {
+    id: "agents-card-ended",
+    title: "Transcript · one finished, one you stopped, one failed",
+    width: 680,
+    render: () => (
+      <AgentsCardFixture
+        agents={[
+          finished(
+            explore(),
+            "No other retry paths outside hub/workers",
+            51_000,
+          ),
+          ended(runner(), "stopped", { kind: "user", message: null }),
+          ended(
+            childAttempt("docs", {
+              ...explore(),
+              handle: "docs",
+              cut: cut("docs"),
+              description: "Check the docs for the resume flag",
+              presentation: {
+                ...explore().presentation,
+                agent_id: "docs",
+                agent: "Docs check",
+                description: "Check the docs for the resume flag",
+              } as ChildAttempt["presentation"],
+            }),
+            "failed",
+            { kind: "failure", message: "Provider returned 500" },
+          ),
+        ]}
+      />
+    ),
+  },
+  {
+    id: "agents-card-waiting",
+    title: "Transcript · one agent waiting on an approval",
+    width: 680,
+    render: () => (
+      <AgentsCardFixture
+        agents={[runner(), explore({ activity: null })]}
+        requests={[
+          {
+            id: "runner-approval",
+            questions: [],
+            source: { kind: "child", handle: "runner", attempt: 1 },
+            approval: {
+              tool: "shell",
+              cwd: "/demo",
+              reason: "Runs a command",
+              input: { command: "pytest hub/tests -x -q" },
+            },
+          },
         ]}
       />
     ),
@@ -328,6 +424,21 @@ export const agentSections: SmokeSection[] = [
         ]}
         rows={childRows}
         open="explore"
+      />
+    ),
+  },
+  {
+    id: "subagent-view-stopped",
+    title: "Panel · subagent you stopped: how it ended, no Stop, no composer",
+    width: 1040,
+    render: () => (
+      <AgentPanel
+        agents={[
+          ended(runner(), "stopped", { kind: "user", message: null }),
+          explore(),
+        ]}
+        rows={childRows}
+        open="runner"
       />
     ),
   },

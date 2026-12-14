@@ -13,17 +13,17 @@ import * as replyProse from "../src/features/coding/reply-prose.ts";
 import type * as Transcript from "../src/features/coding/transcript.tsx";
 import type * as ToolReport from "../src/features/coding/tool-report.tsx";
 import type { CodingRow } from "../src/features/coding/run-types.ts";
-import {
-  latestWindow,
-  projectTranscript,
-} from "../src/features/coding/transcript-model.ts";
+import * as transcriptModel from "../src/features/coding/transcript-model.ts";
 import * as fileChanges from "../src/features/coding/file-changes.ts";
 import * as format from "../src/features/coding/format.ts";
 import type * as FileReport from "../src/features/coding/file-change-report.tsx";
 import * as planTypes from "../src/features/coding/plan-types.ts";
+import * as questionFlow from "../src/features/coding/question-flow.ts";
 import * as subagent from "../src/features/coding/subagent.ts";
 import * as workspaceModel from "../src/features/coding/workspace-model.ts";
 import { loadWithStubs } from "./helpers/module-stubs.ts";
+
+const { latestWindow, projectTranscript } = transcriptModel;
 
 // Real React, rendered on the server: actual markup, not a stub tree.
 const react = {
@@ -51,7 +51,9 @@ const stubs: Record<string, unknown> = {
   "./panel-controller": { useCodingPanel: () => ({ shown: null, open: () => {} }) },
   "./file-changes": fileChanges,
   "./plan-card": { PlanCard: () => null },
+  "./goal-event-row": { GoalEventRow: () => null, GoalTag: () => null },
   "./plan-types": planTypes,
+  "./question-flow": questionFlow,
   "./reply-prose": replyProse,
 };
 const fileReport = loadWithStubs<typeof FileReport>(
@@ -59,6 +61,7 @@ const fileReport = loadWithStubs<typeof FileReport>(
   stubs,
 );
 stubs["./file-change-report"] = fileReport;
+stubs["./transcript-model"] = transcriptModel;
 const toolReport = loadWithStubs<typeof ToolReport>(
   new URL("../src/features/coding/tool-report.tsx", import.meta.url),
   stubs,
@@ -97,6 +100,14 @@ const childView = {
   },
 };
 
+/** A run whose child view is `view` and whose pending requests are `requests`. */
+const runWith = (view: unknown, requests: unknown[] = []) =>
+  ({
+    childView: view,
+    subscribe: () => () => {},
+    getSnapshot: () => ({ native: { user_requests: requests } }),
+  }) as never;
+
 test("multi-megabyte prose passes complete native text to the shared Markdown renderer", () => {
   const text =
     "EVAL_TRANSPORT_BEGIN " + "é中文😀z ".repeat(180000) + "EVAL_TRANSPORT_END";
@@ -110,7 +121,7 @@ test("multi-megabyte prose passes complete native text to the shared Markdown re
   const markup = renderToStaticMarkup(
     React.createElement(transcript.TranscriptBlocks, {
       blocks: projectTranscript([row], latestWindow("r")),
-      childView: null,
+      run: null,
     }),
   );
   const markdown = markup.match(
@@ -133,7 +144,7 @@ test("formatted prose continues through the Markdown renderer", () => {
     const markup = renderToStaticMarkup(
       React.createElement(transcript.TranscriptBlocks, {
         blocks: projectTranscript([row], latestWindow()),
-        childView: null,
+        run: null,
       }),
     );
     assert.match(markup, /data-markdown/, text);
@@ -155,13 +166,49 @@ test("unresolved saved entries render explicit content feedback and a retry with
   const markup = renderToStaticMarkup(
     React.createElement(transcript.TranscriptBlocks, {
       blocks: projectTranscript([row], latestWindow()),
-      childView: null,
+      run: null,
     }),
   );
   assert.match(markup, /Saved entry content is not loaded/);
   assert.match(markup, /Read failed/);
   assert.match(markup, /Retry loading entry/);
-  assert.doesNotMatch(markup, /Content clipped|Native activity|disabled/);
+  assert.doesNotMatch(markup, /Content clipped|>Activity<|disabled/);
+});
+
+test("an answered question reads as the question and what was picked or typed", () => {
+  const answer = (questions: CodingRow["answer"] extends infer A ? A extends { questions?: infer Q } ? Q : never : never): CodingRow => ({
+    id: "answer:e1",
+    entry_id: "e1",
+    request_id: "r1",
+    kind: "user",
+    text: "q4_k_m",
+    answer: {
+      request_id: "r1",
+      user_request_id: "u1",
+      answers: [
+        { question_id: "quant", selected_options: ["q4_k_m"], freeform_text: null },
+        { question_id: "where", selected_options: [], freeform_text: "the export folder" },
+      ],
+      questions,
+    },
+  });
+  const render = (row: CodingRow) =>
+    renderToStaticMarkup(
+      React.createElement(transcript.TranscriptBlocks, {
+        blocks: projectTranscript([row], latestWindow()),
+        run: null,
+      }),
+    );
+  const markup = render(
+    answer([
+      { id: "quant", prompt: "Which quantization?", allow_multiple: false, options: [{ label: "q4_k_m", description: "Smaller" }] },
+      { id: "where", prompt: "Where should it go?", allow_multiple: false, options: [] },
+    ]),
+  );
+  assert.match(markup, />Which quantization\?<\/span>.*>q4_k_m<\/span>/);
+  assert.match(markup, />Where should it go\?<\/span>.*>the export folder<\/span>/);
+  assert.doesNotMatch(markup, /Answered/);
+  assert.match(render(answer(null)), />Answered<\/span>.*>q4_k_m<\/span>/, "an answer saved without its questions reads alone");
 });
 
 test("an agent launch is its own inspectable card; calls about the agent stay rows with their output", () => {
@@ -238,7 +285,7 @@ test("an agent launch is its own inspectable card; calls about the agent stay ro
       { value: memory },
       React.createElement(transcript.TranscriptBlocks, {
         blocks,
-        childView: childView as never,
+        run: runWith(childView),
       }),
     ),
   );
@@ -253,7 +300,7 @@ test("an agent launch is its own inspectable card; calls about the agent stay ro
   assert.match(markup, /Refused: not accepting messages/);
 });
 
-test("tool rows show the verb with its argument, and groups are titled even for one call", () => {
+test("tool rows show the verb with its argument, and a group of one command is named by it", () => {
   const shell: CodingRow = {
     id: "shell",
     kind: "tool",
@@ -307,18 +354,30 @@ test("tool rows show the verb with its argument, and groups are titled even for 
   const settled = renderToStaticMarkup(
     React.createElement(transcript.TranscriptBlocks, {
       blocks,
-      childView: null,
+      run: null,
     }),
   );
-  assert.match(settled, /Ran 1 command/);
+  assert.match(settled, /Ran <span class="font-mono[^"]*">rg --files -g &#x27;\*\.md&#x27; \| head -100<\/span>/);
+  assert.doesNotMatch(settled, /Ran 1 command/);
   assert.doesNotMatch(settled, /data-testid="coding-tool-row"/, "settled groups fold");
+  const lone = renderToStaticMarkup(
+    React.createElement(transcript.TranscriptBlocks, {
+      blocks: projectTranscript(
+        [{ ...shell, tool: { ...shell.tool!, status: "running" } }],
+        latestWindow("request"),
+      ),
+      run: null,
+    }),
+  );
+  assert.match(lone, /aria-label="Tool output"[^>]*>README.md<\/pre>/, "it opens to the command's output");
+  assert.doesNotMatch(lone, /data-reading-control="tool:/, "with no row of its own to open");
   const live = renderToStaticMarkup(
     React.createElement(transcript.TranscriptBlocks, {
       blocks: projectTranscript(
         [{ ...shell, tool: { ...shell.tool!, status: "running" } }, read],
         latestWindow("request"),
       ),
-      childView: null,
+      run: null,
     }),
   );
   assert.match(live, /coding-shimmer/, "a live group title shimmers");
@@ -327,6 +386,69 @@ test("tool rows show the verb with its argument, and groups are titled even for 
   assert.doesNotMatch(live, /Running<\/span>/);
   assert.match(live, /head -100/);
   assert.match(live, /title="crates\/mimir-cli\/src\/main.rs"[^>]*>main.rs</);
+});
+
+test("a call's row says how it ended from its outcome, never from its output", () => {
+  const ended = (
+    id: string,
+    output: string,
+    outcome: NonNullable<CodingRow["tool"]>["outcome"],
+  ): CodingRow => ({
+    id,
+    kind: "tool",
+    request_id: "request",
+    tool: {
+      invocation_id: id,
+      call_id: `call-${id}`,
+      request_id: "request",
+      name: "shell",
+      title: "Run command",
+      argument: `step ${id}`,
+      status: "failed",
+      output,
+      outcome,
+      clipped: false,
+      quiet: false,
+      row_group: null,
+      display_kind: "shell",
+    },
+  });
+  const rows = [
+    ended("denied", "The user denied this tool call and said: keep the build folder", {
+      kind: "denied",
+      reason: "keep the build folder",
+    }),
+    ended("refused", "Tool execution denied: Writes outside the project are off.", {
+      kind: "refused",
+      reason: "Writes outside the project are off.",
+    }),
+    ended("stopped", "partial output", { kind: "cancelled", reason: null }),
+    ended("failed", "The user denied this tool call.", { kind: "failed", reason: null }),
+    ended("old", "Shell launch refused: no runner", null),
+  ];
+  const blocks = projectTranscript(rows, latestWindow());
+  const memory = new Map<string, boolean>([
+    [blocks[0].key, true],
+    ...rows.map((row): [string, boolean] => [`invocation:${row.id}`, true]),
+  ]);
+  const markup = renderToStaticMarkup(
+    React.createElement(
+      toolReport.DisclosureMemory,
+      { value: memory },
+      React.createElement(transcript.TranscriptBlocks, { blocks, run: null }),
+    ),
+  );
+  assert.match(markup, /Ran 3 commands · 1 denied · 1 refused · 1 stopped · 2 failed/);
+  assert.match(markup, />You denied this</);
+  assert.match(markup, />You denied this and said: keep the build folder</);
+  assert.match(markup, />Refused</);
+  assert.match(markup, />Refused without asking: Writes outside the project are off\.</);
+  assert.match(markup, />Stopped</);
+  assert.match(markup, /aria-label="Tool output"[^>]*>partial output</);
+  assert.match(markup, /aria-label="Tool output"[^>]*>The user denied this tool call\.</);
+  assert.match(markup, /aria-label="Tool output"[^>]*>Shell launch refused: no runner</);
+  assert.equal(markup.match(/>You denied this</g)?.length, 1);
+  assert.equal(markup.match(/>Refused</g)?.length, 1);
 });
 
 test("accepted input uses the user bubble without a loading banner or native identity", () => {
@@ -408,7 +530,7 @@ test("the agents card counts what a request started and shows each agent's activ
   const markup = renderToStaticMarkup(
     React.createElement(transcript.TranscriptBlocks, {
       blocks,
-      childView: live as never,
+      run: runWith(live),
     }),
   );
   assert.match(markup, /data-testid="coding-agent-group"/);
@@ -420,6 +542,51 @@ test("the agents card counts what a request started and shows each agent's activ
   assert.match(markup, /1m 12s/);
   assert.match(markup, /Open Explorer in the side panel: Failed · Task b/);
   assert.match(markup, /Open Explorer in the side panel: Task c/);
+});
+
+test("a subagent waiting on an approval reads as waiting in the transcript's agents card", () => {
+  const launch: CodingRow = {
+    id: "launch",
+    kind: "tool",
+    request_id: "request",
+    tool: {
+      invocation_id: "launch",
+      call_id: "call-launch",
+      request_id: "request",
+      name: "agent",
+      title: "Explorer: Run the tests",
+      status: "completed",
+      output: "",
+      clipped: false,
+      quiet: false,
+      row_group: null,
+      display_kind: "agent",
+      subagent: {
+        agent_id: "h-tests",
+        attempt: 1,
+        agent: "explorer",
+        description: "Run the tests",
+        model: null,
+        status: "running",
+      },
+    },
+  };
+  const approval = {
+    id: "ur-1",
+    questions: [],
+    source: { kind: "child", handle: "h-tests", attempt: 1 },
+  };
+  const render = (requests: unknown[]) =>
+    renderToStaticMarkup(
+      React.createElement(transcript.TranscriptBlocks, {
+        blocks: projectTranscript([launch], latestWindow()),
+        run: runWith(childView, requests),
+      }),
+    );
+  assert.match(render([]), /data-child-status="running"/);
+  const waiting = render([approval]);
+  assert.match(waiting, /data-child-status="waiting"/);
+  assert.match(waiting, /data-icon="waiting"/);
 });
 
 const shellRow = (id: string, status: string, output: string): CodingRow => ({
@@ -451,7 +618,7 @@ const renderGroup = (
       { value: memory },
       React.createElement(transcript.TranscriptBlocks, {
         blocks,
-        childView: null,
+        run: null,
       }),
     ),
   );

@@ -202,7 +202,7 @@ def run_question_scenarios(page, context, base, provider, first, second_id, repo
         # The answer takes the composer's input slot: the prompt (and its draft)
         # stays mounted but hidden, sending stays blocked, the composer's own
         # Stop stays in place, and no visible blocker/status line repeats it.
-        expect(send_blocker).to_have_text("Answer the native question first.", timeout=60000)
+        expect(send_blocker).to_have_text("Answer the question first.", timeout=60000)
         expect(page.get_by_label("Coding prompt", exact=True)).to_be_hidden()
         expect(page.get_by_role("button", name="Stop", exact=True)).to_have_count(1)
         expect(card.get_by_role("button", name="Stop", exact=True)).to_be_visible()

@@ -192,8 +192,6 @@ test("installed runtime upcoming assistant placeholder is not a native transcrip
     continuationRequested: null,
     planControl: null,
     planControlReconciling: false,
-    planControlUncertain: false,
-    planControlNotice: null,
     planControlError: null,
     goalChanging: null,
     reconcilingGoal: null,

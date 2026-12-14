@@ -5,31 +5,11 @@ from __future__ import annotations
 import re
 import time
 
-from coding_ui import open_saved, opened_id
+from coding_ui import expand_tool, open_saved, opened_id, unfold_activity
 
 # Rows show the native presentation verb ("Write: path", "Read: path", a shell
 # call's "Run <command>"), never the tool name itself.
 TOOL_VERBS = {"write_file": "Write", "read_file": "Read", "shell": "Run"}
-
-
-def unfold_activity(page):
-    """A settled turn folds its activity group; its tool rows mount only when unfolded."""
-    from playwright.sync_api import expect
-    folded = page.locator('[data-testid="coding-activity-group"] > button[aria-expanded="false"]')
-    for _ in range(folded.count()):
-        folded.first.click()
-    expect(folded).to_have_count(0, timeout=60000)
-
-
-def expand_tool(row):
-    """Expand one tool row from its header with the keyboard; returns the header."""
-    from playwright.sync_api import expect
-    toggle = row.locator("button[aria-expanded]").first
-    if toggle.get_attribute("aria-expanded") != "true":
-        toggle.focus()
-        toggle.press("Enter")
-    expect(toggle).to_have_attribute("aria-expanded", "true", timeout=60000)
-    return toggle
 
 
 def tool_result(row):
