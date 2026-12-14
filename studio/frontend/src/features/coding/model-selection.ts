@@ -63,7 +63,11 @@ export function findCodingModel(
   return provider && model ? { provider, model } : null;
 }
 
-export function codingSelectionCatalog(catalog: CodingProviderChoice[]) {
+/** `providerType` picks the row's logo: a Studio connection's comes from its saved connection. */
+export function codingSelectionCatalog(
+  catalog: CodingProviderChoice[],
+  providerType: (provider: string) => string = (provider) => provider,
+) {
   return new Map(
     catalog.flatMap((provider) =>
       provider.models.map(
@@ -78,7 +82,7 @@ export function codingSelectionCatalog(catalog: CodingProviderChoice[]) {
               identity: "opaque",
               providerId: provider.id,
               providerName: provider.name,
-              providerType: provider.id,
+              providerType: providerType(provider.id),
               provider: provider.id,
               model: model.id,
             },

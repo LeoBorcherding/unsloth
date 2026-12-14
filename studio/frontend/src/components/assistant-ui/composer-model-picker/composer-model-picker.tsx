@@ -1643,6 +1643,8 @@ export function ComposerModelPicker({
   const chatLoadedModels = useChatRuntimeStore((s) => s.loadedModels);
   const loadedModels = source?.loadedModels ?? chatLoadedModels;
   const isolatedPane = Boolean(pane) && !runtimeControls;
+  const connectionSettingsId =
+    source?.connectionSettingsId ?? ((providerId: string) => providerId);
   const servedId = servedCheckpoint(loadedModels, checkpoint ?? "", activeVariant);
   const chatModels = useChatRuntimeStore((s) => s.models);
   const pinned = usePinnedModelsStore((s) => s.pinned);
@@ -5366,7 +5368,7 @@ export function ComposerModelPicker({
     for (const row of foundRows) {
       if (row.tab !== group) {
         group = row.tab;
-        const providerId = row.tab.slice(EXT_PREFIX.length);
+        const settingsId = connectionSettingsId(row.tab.slice(EXT_PREFIX.length));
         const name = row.providerName ?? "Connection";
         out.push(
           <SectionHeader
@@ -5376,7 +5378,7 @@ export function ComposerModelPicker({
             divider={out.length > 0}
             collapsed={collapsedSections.has(sectionKey(row.tab))}
             onToggle={() => toggleSection(row.tab)}
-            trailing={!runtimeControls && (
+            trailing={settingsId ? (
               <Hint label="Connection settings">
                 <button
                   type="button"
@@ -5386,7 +5388,7 @@ export function ComposerModelPicker({
                     setOpen(false);
                     useSettingsDialogStore
                       .getState()
-                      .openConnectionSettings(providerId);
+                      .openConnectionSettings(settingsId);
                   }}
                   className="grid size-[calc(20px*var(--ui-space-scale,1))] shrink-0 place-items-center rounded-full text-muted-foreground transition-colors hover:bg-sidebar-accent hover:text-foreground max-md:size-8"
                 >
@@ -5397,7 +5399,7 @@ export function ComposerModelPicker({
                   />
                 </button>
               </Hint>
-            )}
+            ) : null}
           />,
         );
       }
@@ -5504,7 +5506,7 @@ export function ComposerModelPicker({
       ?.scrollIntoView({ block: "nearest", inline: "nearest" });
   }, [tabStrip, viewed]);
   const connectionId = viewed.startsWith(EXT_PREFIX)
-    ? viewed.slice(EXT_PREFIX.length)
+    ? connectionSettingsId(viewed.slice(EXT_PREFIX.length))
     : null;
 
   return (
@@ -6063,7 +6065,7 @@ export function ComposerModelPicker({
                   </Hint>
                 </NonModalDropdownMenu>
               ) : null}
-              {source && connectionId && !runtimeControls ? (
+              {source && connectionId ? (
                 <Hint label="Connection settings">
                   <button
                     type="button"

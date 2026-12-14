@@ -59,6 +59,7 @@ export function CodingModelSelector({
   disabled,
   configuring,
   configure,
+  side = "top",
 }: {
   readCatalog: (
     refresh: boolean,
@@ -73,6 +74,8 @@ export function CodingModelSelector({
   disabled: boolean;
   configuring: boolean;
   configure: (change: CodingConfigurationChange) => Promise<void>;
+  /** As in New Chat: below a centered landing composer, above a docked one. */
+  side?: "top" | "bottom";
 }) {
   const [open, setOpen] = useState(false);
   const [settings, setSettings] = useState<"unopened" | "open" | "closed">("unopened");
@@ -180,11 +183,19 @@ export function CodingModelSelector({
     };
   }, []);
   const connectionsEnabled = useExternalProvidersStore((state) => state.connectionsEnabled);
+  const connections = useExternalProvidersStore((state) => state.providers);
+  const savedConnection = (provider: string | undefined) =>
+    connections.find((saved) => `studio-connection-${saved.id}` === provider);
   const selectionCatalog = useMemo(
-    () => codingSelectionCatalog(result.catalog.filter(
-      (provider) => !studioConnectionBlockedReason(provider.id, connectionsEnabled),
-    )),
-    [result.catalog, connectionsEnabled],
+    () => codingSelectionCatalog(
+      result.catalog.filter(
+        (provider) => !studioConnectionBlockedReason(provider.id, connectionsEnabled),
+      ),
+      (provider) =>
+        connections.find((saved) => `studio-connection-${saved.id}` === provider)
+          ?.providerType ?? provider,
+    ),
+    [result.catalog, connectionsEnabled, connections],
   );
   const models = useMemo(
     () =>
@@ -194,9 +205,7 @@ export function CodingModelSelector({
     [selectionCatalog],
   );
   const selected = findCodingModel(result.catalog, configuration);
-  const connection = useExternalProvidersStore((s) =>
-    s.providers.find((p) => `studio-connection-${p.id}` === selected?.provider.id),
-  );
+  const connection = savedConnection(selected?.provider.id);
   const local = useLocalModel(
     configuration?.provider === "studio-local" ? configuration.model : null,
     () => requestCatalog.current(true),
@@ -459,6 +468,7 @@ export function CodingModelSelector({
     loraModels: [],
     externalModels: models,
     externalConnections: [],
+    connectionSettingsId: (provider) => savedConnection(provider)?.id ?? null,
     onPick: pick,
     eject: unload,
     ejectAll: () => {
@@ -611,7 +621,7 @@ export function CodingModelSelector({
           hosts.settingsPanel,
         )}
       <ComposerModelPickerContext.Provider value={source}>
-        <ComposerModelPicker />
+        <ComposerModelPicker side={side} />
       </ComposerModelPickerContext.Provider>
     </div>
   );

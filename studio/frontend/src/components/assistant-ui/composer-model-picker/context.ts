@@ -63,6 +63,8 @@ export interface ComposerModelPickerSource {
   downloadsDisabled?: boolean;
   listsAudioChat?: boolean;
   hiddenIds?: ReadonlySet<string>;
+  /** The saved connection a provider's settings button opens, or null for none. Defaults to the provider id. */
+  connectionSettingsId?: (providerId: string) => string | null;
   /** False where only local models run (the API page): no Connected or provider tabs. */
   connections?: boolean;
   /** A choice owned outside Chat. Runtime controls opt into the full composer UI. */

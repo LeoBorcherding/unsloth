@@ -113,7 +113,7 @@ function mount(inventoryVersion = 0, local: LocalStub = { models: [], residency:
         return { loadedModels: [], unloading: false, unloadAll: async () => {}, ...local, refresh: local.refresh ?? (async () => local.models) };
       } },
       "@/features/chat": { ...downloadStaging,
-        useExternalProvidersStore: Object.assign((select: (s: { connectionsEnabled: boolean; providers: { id: string; sharedByOwner?: boolean }[] }) => unknown) => select({ connectionsEnabled: enabled, providers: [{id: "saved"}, {id: "shared", sharedByOwner: true}] }), {
+        useExternalProvidersStore: Object.assign((select: (s: { connectionsEnabled: boolean; providers: { id: string; providerType: string; sharedByOwner?: boolean }[] }) => unknown) => select({ connectionsEnabled: enabled, providers: [{id: "saved", providerType: "ollama"}, {id: "shared", providerType: "openrouter", sharedByOwner: true}] }), {
           getState: () => ({ connectionsEnabled: enabled }),
           subscribe(callback: (state: { providers: unknown[] }, previous: { providers: unknown[] }) => void) {
             connectionsChanged = () => callback({ providers: [] }, { providers: [] });
@@ -172,6 +172,10 @@ test("Run settings shows the selected provider's limits and manages only Studio 
   const trigger = view.render(props).notice![0];
   const cleanup = view.start();
   await tick();
+  const logos = Object.fromEntries(view.render(props).source.externalModels.map((row) => [row.providerId, row.providerType]));
+  assert.deepEqual(logos, { native: "native", "studio-connection-saved": "ollama", "studio-connection-shared": "openrouter" });
+  const settingsFor = view.render(props).source.connectionSettingsId;
+  assert.deepEqual(["studio-connection-saved", "studio-connection-shared", "native"].map((id) => settingsFor?.(id)), ["saved", "shared", null]);
   (trigger.props.onOpen as () => void)();
   function details(provider: string) {
     const panel = view.render({...props, configuration: {...props.configuration, provider}}).notice![0];

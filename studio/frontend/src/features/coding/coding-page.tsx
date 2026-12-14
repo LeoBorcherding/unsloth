@@ -220,6 +220,7 @@ export function CodingPage() {
                         modelPicker: (
                           <CodingModelSelector
                             key={`folder:${project ?? ""}`}
+                            side="bottom"
                             readCatalog={(_, signal) =>
                               readCodingCatalog(project, signal)
                             }
