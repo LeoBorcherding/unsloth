@@ -1109,6 +1109,11 @@ impl ControlState {
             }
         }
         if let Some(plan) = entry.plan_lifecycle() {
+            self.snapshot.latest_plan_version = crate::session_tree::next_plan_version(
+                self.snapshot.latest_plan_version,
+                self.snapshot.latest_plan_lifecycle.as_ref(),
+                plan,
+            );
             self.snapshot.latest_plan_lifecycle = Some(plan.clone());
         }
         if let Some(change) = entry.goal_change() {

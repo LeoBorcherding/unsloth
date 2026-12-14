@@ -25,6 +25,18 @@ impl GuestInterceptor {
         self.mount_failure.outage()
     }
 
+    /// Whether this callback's plugin is mounted but not running, as after a
+    /// carrier failure until a restart activates it again. False while it
+    /// runs, and once it is disabled, uninstalled or replaced.
+    pub async fn is_down(&self) -> bool {
+        self.mount_failure.is_down().await
+    }
+
+    #[must_use]
+    pub fn plugin_id(&self) -> String {
+        self.mount_failure.plugin_id()
+    }
+
     #[cfg(test)]
     pub(crate) fn spend_restarts(&self) {
         self.mount_failure.spend_restarts();

@@ -7,9 +7,13 @@ use mimir_plugin_sdk::raw::{
     session_observation as observed,
 };
 use serde_json::{Value, json};
-use std::{collections::HashMap, time::Instant};
+use std::{
+    collections::{HashMap, VecDeque},
+    time::Instant,
+};
 
 const MAX_COMMANDS: usize = 128;
+const SETTLED_RECEIPTS: usize = 128;
 
 pub fn catalog(id: &str, descriptors: &[commands::Descriptor]) -> Result<Value, Error> {
     // Do not silently omit an effective command or alter its executable identity.
@@ -51,11 +55,13 @@ pub fn outcome(id: &str, result: &api::CommandResult) -> Value {
     }
 }
 
-/// Volatile delivery receipts only. Never replay an action or evict an identity
-/// that could later be reused while this conversation attachment is retained.
+/// Volatile delivery receipts only. An operation ID runs at most once while its
+/// receipt is kept: every pending one and the latest `SETTLED_RECEIPTS` settled
+/// ones. Pending receipts are bounded by command admission, never evicted.
 #[derive(Default)]
 pub struct Receipts {
     values: HashMap<String, Option<Result<Value, Error>>>,
+    settled: VecDeque<String>,
 }
 impl Receipts {
     pub fn reserve(&mut self, operation: &str) -> Result<(), Error> {
@@ -65,9 +71,6 @@ impl Receipts {
                 "Command operation ID was already used. Inspect its receipt; do not replay the command.",
             ));
         }
-        if self.values.len() >= MAX_COMMANDS {
-            return Err(Error::limit());
-        }
         self.values.insert(operation.to_string(), None);
         Ok(())
     }
@@ -76,6 +79,12 @@ impl Receipts {
             .values
             .get_mut(operation)
             .expect("receipt was reserved before native dispatch") = Some(result.clone());
+        self.settled.push_back(operation.to_string());
+        if self.settled.len() > SETTLED_RECEIPTS
+            && let Some(oldest) = self.settled.pop_front()
+        {
+            self.values.remove(&oldest);
+        }
     }
     pub fn read(&self, conversation: &str, operation: &str) -> Result<Value, Error> {
         let receipt = self.values.get(operation).ok_or(Error::new(

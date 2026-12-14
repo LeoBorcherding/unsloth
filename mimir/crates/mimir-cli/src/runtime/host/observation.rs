@@ -1,4 +1,4 @@
-use crate::agent::guest_interception_codec::{message_to_wit, usage_to_wit};
+use crate::agent::guest_interception_codec::{message_to_wit, tool_outcome_to_wit, usage_to_wit};
 
 pub(crate) fn guest_observation(
     observation: &mimir_agent::SessionObservation,
@@ -121,12 +121,14 @@ pub(super) fn guest_observation_event(
                 invocation_id,
                 input,
                 presentation,
+                target_path,
             } => guest::Event::ToolStarted(guest::ToolStarted {
                 name: name.clone(),
                 id: id.clone(),
                 invocation_id: invocation_id.clone(),
                 input_json: json_value(input),
                 presentation: guest_tool_presentation(presentation),
+                target_path: target_path.clone(),
             }),
             ToolEvent::Finished(finished) => {
                 guest::Event::ToolFinished(guest_finished_tool(finished))
@@ -654,7 +656,7 @@ pub(super) fn guest_finished_tool(
         input_json: json_value(&finished.input),
         output: finished.result.clone(),
         model_output: finished.model_result.clone(),
-        is_error: finished.is_error,
+        outcome: tool_outcome_to_wit(&finished.outcome),
         details_json: json_value(&finished.details),
         output_profile: crate::agent::guest_presentation_codec::output_profile_to_wit(
             &finished.output_profile,
@@ -688,21 +690,24 @@ pub(crate) fn guest_user_request(
     use mimir_plugin::session_observation as guest;
     guest::UserRequest {
         id: request.id.clone(),
-        questions: request
-            .questions
+        questions: request.questions.iter().map(guest_question).collect(),
+    }
+}
+
+pub(crate) fn guest_question(
+    question: &mimir_tools::ask_user::AskUserQuestion,
+) -> mimir_plugin::session_observation::Question {
+    use mimir_plugin::session_observation as guest;
+    guest::Question {
+        id: question.id.clone(),
+        prompt: question.prompt.clone(),
+        allow_multiple: question.allow_multiple,
+        options: question
+            .options
             .iter()
-            .map(|question| guest::Question {
-                id: question.id.clone(),
-                prompt: question.prompt.clone(),
-                allow_multiple: question.allow_multiple,
-                options: question
-                    .options
-                    .iter()
-                    .map(|option| guest::QuestionOption {
-                        label: option.label.clone(),
-                        description: option.description.clone(),
-                    })
-                    .collect(),
+            .map(|option| guest::QuestionOption {
+                label: option.label.clone(),
+                description: option.description.clone(),
             })
             .collect(),
     }
@@ -870,10 +875,12 @@ mod observation_parity_tests {
         projection.display_items = vec![
             mimir_memory::SessionDisplayEntry {
                 entry_id: "entry-1".into(),
+                at: "2026-12-09T00:00:00Z".into(),
                 item: mimir_memory::SessionDisplayItem::Message(message),
             },
             mimir_memory::SessionDisplayEntry {
                 entry_id: "summary-1".into(),
+                at: "2026-12-09T00:00:00Z".into(),
                 item: mimir_memory::SessionDisplayItem::BranchSummary("summary".to_string()),
             },
         ];
@@ -1017,6 +1024,9 @@ mod observation_parity_tests {
             result: "display".to_string(),
             model_result: "model".to_string(),
             is_error: true,
+            outcome: mimir_types::ToolOutcome::Denied {
+                reason: Some("Use the staging database instead.".into()),
+            },
             details: serde_json::json!({"reason": "test"}),
             output_profile: mimir_tools::ToolOutputProfile::Generic,
             presentation: mimir_tools::ToolPresentation::new(
@@ -1026,6 +1036,11 @@ mod observation_parity_tests {
             duration: std::time::Duration::from_millis(17),
         });
         assert_eq!(finished.model_output, "model");
+        assert!(matches!(
+            &finished.outcome,
+            mimir_plugin::agent_types::ToolOutcome::Denied(Some(reason))
+                if reason == "Use the staging database instead."
+        ));
         assert_eq!(finished.invocation_id, "read-invocation");
         assert!(matches!(&finished.display_content[0],
             mimir_plugin::presentation_types::DisplayContent::Text(text) if text == "DISPLAY_ONLY_SENTINEL"));

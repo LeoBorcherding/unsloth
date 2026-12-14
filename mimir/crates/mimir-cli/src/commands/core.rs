@@ -55,9 +55,10 @@ pub enum GoalCommand {
     Resume {
         guidance: Option<GoalGuidance>,
     },
-    /// Replaces the objective and keeps the other terms.
+    /// Replaces the objective, the turn limit, or both, and keeps the other terms.
     Edit {
-        objective: String,
+        objective: Option<String>,
+        max_rounds: Option<NonZeroU32>,
     },
     /// Replaces every term the user set.
     EditTerms {
@@ -123,36 +124,45 @@ pub(crate) fn parse_goal_command(tail: &str) -> Result<GoalCommand, SessionComma
             guidance: Some(GoalGuidance::Text(text.to_string())),
         });
     }
-    if let Some(objective) = tail.strip_prefix("edit ").map(str::trim) {
-        if objective.is_empty() {
-            return Err(SessionCommandParseError {
-                message: "Goal objective must not be empty",
-            });
+    if let Some(terms) = tail.strip_prefix("edit ").map(str::trim) {
+        let (max_rounds, objective) = split_turn_limit(terms)?;
+        if objective.is_empty() && max_rounds.is_none() {
+            return Err(EMPTY_EDIT);
         }
         return Ok(GoalCommand::Edit {
-            objective: objective.to_string(),
+            objective: (!objective.is_empty()).then(|| objective.to_string()),
+            max_rounds,
         });
     }
     if tail == "edit" {
-        return Err(SessionCommandParseError {
-            message: "Goal objective must not be empty",
-        });
+        return Err(EMPTY_EDIT);
     }
-    if let Some(objective) = tail.strip_prefix("--").and_then(|rest| {
+    let (max_rounds, objective) = split_turn_limit(tail)?;
+    nonempty_goal(objective, max_rounds)
+}
+
+const EMPTY_EDIT: SessionCommandParseError = SessionCommandParseError {
+    message: "Give the goal a new objective, a turn limit such as 40t, or both",
+};
+
+/// Splits an optional leading turn limit such as `30t` from the text after it.
+/// `-- text` keeps text that starts with a digit.
+fn split_turn_limit(tail: &str) -> Result<(Option<NonZeroU32>, &str), SessionCommandParseError> {
+    if let Some(text) = tail.strip_prefix("--").and_then(|rest| {
         rest.chars()
             .next()
             .filter(|ch| ch.is_whitespace())
             .map(|_| rest.trim())
     }) {
-        return nonempty_goal(objective, None);
+        return Ok((None, text));
     }
     let (first, rest) = tail
         .split_once(char::is_whitespace)
         .map_or((tail, ""), |(first, rest)| (first, rest.trim()));
     if first.starts_with(|ch: char| ch.is_ascii_digit()) {
-        return nonempty_goal(rest, Some(parse_turn_limit(first)?));
+        return Ok((Some(parse_turn_limit(first)?), rest));
     }
-    nonempty_goal(tail, None)
+    Ok((None, tail))
 }
 
 fn nonempty_goal(
@@ -217,7 +227,29 @@ mod tests {
         assert_eq!(
             parse_goal_command("edit also test cancellation"),
             Ok(GoalCommand::Edit {
-                objective: "also test cancellation".into()
+                objective: Some("also test cancellation".into()),
+                max_rounds: None,
+            })
+        );
+        assert_eq!(
+            parse_goal_command("edit 40t"),
+            Ok(GoalCommand::Edit {
+                objective: None,
+                max_rounds: NonZeroU32::new(40),
+            })
+        );
+        assert_eq!(
+            parse_goal_command("edit 40t also test cancellation"),
+            Ok(GoalCommand::Edit {
+                objective: Some("also test cancellation".into()),
+                max_rounds: NonZeroU32::new(40),
+            })
+        );
+        assert_eq!(
+            parse_goal_command("edit -- 3 tests pass"),
+            Ok(GoalCommand::Edit {
+                objective: Some("3 tests pass".into()),
+                max_rounds: None,
             })
         );
         assert_eq!(parse_goal_command("pause"), Ok(GoalCommand::Pause));
@@ -231,7 +263,7 @@ mod tests {
             })
         );
 
-        for invalid in ["edit", "0t task", "30m task", "2t"] {
+        for invalid in ["edit", "edit 0t", "0t task", "30m task", "2t"] {
             assert!(parse_goal_command(invalid).is_err(), "{invalid}");
         }
     }

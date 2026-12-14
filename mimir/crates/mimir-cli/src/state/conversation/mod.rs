@@ -970,6 +970,7 @@ pub(crate) fn turns_from_display_items(
         .enumerate()
         .map(|(index, item)| mimir_memory::SessionDisplayEntry {
             entry_id: index.to_string(),
+            at: String::new(),
             item: item.clone(),
         })
         .collect::<Vec<_>>();
@@ -1623,6 +1624,14 @@ fn apply_tool_result_message(
         result: message.display_text(),
         model_result,
         is_error: tool_result.is_error,
+        outcome: tool_result
+            .outcome
+            .clone()
+            .unwrap_or(if tool_result.is_error {
+                mimir_types::ToolOutcome::Failed
+            } else {
+                mimir_types::ToolOutcome::Completed
+            }),
         details: tool_result.details.clone(),
         output_profile,
         presentation,

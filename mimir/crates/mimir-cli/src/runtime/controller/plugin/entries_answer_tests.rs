@@ -162,6 +162,7 @@ async fn accepted_answer_and_cleared_waiting_state_arrive_before_provider_contin
     assert!(state.user_requests.is_empty());
     let expected = serde_json::to_value(api::AcceptedAnswer {
         request_id: request_id.clone(),
+        questions: Some(pending.request.questions),
         user_request_id: pending.request.id,
         answers,
     })
@@ -354,6 +355,7 @@ async fn accepted_answer_survives_stop_in_post_execution_as_live_saved_and_resto
         request_id: request_id.clone(),
         user_request_id: pending.request.id.clone(),
         answers,
+        questions: Some(pending.request.questions.clone()),
     })
     .unwrap();
     let mut live_answers = Vec::new();

@@ -65,6 +65,7 @@ pub use catalog::{
     ToolFilterContribution, ToolGeneration, ToolInspection, ToolOwner, ToolSuppression,
 };
 
+pub use ask_user::SessionAgent;
 #[doc(inline)]
 pub use context::{
     Extensions, InvocationDeadline, ShellOutputDelta, ShellOutputStream, ToolContext,
@@ -88,7 +89,7 @@ pub use tool_updates::{ToolUpdate, ToolUpdateEmitter};
 #[doc(inline)]
 pub use mimir_types::{ValidationOutcome, WorkspaceMutation, WorkspaceRuntimeState};
 #[doc(inline)]
-pub use retained_terminal::{RetainedTerminalSnapshot, RetainedTerminalStatus};
+pub use retained_terminal::{RetainedTerminalSnapshot, RetainedTerminalStatus, TerminationReason};
 #[doc(inline)]
 pub use runtime_observation::{RuntimeObservation, RuntimeObservationKind};
 #[doc(inline)]

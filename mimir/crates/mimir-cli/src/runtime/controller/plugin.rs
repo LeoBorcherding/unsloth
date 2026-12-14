@@ -289,21 +289,7 @@ impl PluginSession for SessionAccess {
         cancel: tokio_util::sync::CancellationToken,
     ) -> futures::future::BoxFuture<'static, Result<api::CommandResult, SessionError>> {
         let controller = self.controller();
-        Box::pin(async move {
-            controller?
-                .invoke_command(&name, &tail, &cancel)
-                .await
-                .map_err(|error| {
-                    if error.contains("already active")
-                        || error.contains("already queued")
-                        || error == "session admission is reserved for configuration or maintenance"
-                    {
-                        SessionError::Busy(error)
-                    } else {
-                        SessionError::Failed(error)
-                    }
-                })
-        })
+        Box::pin(async move { controller?.invoke_command(&name, &tail, &cancel).await })
     }
 
     async fn tools(
@@ -656,8 +642,12 @@ impl PluginSession for SessionAccess {
     }
 
     fn terminals(&self) -> Result<Vec<api::TerminalInfo>, SessionError> {
-        let terminals = self.controller()?.retained_terminal_snapshots();
-        Ok(terminals.into_iter().map(terminal_info).collect())
+        Ok(self
+            .controller()?
+            .retained_terminals()
+            .into_iter()
+            .map(|(agent, terminal)| terminal_info(&agent, terminal))
+            .collect())
     }
 
     fn terminal_tail(
@@ -667,22 +657,26 @@ impl PluginSession for SessionAccess {
     ) -> Result<Option<String>, SessionError> {
         let launch_id = launch(launch_id)?;
         self.controller()?
-            .tool_runtime
-            .state()
             .retained_terminal_tail(launch_id, max_bytes as usize)
             .map_err(|_| SessionError::Failed("terminal output could not be read".into()))
     }
 
     async fn stop_terminal(&self, launch_id: &str) -> Result<bool, SessionError> {
         let launch_id = launch(launch_id)?;
-        let runtime = self.controller()?.tool_runtime.state();
-        runtime
-            .stop_retained_terminal(launch_id, "stopped_by_user")
-            .await
-            .map_err(|_| {
-                SessionError::Failed("the terminal's processes could not be stopped".into())
-            })?
-            .ok_or_else(|| SessionError::NotFound("no retained terminal has that launch id".into()))
+        for (_, runtime) in self.controller()?.terminal_owners() {
+            let stopped = runtime
+                .stop_retained_terminal(launch_id, mimir_tools::TerminationReason::StoppedByUser)
+                .await
+                .map_err(|_| {
+                    SessionError::Failed("the terminal's processes could not be stopped".into())
+                })?;
+            if let Some(stopped) = stopped {
+                return Ok(stopped);
+            }
+        }
+        Err(SessionError::NotFound(
+            "no retained terminal has that launch id".into(),
+        ))
     }
 
     async fn submitted_request(
@@ -868,6 +862,12 @@ pub(super) fn accepted_answer(
                 none_of_above: answer.none_of_above,
             })
             .collect(),
+        questions: mimir_tools::ask_user::questions_from_details(details).map(|questions| {
+            questions
+                .iter()
+                .map(crate::runtime::host::observation::guest_question)
+                .collect()
+        }),
     })
 }
 
@@ -948,14 +948,16 @@ pub(super) fn view_state(
             .get_status_update()
             .map(todo_list),
         plan: projection.latest_plan_lifecycle.as_ref().map(|plan| {
-            let mut snapshot = snapshot_plan(&controller.cwd, &controller.session_id, Some(plan))
-                .ok()
-                .flatten()
-                .unwrap_or_else(|| {
-                    let mut snapshot = recorded_plan(&controller.cwd, plan);
-                    snapshot.action_disabled_reason = Some("plan_file_unavailable".into());
-                    snapshot
-                });
+            let version = projection.latest_plan_version;
+            let mut snapshot =
+                snapshot_plan(&controller.cwd, &controller.session_id, Some(plan), version)
+                    .ok()
+                    .flatten()
+                    .unwrap_or_else(|| {
+                        let mut snapshot = recorded_plan(&controller.cwd, plan, version);
+                        snapshot.action_disabled_reason = Some("plan_file_unavailable".into());
+                        snapshot
+                    });
             if lifecycle.active_request.is_some() || !queued.is_empty() {
                 snapshot.action_disabled_reason = Some("busy".into());
             }
@@ -975,17 +977,21 @@ pub(super) fn view_state(
             .iter()
             .map(|request| api::PendingUserRequest {
                 request: crate::runtime::host::observation::guest_user_request(request),
-                source: match &request.source {
-                    mimir_tools::ask_user::UserRequestSource::Main => api::UserRequestSource::Main,
-                    mimir_tools::ask_user::UserRequestSource::Child { handle, attempt } => {
-                        api::UserRequestSource::Child(api::ChildAttemptRef {
-                            handle: handle.clone(),
-                            attempt: *attempt,
-                        })
-                    }
-                },
+                source: session_agent(&request.source),
             })
             .collect(),
+    }
+}
+
+fn session_agent(agent: &mimir_tools::SessionAgent) -> api::SessionAgent {
+    match agent {
+        mimir_tools::SessionAgent::Main => api::SessionAgent::Main,
+        mimir_tools::SessionAgent::Child { handle, attempt } => {
+            api::SessionAgent::Child(api::ChildAttemptRef {
+                handle: handle.clone(),
+                attempt: *attempt,
+            })
+        }
     }
 }
 
@@ -1040,7 +1046,6 @@ fn goal_event(goal: &mimir_memory::SessionGoalEvent) -> api::GoalEvent {
             Event::Verified => api::GoalEventKind::Verified,
             Event::AlternativeAccepted => api::GoalEventKind::AlternativeAccepted,
         },
-        at: goal.at.clone(),
         newly_met: goal
             .change
             .newly_met
@@ -1091,6 +1096,7 @@ pub(super) fn snapshot_plan(
     cwd: &std::path::Path,
     session_id: &str,
     lifecycle: Option<&mimir_memory::SessionPlanLifecycle>,
+    version: u32,
 ) -> Result<Option<api::PlanArtifact>, String> {
     let Some(lifecycle) = lifecycle else {
         return Ok(None);
@@ -1100,7 +1106,7 @@ pub(super) fn snapshot_plan(
         mimir_memory::PlanLifecycleStatus::ReviewPending
             | mimir_memory::PlanLifecycleStatus::SavedStopped
     ) {
-        return Ok(Some(recorded_plan(cwd, lifecycle)));
+        return Ok(Some(recorded_plan(cwd, lifecycle, version)));
     }
     let store = crate::plan::PlanStore::for_cwd(cwd);
     let artifact = store.artifact_snapshot(session_id, &lifecycle.artifact);
@@ -1122,6 +1128,7 @@ pub(super) fn snapshot_plan(
         sections,
         stages,
         status,
+        version,
         fingerprint: document.fingerprint(),
         action_disabled_reason: plan_disabled_reason(lifecycle.status),
     }))
@@ -1158,10 +1165,14 @@ fn launch(id: &str) -> Result<uuid::Uuid, SessionError> {
     uuid::Uuid::parse_str(id).map_err(|_| SessionError::Invalid("launch id is not a UUID".into()))
 }
 
-fn terminal_info(terminal: mimir_tools::RetainedTerminalSnapshot) -> api::TerminalInfo {
+fn terminal_info(
+    agent: &mimir_tools::SessionAgent,
+    terminal: mimir_tools::RetainedTerminalSnapshot,
+) -> api::TerminalInfo {
     use mimir_tools::RetainedTerminalStatus as Status;
     api::TerminalInfo {
         launch_id: terminal.launch_id.to_string(),
+        agent: session_agent(agent),
         session_id: terminal.session_id,
         command: terminal.command,
         cwd: terminal.cwd,
@@ -1173,8 +1184,23 @@ fn terminal_info(terminal: mimir_tools::RetainedTerminalSnapshot) -> api::Termin
         },
         exit_code: terminal.exit_code,
         duration_ms: terminal.duration_ms,
-        termination_reason: terminal.termination_reason,
+        termination_reason: terminal.termination_reason.map(termination_reason),
         unread_output: terminal.has_unread_output,
+    }
+}
+
+fn termination_reason(reason: mimir_tools::TerminationReason) -> api::TerminationReason {
+    use mimir_tools::TerminationReason as Reason;
+    match reason {
+        Reason::Completed => api::TerminationReason::Completed,
+        Reason::Failed => api::TerminationReason::Failed,
+        Reason::WaitFailed => api::TerminationReason::WaitFailed,
+        Reason::Timeout => api::TerminationReason::Timeout,
+        Reason::CleanupFailed => api::TerminationReason::CleanupFailed,
+        Reason::Cancelled => api::TerminationReason::Cancelled,
+        Reason::SessionTerminated => api::TerminationReason::SessionTerminated,
+        Reason::StoppedByAgent => api::TerminationReason::StoppedByAgent,
+        Reason::StoppedByUser => api::TerminationReason::StoppedByUser,
     }
 }
 
@@ -1190,6 +1216,7 @@ fn plan_disabled_reason(status: mimir_memory::PlanLifecycleStatus) -> Option<Str
 fn recorded_plan(
     cwd: &std::path::Path,
     plan: &mimir_memory::SessionPlanLifecycle,
+    version: u32,
 ) -> api::PlanArtifact {
     let markdown = plan.markdown.as_deref().unwrap_or("");
     let (sections, stages) = mimir_types::PlanProposal::from_markdown(markdown)
@@ -1203,6 +1230,7 @@ fn recorded_plan(
         sections,
         stages,
         status: plan_status(plan.status),
+        version,
         fingerprint: plan.fingerprint.clone(),
         action_disabled_reason: plan_disabled_reason(plan.status),
     }
@@ -1373,6 +1401,45 @@ impl SessionControl for RuntimeHost {
             summary,
         )
         .await
+    }
+
+    async fn delete(&self, id: String) -> Result<(), SessionError> {
+        let failed = |error: mimir_types::MimirError| SessionError::Failed(error.to_string());
+        let info = JsonlSessionStore::discover_session(self.session_discovery.root(), &id, None)
+            .await
+            .map_err(failed)?
+            .ok_or_else(|| SessionError::NotFound("saved session does not exist".into()))?;
+        let dir = info
+            .path
+            .as_deref()
+            .and_then(std::path::Path::parent)
+            .ok_or_else(|| SessionError::Failed("saved session has no folder".into()))?;
+        // Every executable open holds this lease until the session has shut down.
+        let _lease = mimir_memory::SessionLease::try_acquire(dir, &id)
+            .map_err(failed)?
+            .ok_or_else(|| {
+                SessionError::Busy("this conversation is open; close it before deleting".into())
+            })?;
+        // The journal goes last: an interrupted delete leaves it listed to retry.
+        for owned in [
+            crate::session::tool_output_artifact_dir(dir, &id).map_err(failed)?,
+            crate::session::subagent_journal_dir(dir, &id),
+        ] {
+            if let Err(error) = tokio::fs::remove_dir_all(&owned).await
+                && error.kind() != std::io::ErrorKind::NotFound
+            {
+                return Err(SessionError::Failed(error.to_string()));
+            }
+        }
+        mimir_memory::DelegationStore::new(dir.join("delegations"), &id)
+            .map_err(failed)?
+            .delete()
+            .await
+            .map_err(failed)?;
+        JsonlSessionStore::new(dir)
+            .delete_session(&id)
+            .await
+            .map_err(failed)
     }
 }
 

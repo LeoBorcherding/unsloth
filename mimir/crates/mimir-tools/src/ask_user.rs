@@ -7,13 +7,14 @@ pub struct UserRequest {
     pub questions: Vec<AskUserQuestion>,
     #[serde(skip)]
     pub approval: Option<ToolApprovalDetails>,
+    /// The agent waiting on it.
     #[serde(skip)]
-    pub source: UserRequestSource,
+    pub source: SessionAgent,
 }
 
-/// The agent waiting on a user request.
+/// One agent of a session: its main agent or one attempt of a delegated child.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum UserRequestSource {
+pub enum SessionAgent {
     Main,
     /// Exactly this attempt of a delegated child.
     Child {
@@ -37,7 +38,7 @@ pub struct UserRequests(std::sync::Arc<parking_lot::Mutex<Vec<Pending>>>);
 impl UserRequests {
     pub(crate) fn begin(
         &self,
-        source: UserRequestSource,
+        source: SessionAgent,
         questions: Vec<AskUserQuestion>,
         approval: Option<ToolApprovalDetails>,
     ) -> AskUserWait {
@@ -83,7 +84,7 @@ impl UserRequests {
         self.0.lock().is_empty()
     }
 
-    pub(crate) fn any_from(&self, source: impl Fn(&UserRequestSource) -> bool) -> bool {
+    pub(crate) fn any_from(&self, source: impl Fn(&SessionAgent) -> bool) -> bool {
         self.0
             .lock()
             .iter()
@@ -260,6 +261,15 @@ impl AskUserResponse {
     }
 }
 
+const QUESTIONS_DETAILS_KEY: &str = "ask_user_questions";
+
+/// Reads the questions an `ask_user` result answered. Results saved before
+/// the questions were recorded have none.
+#[must_use]
+pub fn questions_from_details(details: &Value) -> Option<Vec<AskUserQuestion>> {
+    serde_json::from_value(details.get(QUESTIONS_DETAILS_KEY)?.clone()).ok()
+}
+
 /// Validate the exact controls before consuming a native waiter.
 /// Freeform text is retained verbatim; it may accompany a selected option.
 ///
@@ -415,6 +425,7 @@ impl Tool for AskUserQuestionTool {
                 let mut details = Value::Null;
                 response.write_to_details(&mut details);
                 details["ask_user_request_id"] = serde_json::json!(response_rx.request().id);
+                details[QUESTIONS_DETAILS_KEY] = serde_json::json!(response_rx.request().questions);
                 details["ask_user_active_request_id"] =
                     serde_json::json!(response_rx.accepted_request_id());
                 ToolResult::success(format!("User replied:\n{content}")).with_metadata(details)
@@ -688,12 +699,13 @@ mod tests {
                 .and_then(AskUserResponse::from_details),
             Some(response)
         );
-        assert!(
-            result
-                .metadata
-                .as_ref()
-                .is_some_and(|metadata| metadata.get("questions").is_none())
-        );
+        let questions = result
+            .metadata
+            .as_ref()
+            .and_then(questions_from_details)
+            .expect("the answered questions are saved with the response");
+        assert_eq!(questions[0].prompt, "Which file should I edit?");
+        assert_eq!(questions[0].options[1].label, "Nearest match");
         let start = AskUserQuestionTool.presentation(&serde_json::json!({}));
         assert_eq!(start.display_kind, ToolDisplayKind::UserRequest);
         assert_eq!(start.preview, ToolPreviewPolicy::Compact);

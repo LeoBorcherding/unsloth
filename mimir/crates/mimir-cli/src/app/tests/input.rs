@@ -304,6 +304,7 @@ async fn escape_idle_does_not_quit() {
 async fn expired_user_request_submit_exits_question_ui() {
     let mut app = App::new_with_events(EventHandler::new_for_test());
     app.handle_agent_event(Some(SessionEvent::Tool(ToolEvent::Started {
+        target_path: None,
         invocation_id: "ask-invocation-1".into(),
         name: "ask_user".to_string(),
         id: "ask-1".to_string(),
@@ -461,9 +462,103 @@ async fn attaching_during_a_question_restores_it_and_observes_an_external_answer
 }
 
 #[tokio::test]
+async fn an_approval_answered_elsewhere_leaves_each_shown_request_with_its_own_prompt() {
+    use mimir_tools::ask_user::{
+        AskUserAnswer, AskUserOption, AskUserQuestion, AskUserResponse, ToolApprovalDetails,
+    };
+    let mut app = App::new_with_events(EventHandler::new_for_test());
+    attach_ask_user_agent(&mut app, Arc::new(std::sync::atomic::AtomicUsize::new(0)));
+    let runtime = app.session.runtime_state.clone().unwrap();
+    let approval = |path: &str| {
+        let prompt = format!("Allow `edit_file` on {path}?");
+        let wait = runtime.begin_tool_approval(
+            vec![AskUserQuestion {
+                id: "approve_tool_execution".into(),
+                prompt: prompt.clone(),
+                allow_multiple: false,
+                options: ["Approve", "Deny"]
+                    .map(|label| AskUserOption {
+                        label: label.into(),
+                        description: String::new(),
+                    })
+                    .into(),
+            }],
+            ToolApprovalDetails {
+                tool: "edit_file".into(),
+                cwd: "/project".into(),
+                reason: "Edits a file".into(),
+                input_json: None,
+            },
+        );
+        let id = runtime.user_requests().pending().pop().unwrap().id;
+        (id, prompt, wait)
+    };
+    let (first, first_prompt, _first_wait) = approval("a.rs");
+    let (second, second_prompt, _second_wait) = approval("b.rs");
+    app.submit_prompt(prompt_submission("ask me")).await;
+    tokio::time::timeout(Duration::from_secs(2), async {
+        while runtime.user_requests().pending().len() < 3 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    app.updates = app.controller().subscribe();
+    for (id, prompt) in [(&first, &first_prompt), (&second, &second_prompt)] {
+        app.handle_agent_event(Some(SessionEvent::Tool(ToolEvent::ApprovalRequested {
+            id: id.clone(),
+            name: "edit_file".into(),
+            questions: vec![AskUserQuestion {
+                id: "approve_tool_execution".into(),
+                prompt: prompt.clone(),
+                allow_multiple: false,
+                options: Vec::new(),
+            }],
+        })));
+    }
+
+    assert!(runtime.user_requests().answer(
+        &first,
+        None,
+        AskUserResponse {
+            answers: vec![AskUserAnswer {
+                question_id: "approve_tool_execution".into(),
+                selected_options: vec!["Approve".into()],
+                freeform_text: None,
+                none_of_above: false,
+            }],
+        }
+    ));
+    app.reconcile_live_session();
+
+    let pending = runtime.user_requests().pending();
+    for shown in app.state.transcript.active_requests() {
+        let request = pending
+            .iter()
+            .find(|request| shown.request_id() == Some(request.id.as_str()))
+            .expect("every shown request is still pending");
+        assert_eq!(
+            shown.current_question_prompt(),
+            Some(request.questions[0].prompt.as_str()),
+            "a shown request shows the prompt of the request its answer goes to"
+        );
+    }
+    let current = app.state.transcript.active_user_request().unwrap();
+    assert_eq!(current.request_id(), Some(second.as_str()));
+    assert_eq!(
+        current.current_question_prompt(),
+        Some(second_prompt.as_str())
+    );
+
+    app.handle_app_event(AppEvent::Cancel).await.unwrap();
+    drain_until_idle(&mut app).await;
+}
+
+#[tokio::test]
 async fn user_request_notes_accept_text_after_tab() {
     let mut app = App::new_with_events(EventHandler::new_for_test());
     app.handle_agent_event(Some(SessionEvent::Tool(ToolEvent::Started {
+        target_path: None,
         invocation_id: "ask-invocation-2".into(),
         name: "ask_user".to_string(),
         id: "ask-1".to_string(),
@@ -524,6 +619,7 @@ async fn user_request_notes_accept_text_after_tab() {
 async fn inactive_user_request_notes_keep_left_right_question_navigation() {
     let mut app = App::new_with_events(EventHandler::new_for_test());
     app.handle_agent_event(Some(SessionEvent::Tool(ToolEvent::Started {
+        target_path: None,
         invocation_id: "ask-invocation-3".into(),
         name: "ask_user".to_string(),
         id: "ask-navigation".to_string(),
@@ -562,6 +658,7 @@ async fn inactive_user_request_notes_keep_left_right_question_navigation() {
 async fn user_request_large_paste_is_restored_as_text() {
     let mut app = App::new_with_events(EventHandler::new_for_test());
     app.handle_agent_event(Some(SessionEvent::Tool(ToolEvent::Started {
+        target_path: None,
         invocation_id: "ask-invocation-4".into(),
         name: "ask_user".to_string(),
         id: "ask-1".to_string(),
@@ -800,11 +897,13 @@ async fn goal_controls_leave_an_unrelated_root_running() {
     }
     for command in [
         crate::commands::GoalCommand::Edit {
-            objective: "separate edited goal".into(),
+            objective: Some("separate edited goal".into()),
+            max_rounds: None,
         },
         crate::commands::GoalCommand::Pause,
         crate::commands::GoalCommand::Edit {
-            objective: "separate paused goal".into(),
+            objective: Some("separate paused goal".into()),
+            max_rounds: None,
         },
         crate::commands::GoalCommand::Clear,
     ] {
@@ -844,7 +943,8 @@ async fn goal_edit_steers_and_pause_cancels_the_matching_root() {
     controller
         .execute_goal(
             crate::commands::GoalCommand::Edit {
-                objective: "new objective".into(),
+                objective: Some("new objective".into()),
+                max_rounds: None,
             },
             None,
             None,
@@ -2013,4 +2113,98 @@ async fn f2_and_the_footer_notice_open_the_warnings_viewer() {
     )
     .await;
     assert!(matches!(app.state.view.overlay, Overlay::Warnings(_)));
+}
+
+#[tokio::test]
+async fn a_subagents_approval_is_named_and_answered_from_the_terminal_ui() {
+    use mimir_tools::ask_user::{
+        AskUserOption, AskUserQuestion, AskUserResponse, ToolApprovalDetails,
+    };
+    let mut app = App::new_with_events(EventHandler::new_for_test());
+    attach_ask_user_agent(&mut app, Arc::new(std::sync::atomic::AtomicUsize::new(0)));
+    let root = app.session.runtime_state.clone().unwrap();
+    let child = mimir_tools::ToolRuntimeState::new().with_child_requests(
+        root.user_requests().clone(),
+        "agent-7".into(),
+        Arc::new(|| 2),
+    );
+    let option = |label: &str| AskUserOption {
+        label: label.into(),
+        description: String::new(),
+    };
+    let wait = child.begin_tool_approval(
+        vec![AskUserQuestion {
+            id: "approve_tool_execution".into(),
+            prompt: "Allow `shell` to run? command: make test — Runs a command".into(),
+            allow_multiple: false,
+            options: vec![option("Approve"), option("Deny")],
+        }],
+        ToolApprovalDetails {
+            tool: "shell".into(),
+            cwd: "/project".into(),
+            reason: "Runs a command".into(),
+            input_json: None,
+        },
+    );
+
+    app.refresh_scheduled_state();
+    let shown = app
+        .state
+        .transcript
+        .active_user_request()
+        .expect("the subagent's approval is shown");
+    assert_eq!(shown.child(), Some("Subagent agent-7, attempt 2"));
+    assert_eq!(
+        shown.current_question_prompt(),
+        Some("Allow `shell` to run? command: make test — Runs a command")
+    );
+
+    app.handle_key_events(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE))
+        .await
+        .unwrap();
+    let AskUserResponse { answers } = tokio::time::timeout(Duration::from_secs(2), wait)
+        .await
+        .expect("the subagent receives the answer")
+        .expect("the approval was answered");
+    assert_eq!(answers[0].selected_options, ["Approve"]);
+    assert!(app.state.transcript.active_user_request().is_none());
+    app.refresh_scheduled_state();
+    assert!(
+        app.state.transcript.active_user_request().is_none(),
+        "an answered request is not shown again"
+    );
+}
+
+#[tokio::test]
+async fn a_subagents_withdrawn_approval_leaves_the_terminal_ui() {
+    let mut app = App::new_with_events(EventHandler::new_for_test());
+    attach_ask_user_agent(&mut app, Arc::new(std::sync::atomic::AtomicUsize::new(0)));
+    let root = app.session.runtime_state.clone().unwrap();
+    let child = mimir_tools::ToolRuntimeState::new().with_child_requests(
+        root.user_requests().clone(),
+        "agent-7".into(),
+        Arc::new(|| 1),
+    );
+    let wait = child.begin_tool_approval(
+        vec![mimir_tools::ask_user::AskUserQuestion {
+            id: "approve_tool_execution".into(),
+            prompt: "Allow `shell` to run?".into(),
+            allow_multiple: false,
+            options: Vec::new(),
+        }],
+        mimir_tools::ask_user::ToolApprovalDetails {
+            tool: "shell".into(),
+            cwd: "/project".into(),
+            reason: "Runs a command".into(),
+            input_json: None,
+        },
+    );
+    app.refresh_scheduled_state();
+    assert!(app.state.transcript.active_user_request().is_some());
+    drop(wait);
+    app.refresh_scheduled_state();
+    assert!(
+        app.state.transcript.active_user_request().is_none(),
+        "a request the subagent no longer waits on is withdrawn"
+    );
 }

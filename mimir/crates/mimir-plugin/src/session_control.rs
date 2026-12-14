@@ -6,8 +6,8 @@ use async_trait::async_trait;
 use mimir_runtime::ServiceKey;
 
 pub use crate::carrier::bindings::mimir::sessions::session_control::{
-    AcceptedAnswer, Answer, ApprovalDetails, ChildAttemptRef, ChildControl, ChildHeader, ChildInfo,
-    ChildOutcome, CommandResult, Compaction, CompactionBasis, CompactionMeasurement,
+    AcceptedAnswer, Answer, ApprovalDetails, ChildAttemptRef, ChildControl, ChildEnd, ChildHeader,
+    ChildInfo, ChildOutcome, CommandResult, Compaction, CompactionBasis, CompactionMeasurement,
     CompactionTrigger, Completion, Configuration, ConfigurationChange, ContextRevision,
     ContextSelection, ContextSnapshot, ControlSource, Delivery, DisplayEntry, DisplayItem,
     EntryAnchor, EntryHeader, EntryPage, EntrySelection, ExecutionPreparation,
@@ -17,11 +17,12 @@ pub use crate::carrier::bindings::mimir::sessions::session_control::{
     McpTransport, Mode, ModelChoice, Notice, PageEntry, PendingFollowUp, PendingUserRequest,
     PlanArtifact, PlanDecision, PlanLifecycle, PlanStatus, PluginSnapshot, ProjectFile,
     ProviderChoice, Question, QuestionOption, Quiescence, ReasoningControl, RequestInfo,
-    RequestStatus, Retirement, SessionError, SessionInfo, SessionPage, SkillDescription,
-    SnapshotEmphasis, SnapshotSpan, SnapshotTone, SubagentCompletion, SubagentDescription,
-    SummaryDefault, SummaryTarget, TerminalInfo, TerminalStatus, TodoItem, TodoList, TodoStatus,
-    UserRequest, UserRequestSource, ViewActivity, ViewActivityItem, ViewCheckpoint, ViewChild,
-    ViewDetail, ViewEvent, ViewItem, ViewObservation, ViewStart, ViewState,
+    RequestStatus, Retirement, SessionAgent, SessionError, SessionInfo, SessionPage,
+    SkillDescription, SnapshotEmphasis, SnapshotSpan, SnapshotTone, SubagentCompletion,
+    SubagentDescription, SummaryDefault, SummaryTarget, TerminalInfo, TerminalStatus,
+    TerminationReason, TodoItem, TodoList, TodoStatus, UserRequest, ViewActivity, ViewActivityItem,
+    ViewCheckpoint, ViewChild, ViewDetail, ViewEvent, ViewItem, ViewObservation, ViewStart,
+    ViewState,
 };
 pub use crate::input_types::{
     FileSelection, Image, ReferenceKind, SkillSelection, SubagentSelection, TextRange,
@@ -290,6 +291,8 @@ pub trait SessionControl: Send + Sync {
         project_trust: Option<bool>,
         summary: SummaryDefault,
     ) -> Result<Arc<dyn PluginSession>, SessionError>;
+    /// Delete a saved session that no process has open.
+    async fn delete(&self, id: String) -> Result<(), SessionError>;
 }
 
 impl SessionError {

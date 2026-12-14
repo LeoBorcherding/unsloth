@@ -5,6 +5,7 @@ mod parse;
 mod path;
 mod projection;
 mod reducers;
+pub(crate) use reducers::next_plan_version;
 mod schema;
 mod snapshot;
 

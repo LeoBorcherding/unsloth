@@ -228,6 +228,7 @@ impl Fixture {
                         content: agent_types::ToolResultContent::Text("actual public output".into()), is_error: false,
                         details: mimir_plugin_sdk::json::to_wire(&json!({"generic":"kept"}))?,
                         output_profile: Some(profile),
+                        outcome: None,
                     };
                     json!({"live":live,"saved":saved})
                 },

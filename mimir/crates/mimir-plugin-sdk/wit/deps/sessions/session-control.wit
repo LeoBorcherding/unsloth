@@ -120,6 +120,9 @@ interface session-control {
         request-id: string,
         user-request-id: string,
         answers: list<answer>,
+        /// The questions these answers respond to, in the same order, saved with
+        /// them. Absent for answers saved before Mimir recorded the questions.
+        questions: option<list<question>>,
     }
     enum request-status { queued, running, completed, cancelled, failed, interrupted }
     enum follow-up-kind { queue, steer }
@@ -160,6 +163,10 @@ interface session-control {
         sections: list<plan-section>,
         stages: list<plan-section>,
         status: plan-status,
+        /// How many documents this plan has had on the session's branch: 1
+        /// for its first, plus one for each later proposal that replaced it
+        /// while under review.
+        version: u32,
         /// SHA-256 of the exact file bytes, including frontmatter.
         fingerprint: string,
         /// Whole-plan admission blocker, absent when this plan can be decided.
@@ -340,8 +347,6 @@ interface session-control {
     /// A saved goal change worth a transcript line; round starts are not.
     record goal-event {
         kind: goal-event-kind,
-        /// RFC 3339 time the change was saved.
-        at: string,
         /// Indexes into the goal's done-when criteria that this change's
         /// review newly found met.
         newly-met: list<u32>,
@@ -357,8 +362,9 @@ interface session-control {
         plugin-snapshot(plugin-snapshot),
         goal-event(goal-event),
     }
-    /// One public transcript entry. `id` is its immutable journal entry.
-    record display-entry { id: string, item: display-item, answer: option<accepted-answer> }
+    /// One public transcript entry. `id` is its immutable journal entry and
+    /// `at` the time that entry was saved, as the journal records it (RFC 3339).
+    record display-entry { id: string, at: string, item: display-item, answer: option<accepted-answer> }
 
     /// Which entries of a cut a page selects.
     variant entry-anchor {
@@ -399,6 +405,24 @@ interface session-control {
         completion: future<result<_, session-error>>,
     }
 
+    /// Why a child attempt ended without completing; its `status` says how.
+    variant child-end {
+        /// The person stopped this attempt (`stop-child` with source `user`).
+        user,
+        /// Its parent agent, or a plugin acting as the parent, stopped it.
+        parent,
+        /// The conversation stopped all of its work, as when its request is
+        /// cancelled or it closes.
+        conversation,
+        /// The goal it worked for was paused, blocked, completed or cleared.
+        goal,
+        /// It failed with this error.
+        failure(string),
+        /// Its execution window ran out.
+        deadline,
+        /// Mimir stopped while the attempt was active.
+        restart,
+    }
     /// A native delegated agent owned by this conversation. Children cannot
     /// ask the user questions or start children of their own; their tool
     /// approvals appear in `view-state.user-requests`.
@@ -415,6 +439,16 @@ interface session-control {
         spawned-by: option<string>,
         /// The parent has not yet received this attempt's terminal result.
         completion-pending: bool,
+        /// Whether the tools this attempt was given can change the workspace:
+        /// a tool that runs commands or reaches MCP servers, or one that writes
+        /// files outside Plan mode. Absent when the host does not know, as for
+        /// a child restored from an earlier process.
+        can-modify-workspace: option<bool>,
+        /// Who or what ended this attempt when it did not complete. Absent
+        /// while it is queued or running, once it completed, and when the
+        /// host does not know, as for a stop saved before Mimir recorded who
+        /// asked for it.
+        ended-by: option<child-end>,
         presentation: subagent-run-presentation,
         /// What the attempt is doing now, such as the running tool's title or
         /// the end of its streamed text, or how it ended. Views publish a
@@ -441,11 +475,12 @@ interface session-control {
     }
     variant view-child { child(child-info), oversized(child-header) }
     record child-attempt-ref { handle: string, attempt: u32 }
-    /// The agent waiting on a user request.
-    variant user-request-source { main, child(child-attempt-ref) }
+    /// One agent of this session: its main agent or one attempt of a child.
+    variant session-agent { main, child(child-attempt-ref) }
     record pending-user-request {
         request: user-request,
-        source: user-request-source,
+        /// Exactly the attempt waiting on it.
+        source: session-agent,
     }
     /// A terminal attempt's result, read without delivering it to the parent.
     record child-outcome {
@@ -476,12 +511,37 @@ interface session-control {
     }
 
     enum terminal-status { running, completed, failed, terminated }
-    /// A background shell process the session's own model started and the
-    /// host still retains. Subagents' processes are not included.
+    /// Why a terminal stopped running. Where someone stopped it, the case
+    /// names who.
+    enum termination-reason {
+        /// The process exited with status zero.
+        completed,
+        /// The process exited with a failure status.
+        failed,
+        /// Its exit status could not be read.
+        wait-failed,
+        /// Its lifetime ran out.
+        timeout,
+        /// Its process tree could not be stopped.
+        cleanup-failed,
+        /// The shell call that launched it was cancelled before it returned.
+        cancelled,
+        /// Its request was cancelled or its session closed.
+        session-terminated,
+        /// The agent that owns it terminated it with the shell tool.
+        stopped-by-agent,
+        /// The person stopped it with `stop-terminal`.
+        stopped-by-user,
+    }
+    /// A background shell process an agent of this session started and the
+    /// host still retains.
     record terminal-info {
         /// Identity of this launch; `session-id` numbers are reused.
         launch-id: string,
-        /// The number the model uses for it in shell tool calls.
+        /// The agent that owns it. For a child, its current attempt: a
+        /// continued child keeps the terminals of its earlier attempts.
+        agent: session-agent,
+        /// The number its owning agent uses for it in shell tool calls.
         session-id: u32,
         command: string,
         cwd: string,
@@ -489,7 +549,8 @@ interface session-control {
         exit-code: option<s32>,
         /// Elapsed while running, then the process's total duration.
         duration-ms: u64,
-        termination-reason: option<string>,
+        /// Absent while it runs.
+        termination-reason: option<termination-reason>,
         /// The model has output from it that it has not read yet.
         unread-output: bool,
     }
@@ -685,8 +746,12 @@ interface session-control {
         /// Effective session registry, including resolved names and availability.
         /// Commands that need the native terminal UI are omitted.
         commands: func() -> result<list<descriptor>, session-error>;
-        /// Unknown commands and native terminal UI actions are errors, never
-        /// model prompts. Acceptance pins the contribution generation.
+        /// Resolves `name` as the terminal UI resolves `/name`: a native name or
+        /// alias, a plugin's qualified `plugin-id:name`, or its short name when
+        /// nothing else claims it. Unknown commands and native terminal UI actions
+        /// are `not-found`; a short name two plugins share is `invalid` and names
+        /// both qualified forms. Never a model prompt. Acceptance pins the
+        /// contribution generation.
         command: async func(context: borrow<call-context>, name: string, tail: string) -> result<command-result, session-error>;
         /// Connect all declarations before publishing any. Names must be unique
         /// across configured servers and all live attachments, even if identical.
@@ -777,16 +842,19 @@ interface session-control {
         /// Stop exactly this attempt of a child, never the parent, a sibling or
         /// a newer attempt.
         stop-child: func(handle: string, attempt: u32, source: control-source) -> result<child-control, session-error>;
-        /// Retained background terminals, running ones first, newest first;
-        /// at most 32.
+        /// Retained background terminals of the main agent and of every child
+        /// whose agent the host still holds, running ones first, newest
+        /// first; at most 32.
         terminals: func() -> result<list<terminal-info>, session-error>;
         /// The most recent output of one launch, at most `max-bytes` and
         /// 4 KiB. Reading never consumes the model's unread output. Absent
         /// once the launch is no longer retained.
         terminal-tail: func(launch-id: string, max-bytes: u32) -> result<option<string>, session-error>;
-        /// Stop one running launch and await its process tree. True when this
-        /// call stopped it, false when it had already ended; not-found when
-        /// it is not retained. The model sees the launch as terminated.
+        /// Stop one running launch of any agent and await its process tree.
+        /// True when it was still running, false when it had already ended;
+        /// not-found when it is not retained. The owning agent's model sees
+        /// the launch as terminated by the user, unless a stop already under
+        /// way gave another reason.
         stop-terminal: async func(context: borrow<call-context>, launch-id: string) -> result<bool, session-error>;
         /// Release this attachment and await the cleanup it starts. Closing the
         /// last owner stops the session's work and releases its execution
@@ -827,4 +895,10 @@ interface session-control {
     /// An explicit summary default must also match the live launch default.
     /// Busy when another Mimir process owns it, regardless of trust.
     open: async func(context: borrow<call-context>, id: string, project-trust: option<bool>, summary: summary-default) -> result<session, session-error>;
+    /// Delete a saved session from disk: its journal, its subagents' journals
+    /// and delegation records, and its raw tool-output artifacts. Retained
+    /// terminals live only while a session is open, so a closed one has none.
+    /// Busy while the session is open or running in any Mimir process; close it
+    /// first. Its working directory and any files the model wrote are untouched.
+    delete: async func(context: borrow<call-context>, id: string) -> result<_, session-error>;
 }

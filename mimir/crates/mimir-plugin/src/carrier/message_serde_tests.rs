@@ -196,6 +196,7 @@ fn host_message_json_matches_sdk_serde_exactly() {
             content: wit::ToolResultContent::Blocks(blocks()),
             is_error: true,
             details: arbitrary_json(),
+            outcome: Some(wit::ToolOutcome::Denied(Some("é\n".into()))),
         }),
     ];
     for message in messages {
@@ -294,6 +295,7 @@ fn host_display_entry_json_matches_sdk_serde_exactly() {
     for item in items {
         let entry = session::DisplayEntry {
             id: "entry".into(),
+            at: "2026-12-09T13:52:03.681Z".into(),
             item,
             answer: None,
         };

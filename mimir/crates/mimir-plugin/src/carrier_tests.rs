@@ -292,6 +292,9 @@ impl crate::session_control::SessionControl for InheritedToolsOnly {
     {
         unreachable!("inherited tool callback")
     }
+    async fn delete(&self, _: String) -> Result<(), crate::session_control::SessionError> {
+        unreachable!("inherited tool callback")
+    }
 }
 
 struct ToolCatalogAttachment(crate::ToolCatalogService);

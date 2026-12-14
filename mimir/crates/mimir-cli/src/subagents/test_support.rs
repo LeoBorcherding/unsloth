@@ -28,5 +28,6 @@ pub(crate) fn delegation_record(
         changed_files: Vec::new(),
         usage: mimir_types::Usage::default(),
         error: None,
+        stop_requested_by: None,
     }
 }

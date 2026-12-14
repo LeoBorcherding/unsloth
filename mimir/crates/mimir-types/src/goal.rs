@@ -71,7 +71,7 @@ impl GoalControlAction {
             Self::Resume if !matches!(record.phase, GoalPhase::Paused | GoalPhase::Blocked) => {
                 Some("Only a paused or blocked goal can be resumed")
             }
-            Self::Resume if record.rounds_exhausted() => {
+            Self::Resume if record.cause == GoalCause::RoundLimit && record.rounds_exhausted() => {
                 Some("The goal used all its rounds; raise its round limit before resuming")
             }
             Self::Clear if record.phase == GoalPhase::Cleared => Some("Goal is already cleared"),
@@ -951,6 +951,37 @@ mod tests {
             .unwrap();
         assert!(GoalControlAction::Resume.refusal(Some(&raised)).is_none());
         assert!(controller.resume(raised.revision).is_ok());
+    }
+
+    #[test]
+    fn a_goal_stopped_for_another_reason_in_its_last_round_resumes() {
+        let mut last_round = record();
+        last_round.work_rounds_started = 2;
+        last_round.max_rounds = NonZeroU32::new(2);
+        let controller = GoalController::new(last_round.clone());
+        let blocked = controller
+            .ask_user(
+                1,
+                GoalStop::Block,
+                "The gated model needs a token".into(),
+                Some("Test against the public mirror".into()),
+            )
+            .unwrap();
+        let resumed = controller.accept_alternative(blocked.revision).unwrap();
+        assert_eq!(resumed.phase, GoalPhase::Active);
+        assert_eq!(resumed.work_rounds_started, 2);
+
+        for cause in [GoalCause::UserPaused, GoalCause::Manual, GoalCause::Restart] {
+            let mut paused = last_round.clone();
+            paused.phase = GoalPhase::Paused;
+            paused.cause = cause;
+            assert_eq!(
+                GoalControlAction::Resume.refusal(Some(&paused)),
+                None,
+                "{cause:?}"
+            );
+            assert!(GoalController::new(paused).resume(1).is_ok(), "{cause:?}");
+        }
     }
 
     #[test]

@@ -1856,10 +1856,8 @@ async fn goal_changes_reload_as_transcript_events_and_stay_out_of_model_context(
         restored
             .display_items
             .iter()
-            .all(|entry| match &entry.item {
-                SessionDisplayItem::Goal(goal) => goal.at.starts_with("20"),
-                _ => true,
-            })
+            .all(|entry| entry.at.starts_with("20")),
+        "every public entry carries the time it was saved"
     );
     assert_eq!(restored.model_messages, [Message::user("ship it")]);
 }

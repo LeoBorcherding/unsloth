@@ -1460,8 +1460,17 @@ fn streaming_thinking_then_pending_response() -> CompletionStream {
 }
 
 fn streaming_tool_call_response(tool_name: &str, arguments: serde_json::Value) -> CompletionStream {
+    streaming_tool_call_response_with_id("tool-call-1", tool_name, arguments)
+}
+
+fn streaming_tool_call_response_with_id(
+    id: &str,
+    tool_name: &str,
+    arguments: serde_json::Value,
+) -> CompletionStream {
     let (tx, rx) = mpsc::channel(16);
     let tool_name = tool_name.to_string();
+    let id = id.to_string();
     tokio::spawn(async move {
         let _ = tx
             .send(StreamEvent::MessageStart {
@@ -1473,7 +1482,7 @@ fn streaming_tool_call_response(tool_name: &str, arguments: serde_json::Value) -
             .send(StreamEvent::ContentBlockStart {
                 index: 0,
                 block_type: "tool_use".to_string(),
-                id: Some("tool-call-1".to_string()),
+                id: Some(id),
                 name: Some(tool_name),
                 provider_data: serde_json::Value::Null,
             })

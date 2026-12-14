@@ -38,6 +38,7 @@ fn profile(files: Vec<presentation::FileChangeFile>) -> presentation::ToolOutput
 }
 fn saved(id: &str, profile: Option<presentation::ToolOutputProfile>) -> api::DisplayEntry {
     api::DisplayEntry {
+        at: "2026-12-09T10:24:00.000Z".into(),
         id: format!("entry-{id}"),
         answer: None,
         item: api::DisplayItem::Message(agent::Message::ToolResult(agent::ToolResultMessage {
@@ -48,6 +49,7 @@ fn saved(id: &str, profile: Option<presentation::ToolOutputProfile>) -> api::Dis
             display_content: vec![presentation::DisplayContent::Text("public report".into())],
             content: agent::ToolResultContent::Text("PRIVATE_MODEL".into()),
             is_error: false,
+            outcome: None,
             details: mimir_plugin_sdk::json::to_wire(&json!({"private":"PRIVATE_DETAILS"}))
                 .unwrap(),
             output_profile: profile,
@@ -71,7 +73,7 @@ fn live_and_history_share_profile_and_repeated_edits_remain_exact_records() {
             input_json: "PRIVATE_INPUT".into(),
             output: "PRIVATE_FALLBACK".into(),
             model_output: "PRIVATE_MODEL".into(),
-            is_error: false,
+            outcome: agent::ToolOutcome::Completed,
             details_json: "PRIVATE_DETAILS".into(),
             output_profile: profile,
             presentation: tests::style(),
@@ -206,7 +208,7 @@ fn complete_public_output_preserves_effects_and_matches_live_history() {
             input_json: "PRIVATE_INPUT".into(),
             output: "PRIVATE_FALLBACK".into(),
             model_output: "PRIVATE_MODEL".into(),
-            is_error: false,
+            outcome: agent::ToolOutcome::Completed,
             details_json: "PRIVATE_DETAILS".into(),
             output_profile: effect.clone(),
             presentation: style.clone(),

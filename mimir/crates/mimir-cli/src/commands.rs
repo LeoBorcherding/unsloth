@@ -16,4 +16,6 @@ pub(crate) use tui::{
 };
 
 #[cfg(test)]
+pub(crate) use core::parse_goal_command;
+#[cfg(test)]
 pub(crate) use tui::{register_test_tui_commands, test_command_snapshot};

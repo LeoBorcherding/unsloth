@@ -42,6 +42,7 @@ pub use compaction::ContextTokenBreakdown;
 #[doc(inline)]
 pub use delegation::{
     DelegationAttemptRecord, DelegationAttemptRef, DelegationOperationKind, DelegationStep,
+    SubagentStopSource,
 };
 #[doc(inline)]
 pub use error::{
@@ -61,7 +62,7 @@ pub use message::{
     IMAGE_SOURCE_TYPE_SESSION_ARTIFACT, ImageDetail, ImageSource, Message, MessageContent,
     MessageMetadata, OpenAiResponsesMetadata, OpenAiResponsesPhase, ProviderMetadata,
     RequestTokenAnchor, Role, SystemMessage, TOOL_RESULT_MODEL_GUIDANCE_KEY, ThinkingKind,
-    ToolResultContent, ToolResultMessage, USER_PLUGIN_NOTICES_KEY,
+    ToolOutcome, ToolResultContent, ToolResultMessage, USER_PLUGIN_NOTICES_KEY,
     USER_SELECTED_MENTION_RANGES_KEY, USER_SUBAGENT_COMPLETIONS_KEY, UserMessage,
 };
 #[doc(inline)]
@@ -182,6 +183,35 @@ mod tests {
         assert_eq!(value["content"][1]["type"], "toolCall");
         assert_eq!(value["content"][1]["arguments"]["command"], "ls");
         assert!(value["content"][1].get("providerData").is_none());
+    }
+
+    #[test]
+    fn a_tool_result_saves_its_outcome_and_an_older_one_reads_none() {
+        let older = json!({"role": "toolResult", "toolCallId": "call", "toolName": "shell",
+            "content": "The user denied this tool call.", "isError": true});
+        let Message::ToolResult(mut result) =
+            serde_json::from_value::<Message>(older.clone()).expect("older journal line")
+        else {
+            panic!("tool result")
+        };
+        assert_eq!(result.outcome, None);
+        assert_eq!(
+            serde_json::to_value(Message::ToolResult(result.clone())).unwrap(),
+            older
+        );
+
+        result.outcome = Some(ToolOutcome::Denied {
+            reason: Some("Use the staging database instead.".into()),
+        });
+        let saved = serde_json::to_value(Message::ToolResult(result.clone())).unwrap();
+        assert_eq!(
+            saved["outcome"],
+            json!({"kind": "denied", "reason": "Use the staging database instead."})
+        );
+        assert_eq!(
+            serde_json::from_value::<Message>(saved).unwrap(),
+            Message::ToolResult(result)
+        );
     }
 
     #[test]

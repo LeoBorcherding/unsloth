@@ -1179,6 +1179,7 @@ pub(super) fn launch(description: &str, background: bool, timeout_seconds: u32) 
         plan_eligible: false,
         connection: test_connection(),
         effective_tools: Vec::new(),
+        can_modify_workspace: false,
         mcp_servers: mimir_agent::profiles::AgentMcpScope::None,
         preloaded_skills: Vec::new(),
         reasoning_level: None,
@@ -2276,6 +2277,51 @@ async fn stop_all_cancels_running_and_queued_children() {
 }
 
 #[tokio::test]
+async fn each_child_says_who_or_what_ended_it() {
+    let (runs, mut starts) = controlled_runs(4);
+    let mut ids = HashMap::new();
+    for description in ["running", "user", "parent", "failing"] {
+        let id = runs.launch(launch(description, true, 30)).unwrap().id;
+        ids.insert(description, id);
+    }
+    let mut releases = HashMap::new();
+    for _ in 0..4 {
+        let (description, _, release) = next_build_start(&mut starts).await;
+        releases.insert(description, release);
+    }
+    let ended_by = |description: &str| runs.child(&ids[description]).unwrap().ended_by;
+    assert_eq!(ended_by("running"), None, "a running child has not ended");
+
+    runs.stop(&ids["user"], 1, ControlSource::User).unwrap();
+    runs.stop(&ids["parent"], 1, ControlSource::Parent).unwrap();
+    runs.stop(&ids["parent"], 1, ControlSource::User).unwrap();
+    releases.remove("failing").unwrap().send(()).unwrap();
+    for description in ["user", "parent", "failing"] {
+        wait_outcome(&runs, &ids[description]).await;
+    }
+    assert_eq!(
+        ended_by("user"),
+        Some(ChildEnd::Stopped(SubagentStopSource::User))
+    );
+    assert_eq!(
+        ended_by("parent"),
+        Some(ChildEnd::Stopped(SubagentStopSource::Parent)),
+        "a later stop does not replace who asked first"
+    );
+    assert_eq!(
+        ended_by("failing"),
+        Some(ChildEnd::Failed("controlled builder failure".into()))
+    );
+
+    runs.stop_all();
+    wait_outcome(&runs, &ids["running"]).await;
+    assert_eq!(
+        ended_by("running"),
+        Some(ChildEnd::Stopped(SubagentStopSource::Conversation))
+    );
+}
+
+#[tokio::test]
 async fn background_stops_notify_once_but_foreground_stop_does_not() {
     let (completion_tx, mut completion_rx) = mpsc::unbounded_channel();
     let (runs, mut starts) = controlled_runs_with_sink(1, move |completion| {
@@ -2783,6 +2829,7 @@ async fn recovered_terminal_handle_rebuilds_and_continues_the_same_assignment() 
         changed_files: Vec::new(),
         usage: Usage::default(),
         error: None,
+        stop_requested_by: None,
     }]);
     runs.set_resolver(|request| {
         let mut resolved = launch(&request.attempt.description, false, 10);
@@ -2845,6 +2892,7 @@ async fn recovered_review_continuation_preserves_original_target() {
             changed_files: vec!["src/target.rs".to_string()],
             usage: Usage::default(),
             error: None,
+            stop_requested_by: None,
         },
         mimir_types::DelegationAttemptRecord {
             assignment_id: "assignment-review".to_string(),
@@ -2873,6 +2921,7 @@ async fn recovered_review_continuation_preserves_original_target() {
             changed_files: Vec::new(),
             usage: Usage::default(),
             error: Some("review failed".to_string()),
+            stop_requested_by: None,
         },
     ]);
     runs.set_resolver(|request| {
@@ -3305,6 +3354,7 @@ async fn review_provider_receives_originating_context_and_launch_time_git_snapsh
         changed_files: vec!["src/restore.rs".to_string()],
         usage: Usage::default(),
         error: None,
+        stop_requested_by: None,
     }]);
     let provider = RepeatingTextProvider::new("review prose", StopReason::EndTurn);
     let observed_provider = provider.clone();
@@ -3464,6 +3514,7 @@ fn file_change_events_become_typed_completion_facts() {
     runs.observe_event(
         "agent-change",
         &SessionEvent::Tool(mimir_agent::ToolEvent::Started {
+            target_path: None,
             name: "edit_file".to_string(),
             id: "edit-1".to_string(),
             invocation_id: "invocation-edit-1".to_string(),
@@ -3840,6 +3891,10 @@ async fn goal_settlement_stops_only_active_goal_owned_children() {
     assert_eq!(
         wait_outcome(&runs, &owned_id).await.snapshot.status,
         SubagentRunStatus::Stopped
+    );
+    assert_eq!(
+        runs.child(&owned_id).unwrap().ended_by,
+        Some(ChildEnd::Stopped(SubagentStopSource::Goal))
     );
     assert_eq!(
         runs.snapshot(&ordinary_id).unwrap().status,

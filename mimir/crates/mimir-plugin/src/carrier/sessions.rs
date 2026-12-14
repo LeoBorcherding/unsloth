@@ -210,6 +210,15 @@ impl wit::HostWithStore<GuestStore> for HasSelf<GuestStore> {
         }
         accessor.with(|mut access| attach(access.get(), session))
     }
+
+    async fn delete(
+        accessor: &Accessor<GuestStore>,
+        context: CallContext,
+        id: String,
+    ) -> Result<(), SessionError> {
+        let service = accessor.with(|mut access| service(access.get(), &context))?;
+        service.0.delete(id).await
+    }
 }
 
 impl wit::HostSession for GuestStore {

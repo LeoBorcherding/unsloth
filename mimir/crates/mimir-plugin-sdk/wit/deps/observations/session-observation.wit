@@ -1,6 +1,6 @@
 /// Immutable event currently being delivered to a guest observer.
 interface session-observation {
-    use mimir:agent/agent-types@7.0.0.{message, usage, thinking-kind};
+    use mimir:agent/agent-types@7.0.0.{message, usage, thinking-kind, tool-outcome};
     use mimir:presentation/types@4.0.0.{tool-presentation, tool-row-style, display-content, tool-output-profile};
 
     record question-option {
@@ -43,7 +43,10 @@ interface session-observation {
         presentation: option<tool-presentation>,
         provider-data-json: string,
     }
-    record tool-started { name: string, id: string, invocation-id: string, input-json: string, presentation: tool-presentation }
+    /// `target-path` is the one file the call writes, relative to the agent's
+    /// working directory, as the tool reads it from its own input; absent for
+    /// a tool without a single target or a file outside that directory.
+    record tool-started { name: string, id: string, invocation-id: string, input-json: string, presentation: tool-presentation, target-path: option<string> }
     record approval-choice { label: string, description: string }
     record approval-question { id: string, prompt: string, choices: list<approval-choice> }
     record tool-approval { id: string, name: string, questions: list<approval-question> }
@@ -53,7 +56,7 @@ interface session-observation {
         input-json: string,
         output: string,
         model-output: string,
-        is-error: bool,
+        outcome: tool-outcome,
         details-json: string,
         output-profile: tool-output-profile,
         presentation: tool-presentation,

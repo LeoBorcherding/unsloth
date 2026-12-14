@@ -277,18 +277,66 @@ fn reload_message(outcome: &super::host::ReconcileOutcome) -> String {
     }
 }
 
+const RETAINED_TERMINAL_LIMIT: usize = 32;
+
 impl SessionController {
-    pub(crate) fn retained_terminal_snapshots(&self) -> Vec<mimir_tools::RetainedTerminalSnapshot> {
-        self.tool_runtime.state().retained_terminal_snapshots(32)
+    /// Every agent of the session whose terminals the host retains: the main
+    /// agent, then each child whose agent is held, at its current attempt.
+    pub(crate) fn terminal_owners(
+        &self,
+    ) -> Vec<(mimir_tools::SessionAgent, mimir_tools::ToolRuntimeState)> {
+        std::iter::once((mimir_tools::SessionAgent::Main, self.tool_runtime.state()))
+            .chain(self.subagents().child_tool_runtimes().into_iter().map(
+                |(handle, attempt, runtime)| {
+                    (
+                        mimir_tools::SessionAgent::Child { handle, attempt },
+                        runtime,
+                    )
+                },
+            ))
+            .collect()
     }
 
+    /// Every agent's retained terminals, running ones first, newest first.
+    pub(crate) fn retained_terminals(
+        &self,
+    ) -> Vec<(
+        mimir_tools::SessionAgent,
+        mimir_tools::RetainedTerminalSnapshot,
+    )> {
+        let mut terminals = self
+            .terminal_owners()
+            .into_iter()
+            .flat_map(|(agent, runtime)| {
+                runtime
+                    .retained_terminal_snapshots(RETAINED_TERMINAL_LIMIT)
+                    .into_iter()
+                    .map(move |terminal| (agent.clone(), terminal))
+            })
+            .collect::<Vec<_>>();
+        terminals.sort_by_key(|(_, terminal)| {
+            (
+                terminal.status != mimir_tools::RetainedTerminalStatus::Running,
+                std::cmp::Reverse(terminal.started_at_ms),
+            )
+        });
+        terminals.truncate(RETAINED_TERMINAL_LIMIT);
+        terminals
+    }
+
+    /// The most recent output of one launch of any agent, without consuming
+    /// what its model has not read.
     pub(crate) fn retained_terminal_tail(
         &self,
         launch_id: uuid::Uuid,
+        max_bytes: usize,
     ) -> std::io::Result<Option<String>> {
-        self.tool_runtime
-            .state()
-            .retained_terminal_tail(launch_id, 4096)
+        for (_, runtime) in self.terminal_owners() {
+            if let Some(tail) = runtime.retained_terminal_tail(launch_id, max_bytes)? {
+                return Ok(Some(tail));
+            }
+        }
+        Ok(None)
     }
 
     #[cfg(test)]
@@ -318,7 +366,7 @@ impl SessionController {
         host.session.attach_agent(agent);
         if let Some(agent) = host.session.agent() {
             *self.user_requests.lock().unwrap() =
-                agent.user_request_state().user_requests().clone();
+                agent.tool_runtime_state().user_requests().clone();
         }
         self.publish_presentation(&host);
     }
@@ -877,7 +925,7 @@ impl SessionController {
             .agent()
             .map_or_else(
                 || host.tool_runtime.state(),
-                |agent| agent.user_request_state(),
+                |agent| agent.tool_runtime_state(),
             )
             .user_requests()
             .clone();
