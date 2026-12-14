@@ -31,7 +31,7 @@ fn a_large_public_tool_event_can_be_transferred_without_frame_failure() {
                 input_json: "PRIVATE_INPUT".into(),
                 output: "PRIVATE_FALLBACK".into(),
                 model_output: "PRIVATE_MODEL".into(),
-                is_error: false,
+                outcome: agent::ToolOutcome::Completed,
                 details_json: "PRIVATE_DETAILS".into(),
                 output_profile: presentation::ToolOutputProfile::Generic,
                 presentation: tests::style(),

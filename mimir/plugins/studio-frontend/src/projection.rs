@@ -10,8 +10,8 @@ use std::collections::HashMap;
 pub const MAX_TEXT: usize = 16 * 1024;
 pub use mimir_plugin_sdk::public_rows::entry;
 use mimir_plugin_sdk::public_rows::{
-    ToolIdentity, answer_row, argument, output, output_profile, prefix, revision, row, run,
-    tool_row,
+    ToolIdentity, answer_row, argument, outcome, output, output_profile, prefix, revision, row,
+    run, tool_row,
 };
 mod page;
 #[cfg(target_os = "wasi")]
@@ -26,6 +26,7 @@ fn plan(value: &api::PlanArtifact) -> Value {
     let (markdown, clipped) = prefix(&value.markdown, MAX_PLAN_TEXT);
     json!({"id":value.id,"name":value.name,"path":value.path,"markdown":markdown,
         "status":value.status,"revision":revision(value.status,&value.fingerprint),
+        "version":value.version,
         "sections":if clipped {Vec::new()} else {value.sections.clone()},
         "stages":if clipped {Vec::new()} else {value.stages.clone()}, "clipped":clipped,
         "action_disabled_reason":if clipped {Some("plan_content_clipped")} else {value.action_disabled_reason.as_deref()}})
@@ -50,8 +51,19 @@ fn goal(goal: &api::GoalInfo) -> Value {
     let mut value = serde_json::to_value(goal).expect("native goal serializes");
     let mut remaining = MAX_GOAL_TEXT;
     let mut clipped = false;
-    for field in ["objective", "reason", "review_gap"] {
+    for field in ["objective", "reason", "review_gap", "alternative"] {
         goal_text(&mut value[field], &mut remaining, &mut clipped);
+    }
+    for alternative in value["accepted_alternatives"]
+        .as_array_mut()
+        .expect("native accepted alternatives")
+    {
+        goal_text(alternative, &mut remaining, &mut clipped);
+    }
+    for criterion in value["done_when"].as_array_mut().expect("native criteria") {
+        for field in ["text", "evidence"] {
+            goal_text(&mut criterion[field], &mut remaining, &mut clipped);
+        }
     }
     if let Some(completion) = value["completion"].as_object_mut() {
         let checklist = completion["checklist"]
@@ -74,6 +86,28 @@ fn goal(goal: &api::GoalInfo) -> Value {
         value["display_clipped"] = json!(true);
     }
     value
+}
+
+const MAX_TODOS: usize = 128;
+const MAX_TODO_TEXT: usize = 1024;
+fn todos(list: &api::TodoList) -> Value {
+    let mut clipped = list.items.len() > MAX_TODOS;
+    let mut text = |value: &str| {
+        let (shown, omitted) = prefix(value, MAX_TODO_TEXT);
+        clipped |= omitted;
+        shown.to_string()
+    };
+    let items: Vec<_> = list
+        .items
+        .iter()
+        .take(MAX_TODOS)
+        .map(|item| {
+            json!({"step":text(&item.step),"active_form":text(&item.active_form),
+                "status":item.status,"blocked_by":item.blocked_by})
+        })
+        .collect();
+    let next_step = list.next_step.as_deref().map(&mut text);
+    json!({"items":items,"next_step":next_step,"clipped":clipped})
 }
 
 pub fn state(state: &api::ViewState) -> Value {
@@ -99,20 +133,38 @@ pub fn state(state: &api::ViewState) -> Value {
         "requests": state.requests.iter().map(|request| json!({
             "id": request.id, "status": request.status, "submission_key":request.submission_key
         })).collect::<Vec<_>>(),
+        "todos": state.todos.as_ref().map(todos),
         "plan": state.plan.as_ref().map(plan),
         "action_disabled_reason": if state.active_request.is_some() || state.requests.iter().any(|request| matches!(request.status,api::RequestStatus::Queued)) {Some("busy")} else {None},
 
         "goal": state.goal.as_ref().map(goal),
         "goal_controls": state.goal_controls,
-        "user_requests": state.user_requests.iter().map(|pending| json!({
-            "id": pending.request.id,
-            "questions": pending.request.questions,
-            "source": match &pending.source {
-                api::UserRequestSource::Main => json!({"kind":"main"}),
-                api::UserRequestSource::Child(child) => json!({"kind":"child","handle":child.handle,"attempt":child.attempt}),
-            },
-        })).collect::<Vec<_>>(),
+        "user_requests": user_requests(state),
     })
+}
+
+/// The pending questions and approvals, oldest first, without approval details.
+pub fn user_requests(state: &api::ViewState) -> Vec<Value> {
+    state
+        .user_requests
+        .iter()
+        .map(|pending| {
+            json!({
+                "id": pending.request.id,
+                "questions": pending.request.questions,
+                "source": agent(&pending.source),
+            })
+        })
+        .collect()
+}
+
+fn agent(agent: &api::SessionAgent) -> Value {
+    match agent {
+        api::SessionAgent::Main => json!({"kind":"main"}),
+        api::SessionAgent::Child(child) => {
+            json!({"kind":"child","handle":child.handle,"attempt":child.attempt})
+        }
+    }
 }
 
 pub fn child(value: &api::ViewChild) -> Value {
@@ -122,10 +174,31 @@ pub fn child(value: &api::ViewChild) -> Value {
             let (profile, pc) = prefix(&info.profile, 512);
             let (description, dc) = prefix(&info.description, 512);
             let model = info.model.as_deref().map(|model| prefix(model, 512));
+            let activity = info
+                .activity
+                .as_deref()
+                .map(|activity| prefix(activity, 512));
+            let (ended_by, ec) = info.ended_by.as_ref().map_or((Value::Null, false), |end| {
+                let (kind, message) = match end {
+                    api::ChildEnd::User => ("user", None),
+                    api::ChildEnd::Parent => ("parent", None),
+                    api::ChildEnd::Conversation => ("conversation", None),
+                    api::ChildEnd::Goal => ("goal", None),
+                    api::ChildEnd::Failure(error) => ("failure", Some(prefix(error, 512))),
+                    api::ChildEnd::Deadline => ("deadline", None),
+                    api::ChildEnd::Restart => ("restart", None),
+                };
+                (
+                    json!({"kind":kind,"message":message.map(|m|m.0)}),
+                    message.is_some_and(|m| m.1),
+                )
+            });
             json!({"handle":info.handle,"attempt":info.attempt,"status":info.status,
                 "completion_pending":info.completion_pending,"cut":info.cut,
                 "profile":profile,"description":description,"model":model.map(|m|m.0),
-                "background":info.background,"clipped":pc || dc || model.is_some_and(|m|m.1) || presentation["clipped"] == true,
+                "activity":activity.map(|a|a.0),"background":info.background,
+                "can_modify_workspace":info.can_modify_workspace,"ended_by":ended_by,
+                "clipped":pc || dc || ec || model.is_some_and(|m|m.1) || activity.is_some_and(|a|a.1) || presentation["clipped"] == true,
                 "presentation":presentation})
         }
         api::ViewChild::Oversized(header) => json!({
@@ -133,6 +206,15 @@ pub fn child(value: &api::ViewChild) -> Value {
             "completion_pending":header.completion_pending,"cut":header.cut,"oversized":true
         }),
     }
+}
+
+pub fn terminal(terminal: &api::TerminalInfo) -> Value {
+    let (command, clipped) = prefix(&terminal.command, 4096);
+    json!({"launch_id":terminal.launch_id,"agent":agent(&terminal.agent),"session_id":terminal.session_id,
+        "command":command,"cwd":terminal.cwd,"status":terminal.status,
+        "exit_code":terminal.exit_code,"duration_ms":terminal.duration_ms,
+        "termination_reason":terminal.termination_reason,
+        "unread_output":terminal.unread_output,"clipped":clipped})
 }
 
 pub fn child_detail(
@@ -347,7 +429,7 @@ impl Projection {
                 return Some(event);
             }
             observed::Event::ToolStarted(value) => {
-                let public = tool_row(
+                let mut public = tool_row(
                     &format!("tool:{}", value.invocation_id),
                     None,
                     request,
@@ -360,6 +442,13 @@ impl Projection {
                     "running",
                     "",
                     live_argument(&value.input_json),
+                );
+                // Bounded like other text, but never cut: a cut path names another file.
+                public["tool"]["target_path"] = json!(
+                    value
+                        .target_path
+                        .as_deref()
+                        .filter(|path| path.len() <= 4096)
                 );
                 self.tools.insert(
                     tool_key(source, &value.id),
@@ -383,16 +472,17 @@ impl Projection {
                         name: &value.name,
                     },
                     Some(&value.presentation),
-                    if value.is_error {
-                        "failed"
-                    } else {
+                    if matches!(value.outcome, agent::ToolOutcome::Completed) {
                         "completed"
+                    } else {
+                        "failed"
                     },
                     &output(&value.display_content, &value.output),
                     live_argument(&value.input_json),
                 );
                 row["tool"]["output_profile"] =
                     output_profile::project(Some(&value.output_profile));
+                row["tool"]["outcome"] = outcome(Some(&value.outcome));
                 vec![row]
             }
             observed::Event::ToolStyled(value) => {
@@ -403,7 +493,8 @@ impl Projection {
                 row["tool"]["row_group"] = json!(value.style.group.as_ref().map(|group|json!({"key":prefix(&group.key,128).0,"label":prefix(&group.label,256).0,"item":prefix(&group.item,256).0})));
                 vec![row.clone()]
             }
-            observed::Event::RunError(_) => vec![row(
+            // A child's item says who or what ended it in `ended_by`.
+            observed::Event::RunError(_) if identity.is_none() => vec![row(
                 &id,
                 "notice",
                 "Mimir reported a runtime interruption. Awaiting terminal cleanup.",

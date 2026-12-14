@@ -34,7 +34,7 @@ class Client(Consumer):
             response = self.frame()
             self.trace.append({"process": self.label, "response": response})
             if "subscription" in response:
-                self.events.append(response)
+                self.observe(response)
             elif response["id"] == identifier:
                 return response
             else:

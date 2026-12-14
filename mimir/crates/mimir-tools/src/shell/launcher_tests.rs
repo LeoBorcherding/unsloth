@@ -223,7 +223,7 @@ async fn a_refused_launch_reports_the_reason_and_starts_nothing() {
         result.content,
         "Shell launch refused: commands need approval first"
     );
-    assert_eq!(result.retry_policy, ToolRetryPolicy::PolicyDenied);
+    assert_eq!(result.retry_policy, ToolRetryPolicy::Refused);
     assert!(!workspace.path().join("started").exists());
     assert!(ctx.tool_runtime.retained_terminals().is_empty());
 }

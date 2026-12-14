@@ -29,6 +29,21 @@ pub struct DelegationAttemptRef {
     pub attempt: u32,
 }
 
+/// Who or what asked a worker attempt to stop.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum SubagentStopSource {
+    /// The person stopped exactly this attempt.
+    User,
+    /// Its parent agent, or a plugin acting as the parent, stopped it.
+    Parent,
+    /// The conversation stopped all of its work, as when its request is
+    /// cancelled or it closes.
+    Conversation,
+    /// The goal it worked for was paused, blocked, completed or cleared.
+    Goal,
+}
+
 /// Complete latest snapshot for one immutable assignment attempt.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
@@ -49,6 +64,10 @@ pub struct DelegationAttemptRecord {
     pub changed_files: Vec<String>,
     pub usage: Usage,
     pub error: Option<String>,
+    /// The first stop requested for this attempt. It may have ended otherwise
+    /// before the stop took effect; absent in records saved before Mimir kept it.
+    #[serde(default)]
+    pub stop_requested_by: Option<SubagentStopSource>,
 }
 
 impl DelegationAttemptRecord {

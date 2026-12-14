@@ -47,11 +47,43 @@ pub(super) fn native_state() -> api::ViewState {
         "running_configuration":{"provider":"external","model":"model","reasoning":"high","mode":"build"},
         "active_request":"request",
         "requests":[{"id":"request","status":"running","submission_key":"submission"}],
-        "plan":{"id":"plan","name":"Public Plan","path":"/project/plan.md","markdown":"# Public Plan\nKeep exact content.","status":"completed","fingerprint":"a".repeat(64),"sections":[],"stages":[],"action_disabled_reason":"plan_finished"},
+        "plan":{"id":"plan","name":"Public Plan","path":"/project/plan.md","markdown":"# Public Plan\nKeep exact content.","status":"completed","version":2,"fingerprint":"a".repeat(64),"sections":[],"stages":[],"action_disabled_reason":"plan_finished"},
         "goal":null,"goal_controls":{"revision":"native-controls","actions":[]},"user_requests":[]
     }))
     .unwrap()
 }
+#[test]
+fn state_projects_the_todo_list_with_bounded_text() {
+    let mut native = native_state();
+    assert_eq!(state(&native)["todos"], Value::Null);
+    native.todos = Some(api::TodoList {
+        items: vec![
+            api::TodoItem {
+                step: "Write tests".into(),
+                active_form: "Writing tests".into(),
+                status: api::TodoStatus::InProgress,
+                blocked_by: vec![],
+            },
+            api::TodoItem {
+                step: "x".repeat(5000),
+                active_form: "Shipping".into(),
+                status: api::TodoStatus::Pending,
+                blocked_by: vec![1],
+            },
+        ],
+        next_step: Some("Run the suite".into()),
+    });
+    let todos = &state(&native)["todos"];
+    assert_eq!(
+        todos["items"][0],
+        json!({"step":"Write tests","active_form":"Writing tests","status":"in_progress","blocked_by":[]})
+    );
+    assert_eq!(todos["items"][1]["step"].as_str().unwrap().len(), 1024);
+    assert_eq!(todos["items"][1]["blocked_by"], json!([1]));
+    assert_eq!(todos["next_step"], "Run the suite");
+    assert_eq!(todos["clipped"], true);
+}
+
 #[test]
 fn execution_preparation_projects_exact_native_request_and_retry_state() {
     let mut native = native_state();
@@ -106,9 +138,9 @@ fn unavailable_selection_projection_retains_exact_choice_and_running_model() {
 fn native_goal_lifecycle_and_reviewed_evidence_are_not_inferred_from_turns() {
     let mut native = native_state();
     native.goal = Some(serde_json::from_value(json!({
-        "id":"goal-1","revision":8,"objective":"Export CSV","requested_duration_seconds":1800,
+        "id":"goal-1","revision":8,"objective":"Export CSV","done_when":[{"text":"CSV exported","evidence":"3 rows"}],"max_rounds":null,
         "phase":"complete","cause":"review_accepted","reason":null,"review_gap":null,
-        "work_turns":3,"started_at":"2026-10-13T05:00:00Z",
+        "rounds":3,"started_at":"2026-10-13T05:00:00Z","alternative":null,"accepted_alternatives":[],
         "completion":{"checklist":[{"requirement":"CSV exported","evidence":"shell test observed header and 3 rows"}],"limitations":null,"completed_at":"2026-10-13T05:10:00Z"}
     })).unwrap());
     native.goal_controls =
@@ -119,8 +151,8 @@ fn native_goal_lifecycle_and_reviewed_evidence_are_not_inferred_from_turns() {
         .unwrap();
     let projected = state(&native);
     assert_eq!(projected["goal"]["objective"], "Export CSV");
+    assert_eq!(projected["goal"]["done_when"][0]["evidence"], "3 rows");
     assert_eq!(projected["goal"]["revision"], 8);
-    assert_eq!(projected["goal"]["requested_duration_seconds"], 1800);
     assert_eq!(
         projected["goal"]["completion"]["checklist"][0]["requirement"],
         "CSV exported"
@@ -149,9 +181,9 @@ fn oversized_goal_display_fits_frames_without_changing_native_admission_or_compl
         .collect::<Vec<_>>();
     checklist[0]["evidence"] = json!(escaped);
     native.goal = Some(serde_json::from_value(json!({
-        "id":"goal-exact","revision":42,"objective":"🦀".repeat(100_000),
-        "requested_duration_seconds":1800,"phase":"complete","cause":"review_accepted",
-        "reason":escaped,"review_gap":escaped,"work_turns":3,"started_at":"2026-10-13T05:00:00Z",
+        "id":"goal-exact","revision":42,"objective":"🦀".repeat(100_000),"done_when":[],"max_rounds":5,
+        "phase":"complete","cause":"review_accepted",
+        "reason":escaped,"review_gap":escaped,"rounds":3,"started_at":"2026-10-13T05:00:00Z","alternative":null,"accepted_alternatives":[],
         "completion":{"checklist":checklist,"limitations":escaped,"completed_at":"2026-10-13T05:10:00Z"}
     })).unwrap());
     let raw = serde_json::to_value(&native).unwrap();
@@ -161,15 +193,7 @@ fn oversized_goal_display_fits_frames_without_changing_native_admission_or_compl
     );
     let shown = state(&native);
     assert_eq!(shown["goal_controls"], raw["goal_controls"]);
-    for field in [
-        "id",
-        "revision",
-        "phase",
-        "cause",
-        "requested_duration_seconds",
-        "work_turns",
-        "started_at",
-    ] {
+    for field in ["id", "revision", "phase", "cause", "rounds", "started_at"] {
         assert_eq!(shown["goal"][field], raw["goal"][field]);
     }
     assert_eq!(shown["goal"]["display_clipped"], true);
@@ -308,6 +332,7 @@ fn atomic_cut_reset_and_submission_identity_are_retained_without_private_state()
         assert!(!public.to_string().contains("PRIVATE_"));
         assert_eq!(public["children"], json!([]));
         assert_eq!(public["state"]["plan"]["name"], "Public Plan");
+        assert_eq!(public["state"]["plan"]["version"], 2);
         assert_eq!(
             public["state"]["plan"]["revision"],
             format!("completed:{}", "a".repeat(64))
@@ -415,7 +440,7 @@ fn actual_tool_result_and_identity_not_model_report_or_private_details() {
         input_json: "PRIVATE_INPUT".into(),
         output: "PRIVATE_FALLBACK".into(),
         model_output: "PRIVATE_MODEL".into(),
-        is_error: true,
+        outcome: agent::ToolOutcome::Failed,
         details_json: "PRIVATE_DETAILS".into(),
         output_profile: observed::ToolOutputProfile::Generic,
         presentation: style(),
@@ -435,6 +460,106 @@ fn actual_tool_result_and_identity_not_model_report_or_private_details() {
     assert_eq!(tool["quiet"], true);
     assert_eq!(tool["row_group"]["key"], "changes");
     assert!(!public.to_string().contains("PRIVATE_"));
+}
+fn outcomes() -> [(agent::ToolOutcome, &'static str, Value); 6] {
+    [
+        (
+            agent::ToolOutcome::Completed,
+            "completed",
+            json!({"kind":"completed","reason":null}),
+        ),
+        (
+            agent::ToolOutcome::Failed,
+            "failed",
+            json!({"kind":"failed","reason":null}),
+        ),
+        (
+            agent::ToolOutcome::Denied(None),
+            "failed",
+            json!({"kind":"denied","reason":null}),
+        ),
+        (
+            agent::ToolOutcome::Denied(Some("Use the staging database instead.".into())),
+            "failed",
+            json!({"kind":"denied","reason":"Use the staging database instead."}),
+        ),
+        (
+            agent::ToolOutcome::Refused("network access is off in this mode".into()),
+            "failed",
+            json!({"kind":"refused","reason":"network access is off in this mode"}),
+        ),
+        (
+            agent::ToolOutcome::Cancelled,
+            "failed",
+            json!({"kind":"cancelled","reason":null}),
+        ),
+    ]
+}
+#[test]
+fn a_finished_row_says_how_its_call_ended() {
+    for (outcome, status, expected) in outcomes() {
+        let event = observed::Event::ToolFinished(observed::ToolFinished {
+            name: "shell".into(),
+            id: "call".into(),
+            invocation_id: "invocation".into(),
+            input_json: "{}".into(),
+            output: "output".into(),
+            model_output: "PRIVATE_MODEL".into(),
+            outcome,
+            details_json: "PRIVATE_DETAILS".into(),
+            output_profile: observed::ToolOutputProfile::Generic,
+            presentation: style(),
+            display_content: vec![],
+            duration_ms: 1,
+        });
+        let public = Projection::default().event(&live(event, 1)).unwrap();
+        let tool = &public["rows"][0]["tool"];
+        assert_eq!(tool["status"], status);
+        assert_eq!(tool["outcome"], expected);
+    }
+}
+#[test]
+fn a_saved_row_carries_its_journal_outcome_and_an_older_one_null() {
+    let saved = |outcome: Option<agent::ToolOutcome>, is_error| api::DisplayEntry {
+        at: "2026-12-09T10:24:00.000Z".into(),
+        answer: None,
+        id: "result".into(),
+        item: api::DisplayItem::Message(agent::Message::ToolResult(agent::ToolResultMessage {
+            output_profile: None,
+            invocation_id: Some("invocation".into()),
+            presentation: Some(style()),
+            display_content: vec![],
+            tool_call_id: "call".into(),
+            tool_name: "shell".into(),
+            content: agent::ToolResultContent::Text("output".into()),
+            is_error,
+            details: mimir_plugin_sdk::json::encode(json!(null)),
+            outcome,
+        })),
+    };
+    for (outcome, status, expected) in outcomes() {
+        let is_error = status == "failed";
+        let tool = &entry(&saved(Some(outcome), is_error))[0]["tool"];
+        assert_eq!(tool["status"], status);
+        assert_eq!(tool["outcome"], expected);
+    }
+    let older = &entry(&saved(None, true))[0]["tool"];
+    assert_eq!(older["status"], "failed");
+    assert_eq!(older["outcome"], Value::Null);
+}
+#[test]
+fn a_running_row_has_no_outcome_yet() {
+    let event = observed::Event::ToolStarted(observed::ToolStarted {
+        name: "shell".into(),
+        id: "call".into(),
+        invocation_id: "invocation".into(),
+        input_json: "{}".into(),
+        presentation: style(),
+        target_path: None,
+    });
+    let public = Projection::default().event(&live(event, 1)).unwrap();
+    assert_eq!(public["rows"][0]["tool"]["status"], "running");
+    assert_eq!(public["rows"][0]["tool"]["outcome"], Value::Null);
 }
 #[test]
 fn private_observations_and_unidentified_child_activity_are_withheld() {
@@ -567,6 +692,7 @@ fn assert_public_reasoning(kind: agent::ThinkingKind) {
         })
     };
     let saved = api::DisplayEntry {
+        at: "2026-12-09T10:24:00.000Z".into(),
         answer: None,
         id: "saved".into(),
         item: api::DisplayItem::Message(agent::Message::Assistant(agent::AssistantMessage {
@@ -593,6 +719,11 @@ fn assert_public_reasoning(kind: agent::ThinkingKind) {
     );
     assert_eq!(rows[0]["id"], "saved:1");
     assert_eq!(rows[0]["entry_id"], "saved");
+    assert!(
+        rows.iter()
+            .all(|row| row["at"] == "2026-12-09T10:24:00.000Z"),
+        "every row of a saved entry carries its saved time"
+    );
     assert_eq!(
         rows[0]["text"],
         format!(
@@ -612,6 +743,7 @@ fn saved_blocks_preserve_display_text_and_drop_thinking_and_model_context() {
         agent::ContentBlock::RedactedThinking("PRIVATE_THINKING".into()),
     ];
     let item = api::DisplayEntry {
+        at: "2026-12-09T10:24:00.000Z".into(),
         answer: None,
         id: "entry".into(),
         item: api::DisplayItem::Message(agent::Message::User(agent::UserMessage {
@@ -628,6 +760,7 @@ fn saved_blocks_preserve_display_text_and_drop_thinking_and_model_context() {
 #[test]
 fn saved_compactions_do_not_leak_model_messages_and_large_public_entries_are_complete() {
     let item = api::DisplayEntry {
+        at: "2026-12-09T10:24:00.000Z".into(),
         answer: None,
         id: "entry".into(),
         item: api::DisplayItem::BranchSummary("\0".repeat(MAX_TEXT)),
@@ -637,6 +770,7 @@ fn saved_compactions_do_not_leak_model_messages_and_large_public_entries_are_com
     assert_eq!(rows[0]["clipped"], false);
     assert_eq!(rows[0]["entry_id"], "entry");
     let compacted = api::DisplayEntry {
+        at: "2026-12-09T10:24:00.000Z".into(),
         answer: None,
         id: "compaction".into(),
         item: api::DisplayItem::Compaction(api::Compaction {
@@ -665,9 +799,11 @@ fn tool_restyle_preserves_exact_invocation_and_checkpoint_retains_only_live_tool
         invocation_id: "invocation".into(),
         input_json: "PRIVATE_INPUT".into(),
         presentation: style(),
+        target_path: Some("src/parser.rs".into()),
     });
     let public = projection.event(&live(started, 1)).unwrap();
     assert_eq!(public["rows"][0]["tool"]["title"], "Writing file");
+    assert_eq!(public["rows"][0]["tool"]["target_path"], "src/parser.rs");
     let checkpoint = api::ViewCheckpoint {
         cut: api::JournalCut {
             journal: api::JournalRef::Root,
@@ -726,6 +862,7 @@ fn saved_assistant_blocks_keep_chronology_and_tool_generation_with_only_the_comm
         },
     };
     let item = api::DisplayEntry {
+        at: "2026-12-09T10:24:00.000Z".into(),
         answer: None,
         id: "entry".into(),
         item: api::DisplayItem::Message(agent::Message::Assistant(agent::AssistantMessage {
@@ -766,6 +903,7 @@ fn live_tool_rows_carry_only_the_bounded_command_argument() {
             invocation_id: "invocation".into(),
             input_json: input.to_string(),
             presentation: style(),
+            target_path: None,
         }),
         observed::Event::ToolFinished(observed::ToolFinished {
             name: "shell".into(),
@@ -774,7 +912,7 @@ fn live_tool_rows_carry_only_the_bounded_command_argument() {
             input_json: input.to_string(),
             output: "done".into(),
             model_output: "PRIVATE_MODEL".into(),
-            is_error: false,
+            outcome: agent::ToolOutcome::Completed,
             details_json: "PRIVATE_DETAILS".into(),
             output_profile: observed::ToolOutputProfile::Generic,
             presentation: style(),
@@ -788,6 +926,11 @@ fn live_tool_rows_carry_only_the_bounded_command_argument() {
         let public = projection.event(&live(event, position as u64 + 1)).unwrap();
         let argument = public["rows"][0]["tool"]["argument"].as_str().unwrap();
         assert!(argument.starts_with("echo é"));
+        assert_eq!(
+            public["rows"][0]["at"],
+            Value::Null,
+            "a live row is not saved yet"
+        );
         assert!(argument.len() <= 4096);
         assert!(!public.to_string().contains("PRIVATE_"));
     }
@@ -797,6 +940,7 @@ fn live_tool_rows_carry_only_the_bounded_command_argument() {
         invocation_id: "other".into(),
         input_json: "PRIVATE_INPUT".into(),
         presentation: style(),
+        target_path: None,
     });
     let public = Projection::default().event(&live(unparsed, 1)).unwrap();
     assert_eq!(public["rows"][0]["tool"]["argument"], Value::Null);
@@ -852,6 +996,7 @@ fn plan_history_keeps_saved_content_identity_and_lifecycle_without_text_duplicat
     );
     assert!(markdown.len() > 64 * 1024);
     let saved = api::DisplayEntry {
+        at: "2026-12-09T10:24:00.000Z".into(),
         answer: None,
         id: "native-entry".into(),
         item: api::DisplayItem::PlanLifecycle(api::PlanLifecycle {
@@ -879,6 +1024,7 @@ fn plan_history_keeps_saved_content_identity_and_lifecycle_without_text_duplicat
 #[test]
 fn absent_historical_body_is_explicit_and_terminal_plan_does_not_disable_mode() {
     let saved = api::DisplayEntry {
+        at: "2026-12-09T10:24:00.000Z".into(),
         answer: None,
         id: "older-entry".into(),
         item: api::DisplayItem::PlanLifecycle(api::PlanLifecycle {
@@ -919,6 +1065,7 @@ fn oversized_current_plan_discloses_clipping_and_disables_admission() {
 #[test]
 fn saved_tool_fallback_is_complete() {
     let item = api::DisplayEntry {
+        at: "2026-12-09T10:24:00.000Z".into(),
         answer: None,
         id: "result".into(),
         item: api::DisplayItem::Message(agent::Message::ToolResult(agent::ToolResultMessage {
@@ -930,6 +1077,7 @@ fn saved_tool_fallback_is_complete() {
             tool_name: "shell".into(),
             content: agent::ToolResultContent::Text("fallback".repeat(MAX_TEXT)),
             is_error: false,
+            outcome: None,
             details: mimir_plugin_sdk::json::encode(json!({"private_profile":"PRIVATE_PROFILE"})),
         })),
     };
@@ -937,4 +1085,65 @@ fn saved_tool_fallback_is_complete() {
     assert_eq!(rows[0]["tool"]["clipped"], false);
     assert_eq!(rows[0]["tool"]["output"], "fallback".repeat(MAX_TEXT));
     assert!(!serde_json::to_string(&rows).unwrap().contains("PRIVATE_"));
+}
+#[test]
+fn terminals_project_status_and_a_bounded_command() {
+    let mut native = api::TerminalInfo {
+        launch_id: "launch".into(),
+        agent: api::SessionAgent::Child(api::ChildAttemptRef {
+            handle: "agent-1".into(),
+            attempt: 2,
+        }),
+        session_id: 3,
+        command: "npm run dev".into(),
+        cwd: "/project".into(),
+        status: api::TerminalStatus::Terminated,
+        exit_code: None,
+        duration_ms: 1200,
+        termination_reason: Some(api::TerminationReason::StoppedByUser),
+        unread_output: true,
+    };
+    assert_eq!(
+        terminal(&native),
+        json!({"launch_id":"launch","agent":{"kind":"child","handle":"agent-1","attempt":2},
+            "session_id":3,"command":"npm run dev","cwd":"/project",
+            "status":"terminated","exit_code":null,"duration_ms":1200,
+            "termination_reason":"stopped_by_user","unread_output":true,"clipped":false})
+    );
+    native.command = "x".repeat(5000);
+    let projected = terminal(&native);
+    assert_eq!(projected["command"].as_str().unwrap().len(), 4096);
+    assert_eq!(projected["clipped"], true);
+}
+
+#[test]
+fn goal_events_become_goal_rows_with_the_native_goal() {
+    let saved = api::DisplayEntry {
+        at: "2026-10-13T05:04:00.000Z".into(),
+        answer: None,
+        id: "goal-entry".into(),
+        item: api::DisplayItem::GoalEvent(
+            serde_json::from_value(json!({
+                "kind":"criteria_met","newly_met":[0],
+                "goal":{"id":"goal-1","revision":4,"objective":"Export CSV",
+                    "done_when":[{"text":"CSV exported","evidence":"3 rows"}],"max_rounds":null,
+                    "phase":"active","cause":"review_gap","reason":null,
+                    "review_gap":"run the CLI","rounds":2,"started_at":"2026-10-13T05:00:00Z","alternative":null,"accepted_alternatives":[],
+                    "completion":null}
+            }))
+            .unwrap(),
+        ),
+    };
+    let rows = entry(&saved);
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0]["entry_id"], "goal-entry");
+    assert_eq!(rows[0]["kind"], "goal");
+    assert_eq!(rows[0]["goal_event"]["kind"], "criteria_met");
+    assert_eq!(rows[0]["at"], "2026-10-13T05:04:00.000Z");
+    assert_eq!(rows[0]["goal_event"]["newly_met"], json!([0]));
+    assert_eq!(rows[0]["goal_event"]["goal"]["objective"], "Export CSV");
+    assert_eq!(
+        rows[0]["goal_event"]["goal"]["done_when"][0]["evidence"],
+        "3 rows"
+    );
 }

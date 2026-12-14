@@ -147,10 +147,10 @@ def main() -> None:
                    "subagent_mentions": [{"name": "unknown", "start": 0, "end": 8}]}
         frontend.call("prompt", unknown, error = "invalid")
         build_only = next(row for row in subagents if not row["plan_eligible"])
-        frontend.call("set_mode", {"conversation_id": conversation, "mode": "plan"})
+        frontend.call("configure", {"conversation_id": conversation, "configuration": {"mode": "plan"}})
         frontend.call("prompt", {"conversation_id": conversation, "submission_key": "plan-ineligible", "text": "@" + build_only["name"],
                                 "subagent_mentions": [{"name": build_only["name"], "start": 0, "end": len(("@" + build_only["name"]).encode())}]}, error = "invalid")
-        frontend.call("set_mode", {"conversation_id": conversation, "mode": "build"})
+        frontend.call("configure", {"conversation_id": conversation, "configuration": {"mode": "build"}})
         assert not provider_requests
         report["checks"].append("real native subagent catalog; unknown and Plan-ineligible identities rejected without inference")
         frontend.call("view", {"conversation_id": conversation})
@@ -173,7 +173,7 @@ def main() -> None:
                 break
             event = frontend.frame()
             trace.append({"process": frontend.label, "response": event})
-            frontend.events.append(event)
+            frontend.observe(event)
         assert completion["failed"] is False, completion
         assert len(provider_requests) == 1 and not provider_errors, (provider_requests, provider_errors)
         report["checks"].append("completed real product-plugin/native combined file body, skill body, subagent context and image request consumed by loopback provider")

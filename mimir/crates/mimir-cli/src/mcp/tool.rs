@@ -819,6 +819,7 @@ mod tests {
             content: mimir_types::ToolResultContent::Text(result.content.clone()),
             is_error: result.is_error,
             details: result.details(),
+            outcome: None,
         });
 
         let encoded = serde_json::to_string(&message).expect("message should serialize");

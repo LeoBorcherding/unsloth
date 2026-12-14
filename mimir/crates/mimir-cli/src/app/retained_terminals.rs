@@ -1,7 +1,7 @@
 use std::fmt::Write as _;
 use std::time::{Duration, Instant};
 
-use mimir_tools::{RetainedTerminalSnapshot, RetainedTerminalStatus};
+use mimir_tools::{RetainedTerminalSnapshot, RetainedTerminalStatus, SessionAgent};
 
 use super::App;
 
@@ -12,21 +12,21 @@ const REFRESH_INTERVAL: Duration = Duration::from_secs(1);
 pub(super) struct RetainedTerminals {
     session_id: String,
     refreshed_at: Option<Instant>,
-    snapshots: Vec<RetainedTerminalSnapshot>,
+    snapshots: Vec<(SessionAgent, RetainedTerminalSnapshot)>,
 }
 
 impl RetainedTerminals {
     pub(super) fn next_refresh(&self, now: Instant) -> Option<Instant> {
         self.snapshots
             .iter()
-            .any(|terminal| terminal.status == RetainedTerminalStatus::Running)
+            .any(|(_, terminal)| terminal.status == RetainedTerminalStatus::Running)
             .then(|| {
                 self.refreshed_at
                     .map_or(now, |last| last + REFRESH_INTERVAL)
             })
     }
 
-    fn for_session(&self, session_id: &str) -> &[RetainedTerminalSnapshot] {
+    fn for_session(&self, session_id: &str) -> &[(SessionAgent, RetainedTerminalSnapshot)] {
         if self.session_id == session_id {
             &self.snapshots
         } else {
@@ -48,7 +48,7 @@ impl App {
         {
             return;
         }
-        let snapshots = self.controller().retained_terminal_snapshots();
+        let snapshots = self.controller().retained_terminals();
         let changed = self.retained_terminals.session_id != session_id
             || self.retained_terminals.snapshots != snapshots;
         self.retained_terminals = RetainedTerminals {
@@ -68,18 +68,19 @@ impl App {
             .retained_terminals
             .for_session(self.session_id())
             .iter()
-            .filter(|terminal| terminal.status == RetainedTerminalStatus::Running)
+            .filter(|(_, terminal)| terminal.status == RetainedTerminalStatus::Running)
             .collect();
         if active.is_empty() {
             self.state.push_system("No running terminals.");
             return;
         }
-        for terminal in active {
+        for (agent, terminal) in active {
             let _ = write!(
                 message,
-                "\n\n**{} · {}**\n\n",
+                "\n\n**{} · {} · {}**\n\n",
                 terminal.session_id,
-                terminal.status.as_str()
+                terminal.status.as_str(),
+                self.agent_label(agent)
             );
             let command = crate::ui::terminal_text(&terminal.command);
             for line in command.lines().take(3) {
@@ -89,7 +90,10 @@ impl App {
                     line.chars().take(240).collect::<String>()
                 );
             }
-            match self.controller().retained_terminal_tail(terminal.launch_id) {
+            match self
+                .controller()
+                .retained_terminal_tail(terminal.launch_id, 4096)
+            {
                 Ok(Some(output)) => {
                     let output = crate::ui::terminal_text(&output);
                     let lines: Vec<_> = output.lines().rev().take(8).collect();
@@ -114,7 +118,7 @@ impl App {
         self.retained_terminals
             .for_session(self.session_id())
             .iter()
-            .filter(|terminal| terminal.status == RetainedTerminalStatus::Running)
+            .filter(|(_, terminal)| terminal.status == RetainedTerminalStatus::Running)
             .count()
     }
 }
@@ -131,17 +135,21 @@ mod tests {
         let cache = RetainedTerminals {
             session_id: "old".into(),
             refreshed_at: None,
-            snapshots: vec![RetainedTerminalSnapshot {
-                session_id: 1234,
-                launch_id: uuid::Uuid::new_v4(),
-                cwd: "/repo".into(),
-                command: "sleep 20".into(),
-                status: RetainedTerminalStatus::Running,
-                exit_code: None,
-                duration_ms: 1,
-                termination_reason: None,
-                has_unread_output: false,
-            }],
+            snapshots: vec![(
+                SessionAgent::Main,
+                RetainedTerminalSnapshot {
+                    session_id: 1234,
+                    launch_id: uuid::Uuid::new_v4(),
+                    started_at_ms: 0,
+                    cwd: "/repo".into(),
+                    command: "sleep 20".into(),
+                    status: RetainedTerminalStatus::Running,
+                    exit_code: None,
+                    duration_ms: 1,
+                    termination_reason: None,
+                    has_unread_output: false,
+                },
+            )],
         };
         assert_eq!(cache.for_session("old").len(), 1);
         assert!(cache.for_session("new").is_empty());

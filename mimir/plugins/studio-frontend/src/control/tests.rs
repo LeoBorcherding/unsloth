@@ -1,4 +1,5 @@
 use super::*;
+use std::time::Duration;
 
 fn event(value: observed::Event, sequence: u64) -> api::ViewEvent {
     api::ViewEvent {
@@ -73,62 +74,15 @@ fn descriptor_bound_does_not_silently_drop_effective_commands() {
     );
 }
 #[test]
-fn context_is_metadata_only_even_with_secret_message_and_provider_payload() {
-    let snapshot = api::ContextSnapshot {
-        session_id: "PRIVATE_SESSION".into(),
-        revision: api::ContextRevision {
-            generation: 7,
-            leaf: Some("PRIVATE_LEAF".into()),
-        },
-        messages: vec![agent::Message::User(agent::UserMessage {
-            content: agent::MessageContent::Text("sk-PRIVATE_SECRET".into()),
-            details: mimir_plugin_sdk::json::encode(json!({"authorization":"Bearer PRIVATE"})),
-        })],
-        omitted_messages: 8,
-        incomplete_messages: 1,
-        bytes: 64,
-    };
-    let public = context(&snapshot);
-    assert_eq!(public["roles"], json!(["user"]));
-    assert_eq!(public["revision"]["generation"], 7);
-    assert_eq!(public["content_exposed"], false);
-    assert!(!public.to_string().contains("PRIVATE"));
-    assert!(public.to_string().len() < 4096);
-}
-#[test]
-fn retry_diagnostics_are_bounded_deduplicated_and_strip_private_reasons() {
-    let mut diagnostics = Diagnostics::default();
-    for sequence in 1..=32 {
-        let value = event(
-            observed::Event::ModelRetryScheduled(observed::ModelRetry {
-                attempt: sequence as u32,
-                max_attempts: 32,
-                delay_ms: 100,
-                retry_after_ms: Some(200),
-                reason: "Authorization: Bearer PRIVATE_TOKEN https://user:password@provider".into(),
-            }),
-            sequence,
-        );
-        assert!(diagnostics.event(&value));
-        assert!(
-            diagnostics.event(&value),
-            "another view still needs publication"
-        );
-    }
-    let public = diagnostics.read(DiagnosticKind::Retry);
-    assert_eq!(public["attempts"].as_array().unwrap().len(), MAX_RETRIES);
-    assert_eq!(public["omitted_attempts"], 24);
-    assert!(!public.to_string().contains("PRIVATE"));
-    assert!(!public.to_string().contains("password"));
-    assert!(public.to_string().len() < 4096);
-}
-#[test]
 fn numeric_usage_preserves_confirmed_estimated_and_omits_provider_data() {
     let mut diagnostics = Diagnostics::default();
     assert_eq!(diagnostics.usage()["prompt_tokens"], Value::Null);
-    assert_eq!(diagnostics.read(DiagnosticKind::Tokens)["available"], false);
     let value: observed::ContextSnapshot = serde_json::from_value(json!({"turn":1,"message_count":4,"used_prompt_tokens":100,"confirmed_prompt_tokens":90,"estimated_tail_tokens":10,"provider_confirmed":true,"system_prompt_tokens":20,"tool_definitions_tokens":30,"conversation_history_tokens":40,"tool_results_tokens":5,"attachments_tokens":5,"context_window":1000,"tool_result_chars":20,"tool_results_by_tool":[{"tool_name":"PRIVATE","count":1,"chars":20}]})).unwrap();
-    assert!(diagnostics.event(&event(observed::Event::ContextSnapshot(value), 1)));
+    assert!(diagnostics.event(
+        &event(observed::Event::ContextSnapshot(value), 1),
+        Instant::now(),
+        0
+    ));
     assert_eq!(
         diagnostics.usage()["prompt_tokens"]["provider_confirmed"],
         true
@@ -147,22 +101,20 @@ fn numeric_usage_preserves_confirmed_estimated_and_omits_provider_data() {
         total_tokens: 35,
         provider_usage: mimir_plugin_sdk::json::encode(json!({"secret":"PRIVATE"})),
     };
-    diagnostics.event(&event(
-        observed::Event::CumulativeUsage(observed::CumulativeUsage {
-            request: usage.clone(),
-            cumulative: usage,
-        }),
-        2,
-    ));
+    diagnostics.event(
+        &event(
+            observed::Event::CumulativeUsage(observed::CumulativeUsage {
+                request: usage.clone(),
+                cumulative: usage,
+            }),
+            2,
+        ),
+        Instant::now(),
+        0,
+    );
     assert_eq!(
         diagnostics.usage()["request_usage"],
         json!({"input_tokens":9,"output_tokens":8})
-    );
-    assert!(
-        !diagnostics
-            .read(DiagnosticKind::Tokens)
-            .to_string()
-            .contains("PRIVATE")
     );
     assert!(!diagnostics.usage().to_string().contains("PRIVATE"));
 }
@@ -170,16 +122,20 @@ fn numeric_usage_preserves_confirmed_estimated_and_omits_provider_data() {
 fn compression_phase_is_not_terminal_cleanup_and_failure_details_are_private() {
     let mut diagnostics = Diagnostics::default();
     diagnostics.compression_started("exact-compression");
-    diagnostics.event(&event(
-        observed::Event::HistoryCheckpoint(observed::Checkpoint {
-            trigger: "manual".into(),
-            phase: "applied".into(),
-            reason: Some("PRIVATE_CONTEXT".into()),
-            duration_ms: Some(42),
-            execution: None,
-        }),
-        1,
-    ));
+    diagnostics.event(
+        &event(
+            observed::Event::HistoryCheckpoint(observed::Checkpoint {
+                trigger: "manual".into(),
+                phase: "applied".into(),
+                reason: Some("PRIVATE_CONTEXT".into()),
+                duration_ms: Some(42),
+                execution: None,
+            }),
+            1,
+        ),
+        Instant::now(),
+        0,
+    );
     assert_eq!(
         diagnostics.compression().as_ref().unwrap()["phase"],
         "applied"
@@ -189,49 +145,38 @@ fn compression_phase_is_not_terminal_cleanup_and_failure_details_are_private() {
         "running"
     );
     let completed: api::Completion = serde_json::from_value(json!({"request_id":"exact-compression","stop_reason":"error","error":"Bearer PRIVATE_CREDENTIAL"})).unwrap();
-    diagnostics.event(&api::ViewEvent {
-        position: 2,
-        item: api::ViewItem::Completed(completed),
-    });
+    diagnostics.event(
+        &api::ViewEvent {
+            position: 2,
+            item: api::ViewItem::Completed(completed),
+        },
+        Instant::now(),
+        0,
+    );
     assert_eq!(
         diagnostics.compression().as_ref().unwrap()["status"],
         "failed"
     );
     assert!(
-        !diagnostics
-            .read(DiagnosticKind::Execution)
+        !json!(diagnostics.compression())
             .to_string()
             .contains("PRIVATE")
     );
 }
 #[test]
-fn children_cannot_replace_root_diagnostics() {
+fn children_cannot_replace_root_usage() {
     let mut diagnostics = Diagnostics::default();
-    let mut value = event(
-        observed::Event::ModelRetryScheduled(observed::ModelRetry {
-            attempt: 1,
-            max_attempts: 2,
-            delay_ms: 100,
-            retry_after_ms: None,
-            reason: "PRIVATE".into(),
-        }),
-        1,
-    );
+    let mut value = execution_started(1, 0);
     let api::ViewItem::Observation(observation) = &mut value.item else {
         unreachable!()
     };
     observation.child_attempt = Some(1);
-    assert!(!diagnostics.event(&value));
-    assert!(
-        diagnostics.read(DiagnosticKind::Retry)["attempts"]
-            .as_array()
-            .unwrap()
-            .is_empty()
-    );
+    assert!(!diagnostics.event(&value, Instant::now(), 1_000));
+    assert_eq!(diagnostics.usage()["execution"], Value::Null);
 }
 
 #[test]
-fn receipts_reconcile_lost_replies_without_replaying_or_eviction() {
+fn receipts_reconcile_lost_replies_without_replaying() {
     let mut receipts = Receipts::default();
     assert_eq!(
         receipts.read("c", "lost-process").unwrap_err().code,
@@ -249,98 +194,171 @@ fn receipts_reconcile_lost_replies_without_replaying_or_eviction() {
     assert_eq!(receipt["status"], "completed");
     assert_eq!(receipt["result"], result);
     assert_eq!(receipts.reserve("operation").unwrap_err().code, "conflict");
-    for i in 1..MAX_COMMANDS {
-        receipts.reserve(&format!("other-{i}")).unwrap();
-    }
-    assert_eq!(receipts.reserve("overflow").unwrap_err().code, "limit");
-    assert_eq!(
-        receipts.read("c", "operation").unwrap(),
-        receipt,
-        "original identity is never evicted"
-    );
+    receipts.reserve("failed").unwrap();
     receipts.settle(
-        "other-1",
-        &Err(Error {
-            code: "busy",
-            message: "Native conversation is busy.".into(),
-            overlap: None,
-        }),
+        "failed",
+        &Err(Error::new("busy", "Native conversation is busy.")),
     );
     assert_eq!(
-        receipts.read("c", "other-1").unwrap()["error"]["code"],
+        receipts.read("c", "failed").unwrap()["error"]["code"],
         "busy"
     );
 }
 
 #[test]
-fn execution_and_request_diagnostics_omit_guidance_hashes_and_error_strings() {
-    let mut diagnostics = Diagnostics::default();
-    let value: observed::ModelRequestStarted = serde_json::from_value(json!({"turn":1,"message_count":3,"token_estimate":44,
-        "system_prompt_tokens":1,"tool_definitions_tokens":2,"conversation_history_tokens":3,"tool_results_tokens":4,"attachments_tokens":5,
-        "request_local_guidance":["Bearer PRIVATE_CREDENTIAL"],"acceptance_pack_ids":["PRIVATE_ID"],"workspace_revision":1,
-        "current_validation_count":2,"stale_validation_count":3,"stable_instructions_hash":"PRIVATE_HASH","tool_schema_hash":"PRIVATE_TOOL_HASH",
-        "prompt_cache_key_hash":"PRIVATE_CACHE","provider_session_id_hash":"PRIVATE_SESSION"})).unwrap();
-    diagnostics.event(&event(observed::Event::ModelRequestStarted(value), 1));
+fn settled_receipts_are_freed_oldest_first_and_pending_ones_are_kept() {
+    let mut receipts = Receipts::default();
+    receipts.reserve("held").unwrap();
+    let commands = 3 * SETTLED_RECEIPTS;
+    for i in 0..commands {
+        let operation = format!("command-{i}");
+        receipts.reserve(&operation).unwrap();
+        receipts.settle(&operation, &Ok(json!({"operation_id":operation})));
+    }
+    assert_eq!(receipts.read("c", "held").unwrap()["status"], "pending");
+    assert_eq!(receipts.reserve("held").unwrap_err().code, "conflict");
+    let first_kept = commands - SETTLED_RECEIPTS;
+    for i in first_kept..commands {
+        let operation = format!("command-{i}");
+        assert_eq!(
+            receipts.read("c", &operation).unwrap()["result"]["operation_id"],
+            operation
+        );
+        assert_eq!(receipts.reserve(&operation).unwrap_err().code, "conflict");
+    }
+    let freed = format!("command-{}", first_kept - 1);
+    assert_eq!(receipts.read("c", &freed).unwrap_err().code, "not_found");
+    receipts.settle("held", &Ok(json!({"operation_id":"held"})));
+    assert_eq!(receipts.read("c", "held").unwrap()["status"], "completed");
     assert_eq!(
-        diagnostics.read(DiagnosticKind::Tokens)["breakdown"]["estimated"],
-        true
-    );
-    assert!(
-        !diagnostics
-            .read(DiagnosticKind::Tokens)
-            .to_string()
-            .contains("PRIVATE")
-    );
-    let execution = observed::ExecutionSnapshot {
-        elapsed_ms: 50,
-        remaining_ms: None,
-        hard_deadline_reached: false,
-        model_calls: 1,
-        tool_calls: 2,
-        budget_source: observed::ExecutionBudgetSource::InteractiveUnbounded,
-        finalization_reserve_active: false,
-    };
-    diagnostics.event(&event(observed::Event::ExecutionStarted(execution), 2));
-    assert_eq!(
-        diagnostics.read(DiagnosticKind::Execution)["latest"]["snapshot"]["remaining_ms"],
-        Value::Null
-    );
-    assert!(
-        diagnostics
-            .read(DiagnosticKind::Execution)
-            .to_string()
-            .len()
-            < 4096
+        receipts
+            .read("c", &format!("command-{first_kept}"))
+            .unwrap_err()
+            .code,
+        "not_found"
     );
 }
 
+fn execution_started(sequence: u64, elapsed_ms: u64) -> api::ViewEvent {
+    event(
+        observed::Event::ExecutionStarted(observed::ExecutionSnapshot {
+            elapsed_ms,
+            remaining_ms: None,
+            hard_deadline_reached: false,
+            model_calls: 0,
+            tool_calls: 0,
+            budget_source: observed::ExecutionBudgetSource::InteractiveUnbounded,
+            finalization_reserve_active: false,
+        }),
+        sequence,
+    )
+}
+
 #[test]
-fn every_view_publishes_usage_compression_and_retry_without_double_aggregation() {
+fn usage_reports_execution_start_duration_and_last_response_generation() {
+    let mut diagnostics = Diagnostics::default();
+    let start = Instant::now();
+    assert!(diagnostics.event(&execution_started(1, 250), start, 10_000));
+    assert_eq!(
+        diagnostics.usage()["execution"],
+        json!({"started_at_ms":9_750,"duration_ms":null})
+    );
+    let responding = |sequence| {
+        event(
+            observed::Event::ModelResponseStarted(observed::ModelResponseStarted {
+                turn: 1,
+                model: "model".into(),
+            }),
+            sequence,
+        )
+    };
+    assert!(!diagnostics.event(&responding(2), start + Duration::from_secs(1), 11_000));
+    let usage = agent::Usage {
+        input_tokens: 50,
+        output_tokens: 400,
+        reasoning_tokens: 0,
+        cache_read_tokens: 0,
+        cache_write_tokens: 0,
+        total_tokens: 450,
+        provider_usage: mimir_plugin_sdk::json::encode(Value::Null),
+    };
+    let completed = |usage: agent::Usage, sequence| {
+        event(
+            observed::Event::TurnCompleted(observed::TurnCompleted {
+                turn: 1,
+                stop_reason: "end_turn".into(),
+                usage,
+            }),
+            sequence,
+        )
+    };
+    let unreported = agent::Usage {
+        output_tokens: 0,
+        ..usage.clone()
+    };
+    assert!(diagnostics.event(
+        &completed(unreported, 3),
+        start + Duration::from_secs(5),
+        15_000
+    ));
+    assert_eq!(
+        diagnostics.usage()["last_response"],
+        Value::Null,
+        "no rate without output"
+    );
+    diagnostics.event(&responding(4), start + Duration::from_secs(1), 11_000);
+    assert!(diagnostics.event(&completed(usage, 5), start + Duration::from_secs(5), 15_000));
+    assert_eq!(
+        diagnostics.usage()["last_response"],
+        json!({"output_tokens":400,"duration_ms":4_000})
+    );
+    let finished: observed::ExecutionSummary = serde_json::from_value(json!({"budget_source":"interactive_unbounded",
+        "budget_limit_ms":null,"started_at":"2026-12-09T10:00:00Z","deadline_at":null,"consumed_ms":5_400,
+        "terminal_cause":"completed","model_calls":1,"tool_calls":0}))
+    .unwrap();
+    assert!(diagnostics.event(
+        &event(observed::Event::ExecutionFinished(finished), 6),
+        start,
+        0
+    ));
+    assert_eq!(
+        diagnostics.usage()["execution"],
+        json!({"started_at_ms":9_750,"duration_ms":5_400})
+    );
+    let accepted = event(
+        observed::Event::InputAccepted(observed::InputAccepted {
+            text: "next".into(),
+        }),
+        7,
+    );
+    assert!(diagnostics.event(&accepted, start, 20_000));
+    assert_eq!(diagnostics.usage()["execution"], Value::Null);
+    assert_eq!(diagnostics.usage()["last_response"], Value::Null);
+}
+
+#[test]
+fn every_view_publishes_usage_and_compression_without_double_aggregation() {
     let mut diagnostics = Diagnostics::default();
     diagnostics.compression_started("compression");
     let events = [
         event(observed::Event::ContextSnapshot(serde_json::from_value(json!({"turn":1,"message_count":4,"used_prompt_tokens":100,"confirmed_prompt_tokens":90,"estimated_tail_tokens":10,"provider_confirmed":true,"system_prompt_tokens":20,"tool_definitions_tokens":30,"conversation_history_tokens":40,"tool_results_tokens":5,"attachments_tokens":5,"context_window":1000,"tool_result_chars":20,"tool_results_by_tool":[]})).unwrap()),1),
         event(observed::Event::HistoryCheckpoint(observed::Checkpoint {trigger:"manual".into(),phase:"applied".into(),reason:None,duration_ms:Some(10),execution:None}),2),
-        event(observed::Event::ModelRetryScheduled(observed::ModelRetry {attempt:1,max_attempts:2,delay_ms:10,retry_after_ms:None,reason:"PRIVATE".into()}),3),
+        execution_started(3, 0),
     ];
     for value in events {
-        assert!(diagnostics.event(&value), "first view must publish");
+        assert!(
+            diagnostics.event(&value, Instant::now(), 1_000),
+            "first view must publish"
+        );
         let usage = diagnostics.usage();
         let compression = diagnostics.compression().clone();
         assert!(
-            diagnostics.event(&value),
+            diagnostics.event(&value, Instant::now(), 2_000),
             "second view must also publish the safe projection"
         );
         assert_eq!(diagnostics.usage(), usage);
         assert_eq!(*diagnostics.compression(), compression);
     }
-    assert_eq!(
-        diagnostics.read(DiagnosticKind::Retry)["attempts"]
-            .as_array()
-            .unwrap()
-            .len(),
-        1
-    );
     assert_eq!(
         diagnostics.compression().as_ref().unwrap()["phase"],
         "applied"

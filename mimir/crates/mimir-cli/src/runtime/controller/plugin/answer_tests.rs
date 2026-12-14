@@ -60,7 +60,7 @@ async fn answers_match_the_pending_request_and_incarnation_without_consuming_ano
     assert_eq!(state.user_requests[0].request.id, id);
     assert!(matches!(
         state.user_requests[0].source,
-        api::UserRequestSource::Main
+        api::SessionAgent::Main
     ));
     assert!(access.approval_details(&id).unwrap().is_none());
 

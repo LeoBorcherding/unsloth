@@ -247,6 +247,30 @@ def main():
         drain(owner, [question], "prepare_restart")
         report["checks"].append("restoring the exact saved configuration executes that identity without fallback")
 
+        owner = launch("delete")
+        conversation = create(owner)
+        request, stream = start(owner, conversation, "saved-before-delete")
+        provider.complete(stream, "Saved before delete.")
+        owner.completed(request)
+        listed = lambda: [session["id"] for session in owner.call("list", {"cwd":str(project)})["sessions"]]
+        assert conversation in listed(), "saved conversation is listed before delete"
+        owner.call("delete", {"conversation_id":conversation}, error="busy")
+        owner.call("close", {"conversation_id":conversation})
+        other = launch("delete-other-process")
+        other.call("open", {"conversation_id":conversation})
+        owner.call("delete", {"conversation_id":conversation}, error="busy")
+        other.call("close", {"conversation_id":conversation})
+        other.finish()
+        journals = list((agent / "sessions").rglob(conversation + ".jsonl"))
+        assert len(journals) == 1, journals
+        assert owner.call("delete", {"conversation_id":conversation}) == {"deleted":True}
+        assert not journals[0].exists(), journals
+        assert conversation not in listed(), "deleted conversation is no longer listed"
+        owner.call("open", {"conversation_id":conversation}, error="not_found")
+        owner.call("delete", {"conversation_id":conversation}, error="not_found")
+        owner.finish()
+        report["checks"].append("delete refuses an open conversation in either process, then removes a closed one from disk, list and open")
+
         owner = launch("shutdown-persistence-fault")
         conversation = create(owner)
         request, stream = start(owner, conversation, "cleanup-failure")

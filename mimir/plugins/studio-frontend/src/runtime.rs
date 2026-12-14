@@ -2,9 +2,10 @@
 use crate::{
     admission::Overlap,
     control, projection,
-    protocol::{self, Command, ConfigurationChange, DiagnosticKind, Error, Mode, Request},
+    protocol::{self, Command, ConfigurationChange, Error, Mode, Request},
     public_entry::{ContentOwner, PublicEntries},
     retention::Retention,
+    summary::Watched,
     transfer::EventFrames,
 };
 use futures::{
@@ -99,7 +100,14 @@ fn attach_control_details(state: &mut Value, session: &api::Session) {
             }
         }
     }
-    for request in state["user_requests"].as_array_mut().into_iter().flatten() {
+    if let Some(requests) = state["user_requests"].as_array_mut() {
+        attach_approvals(requests, session);
+    }
+}
+
+/// Adds `approval` to each projected user request that is a live tool approval.
+fn attach_approvals(requests: &mut [Value], session: &api::Session) {
+    for request in requests {
         if let Some(id) = request["id"].as_str()
             && let Ok(Some(detail)) = session.approval_details(id)
         {
@@ -109,6 +117,14 @@ fn attach_control_details(state: &mut Value, session: &api::Session) {
             });
         }
     }
+}
+
+fn unix_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |since| {
+            u64::try_from(since.as_millis()).unwrap_or(u64::MAX)
+        })
 }
 
 fn native_error(error: api::SessionError) -> Error {
@@ -281,78 +297,6 @@ fn native_error(error: api::SessionError) -> Error {
     Error::new(code, message)
 }
 
-async fn terminal_permissions(
-    context: &CallContext,
-    session: &api::Session,
-    params: protocol::TerminalPermissions,
-) -> Result<Value, Error> {
-    let (name, tail) = match params.mode {
-        None => ("studio.sandbox-terminal:terminal-permissions-status", ""),
-        Some(mode) => (
-            "studio.sandbox-terminal:terminal-permissions",
-            mode.as_str(),
-        ),
-    };
-    let effective = match session.command(context, name.into(), tail.into()).await {
-        Ok(api::CommandResult::Display(text)) => {
-            let mode: protocol::TerminalMode = serde_json::from_value(Value::String(text))
-                .map_err(|_| {
-                    Error::new(
-                        "failed",
-                        "The terminal plugin returned an unknown permission level.",
-                    )
-                })?;
-            if params.mode.is_some_and(|expected| mode != expected) {
-                return Err(Error::new(
-                    "failed",
-                    "The terminal plugin did not apply the chosen permission level.",
-                ));
-            }
-            Some(mode.as_str())
-        }
-        Ok(_) => {
-            return Err(Error::new(
-                "failed",
-                "The terminal plugin did not report its permission level.",
-            ));
-        }
-        Err(failure @ api::SessionError::Failed(_)) => {
-            // Discovery can shorten display names. Always invoke the qualified command.
-            let local = name.rsplit(':').next().unwrap_or(name);
-            let listed = session
-                .commands()
-                .map_err(native_error)?
-                .iter()
-                .any(|descriptor| descriptor.name == name || descriptor.name == local);
-            if listed {
-                if params.mode.is_some()
-                    && session
-                        .state(context)
-                        .await
-                        .map_err(native_error)?
-                        .active_request
-                        .is_some()
-                {
-                    return Err(Error::new(
-                        "busy",
-                        "Finish or stop the current task before changing terminal permissions.",
-                    ));
-                }
-                return Err(native_error(failure));
-            }
-            if params.mode.is_some() {
-                return Err(Error::new(
-                    "unsupported_command",
-                    "Terminal permissions are unavailable for this conversation.",
-                ));
-            }
-            None
-        }
-        Err(other) => return Err(native_error(other)),
-    };
-    Ok(json!({"conversation_id":params.conversation_id,"mode":effective}))
-}
-
 fn prompt_error(error: api::SessionError) -> Error {
     match error {
         api::SessionError::Busy(_) => Error::new(
@@ -383,6 +327,30 @@ struct View {
     reader: LocalBoxStream<'static, api::ViewEvent>,
     projection: projection::Projection,
 }
+/// A lifecycle view kept for the conversation's summary. Unlike a `View` it
+/// does not hold the conversation open against idle retirement.
+struct Watch {
+    reader: LocalBoxStream<'static, api::ViewEvent>,
+    watched: Watched,
+    sent: Option<Value>,
+}
+enum Next {
+    View(String, Option<api::ViewEvent>),
+    Watch(String, Option<api::ViewEvent>),
+}
+fn reader(
+    session: &api::Session,
+    detail: api::ViewDetail,
+) -> Result<LocalBoxStream<'static, api::ViewEvent>, Error> {
+    let reader = session.open_view(detail).map_err(native_error)?;
+    Ok(futures::stream::unfold(reader, |mut reader| async move {
+        reader.next().await.map(|event| (event, reader))
+    })
+    .boxed_local())
+}
+fn summary_event(event: Value) -> Value {
+    json!({"subscription":"summaries","event":event})
+}
 struct Owner {
     content: Rc<ContentOwner>,
     session: Rc<api::Session>,
@@ -404,6 +372,8 @@ struct Runtime {
     diagnostics: HashMap<String, control::Diagnostics>,
     receipts: HashMap<String, control::Receipts>,
     views: HashMap<String, View>,
+    /// Present for every owned conversation once a client asks for summaries.
+    watches: Option<HashMap<String, Watch>>,
     notifications: VecDeque<Value>,
     next_subscription: u64,
     maintenance_admitted: bool,
@@ -464,6 +434,32 @@ impl Runtime {
     fn forget(&mut self, conversation: &str) {
         self.diagnostics.remove(conversation);
         self.receipts.remove(conversation);
+        if let Some(watches) = &mut self.watches
+            && watches.remove(conversation).is_some()
+        {
+            self.notifications.push_back(summary_event(
+                json!({"type":"summary_closed","conversation_id":conversation}),
+            ));
+        }
+    }
+    /// Starts summarizing each owned conversation that has no live watch.
+    fn watch_all(&mut self) {
+        let Some(watches) = &mut self.watches else {
+            return;
+        };
+        for (id, owner) in &self.sessions {
+            if !watches.contains_key(id)
+                && !self.closing.contains(id)
+                && let Ok(reader) = reader(&owner.session, api::ViewDetail::Lifecycle)
+            {
+                let watch = Watch {
+                    reader,
+                    watched: Watched::default(),
+                    sent: None,
+                };
+                watches.insert(id.clone(), watch);
+            }
+        }
     }
     fn interrupt(&mut self, id: &str) {
         if let Some(owner) = self.sessions.get_mut(id) {
@@ -649,6 +645,9 @@ impl Runtime {
             | Command::Cancel {
                 conversation_id, ..
             }
+            | Command::StopTerminal {
+                conversation_id, ..
+            }
             | Command::ChildDetail {
                 conversation_id, ..
             }
@@ -721,10 +720,7 @@ impl Runtime {
             }
             if let Some(subscription) = subscription {
                 let result = async {
-                    let reader = session.open_view(api::ViewDetail::Full).map_err(native_error)?;
-                    let mut reader = futures::stream::unfold(reader, |mut reader| async move {
-                        reader.next().await.map(|event| (event, reader))
-                    }).boxed_local();
+                    let mut reader = reader(&session, api::ViewDetail::Full)?;
                     let start = reader.next().await.ok_or(Error::new("closed", "Native view ended before its initial capture."))?;
                     if !matches!(start.item, api::ViewItem::Start(_)) {
                         return Err(Error::new("failed", "Native view did not return its initial capture."));
@@ -749,6 +745,10 @@ impl Runtime {
                         let cancelled = session.cancel_request(context, request_id.clone()).await.map_err(native_error)?;
                         json!({"conversation_id":conversation,"request_id":request_id,"cancel_requested":cancelled})
                     }
+                    Command::StopTerminal { launch_id, .. } => {
+                        let stopped = session.stop_terminal(context, launch_id.clone()).await.map_err(native_error)?;
+                        json!({"conversation_id":conversation,"launch_id":launch_id,"stopped":stopped})
+                    }
                     Command::ChildDetail { handle, attempt, .. } => {
                         let outcome = session.child_outcome(&handle, attempt).map_err(native_error)?;
                         let children = session.children(context).await.map_err(native_error)?;
@@ -770,15 +770,12 @@ impl Runtime {
         let conversation = match &command {
             Command::Configure {
                 conversation_id, ..
-            }
-            | Command::SetMode {
-                conversation_id, ..
             } => Some(conversation_id),
-            Command::TerminalPermissions(params) => Some(&params.conversation_id),
             Command::Models(id) | Command::RefreshModels(id) => Some(id),
             Command::Catalog(_)
             | Command::SyncProviders(_)
             | Command::List { .. }
+            | Command::Delete(_)
             | Command::Project(_) => None,
             _ => unreachable!("only independent native waits are retained here"),
         };
@@ -801,32 +798,6 @@ impl Runtime {
                             .await
                             .map_err(native_error)?
                     ),
-                    Command::SetMode {
-                        conversation_id,
-                        mode,
-                    } => {
-                        let configuration = session
-                            .unwrap()
-                            .configure(
-                                context,
-                                api::ConfigurationChange {
-                                    mode: Some(match mode {
-                                        Mode::Build => api::Mode::Build,
-                                        Mode::Plan => api::Mode::Plan,
-                                    }),
-                                    provider: None,
-                                    model: None,
-                                    reasoning: None,
-                                    preserve_thinking: None,
-                                },
-                            )
-                            .await
-                            .map_err(native_error)?;
-                        json!({"conversation_id":conversation_id,"mode":configuration.mode})
-                    }
-                    Command::TerminalPermissions(params) => {
-                        terminal_permissions(context, session.unwrap(), params).await?
-                    }
                     Command::Models(_) => json!(
                         session
                             .unwrap()
@@ -856,6 +827,18 @@ impl Runtime {
                             .await
                             .map_err(native_error)?
                     ),
+                    Command::Delete(conversation) => {
+                        api::delete(context, conversation)
+                            .await
+                            .map_err(|error| match error {
+                                api::SessionError::Busy(_) => Error::new(
+                                    "busy",
+                                    "Conversation is open. Close it everywhere before deleting it.",
+                                ),
+                                error => native_error(error),
+                            })?;
+                        json!({"deleted":true})
+                    }
                     _ => unreachable!("retained command was validated before polling"),
                 })
             }
@@ -883,29 +866,26 @@ impl Runtime {
             .or_default()
             .reserve(&operation)?;
         self.interrupt(&conversation);
-        // Discovery is presentation only. Native still owns generation pinning and
-        // every admission check when the retained future is polled.
-        let descriptor = session
-            .commands()
-            .map_err(native_error)
-            .and_then(|descriptors| {
-                descriptors
-                    .into_iter()
-                    .find(|d| d.name == name || d.aliases.contains(&name))
-                    .ok_or(Error::new(
+        // Native resolves the name and owns every admission check. Native names
+        // take priority over plugin short names, so discovery identifies native
+        // compression exactly.
+        let compression = session.commands().is_ok_and(|descriptors| {
+            descriptors
+                .iter()
+                .any(|d| d.name == "compress" && (d.name == name || d.aliases.contains(&name)))
+        });
+        Ok(async move {
+            let result = session
+                .command(context, name, tail)
+                .await
+                .map_err(|error| match error {
+                    api::SessionError::NotFound(_) => Error::new(
                         "unsupported_command",
                         "Unknown or terminal-only command. Choose an effective native command.",
-                    ))
-            });
-        Ok(async move {
-            let compression = descriptor.as_ref().is_ok_and(|d| d.name == "compress");
-            let result = match descriptor {
-                Ok(_) => session
-                    .command(context, name, tail)
-                    .await
-                    .map_err(native_error),
-                Err(error) => Err(error),
-            };
+                    ),
+                    api::SessionError::Invalid(message) => Error::new("ambiguous_command", message),
+                    error => native_error(error),
+                });
             Completion::Invoked {
                 id,
                 conversation,
@@ -946,10 +926,15 @@ impl Runtime {
             | Command::ChildDetail { .. }
             | Command::Files { .. }
             | Command::Withdraw { .. }
-            | Command::Cancel { .. }) => {
+            | Command::Cancel { .. }
+            | Command::StopTerminal { .. }) => {
                 // Reserve control admission even when history/discovery fills its budget.
-                let limit = if matches!(command, Command::Cancel { .. } | Command::Withdraw { .. })
-                {
+                let limit = if matches!(
+                    command,
+                    Command::Cancel { .. }
+                        | Command::Withdraw { .. }
+                        | Command::StopTerminal { .. }
+                ) {
                     MAX_PENDING_COMMANDS + 16
                 } else {
                     MAX_PENDING_COMMANDS
@@ -970,14 +955,13 @@ impl Runtime {
                 admit(MAX_PENDING_COMMANDS).and_then(|()| self.admit_prompt(context, id, command))
             }
             command @ (Command::Configure { .. }
-            | Command::SetMode { .. }
             | Command::Models(_)
             | Command::RefreshModels(_)
-            | Command::TerminalPermissions(_)
             | Command::Project(_)
             | Command::SyncProviders(_)
             | Command::Catalog(_)
-            | Command::List { .. }) => {
+            | Command::List { .. }
+            | Command::Delete(_)) => {
                 admit(MAX_PENDING_COMMANDS).and_then(|()| self.retain(context, id, command))
             }
             command => return Err(command),
@@ -1069,6 +1053,7 @@ impl Runtime {
                             json!({"type":"invalidated","reason":"reopened"}),
                         );
                     }
+                    self.watch_all();
                     self.state(&state)
                 });
                 (id, result)
@@ -1109,7 +1094,7 @@ impl Runtime {
                         .event(&start)
                         .expect("start has a safe projection");
                     let diagnostics = self.diagnostics.entry(conversation.clone()).or_default();
-                    diagnostics.event(&start);
+                    diagnostics.event(&start, std::time::Instant::now(), unix_ms());
                     attach_control_details(&mut event["state"], &session);
                     event["state"]["usage"] = diagnostics.usage();
                     event["state"]["compression"] = json!(diagnostics.compression());
@@ -1206,7 +1191,13 @@ impl Runtime {
             }
             self.frames.pop_front();
         }
-        let (subscription, event) = self.next_event().await;
+        let (subscription, event) = match self.next_event().await {
+            Next::View(subscription, event) => (subscription, event),
+            Next::Watch(conversation, event) => {
+                let summary = self.summarize(conversation, event)?;
+                return Some(protocol::encode(&summary).expect("bounded summary"));
+            }
+        };
         match event {
             Some(event) => {
                 let projected = self.event(&subscription, &event)?;
@@ -1229,24 +1220,57 @@ impl Runtime {
         }
     }
 
-    async fn next_event(&mut self) -> (String, Option<api::ViewEvent>) {
-        // Empty views must not spin/starve stdin. Pending reads live inside each
-        // retained stream; cancellation of this selection does not lose an item.
-        if self.views.is_empty() {
+    async fn next_event(&mut self) -> Next {
+        // Pending reads live inside each retained stream; cancellation of this
+        // selection does not lose an item.
+        let views = self.views.iter_mut().map(|(id, view)| {
+            let id = id.clone();
+            view.reader
+                .next()
+                .map(move |event| Next::View(id, event))
+                .boxed_local()
+        });
+        let watches = self.watches.iter_mut().flatten().map(|(id, watch)| {
+            let id = id.clone();
+            watch
+                .reader
+                .next()
+                .map(move |event| Next::Watch(id, event))
+                .boxed_local()
+        });
+        let reads = views.chain(watches).collect::<Vec<_>>();
+        // No streams must not spin/starve stdin.
+        if reads.is_empty() {
             return futures::future::pending().await;
         }
-        let reads = self
-            .views
-            .iter_mut()
-            .map(|(id, view)| {
-                let id = id.clone();
-                view.reader
-                    .next()
-                    .map(move |event| (id, event))
-                    .boxed_local()
-            })
-            .collect::<Vec<_>>();
         futures::future::select_all(reads).await.0
+    }
+    /// The summary notification this lifecycle item produces, if it changed.
+    fn summarize(&mut self, conversation: String, event: Option<api::ViewEvent>) -> Option<Value> {
+        let watches = self.watches.as_mut()?;
+        let Some(event) = event else {
+            watches.remove(&conversation);
+            return Some(summary_event(
+                json!({"type":"summary_closed","conversation_id":conversation}),
+            ));
+        };
+        let watch = watches.get_mut(&conversation)?;
+        if !watch.watched.apply(&event.item) {
+            return None;
+        }
+        let session = self.sessions.get(&conversation).map(|owner| &owner.session);
+        let summary = watch.watched.summary(|state| {
+            let mut requests = projection::user_requests(state);
+            if let Some(session) = session {
+                attach_approvals(&mut requests, session);
+            }
+            requests
+        })?;
+        if watch.sent.as_ref() == Some(&summary) {
+            return None;
+        }
+        watch.sent = Some(summary.clone());
+        Some(summary_event(json!({"type":"summary","summary":summary})))
     }
     fn state(&mut self, state: &api::ViewState) -> Value {
         let diagnostics = self.diagnostics.entry(state.info.id.clone()).or_default();
@@ -1268,7 +1292,7 @@ impl Runtime {
             .diagnostics
             .entry(view.conversation.clone())
             .or_default();
-        let changed = diagnostics.event(event);
+        let changed = diagnostics.event(event, std::time::Instant::now(), unix_ms());
         let mut projected = view.projection.event(event);
         if let Some(value) = projected.as_mut() {
             if value.get("state").is_some() {
@@ -1362,6 +1386,18 @@ impl Runtime {
         }
         Ok(match command {
             Command::Ping => json!({"protocol":1,"plugin":"studio.frontend"}),
+            Command::Summaries => {
+                // Resend what is known; the rest follows as each watch starts.
+                let watches = self.watches.get_or_insert_default();
+                for watch in watches.values() {
+                    if let Some(summary) = watch.sent.clone() {
+                        self.notifications
+                            .push_back(summary_event(json!({"type":"summary","summary":summary})));
+                    }
+                }
+                self.watch_all();
+                json!({"subscription":"summaries"})
+            }
             Command::ConnectionFormats => {
                 use crate::connections::ApiFormat;
                 json!([ApiFormat::ChatCompletions, ApiFormat::Responses])
@@ -1391,6 +1427,7 @@ impl Runtime {
                 };
                 self.maintenance_admitted = true;
                 self.views.clear();
+                self.watches = None;
                 self.frames.clear();
                 for owner in self.sessions.values() {
                     self.public_entries.close(&owner.content);
@@ -1482,52 +1519,45 @@ impl Runtime {
                     .or_default()
                     .read(&conversation_id, &operation_id)?
             }
-            Command::Diagnostics {
+            Command::ControlChild {
                 conversation_id,
-                kind,
+                handle,
+                attempt,
+                message,
             } => {
-                let state = self
-                    .session(&conversation_id)?
-                    .state(context)
-                    .await
-                    .map_err(native_error)?;
-                self.diagnostics
-                    .entry(conversation_id.clone())
-                    .or_default()
-                    .reconcile(&state);
-                let data = if matches!(kind, DiagnosticKind::Context) {
-                    let snapshot = self
-                        .session(&conversation_id)?
-                        .context_snapshot(
-                            context,
-                            api::ContextSelection {
-                                max_messages: control::CONTEXT_MESSAGES,
-                                max_bytes: control::CONTEXT_BYTES,
-                            },
-                        )
-                        .await
-                        .map_err(native_error)?;
-                    control::context(&snapshot)
-                } else {
-                    self.session(&conversation_id)?;
-                    self.diagnostics
-                        .entry(conversation_id.clone())
-                        .or_default()
-                        .read(kind)
+                let session = self.session(&conversation_id)?;
+                let source = api::ControlSource::User;
+                let control = match &message {
+                    Some(text) => session.steer_child(&handle, attempt, text, source),
+                    None => session.stop_child(&handle, attempt, source),
+                }
+                .map_err(native_error)?;
+                let (control, current_attempt) = match control {
+                    api::ChildControl::Accepted => ("accepted", None),
+                    api::ChildControl::AttemptChanged(current) => {
+                        ("attempt_changed", Some(current))
+                    }
+                    api::ChildControl::Terminal => ("terminal", None),
+                    api::ChildControl::Finalizing => ("finalizing", None),
                 };
-                let clipped = data
-                    .get("omitted_messages")
-                    .and_then(Value::as_u64)
-                    .is_some_and(|n| n > 0)
-                    || data
-                        .get("incomplete_messages")
-                        .and_then(Value::as_u64)
-                        .is_some_and(|n| n > 0)
-                    || data
-                        .get("omitted_attempts")
-                        .and_then(Value::as_u64)
-                        .is_some_and(|n| n > 0);
-                json!({"conversation_id":conversation_id,"kind":kind,"data":data,"clipped":clipped})
+                json!({"conversation_id":conversation_id,"handle":handle,"attempt":attempt,
+                    "control":control,"current_attempt":current_attempt})
+            }
+            Command::Terminals(id) => {
+                let terminals = self.session(&id)?.terminals().map_err(native_error)?;
+                let terminals: Vec<_> = terminals.iter().map(projection::terminal).collect();
+                json!({"conversation_id":id,"terminals":terminals})
+            }
+            Command::TerminalTail {
+                conversation_id,
+                launch_id,
+                max_bytes,
+            } => {
+                let output = self
+                    .session(&conversation_id)?
+                    .terminal_tail(&launch_id, max_bytes)
+                    .map_err(native_error)?;
+                json!({"conversation_id":conversation_id,"launch_id":launch_id,"output":output})
             }
             Command::CloseView(subscription) => {
                 self.views
@@ -1548,19 +1578,19 @@ impl Runtime {
             | Command::ReadPublicEntry { .. }
             | Command::ClosePublicEntry { .. }
             | Command::Cancel { .. }
+            | Command::StopTerminal { .. }
             | Command::Withdraw { .. }
             | Command::ChildDetail { .. }
             | Command::Files { .. }
             | Command::Close(_)
             | Command::Configure { .. }
-            | Command::SetMode { .. }
             | Command::Models(_)
             | Command::RefreshModels(_)
-            | Command::TerminalPermissions(_)
             | Command::Project(_)
             | Command::SyncProviders(_)
             | Command::Catalog(_)
-            | Command::List { .. } => {
+            | Command::List { .. }
+            | Command::Delete(_) => {
                 unreachable!("long-lived operations are retained by Runtime::start")
             }
         })
@@ -1600,6 +1630,7 @@ impl Runtime {
 
     async fn close_all(&mut self, context: &CallContext) -> Result<(), String> {
         self.views.clear();
+        self.watches = None;
         self.frames.clear();
         for owner in self.sessions.values() {
             self.public_entries.close(&owner.content);

@@ -84,8 +84,18 @@ fn saved_answer_metadata_is_typed_lossless_and_does_not_decode_private_details()
             freeform_text: Some(format!("  {}  ", "exact\n".repeat(1800))),
             none_of_above: false,
         }],
+        questions: Some(vec![observed::Question {
+            id: "path".into(),
+            prompt: "Which path?".into(),
+            allow_multiple: false,
+            options: vec![observed::QuestionOption {
+                label: "src".into(),
+                description: "The source tree".into(),
+            }],
+        }]),
     };
     let saved = api::DisplayEntry {
+        at: "2026-12-09T10:24:00.000Z".into(),
         id: "native-entry".into(),
         answer: Some(answer.clone()),
         item: api::DisplayItem::Message(agent::Message::ToolResult(agent::ToolResultMessage {
@@ -97,6 +107,7 @@ fn saved_answer_metadata_is_typed_lossless_and_does_not_decode_private_details()
             tool_name: "ask_user".into(),
             content: agent::ToolResultContent::Text("User replied".into()),
             is_error: false,
+            outcome: None,
             details: mimir_plugin_sdk::json::encode(
                 json!({"secret":"PRIVATE_SECRET", "ask_user_response":{"answers":[]}}),
             ),
@@ -109,6 +120,11 @@ fn saved_answer_metadata_is_typed_lossless_and_does_not_decode_private_details()
     assert_eq!(rows[1]["kind"], "user");
     assert_eq!(rows[1]["id"], "answer:native-entry");
     assert_eq!(rows[1]["answer"], json!(answer));
+    assert_eq!(rows[1]["answer"]["questions"][0]["prompt"], "Which path?");
+    assert_eq!(
+        rows[1]["answer"]["questions"][0]["options"][0]["label"],
+        rows[1]["answer"]["answers"][0]["selected_options"][0]
+    );
     assert_eq!(rows[1]["entry_id"], "native-entry");
     assert_eq!(rows[1]["request_id"], "request");
     assert!(rows[1]["text"].as_str().unwrap().contains("src"));
@@ -132,6 +148,7 @@ fn live_accepted_user_row_keeps_tool_failure_separate_and_checkpoint_is_native()
             freeform_text: Some("  exact answer  ".into()),
             none_of_above: false,
         }],
+        questions: None,
     };
     let event = observed::Event::ToolFinished(observed::ToolFinished {
         name: "ask_user".into(),
@@ -140,7 +157,7 @@ fn live_accepted_user_row_keeps_tool_failure_separate_and_checkpoint_is_native()
         input_json: "PRIVATE_INPUT".into(),
         output: "cancelled in post-execution".into(),
         model_output: "PRIVATE_MODEL".into(),
-        is_error: true,
+        outcome: agent::ToolOutcome::Failed,
         details_json: "PRIVATE_DETAILS".into(),
         output_profile: observed::ToolOutputProfile::Generic,
         presentation: style(),
@@ -199,6 +216,7 @@ fn child_answer_activity_keeps_exact_attempt_and_receipt_without_root_answer_aut
             freeform_text: Some("  exact child answer  ".into()),
             none_of_above: false,
         }],
+        questions: None,
     };
     let mut event = live(
         observed::Event::ToolFinished(observed::ToolFinished {
@@ -208,7 +226,7 @@ fn child_answer_activity_keeps_exact_attempt_and_receipt_without_root_answer_aut
             input_json: "PRIVATE_INPUT".into(),
             output: "User replied".into(),
             model_output: "PRIVATE_MODEL".into(),
-            is_error: false,
+            outcome: agent::ToolOutcome::Completed,
             details_json: "PRIVATE_DETAILS".into(),
             output_profile: observed::ToolOutputProfile::Generic,
             presentation: style(),

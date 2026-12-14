@@ -1,7 +1,10 @@
 //! Persistent goal lifecycle tools and the reviewed completion handshake.
 
 use async_trait::async_trait;
-use mimir_types::{GoalCause, GoalCompletion, GoalContext, GoalPhase, GoalRecord, GoalRequirement};
+use mimir_types::{
+    GoalCause, GoalCompletion, GoalContext, GoalPhase, GoalRecord, GoalRequirement, GoalStop,
+    GoalVerdict,
+};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -37,7 +40,9 @@ enum UpdateGoalAction {
 #[serde(deny_unknown_fields)]
 struct UpdateGoalInput {
     action: UpdateGoalAction,
-    message: String,
+    need: String,
+    #[serde(default)]
+    alternative: Option<String>,
 }
 
 pub struct UpdateGoalTool;
@@ -67,16 +72,25 @@ impl Tool for UpdateGoalTool {
             "additionalProperties": false,
             "properties": {
                 "action": {"type": "string", "enum": ["pause", "blocked"]},
-                "message": {"type": "string", "minLength": 1}
+                "need": {
+                    "type": "string",
+                    "minLength": 1,
+                    "description": "What you need from the user: the decision, access or input, and why the goal cannot continue without it."
+                },
+                "alternative": {
+                    "type": "string",
+                    "minLength": 1,
+                    "description": "Optional. Work you will do yourself instead if the user agrees, written as your own action, such as \"Test against the public mirror instead of the gated model\". Offer it only when it changes what the goal delivers or verifies. Omit it when the only way forward is for the user to provide or decide something; put that in need. If the user accepts it, the goal resumes on that basis."
+                }
             },
-            "required": ["action", "message"]
+            "required": ["action", "need"]
         })
     }
 
     fn contract(&self) -> ToolContract {
         crate::compact_contract(
             self,
-            "Only during a /goal run, shown by the goal_execution runtime section. Pause it when continuing would need an unsafe or irreversible guess; block it on a confirmed external prerequisite such as missing access. Never use either for difficulty or an actionable failure.",
+            "Only during a /goal run, shown by the goal_execution runtime section. Stops the goal until the user responds. Pause it when continuing would need an unsafe or irreversible guess; block it on a confirmed external prerequisite such as missing access. Never stop for difficulty, an actionable failure, or a reversible choice within the goal: make that choice yourself and note it as an assumption.",
         )
     }
 
@@ -85,10 +99,14 @@ impl Tool for UpdateGoalTool {
             Ok(input) => input,
             Err(error) => return rejected(format!("Invalid update_goal input: {error}")),
         };
-        let message = input.message.trim().to_string();
-        if message.is_empty() {
-            return rejected("message must not be empty");
+        let need = input.need.trim().to_string();
+        if need.is_empty() {
+            return rejected("need must not be empty");
         }
+        let alternative = input
+            .alternative
+            .map(|text| text.trim().to_string())
+            .filter(|text| !text.is_empty());
         let goal = match goal(ctx) {
             Ok(goal) => goal,
             Err(result) => return result,
@@ -96,22 +114,16 @@ impl Tool for UpdateGoalTool {
         let Some(record) = goal.controller.snapshot() else {
             return rejected("Goal state is unavailable");
         };
-        let result = match input.action {
-            UpdateGoalAction::Pause => {
-                goal.controller
-                    .pause(record.revision, GoalCause::UserInput, Some(message.clone()))
-            }
-            UpdateGoalAction::Blocked => goal.controller.block(record.revision, message.clone()),
+        let (stop, state) = match input.action {
+            UpdateGoalAction::Pause => (GoalStop::Pause, "paused"),
+            UpdateGoalAction::Blocked => (GoalStop::Block, "blocked"),
         };
-        match result {
-            Ok(record) => {
-                let state = match input.action {
-                    UpdateGoalAction::Pause => "paused",
-                    UpdateGoalAction::Blocked => "blocked",
-                };
-                ToolResult::success(format!("Goal {state}: {message}"))
-                    .with_metadata(json!({ GOAL_DETAILS_KEY: record }))
-            }
+        match goal
+            .controller
+            .ask_user(record.revision, stop, need.clone(), alternative)
+        {
+            Ok(record) => ToolResult::success(format!("Goal {state}: {need}"))
+                .with_metadata(json!({ GOAL_DETAILS_KEY: record })),
             Err(error) => rejected(error),
         }
     }
@@ -123,14 +135,6 @@ struct FinishGoalInput {
     checklist: Vec<GoalRequirement>,
     #[serde(default)]
     limitations: Option<String>,
-}
-
-/// The completion review's answer.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum GoalVerdict {
-    Accept,
-    /// One concrete gap between the objective and the evidence.
-    Gap(String),
 }
 
 /// Why the completion review returned no verdict.
@@ -329,17 +333,15 @@ impl Tool for FinishGoalTool {
             return ToolResult::error("Cancelled");
         }
         let applied = match &verdict {
-            Ok(GoalVerdict::Accept) => goal.controller.complete(
+            Ok(verdict) => goal.controller.review(
                 record.revision,
+                verdict.clone(),
                 GoalCompletion {
                     checklist,
                     limitations,
                     completed_at: chrono::Utc::now().to_rfc3339(),
                 },
             ),
-            Ok(GoalVerdict::Gap(gap)) => goal
-                .controller
-                .request_more_work(record.revision, gap.clone()),
             Err(GoalReviewError::TimeLimit) => {
                 goal.controller
                     .pause(record.revision, GoalCause::TimeLimit, None)
@@ -358,11 +360,11 @@ impl Tool for FinishGoalTool {
         };
         // The transcript renders an accepted goal's card from this record.
         let metadata = json!({ GOAL_DETAILS_KEY: record });
-        match verdict {
-            Ok(GoalVerdict::Accept) => ToolResult::success("Accepted.")
+        match verdict.as_ref().map(GoalVerdict::gap) {
+            Ok(None) => ToolResult::success("Accepted.")
                 .with_model_guidance(CLOSING_REPORT_REQUEST)
                 .with_metadata(metadata),
-            Ok(GoalVerdict::Gap(gap)) => ToolResult::success(format!(
+            Ok(Some(gap)) => ToolResult::success(format!(
                 "Not complete yet: {gap}\nClose this gap and verify it, then call finish_goal again."
             ))
             .with_metadata(metadata),
@@ -381,31 +383,30 @@ impl Tool for FinishGoalTool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use mimir_types::{GoalController, GoalDuration, GoalId};
+    use mimir_types::{GoalController, GoalId};
 
     fn record() -> GoalRecord {
         GoalRecord {
             id: GoalId::new("goal-test"),
             revision: 1,
             objective: "Deliver the change".to_string(),
+            done_when: Vec::new(),
             phase: GoalPhase::Active,
             cause: mimir_types::GoalCause::Started,
             reason: None,
             review_gap: None,
             work_rounds_started: 1,
             completion: None,
-            requested_duration: GoalDuration::from_seconds(1_800),
+            max_rounds: None,
             started_at: "2026-09-28T10:00:00Z".to_string(),
+            alternative: None,
+            accepted_alternatives: Vec::new(),
         }
     }
 
     fn context() -> (crate::ToolContext, GoalContext) {
         let record = record();
-        let goal = GoalContext::with_controller(
-            record.id.clone(),
-            record.requested_duration,
-            GoalController::new(record),
-        );
+        let goal = GoalContext::with_controller(record.id.clone(), GoalController::new(record));
         let ctx = crate::test_support::tool_context(std::env::temp_dir());
         ctx.extensions.insert(goal.clone());
         (ctx, goal)
@@ -438,20 +439,27 @@ mod tests {
             let (ctx, goal) = context();
             let result = UpdateGoalTool
                 .execute(
-                    json!({"action": action, "message": "Choose the public format"}),
+                    json!({
+                        "action": action,
+                        "need": "Choose the public format",
+                        "alternative": "Use CSV"
+                    }),
                     &ctx,
                 )
                 .await;
             assert!(!result.is_error, "{}", result.content);
             assert!(result.content.ends_with(": Choose the public format"));
-            assert_eq!(goal.controller.snapshot().unwrap().phase, phase);
+            let record = goal.controller.snapshot().unwrap();
+            assert_eq!(record.phase, phase);
+            assert_eq!(record.reason.as_deref(), Some("Choose the public format"));
+            assert_eq!(record.alternative.as_deref(), Some("Use CSV"));
         }
     }
 
     #[tokio::test]
     async fn accepted_review_completes_the_goal_and_asks_for_the_report() {
         let (ctx, goal) = context();
-        let reviewer = serve(&ctx, Ok(GoalVerdict::Accept));
+        let reviewer = serve(&ctx, Ok(GoalVerdict::new(Vec::new(), None)));
         let result = FinishGoalTool::new(|_| Vec::new())
             .execute(serde_json::from_str(CHECKLIST).unwrap(), &ctx)
             .await;
@@ -477,7 +485,13 @@ mod tests {
     #[tokio::test]
     async fn a_review_gap_keeps_the_goal_active_and_a_failed_or_timed_out_review_pauses_it() {
         let (ctx, goal) = context();
-        serve(&ctx, Ok(GoalVerdict::Gap("Run the CLI entry point".into())));
+        serve(
+            &ctx,
+            Ok(GoalVerdict::new(
+                Vec::new(),
+                Some("Run the CLI entry point".into()),
+            )),
+        );
         let result = FinishGoalTool::new(|_| Vec::new())
             .execute(serde_json::from_str(CHECKLIST).unwrap(), &ctx)
             .await;
@@ -519,9 +533,12 @@ mod tests {
             let request = requests.recv().await.unwrap();
             let current = controller.snapshot().unwrap();
             controller
-                .edit(current.revision, "A new objective".into())
+                .edit(
+                    current.revision,
+                    mimir_types::GoalTerms::new("A new objective", Vec::new(), None).unwrap(),
+                )
                 .unwrap();
-            let _ = request.reply.send(Ok(GoalVerdict::Accept));
+            let _ = request.reply.send(Ok(GoalVerdict::new(Vec::new(), None)));
         });
         let result = FinishGoalTool::new(|_| Vec::new())
             .execute(serde_json::from_str(CHECKLIST).unwrap(), &ctx)
