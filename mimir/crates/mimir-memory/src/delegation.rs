@@ -159,41 +159,18 @@ impl DelegationStore {
             .collect())
     }
 
-    /// Deletes journals for one exact session id across persisted cwd roots.
-    ///
-    /// This also finds orphan journals whose transcript was already removed.
+    /// Deletes this parent's journal.
     ///
     /// # Errors
     ///
-    /// Returns an error for an invalid session identity, filesystem failure, or failed blocking task.
-    pub async fn delete_session(
-        sessions_root: impl AsRef<Path>,
-        parent_session_id: &str,
-    ) -> Result<usize> {
-        crate::validate_session_id(parent_session_id)?;
-        let sessions_root = sessions_root.as_ref().to_path_buf();
-        let parent_session_id = parent_session_id.to_string();
-        tokio::task::spawn_blocking(move || {
-            let entries = match std::fs::read_dir(sessions_root) {
-                Ok(entries) => entries,
-                Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(0),
-                Err(error) => return Err(error.into()),
-            };
-            let mut deleted = 0;
-            for entry in entries {
-                let entry = entry?;
-                if !entry.file_type()?.is_dir() {
-                    continue;
-                }
-                let store = Self::new(entry.path().join("delegations"), &parent_session_id)?;
-                deleted += usize::from(store.delete_blocking()?);
-            }
-            Ok(deleted)
-        })
-        .await
-        .map_err(|error| {
-            MimirError::Config(format!("Delegation journal discovery task failed: {error}"))
-        })?
+    /// Returns an error if the journal cannot be locked or removed, or its blocking task fails.
+    pub async fn delete(&self) -> Result<bool> {
+        let store = self.clone();
+        tokio::task::spawn_blocking(move || store.delete_blocking())
+            .await
+            .map_err(|error| {
+                MimirError::Config(format!("Delegation journal task failed: {error}"))
+            })?
     }
 
     fn append_blocking(&self, record: DelegationAttemptRecord) -> Result<()> {
@@ -413,7 +390,9 @@ fn should_compact(state: &JournalState) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use mimir_types::{DelegationAttemptRef, DelegationOperationKind, SubagentBrief, Usage};
+    use mimir_types::{
+        DelegationAttemptRef, DelegationOperationKind, SubagentBrief, SubagentStopSource, Usage,
+    };
 
     use super::*;
 
@@ -451,6 +430,7 @@ mod tests {
             changed_files: Vec::new(),
             usage: Usage::default(),
             error: None,
+            stop_requested_by: None,
         }
     }
 
@@ -498,6 +478,25 @@ mod tests {
             SubagentRunStatus::Interrupted
         );
         assert!(store.path.starts_with(temp.path()));
+    }
+
+    #[tokio::test]
+    async fn a_stopped_attempt_keeps_who_stopped_it_and_an_older_line_reads_unknown() {
+        let temp = tempfile::tempdir().unwrap();
+        let store = DelegationStore::new(temp.path(), "parent-a").unwrap();
+        let mut stopped = record(SubagentRunStatus::Stopped);
+        stopped.stop_requested_by = Some(SubagentStopSource::User);
+        store.append(&stopped).await.unwrap();
+        let restarted = DelegationStore::new(temp.path(), "parent-a").unwrap();
+        assert_eq!(
+            restarted.load().unwrap()[0].stop_requested_by,
+            Some(SubagentStopSource::User)
+        );
+
+        let mut older = serde_json::to_value(record(SubagentRunStatus::Stopped)).unwrap();
+        older.as_object_mut().unwrap().remove("stopRequestedBy");
+        let older = serde_json::from_value::<DelegationAttemptRecord>(older).unwrap();
+        assert_eq!(older.stop_requested_by, None);
     }
 
     #[tokio::test]
@@ -695,20 +694,10 @@ mod tests {
             .append(&record_for("a", 2, SubagentRunStatus::Completed))
             .await
             .unwrap();
-        assert_eq!(
-            DelegationStore::delete_session(temp.path(), "parent-a")
-                .await
-                .unwrap(),
-            1
-        );
+        assert!(orphan.delete().await.unwrap());
         assert!(!orphan.path.exists());
         assert!(sibling.path.exists());
-        assert_eq!(
-            DelegationStore::delete_session(temp.path(), "parent-a")
-                .await
-                .unwrap(),
-            0
-        );
+        assert!(!orphan.delete().await.unwrap());
     }
 
     #[tokio::test]

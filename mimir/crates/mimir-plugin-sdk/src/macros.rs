@@ -237,4 +237,12 @@ macro_rules! export {
         }
         $crate::export_raw!(@domain Adapter, turn_stopping_handler);
     };
+    (@domain $plugin:ty, shell_launch) => {
+        impl $crate::exports::shell_launch_handler::Guest for Adapter {
+            async fn intercept_shell_launch(handler: &$crate::raw::agent_handlers::AgentInterceptor, context: &$crate::CallContext, launch: $crate::raw::agent_types::ShellLaunch) -> Result<Option<$crate::raw::agent_types::ShellLauncher>, String> {
+                $crate::__cancellable(context, <$plugin as $crate::ShellLaunch>::intercept_shell_launch(&state(), context, &handler.id(), launch)).await.unwrap_or_else(|| Err("plugin operation cancelled".into()))
+            }
+        }
+        $crate::export_raw!(@domain Adapter, shell_launch_handler);
+    };
 }

@@ -1677,6 +1677,7 @@ async fn real_guest_tool_is_model_invoked_by_parent_and_subagent() {
     let child = builder
         .build_subagent(crate::subagents::runs::SubagentBuildRequest {
             run_id: "guest-tool-child".to_string(),
+            attempt: std::sync::Arc::new(|| 1),
             launch: crate::subagents::runs::SubagentLaunch {
                 agent: "general-purpose".to_string(),
                 role: None,
@@ -1718,6 +1719,7 @@ async fn real_guest_tool_is_model_invoked_by_parent_and_subagent() {
                 plan_eligible: false,
                 connection: connection.clone(),
                 effective_tools: vec!["GuestEcho".to_string()],
+                can_modify_workspace: true,
                 mcp_servers: mimir_agent::profiles::AgentMcpScope::None,
                 preloaded_skills: Vec::new(),
                 reasoning_level: None,
@@ -4486,3 +4488,6 @@ async fn serve_mcp_peer(
     );
     let _ = stream.write_all(response.as_bytes()).await;
 }
+
+mod crashed_approvals;
+mod shell_launch;

@@ -894,10 +894,12 @@ impl Tool for SendSubagentMessageTool {
         if input.message.trim().is_empty() {
             return contract_error("message must not be empty");
         }
-        match self
-            .runs
-            .steer(&agent_id, input.attempt.get(), input.message)
-        {
+        match self.runs.steer(
+            &agent_id,
+            input.attempt.get(),
+            input.message,
+            super::runs::ControlSource::Parent,
+        ) {
             Ok(delivery) => {
                 use super::runs::AttemptRefusal;
                 let (status, reason, action) = match delivery.refused {
@@ -1040,7 +1042,11 @@ impl ForegroundCancellationGuard {
 impl Drop for ForegroundCancellationGuard {
     fn drop(&mut self) {
         if self.armed {
-            let _ = self.runs.stop(&self.run_id, self.attempt);
+            let _ = self.runs.stop(
+                &self.run_id,
+                self.attempt,
+                super::runs::ControlSource::Parent,
+            );
         }
     }
 }

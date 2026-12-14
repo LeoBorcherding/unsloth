@@ -200,6 +200,7 @@ mod tests {
             content: ToolResultContent::Text("result".into()),
             is_error: false,
             details: json!({"source": "fixture"}),
+            outcome: None,
         })
     }
 

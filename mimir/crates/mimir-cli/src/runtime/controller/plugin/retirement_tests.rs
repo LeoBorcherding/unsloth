@@ -108,7 +108,7 @@ async fn queued_inputs_questions_configuration_and_cancellation_are_not_idle() {
 
     let state = fixture.live.tool_runtime.state();
     let initial = fixture.idle();
-    let question = state.begin_ask_user(Vec::new()).unwrap();
+    let question = state.begin_ask_user(Vec::new());
     assert!(!fixture.session.quiescence().unwrap().quiescent);
     fixture.refused(initial).await;
     drop(question);

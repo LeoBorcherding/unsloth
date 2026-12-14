@@ -144,14 +144,12 @@ async fn restart_refuses_pending_question_even_without_a_root_request() {
     let runtime = runtime(temp.path());
     let owner = attach(&runtime, temp.path(), "question");
     let tools = owner.controller.tool_runtime.state();
-    let wait = tools
-        .begin_ask_user(vec![mimir_tools::ask_user::AskUserQuestion {
-            id: "choice".into(),
-            prompt: "Proceed?".into(),
-            allow_multiple: false,
-            options: Vec::new(),
-        }])
-        .unwrap();
+    let wait = tools.begin_ask_user(vec![mimir_tools::ask_user::AskUserQuestion {
+        id: "choice".into(),
+        prompt: "Proceed?".into(),
+        allow_multiple: false,
+        options: Vec::new(),
+    }]);
     assert!(
         !owner.controller.is_busy(),
         "question has an independent native owner"
@@ -161,7 +159,7 @@ async fn restart_refuses_pending_question_even_without_a_root_request() {
         Err(SessionError::Busy(_))
     ));
     assert!(
-        tools.pending_user_request().is_some(),
+        !tools.user_requests().is_empty(),
         "refusal cannot answer or cancel a question"
     );
     drop(wait);

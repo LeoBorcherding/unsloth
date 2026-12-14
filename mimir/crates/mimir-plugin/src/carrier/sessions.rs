@@ -210,6 +210,15 @@ impl wit::HostWithStore<GuestStore> for HasSelf<GuestStore> {
         }
         accessor.with(|mut access| attach(access.get(), session))
     }
+
+    async fn delete(
+        accessor: &Accessor<GuestStore>,
+        context: CallContext,
+        id: String,
+    ) -> Result<(), SessionError> {
+        let service = accessor.with(|mut access| service(access.get(), &context))?;
+        service.0.delete(id).await
+    }
 }
 
 impl wit::HostSession for GuestStore {
@@ -255,11 +264,10 @@ impl wit::HostSession for GuestStore {
     fn answer(
         &mut self,
         handle: Resource<wit::Session>,
-        request_id: String,
         user_request_id: String,
         answers: Vec<wit::Answer>,
     ) -> Result<(), SessionError> {
-        session(self, &handle)?.answer(&request_id, &user_request_id, answers)
+        session(self, &handle)?.answer(&user_request_id, answers)
     }
     fn cancel_all(&mut self, handle: Resource<wit::Session>) {
         if let Ok(session) = session(self, &handle) {
@@ -292,16 +300,32 @@ impl wit::HostSession for GuestStore {
         child: String,
         attempt: u32,
         text: String,
+        source: wit::ControlSource,
     ) -> Result<wit::ChildControl, SessionError> {
-        session(self, &handle)?.steer_child(&child, attempt, text)
+        session(self, &handle)?.steer_child(&child, attempt, text, source)
     }
     fn stop_child(
         &mut self,
         handle: Resource<wit::Session>,
         child: String,
         attempt: u32,
+        source: wit::ControlSource,
     ) -> Result<wit::ChildControl, SessionError> {
-        session(self, &handle)?.stop_child(&child, attempt)
+        session(self, &handle)?.stop_child(&child, attempt, source)
+    }
+    fn terminals(
+        &mut self,
+        handle: Resource<wit::Session>,
+    ) -> Result<Vec<wit::TerminalInfo>, SessionError> {
+        session(self, &handle)?.terminals()
+    }
+    fn terminal_tail(
+        &mut self,
+        handle: Resource<wit::Session>,
+        launch_id: String,
+        max_bytes: u32,
+    ) -> Result<Option<String>, SessionError> {
+        session(self, &handle)?.terminal_tail(&launch_id, max_bytes)
     }
     fn drop(&mut self, handle: Resource<wit::Session>) -> wasmtime::Result<()> {
         match self
@@ -453,6 +477,20 @@ impl wit::HostSessionWithStore<GuestStore> for HasSelf<GuestStore> {
             session(store, &handle)
         })?;
         session.cancel_request(&id).await
+    }
+
+    async fn stop_terminal(
+        accessor: &Accessor<GuestStore>,
+        handle: Resource<wit::Session>,
+        context: CallContext,
+        launch_id: String,
+    ) -> Result<bool, SessionError> {
+        let session = accessor.with(|mut access| {
+            let store = access.get();
+            operation(store, &context)?;
+            session(store, &handle)
+        })?;
+        session.stop_terminal(&launch_id).await
     }
 
     async fn read_entries(

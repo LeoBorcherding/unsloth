@@ -148,6 +148,8 @@ fn wit_size(message: &Message) -> u32 {
     let entry = api::DisplayEntry {
         answer: None,
         id: "x".repeat(36),
+        // A saved entry's time has this fixed width.
+        at: "2026-12-09T13:52:03.681Z".into(),
         item: api::DisplayItem::Message(
             crate::agent::guest_interception_codec::message_to_wit(message).unwrap(),
         ),
@@ -721,6 +723,89 @@ async fn pages_carry_every_public_entry_kind_with_its_journal_identity() {
         api::DisplayItem::PluginSnapshot(snapshot)
             if snapshot.lines[0][0].tone == api::SnapshotTone::Success
                 && snapshot.lines[0][0].link.as_deref() == Some("https://example.invalid")
+    ));
+    fixture.close().await;
+}
+
+#[tokio::test]
+async fn goal_changes_page_as_goal_events_with_their_save_time() {
+    let fixture = Fixture::new();
+    fixture
+        .append(&[SessionAppendItem::GoalChange(mimir_types::GoalChange {
+            goal: serde_json::from_value(serde_json::json!({"id": "goal-1", "revision": 3,
+                    "objective": "deliver", "phase": "active", "cause": "review_gap",
+                    "reason": null, "workRoundsStarted": 2, "completion": null,
+                    "doneWhen": [{"text": "tests pass", "evidence": "9 passed"}],
+                    "startedAt": "2026-10-13T05:00:00Z"}))
+            .unwrap(),
+            newly_met: vec![0],
+        })])
+        .await;
+    let page = fixture.latest(16).await;
+    let [api::PageEntry::Entry(entry)] = page.entries.as_slice() else {
+        panic!("one goal entry")
+    };
+    assert!(matches!(
+        &entry.item,
+        api::DisplayItem::GoalEvent(event)
+            if event.kind == api::GoalEventKind::CriteriaMet
+                && event.newly_met == [0]
+                && event.goal.revision == 3
+    ));
+    assert!(
+        chrono::DateTime::parse_from_rfc3339(&entry.at).is_ok(),
+        "the goal row carries the time it was saved: {}",
+        entry.at
+    );
+    fixture.close().await;
+}
+
+#[tokio::test]
+async fn saved_tool_results_page_with_their_outcome_or_none_from_older_journals() {
+    let fixture = Fixture::new();
+    let result = |call: &str, outcome| mimir_types::ToolResultMessage {
+        tool_call_id: call.into(),
+        tool_name: "shell".into(),
+        invocation_id: None,
+        presentation: None,
+        display_content: Vec::new(),
+        content: mimir_types::ToolResultContent::Text("refused".into()),
+        is_error: true,
+        details: serde_json::Value::Null,
+        outcome,
+    };
+    fixture
+        .append(&[
+            SessionAppendItem::ToolFinished(result(
+                "refused",
+                Some(mimir_types::ToolOutcome::Refused {
+                    reason: "network access is off".into(),
+                }),
+            )),
+            SessionAppendItem::ToolFinished(result("older", None)),
+        ])
+        .await;
+    let outcomes =
+        fixture
+            .latest(16)
+            .await
+            .entries
+            .into_iter()
+            .map(|entry| match entry {
+                api::PageEntry::Entry(api::DisplayEntry {
+                    item:
+                        api::DisplayItem::Message(mimir_plugin::agent_types::Message::ToolResult(
+                            result,
+                        )),
+                    ..
+                }) => result.outcome,
+                _ => panic!("a saved tool result"),
+            })
+            .collect::<Vec<_>>();
+    assert!(matches!(
+        outcomes.as_slice(),
+        [Some(mimir_plugin::agent_types::ToolOutcome::Refused(reason)), None]
+            if reason == "network access is off"
     ));
     fixture.close().await;
 }

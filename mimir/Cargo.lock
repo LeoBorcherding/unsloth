@@ -1685,6 +1685,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "guest-shell-launch"
+version = "0.0.0"
+dependencies = [
+ "mimir-plugin-sdk",
+]
+
+[[package]]
 name = "guest-tool-catalog"
 version = "0.0.0"
 dependencies = [
@@ -2748,7 +2755,7 @@ dependencies = [
 
 [[package]]
 name = "mimir-plugin-sdk"
-version = "0.16.0"
+version = "0.17.0"
 dependencies = [
  "schemars",
  "serde",

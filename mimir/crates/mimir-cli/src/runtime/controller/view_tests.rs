@@ -62,6 +62,7 @@ fn responding() -> SessionEvent {
 
 fn tool_started(invocation: &str) -> SessionEvent {
     SessionEvent::Tool(ToolEvent::Started {
+        target_path: None,
         invocation_id: invocation.into(),
         name: "read_file".into(),
         id: format!("call-{invocation}"),
@@ -113,6 +114,7 @@ fn state_with_plan(plan: Option<&str>) -> api::ViewState {
             cwd: String::new(),
             title: None,
             live: true,
+            updated_at: None,
         },
         configuration: api::Configuration {
             preserve_thinking: None,
@@ -126,6 +128,7 @@ fn state_with_plan(plan: Option<&str>) -> api::ViewState {
         execution_preparation: None,
         active_request: None,
         requests: Vec::new(),
+        todos: None,
         plan: plan.map(|plan| api::PlanArtifact {
             id: plan.into(),
             name: plan.into(),
@@ -134,6 +137,7 @@ fn state_with_plan(plan: Option<&str>) -> api::ViewState {
             sections: Vec::new(),
             stages: Vec::new(),
             status: api::PlanStatus::ReviewPending,
+            version: 1,
             fingerprint: String::new(),
             action_disabled_reason: None,
         }),
@@ -142,7 +146,7 @@ fn state_with_plan(plan: Option<&str>) -> api::ViewState {
             revision: "test".into(),
             actions: vec![],
         },
-        user_request: None,
+        user_requests: Vec::new(),
     }
 }
 
@@ -418,6 +422,7 @@ fn compact_capture_keeps_tool_results_and_accepted_answers_by_exact_invocation()
             &delivery,
             source(ROOT, None),
             SessionEvent::Tool(ToolEvent::Started {
+                target_path: None,
                 invocation_id: invocation.into(),
                 id: "reused-call".into(),
                 name: "ask_user".into(),
@@ -447,6 +452,7 @@ fn compact_capture_keeps_tool_results_and_accepted_answers_by_exact_invocation()
                 result: "accepted public result".into(),
                 model_result: "private model result".into(),
                 is_error: true,
+                outcome: mimir_types::ToolOutcome::Failed,
                 details: serde_json::json!({
                     "ask_user_active_request_id":"request", "ask_user_request_id":invocation,
                     "ask_user_response":{"answers":[{"question_id":"question", "selected_options":[], "freeform_text":"accepted", "none_of_above":false}]}
@@ -689,6 +695,7 @@ fn late_finished_raw_output_does_not_grow_activity_or_replace_public_results() {
             result: result.clone(),
             model_result: "private model excerpt".into(),
             is_error: false,
+            outcome: mimir_types::ToolOutcome::Completed,
             details: serde_json::Value::Null,
             output_profile: mimir_tools::ToolOutputProfile::default(),
             presentation: mimir_types::ToolPresentation::new(
@@ -858,6 +865,98 @@ fn durable_goal_round_boundary_announces_state_before_provider_output() {
         2,
         "turn observation precedes the state wakeup"
     );
+}
+
+#[tokio::test]
+async fn a_finished_status_update_publishes_the_todo_list() {
+    use mimir_tools::status_update::{StatusItem, StatusItemStatus, StatusSnapshot};
+    let temp = tempfile::tempdir().unwrap();
+    let (runtime, controller) = plain_controller(&temp);
+    let mut view = controller.open_view(api::ViewDetail::Lifecycle).unwrap();
+    let api::ViewItem::Start(start) = next(&mut view).await else {
+        panic!("a view starts with its capture");
+    };
+    assert!(
+        start.state.todos.is_none(),
+        "no list before the model publishes one"
+    );
+
+    controller
+        .tool_runtime_for_test()
+        .set_status_update(StatusSnapshot {
+            analysis: Some("private reasoning".into()),
+            items: vec![
+                StatusItem {
+                    step: "Write tests".into(),
+                    active_form: "Writing tests".into(),
+                    status: StatusItemStatus::InProgress,
+                    blocked_by: Vec::new(),
+                },
+                StatusItem {
+                    step: "Ship".into(),
+                    active_form: "Shipping".into(),
+                    status: StatusItemStatus::Pending,
+                    blocked_by: vec![1],
+                },
+            ],
+            next_step: Some("Run the suite".into()),
+        });
+    observe(
+        &controller.updates,
+        source(ROOT, None),
+        SessionEvent::Tool(ToolEvent::Finished(mimir_agent::FinishedTool {
+            name: mimir_tools::tool_names::UPDATE_STATUS.into(),
+            id: "status-call".into(),
+            invocation_id: "status-invocation".into(),
+            display_content: Vec::new(),
+            input: serde_json::Value::Null,
+            result: String::new(),
+            model_result: String::new(),
+            is_error: false,
+            outcome: mimir_types::ToolOutcome::Completed,
+            details: serde_json::Value::Null,
+            output_profile: mimir_tools::ToolOutputProfile::default(),
+            presentation: mimir_types::ToolPresentation::new(
+                mimir_types::ToolDisplayKind::Status,
+                "Status",
+            ),
+            duration: std::time::Duration::ZERO,
+        })),
+    );
+    let todos = loop {
+        if let api::ViewItem::State(state) = next(&mut view).await {
+            break state.todos.expect("the published state carries the list");
+        }
+    };
+    let items: Vec<_> = todos
+        .items
+        .iter()
+        .map(|item| {
+            (
+                item.step.as_str(),
+                item.active_form.as_str(),
+                item.status,
+                item.blocked_by.clone(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        items,
+        [
+            (
+                "Write tests",
+                "Writing tests",
+                api::TodoStatus::InProgress,
+                vec![]
+            ),
+            ("Ship", "Shipping", api::TodoStatus::Pending, vec![1]),
+        ]
+    );
+    assert_eq!(todos.next_step.as_deref(), Some("Run the suite"));
+
+    controller.retire();
+    controller.shutdown().await.unwrap();
+    runtime.shutdown().await.unwrap();
 }
 
 /// A view child's full details.
@@ -1476,6 +1575,7 @@ async fn a_view_reports_display_children_state_and_ends_at_retirement() {
     let child = details(&child);
     assert_eq!(child.handle, "agent-child");
     assert_eq!(child.attempt, 1);
+    assert_eq!(child.activity.as_deref(), Some("completed"));
     assert_eq!(
         child.status,
         mimir_plugin::presentation_types::SubagentRunStatus::Completed
@@ -1560,9 +1660,9 @@ fn pending(items: &[api::ViewItem]) -> Vec<Option<String>> {
         .filter_map(|item| match item {
             api::ViewItem::State(state) => Some(
                 state
-                    .user_request
-                    .as_ref()
-                    .map(|request| request.id.clone()),
+                    .user_requests
+                    .first()
+                    .map(|pending| pending.request.id.clone()),
             ),
             api::ViewItem::Observation(observed) => match &observed.observation.event {
                 Observed::UserRequestReady(ready) => Some(Some(ready.request.id.clone())),
@@ -1588,14 +1688,14 @@ async fn a_view_after_eviction_announces_pending_questions_and_approvals() {
     };
     assert_eq!(start.activity.len(), MAX_RECORDS + 1);
 
-    let tools = controller.user_requests.lock().unwrap().clone().unwrap();
+    let tools = controller.tool_runtime.state();
     let question = |id: &str| mimir_tools::ask_user::AskUserQuestion {
         id: id.into(),
         prompt: "Which path?".into(),
         allow_multiple: false,
         options: Vec::new(),
     };
-    let wait = tools.begin_ask_user(vec![question("path")]).unwrap();
+    let wait = tools.begin_ask_user(vec![question("path")]);
     let request = wait.request().clone();
     observe(
         &controller.updates,
@@ -1613,7 +1713,6 @@ async fn a_view_after_eviction_announces_pending_questions_and_approvals() {
     );
 
     assert!(controller.answer_user_request(
-        None,
         &request.id,
         mimir_tools::ask_user::AskUserResponse {
             answers: vec![mimir_tools::ask_user::AskUserAnswer {
@@ -1633,9 +1732,7 @@ async fn a_view_after_eviction_announces_pending_questions_and_approvals() {
         "the answered question leaves pending state: {items:?}"
     );
 
-    let approval = tools
-        .begin_ask_user(vec![question("approve_tool_execution")])
-        .unwrap();
+    let approval = tools.begin_ask_user(vec![question("approve_tool_execution")]);
     let approval_id = approval.request().id.clone();
     observe(
         &controller.updates,
@@ -2119,6 +2216,10 @@ async fn coherent_through(
     for item in until_completed(view, marker).await {
         let state = match item {
             api::ViewItem::Reset(start) => {
+                assert!(
+                    start.state.info.updated_at.is_some(),
+                    "a branch reset carries its newest entry time"
+                );
                 cut = start.root.cut;
                 start.state
             }
@@ -2449,6 +2550,8 @@ fn a_huge_restored_child_is_published_as_a_header() {
         &crate::subagents::runs::ChildView {
             snapshot: huge_child("agent-restored"),
             completion_pending: false,
+            can_modify_workspace: None,
+            ended_by: None,
         },
         ChildCut::Saved(Some("child-leaf".into())),
     );

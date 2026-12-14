@@ -154,3 +154,17 @@ pub trait TurnStopping: Plugin {
         input: agent_types::TurnStopping,
     ) -> Result<agent_types::TurnStoppingOutcome, String>;
 }
+
+/// Wraps native shell commands in a launcher program, such as a container,
+/// a jail, or a development-environment wrapper. Register a handler at
+/// `Point::ShellLaunch` during activation.
+pub trait ShellLaunch: Plugin {
+    /// `Ok(None)` starts the command directly, `Ok(Some)` through the
+    /// launcher, and `Err` refuses it with a reason the model reads.
+    async fn intercept_shell_launch(
+        &self,
+        context: &CallContext,
+        handler: &str,
+        launch: agent_types::ShellLaunch,
+    ) -> Result<Option<agent_types::ShellLauncher>, String>;
+}

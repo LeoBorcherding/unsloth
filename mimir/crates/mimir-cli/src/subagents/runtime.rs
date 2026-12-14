@@ -468,6 +468,21 @@ fn plan_eligible(
         })
 }
 
+/// Whether these tools can change the workspace in `mode`: a tool that runs
+/// commands or of an unknown level can, and a file-writing tool can outside
+/// Plan mode, which refuses it.
+fn can_modify_workspace(
+    tools: &[String],
+    mode: SessionMode,
+    levels: &HashMap<String, PermissionLevel>,
+) -> bool {
+    tools.iter().any(|name| match levels.get(name) {
+        Some(PermissionLevel::None | PermissionLevel::ReadOnly) => false,
+        Some(PermissionLevel::Write) => mode == SessionMode::Build,
+        Some(PermissionLevel::Execute) | None => true,
+    })
+}
+
 pub(super) struct CatalogRuntime {
     catalog: AgentProfileCatalog,
     resolver: ModelResolver,
@@ -492,6 +507,31 @@ impl CatalogRuntime {
 
     pub(super) fn warnings(&self) -> Vec<String> {
         self.warnings.clone()
+    }
+
+    /// The model a definition's model class resolves to, keyed by its name;
+    /// empty for a definition without a model class.
+    fn definition_models(
+        &self,
+        descriptor: &AgentProfileDescriptor,
+    ) -> Result<HashMap<String, Option<ModelTarget>>, String> {
+        if descriptor.model_class.is_none() {
+            return Ok(HashMap::new());
+        }
+        let resolution = self
+            .resolver
+            .resolve_for_profile(descriptor, Some(self.parent_connection.provider_id()));
+        let model = resolution.model.ok_or_else(|| {
+            format!(
+                "Subagent '{}' is unavailable: {}",
+                descriptor.name,
+                resolution.warning.map_or_else(
+                    || "model class is unavailable".to_string(),
+                    |warning| warning.to_string(),
+                )
+            )
+        })?;
+        Ok(HashMap::from([(descriptor.name.clone(), Some(model))]))
     }
 
     pub(super) fn resolve(&self, request: SubagentRequest) -> Result<SubagentLaunch, String> {
@@ -530,24 +570,7 @@ impl CatalogRuntime {
                 descriptor.name
             ));
         }
-        let definition_models = if descriptor.model_class.is_some() {
-            let resolution = self
-                .resolver
-                .resolve_for_profile(descriptor, Some(self.parent_connection.provider_id()));
-            let model = resolution.model.ok_or_else(|| {
-                format!(
-                    "Subagent '{}' is unavailable: {}",
-                    descriptor.name,
-                    resolution.warning.map_or_else(
-                        || "model class is unavailable".to_string(),
-                        |warning| warning.to_string(),
-                    )
-                )
-            })?;
-            HashMap::from([(descriptor.name.clone(), Some(model))])
-        } else {
-            HashMap::new()
-        };
+        let definition_models = self.definition_models(descriptor)?;
         let connection = resolve_connection(
             descriptor,
             &request,
@@ -570,7 +593,20 @@ impl CatalogRuntime {
                 )
             })
             .collect();
+        let mode = if request.plan_mode {
+            SessionMode::Plan
+        } else {
+            SessionMode::Build
+        };
+        let effective_tools = descriptor
+            .tools
+            .effective(self.policy.installed_tools.iter().map(String::as_str));
         Ok(SubagentLaunch {
+            can_modify_workspace: can_modify_workspace(
+                &effective_tools,
+                mode,
+                &self.policy.permission_levels,
+            ),
             agent: descriptor.name.clone(),
             role: descriptor.role,
             _profile: Some(profile.clone()),
@@ -578,16 +614,10 @@ impl CatalogRuntime {
             role_context: None,
             working_dir: self.session.cwd.clone(),
             role_prompt: descriptor.instructions.clone(),
-            mode: if request.plan_mode {
-                SessionMode::Plan
-            } else {
-                SessionMode::Build
-            },
+            mode,
             plan_eligible: eligible,
             connection,
-            effective_tools: descriptor
-                .tools
-                .effective(self.policy.installed_tools.iter().map(String::as_str)),
+            effective_tools,
             mcp_servers: descriptor.mcp_servers.clone(),
             preloaded_skills,
             reasoning_level: reasoning

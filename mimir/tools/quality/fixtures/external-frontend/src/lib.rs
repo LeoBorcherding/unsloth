@@ -89,7 +89,6 @@ enum Action {
     },
     Answer {
         handle: String,
-        request: String,
         user_request: String,
         answers: Vec<api::Answer>,
     },
@@ -229,6 +228,7 @@ impl Fixture {
                         content: agent_types::ToolResultContent::Text("actual public output".into()), is_error: false,
                         details: mimir_plugin_sdk::json::to_wire(&json!({"generic":"kept"}))?,
                         output_profile: Some(profile),
+                        outcome: None,
                     };
                     json!({"live":live,"saved":saved})
                 },
@@ -278,11 +278,10 @@ impl Fixture {
                 ),
                 Action::Answer {
                     handle,
-                    request,
                     user_request,
                     answers,
                 } => {
-                    self.session(&handle)?.answer(&request, &user_request, &answers)?;
+                    self.session(&handle)?.answer(&user_request, &answers)?;
                     json!(true)
                 }
                 Action::DecidePlan {

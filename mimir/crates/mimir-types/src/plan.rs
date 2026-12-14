@@ -279,6 +279,22 @@ pub struct PluginNotice {
     pub wake: bool,
 }
 
+/// A person's direct action on one subagent attempt, reported to the parent
+/// agent at its next model boundary.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UserSubagentAction {
+    pub agent_id: String,
+    pub attempt: u32,
+    pub kind: UserSubagentActionKind,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum UserSubagentActionKind {
+    /// The user's message to the child.
+    Messaged(String),
+    Stopped,
+}
+
 /// A background subagent completion persisted with a prompt command.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]

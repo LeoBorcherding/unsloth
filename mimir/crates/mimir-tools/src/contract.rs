@@ -197,6 +197,12 @@ pub trait Tool: Send + Sync + std::any::Any {
         false
     }
 
+    /// The one file this call writes, relative to `working_dir`. `None` for a
+    /// tool that writes no file or several, and for a file outside it.
+    fn written_file(&self, _input: &Value, _working_dir: &std::path::Path) -> Option<String> {
+        None
+    }
+
     /// Execute the tool with the given JSON input.
     async fn execute(&self, input: Value, ctx: &ToolContext) -> ToolResult;
 

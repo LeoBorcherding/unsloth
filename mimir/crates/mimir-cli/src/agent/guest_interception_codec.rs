@@ -13,8 +13,8 @@ use mimir_types::{
     AssistantMessage, CacheContinuation, CacheDecision, CacheResetReason, CacheTransport,
     ContentBlock, ImageDetail, ImageSource, Message, MessageContent, OpenAiResponsesMetadata,
     OpenAiResponsesPhase, ProviderFailure, ProviderMetadata, RequestTokenAnchor, StopReason,
-    StreamEvent, SystemMessage, ThinkingKind, ToolDefinition, ToolResultContent, ToolResultMessage,
-    Usage, UserMessage,
+    StreamEvent, SystemMessage, ThinkingKind, ToolDefinition, ToolOutcome, ToolResultContent,
+    ToolResultMessage, Usage, UserMessage,
 };
 use serde_json::{Map, Number, Value};
 
@@ -408,6 +408,7 @@ pub(super) fn tool_result_to_wit(result: &ToolResult) -> Result<wit::ToolResult,
             }
             ToolRetryPolicy::ContractRejected => wit::ToolRetryPolicy::ContractRejected,
             ToolRetryPolicy::PolicyDenied => wit::ToolRetryPolicy::PolicyDenied,
+            ToolRetryPolicy::Refused => wit::ToolRetryPolicy::Refused,
         },
         model_guidance: result.model_guidance.clone(),
     })
@@ -452,6 +453,7 @@ pub(super) fn apply_tool_result(
         (wit::ToolRetryPolicy::Retryable, _) => ToolRetryPolicy::Retryable,
         (wit::ToolRetryPolicy::ContractRejected, _) => ToolRetryPolicy::ContractRejected,
         (wit::ToolRetryPolicy::PolicyDenied, _) => ToolRetryPolicy::PolicyDenied,
+        (wit::ToolRetryPolicy::Refused, _) => ToolRetryPolicy::Refused,
     };
     result.model_guidance = effective.model_guidance;
     Ok(result)
@@ -692,6 +694,7 @@ pub(crate) fn message_to_wit(message: &Message) -> Result<wit::Message, String> 
             output_profile: mimir_tools::ToolOutputProfile::from_details(&message.details)
                 .as_ref()
                 .map(super::guest_presentation_codec::output_profile_to_wit),
+            outcome: message.outcome.as_ref().map(tool_outcome_to_wit),
         }),
     })
 }
@@ -731,8 +734,25 @@ pub(crate) fn message_from_wit(message: wit::Message) -> Result<Message, String>
             content: tool_result_content_from_wit(message.content)?,
             is_error: message.is_error,
             details: json_from_wit(message.details)?,
+            outcome: message.outcome.map(|outcome| match outcome {
+                wit::ToolOutcome::Completed => ToolOutcome::Completed,
+                wit::ToolOutcome::Failed => ToolOutcome::Failed,
+                wit::ToolOutcome::Denied(reason) => ToolOutcome::Denied { reason },
+                wit::ToolOutcome::Refused(reason) => ToolOutcome::Refused { reason },
+                wit::ToolOutcome::Cancelled => ToolOutcome::Cancelled,
+            }),
         }),
     })
+}
+
+pub(crate) fn tool_outcome_to_wit(outcome: &ToolOutcome) -> wit::ToolOutcome {
+    match outcome {
+        ToolOutcome::Completed => wit::ToolOutcome::Completed,
+        ToolOutcome::Failed => wit::ToolOutcome::Failed,
+        ToolOutcome::Denied { reason } => wit::ToolOutcome::Denied(reason.clone()),
+        ToolOutcome::Refused { reason } => wit::ToolOutcome::Refused(reason.clone()),
+        ToolOutcome::Cancelled => wit::ToolOutcome::Cancelled,
+    }
 }
 
 fn message_content_to_wit(content: &MessageContent) -> Result<wit::MessageContent, String> {
@@ -1419,6 +1439,9 @@ mod tests {
                 content: ToolResultContent::Blocks(blocks),
                 is_error: true,
                 details: json!({"exit": 1}),
+                outcome: Some(ToolOutcome::Refused {
+                    reason: "network access is off".into(),
+                }),
             }),
         ];
         for message in messages {
@@ -1457,6 +1480,7 @@ mod tests {
             content: ToolResultContent::Text("public fallback".into()),
             is_error: false,
             details,
+            outcome: None,
         });
         let encoded = message_to_wit(&original).unwrap();
         std::fs::remove_file(&path).unwrap();
@@ -1508,6 +1532,7 @@ mod tests {
                 content: ToolResultContent::Text("actual output".into()),
                 is_error: false,
                 details,
+                outcome: None,
             });
             let projected = message_to_wit(&original).unwrap();
             let wit::Message::ToolResult(result) = &projected else {

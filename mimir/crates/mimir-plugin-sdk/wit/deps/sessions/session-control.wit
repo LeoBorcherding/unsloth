@@ -6,9 +6,9 @@
 /// saved conversation data.
 interface session-control {
     use mimir:plugin-core/plugin-runtime@3.0.0.{call-context};
-    use mimir:agent/agent-types@6.0.0.{message, usage};
+    use mimir:agent/agent-types@7.0.0.{message, usage};
     use mimir:presentation/types@4.0.0.{subagent-run-status, subagent-run-presentation};
-    use mimir:observations/session-observation@9.0.0.{observation, question-option, question, user-request, plan-section, goal-completion};
+    use mimir:observations/session-observation@10.0.0.{observation, question-option, question, user-request, plan-section, goal-completion};
     use mimir:input/types@2.0.0.{input, delivery, reference-kind};
     use mimir:commands/human-commands@4.0.0.{descriptor};
 
@@ -69,11 +69,14 @@ interface session-control {
     }
     /// `cwd` is the conversation's normalized folder: the same identity the
     /// TUI uses to find it. `live` is true while this process runs it.
+    /// `updated-at` is the RFC 3339 time of the newest saved entry on the
+    /// active branch, absent when unknown.
     record session-info {
         id: string,
         cwd: string,
         title: option<string>,
         live: bool,
+        updated-at: option<string>,
     }
     record session-page {
         sessions: list<session-info>,
@@ -117,6 +120,9 @@ interface session-control {
         request-id: string,
         user-request-id: string,
         answers: list<answer>,
+        /// The questions these answers respond to, in the same order, saved with
+        /// them. Absent for answers saved before Mimir recorded the questions.
+        questions: option<list<question>>,
     }
     enum request-status { queued, running, completed, cancelled, failed, interrupted }
     enum follow-up-kind { queue, steer }
@@ -132,6 +138,19 @@ interface session-control {
         /// The submitter's opaque key, when the prompt was submitted with one.
         submission-key: option<string>,
     }
+    enum todo-status { pending, in-progress, completed, cancelled, failed }
+    record todo-item {
+        step: string,
+        /// Present-tense label for an in-progress item.
+        active-form: string,
+        status: todo-status,
+        /// 1-based positions in the list that must finish first. Only pending
+        /// items have blockers.
+        blocked-by: list<u32>,
+    }
+    /// The model's current `update_status` list: progress it reports, never
+    /// proof that work is done.
+    record todo-list { items: list<todo-item>, next-step: option<string> }
     enum plan-status { review-pending, saved-stopped, accepted, implementing, completed, abandoned }
     /// Implement continues this conversation; implement-fresh first clears the
     /// model's context so the plan is implemented from the plan alone.
@@ -144,6 +163,10 @@ interface session-control {
         sections: list<plan-section>,
         stages: list<plan-section>,
         status: plan-status,
+        /// How many documents this plan has had on the session's branch: 1
+        /// for its first, plus one for each later proposal that replaced it
+        /// while under review.
+        version: u32,
         /// SHA-256 of the exact file bytes, including frontmatter.
         fingerprint: string,
         /// Whole-plan admission blocker, absent when this plan can be decided.
@@ -163,6 +186,8 @@ interface session-control {
         user-input,
         manual,
         time-limit,
+        /// The goal used every round its limit allows.
+        round-limit,
         /// Consecutive rounds ended without doing any work.
         no-progress,
         runtime-failure,
@@ -171,21 +196,38 @@ interface session-control {
         /// The completion review could not run.
         review-unavailable,
         cleared,
+        /// The user resumed the goal by accepting the model's alternative.
+        alternative-accepted,
+    }
+    /// A done-when criterion the user wrote, with the latest completion
+    /// review's judgment of it.
+    record goal-criterion {
+        text: string,
+        /// What the latest review observed that meets it; absent while unmet.
+        evidence: option<string>,
     }
     /// The session's goal.
     record goal-info {
         id: string,
         revision: u64,
         objective: string,
-        requested-duration-seconds: option<u64>,
+        done-when: list<goal-criterion>,
         phase: goal-phase,
         cause: goal-cause,
         reason: option<string>,
         /// The completion review's open gap, until it is closed.
         review-gap: option<string>,
-        work-turns: u32,
+        /// Work rounds started so far.
+        rounds: u32,
+        /// The most rounds the goal may start; absent for no limit.
+        max-rounds: option<u32>,
         started-at: string,
         completion: option<goal-completion>,
+        /// While the goal waits for the user (`reason` says what the model
+        /// needs), a path the model can take itself if the user accepts it.
+        alternative: option<string>,
+        /// Alternatives the user accepted; they change the goal's terms.
+        accepted-alternatives: list<string>,
     }
     enum goal-action { start, edit, pause, resume, clear }
     record goal-admission {
@@ -199,18 +241,27 @@ interface session-control {
         revision: string,
         actions: list<goal-admission>,
     }
-    record goal-start {
+    /// What the user asks of a goal. Criteria are non-blank; a round limit is
+    /// at least 1.
+    record goal-terms {
         objective: string,
-        /// Absent for an unbounded goal.
-        duration-seconds: option<u64>,
+        done-when: list<string>,
+        max-rounds: option<u32>,
+    }
+    /// What the user says when resuming a goal that waits for them.
+    variant goal-guidance {
+        /// Take the goal's proposed `alternative`.
+        accept-alternative,
+        /// The user's own words, delivered to the model as their message.
+        text(string),
     }
     variant goal-change {
-        start(goal-start),
-        /// Replaces the objective; a paused goal stays paused.
-        edit(string),
+        start(goal-terms),
+        /// Replaces the terms; a criterion kept word for word keeps its
+        /// verdict, and a paused goal stays paused.
+        edit(goal-terms),
         pause,
-        /// Optionally sets a new time budget in seconds.
-        resume(option<u64>),
+        resume(option<goal-guidance>),
         clear,
     }
     /// Hard tail bounds, trimming whole tool exchanges rather than exceeding N.
@@ -291,6 +342,17 @@ interface session-control {
         lines: list<list<snapshot-span>>,
         fallback: string,
     }
+    /// What a goal change means to someone reading the session.
+    enum goal-event-kind { started, edited, paused, resumed, cleared, blocked, criteria-met, round-limit, verified, alternative-accepted }
+    /// A saved goal change worth a transcript line; round starts are not.
+    record goal-event {
+        kind: goal-event-kind,
+        /// Indexes into the goal's done-when criteria that this change's
+        /// review newly found met.
+        newly-met: list<u32>,
+        /// The goal as the change left it.
+        goal: goal-info,
+    }
     variant display-item {
         message(message),
         subagent-completions(list<subagent-completion>),
@@ -298,9 +360,11 @@ interface session-control {
         compaction(compaction),
         branch-summary(string),
         plugin-snapshot(plugin-snapshot),
+        goal-event(goal-event),
     }
-    /// One public transcript entry. `id` is its immutable journal entry.
-    record display-entry { id: string, item: display-item, answer: option<accepted-answer> }
+    /// One public transcript entry. `id` is its immutable journal entry and
+    /// `at` the time that entry was saved, as the journal records it (RFC 3339).
+    record display-entry { id: string, at: string, item: display-item, answer: option<accepted-answer> }
 
     /// Which entries of a cut a page selects.
     variant entry-anchor {
@@ -341,8 +405,27 @@ interface session-control {
         completion: future<result<_, session-error>>,
     }
 
+    /// Why a child attempt ended without completing; its `status` says how.
+    variant child-end {
+        /// The person stopped this attempt (`stop-child` with source `user`).
+        user,
+        /// Its parent agent, or a plugin acting as the parent, stopped it.
+        parent,
+        /// The conversation stopped all of its work, as when its request is
+        /// cancelled or it closes.
+        conversation,
+        /// The goal it worked for was paused, blocked, completed or cleared.
+        goal,
+        /// It failed with this error.
+        failure(string),
+        /// Its execution window ran out.
+        deadline,
+        /// Mimir stopped while the attempt was active.
+        restart,
+    }
     /// A native delegated agent owned by this conversation. Children cannot
-    /// ask the user questions or start children of their own.
+    /// ask the user questions or start children of their own; their tool
+    /// approvals appear in `view-state.user-requests`.
     record child-info {
         handle: string,
         /// Continuing a child starts a new attempt under the same handle.
@@ -356,7 +439,22 @@ interface session-control {
         spawned-by: option<string>,
         /// The parent has not yet received this attempt's terminal result.
         completion-pending: bool,
+        /// Whether the tools this attempt was given can change the workspace:
+        /// a tool that runs commands or reaches MCP servers, or one that writes
+        /// files outside Plan mode. Absent when the host does not know, as for
+        /// a child restored from an earlier process.
+        can-modify-workspace: option<bool>,
+        /// Who or what ended this attempt when it did not complete. Absent
+        /// while it is queued or running, once it completed, and when the
+        /// host does not know, as for a stop saved before Mimir recorded who
+        /// asked for it.
+        ended-by: option<child-end>,
         presentation: subagent-run-presentation,
+        /// What the attempt is doing now, such as the running tool's title or
+        /// the end of its streamed text, or how it ended. Views publish a
+        /// change at once, except streamed text and tool progress, at most
+        /// once a second.
+        activity: option<string>,
         /// The child's saved journal: when read directly, its latest cut; in a
         /// view, the last cut published before this item, so a later
         /// checkpoint of this journal always extends it. Absent in a view when
@@ -376,6 +474,14 @@ interface session-control {
         bytes: u64,
     }
     variant view-child { child(child-info), oversized(child-header) }
+    record child-attempt-ref { handle: string, attempt: u32 }
+    /// One agent of this session: its main agent or one attempt of a child.
+    variant session-agent { main, child(child-attempt-ref) }
+    record pending-user-request {
+        request: user-request,
+        /// Exactly the attempt waiting on it.
+        source: session-agent,
+    }
     /// A terminal attempt's result, read without delivering it to the parent.
     record child-outcome {
         handle: string,
@@ -386,6 +492,11 @@ interface session-control {
         changed-files: list<string>,
         usage: usage,
     }
+    /// Who steers or stops a child. Parent guidance reads as the parent's own.
+    /// The child reads user guidance as a message from the user, and the
+    /// parent is told at its next model boundary that the user messaged or
+    /// stopped that child.
+    enum control-source { parent, user }
     /// Acceptance is not proof of delivery or cleanup: the view reports the
     /// attempt's settled status.
     variant child-control {
@@ -397,6 +508,51 @@ interface session-control {
         terminal,
         /// The attempt is finalizing and accepts no more guidance.
         finalizing,
+    }
+
+    enum terminal-status { running, completed, failed, terminated }
+    /// Why a terminal stopped running. Where someone stopped it, the case
+    /// names who.
+    enum termination-reason {
+        /// The process exited with status zero.
+        completed,
+        /// The process exited with a failure status.
+        failed,
+        /// Its exit status could not be read.
+        wait-failed,
+        /// Its lifetime ran out.
+        timeout,
+        /// Its process tree could not be stopped.
+        cleanup-failed,
+        /// The shell call that launched it was cancelled before it returned.
+        cancelled,
+        /// Its request was cancelled or its session closed.
+        session-terminated,
+        /// The agent that owns it terminated it with the shell tool.
+        stopped-by-agent,
+        /// The person stopped it with `stop-terminal`.
+        stopped-by-user,
+    }
+    /// A background shell process an agent of this session started and the
+    /// host still retains.
+    record terminal-info {
+        /// Identity of this launch; `session-id` numbers are reused.
+        launch-id: string,
+        /// The agent that owns it. For a child, its current attempt: a
+        /// continued child keeps the terminals of its earlier attempts.
+        agent: session-agent,
+        /// The number its owning agent uses for it in shell tool calls.
+        session-id: u32,
+        command: string,
+        cwd: string,
+        status: terminal-status,
+        exit-code: option<s32>,
+        /// Elapsed while running, then the process's total duration.
+        duration-ms: u64,
+        /// Absent while it runs.
+        termination-reason: option<termination-reason>,
+        /// The model has output from it that it has not read yet.
+        unread-output: bool,
     }
 
     record completion {
@@ -432,11 +588,15 @@ interface session-control {
         execution-preparation: option<execution-preparation>,
         active-request: option<string>,
         requests: list<request-info>,
+        /// Absent until the model publishes a list. A new request clears a
+        /// finished list; implementing a plan replaces it with the plan's stages.
+        todos: option<todo-list>,
         plan: option<plan-artifact>,
         goal: option<goal-info>,
         goal-controls: goal-controls,
-        /// A pending question or tool approval; reply with `answer`.
-        user-request: option<user-request>,
+        /// Pending questions and tool approvals, oldest first. Each waits for
+        /// its own `answer`.
+        user-requests: list<pending-user-request>,
     }
     /// Entries through `cut` are saved and readable. Replace provisional
     /// content of its journal received before this point, except the rows of
@@ -586,8 +746,12 @@ interface session-control {
         /// Effective session registry, including resolved names and availability.
         /// Commands that need the native terminal UI are omitted.
         commands: func() -> result<list<descriptor>, session-error>;
-        /// Unknown commands and native terminal UI actions are errors, never
-        /// model prompts. Acceptance pins the contribution generation.
+        /// Resolves `name` as the terminal UI resolves `/name`: a native name or
+        /// alias, a plugin's qualified `plugin-id:name`, or its short name when
+        /// nothing else claims it. Unknown commands and native terminal UI actions
+        /// are `not-found`; a short name two plugins share is `invalid` and names
+        /// both qualified forms. Never a model prompt. Acceptance pins the
+        /// contribution generation.
         command: async func(context: borrow<call-context>, name: string, tail: string) -> result<command-result, session-error>;
         /// Connect all declarations before publishing any. Names must be unique
         /// across configured servers and all live attachments, even if identical.
@@ -654,10 +818,10 @@ interface session-control {
         /// does. Start and resume return the accepted request id. Views report
         /// every resulting goal change in their state.
         change-goal: async func(context: borrow<call-context>, revision: string, change: goal-change) -> result<option<string>, session-error>;
-        /// Matches this incarnation's exact active execution and pending question.
+        /// Matches this incarnation's exact pending question or tool approval.
         /// Stale, cancelled, terminal or malformed answers leave the waiter intact.
         /// Success is native acceptance, not completed execution or a saved checkpoint.
-        answer: func(request-id: string, user-request-id: string, answers: list<answer>) -> result<_, session-error>;
+        answer: func(user-request-id: string, answers: list<answer>) -> result<_, session-error>;
         /// Removes only the named pending input. False if it is already claimed.
         withdraw: async func(context: borrow<call-context>, id: string) -> result<bool, session-error>;
         /// True only when this call newly cancels the named admitted request.
@@ -674,10 +838,24 @@ interface session-control {
         /// normal completion.
         child-outcome: func(handle: string, attempt: u32) -> result<option<child-outcome>, session-error>;
         /// Queue guidance for exactly this attempt of a child.
-        steer-child: func(handle: string, attempt: u32, text: string) -> result<child-control, session-error>;
+        steer-child: func(handle: string, attempt: u32, text: string, source: control-source) -> result<child-control, session-error>;
         /// Stop exactly this attempt of a child, never the parent, a sibling or
         /// a newer attempt.
-        stop-child: func(handle: string, attempt: u32) -> result<child-control, session-error>;
+        stop-child: func(handle: string, attempt: u32, source: control-source) -> result<child-control, session-error>;
+        /// Retained background terminals of the main agent and of every child
+        /// whose agent the host still holds, running ones first, newest
+        /// first; at most 32.
+        terminals: func() -> result<list<terminal-info>, session-error>;
+        /// The most recent output of one launch, at most `max-bytes` and
+        /// 4 KiB. Reading never consumes the model's unread output. Absent
+        /// once the launch is no longer retained.
+        terminal-tail: func(launch-id: string, max-bytes: u32) -> result<option<string>, session-error>;
+        /// Stop one running launch of any agent and await its process tree.
+        /// True when it was still running, false when it had already ended;
+        /// not-found when it is not retained. The owning agent's model sees
+        /// the launch as terminated by the user, unless a stop already under
+        /// way gave another reason.
+        stop-terminal: async func(context: borrow<call-context>, launch-id: string) -> result<bool, session-error>;
         /// Release this attachment and await the cleanup it starts. Closing the
         /// last owner stops the session's work and releases its execution
         /// lease before returning, so another process can open it. Other
@@ -717,4 +895,10 @@ interface session-control {
     /// An explicit summary default must also match the live launch default.
     /// Busy when another Mimir process owns it, regardless of trust.
     open: async func(context: borrow<call-context>, id: string, project-trust: option<bool>, summary: summary-default) -> result<session, session-error>;
+    /// Delete a saved session from disk: its journal, its subagents' journals
+    /// and delegation records, and its raw tool-output artifacts. Retained
+    /// terminals live only while a session is open, so a closed one has none.
+    /// Busy while the session is open or running in any Mimir process; close it
+    /// first. Its working directory and any files the model wrote are untouched.
+    delete: async func(context: borrow<call-context>, id: string) -> result<_, session-error>;
 }

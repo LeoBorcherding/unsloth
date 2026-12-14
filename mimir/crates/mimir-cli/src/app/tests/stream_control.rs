@@ -788,6 +788,7 @@ async fn cancel_app_event_clears_active_user_request() {
             app.state.begin_stream();
         }
         app.handle_agent_event(Some(SessionEvent::Tool(ToolEvent::Started {
+            target_path: None,
             invocation_id: "ask-invocation-1".into(),
             name: "ask_user".to_string(),
             id: "ask-1".to_string(),
@@ -827,6 +828,7 @@ async fn cancel_app_event_clears_active_user_request() {
 async fn ctrl_c_after_cancelled_user_request_arms_quit() {
     let mut app = App::new_with_events(EventHandler::new_for_test());
     app.handle_agent_event(Some(SessionEvent::Tool(ToolEvent::Started {
+        target_path: None,
         invocation_id: "ask-invocation-2".into(),
         name: "ask_user".to_string(),
         id: "ask-1".to_string(),
@@ -863,6 +865,7 @@ async fn escape_leaves_user_request_notes_before_cancelling_question() {
     app.submit_prompt(prompt_submission("ask a question")).await;
     wait_for_active_session_entry(&mut app).await;
     app.handle_agent_event(Some(SessionEvent::Tool(ToolEvent::Started {
+        target_path: None,
         invocation_id: "ask-invocation-3".into(),
         name: "ask_user".to_string(),
         id: "ask-1".to_string(),

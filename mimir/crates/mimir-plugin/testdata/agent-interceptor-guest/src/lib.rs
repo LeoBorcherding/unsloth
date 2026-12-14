@@ -7,13 +7,13 @@ wit_bindgen::generate!({
     inline: r#"package mimir:fixture;
         world fixture {
             include mimir:plugin/component@6.0.0;
-            export mimir:agent/turn-input-handler@6.0.0;
-            export mimir:agent/model-request-handler@6.0.0;
-            export mimir:agent/model-response-stream-handler@6.0.0;
-            export mimir:agent/tool-pre-execution-handler@6.0.0;
-            export mimir:agent/tool-execution-handler@6.0.0;
-            export mimir:agent/tool-post-execution-handler@6.0.0;
-            export mimir:agent/turn-stopping-handler@6.0.0;
+            export mimir:agent/turn-input-handler@7.0.0;
+            export mimir:agent/model-request-handler@7.0.0;
+            export mimir:agent/model-response-stream-handler@7.0.0;
+            export mimir:agent/tool-pre-execution-handler@7.0.0;
+            export mimir:agent/tool-execution-handler@7.0.0;
+            export mimir:agent/tool-post-execution-handler@7.0.0;
+            export mimir:agent/turn-stopping-handler@7.0.0;
         }
     "#,
     world: "fixture",
@@ -43,6 +43,15 @@ impl exports::mimir::plugin_core::lifecycle::Guest for AgentInterceptorGuest {
     )]
     async fn activate(_context: &runtime::CallContext) {
         use ai::{Placement::Normal, Point};
+        if runtime::configuration().contains("askBeforeWrites") {
+            agent_interception::register(
+                callback("ask-before-writes"),
+                Point::ToolPreExecution,
+                Normal,
+            )
+            .expect("approval fixture registration should succeed");
+            return;
+        }
         for (id, point) in [
             ("turn-input", Point::TurnInput),
             ("model-request", Point::ModelRequest),
@@ -128,8 +137,15 @@ impl exports::mimir::agent::tool_pre_execution_handler::Guest for AgentIntercept
         _context: &runtime::CallContext,
         mut input: ai::ToolPreExecution,
     ) -> Result<ai::ToolPreExecutionOutcome, String> {
+        assert!(
+            !input.input.nodes.iter().any(|node| matches!(
+                node,
+                mimir::json::types::JsonNode::StringValue(value) if value.contains("crash")
+            )),
+            "the fixture crashes on input naming `crash`"
+        );
         match input.tool_name.as_str() {
-            "ask" => {
+            "ask" | "write_file" => {
                 input.context.push("guest-ask-context".into());
                 Ok(ai::ToolPreExecutionOutcome::Ask(
                     ai::ToolPreExecutionDecision {
