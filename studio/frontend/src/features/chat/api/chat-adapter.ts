@@ -7881,6 +7881,12 @@ export function createOpenAIStreamAdapter(
                     runSignal,
                     servedContextLength,
                     kvCacheHint,
+                    // Browser-panel tools run in this tab, so those turns still end with it.
+                    {
+                      resumable:
+                        runtime.keepRunningWhenTabClosed === true &&
+                        !turnRequiresLegacyStream(requestPayload),
+                    },
                   );
             // Per run, not per module: two turns must not share a cycle.
             const canPublish = createStreamPublishGate();
