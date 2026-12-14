@@ -125,16 +125,21 @@ fn waiting(state: &api::ViewState, user_requests: Vec<Value>) -> Vec<Value> {
     {
         reasons.push(json!({"kind":"plan_review","source":main}));
     }
-    if let Some(goal) = state
-        .goal
-        .as_ref()
-        .filter(|goal| goal.phase == api::GoalPhase::Blocked)
-    {
+    if let Some(goal) = &state.goal {
         let reason = goal
             .reason
             .as_deref()
             .map(|reason| prefix(reason, MAX_TEXT).0);
-        reasons.push(json!({"kind":"goal_blocked","source":main,"reason":reason}));
+        match (goal.phase, goal.cause) {
+            (api::GoalPhase::Blocked, _) => {
+                reasons.push(json!({"kind":"goal_blocked","source":main,"reason":reason}));
+            }
+            // The person's own pause or cancel asks nothing of them.
+            (api::GoalPhase::Paused, api::GoalCause::UserPaused | api::GoalCause::Manual) => {}
+            (api::GoalPhase::Paused, cause) => reasons
+                .push(json!({"kind":"goal_paused","source":main,"cause":cause,"reason":reason})),
+            _ => {}
+        }
     }
     reasons
 }

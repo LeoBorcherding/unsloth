@@ -386,12 +386,13 @@ fn terminals_fact(agent: &Agent) -> Option<String> {
     }
     let mut text = String::from("Background terminals:");
     for terminal in terminals {
-        let _ = write!(
-            text,
-            "\n- session {} {}",
-            terminal.session_id,
-            terminal.status.as_str()
-        );
+        let status =
+            if terminal.termination_reason == Some(mimir_tools::TerminationReason::StoppedByUser) {
+                "terminated by the user"
+            } else {
+                terminal.status.as_str()
+            };
+        let _ = write!(text, "\n- session {} {status}", terminal.session_id);
         if let Some(exit_code) = terminal.exit_code {
             let _ = write!(text, " exit={exit_code}");
         }

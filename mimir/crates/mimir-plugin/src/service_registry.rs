@@ -111,7 +111,7 @@ const IMPORT_REGISTRY: [ImportEntry; 29] = [
         "session_control",
     ),
     ImportEntry {
-        interface: "mimir:observations/session-observation@9.0.0",
+        interface: "mimir:observations/session-observation@10.0.0",
         service: None,
         fixture: "issue_31_policy",
     },
@@ -121,7 +121,7 @@ const IMPORT_REGISTRY: [ImportEntry; 29] = [
         "agent_runtime",
     ),
     entry(
-        "mimir:agent/agent-interception@6.0.0",
+        "mimir:agent/agent-interception@7.0.0",
         HostImport::AgentInterception,
         "agent_interceptor",
     ),
@@ -187,12 +187,12 @@ const IMPORT_REGISTRY: [ImportEntry; 29] = [
         "prompt_context",
     ),
     entry(
-        "mimir:agent/agent-handlers@6.0.0",
+        "mimir:agent/agent-handlers@7.0.0",
         HostImport::AgentHandlers,
         "agent_interceptor",
     ),
     ImportEntry {
-        interface: "mimir:agent/agent-types@6.0.0",
+        interface: "mimir:agent/agent-types@7.0.0",
         service: None,
         fixture: "agent_interceptor",
     },
@@ -733,11 +733,11 @@ mod tests {
         for (retired, current) in [
             (
                 "mimir:observations/session-observation@7.0.0",
-                "mimir:observations/session-observation@9.0.0",
+                "mimir:observations/session-observation@10.0.0",
             ),
             (
                 "mimir:observations/session-observation@8.0.0",
-                "mimir:observations/session-observation@9.0.0",
+                "mimir:observations/session-observation@10.0.0",
             ),
             (
                 "mimir:sessions/session-control@9.0.0",

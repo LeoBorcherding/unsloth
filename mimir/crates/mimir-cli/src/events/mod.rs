@@ -204,6 +204,7 @@ impl<'a> EventOutcome<'a> {
                 invocation_id,
                 input,
                 presentation,
+                target_path: _,
             } => Self::ToolStarted(ToolStarted {
                 name,
                 id,
@@ -949,6 +950,7 @@ mod tests {
                 text: "hello ".to_string(),
             }),
             SessionEvent::Tool(ToolEvent::Started {
+                target_path: None,
                 invocation_id: "read-invocation".into(),
                 name: "read_file".to_string(),
                 id: "tool-1".to_string(),

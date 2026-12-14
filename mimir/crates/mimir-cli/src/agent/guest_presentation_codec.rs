@@ -455,6 +455,7 @@ mod tests {
             content: host::ToolResultContent::Text("model content only".into()),
             is_error: false,
             details: serde_json::json!({"opaque": true}),
+            outcome: None,
         });
         let decoded = super::super::guest_interception_codec::message_from_wit(
             super::super::guest_interception_codec::message_to_wit(&message).unwrap(),

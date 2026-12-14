@@ -2,6 +2,7 @@ use super::*;
 
 fn saved(id: &str, content: agent::MessageContent) -> api::DisplayEntry {
     api::DisplayEntry {
+        at: "2026-12-09T10:24:00.000Z".into(),
         answer: None,
         id: id.into(),
         item: api::DisplayItem::Message(agent::Message::Assistant(agent::AssistantMessage {
@@ -134,6 +135,7 @@ fn fidelity_combined_blocks_preserve_order_and_original_indexes() {
 fn fidelity_public_tool_output_is_complete_in_live_and_saved_rows() {
     let public = format!("{}TOOL_TAIL", "🦀\0\"tool output\n".repeat(2500));
     let record = api::DisplayEntry {
+        at: "2026-12-09T10:24:00.000Z".into(),
         id: "saved-tool".into(),
         answer: None,
         item: api::DisplayItem::Message(agent::Message::ToolResult(agent::ToolResultMessage {
@@ -144,6 +146,7 @@ fn fidelity_public_tool_output_is_complete_in_live_and_saved_rows() {
             display_content: vec![presentation::DisplayContent::Text(public.clone())],
             content: agent::ToolResultContent::Text("PRIVATE_MODEL".into()),
             is_error: false,
+            outcome: None,
             details: mimir_plugin_sdk::json::encode(Value::Null),
             output_profile: None,
         })),
@@ -157,7 +160,7 @@ fn fidelity_public_tool_output_is_complete_in_live_and_saved_rows() {
                 input_json: "PRIVATE_INPUT".into(),
                 output: "PRIVATE_FALLBACK".into(),
                 model_output: "PRIVATE_MODEL".into(),
-                is_error: false,
+                outcome: agent::ToolOutcome::Completed,
                 details_json: "PRIVATE_DETAILS".into(),
                 output_profile: presentation::ToolOutputProfile::Generic,
                 presentation: tests::style(),

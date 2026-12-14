@@ -20,7 +20,7 @@ fn line(output: &mut String, text: &str) {
 
 #[must_use]
 pub fn row(id: &str, kind: &str, text: &str, entry: Option<&str>, request: Option<&str>) -> Value {
-    json!({"id":id,"entry_id":entry,"request_id":request,"kind":kind,"text":text,"clipped":false})
+    json!({"id":id,"entry_id":entry,"request_id":request,"at":null,"kind":kind,"text":text,"clipped":false})
 }
 
 /// The plan revision key: its status and content fingerprint.
@@ -136,6 +136,22 @@ pub fn saved_argument(input: &json::JsonValue) -> Option<String> {
     argument(&json!({ "command": command }))
 }
 
+/// How a finished call ended, as `{kind,reason}`; null where the journal predates outcomes.
+#[must_use]
+pub fn outcome(value: Option<&agent::ToolOutcome>) -> Value {
+    let Some(value) = value else {
+        return Value::Null;
+    };
+    let (kind, reason) = match value {
+        agent::ToolOutcome::Completed => ("completed", None),
+        agent::ToolOutcome::Failed => ("failed", None),
+        agent::ToolOutcome::Denied(reason) => ("denied", reason.as_deref()),
+        agent::ToolOutcome::Refused(reason) => ("refused", Some(reason.as_str())),
+        agent::ToolOutcome::Cancelled => ("cancelled", None),
+    };
+    json!({"kind":kind,"reason":reason.map(|reason| prefix(reason, ARGUMENT_LIMIT).0)})
+}
+
 #[expect(
     clippy::too_many_arguments,
     reason = "a public tool row is assembled from independent row, identity, style, status and content facts"
@@ -173,10 +189,10 @@ pub fn tool_row(
             "key":prefix(&g.key,128).0,"label":prefix(&g.label,256).0,"item":prefix(&g.item,256).0
         })
     });
-    json!({"id":id,"entry_id":entry,"request_id":request,"kind":"tool","tool":{
+    json!({"id":id,"entry_id":entry,"request_id":request,"at":null,"kind":"tool","tool":{
         "invocation_id":identity.invocation,"call_id":identity.call,"request_id":request,"name":identity.name,"title":title,
-        "argument":argument,"status":status,"output":output,"clipped":false,
-        "historical":entry.is_some(),"output_profile":null,
+        "argument":argument,"target_path":null,"status":status,"output":output,"clipped":false,
+        "historical":entry.is_some(),"output_profile":null,"outcome":null,
         "quiet":style.is_some_and(|p| p.quiet),"row_group":group,
         "semantic_content":style.and_then(|p| p.semantic_content),
         "display_kind":style.map(|p| p.display_kind),
@@ -309,6 +325,7 @@ pub fn message(
                 None,
             );
             row["tool"]["output_profile"] = output_profile::project(value.output_profile.as_ref());
+            row["tool"]["outcome"] = outcome(value.outcome.as_ref());
             vec![row]
         }
         agent::Message::System(_) => Vec::new(),
@@ -350,7 +367,12 @@ pub fn entry(entry: &api::DisplayEntry) -> Vec<Value> {
         api::DisplayItem::PluginSnapshot(value) => {
             vec![row(id, "notice", &value.fallback, Some(id), None)]
         }
-        api::DisplayItem::PlanLifecycle(value) => return vec![plan_row(id, value)],
+        api::DisplayItem::PlanLifecycle(value) => vec![plan_row(id, value)],
+        api::DisplayItem::GoalEvent(value) => {
+            let mut row = row(id, "goal", "", Some(id), None);
+            row["goal_event"] = json!(value);
+            vec![row]
+        }
         api::DisplayItem::Compaction(_) => vec![row(
             id,
             "notice",
@@ -363,7 +385,7 @@ pub fn entry(entry: &api::DisplayEntry) -> Vec<Value> {
             .enumerate()
             .map(|(index, value)| {
                 if let Some(attempt) = value.run.attempt {
-                    json!({"id":format!("{id}:{index}"),"entry_id":id,"request_id":null,"kind":"child",
+                    json!({"id":format!("{id}:{index}"),"entry_id":id,"request_id":null,"at":null,"kind":"child",
                         "child":{"handle":value.run.agent_id,"attempt":attempt,"status":value.run.status,
                             "completion_pending":false,"cut":null,"historical":true,
                             "presentation":run(&value.run, true)}})
@@ -375,6 +397,9 @@ pub fn entry(entry: &api::DisplayEntry) -> Vec<Value> {
     };
     if let Some(answer) = &entry.answer {
         rows.push(answer_row(id, Some(id), answer));
+    }
+    for row in &mut rows {
+        row["at"] = json!(entry.at);
     }
     rows
 }

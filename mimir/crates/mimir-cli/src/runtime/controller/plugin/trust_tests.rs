@@ -461,6 +461,7 @@ fn assert_child_inherits(runtime: &RuntimeHost, session: &SessionConfig, trusted
                 plan_eligible: false,
                 connection,
                 effective_tools: Vec::new(),
+                can_modify_workspace: false,
                 mcp_servers: mimir_agent::profiles::AgentMcpScope::None,
                 preloaded_skills: Vec::new(),
                 reasoning_level: None,

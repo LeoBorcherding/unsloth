@@ -244,3 +244,65 @@ fn diagnostics_are_logged_once_per_fresh_inventory_not_per_continuation() {
         },
     );
 }
+
+#[test]
+fn delete_removes_a_closed_session_and_refuses_one_that_is_open() {
+    isolated(
+        "delete_removes_a_closed_session_and_refuses_one_that_is_open",
+        async {
+            let cwd = std::env::current_dir().unwrap();
+            let agent = mimir_memory::agent_dir();
+            let dir = agent
+                .join("sessions")
+                .join(mimir_memory::sanitize_session_cwd(&cwd));
+            let history = [mimir_types::Message::user("saved history")];
+            for id in ["saved", "sibling"] {
+                memory(&agent, &cwd)
+                    .checkpoint(id, &history, &[])
+                    .await
+                    .unwrap();
+            }
+            let artifacts = dir.join("artifacts").join("sessions").join("saved");
+            let children = dir.join("subagents").join("saved");
+            for owned in [&artifacts, &children] {
+                std::fs::create_dir_all(owned).unwrap();
+                std::fs::write(owned.join("owned.txt"), "owned").unwrap();
+            }
+            let delegations =
+                mimir_memory::DelegationStore::new(dir.join("delegations"), "saved").unwrap();
+            let journal = dir.join("delegations").join("saved.jsonl");
+            std::fs::create_dir_all(dir.join("delegations")).unwrap();
+            std::fs::write(&journal, "").unwrap();
+            let runtime = RuntimeHost::new(
+                ConfigStore::from_agent_dir(&agent),
+                SessionFrontend::Headless,
+            );
+            let owner = mimir_memory::SessionLease::try_acquire(&dir, "saved")
+                .unwrap()
+                .unwrap();
+            assert!(matches!(
+                runtime.delete("saved".into()).await,
+                Err(SessionError::Busy(_))
+            ));
+            assert!(dir.join("saved.jsonl").exists() && artifacts.exists());
+            drop(owner);
+            runtime.delete("saved".into()).await.unwrap();
+            for removed in [dir.join("saved.jsonl"), artifacts, children, journal] {
+                assert!(!removed.exists(), "{}", removed.display());
+            }
+            assert!(delegations.load().unwrap().is_empty());
+            let listed = runtime.list(None, None).await.unwrap();
+            let ids: Vec<_> = listed.sessions.iter().map(|s| s.id.as_str()).collect();
+            assert_eq!(ids, ["sibling"]);
+            assert!(matches!(
+                runtime.delete("saved".into()).await,
+                Err(SessionError::NotFound(_))
+            ));
+            assert!(matches!(
+                runtime.open("saved".into(), Some(true)).await,
+                Err(SessionError::NotFound(_))
+            ));
+            runtime.shutdown().await.unwrap();
+        },
+    );
+}

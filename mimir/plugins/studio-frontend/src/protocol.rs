@@ -11,6 +11,7 @@ pub const MAX_SESSIONS: usize = 32;
 pub const MAX_VIEWS: usize = 64;
 /// The largest request ID (2^53 - 1); used to size worst-case response envelopes.
 pub const MAX_REQUEST_ID: u64 = 9_007_199_254_740_991;
+const MAX_GOAL_CRITERIA: usize = 64;
 pub type RequestId = u64;
 
 #[derive(Deserialize)]
@@ -70,33 +71,6 @@ pub enum Mode {
     Plan,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum TerminalMode {
-    Ask,
-    Auto,
-    Off,
-    Full,
-}
-
-impl TerminalMode {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Ask => "ask",
-            Self::Auto => "auto",
-            Self::Off => "off",
-            Self::Full => "full",
-        }
-    }
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct TerminalPermissions {
-    pub conversation_id: String,
-    pub mode: Option<TerminalMode>,
-}
-
 pub enum Command {
     Ping,
     ConnectionFormats,
@@ -109,7 +83,6 @@ pub enum Command {
     Project(crate::project_files::Operation),
     Models(String),
     RefreshModels(String),
-    TerminalPermissions(TerminalPermissions),
     Create {
         cwd: String,
         configuration: ConfigurationChange,
@@ -154,6 +127,7 @@ pub enum Command {
     View(String),
     CloseView(String),
     Close(String),
+    Delete(String),
     Prompt {
         conversation_id: String,
         submission_key: String,
@@ -382,7 +356,15 @@ struct ChangeGoal {
     revision: String,
     action: api::GoalAction,
     objective: Option<String>,
-    duration_seconds: Option<u64>,
+    done_when: Option<Vec<String>>,
+    max_rounds: Option<u32>,
+    guidance: Option<GoalGuidance>,
+}
+#[derive(Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+enum GoalGuidance {
+    AcceptAlternative,
+    Text { text: String },
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -586,7 +568,7 @@ fn files(params: Value) -> Result<Command, Error> {
 }
 
 fn change_goal(params: Value) -> Result<Command, Error> {
-    use api::{GoalAction, GoalChange, GoalStart};
+    use api::{GoalAction, GoalChange, GoalTerms};
     let params: ChangeGoal = decode(params)?;
     bounded(&params.conversation_id, MAX_ID)?;
     bounded(&params.revision, MAX_ID)?;
@@ -596,21 +578,37 @@ fn change_goal(params: Value) -> Result<Command, Error> {
             return Err(Error::invalid());
         }
     }
-    if params
-        .duration_seconds
-        .is_some_and(|seconds| !(1800..=MAX_REQUEST_ID).contains(&seconds))
+    if params.done_when.as_ref().is_some_and(|done_when| {
+        done_when.len() > MAX_GOAL_CRITERIA
+            || done_when.iter().any(|criterion| {
+                criterion.trim().is_empty() || bounded(criterion, 4 * 1024).is_err()
+            })
+    }) || params.max_rounds == Some(0)
     {
         return Err(Error::invalid());
     }
-    let change = match (params.action, params.objective, params.duration_seconds) {
-        (GoalAction::Start, Some(objective), duration_seconds) => GoalChange::Start(GoalStart {
-            objective,
-            duration_seconds,
-        }),
-        (GoalAction::Edit, Some(objective), None) => GoalChange::Edit(objective),
-        (GoalAction::Pause, None, None) => GoalChange::Pause,
-        (GoalAction::Resume, None, duration) => GoalChange::Resume(duration),
-        (GoalAction::Clear, None, None) => GoalChange::Clear,
+    if let Some(GoalGuidance::Text { text }) = &params.guidance {
+        bounded(text, 64 * 1024)?;
+        if text.trim().is_empty() {
+            return Err(Error::invalid());
+        }
+    }
+    let sets_terms = params.done_when.is_some() || params.max_rounds.is_some();
+    let guidance = params.guidance.map(|guidance| match guidance {
+        GoalGuidance::AcceptAlternative => api::GoalGuidance::AcceptAlternative,
+        GoalGuidance::Text { text } => api::GoalGuidance::Text(text),
+    });
+    let terms = |objective| GoalTerms {
+        objective,
+        done_when: params.done_when.unwrap_or_default(),
+        max_rounds: params.max_rounds,
+    };
+    let change = match (params.action, params.objective, guidance) {
+        (GoalAction::Start, Some(objective), None) => GoalChange::Start(terms(objective)),
+        (GoalAction::Edit, Some(objective), None) => GoalChange::Edit(terms(objective)),
+        (GoalAction::Pause, None, None) if !sets_terms => GoalChange::Pause,
+        (GoalAction::Resume, None, guidance) if !sets_terms => GoalChange::Resume(guidance),
+        (GoalAction::Clear, None, None) if !sets_terms => GoalChange::Clear,
         _ => return Err(Error::invalid()),
     };
     Ok(Command::ChangeGoal {
@@ -922,13 +920,9 @@ const METHODS: &[(&str, Parse)] = &[
     ("subagents", |p| conversation(p).map(Command::Subagents)),
     ("view", |p| conversation(p).map(Command::View)),
     ("close", |p| conversation(p).map(Command::Close)),
+    ("delete", |p| conversation(p).map(Command::Delete)),
     ("commands", |p| conversation(p).map(Command::Commands)),
     ("models", |p| conversation(p).map(Command::Models)),
-    ("terminal_permissions", |p| {
-        let params: TerminalPermissions = decode(p)?;
-        bounded(&params.conversation_id, MAX_ID)?;
-        Ok(Command::TerminalPermissions(params))
-    }),
     ("models.refresh", |p| {
         conversation(p).map(Command::RefreshModels)
     }),
@@ -1174,11 +1168,11 @@ mod tests {
         for (action, extra) in [
             (
                 "start",
-                json!({"objective":"deliver","duration_seconds":1800}),
+                json!({"objective":"deliver","done_when":["tests pass"],"max_rounds":30}),
             ),
             ("edit", json!({"objective":"changed"})),
             ("pause", json!({})),
-            ("resume", json!({"duration_seconds":3600})),
+            ("resume", json!({"guidance":{"kind":"accept_alternative"}})),
             ("clear", json!({})),
         ] {
             let mut params =
@@ -1203,11 +1197,16 @@ mod tests {
             match (action, change) {
                 ("start", GoalChange::Start(value)) => {
                     assert_eq!(value.objective, "deliver");
-                    assert_eq!(value.duration_seconds, Some(1800));
+                    assert_eq!(value.done_when, ["tests pass"]);
+                    assert_eq!(value.max_rounds, Some(30));
                 }
-                ("edit", GoalChange::Edit(value)) => assert_eq!(value, "changed"),
-                ("pause", GoalChange::Pause) | ("clear", GoalChange::Clear) => {}
-                ("resume", GoalChange::Resume(value)) => assert_eq!(value, Some(3600)),
+                ("edit", GoalChange::Edit(value)) => {
+                    assert_eq!(value.objective, "changed");
+                    assert!(value.done_when.is_empty() && value.max_rounds.is_none());
+                }
+                ("resume", GoalChange::Resume(Some(api::GoalGuidance::AcceptAlternative)))
+                | ("pause", GoalChange::Pause)
+                | ("clear", GoalChange::Clear) => {}
                 _ => panic!("action payload changed"),
             }
         }
@@ -1217,9 +1216,12 @@ mod tests {
             json!({"conversation_id":"c","revision":"r","action":"start"}),
             json!({"conversation_id":"c","revision":"r","action":"edit","objective":"  "}),
             json!({"conversation_id":"c","revision":"r","action":"pause","objective":"hidden"}),
-            json!({"conversation_id":"c","revision":"r","action":"clear","duration_seconds":1800}),
-            json!({"conversation_id":"c","revision":"r","action":"resume","duration_seconds":1799}),
-            json!({"conversation_id":"c","revision":"r","action":"resume","duration_seconds":MAX_REQUEST_ID + 1}),
+            json!({"conversation_id":"c","revision":"r","action":"resume","duration_seconds":1800}),
+            json!({"conversation_id":"c","revision":"r","action":"resume","max_rounds":3}),
+            json!({"conversation_id":"c","revision":"r","action":"resume","guidance":{"kind":"text","text":" "}}),
+            json!({"conversation_id":"c","revision":"r","action":"pause","guidance":{"kind":"accept_alternative"}}),
+            json!({"conversation_id":"c","revision":"r","action":"start","objective":"x","max_rounds":0}),
+            json!({"conversation_id":"c","revision":"r","action":"start","objective":"x","done_when":[" "]}),
             json!({"conversation_id":"c","revision":"r","action":"complete"}),
             json!({"conversation_id":"c","revision":"r","action":"pause","force":true}),
         ] {
@@ -1386,36 +1388,6 @@ mod tests {
     }
 
     #[test]
-    fn terminal_permissions_accepts_reads_and_only_known_modes() {
-        let parse = |params| {
-            serde_json::from_value::<Request>(
-                json!({"id":1, "method":"terminal_permissions", "params":params}),
-            )
-            .unwrap()
-            .command()
-        };
-        for mode in [None, Some("ask"), Some("auto"), Some("off"), Some("full")] {
-            let mut params = json!({"conversation_id":"c"});
-            if let Some(mode) = mode {
-                params["mode"] = json!(mode);
-            }
-            let (_, Command::TerminalPermissions(value)) = parse(params).unwrap() else {
-                panic!("terminal_permissions")
-            };
-            assert_eq!(value.conversation_id, "c");
-            assert_eq!(value.mode.map(TerminalMode::as_str), mode);
-        }
-        for params in [
-            json!({"conversation_id":""}),
-            json!({"conversation_id":"c","mode":"other"}),
-            json!({"conversation_id":"c","mode":true}),
-            json!({"conversation_id":"c","operation_id":"unexpected"}),
-        ] {
-            assert_eq!(parse(params).unwrap_err().1.code, "invalid");
-        }
-    }
-
-    #[test]
     fn create_without_configuration_uses_native_defaults() {
         let request: Request =
             serde_json::from_value(json!({"id":1,"method":"create","params":{"cwd":"/project"}}))
@@ -1476,6 +1448,7 @@ mod tests {
             | Command::Terminals(value)
             | Command::View(value)
             | Command::Close(value)
+            | Command::Delete(value)
             | Command::CloseView(value) => assert_eq!(value, expected),
             Command::Create { cwd, .. } => assert_eq!(cwd, expected),
             Command::Files {
@@ -1582,7 +1555,6 @@ mod tests {
             | Command::MaintenanceStatus
             | Command::DecidePlan { .. }
             | Command::ChangeGoal { .. }
-            | Command::TerminalPermissions(_)
             | Command::Commands(_)
             | Command::Invoke { .. }
             | Command::Receipt { .. }
@@ -1655,6 +1627,11 @@ mod tests {
             ),
             ("view", json!({"conversation_id":"native-id"}), "native-id"),
             ("close", json!({"conversation_id":"native-id"}), "native-id"),
+            (
+                "delete",
+                json!({"conversation_id":"native-id"}),
+                "native-id",
+            ),
             ("close_view", json!({"subscription":"view-1"}), "view-1"),
             (
                 "prompt",

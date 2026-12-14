@@ -15,9 +15,10 @@ use mimir_agent::{
 };
 use mimir_memory::SessionLeafTarget;
 use mimir_plugin::session_control::{self as api, SessionError, SessionView};
+use mimir_types::SubagentStopSource;
 
 use super::SessionController;
-use crate::subagents::runs::ChildView;
+use crate::subagents::runs::{ChildEnd, ChildView};
 
 const MAX_RECORDS: usize = 4096;
 /// Delta-suffix target, including reset states and shared child versions.
@@ -1527,6 +1528,16 @@ fn child_info(child: &ChildView) -> api::ChildInfo {
         background: snapshot.background,
         spawned_by: snapshot.parent_invocation_id.clone(),
         completion_pending: child.completion_pending,
+        can_modify_workspace: child.can_modify_workspace,
+        ended_by: child.ended_by.as_ref().map(|end| match end {
+            ChildEnd::Stopped(SubagentStopSource::User) => api::ChildEnd::User,
+            ChildEnd::Stopped(SubagentStopSource::Parent) => api::ChildEnd::Parent,
+            ChildEnd::Stopped(SubagentStopSource::Conversation) => api::ChildEnd::Conversation,
+            ChildEnd::Stopped(SubagentStopSource::Goal) => api::ChildEnd::Goal,
+            ChildEnd::Failed(error) => api::ChildEnd::Failure(error.clone()),
+            ChildEnd::Deadline => api::ChildEnd::Deadline,
+            ChildEnd::Restart => api::ChildEnd::Restart,
+        }),
     }
 }
 

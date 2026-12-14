@@ -43,28 +43,6 @@ def text(body):
     return "\n".join(found)
 
 
-def expanded(frontend, conversation, rows):
-    """Rows with each oversized entry replaced by its public rows."""
-    result = []
-    for row in rows:
-        if row["kind"] != "content_ref":
-            result.append(row)
-            continue
-        identity = {"conversation_id": conversation, "transfer_id": "children-" + row["entry_id"]}
-        frontend.call("open_public_entry", {**identity, **row["content_ref"]})
-        chunks = []
-        try:
-            while True:
-                chunk = frontend.call("read_public_entry", identity)
-                chunks.append(chunk["data"])
-                if chunk["done"]:
-                    break
-        finally:
-            frontend.call("close_public_entry", identity)
-        result.extend(json.loads("".join(chunks)))
-    return result
-
-
 def request(provider, child=False):
     body, stream = provider.pending.get(timeout=TIMEOUT)
     is_child = "<delegated_task>" in json.dumps(body["messages"])
@@ -77,6 +55,9 @@ def main():
     parser.add_argument("--mimir", type=Path, required=True)
     parser.add_argument("--package", type=Path, required=True)
     parser.add_argument("--out", type=Path, required=True)
+    parser.add_argument("--interceptor-guest", type=Path,
+        default=Path(__file__).resolve().parents[3] / "target/wasm32-wasip2/guest/guest_agent_interceptor.wasm",
+        help="Interceptor guest from `cargo guests`; installed to ask before the child's write_file.")
     parser.add_argument("--component-cache", type=Path,
         help="Copy an existing behaviorless Wasmtime cache into the isolated sandbox; installation and all workload assertions still run.")
     args = parser.parse_args()
@@ -100,6 +81,11 @@ def main():
     (agent / "models.json").write_text(json.dumps({"providers": {"child-test": {
         "name": "Deterministic child fixture", "baseUrl": provider.url, "api": "openai-chat-completions", "auth": "none",
         "models": {"offline": {"name": "Offline", "limit": {"context": 128000}, "input": ["text"]}}}}}))
+    approvals = out / "approval-package"
+    approvals.mkdir()
+    shutil.copyfile(args.interceptor_guest, approvals / "plugin.wasm")
+    (approvals / "mimir-plugin.toml").write_text('manifest_version = 1\nid = "dev.mimir.ask-before-writes"\n'
+        'version = "1.0.0"\nartifact = "plugin.wasm"\nconfiguration = { askBeforeWrites = true }\n')
     (project / "oversized.txt").write_text("PUBLIC_TOOL_DETAIL\n" + ("x" * 100 + "\n") * 400)
 
     def launch(label):
@@ -115,11 +101,12 @@ def main():
             and (not terminal or f["event"]["child"]["status"] not in ["queued", "running"]))["event"]["child"]
 
     try:
-        installed = subprocess.run([str(binary), "plugin", "install", str(package)], env=env, cwd=home,
-            capture_output=True, text=True, timeout=180)
-        (out / "install.stdout.log").write_text(installed.stdout)
-        (out / "install.stderr.log").write_text(installed.stderr)
-        assert installed.returncode == 0, installed.stderr
+        for index, plugin in enumerate([package, approvals]):
+            installed = subprocess.run([str(binary), "plugin", "install", str(plugin)], env=env, cwd=home,
+                capture_output=True, text=True, timeout=180)
+            (out / f"install-{index}.stdout.log").write_text(installed.stdout)
+            (out / f"install-{index}.stderr.log").write_text(installed.stderr)
+            assert installed.returncode == 0, installed.stderr
         frontend = launch("owner")
         conversation = frontend.call("create", {"cwd": str(project)})["info"]["id"]
         opened = frontend.call("view", {"conversation_id": conversation})
@@ -152,12 +139,29 @@ def main():
             key = "child" if "<delegated_task>" in json.dumps(body["messages"]) else "root"
             assert key not in streams
             streams[key] = stream
-        tool(provider, streams["child"], "read-large", "read_file", {"paths": ["oversized.txt"]})
+        tool(provider, streams["child"], "ask-write", "write_file", {"path": "approval.txt", "content": "denied\n"})
+        asked = summary(lambda s: s["waiting"])
+        pending = asked["waiting"][0]["request_id"]
+        assert asked["waiting"] == [{"kind": "approval", "source": {"kind": "child", "handle": handle, "attempt": 1},
+            "request_id": pending}], asked
+        frontend.events = [f for f in frontend.events if f.get("subscription") != "summaries"]
+        frontend.event(lambda f: f.get("subscription") == opened["subscription"] and f["event"].get("type") == "state"
+            and [r["id"] for r in f["event"]["state"]["user_requests"]] == [pending])
+        frontend.call("answer", {"conversation_id": conversation, "subscription": opened["subscription"],
+            "user_request_id": pending, "answers": [{"question_id": "approve_tool_execution",
+            "selected_options": ["Deny"], "freeform_text": None}]})
+        summary(lambda s: s["waiting"] == [])
+        assert not (project / "approval.txt").exists()
+        report["summary_waiting_on_child"] = asked["waiting"]
+        report["checks"].append("a child's pending approval reaches the summary's waiting reasons with its child source, and leaves once answered")
+        _, child_stream = request(provider, child=True)
+        tool(provider, child_stream, "read-large", "read_file", {"paths": ["oversized.txt"]})
         _, child_stream = request(provider, child=True)
         retained = "FIRST_EXACT_OUTCOME\n" + "r" * 40000
         provider.complete(child_stream, retained)
         first = child_event(frontend, handle, terminal=True)
         assert first["status"] == "completed", first
+        assert first["ended_by"] is None, first
         assert summary(lambda s: s["children"] == [])["running"] is True, "finished children leave the summary"
         report["checks"].append("summaries follow the running conversation and list only working children")
         assert first["completion_pending"] is True
@@ -173,7 +177,7 @@ def main():
         assert again == detail, "inspection cannot consume a parent completion"
         rows, pages = frontend.history(conversation, first["cut"])
         assert all(page["bytes"] <= 1024 for page in pages)
-        full = expanded(frontend, conversation, rows)
+        full = frontend.expanded(conversation, rows)
         assert any("PUBLIC_TOOL_DETAIL" in row.get("tool", {}).get("output", "") for row in full), full
         assert json.dumps(retained)[1:-1] in json.dumps(full), "oversized entries hydrate whole, never clipped"
         report["first_cut"] = first["cut"]
@@ -253,17 +257,18 @@ def main():
         assert stopped["control"] == "accepted", stopped
         third = child_event(frontend, handle, attempt=3, terminal=True)
         assert third["status"] == "stopped", third
+        assert third["ended_by"] == {"kind": "user", "message": None}, third
         tool(provider, streams["root"], "parent-third-boundary", "wait_for_updates", {"timeout_seconds": 1})
         body, stream = request(provider)
         stop_note = "<attempt>3</attempt>\n<stopped/>"
         assert stop_note in text(body), text(body)
         assert text(body).count(note) == 1, "each user action reaches the parent once; history keeps the first note"
         report["parent_notes"] = [note, stop_note]
-        report["checks"].append("the parent is told once that the user messaged attempt 2 and stopped attempt 3")
+        report["checks"].append("the parent is told once that the user messaged attempt 2 and stopped attempt 3, and attempt 3 reads ended by the user")
         provider.complete(stream, "Parent completed after inspecting the attempts.")
         frontend.completed(admitted["request_id"])
         final = frontend.call("view", {"conversation_id": conversation})
-        root_rows = expanded(frontend, conversation, frontend.history(conversation, final["event"]["root"]["cut"])[0])
+        root_rows = frontend.expanded(conversation, frontend.history(conversation, final["event"]["root"]["cut"])[0])
         identities = {(r["child"]["handle"], r["child"]["attempt"]) for r in root_rows if r["kind"] == "child"}
         assert {(handle, 1), (handle, 2)} <= identities, root_rows
         assert all(r["child"]["historical"] and r["child"]["cut"] is None for r in root_rows if r["kind"] == "child")
@@ -275,9 +280,11 @@ def main():
         fresh.call("open", {"conversation_id": conversation})
         assert fresh.call("child_detail", params)["outcome"] == detail["outcome"]
         assert fresh.call("child_detail", {**params, "attempt": 2})["outcome"]["result"] == "SECOND_EXACT_OUTCOME"
+        reopened_third = fresh.call("child_detail", {**params, "attempt": 3})["child"]
+        assert reopened_third["ended_by"] == {"kind": "user", "message": None}, reopened_third
         fresh.call("close", {"conversation_id": conversation})
         fresh.finish()
-        report["checks"].append("compact historical root completion identities and exact outcomes survive actual native process reopen")
+        report["checks"].append("compact historical root completion identities, exact outcomes and who stopped the current attempt survive actual native process reopen")
         report["status"] = "passed"
     except BaseException as exc:
         report["status"] = "failed"

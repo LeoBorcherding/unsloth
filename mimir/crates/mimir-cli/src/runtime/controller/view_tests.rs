@@ -62,6 +62,7 @@ fn responding() -> SessionEvent {
 
 fn tool_started(invocation: &str) -> SessionEvent {
     SessionEvent::Tool(ToolEvent::Started {
+        target_path: None,
         invocation_id: invocation.into(),
         name: "read_file".into(),
         id: format!("call-{invocation}"),
@@ -136,6 +137,7 @@ fn state_with_plan(plan: Option<&str>) -> api::ViewState {
             sections: Vec::new(),
             stages: Vec::new(),
             status: api::PlanStatus::ReviewPending,
+            version: 1,
             fingerprint: String::new(),
             action_disabled_reason: None,
         }),
@@ -420,6 +422,7 @@ fn compact_capture_keeps_tool_results_and_accepted_answers_by_exact_invocation()
             &delivery,
             source(ROOT, None),
             SessionEvent::Tool(ToolEvent::Started {
+                target_path: None,
                 invocation_id: invocation.into(),
                 id: "reused-call".into(),
                 name: "ask_user".into(),
@@ -449,6 +452,7 @@ fn compact_capture_keeps_tool_results_and_accepted_answers_by_exact_invocation()
                 result: "accepted public result".into(),
                 model_result: "private model result".into(),
                 is_error: true,
+                outcome: mimir_types::ToolOutcome::Failed,
                 details: serde_json::json!({
                     "ask_user_active_request_id":"request", "ask_user_request_id":invocation,
                     "ask_user_response":{"answers":[{"question_id":"question", "selected_options":[], "freeform_text":"accepted", "none_of_above":false}]}
@@ -691,6 +695,7 @@ fn late_finished_raw_output_does_not_grow_activity_or_replace_public_results() {
             result: result.clone(),
             model_result: "private model excerpt".into(),
             is_error: false,
+            outcome: mimir_types::ToolOutcome::Completed,
             details: serde_json::Value::Null,
             output_profile: mimir_tools::ToolOutputProfile::default(),
             presentation: mimir_types::ToolPresentation::new(
@@ -908,6 +913,7 @@ async fn a_finished_status_update_publishes_the_todo_list() {
             result: String::new(),
             model_result: String::new(),
             is_error: false,
+            outcome: mimir_types::ToolOutcome::Completed,
             details: serde_json::Value::Null,
             output_profile: mimir_tools::ToolOutputProfile::default(),
             presentation: mimir_types::ToolPresentation::new(
@@ -2210,6 +2216,10 @@ async fn coherent_through(
     for item in until_completed(view, marker).await {
         let state = match item {
             api::ViewItem::Reset(start) => {
+                assert!(
+                    start.state.info.updated_at.is_some(),
+                    "a branch reset carries its newest entry time"
+                );
                 cut = start.root.cut;
                 start.state
             }
@@ -2540,6 +2550,8 @@ fn a_huge_restored_child_is_published_as_a_header() {
         &crate::subagents::runs::ChildView {
             snapshot: huge_child("agent-restored"),
             completion_pending: false,
+            can_modify_workspace: None,
+            ended_by: None,
         },
         ChildCut::Saved(Some("child-leaf".into())),
     );

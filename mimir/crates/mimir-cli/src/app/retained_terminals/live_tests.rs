@@ -196,6 +196,16 @@ async fn real_processes_inline_ps_empty_inspects_and_idle_completion() {
                 .contains("alpha progress")
         );
         assert!(
+            app.state
+                .transcript
+                .turns
+                .last()
+                .unwrap()
+                .text_content()
+                .contains("running · main agent"),
+            "/ps names each terminal's owner"
+        );
+        assert!(
             runtime
                 .retained_terminal_snapshots(32)
                 .iter()

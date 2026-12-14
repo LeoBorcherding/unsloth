@@ -173,7 +173,7 @@ def main() -> None:
                 break
             event = frontend.frame()
             trace.append({"process": frontend.label, "response": event})
-            frontend.events.append(event)
+            frontend.observe(event)
         assert completion["failed"] is False, completion
         assert len(provider_requests) == 1 and not provider_errors, (provider_requests, provider_errors)
         report["checks"].append("completed real product-plugin/native combined file body, skill body, subagent context and image request consumed by loopback provider")

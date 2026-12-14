@@ -283,14 +283,20 @@ impl ToolRuntimeState {
         approval: Option<ask_user::ToolApprovalDetails>,
     ) -> ask_user::AskUserWait {
         let source = match &self.request_origin {
-            RequestOrigin::Main => ask_user::UserRequestSource::Main,
-            RequestOrigin::Child { handle, attempt } => ask_user::UserRequestSource::Child {
+            RequestOrigin::Main => ask_user::SessionAgent::Main,
+            RequestOrigin::Child { handle, attempt } => ask_user::SessionAgent::Child {
                 handle: handle.clone(),
                 attempt: attempt(),
             },
         };
         self.question_epoch.fetch_add(1, Ordering::SeqCst);
         self.user_requests.begin(source, questions, approval)
+    }
+
+    /// Whether this runtime is a subagent's; its retained processes end when
+    /// its attempt does.
+    pub(crate) const fn is_child(&self) -> bool {
+        matches!(self.request_origin, RequestOrigin::Child { .. })
     }
 
     /// The session's pending user requests, shared with its whole agent tree.
@@ -304,10 +310,10 @@ impl ToolRuntimeState {
     pub fn has_pending_user_request(&self) -> bool {
         self.user_requests
             .any_from(|source| match (&self.request_origin, source) {
-                (RequestOrigin::Main, ask_user::UserRequestSource::Main) => true,
+                (RequestOrigin::Main, ask_user::SessionAgent::Main) => true,
                 (
                     RequestOrigin::Child { handle, .. },
-                    ask_user::UserRequestSource::Child { handle: asked, .. },
+                    ask_user::SessionAgent::Child { handle: asked, .. },
                 ) => handle == asked,
                 _ => false,
             })
@@ -491,7 +497,7 @@ mod tests {
         let first = child.begin_ask_user(Vec::new());
         attempt.store(2, Ordering::SeqCst);
         let second = child.begin_ask_user(Vec::new());
-        let child_attempt = |attempt| ask_user::UserRequestSource::Child {
+        let child_attempt = |attempt| ask_user::SessionAgent::Child {
             handle: "child".into(),
             attempt,
         };

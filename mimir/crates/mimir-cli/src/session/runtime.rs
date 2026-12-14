@@ -341,7 +341,12 @@ mod tests {
         ] {
             let prepared = session
                 .goal
-                .prepare(mimir_agent::RunInput::new("deliver"), None, None)
+                .prepare(
+                    mimir_agent::RunInput::new("deliver"),
+                    Vec::new(),
+                    None,
+                    None,
+                )
                 .expect("goal should prepare");
             session.commit_goal(prepared);
             let goal_id = session.active_goal_id().cloned().unwrap();

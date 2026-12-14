@@ -5,6 +5,7 @@ mod parse;
 mod path;
 mod projection;
 mod reducers;
+pub(crate) use reducers::next_plan_version;
 mod schema;
 mod snapshot;
 
@@ -38,9 +39,9 @@ pub(crate) use snapshot::SessionTotals;
 pub(crate) use snapshot::display_entries_from_path;
 pub use snapshot::{
     SessionCompactionDisplay, SessionControlSnapshot, SessionDisplayCut, SessionDisplayEntry,
-    SessionDisplayEntryRef, SessionDisplayItem, SessionMoveOutcome, SessionProjectionSnapshot,
-    SessionRequestState, SessionSelection, SessionTranscriptCounts, SessionTreeSnapshot,
-    TerminalRun,
+    SessionDisplayEntryRef, SessionDisplayItem, SessionGoalEvent, SessionMoveOutcome,
+    SessionProjectionSnapshot, SessionRequestState, SessionSelection, SessionTranscriptCounts,
+    SessionTreeSnapshot, TerminalRun,
 };
 pub use transcript::SessionTranscript;
 pub use tree_rows::{
