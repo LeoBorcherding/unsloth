@@ -97,3 +97,21 @@ export function friendlyModelName(name: string): string {
 /** The exact identity shown on hover: catalog name and provider. */
 export const exactTargetName = (target: CodingTarget) =>
   `${target.name} · ${target.providerName}`;
+
+/** A subagent's `provider/model` route as an origin; null when it is not one. */
+export function routeOrigin(route: string): Origin {
+  const slash = route.indexOf("/");
+  return slash > 0
+    ? { provider: route.slice(0, slash), model: route.slice(slash + 1) }
+    : null;
+}
+
+/** A subagent's model chip: the catalog's name for its route without the provider, else nothing. */
+export function modelChipName(
+  targets: Pick<CodingTargets, "loaded" | "originName">,
+  origin: Origin,
+): string | null {
+  return targets.loaded && origin && targets.originName !== origin.model
+    ? targets.originName.split(" · ")[0]
+    : null;
+}

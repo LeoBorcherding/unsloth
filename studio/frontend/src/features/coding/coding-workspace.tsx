@@ -19,7 +19,9 @@ import {
   useSyncExternalStore,
 } from "react";
 import { childKey, sameChild, terminalChild } from "./child-types";
+import { type CommitAction, availableCommitActions } from "./commit-actions";
 import {
+  type GitCapabilities,
   type GitChanges,
   type GitWorkspace,
   gitWorkspace,
@@ -81,7 +83,7 @@ function PanelBarActions({ onNewTab }: { onNewTab: () => void }) {
       <span className="flex-1" />
       <button
         type="button"
-        aria-label={controls.fullView ? "Exit full view" : "Expand panel"}
+        aria-label={controls.fullView ? "Shrink panel" : "Expand panel"}
         className={PANEL_BUTTON}
         onClick={controls.toggleFullView}
       >
@@ -147,6 +149,8 @@ export function CodingWorkspace({
   const [changes, setChanges] = useState<ReadState<GitChanges>>({
     phase: "loading",
   });
+  const [can, setCan] = useState<GitCapabilities | null>(null);
+  const [commit, setCommit] = useState<CommitAction["id"] | null>(null);
   const [refreshKey, setRefreshKey] = useState(0);
   const refreshGit = useCallback(() => setRefreshKey((key) => key + 1), []);
   useEffect(() => {
@@ -159,6 +163,9 @@ export function CodingWorkspace({
       setWorkspace(info);
       const next = await git.changes(info.base ? "task" : "uncommitted");
       if (current) setChanges({ phase: "ready", value: next });
+      // What can be committed follows each listing: a commit, a push or a settled turn changes it.
+      const allowed = await git.capabilities().catch(() => null);
+      if (current) setCan(allowed?.ok ? allowed : null);
     }
     void inspect().catch((reason) => {
       if (current)
@@ -250,12 +257,13 @@ export function CodingWorkspace({
         if (target.path) {
           const path = target.path;
           setLines((prior) => ({ ...prior, [path]: target.line ?? null }));
-          void files.open(path);
+          void files.open(path, target.line ?? null);
         } else ownTab({ kind: "file", path: null, line: null });
         show({ kind: "file" });
         return;
       case "changes":
         if (!workspace) return;
+        setCommit(target.commit ?? null);
         ownTab({ kind: "changes" });
         show({ kind: "changes" });
         return;
@@ -315,6 +323,7 @@ export function CodingWorkspace({
       workspace,
       changes.phase === "ready" ? changes.value : null,
     ),
+    commitActions: availableCommitActions(can),
     refreshGit,
   };
 
@@ -327,7 +336,7 @@ export function CodingWorkspace({
     files,
     children: view,
     git: workspace
-      ? { workspace, changes, refreshKey }
+      ? { workspace, changes, refreshKey, can, commit }
       : null,
     panel,
     recent,

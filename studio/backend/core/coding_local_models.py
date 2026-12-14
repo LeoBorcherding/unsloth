@@ -335,10 +335,10 @@ class CodingLocalServing:
             if operation.state == "released":
                 raise CodingRuntimeError("conflict", "This exact preparation was already released; submit new work explicitly.")
             if operation.identity != identity:
-                raise CodingRuntimeError("conflict", "The preparation identity does not match its original request.")
+                raise CodingRuntimeError("conflict", "This model load doesn't match the request that started it.")
         else:
             if len(self.operations) >= LOCAL_RECEIPT_LIMIT:
-                raise CodingRuntimeError("limit", "The serving incarnation has reached its receipt limit. Drain work before restarting the runtime.")
+                raise CodingRuntimeError("limit", "Too many local model loads are open. Let running work finish, then restart Coding.")
             operation = LocalOperation(identity)
             self.operations[identifier] = operation
             operation.task = asyncio.create_task(self._load(body, request, operation))

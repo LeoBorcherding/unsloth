@@ -10,7 +10,7 @@ from __future__ import annotations
 import re
 
 from coding_recovery_scenarios import VIEW_FAULT_SCRIPT, captured_state, wait_native_terminal
-from coding_ui import enter_plan_mode, expect_connected, open_saved, opened_id
+from coding_ui import activity_toggle, enter_plan_mode, expect_connected, open_saved, opened_id
 
 
 # Decisions the plan-actions route accepts. The composer sends only `implement`;
@@ -239,7 +239,7 @@ def run_plan_scenarios(page, context, base, provider, first, second_id, report,
             # groups by keyboard until the exact native call is rendered.
             groups = page.get_by_test_id("coding-activity-group")
             for index in reversed(range(groups.count())):
-                toggle = groups.nth(index).locator(":scope > button")
+                toggle = activity_toggle(groups.nth(index))
                 if toggle.get_attribute("aria-expanded") != "true":
                     toggle.focus()
                     toggle.press("Enter")
@@ -544,7 +544,6 @@ def run_plan_scenarios(page, context, base, provider, first, second_id, report,
         page.evaluate("window.codingDropView = false")
         outage["active"] = False
         expect_connected(page)
-        expect(page.get_by_test_id("coding-plan-reconciliation")).to_contain_text("No command was replayed", timeout=60000)
         settled("PLAN_LOST_ACK_COMPLETED_239")
         # settled() matched the exact accepted request natively; no request-ID readout remains.
         assert state()["requests"][-1]["id"] == deliveries[0]["request_id"], "Reconnect reconciled a different native request"

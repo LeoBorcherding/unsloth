@@ -3,6 +3,7 @@
 
 import type { ComponentType } from "react";
 import { planModeChip } from "./plan-mode-chip";
+import { goalDraftChip } from "./goal-draft";
 import type { CodingRun, CodingRunState } from "./run-session";
 
 /** A chip in the composer toolbar, after attach and the terminal pill. It
@@ -12,4 +13,7 @@ export interface ToolbarChip {
   Chip: ComponentType<{ state: CodingRunState; run: CodingRun }>;
 }
 
-export const composerToolbarChips: readonly ToolbarChip[] = [planModeChip];
+export const composerToolbarChips: readonly ToolbarChip[] = [
+  planModeChip,
+  goalDraftChip,
+];

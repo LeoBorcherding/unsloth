@@ -2,6 +2,7 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import type { ComponentType } from "react";
+import { goalDraftDecision } from "./goal-draft";
 import { approvalDecision } from "./pending-approval";
 import { planDecision } from "./plan-decision";
 import { questionDecision } from "./question-card";
@@ -41,15 +42,12 @@ export const composerDecisions: { [K in DecisionKind]: DecisionView<K> } = {
   approval: approvalDecision,
   question: questionDecision,
   plan: planDecision,
+  goal_draft: goalDraftDecision,
 };
 
 export function decisionOwnsInput(decision: ComposerDecision | null): boolean {
   return decision ? composerDecisions[decision.kind].ownsInput : false;
 }
-
-/** A plan under review takes the prompt as what to change. */
-export const composerPlaceholder = (decision: ComposerDecision | null) =>
-  decision?.kind === "plan" ? "Or say what to change…" : "Do anything…";
 
 export function ComposerDecisionHost<K extends DecisionKind>(
   props: Omit<DecisionProps<K>, "decision"> & {

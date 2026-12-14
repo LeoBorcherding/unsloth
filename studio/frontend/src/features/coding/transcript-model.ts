@@ -7,7 +7,13 @@ import {
   type NativePlan,
   samePlanContent,
 } from "./plan-types.ts";
-import type { CodingRow } from "./run-types.ts";
+import { linkGoalEvents } from "./goal-events.ts";
+import type {
+  CodingRow,
+  NativeGoal,
+  NativeGoalEvent,
+  ToolOutcome,
+} from "./run-types.ts";
 import { pendingImageCount } from "./pending-submission.ts";
 
 /** The native window the rows belong to. Only the latest window has a live
@@ -83,8 +89,8 @@ export interface ActivitySummary {
   running: number;
 }
 export type TranscriptBlock =
-  /** `plan`: the message a plan answered. */
-  | { kind: "user"; key: string; row: CodingRow; mode?: "plan" }
+  /** `tag`: the message asked for a plan or started a goal. */
+  | { kind: "user"; key: string; row: CodingRow; tag?: "plan" | "goal" }
   | {
       kind: "prose";
       key: string;
@@ -104,10 +110,16 @@ export type TranscriptBlock =
       plan: NativePlan;
       /** A later record of the same plan carries different text. */
       superseded: boolean;
-      /** Its revision number; null unless the rows start at the beginning. */
-      version: number | null;
     }
   | { kind: "notice"; key: string; row: CodingRow }
+  | {
+      kind: "goal";
+      key: string;
+      row: CodingRow;
+      event: NativeGoalEvent;
+      /** The goal as the previous goal change in view left it. */
+      before: NativeGoal | null;
+    }
   | { kind: "content_ref"; key: string; row: CodingRow }
   | { kind: "semantic"; key: string; row: CodingRow }
   | { kind: "child"; key: string; row: CodingRow; child: ChildIdentity }
@@ -145,6 +157,36 @@ export function toolChild(row: CodingRow): ChildIdentity | null {
  * message calls about an agent stay ordinary rows with their output. */
 export const agentLaunch = (row: CodingRow) => row.tool?.name === "agent";
 
+/** The chat's run state that says how a turn ended. */
+export type RunEnd = Pick<
+  CodingRunState,
+  "native" | "completion" | "stopping"
+> | null;
+
+/** A notice row's words. The plugin writes one fixed line whenever a turn ends
+ * in an error, and a person's Stop ends a turn that way too, so the request's
+ * own status says which happened. */
+export function noticeText(row: CodingRow, state: RunEnd): string {
+  if (
+    row.text !==
+    "Mimir reported a runtime interruption. Awaiting terminal cleanup."
+  )
+    return row.text || "Activity";
+  const request = row.request_id;
+  const stopped = Boolean(
+    request &&
+      (state?.stopping === request ||
+        (state?.completion?.request_id === request &&
+          state.completion.stop_reason === "cancelled") ||
+        state?.native?.requests.some(
+          (item) => item.id === request && item.status === "cancelled",
+        )),
+  );
+  return stopped
+    ? "You stopped this turn."
+    : "This turn stopped because of an error.";
+}
+
 const semantic = (row: CodingRow) =>
   row.tool?.semantic_content === "answer_markdown" ||
   row.tool?.semantic_content === "report_markdown";
@@ -177,9 +219,41 @@ export function activityBucket(kind: string | null | undefined): string {
       return "other";
   }
 }
-/** Plan mode refuses a write before it runs, and its result says so. */
-const heldBack = (tool: NonNullable<CodingRow["tool"]>) =>
-  tool.status === "failed" && tool.output.startsWith("Plan mode is read-only");
+/** How a finished call ended. `held_back`: plan mode refused a write, which the
+ * harness reports as `failed`, so only its own words tell it apart. */
+export type ToolEnd = {
+  kind: ToolOutcome["kind"] | "held_back";
+  reason: string | null;
+};
+/** Null while running or saved without a result. A result saved before the
+ * harness recorded outcomes ended as its status says. */
+export function toolEnd(tool: NonNullable<CodingRow["tool"]>): ToolEnd | null {
+  const outcome = tool.outcome;
+  if (!outcome)
+    return tool.status === "completed" || tool.status === "failed"
+      ? { kind: tool.status, reason: null }
+      : null;
+  if (
+    outcome.kind === "failed" &&
+    tool.output.startsWith("Plan mode is read-only")
+  )
+    return { kind: "held_back", reason: null };
+  return outcome;
+}
+/** A call that never ran, as its row says it: a short label and the sentence it opens to. */
+export function declinedWords({ kind, reason }: ToolEnd) {
+  if (kind === "denied")
+    return {
+      label: "You denied this",
+      sentence: reason ? `You denied this and said: ${reason}` : "You denied this.",
+    };
+  if (kind === "refused")
+    return {
+      label: "Refused",
+      sentence: reason ? `Refused without asking: ${reason}` : "Refused without asking.",
+    };
+  return null;
+}
 const plural = (n: number, count: Count) =>
   `${n} ${n === 1 ? count.one : count.many}`;
 
@@ -190,6 +264,9 @@ export function summarizeActivity(
   let failed = 0;
   let running = 0;
   let held = 0;
+  let denied = 0;
+  let refused = 0;
+  let stopped = 0;
   const buckets = new Map<string, number>();
   const edited = new Set<string>();
   for (const item of items) {
@@ -200,11 +277,17 @@ export function summarizeActivity(
     }
     const tool = item.row.tool;
     if (!tool) continue;
-    if (heldBack(tool)) {
+    const end = toolEnd(tool)?.kind;
+    if (end === "held_back") {
       held++;
       continue;
     }
-    if (tool.status === "failed") failed++;
+    // A declined call never ran, so it counts only as declined.
+    if (end === "denied") denied++;
+    if (end === "refused") refused++;
+    if (end === "denied" || end === "refused") continue;
+    if (end === "failed") failed++;
+    if (end === "cancelled") stopped++;
     if (tool.status === "running") running++;
     const bucket = activityBucket(tool.display_kind);
     if (bucket === "file_change") {
@@ -239,12 +322,15 @@ export function summarizeActivity(
   const shell = only?.kind === "tool" ? only.row.tool : null;
   if (shell?.display_kind === "shell" && shell.argument && !held)
     return {
-      text: "Ran",
+      text: denied ? "You denied" : refused ? "Refused" : stopped ? "Stopped" : "Ran",
       command: shell.argument.replace(/\s+/g, " ").trim(),
       heldBack: null,
       failed,
       running,
     };
+  if (denied) tools.push(`${denied} denied`);
+  if (refused) tools.push(`${refused} refused`);
+  if (stopped) tools.push(`${stopped} stopped`);
   if (failed) tools.push(`${failed} failed`);
   if (tools.length) segments.push(capital(tools[0]), ...tools.slice(1));
   return {
@@ -275,16 +361,16 @@ function reusable(prior: TranscriptBlock | undefined, next: TranscriptBlock) {
       sameItems(prior.items, next.items)
     );
   if (prior.kind === "activity") return false;
+  if (next.kind === "goal" && prior.kind === "goal" && prior.before !== next.before) return false;
   if (next.kind === "plan")
     return (
       prior.kind === "plan" &&
       prior.row === next.row &&
       prior.plan === next.plan &&
-      prior.superseded === next.superseded &&
-      prior.version === next.version
+      prior.superseded === next.superseded
     );
   if (next.kind === "user")
-    return prior.kind === "user" && prior.row === next.row && prior.mode === next.mode;
+    return prior.kind === "user" && prior.row === next.row && prior.tag === next.tag;
   return (
     prior.row === next.row &&
     (next.kind !== "prose" ||
@@ -408,7 +494,7 @@ export function projectTranscript(
       for (let index = blocks.length - 1; known === undefined && index >= 0; index--) {
         const block = blocks[index];
         if (block.kind !== "user") continue;
-        blocks[index] = { ...block, mode: "plan" };
+        blocks[index] = { ...block, tag: "plan" };
         break;
       }
       // A stable slot per plan revision: later lifecycle records never remount it.
@@ -419,9 +505,10 @@ export function projectTranscript(
         row,
         plan: row.plan,
         superseded: false,
-        version: window.kind === "latest" && !window.older ? revision + 1 : null,
       });
       plans.set(row.plan.id, blocks.length - 1);
+    } else if (row.goal_event) {
+      blocks.push({ kind: "goal", key: readingRowKey(row), row, event: row.goal_event, before: null });
     } else if (row.kind === "user") {
       // Native-only inputs (such as delivered agent results) have no public text.
       if (!row.text?.trim() && !row.image_count && !row.clipped) continue;
@@ -441,6 +528,7 @@ export function projectTranscript(
     }
   }
   flush();
+  linkGoalEvents(blocks);
   // Saved prose may have no request ID. Its prompt still identifies the
   // owning turn even when a notice or content reference follows the reply.
   const active = latest ? window.activeRequest : null;

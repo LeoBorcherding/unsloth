@@ -5,9 +5,10 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { handoffContext, MAX_HANDOFF_BYTES } from "../src/features/coding/model-handoff.ts";
 import { CodingHttpError } from "../src/features/coding/errors.ts";
-import { createCodingSession } from "../src/features/coding/session.ts";
+import { chatName, createCodingSession } from "../src/features/coding/session.ts";
 import type {
   CodingApi,
+  CodingChatMeta,
   CodingConversation,
   CodingListedConversation,
 } from "../src/features/coding/types.ts";
@@ -41,7 +42,7 @@ const listed = (row: CodingConversation): CodingListedConversation => ({
 function nativeApi(overrides: Partial<CodingApi> = {}): CodingApi {
   return {
     listConversations: async () => [],
-    deleteChat: async () => ({ ok: true, history: "kept" }),
+    deleteChat: async () => ({ ok: true }),
     changeChatMeta: async () => unmarked,
     createConversation: async () => ({ id: "native-new", cwd: "/canonical" }),
     openConversation: async (id) => ({ id, cwd: "/saved" }),
@@ -649,11 +650,18 @@ test("handoff preview prioritizes the complete plan and recent public messages w
 
 test("another model implements only the current reviewed plan in a fresh Build conversation", async () => {
   const calls: unknown[][] = [];
+  let saved: CodingChatMeta = unmarked;
+  let listedRows: CodingListedConversation[] = [];
   const session = createCodingSession(nativeApi({
     async openConversation(id) { return { id, cwd: "/saved", runtime_generation: 9 }; },
     async createConversation(...args) {
       calls.push(args);
       return { id: "build-session", cwd: "/saved" };
+    },
+    listConversations: async () => listedRows,
+    async changeChatMeta(_id, change) {
+      saved = { ...saved, ...change };
+      return saved;
     },
   }), { setTerminalMode: async () => {} });
   await session.openConversation("source");
@@ -677,6 +685,68 @@ test("another model implements only the current reviewed plan in a fresh Build c
   assert.equal(session.getSnapshot().active?.id, "build-session");
   assert.equal(session.getSnapshot().draft.getSnapshot().text, "Implement the following reviewed plan.\n\nAdd a parser and test it.");
   assert.equal(session.getSnapshot().autoSend, true);
+  const state = session.getSnapshot();
+  assert.equal(chatName(state, { id: "build-session", cwd: "/saved" }), "Parser", "named by the plan, not its seeding words");
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  listedRows = [{ id: "build-session", cwd: "/saved", title: "Implement the following reviewed plan.", meta: saved, updated_at: 1 }];
+  await session.refreshConversations();
+  assert.equal(chatName(session.getSnapshot(), { id: "build-session", cwd: "/saved" }), "Parser",
+    "the harness's title from the seeding words does not replace the plan's name");
+});
+
+test("a new chat is named at once by what was asked, until the harness titles it", async () => {
+  let listed: CodingListedConversation[] = [];
+  let made = 0;
+  const session = createCodingSession(nativeApi({
+    listConversations: async () => listed,
+    createConversation: async (cwd) => ({ id: `new-${++made}`, cwd }),
+  }), { memory: null });
+  const name = (id: string) => chatName(session.getSnapshot(), { id, cwd: "/p" });
+  for (const [prompt, expected] of [
+    ["Add a reverse_words helper\nand test it", "Add a reverse_words helper"],
+    ["/plan Add a reverse_words(text) helper", "Add a reverse_words(text) helper"],
+    ["/goal 30t Make every test in tests/ pass", "Make every test in tests/ pass"],
+    ["/init", null],
+  ] as const) {
+    session.startNew();
+    session.getSnapshot().draft.syncText(prompt);
+    await create(session, "/p");
+    assert.equal(name(`new-${made}`), expected, prompt);
+  }
+  listed = [{ id: "new-1", cwd: "/p", title: "Add a reverse_words helper and test it", meta: unmarked, updated_at: 1 }];
+  await session.refreshConversations();
+  assert.equal(name("new-1"), "Add a reverse_words helper and test it", "the harness's title replaces it");
+});
+
+test("a goal written on the landing creates its chat, named by the objective, which starts it", async () => {
+  const session = createCodingSession(nativeApi(), { memory: null });
+  session.getSnapshot().draft.syncText("left in the prompt");
+  const values = { objective: "Make downloads resume\nafter a drop", doneWhen: "Range request", maxTurns: 30 };
+  assert.equal(await session.startGoal(values), true);
+  const state = session.getSnapshot();
+  assert.equal(state.active?.id, "native-new");
+  assert.deepEqual(state.carriedGoal, { values, start: true });
+  assert.equal(chatName(state, { id: "native-new", cwd: "/canonical" }), "Make downloads resume");
+  assert.equal(state.autoSend, false, "the prompt left on the landing stays a draft, not a message");
+  assert.equal(state.draft.getSnapshot().text, "left in the prompt");
+  session.clearCarriedGoal();
+  assert.equal(session.getSnapshot().carriedGoal, null);
+  await session.startGoal(values);
+  session.startNew();
+  assert.equal(session.getSnapshot().carriedGoal, null, "New never inherits a carried goal");
+});
+
+test("a goal whose chat's terminal permissions failed opens as a draft and does not start", async () => {
+  const session = createCodingSession(nativeApi(), {
+    memory: null,
+    setTerminalMode: async () => { throw new Error("permission refused"); },
+  });
+  session.selectProject("/p");
+  session.selectDraftTerminalMode("ask");
+  const values = { objective: "Ship it", doneWhen: "", maxTurns: null };
+  assert.equal(await session.startGoal(values), true);
+  assert.deepEqual(session.getSnapshot().carriedGoal, { values, start: false });
+  assert.match(session.getSnapshot().openingError ?? "", /Your goal is still a draft/);
 });
 
 test("the current model can implement the plan in a fresh chat too, keeping its reasoning", async () => {
@@ -703,4 +773,29 @@ test("the current model can implement the plan in a fresh chat too, keeping its 
     conversation_id: "source", runtime_generation: 9, plan_id: plan.id, revision: plan.revision,
   }]]);
   assert.equal(session.getSnapshot().draft.getSnapshot().text, "Implement the following reviewed plan.\n\nAdd a parser.");
+});
+
+test("a chat the address names that no longer exists leaves a blank landing, with no error", async () => {
+  const session = createCodingSession(
+    nativeApi({
+      openConversation: async (id) => {
+        if (id === "gone") throw new CodingHttpError(404, "Conversation not found.");
+        if (id === "refused") throw new CodingHttpError(403, "Not yours.");
+        return { id, cwd: "/saved" };
+      },
+    }),
+    { memory: null },
+  );
+  await session.openConversation("kept");
+  assert.equal(await session.openConversation("gone", { linked: true }), false);
+  assert.equal(session.getSnapshot().active, null);
+  assert.equal(session.getSnapshot().openingError, null);
+  // Opened any other way, a missing chat still says why.
+  await session.openConversation("kept");
+  await session.openConversation("gone");
+  assert.equal(session.getSnapshot().active?.id, "kept");
+  assert.equal(session.getSnapshot().openingError, "Conversation not found.");
+  // A linked chat refused for another reason keeps its error too.
+  await session.openConversation("refused", { linked: true });
+  assert.equal(session.getSnapshot().openingError, "Not yours.");
 });

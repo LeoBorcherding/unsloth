@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   type ChatActivity,
+  applySummaryEvent,
   openChatActivity,
 } from "../src/features/coding/coding-sidebar/activity.ts";
 import { createChatGitCache } from "../src/features/coding/coding-sidebar/git-cache.ts";
@@ -22,6 +23,7 @@ import {
   sectionRows,
   sidebarSections,
 } from "../src/features/coding/coding-sidebar/model.ts";
+import type { ConversationSummary } from "../src/features/coding/run-types.ts";
 import type {
   CodingChatGit,
   CodingChatMeta,
@@ -63,13 +65,14 @@ const subagent = (
   identity: { handle: id, attempt: 1 },
   name,
   task: `Task of ${id}`,
+  label: null,
   status,
   activity: null,
   model: null,
   tokens: null,
   elapsedMs: 38_000,
-  startedAt: null,
-  permissions: null,
+  readOnly: false,
+  end: null,
 });
 
 const activity = (overrides: Partial<ChatActivity> = {}): ChatActivity => ({
@@ -79,6 +82,7 @@ const activity = (overrides: Partial<ChatActivity> = {}): ChatActivity => ({
   subagents: [],
   model: null,
   turnEndedAt: null,
+  updatedAt: null,
   ...overrides,
 });
 
@@ -129,6 +133,7 @@ test("a waiting subagent makes its chat and its project need you, over running a
             subagent("runner", "waiting", "Test runner"),
             subagent("explore", "running", "Explore"),
             subagent("done", "done"),
+            subagent("halted", "stopped"),
             subagent("broken", "failed"),
             subagent("restored", "unknown"),
           ],
@@ -154,7 +159,11 @@ test("a waiting subagent makes its chat and its project need you, over running a
       ["restored", "unknown", null],
     ],
   );
-  assert.equal(row.finishedSubagents, 2);
+  assert.deepEqual(
+    row.endedSubagents.map(({ count, word }) => `${count} ${word}`),
+    ["1 finished", "1 stopped", "1 failed"],
+    "a stopped or failed agent is not counted as finished",
+  );
   assert.equal(find(list, "b").status.kind, "running");
 });
 
@@ -319,6 +328,30 @@ test("grouped by project: one group per folder, chats without one under Chats", 
   };
   assert.equal(named("C:\\work\\repo\\"), "repo");
   assert.equal(named("/"), "/");
+});
+
+test("a chat in a worktree sits in the group of its repository's project", () => {
+  const worktree = {
+    ...chat("w", "/work/.studio.mimir-worktrees/v2-goal"),
+    project: "/work/studio",
+  };
+  const [section] = sections([chat("a", "/work/studio"), worktree]);
+  assert.ok(section.kind === "projects");
+  assert.deepEqual(
+    section.projects.map((project) => [
+      project.name,
+      project.chats.map((row) => [row.id, row.cwd]),
+    ]),
+    [
+      [
+        "studio",
+        [
+          ["a", "/work/studio"],
+          ["w", "/work/.studio.mimir-worktrees/v2-goal"],
+        ],
+      ],
+    ],
+  );
 });
 
 test("grouped by status: needs you, running, finished, idle, leaving out empty groups", () => {
@@ -670,4 +703,158 @@ test("a subagent's pending approval in the open chat waits on its row and bubble
     row.subagents.map((agent) => [agent.name, agent.status, agent.wait]),
     [["Test runner", "waiting", "approval"]],
   );
+});
+
+const summary = (
+  id: string,
+  fields: Partial<ConversationSummary> = {},
+): ConversationSummary => ({
+  conversation_id: id,
+  updated_at: "1970-01-01T00:00:02Z",
+  running: false,
+  waiting: [],
+  todos: null,
+  children: [],
+  ...fields,
+});
+
+test("chats that are not open take their status from the summary stream", () => {
+  const known = applySummaryEvent(
+    {},
+    {
+      type: "reset",
+      summaries: [
+        summary("asks", {
+          running: true,
+          waiting: [
+            {
+              kind: "approval",
+              source: { kind: "child", handle: "agent-1", attempt: 1 },
+              request_id: "u1",
+            },
+          ],
+          children: [
+            {
+              handle: "agent-1",
+              attempt: 1,
+              label: "Check the export",
+              profile: "test-runner",
+              activity: "Read: export.py",
+            },
+          ],
+        }),
+        summary("works", {
+          updated_at: "1970-01-01T00:00:03Z",
+          running: true,
+          todos: { in_progress: "Writing tests" },
+        }),
+        summary("ended"),
+        summary("seen", { updated_at: "1970-01-01T00:00:00.500Z" }),
+        { conversation_id: "broken" },
+      ],
+    },
+  );
+  assert.deepEqual(Object.keys(known), ["asks", "works", "ended", "seen"]);
+  const list = sections(
+    ["asks", "works", "ended", "seen", "open"].map((id) =>
+      chat(id, null, { seen_at: 1000 }),
+    ),
+    { activity: { ...known, open: activity({ running: true }) }, openId: "open" },
+  );
+  assert.deepEqual(find(list, "asks").status.kind, "waiting");
+  assert.deepEqual(find(list, "asks").secondLine, {
+    kind: "needs_you",
+    text: "Test runner needs approval",
+  });
+  assert.equal(find(list, "asks").subagents[0].status, "waiting");
+  assert.equal(find(list, "works").status.kind, "running");
+  assert.deepEqual(find(list, "works").secondLine, {
+    kind: "doing",
+    text: "Writing tests",
+  });
+  assert.equal(find(list, "ended").status.kind, "done_unread", "it finished after it was last seen");
+  assert.equal(find(list, "seen").status.kind, "idle");
+  assert.equal(find(list, "open").status.kind, "running");
+  assert.deepEqual(
+    order(list),
+    ["asks", "works", "ended", "seen", "open"],
+    "needs you first, then the newest saved entry",
+  );
+});
+
+test("a summary replaces that chat's, a closed one drops it, and a reset starts over", () => {
+  let known = applySummaryEvent({}, { type: "summary", summary: summary("a", { running: true }) });
+  known = applySummaryEvent(known, { type: "summary", summary: summary("b") });
+  assert.equal(known.a.running, true);
+  known = applySummaryEvent(known, { type: "summary", summary: summary("a") });
+  assert.equal(known.a.running, false);
+  assert.equal(known.a.turnEndedAt, 2000);
+  known = applySummaryEvent(known, { type: "summary_closed", conversation_id: "a" });
+  assert.deepEqual(Object.keys(known), ["b"]);
+  assert.equal(applySummaryEvent(known, { type: "other" }), known);
+  assert.deepEqual(applySummaryEvent(known, { type: "reset", summaries: [] }), {});
+});
+
+test("a goal the harness paused needs the person in the list and in the open chat alike; one they paused does not", () => {
+  const known = applySummaryEvent(
+    {},
+    {
+      type: "summary",
+      summary: summary("a", {
+        waiting: [
+          { kind: "plan_review", source: { kind: "main" }, request_id: null },
+          { kind: "goal_paused", source: { kind: "main" }, request_id: null },
+          { kind: "goal_blocked", source: { kind: "main" }, request_id: null },
+        ],
+      }),
+    },
+  );
+  assert.deepEqual(
+    known.a.waits.map((wait) => wait.kind),
+    ["plan", "goal_paused", "goal_blocked"],
+  );
+  const paused = (cause: string) =>
+    deriveWorkspace({
+      conversationId: "open",
+      run: runState({}, {
+        goal: {
+          id: "g", revision: 1, objective: "Ship it", done_when: [], phase: "paused", cause,
+          reason: null, review_gap: null, rounds: 50, max_rounds: 50, started_at: "1970-01-01T00:00:00Z",
+          completion: null, alternative: null, accepted_alternatives: [],
+        },
+      }),
+      children: [],
+      git: null,
+      finishedUnread: false,
+    }).status;
+  assert.deepEqual(paused("round_limit"), { kind: "waiting", reasons: [{ kind: "goal_paused", from: "main" }] });
+  assert.deepEqual(paused("user_input"), { kind: "waiting", reasons: [{ kind: "goal_paused", from: "main" }] });
+  assert.equal(paused("user_paused").kind, "idle");
+  assert.equal(paused("manual").kind, "idle");
+  const turnLimit = applySummaryEvent({}, {
+    type: "summary",
+    summary: summary("b", { waiting: [{ kind: "goal_paused", source: { kind: "main" }, request_id: null }] }),
+  });
+  const row = find(sections([chat("b", null)], { activity: turnLimit }), "b");
+  assert.equal(row.status.kind, "waiting");
+  assert.deepEqual(row.secondLine, { kind: "needs_you", text: "Goal paused" });
+});
+
+test("the open chat orders by the time its own state carries", () => {
+  const state = runState({}, {
+    info: { id: "open", cwd: null, updated_at: "1970-01-01T00:00:05Z" },
+  });
+  const view = deriveWorkspace({
+    conversationId: "open",
+    run: state,
+    children: [],
+    git: null,
+    finishedUnread: false,
+  });
+  const list = sections([{ ...chat("open", null), updated_at: 1000 }, { ...chat("other", null), updated_at: 3000 }], {
+    activity: { open: openChatActivity(view, state) },
+    openId: "open",
+  });
+  assert.equal(find(list, "open").updatedAt, 5000);
+  assert.deepEqual(order(list), ["open", "other"]);
 });

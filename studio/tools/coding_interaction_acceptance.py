@@ -352,7 +352,7 @@ class InteractionRun:
         page, expect = self.page, self.expect
         group = page.get_by_test_id("coding-activity-group").filter(has_text="Thought process").last
         expect(group).to_be_visible()
-        toggle = group.locator(":scope > button[aria-expanded]")
+        toggle = coding_ui.activity_toggle(group)
         if toggle.get_attribute("aria-expanded") != "true":
             toggle.click()
         reasoning = group.get_by_test_id("coding-reasoning")

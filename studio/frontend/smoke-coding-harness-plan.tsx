@@ -11,9 +11,10 @@ import {
   type PanelTarget,
   useCodingPanel,
 } from "@/features/coding/panel-controller";
+import { PlanCard } from "@/features/coding/plan-card";
 import type { NativePlan } from "@/features/coding/plan-types";
 import type { CodingRun, CodingRunState } from "@/features/coding/run-session";
-import type { CodingRow } from "@/features/coding/run-types";
+import type { CodingRow, ToolOutcome } from "@/features/coding/run-types";
 import { TranscriptBlocks } from "@/features/coding/transcript";
 import {
   latestWindow,
@@ -109,16 +110,23 @@ const heldWrite: CodingRow = {
     status: "failed",
     output:
       "Plan mode is read-only: 'write_file' cannot change files until the user approves the plan.",
+    outcome: { kind: "failed", reason: null },
     clipped: false,
     quiet: false,
     row_group: null,
     display_kind: "file_change",
   },
 };
-const planRow = (id: string, record: NativePlan): CodingRow => ({
+const at = (time: string) => `2026-12-01T${time}:00.000Z`;
+const planRow = (
+  id: string,
+  record: NativePlan,
+  time: string | null = null,
+): CodingRow => ({
   id,
   kind: "plan",
   text: "",
+  at: time && at(time),
   plan: record,
 });
 
@@ -127,20 +135,44 @@ const rows: CodingRow[] = [
     id: "ask",
     kind: "user",
     request_id: "first",
+    at: at("10:11"),
     text: "Add GGUF export for merged LoRA checkpoints",
   },
   {
     id: "quant",
     kind: "user",
     request_id: "first",
+    at: at("10:11"),
     text: "q4_k_m",
-    answer: { request_id: "first", user_request_id: "quant", answers: [] },
+    answer: {
+      request_id: "first",
+      user_request_id: "quant",
+      answers: [
+        {
+          question_id: "quant",
+          selected_options: ["q4_k_m"],
+          freeform_text: null,
+        },
+      ],
+      questions: [
+        {
+          id: "quant",
+          prompt: "Which quantization should the export default to?",
+          allow_multiple: false,
+          options: [
+            { label: "q4_k_m", description: "Smaller" },
+            { label: "q8_0", description: "Closer to full precision" },
+          ],
+        },
+      ],
+    },
   },
-  planRow("v1", plan(draft, "review_pending")),
+  planRow("v1", plan(draft, "review_pending"), "10:12"),
   {
     id: "feedback",
     kind: "user",
     request_id: "plan-request",
+    at: at("10:20"),
     text: "Use the llama.cpp converter instead of writing our own",
   },
   ...[
@@ -155,16 +187,16 @@ const rows: CodingRow[] = [
     "pyproject.toml",
   ].map(read),
   heldWrite,
-  planRow("v2", plan(revised, "review_pending")),
+  planRow("v2", plan(revised, "review_pending"), "10:21"),
 ];
 
-const planning = (status: NativePlan["status"]) =>
+export const planning = (status: NativePlan["status"]) =>
   runState(
     {
       rows:
         status === "review_pending"
           ? rows
-          : [...rows, planRow("accepted", plan(revised, status))],
+          : [...rows, planRow("accepted", plan(revised, status), "10:24")],
     },
     {
       configuration: {
@@ -173,7 +205,7 @@ const planning = (status: NativePlan["status"]) =>
         reasoning: null,
         mode: status === "review_pending" ? "plan" : "build",
       },
-      plan: plan(revised, status),
+      plan: { ...plan(revised, status), version: 2 },
       todos:
         status === "review_pending"
           ? null
@@ -199,8 +231,90 @@ function Transcript() {
     <div className="flex flex-col gap-3.5">
       <TranscriptBlocks
         blocks={projectTranscript(rows, latestWindow(null))}
-        childView={null}
+        run={null}
         currentPlan={state.native?.plan}
+      />
+    </div>
+  );
+}
+
+const command = (
+  id: string,
+  argument: string,
+  outcome: ToolOutcome,
+  output: string,
+): CodingRow => ({
+  id,
+  kind: "tool",
+  request_id: "denials",
+  tool: {
+    invocation_id: id,
+    call_id: id,
+    request_id: "denials",
+    name: "shell",
+    title: argument,
+    argument,
+    status: "failed",
+    output,
+    outcome,
+    clipped: false,
+    quiet: false,
+    row_group: null,
+    display_kind: "shell",
+  },
+});
+const denialRows: CodingRow[] = [
+  {
+    id: "denials-ask",
+    kind: "user",
+    request_id: "denials",
+    text: "Clean the build and rerun the tests",
+  },
+  command(
+    "d1",
+    "rm -rf build",
+    { kind: "denied", reason: "keep the build folder" },
+    "The user denied this tool call and said: keep the build folder",
+  ),
+  command(
+    "d2",
+    "cp dist/app ~/bin/app",
+    { kind: "refused", reason: "Writes outside the project are off." },
+    "Tool execution denied: Writes outside the project are off.",
+  ),
+  command(
+    "d3",
+    "pytest -q",
+    { kind: "failed", reason: null },
+    "1 failed, 12 passed",
+  ),
+  command(
+    "d5",
+    "npm run dev",
+    { kind: "cancelled", reason: null },
+    "VITE ready in 412 ms",
+  ),
+  {
+    id: "denials-reply",
+    kind: "assistant",
+    request_id: "denials",
+    text: "I left the build folder in place.",
+  },
+  command(
+    "d4",
+    "rm -rf build/cache",
+    { kind: "denied", reason: null },
+    "The user denied this tool call.",
+  ),
+];
+
+function Denials() {
+  return (
+    <div className="flex flex-col gap-3.5">
+      <TranscriptBlocks
+        blocks={projectTranscript(denialRows, latestWindow(null))}
+        run={null}
+        currentPlan={null}
       />
     </div>
   );
@@ -288,7 +402,7 @@ export const planSections: SmokeSection[] = [
           [planRow("long", resumePlan)],
           latestWindow(null),
         )}
-        childView={null}
+        run={null}
         currentPlan={resumePlan}
       />
     ),
@@ -298,6 +412,27 @@ export const planSections: SmokeSection[] = [
     title: "Plan in the transcript",
     width: 732,
     render: () => <Transcript />,
+  },
+  {
+    id: "plan-implemented-elsewhere",
+    title: "Plan handed to a fresh chat, as the source chat shows it",
+    width: 732,
+    render: () => (
+      <PlanCard
+        plan={{
+          ...plan(revised, "saved_stopped"),
+          implemented_in: "fresh-chat",
+        }}
+        version={2}
+        current={true}
+      />
+    ),
+  },
+  {
+    id: "transcript-denials",
+    title: "Denied, refused and failed commands",
+    width: 732,
+    render: () => <Denials />,
   },
   {
     id: "plan-decision",
