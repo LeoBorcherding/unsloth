@@ -3,6 +3,7 @@
 
 import type {
   ExpressionConfig,
+  ImageConfig,
   LlmConfig,
   LlmType,
   MarkdownNoteConfig,
@@ -345,6 +346,21 @@ export function makeExpressionConfig(
   };
 }
 
+export function makeImageConfig(
+  id: string,
+  existing: NodeConfig[],
+): ImageConfig {
+  return {
+    id,
+    kind: "image",
+    name: nextName(existing, "image"),
+    drop: false,
+    prompt: "",
+    // biome-ignore lint/style/useNamingConvention: api schema
+    model_alias: "",
+  };
+}
+
 export function makeValidatorConfig(
   id: string,
   validatorType: ValidatorType,
@@ -458,8 +474,7 @@ export function makeSeedConfig(
     hf_split: "",
     hf_path: "",
     hf_token: "",
-    // Blank, not getHfEndpoint(): a seed created before /api/health reports the mirror would pin the
-    // official host. buildSeedConfig resolves a blank one at build time.
+    // Blank, not getHfEndpoint(): buildSeedConfig fills it, so no pre-health seed pins a host.
     hf_endpoint: "",
     local_file_name: "",
     ...(seedSourceType === "unstructured"
