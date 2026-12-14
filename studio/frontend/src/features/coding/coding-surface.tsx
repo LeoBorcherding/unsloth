@@ -1,10 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-import { ContextUsageBar, useExternalProvidersStore } from "@/features/chat";
-import { createPortal } from "react-dom";
-import { CodingLayoutHosts } from "./coding-layout-context";
-import { codingContextUsage } from "./context-usage";
+import type { GoalDraftValues } from "./goal";
+import { useExternalProvidersStore } from "@/features/chat";
 import { Button } from "@/components/ui/button";
 import {
   AssistantRuntimeProvider,
@@ -13,7 +11,7 @@ import {
 } from "@assistant-ui/react";
 import { ArrowDown } from "lucide-react";
 import {
-  useContext,
+  type RefObject,
   useEffect,
   useLayoutEffect,
   useRef,
@@ -36,11 +34,9 @@ import { CodingModelSelector } from "./coding-model-selector";
 import { ReplyMenu } from "./model-handoff-dialog";
 import { type CodingConfiguration, studioConnectionBlockedReason } from "./model-selection";
 import { ProjectOverlapDialog } from "./project-overlap-dialog";
-import { QuestionChip } from "./question-card";
-import { questionsNeedingAttention } from "./question-flow";
 import { CodingRecoveryControls } from "./recovery-controls";
 import { useCodingPanel } from "./panel-controller";
-import { StatusCard } from "./status-card";
+import { StatusCard, useStatusCardPinned } from "./status-card";
 import { codingRunAdapter } from "./run-runtime";
 import {
   type CodingRun,
@@ -52,7 +48,6 @@ import {
   createCodingRun,
 } from "./run-session";
 import type { CodingRuntimeStatus } from "./runtime-maintenance";
-import { ChildActivityRows } from "./subagent-card";
 import { DisclosureMemory } from "./tool-report";
 import {
   AnswerFocus,
@@ -70,6 +65,7 @@ import {
   createTranscriptReader,
 } from "./transcript-reader";
 import { CodingUnsentDraft } from "./unsent-draft";
+import { endedChanges, toTurnTiming } from "./workspace-model";
 
 const notice = "text-xs text-muted-foreground";
 const alert =
@@ -184,14 +180,6 @@ function StatusNotices({
           {state.planControlError}
         </p>
       )}
-      {state.planControlNotice && (
-        <output
-          data-testid="coding-plan-reconciliation"
-          className={`${notice} block break-words`}
-        >
-          {state.planControlNotice}
-        </output>
-      )}
       <CodingRecoveryControls state={state} run={run} />
       {(state.reconcilingAction || state.retryStop) && (
         <output
@@ -242,6 +230,8 @@ export interface CodingLanding {
   /** Model chip for the first request. */
   modelPicker: React.ReactNode;
   onStart: () => void;
+  /** Start goal on the landing: creates the chat, which starts the goal. */
+  onStartGoal: (goal: GoalDraftValues) => void;
   starting: boolean;
   blocked: string | null;
 }
@@ -256,6 +246,8 @@ export function CodingSurface({
   landing,
   autoSend = false,
   onAutoSent,
+  carriedGoal = null,
+  onGoalCarried,
   onConfigured,
   onRun,
 }: {
@@ -272,10 +264,11 @@ export function CodingSurface({
   landing?: CodingLanding | null;
   autoSend?: boolean;
   onAutoSent?: () => void;
+  carriedGoal?: { values: GoalDraftValues; start: boolean } | null;
+  onGoalCarried?: () => void;
   /** A confirmed model change, remembered for the next new conversation. */
   onConfigured?: (configuration: CodingConfiguration) => void;
 }) {
-  const hosts = useContext(CodingLayoutHosts);
   const [run] = useState(() => {
     if (
       !conversationId ||
@@ -306,9 +299,24 @@ export function CodingSurface({
     if (priorRequest.current && requestId === null) refreshGit();
     priorRequest.current = requestId;
   }, [requestId, refreshGit]);
+  // The card's change counts follow the agent's writes while it works, not only at the end.
+  const ended = endedChanges(state?.rows ?? []);
+  const priorEnded = useRef(ended);
+  useEffect(() => {
+    if (ended > priorEnded.current) {
+      refreshGit();
+    }
+    priorEnded.current = ended;
+  }, [ended, refreshGit]);
   const [projection] = useState(createTranscriptProjection);
   const [disclosures] = useState(() => new Map<string, boolean>());
   const isLanding = !conversationId && Boolean(landing);
+  const statusShown = Boolean(run && state && conversationId);
+  const cardPinned = useStatusCardPinned();
+  const transcriptArea = useRef<HTMLDivElement>(null);
+  const roomy = useWiderThan(transcriptArea, CARD_BESIDE_COLUMN, isLanding);
+  // The pinned card sits beside the column when the surface is wide enough for both.
+  const besideCard = statusShown && cardPinned && roomy ? "sm:pr-[340px]" : "";
   const canEdit = isLanding ? !landing?.starting : codingCanEdit(state, run);
   const connectionsEnabled = useExternalProvidersStore((store) => store.connectionsEnabled);
   const sendBlocked =
@@ -422,19 +430,11 @@ export function CodingSurface({
     reader.current?.restore();
   }, [
     state?.rows,
-    state?.native?.user_request,
+    state?.native?.user_requests,
     state?.activityVersion,
     state?.acceptedSubmission,
     state?.viewingEarlier,
   ]);
-  const placed = new Set<string>();
-  for (const block of blocks) {
-    if (block.kind === "child") placed.add(block.key);
-    if (block.kind === "activity")
-      for (const item of block.items)
-        if (item.kind === "tool" && item.child)
-          placed.add(`child:${item.child.handle}:${item.child.attempt}`);
-  }
   // The live tail already shows activity; otherwise a quiet working line does.
   const tail = blocks.at(-1);
   const tailStreaming =
@@ -487,14 +487,23 @@ export function CodingSurface({
       sendBlocked={sendBlocked}
       inputRef={promptInput}
       modelPicker={modelPicker}
-      projectTerminal={Boolean(cwd)}
-      draftTerminalMenu={landing?.terminalPermissions}
       onStart={isLanding ? landing?.onStart : undefined}
       starting={Boolean(landing?.starting)}
       autoSend={autoSend && (!cwd || Boolean(state?.terminalPermissions))}
       onAutoSent={onAutoSent}
+      onStartGoal={isLanding ? landing?.onStartGoal : undefined}
+      carriedGoal={carriedGoal}
+      onGoalCarried={onGoalCarried}
       footer={
-        <ComposerFooter cwd={cwd ?? null} picker={landing?.project} state={state} run={run} />
+        <ComposerFooter
+          cwd={cwd ?? null}
+          picker={landing?.project}
+          draftPermissions={landing?.terminalPermissions}
+          conversationId={conversationId}
+          state={state}
+          run={run}
+          terminalPluginOutdated={runtimeStatus?.terminal_permissions === "plugin_outdated"}
+        />
       }
       questionFocus={
         (reader.current?.following ?? true) && !state?.viewingEarlier
@@ -515,16 +524,6 @@ export function CodingSurface({
   );
   return (
     <AssistantRuntimeProvider runtime={runtime}>
-      {hosts.contextUsage &&
-        createPortal(
-          <ContextUsageBar
-            {...codingContextUsage(state?.native?.usage)}
-            className="h-[calc(30px*var(--ui-space-scale,1))]"
-            compactUnknownAsIcon
-            pinOnClick
-          />,
-          hosts.contextUsage,
-        )}
       <ProjectOverlapDialog
         overlap={state?.overlapWarning?.overlap ?? null}
         disabled={Boolean(
@@ -564,13 +563,17 @@ export function CodingSurface({
           </div>
         ) : (
           <>
-            <div className="relative flex min-h-0 min-w-0 flex-1 gap-3 px-3 sm:px-6">
+            <div
+              ref={transcriptArea}
+              className={`relative flex min-h-0 min-w-0 flex-1 gap-3 px-3 sm:px-6 ${besideCard}`}
+            >
               {run && state && conversationId && (
                 <div className="pointer-events-none absolute top-3 right-3 z-10 sm:right-6">
                   <StatusCard
                     conversationId={conversationId}
                     state={state}
                     run={run}
+                    roomy={roomy}
                   />
                 </div>
               )}
@@ -589,7 +592,7 @@ export function CodingSurface({
               >
                 <div
                   ref={transcriptContent}
-                  className="mx-auto flex min-h-full w-full min-w-0 max-w-3xl flex-col gap-3 py-6"
+                  className={`mx-auto flex min-h-full w-full min-w-0 max-w-3xl flex-col gap-3 ${statusShown && !besideCard ? "pt-14 pb-6" : "py-6"}`}
                 >
                   {conversationId && !run && (
                     <p role="alert" className={`${alert} break-words text-sm`}>
@@ -614,7 +617,8 @@ export function CodingSurface({
                       <TranscriptBlocks
                         blocks={blocks}
                         currentPlan={state?.viewingEarlier ? null : state?.native?.plan}
-                        childView={run?.childView ?? null}
+                        run={run ?? null}
+                        ending={state ?? null}
                         turnActions={
                           state?.native && !state.viewingEarlier ? (
                             <ReplyMenu state={state} />
@@ -624,30 +628,15 @@ export function CodingSurface({
                       {pendingUser && (
                         <PendingUserBlock message={pendingUser} />
                       )}
-                      {/* The composer asks; only a question needing attention elsewhere is noted. */}
-                      {run &&
-                        state &&
-                        questionsNeedingAttention(state).map((form) => (
-                          <QuestionChip
-                            key={`${form.target.request_id}:${form.target.user_request_id}`}
-                            form={form}
-                          />
-                        ))}
-                      {run && (
-                        <ChildActivityRows
-                          view={run.childView}
-                          placed={placed}
-                        />
-                      )}
                     </AnswerFocus.Provider>
                   </DisclosureMemory>
                   {state?.native?.active_request &&
                     !state.viewingEarlier &&
-                    !state.native.pending_user_request && (
+                    !state.native.user_requests.length && (
                       // Mounted for the whole request so its timer is stable.
                       <WorkingLine
-                        key={state.native.active_request}
                         hidden={tailStreaming}
+                        startedAt={toTurnTiming(state.native.usage).startedAt}
                       />
                     )}
                   {state && (
@@ -726,7 +715,7 @@ export function CodingSurface({
               )}
             </div>
             <section
-              className="shrink-0 px-3 pb-2 sm:px-6"
+              className={`shrink-0 px-3 pb-2 sm:px-6 ${besideCard}`}
               aria-label="Prompt and request status"
             >
               <div className="mx-auto flex w-full min-w-0 max-w-3xl flex-col gap-2">
@@ -748,4 +737,26 @@ export function CodingSurface({
       </ThreadPrimitive.Root>
     </AssistantRuntimeProvider>
   );
+}
+
+/** The 768px column, the 300px card and their gaps and margins. */
+const CARD_BESIDE_COLUMN = 1132;
+
+function useWiderThan(
+  area: RefObject<HTMLElement | null>,
+  width: number,
+  remount: unknown,
+) {
+  const [wider, setWider] = useState(true);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: the area remounts with the landing view.
+  useEffect(() => {
+    const node = area.current;
+    if (!node) return;
+    const observer = new ResizeObserver(([entry]) =>
+      setWider((entry?.borderBoxSize[0]?.inlineSize ?? width) >= width),
+    );
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, [area, width, remount]);
+  return wider;
 }

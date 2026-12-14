@@ -12,7 +12,7 @@ import hashlib
 import json
 import re
 
-from coding_ui import expect_connected, open_saved, opened_id
+from coding_ui import expand_tool, expect_connected, open_saved, opened_id, tool_header, unfold_activity
 
 
 FILE_PATH = "studio-file-changes.txt"
@@ -145,23 +145,6 @@ def inject_synthetic_history(body):
     return result
 
 
-def tool_header(row):
-    """A tool row's "<Verb> <argument>" disclosure button; output renders only when expanded."""
-    return row.locator(":scope > div > button[aria-expanded]")
-
-
-def expand_activity(scope):
-    """Settled activity groups are folded and render no tool rows: open each by keyboard."""
-    from playwright.sync_api import expect
-
-    headers = scope.locator('[data-testid="coding-activity-group"] > button[aria-expanded]')
-    for index in range(headers.count()):
-        header = headers.nth(index)
-        if header.get_attribute("aria-expanded") == "false":
-            header.press("Enter")
-            expect(header).to_have_attribute("aria-expanded", "true", timeout=60000)
-
-
 def run_file_change_scenarios(page, context, base, provider, first, second_id,
                               report, scenario, snapshot, *, live=False):
     from playwright.sync_api import expect
@@ -211,7 +194,7 @@ def run_file_change_scenarios(page, context, base, provider, first, second_id,
         expect(tool_header(row)).to_have_attribute("aria-expanded", "false")
 
     def inspect(call, file, *, reopen=False):
-        expand_activity(page)
+        unfold_activity(page)
         row = tool_row(call)
         expect(row).to_have_count(1, timeout=60000)
         invocation = row.get_attribute("data-invocation-id")
@@ -269,7 +252,7 @@ def run_file_change_scenarios(page, context, base, provider, first, second_id,
         assert [row["name"] for row in effects] == ["write_file", "edit_file", "edit_file"], "Live model must complete exactly the requested sequential native operations"
         calls = [row["call_id"] for row in effects]
         assert len(set(calls)) == 3 and len({row["invocation_id"] for row in effects}) == 3
-        expand_activity(page)
+        unfold_activity(page)
         # Folded rows read "<Verb> <argument>": the shell row names its command,
         # the read row its file.
         shell_rows = page.get_by_test_id("coding-tool-row").filter(has_text=SHELL_MARKER)
@@ -338,8 +321,7 @@ def run_file_change_scenarios(page, context, base, provider, first, second_id,
     scenario("A3-real-repeated-edits", "Real write_file + two sequential edit_file effects and three independent supplied live profiles match each exact operation, path, counts, call and invocation identity")
 
     shell = tool_row(shell_call)
-    expect(shell).to_have_count(1)
-    keyboard_expand(shell)
+    expand_tool(shell)
     expect(shell.get_by_label("Tool output", exact=True)).to_contain_text(SHELL_MARKER)
     expect(shell.get_by_test_id("coding-file-changes")).to_have_count(0)
     expect(shell).not_to_contain_text(re.compile(r"no (?:files? )?chang(?:e|es|ed)", re.I))
@@ -359,7 +341,7 @@ def run_file_change_scenarios(page, context, base, provider, first, second_id,
         replay.append(inspect(call, live_row["output_profile"]["files"][0], reopen=True))
     assert replay == original, "Replay changed call/invocation/file identity or supplied unified diff"
     assert [row.get_attribute("data-call-id") for row in page.get_by_test_id("coding-tool-row").all()][:3] == calls, "Replay reordered repeated edits"
-    keyboard_expand(tool_row(shell_call))
+    expand_tool(tool_row(shell_call))
     expect(tool_row(shell_call).get_by_label("Tool output", exact=True)).to_contain_text(SHELL_MARKER)
     expect(tool_row(shell_call).get_by_test_id("coding-file-changes")).to_have_count(0)
     assert (first / FILE_PATH).read_text() == OUTSIDE
@@ -418,7 +400,7 @@ def _synthetic_scenarios(page, base, conversation, reopen, tool_row, file_row,
     page.route(entry_url, synthetic)
     try:
         reopen()
-        expand_activity(page)
+        unfold_activity(page)
         for index, source in enumerate(synthetic_history_rows("unused")):
             tool = source["tool"]
             file = tool["output_profile"]["files"][0]
@@ -469,7 +451,7 @@ def _synthetic_scenarios(page, base, conversation, reopen, tool_row, file_row,
         page.set_viewport_size({"width": 1440, "height": 1000})
     reopen()
     # Folded groups render no tool rows; open them so absence is meaningful.
-    expand_activity(page)
+    unfold_activity(page)
     expect(page.get_by_test_id("coding-transcript")).not_to_contain_text("SYNTHETIC rendered profile fixture")
     expect(page.locator('[data-testid="coding-tool-row"][data-call-id^="synthetic-call-"]')).to_have_count(0)
     scenario("A1-SYNTHETIC-not-persisted", "Removed acceptance-only history interception and reopened real native history; synthetic profiles did not persist")

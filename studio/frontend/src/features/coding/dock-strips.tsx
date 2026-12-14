@@ -2,7 +2,7 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import type { ComponentType } from "react";
-import { goalStrip } from "./goal-summary";
+import { goalStrip } from "./goal-strip";
 import { planStrip } from "./plan-strip";
 import type { CodingRun, CodingRunState } from "./run-session";
 import { type DockStrip, dockStrips } from "./workspace-model";

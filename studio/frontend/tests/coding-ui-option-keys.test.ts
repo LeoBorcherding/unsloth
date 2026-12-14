@@ -27,10 +27,12 @@ test("a digit chooses its option, counting from one", () => {
   assert.deepEqual(optionKeyAction(press("1"), approval, 0, false), {
     kind: "choose",
     index: 0,
+    via: "digit",
   });
   assert.deepEqual(optionKeyAction(press("3"), approval, 0, false), {
     kind: "choose",
     index: 2,
+    via: "digit",
   });
 });
 
@@ -44,12 +46,14 @@ test("Enter chooses the selected option, including a preselected one", () => {
   assert.deepEqual(optionKeyAction(press("Enter"), approval, 0, false), {
     kind: "choose",
     index: 0,
+    via: "enter",
   });
   // Destructive approvals preselect Deny.
   const destructive = [{}, { cancel: true }];
   assert.deepEqual(optionKeyAction(press("Enter"), destructive, 1, false), {
     kind: "choose",
     index: 1,
+    via: "enter",
   });
   assert.equal(
     optionKeyAction(press("Enter", { shiftKey: true }), approval, 0, false),
@@ -61,6 +65,7 @@ test("Esc chooses the cancel option, and does nothing without one", () => {
   assert.deepEqual(optionKeyAction(press("Escape"), approval, 0, false), {
     kind: "choose",
     index: 2,
+    via: "escape",
   });
   assert.equal(optionKeyAction(press("Escape"), plan, 0, false), null);
 });

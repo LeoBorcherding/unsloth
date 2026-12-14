@@ -46,3 +46,23 @@ async def test_no_project_create_list_and_reopen(coding_app, monkeypatch, tmp_pa
         reopened = await client.post("/api/coding/conversations/0/open")
         assert reopened.json()["cwd"] is None
         assert artifact.read_text() == "kept across reopen"
+
+
+@pytest.mark.asyncio
+async def test_a_chat_with_no_saved_prompt_has_no_title(coding_app, tmp_path):
+    app, headers = coding_app
+    sessions = [{"id": "new", "cwd": str(tmp_path), "title": "Untitled session"},
+                {"id": "asked", "cwd": str(tmp_path), "title": "Add a reverse_words helper"}]
+
+    class Runtime(RuntimeDouble):
+        async def command(self, method, params):
+            if method == "list":
+                return {"sessions": sessions, "next_cursor": None}
+            assert method == "open"
+            return {"info": {**sessions[0], "runtime_generation": 1}}
+
+    app.state.coding_runtime = Runtime()
+    async with httpx.AsyncClient(transport = httpx.ASGITransport(app = app), base_url = "http://test", headers = headers) as client:
+        listed = (await client.get("/api/coding/conversations")).json()["conversations"]
+        assert [row["title"] for row in listed] == [None, "Add a reverse_words helper"]
+        assert (await client.post("/api/coding/conversations/new/open")).json()["title"] is None

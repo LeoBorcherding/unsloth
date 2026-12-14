@@ -2,11 +2,11 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 import assert from "node:assert/strict";
 import test from "node:test";
+import { goalActionDisabledReason } from "../src/features/coding/goal.ts";
 import {
-  codingGoalLabel,
-  goalActionDisabledReason,
-} from "../src/features/coding/goal.ts";
-import { createCodingRun } from "../src/features/coding/run-session.ts";
+  type CodingRunState,
+  createCodingRun,
+} from "../src/features/coding/run-session.ts";
 import { CodingHttpError } from "../src/features/coding/errors.ts";
 import type {
   GoalAction,
@@ -15,7 +15,17 @@ import type {
   NativeState,
   RunApi,
 } from "../src/features/coding/run-types.ts";
+import { goalActions, toGoal } from "../src/features/coding/workspace-model.ts";
 import { memorySubmissionStorage } from "./coding-storage-fixture.ts";
+
+/** What the goal strip and card show for the run's goal. */
+function shown(state: CodingRunState) {
+  const shownGoal = toGoal(state.native?.goal);
+  if (!shownGoal) return "none";
+  return shownGoal.status === "paused" && shownGoal.stop === "interrupted"
+    ? "interrupted"
+    : shownGoal.status;
+}
 
 const goal: NativeGoal = {
   id: "native-goal",
@@ -24,7 +34,12 @@ const goal: NativeGoal = {
   cause: "started",
   reason: null,
   review_gap: null,
-  work_turns: 1,
+  revision: 1,
+  done_when: [],
+  rounds: 1,
+  max_rounds: null,
+  alternative: null,
+  accepted_alternatives: [],
   started_at: "2026-01-01",
   completion: null,
 };
@@ -43,8 +58,7 @@ function native(
     running_configuration: null,
     active_request: "request",
     requests: [{ id: "request", status: "running", submission_key: null }],
-    pending_user_request: false,
-    user_request: null,
+    user_requests: [],
     plan: null,
     action_disabled_reason: null,
     goal: value,
@@ -185,23 +199,21 @@ for (const status of [409, 503]) {
 test("only native goal completion evidence is independently verified, never an ordinary turn ending", async () => {
   const h = harness();
   await h.start();
-  assert.equal(codingGoalLabel(h.run.getSnapshot()), "Goal running");
+  assert.equal(shown(h.run.getSnapshot()), "running");
   await h.state({
     ...native(),
     active_request: null,
     requests: [{ id: "request", status: "completed", submission_key: null }],
   });
   assert.equal(
-    codingGoalLabel(h.run.getSnapshot()),
-    "Goal active · not verified complete",
+    shown(h.run.getSnapshot()),
+    "running",
+    "an ordinary turn ending leaves the goal running",
   );
   await h.state(
     native("rev2", { ...goal, phase: "complete", cause: "review-accepted" }),
   );
-  assert.equal(
-    codingGoalLabel(h.run.getSnapshot()),
-    "Completion verification unavailable",
-  );
+  assert.equal(shown(h.run.getSnapshot()), "unverified");
   await h.state(
     native("rev3", {
       ...goal,
@@ -216,10 +228,7 @@ test("only native goal completion evidence is independently verified, never an o
       },
     }),
   );
-  assert.equal(
-    codingGoalLabel(h.run.getSnapshot()),
-    "Independently verified completion",
-  );
+  assert.equal(shown(h.run.getSnapshot()), "verified");
   h.run.detach();
 });
 
@@ -228,7 +237,7 @@ test("paused, blocked, reopened interrupted and transport uncertainty remain dis
   await h.start(
     native("rev1", { ...goal, phase: "paused", cause: "user-paused" }),
   );
-  assert.equal(codingGoalLabel(h.run.getSnapshot()), "Goal paused");
+  assert.equal(shown(h.run.getSnapshot()), "paused");
   await h.state(
     native("rev2", {
       ...goal,
@@ -238,22 +247,19 @@ test("paused, blocked, reopened interrupted and transport uncertainty remain dis
       review_gap: "Need filesystem evidence",
     }),
   );
-  assert.equal(codingGoalLabel(h.run.getSnapshot()), "Goal blocked");
+  assert.equal(shown(h.run.getSnapshot()), "blocked");
   assert.equal(
     h.run.getSnapshot().native?.goal?.review_gap,
     "Need filesystem evidence",
   );
   await h.state(native("rev3", { ...goal, phase: "paused", cause: "restart" }));
-  assert.equal(
-    codingGoalLabel(h.run.getSnapshot()),
-    "Interrupted · explicit resume required",
-  );
+  assert.equal(shown(h.run.getSnapshot()), "interrupted");
   assert.deepEqual(h.changes, [], "Reopening cannot resume a goal");
   h.run.connect();
-  assert.equal(codingGoalLabel(h.run.getSnapshot()), "Goal state unconfirmed");
-  assert.match(
-    goalActionDisabledReason(h.run.getSnapshot(), "resume")!,
-    /connected, reconstructed/,
+  assert.deepEqual(
+    goalActions(h.run.getSnapshot()),
+    [],
+    "no goal action while the view reconnects",
   );
   h.run.detach();
 });
@@ -278,7 +284,7 @@ test("exact native admission refuses stale and disabled controls without issuing
     await h.run.changeGoal({ action: "pause", revision: "owner:goal:1" }),
     false,
   );
-  assert.match(h.run.getSnapshot().goalNotice!, /stale/);
+  assert.match(h.run.getSnapshot().goalNotice!, /goal changed/);
   assert.deepEqual(h.changes, []);
   h.run.detach();
 });
@@ -302,7 +308,7 @@ test("uncertain goal delivery rebuilds fresh native state and never retries the 
     native("owner:goal:2", { ...goal, phase: "paused", cause: "user-paused" }),
   );
   assert.equal(h.run.getSnapshot().reconcilingGoal, null);
-  assert.match(h.run.getSnapshot().goalNotice!, /No goal action was replayed/);
+  assert.match(h.run.getSnapshot().goalNotice!, /did not send it again/);
   assert.equal(h.changes.length, 1);
   h.run.detach();
 });
@@ -332,10 +338,7 @@ test("goal command acceptance is not completion; main-session Stop stays availab
   );
   accept({ conversation_id: "conversation", request_id: null });
   assert.equal(await change, true);
-  assert.notEqual(
-    codingGoalLabel(h.run.getSnapshot()),
-    "Independently verified completion",
-  );
+  assert.equal(shown(h.run.getSnapshot()), "running");
   await h.start(
     native("owner:goal:2", { ...goal, objective: "Edited objective" }),
   );
@@ -504,10 +507,10 @@ test("pending and reconstructed goal actions guard configuration, commands and p
     for (const phase of ["pending", "reconciling"] as const) {
       await assert.rejects(
         h.run.configure({ model: "other" }),
-        /reconstructed/,
+        /Wait for/,
       );
-      await assert.rejects(h.run.executeCommand("compress"), /reconstructed/);
-      await assert.rejects(h.run.send("Keep the rich draft"), /reconstructed/);
+      await assert.rejects(h.run.executeCommand("compress"), /Wait for/);
+      await assert.rejects(h.run.send("Keep the rich draft"), /Wait for/);
       assert.deepEqual(calls, [], phase);
       if (phase === "pending") {
         accept({ conversation_id: "conversation", request_id: null });
@@ -520,4 +523,60 @@ test("pending and reconstructed goal actions guard configuration, commands and p
     await changing;
     h.run.detach();
   }
+});
+
+test("typing to a blocked goal resumes it with the user's words; accepting sends no text", async () => {
+  const h = harness();
+  const blockedGoal: NativeGoal = {
+    ...goal,
+    phase: "blocked",
+    cause: "blocked",
+    reason: "Needs a token",
+    alternative: "Use the public mirror",
+  };
+  const controls = (revision: string) => ({
+    revision,
+    actions: (["start", "edit", "pause", "resume", "clear"] as GoalAction[]).map(
+      (action) => ({
+        action,
+        admitted: action !== "start" && action !== "pause",
+        reason: null,
+      }),
+    ),
+  });
+  const waiting: NativeState = {
+    ...native("rev-blocked", blockedGoal),
+    active_request: null,
+    requests: [],
+    goal_controls: controls("rev-blocked"),
+  };
+  await h.start(waiting);
+  assert.equal(await h.run.send("  Use the read-only token  "), true);
+  assert.deepEqual(h.changes.at(-1), {
+    revision: "rev-blocked",
+    action: "resume",
+    guidance: { kind: "text", text: "Use the read-only token" },
+  });
+  await h.start({ ...waiting, goal_controls: controls("rev-2") });
+  assert.equal(
+    await h.run.changeGoal({
+      revision: "rev-2",
+      action: "resume",
+      guidance: { kind: "accept_alternative" },
+    }),
+    true,
+  );
+  assert.deepEqual(h.changes.at(-1)?.guidance, { kind: "accept_alternative" });
+  await h.start({
+    ...waiting,
+    goal: { ...blockedGoal, phase: "active", cause: "resumed" },
+    goal_controls: controls("rev-3"),
+  });
+  await h.run.send("An ordinary prompt").catch(() => false);
+  assert.equal(
+    h.changes.length,
+    2,
+    "a running goal takes ordinary prompts, not resume guidance",
+  );
+  h.run.detach();
 });

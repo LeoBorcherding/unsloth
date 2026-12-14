@@ -36,7 +36,9 @@ export function applyTextDelta(
     typeof delta !== "string" ||
     !delta
   )
-    throw new Error("Invalid native text delta identity or offset.");
+    throw new Error(
+      "Studio received an update it couldn't read. Reconnect to load the chat again.",
+    );
   const index = rows.findIndex((item) => item.id === row.id);
   const prior = index < 0 ? undefined : rows[index];
   if (
@@ -45,13 +47,15 @@ export function applyTextDelta(
       prior.entry_id !== row.entry_id ||
       prior.request_id !== row.request_id)
   )
-    throw new Error("Native text delta changed immutable row identity.");
+    throw new Error(
+      "Studio received an update it couldn't read. Reconnect to load the chat again.",
+    );
   const length = prior
     ? (lengths.get(prior) ?? encoder.encode(prior.text ?? "").length)
     : 0;
   if (offset !== length)
     throw new Error(
-      "Native text delta offset did not match its complete UTF8 base. Reconnect for a fresh view.",
+      "Studio received an update it couldn't read. Reconnect to load the chat again.",
     );
   const next: CodingRow = { ...row, text: (prior?.text ?? "") + delta };
   lengths.set(next, length + encoder.encode(delta).length);

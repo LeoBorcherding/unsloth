@@ -2,7 +2,7 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import { useChatPreferencesStore } from "../chat/stores/chat-preferences-store";
-import { setTerminalPermissionMode } from "./terminal-permissions";
+import { changePermissions } from "./terminal-permissions";
 import { codingApi, codingRuntimeApi, createCodingRunApi } from "./api";
 import { createRuntimeMaintenance } from "./runtime-maintenance";
 import { createCodingSession } from "./session";
@@ -22,10 +22,10 @@ export const codingSession = createCodingSession(codingApi, {
   async setTerminalMode(conversation, mode) {
     if (!conversation.runtime_generation)
       throw new Error("Reopen this project to check terminal permissions.");
-    await setTerminalPermissionMode(
+    await changePermissions(
       conversation.id,
       createCodingRunApi(conversation.runtime_generation),
-      mode,
+      { terminal: mode },
     );
   },
 });

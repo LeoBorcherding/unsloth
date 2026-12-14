@@ -9,8 +9,16 @@ import "./src/index.css";
 
 import type { ReactNode } from "react";
 import { createRoot } from "react-dom/client";
+import { agentSections } from "./smoke-coding-harness-agents";
+import { approvalSections } from "./smoke-coding-harness-approvals";
+import { browserSections } from "./smoke-coding-harness-browser";
+import { filesSections } from "./smoke-coding-harness-files";
+import { goalSections } from "./smoke-coding-harness-goal";
 import { panelSections } from "./smoke-coding-harness-panel";
+import { planSections } from "./smoke-coding-harness-plan";
 import { primitiveSections } from "./smoke-coding-harness-primitives";
+import { chatListSections } from "./smoke-coding-harness-sidebar";
+import { statusSections } from "./smoke-coding-harness-status";
 
 /** One screenshot each, in light and dark. A surface adds its own array below. */
 export type SmokeSection = {
@@ -20,7 +28,18 @@ export type SmokeSection = {
   render: () => ReactNode;
 };
 
-const sections: SmokeSection[] = [...primitiveSections, ...panelSections];
+const sections: SmokeSection[] = [
+  ...primitiveSections,
+  ...panelSections,
+  ...filesSections,
+  ...statusSections,
+  ...approvalSections,
+  ...chatListSections,
+  ...browserSections,
+  ...agentSections,
+  ...planSections,
+  ...goalSections,
+];
 
 if (new URLSearchParams(location.search).get("theme") === "dark") {
   document.documentElement.classList.add("dark");

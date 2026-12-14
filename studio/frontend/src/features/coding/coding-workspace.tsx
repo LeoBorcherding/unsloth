@@ -19,8 +19,10 @@ import {
   useSyncExternalStore,
 } from "react";
 import { childKey, sameChild, terminalChild } from "./child-types";
+import { type CommitAction, availableCommitActions } from "./commit-actions";
 import {
-  type GitComparison,
+  type GitCapabilities,
+  type GitChanges,
   type GitWorkspace,
   gitWorkspace,
 } from "./git-workspace-api";
@@ -34,7 +36,7 @@ import {
 } from "./panel-controller";
 import { useCodingPanelPrefs } from "./panel-prefs";
 import { panelViews } from "./panel-views";
-import { createProjectFiles } from "./project-files";
+import { type ReadState, createProjectFiles } from "./project-files";
 import { projectFilesApi } from "./project-files-api";
 import type { CodingRun } from "./run-session";
 import type { CodingConversation } from "./types";
@@ -81,7 +83,7 @@ function PanelBarActions({ onNewTab }: { onNewTab: () => void }) {
       <span className="flex-1" />
       <button
         type="button"
-        aria-label={controls.fullView ? "Exit full view" : "Expand panel"}
+        aria-label={controls.fullView ? "Shrink panel" : "Expand panel"}
         className={PANEL_BUTTON}
         onClick={controls.toggleFullView}
       >
@@ -144,15 +146,11 @@ export function CodingWorkspace({
     [conversation],
   );
   const [workspace, setWorkspace] = useState<GitWorkspace | null>(null);
-  const [changedFiles, setChangedFiles] = useState<number | null>(null);
-  const taskBase = workspace?.base;
-  const updateChangeCount = useCallback(
-    (count: number, comparison: GitComparison) => {
-      if (comparison === (taskBase ? "task" : "uncommitted"))
-        setChangedFiles(count);
-    },
-    [taskBase],
-  );
+  const [changes, setChanges] = useState<ReadState<GitChanges>>({
+    phase: "loading",
+  });
+  const [can, setCan] = useState<GitCapabilities | null>(null);
+  const [commit, setCommit] = useState<CommitAction["id"] | null>(null);
   const [refreshKey, setRefreshKey] = useState(0);
   const refreshGit = useCallback(() => setRefreshKey((key) => key + 1), []);
   useEffect(() => {
@@ -163,11 +161,21 @@ export function CodingWorkspace({
       const info = await git.inspect();
       if (!current) return;
       setWorkspace(info);
-      const changes = await git.changes(info.base ? "task" : "uncommitted");
-      if (current) setChangedFiles(changes.total);
+      const next = await git.changes(info.base ? "task" : "uncommitted");
+      if (current) setChanges({ phase: "ready", value: next });
+      // What can be committed follows each listing: a commit, a push or a settled turn changes it.
+      const allowed = await git.capabilities().catch(() => null);
+      if (current) setCan(allowed?.ok ? allowed : null);
     }
-    void inspect().catch(() => {
-      if (current) setChangedFiles(null);
+    void inspect().catch((reason) => {
+      if (current)
+        setChanges({
+          phase: "failed",
+          message:
+            reason instanceof Error
+              ? reason.message
+              : "Couldn’t read Git changes.",
+        });
     });
     return () => {
       current = false;
@@ -249,12 +257,13 @@ export function CodingWorkspace({
         if (target.path) {
           const path = target.path;
           setLines((prior) => ({ ...prior, [path]: target.line ?? null }));
-          void files.open(path);
+          void files.open(path, target.line ?? null);
         } else ownTab({ kind: "file", path: null, line: null });
         show({ kind: "file" });
         return;
       case "changes":
         if (!workspace) return;
+        setCommit(target.commit ?? null);
         ownTab({ kind: "changes" });
         show({ kind: "changes" });
         return;
@@ -310,7 +319,11 @@ export function CodingWorkspace({
     },
     shown: visible ? shownTab : null,
     hasProject: Boolean(files),
-    git: toGitSummary(workspace, changedFiles),
+    git: toGitSummary(
+      workspace,
+      changes.phase === "ready" ? changes.value : null,
+    ),
+    commitActions: availableCommitActions(can),
     refreshGit,
   };
 
@@ -323,7 +336,7 @@ export function CodingWorkspace({
     files,
     children: view,
     git: workspace
-      ? { workspace, refreshKey, onChangeCount: updateChangeCount }
+      ? { workspace, changes, refreshKey, can, commit }
       : null,
     panel,
     recent,

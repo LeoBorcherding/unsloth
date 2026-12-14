@@ -114,6 +114,8 @@ def run_child_scenarios(page, context, base, provider, first, second_id, report,
     child_url = lambda handle, attempt: base + f"/api/coding/conversations/{conversation}/children/{handle}/attempts/{attempt}"
     inspector = page.get_by_role("region", name="Subagent", exact=True)
     status = page.get_by_test_id("coding-run-status")
+    row_status = {"running": "running", "completed": "done", "failed": "failed"}
+    chip_status = {"running": "Running", "completed": "Done", "failed": "Failed"}
 
     def reopen_same():
         # A deliberate same-ID open mounts a fresh native view; await it.
@@ -136,30 +138,32 @@ def run_child_scenarios(page, context, base, provider, first, second_id, report,
     def open_inspector(handle, attempt, expected_status):
         trigger = row(handle, attempt)
         expect(trigger).to_be_visible(timeout=60000)
-        # The agent card names its delegated work; the exact attempt is its identity data.
-        expect(trigger).to_have_accessible_name(re.compile(r"^Agent "))
-        expect(trigger).to_have_attribute("data-child-status", expected_status, timeout=60000)
+        # The row opens the agent in the panel; the exact attempt is its identity data.
+        expect(trigger).to_have_accessible_name(re.compile(r"^Open .+ in the side panel: "))
+        expect(trigger).to_have_attribute("data-child-status", row_status[expected_status], timeout=60000)
         trigger.focus()
         trigger.press("Enter")
         expect(inspector).to_be_visible(timeout=60000)
         expect(inspector).to_have_attribute("data-testid", "coding-child-inspector")
         expect(inspector).to_have_attribute("data-child-handle", handle)
         expect(inspector).to_have_attribute("data-child-attempt", str(attempt))
-        expect(inspector.locator("header output")).to_have_text(expected_status.capitalize(), timeout=60000)
-        # Child transcript: the delegated input is a collapsed Task brief.
-        expect(inspector.locator("summary").filter(has_text="Task").first).to_be_visible(timeout=60000)
+        expect(inspector.locator("header output")).to_contain_text(chip_status[expected_status], timeout=60000)
+        # Child transcript: the delegated input is the quoted task from the parent.
+        expect(inspector.get_by_role("region", name="Task from parent", exact=True).first).to_be_visible(timeout=60000)
         # A retained result exists only once this exact attempt is terminal.
         result = inspector.get_by_role("region", name="Subagent result", exact=True)
         if expected_status == "running":
             expect(result).to_have_count(0)
         else:
-            expect(result.get_by_role("heading", name="Result", exact=True)).to_be_visible(timeout=60000)
-        assert_no_child_controls()
+            expect(result.get_by_role("heading", name=re.compile(r"^(Final report|Error)$"))).to_be_visible(timeout=60000)
+        assert_child_controls(expected_status == "running")
         return trigger
 
-    def assert_no_child_controls():
-        forbidden = re.compile(r"^(launch|continue|steer|stop|send message|replace)(\b| )", re.I)
-        expect(inspector.get_by_role("button", name=forbidden)).to_have_count(0)
+    def assert_child_controls(live):
+        # Stop and the message composer act on a live attempt only; launch and continue never exist.
+        expect(inspector.get_by_role("button", name="Stop", exact=True)).to_have_count(1 if live else 0)
+        expect(inspector.get_by_role("textbox", name=re.compile(r"^Message "))).to_have_count(1 if live else 0)
+        expect(inspector.get_by_role("button", name=re.compile(r"^(launch|continue|replace)\b", re.I))).to_have_count(0)
 
     def dismiss(trigger):
         page.get_by_role("button", name="Close workspace panel", exact=True).focus()
@@ -191,8 +195,8 @@ def run_child_scenarios(page, context, base, provider, first, second_id, report,
     evidence["attempts"] = [attempt]
     child = provider.request_matching(lambda request: request.is_child(FIRST_OBJECTIVE))
     trigger = open_inspector(handle, 1, "running")
-    # Inspector must not trap the parent-session cancellation control.
-    stop = page.get_by_role("button", name="Stop", exact=True)
+    # The panel must not trap the parent-session cancellation control.
+    stop = page.get_by_test_id("coding-composer-surface").get_by_role("button", name="Stop", exact=True)
     expect(stop).to_be_visible()
     expect(stop).to_be_enabled()
     stop.focus()
@@ -201,17 +205,17 @@ def run_child_scenarios(page, context, base, provider, first, second_id, report,
     expect(inspector).not_to_contain_text(FIRST_RESULT)
     snapshot(page, "children-desktop-running")
     dismiss(trigger)
-    scenario("A2-child-admission-not-terminal", f"Actual native functions.agent admitted {handle} attempt 1; keyboard inspector showed running, not completed; main-session Stop remained available and no child controls were exposed")
+    scenario("A2-child-admission-not-terminal", f"Actual native functions.agent admitted {handle} attempt 1; keyboard inspector showed running, not completed; main-session Stop remained available beside the agent's own Stop and composer")
 
     child.tool("child-read-large", "read_file", {"paths": ["child-large-input.txt"]})
     child = provider.request_matching(lambda request: request.is_child(FIRST_OBJECTIVE))
     assert "CHILD_LARGE_INPUT_BEGIN" in child.tool_result("child-read-large")
     # Terminal content exceeds the public transcript and retained-result bounds.
     child.text(FIRST_RESULT + " " + "y" * 40000 + " " + FIRST_TAIL)
-    expect(row(handle, 1)).to_have_attribute("data-child-status", "completed", timeout=60000)
+    expect(row(handle, 1)).to_have_attribute("data-child-status", "done", timeout=60000)
     trigger = open_inspector(handle, 1, "completed")
     expect(inspector).to_contain_text(FIRST_RESULT, timeout=60000)
-    expect(inspector.get_by_role("region", name="Subagent result", exact=True)).to_contain_text("Result clipped", timeout=60000)
+    expect(inspector.get_by_role("region", name="Subagent result", exact=True)).to_contain_text("Shortened to fit", timeout=60000)
     expect(inspector).not_to_contain_text(FIRST_TAIL)
     assert len(inspector.inner_text()) < 60000, "Inspector expanded oversized result without a public bound"
     box = inspector.bounding_box()
@@ -252,21 +256,23 @@ def run_child_scenarios(page, context, base, provider, first, second_id, report,
     evidence["attempts"].append(2)
     child = provider.request_matching(lambda request: request.is_child(SECOND_OBJECTIVE))
     expect(row(handle, 2)).to_have_attribute("data-child-status", "running", timeout=60000)
-    expect(row(handle, 1)).to_have_attribute("data-child-status", "completed")
+    expect(row(handle, 1)).to_have_attribute("data-child-status", "done")
     historical = assert_outcome(read_detail(handle, 1), handle, 1, "completed")
     assert historical == first_outcome, "Continuation overwrote retained attempt-one outcome"
     trigger = open_inspector(handle, 1, "completed")
     expect(inspector).to_contain_text(FIRST_RESULT)
     expect(inspector).not_to_contain_text("completion owed")
     snapshot(page, "children-desktop-historical-attempt-one")
-    # Attempt navigation is inspection only, not a launch/continuation control.
-    inspector.get_by_role("button", name="Attempt 2", exact=True).focus()
-    page.keyboard.press("Enter")
+    # Attempt navigation lives in the more-actions menu; it is not a launch/continuation control.
+    def show_attempt(attempt):
+        inspector.get_by_role("button", name="More agent actions", exact=True).focus()
+        page.keyboard.press("Enter")
+        page.get_by_role("menuitem", name=f"Show attempt {attempt}", exact=True).click()
+    show_attempt(2)
     expect(inspector).to_have_attribute("data-child-attempt", "2")
     # Running attempt 2 has no retained result region; it never shows attempt 1's.
     expect(inspector.get_by_role("region", name="Subagent result", exact=True).filter(has_text=FIRST_RESULT)).to_have_count(0)
-    inspector.get_by_role("button", name="Attempt 1", exact=True).focus()
-    page.keyboard.press("Enter")
+    show_attempt(1)
     expect(inspector).to_have_attribute("data-child-attempt", "1")
     expect(inspector).to_contain_text(FIRST_RESULT, timeout=60000)
     evidence["keyboard_attempt_navigation"] = [{"handle": handle, "from_attempt": 1, "to_attempt": 2}, {"handle": handle, "from_attempt": 2, "to_attempt": 1}]
@@ -281,7 +287,7 @@ def run_child_scenarios(page, context, base, provider, first, second_id, report,
     expect_connected(page)
     # The same native request is still the running one (no replay below).
     expect(status).to_have_text("Running", timeout=60000)
-    expect(row(handle, 1)).to_have_attribute("data-child-status", "completed", timeout=60000)
+    expect(row(handle, 1)).to_have_attribute("data-child-status", "done", timeout=60000)
     expect(row(handle, 2)).to_have_attribute("data-child-status", "running", timeout=60000)
     provider.assert_no_request()
     scenario("A2-child-continuation-disconnect", f"Continuation admitted the same {handle} attempt 2 while attempt 1 stayed completed and retained; browser-only disconnect/same-ID reopen recovered both attempts without native/provider replay")
@@ -344,7 +350,7 @@ def run_child_scenarios(page, context, base, provider, first, second_id, report,
     expect(page.get_by_test_id("coding-canonical-cwd")).to_have_attribute("title", reopened.value.json()["cwd"], timeout=60000)
     expect_connected(page)
     expect(page.locator('[data-sidebar="sidebar"][data-mobile="true"]')).to_be_hidden(timeout=60000)
-    expect(row(handle, 1)).to_have_attribute("data-child-status", "completed", timeout=60000)
+    expect(row(handle, 1)).to_have_attribute("data-child-status", "done", timeout=60000)
     expect(row(handle, 2)).to_have_attribute("data-child-status", "failed", timeout=60000)
     trigger = open_inspector(handle, 1, "completed")
     expect(inspector).to_contain_text(FIRST_RESULT, timeout=60000)

@@ -31,7 +31,7 @@ export function pendingCommandStore(
         value.name.length > 256
       )
         throw new Error(
-          "Invalid saved command identity. Inspect native effects before another action; no command was replayed.",
+          "Studio couldn't read the command it saved in this browser. Check whether the command ran before you run another.",
         );
       return { operation_id: value.operation_id, name: value.name };
     },
@@ -45,7 +45,7 @@ export function pendingCommandStore(
       target.setItem(key, value);
       if (target.getItem(key) !== value)
         throw new Error(
-          "Command delivery identity could not be persisted. No command was sent.",
+          "Studio couldn't save the command in this browser. Nothing was sent.",
         );
     },
     clear(operation: string) {
@@ -54,7 +54,7 @@ export function pendingCommandStore(
       target.removeItem(key);
       if (target.getItem(key) !== null)
         throw new Error(
-          "Confirmed command delivery identity could not be cleared. Restore browser storage before another action.",
+          "Studio couldn't clear the finished command from this browser. Allow site storage, then try again.",
         );
     },
   };

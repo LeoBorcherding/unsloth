@@ -16,8 +16,7 @@ import struct
 import zlib
 
 from coding_picker_scenarios import picker_trigger
-from coding_run_scenarios import expand_tool, unfold_activity
-from coding_ui import opened_id
+from coding_ui import expand_tool, opened_id, unfold_activity
 
 SKILL_NAME = "project-visual"
 SKILL_SENTINEL = "TICKET242_SKILL_BODY_SENTINEL"

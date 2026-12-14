@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
-import * as questionFlow from "../src/features/coding/question-flow.ts";
 import assert from "node:assert/strict";
 import test from "node:test";
 import type * as Surface from "../src/features/coding/coding-surface.tsx";
@@ -75,10 +74,9 @@ test("main history ignores unrelated run errors and retains paging recovery afte
     active_request: null,
     running_configuration: null,
     requests: [],
-    pending_user_request: false,
     plan: null,
     action_disabled_reason: null,
-    user_request: null,
+    user_requests: [],
   };
   let deliver!: (event: unknown) => Promise<void>;
   let reads = 0;
@@ -184,12 +182,9 @@ test("main history ignores unrelated run errors and retains paging recovery afte
     new URL("../src/features/coding/coding-surface.tsx", import.meta.url),
     {
       "react/jsx-runtime": stubJsxRuntime(),
-      "react-dom": { createPortal: () => null },
-      "@/features/chat": { ContextUsageBar: "context-usage", useExternalProvidersStore: () => true },
+      "@/features/chat": { useExternalProvidersStore: () => true },
       "./model-selection": modelSelection,
       "./panel-controller": { useCodingPanel: () => ({ refreshGit: () => {} }) },
-      "./coding-layout-context": { CodingLayoutHosts: { current: { contextUsage: null } } },
-      "./context-usage": { codingContextUsage: () => ({}) },
       react: {
         useContext: (context: { current: unknown }) => context.current,
         useState(initial: unknown) {
@@ -233,19 +228,19 @@ test("main history ignores unrelated run errors and retains paging recovery afte
         ComposerFooter: "footer",
       },
       "./dock-strips": { DockStrips: "dock-strips" },
-      "./status-card": { StatusCard: "status-card" },
+      "./status-card": {
+        StatusCard: "status-card",
+        useStatusCardPinned: () => false,
+      },
       "./history-edge": edge,
       "./history-scroll": historyScroll,
       "./coding-model-selector": { CodingModelSelector: "model-picker" },
       "./model-handoff-dialog": { ReplyMenu: () => null },
       "./plan-card": { PlanCard: "plan" },
       "./project-overlap-dialog": { ProjectOverlapDialog: "overlap" },
-      "./question-card": { QuestionChip: "question" },
-      "./question-flow": questionFlow,
       "./recovery-controls": { CodingRecoveryControls: "recovery" },
       "./run-runtime": { codingRunAdapter: () => ({}) },
       "./run-session": { ...runSession, createCodingRun: () => run },
-      "./subagent-card": { ChildActivityRows: "children" },
       "./tool-report": { DisclosureMemory: "disclosures" },
       "./transcript": {
         AnswerFocus: { Provider: "answer-focus" },
@@ -259,6 +254,7 @@ test("main history ignores unrelated run errors and retains paging recovery afte
         },
       },
       "./unsent-draft": { CodingUnsentDraft: "draft" },
+      "./workspace-model": { endedChanges: () => 0, toTurnTiming: () => ({ startedAt: null }) },
     },
   );
   const render = () => {

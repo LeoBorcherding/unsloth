@@ -150,10 +150,11 @@ const common = {
   "./model-targets": { ...targetsModule, useCodingTargets: () => targets },
   "./run-session": runSession,
   "./shared-session": { codingSession },
+  "./plan-model": { plainTitle: (title: string) => title.replaceAll("`", "") },
 };
 const { PlanDecisionPrompt } = loadWithStubs<typeof PlanDecision>(
   new URL("../src/features/coding/plan-decision.tsx", import.meta.url),
-  { ...common, "./composer-decision": named("ComposerDecision") },
+  { ...common, "./ui": named("NumberedOptionCard") },
 );
 const { ReplyMenu } = loadWithStubs<typeof Dialog>(
   new URL("../src/features/coding/model-handoff-dialog.tsx", import.meta.url),
@@ -192,13 +193,14 @@ const state = (extra: Record<string, unknown> = {}) => ({
     { kind: "user", text: "Add a word counter." },
     { kind: "assistant", text: "Here is the plan." },
   ],
-  terminalPermissions: { kind: "ready", mode: "auto" },
+  terminalPermissions: { kind: "ready", permissions: { terminal: "auto", edits: "allow", allowEditsUntilGoalEnds: false } },
   native: {
     info: { id: "c1", cwd: "/work" },
     configuration: { provider: "studio-local", model: "qwen", mode: "plan" },
     plan,
     active_request: null,
     requests: [],
+    user_requests: [],
   },
   ...extra,
 });
@@ -213,54 +215,109 @@ test("friendly names drop the quant and GGUF suffix; exact names keep both", () 
   );
 });
 
-test("plan decisions stay three, with a short Change selector beside fresh context", () => {
-  const decided: unknown[] = [];
-  const run = { decidePlan: async (...args: unknown[]) => void decided.push(args) };
-  const view = mount(PlanDecisionPrompt, { state: state(), run });
+type Option = { id: string; label: string; detail: string; trailing?: unknown };
+function planDecision(source = state(), run: Record<string, unknown> = {}) {
+  const view = mount(PlanDecisionPrompt, {
+    decision: { kind: "plan", plan: { native: plan } },
+    state: source,
+    run,
+  });
   let tree = view.render();
-  const buttons = () =>
-    findAll(tree, (element) => typeof element.props["data-decision"] === "string");
+  const card = () => find(tree, (element) => Array.isArray(element.props.options));
+  const options = () => card().props.options as Option[];
+  return {
+    options,
+    card,
+    rerender: () => {
+      tree = view.rerender();
+    },
+    choose: (id: string) =>
+      (card().props.onChoose as (option: Option, via: string) => void)(
+        options().find((option) => option.id === id) as Option,
+        "digit",
+      ),
+  };
+}
+let focused: string[] = [];
+(globalThis as { document?: unknown }).document = {
+  querySelector: (selector: string) => ({ focus: () => focused.push(selector) }),
+};
+
+test("plan decisions: implement here, implement in a fresh chat on any model, or keep planning", async () => {
+  const decided: unknown[] = [];
+  const source = state();
+  const view = planDecision(source, {
+    decidePlan: async (...args: unknown[]) => void decided.push(args),
+  });
   assert.deepEqual(
-    buttons().map((button) => button.props["aria-label"]),
-    ["Implement", "Implement with fresh context", "Save and stop"],
+    view.options().map(({ label, detail }) => [label, detail]),
+    [
+      ["Implement", "Build it here, in this chat"],
+      ["Implement in a fresh chat", "Plan only, context cleared"],
+      ["Keep planning", "Tell the agent what to change"],
+    ],
   );
-  const selector = find(tree, (element) => element.type === picker);
+  const selector = view.options()[1].trailing as StubElement;
+  assert.equal(selector.type, picker);
   assert.equal(selector.props.includeOrigin, true);
   assert.equal(selector.props.value, null);
-  assert.equal(text(selector.props.children).trim(), "Change");
+  assert.equal(text(selector.props.children).trim(), "Change model");
 
-  // Default: the existing native decision.
-  (buttons()[1]?.props.onClick as () => void)();
-  assert.deepEqual(decided, [[plan, "implement_fresh"]]);
+  view.choose("implement");
+  assert.deepEqual(decided, [[plan, "implement"]]);
 
-  // Choosing a model only relabels; nothing runs until Implement.
-  (selector.props.onChange as (target: unknown) => void)(gguf);
-  tree = view.rerender();
-  assert.equal(calls.length, 0);
-  const fresh = buttons()[1];
-  assert.ok(fresh);
-  assert.equal(fresh.props["aria-label"], "Implement with Inkling-2-Mini");
-  assert.equal(fresh.props.title, "Inkling-2-Mini-GGUF · UD-Q4_K_M · Studio local");
-  assert.match(text(fresh.props.children), /Starts a new Build conversation from this plan\./);
-  assert.equal(buttons().length, 3);
-  const exact = find(tree, (element) => element.type === picker);
-  assert.equal(text(exact.props.children).trim(), "Change");
-  assert.match(
-    String((exact.props.children as StubElement).props.title),
-    /UD-Q4_K_M · Studio local/,
-  );
-
-  (fresh.props.onClick as () => void)();
+  // A fresh chat starts on the current model unless another is chosen.
+  view.choose("fresh_chat");
   assert.deepEqual(calls.pop(), [
     "implementPlanWithModel",
-    state(),
+    source,
+    plan,
+    { provider: "studio-local", model: "qwen" },
+  ]);
+  (selector.props.onChange as (target: unknown) => void)(gguf);
+  view.rerender();
+  assert.equal(calls.length, 0);
+  const chosen = view.options()[1].trailing as StubElement;
+  assert.equal(text(chosen.props.children).trim(), "Inkling-2-Mini");
+  view.choose("fresh_chat");
+  assert.deepEqual(calls.pop(), [
+    "implementPlanWithModel",
+    source,
     plan,
     { provider: "studio-local", model: "inkling" },
   ]);
+
+  // Keep planning sends nothing and puts the cursor in the prompt.
+  focused = [];
+  view.choose("keep_planning");
+  assert.equal(calls.length, 0);
   assert.equal(decided.length, 1);
-  // The others still decide natively.
-  (buttons()[0]?.props.onClick as () => void)();
-  assert.deepEqual(decided.at(-1), [plan, "implement"]);
+  assert.deepEqual(focused, [
+    '[data-testid="coding-composer-surface"] textarea[aria-label="Coding prompt"]',
+  ]);
+});
+
+test("a plan that cannot be decided now offers only Keep planning, with the reason", () => {
+  runSession.reasons.all = "Jump to latest to review the current plan before choosing an action.";
+  try {
+    const view = planDecision(state(), {});
+    assert.deepEqual(
+      view.options().map((option) => option.id),
+      ["keep_planning"],
+    );
+    assert.match(text(view.card().props.children), /Jump to latest/);
+  } finally {
+    runSession.reasons.all = null;
+  }
+});
+
+test("without a configured model there is no fresh chat to start", () => {
+  const source = state();
+  source.native.configuration = { provider: null, model: null, mode: "plan" } as never;
+  assert.deepEqual(
+    planDecision(source, {}).options().map((option) => option.id),
+    ["implement", "keep_planning"],
+  );
 });
 
 test("reply menu opens a read-first brief and hands off the reviewed text", async () => {
@@ -350,4 +407,23 @@ test("a refused handoff keeps the dialog open with the session's reason", async 
     accept = true;
     sessionState.openingError = null;
   }
+});
+
+test("a subagent's model chip names its route as the catalog does, and hides an id the catalog cannot name", () => {
+  const { modelChipName, routeOrigin } = targetsModule;
+  const origin = routeOrigin("studio-local/unsloth/Qwen3.8-27B-GGUF");
+  assert.deepEqual(origin, { provider: "studio-local", model: "unsloth/Qwen3.8-27B-GGUF" });
+  assert.equal(modelChipName(targets, origin), "Qwen3.8-27B-GGUF");
+  assert.equal(
+    modelChipName({ loaded: false, originName: "unsloth/Qwen3.8-27B-GGUF" }, origin),
+    null,
+    "nothing while the catalog loads",
+  );
+  assert.equal(
+    modelChipName({ loaded: true, originName: "unsloth/Qwen3.8-27B-GGUF" }, origin),
+    null,
+    "a route the catalog does not list shows no raw id",
+  );
+  assert.equal(routeOrigin("child-test-internal"), null);
+  assert.equal(modelChipName(targets, null), null);
 });

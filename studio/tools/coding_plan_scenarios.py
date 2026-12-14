@@ -10,14 +10,14 @@ from __future__ import annotations
 import re
 
 from coding_recovery_scenarios import VIEW_FAULT_SCRIPT, captured_state, wait_native_terminal
-from coding_ui import enter_plan_mode, expect_connected, open_saved, opened_id
+from coding_ui import activity_toggle, enter_plan_mode, expect_connected, open_saved, opened_id
 
 
-ACTION_LABELS = {
-    "implement": "Implement",
-    "implement_fresh": "Implement with fresh context",
-    "save_and_stop": "Save and stop",
-}
+# Decisions the plan-actions route accepts. The composer sends only `implement`;
+# the others are exercised on the route directly.
+NATIVE_DECISIONS = ("implement", "implement_fresh", "save_and_stop")
+# The composer's plan options, in order. Option 2 starts a new chat, not a native decision.
+OPTION_LABELS = ("Implement", "Implement in a fresh chat", "Keep planning")
 
 
 def proposed_plan(name: str, marker: str, filename: str, notes: int = 0) -> str:
@@ -51,14 +51,14 @@ def provider_context(request) -> str:
 
 
 def action_body(plan: dict, decision: str) -> dict:
-    assert decision in ACTION_LABELS, "Unknown plan action"
+    assert decision in NATIVE_DECISIONS, "Unknown plan action"
     assert isinstance(plan.get("id"), str) and plan["id"], "Native plan identity absent"
     assert isinstance(plan.get("revision"), str) and plan["revision"], "Native plan revision absent"
     return {"plan_id": plan["id"], "revision": plan["revision"], "decision": decision}
 
 
 def validate_action_ack(ack: dict, conversation: str, plan: dict, decision: str) -> None:
-    assert decision in ACTION_LABELS, "Unknown plan action"
+    assert decision in NATIVE_DECISIONS, "Unknown plan action"
     assert ack["conversation_id"] == conversation, "Action ACK retargeted conversation"
     assert ack["plan_id"] == plan["id"], "Action ACK retargeted plan"
     assert ack["decision"] == decision, "Action ACK changed decision"
@@ -84,7 +84,7 @@ def run_plan_scenarios(page, context, base, provider, first, second_id, report,
     status = page.get_by_test_id("coding-run-status")
     card = page.get_by_test_id("coding-current-plan")
     decisions = page.get_by_test_id("coding-plan-decision")
-    # The footer chip exists only while native configuration reports Plan mode.
+    # The toolbar chip exists only while native configuration reports Plan mode.
     plan_chip = page.get_by_test_id("coding-plan-mode")
     notices = page.get_by_test_id("coding-event-status")
     evidence = report.setdefault("plan", {"kind": "deterministic-http-provider-real-native-plan-actions",
@@ -209,15 +209,19 @@ def run_plan_scenarios(page, context, base, provider, first, second_id, report,
         provider.assert_no_request()
 
     def act(plan, decision):
+        """Implement through the composer's option; other native decisions on the route."""
         nonlocal current_request
-        button = decisions.get_by_role("button", name=ACTION_LABELS[decision], exact=True)
-        expect(button).to_be_enabled(timeout=60000)
-        with page.expect_response(lambda response: response.url == action_url and response.request.method == "POST", timeout=60000) as waiting:
-            button.focus()
-            button.press("Enter")
-        response = waiting.value
+        if decision == "implement":
+            button = decisions.get_by_role("button", name="Implement", exact=True)
+            expect(button).to_be_enabled(timeout=60000)
+            with page.expect_response(lambda response: response.url == action_url and response.request.method == "POST", timeout=60000) as waiting:
+                button.focus()
+                button.press("Enter")
+            response = waiting.value
+            assert response.request.post_data_json == action_body(plan, decision)
+        else:
+            response = context.request.post(action_url, data=action_body(plan, decision), headers=headers, timeout=60000)
         assert response.ok, f"Native plan action failed ({response.status}): {response.text()}"
-        assert response.request.post_data_json == action_body(plan, decision)
         ack = response.json()
         validate_action_ack(ack, conversation, plan, decision)
         evidence["actions"].append(ack)
@@ -235,7 +239,7 @@ def run_plan_scenarios(page, context, base, provider, first, second_id, report,
             # groups by keyboard until the exact native call is rendered.
             groups = page.get_by_test_id("coding-activity-group")
             for index in reversed(range(groups.count())):
-                toggle = groups.nth(index).locator(":scope > button")
+                toggle = activity_toggle(groups.nth(index))
                 if toggle.get_attribute("aria-expanded") != "true":
                     toggle.focus()
                     toggle.press("Enter")
@@ -317,13 +321,13 @@ def run_plan_scenarios(page, context, base, provider, first, second_id, report,
         expect(card.get_by_test_id("coding-plan-content")).to_contain_text("Review note 24")
         content_height = card.get_by_test_id("coding-plan-content").evaluate("el => el.clientHeight")
         assert content_height <= min(380, height * 0.45) + 1, f"Plan preview was not bounded ({content_height}px)"
-        expect(card.get_by_test_id("coding-plan-status")).to_have_text("Ready for review")
+        expect(card.get_by_test_id("coding-plan-status")).to_contain_text("Ready for review")
         toggle = fold_toggle()
         expect(toggle).to_have_count(1)
         expect(toggle).to_have_attribute("aria-expanded", "false")
         snapshot(page, "plan-" + label + "-preview")
         expand()
-        expect(card.get_by_role("heading", name="Delivery Plan")).to_be_visible()
+        expect(card.get_by_role("heading", name="Steps")).to_be_visible()
         expect(card.get_by_role("heading", name="Review Notes")).to_be_visible()
         expect(card.get_by_test_id("coding-plan-content")).to_contain_text("PLAN_KEEP_239")
         expect(card.get_by_role("button", name="Copy plan", exact=True)).to_be_visible()
@@ -332,7 +336,7 @@ def run_plan_scenarios(page, context, base, provider, first, second_id, report,
         expect(page.get_by_test_id("coding-composer-surface").get_by_test_id("coding-plan-decision")).to_be_visible()
         previous_bottom = 0
         decisions.get_by_role("button").first.focus()
-        for name in ACTION_LABELS.values():
+        for name in OPTION_LABELS:
             button = decisions.get_by_role("button", name=name, exact=True)
             expect(button).to_be_enabled()
             expect(button).to_be_focused()
@@ -341,7 +345,7 @@ def run_plan_scenarios(page, context, base, provider, first, second_id, report,
             assert box["y"] >= previous_bottom
             previous_bottom = box["y"] + box["height"]
             button.press("Tab")
-            if name == ACTION_LABELS["implement_fresh"]:
+            if name == "Implement in a fresh chat":
                 model_picker = decisions.get_by_test_id("coding-plan-fresh-model")
                 expect(model_picker).to_be_focused()
                 model_picker.press("Tab")
@@ -387,10 +391,12 @@ def run_plan_scenarios(page, context, base, provider, first, second_id, report,
     held = provider.request()
     expect(status).to_have_text("Running", timeout=60000)
     expand()
-    for name in ACTION_LABELS.values():
-        expect(page.get_by_role("button", name=name, exact=True)).to_be_disabled()
+    # Only Keep planning stays: it moves to the prompt and needs no admission.
+    for name in OPTION_LABELS[:2]:
+        expect(decisions.get_by_role("button", name=name, exact=True)).to_have_count(0)
+    expect(decisions.get_by_role("button", name="Keep planning", exact=True)).to_be_enabled()
     expect(decisions).to_contain_text(re.compile("busy|running|wait|active", re.I))
-    for decision in ACTION_LABELS:
+    for decision in NATIVE_DECISIONS:
         reject(original_plan, decision, "native-busy")
     assert state()["active_request"] == busy_ack["request_id"]
     # Native configuration may select the next mode while work is active. This
@@ -406,7 +412,7 @@ def run_plan_scenarios(page, context, base, provider, first, second_id, report,
     settled("PLAN_BUSY_COMPLETED_239")
     assert state()["plan"] == original_plan and state()["configuration"]["mode"] == "build"
     tool_row("plan-running-denied-write", "write_file", "Plan mode is read-only")
-    scenario("A2-native-busy-plan-controls", "All three plan commands were rejected by native busy admission while a real provider turn was held; rendered disabled controls explained the busy reason and current request/plan identities were unchanged")
+    scenario("A2-native-busy-plan-controls", "All three native plan decisions were rejected by native busy admission while a real provider turn was held; the rendered card offered only Keep planning with the busy reason and current request/plan identities were unchanged")
     scenario("A2-mode-does-not-rewrite-running-plan", "Authenticated mode command selected authoritative Build for future work while the existing native Plan request still refused a real write_file; exact running request settled without changing or accepting its pending plan")
 
     ack = act(original_plan, "implement")
@@ -462,17 +468,17 @@ def run_plan_scenarios(page, context, base, provider, first, second_id, report,
     page.reload()
     reopen()
     assert plan_capture("PLAN_SAVE_239", "saved_stopped") == saved
-    expect(decisions).to_be_hidden()
-    page.get_by_text("Resume saved plan", exact=False).click()
+    # A plan an earlier session saved reads as ready for review, with the same decision.
+    expect(card.get_by_test_id("coding-plan-status")).to_contain_text("Ready for review")
     expect(transcript).to_contain_text(save_prompt)
-    expect(page.get_by_role("button", name=ACTION_LABELS["implement"], exact=True)).to_be_enabled()
-    expect(page.get_by_role("button", name=ACTION_LABELS["implement_fresh"], exact=True)).to_be_enabled()
-    expect(page.get_by_role("button", name=ACTION_LABELS["save_and_stop"], exact=True)).to_have_count(0)
+    for name in OPTION_LABELS:
+        expect(decisions.get_by_role("button", name=name, exact=True)).to_be_enabled()
+    expect(page.get_by_role("button", name="Save and stop", exact=True)).to_have_count(0)
     provider.assert_no_request()
     snapshot(page, "plan-saved-stopped-reopened")
     evidence["context_outcomes"].append({"decision": "save_and_stop", "request_id": None, "mode": "build",
                                          "implementation_started": False, "saved_history_reopened": True})
-    scenario("A2-save-stop-history", "Save and stop persisted the exact native artifact as saved-stopped in Build without any provider call, request admission or file write; actual reload/reopen retained identity/content/status, exposed deliberate implementation choices for the saved current plan and disabled redundant saving")
+    scenario("A2-save-stop-history", "Native save-and-stop persisted the exact artifact as saved-stopped in Build without any provider call, request admission or file write; actual reload/reopen retained identity/content/status and showed the saved current plan as ready for review with the composer's three options")
 
     lost_plan, _ = propose("Lost acknowledgement implementation", "PLAN_LOST_ACK_239", "plan-lost-ack.txt")
     page.add_init_script(VIEW_FAULT_SCRIPT)
@@ -517,8 +523,8 @@ def run_plan_scenarios(page, context, base, provider, first, second_id, report,
         current_request = deliveries[0]["request_id"]
         evidence["actions"].append(dict(deliveries[0], acknowledgement_lost=True))
         expect(unconfirmed).to_be_visible(timeout=60000)
-        for name in ACTION_LABELS.values():
-            expect(page.get_by_role("button", name=name, exact=True)).to_be_disabled()
+        for name in OPTION_LABELS[:2]:
+            expect(page.get_by_role("button", name=name, exact=True)).to_have_count(0)
         for width, height, label in ((1440, 1000, "desktop"), (390, 844, "narrow")):
             page.set_viewport_size({"width": width, "height": height})
             assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
@@ -538,7 +544,6 @@ def run_plan_scenarios(page, context, base, provider, first, second_id, report,
         page.evaluate("window.codingDropView = false")
         outage["active"] = False
         expect_connected(page)
-        expect(page.get_by_test_id("coding-plan-reconciliation")).to_contain_text("No command was replayed", timeout=60000)
         settled("PLAN_LOST_ACK_COMPLETED_239")
         # settled() matched the exact accepted request natively; no request-ID readout remains.
         assert state()["requests"][-1]["id"] == deliveries[0]["request_id"], "Reconnect reconciled a different native request"
@@ -566,21 +571,21 @@ def run_plan_scenarios(page, context, base, provider, first, second_id, report,
     assert final_plan["id"] == lost_plan["id"]
     # The implemented current plan is a quiet record; its text opens on request.
     final_record = page.get_by_test_id("coding-historical-plan").and_(page.locator('[data-plan-id="' + lost_plan["id"] + '"]'))
-    expect(final_record.get_by_test_id("coding-plan-status")).to_have_text("Implemented")
+    expect(final_record.get_by_test_id("coding-plan-status")).to_contain_text("Done")
     expect(final_record.get_by_test_id("coding-plan-content")).to_have_count(0)
     final_record.get_by_test_id("coding-plan-toggle").press("Enter")
     expect(final_record.get_by_test_id("coding-plan-content")).to_contain_text("PLAN_LOST_ACK_239")
     final_record.get_by_test_id("coding-plan-toggle").press("Enter")
     expect(final_record.get_by_test_id("coding-plan-content")).to_have_count(0)
-    for name in ACTION_LABELS.values():
+    for name in OPTION_LABELS:
         expect(page.get_by_role("button", name=name, exact=True)).to_have_count(0)
-    for old_plan, marker, lifecycle, lifecycle_label in ((original_plan, "PLAN_KEEP_239", "completed", "Implemented"),
+    for old_plan, marker, lifecycle, lifecycle_label in ((original_plan, "PLAN_KEEP_239", "completed", "Done"),
                                                           (save_plan, "PLAN_SAVE_239", "saved_stopped", "Saved")):
         history = page.get_by_test_id("coding-historical-plan").and_(page.locator('[data-plan-id="' + old_plan["id"] + '"]')).last
         expect(history).to_be_visible(timeout=60000)
         # A historical record is one line: identity and lifecycle, plan text on request.
         expect(history).to_have_attribute("data-plan-status", lifecycle)
-        expect(history.get_by_test_id("coding-plan-status")).to_have_text(lifecycle_label)
+        expect(history.get_by_test_id("coding-plan-status")).to_contain_text(lifecycle_label)
         toggle = history.get_by_test_id("coding-plan-toggle")
         expect(toggle).to_have_count(1)
         expect(toggle).to_contain_text(old_plan["name"])
@@ -594,7 +599,7 @@ def run_plan_scenarios(page, context, base, provider, first, second_id, report,
         expect(history).to_have_attribute("data-plan-view", "full")
         expect(history.get_by_test_id("coding-plan-content")).to_contain_text(marker)
         # Inspection only: the disclosure and Copy, never a plan decision.
-        for name in ACTION_LABELS.values():
+        for name in OPTION_LABELS:
             expect(history.get_by_role("button", name=name, exact=True)).to_have_count(0)
         expect(history.get_by_role("button")).to_have_count(2)
         expect(history.get_by_role("button", name="Copy plan", exact=True)).to_be_visible()

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+import * as subagentModule from "../src/features/coding/subagent.ts";
 import assert from "node:assert/strict";
 import test from "node:test";
 import * as React from "react";
@@ -8,10 +9,13 @@ import * as ReactDOM from "react-dom";
 import { renderToStaticMarkup } from "react-dom/server";
 import type * as ApprovalModule from "../src/features/coding/pending-approval.tsx";
 import type * as QuestionCardModule from "../src/features/coding/question-card.tsx";
+import * as approvalModule from "../src/features/coding/approval.ts";
+import * as childTypes from "../src/features/coding/child-types.ts";
+import * as workspaceModel from "../src/features/coding/workspace-model.ts";
 import * as lucide from "lucide-react";
 import * as questionFlow from "../src/features/coding/question-flow.ts";
 import { loadWithStubs } from "./helpers/module-stubs.ts";
-import { createCodingRun } from "../src/features/coding/run-session.ts";
+import { codingSendBlockedReason, createCodingRun } from "../src/features/coding/run-session.ts";
 import { CodingHttpError } from "../src/features/coding/errors.ts";
 import type {
   AnswerTarget,
@@ -22,8 +26,13 @@ import type {
 } from "../src/features/coding/run-types.ts";
 import { memorySubmissionStorage } from "./coding-storage-fixture.ts";
 
+/** The question the composer asks, if it asks one. */
+function questionForm(state: Parameters<typeof workspaceModel.composerDecision>[0]) {
+  const decision = workspaceModel.composerDecision(state);
+  return decision?.kind === "question" ? decision.form : null;
+}
 function currentTarget(run: ReturnType<typeof createCodingRun>): AnswerTarget {
-  const target = run.getSnapshot().answerTarget;
+  const target = run.getSnapshot().answerTargets[0];
   assert.ok(target, "A current native answer target must exist");
   return target;
 }
@@ -38,11 +47,11 @@ const waiting = (id = "question"): NativeState => ({
   running_configuration: null,
   active_request: "request",
   requests: [{ id: "request", status: "running", submission_key: "key" }],
-  pending_user_request: true,
   plan: null,
   action_disabled_reason: null,
-  user_request: {
+  user_requests: [{
     id,
+    source: { kind: "main" },
     questions: [
       {
         id: "choice",
@@ -54,7 +63,7 @@ const waiting = (id = "question"): NativeState => ({
         ],
       },
     ],
-  },
+  }],
 });
 const answers: NativeAnswer[] = [
   {
@@ -165,6 +174,20 @@ function harness() {
   };
 }
 
+/** The real numbered option card, as the decisions render it. */
+function optionCard() {
+  return loadWithStubs<Record<string, unknown>>(
+    new URL("../src/features/coding/ui/numbered-option-card.tsx", import.meta.url),
+    {
+      react: React,
+      "react/jsx-runtime": jsxRuntime,
+      "@/lib/utils": { cn: (...parts: unknown[]) => parts.filter(Boolean).join(" ") },
+      "lucide-react": lucide,
+    },
+    { relativePassthrough: true },
+  );
+}
+
 function loadQuestionCard() {
   const card = loadWithStubs<typeof QuestionCardModule>(
     new URL("../src/features/coding/question-card.tsx", import.meta.url),
@@ -175,6 +198,7 @@ function loadQuestionCard() {
       "@/components/ui/button": { Button: "button" },
       "lucide-react": lucide,
       "./question-flow": questionFlow,
+      "./ui": optionCard(),
     },
   );
   /** The connected composer pieces, as the composer places them. */
@@ -200,19 +224,19 @@ test("rendered question controls and submission preserve long native IDs, labels
   try {
     await h.start({
       ...waiting(),
-      user_request: { id: "question", questions: [{
+      user_requests: [{ id: "question", source: { kind: "main" }, questions: [{
         id: questionId, prompt: "Keep the full answer", allow_multiple: false,
         options: [{ label, description: "Native long option" }],
-      }] },
+      }] }],
     });
     const target = currentTarget(h.run);
     h.run.editAnswer(target, input);
     const html = renderToStaticMarkup(React.createElement(Composer, {
-      form: questionFlow.composerQuestionForm(h.run.getSnapshot()), run: h.run, live: true, focus: false,
+      form: questionForm(h.run.getSnapshot()), run: h.run, live: true, focus: false,
     }));
     assert.doesNotMatch(html, /<form\b/, "the composer's own form is the only form");
     assert.equal(/\bmaxlength=/i.test(html), false, "the textarea must not impose an independent answer cap");
-    assert.equal(html.includes(`value="${label}"`), true);
+    assert.equal(html.includes(`>${label}<`), true, "the option shows its full native label");
     assert.equal(html.includes(freeform), true, "the rendered draft is not clipped or normalized");
     await h.run.answer(target);
     assert.deepEqual(h.calls, [{ id: "conversation", target, answers: input }]);
@@ -235,7 +259,7 @@ test("same-owner view invalidation preserves rows and question draft but renews 
     h.failWatch(Object.assign(new Error("View invalidated by compatible reopen"), { viewInvalidated: true }));
     await new Promise((resolve) => setImmediate(resolve));
     assert.equal(h.run.getSnapshot().connection, "loading");
-    assert.equal(h.run.getSnapshot().answerTarget, null);
+    assert.deepEqual(h.run.getSnapshot().answerTargets, []);
     assert.deepEqual(h.run.getSnapshot().rows, before.rows);
     assert.deepEqual(h.run.getSnapshot().native, before.native);
     await h.run.answer(target);
@@ -243,7 +267,6 @@ test("same-owner view invalidation preserves rows and question draft but renews 
     await h.start();
     const renewed = currentTarget(h.run);
     assert.notEqual(renewed.subscription, target.subscription);
-    assert.equal(renewed.request_id, target.request_id);
     assert.equal(renewed.user_request_id, target.user_request_id);
     assert.deepEqual(h.run.getSnapshot().answerForms[0].answers, answers);
     assert.ok(published.every((state) => !state.disconnected && !state.reopenRequired && state.error === null));
@@ -268,7 +291,7 @@ for (const status of [409, 503]) {
       await h.run.answer(target);
       assert.equal(h.run.getSnapshot().reopenRequired, true);
       assert.equal(h.run.getSnapshot().connection, "disconnected");
-      assert.equal(h.run.getSnapshot().answerTarget, null);
+      assert.deepEqual(h.run.getSnapshot().answerTargets, []);
       assert.deepEqual(h.run.getSnapshot().answerForms[0].answers, answers);
       h.run.connect();
       await h.run.answer(target);
@@ -302,7 +325,7 @@ for (const status of [409, 503]) {
       await h.run.answer(target);
       assert.equal(h.run.getSnapshot().reopenRequired, true);
       assert.equal(h.run.getSnapshot().connection, "disconnected");
-      assert.equal(h.run.getSnapshot().answerTarget, null);
+      assert.deepEqual(h.run.getSnapshot().answerTargets, []);
       assert.equal(h.run.getSnapshot().answerForms[0].status, "accepted");
       assert.deepEqual(h.run.getSnapshot().answerForms[0].answers, answers);
       assert.equal(h.run.getSnapshot().rows[0].id, "accepted");
@@ -358,8 +381,8 @@ test("mode selection preserves the current question draft without deciding its p
     "No optimistic mode change",
   );
   assert.deepEqual(
-    h.run.getSnapshot().answerTarget,
-    stale,
+    h.run.getSnapshot().answerTargets,
+    [stale],
     "A mode-only command keeps the ordered view; question controls stay live",
   );
   assert.equal(h.run.getSnapshot().planControl?.kind, "mode");
@@ -390,7 +413,7 @@ test("native controls and exact conversation/view/request/question answers; no o
   const target = currentTarget(h.run);
   assert.deepEqual(
     h.run.getSnapshot().answerForms[0].question,
-    waiting().user_request,
+    waiting().user_requests[0],
   );
   h.run.editAnswer(target, answers);
   let resolve!: (result: Awaited<ReturnType<RunApi["answer"]>>) => void;
@@ -448,7 +471,7 @@ test("replacement and Stop invalidate stale answers without modifying the replac
   assert.deepEqual(h.run.getSnapshot().answerForms[0].answers, answers);
   assert.equal(h.run.getSnapshot().answerForms[0].status, "inactive");
   assert.equal(
-    h.run.getSnapshot().answerTarget?.user_request_id,
+    h.run.getSnapshot().answerTargets[0]?.user_request_id,
     "replacement",
   );
   const replacement = currentTarget(h.run);
@@ -467,12 +490,11 @@ test("replacement and Stop invalidate stale answers without modifying the replac
     state: {
       ...waiting(),
       active_request: null,
-      pending_user_request: false,
-      user_request: null,
+      user_requests: [],
       requests: [{ id: "request", status: "cancelled", submission_key: "key" }],
     },
   });
-  assert.equal(h.run.getSnapshot().answerTarget, null);
+  assert.deepEqual(h.run.getSnapshot().answerTargets, []);
   await h.run.answer(replacement);
   assert.equal(h.calls.length, 0);
   h.run.detach();
@@ -488,7 +510,7 @@ test("lost ACK reconciles against accepted public history and never replays", as
   });
   await h.run.answer(target);
   assert.equal(h.run.getSnapshot().answerForms[0].status, "uncertain");
-  assert.equal(h.run.getSnapshot().answerTarget, null);
+  assert.deepEqual(h.run.getSnapshot().answerTargets, []);
   h.setRows([
     {
       id: "accepted",
@@ -499,8 +521,7 @@ test("lost ACK reconciles against accepted public history and never replays", as
   ]);
   await h.start({
     ...waiting(),
-    user_request: null,
-    pending_user_request: false,
+    user_requests: [],
   });
   assert.equal(h.run.getSnapshot().answerForms[0].status, "accepted");
   assert.equal(h.run.getSnapshot().rows[0].historical, true);
@@ -535,8 +556,7 @@ test("another live view's accepted answer replaces an unsubmitted local draft wi
   h.run.connect();
   await h.start({
     ...waiting(),
-    user_request: null,
-    pending_user_request: false,
+    user_requests: [],
   });
   assert.equal(h.run.getSnapshot().answerForms[0].status, "accepted");
   assert.deepEqual(h.run.getSnapshot().answerForms[0].answers, nativeAnswers);
@@ -558,7 +578,7 @@ test("failed delivery retains actionable draft only after fresh native waiting e
   await h.start();
   const form = h.run.getSnapshot().answerForms[0];
   assert.equal(form.status, "error");
-  assert.match(form.error ?? "", /still waiting.*not replayed/);
+  assert.match(form.error ?? "", /still waiting.*send it again/);
   assert.deepEqual(form.answers, answers);
   assert.equal(h.calls.length, 1);
   h.respond(async (id, fresh) => ({
@@ -597,7 +617,7 @@ test("pending capture reconciles uncertain answers only after its history arrive
     const capture = h.start(
       stillWaiting
         ? waiting()
-        : { ...waiting(), user_request: null, pending_user_request: false },
+        : { ...waiting(), user_requests: [] },
     );
     assert.equal(h.run.getSnapshot().connection, "loading");
     assert.equal(h.run.getSnapshot().answerForms[0].status, "uncertain");
@@ -626,7 +646,7 @@ test("completion disables stale question before the clearing state event", async
     stop_reason: "cancelled",
     error: null,
   });
-  assert.equal(h.run.getSnapshot().answerTarget, null);
+  assert.deepEqual(h.run.getSnapshot().answerTargets, []);
   await h.run.answer(target);
   assert.equal(h.calls.length, 0);
   h.run.detach();
@@ -680,42 +700,50 @@ test("wrong ACK identity and late replies after reconnect are not acceptance", a
   h.run.connect();
   await h.start({
     ...waiting(),
-    user_request: null,
-    pending_user_request: false,
+    user_requests: [],
   });
   resolve({ conversation_id: "conversation", ...fresh, accepted: true });
   await submission;
   assert.equal(h.run.getSnapshot().answerForms[0].status, "inactive");
-  assert.match(h.run.getSnapshot().answerForms[0].error ?? "", /not confirmed/);
+  assert.match(h.run.getSnapshot().answerForms[0].error ?? "", /couldn't confirm your answer/);
   h.run.detach();
 });
 
 
 test("the composer presents only a host-confirmed approval with the complete effective command", async () => {
-  const composerDecision = loadWithStubs(
-    new URL("../src/features/coding/composer-decision.tsx", import.meta.url),
-    { react: React, "react/jsx-runtime": jsxRuntime },
-  );
   const { PendingApproval } = loadWithStubs<typeof ApprovalModule>(
     new URL("../src/features/coding/pending-approval.tsx", import.meta.url),
-    { react: React, "react/jsx-runtime": jsxRuntime, "@/components/ui/button": { Button: "button" },
-      "lucide-react": { ShieldQuestion: "svg" }, "./composer-decision": composerDecision },
+    { react: React, "react-dom": ReactDOM, "react/jsx-runtime": jsxRuntime,
+      "@/components/ui/button": { Button: "button" }, "@/lib/utils": { cn: (...parts: unknown[]) => parts.filter(Boolean).join(" ") },
+      "lucide-react": lucide, "./api": { alwaysAllowCommand: async () => {} }, "./approval": approvalModule,
+      "./child-types": childTypes, "./panel-controller": { useCodingPanel: () => ({ open() {} }) }, "./project-files-api": { projectFilesApi: {} }, "./subagent": subagentModule,
+      "./question-flow": questionFlow, "./ui": { ...optionCard(), DiffCount: () => null },
+      "./workspace-model": workspaceModel },
   );
   const h = harness();
   const state = waiting();
-  assert.ok(state.user_request);
-  state.user_request.questions = [{ id: "approve_tool_execution", prompt: "Allow shell?",
+  state.user_requests[0].questions = [{ id: "approve_tool_execution", prompt: "Allow shell?",
     allow_multiple: false, options: [{ label: "Approve", description: "Run the command" },
     {label: "Deny", description: "Decline the command"}] }];
-  const render = () => renderToStaticMarkup(React.createElement(PendingApproval, { state: h.run.getSnapshot(), run: h.run }));
+  const render = () => {
+    const decision = workspaceModel.composerDecision(h.run.getSnapshot());
+    if (decision?.kind !== "approval") return "";
+    return renderToStaticMarkup(React.createElement(PendingApproval, {
+      decision, state: h.run.getSnapshot(), run: h.run, slots: { input: null, action: null },
+      focusOnArrival: false, onReleaseFocus: () => {},
+    }));
+  };
   try {
     await h.start(state);
     assert.equal(render(), "", "an ordinary question cannot impersonate a tool approval");
+    assert.equal(codingSendBlockedReason(h.run.getSnapshot()), "Answer the question first.");
     const command = "printf " + "x".repeat(270) + " distinguish-the-suffix";
     const approval = { tool: "shell", cwd: "/project/example", reason: "Run the tests", input: {command} };
-    const confirmed = {...state, user_request: {...state.user_request, approval}};
+    const confirmed = {...state, user_requests: [{...state.user_requests[0], approval}]};
     await h.event({type: "state", state: confirmed});
     assert.ok(render().includes(command));
+    assert.equal(codingSendBlockedReason(h.run.getSnapshot()), "Allow or deny the request above first.",
+      "a pending approval is not called a question");
     assert.equal(h.run.getSnapshot().answerForms[0].question.approval?.tool, "shell");
     assert.match(render(), /Allow once/);
     assert.match(render(), /Deny/);
@@ -723,7 +751,7 @@ test("the composer presents only a host-confirmed approval with the complete eff
     await h.start(confirmed);
     assert.ok(render().includes(command), "the current capture can restore the approval without replay");
     assert.equal(h.calls.length, 0);
-    await h.event({type: "state", state: {...state, user_request: null, pending_user_request: false}});
+    await h.event({type: "state", state: {...state, user_requests: []}});
     assert.equal(render(), "");
   } finally {
     h.run.detach();
@@ -731,21 +759,21 @@ test("the composer presents only a host-confirmed approval with the complete eff
 });
 
 test("the composer asks one question at a time with numbered options, paging and Stop", async () => {
-  const { Composer, QuestionChip } = loadQuestionCard();
+  const { Composer } = loadQuestionCard();
   const h = harness();
   try {
     await h.start({
       ...waiting(),
-      user_request: { id: "question", questions: [
+      user_requests: [{ id: "question", source: { kind: "main" }, questions: [
         { id: "change", prompt: "Which change?", allow_multiple: false,
           options: [{ label: "Focused", description: "Small" }, { label: "Careful", description: "" }] },
         { id: "checks", prompt: "Which checks?", allow_multiple: true,
           options: [{ label: "Unit", description: "" }] },
         { id: "notes", prompt: "Anything else?", allow_multiple: false, options: [] },
-      ] },
+      ] }],
     });
     const state = h.run.getSnapshot();
-    const form = questionFlow.composerQuestionForm(state);
+    const form = questionForm(state);
     assert.ok(form);
     assert.equal(questionFlow.questionLive(state, form), true);
     const html = renderToStaticMarkup(React.createElement(Composer, {
@@ -756,11 +784,11 @@ test("the composer asks one question at a time with numbered options, paging and
     // Only the first question is asked; the rest wait behind Next.
     assert.match(html, /<h3[^>]*>Which change\?<\/h3>/);
     assert.doesNotMatch(html, /Which checks\?|Anything else\?/);
-    assert.match(html, /data-testid="coding-question-counter">1\/3</);
+    assert.match(html, /1 of 3/);
     assert.match(html, /data-testid="coding-question-next"/);
     assert.doesNotMatch(html, /data-testid="coding-submit-answer"/);
-    assert.doesNotMatch(html, /data-testid="coding-question-back"/);
-    assert.match(html, /type="radio"[^>]*aria-label="Focused"/);
+    assert.doesNotMatch(html, /aria-label="Previous question"/);
+    assert.match(html, /aria-keyshortcuts="1"[^>]*>.*?Focused.*?<\/button>/);
     assert.match(html, /aria-label="Which change\? — Additional or custom answer"/);
     // The answer sits in the composer's own input slot and button place.
     assert.match(html, /<textarea[^>]*class="aui-composer-input unsloth-composer-input/);
@@ -768,16 +796,6 @@ test("the composer asks one question at a time with numbered options, paging and
     assert.doesNotMatch(html, /Stop/);
     // Waiting needs no visible status line; assistive technology still hears it.
     assert.match(html, /class="sr-only"[^>]*>Waiting for your answer</);
-    // An ordinary pending question gets no transcript marker: the native
-    // "Asking user" row and the composer already say it.
-    assert.deepEqual(questionFlow.questionsNeedingAttention(state), []);
-    // A question no longer live keeps a quiet marker, without repeating itself.
-    const stale = { ...form, status: "inactive" as const, error: "No longer live" };
-    const chip = renderToStaticMarkup(React.createElement(QuestionChip, { form: stale }));
-    assert.match(chip, /Question/);
-    assert.match(chip, /No longer live · answer unconfirmed/);
-    assert.match(chip, /title="No longer live"/);
-    assert.doesNotMatch(chip, /Which change\?|Awaiting/);
     // Nothing to carry yet: Next waits for a choice or text.
     assert.equal(questionFlow.hasAnswer(form.answers[0]), false);
     const picked = questionFlow.pickOption(form.question.questions[1], form.answers[1], "Unit");
@@ -793,24 +811,129 @@ test("the composer asks one question at a time with numbered options, paging and
   }
 });
 
+test("with several requests pending, an earlier question of this request stays one click away", async () => {
+  const card = loadQuestionCard();
+  const h = harness();
+  try {
+    await h.start({
+      ...waiting(),
+      user_requests: [
+        {
+          id: "question",
+          source: { kind: "main" },
+          questions: [
+            {
+              id: "change",
+              prompt: "Which change?",
+              allow_multiple: false,
+              options: [{ label: "Focused", description: "" }],
+            },
+            {
+              id: "checks",
+              prompt: "Which checks?",
+              allow_multiple: false,
+              options: [{ label: "Unit", description: "" }],
+            },
+          ],
+        },
+      ],
+    });
+    const form = questionForm(h.run.getSnapshot());
+    assert.ok(form);
+    function SecondPage() {
+      const wizard = card.useQuestionWizard({
+        form,
+        run: h.run,
+        live: true,
+        focus: false,
+        onReleaseFocus() {},
+      });
+      if (!wizard) return null;
+      return React.createElement(card.QuestionPrompt, {
+        wizard: { ...wizard, index: 1, last: true },
+        requests: { index: 0, total: 2, onPrevious: null, onNext() {} },
+      });
+    }
+    const html = renderToStaticMarkup(React.createElement(SecondPage));
+    assert.match(html, /aria-label="Next request"/);
+    assert.match(html, /aria-label="Previous question"/);
+    assert.match(html.replace(/<[^>]+>/g, ""), /Question 2 of 2/);
+  } finally {
+    h.run.detach();
+  }
+});
+
 test("tool approvals and answered questions never take the question slot", async () => {
   const h = harness();
   try {
     await h.start();
     const state = h.run.getSnapshot();
     const form = state.answerForms[0];
-    assert.equal(questionFlow.composerQuestionForm(state), form);
+    assert.equal(questionForm(state), form);
     const answered = { ...state, rows: [{ id: "answer", kind: "user" as const, text: "x",
-      answer: { request_id: form.target.request_id, user_request_id: form.target.user_request_id, answers } }] };
-    assert.equal(questionFlow.composerQuestionForm(answered), null);
-    const approval = { ...state, answerForms: [{ ...form, question: { ...form.question,
-      approval: { tool: "shell", cwd: "/project", reason: "", input: null } } }] };
-    assert.equal(questionFlow.composerQuestionForm(approval), null);
+      answer: { request_id: "request", user_request_id: form.target.user_request_id, answers } }] };
+    assert.equal(questionForm(answered), null);
+    const native = state.native;
+    assert.ok(native);
+    const approval = { ...state, native: { ...native, user_requests: [{ ...native.user_requests[0],
+      approval: { tool: "shell", cwd: "/project", reason: "", input: null } }] } };
+    assert.equal(questionForm(approval), null);
     const inactive = { ...state, answerForms: [{ ...form, status: "inactive" as const }] };
-    assert.equal(questionFlow.composerQuestionForm(inactive), null);
-    assert.equal(questionFlow.questionsNeedingAttention(inactive).length, 1, "the marker still discloses it");
-    assert.deepEqual(questionFlow.questionsNeedingAttention(state), [], "the asked question has no marker");
-    assert.deepEqual(questionFlow.questionsNeedingAttention(answered), []);
+    assert.equal(questionForm(inactive), null);
+  } finally {
+    h.run.detach();
+  }
+});
+
+test("each pending request keeps its own draft and is answered on its own", async () => {
+  const h = harness();
+  const approval: NativeState["user_requests"][number] = {
+    id: "child-approval",
+    source: { kind: "child", handle: "agent-a", attempt: 1 },
+    questions: [{ id: "approve_tool_execution", prompt: "Allow shell?", allow_multiple: false,
+      options: [{ label: "Approve", description: "" }, { label: "Deny", description: "" }] }],
+    approval: { tool: "shell", cwd: "/project", reason: "Runs a command", input: { command: "pytest" } },
+  };
+  const both = { ...waiting(), user_requests: [...waiting().user_requests, approval] };
+  try {
+    await h.start(both);
+    const [question, child] = h.run.getSnapshot().answerTargets;
+    assert.deepEqual([question.user_request_id, child.user_request_id], ["question", "child-approval"]);
+    const reason = [{ question_id: "approve_tool_execution", selected_options: ["Deny"],
+      freeform_text: "Use the staging database instead." }];
+    h.run.editAnswer(question, answers);
+    h.run.editAnswer(child, reason);
+    h.run.showRequest("child-approval");
+    const shown = workspaceModel.composerDecision(h.run.getSnapshot());
+    assert.deepEqual(shown?.kind === "approval" && shown.form.answers, reason, "paging keeps each draft with its request");
+    await h.run.answer(child);
+    assert.deepEqual(h.calls, [{ id: "conversation", target: child, answers: reason }]);
+    await h.event({ type: "state", state: waiting() });
+    assert.deepEqual(h.run.getSnapshot().answerTargets, [question]);
+    const next = workspaceModel.composerDecision(h.run.getSnapshot());
+    assert.deepEqual(next?.kind === "question" && next.form.answers, answers, "the other request still holds its draft");
+  } finally {
+    h.run.detach();
+  }
+});
+
+test("a subagent's approval stays answerable while the main agent is idle", async () => {
+  const h = harness();
+  const request = {
+    id: "background-approval",
+    source: { kind: "child" as const, handle: "agent-b", attempt: 2 },
+    questions: [{ id: "approve_tool_execution", prompt: "Allow shell?", allow_multiple: false,
+      options: [{ label: "Approve", description: "" }, { label: "Deny", description: "" }] }],
+    approval: { tool: "shell", cwd: "/project", reason: "", input: { command: "ls" } },
+  };
+  try {
+    await h.start({ ...waiting(), active_request: null, requests: [], user_requests: [request] });
+    assert.deepEqual(h.run.getSnapshot().answerTargets.map((item) => item.user_request_id), [
+      "background-approval",
+    ]);
+    await h.start({ ...waiting(), active_request: null, requests: [],
+      user_requests: [{ ...request, source: { kind: "main" } }] });
+    assert.deepEqual(h.run.getSnapshot().answerTargets, [], "a main-agent request needs its running turn");
   } finally {
     h.run.detach();
   }
