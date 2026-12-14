@@ -36,7 +36,7 @@ const icons: Record<GoalEventIcon, ReactNode> = {
 export function GoalEventRow({
   block,
 }: { block: Extract<TranscriptBlock, { kind: "goal" }> }) {
-  const line = goalEventLine(block.event, block.before);
+  const line = goalEventLine(block.event, block.before, block.row.at);
   return (
     <div
       className="flex h-7 min-w-0 items-center gap-2.25 font-heading text-ui-12p5 text-muted-foreground"
@@ -58,7 +58,7 @@ export function GoalEventRow({
       </span>
       {line.time && (
         <time
-          dateTime={block.event.at}
+          dateTime={block.row.at ?? undefined}
           className="shrink-0 text-ui-12 text-muted-foreground/80 tabular-nums"
         >
           {line.time}

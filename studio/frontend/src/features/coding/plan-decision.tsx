@@ -11,6 +11,7 @@ import {
   friendlyModelName,
   useCodingTargets,
 } from "./model-targets";
+import { plainTitle } from "./plan-model";
 import type { NativePlan } from "./plan-types";
 import {
   type CodingRun,
@@ -140,7 +141,7 @@ function PlanDecisionChoices({
         title="What should happen with this plan?"
         subtitle={null}
         pager={null}
-        label={plan.name}
+        label={plainTitle(plan.name)}
         options={options}
         disabled={starting}
         onChoose={(option) => choose(option.id as PlanChoice)}

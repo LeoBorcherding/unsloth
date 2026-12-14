@@ -18,6 +18,7 @@ from fastapi import HTTPException
 
 from auth.policy import installation_has_managed_accounts
 from core import coding_command_policy as command_policy
+from core.coding_worktree import worktree_repository
 from core.inference import os_sandbox, tools
 from state import tool_policy
 
@@ -39,7 +40,10 @@ def checkout(mode: str, path: str) -> str:
     return root
 
 
-def check(mode: str, command: str) -> int:
+def check(mode: str, command: str, cwd: str) -> int:
+    # The card tags such a command read-only, so a mode that may skip asking never asks.
+    if mode != "ask" and command_policy.reads_only_inside(command, cwd):
+        return 0
     # Off can skip even a risky command because a launch requires OS isolation and
     # refuses a failed launch. New Chat can also run with software safeguards.
     ask = tool_policy.needs_tool_confirmation(
@@ -85,6 +89,10 @@ def launch(mode: str, session: str, root: str, env: dict[str, str], writable: tu
     if start != cwd:
         print(f"Studio terminal: {cwd} is outside the sandbox, so this command starts in {root}.",
               file = sys.stderr, flush = True)
+    # A linked worktree's Git lives in its repository, which follows the checkout:
+    # writable in Build, read-only in Plan.
+    repository = worktree_repository(root)
+    git_dirs = (repository,) if repository else ()
     # Mimir's timeout_seconds owns the launch's lifetime: a non-number leaves RLIMIT_CPU unset.
     os.environ["UNSLOTH_STUDIO_SANDBOX_CPU_S"] = "unlimited"
     tools._refresh_sandbox_memory_limit()
@@ -98,7 +106,8 @@ def launch(mode: str, session: str, root: str, env: dict[str, str], writable: tu
             requested_mode = "required",
             execution_kind = "terminal",
             share_model_storage = False,
-            approved_write_paths = writable,
+            approved_write_paths = writable + (git_dirs if session == "build" else ()),
+            approved_read_paths = git_dirs if session == "plan" else (),
         )
     )
     proc = None
@@ -152,7 +161,7 @@ def main() -> int:
         # This short-lived policy process classifies absolute checkout paths
         # against the same root the separate launch process will mount.
         os.environ["UNSLOTH_STUDIO_SANDBOX_HOME"] = cwd
-        return check(mode, request["command"])
+        return check(mode, request["command"], cwd)
     except HTTPException as exc:
         print(f"Studio terminal: {exc.detail}", file=sys.stderr)
         return 125

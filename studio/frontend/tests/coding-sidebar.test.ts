@@ -13,6 +13,7 @@ import { createChatGitCache } from "../src/features/coding/coding-sidebar/git-ca
 import * as live from "../src/features/coding/coding-sidebar/live.ts";
 import * as model from "../src/features/coding/coding-sidebar/model.ts";
 import * as format from "../src/features/coding/format.ts";
+import * as subagent from "../src/features/coding/subagent.ts";
 import type {
   CodingChatGit,
   CodingListedConversation,
@@ -57,6 +58,8 @@ const stubs = {
       h("div", { role: "menuitem" }, children),
   },
   "../format": format,
+  "../subagent": subagent,
+  "../subagent-card": { useElapsed: (reported: number | null) => reported },
   "../ui": {
     StatusIcon: ({ kind, label }: Props) =>
       h("span", { role: "img", "aria-label": label, "data-status": kind }),
@@ -224,7 +227,7 @@ test("a chat's menu offers only what it can do", () => {
     "Copy branch name",
     "Open folder",
     "Archive",
-    "Remove from list…",
+    "Delete chat…",
   ]);
   const marked = list(
     [
@@ -241,7 +244,7 @@ test("a chat's menu offers only what it can do", () => {
     "Unpin",
     "Mark as read",
     "Unarchive",
-    "Remove from list…",
+    "Delete chat…",
   ]);
   assert.match(row(marked, "a"), /aria-label="Finished, not opened yet"/);
   assert.match(row(marked, "a"), /<span class="sr-only">, archived<\/span>/);
@@ -261,6 +264,7 @@ test("the second line says what needs you, what it does, or its branch; compact 
       subagents: [],
       model: null,
       turnEndedAt: null,
+      updatedAt: null,
     },
     busy: {
       waits: [],
@@ -269,6 +273,7 @@ test("the second line says what needs you, what it does, or its branch; compact 
       subagents: [],
       model: null,
       turnEndedAt: null,
+      updatedAt: null,
     },
   };
   const git = {
@@ -307,13 +312,14 @@ test("running and waiting subagents hang under their chat; finished ones fold in
     identity: { handle: id, attempt: 1 },
     name: `Agent ${id}`,
     task: `Task ${id}`,
+    label: null,
     status,
     activity,
     model: null,
     tokens: null,
     elapsedMs: 38_000,
-    startedAt: null,
-    permissions: null,
+    readOnly: false,
+    end: null,
   });
   const activity: Record<string, ChatActivity> = {
     a: {
@@ -329,6 +335,7 @@ test("running and waiting subagents hang under their chat; finished ones fold in
       ],
       model: null,
       turnEndedAt: null,
+      updatedAt: null,
     },
   };
   const comfortable = list([conversation("a", "/p")], { activity });
@@ -346,7 +353,7 @@ test("running and waiting subagents hang under their chat; finished ones fold in
     />Agent v<\/span><span[^>]*>Read: hub\/api\.py<\/span>/,
     "a running subagent shows its latest activity",
   );
-  assert.match(comfortable, />2 finished<span class="sr-only"> subagents</);
+  assert.match(comfortable, /Subagents: <\/span>2 finished</);
   const compact = list([conversation("a", "/p")], {
     activity,
     prefs: { density: "compact" },
@@ -367,6 +374,7 @@ test("a long history mounts a page of rows at a time", () => {
 });
 
 let state: Record<string, unknown>;
+let owner = true;
 const session = {
   subscribe: () => () => {},
   getSnapshot: () => state,
@@ -387,6 +395,7 @@ const { CodingSidebar } = loadWithStubs<typeof CodingSidebarModule>(
     "@/components/ui/sidebar": {
       useSidebar: () => ({ isMobile: false, setOpenMobile: noop }),
     },
+    "@/features/auth": { useIsAccountOwner: () => owner },
     "@/features/library/reveal": { useRevealLabel: () => null },
     "@/lib/copy-to-clipboard": { copyToClipboard: async () => true },
     "@/lib/toast": { toast: { success: noop, error: noop } },
@@ -398,6 +407,11 @@ const { CodingSidebar } = loadWithStubs<typeof CodingSidebarModule>(
     },
     "./git-cache": { createChatGitCache },
     "./live": live,
+    "./summaries": {
+      useChatSummaries: (pick: (known: { activity: object }) => unknown) =>
+        pick({ activity: {} }),
+      watchChatSummaries: async () => {},
+    },
     "./prefs": {
       useCodingSidebarPrefs: () => ({
         display: model.DEFAULT_DISPLAY,
@@ -457,6 +471,22 @@ test("the list says when it is empty, failed, or cannot open a chat yet", () => 
     }),
     /disabled=""/,
   );
+});
+
+test("only the installation owner is offered Delete, since chat history is shared", () => {
+  const chats = { conversations: [conversation("a", "/p")] };
+  assert.equal(menuOf(sidebar(chats), "a").at(-1), "Delete chat…");
+  owner = false;
+  try {
+    assert.deepEqual(menuOf(sidebar(chats), "a"), [
+      "Rename F2",
+      "Pin to top",
+      "Mark as unread",
+      "Archive",
+    ]);
+  } finally {
+    owner = true;
+  }
 });
 
 test("the first header offers Display options and a new conversation", () => {

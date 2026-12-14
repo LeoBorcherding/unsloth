@@ -10,6 +10,7 @@ import {
   goalProgress,
   goalStatusLine,
 } from "./goal";
+import { checkTimes } from "./goal-events";
 import { useCodingPanel } from "./panel-controller";
 import type { CodingRun, CodingRunState } from "./run-session";
 import type { GoalAction, GoalGuidance } from "./run-types";
@@ -84,7 +85,16 @@ function CheckGlyph({ status }: { status: GoalCheck["status"] }) {
   );
 }
 
-function Checks({ checks, mono }: { checks: GoalCheck[]; mono: boolean }) {
+function Checks({
+  checks,
+  mono,
+  times,
+}: {
+  checks: GoalCheck[];
+  mono: boolean;
+  /** When each check was met, by its text; the verified card shows none. */
+  times: ReadonlyMap<string, string>;
+}) {
   return (
     <ul className="flex flex-col">
       {checks.map((check, index) => (
@@ -116,6 +126,7 @@ function Checks({ checks, mono }: { checks: GoalCheck[]; mono: boolean }) {
                 )}
               >
                 {check.evidence}
+                {times.has(check.text) && ` · ${times.get(check.text)}`}
               </span>
             )}
           </span>
@@ -283,7 +294,11 @@ export function GoalCard({
               )}
             </p>
           )}
-          <Checks checks={checks} mono={verified} />
+          <Checks
+            checks={checks}
+            mono={verified}
+            times={verified ? new Map() : checkTimes(state.rows, goal.id)}
+          />
         </div>
       )}
       <div
@@ -310,6 +325,20 @@ export function GoalCard({
                 >
                   Clear
                 </button>
+              ) : button === "accept" &&
+                (goal.status === "blocked" || goal.status === "paused") ? (
+                // A long alternative takes the row's free width before it truncates.
+                <PillButton
+                  key={button}
+                  variant="secondary"
+                  size="lg"
+                  title={goal.alternative ?? undefined}
+                  aria-label={goal.alternative ?? undefined}
+                  className="min-w-0 max-w-full shrink"
+                  onClick={() => press(button)}
+                >
+                  <span className="truncate">{goal.alternative}</span>
+                </PillButton>
               ) : (
                 <PillButton
                   key={button}
@@ -320,14 +349,7 @@ export function GoalCard({
                   {button === "pause" && (
                     <Pause className="size-2.75 fill-current" strokeWidth={0} />
                   )}
-                  {button === "accept" &&
-                  (goal.status === "blocked" || goal.status === "paused") ? (
-                    <span className="max-w-64 truncate">
-                      {goal.alternative}
-                    </span>
-                  ) : (
-                    buttonLabel[button as Exclude<GoalButton, "accept">]
-                  )}
+                  {buttonLabel[button as Exclude<GoalButton, "accept">]}
                 </PillButton>
               ),
             )}

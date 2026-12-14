@@ -33,6 +33,8 @@ export type OptionPager = {
   onNext: (() => void) | null;
   /** What the arrows step through, for their names. Defaults to "request". */
   noun?: string;
+  /** Shown before `n of N`, when a second pager sits beside this one. */
+  label?: string;
 };
 
 /** The composer shell the card sits in; its keys reach the card from the prompt too. */
@@ -78,7 +80,8 @@ export function NumberedOptionCard({
   typing?: boolean;
   /** While an answer is on its way, nothing chooses again. */
   disabled?: boolean;
-  /** The title takes focus through this on arrival. */
+  /** The title takes focus through this on arrival, so a screen reader reads the question.
+   * It is not a control, so it shows no ring; the selected option shows where Enter goes. */
   headingRef?: Ref<HTMLHeadingElement>;
   headingId?: string;
   /** Status and errors under the options. */
@@ -113,8 +116,9 @@ export function NumberedOptionCard({
       if (!action) return;
       event.preventDefault();
       event.stopPropagation();
-      if (action.kind === "select") setSelected(action.index);
-      else onChoose(options[action.index], action.via);
+      // The selection follows every pick, so Enter confirms the option a digit picked.
+      setSelected(action.index);
+      if (action.kind === "choose") onChoose(options[action.index], action.via);
     };
     scope.addEventListener("keydown", onKey, true);
     return () => scope.removeEventListener("keydown", onKey, true);
@@ -134,7 +138,7 @@ export function NumberedOptionCard({
           ref={headingRef}
           id={headingId}
           tabIndex={-1}
-          className="min-w-0 break-words whitespace-pre-wrap rounded text-ui-13p5 font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          className="min-w-0 break-words whitespace-pre-wrap text-ui-13p5 font-medium focus:outline-none"
         >
           {title}
         </h3>
@@ -153,7 +157,8 @@ export function NumberedOptionCard({
         className="flex min-w-0 flex-col gap-0.5"
       >
         {options.map((option, index) => {
-          const isSelected = index === selected;
+          // While the person types, Enter sends their text, so no option claims it.
+          const isSelected = !typing && index === selected;
           const escHint = option.cancel && !isSelected;
           return (
             <div
@@ -174,14 +179,17 @@ export function NumberedOptionCard({
                   option.detail ? `${details}-${index}` : undefined
                 }
                 aria-pressed={option.checked}
-                onClick={() => onChoose(option, "pointer")}
+                onClick={() => {
+                  setSelected(index);
+                  onChoose(option, "pointer");
+                }}
                 className="flex min-h-10 min-w-0 flex-1 items-center gap-2.75 rounded-md pr-2.5 pl-2 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
               >
                 <span
                   aria-hidden="true"
                   className={cn(
                     "grid size-5.5 shrink-0 place-items-center rounded-[7px] text-ui-12 font-semibold tabular-nums",
-                    (option.checked ?? isSelected)
+                    isSelected || option.checked
                       ? "bg-action text-background"
                       : "bg-secondary text-chat-icon-fg",
                   )}
@@ -218,12 +226,13 @@ export function NumberedOptionCard({
   );
 }
 
-function Pager({
+export function Pager({
   index,
   total,
   onPrevious,
   onNext,
   noun = "request",
+  label,
 }: OptionPager) {
   const arrow =
     "grid size-5.5 place-items-center rounded-full text-chat-icon-fg hover:bg-chat-icon-bg-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring";
@@ -241,7 +250,7 @@ function Pager({
       ) : (
         <span aria-hidden="true" className="size-5.5" />
       )}
-      {`${index + 1} of ${total}`}
+      {`${label ? `${label} ` : ""}${index + 1} of ${total}`}
       {onNext ? (
         <button
           type="button"

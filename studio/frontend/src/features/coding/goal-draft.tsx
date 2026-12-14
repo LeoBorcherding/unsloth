@@ -29,36 +29,59 @@ import {
   goalDraftKey,
 } from "./goal";
 import type { CodingRun, CodingRunState } from "./run-session";
-import { composerDecision } from "./workspace-model";
+import { type Goal, composerDecision } from "./workspace-model";
 
-/** The open draft's values, shared by the input, the toolbar and Start. */
+/** The open draft's values, shared by the input, the toolbar and Start. Keyed by
+ * the chat's run, or on the landing by the landing's prompt draft. */
 const drafts = new WeakMap<
-  CodingRun,
+  object,
   {
     values: GoalDraftValues;
     listeners: Set<() => void>;
     /** Puts text back in the ordinary prompt when a new goal is left. */
     restore: ((text: string) => void) | null;
+    /** Values the next opening shows instead of an empty draft. */
+    next: GoalDraftValues | null;
+    /** The opening `values` were seeded for. A request that takes the composer
+     * remounts the form within the same opening, which keeps what was typed. */
+    opening: object | null;
+    /** Start as soon as the chat can: the goal was already started on the landing. */
+    startWhenReady: boolean;
   }
 >();
 
-function draftOf(run: CodingRun) {
-  let draft = drafts.get(run);
+function draftOf(key: object) {
+  let draft = drafts.get(key);
   if (!draft) {
-    draft = { values: draftValues(null), listeners: new Set(), restore: null };
-    drafts.set(run, draft);
+    draft = {
+      values: draftValues(null),
+      listeners: new Set(),
+      restore: null,
+      next: null,
+      opening: null,
+      startWhenReady: false,
+    };
+    drafts.set(key, draft);
   }
   return draft;
 }
 
-/** Opens a new goal's draft from the composer, which takes back typed text on leaving. */
-export function openGoalDraft(run: CodingRun, restore: (text: string) => void) {
-  draftOf(run).restore = restore;
+/** Opens a new goal's draft from the composer, which takes back typed text on leaving.
+ * A goal carried from the landing opens with its values and starts once it can. */
+export function openGoalDraft(
+  run: CodingRun,
+  restore: (text: string) => void,
+  carried: { values: GoalDraftValues; start: boolean } | null = null,
+) {
+  const draft = draftOf(run);
+  draft.restore = restore;
+  draft.next = carried?.values ?? null;
+  draft.startWhenReady = carried?.start ?? false;
   run.draftGoal("start");
 }
 
-function useDraft(run: CodingRun) {
-  const draft = draftOf(run);
+function useDraft(key: object) {
+  const draft = draftOf(key);
   const values = useSyncExternalStore(
     (listener) => {
       draft.listeners.add(listener);
@@ -84,6 +107,24 @@ function submit(
   void run.changeGoal(goalChangeFromDraft(action, revision, values));
 }
 
+/** Where a draft is written: a chat, or the landing before its chat exists. */
+interface DraftHost {
+  /** The draft's store: the chat's run or the landing's prompt draft. */
+  draftKey: object;
+  /** New for each time the draft is opened. */
+  opening: object;
+  action: "start" | "edit";
+  /** The goal an edit starts from. */
+  goal: Goal | null;
+  /** Why Start or Save can't be used now; the draft stays open. */
+  refusal: string | null;
+  busy: boolean;
+  notice: string | null;
+  /** Back to the ordinary prompt; `restore` is text to put there. */
+  leave: (restore: string | null) => void;
+  submit: (values: GoalDraftValues) => void;
+}
+
 function GoalDraft({
   decision,
   state,
@@ -92,13 +133,90 @@ function GoalDraft({
   onReleaseFocus,
 }: DecisionProps<"goal_draft">) {
   const { action } = decision;
-  // Seeded once as the draft opens, before the toolbar reads it in this render.
-  useState(() => {
-    draftOf(run).values = draftValues(
-      decision.action === "edit" ? decision.goal : null,
-    );
-  });
-  const [values, change] = useDraft(run);
+  const refusal = goalActionDisabledReason(state, action);
+  const busy = state.goalChanging === action;
+  return (
+    <GoalDraftForm
+      host={{
+        draftKey: run,
+        opening: decision.opening,
+        action,
+        goal: decision.action === "edit" ? decision.goal : null,
+        refusal,
+        busy,
+        notice: busy
+          ? null
+          : (state.goalNotice ??
+            (state.goalChanging || state.reconcilingGoal ? null : refusal)),
+        leave: (restore) => {
+          run.draftGoal(null);
+          if (restore !== null) draftOf(run).restore?.(restore);
+        },
+        submit: (values) => submit(run, state, action, values),
+      }}
+      slots={slots}
+      onReleaseFocus={onReleaseFocus}
+    />
+  );
+}
+
+/** A new goal written on the landing: Start goal creates the chat, which starts it. */
+export function LandingGoalDraft({
+  draftKey,
+  starting,
+  blocked,
+  onLeave,
+  onStart,
+  slots,
+  onReleaseFocus,
+}: {
+  draftKey: object;
+  starting: boolean;
+  blocked: string | null;
+  onLeave: (restore: string | null) => void;
+  onStart: (values: GoalDraftValues) => void;
+  slots: DecisionProps<"goal_draft">["slots"];
+  onReleaseFocus: (id: string) => void;
+}) {
+  // Nothing on the landing interrupts a draft, so each mount is an opening.
+  const [opening] = useState({});
+  return (
+    <GoalDraftForm
+      host={{
+        draftKey,
+        opening,
+        action: "start",
+        goal: null,
+        refusal: blocked,
+        busy: starting,
+        notice: starting ? null : blocked,
+        leave: onLeave,
+        submit: onStart,
+      }}
+      slots={slots}
+      onReleaseFocus={onReleaseFocus}
+    />
+  );
+}
+
+function GoalDraftForm({
+  host,
+  slots,
+  onReleaseFocus,
+}: {
+  host: DraftHost;
+  slots: DecisionProps<"goal_draft">["slots"];
+  onReleaseFocus: (id: string) => void;
+}) {
+  const { action, refusal, busy, notice } = host;
+  const draft = draftOf(host.draftKey);
+  // Seeded as the draft opens, before the toolbar reads it in this render.
+  if (draft.opening !== host.opening) {
+    draft.opening = host.opening;
+    draft.values = draft.next ?? draftValues(host.goal);
+    draft.next = null;
+  }
+  const [values, change] = useDraft(host.draftKey);
   const objective = useRef<HTMLTextAreaElement>(null);
   const chip = useRef<HTMLSpanElement>(null);
   const [indent, setIndent] = useState(0);
@@ -126,12 +244,17 @@ function GoalDraft({
     [],
   );
   const leave = (restore: string | null) => {
-    run.draftGoal(null);
-    if (restore !== null) draftOf(run).restore?.(restore);
+    draft.startWhenReady = false;
+    host.leave(restore);
   };
-  const refusal = goalActionDisabledReason(state, action);
-  const busy = state.goalChanging === action;
   const ready = !refusal && !busy && values.objective.trim() !== "";
+  const start = useRef(host.submit);
+  start.current = host.submit;
+  useEffect(() => {
+    if (!ready || !draft.startWhenReady) return;
+    draft.startWhenReady = false;
+    start.current(draft.values);
+  }, [ready, draft]);
   const label = action === "start" ? "Start goal" : "Save goal";
   const keys = (
     event: KeyboardEvent<HTMLTextAreaElement>,
@@ -153,12 +276,8 @@ function GoalDraft({
     if (!outcome) return;
     event.preventDefault();
     if (outcome.kind === "leave") leave(outcome.restore);
-    else if (ready) submit(run, state, action, values);
+    else if (ready) host.submit(values);
   };
-  const notice = busy
-    ? null
-    : (state.goalNotice ??
-      (state.goalChanging || state.reconcilingGoal ? null : refusal));
   return (
     <>
       {notice && (
@@ -234,7 +353,7 @@ function GoalDraft({
             aria-busy={busy || undefined}
             className="ml-1 inline-flex h-8 shrink-0 items-center gap-2 rounded-full bg-action pr-2 pl-3.5 font-heading text-ui-13 font-medium text-background transition-opacity hover:opacity-85 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
             onClick={() => {
-              if (ready) submit(run, state, action, values);
+              if (ready) host.submit(values);
               else if (!busy) objective.current?.focus();
             }}
           >
@@ -263,13 +382,17 @@ const PILL =
 const limitLabel = (turns: number | null) =>
   turns === null ? "No turn limit" : `${turns} turns max`;
 
-/** The reviewer always decides when a goal is done, so it is shown, not switched. */
 function GoalDraftToolbar({
   state,
   run,
 }: { state: CodingRunState; run: CodingRun }) {
-  const [values, change] = useDraft(run);
   if (composerDecision(state)?.kind !== "goal_draft") return null;
+  return <GoalDraftChips draftKey={run} />;
+}
+
+/** The reviewer always decides when a goal is done, so it is shown, not switched. */
+export function GoalDraftChips({ draftKey }: { draftKey: object }) {
+  const [values, change] = useDraft(draftKey);
   return (
     <>
       <span

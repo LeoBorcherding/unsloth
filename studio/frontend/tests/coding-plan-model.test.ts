@@ -7,6 +7,7 @@ import {
   parsePlan,
   planHistory,
   planProgress,
+  stageLabel,
   stageStatuses,
 } from "../src/features/coding/plan-model.ts";
 import type { NativePlan } from "../src/features/coding/plan-types.ts";
@@ -65,6 +66,40 @@ test("a numbered Delivery Plan list is a stage list too", () => {
   );
 });
 
+test("text above the first Delivery Plan stage stays with the steps", () => {
+  const intro = (markdown: string) =>
+    parsePlan(markdown).parts.find((part) => part.kind === "steps");
+  assert.deepEqual(
+    intro(
+      "# Ship\n## Delivery Plan\nRun these against staging only.\n### 1. Deploy\nGo.\n",
+    ),
+    { kind: "steps", intro: "Run these against staging only." },
+  );
+  assert.deepEqual(
+    intro(
+      "# Ship\n## Delivery\nRun these against staging only.\n\n1. Deploy\n2. Verify\n",
+    ),
+    { kind: "steps", intro: "Run these against staging only." },
+  );
+  assert.deepEqual(intro("# Ship\n## Delivery\n1. Deploy\n"), {
+    kind: "steps",
+    intro: "",
+  });
+});
+
+test("a step's label drops a trailing file chip only with the dash or colon that leads into it", () => {
+  const plan = parsePlan(
+    "# CLI\n## Delivery\n1. **Entry point** — `textkit/__main__.py`\n2. Tests: `tests/test_cli.py`\n3. Read `a.py` and `b.py` first\n4. Add unit tests in `tests/test_cli.py`\n5. `setup.py`",
+  );
+  assert.deepEqual(plan.stages?.map(stageLabel), [
+    "Entry point",
+    "Tests",
+    "Read `a.py` and `b.py` first",
+    "Add unit tests in `tests/test_cli.py`",
+    "`setup.py`",
+  ]);
+});
+
 test("a plan without stages has no steps and keeps every section", () => {
   const sections = parsePlan(
     "# Idea\n## Summary\nJust thoughts.\n## Notes\n1. one\n",
@@ -119,7 +154,12 @@ const answer = (id: string, text: string): CodingRow => ({
   id,
   kind: "user",
   text,
-  answer: { request_id: "r", user_request_id: id, answers: [] },
+  answer: {
+    request_id: "r",
+    user_request_id: id,
+    answers: [{ question_id: id, selected_options: [text], freeform_text: null }],
+    questions: [{ id, prompt: `Question ${id}?`, allow_multiple: false, options: [{ label: text, description: "" }] }],
+  },
 });
 const planRow = (id: string, record: NativePlan): CodingRow => ({
   id,
@@ -128,7 +168,7 @@ const planRow = (id: string, record: NativePlan): CodingRow => ({
   plan: record,
 });
 
-test("revisions number distinct text in order, each caused by the user's message before it", () => {
+test("revisions are distinct text in order, each caused by the user's message before it", () => {
   const rows: CodingRow[] = [
     user("u0", "Earlier chat"),
     answer("a0", "unrelated"),
@@ -137,6 +177,7 @@ test("revisions number distinct text in order, each caused by the user's message
     planRow("v1", plan("# A")),
     user("u2", "Use the llama.cpp converter"),
     answer("a2", "keep the queue"),
+    { ...answer("a4", "saved before questions"), answer: { request_id: "r", user_request_id: "a4", answers: [], questions: null } },
     planRow("v2", plan("# B")),
     planRow("accepted", plan("# B", "accepted")),
     answer("a3", "after the plan"),
@@ -144,18 +185,61 @@ test("revisions number distinct text in order, each caused by the user's message
   ];
   const history = planHistory(rows, "p1");
   assert.deepEqual(
-    history?.revisions.map(({ version, feedback, plan }) => [
-      version,
-      feedback,
-      plan.status,
-    ]),
+    history?.revisions.map(({ feedback, plan }) => [feedback, plan.status]),
     [
-      [1, null, "review_pending"],
-      [2, "Use the llama.cpp converter", "accepted"],
+      [null, "review_pending"],
+      ["Use the llama.cpp converter", "accepted"],
     ],
   );
-  assert.deepEqual(history?.decisions, ["q4_k_m", "keep the queue"]);
+  assert.deepEqual(history?.decisions, [
+    { prompt: "Question a1?", choices: ["q4_k_m"], text: null },
+    { prompt: "Question a2?", choices: ["keep the queue"], text: null },
+  ]);
   assert.equal(planHistory(rows, "missing"), null);
+});
+
+test("each revision carries when it was proposed, the feedback's time and when it was approved; live rows have none", () => {
+  const at = (row: CodingRow, time: string | null): CodingRow => ({
+    ...row,
+    at: time && `2026-12-01T${time}:00.000Z`,
+  });
+  const history = planHistory(
+    [
+      at(planRow("v1", plan("# A")), "10:12"),
+      at(user("u2", "Use the converter"), "10:20"),
+      at(planRow("v2", plan("# B")), "10:21"),
+      at(planRow("accepted", plan("# B", "accepted")), "10:24"),
+      at(planRow("implementing", plan("# B", "implementing")), "10:25"),
+    ],
+    "p1",
+  );
+  assert.deepEqual(
+    history?.revisions.map(({ at, feedbackAt, approvedAt }) => [
+      at,
+      feedbackAt,
+      approvedAt,
+    ]),
+    [
+      ["2026-12-01T10:12:00.000Z", null, null],
+      [
+        "2026-12-01T10:21:00.000Z",
+        "2026-12-01T10:20:00.000Z",
+        "2026-12-01T10:24:00.000Z",
+      ],
+    ],
+    "approval is the first accepting record, not a later one",
+  );
+  const live = planHistory(
+    [
+      at(planRow("v1", plan("# A")), null),
+      at(planRow("accepted", plan("# A", "accepted")), null),
+    ],
+    "p1",
+  );
+  assert.deepEqual(
+    [live?.revisions[0].at, live?.revisions[0].approvedAt],
+    [null, null],
+  );
 });
 
 test("a lifecycle record without text keeps the revision's text", () => {

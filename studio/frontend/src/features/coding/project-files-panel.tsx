@@ -37,7 +37,7 @@ import {
 } from "./git-review-panel";
 import { changedLines, lineReference } from "./git-review-lines";
 import { type GitFile, addToChat } from "./git-workspace-api";
-import type { PanelView } from "./panel-controller";
+import type { PanelView, PanelViewProps } from "./panel-controller";
 import {
   type ProjectEntry,
   type ProjectFiles,
@@ -47,6 +47,7 @@ import { ProjectFileIcon } from "./project-file-icons";
 import { projectName } from "./project-name";
 import { ProjectSource, type SourceSelection } from "./project-source";
 import { IconButton, SegmentedToggle } from "./ui";
+import { filesBeingWritten } from "./workspace-model";
 
 const sizeText = (size: number) =>
   size < 1024
@@ -85,7 +86,7 @@ function ProjectTree({
   onQuery: (query: string) => void;
   /** Changed files by path; null when Git is unavailable. */
   changed: ReadonlyMap<string, GitFile> | null;
-  writing: string | null;
+  writing: ReadonlySet<string>;
 }) {
   const state = useSyncExternalStore(files.subscribe, files.getSnapshot);
   const viewport = useRef<HTMLDivElement>(null);
@@ -369,7 +370,7 @@ function ProjectTree({
                 <span className="min-w-0 flex-1 truncate">
                   {state.query && scope === "all" ? entry.path : entry.name}
                 </span>
-                {writing === entry.path && (
+                {writing.has(entry.path) && (
                   <span
                     title="The agent is writing this file"
                     className="size-1.5 shrink-0 animate-pulse rounded-full bg-primary"
@@ -423,8 +424,8 @@ export function ProjectFilesPanel({
   active: boolean;
   /** A line the open tab asks to reveal. */
   line: number | null;
-  /** The file the agent is writing now, relative to the project. */
-  writing: string | null;
+  /** The files the agent is writing now, relative to the project. */
+  writing: ReadonlySet<string>;
   /** Null hides Add to chat and Ask. */
   onReference: ((reference: string, ask: boolean) => void) | null;
 }) {
@@ -481,21 +482,6 @@ export function ProjectFilesPanel({
     lines: SourceSelection;
   } | null>(null);
   const selection = picked?.key === sourceKey ? picked.lines : null;
-
-  // Opening at a line pages forward until the section that holds it.
-  const [reveal, setReveal] = useState<{ path: string; line: number } | null>(
-    null,
-  );
-  useEffect(() => {
-    if (selected && line !== null) setReveal({ path: selected.path, line });
-  }, [selected?.path, line]);
-  const revealLine =
-    reveal && selected && reveal.path === selected.path ? reveal.line : null;
-  useEffect(() => {
-    if (revealLine === null || document?.kind !== "text" || !selected) return;
-    const last = selected.position.firstLine + document.text.split("\n").length;
-    if (revealLine >= last && document.next_offset !== null) void files.next();
-  }, [revealLine, document, selected, files]);
 
   const language = selected
     ? attachmentTextLanguage(selected.path, null)
@@ -664,7 +650,7 @@ export function ProjectFilesPanel({
                 onSelect={(lines) =>
                   setPicked(lines && { key: sourceKey, lines })
                 }
-                reveal={revealLine}
+                reveal={line}
                 onReference={
                   onReference &&
                   ((lines, ask) =>
@@ -762,21 +748,38 @@ export const filePanel: PanelView<"file"> = {
       <FolderCode className="size-3.5 shrink-0" />
     ),
   keepMounted: true,
-  Body: ({ tab, host, active }) => {
-    const conversation = host.conversation;
-    return host.files ? (
-      <ProjectFilesPanel
-        files={host.files}
-        git={gitSource(host)}
-        active={active}
-        line={tab.line}
-        // The run state carries no target path for a running edit, so nothing pulses yet.
-        writing={null}
-        onReference={
-          conversation &&
-          ((reference, ask) => addToChat(conversation, reference, ask))
-        }
-      />
-    ) : null;
-  },
+  Body: (props) => <FileTab {...props} />,
 };
+
+const noRun = () => () => {};
+const NOTHING: ReadonlySet<string> = new Set();
+
+function FileTab({
+  tab,
+  host,
+  active,
+}: PanelViewProps<"file">) {
+  const { conversation, run } = host;
+  const rows = useSyncExternalStore(
+    run?.subscribe ?? noRun,
+    () => run?.getSnapshot().rows ?? null,
+  );
+  const writing = useMemo(
+    () => (rows ? filesBeingWritten(rows) : NOTHING),
+    [rows],
+  );
+  return host.files ? (
+    <ProjectFilesPanel
+      files={host.files}
+      git={gitSource(host)}
+      active={active}
+      // A hidden Files pane holds the first file tab, not the selected one.
+      line={tab.path === host.files.activeTab()?.path ? tab.line : null}
+      writing={writing}
+      onReference={
+        conversation &&
+        ((reference, ask) => addToChat(conversation, reference, ask))
+      }
+    />
+  ) : null;
+}

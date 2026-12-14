@@ -5,7 +5,7 @@
 // text, and Studio writes its line.
 
 import { clockTime, turns } from "./goal.ts";
-import type { NativeGoal, NativeGoalEvent } from "./run-types.ts";
+import type { CodingRow, NativeGoal, NativeGoalEvent } from "./run-types.ts";
 import type { TranscriptBlock } from "./transcript-model.ts";
 
 export type GoalEventIcon =
@@ -53,13 +53,15 @@ function editSummary(
   return null;
 }
 
-/** One quiet transcript line per goal change; `before` is the goal the previous change left. */
+/** One quiet transcript line per goal change; `before` is the goal the previous
+ * change left, `at` its row's save time (null while live, so no time shows). */
 export function goalEventLine(
   event: NativeGoalEvent,
   before: NativeGoal | null,
+  at: string | null | undefined,
 ): GoalEventLine {
   const { goal } = event;
-  const time = clockTime(event.at);
+  const time = clockTime(at);
   const after = goal.rounds > 0 ? `after turn ${goal.rounds}` : null;
   const line = (
     icon: GoalEventIcon,
@@ -120,6 +122,25 @@ export function goalEventLine(
         goal.accepted_alternatives.at(-1) ?? null,
       );
   }
+}
+
+/** When each check of a goal was last met, keyed by its text: the time of the
+ * saved goal change whose review met it. */
+export function checkTimes(
+  rows: readonly CodingRow[],
+  goalId: string,
+): Map<string, string> {
+  const times = new Map<string, string>();
+  for (const row of rows) {
+    const event = row.goal_event;
+    const time = clockTime(row.at);
+    if (!event || !time || event.goal.id !== goalId) continue;
+    for (const index of event.newly_met) {
+      const text = event.goal.done_when[index]?.text;
+      if (text !== undefined) times.set(text, time);
+    }
+  }
+  return times;
 }
 
 /** Gives each goal line the goal the change before it left, and marks the

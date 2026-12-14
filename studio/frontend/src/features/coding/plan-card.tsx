@@ -10,6 +10,7 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { copyToClipboard } from "@/lib/copy-to-clipboard";
 import {
+  ArrowUpRight,
   Check,
   ChevronDown,
   Copy,
@@ -26,16 +27,20 @@ import {
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
 } from "react";
 import { useCodingPanel } from "./panel-controller";
 import {
   type PlanDocument,
   type PlanStage,
   parsePlan,
+  plainTitle,
   stageLabel,
 } from "./plan-model";
 import { planOverflows, planPreviewLimit } from "./plan-preview";
 import type { NativePlan } from "./plan-types";
+import { chatName } from "./session";
+import { codingSession } from "./shared-session";
 import { useDisclosure } from "./tool-report";
 import { Chip, IconButton } from "./ui";
 
@@ -88,9 +93,11 @@ export function PlanCard({
   // Only the current plan can still be decided; an older saved one was set aside.
   const status = superseded
     ? "Revised"
-    : !current && plan.status === "saved_stopped"
-      ? "Saved"
-      : planStatusLabel[plan.status];
+    : plan.implemented_in
+      ? "Implementing in another chat"
+      : !current && plan.status === "saved_stopped"
+        ? "Saved"
+        : planStatusLabel[plan.status];
   return current && !finished && !superseded ? (
     <CurrentPlan
       key={identity}
@@ -110,6 +117,33 @@ export function PlanCard({
       superseded={superseded}
       actions={actions}
     />
+  );
+}
+
+/** Opens the chat that implements this plan, by its name. */
+function OpenImplementer({ id }: { id: string }) {
+  const session = useSyncExternalStore(
+    codingSession.subscribe,
+    codingSession.getSnapshot,
+    codingSession.getSnapshot,
+  );
+  const name = chatName(session, { id, cwd: null });
+  return (
+    <button
+      type="button"
+      title={name ?? undefined}
+      onClick={() => void codingSession.openConversation(id)}
+      className="inline-flex h-7 min-w-0 max-w-full items-center gap-1.5 rounded-full bg-secondary px-2.75 font-heading text-ui-12p5 font-medium text-foreground transition-colors hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring pointer-coarse:h-11"
+    >
+      <ArrowUpRight
+        aria-hidden="true"
+        className="size-3.25 shrink-0"
+        strokeWidth={1.75}
+      />
+      <span className="truncate">
+        {name ? `Open ${name}` : "Open that chat"}
+      </span>
+    </button>
   );
 }
 
@@ -206,7 +240,7 @@ function CurrentPlan({
               id={`${id}-title`}
               className="font-heading text-ui-21 font-semibold tracking-[-0.01em] break-words"
             >
-              {plan.name}
+              {plainTitle(plan.name)}
             </h2>
             <PlanMeta document={document} />
           </div>
@@ -244,6 +278,7 @@ function CurrentPlan({
           />
           Open in panel
         </button>
+        {plan.implemented_in && <OpenImplementer id={plan.implemented_in} />}
         {actions}
       </div>
     </section>
@@ -284,7 +319,7 @@ function PlanRecord({
           id={id}
           status={status}
           version={version}
-          name={plan.name}
+          name={plainTitle(plan.name)}
           toggle={{
             open,
             onToggle: toggle,
@@ -430,6 +465,9 @@ function PlanBody({
         part.kind === "steps" ? (
           // biome-ignore lint/suspicious/noArrayIndexKey: parts are positional in one document.
           <PlanSection key={index} title="Steps">
+            {part.intro && (
+              <MarkdownPreview markdown={part.intro} className={sectionProse} />
+            )}
             <PlanSteps stages={document.stages ?? []} />
           </PlanSection>
         ) : (

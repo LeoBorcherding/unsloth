@@ -544,7 +544,6 @@ def run_plan_scenarios(page, context, base, provider, first, second_id, report,
         page.evaluate("window.codingDropView = false")
         outage["active"] = False
         expect_connected(page)
-        expect(page.get_by_test_id("coding-plan-reconciliation")).to_contain_text("No command was replayed", timeout=60000)
         settled("PLAN_LOST_ACK_COMPLETED_239")
         # settled() matched the exact accepted request natively; no request-ID readout remains.
         assert state()["requests"][-1]["id"] == deliveries[0]["request_id"], "Reconnect reconciled a different native request"

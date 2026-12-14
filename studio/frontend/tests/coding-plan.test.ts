@@ -227,7 +227,7 @@ test("mode selection is configuration, not plan acceptance; ordered native state
   await h.state(built());
   assert.equal(h.run.getSnapshot().planControl, null);
   assert.equal(h.run.getSnapshot().native?.configuration.mode, "build");
-  assert.equal(h.run.getSnapshot().planControlNotice, null);
+  assert.equal(h.run.getSnapshot().planControlError, null);
   assert.equal(h.watches, 1);
   assert.equal(h.run.getSnapshot().rows, rows, "history is not re-read");
   assert.deepEqual(h.run.getSnapshot().rows[0].plan, plan);
@@ -269,10 +269,7 @@ test("a delayed or missing native confirmation is reconciled by one bounded fres
   assert.equal(h.run.getSnapshot().planControlReconciling, true);
   await h.start(); // Authoritative capture still reports Plan.
   assert.equal(h.run.getSnapshot().planControl, null);
-  assert.match(
-    h.run.getSnapshot().planControlNotice ?? "",
-    /Authoritative mode: plan.*No command was replayed/,
-  );
+  assert.equal(h.run.getSnapshot().native?.configuration.mode, "plan");
   assert.deepEqual(h.calls, [{ id: "conversation", mode: "build" }]);
   h.run.detach();
 });
@@ -300,16 +297,11 @@ test("uncertain mode delivery waits for ordered evidence and never replays", asy
     throw new Error("Coding response unconfirmed");
   };
   await h.run.setMode("build");
-  assert.equal(h.run.getSnapshot().planControlUncertain, true);
   assert.match(h.run.getSnapshot().planControlError ?? "", /unconfirmed/);
   assert.equal(h.run.getSnapshot().planControl?.kind, "mode");
   await h.state(built());
   assert.equal(h.run.getSnapshot().planControl, null);
   assert.equal(h.run.getSnapshot().planControlError, null);
-  assert.match(
-    h.run.getSnapshot().planControlNotice ?? "",
-    /Delivery was unconfirmed.*build mode.*No command was replayed/,
-  );
   assert.equal(h.calls.length, 1);
   assert.equal(h.watches, 1);
   h.run.detach();
@@ -332,7 +324,7 @@ test("while a mode change settles, the draft stays editable, Send is gated and S
   const pending = h.run.getSnapshot();
   assert.equal(codingCanEdit(pending, h.run), true, "typing is never blocked");
   assert.equal(codingRunAdapter(pending, h.run).isDisabled, false);
-  assert.match(codingSendBlockedReason(pending) ?? "", /mode confirmation/);
+  assert.match(codingSendBlockedReason(pending) ?? "", /mode to change/);
   await h.run.stop();
   assert.deepEqual(cancelled, ["exact-request"]);
   assert.equal(h.run.getSnapshot().connection, "connected");
@@ -385,7 +377,7 @@ test("uncertain plan acceptance reconnects but never retries; pending capture do
     throw new Error("Lost acknowledgment");
   };
   await h.run.decidePlan(plan, "implement");
-  assert.equal(h.run.getSnapshot().planControlUncertain, true);
+  assert.match(h.run.getSnapshot().planControlError ?? "", /Lost acknowledgment/);
   const changed = native();
   changed.plan = {
     ...plan,
@@ -409,10 +401,6 @@ test("uncertain plan acceptance reconnects but never retries; pending capture do
   release();
   await capture;
   assert.equal(h.run.getSnapshot().planControl, null);
-  assert.match(
-    h.run.getSnapshot().planControlNotice ?? "",
-    /Delivery remains unconfirmed.*implementing.*No command was replayed/,
-  );
   assert.deepEqual(h.calls, ["lost-plan-ack"]);
   h.run.detach();
 });
@@ -426,7 +414,7 @@ test("stale identities/revisions and native busy reasons cannot dispatch a diffe
     "save_and_stop",
   );
   assert.equal(h.calls.length, 0);
-  assert.match(h.run.getSnapshot().planControlError ?? "", /stale/);
+  assert.match(h.run.getSnapshot().planControlError ?? "", /plan changed/);
   const busy = native();
   busy.action_disabled_reason = "Native child and tool work must settle first.";
   await h.start(busy);
@@ -475,7 +463,7 @@ test("mode reconstruction cannot swallow a concurrent Stop failure or strand sto
   await h.start(running);
   assert.equal(h.run.getSnapshot().stopping, null);
   assert.equal(h.run.getSnapshot().retryStop, "exact-running");
-  assert.match(h.run.getSnapshot().error ?? "", /explicitly retry Stop/);
+  assert.match(h.run.getSnapshot().error ?? "", /Press Stop again/);
   h.run.detach();
 });
 
@@ -533,7 +521,6 @@ test("definite native rejection is displayed and reconciled without retry or con
     });
   };
   await h.run.decidePlan(plan, "implement");
-  assert.equal(h.run.getSnapshot().planControlUncertain, false);
   assert.match(h.run.getSnapshot().planControlError ?? "", /revision changed/);
   await h.start();
   assert.equal(h.run.getSnapshot().planControl, null);
@@ -590,13 +577,13 @@ test("plan reconstruction guards model selection and slash dispatch", async () =
   };
   const changing = h.run.setMode("build");
   await h.start(); // A fresh view cannot supersede an operation still awaiting acknowledgment.
-  await assert.rejects(h.run.configure({ model: "other" }), /reconstructed/);
-  await assert.rejects(h.run.send("/native-command"), /reconstructed/);
+  await assert.rejects(h.run.configure({ model: "other" }), /Wait for/);
+  await assert.rejects(h.run.send("/native-command"), /Wait for/);
   assert.deepEqual(h.calls, [{ id: "conversation", mode: "build" }]);
   finish();
   await changing;
   // Still a conflicting action until native state confirms the mode.
-  await assert.rejects(h.run.configure({ model: "other" }), /reconstructed/);
+  await assert.rejects(h.run.configure({ model: "other" }), /Wait for/);
   await h.start(built());
   await h.run.configure({ model: "other" });
   h.run.detach();
@@ -632,7 +619,7 @@ test("plan admission and reconstruction block goal actions without replay", asyn
   };
   await assert.rejects(
     h.run.send("No new draft during mode admission"),
-    /reconstructed/,
+    /Wait for/,
   );
   assert.equal(
     preflightCalls,

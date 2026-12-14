@@ -28,7 +28,12 @@ import {
 } from "./question-flow";
 import type { CodingRun } from "./run-session";
 import type { NativeAnswer, NativeQuestion } from "./run-types";
-import { type NumberedOption, NumberedOptionCard, type OptionPager } from "./ui";
+import {
+  type NumberedOption,
+  NumberedOptionCard,
+  type OptionPager,
+  Pager,
+} from "./ui";
 
 // A pointer or digit pick on a single-choice page moves on after this beat, so
 // the selection is seen before the next question replaces it.
@@ -280,18 +285,23 @@ export function QuestionPrompt({
   requests = null,
 }: {
   wizard: QuestionWizard;
-  /** Pages through the pending requests; it takes the pager from the question pages. */
+  /** Pages through the pending requests. */
   requests?: OptionPager | null;
 }) {
   const { form, question, answer, index, count, ids } = wizard;
-  const subtitle = [
-    requests && count > 1 ? `Question ${index + 1} of ${count}` : null,
-    question.allow_multiple && question.options.length > 0
-      ? "Select any that apply"
-      : null,
-  ]
-    .filter(Boolean)
-    .join(" · ");
+  const questions: OptionPager | null =
+    count > 1
+      ? {
+          index,
+          total: count,
+          noun: "question",
+          onPrevious: index > 0 ? wizard.back : null,
+          onNext: !wizard.last && wizard.canAdvance ? wizard.advance : null,
+        }
+      : null;
+  // With requests paged in the corner, the question pages sit beside the title.
+  const titlePager = requests && questions;
+  const multiple = question.allow_multiple && question.options.length > 0;
   const options: NumberedOption[] = question.options.map((option) => ({
     id: option.label,
     label: option.label,
@@ -315,20 +325,15 @@ export function QuestionPrompt({
         headingId={ids.heading}
         icon={<MessageCircleQuestionMark strokeWidth={1.75} />}
         title={question.prompt}
-        subtitle={subtitle || null}
-        pager={
-          requests ??
-          (count > 1
-            ? {
-                index,
-                total: count,
-                noun: "question",
-                onPrevious: index > 0 ? wizard.back : null,
-                onNext:
-                  !wizard.last && wizard.canAdvance ? wizard.advance : null,
-              }
-            : null)
+        subtitle={
+          titlePager || multiple ? (
+            <span className="flex items-center">
+              {multiple && "Select any that apply"}
+              {titlePager && <Pager {...titlePager} label="Question" />}
+            </span>
+          ) : null
         }
+        pager={requests ?? questions}
         label={question.prompt}
         options={options}
         defaultSelected={Math.max(

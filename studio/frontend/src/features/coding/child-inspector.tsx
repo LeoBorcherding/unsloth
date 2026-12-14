@@ -12,6 +12,7 @@ import {
   ArrowUp,
   Bot,
   Check,
+  Info,
   LoaderCircle,
   MoreHorizontal,
   X,
@@ -27,12 +28,19 @@ import type { ChildView } from "./child-view";
 import { duration, tokenCount } from "./format";
 import { HistoryEdge } from "./history-edge";
 import { type HistoryScroll, createHistoryScroll } from "./history-scroll";
+import { modelChipName, routeOrigin, useCodingTargets } from "./model-targets";
 import { type PanelView, useCodingPanel } from "./panel-controller";
-import { agentInput, canDirect, statusWords } from "./subagent";
 import type { CodingRun } from "./run-session";
 import { chatName } from "./session";
 import { codingSession } from "./shared-session";
-import type { CodingConversation } from "./types";
+import {
+  agentInput,
+  agentLine,
+  agentTitle,
+  canDirect,
+  endLine,
+  statusWords,
+} from "./subagent";
 import { useChildState, useElapsed, usePendingRequests } from "./subagent-card";
 import { DisclosureMemory } from "./tool-report";
 import { TranscriptBlocks } from "./transcript";
@@ -44,8 +52,9 @@ import {
   type TranscriptReader,
   createTranscriptReader,
 } from "./transcript-reader";
+import type { CodingConversation } from "./types";
 import { Chip, IconButton, PillButton, StatusIcon } from "./ui";
-import { type Subagent, toSubagent, toSubagents } from "./workspace-model";
+import { type Subagent, toSubagents } from "./workspace-model";
 
 const failed = new Set(["failed", "deadline", "interrupted"]);
 const errorText = (reason: unknown) =>
@@ -242,6 +251,22 @@ function AgentComposer({
   );
 }
 
+/** The agent's model by its catalog name, as the composer shows it; hidden until the catalog names it. */
+function ModelChip({
+  conversationId,
+  route,
+}: {
+  conversationId: string | null;
+  route: string;
+}) {
+  const origin = routeOrigin(route);
+  const name = modelChipName(
+    useCodingTargets(conversationId, origin, origin !== null),
+    origin,
+  );
+  return name ? <Chip variant="meta">{name}</Chip> : null;
+}
+
 function SubagentView({
   view,
   run,
@@ -356,7 +381,7 @@ function SubagentView({
     inspection?.error,
   ]);
   if (!state || !inspection || !child || !key) return null;
-  const [agent] = toSubagents([child], requests);
+  const [agent] = toSubagents([child], requests, state.attempts);
   const outcome = inspection.outcome;
   const live = !child.historical && !terminalChild(child);
   const status = outcome?.status ?? child.status;
@@ -407,7 +432,9 @@ function SubagentView({
             />
           </span>
           <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-            <h2 className="truncate text-[15px] font-semibold">{agent.name}</h2>
+            <h2 className="truncate text-[15px] font-semibold">
+              {agentTitle(agent)}
+            </h2>
             <p className="truncate text-[12px] text-muted-foreground">
               {chatTitle ? `Subagent of ${chatTitle}` : "Subagent"}
             </p>
@@ -439,8 +466,10 @@ function SubagentView({
             status={status}
             connected={state.connected}
           />
-          {agent.model && <Chip variant="meta">{agent.model}</Chip>}
-          {agent.permissions && <Chip variant="meta">{agent.permissions}</Chip>}
+          {agent.model && (
+            <ModelChip conversationId={chat?.id ?? null} route={agent.model} />
+          )}
+          {agent.readOnly && <Chip variant="meta">Read-only</Chip>}
           {agent.tokens !== null && (
             <Chip variant="meta">{tokenCount(agent.tokens)} tokens</Chip>
           )}
@@ -542,12 +571,22 @@ function SubagentView({
                   ))}
                 </span>
                 <span className="min-w-0 truncate">
-                  {agent.activity
-                    ? agent.activity[0].toUpperCase() + agent.activity.slice(1)
-                    : "Working…"}
+                  {agent.activity ? agentLine(agent) : "Working…"}
                 </span>
               </div>
             )}
+            {agent.end &&
+              !(agent.end.kind === "failure" && outcome?.error) && (
+                <p
+                  className="flex min-w-0 gap-2 text-xs text-muted-foreground"
+                  data-testid="coding-child-end"
+                >
+                  <Info className="mt-0.5 size-3.5 shrink-0" aria-hidden="true" />
+                  <span className="min-w-0 break-words">
+                    {endLine(agent.end)}
+                  </span>
+                </p>
+              )}
             {outcome && (result || outcome.error) && (
               <section
                 aria-label="Subagent result"
@@ -612,8 +651,8 @@ export const agentPanel: PanelView<"agent"> = {
       (other) =>
         other.handle === child.handle && other.attempt !== child.attempt,
     );
-    const { name } = toSubagent(child);
-    return name + (retried ? ` · Attempt ${child.attempt}` : "");
+    const [agent] = toSubagents([child], [], state?.attempts);
+    return agentTitle(agent) + (retried ? ` · Attempt ${child.attempt}` : "");
   },
   icon: (tab, host) => {
     const child = host.children

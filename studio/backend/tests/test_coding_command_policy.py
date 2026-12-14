@@ -23,6 +23,15 @@ PROJECT = "/work/project"
     ("cat README.md | head -n 5", "read_only", False, None),
     ("grep -rn TODO . 2>/dev/null", "read_only", False, None),
     ("git status > /dev/null 2>&1", "read_only", False, None),
+    ("find . -type f -not -path './.git/*'", "read_only", False, "find"),
+    ("ls -la && find . -type f -not -path './.git/*' | head -50", "read_only", False, None),
+    ("pytest -q 2>&1", "runs_tests", False, "pytest"),
+    ("python3 -m pytest -x 1>&2", "runs_tests", False, "python3 -m pytest"),
+    ("python -m unittest tests.test_parser", "runs_tests", False, "python -m unittest"),
+    ("python3 -m unittest discover -v 2>&1", "runs_tests", False, "python3 -m unittest"),
+    ("pytest 2>&1 | tail -5", "runs_tests", False, None),
+    ("pytest >&log.txt", "writes", False, None),
+    ("pytest &> log.txt", "writes", False, None),
     ("pytest -q tests/test_x.py", "runs_tests", False, "pytest"),
     ("python -m pytest -x", "runs_tests", False, "python -m pytest"),
     ("npm test", "runs_tests", False, "npm test"),
@@ -78,6 +87,10 @@ PROJECT = "/work/project"
     ("echo `ls`", None, None, None),
     ("cat <<EOF\nhi\nEOF", None, None, None),
     ("echo 'unterminated", None, None, None),
+    ("echo hello >", None, None, None),
+    ("cat <", None, None, None),
+    ("ls > | wc", None, None, None),
+    ("bash -c 'echo hi >'", None, False, None),
     ("", None, None, None),
     ("$(" * 5000 + ")" * 5000, None, None, None),
     ("cat /etc/hosts", "read_only", True, None),
@@ -98,7 +111,10 @@ PROJECT = "/work/project"
     ("GIT_DIR=/elsewhere/.git git status", None, True, None),
     ("ls > /dev/null", "read_only", False, None),
     ("git diff --cached", "read_only", False, "git diff"),
-    ("cat .env", "read_only", False, "cat"),
+    ("cat .env", None, False, None),
+    ("head -n 3 *", None, False, None),
+    ("find . -name .env", "read_only", False, "find"),
+    ("pytest --envfile .env", None, False, None),
 ])
 def test_classifies_effect_paths_and_prefix(command, effect, outside, always_allow):
     assert classify(command, PROJECT) == {
@@ -106,7 +122,8 @@ def test_classifies_effect_paths_and_prefix(command, effect, outside, always_all
     }
 
 
-@pytest.mark.parametrize("command", ["git status", "git status --short", "git  status -s"])
+@pytest.mark.parametrize("command", ["git status", "git status --short", "git  status -s", "git status 2>&1",
+                                     "git status 1>&2", "git status --short >&2"])
 def test_a_stored_prefix_admits_the_same_simple_command(command):
     assert allows(command, PROJECT, ["pytest", "git status"])
 
@@ -120,7 +137,10 @@ def test_a_stored_prefix_admits_the_same_simple_command(command):
     "git status $(rm -rf x)",
     "git status `rm -rf x`",
     "git status > ~/.bashrc",
-    "git status 2>&1",
+    "git status 2>&-",
+    "git status 2>&1 | sh",
+    "git status >&/etc/x",
+    "git status a>&1",
     "git status < /etc/passwd",
     "git status\nrm x",
     "git status\rrm x",
@@ -283,6 +303,21 @@ async def test_a_shell_launch_carries_its_command_policy_whatever_else_it_sets(c
 
 
 @pytest.mark.asyncio
+async def test_a_shell_launch_names_its_folder_with_a_tilde_for_the_host_home(coding_app):
+    home = str(Path.home())
+    states = [
+        _approval("shell", {"command": "git status"}, cwd = home + "/code/project"),
+        _approval("shell", {"command": "git status"}, cwd = home),
+        _approval("shell", {"command": "git status"}, cwd = home + "-other/project"),
+        _approval("shell", {"command": "git status"}, cwd = "/work/project"),
+    ]
+    _, observed = await _stream(coding_app, states)
+    assert [event["state"]["user_requests"][0]["approval"]["where"] for event in observed[:4]] == [
+        "~/code/project", "~", home + "-other/project", "/work/project",
+    ]
+
+
+@pytest.mark.asyncio
 async def test_inspecting_or_stopping_a_retained_shell_session_gets_no_command_policy(coding_app):
     states = [
         _approval("shell", {"action": "inspect", "session_id": 3, "yield_time_ms": 10000}),
@@ -308,6 +343,11 @@ def test_ask_runs_an_always_allowed_command_only_when_auto_would(tmp_path):
         ("ask", "git status; rm -rf x", 10),
         ("auto", "git log --oneline", 0),
         ("auto", "cat .env", 10),
+        ("ask", "find . -type f -not -path './.git/*'", 10),
+        ("auto", "find . -type f -not -path './.git/*'", 0),
+        ("auto", "ls -la && find . -type f -not -path './.git/*' | head -50", 0),
+        ("auto", "wc -l *", 10),
+        ("auto", "cat ../outside.txt", 10),
     ):
         result = subprocess.run(
             [sys.executable, "-I", str(helper), mode, "check"],

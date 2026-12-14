@@ -101,6 +101,7 @@ export const goalStrip: StripView<"goal"> = ({ strip, state, run }) => {
             ) : null}
             <IconButton
               ref={toggle}
+              data-testid="coding-goal-toggle"
               label={
                 open ? "Hide goal details" : "Show goal checks and controls"
               }

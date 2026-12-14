@@ -5,15 +5,20 @@
 
 import type { ChildAttempt } from "@/features/coding/child-types";
 import type { CodingCommand } from "@/features/coding/command-types";
+import { availableCommitActions } from "@/features/coding/commit-actions";
+import { CodingPanel, useCodingPanel } from "@/features/coding/panel-controller";
 import type { CodingRun, CodingRunState } from "@/features/coding/run-session";
 import type {
   NativeState,
   NativeUserRequest,
 } from "@/features/coding/run-types";
+import type { BackgroundTerminalEntry } from "@/features/coding/run-types";
+import type { BackgroundView } from "@/features/coding/status-background";
 import { StatusCardView } from "@/features/coding/status-card";
 import {
   type GitChangeTotals,
   deriveWorkspace,
+  toBackgroundTerminals,
   toGitSummary,
 } from "@/features/coding/workspace-model";
 import type { SmokeSection } from "./smoke-coding-harness-main";
@@ -73,6 +78,12 @@ const agents = [
     tokens: 14_000,
   }),
 ];
+const longNamed = agent(
+  "reviewer",
+  "Integration reviewer for the resumable download path",
+  "review the resume logic",
+  { ms: 50_000, activity: "reading hub/download.py" },
+);
 const finishedAgents = agents.map((child, index) => ({
   ...child,
   status: "completed" as const,
@@ -81,6 +92,20 @@ const finishedAgents = agents.map((child, index) => ({
     tokens: [18_000, 9_000, 14_000][index],
   },
 }));
+
+const endedAgents: ChildAttempt[] = [
+  finishedAgents[2],
+  {
+    ...finishedAgents[0],
+    status: "stopped",
+    ended_by: { kind: "user", message: null },
+  },
+  {
+    ...finishedAgents[1],
+    status: "failed",
+    ended_by: { kind: "failure", message: "Provider returned 500" },
+  },
+];
 
 const workspace = (
   branch: string,
@@ -147,12 +172,14 @@ function Card({
   git = resume,
   pinned,
   agentsPopover,
+  background,
 }: {
   state: CodingRunState;
   children?: ChildAttempt[];
   git?: ReturnType<typeof toGitSummary>;
   pinned: boolean;
   agentsPopover?: boolean;
+  background?: BackgroundView;
 }) {
   const view = deriveWorkspace({
     conversationId: "chat",
@@ -161,24 +188,37 @@ function Card({
     git,
     finishedUnread: false,
   });
+  // A checkout that can commit and push, with no remote host for pull requests.
+  const panel = {
+    ...useCodingPanel(),
+    commitActions: availableCommitActions({
+      commit: true,
+      push: true,
+      pull_request: false,
+      amend: true,
+    }),
+  };
   return (
-    <div className="flex min-h-12 justify-end">
-      <StatusCardView
-        view={view}
-        state={state}
-        run={fixtureRun}
-        pinned={pinned}
-        onPinnedChange={() => {}}
-        agentsPopover={agentsPopover}
-      />
-    </div>
+    <CodingPanel.Provider value={panel}>
+      <div className="flex min-h-12 justify-end">
+        <StatusCardView
+          view={view}
+          state={state}
+          run={fixtureRun}
+          pinned={pinned}
+          onPinnedChange={() => {}}
+          agentsPopover={agentsPopover}
+          background={background}
+        />
+      </div>
+    </CodingPanel.Provider>
   );
 }
 
 const goal = {
   id: "goal-1",
   objective: "Make downloads resume",
-  cause: "user",
+  cause: "started",
   review_gap: null,
   revision: 1,
   done_when: [],
@@ -199,6 +239,7 @@ const finished = runState(
     goal: {
       ...goal,
       phase: "complete",
+      cause: "review_accepted",
       reason: null,
       completion: {
         checklist: [{ requirement: "Tests pass", evidence: "12 passed" }],
@@ -245,6 +286,58 @@ const approval = runState(
   },
 );
 
+const terminal = (
+  launchId: string,
+  command: string,
+  url: string | null,
+  ms: number,
+): BackgroundTerminalEntry => ({
+  launch_id: launchId,
+  command,
+  status: "running",
+  duration_ms: ms,
+  url,
+});
+const devServer = terminal("vite", "pnpm dev", "http://localhost:5173/", 400_000);
+const watcher = terminal("watch", "pytest-watch hub/tests", null, 183_000);
+const runnersWatcher: BackgroundTerminalEntry = {
+  ...watcher,
+  agent: { kind: "child", handle: "runner", attempt: 1 },
+};
+const longOwned: BackgroundTerminalEntry = {
+  ...terminal(
+    "long",
+    "python -m pytest hub/tests/test_download_resume.py -k dropped_connection --maxfail=1 -x",
+    null,
+    185_000,
+  ),
+  agent: { kind: "child", handle: "reviewer", attempt: 1 },
+};
+const docs = terminal(
+  "docs",
+  "python -m http.server 8000 --directory docs/_build/html",
+  "http://localhost:8000/",
+  65_000,
+);
+const background = (
+  entries: BackgroundTerminalEntry[],
+  stopping: string[] = [],
+): BackgroundView => ({
+  terminals: toBackgroundTerminals(entries, Date.now()),
+  stopping,
+  onStop: () => {},
+});
+const working = runState(
+  {},
+  {
+    ...running,
+    ...usage(126_000, {
+      execution: { started_at_ms: Date.now() - 400_000, duration_ms: null },
+      last_response: null,
+    }),
+  },
+);
+
 export const statusSections: SmokeSection[] = [
   {
     id: "status-pill-idle",
@@ -256,6 +349,14 @@ export const statusSections: SmokeSection[] = [
         git={workspace("main", { total: 0, additions: 0, deletions: 0 }, false)}
         pinned={false}
       />
+    ),
+  },
+  {
+    id: "status-pill-no-branch",
+    title: "Pill · idle outside Git",
+    width: 420,
+    render: () => (
+      <Card state={runState({}, usage(126_000))} git={null} pinned={false} />
     ),
   },
   {
@@ -387,6 +488,125 @@ export const statusSections: SmokeSection[] = [
     width: 340,
     render: () => (
       <Card state={finished} children={finishedAgents} pinned={true} />
+    ),
+  },
+  {
+    id: "status-card-finished-ended",
+    title: "Card · turn finished, one agent stopped and one failed",
+    width: 340,
+    render: () => (
+      <Card state={finished} children={endedAgents} pinned={true} />
+    ),
+  },
+  {
+    id: "status-card-expanded-ended",
+    title: "Card · expanded while working, one agent stopped and one failed",
+    width: 340,
+    render: () => (
+      <Card
+        state={runState(
+          {},
+          {
+            ...running,
+            ...usage(126_000, {
+              execution: { started_at_ms: Date.now() - 72_000, duration_ms: null },
+              last_response: { output_tokens: 357, duration_ms: 9_400 },
+            }),
+          },
+        )}
+        children={[longNamed, ...endedAgents.slice(1)]}
+        pinned={true}
+      />
+    ),
+  },
+  {
+    id: "status-card-background",
+    title: "Card · a background command serving a page",
+    width: 340,
+    render: () => (
+      <Card
+        state={working}
+        children={agents}
+        pinned={true}
+        background={background([devServer])}
+      />
+    ),
+  },
+  {
+    id: "status-card-background-plain",
+    title: "Card · a background command with no page",
+    width: 340,
+    render: () => (
+      <Card
+        state={working}
+        pinned={true}
+        background={background([watcher])}
+      />
+    ),
+  },
+  {
+    id: "status-card-background-several",
+    title: "Card · several background commands, one a subagent's",
+    width: 340,
+    render: () => (
+      <Card
+        state={working}
+        children={agents}
+        pinned={true}
+        background={background([devServer, runnersWatcher, docs])}
+      />
+    ),
+  },
+  {
+    id: "status-card-background-long-owner",
+    title: "Card · a long subagent command beside the others",
+    width: 340,
+    render: () => (
+      <Card
+        state={working}
+        children={[...agents, longNamed]}
+        pinned={true}
+        background={background([devServer, runnersWatcher, longOwned, docs])}
+      />
+    ),
+  },
+  {
+    id: "status-card-finished-long-owner",
+    title: "Card · turn finished, a long subagent command still running",
+    width: 340,
+    render: () => (
+      <Card
+        state={finished}
+        children={[...finishedAgents, { ...longNamed, status: "completed" as const }]}
+        pinned={true}
+        background={background([devServer, longOwned])}
+      />
+    ),
+  },
+  {
+    id: "status-card-finished-background",
+    title: "Card · turn finished, a command still running",
+    width: 340,
+    render: () => (
+      <Card
+        state={finished}
+        children={finishedAgents}
+        pinned={true}
+        background={background([devServer])}
+      />
+    ),
+  },
+  {
+    id: "status-card-finished-stopping",
+    title: "Card · turn finished, stopping a command",
+    width: 340,
+    render: () => (
+      <Card
+        state={finished}
+        children={finishedAgents}
+        pinned={true}
+        background={background([devServer, runnersWatcher], ["vite"])}
+      />
     ),
   },
 ];

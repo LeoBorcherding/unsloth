@@ -10,12 +10,10 @@ import {
 import { useEffect, useState } from "react";
 import type { StripView } from "./dock-strips";
 import { useCodingPanel } from "./panel-controller";
-import { stageLabel } from "./plan-model";
+import { plainTitle, stageLabel } from "./plan-model";
 import { codingPlanDecisionReason } from "./run-session";
 import { IconButton, PillButton, ProgressSegments, Strip } from "./ui";
 import type { Plan } from "./workspace-model";
-
-const plainTitle = (title: string) => title.replaceAll("`", "");
 
 const cardSelector = (plan: Plan) =>
   `[data-testid="coding-current-plan"][data-plan-id="${CSS.escape(plan.id)}"]`;
