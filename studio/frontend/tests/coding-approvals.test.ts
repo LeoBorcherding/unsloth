@@ -7,6 +7,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import * as jsxRuntime from "react/jsx-runtime";
 import * as approvalModule from "../src/features/coding/approval.ts";
 import * as childTypes from "../src/features/coding/child-types.ts";
+import * as subagentModule from "../src/features/coding/subagent.ts";
 import * as questionFlow from "../src/features/coding/question-flow.ts";
 import type * as ApprovalView from "../src/features/coding/pending-approval.tsx";
 import type {
@@ -18,8 +19,15 @@ import { optionKeyAction } from "../src/features/coding/ui/option-keys.ts";
 import * as workspaceModel from "../src/features/coding/workspace-model.ts";
 import { loadWithStubs } from "./helpers/module-stubs.ts";
 
-const { approvalOptions, approvalWording, commandWhere, editCounts, editLines } =
-  approvalModule;
+const {
+  approvalOptions,
+  approvalWording,
+  commandWhere,
+  editCounts,
+  editLines,
+  editStartLine,
+  numberDiff,
+} = approvalModule;
 const { toApproval } = workspaceModel;
 
 const request = (approval: ToolApprovalDetails): NativeUserRequest => ({
@@ -73,6 +81,40 @@ test("Studio's reading of a command reaches the approval; without it nothing is 
   assert.equal(bare.kind === "command" && bare.alwaysAllow, null);
 });
 
+test("every shell launch asks as a command, and inspecting or stopping a session offers no Always allow", () => {
+  const policy = {
+    effect: "runs_tests" as const,
+    outside_project: false,
+    always_allow: "pytest",
+  };
+  const call = (input: Record<string, unknown>, sent?: typeof policy) =>
+    approval(
+      request({ tool: "shell", cwd: "/p", reason: "", input, ...(sent && { policy: sent }) }),
+    );
+  for (const input of [
+    { command: "pytest -q", timeout_seconds: 600, yield_time_ms: 30000 },
+    { action: "run", command: "pytest -q" },
+  ]) {
+    const launch = call(input, policy);
+    assert.equal(launch.kind === "command" && launch.command, "pytest -q");
+    assert.equal(launch.kind === "command" && launch.alwaysAllow, "pytest");
+    assert.deepEqual(labels(approvalOptions(launch, ask)), [
+      "Allow once",
+      "Always allow pytest",
+      "Deny",
+    ]);
+  }
+  for (const input of [
+    { action: "inspect", session_id: 3, yield_time_ms: 10000 },
+    { action: "terminate", session_id: 3 },
+  ]) {
+    const session = call(input);
+    assert.equal(session.kind, "tool");
+    assert.equal(session.effect, null);
+    assert.ok(!labels(approvalOptions(session, ask)).some((label) => label.startsWith("Always")));
+  }
+});
+
 test("a command offers Allow once, Always allow its prefix in Ask mode, and Deny", () => {
   const read = approval(
     shell("git status --short", {
@@ -122,9 +164,14 @@ test("a destructive or outside command offers no grant and selects Deny", () => 
   });
   assert.equal(
     commandWhere(rm, "/home/me/code/studio"),
-    "in /home/me/code/studio · outside studio · can't be undone",
+    "in /home/me/code/studio · outside studio",
   );
-  // Reading outside the project is amber, but nothing says it can't be undone.
+  assert.equal(
+    commandWhere({ ...rm, where: "~/code/studio" }, "/home/me/code/studio"),
+    "in ~/code/studio · outside studio",
+    "the folder reads as the backend names it, with ~ for the host's home",
+  );
+  // Outside the project the sandbox blocks changes, so nothing says it can't be undone.
   const look = approval(
     shell("cat ~/notes", {
       effect: "read_only",
@@ -151,6 +198,18 @@ test("a destructive or outside command offers no grant and selects Deny", () => 
     "Deny",
   ]);
   assert.equal(approvalWording(inside).question, "Delete files?");
+  // What Allow once says is what happens: a deletion in the project is real and
+  // final, and outside it the sandbox lets no change through.
+  assert.equal(approvalOptions(inside, ask).options[0].detail, "Deletes the files");
+  assert.equal(
+    commandWhere(inside, "/home/me/code/studio"),
+    "in /home/me/code/studio · can't be undone",
+  );
+  for (const outside of [rm, look])
+    assert.equal(
+      approvalOptions(outside, ask).options[0].detail,
+      "The sandbox blocks changes outside the project",
+    );
 });
 
 test("a file edit is its own kind, with the goal grant only while a goal is active", () => {
@@ -224,6 +283,39 @@ test("the mini diff keeps unchanged lines as context, removals before additions"
   });
 });
 
+test("the mini diff numbers its lines as the file does, and only when the change is found once", () => {
+  const file = "import os\n\ndef get(url):\n    hdrs = {}\n    r = get(url)\n    return r\n";
+  const change = {
+    kind: "replace" as const,
+    before: "    hdrs = {}\n    r = get(url)",
+    after: "    hdrs = {}\n    if etag:\n        hdrs['Range'] = 1\n    r = get(url, hdrs)",
+    everywhere: false,
+  };
+  const start = editStartLine(file, change.before);
+  assert.equal(start, 4);
+  assert.deepEqual(
+    numberDiff(editLines(change) ?? [], start ?? 0).map(
+      ({ kind, line }) => `${kind[0]}${line}`,
+    ),
+    ["c4", "r5", "a5", "a6", "a7"],
+  );
+  assert.deepEqual(
+    numberDiff(
+      [
+        { kind: "removed", text: "a" },
+        { kind: "removed", text: "b" },
+        { kind: "added", text: "c" },
+        { kind: "context", text: "d" },
+      ],
+      10,
+    ).map(({ line }) => line),
+    [10, 11, 10, 11],
+  );
+  assert.equal(editStartLine(file + file, change.before), null);
+  assert.equal(editStartLine(file, "missing"), null);
+  assert.equal(editStartLine(file, ""), null);
+});
+
 // The decision itself, with the card and the portal captured so their handlers can be driven.
 type CardProps = {
   options: { id: string; label: string; cancel?: boolean }[];
@@ -262,6 +354,8 @@ const { PendingApproval } = loadWithStubs<typeof ApprovalView>(
     "./approval": approvalModule,
     "./child-types": childTypes,
     "./panel-controller": { useCodingPanel: () => ({ open() {} }) },
+    "./project-files-api": { projectFilesApi: {} },
+    "./subagent": subagentModule,
     "./question-flow": questionFlow,
     "./ui": {
       DiffCount: () => null,

@@ -13,11 +13,11 @@ import { duration } from "./format";
 import { useCodingPanel } from "./panel-controller";
 import type { CodingRun } from "./run-session";
 import type { CodingRow, NativeUserRequest } from "./run-types";
-import { agentIcon, agentLine } from "./subagent";
+import { agentIcon, agentLine, agentTitle } from "./subagent";
 import { Fold, useDisclosure } from "./tool-report";
 import type { TranscriptBlock } from "./transcript-model";
 import { StatusIcon } from "./ui";
-import { type Subagent, toSubagent } from "./workspace-model";
+import { type Subagent, toSubagents } from "./workspace-model";
 
 export function useChildState(view: ChildView | null) {
   return useSyncExternalStore(
@@ -62,7 +62,7 @@ export function AgentRow({ agent }: { agent: Subagent }) {
   return (
     <button
       type="button"
-      aria-label={`Open ${agent.name} in the side panel: ${line}`}
+      aria-label={`Open ${agentTitle(agent)} in the side panel: ${line}`}
       data-testid="coding-child-row"
       data-child-handle={agent.identity.handle}
       data-child-attempt={agent.identity.attempt}
@@ -127,12 +127,13 @@ function attemptOf(launch: Launch, live: readonly ChildAttempt[]) {
  * record of an attempt whose launch is out of view shows its row alone. */
 export function AgentsCard({
   block,
-  childView,
+  run,
 }: {
   block: Extract<TranscriptBlock, { kind: "activity" | "child" }>;
-  childView: ChildView | null;
+  run: CodingRun | null;
 }) {
-  const state = useChildState(childView);
+  const state = useChildState(run?.childView ?? null);
+  const requests = usePendingRequests(run);
   const rows = useId();
   const [open, toggle] = useDisclosure(block.key, true);
   const launches: Launch[] =
@@ -143,12 +144,11 @@ export function AgentsCard({
             ? [{ key: item.key, row: item.row, child: item.child }]
             : [],
         );
-  const agents = launches.flatMap((launch) => {
-    const attempt = attemptOf(launch, state?.attempts ?? []);
-    return attempt
-      ? [toSubagent(childView?.conversationId ?? "", attempt)]
-      : [];
-  });
+  const agents = toSubagents(
+    launches.flatMap((launch) => attemptOf(launch, state?.attempts ?? []) ?? []),
+    requests,
+    state?.attempts,
+  );
   if (block.kind === "child")
     return (
       <div className="min-w-0" data-reading-key={block.key}>

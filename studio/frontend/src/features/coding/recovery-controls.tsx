@@ -30,7 +30,7 @@ export function CodingRecoveryControls({
           size="sm"
           className="h-7 rounded-full aria-disabled:cursor-not-allowed aria-disabled:opacity-50"
           data-testid="coding-continue-interrupted"
-          title="Sends a new prompt asking Mimir to review history and the project first"
+          title="Sends a new message asking the agent to review the chat and the project first"
           aria-disabled={!codingCanContinue(state)}
           onClick={() => {
             if (codingCanContinue(state)) void run?.continueInterruptedWork();

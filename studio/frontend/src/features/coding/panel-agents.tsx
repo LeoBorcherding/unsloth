@@ -11,11 +11,7 @@ import { toSubagents } from "./workspace-model";
 
 function AgentList({ view, run }: { view: ChildView; run: CodingRun | null }) {
   const state = useChildState(view);
-  const agents = toSubagents(
-    view.conversationId,
-    state?.attempts ?? [],
-    usePendingRequests(run),
-  );
+  const agents = toSubagents(state?.attempts ?? [], usePendingRequests(run));
   if (!agents.length)
     return <PanelEmpty icon={Bot} title="No subagents in this chat yet" />;
   return (

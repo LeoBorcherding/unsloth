@@ -12,7 +12,7 @@ from unittest.mock import patch
 import urllib.request
 
 from coding_browser_acceptance import FIXTURE_WORKLOADS, WORKLOADS, link_compilation_cache, shared_trust_path
-from coding_plan_scenarios import ACTION_LABELS, action_body, proposed_plan, provider_context, validate_action_ack
+from coding_plan_scenarios import NATIVE_DECISIONS, action_body, proposed_plan, provider_context, validate_action_ack
 from coding_provider_fixture import ProviderFixture, ProviderRequest, text_completion, tool_completion
 from coding_question_scenarios import QUESTION_SET, accepted_answer_rows, answer_url
 
@@ -294,7 +294,7 @@ class PlanWorkloadTests(unittest.TestCase):
 
     def test_action_body_preserves_exact_native_artifact_and_revision(self):
         plan = {"id": "native-plan-239", "revision": "review_pending:" + "a" * 64}
-        for decision in ACTION_LABELS:
+        for decision in NATIVE_DECISIONS:
             with self.subTest(decision=decision):
                 self.assertEqual(action_body(plan, decision), {
                     "plan_id": plan["id"], "revision": plan["revision"], "decision": decision})
@@ -307,7 +307,7 @@ class PlanWorkloadTests(unittest.TestCase):
 
     def test_ack_requires_exact_target_and_native_request_for_implementation(self):
         plan = {"id": "native-plan"}
-        for decision in ACTION_LABELS:
+        for decision in NATIVE_DECISIONS:
             valid = {"conversation_id": "native-conversation", "plan_id": "native-plan",
                      "decision": decision, "request_id": None if decision == "save_and_stop" else "native-request"}
             validate_action_ack(valid, "native-conversation", plan, decision)

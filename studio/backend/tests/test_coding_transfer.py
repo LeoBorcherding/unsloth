@@ -6,6 +6,8 @@ import asyncio
 import json
 import struct
 import tempfile
+import time
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -144,9 +146,119 @@ async def test_four_thousand_deltas_and_cancel_reply_share_reader_without_loss(c
         async with httpx.AsyncClient(transport = httpx.ASGITransport(app = app), base_url = "http://test", headers = headers) as client:
             response = await client.get("/api/coding/conversations/saved/events")
         values = [json.loads(line[6:]) for line in response.text.splitlines() if line.startswith("data: ")]
-        assert values == [{**frame, "observation_epoch": runtime.observation_epoch} for frame in fragments + [terminal]]
+        assert values == [{**frame, "observation_epoch": runtime.observation_epoch} for frame in [
+            {"subscription": "burst", "position": 4002, "event": {"type": "activity", "rows": []}}, terminal]]
         assert queue.bytes == 0 and queue.empty()
         assert [value["method"] for value in writes] == ["view", "cancel", "close_view"]
     finally:
         runtime._reader.cancel()
         await asyncio.gather(runtime._reader, return_exceptions = True)
+
+
+class _Views:
+    """A runtime whose every new view delivers the next list of items."""
+    observation_epoch = "epoch"
+
+    def __init__(self, *views):
+        self.views = list(views)
+
+    async def configure_local_serving(self, request):
+        pass
+
+    async def subscribe(self, conversation_id, *, expected_generation = None):
+        queue = asyncio.Queue()
+        for item in self.views.pop(0):
+            queue.put_nowait(item)
+        return "view", queue
+
+    async def unsubscribe(self, subscription):
+        pass
+
+
+def _split_as_harness(position, event, size = 60000):
+    data = json.dumps(event, separators = (",", ":"))
+    return [{"subscription": "view", "position": position, "event": {
+        "type": "fragment", "part": part, "last": start + size >= len(data), "data": data[start:start + size],
+    }} for part, start in enumerate(range(0, len(data), size))]
+
+
+async def _browser(app, headers):
+    """The whole events a browser rebuilds from one events stream, and why it ended if it was cut."""
+    async with httpx.AsyncClient(transport = httpx.ASGITransport(app = app), base_url = "http://test", headers = headers) as client:
+        response = await client.get("/api/coding/conversations/saved/events")
+    events, parts, cut = [], [], None
+    for frame in response.text.split("\n\n"):
+        kind, _, data = frame.partition("\ndata: ")
+        if kind == "event: disconnected":
+            cut = json.loads(data)
+        elif kind == "event: view":
+            assert len(frame) <= 2 * 1024 * 1024, "the browser refuses a larger frame"
+            event = json.loads(data)["event"]
+            if event["type"] != "fragment":
+                events.append(event)
+                continue
+            parts.append(event["data"])
+            if event["last"]:
+                events.append(json.loads("".join(parts)))
+                parts = []
+    assert not parts
+    return events, cut
+
+
+CLOSED = {"subscription": "view", "event": {"type": "closed"}}
+
+
+def _approval_state(padding):
+    started = time.time_ns() // 1_000_000 - 5000
+    return {"type": "state", "state": {
+        "user_requests": [{"id": "ask", "questions": [], "source": {"kind": "main"}, "approval": {
+            "tool": "shell", "cwd": str(Path.home()) + "/project", "reason": "Run it.", "input": {"command": "rm -rf build"},
+        }}],
+        "usage": {"execution": {"started_at_ms": started, "duration_ms": None}},
+        "plan": None, "padding": "x" * padding,
+    }}
+
+
+@pytest.mark.asyncio
+async def test_an_event_the_harness_split_still_carries_studios_additions(coding_app):
+    app, headers = coding_app
+    app.state.coding_runtime = _Views(_split_as_harness(3, _approval_state(3 * 1024 * 1024)) + [CLOSED])
+    events, cut = await _browser(app, headers)
+    assert cut is None and [event["type"] for event in events] == ["state", "closed"]
+    approval = events[0]["state"]["user_requests"][0]["approval"]
+    assert approval["policy"] == {"effect": "deletes", "outside_project": False, "always_allow": None}
+    assert approval["where"] == "~/project"
+    assert events[0]["state"]["usage"]["execution"]["elapsed_ms"] >= 5000
+
+
+@pytest.mark.asyncio
+async def test_a_split_event_cut_by_a_disconnect_is_dropped_and_the_next_view_rebuilds_its_own(coding_app):
+    from core.coding_runtime import CodingRuntimeError
+
+    app, headers = coding_app
+    parts = _split_as_harness(3, _approval_state(100_000))
+    lost = CodingRuntimeError("disconnected", "Coding stopped unexpectedly.")
+    app.state.coding_runtime = _Views([parts[0], lost], [*parts, CLOSED])
+    assert await _browser(app, headers) == ([], {"message": lost.message, "code": "disconnected", "requires_reopen": False})
+    events, cut = await _browser(app, headers)
+    assert cut is None and events[0]["state"]["user_requests"][0]["approval"]["where"] == "~/project"
+
+
+@pytest.mark.asyncio
+async def test_parts_the_harness_never_sends_end_the_view_instead_of_showing_part_of_an_event(coding_app, monkeypatch):
+    from routes import coding
+
+    app, headers = coding_app
+    parts = _split_as_harness(3, _approval_state(200_000))
+    state = {"subscription": "view", "position": 4, "event": {"type": "state", "state": None}}
+    unreadable = {"message": "Studio received an update it couldn't read. Reconnect to load the chat again.",
+                  "code": "protocol", "requires_reopen": False}
+    for items in ([parts[0], parts[2]], [parts[0], state], [{**parts[0], "position": 9}, *parts[1:]],
+                  [{**part, "event": {**part["event"], "data": "not json"}} for part in parts]):
+        app.state.coding_runtime = _Views([*items, CLOSED])
+        assert await _browser(app, headers) == ([], unreadable)
+    monkeypatch.setattr(coding, "VIEW_BUFFER_BYTES", 100_000)
+    app.state.coding_runtime = _Views([*parts, CLOSED])
+    assert await _browser(app, headers) == ([], unreadable), "a split event is held only up to a view's backlog"
+    app.state.coding_runtime = _Views([parts[0], CLOSED])
+    assert await _browser(app, headers) == ([{"type": "closed"}], None), "closing discards an unfinished event"

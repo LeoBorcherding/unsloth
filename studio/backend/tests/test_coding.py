@@ -78,6 +78,9 @@ def coding_app(monkeypatch, tmp_path):
     ("GET", "/conversations/known-id/children/agent-exact/attempts/1", None),
     ("POST", "/conversations/known-id/children/agent-exact/attempts/1/messages", {"text": "Check the fixture."}),
     ("POST", "/conversations/known-id/children/agent-exact/attempts/1/stop", None),
+    ("GET", "/summaries", None),
+    ("GET", "/conversations/known-id/terminals", None),
+    ("POST", "/conversations/known-id/terminals/launch-exact/stop", None),
 ])
 async def test_every_surface_requires_existing_studio_auth(coding_app, method, path, body):
     app, _ = coding_app
@@ -380,15 +383,20 @@ async def test_goal_commands_preserve_native_admission_identity_and_refusals(cod
             return {"conversation_id": params["conversation_id"], "request_id": "goal-request" if params["action"] in ("start", "resume") else None}
     app.state.coding_runtime = RecordingRuntime()
     async with httpx.AsyncClient(transport = httpx.ASGITransport(app = app), base_url = "http://test", headers = headers) as client:
-        for action in ("start", "edit", "pause", "resume", "clear"):
-            body = {"revision": "exact-native-owner-goal-revision", "action": action}
-            if action in ("start", "edit"):
-                body["objective"] = "Native goal objective"
-            if action in ("start", "resume"):
-                body["duration_seconds"] = 1800
+        revision = {"revision": "exact-native-owner-goal-revision"}
+        for body in (
+            {"action": "start", "objective": "Native goal objective", "done_when": ["Tests pass", "Docs updated"], "max_rounds": 30},
+            {"action": "edit", "objective": "Native goal objective"},
+            {"action": "pause"},
+            {"action": "resume"},
+            {"action": "resume", "guidance": {"kind": "accept_alternative"}},
+            {"action": "resume", "guidance": {"kind": "text", "text": "Use the read-only token"}},
+            {"action": "clear"},
+        ):
+            body = {**revision, **body}
             result = await client.post("/api/coding/conversations/exact-conversation/goal", json = body)
             assert result.status_code == 200
-            assert result.json() == {"conversation_id": "exact-conversation", "request_id": "goal-request" if action in ("start", "resume") else None}
+            assert result.json() == {"conversation_id": "exact-conversation", "request_id": "goal-request" if body["action"] in ("start", "resume") else None}
             assert calls[-1] == ("change_goal", {"conversation_id": "exact-conversation", **body})
         for revision, message in (("stale-owner", "stale"), ("busy-owner", "unrelated")):
             result = await client.post("/api/coding/conversations/exact-conversation/goal", json = {"revision": revision, "action": "pause"})
@@ -401,8 +409,15 @@ async def test_goal_commands_preserve_native_admission_identity_and_refusals(cod
             {"revision": "r", "action": "start", "objective": " "},
             {"revision": "r", "action": "edit"},
             {"revision": "r", "action": "pause", "objective": "not allowed"},
-            {"revision": "r", "action": "resume", "duration_seconds": 5},
-            {"revision": "r", "action": "start", "objective": "work", "duration_seconds": True},
+            {"revision": "r", "action": "start", "objective": "work", "duration_seconds": 1800},
+            {"revision": "r", "action": "start", "objective": "work", "max_rounds": 0},
+            {"revision": "r", "action": "start", "objective": "work", "max_rounds": True},
+            {"revision": "r", "action": "start", "objective": "work", "done_when": [" "]},
+            {"revision": "r", "action": "start", "objective": "work", "done_when": ["x"] * 65},
+            {"revision": "r", "action": "resume", "max_rounds": 30},
+            {"revision": "r", "action": "pause", "guidance": {"kind": "accept_alternative"}},
+            {"revision": "r", "action": "resume", "guidance": {"kind": "text", "text": "  "}},
+            {"revision": "r", "action": "resume", "guidance": {"kind": "answer"}},
             {"revision": "r", "action": "clear", "force": True},
         ):
             result = await client.post("/api/coding/conversations/exact-conversation/goal", json = invalid)
@@ -577,7 +592,7 @@ async def test_retired_same_generation_view_requires_deliberate_reopen_only_at_v
     try:
         async with httpx.AsyncClient(transport = httpx.ASGITransport(app = app), base_url = "http://test", headers = headers) as client:
             response = await client.get("/api/coding/conversations/retired/events")
-        assert response.status_code == {"not_found": 404, "closed": 502, "busy": 409}[code]
+        assert response.status_code == {"not_found": 404, "closed": 409, "busy": 409}[code]
         assert (response.headers.get("X-Mimir-Requires-Reopen") == "true") is requires_reopen
         # Other missing resources are not evidence that the execution owner died.
         with pytest.raises(CodingRuntimeError) as lookup:
@@ -1040,6 +1055,10 @@ async def test_plan_handoff_creates_from_the_reviewed_native_revision(coding_app
             calls.append((method, params, expected_generation))
             if method == "state":
                 return state
+            if method == "decide_plan":
+                # As natively: the revision names the status, so saving changes it.
+                state["plan"] = {"id": "plan", "revision": "saved", "status": "saved_stopped"}
+                return {"conversation_id": "source", "plan_id": "plan", "decision": "save_and_stop", "request_id": None}
             assert method == "create"
             return {"info": {"id": "destination", "cwd": "/project", "runtime_generation": 7}}
 
@@ -1050,13 +1069,125 @@ async def test_plan_handoff_creates_from_the_reviewed_native_revision(coding_app
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test", headers=headers) as client:
         response = await client.post("/api/coding/conversations", json=body)
         assert response.status_code == 201
+        # The source's plan stops waiting: saved there, implemented in the fresh chat.
         assert calls == [("state", {"conversation_id": "source"}, 7),
-                         ("create", {"cwd": "/project", "configuration": target}, 7)]
+                         ("create", {"cwd": "/project", "configuration": target}, 7),
+                         ("decide_plan", {"conversation_id": "source", "plan_id": "plan", "revision": "rev",
+                                          "decision": "save_and_stop"}, 7),
+                         ("state", {"conversation_id": "source"}, 7)]
+        calls.clear()
+        # A plan already saved is not saved again.
+        state["plan"] = {"id": "plan", "revision": "rev", "status": "saved_stopped"}
+        assert (await client.post("/api/coding/conversations", json=body)).status_code == 201
+        assert [method for method, _, _ in calls] == ["state", "create"]
         calls.clear()
         for patch in ({"revision": "updated"}, {"clipped": True}, {"status": "implementing"}):
             state["plan"] = {"id": "plan", "revision": "rev", "status": "review_pending", **patch}
             assert (await client.post("/api/coding/conversations", json=body)).status_code == 409
         assert all(method == "state" for method, _, _ in calls)
+
+        # Reopened, the source's saved plan names the chat implementing it; another revision does not.
+        plans = [{"id": "plan", "revision": "rev", "status": "saved_stopped"},
+                 {"id": "plan", "revision": "later", "status": "saved_stopped"},
+                 {"id": "plan", "revision": "rev", "status": "implementing"}]
+        events = [{"type": "state", "state": {"plan": dict(plan)}} for plan in plans] + [{"type": "closed"}]
+
+        class Viewer:
+            observation_epoch = "epoch"
+
+            async def configure_local_serving(self, request):
+                pass
+
+            async def subscribe(self, conversation, *, expected_generation = None):
+                queue = asyncio.Queue()
+                for n, event in enumerate(events):
+                    queue.put_nowait({"subscription": "view", "position": n, "event": event})
+                return "view", queue
+
+            async def unsubscribe(self, subscription):
+                pass
+
+        app.state.coding_runtime = Viewer()
+        response = await client.get("/api/coding/conversations/source/events")
+        seen = [json.loads(line[6:])["event"] for line in response.text.splitlines() if line.startswith("data: ")]
+        assert [event["state"]["plan"].get("implemented_in") for event in seen[:3]] == ["destination", None, None]
+
+
+@pytest.mark.asyncio
+async def test_a_plan_saved_by_its_handoff_names_the_chat_implementing_it(coding_app):
+    app, headers = coding_app
+    state = {"info": {"id": "source", "cwd": "/project"},
+             "plan": {"id": "plan", "revision": "review_pending:f", "status": "review_pending"}}
+
+    class PlanRuntime(RuntimeDouble):
+        observation_epoch = "epoch"
+
+        async def command(self, method, params, *, expected_generation=None):
+            if method == "decide_plan":
+                state["plan"] = {"id": "plan", "revision": "saved_stopped:f", "status": "saved_stopped"}
+                return {}
+            if method == "state":
+                return state
+            return {"info": {"id": "destination", "cwd": "/project", "runtime_generation": 7}}
+
+        async def subscribe(self, conversation, *, expected_generation = None):
+            queue = asyncio.Queue()
+            queue.put_nowait({"subscription": "view", "position": 0, "event": {"type": "state", "state": {"plan": dict(state["plan"])}}})
+            queue.put_nowait({"subscription": "view", "position": 1, "event": {"type": "closed"}})
+            return "view", queue
+
+        async def unsubscribe(self, subscription):
+            pass
+
+    app.state.coding_runtime = PlanRuntime()
+    source = {"conversation_id": "source", "runtime_generation": 7, "plan_id": "plan", "revision": "review_pending:f"}
+    body = {"cwd": "/project", "plan_source": source, "configuration": {"provider": "local", "model": "m", "mode": "build"}}
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test", headers=headers) as client:
+        assert (await client.post("/api/coding/conversations", json=body)).status_code == 201
+        response = await client.get("/api/coding/conversations/source/events")
+    seen = [json.loads(line[6:])["event"] for line in response.text.splitlines() if line.startswith("data: ")]
+    assert seen[0]["state"]["plan"]["implemented_in"] == "destination", "the source shows where its plan is implemented"
+
+
+@pytest.mark.asyncio
+async def test_a_source_view_open_during_a_plan_handoff_reloads_to_name_the_chat_implementing_it(coding_app):
+    app, headers = coding_app
+    plan = {"id": "plan", "revision": "saved_stopped:f", "status": "saved_stopped"}
+    views = []
+
+    class PlanRuntime(RuntimeDouble):
+        observation_epoch = "epoch"
+
+        async def command(self, method, params, *, expected_generation=None):
+            if method == "state":
+                return {"info": {"id": "source", "cwd": "/project"}, "plan": plan}
+            return {"info": {"id": "destination", "cwd": "/project", "runtime_generation": 7}}
+
+        async def subscribe(self, conversation, *, expected_generation = None):
+            queue = asyncio.Queue()
+            queue.put_nowait({"subscription": "view", "position": 0, "event": {"type": "state", "state": {"plan": dict(plan)}}})
+            if views:
+                queue.put_nowait({"subscription": "view", "position": 1, "event": {"type": "closed"}})
+            views.append(queue)
+            return "view", queue
+
+        async def unsubscribe(self, subscription):
+            pass
+
+    app.state.coding_runtime = PlanRuntime()
+    source = {"conversation_id": "source", "runtime_generation": 7, "plan_id": "plan", "revision": "saved_stopped:f"}
+    body = {"cwd": "/project", "plan_source": source, "configuration": {"provider": "local", "model": "m", "mode": "build"}}
+    seen = lambda response: [json.loads(line[6:])["event"] for line in response.text.splitlines() if line.startswith("data: ")]
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test", headers=headers) as client:
+        watching = asyncio.create_task(client.get("/api/coding/conversations/source/events"))
+        while not (views and views[0].empty()):
+            await asyncio.sleep(0.01)
+        assert (await client.post("/api/coding/conversations", json=body)).status_code == 201
+        before = seen(await asyncio.wait_for(watching, 5))
+        assert [event["type"] for event in before] == ["state", "invalidated"]
+        assert "implemented_in" not in before[0]["state"]["plan"]
+        after = seen(await client.get("/api/coding/conversations/source/events"))
+    assert after[0]["state"]["plan"]["implemented_in"] == "destination", "the reloaded view names the implementing chat"
 
 
 @pytest.mark.asyncio

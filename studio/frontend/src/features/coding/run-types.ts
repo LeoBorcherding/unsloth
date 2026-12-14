@@ -29,7 +29,12 @@ import type {
 import type { CodingConversation } from "./types.ts";
 
 export type RequestStatus =
-  "queued" | "running" | "completed" | "cancelled" | "failed" | "interrupted";
+  | "queued"
+  | "running"
+  | "completed"
+  | "cancelled"
+  | "failed"
+  | "interrupted";
 export interface NativeRequest {
   id: string;
   status: RequestStatus;
@@ -39,12 +44,17 @@ export interface NativeRequest {
 export type GoalAction = "start" | "edit" | "pause" | "resume" | "clear";
 export interface NativeGoal {
   id: string;
+  revision: number;
   objective: string;
+  /** The user's criteria; `evidence` is the latest review's line once one is met. */
+  done_when: { text: string; evidence: string | null }[];
   phase: "active" | "paused" | "blocked" | "complete" | "cleared";
   cause: string;
+  /** While the agent paused or blocked the goal, what it needs from the user. */
   reason: string | null;
   review_gap: string | null;
-  work_turns: number;
+  rounds: number;
+  max_rounds: number | null;
   started_at: string;
   display_clipped?: boolean;
   completion: {
@@ -53,16 +63,41 @@ export interface NativeGoal {
     completed_at: string;
     omitted_checklist_entries?: number;
   } | null;
+  /** A way forward the agent can take itself once the user accepts it. */
+  alternative: string | null;
+  accepted_alternatives: string[];
 }
 export interface GoalControls {
   revision: string;
   actions: { action: GoalAction; admitted: boolean; reason: string | null }[];
 }
+export type GoalGuidance =
+  | { kind: "accept_alternative" }
+  | { kind: "text"; text: string };
 export interface GoalChange {
   revision: string;
   action: GoalAction;
   objective?: string;
-  duration_seconds?: number;
+  done_when?: string[];
+  max_rounds?: number;
+  guidance?: GoalGuidance;
+}
+export interface NativeGoalEvent {
+  kind:
+    | "started"
+    | "edited"
+    | "paused"
+    | "resumed"
+    | "cleared"
+    | "blocked"
+    | "criteria_met"
+    | "round_limit"
+    | "verified"
+    | "alternative_accepted";
+  /** Indexes into `goal.done_when` this change's review found met first. */
+  newly_met: number[];
+  /** The goal as this change left it. */
+  goal: NativeGoal;
 }
 export interface NativeQuestion {
   id: string;
@@ -81,6 +116,8 @@ export interface CommandPolicy {
 export interface ToolApprovalDetails {
   tool: string;
   cwd: string;
+  /** A shell launch's folder as the person reads it, `~` for the host's home; added by the Studio backend. */
+  where?: string;
   reason: string;
   input: unknown;
   /** Present for a terminal command. */
@@ -109,6 +146,47 @@ export interface NativeTodoList {
   next_step: string | null;
   clipped: boolean;
 }
+/** A conversation this Mimir process has open, as the backend's summary stream
+ * passes it on: only what the chat list reads, wait kinds it does not know left out. */
+export interface ConversationSummary {
+  conversation_id: string;
+  /** RFC 3339 time of the newest saved entry, or null. */
+  updated_at: string | null;
+  /** A request runs or waits in the queue. */
+  running: boolean;
+  /** What needs the person: `approval` and `question` carry `request_id`.
+   * `goal_paused` is a goal the harness paused for the person, never one they paused. */
+  waiting: {
+    kind:
+      | "approval"
+      | "question"
+      | "plan_review"
+      | "goal_blocked"
+      | "goal_paused";
+    source: UserRequestSource;
+    request_id: string | null;
+  }[];
+  todos: { in_progress: string | null } | null;
+  /** Queued and running attempts only. */
+  children: {
+    handle: string;
+    attempt: number;
+    label: string | null;
+    profile: string | null;
+    activity: string | null;
+  }[];
+}
+/** A background command the model started, with the local address its output names. */
+export interface BackgroundTerminalEntry {
+  launch_id: string;
+  /** The agent that started it. */
+  agent?: UserRequestSource;
+  command: string;
+  status: "running" | "completed" | "failed" | "terminated";
+  /** Grows while it runs. */
+  duration_ms: number | null;
+  url: string | null;
+}
 export interface NativeAnswer {
   question_id: string;
   selected_options: string[];
@@ -129,9 +207,12 @@ export interface PermissionsReply {
   terminal: PermissionMode | null;
   edits: "ask" | "allow" | null;
   allow_edits_until_goal_ends: boolean | null;
+  /** Sent once, when the plugin could not read or save this chat's permissions. */
+  notice?: string;
 }
 export interface NativeState {
-  info: CodingConversation;
+  /** `updated_at`: RFC 3339 time of the newest saved entry, or null. */
+  info: CodingConversation & { updated_at?: string | null };
   /** Authoritative choice for the next request, even while another is running. */
   configuration: CodingConfiguration;
   /** Native inventory/resolution failure, never a health certification. */
@@ -182,7 +263,8 @@ export interface CodingRow {
     | "notice"
     | "plan"
     | "child"
-    | "content_ref";
+    | "content_ref"
+    | "goal";
   content_ref?: ContentReference;
   content?: {
     status: "loading" | "error";
@@ -192,14 +274,19 @@ export interface CodingRow {
   child?: ChildAttempt;
   text?: string;
   entry_id?: string | null;
+  /** When its journal entry was saved; null while live, absent on fragments and placeholders. */
+  at?: string | null;
   request_id?: string | null;
   clipped?: boolean;
   historical?: boolean;
   plan?: NativePlan;
+  goal_event?: NativeGoalEvent;
   answer?: {
     request_id: string;
     user_request_id: string;
     answers: NativeAnswer[];
+    /** What was asked, paired with `answers` by position; null for answers saved before the harness kept them. */
+    questions?: NativeQuestion[] | null;
   };
   image_count?: number;
   tool?: {
@@ -221,7 +308,16 @@ export interface CodingRow {
     subagent?: ChildPresentation | null;
     output_profile?: ToolOutputProfile | null;
     historical?: boolean;
+    /** The file a running write or edit writes, relative to the working directory; null otherwise. */
+    target_path?: string | null;
+    /** Null while running or saved, and on results saved before the harness recorded it. */
+    outcome?: ToolOutcome | null;
   };
+}
+/** How a finished call ended. `reason`: what the person typed with a denial, or why it was refused. */
+export interface ToolOutcome {
+  kind: "completed" | "failed" | "denied" | "refused" | "cancelled";
+  reason: string | null;
 }
 export interface ContentReference {
   cut: JournalCut;
@@ -262,7 +358,10 @@ export interface RunApi {
     target: AnswerTarget,
     answers: NativeAnswer[],
   ): Promise<AnswerTarget & { conversation_id: string; accepted: boolean }>;
-  permissions?(id: string, change?: PermissionChange): Promise<PermissionsReply>;
+  permissions?(
+    id: string,
+    change?: PermissionChange,
+  ): Promise<PermissionsReply>;
   commands?(id: string): Promise<CommandCatalog>;
   command?(
     id: string,
@@ -285,6 +384,9 @@ export interface RunApi {
   /** The person's message to exactly one attempt; refused once it can't act. */
   messageChild?(id: string, child: ChildIdentity, text: string): Promise<void>;
   stopChild?(id: string, child: ChildIdentity): Promise<void>;
+  terminals?(id: string): Promise<{ terminals: BackgroundTerminalEntry[] }>;
+  /** Resolves once its processes are gone. */
+  stopTerminal?(id: string, launchId: string): Promise<void>;
   submit(
     id: string,
     submissionKey: string,

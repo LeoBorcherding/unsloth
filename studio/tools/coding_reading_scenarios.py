@@ -13,8 +13,8 @@ import copy
 import json
 import re
 
-from coding_file_change_scenarios import OUTPUT_BOUND, expand_activity, synthetic_history_rows, tool_header
-from coding_ui import expect_connected, expect_opened, opened_id, saved_row
+from coding_file_change_scenarios import OUTPUT_BOUND, synthetic_history_rows
+from coding_ui import expect_connected, expect_opened, opened_id, saved_row, tool_header, unfold_activity
 
 
 VIEWPORTS = ((1440, 1000, "desktop"), (390, 844, "narrow"))
@@ -435,7 +435,7 @@ def run_reading_scenarios(page, context, base, provider, first, second_id,
         reopen()
         expect(transcript).to_contain_text("READING_NATIVE_LINE_099", timeout=60000)
         # The settled native tool group is folded on reopen; open it to read its rows.
-        expand_activity(transcript)
+        unfold_activity(transcript)
         native_calls = [item.get_attribute("data-call-id") for item in page.get_by_test_id("coding-tool-row").all()]
         assert native_calls[:4] == [call for call, _, _ in operations], "Repeated native edits lost chronology on reopen"
         invocations = [item.get_attribute("data-invocation-id") for item in page.get_by_test_id("coding-tool-row").all()][:4]
@@ -695,7 +695,7 @@ def _run_synthetic_history(page, base, entry_url, conversation, transcript, evid
             expect(transcript).to_contain_text("SYNTHETIC bounded reading history", timeout=60000)
             count_bound()
             # Settled (synthetic and native) tool groups are folded; open them.
-            expand_activity(transcript)
+            unfold_activity(transcript)
             start = HISTORY_ROWS - PAGE_ROWS
             for offset in (5, 6, 7):
                 call = f"SYNTHETIC-reading-call-{start + offset}"

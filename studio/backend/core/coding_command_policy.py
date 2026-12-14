@@ -8,6 +8,8 @@ import re
 import threading
 from typing import Literal, NamedTuple, TypedDict
 
+from core.inference.tools import _command_references_sensitive
+
 Effect = Literal["read_only", "runs_tests", "writes", "deletes"]
 _RANK: tuple[Effect, ...] = ("read_only", "runs_tests", "writes", "deletes")
 
@@ -23,7 +25,8 @@ _TABLE: dict[Effect, tuple[str, ...]] = {
     "read_only": ("cat", "ls", "head", "tail", "wc", "grep", "rg", "find", "pwd", "echo", "printf", "diff",
                   "stat", "du", "which", "cd", "git status", "git diff", "git log", "git show", "git blame",
                   "git ls-files", "git rev-parse"),
-    "runs_tests": ("pytest", "python -m pytest", "python3 -m pytest", "uv run pytest", "npm test",
+    "runs_tests": ("pytest", "python -m pytest", "python3 -m pytest", "python -m unittest", "python3 -m unittest",
+                   "uv run pytest", "npm test",
                    "npm run test", "pnpm test", "yarn test", "bun test", "cargo test", "go test", "make test"),
     "writes": ("mkdir", "touch", "cp", "mv", "ln", "tee", "git add", "git commit", "git fetch", "git pull",
                "git merge", "git mv", "npm install", "npm ci", "pnpm install", "yarn install", "bun install",
@@ -37,6 +40,9 @@ _DELETERS = {key[0] for key, effect in _EFFECTS.items() if effect == "deletes" a
 _UNSURE = {"-exec", "-execdir", "-ok", "-okdir", "-fprint", "-fprint0", "-fprintf", "-fls", "--output", "--pre",
            "--upload-pack"}
 _FIND_RUNS = {"-exec", "-execdir", "-ok", "-okdir"}
+# Options whose argument find matches names against, rather than a file it reads.
+_FIND_PATTERNS = {"-name", "-iname", "-path", "-ipath", "-wholename", "-iwholename", "-regex", "-iregex", "-lname",
+                  "-ilname"}
 # Programs that run a program named in their arguments.
 _RUNNERS = {"sudo", "doas", "env", "xargs", "nice", "nohup", "timeout", "exec", "watch"}
 _SHELLS = {"sh", "bash", "zsh", "dash"}
@@ -49,6 +55,8 @@ _NOT_SIMPLE = frozenset(";&|()$`<>{}\\#\n\r")
 _ASSIGNMENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\+?=")
 _BRACE_EXPANSION = re.compile(r"\{[^}]*(,|\.\.)[^}]*\}")
 _SHELL_COMMAND = re.compile(r"-[a-z]*c")
+# `2>&1` and `1>&2` point one descriptor at another and write no file.
+_FD_DUPLICATION = re.compile(r"(?<!\S)\d*[<>]&\d+(?!\S)")
 
 
 class _Unreadable(Exception):
@@ -202,9 +210,9 @@ def _parse(command: str) -> list[_Part] | None:
     nested: list = []
     try:
         tokens, _ = _scan(command, 0, nested, False)
+        return [part for found in (tokens, *nested) for part in _group(found)]
     except _Unreadable:
         return None
-    return [part for found in (tokens, *nested) for part in _group(found)]
 
 
 def _key(words: list[str | None]) -> tuple[str, ...] | None:
@@ -255,6 +263,13 @@ def _effect(part: _Part) -> Effect | None:
     return max(_EFFECTS[key], "writes" if part.writes else "read_only", key = _RANK.index)
 
 
+def _reads_credentials(part: _Part) -> bool:
+    words = part.words
+    find = _name(words[0]) == "find" if words else False
+    named = [word for i, word in enumerate(words[1:], 1) if not (find and words[i - 1] in _FIND_PATTERNS)]
+    return any(map(_command_references_sensitive, filter(None, named + part.paths)))
+
+
 def _escapes(path: str, cwd: str) -> bool:
     if path.startswith("~"):
         return True
@@ -294,10 +309,20 @@ def classify(command: str, cwd: str) -> CommandPolicy:
         return unknown
     effect = "deletes" if "deletes" in effects else None if None in effects else max(effects, key = _RANK.index)
     outside = _outside(parts, os.path.normpath(cwd))
+    # Reading a credential is never safe to run unasked, so it gets no safe tag.
+    if effect in ("read_only", "runs_tests") and outside is False and any(map(_reads_credentials, parts)):
+        effect = None
     first = parts[0]
-    simple = len(parts) == 1 and not first.paths and not first.assigns and not _NOT_SIMPLE & set(command)
+    simple = len(parts) == 1 and not first.paths and not first.assigns and not _NOT_SIMPLE & set(
+        _FD_DUPLICATION.sub(" ", command))
     key = _key(first.words) if simple and effect not in (None, "deletes") and outside is False else None
     return {"effect": effect, "outside_project": outside, "always_allow": " ".join(key) if key else None}
+
+
+def reads_only_inside(command: str, cwd: str) -> bool:
+    """Whether the command certainly only reads inside the project, so no mode that may skip asking asks about it."""
+    policy = classify(command, cwd)
+    return policy["effect"] == "read_only" and policy["outside_project"] is False
 
 
 def allows(command: str, cwd: str, prefixes: list[str]) -> bool:

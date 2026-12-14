@@ -27,6 +27,19 @@ export interface ChildPresentation {
   tokens?: number;
   elapsed_ms?: number;
 }
+/** Who or what ended an attempt that did not complete. */
+export interface ChildEnd {
+  kind:
+    | "user"
+    | "parent"
+    | "conversation"
+    | "goal"
+    | "failure"
+    | "deadline"
+    | "restart";
+  /** A failure's error; null for the other kinds. */
+  message: string | null;
+}
 export interface ChildAttempt extends ChildIdentity {
   status: ChildStatus;
   completion_pending: boolean;
@@ -37,6 +50,11 @@ export interface ChildAttempt extends ChildIdentity {
   /** The attempt's latest activity line from the harness; null until it reports one. */
   activity?: string | null;
   background?: boolean;
+  /** False when every tool it was given is read-only; null when the harness does not know. */
+  can_modify_workspace?: boolean | null;
+  /** Null while queued or running, once completed, and when the harness does not
+   * know. Saved `child` rows leave it out; the `children` entry carries it. */
+  ended_by?: ChildEnd | null;
   presentation?: ChildPresentation | null;
   oversized?: boolean;
   clipped?: boolean;

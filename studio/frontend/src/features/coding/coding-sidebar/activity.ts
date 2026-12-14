@@ -2,14 +2,18 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import type { CodingRunState } from "../run-session.ts";
-import type {
-  CodingWorkspaceView,
-  Subagent,
-  WaitReason,
+import type { ConversationSummary } from "../run-types.ts";
+import {
+  type CodingWorkspaceView,
+  type Subagent,
+  type WaitReason,
+  summarySubagents,
+  summaryWaitReasons,
+  toUpdatedAt,
 } from "../workspace-model.ts";
 
-/** What a chat is doing, for the chat list. Today only the open chat reports
- * it; a per-chat summary stream will report the rest into the same store. */
+/** What a chat is doing, for the chat list: the open chat's from its run, the
+ * others' from the summaries Mimir sends for every conversation it has open. */
 export interface ChatActivity {
   /** Everything waiting on the user, from the chat's agent or its subagents. */
   waits: WaitReason[];
@@ -18,8 +22,10 @@ export interface ChatActivity {
   doing: string | null;
   subagents: Subagent[];
   model: string | null;
-  /** When its latest turn ended, in ms; not reported yet. */
+  /** When its work last stopped, in ms; null while it runs or when unknown. */
   turnEndedAt: number | null;
+  /** Its newest saved entry, in ms. */
+  updatedAt: number | null;
 }
 
 /** While running: the plan step it builds, else the task in progress. */
@@ -46,5 +52,71 @@ export function openChatActivity(
     subagents: view.subagents,
     model: run.native?.configuration.model ?? null,
     turnEndedAt: null,
+    updatedAt: toUpdatedAt(run.native?.info.updated_at),
   };
+}
+
+/** Its newest entry after its work stopped marks the end of a turn. */
+export function summaryActivity(summary: ConversationSummary): ChatActivity {
+  const subagents = summarySubagents(summary);
+  const running =
+    summary.running || subagents.some((agent) => agent.status === "running");
+  const updatedAt = toUpdatedAt(summary.updated_at);
+  return {
+    waits: summaryWaitReasons(summary.waiting),
+    running,
+    doing: running ? (summary.todos?.in_progress ?? null) : null,
+    subagents,
+    model: null,
+    turnEndedAt: running ? null : updatedAt,
+    updatedAt,
+  };
+}
+
+export type Activities = Readonly<Record<string, ChatActivity>>;
+
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  typeof value === "object" && value !== null;
+
+function summary(value: unknown): ConversationSummary | null {
+  return isRecord(value) &&
+    typeof value.conversation_id === "string" &&
+    typeof value.running === "boolean" &&
+    Array.isArray(value.waiting) &&
+    value.waiting.every((wait) => isRecord(wait) && isRecord(wait.source)) &&
+    Array.isArray(value.children) &&
+    value.children.every(
+      (child) =>
+        isRecord(child) &&
+        typeof child.handle === "string" &&
+        typeof child.attempt === "number",
+    )
+    ? (value as unknown as ConversationSummary)
+    : null;
+}
+
+/** One event of the backend's summary stream applied to what the list knows. */
+export function applySummaryEvent(
+  activity: Activities,
+  event: unknown,
+): Activities {
+  if (!isRecord(event)) return activity;
+  if (event.type === "reset" && Array.isArray(event.summaries))
+    return Object.fromEntries(
+      event.summaries.flatMap((value) => {
+        const known = summary(value);
+        return known ? [[known.conversation_id, summaryActivity(known)]] : [];
+      }),
+    );
+  const known = event.type === "summary" ? summary(event.summary) : null;
+  if (known)
+    return { ...activity, [known.conversation_id]: summaryActivity(known) };
+  if (
+    event.type === "summary_closed" &&
+    typeof event.conversation_id === "string"
+  ) {
+    const { [event.conversation_id]: _, ...rest } = activity;
+    return rest;
+  }
+  return activity;
 }

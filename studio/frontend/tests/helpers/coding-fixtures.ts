@@ -58,8 +58,6 @@ export function runState(
     continuationRequested: null,
     planControl: null,
     planControlReconciling: false,
-    planControlUncertain: false,
-    planControlNotice: null,
     planControlError: null,
     goalChanging: null,
     reconcilingGoal: null,

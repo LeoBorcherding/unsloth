@@ -139,7 +139,7 @@ def native(state, operations):
             if method == "state":
                 return {"configuration": {"provider": "studio-local", "model": "local-abc", "reasoning": None, "mode": "build"},
                         "active_request": None, **state}
-            assert method == "command" and params["name"] == "git-workspace"
+            assert method == "command" and params["name"] == "dev.mimir.git-workspace:git-workspace"
             operations.append(params)
             operation = json.loads(params["tail"])
             if operation["op"] == "changes":

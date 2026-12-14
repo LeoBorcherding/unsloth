@@ -45,12 +45,12 @@ def run_maintenance_scenarios(page, context, base, provider, first, second_id,
         return accepted
 
     def restart_from_browser(expected_status=200):
-        # The runtime notice offers Restart Mimir only while the runtime is
+        # The runtime notice offers Restart Coding only while the runtime is
         # unhealthy; its all-conversation scope is stated before the keyboard action.
         restart = page.get_by_test_id("coding-runtime-restart")
         expect(restart).to_be_enabled(timeout=60000)
-        expect(restart).to_have_text("Restart Mimir")
-        expect(restart).to_have_attribute("title", "Restarts Mimir for every conversation. Busy conversations refuse it.")
+        expect(restart).to_have_text("Restart Coding")
+        expect(restart).to_have_attribute("title", "Restarts Coding for every chat. It won't restart while a chat is working.")
         restart.focus()
         expect(restart).to_be_focused()
         with page.expect_response(lambda response: response.url == restart_url and response.request.method == "POST", timeout=60000) as waiting:
@@ -98,7 +98,7 @@ def run_maintenance_scenarios(page, context, base, provider, first, second_id,
     wait_native_terminal(base, headers, second_id, second_ack["request_id"], expected_status="cancelled")
     held_first.text("CANCELLED_RESPONSE_NOT_REPLAYED")
     held_second.text("CANCELLED_RESPONSE_NOT_REPLAYED")
-    scenario("A7-restart-concurrent-refusal", "Two native conversations ran concurrently; distinct busy prompt admission and remaining active work refused authenticated-API all-hosted restart (the UI offers Restart Mimir only for an unhealthy runtime) without PID/request changes; the viewed owner stayed connected with Stop available. Explicit Stop/exact cancellation reached native terminal cleanup first. Native queued-state guard coverage is separate.")
+    scenario("A7-restart-concurrent-refusal", "Two native conversations ran concurrently; distinct busy prompt admission and remaining active work refused authenticated-API all-hosted restart (the UI offers Restart Coding only for an unhealthy runtime) without PID/request changes; the viewed owner stayed connected with Stop available. Explicit Stop/exact cancellation reached native terminal cleanup first. Native queued-state guard coverage is separate.")
 
     # Hold a real browser prompt before backend dispatch. Idle native admission
     # is allowed, but that old-tab HTTP request must never target a replacement
@@ -174,12 +174,12 @@ def run_maintenance_scenarios(page, context, base, provider, first, second_id,
     replacement.wait(timeout=30)
     expect(page.get_by_test_id("coding-event-status")).to_contain_text("work may still be running", timeout=60000)
     # Typing stays enabled; the send explanation names the withheld native view.
-    expect(page.locator("#coding-send-explanation")).to_have_text("Waiting for a connected, reconstructed native view.")
+    expect(page.locator("#coding-send-explanation")).to_have_text("Waiting for the chat to connect.")
     expect(page.get_by_test_id("coding-run-status")).not_to_have_text("Completed")
     # The runtime notice must discard the prior generation's successful drain,
     # not contradict the disconnected native view with cached 'running/confirmed'.
     expect(maintenance).to_be_visible(timeout=60000)
-    expect(page.get_by_test_id("coding-runtime-status")).to_contain_text("Mimir didn't shut down cleanly", timeout=60000)
+    expect(page.get_by_test_id("coding-runtime-status")).to_contain_text("Coding didn't shut down cleanly", timeout=60000)
     snapshot(page, "maintenance-desktop-process-loss")
     page.set_viewport_size({"width": 390, "height": 844})
     snapshot(page, "maintenance-narrow-process-loss")
