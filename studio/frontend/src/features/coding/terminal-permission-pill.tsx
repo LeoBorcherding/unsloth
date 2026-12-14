@@ -175,14 +175,30 @@ export function TerminalPermissionMenu({
   );
 }
 
+/** Where the permissions control would be, when the installed terminal plugin is too old to load. */
+export function TerminalPluginOutdated() {
+  return (
+    <span
+      className="flex h-7 shrink-0 items-center gap-1.5 px-1"
+      title="Update the Studio terminal plugin to choose when the agent asks before running commands."
+      data-testid="coding-terminal-plugin-outdated"
+    >
+      <Lock aria-hidden="true" className="size-[13px]" strokeWidth={1.75} />
+      Terminal plugin needs updating
+    </span>
+  );
+}
+
 export function TerminalPermissionPill({
   run,
   state,
   conversationId,
+  pluginOutdated,
 }: {
   run: CodingRun;
   state: CodingRunState;
   conversationId: string;
+  pluginOutdated: boolean;
 }) {
   const channel = useRef<BroadcastChannel | null>(null);
   const connected = state.connection === "connected";
@@ -205,7 +221,10 @@ export function TerminalPermissionPill({
     };
   }, [connected, conversationId, refresh]);
   const control = state.terminalPermissions;
-  if (!connected || !control || control.kind === "unavailable") return null;
+  if (!connected) return null;
+  if (!control || control.kind === "unavailable") {
+    return pluginOutdated ? <TerminalPluginOutdated /> : null;
+  }
   if (control.kind === "unknown")
     return (
       <button

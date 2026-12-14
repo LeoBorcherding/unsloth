@@ -91,12 +91,12 @@ async def test_receipt_capacity_fences_unadmitted_acquires_without_blocking_clea
     monkeypatch.setattr("core.coding_local_models.LOCAL_RECEIPT_LIMIT", 1)
     serving = CodingLocalServing("incarnation", "private-key", "unsloth")
     await serving.release("original")
-    with pytest.raises(CodingRuntimeError, match = "receipt limit"):
+    with pytest.raises(CodingRuntimeError, match = "Too many local model loads"):
         await serving.acquire(body("fresh"), None)
     assert serving.inspect("fresh") == {"state": "released"}
     assert await serving.release("fresh") == {"state": "released"}
     assert tuple(serving.operations) == ("original",)
-    with pytest.raises(CodingRuntimeError, match = "receipt limit"):
+    with pytest.raises(CodingRuntimeError, match = "Too many local model loads"):
         await serving.acquire(body("fresh"), None)
     await serving.close(clean = True)
 
@@ -330,7 +330,7 @@ async def test_private_bootstrap_pipe_never_exports_key_and_closes_on_every_spaw
             await runtime.start()
             assert runtime.process is not None
         elif outcome == "error":
-            with pytest.raises(CodingRuntimeError, match = "could not start"):
+            with pytest.raises(CodingRuntimeError, match = "couldn't start its coding agent"):
                 await runtime.start()
         else:
             with pytest.raises(asyncio.CancelledError):

@@ -287,7 +287,8 @@ function loadComposer(
       ...followUpControls,
       "./composer-decisions": { ComposerDecisionHost: () => null, decisionOwnsInput: () => false },
       "./composer-toolbar": { composerToolbarChips: [] },
-      "./workspace-model": { composerDecision: () => null },
+      "./goal-draft": { openGoalDraft: () => {} },
+      "./workspace-model": { composerDecision: () => null, composerPlaceholder: () => "Do anything…" },
       "./pending-submission": pendingSubmission,
       "./run-runtime": runRuntime,
       "./run-session": runSession,
@@ -472,7 +473,7 @@ function sessionApi(
 ): CodingApi {
   return {
     listConversations: async () => [],
-    deleteChat: async () => ({ ok: true, history: "kept" }),
+    deleteChat: async () => ({ ok: true }),
     changeChatMeta: async () => ({
       title: null,
       pinned: false,

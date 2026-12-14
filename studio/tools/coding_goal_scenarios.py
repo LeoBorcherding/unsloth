@@ -6,7 +6,9 @@ native ownership, tools, lifecycle and persisted history are real, not UI mocks.
 """
 from __future__ import annotations
 
-from coding_ui import expect_ready, open_saved, opened_id, run_command
+import re
+
+from coding_ui import expect_ready, open_saved, opened_id, prompt, type_command
 
 
 def run_goal_scenarios(page, context, base, provider, first, report, scenario, snapshot, restart_server):
@@ -16,11 +18,21 @@ def run_goal_scenarios(page, context, base, provider, first, report, scenario, s
     headers = {"Authorization": "Bearer " + page.evaluate("localStorage.getItem('unsloth_auth_token')")}
     headers["X-Mimir-Runtime-Generation"] = str(context.request.get(base + "/api/coding/runtime", headers=headers).json()["generation"])
     endpoint = base + f"/api/coding/conversations/{conversation}/goal"
-    commands = base + f"/api/coding/conversations/{conversation}/commands"
     evidence = report.setdefault("goals", {"kind": "deterministic-http-provider-real-native-goals", "actions": []})
-    summary = page.get_by_label("Autonomous goal details", exact=True)
-    status = page.get_by_test_id("coding-goal-status")
-    details = page.get_by_test_id("coding-goal-details")
+    strip = page.get_by_test_id("coding-goal")
+    toggle = strip.get_by_role("button", name=re.compile("^(Show goal checks and controls|Hide goal details)$"))
+    card = page.get_by_role("region", name="Goal", exact=True)
+    labels = {"edit": "Edit goal", "pause": "Pause", "resume": "Resume", "clear": "Clear"}
+    # The draft's objective field; it replaces the prompt while a goal is written.
+    draft = page.get_by_role("textbox", name=re.compile("^(Goal|Edit goal)$"))
+
+    def shows(status):
+        expect(strip).to_have_attribute("data-goal-status", status, timeout=60000)
+
+    def open_card():
+        if card.count() == 0:
+            toggle.press("Enter")
+        expect(card).to_be_visible()
 
     def native_state():
         # Obtain the atomic first item of a real native Session View, then release
@@ -50,16 +62,17 @@ def run_goal_scenarios(page, context, base, provider, first, report, scenario, s
         # may still be in flight. Act only once the displayed controls match that
         # actual captured boundary. This is synchronization, never command replay.
         captured = native_state()
-        expect(page.get_by_test_id("coding-goal")).to_have_attribute("data-goal-revision", captured["goal_controls"]["revision"], timeout=60000)
-        button = page.get_by_role("button", name=name.capitalize() + " goal", exact=True)
-        expect(button).to_be_enabled(timeout=60000)
+        expect(strip).to_have_attribute("data-goal-revision", captured["goal_controls"]["revision"], timeout=60000)
+        open_card()
+        button = card.get_by_role("button", name=labels[name], exact=True)
+        expect(button).to_be_visible(timeout=60000)
         button.focus()
         if objective is not None:
+            # Edit goal closes the card and opens the draft in the composer.
             button.press("Enter")
-            field = page.get_by_label("Goal objective", exact=True)
-            expect(field).to_be_focused()
-            field.fill(objective)
-            button = page.get_by_role("button", name="Confirm " + name, exact=True)
+            expect(draft).to_be_focused()
+            draft.fill(objective)
+            button = page.get_by_role("button", name="Save goal", exact=True)
         with page.expect_response(lambda response: response.url == endpoint and response.request.method == "POST", timeout=60000) as pending:
             button.focus()
             button.press("Enter")
@@ -68,36 +81,50 @@ def run_goal_scenarios(page, context, base, provider, first, report, scenario, s
         evidence["actions"].append({"action": name, "conversation_id": conversation,
                                    "revision": ack.request.post_data_json["revision"], **ack.json()})
         if objective is not None:
-            expect(page.get_by_label("Goal objective", exact=True)).to_have_count(0, timeout=60000)
-            expect(summary).to_be_focused()
+            expect(draft).to_have_count(0, timeout=60000)
+            expect(prompt(page)).to_be_focused()
 
-    def start_goal(objective):
-        # Without a goal there is no goal summary or Start control: the native
-        # `/goal <objective>` command, sent with Enter, starts one.
+    def start_goal(objective, done_when=(), turns=None):
+        # Without a goal there is no strip. Picking `/goal` from the command list
+        # opens the draft: objective, one done-when check per line, a turn limit
+        # (30 unless chosen), and Start goal, which sends the goal action itself.
         captured = native_state()
         expect_ready(page)
-        with page.expect_response(lambda response: response.url == commands and response.request.method == "POST", timeout=60000) as pending:
-            run_command(page, "/goal " + objective)
+        type_command(page, "/goal").press("Enter")
+        expect(draft).to_be_focused(timeout=60000)
+        expect(page.get_by_role("button", name="Attach images", exact=True)).to_have_count(0)
+        draft.fill(objective)
+        page.get_by_role("textbox", name="Done when").fill("\n".join(done_when))
+        limit = page.get_by_role("button", name=re.compile("^Turn limit: "))
+        expect(limit).to_have_accessible_name("Turn limit: 30 turns max")
+        if turns is not None:
+            limit.press("Enter")
+            page.get_by_role("menuitem", name=f"{turns} turns max", exact=True).press("Enter")
+            expect(limit).to_have_accessible_name(f"Turn limit: {turns} turns max")
+        start = page.get_by_role("button", name="Start goal", exact=True)
+        with page.expect_response(lambda response: response.url == endpoint and response.request.method == "POST", timeout=60000) as pending:
+            start.focus()
+            start.press("Enter")
         ack = pending.value
         assert ack.ok, ("start", ack.status, ack.text())
         sent = ack.request.post_data_json
-        assert sent["name"] == "goal" and sent["tail"] == objective, sent
+        assert sent == {"revision": captured["goal_controls"]["revision"], "action": "start", "objective": objective,
+                        **({"done_when": list(done_when)} if done_when else {}), "max_rounds": turns or 30}, sent
         outcome = ack.json()
-        assert outcome["outcome"] == "submitted" and outcome["request_id"], outcome
-        evidence["actions"].append({"action": "start", "command": "/goal", "conversation_id": conversation,
-                                   "revision": captured["goal_controls"]["revision"], **outcome})
-        # The summary mounts with the native goal, closed; open it for its controls.
-        expect(page.get_by_test_id("coding-goal")).to_be_visible(timeout=60000)
-        summary.focus()
-        summary.press("Enter")
-        expect(details).to_be_visible()
+        assert outcome["request_id"], outcome
+        evidence["actions"].append({"action": "start", "conversation_id": conversation, "revision": sent["revision"], **outcome})
+        expect(draft).to_have_count(0, timeout=60000)
+        expect(prompt(page)).to_be_focused()
+        # The strip mounts with the goal, closed; open the card for its controls.
+        expect(strip).to_be_visible(timeout=60000)
+        open_card()
 
     def idle():
         expect(page.get_by_role("button", name="Stop", exact=True)).to_have_count(0, timeout=60000)
         expect(page.get_by_role("button", name="Stopping…", exact=True)).to_have_count(0, timeout=60000)
 
-    # No native goal: the goal summary is not rendered at all.
-    expect(page.get_by_test_id("coding-goal")).to_have_count(0)
+    # No goal: the strip is not rendered at all.
+    expect(strip).to_have_count(0)
     # Busy refusal is native, not an optimistic UI gate. Unrelated ordinary work
     # may not be converted into an autonomous goal. While it runs the composer
     # shows Stop instead of Send, so `/goal` cannot be sent; native is asked directly.
@@ -113,47 +140,52 @@ def run_goal_scenarios(page, context, base, provider, first, report, scenario, s
     unrelated.text("Unrelated native work settled.")
     idle()
     scenario("A2-goal-unrelated-busy-refusal", "Native owner refused an authenticated API Start during unrelated request while the UI offered no goal start (Stop, not Send, while Running); no guard bypass or replacement of active work")
-    start_goal("Verify goal-evidence.txt using native tools and independent review")
+    check = "goal-evidence.txt contains GOAL_NATIVE_EVIDENCE"
+    start_goal("Verify goal-evidence.txt using native tools and independent review", [check], 50)
     provider_request = provider.request()
     state = native_state()
+    assert state["goal"]["done_when"] == [{"text": check, "evidence": None}], state["goal"]
+    assert state["goal"]["max_rounds"] == 50
     evidence["start_capture_goal"] = state["goal"]
     evidence["start_capture_controls"] = state["goal_controls"]
-    expect(status).to_have_text("Goal running", timeout=60000)
+    shows("running")
     assert state["goal"]["phase"] == "active"
     original_goal_id = state["goal"]["id"]
     initial_revision = state["goal_controls"]["revision"]
     evidence["goal_id"] = original_goal_id
     snapshot(page, "goal-desktop-running")
-    scenario("A2-goal-start", "Keyboard `/goal` command start accepted native goal/request identity; compact summary rendered running from native view")
+    scenario("A2-goal-start", "Keyboard `/goal` draft (objective, one done-when check, 50-turn limit, Start goal) accepted native goal/request identity; the strip rendered running from native view")
 
     action("edit", "Verify edited goal-evidence.txt using native tools and independent review")
-    expect(page.get_by_test_id("coding-goal-objective")).to_contain_text("edited", timeout=60000)
+    open_card()
+    expect(card.get_by_role("heading")).to_contain_text("edited", timeout=60000)
+    expect(card).to_contain_text(check)
+    assert native_state()["goal"]["done_when"][0]["text"] == check, "An edit keeps the checks the draft showed"
     stale = context.request.post(endpoint, data={"revision": initial_revision, "action": "clear"}, headers=headers)
     assert stale.status == 409, "Old goal revision must reject a stale control"
     assert native_state()["goal"]["id"] == original_goal_id
     scenario("A7-goal-stale", "Native revision rejected old clear controls after goal edit; no replacement or replay")
     provider_request.text("A model claim of success at an ordinary turn end is not verified completion.")
     provider_request = provider.request()  # Native autonomous continuation, not Studio replay.
-    expect(status).to_have_text("Goal running", timeout=60000)
-    expect(status).not_to_have_text("Independently verified completion")
+    shows("running")
     expect(page.get_by_role("button", name="Stop", exact=True)).to_be_enabled()
     action("pause")
-    expect(status).to_have_text("Goal paused", timeout=60000)
+    shows("paused")
     provider_request.text("This canceled fixture reply must not continue the goal.")
     idle()
-    expect(status).to_have_text("Goal paused")
+    shows("paused")
     snapshot(page, "goal-desktop-paused")
     scenario("A2-goal-busy-edit-pause", "Goal-owned inference admitted native edit/pause while busy; pause canceled only its goal-owned root and awaited native settlement, Stop remained separately available; ordinary model success claim was not verified completion")
 
     action("resume")
     provider_request = provider.request()
-    expect(status).to_have_text("Goal running", timeout=60000)
-    provider_request.tool("goal-block", "update_goal", {"action": "blocked", "message": "Fixture external prerequisite: required project input is unavailable"})
+    shows("running")
+    provider_request.tool("goal-block", "update_goal", {"action": "blocked", "need": "Fixture external prerequisite: required project input is unavailable"})
     # Native handle_tool_use ends paused/blocked work at the completed tool batch;
     # it deliberately makes no further provider call for a closing model claim.
     idle()
-    expect(status).to_have_text("Goal blocked", timeout=60000)
-    expect(details).to_contain_text("required project input is unavailable")
+    shows("blocked")
+    expect(strip).to_contain_text("required project input is unavailable")
     blocked = native_state()
     assert blocked["active_request"] is None
     assert blocked["goal"]["id"] == original_goal_id
@@ -172,18 +204,27 @@ def run_goal_scenarios(page, context, base, provider, first, report, scenario, s
         uncertain_commands.append(response.json())
         route.abort("connectionreset")
     page.route(endpoint, lose_goal_ack, times=1)
-    page.get_by_role("button", name="Edit goal", exact=True).click()
-    page.get_by_label("Goal objective", exact=True).fill("Edited after an unconfirmed native acknowledgment")
-    page.get_by_role("button", name="Confirm edit", exact=True).click()
-    expect(page.get_by_test_id("coding-goal-notice")).to_contain_text("Fresh native goal state inspected", timeout=60000)
-    expect(page.get_by_test_id("coding-goal-objective")).to_have_text("Edited after an unconfirmed native acknowledgment")
-    expect(page.get_by_role("button", name="Confirm edit", exact=True)).to_be_disabled()
+    edited = "Edited after an unconfirmed native acknowledgment"
+    open_card()
+    card.get_by_role("button", name="Edit goal", exact=True).click()
+    draft.fill(edited)
+    page.get_by_role("button", name="Save goal", exact=True).click()
+    expect(page.get_by_role("status").filter(has_text="did not send it again")).to_be_visible(timeout=60000)
     assert len(uncertain_commands) == 1
     provider.assert_no_request()
-    page.get_by_role("button", name="Cancel goal draft", exact=True).click()
-    expect(summary).to_be_focused()
+    # Escape leaves an edit draft and drops its copy.
+    draft.press("Escape")
+    expect(draft).to_have_count(0)
+    expect(prompt(page)).to_be_focused()
+    assert native_state()["goal"]["objective"] == edited
+    # A blocked card leads with what the agent needs; a new edit draft starts from the reconciled terms.
+    open_card()
+    card.get_by_role("button", name="Edit goal", exact=True).click()
+    expect(draft).to_have_value(edited, timeout=60000)
     snapshot(page, "goal-desktop-uncertain-reconciled")
-    scenario("A7-goal-uncertain-action", "Lost acknowledgment of real native edit triggered fresh captured-view reconciliation without command replay; retained draft was stale and disabled after reconstruction")
+    draft.press("Escape")
+    expect(draft).to_have_count(0)
+    scenario("A7-goal-uncertain-action", "Lost acknowledgment of real native edit triggered fresh captured-view reconciliation without command replay; the draft said nothing was sent again, and the next edit draft started from the reconciled objective")
 
     action("resume")
     request = provider.request()
@@ -193,10 +234,9 @@ def run_goal_scenarios(page, context, base, provider, first, report, scenario, s
     request = provider.request()
     assert "Status updated (2 items)" in request.tool_result("goal-status")
     assert "GOAL_CHECKLIST_EVIDENCE" in request.tool_result("goal-status")
-    expect(page.get_by_test_id("coding-goal-progress-report")).to_contain_text("GOAL_CHECKLIST_EVIDENCE", timeout=60000)
-    expect(status).not_to_have_text("Independently verified completion")
+    shows("running")
     snapshot(page, "goal-desktop-work-checklist")
-    scenario("A2-goal-checklist-updates", "Native update_status work checklist appeared from public captured tool output in expandable goal details, explicitly not goal-specific verified completion")
+    scenario("A2-goal-checklist-updates", "Native update_status work checklist did not verify the goal")
     request.tool("goal-file", "write_file", {"path": "goal-evidence.txt", "content": "GOAL_NATIVE_EVIDENCE\n"})
     request = provider.request()
     assert "goal-evidence.txt" in request.tool_result("goal-file")
@@ -205,45 +245,47 @@ def run_goal_scenarios(page, context, base, provider, first, report, scenario, s
     assert "GOAL_NATIVE_EVIDENCE" in request.tool_result("goal-read")
     request.tool("goal-finish", "finish_goal", {"checklist": [{"requirement": "goal-evidence.txt contains GOAL_NATIVE_EVIDENCE", "evidence": "Native write_file and read_file verified GOAL_NATIVE_EVIDENCE"}], "limitations": "Deterministic provider fixture, not a live-model acceptance workload."})
     review = provider.request()
-    review.text('{"verdict":"gap","reason":"Repeat read_file to close GOAL_REVIEW_GAP before acceptance."}')
+    review.text('{"verdict":"gap","reason":"Repeat read_file to close GOAL_REVIEW_GAP before acceptance.","criteria":[{"met":false}]}')
     request = provider.request()
-    expect(page.get_by_test_id("coding-goal-review-gap")).to_contain_text("GOAL_REVIEW_GAP", timeout=60000)
-    expect(status).not_to_have_text("Independently verified completion")
+    shows("running")
     snapshot(page, "goal-desktop-review-gap")
     request.tool("goal-review-read", "read_file", {"paths": ["goal-evidence.txt"]})
     request = provider.request()
     assert "GOAL_NATIVE_EVIDENCE" in request.tool_result("goal-review-read")
     request.tool("goal-finish-accepted", "finish_goal", {"checklist": [{"requirement": "goal-evidence.txt contains GOAL_NATIVE_EVIDENCE", "evidence": "Native write_file and repeated read_file verified GOAL_NATIVE_EVIDENCE"}], "limitations": "Deterministic provider fixture, not a live-model acceptance workload."})
-    provider.request().text('{"verdict":"accept","reason":"The native tool results verify the goal file requirement."}')
+    provider.request().text('{"verdict":"accept","reason":"The native tool results verify the goal file requirement.","criteria":[{"met":true,"evidence":"read_file returned GOAL_NATIVE_EVIDENCE"}]}')
     request = provider.request()
     request.text("Goal completed after independent verification.")
     idle()
-    expect(status).to_have_text("Independently verified completion", timeout=60000)
-    expect(page.get_by_label("Independently verified goal checklist")).to_contain_text("GOAL_NATIVE_EVIDENCE")
+    shows("verified")
+    open_card()
+    expect(card).to_contain_text("GOAL_NATIVE_EVIDENCE")
     assert (first / "goal-evidence.txt").read_text() == "GOAL_NATIVE_EVIDENCE\n"
     state = native_state()
     assert state["goal"]["completion"]["checklist"]
+    assert state["goal"]["done_when"] == [{"text": check, "evidence": "read_file returned GOAL_NATIVE_EVIDENCE"}], state["goal"]
+    expect(card).to_contain_text("read_file returned GOAL_NATIVE_EVIDENCE")
     evidence["verified_completion"] = state["goal"]["completion"]
     snapshot(page, "goal-desktop-verified")
-    scenario("A2-goal-verified", "Native tools created/read the file; separate native completion reviewer accepted evidence; only persisted completion checklist rendered verified (review/provider are deterministic fixtures)")
+    scenario("A2-goal-verified", "Native tools created/read the file; the separate reviewer first left the done-when check unmet, then met it with an evidence line the card shows; only the persisted verdict rendered verified (review/provider are deterministic fixtures)")
 
     page.set_viewport_size({"width": 390, "height": 844})
     assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
-    summary.focus()
-    summary.press("Enter")
-    expect(details).not_to_be_visible()
-    summary.press("Enter")
-    expect(details).to_be_visible()
-    expect(summary).to_be_focused()
+    toggle.focus()
+    toggle.press("Enter")
+    expect(card).to_have_count(0)
+    toggle.press("Enter")
+    expect(card).to_be_visible()
+    expect(toggle).to_be_focused()
     snapshot(page, "goal-narrow-verified-keyboard")
-    scenario("A10-goal-narrow-keyboard", "390x844 goal disclosure keyboard toggles without lost focus or horizontal overflow; verified checklist is bounded/scrollable")
+    scenario("A10-goal-narrow-keyboard", "390x844 goal card keyboard toggles without lost focus or horizontal overflow; verified checklist is bounded/scrollable")
     page.set_viewport_size({"width": 1440, "height": 1000})
 
     action("clear")
-    expect(status).to_have_text("Goal cleared", timeout=60000)
-    action("start", "Reopen this interrupted goal only after explicit resume")
+    expect(strip).to_have_count(0, timeout=60000)
+    start_goal("Reopen this interrupted goal only after explicit resume")
     held = provider.request()
-    expect(status).to_have_text("Goal running", timeout=60000)
+    shows("running")
     before = native_state()["goal_controls"]["revision"]
     # Release only the browser's SSE view before the acceptance server restart.
     # Detaching must not cancel or release the held autonomous root. Then lose
@@ -258,21 +300,19 @@ def run_goal_scenarios(page, context, base, provider, first, report, scenario, s
     # Deliberate reopening after actual native owner process loss/release, never replay.
     page.goto(base + "/coding")
     reopened = open_saved(page, base, conversation, refresh=True, ready=False)
-    expect(status).to_have_text("Interrupted · explicit resume required", timeout=60000)
+    shows("interrupted")
     idle()
     provider.assert_no_request()
     stale = context.request.post(endpoint, data={"revision": before, "action": "resume"}, headers=headers)
     assert stale.status == 409, "Old owner incarnation must reject controls after reopening"
     headers["X-Mimir-Runtime-Generation"] = str(reopened.json()["runtime_generation"])
-    summary.focus()
-    summary.press("Enter")
-    expect(details).to_be_visible()
+    open_card()
     snapshot(page, "goal-desktop-reopened-interrupted")
     scenario("A7-goal-reopen", "Actual native owner loss and deliberate reopen retained goal as interrupted/paused, no auto-resume or provider replay; old owner controls rejected. Abrupt process exit is not awaited request cleanup.")
     action("resume")
-    provider.request().tool("goal-pause-tool", "update_goal", {"action": "pause", "message": "Explicit continuation verified; pause for handoff"})
+    provider.request().tool("goal-pause-tool", "update_goal", {"action": "pause", "need": "Explicit continuation verified; pause for handoff"})
     idle()
-    expect(status).to_have_text("Goal paused", timeout=60000)
+    shows("paused")
     paused = native_state()
     assert paused["active_request"] is None
     assert paused["goal"]["phase"] == "paused" and paused["goal"]["cause"] == "user_input"
@@ -281,17 +321,18 @@ def run_goal_scenarios(page, context, base, provider, first, report, scenario, s
     assert any(item["id"] == evidence["actions"][-1]["request_id"] and item["status"] == "completed" for item in paused["requests"])
     provider.assert_no_request()
     action("edit", "BOUNDED_GOAL_OBJECTIVE_" + "x" * 20000)
-    expect(page.get_by_test_id("coding-goal-clipped")).to_contain_text("only part", timeout=60000)
-    page.get_by_role("button", name="Edit goal", exact=True).click()
-    expect(page.get_by_label("Goal objective", exact=True)).to_have_value("")
-    expect(page.get_by_role("button", name="Confirm edit", exact=True)).to_be_disabled()
-    page.get_by_role("button", name="Cancel goal draft", exact=True).click()
+    open_card()
+    expect(card).to_contain_text("Only the start of this goal is shown.", timeout=60000)
+    card.get_by_role("button", name="Edit goal", exact=True).click()
+    expect(draft).to_have_value("")
+    draft.press("Escape")
+    expect(draft).to_have_count(0)
     page.set_viewport_size({"width": 390, "height": 844})
     assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
     snapshot(page, "goal-narrow-clipped-objective")
     scenario("A10-goal-bounded-display", "Native large goal was explicitly labeled clipped; edit did not reuse the displayed prefix as a full objective, and 390x844 layout remained bounded without horizontal overflow")
     page.set_viewport_size({"width": 1440, "height": 1000})
     action("clear")
-    expect(status).to_have_text("Goal cleared", timeout=60000)
+    expect(strip).to_have_count(0, timeout=60000)
     provider.assert_no_request()
     evidence["status"] = "passed"

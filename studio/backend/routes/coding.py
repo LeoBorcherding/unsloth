@@ -23,10 +23,15 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 from auth.authentication import get_current_credential
 from core import coding_chats
 from core.coding_command_policy import allowlists, classify, set_allowed
-from core.coding_runtime import CodingRuntimeError, active_runtimes, runtime_for
+from core.coding_runtime import VIEW_BUFFER_BYTES, CodingRuntimeError, active_runtimes, runtime_for
+from core.coding_terminals import served_url
+from core.coding_worktree import worktree_project
+from loggers import get_logger
 from models.model_load_config import ModelLoadConfig
 from utils.account_context import current_account_id
 from utils.paths import studio_root
+
+logger = get_logger(__name__)
 
 
 async def _coding_credential(request: Request, credential = Depends(get_current_credential)):
@@ -249,22 +254,44 @@ class PlanSelection(BaseModel):
     decision: Literal["implement", "implement_fresh", "save_and_stop"]
 
 
+class AcceptAlternative(BaseModel):
+    model_config = ConfigDict(extra = "forbid")
+    kind: Literal["accept_alternative"]
+
+
+class GoalGuidanceText(BaseModel):
+    model_config = ConfigDict(extra = "forbid")
+    kind: Literal["text"]
+    text: str = Field(min_length = 1, max_length = 65536)
+
+    @model_validator(mode = "after")
+    def nonblank(self):
+        if not self.text.strip():
+            raise ValueError("Guidance text cannot be blank.")
+        return self
+
+
 class GoalChange(BaseModel):
     model_config = ConfigDict(extra = "forbid")
     revision: str = Field(min_length = 1, max_length = 1024)
     action: Literal["start", "edit", "pause", "resume", "clear"]
     objective: str | None = Field(default = None, min_length = 1, max_length = 65536)
-    duration_seconds: int | None = Field(default = None, ge = 1800, le = 9007199254740991, strict = True)
+    done_when: list[Annotated[str, Field(min_length = 1, max_length = 4096)]] | None = Field(default = None, max_length = 64)
+    max_rounds: int | None = Field(default = None, ge = 1, le = 9007199254740991, strict = True)
+    guidance: Annotated[AcceptAlternative | GoalGuidanceText, Field(discriminator = "kind")] | None = None
 
     @model_validator(mode = "after")
     def valid_action_fields(self):
+        terms = {"objective", "done_when", "max_rounds"} & self.model_fields_set
         if self.action in ("start", "edit"):
             if not self.objective or not self.objective.strip():
                 raise ValueError("Start and edit require a non-empty goal objective.")
-        elif "objective" in self.model_fields_set:
-            raise ValueError("Only start and edit accept an objective.")
-        if self.action not in ("start", "resume") and "duration_seconds" in self.model_fields_set:
-            raise ValueError("Only start and resume accept a duration.")
+        elif terms:
+            raise ValueError("Only start and edit accept an objective, done-when checks or a turn limit.")
+        if any(not item.strip() for item in self.done_when or []):
+            raise ValueError("Done-when checks cannot be blank.")
+        if self.action != "resume" and "guidance" in self.model_fields_set:
+            raise ValueError("Only resume accepts guidance.")
         return self
 
 
@@ -324,20 +351,31 @@ class PublicEntrySelection(BaseModel):
     entry_id: str = Field(min_length = 1, max_length = 128)
 
 
+# Mimir's words for these are diagnostics; to the person each means only "try again".
+_TRY_AGAIN = {
+    "closed": (409, "This chat closed before Studio could finish. Try again."),
+    "not_ready": (409, "This chat is not ready yet. Try again in a moment."),
+    # Mimir stopped the operation, as when it shuts down or the operation runs out of time.
+    "cancelled": (503, "Coding stopped before it could finish. Try again."),
+}
+
+
 def _http_error(exc: CodingRuntimeError) -> HTTPException:
     if exc.code == "overlap_required":
         return HTTPException(status_code = 409, detail = {
             "code": exc.code, "message": exc.message, "overlap": exc.overlap,
         })
-    status = {"invalid": 400, "invalid_answer": 400, "unsupported_command": 400, "not_found": 404, "denied": 403,
+    status = {"invalid": 400, "invalid_answer": 400, "unsupported_command": 400, "ambiguous_command": 400,
+              "not_found": 404, "denied": 403,
               "busy": 409, "conflict": 409, "stale_answer": 409, "trust_conflict": 409,
               "runtime_changed": 409, "stale_plan": 409, "stale_goal": 409,
               "unavailable": 503, "disconnected": 503, "uncertain": 504,
               "limit": 429, "failed": 502, "cleanup_failed": 502, "protocol": 502}.get(exc.code, 502)
+    status, detail = _TRY_AGAIN.get(exc.code, (status, exc.message))
     headers = {"Cache-Control": "no-store"}
     if exc.requires_reopen:
         headers["X-Mimir-Requires-Reopen"] = "true"
-    return HTTPException(status_code = status, detail = exc.message, headers = headers)
+    return HTTPException(status_code = status, detail = detail, headers = headers)
 
 
 async def _runtime(request: Request):
@@ -379,7 +417,7 @@ def _local_serving(request: Request, incarnation: str | None = None):
         if (serving is not None and not serving.closing and secrets.compare_digest(token.encode(), serving.key.encode())
                 and (incarnation is None or incarnation == serving.incarnation)):
             return serving
-    raise HTTPException(403, "This operation requires the current native serving incarnation.")
+    raise HTTPException(403, "The local model session for this request has ended.")
 
 
 class LocalModelLoad(BaseModel):
@@ -703,11 +741,9 @@ async def project_file(request: Request,
 @router.get("/conversations")
 async def conversations(request: Request, cursor: str | None = Query(default = None, max_length = 16384)):
     page = await _command(request, "list", {"cursor": cursor})
-    account = current_account_id()
-    metas, deleted = await asyncio.gather(asyncio.to_thread(coding_chats.read, account),
-                                          asyncio.to_thread(coding_chats.deleted, account))
+    metas = await asyncio.to_thread(coding_chats.read, current_account_id())
     return {"conversations": [{**_conversation_info(info), "meta": metas.get(info["id"], coding_chats.DEFAULT_META)}
-                              for info in page["sessions"] if info["id"] not in deleted],
+                              for info in page["sessions"]],
             "next_cursor": page.get("next_cursor")}
 
 
@@ -738,10 +774,14 @@ async def change_chat_meta(conversation_id: str, body: ChatMetaChange):
     return await asyncio.to_thread(coding_chats.update, current_account_id(), conversation_id, changes)
 
 
+# Qualified, so another plugin's `git-workspace` command can neither take it over nor make it ambiguous.
+_GIT_WORKSPACE_COMMAND = "dev.mimir.git-workspace:git-workspace"
+
+
 async def _git_workspace(runtime, conversation_id: str, request: dict) -> dict:
     operation_id = str(uuid.uuid4())
     reply = await runtime.command("command", {"conversation_id": conversation_id, "operation_id": operation_id,
-                                              "name": "git-workspace", "tail": json.dumps(request)})
+                                              "name": _GIT_WORKSPACE_COMMAND, "tail": json.dumps(request)})
     if (reply.get("conversation_id"), reply.get("operation_id"), reply.get("outcome")) != (
             conversation_id, operation_id, "display") or reply.get("clipped"):
         raise ValueError("incomplete Git workspace result")
@@ -783,26 +823,53 @@ def _busy(state: dict) -> bool:
         request.get("status") in ("queued", "running") for request in state.get("requests") or [])
 
 
+async def _unless_missing(call):
+    """The command's result, or None when the chat is not open here or no longer exists."""
+    try:
+        return await call
+    except CodingRuntimeError as exc:
+        if exc.code != "not_found":
+            raise
+        return None
+
+
+def _kept_chat(code: str, unreferenced_head) -> str:
+    """What the person reads when the worktree went but the chat stays."""
+    then = ("The chat is open in another window or app, so it was not deleted. Close it there, then delete the chat again."
+            if code == "busy" else "The chat could not be deleted. Delete it again.")
+    if isinstance(unreferenced_head, str):
+        then += f" The worktree's last commit, {unreferenced_head[:12]}, is on no branch. Keep it with git branch <name> {unreferenced_head[:12]}."
+    return "The worktree was removed. " + then
+
+
 @router.delete("/conversations/{conversation_id}")
 async def delete_conversation(request: Request, body: ChatDeletion,
                               conversation_id: str = ApiPath(min_length = 1, max_length = 128, pattern = r"^[^\x00-\x1f\x7f]+$")):
-    """Releases the chat, removes its task worktree when asked, and drops it from this account's list.
+    """Removes the chat's task worktree when asked, then deletes the chat's saved history.
 
-    Mimir cannot delete a session yet, so the chat's saved history stays; the reply says so."""
+    Git is reached only through the chat's open session, Mimir deletes only a chat no
+    process has open, and nothing tells whether another process has it open short of
+    the delete itself. So the worktree removal, when asked, is the one step that cannot
+    wait for the delete's answer; every refusal that can come first does."""
+    from auth.policy import full_access_permitted
+
+    # History is shared across accounts, and removal can discard uncommitted work.
+    if not full_access_permitted():
+        raise HTTPException(403, "Only the installation owner can delete chats.")
+    unreferenced_head = None
+    removed_worktree = False
+    # A chat this route opened only to reach Git is closed again on every exit.
+    opened = False
     try:
         runtime = await _runtime(request)
-        try:
-            state = await runtime.command("state", {"conversation_id": conversation_id})
-        except CodingRuntimeError as exc:
-            if exc.code != "not_found":
-                raise
-            state = None
+        state = await _unless_missing(runtime.command("state", {"conversation_id": conversation_id}))
         if body.remove_worktree and state is None:
             # Git is reached through the chat's own session.
-            state = await runtime.command("open", {"conversation_id": conversation_id})
+            state = await _unless_missing(runtime.command("open", {"conversation_id": conversation_id}))
+            opened = state is not None
         if state is not None and _busy(state):
-            raise HTTPException(409, "This chat is still working. Stop it before removing it.")
-        if body.remove_worktree:
+            raise HTTPException(409, "This chat is still working. Stop it before deleting it.")
+        if body.remove_worktree and state is not None:
             try:
                 workspace = await _git_workspace(runtime, conversation_id, {"op": "inspect"})
                 if not (workspace.get("base") and workspace.get("id")):
@@ -815,24 +882,53 @@ async def delete_conversation(request: Request, body: ChatDeletion,
                 # The Git plugin's own refusal, for example uncommitted work; the chat stays.
                 return {"ok": False, "code": str(removed.get("code") or "failed"),
                         "message": str(removed.get("message") or "The worktree could not be removed.")}
+            removed_worktree = True
+            # A detached worktree's last commit that no branch or tag holds any more.
+            unreferenced_head = removed.get("unreferenced_head")
         if state is not None:
+            opened = False
             await runtime.command("close", {"conversation_id": conversation_id})
+        try:
+            # An already deleted chat answers not_found, which is the outcome asked for.
+            await _unless_missing(runtime.command("delete", {"conversation_id": conversation_id}))
+        except CodingRuntimeError as exc:
+            if exc.code != "busy" or removed_worktree:
+                raise
+            return {"ok": False, "code": "busy",
+                    "message": "This chat is open in another window or app. Close it there, then delete it."}
     except CodingRuntimeError as exc:
-        raise _http_error(exc) from exc
+        if not removed_worktree:
+            raise _http_error(exc) from exc
+        return {"ok": False, "code": "worktree_removed", "message": _kept_chat(exc.code, unreferenced_head)}
+    finally:
+        if opened:
+            with anyio.CancelScope(shield = True):
+                try:
+                    await runtime.command("close", {"conversation_id": conversation_id})
+                except CodingRuntimeError:
+                    logger.warning("A Coding chat opened to remove its worktree was not confirmed closed")
     await asyncio.to_thread(coding_chats.delete, current_account_id(), conversation_id)
-    # The session delete goes here once the harness has one; then history is "deleted".
-    return {"ok": True, "history": "kept"}
+    reply = {"ok": True}
+    if isinstance(unreferenced_head, str):
+        reply["unreferenced_head"] = unreferenced_head
+    return reply
 
 
 def _chat_workspaces() -> Path:
     return studio_root() / "coding" / "chats"
 
 
+# Mimir names a session with no saved prompt this; the chat has no title yet.
+_UNTITLED = "Untitled session"
+
+
 def _conversation_info(info: dict) -> dict:
+    if info.get("title") == _UNTITLED:
+        info = {**info, "title": None}
     # Managed chat directories are durable native working directories, not user projects.
     if Path(info["cwd"]).parent.resolve() == _chat_workspaces().resolve():
-        return {**info, "cwd": None}
-    return info
+        return {**info, "cwd": None, "project": None}
+    return {**info, "project": worktree_project(info["cwd"])}
 
 
 class SummaryModelTarget(BaseModel):
@@ -845,7 +941,7 @@ class SummaryModelTarget(BaseModel):
     def valid_target(self):
         for value in (self.provider, self.model):
             if value != value.strip() or "\0" in value or len(value.encode("utf-8")) > 1024:
-                raise ValueError("Invalid summary model identity.")
+                raise ValueError("Choose a valid summary model.")
         if self.provider == "studio-local":
             raise ValueError("Use the active model for on-device summaries.")
         return self
@@ -957,7 +1053,51 @@ async def create_conversation(body: ProjectSelection, request: Request):
         # Shared native history must not carry an account's private routing choice.
         key = f"{_SUMMARY_DEFAULT}:{state['info']['id']}"
         await asyncio.to_thread(upsert_app_settings, {key: target}, read_back = False)
+    if source:
+        await _hand_off_plan(request, source, plan["status"], state["info"]["id"])
     return _conversation_info(state["info"])
+
+
+# Each open event stream's conversation and queue, so a later plan handoff can reach it.
+_open_views: set[tuple[str, asyncio.Queue]] = set()
+
+
+async def _hand_off_plan(request: Request, source: ReviewedPlanSource, status: str, implementer: str) -> None:
+    """The source chat's plan stops waiting for a decision: it is saved there and implemented in `implementer`."""
+    revision = source.revision
+    if status == "review_pending":
+        try:
+            await _command(request, "decide_plan", {
+                "conversation_id": source.conversation_id, "plan_id": source.plan_id,
+                "revision": source.revision, "decision": "save_and_stop",
+            }, generation = source.runtime_generation)
+            # Saving gives the plan a new revision; the handoff names the saved one.
+            saved = (await _command(request, "state", {"conversation_id": source.conversation_id},
+                                    generation = source.runtime_generation)).get("plan") or {}
+            if saved.get("id") == source.plan_id and saved.get("status") == "saved_stopped":
+                revision = saved["revision"]
+        except HTTPException:
+            # The fresh chat exists and is the answer to this request; the source plan just keeps waiting.
+            logger.warning("Saving the handed-off plan in %s failed", source.conversation_id, exc_info = True)
+    handoff = {"plan_id": source.plan_id, "revision": revision, "conversation_id": implementer}
+    await asyncio.to_thread(coding_chats.update, current_account_id(), source.conversation_id,
+                            {"plan_handoff": handoff})
+    # A view of the source that is already open recaptures, and its new state names the implementing chat.
+    for conversation_id, queue in _open_views:
+        if conversation_id == source.conversation_id:
+            queue.put_nowait({"event": {"type": "invalidated"}})
+
+
+def _attach_plan_handoff(event, handoff: coding_chats.PlanHandoff | None) -> None:
+    """A saved plan this account implements in another chat names that chat."""
+    try:
+        plan = event["state"]["plan"]
+        handed_off = (handoff is not None and plan["status"] == "saved_stopped"
+                      and plan["id"] == handoff["plan_id"] and plan["revision"] == handoff["revision"])
+    except (KeyError, TypeError):
+        return
+    if handed_off:
+        plan["implemented_in"] = handoff["conversation_id"]
 
 
 @router.post("/conversations/{conversation_id}/open")
@@ -1034,11 +1174,51 @@ async def select_mode(conversation_id: str, body: ModeSelection, request: Reques
     return {"conversation_id": conversation_id, "mode": configuration["mode"]}
 
 
+class PermissionsReading(BaseModel):
+    model_config = ConfigDict(extra = "forbid", strict = True)
+    terminal: Literal["ask", "auto", "off", "full"]
+    edits: Literal["ask", "allow"]
+    allow_edits_until_goal_ends: bool
+    # Present once, when the plugin could not read or save this conversation's permissions.
+    notice: str | None = None
+
+
+_UNREAD_PERMISSIONS = {"terminal": None, "edits": None, "allow_edits_until_goal_ends": None}
+# Qualified, so another plugin's `permissions` command can neither take it over nor make it ambiguous.
+_PERMISSIONS_COMMAND = "studio.sandbox-terminal:permissions"
+
+
+async def _terminal_permissions(request: Request, conversation_id: str, generation: int, change: dict) -> dict:
+    """The terminal plugin's `permissions` command: an empty tail reads, a JSON tail changes and reads.
+
+    Every value is null when the plugin is not loaded for this conversation."""
+    operation_id = str(uuid.uuid4())
+    try:
+        runtime = await _runtime(request)
+        reply = await runtime.command("command", {
+            "conversation_id": conversation_id, "operation_id": operation_id,
+            "name": _PERMISSIONS_COMMAND, "tail": json.dumps(change) if change else "",
+        }, expected_generation = generation)
+    except CodingRuntimeError as exc:
+        if exc.code != "unsupported_command":
+            raise _http_error(exc) from exc
+        if change:
+            raise HTTPException(409, "Terminal permissions are unavailable for this conversation.") from exc
+        return {"conversation_id": conversation_id, **_UNREAD_PERMISSIONS}
+    try:
+        if (reply["conversation_id"], reply["operation_id"], reply["outcome"]) != (
+                conversation_id, operation_id, "display") or reply.get("clipped"):
+            raise ValueError
+        permissions = PermissionsReading.model_validate_json(reply["text"])
+    except (KeyError, TypeError, ValueError) as exc:
+        raise HTTPException(502, "The terminal plugin reported permissions Studio could not read.") from exc
+    return {"conversation_id": conversation_id, **permissions.model_dump(exclude_none = True)}
+
+
 @router.get("/conversations/{conversation_id}/permissions")
 async def permissions(conversation_id: str, request: Request, response: Response, generation: Generation):
     response.headers["Cache-Control"] = "no-store"
-    return await _command(request, "terminal_permissions", {"conversation_id": conversation_id},
-                          generation = generation)
+    return await _terminal_permissions(request, conversation_id, generation, {})
 
 
 @router.put("/conversations/{conversation_id}/permissions")
@@ -1047,9 +1227,7 @@ async def set_permissions(conversation_id: str, body: PermissionsChange, request
 
     if body.terminal is not None:
         require_tool_access(body.terminal)
-    return await _command(request, "terminal_permissions",
-                          {"conversation_id": conversation_id, **body.model_dump(exclude_unset = True)},
-                          generation = generation)
+    return await _terminal_permissions(request, conversation_id, generation, body.model_dump(exclude_unset = True))
 
 
 @router.post("/conversations/{conversation_id}/plan-actions")
@@ -1081,7 +1259,25 @@ async def discover_commands(conversation_id: str, request: Request):
 @router.post("/conversations/{conversation_id}/commands")
 async def invoke_command(conversation_id: str, body: CommandInvocation, request: Request,
                          generation: Generation):
-    return await _command(request, "command", {"conversation_id": conversation_id, **body.model_dump()}, generation = generation)
+    params = {"conversation_id": conversation_id, **body.model_dump()}
+    try:
+        runtime = await _runtime(request)
+        try:
+            return await runtime.command("command", params, expected_generation = generation)
+        except CodingRuntimeError as exc:
+            if exc.code != "conflict":
+                raise
+        # This operation ID already ran; its receipt says how, and nothing runs again.
+        receipt = await runtime.command("command_receipt", {"conversation_id": conversation_id,
+                                                            "operation_id": body.operation_id})
+    except CodingRuntimeError as exc:
+        raise _http_error(exc) from exc
+    if receipt.get("status") == "completed" and isinstance(receipt.get("result"), dict):
+        return receipt["result"]
+    error = receipt.get("error")
+    if receipt.get("status") == "failed" and isinstance(error, dict):
+        raise _http_error(CodingRuntimeError(str(error.get("code")), str(error.get("message"))))
+    raise _http_error(CodingRuntimeError("uncertain", "This command is still running. Check its result before you run another."))
 
 
 class CommitMessageRequest(BaseModel):
@@ -1112,7 +1308,7 @@ async def write_commit_message(conversation_id: str, body: CommitMessageRequest,
     async def git(operation: dict) -> dict:
         reply = await _command(request, "command", {
             "conversation_id": conversation_id, "operation_id": uuid.uuid4().hex,
-            "name": "git-workspace", "tail": json.dumps(operation),
+            "name": _GIT_WORKSPACE_COMMAND, "tail": json.dumps(operation),
         })
         try:
             if reply["outcome"] != "display" or reply.get("clipped"):
@@ -1156,13 +1352,100 @@ async def read_public_entry(conversation_id: str, body: PublicEntrySelection, re
     return NativeContentResponse(runtime, conversation_id, body.model_dump(), generation)
 
 
+ChildHandle = Annotated[str, ApiPath(min_length = 1, max_length = 128, pattern = r"^[^\x00]+$")]
+AttemptNumber = Annotated[int, ApiPath(ge = 1, le = 4294967295)]
+
+
 @router.get("/conversations/{conversation_id}/children/{handle}/attempts/{attempt}")
-async def child_detail(conversation_id: str, request: Request,
-                       handle: str = ApiPath(min_length = 1, max_length = 128, pattern = r"^[^\x00]+$"),
-                       attempt: int = ApiPath(ge = 1, le = 4294967295)):
+async def child_detail(conversation_id: str, request: Request, handle: ChildHandle, attempt: AttemptNumber):
     return await _command(request, "child_detail", {
         "conversation_id": conversation_id, "handle": handle, "attempt": attempt,
     })
+
+
+class ChildMessage(BaseModel):
+    model_config = ConfigDict(extra = "forbid")
+    text: str = Field(min_length = 1)
+
+    @model_validator(mode = "after")
+    def bounded_text(self):
+        if not self.text.strip() or len(self.text.encode("utf-8")) > 65536:
+            raise ValueError("A message to an agent must have text and be at most 64 KiB.")
+        return self
+
+
+_CHILD_REFUSALS = {
+    "terminal": "This agent has already finished.",
+    "finalizing": "This agent is finishing its report and takes no more input.",
+    "attempt_changed": "This agent has started again. Open its latest run.",
+}
+
+
+async def _control_child(request: Request, method: str, params: dict, generation: int):
+    """The person acts on exactly one attempt; anything but acceptance changed nothing."""
+    result = await _command(request, method, params, generation = generation)
+    refusal = _CHILD_REFUSALS.get(result.get("control"))
+    if refusal:
+        raise _http_error(CodingRuntimeError("conflict", refusal))
+    return result
+
+
+@router.post("/conversations/{conversation_id}/children/{handle}/attempts/{attempt}/messages", status_code = 202)
+async def message_child(conversation_id: str, body: ChildMessage, request: Request, handle: ChildHandle,
+                        attempt: AttemptNumber, generation: Generation):
+    return await _control_child(request, "message_child", {
+        "conversation_id": conversation_id, "handle": handle, "attempt": attempt, "text": body.text,
+    }, generation)
+
+
+@router.post("/conversations/{conversation_id}/children/{handle}/attempts/{attempt}/stop", status_code = 202)
+async def stop_child(conversation_id: str, request: Request, handle: ChildHandle, attempt: AttemptNumber,
+                     generation: Generation):
+    return await _control_child(request, "stop_child", {
+        "conversation_id": conversation_id, "handle": handle, "attempt": attempt,
+    }, generation)
+
+
+NativeId = Annotated[str, ApiPath(min_length = 1, max_length = 128, pattern = r"^[^\x00-\x1f\x7f]+$")]
+
+
+@router.get("/conversations/{conversation_id}/terminals")
+async def background_terminals(conversation_id: NativeId, request: Request, response: Response,
+                               generation: Generation):
+    """The model's background commands; a running one carries the local URL its output names, else null."""
+    response.headers["Cache-Control"] = "no-store"
+    listing = await _command(request, "terminals", {"conversation_id": conversation_id}, generation = generation)
+    terminals = listing.get("terminals") if isinstance(listing, dict) else None
+    if not isinstance(terminals, list) or not all(
+            isinstance(row, dict) and isinstance(row.get("launch_id"), str) for row in terminals):
+        raise HTTPException(502, "Coding sent a background command list Studio could not read.")
+
+    async def url(row: dict) -> str | None:
+        if row.get("status") != "running":
+            return None
+        try:
+            tail = await _command(request, "terminal_tail", {"conversation_id": conversation_id,
+                                                             "launch_id": row["launch_id"]}, generation = generation)
+        except HTTPException:
+            return None  # It ended between the two reads.
+        return served_url(tail.get("output") if isinstance(tail, dict) else None)
+
+    urls = await asyncio.gather(*(url(row) for row in terminals))
+    return {"conversation_id": conversation_id,
+            "terminals": [{**row, "url": served} for row, served in zip(terminals, urls, strict = True)]}
+
+
+@router.post("/conversations/{conversation_id}/terminals/{launch_id}/stop")
+async def stop_background_terminal(conversation_id: NativeId, launch_id: NativeId, request: Request,
+                                   generation: Generation):
+    """Replies once the command's processes are gone; `stopped` is false when it had already ended."""
+    try:
+        return await _command(request, "stop_terminal", {"conversation_id": conversation_id, "launch_id": launch_id},
+                              generation = generation)
+    except HTTPException as exc:
+        if exc.status_code == 404:
+            raise HTTPException(404, "This command has already ended.", headers = exc.headers) from exc
+        raise
 
 
 def _attach_command_policy(event) -> None:
@@ -1174,12 +1457,21 @@ def _attach_command_policy(event) -> None:
     for user_request in requests if isinstance(requests, list) else ():
         try:
             approval = user_request["approval"]
-            command, cwd = approval["input"]["command"], approval["cwd"]
-            shell = approval["tool"] == "shell" and list(approval["input"]) == ["command"]
-        except (KeyError, TypeError):
+            tool, call, cwd = approval["tool"], approval["input"], approval["cwd"]
+            # Only a run launches its command; inspect and terminate act on a retained session.
+            launch = tool == "shell" and call.get("action", "run") == "run"
+            command = call["command"]
+        except (AttributeError, KeyError, TypeError):
             continue
-        if shell and isinstance(command, str) and isinstance(cwd, str):
+        if launch and isinstance(command, str) and isinstance(cwd, str):
             approval["policy"] = classify(command, cwd)
+            approval["where"] = _home_relative(cwd)
+
+
+def _home_relative(path: str) -> str:
+    """A folder as the person reads it, with `~` for this host's home."""
+    home = str(Path.home()).rstrip("/")
+    return "~" + path[len(home):] if path == home or path.startswith(home + "/") else path
 
 
 def _attach_turn_elapsed(event) -> None:
@@ -1195,6 +1487,44 @@ def _attach_turn_elapsed(event) -> None:
             execution["elapsed_ms"] = max(0, time.time_ns() // 1_000_000 - started)
 
 
+# The harness's part size (PROTOCOL.md, view transport), so no browser frame outgrows its own.
+_EVENT_PART = 64 * 1024
+
+
+def _add_fragment(parts: list[dict], item: dict) -> dict | None:
+    """Collects one part of an event the harness split and returns the whole item at
+    its last part. Raises ValueError for a sequence the harness never sends."""
+    event, first = item["event"], parts[0] if parts else item
+    data = event.get("data")
+    if (type(event.get("part")) is not int or event["part"] != len(parts) or not isinstance(data, str)
+            or (item.get("subscription"), item.get("position")) != (first.get("subscription"), first.get("position"))
+            or sum(len(part["event"]["data"]) for part in parts) + len(data) > VIEW_BUFFER_BYTES):
+        raise ValueError("broken event parts")
+    parts.append(item)
+    if event.get("last") is not True:
+        return None
+    whole = json.loads("".join(part["event"]["data"] for part in parts))
+    parts.clear()
+    if not isinstance(whole, dict) or not isinstance(whole.get("type"), str) or whole["type"] in (
+            "fragment", "closed", "invalidated"):
+        raise ValueError("unreadable rebuilt event")
+    return {**first, "event": whole}
+
+
+def _split(envelope: dict) -> list[dict]:
+    """A rebuilt event in parts again, as the harness sends one."""
+    data = json.dumps(envelope["event"], separators = (",", ":"))
+    if len(data) <= _EVENT_PART:
+        return [envelope]
+    return [{**envelope, "event": {"type": "fragment", "part": part, "last": start + _EVENT_PART >= len(data),
+                                   "data": data[start:start + _EVENT_PART]}}
+            for part, start in enumerate(range(0, len(data), _EVENT_PART))]
+
+
+def _disconnected(error: CodingRuntimeError) -> str:
+    return "event: disconnected\ndata: " + json.dumps({"message": error.message, "code": error.code, "requires_reopen": error.requires_reopen}) + "\n\n"
+
+
 @router.get("/conversations/{conversation_id}/events")
 async def conversation_events(conversation_id: str, request: Request,
                               generation: Generation):
@@ -1204,24 +1534,80 @@ async def conversation_events(conversation_id: str, request: Request,
         observation_epoch = runtime.observation_epoch
     except CodingRuntimeError as exc:
         raise _http_error(exc) from exc
+    account = current_account_id()
 
     async def events():
-        while not await request.is_disconnected():
-            try:
-                item = await asyncio.wait_for(queue.get(), timeout = 10)
-            except TimeoutError:
-                yield ": keepalive\n\n"
-                continue
-            if isinstance(item, CodingRuntimeError):
-                yield "event: disconnected\ndata: " + json.dumps({"message": item.message, "code": item.code, "requires_reopen": item.requires_reopen}) + "\n\n"
-                return
-            _attach_command_policy(item.get("event"))
-            _attach_turn_elapsed(item.get("event"))
-            # Positions are only comparable within the epoch this view was opened in.
-            envelope = {**item, "observation_epoch": observation_epoch}
-            yield "event: view\ndata: " + json.dumps(envelope, separators = (",", ":")) + "\n\n"
-            if item.get("event", {}).get("type") in ("closed", "invalidated"):
-                return
+        view = (conversation_id, queue)
+        _open_views.add(view)
+        try:
+            # Read once this view can hear of a later handoff, so none is missed.
+            metas = await asyncio.to_thread(coding_chats.read, account)
+            handoff = metas.get(conversation_id, coding_chats.DEFAULT_META)["plan_handoff"]
+            # An event the harness split, until its last part; a new view starts without one.
+            parts: list[dict] = []
+            while not await request.is_disconnected():
+                try:
+                    item = await asyncio.wait_for(queue.get(), timeout = 10)
+                except TimeoutError:
+                    yield ": keepalive\n\n"
+                    continue
+                if isinstance(item, CodingRuntimeError):
+                    yield _disconnected(item)
+                    return
+                event = item.get("event")
+                split = isinstance(event, dict) and event.get("type") == "fragment"
+                try:
+                    if split:
+                        item = _add_fragment(parts, item)
+                    elif parts and event.get("type") not in ("closed", "invalidated"):
+                        raise ValueError("an event came between the parts of another")
+                except ValueError:
+                    yield _disconnected(CodingRuntimeError(
+                        "protocol", "Studio received an update it couldn't read. Reconnect to load the chat again."))
+                    return
+                if item is None:
+                    continue
+                _attach_command_policy(item.get("event"))
+                _attach_turn_elapsed(item.get("event"))
+                _attach_plan_handoff(item.get("event"), handoff)
+                # Positions are only comparable within the epoch this view was opened in.
+                envelope = {**item, "observation_epoch": observation_epoch}
+                for frame in _split(envelope) if split else (envelope,):
+                    yield "event: view\ndata: " + json.dumps(frame, separators = (",", ":")) + "\n\n"
+                if item.get("event", {}).get("type") in ("closed", "invalidated"):
+                    return
+        finally:
+            _open_views.discard(view)
 
     # Disconnect releases only this view; the conversation keeps running.
     return NativeViewResponse(events(), runtime, subscription)
+
+
+@router.get("/summaries")
+async def conversation_summaries(request: Request):
+    """Every open conversation's status for the chat list, as `view` events: a `reset`
+    with all of them, then each `summary` and `summary_closed` from the plugin."""
+    try:
+        runtime = await _runtime(request)
+        await runtime.watch_summaries()
+    except CodingRuntimeError as exc:
+        raise _http_error(exc) from exc
+
+    async def events():
+        queue = runtime.summaries.watch()
+        try:
+            while not await request.is_disconnected():
+                try:
+                    item = await asyncio.wait_for(queue.get(), timeout = 10)
+                except TimeoutError:
+                    yield ": keepalive\n\n"
+                    continue
+                if isinstance(item, CodingRuntimeError):
+                    yield "event: disconnected\ndata: " + json.dumps({"message": item.message, "code": item.code}) + "\n\n"
+                    return
+                yield "event: view\ndata: " + json.dumps({"event": item}, separators = (",", ":")) + "\n\n"
+        finally:
+            runtime.summaries.unwatch(queue)
+
+    return StreamingResponse(events(), media_type = "text/event-stream",
+                             headers = {"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})

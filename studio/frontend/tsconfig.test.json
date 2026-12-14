@@ -32,5 +32,5 @@
   // relying on one -- the dictation adapter's SpeechRecognition globals, say -- would
   // otherwise fail to typecheck here only; the app project sees them because it
   // includes all of src.
-  "include": ["tests", "src/**/*.d.ts"]
+  "include": ["tests", "src/**/*.d.ts", "smoke-coding-harness-*.tsx"]
 }

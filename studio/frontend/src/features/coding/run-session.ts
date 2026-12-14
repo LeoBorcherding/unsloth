@@ -3,6 +3,7 @@
 
 import { createRequestId } from "../../lib/request-id.ts";
 import { createTerminalPermissions, isPermissionCommand, type TerminalPermissions } from "./terminal-permissions.ts";
+import { createBackgroundTerminals } from "./background-terminals.ts";
 import type { ChildAttempt, ChildIdentity } from "./child-types.ts";
 import { createChildView } from "./child-view.ts";
 import {
@@ -22,6 +23,7 @@ import { trimEntryPage, trimSavedEntries } from "./entry-window.ts";
 import { applyTextDelta, type TextDelta } from "./live-rows.ts";
 import { createViewNotifications } from "./view-notifications.ts";
 import { codingRowSize } from "./file-changes.ts";
+import { promptResumesGoal } from "./workspace-model.ts";
 import type { CodingImage, CodingInput, CodingInputExtras, FollowUpDelivery } from "./input.ts";
 import { type CodingConfigurationChange, studioConnectionBlockedReason } from "./model-selection.ts";
 import { type PendingCommand, pendingCommandStore } from "./pending-command.ts";
@@ -105,14 +107,14 @@ export interface CodingRunState {
   continuationRequested: string | null;
   planControl: PendingPlanControl | null;
   planControlReconciling: boolean;
-  planControlUncertain: boolean;
-  planControlNotice: string | null;
   planControlError: string | null;
   goalChanging: GoalAction | null;
   reconcilingGoal: GoalAction | null;
   goalNotice: string | null;
   /** The pending requests this live view may answer, oldest first. */
   answerTargets: AnswerTarget[];
+  /** A goal being written in the composer, to start or to replace the current one. */
+  goalDraft?: { action: "start" | "edit" } | null;
   answerForms: QuestionAnswerForm[];
   /** The pending request the composer shows; the oldest when unset or answered. */
   shownRequest: string | null;
@@ -135,7 +137,7 @@ const MAX_TEXT = 2 * 1024 * 1024;
 const errorText = (reason: unknown) =>
   reason instanceof Error
     ? reason.message
-    : "The native operation could not be confirmed.";
+    : "Studio couldn't confirm that this worked.";
 
 /** Ephemeral Session View; the only durable browser record is pending delivery identity. */
 export function createCodingRun(
@@ -187,8 +189,6 @@ export function createCodingRun(
     continuationRequested: null,
     planControl: null,
     planControlReconciling: false,
-    planControlUncertain: false,
-    planControlNotice: null,
     planControlError: null,
     goalChanging: null,
     reconcilingGoal: null,
@@ -214,7 +214,7 @@ export function createCodingRun(
     const pending = commandStore.load();
     if (pending) state.uncertainCommand = { ...pending, reconciled: false };
   } catch (reason) {
-    state.storageError = `Command storage unavailable. No command was replayed. ${errorText(reason)}`;
+    state.storageError = `Command storage unavailable. Studio didn't send the command again. ${errorText(reason)}`;
   }
   let attachment = 0;
   let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
@@ -316,7 +316,7 @@ export function createCodingRun(
             target,
             status: "error",
             error:
-              "Fresh native state confirms this question is still waiting. Delivery was not confirmed and was not replayed. Review your retained draft and explicitly submit again.",
+              "Your answer didn't arrive, and the question is still waiting. Check your answer and send it again.",
           };
         if (form.status === "inactive")
           return {
@@ -325,7 +325,7 @@ export function createCodingRun(
             target,
             status: "error",
             error:
-              "Native state confirms this exact question is still waiting. Review the retained draft before answering.",
+              "This question is still waiting. Check your answer before you send it.",
           };
         return { ...form, question, target };
       }
@@ -343,7 +343,7 @@ export function createCodingRun(
         ...form,
         status: "inactive",
         error:
-          "This question is no longer live. Its answer was not confirmed in the available native history. This draft cannot answer another question.",
+          "This question has closed, and Studio couldn't confirm your answer arrived. This draft can't answer another question.",
       };
     });
     for (const question of pending)
@@ -436,18 +436,18 @@ export function createCodingRun(
       stopping: canRetry || (terminal && !stillActive) ? null : state.stopping,
       retryStop: canRetry ? request : null,
       error: canRetry
-        ? "Fresh native view confirms this request is still active. Cancellation delivery remains unconfirmed; you may explicitly retry Stop for this exact request."
+        ? "The run is still going, and Studio couldn't confirm your Stop arrived. Press Stop again to retry."
         : terminal && !stillActive
           ? null
-          : "Fresh native view has not confirmed released terminal cleanup for the cancellation target. No action was replayed; wait for native cleanup or deliberately reopen saved history to inspect again.",
+          : "Studio couldn't confirm the run has stopped. Wait for it to finish stopping, or reopen the chat from the sidebar to check.",
     });
   };
-  let modeAwaiting: { mode: CodingMode; uncertain: boolean } | null = null;
+  let modeAwaiting = false;
   let modeTimer: ReturnType<typeof setTimeout> | null = null;
   const clearModeWait = () => {
     if (modeTimer !== null) clearTimeout(modeTimer);
     modeTimer = null;
-    modeAwaiting = null;
+    modeAwaiting = false;
   };
   const settleMode = () => {
     const control = state.planControl;
@@ -459,16 +459,8 @@ export function createCodingRun(
       state.native?.configuration.mode !== control.mode
     )
       return;
-    const { uncertain } = modeAwaiting;
     clearModeWait();
-    update({
-      planControl: null,
-      planControlUncertain: false,
-      planControlError: null,
-      planControlNotice: uncertain
-        ? `Delivery was unconfirmed, but ordered native state now reports ${control.mode} mode. No command was replayed.`
-        : null,
-    });
+    update({ planControl: null, planControlError: null });
   };
   const reconcilePlanControl = () => {
     const control = state.planControl;
@@ -478,20 +470,12 @@ export function createCodingRun(
       state.connection !== "connected"
     )
       return;
-    const plan = state.native?.plan;
-    const observation =
-      control.kind === "mode"
-        ? `Authoritative mode: ${state.native?.configuration.mode}.`
-        : plan?.id !== control.plan_id
-          ? "The selected plan is no longer current. Its action was not replayed."
-          : `Native plan ${plan.id}: ${plan.status}.`;
     clearModeWait();
     update({
       planControl: null,
       planControlReconciling: false,
-      // A mode wait message is superseded by this inspection; plan refusals stay.
+      // The mode chip shows the current mode; a plan's error stays until the next choice.
       planControlError: control.kind === "mode" ? null : state.planControlError,
-      planControlNotice: `${state.planControlUncertain ? "Delivery remains unconfirmed. " : ""}Fresh native view inspected. ${observation} No command was replayed; any further choice must target the current native revision.`,
     });
   };
   // Unchanged native inputs keep the same derived row objects, so presentation
@@ -665,7 +649,7 @@ export function createCodingRun(
     const page = await readPage(root.cut, "latest", signal);
     if (signal.aborted) return;
     if (page.newer)
-      throw new Error("The native latest page omitted newer history.");
+      throw new Error("Studio couldn't load the latest messages. Reconnect to try again.");
     saved = page.rows.map((row) => ({ ...row, historical: true }));
     provisional = [];
     liveInvocations = new Set(root.live_invocations);
@@ -698,7 +682,7 @@ export function createCodingRun(
     signal: AbortSignal,
   ) {
     if (!cut)
-      throw new Error("A checkpoint arrived before the native view capture.");
+      throw new Error("Studio received an update it couldn't read. Reconnect to load the chat again.");
     if (JSON.stringify(cut.journal) !== JSON.stringify(root.cut.journal))
       return;
     if (cut.leaf !== root.cut.leaf) {
@@ -719,7 +703,7 @@ export function createCodingRun(
           if (!page.newer) break;
           if (!page.last_id || page.last_id === after || n === 99)
             throw new Error(
-              "Native checkpoint history exceeded the reconstruction bound. Reconnect for a fresh view.",
+              "Too much happened at once to show here. Reconnect to load the chat again.",
             );
           after = page.last_id;
         }
@@ -768,7 +752,7 @@ export function createCodingRun(
     } else if (event.type === "activity") {
       const rows = event.rows as CodingRow[];
       if (!Array.isArray(rows))
-        throw new Error("Invalid native activity rows.");
+        throw new Error("Studio received an update it couldn't read. Reconnect to load the chat again.");
       if (event.child) childView.activity(event.child as ChildIdentity, rows);
       else {
         for (const row of rows) {
@@ -794,7 +778,7 @@ export function createCodingRun(
           state.retryStop === completion.request_id ? null : state.retryStop,
         error: stopped ? null : state.error,
       });
-    } else throw new Error("Invalid native snapshot activity.");
+    } else throw new Error("Studio received an update it couldn't read. Reconnect to load the chat again.");
   }
   async function consume(
     value: unknown,
@@ -817,7 +801,7 @@ export function createCodingRun(
       !view.event
     )
       throw new Error(
-        "Invalid native view envelope. Reconnect to reconstruct.",
+        "Studio received an update it couldn't read. Reconnect to load the chat again.",
       );
     const event = view.event;
     const epoch = view.observation_epoch ?? null;
@@ -828,7 +812,7 @@ export function createCodingRun(
         epoch !== observationEpoch)
     )
       throw new Error(
-        "Native view items were not ordered. Reconnect to reconstruct.",
+        "Studio received an update it couldn't read. Reconnect to load the chat again.",
       );
     // Reset rebuilds the transcript branch, not this runtime's observation
     // lifetime. Its already-seen delivery can be replayed after reconnect too.
@@ -847,7 +831,7 @@ export function createCodingRun(
       answersAwaitCapture = true;
       const native = onBrowserClock(event.state as NativeState, Date.now());
       if (native.info.id !== id)
-        throw new Error("Native view belongs to another conversation.");
+        throw new Error("Studio received another chat's updates. Reconnect to load this chat again.");
       childView.setConnected(false);
       const retainedWindow =
         event.type === "start" ? (historyWindow ?? readingWindow) : null;
@@ -883,7 +867,7 @@ export function createCodingRun(
       void childView.capture((event.children ?? []) as ChildAttempt[], saved);
       const activity = event.activity ?? [];
       if (!Array.isArray(activity))
-        throw new Error("Invalid native snapshot activity.");
+        throw new Error("Studio received an update it couldn't read. Reconnect to load the chat again.");
       for (const item of activity)
         applyActivity(item as Record<string, unknown>, false);
       childView.setConnected(true);
@@ -913,7 +897,7 @@ export function createCodingRun(
     } else if (event.type === "state") {
       const native = onBrowserClock(event.state as NativeState, Date.now());
       if (native.info.id !== id)
-        throw new Error("Native state belongs to another conversation.");
+        throw new Error("Studio received another chat's updates. Reconnect to load this chat again.");
       update({
         native,
         activityVersion:
@@ -992,12 +976,7 @@ export function createCodingRun(
       reconnectAttempt = 0;
       update({ disconnected: false, reopenRequired: false });
       if (state.reconcilingGoal) {
-        update({
-          reconcilingGoal: null,
-          goalChanging: null,
-          goalNotice:
-            "Fresh native goal state inspected. Check its phase, cause and objective before choosing another action. No goal action was replayed; command acceptance is not verified completion.",
-        });
+        update({ reconcilingGoal: null, goalChanging: null });
       }
       update({
         disconnected: false,
@@ -1069,7 +1048,7 @@ export function createCodingRun(
       )
       .then(() => {
         if (!controller.signal.aborted)
-          throw new Error("The native event stream disconnected.");
+          throw new Error("Studio lost the connection to this chat.");
       })
       .catch((reason: unknown) => {
         if (controller.signal.aborted || current !== incarnation) return;
@@ -1135,7 +1114,7 @@ export function createCodingRun(
       state.native?.execution_preparation?.phase === "cleanup_pending"
     )
       throw new Error(
-        "Wait for a connected, reconstructed native view and confirmed cleanup before sending.",
+        "Wait for the current step to finish before sending.",
       );
     const connectionBlocked = studioConnectionBlockedReason(
       state.native?.configuration.provider,
@@ -1166,7 +1145,7 @@ export function createCodingRun(
           !(await sameImages(existing, input.images)))
       )
         throw new Error(
-          "Another pending submission must be reconciled before sending.",
+          "Studio is still checking an earlier message. Wait for it before sending another.",
         );
       await pendingStore.save({ key, ...input }); // Complete input durable BEFORE HTTP.
     } catch (reason) {
@@ -1196,7 +1175,7 @@ export function createCodingRun(
       update({
         submitting: false,
         error:
-          "The native view changed while this submission was being saved. Nothing was sent; your input is retained.",
+          "The chat reconnected while your message was being saved. Nothing was sent; your message is kept.",
         ...(existing
           ? {}
           : { rejectedSubmission: input }),
@@ -1219,7 +1198,7 @@ export function createCodingRun(
         !result.request_id
       )
         throw new Error(
-          "The native acceptance identity could not be confirmed.",
+          "Studio couldn't confirm your message arrived.",
         );
       acceptSubmission(key, result.request_id);
       // No optimistic transcript or running state: both come from the view.
@@ -1229,7 +1208,7 @@ export function createCodingRun(
       if (needsReopen(reason)) {
         requireRuntimeReopen();
         update({
-          error: `${errorText(reason)} Deliberately reopen before reconciling this same submission identity. This rejection does not resolve an earlier uncertain acceptance; no prompt was replayed.`,
+          error: `${errorText(reason)} Reopen the chat from the sidebar, then check whether your message arrived. Studio didn't send it again.`,
         });
       } else if (reason instanceof CodingOverlapError) {
         clearPending(key);
@@ -1274,22 +1253,13 @@ export function createCodingRun(
     update({
       planControl: control,
       planControlReconciling: false,
-      planControlUncertain: false,
       planControlError: null,
-      planControlNotice: null,
     });
     try {
       await operation();
     } catch (reason) {
       if (current !== attachment) return;
-      const rejected =
-        reason instanceof Error &&
-        "admissionRejected" in reason &&
-        reason.admissionRejected === true;
-      update({
-        planControlUncertain: !rejected,
-        planControlError: errorText(reason),
-      });
+      update({ planControlError: errorText(reason) });
       if (needsReopen(reason)) {
         requireRuntimeReopen();
         return;
@@ -1326,7 +1296,7 @@ export function createCodingRun(
       if (current !== incarnation) return false;
       if (result.conversation_id !== id || !Array.isArray(result.commands))
         throw new Error(
-          "Native command catalog identity could not be confirmed.",
+          "Studio couldn't load the command list.",
         );
       update({
         commands: result.commands,
@@ -1352,7 +1322,7 @@ export function createCodingRun(
       (result.outcome === "display" && typeof result.text !== "string") ||
       JSON.stringify(result).length > 65536
     )
-      throw new Error("Native command outcome could not be confirmed.");
+      throw new Error("Studio couldn't read the command's result.");
   }
   function settleCommand(
     operation: string,
@@ -1398,7 +1368,7 @@ export function createCodingRun(
         receipt.conversation_id !== id ||
         receipt.operation_id !== pending.operation_id
       )
-        throw new Error("Native command receipt identity did not match.");
+        throw new Error("Studio couldn't read the command's result.");
       if (receipt.status === "completed" && receipt.result) {
         verifyCommandOutcome(receipt.result, pending.operation_id);
         settleCommand(pending.operation_id, receipt.result, null);
@@ -1407,13 +1377,13 @@ export function createCodingRun(
       } else if (receipt.status === "pending") {
         update({
           commandError:
-            "Native command handling is still pending. Inspect its outcome again before another action; no command was replayed.",
+            "The command is still running. Check its result before you run another.",
         });
-      } else throw new Error("Native command receipt is incomplete.");
+      } else throw new Error("Studio couldn't read the command's result.");
     } catch (reason) {
       if (current === incarnation)
         update({
-          commandError: `${errorText(reason)} Native command outcome remains unknown. Inspect its effects; do not repeat it. No command was replayed.`,
+          commandError: `${errorText(reason)} Studio can't tell whether the command ran. Check its effects before you run it again.`,
         });
     } finally {
       if (current === incarnation) update({ reconcilingCommand: false });
@@ -1421,18 +1391,18 @@ export function createCodingRun(
   }
   async function changePermissions(change: PermissionChange) {
     if (!readyForCommand() || state.uncertainCommand || state.storageError)
-      throw new Error("Resolve native command delivery before changing permissions.");
+      throw new Error("Wait for the command to finish before changing permissions.");
     await terminal.change(change);
   }
   async function executeCommand(name: string, tail = "") {
     if (!readyForCommand() || state.uncertainCommand || state.storageError)
       throw new Error(
-        "Inspect the reconstructed native state and resolve uncertain commands before another action. No command was replayed.",
+        "Wait for the chat to connect and the last command to finish. Studio didn't run this command.",
       );
     if (!name || !api.command) {
       update({
         commandError:
-          "Native command dispatch is unavailable or the command name is empty. No model prompt was submitted.",
+          "Commands aren't available here, or the command has no name. Nothing was sent.",
       });
       return;
     }
@@ -1446,7 +1416,7 @@ export function createCodingRun(
     const lifetime = attachment;
     try {
       if (commandStore.load())
-        throw new Error("Another command outcome must be reconciled first.");
+        throw new Error("Studio is still checking an earlier command. Wait for it first.");
       commandStore.save(pending); // BEFORE HTTP; identity only, no arguments.
     } catch (reason) {
       update({
@@ -1476,7 +1446,7 @@ export function createCodingRun(
       if (rejected) settleCommand(operation, null, errorText(reason));
       else {
         update({
-          commandError: `${errorText(reason)} Command outcome is unknown. Inspecting a fresh native view and exact receipt; no retry was issued.`,
+          commandError: `${errorText(reason)} Checking whether the command ran. Studio won't run it again.`,
         });
         connect();
       }
@@ -1524,7 +1494,7 @@ export function createCodingRun(
       const edge = direction === "before" ? page.first_id : page.last_id;
       if (!page.rows.length || !edge || edge === anchor)
         throw new Error(
-          `${label} history is incomplete: the native page made no progress. Retry loading ${label.toLowerCase()} history or reconnect for a fresh capture.`,
+          `Studio couldn't load ${label.toLowerCase()} messages. Try again or reconnect.`,
         );
       const retained = previousWindow?.rows ?? state.rows;
       const seen = new Set<string>();
@@ -1587,6 +1557,7 @@ export function createCodingRun(
     dismissCommandOutcome: () =>
       update({ commandOutcome: null, commandError: null }),
     childView,
+    backgroundTerminals: createBackgroundTerminals(id, api),
     getSnapshot: () => state,
     subscribe: notifications.subscribe,
     connect,
@@ -1642,7 +1613,7 @@ export function createCodingRun(
           result.accepted !== true
         )
           throw new Error(
-            "Native answer acceptance identity could not be confirmed.",
+            "Studio couldn't confirm your answer arrived.",
           );
         updateAnswer(target, { status: "accepted", error: null });
       } catch (reason) {
@@ -1662,7 +1633,7 @@ export function createCodingRun(
           status: rejected ? "error" : "uncertain",
           error: rejected
             ? errorText(reason)
-            : `${errorText(reason)} Answer delivery is unconfirmed. Inspecting native state and history; no answer was replayed.`,
+            : `${errorText(reason)} Checking whether your answer arrived. Studio won't send it again.`,
         });
         if (needsReopen(reason)) {
           requireRuntimeReopen();
@@ -1685,7 +1656,7 @@ export function createCodingRun(
         state.uncertainCommand
       )
         throw new Error(
-          "Wait for a connected, reconstructed native view before changing configuration.",
+          "Wait for the current step to finish before changing the model.",
         );
       ++configurationEpoch;
       update({ configuring: true, error: null });
@@ -1702,7 +1673,7 @@ export function createCodingRun(
           configurationUncertain: !rejected,
           error: rejected
             ? errorText(reason)
-            : `${errorText(reason)} Configuration is unconfirmed; reconnect to reconstruct before changing it again. It was not retried.`,
+            : `${errorText(reason)} Reconnect to check the model before you change it again. Studio didn't send the change again.`,
         });
         if (needsReopen(reason)) requireRuntimeReopen();
         throw reason;
@@ -1735,25 +1706,19 @@ export function createCodingRun(
       update({
         planControl: { kind: "mode", mode },
         planControlReconciling: false,
-        planControlUncertain: false,
         planControlError: null,
-        planControlNotice: null,
       });
-      let uncertain = false;
       try {
         const result = await api.setMode(id, mode);
         if (result.conversation_id !== id || result.mode !== mode)
           throw new Error(
-            "The native mode selection identity could not be confirmed.",
+            "Studio couldn't confirm the mode change.",
           );
       } catch (reason) {
         if (current !== attachment) return;
         if (needsReopen(reason)) {
           // The owner is gone: keep the control blocked until deliberate reopen.
-          update({
-            planControlUncertain: true,
-            planControlError: errorText(reason),
-          });
+          update({ planControlError: errorText(reason) });
           requireRuntimeReopen();
           return;
         }
@@ -1767,21 +1732,19 @@ export function createCodingRun(
           update({ planControl: null, planControlError: errorText(reason) });
           return;
         }
-        uncertain = true;
         update({
-          planControlUncertain: true,
-          planControlError: `${errorText(reason)} Mode delivery is unconfirmed; waiting for ordered native state. No command was replayed.`,
+          planControlError: `${errorText(reason)} Waiting for the chat to show the current mode.`,
         });
       }
       if (current !== attachment || abort === null) return;
-      modeAwaiting = { mode, uncertain };
+      modeAwaiting = true;
       settleMode();
       if (state.planControl?.kind !== "mode") return;
       modeTimer = setTimeout(() => {
         modeTimer = null;
         if (current !== attachment || state.planControl?.kind !== "mode")
           return;
-        modeAwaiting = null;
+        modeAwaiting = false;
         update({ planControlReconciling: true });
         connect();
       }, options.modeSettleDelay ?? 5000);
@@ -1793,7 +1756,7 @@ export function createCodingRun(
       ) {
         update({
           planControlError:
-            "This plan is stale. Inspect the current native plan before choosing an action.",
+            "This plan changed. Review the latest version before you choose.",
         });
         return;
       }
@@ -1816,10 +1779,13 @@ export function createCodingRun(
             result.decision !== decision
           )
             throw new Error(
-              "The native plan decision identity could not be confirmed.",
+              "Studio couldn't confirm your choice arrived. Check the plan's status before choosing again.",
             );
         },
       );
+    },
+    draftGoal(action: "start" | "edit" | null) {
+      update({ goalDraft: action && { action }, goalNotice: null });
     },
     async changeGoal(change: GoalChange) {
       const controls = state.native?.goal_controls;
@@ -1844,7 +1810,7 @@ export function createCodingRun(
       ) {
         update({
           goalNotice:
-            "Wait for a connected, reconstructed native view and settled action before changing the goal. Main-session Stop remains available.",
+            "Wait for the current action to finish before changing the goal.",
         });
         return false;
       }
@@ -1857,9 +1823,8 @@ export function createCodingRun(
         update({
           goalNotice:
             controls?.revision !== change.revision
-              ? "These goal controls are stale. Inspect the current native state and choose the action again."
-              : (admission?.reason ??
-                "Native goal management is not available."),
+              ? "The goal changed. Check it and try again."
+              : (admission?.reason ?? "This chat can't run goals."),
         });
         return false;
       }
@@ -1873,13 +1838,9 @@ export function createCodingRun(
           !(result.request_id === null || typeof result.request_id === "string")
         )
           throw new Error(
-            "The native goal action identity could not be confirmed.",
+            "Studio couldn't confirm the goal change.",
           );
-        update({
-          goalChanging: null,
-          goalNotice:
-            "Native goal command accepted. Its phase and independent verification come only from native state, not this acknowledgment.",
-        });
+        update({ goalChanging: null, goalDraft: null });
         if (state.native?.goal_controls?.revision === change.revision) {
           update({ reconcilingGoal: change.action });
           connect();
@@ -1894,8 +1855,8 @@ export function createCodingRun(
           goalChanging: null,
           reconcilingGoal: change.action,
           goalNotice: requiresReopen
-            ? `${errorText(reason)} Deliberately reopen saved history before another goal action; no action was replayed.`
-            : `${errorText(reason)} Inspecting a fresh native view before another goal action; no action was replayed.`,
+            ? `${errorText(reason)} Reopen the chat before changing the goal. Studio did not send it again.`
+            : `${errorText(reason)} Studio did not send it again. Check the goal before trying again.`,
         });
         if (requiresReopen) requireRuntimeReopen();
         else connect();
@@ -1906,15 +1867,28 @@ export function createCodingRun(
       if (!text.trim()) return false;
       const command = parseCodingCommand(text);
       if (command) return executeCommand(command.name, command.tail);
+      // A blocked goal takes the user's own words as guidance when it resumes.
+      const revision = state.native?.goal_controls?.revision;
+      if (
+        revision &&
+        !delivery &&
+        !extras.images?.length &&
+        promptResumesGoal(state)
+      ) {
+        const guidance = { kind: "text" as const, text: text.trim() };
+        if (!(await this.changeGoal({ revision, action: "resume", guidance })))
+          throw new Error(state.goalNotice ?? "The goal could not resume.");
+        return true;
+      }
       const terminalBlocked = terminalSendBlockedReason(state);
       if (terminalBlocked) throw new Error(terminalBlocked);
       if (state.commandBusy || state.uncertainCommand)
         throw new Error(
-          "Resolve the uncertain native command before sending another action.",
+          "Wait for the last command to finish before sending.",
         );
       if (state.uncertainSubmission)
         throw new Error(
-          "Reconcile the unconfirmed submission before sending new input.",
+          "Studio is still checking whether your last message arrived. Wait for it before sending.",
         );
       if (
         state.overlapWarning ||
@@ -1930,7 +1904,7 @@ export function createCodingRun(
         state.connection !== "connected"
       )
         throw new Error(
-          "Wait for a connected, reconstructed native view and resolve the current warning before sending.",
+          "Wait for the current step to finish, or resolve the warning, before sending.",
         );
       // Freeze rich input before preflight and retain it through confirmation/retry.
       const input = structuredClone({ text, ...extras, ...(delivery ? { delivery } : {}) });
@@ -2045,7 +2019,7 @@ export function createCodingRun(
       const current = incarnation;
       try {
         const { withdrawn } = await api.withdraw(id, requestId);
-        if (typeof withdrawn !== "boolean") throw new Error("Mimir did not confirm the withdrawal.");
+        if (typeof withdrawn !== "boolean") throw new Error("Studio couldn't confirm the follow-up was withdrawn.");
         return withdrawn;
       } catch (reason) {
         if (current === incarnation) {
@@ -2079,13 +2053,13 @@ export function createCodingRun(
           return;
         if (result.conversation_id !== id || result.request_id !== request)
           throw new Error(
-            "The native cancellation identity could not be confirmed.",
+            "Studio couldn't confirm your Stop arrived.",
           );
         if (!result.cancel_requested) {
           update({
             reconcilingAction: request,
             error:
-              "Native cancellation did not match that request. Inspecting a fresh native view before another action.",
+              "Your Stop didn't reach this run. Checking the chat before anything else.",
           });
           connect();
         }
@@ -2099,7 +2073,7 @@ export function createCodingRun(
         if (needsReopen(reason)) {
           requireRuntimeReopen();
           update({
-            error: `${errorText(reason)} Cancellation is unconfirmed. Deliberately reopen saved history before another action; no cancellation was replayed.`,
+            error: `${errorText(reason)} Reopen the chat from the sidebar before you do anything else. Studio didn't send Stop again.`,
           });
           return;
         }
@@ -2107,7 +2081,7 @@ export function createCodingRun(
           reconcilingAction: request,
           error:
             errorText(reason) +
-            " Cancellation is unconfirmed. Inspecting a fresh native view; no action was replayed.",
+            " Checking whether the run stopped. Studio won't send Stop again.",
         });
         connect();
       }
@@ -2203,26 +2177,29 @@ export function codingSendBlockedReason(
 ): string | null {
   if (!state) return "Choose a project folder first.";
   if (state.connection !== "connected")
-    return "Waiting for a connected, reconstructed native view.";
+    return "Waiting for the chat to connect.";
   if (state.storageError) return "Browser storage is unavailable.";
   if (state.uncertainSubmission)
-    return "Reconcile the unconfirmed submission first.";
+    return "Checking whether your last message arrived.";
   if (state.submitting) return "Sending…";
   if (state.stopping || state.reconcilingAction)
-    return "Waiting for Stop to finish native cleanup.";
+    return "Waiting for Stop to finish.";
   if (state.planControl)
     return state.planControl.kind === "mode"
-      ? "Waiting for native mode confirmation."
-      : "Waiting for the native plan decision.";
+      ? "Waiting for the mode to change."
+      : "Waiting for your plan choice to go through.";
   if (state.configuring || state.configurationUncertain)
-    return "Waiting for native model configuration.";
+    return "Waiting for the model change.";
   if (state.goalChanging || state.reconcilingGoal)
-    return "Waiting for the native goal change.";
+    return "Waiting for the goal change.";
   if (state.commandBusy || state.uncertainCommand)
-    return "Waiting for the native command outcome.";
+    return "Waiting for the command to finish.";
   if (state.overlapWarning) return "Resolve the project overlap warning.";
-  if (state.native?.user_requests.length)
-    return "Answer the native question first.";
+  const request = state.native?.user_requests[0];
+  if (request)
+    return request.approval
+      ? "Allow or deny the request above first."
+      : "Answer the question first.";
   if (state.native?.execution_preparation?.phase === "cleanup_pending")
     return "Waiting for local model cleanup.";
   return terminalSendBlockedReason(state);
@@ -2241,23 +2218,23 @@ export function codingModeControlReason(
 ): string | null {
   if (!state?.native) return "Open a coding conversation first.";
   if (state.connection !== "connected" || state.disconnected)
-    return "Wait for a connected, reconstructed native view.";
+    return "Wait for the chat to connect.";
   if (state.planControl)
     return state.planControlReconciling
-      ? "Inspecting a fresh native view; no command is being replayed."
-      : "Waiting for native action admission.";
+      ? "Checking the chat's latest state."
+      : "Waiting for your last choice to go through.";
   if (state.goalChanging || state.reconcilingGoal)
-    return "Reconcile native goal admission before changing plan or mode controls.";
+    return "Wait for the goal change to finish before changing the plan or mode.";
   if (state.stopping || state.reconcilingAction)
-    return "Wait for native Stop reconciliation and terminal cleanup.";
+    return "Wait for Stop to finish.";
   if (state.submitting || state.uncertainSubmission)
-    return "Reconcile prompt delivery before changing native controls.";
+    return "Wait for your message to send before changing the plan or mode.";
   if (state.configuring || state.configurationUncertain)
-    return "Reconcile model configuration before changing native controls.";
+    return "Wait for the model change to finish before changing the plan or mode.";
   if (state.commandBusy || state.uncertainCommand || state.storageError)
-    return "Resolve native command delivery and storage before changing native controls.";
+    return "Wait for the command to finish before changing the plan or mode.";
   if (state.overlapWarning)
-    return "Resolve the project overlap warning before changing native controls.";
+    return "Resolve the project overlap warning before changing the plan or mode.";
   return null;
 }
 
@@ -2265,7 +2242,7 @@ export function codingPlanControlReason(
   state: CodingRunState | null,
 ): string | null {
   if (state?.native?.user_requests.length)
-    return "Resolve the native question or approval before deciding a plan.";
+    return "Answer the question or approval before you choose for the plan.";
   return (
     codingModeControlReason(state) ??
     planDisabledExplanation(state?.native?.action_disabled_reason)
@@ -2285,7 +2262,7 @@ export function codingPlanDecisionReason(
     codingPlanControlReason(state) ??
     planDisabledExplanation(plan.action_disabled_reason) ??
     (!["review_pending", "saved_stopped"].includes(plan.status)
-      ? "This plan is not awaiting a decision. Implementation will not be replayed."
+      ? "This plan isn't waiting for a decision."
       : null)
   );
 }
@@ -2306,7 +2283,7 @@ export function codingRunLabel(state: CodingRunState): string {
     return state.stopping
       ? "Disconnected · stopping unconfirmed"
       : "Disconnected · work may still be running";
-  if (state.connection === "loading") return "Loading native conversation…";
+  if (state.connection === "loading") return "Loading the chat…";
   if (state.stopping) return "Stopping… waiting for terminal cleanup";
   const preparation = state.native?.execution_preparation;
   if (preparation?.phase === "cleanup_pending")
@@ -2321,10 +2298,10 @@ export function codingRunLabel(state: CodingRunState): string {
     return "Queued";
   const latest = state.native?.requests.at(-1)?.status;
   if (codingRunCompletion(state)?.error)
-    return "Failed · native request or cleanup failure";
+    return "Failed · the run ended with an error";
   if (latest === "failed") return "Failed";
   if (latest === "interrupted")
     return "Interrupted · explicit continuation required";
-  if (latest === "cancelled") return "Stopped · native request cancelled";
+  if (latest === "cancelled") return "Stopped";
   return latest === "completed" ? "Completed" : "Ready";
 }

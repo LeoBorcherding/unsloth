@@ -665,7 +665,7 @@ test("compact capture seeds exact UTF8 text deltas and reset replaces the base",
   );
   await assert.rejects(
     h.event({ type: "text_delta", row, offset: 7, delta: "duplicate" }),
-    /offset/i,
+    /couldn't read/,
   );
   await h.event({
     type: "reset",
@@ -834,7 +834,7 @@ test("local preparation comes from native state; retry does not replay and clean
     codingRunLabel(h.run.getSnapshot()),
     "Cleanup pending · local model protection retained",
   );
-  await assert.rejects(h.run.send("new work"), /confirmed cleanup/);
+  await assert.rejects(h.run.send("new work"), /current step to finish/);
   assert.deepEqual(h.submissions, []);
   h.run.detach();
 });
@@ -936,7 +936,7 @@ test("checkpoint replaces provisional rows, preserves still-live exact tool invo
   });
   assert.equal(h.run.getSnapshot().connection, "loading");
   assert.deepEqual(h.run.getSnapshot().rows, []);
-  await assert.rejects(h.run.send("must not run"), /reconstructed/);
+  await assert.rejects(h.run.send("must not run"), /Wait for/);
   release();
   await reset;
   assert.deepEqual(
@@ -1063,7 +1063,7 @@ test("uncertain prompt retry reuses original submission identity and is reconcil
   h.setSubmitError(new Error("Lost acceptance"));
   await h.run.send("Only once");
   assert.equal(h.run.getSnapshot().uncertainSubmission?.key, "key");
-  await assert.rejects(h.run.send("Duplicate"), /Reconcile/);
+  await assert.rejects(h.run.send("Duplicate"), /still checking/);
   h.setSubmitError(null);
   await h.run.retrySubmission();
   assert.deepEqual(h.submissions, [
@@ -1085,7 +1085,7 @@ test("out-of-order or wrong-conversation native evidence is rejected", async () 
       type: "state",
       state: { ...native(), info: { id: "other", cwd: "/other" } },
     }),
-    /another conversation/,
+    /another chat's updates/,
   );
   const bad: RunApi = {
     ...h.api,
@@ -1101,7 +1101,7 @@ test("out-of-order or wrong-conversation native evidence is rejected", async () 
   };
   const run = createCodingRun("conversation", bad);
   run.connect();
-  await assert.rejects(h.start(), /captured view cut/);
+  await assert.rejects(h.start(), /load this part of the chat/);
   run.detach();
   h.run.detach();
 });
@@ -1817,10 +1817,10 @@ test("native configuration refusals retain selection, and uncertain errors requi
   await assert.rejects(h.run.configure({ reasoning: "high" }), /response lost/);
   assert.equal(h.run.getSnapshot().configurationUncertain, true);
   assert.deepEqual(h.run.getSnapshot().native, before);
-  await assert.rejects(h.run.configure({ reasoning: "low" }), /reconstructed/);
+  await assert.rejects(h.run.configure({ reasoning: "low" }), /Wait for/);
   await assert.rejects(
     h.run.send("Do not run with unconfirmed configuration"),
-    /reconstructed/,
+    /Wait for/,
   );
   assert.equal(calls, 2);
   h.run.connect();
@@ -1861,7 +1861,7 @@ test("stale configuration refusal requires deliberate owner reopen without mutat
     assert.equal(signal?.aborted, true);
     await assert.rejects(
       h.run.configure({ reasoning: "low" }),
-      /reconstructed/,
+      /Wait for/,
     );
     assert.equal(calls, 1);
     assert.deepEqual(h.submissions, []);
@@ -1930,7 +1930,7 @@ test("configuration submissions are serialized while active native work remains 
   };
   const pending = h.run.configure({ reasoning: "medium" });
   assert.equal(h.run.getSnapshot().configuring, true);
-  await assert.rejects(h.run.configure({ reasoning: "high" }), /reconstructed/);
+  await assert.rejects(h.run.configure({ reasoning: "high" }), /Wait for/);
   await h.run.stop();
   assert.equal(
     h.cancellations.length,
@@ -1972,11 +1972,11 @@ test("a reconnect overlapping configure cannot erase a later uncertain outcome",
     );
     await assert.rejects(
       h.run.send("Do not use an uncertain selection"),
-      /reconstructed/,
+      /Wait for/,
     );
     await assert.rejects(
       h.run.configure({ reasoning: "low" }),
-      /reconstructed/,
+      /Wait for/,
     );
     assert.equal(calls, 1);
     // Only a reconstruction started after that outcome permits further input.
@@ -2013,7 +2013,7 @@ test("delivery identity is durable before HTTP and survives reload without autom
     text: "Run only once",
   });
   reopened.connect();
-  await assert.rejects(reopened.retrySubmission(), /reconstructed/);
+  await assert.rejects(reopened.retrySubmission(), /Wait for/);
   await h.start();
   assert.equal(
     h.submissions.length,
@@ -2097,7 +2097,7 @@ test("failed pending cleanup prevents new input even after accepted delivery", a
   await h.run.send("Accepted");
   assert.equal(h.run.getSnapshot().uncertainSubmission?.key, "key");
   assert.match(h.run.getSnapshot().storageError ?? "", /Sending is disabled/);
-  await assert.rejects(h.run.send("New copy"), /Reconcile/);
+  await assert.rejects(h.run.send("New copy"), /still checking/);
   assert.equal(h.submissions.length, 1);
   h.run.detach();
 });
@@ -2176,7 +2176,7 @@ test("uncertain Stop must inspect fresh capture before offering explicit same-re
   await capture;
   assert.equal(h.run.getSnapshot().retryStop, "exact");
   assert.equal(h.run.getSnapshot().stopping, null);
-  assert.match(h.run.getSnapshot().error ?? "", /Fresh native view/);
+  assert.match(h.run.getSnapshot().error ?? "", /Press Stop again/);
   assert.equal(h.cancellations.length, 1, "never automatically replay Stop");
   await h.run.stop();
   assert.deepEqual(h.cancellations, [
@@ -2256,7 +2256,7 @@ test("nonprogressing older history keeps omission actionable instead of presenti
   assert.equal(h.run.getSnapshot().viewingEarlier, false);
   assert.match(
     h.run.getSnapshot().error ?? "",
-    /Earlier history is incomplete.*Retry/,
+    /couldn't load earlier messages.*Try again/,
   );
   h.run.detach();
 });
@@ -2295,7 +2295,7 @@ test("persisted pending identities are conversation-scoped and delayed reset nev
   assert.equal(h.run.getSnapshot().uncertainSubmission?.key, "key");
   assert.equal(h.run.getSnapshot().acceptedSubmissionKey, undefined);
   assert.notEqual(h.storage.getItem(storageName), null);
-  await assert.rejects(h.run.retrySubmission(), /reconstructed/);
+  await assert.rejects(h.run.retrySubmission(), /Wait for/);
   assert.equal(h.submissions.length, 1);
   release();
   await reset;
@@ -2582,7 +2582,7 @@ test("structured diffs cannot bypass the earlier-history presentation budget", a
   await h.run.loadEarlier();
   assert.equal(h.run.getSnapshot().viewingEarlier, false);
   assert.equal(h.run.getSnapshot().rows[0].text, "Saved");
-  assert.match(h.run.getSnapshot().error ?? "", /incomplete/);
+  assert.match(h.run.getSnapshot().error ?? "", /couldn't load earlier messages/);
   h.run.detach();
 });
 
@@ -2598,7 +2598,7 @@ test("uncertain Stop does not offer retry while terminal request still holds cle
   await h.start(cleanup);
   assert.equal(h.run.getSnapshot().stopping, "exact");
   assert.equal(h.run.getSnapshot().retryStop, null);
-  await assert.rejects(h.run.send("Do not bypass cleanup"), /reconstructed/);
+  await assert.rejects(h.run.send("Do not bypass cleanup"), /Wait for/);
   await h.event({
     type: "completed",
     request_id: "exact",
@@ -2854,7 +2854,7 @@ test("runtime invalidation preserves native history and identity but never recon
   );
   await h.run.continueInterruptedWork();
   assert.deepEqual(h.submissions, []);
-  await assert.rejects(h.run.send("must deliberately reopen"), /reconstructed/);
+  await assert.rejects(h.run.send("must deliberately reopen"), /Wait for/);
   h.run.detach();
 });
 
@@ -2884,12 +2884,12 @@ test("stale-generation rejection of same-key retry requires reopen without erasi
   assert.ok(h.storage.getItem(pendingSubmissionStorageKey("conversation")));
   assert.match(
     h.run.getSnapshot().error ?? "",
-    /does not resolve an earlier uncertain acceptance/,
+    /check whether your message arrived/,
   );
   const signal = h.signal();
   h.run.connect();
   assert.equal(h.signal(), signal);
-  await assert.rejects(h.run.retrySubmission(), /connected, reconstructed/);
+  await assert.rejects(h.run.retrySubmission(), /current step to finish/);
   assert.equal(
     h.submissions.length,
     2,
@@ -3195,7 +3195,7 @@ test("native capacity rejection after overlap continuation preserves the known-u
   }
 });
 
-const lost = () => new Error("The native event stream disconnected.");
+const lost = () => new Error("Studio lost the connection to this chat.");
 const statuses = (
   active: string | null,
   ...requests: [string, string, string][]

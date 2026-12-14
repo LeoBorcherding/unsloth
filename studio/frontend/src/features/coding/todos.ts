@@ -5,6 +5,7 @@ import type { NativeTodoList } from "./run-types.ts";
 export type TodoStatus = NativeTodoList["items"][number]["status"];
 export interface TodoItem {
   number: number;
+  step: string;
   /** The present-tense form while in progress, else the step. */
   label: string;
   status: TodoStatus;
@@ -24,6 +25,7 @@ export function toTodoSnapshot(
   return {
     items: list.items.map((item, index) => ({
       number: index + 1,
+      step: item.step,
       label: item.status === "in_progress" ? item.active_form : item.step,
       status: item.status,
       blockedBy: item.blocked_by,

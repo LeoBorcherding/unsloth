@@ -2,6 +2,7 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import { useSidebar } from "@/components/ui/sidebar";
+import { useIsAccountOwner } from "@/features/auth";
 import { useRevealLabel } from "@/features/library/reveal";
 import { copyToClipboard } from "@/lib/copy-to-clipboard";
 import { toast } from "@/lib/toast";
@@ -18,6 +19,7 @@ import { createChatGitCache } from "./git-cache";
 import { askPanel, clearPanelRequest, useLiveChats } from "./live";
 import { type ChatRow, sidebarSections } from "./model";
 import { useCodingSidebarPrefs } from "./prefs";
+import { useChatSummaries, watchChatSummaries } from "./summaries";
 
 const gitCache = createChatGitCache(readChatGit);
 const wantGit = (id: string, running: boolean) => gitCache.want(id, running);
@@ -42,6 +44,7 @@ export function CodingSidebar({ rowPadding }: { rowPadding: string }) {
     codingSession.getSnapshot,
   );
   const live = useLiveChats();
+  const summaries = useChatSummaries((known) => known.activity);
   const listedGit = useSyncExternalStore(
     gitCache.subscribe,
     gitCache.getSnapshot,
@@ -50,7 +53,14 @@ export function CodingSidebar({ rowPadding }: { rowPadding: string }) {
   const { display, collapsed, setDisplay, toggleProject } =
     useCodingSidebarPrefs();
   const revealLabel = useRevealLabel();
+  const owner = useIsAccountOwner();
   const { isMobile, setOpenMobile } = useSidebar();
+
+  useEffect(() => {
+    const stream = new AbortController();
+    void watchChatSummaries(stream.signal);
+    return () => stream.abort();
+  }, []);
 
   // The list has no refresh button: coming back to the window reads it again.
   useEffect(() => {
@@ -64,14 +74,33 @@ export function CodingSidebar({ rowPadding }: { rowPadding: string }) {
     () =>
       sidebarSections({
         conversations: state.conversations,
-        activity: live.activity,
+        activity: { ...summaries, ...live.activity },
         git: { ...listedGit, ...live.git },
         openId,
         prefs: display,
         collapsed: new Set(collapsed),
+        provisionalTitles: state.provisionalTitles,
       }),
-    [state.conversations, live, listedGit, openId, display, collapsed],
+    [
+      state.conversations,
+      state.provisionalTitles,
+      summaries,
+      live,
+      listedGit,
+      openId,
+      display,
+      collapsed,
+    ],
   );
+  // The harness titles a chat from its first saved prompt; read the list again once a chat it has not titled saves something.
+  const activity = { ...summaries, ...live.activity };
+  const untitledSaved = state.conversations.some((chat) => {
+    const saved = activity[chat.id]?.updatedAt ?? null;
+    return !chat.title && saved !== null && saved !== chat.updated_at;
+  });
+  useEffect(() => {
+    if (untitledSaved) void codingSession.refreshConversations();
+  }, [untitledSaved]);
 
   const leaveSheet = () => {
     if (isMobile) setOpenMobile(false);
@@ -109,11 +138,14 @@ export function CodingSidebar({ rowPadding }: { rowPadding: string }) {
             }),
           )
       : null,
-    deleteChat: (chat, { removeWorktree, discardChanges }) =>
-      codingSession.deleteChat(chat.id, {
-        removeWorktree,
-        discard: discardChanges,
-      }),
+    // History is shared across accounts, so the server lets only the owner delete.
+    deleteChat: owner
+      ? (chat, { removeWorktree, discardChanges }) =>
+          codingSession.deleteChat(chat.id, {
+            removeWorktree,
+            discard: discardChanges,
+          })
+      : null,
     toggleProject,
     wantGit,
   };

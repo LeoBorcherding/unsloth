@@ -9,7 +9,12 @@ import {
 } from "react";
 import type { ChildIdentity } from "./child-types";
 import type { ChildView } from "./child-view";
-import type { GitChanges, GitWorkspace } from "./git-workspace-client";
+import type { CommitAction } from "./commit-actions";
+import type {
+  GitCapabilities,
+  GitChanges,
+  GitWorkspace,
+} from "./git-workspace-client";
 import type { ProjectFiles, ReadState } from "./project-files";
 import type { CodingRun } from "./run-session";
 import type { CodingConversation } from "./types";
@@ -19,7 +24,8 @@ import type { GitSummary, PanelTab, PanelTabKind } from "./workspace-model";
 export type PanelTarget =
   | { kind: "new" }
   | { kind: "file"; path?: string | null; line?: number | null }
-  | { kind: "changes" }
+  /** `commit` opens the commit box on that action. */
+  | { kind: "changes"; commit?: CommitAction["id"] }
   | { kind: "agent"; child: ChildIdentity }
   | { kind: "agents" }
   | { kind: "plan" }
@@ -35,6 +41,8 @@ export interface CodingPanelController {
   shown: PanelTab | null;
   hasProject: boolean;
   git: GitSummary | null;
+  /** The commit actions Git says would succeed now, in menu order. */
+  commitActions: readonly CommitAction[];
   /** Re-read branch and change count, for example after a request ends. */
   refreshGit(): void;
 }
@@ -45,6 +53,7 @@ export const CodingPanel = createContext<CodingPanelController>({
   shown: null,
   hasProject: false,
   git: null,
+  commitActions: [],
   refreshGit() {},
 });
 
@@ -69,6 +78,10 @@ export interface PanelHost {
     changes: ReadState<GitChanges>;
     /** Moves on each settled turn and each refresh. */
     refreshKey: number;
+    /** What Git allows now; null until read or when it cannot say. */
+    can: GitCapabilities | null;
+    /** The commit action a surface asked the commit box to offer first. */
+    commit: CommitAction["id"] | null;
   } | null;
   panel: CodingPanelController;
   recent: readonly RecentTab[];

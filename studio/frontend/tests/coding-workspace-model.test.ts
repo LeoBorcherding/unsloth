@@ -5,17 +5,24 @@ import test from "node:test";
 import type { NativePlan } from "../src/features/coding/plan-types.ts";
 import type { QuestionAnswerForm } from "../src/features/coding/run-session.ts";
 import type {
+  CodingRow,
   NativeGoal,
   NativeUserRequest,
 } from "../src/features/coding/run-types.ts";
 import {
   type WorkspaceSources,
   chatStatus,
+  composerDecision,
+  composerPlaceholder,
   deriveWorkspace,
+  dockStrips,
+  endedChanges,
+  filesBeingWritten,
   goalActions,
   panelTabId,
   toContextUsage,
   toGitSummary,
+  toPlan,
   toTurnTiming,
 } from "../src/features/coding/workspace-model.ts";
 import { onBrowserClock } from "../src/features/coding/command-types.ts";
@@ -82,7 +89,12 @@ const goal = (overrides: Partial<NativeGoal>): NativeGoal => ({
   cause: "user",
   reason: null,
   review_gap: null,
-  work_turns: 3,
+  revision: 1,
+  done_when: [],
+  rounds: 3,
+  max_rounds: null,
+  alternative: null,
+  accepted_alternatives: [],
   started_at: "2026-12-01T10:00:00Z",
   completion: null,
   ...overrides,
@@ -218,6 +230,41 @@ test("an answered approval leaves the composer empty rather than falling through
   assert.equal(view.decision, null);
 });
 
+test("the prompt's placeholder follows a plan or a pending request before the goal", () => {
+  const placeholder = (state: ReturnType<typeof runState>) =>
+    composerPlaceholder(state, composerDecision(state));
+  const running = goal({ cause: "started" });
+  assert.equal(placeholder(runState()), "Do anything…");
+  assert.equal(
+    placeholder(runState({}, { goal: running })),
+    "Steer the goal or queue a message…",
+  );
+  assert.equal(
+    placeholder(runState({}, { goal: running, plan: plan("review_pending") })),
+    "Or say what to change…",
+  );
+  assert.equal(
+    placeholder(
+      runState(
+        { answerForms: [form(shellApproval)] },
+        { active_request: "r1", goal: running, user_requests: [shellApproval] },
+      ),
+    ),
+    "Do anything…",
+    "an approval owns the input",
+  );
+  assert.equal(
+    placeholder(
+      runState(
+        { answerForms: [form(shellApproval, "accepted")] },
+        { active_request: "r1", goal: running, user_requests: [shellApproval] },
+      ),
+    ),
+    "Do anything…",
+    "a request still pending after its answer is not the goal's turn",
+  );
+});
+
 test("a non-shell tool approval keeps its raw input", () => {
   const request: NativeUserRequest = {
     ...shellApproval,
@@ -340,26 +387,120 @@ test("a subagent with a pending request reads as waiting and needs the user", ()
   assert.equal(view.pill.kind, "waiting");
 });
 
-test("a plan awaiting review is a composer decision; a plan being built is a strip", () => {
+test("a plan awaiting review is a composer decision and a ready strip; a plan being built is a building strip", () => {
+  // A plan saved by an earlier session reads as one awaiting review.
   for (const status of ["review_pending", "saved_stopped"] as const) {
     const view = workspace({ run: runState({}, { plan: plan(status) }) });
     assert.equal(view.decision?.kind, "plan", status);
-    assert.equal(view.strips.length, 0, status);
+    assert.equal(view.plan?.status, "ready", status);
+    assert.deepEqual(
+      view.strips.map((strip) => strip.kind === "plan" && strip.plan.status),
+      ["ready"],
+      status,
+    );
   }
   for (const status of ["accepted", "implementing"] as const) {
     const view = workspace({ run: runState({}, { plan: plan(status) }) });
     assert.equal(view.decision, null, status);
     assert.deepEqual(
-      view.strips.map((strip) => strip.kind),
-      ["plan"],
+      view.strips.map((strip) => strip.kind === "plan" && strip.plan.status),
+      ["building"],
       status,
     );
   }
-  const view = workspace({
-    run: runState({}, { plan: plan("review_pending") }),
+  for (const status of ["completed", "abandoned"] as const)
+    assert.deepEqual(workspace({ run: runState({}, { plan: plan(status) }) }).strips, []);
+  const reading = workspace({
+    run: runState({ viewingEarlier: true }, { plan: plan("implementing") }),
   });
-  assert.equal(view.plan?.version, null, "version is not on the wire");
-  assert.equal(view.plan?.steps, null, "steps are not on the wire");
+  assert.deepEqual(reading.strips, []);
+});
+
+const stagedPlan = (
+  status: NativePlan["status"],
+  markdown = "# Export\n## Delivery Plan\n### 1. Merge `export/merge.py`\n### 2. Convert\nIn `export/gguf.py`.\n### 3. Test\n",
+): NativePlan => ({ ...plan(status), markdown, revision: `${status}:${markdown.length}` });
+const planRow = (id: string, record: NativePlan): CodingRow => ({
+  id,
+  kind: "plan",
+  text: "",
+  plan: record,
+});
+
+test("the plan's version is the harness's number, and earlier loaded revisions count back from it", () => {
+  const first = stagedPlan("review_pending", "# Export\n## Summary\nFirst.");
+  const second = { ...stagedPlan("review_pending"), version: 3 };
+  const rows: CodingRow[] = [
+    { id: "u1", kind: "user", text: "Plan the export" },
+    planRow("p1", first),
+    { id: "u2", kind: "user", text: "Use the converter" },
+    planRow("p2", stagedPlan("review_pending")),
+  ];
+  const view = workspace({ run: runState({ rows }, { plan: second }) });
+  assert.equal(view.plan?.version, 3, "the harness counted a revision the loaded rows do not hold");
+  assert.deepEqual(
+    view.plan?.revisions.map(({ version, feedback }) => [version, feedback]),
+    [
+      [2, null],
+      [3, "Use the converter"],
+    ],
+  );
+  assert.deepEqual(
+    view.plan?.steps?.map(({ title, file, status }) => [title, file, status]),
+    [
+      ["Merge `export/merge.py`", "export/merge.py", null],
+      ["Convert", "export/gguf.py", null],
+      ["Test", null, null],
+    ],
+  );
+  const unsent = workspace({
+    run: runState({ rows }, { plan: stagedPlan("review_pending") }),
+  });
+  assert.equal(unsent.plan?.version, null, "no number when the harness sends none");
+  assert.deepEqual(unsent.plan?.revisions, []);
+  const unloaded = workspace({ run: runState({}, { plan: second }) });
+  assert.equal(unloaded.plan?.version, 3, "the number needs no loaded history");
+  assert.deepEqual(unloaded.plan?.revisions, []);
+  const noStages = workspace({ run: runState({}, { plan: plan("review_pending") }) });
+  assert.equal(noStages.plan?.steps, null);
+  assert.equal(noStages.plan?.progress, null);
+});
+
+test("while the plan is built, its steps tick off from the task list", () => {
+  const building = stagedPlan("implementing");
+  const rows = [
+    planRow("p1", stagedPlan("review_pending")),
+    planRow("p2", building),
+  ];
+  const view = workspace({
+    run: runState(
+      { rows },
+      {
+        plan: building,
+        todos: todoList([
+          ["completed", "Merge `export/merge.py`"],
+          ["in_progress", "Convert", "Converting"],
+          ["pending", "Test"],
+        ]),
+      },
+    ),
+  });
+  assert.deepEqual(
+    view.plan?.steps?.map((step) => step.status),
+    ["done", "active", "pending"],
+  );
+  assert.deepEqual(view.plan?.progress, { total: 3, done: 1, active: 1, step: 2 });
+  const other = workspace({
+    run: runState(
+      { rows: [planRow("p2", building)] },
+      { plan: building, todos: todoList([["in_progress", "Something else"]]) },
+    ),
+  });
+  assert.equal(other.plan?.progress, null);
+  assert.deepEqual(
+    other.plan?.steps?.map((step) => step.status),
+    [null, null, null],
+  );
 });
 
 test("a blocked goal waits on the user with its reason and no invented fix", () => {
@@ -376,10 +517,9 @@ test("a blocked goal waits on the user with its reason and no invented fix", () 
   });
   assert.equal(view.goal?.status, "blocked");
   if (view.goal?.status === "blocked") {
-    assert.equal(view.goal.suggestedFix, null);
-    assert.equal(view.goal.checks, null, "live checks are not on the wire");
+    assert.equal(view.goal.alternative, null);
+    assert.deepEqual(view.goal.checks, [], "no criteria, no checks");
   }
-  assert.equal(view.goal?.doneWhen, null);
   assert.equal(view.goal?.maxTurns, null);
   assert.deepEqual(
     view.strips.map((strip) => strip.kind),
@@ -416,7 +556,10 @@ test("a goal is verified only with the reviewer's checklist", () => {
   const restarted = workspace({
     run: runState({}, { goal: goal({ cause: "restart" }) }),
   }).goal;
-  assert.equal(restarted?.status === "paused" && restarted.interrupted, true);
+  assert.equal(
+    restarted?.status === "paused" && restarted.stop,
+    "interrupted",
+  );
   const cleared = workspace({
     run: runState({}, { goal: goal({ phase: "cleared" }) }),
   });
@@ -484,8 +627,21 @@ test("subagents restored as running from history are not shown as running", () =
     ["unknown", "failed"],
   );
   assert.equal(view.status.kind, "idle");
-  assert.equal(view.subagents[0].startedAt, null);
-  assert.equal(view.subagents[0].permissions, null);
+});
+
+test("a subagent reads as read-only only when the harness says it cannot change the workspace", () => {
+  const view = workspace({
+    children: [
+      childAttempt("a", { can_modify_workspace: false }),
+      childAttempt("b", { can_modify_workspace: true }),
+      childAttempt("c", { can_modify_workspace: null }),
+      childAttempt("d"),
+    ],
+  });
+  assert.deepEqual(
+    view.subagents.map((agent) => agent.readOnly),
+    [true, false, false, false],
+  );
 });
 
 test("unknown usage and line counts stay unknown, never zero", () => {
@@ -550,8 +706,14 @@ test("tasks are the harness's list: the active form while in progress, blockers 
   });
   assert.deepEqual(view.todos, {
     items: [
-      { number: 1, label: "Writing tests", status: "in_progress", blockedBy: [] },
-      { number: 2, label: "Ship", status: "pending", blockedBy: [1] },
+      {
+        number: 1,
+        step: "Write tests",
+        label: "Writing tests",
+        status: "in_progress",
+        blockedBy: [],
+      },
+      { number: 2, step: "Ship", label: "Ship", status: "pending", blockedBy: [1] },
     ],
     nextStep: "Run the suite",
   });
@@ -615,4 +777,73 @@ test("output speed comes from the last response; a missing or zero-length one sh
     ),
   });
   assert.deepEqual(finished.pill, { kind: "finished", elapsedMs: 552_000, branch: null });
+});
+
+test("a plan handed to another chat to implement waits on no one and offers no decision here", () => {
+  const plan = {
+    id: "p", name: "Parser", path: "/p.md", markdown: "# Parser", revision: "r1",
+    status: "saved_stopped" as const,
+  };
+  const saved = runState({}, { plan });
+  assert.equal(composerDecision(saved)?.kind, "plan", "a plan saved here is still decided here");
+  const handed = runState({}, { plan: { ...plan, implemented_in: "fresh" } });
+  assert.equal(toPlan(handed)?.status, "elsewhere");
+  assert.equal(composerDecision(handed), null);
+  assert.deepEqual(dockStrips(handed), []);
+  assert.equal(workspace({ run: handed }).status.kind, "idle");
+});
+
+test("the files being written are the running write and edit calls' target paths, and nothing else", () => {
+  const tool = (id: string, status: string, target: string | null): CodingRow => ({
+    id,
+    kind: "tool",
+    at: null,
+    tool: {
+      invocation_id: id,
+      call_id: id,
+      request_id: null,
+      name: "write_file",
+      title: "Writing file",
+      status,
+      output: "",
+      clipped: false,
+      quiet: false,
+      row_group: null,
+      target_path: target,
+    },
+  });
+  assert.deepEqual(
+    [
+      ...filesBeingWritten([
+        tool("a", "running", "hub/a.py"),
+        tool("b", "running", "hub/b.py"),
+        tool("c", "completed", "hub/c.py"),
+        tool("d", "running", null),
+        { id: "u", kind: "user", text: "hub/e.py" },
+      ]),
+    ],
+    ["hub/a.py", "hub/b.py"],
+  );
+});
+
+test("the checkout is read again after each write, edit or command ends, not after reads", () => {
+  const ended = (id: string, display_kind: string, status: string): CodingRow => ({
+    id,
+    kind: "tool",
+    at: null,
+    tool: {
+      invocation_id: id, call_id: id, request_id: null, name: id, title: id, status,
+      output: "", clipped: false, quiet: false, row_group: null, display_kind,
+    },
+  });
+  assert.equal(
+    endedChanges([
+      ended("edit", "file_change", "completed"),
+      ended("test", "shell", "failed"),
+      ended("write", "file_change", "running"),
+      ended("read", "file_read", "completed"),
+      { id: "u", kind: "user", text: "edit" },
+    ]),
+    2,
+  );
 });

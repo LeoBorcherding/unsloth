@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+import * as subagentModule from "../src/features/coding/subagent.ts";
 import assert from "node:assert/strict";
 import test from "node:test";
 import * as React from "react";
@@ -14,7 +15,7 @@ import * as workspaceModel from "../src/features/coding/workspace-model.ts";
 import * as lucide from "lucide-react";
 import * as questionFlow from "../src/features/coding/question-flow.ts";
 import { loadWithStubs } from "./helpers/module-stubs.ts";
-import { createCodingRun } from "../src/features/coding/run-session.ts";
+import { codingSendBlockedReason, createCodingRun } from "../src/features/coding/run-session.ts";
 import { CodingHttpError } from "../src/features/coding/errors.ts";
 import type {
   AnswerTarget,
@@ -577,7 +578,7 @@ test("failed delivery retains actionable draft only after fresh native waiting e
   await h.start();
   const form = h.run.getSnapshot().answerForms[0];
   assert.equal(form.status, "error");
-  assert.match(form.error ?? "", /still waiting.*not replayed/);
+  assert.match(form.error ?? "", /still waiting.*send it again/);
   assert.deepEqual(form.answers, answers);
   assert.equal(h.calls.length, 1);
   h.respond(async (id, fresh) => ({
@@ -704,7 +705,7 @@ test("wrong ACK identity and late replies after reconnect are not acceptance", a
   resolve({ conversation_id: "conversation", ...fresh, accepted: true });
   await submission;
   assert.equal(h.run.getSnapshot().answerForms[0].status, "inactive");
-  assert.match(h.run.getSnapshot().answerForms[0].error ?? "", /not confirmed/);
+  assert.match(h.run.getSnapshot().answerForms[0].error ?? "", /couldn't confirm your answer/);
   h.run.detach();
 });
 
@@ -715,7 +716,7 @@ test("the composer presents only a host-confirmed approval with the complete eff
     { react: React, "react-dom": ReactDOM, "react/jsx-runtime": jsxRuntime,
       "@/components/ui/button": { Button: "button" }, "@/lib/utils": { cn: (...parts: unknown[]) => parts.filter(Boolean).join(" ") },
       "lucide-react": lucide, "./api": { alwaysAllowCommand: async () => {} }, "./approval": approvalModule,
-      "./child-types": childTypes, "./panel-controller": { useCodingPanel: () => ({ open() {} }) },
+      "./child-types": childTypes, "./panel-controller": { useCodingPanel: () => ({ open() {} }) }, "./project-files-api": { projectFilesApi: {} }, "./subagent": subagentModule,
       "./question-flow": questionFlow, "./ui": { ...optionCard(), DiffCount: () => null },
       "./workspace-model": workspaceModel },
   );
@@ -735,11 +736,14 @@ test("the composer presents only a host-confirmed approval with the complete eff
   try {
     await h.start(state);
     assert.equal(render(), "", "an ordinary question cannot impersonate a tool approval");
+    assert.equal(codingSendBlockedReason(h.run.getSnapshot()), "Answer the question first.");
     const command = "printf " + "x".repeat(270) + " distinguish-the-suffix";
     const approval = { tool: "shell", cwd: "/project/example", reason: "Run the tests", input: {command} };
     const confirmed = {...state, user_requests: [{...state.user_requests[0], approval}]};
     await h.event({type: "state", state: confirmed});
     assert.ok(render().includes(command));
+    assert.equal(codingSendBlockedReason(h.run.getSnapshot()), "Allow or deny the request above first.",
+      "a pending approval is not called a question");
     assert.equal(h.run.getSnapshot().answerForms[0].question.approval?.tool, "shell");
     assert.match(render(), /Allow once/);
     assert.match(render(), /Deny/);
@@ -802,6 +806,58 @@ test("the composer asks one question at a time with numbered options, paging and
     );
     assert.equal(questionFlow.hasAnswer({ ...form.answers[2], freeform_text: "  " }), false);
     assert.equal(questionFlow.hasAnswer({ ...form.answers[2], freeform_text: "x" }), true);
+  } finally {
+    h.run.detach();
+  }
+});
+
+test("with several requests pending, an earlier question of this request stays one click away", async () => {
+  const card = loadQuestionCard();
+  const h = harness();
+  try {
+    await h.start({
+      ...waiting(),
+      user_requests: [
+        {
+          id: "question",
+          source: { kind: "main" },
+          questions: [
+            {
+              id: "change",
+              prompt: "Which change?",
+              allow_multiple: false,
+              options: [{ label: "Focused", description: "" }],
+            },
+            {
+              id: "checks",
+              prompt: "Which checks?",
+              allow_multiple: false,
+              options: [{ label: "Unit", description: "" }],
+            },
+          ],
+        },
+      ],
+    });
+    const form = questionForm(h.run.getSnapshot());
+    assert.ok(form);
+    function SecondPage() {
+      const wizard = card.useQuestionWizard({
+        form,
+        run: h.run,
+        live: true,
+        focus: false,
+        onReleaseFocus() {},
+      });
+      if (!wizard) return null;
+      return React.createElement(card.QuestionPrompt, {
+        wizard: { ...wizard, index: 1, last: true },
+        requests: { index: 0, total: 2, onPrevious: null, onNext() {} },
+      });
+    }
+    const html = renderToStaticMarkup(React.createElement(SecondPage));
+    assert.match(html, /aria-label="Next request"/);
+    assert.match(html, /aria-label="Previous question"/);
+    assert.match(html.replace(/<[^>]+>/g, ""), /Question 2 of 2/);
   } finally {
     h.run.detach();
   }

@@ -11,6 +11,7 @@ import {
   CodingOverlapError,
 } from "../src/features/coding/errors.ts";
 import { consumeCodingEvents } from "../src/features/coding/events.ts";
+import { toUpdatedAt } from "../src/features/coding/workspace-model.ts";
 import { createCodingRun } from "../src/features/coding/run-session.ts";
 import { memorySubmissionStorage } from "./coding-storage-fixture.ts";
 import * as fastApiError from "../src/lib/format-fastapi-error.ts";
@@ -37,6 +38,7 @@ function client(
       "@/lib/inference-response": inferenceResponse,
       "./events": { consumeCodingEvents },
       "./errors": codingErrors,
+      "./workspace-model": { toUpdatedAt },
     },
   );
   return { api, requests };
@@ -318,7 +320,7 @@ test("an endless or repeated catalog fails explicitly rather than showing incomp
   );
   await assert.rejects(
     repeated.api.codingApi.listConversations(),
-    /repeated a page cursor/,
+    /couldn't load the full chat list/,
   );
   assert.equal(repeated.requests.length, 2);
   let page = 0;
@@ -327,7 +329,7 @@ test("an endless or repeated catalog fails explicitly rather than showing incomp
   );
   await assert.rejects(
     unending.api.codingApi.listConversations(),
-    /exceeded 100 pages.*full history could not be loaded/,
+    /too long to load in full/,
   );
   assert.equal(unending.requests.length, 100);
 });
@@ -339,7 +341,7 @@ test("missing or malformed native page cursors cannot silently mean complete his
     );
     await assert.rejects(
       c.api.codingApi.listConversations(),
-      /invalid page cursor/,
+      /couldn't load the full chat list/,
     );
   }
 });
@@ -615,7 +617,7 @@ test("coding transport failure stays unconfirmed without claiming native work di
       assert.ok(reason instanceof Error);
       assert.match(
         reason.message,
-        /Coding response unconfirmed.*work may still be running/,
+        /couldn't confirm this went through.*work may still be running/,
       );
       assert.doesNotMatch(reason.message, /relaunch|isn't running/);
       assert.equal(reason.cause, transport);
@@ -751,11 +753,11 @@ test("create/open must acquire a valid generation; catalog/status cannot supply 
     );
     await assert.rejects(
       c.api.codingApi.createConversation("/project"),
-      /did not confirm its runtime generation/,
+      /couldn't confirm this chat opened/,
     );
     await assert.rejects(
       c.api.codingApi.openConversation("saved"),
-      /did not confirm its runtime generation/,
+      /couldn't confirm this chat opened/,
     );
     assert.equal(c.requests.length, 2, "opening responses are never replayed");
   }
@@ -771,7 +773,7 @@ test("create/open must acquire a valid generation; catalog/status cannot supply 
   ])
     assert.throws(
       () => c.api.createCodingRunApi(generation as number),
-      /confirmed runtime generation.*reopen/,
+      /Reopen this chat/,
     );
   assert.deepEqual(
     c.requests,
@@ -1099,7 +1101,7 @@ test("structured overlap refusal is distinct from native busy/capacity and malfo
   );
   await assert.rejects(
     malformed.api.createCodingRunApi(7).checkOverlap("id"),
-    /could not be confirmed.*No prompt was sent/,
+    /couldn't check for other chats.*Nothing was sent/,
   );
 });
 
@@ -1127,4 +1129,46 @@ test("Coding passes explicit Run settings and reload independently from saved de
   assert.deepEqual(JSON.parse(String(c.requests[2].init?.body)), {
     load_request_id: "load-3", force_reload: false,
   });
+});
+
+test("a message or Stop for one subagent names its exact attempt and the opening generation", async () => {
+  const c = client(() =>
+    Response.json({ control: "accepted", current_attempt: null }, { status: 202 }),
+  );
+  const api = c.api.createCodingRunApi(7);
+  const child = { handle: "agent/1", attempt: 2 };
+  await api.messageChild!("conversation/id", child, "Check the fixture.");
+  await api.stopChild!("conversation/id", child);
+  assert.deepEqual(
+    c.requests.map(({ path, init, options }) => ({
+      path,
+      method: init?.method,
+      generation: new Headers(init?.headers).get("X-Mimir-Runtime-Generation"),
+      body: init?.body === undefined ? null : JSON.parse(String(init.body)),
+      options,
+    })),
+    [
+      {
+        path: "/api/coding/conversations/conversation%2Fid/children/agent%2F1/attempts/2/messages",
+        method: "POST",
+        generation: "7",
+        body: { text: "Check the fixture." },
+        options: { retryNetworkErrors: false },
+      },
+      {
+        path: "/api/coding/conversations/conversation%2Fid/children/agent%2F1/attempts/2/stop",
+        method: "POST",
+        generation: "7",
+        body: null,
+        options: { retryNetworkErrors: false },
+      },
+    ],
+  );
+  const finished = client(() =>
+    Response.json({ detail: "This agent has already finished." }, { status: 409 }),
+  );
+  await assert.rejects(
+    finished.api.createCodingRunApi(7).stopChild!("conversation/id", child),
+    /already finished/,
+  );
 });
