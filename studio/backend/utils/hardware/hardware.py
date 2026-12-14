@@ -4560,7 +4560,8 @@ _ADAPTER_NAME_NOISE = re.compile(r"\((?:tm|r)\)|[™®]", re.IGNORECASE)
 
 def _normalize_adapter_name(name: str) -> str:
     """A GPU name in the one spelling both sides of the join can agree on: DirectX takes its Description from the driver INF and HIP fills props.name from the ASIC record, so trademark marks and spacing differ ("AMD Radeon(TM) 780M Graphics" against "AMD Radeon 780M Graphics"). Nothing here merges two different models, and a collision that did normalize alike is caught by the count check in _attribute_adapter_useds_by_key."""
-    return " ".join(_ADAPTER_NAME_NOISE.sub(" ", name).split()).casefold()
+    # Spaces dropped outright: HIP reports "AMD Radeon RX6500 XT" where DirectX says "RX 6500 XT".
+    return "".join(_ADAPTER_NAME_NOISE.sub(" ", name).split()).casefold()
 
 
 def _parse_adapter_family_gfx(family: str) -> str:
@@ -8271,6 +8272,11 @@ def _hip_llama_inference_gpu_info() -> Optional[Dict[str, Any]]:
         )
         for row in rows
     ]
+    aggregate_used_gb = None
+    if sys.platform == "win32":
+        # The torch-free Windows counter route: llama-server cannot report other processes'
+        # usage, but the adapter perf counters can, keyed by the LUID from the DirectX registry.
+        aggregate_used_gb = _windows_hip_inference_usage(rows, devices)
     return {
         "available": True,
         "backend": "rocm",
@@ -8278,7 +8284,84 @@ def _hip_llama_inference_gpu_info() -> Optional[Dict[str, Any]]:
         "parent_visible_gpu_ids": [],
         "devices": devices,
         "index_kind": "physical",
+        **({"vram_used_gb_aggregate": aggregate_used_gb} if aggregate_used_gb is not None else {}),
     }
+
+
+def _windows_hip_inference_usage(
+    rows: list[Dict[str, Any]], devices: list[Dict[str, Any]]
+) -> Optional[float]:
+    """Fill a torch-free Windows ROCm inventory from the adapter counters (llama-server's own free
+    figure is process-local there) and return the aggregate used GB, or None when the counters do
+    not account for the listed cards. Rows carry only a name, so two same-model cards stay unknown
+    per card and feed only the aggregate, as in _match_adapter_used_by_luid."""
+    if sys.platform != "win32" or not rows or len(rows) != len(devices):
+        return None
+    try:
+        records = _windows_amd_adapter_records_by_luid()
+    except Exception as e:
+        logger.debug("DirectX adapter records unavailable for the ROCm inventory: %s", e)
+        return None
+    if not records:
+        return None
+    try:
+        adapters = _rocm_windows_perf_counter_vram_by_adapter() or []
+    except Exception as e:
+        logger.debug("Windows adapter memory counters unavailable for the ROCm inventory: %s", e)
+        adapters = []
+
+    def key(name: Any) -> str:
+        return _normalize_adapter_name(str(name or ""))
+
+    row_keys = [key(row.get("name")) for row in rows]
+    listed = set(row_keys) - {""}
+    # Only counters on an adapter named like a listed card: an iGPU llama-server skips is not ours.
+    own = [
+        (instance, used)
+        for instance, used in adapters
+        if (luid := _parse_adapter_luid(instance)) in records
+        and key(records[luid].get("name")) in listed
+    ]
+    # A record with no live counter is a removed card; it must not take a live card's LUID.
+    live = {_parse_adapter_luid(instance) for instance, _ in own} or set(records)
+    luids_by_key: dict[str, list[int]] = {}
+    for luid in live:
+        luids_by_key.setdefault(key(records[luid].get("name")), []).append(luid)
+
+    matched = None
+    if own:
+        dev_meta = [
+            {"name": row.get("name") or "", "total_bytes": float(row["total_mib"]) * 1024**2}
+            for row in rows
+        ]
+        matched = _match_adapter_used_by_luid(own, dev_meta)
+    assigned = matched[0] if matched is not None else [None] * len(rows)
+
+    for device, row, row_key, used in zip(devices, rows, row_keys, assigned):
+        luids = luids_by_key.get(row_key, [])
+        if row_keys.count(row_key) == 1 and len(luids) == 1:
+            # Engine and temperature need only the LUID, so they answer even when memory did not join.
+            try:
+                utilization = _rocm_windows_perf_counter_gpu_util_pct(luids[0])
+            except Exception:
+                utilization = None
+            if utilization is not None:
+                device["gpu_utilization_pct"] = utilization
+            try:
+                temperature = _rocm_windows_d3dkmt_temperature_c(luids[0])
+            except Exception:
+                temperature = None
+            if temperature is not None:
+                device["temperature_c"] = temperature
+        if used is None:
+            continue
+        total = float(row["total_mib"]) * 1024**2
+        device["vram_used_gb"] = round(used / 1024**3, 2)
+        device["vram_free_gb"] = round((total - used) / 1024**3, 2)
+        device["vram_utilization_pct"] = round((used / total) * 100, 1)
+    if matched is None:
+        return None
+    return round(matched[1] / 1024**3, 2)
 
 
 def _llama_cpp_offloads_to_metal() -> bool:

@@ -184,3 +184,239 @@ def test_a_failed_or_foreign_listing_reads_as_no_device(chat_only_rocm_host, mon
     )
     assert LlamaCppBackend.hip_device_inventory(BINARY) == []
     assert llama_cpp._hip_inventory_cache == {}
+
+
+def test_settings_usage_comes_from_windows_adapter_counters(chat_only_rocm_host, monkeypatch):
+    """A no-torch Windows install still moves the Settings bars: the adapter counters are keyed by
+    the DirectX LUID, so they need no ROCm torch (#22093 follow-up)."""
+    import utils.hardware.hardware as hw
+
+    luid = 0x42
+    monkeypatch.setattr(hw.sys, "platform", "win32")
+    monkeypatch.setattr(hw.platform, "system", lambda: "Windows")
+    monkeypatch.setattr(hw, "get_device", lambda: hw.DeviceType.CPU)
+    monkeypatch.setattr(hw, "_installed_llama_backend", lambda: "rocm")
+    monkeypatch.setattr(hw, "_windows_live_adapter_names", lambda: None)
+    monkeypatch.setattr(
+        hw,
+        "_windows_amd_adapter_records_by_luid",
+        lambda *_a, **_k: {
+            luid: {"name": "AMD Radeon RX 9070 XT", "gfx": "gfx1201"},
+        },
+    )
+    used = int(4 * 1024**3)
+    monkeypatch.setattr(
+        hw,
+        "_rocm_windows_perf_counter_vram_by_adapter",
+        lambda *_a, **_k: [(f"luid_0x00000000_0x{luid:08x}_phys_0", used)],
+    )
+    monkeypatch.setattr(hw, "_rocm_windows_perf_counter_gpu_util_pct", lambda _luid: 82.5)
+    monkeypatch.setattr(hw, "_rocm_windows_d3dkmt_temperature_c", lambda _luid: 61.0)
+
+    info = hw.get_cross_vendor_inference_gpu_info()
+
+    [card] = info["devices"]
+    assert card["name"] == "AMD Radeon RX 9070 XT"
+    assert card["vram_used_gb"] == round(used / 1024**3, 2)
+    assert card["vram_free_gb"] == round((16304 * 1024**2 - used) / 1024**3, 2)
+    assert card["gpu_utilization_pct"] == 82.5
+    assert card["temperature_c"] == 61.0
+    assert info["vram_used_gb_aggregate"] == round(used / 1024**3, 2)
+
+
+def test_a_counter_that_cannot_join_still_leaves_a_usable_card(chat_only_rocm_host, monkeypatch):
+    import utils.hardware.hardware as hw
+
+    monkeypatch.setattr(hw.sys, "platform", "win32")
+    monkeypatch.setattr(hw.platform, "system", lambda: "Windows")
+    monkeypatch.setattr(hw, "get_device", lambda: hw.DeviceType.CPU)
+    monkeypatch.setattr(hw, "_installed_llama_backend", lambda: "rocm")
+    monkeypatch.setattr(hw, "_windows_live_adapter_names", lambda: None)
+    monkeypatch.setattr(hw, "_windows_amd_adapter_records_by_luid", lambda *_a, **_k: {})
+    monkeypatch.setattr(
+        hw,
+        "_rocm_windows_perf_counter_vram_by_adapter",
+        lambda *_a, **_k: pytest.fail("no registry record means no LUID to join on"),
+    )
+
+    info = hw.get_cross_vendor_inference_gpu_info()
+
+    [card] = info["devices"]
+    assert card["vram_used_gb"] is None
+    assert "vram_used_gb_aggregate" not in info
+
+
+def test_the_first_run_wizard_reads_the_rocm_card(chat_only_rocm_host, monkeypatch):
+    """The wizard calls /api/system/hardware, which used to summarize only torch's GPU (#22093)."""
+    import utils.audio_cpp_update as audio_cpp_update
+    import utils.hardware as hardware
+    import utils.hardware.hardware as hw
+    import utils.llama_cpp_update as llama_cpp_update
+    import main
+
+    monkeypatch.setattr(hw, "get_device", lambda: hw.DeviceType.CPU)
+    monkeypatch.setattr(hw, "_installed_llama_backend", lambda: "rocm")
+    monkeypatch.setattr(
+        hardware,
+        "get_backend_visible_gpu_info",
+        lambda: {"available": False, "devices": []},
+    )
+    monkeypatch.setattr(
+        hardware,
+        "get_gpu_summary",
+        lambda: {"gpu_name": None, "vram_total_gb": None, "vram_free_gb": None},
+    )
+    monkeypatch.setattr(hardware, "get_package_versions", lambda: {})
+    monkeypatch.setattr(hardware, "export_capability", lambda: {})
+    monkeypatch.setattr(hardware, "video_capability", lambda: {})
+    monkeypatch.setattr(llama_cpp_update, "get_installed_llama_version", lambda: "b13042-mix")
+    monkeypatch.setattr(audio_cpp_update, "get_installed_audio_cpp_version", lambda: None)
+
+    body = main.get_hardware_info(include_details = True, current_subject = "test")
+
+    assert body["gpu"]["gpu_name"] == "AMD Radeon RX 9070 XT"
+    assert body["gpu"]["vram_total_gb"] == round(16304 / 1024, 2)
+    # Inference-only capacity: the training method picker must not size a CPU-backend train on it.
+    assert body["gpu"]["vram_free_gb"] is None
+    [card] = body["gpus"]
+    assert card["name"] == "AMD Radeon RX 9070 XT"
+    assert body["llama_cpp"] == "b13042-mix"
+
+
+R9700 = "AMD Radeon AI PRO R9700 (32624 MiB, 32400 MiB free)"
+
+
+def _windows_counters(
+    monkeypatch,
+    records,
+    useds,
+    *,
+    util = None,
+    temp = None,
+):
+    """A torch-free Windows host: DirectX records by LUID, Dedicated Usage counters by LUID."""
+    import utils.hardware.hardware as hw
+
+    monkeypatch.setattr(hw.sys, "platform", "win32")
+    monkeypatch.setattr(hw.platform, "system", lambda: "Windows")
+    monkeypatch.setattr(hw, "get_device", lambda: hw.DeviceType.CPU)
+    monkeypatch.setattr(hw, "_installed_llama_backend", lambda: "rocm")
+    monkeypatch.setattr(hw, "_windows_live_adapter_names", lambda: None)
+    monkeypatch.setattr(hw, "_windows_amd_adapter_records_by_luid", lambda *_a, **_k: records)
+    monkeypatch.setattr(
+        hw,
+        "_rocm_windows_perf_counter_vram_by_adapter",
+        lambda *_a, **_k: [(f"luid_0x00000000_0x{luid:08x}_phys_0", used) for luid, used in useds],
+    )
+    monkeypatch.setattr(
+        hw, "_rocm_windows_perf_counter_gpu_util_pct", lambda luid: (util or {}).get(luid)
+    )
+    monkeypatch.setattr(
+        hw, "_rocm_windows_d3dkmt_temperature_c", lambda luid: (temp or {}).get(luid)
+    )
+    return hw
+
+
+def test_two_same_model_cards_keep_per_card_usage_unknown(chat_only_rocm_host, monkeypatch):
+    """Dual R9700: nothing ties ROCm0/ROCm1 to a LUID, so only the aggregate is known (#7452)."""
+    chat_only_rocm_host["rows"] = [("ROCm0", R9700), ("ROCm1", R9700)]
+    gib = 1024**3
+    hw = _windows_counters(
+        monkeypatch,
+        {0x10: {"name": "AMD Radeon AI PRO R9700"}, 0x20: {"name": "AMD Radeon AI PRO R9700"}},
+        [(0x10, 20 * gib), (0x20, 2 * gib)],
+        util = {0x10: 90.0, 0x20: 1.0},
+        temp = {0x10: 70.0, 0x20: 35.0},
+    )
+
+    info = hw.get_cross_vendor_inference_gpu_info()
+
+    for card in info["devices"]:
+        assert card.get("vram_used_gb") is None
+        assert "gpu_utilization_pct" not in card
+        assert "temperature_c" not in card
+    assert info["vram_used_gb_aggregate"] == 22.0
+
+
+def test_trademark_spelling_still_joins_the_card(chat_only_rocm_host, monkeypatch):
+    """DirectX takes the INF description ("Radeon(TM)"), HIP the ASIC name: same card."""
+    gib = 1024**3
+    hw = _windows_counters(
+        monkeypatch,
+        {0x42: {"name": "AMD Radeon(TM) RX 9070 XT"}},
+        [(0x42, 4 * gib)],
+        util = {0x42: 50.0},
+    )
+
+    info = hw.get_cross_vendor_inference_gpu_info()
+
+    [card] = info["devices"]
+    assert card["vram_used_gb"] == 4.0
+    assert card["gpu_utilization_pct"] == 50.0
+    assert info["vram_used_gb_aggregate"] == 4.0
+
+
+def test_an_igpu_beside_the_card_does_not_blank_it(chat_only_rocm_host, monkeypatch):
+    """A Ryzen iGPU is an AMD adapter llama-server does not list; its counter is not the card's."""
+    gib = 1024**3
+    hw = _windows_counters(
+        monkeypatch,
+        {0x42: {"name": "AMD Radeon RX 9070 XT"}, 0x7: {"name": "AMD Radeon(TM) Graphics"}},
+        [(0x42, 4 * gib), (0x7, 1 * gib)],
+        temp = {0x42: 60.0, 0x7: 45.0},
+    )
+
+    info = hw.get_cross_vendor_inference_gpu_info()
+
+    [card] = info["devices"]
+    assert card["vram_used_gb"] == 4.0
+    assert card["temperature_c"] == 60.0
+    assert info["vram_used_gb_aggregate"] == 4.0
+
+
+def test_a_stale_record_of_the_same_model_does_not_take_the_card(chat_only_rocm_host, monkeypatch):
+    """A swapped-out card leaves its registry record but no live counter."""
+    gib = 1024**3
+    hw = _windows_counters(
+        monkeypatch,
+        {0x10: {"name": "AMD Radeon RX 9070 XT"}, 0x42: {"name": "AMD Radeon RX 9070 XT"}},
+        [(0x42, 4 * gib)],
+        temp = {0x10: 99.0, 0x42: 60.0},
+    )
+
+    info = hw.get_cross_vendor_inference_gpu_info()
+
+    [card] = info["devices"]
+    assert card["vram_used_gb"] == 4.0
+    assert card["temperature_c"] == 60.0
+
+
+def test_two_different_cards_each_get_their_own_usage(chat_only_rocm_host, monkeypatch):
+    """HIP says "RX6500 XT" where DirectX says "RX 6500 XT"; one miss must not blank both cards."""
+    chat_only_rocm_host["rows"] = [
+        ("ROCm0", "AMD Radeon RX 5700 XT (8176 MiB, 8000 MiB free)"),
+        ("ROCm1", "AMD Radeon RX6500 XT (4080 MiB, 4000 MiB free)"),
+    ]
+    gib = 1024**3
+    hw = _windows_counters(
+        monkeypatch,
+        {0x10202: {"name": "AMD Radeon RX 5700 XT"}, 0xE16E: {"name": "AMD Radeon RX 6500 XT"}},
+        [(0x10202, 3 * gib), (0xE16E, 1 * gib)],
+        util = {0x10202: 9.0, 0xE16E: 0.0},
+        temp = {0x10202: 44.0, 0xE16E: 43.0},
+    )
+
+    info = hw.get_cross_vendor_inference_gpu_info()
+
+    big, small = info["devices"]
+    assert (big["vram_used_gb"], big["gpu_utilization_pct"], big["temperature_c"]) == (
+        3.0,
+        9.0,
+        44.0,
+    )
+    assert (small["vram_used_gb"], small["gpu_utilization_pct"], small["temperature_c"]) == (
+        1.0,
+        0.0,
+        43.0,
+    )
+    assert info["vram_used_gb_aggregate"] == 4.0
