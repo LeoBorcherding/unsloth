@@ -131,6 +131,32 @@ test("section navigation uses backend byte offsets and revision; reload recovers
   assert.equal(reads.at(-1)?.revision, undefined);
 });
 
+test("opening at a line pages to its section once, and earlier sections stay reachable", async () => {
+  const sections = [0, 10, 20];
+  const { files, reads } = harness({
+    file: async (_root, path, offset) => {
+      reads.push({
+        root: "",
+        path,
+        offset,
+        signal: new AbortController().signal,
+      });
+      const next = sections[sections.indexOf(offset) + 1] ?? null;
+      return document(path, "one\ntwo\nthree", offset, next);
+    },
+  });
+  await files.open("big.ts", 4);
+  assert.equal(files.activeTab()?.position.firstLine, 3);
+  await files.previous();
+  assert.equal(files.activeTab()?.position.firstLine, 1);
+  await files.open("big.ts");
+  assert.equal(files.activeTab()?.position.firstLine, 1);
+  assert.deepEqual(
+    reads.map((read) => read.offset),
+    [0, 10],
+  );
+});
+
 test("body and directory caches stay bounded while tabs remain independently addressable", async () => {
   const { files } = harness();
   for (let index = 0; index < 10; index++) await files.open(`file-${index}`);

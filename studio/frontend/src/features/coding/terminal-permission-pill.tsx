@@ -14,7 +14,7 @@ import {
 import { useFullAccessAllowed } from "@/features/auth";
 import { FullAccessConfirmContent, type PermissionMode } from "@/features/chat";
 import { PERMISSION_MODE_OPTIONS } from "@/features/chat/permission-mode-select";
-import { ChevronDown, Lock } from "lucide-react";
+import { Lock } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import {
@@ -29,6 +29,9 @@ const TERMINAL_DETAIL: Record<PermissionMode, string> = {
   off: "Run commands in the project sandbox without asking",
   full: "Run commands outside the sandbox",
 };
+
+const FOOTER_ITEM =
+  "flex h-7 shrink-0 items-center gap-1.5 rounded-md px-1 hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50";
 
 /** The pill names what most limits or widens the agent: Full access, then asking before edits. */
 export function permissionsLabel(
@@ -85,24 +88,17 @@ export function TerminalPermissionMenu({
         <DropdownMenuTrigger asChild={true}>
           <button
             type="button"
-            className="composer-pill-btn composer-pill-permissions"
-            data-pill-label={label}
+            className={FOOTER_ITEM}
             disabled={disabled}
             aria-label={`Permissions: ${label}`}
             title={`Permissions: ${label}`}
           >
-            <span className="composer-pill-glyph">
-              <Icon
-                className="size-[calc(15px*var(--ui-space-scale,1))]"
-                strokeWidth={2}
-              />
-            </span>
-            <span>{label}</span>
-            <ChevronDown
+            <Icon
               aria-hidden="true"
-              className="composer-pill-caret size-[calc(15px*var(--ui-space-scale,1))]"
-              strokeWidth={1.5}
+              className="size-[13px]"
+              strokeWidth={1.75}
             />
+            {label}
           </button>
         </DropdownMenuTrigger>
         <DropdownMenuContent
@@ -179,14 +175,30 @@ export function TerminalPermissionMenu({
   );
 }
 
+/** Where the permissions control would be, when the installed terminal plugin is too old to load. */
+export function TerminalPluginOutdated() {
+  return (
+    <span
+      className="flex h-7 shrink-0 items-center gap-1.5 px-1"
+      title="Update the Studio terminal plugin to choose when the agent asks before running commands."
+      data-testid="coding-terminal-plugin-outdated"
+    >
+      <Lock aria-hidden="true" className="size-[13px]" strokeWidth={1.75} />
+      Terminal plugin needs updating
+    </span>
+  );
+}
+
 export function TerminalPermissionPill({
   run,
   state,
   conversationId,
+  pluginOutdated,
 }: {
   run: CodingRun;
   state: CodingRunState;
   conversationId: string;
+  pluginOutdated: boolean;
 }) {
   const channel = useRef<BroadcastChannel | null>(null);
   const connected = state.connection === "connected";
@@ -209,12 +221,15 @@ export function TerminalPermissionPill({
     };
   }, [connected, conversationId, refresh]);
   const control = state.terminalPermissions;
-  if (!connected || !control || control.kind === "unavailable") return null;
+  if (!connected) return null;
+  if (!control || control.kind === "unavailable") {
+    return pluginOutdated ? <TerminalPluginOutdated /> : null;
+  }
   if (control.kind === "unknown")
     return (
       <button
         type="button"
-        className="composer-pill-btn"
+        className={FOOTER_ITEM}
         onClick={() => void refresh()}
       >
         Check permissions

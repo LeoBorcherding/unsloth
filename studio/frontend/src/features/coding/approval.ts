@@ -67,9 +67,9 @@ export function approvalOptions(
           id: "allow",
           label: "Allow once",
           detail:
-            approval.effect === "deletes"
-              ? "Deletes the files"
-              : "Runs outside the project",
+            approval.outsideProject === true
+              ? "The sandbox blocks changes outside the project"
+              : "Deletes the files",
         },
         deny("Selected by default here"),
       ],
@@ -97,15 +97,43 @@ export function approvalOptions(
   };
 }
 
-export function approvalTitle(approval: Approval): string {
-  if (approval.kind === "tool") return `Allow ${approval.tool}?`;
-  if (approval.kind === "edit") return `Edit ${fileName(approval.path)}?`;
-  const deletes = approval.effect === "deletes";
-  if (approval.outsideProject === true)
-    return deletes
-      ? "Delete files outside the project?"
-      : "Run this command outside the project?";
-  return deletes ? "Delete files?" : "Run this command?";
+/** One wording per request: the status pill's action, the Waiting row and the card's question. */
+interface ApprovalWording {
+  action: string;
+  row: string;
+  question: string;
+}
+
+export function approvalWording(approval: Approval): ApprovalWording {
+  switch (approval.kind) {
+    case "command": {
+      const outside =
+        approval.outsideProject === true ? " outside the project" : "";
+      return approval.effect === "deletes"
+        ? {
+            action: "Approve a command",
+            row: `Delete files${outside}`,
+            question: `Delete files${outside}?`,
+          }
+        : {
+            action: "Approve a command",
+            row: `Run a command${outside}`,
+            question: `Run this command${outside}?`,
+          };
+    }
+    case "edit":
+      return {
+        action: "Approve an edit",
+        row: "Edit a file",
+        question: `Edit ${fileName(approval.path)}?`,
+      };
+    case "tool":
+      return {
+        action: "Approve a tool call",
+        row: `Use ${approval.tool}`,
+        question: `Use ${approval.tool}?`,
+      };
+  }
 }
 
 /** The line under a command: where it runs, and what makes it risky. */
@@ -113,17 +141,13 @@ export function commandWhere(
   approval: Approval,
   project: string | null,
 ): string {
-  const parts = [`in ${approval.cwd}`];
+  const parts = [`in ${approval.where}`];
   if (approval.outsideProject === true)
     parts.push(
       project ? `outside ${projectName(project)}` : "outside the project",
     );
-  // Only a deletion, or a write outside the project, is beyond this project's undo.
-  if (
-    approval.effect === "deletes" ||
-    (approval.outsideProject === true && approval.effect === "writes")
-  )
-    parts.push("can't be undone");
+  // The sandbox refuses changes outside the project; a deletion inside it is real.
+  else if (approval.effect === "deletes") parts.push("can't be undone");
   return parts.join(" · ");
 }
 
@@ -179,6 +203,27 @@ export function editLines(change: EditChange): DiffLine[] | null {
     }
   }
   return diff;
+}
+
+/** The file line a replacement starts on; unknown unless its text occurs exactly once. */
+export function editStartLine(file: string, before: string): number | null {
+  const at = file.indexOf(before);
+  if (before === "" || at < 0 || file.includes(before, at + 1)) return null;
+  return file.slice(0, at).split("\n").length;
+}
+
+/** File line numbers from `start`: a removed line keeps its old number, the rest read the new file's. */
+export function numberDiff(
+  diff: DiffLine[],
+  start: number,
+): (DiffLine & { line: number })[] {
+  let old = start;
+  let next = start;
+  return diff.map((line) => {
+    if (line.kind === "removed") return { ...line, line: old++ };
+    old += line.kind === "context" ? 1 : 0;
+    return { ...line, line: next++ };
+  });
 }
 
 /** Lines added and removed by one edit; unknown when it repeats across the file. */

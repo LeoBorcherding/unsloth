@@ -1,10 +1,14 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import { toast } from "sonner";
 import type { PermissionMode } from "../chat/stores/chat-runtime-store";
+import { parseCodingCommand } from "./command-types.ts";
 import { type CodingInputDraft, createInputDraft } from "./input.ts";
+import type { GoalDraftValues } from "./goal.ts";
 import { handoffBlockedReason, handoffContextError } from "./model-handoff.ts";
 import { codingPlanDecisionReason, type CodingRunState } from "./run-session.ts";
+import { plainTitle } from "./plan-model.ts";
 import type { CodingMode, NativePlan } from "./plan-types.ts";
 import type { CodingConfigurationChange } from "./model-selection.ts";
 import {
@@ -18,7 +22,10 @@ import {
 } from "./new-conversation-memory.ts";
 import type {
   CodingApi,
+  CodingChatMeta,
+  CodingChatMetaChange,
   CodingConversation,
+  CodingListedConversation,
   ReviewedPlanSource,
 } from "./types.ts";
 
@@ -29,12 +36,14 @@ export interface PendingOpening {
   id: string | null;
 }
 export interface CodingSessionState {
-  conversations: CodingConversation[];
+  conversations: CodingListedConversation[];
   active: CodingConversation | null;
   openingGeneration: number;
   reopened: boolean;
   loadingConversations: boolean;
   historyError: string | null;
+  /** A rename, pin, archive or unread mark that did not save and was undone. */
+  chatError: string | null;
   pending: PendingOpening | null;
   openingError: string | null;
   openingUncertainty: {
@@ -54,6 +63,46 @@ export interface CodingSessionState {
   terminalMode: PermissionMode;
   /** The just-created conversation sends the carried draft once it can. */
   autoSend: boolean;
+  /** The goal written on the landing. The just-created chat opens it as its goal
+   * draft and starts it once it can, unless the chat's terminal permissions failed. */
+  carriedGoal: { values: GoalDraftValues; start: boolean } | null;
+  /** What each chat created here asked for, its name until the harness titles it. */
+  provisionalTitles: Readonly<Record<string, string>>;
+}
+
+/** A chat's name: the user's rename, else the harness's title, else what it was started with. */
+export function chatName(
+  state: {
+    conversations: readonly CodingListedConversation[];
+    provisionalTitles: CodingSessionState["provisionalTitles"];
+  },
+  chat: CodingConversation,
+) {
+  const listed = state.conversations.find((item) => item.id === chat.id);
+  return (
+    listed?.meta.title ||
+    listed?.title ||
+    chat.title ||
+    state.provisionalTitles[chat.id] ||
+    null
+  );
+}
+
+/** The folder a chat's project group is named after; a worktree chat's is its repository's. */
+export const chatProject = (chat: CodingConversation) =>
+  chat.project ?? chat.cwd;
+
+/** A first prompt as a chat name: what was asked, without a `/plan` or `/goal` command word. */
+export function promptTitle(text: string): string | null {
+  const command = parseCodingCommand(text);
+  const asked = !command
+    ? text
+    : command.name === "plan"
+      ? command.tail
+      : command.name === "goal"
+        ? command.tail.replace(/^\d+t\s+/, "")
+        : "";
+  return asked.trim().split("\n")[0].trim() || null;
 }
 
 const errorText = (error: unknown) =>
@@ -86,6 +135,7 @@ export function createCodingSession(
     reopened: false,
     loadingConversations: false,
     historyError: null,
+    chatError: null,
     pending: null,
     openingError: null,
     openingUncertainty: null,
@@ -93,7 +143,9 @@ export function createCodingSession(
     project: recall(memory, PROJECT_KEY, isProject),
     selection: recall(memory, MODEL_KEY, isSelection),
     autoSend: false,
+    carriedGoal: null,
     terminalMode: "auto",
+    provisionalTitles: {},
   };
   const listeners = new Set<() => void>();
   let historyRevision = 0;
@@ -105,11 +157,146 @@ export function createCodingSession(
     for (const listener of listeners) listener();
   };
 
+  // Marks the host has not confirmed yet, per chat. They stay on top of a list
+  // read meanwhile. Replies can arrive out of order, so a reply settles only
+  // the fields no later change to the chat has touched.
+  let changesSent = 0;
+  const unconfirmed = new Map<
+    string,
+    {
+      count: number;
+      intended: Partial<CodingChatMeta>;
+      latest: Partial<Record<keyof CodingChatMeta, number>>;
+    }
+  >();
+  const withUnconfirmed = (item: CodingListedConversation) => {
+    const intended = unconfirmed.get(item.id)?.intended;
+    return intended ? { ...item, meta: { ...item.meta, ...intended } } : item;
+  };
+  const patchMeta = (
+    id: string,
+    patch: (meta: CodingChatMeta) => Partial<CodingChatMeta>,
+  ) =>
+    update({
+      conversations: state.conversations.map((item) =>
+        item.id === id
+          ? { ...item, meta: { ...item.meta, ...patch(item.meta) } }
+          : item,
+      ),
+    });
+  const pick = (meta: CodingChatMeta, keys: (keyof CodingChatMeta)[]) =>
+    Object.fromEntries(
+      keys.map((key) => [key, meta[key]]),
+    ) as Partial<CodingChatMeta>;
+
+  /** Shows the change at once and undoes it if the host refuses. Only changes
+   * the user asked for report a failure; looking at a chat stays silent. */
+  async function changeMeta(
+    id: string,
+    change: CodingChatMetaChange,
+    asked: boolean,
+  ) {
+    const { seen, ...fields } = change;
+    const intended: Partial<CodingChatMeta> = {
+      ...fields,
+      ...(seen ? { seen_at: Date.now() } : {}),
+    };
+    const keys = Object.keys(intended) as (keyof CodingChatMeta)[];
+    const before = state.conversations.find((item) => item.id === id)?.meta;
+    const prior = unconfirmed.get(id);
+    const sent = ++changesSent;
+    unconfirmed.set(id, {
+      count: (prior?.count ?? 0) + 1,
+      intended: { ...prior?.intended, ...intended },
+      latest: {
+        ...prior?.latest,
+        ...Object.fromEntries(keys.map((key) => [key, sent])),
+      },
+    });
+    const own = () =>
+      keys.filter((key) => unconfirmed.get(id)?.latest[key] === sent);
+    patchMeta(id, () => intended);
+    if (asked) update({ chatError: null });
+    try {
+      const saved = await api.changeChatMeta(id, change);
+      patchMeta(id, () => pick(saved, own()));
+    } catch (error) {
+      const overlay = unconfirmed.get(id)?.intended ?? {};
+      const undone = own();
+      for (const key of undone) delete overlay[key];
+      if (before) patchMeta(id, () => pick(before, undone));
+      if (asked)
+        update({
+          chatError: `This chat could not be updated. ${errorText(error)}`,
+        });
+    } finally {
+      const left = unconfirmed.get(id);
+      if (left && left.count > 1) left.count--;
+      else unconfirmed.delete(id);
+    }
+  }
+
+  // New work starts where the open conversation is.
+  function startNew(
+    leavingSeen: boolean,
+    project = state.active ? state.active.cwd : state.project,
+  ) {
+    if (!supersede()) return false;
+    if (leavingSeen && state.active)
+      void changeMeta(state.active.id, { seen: true }, false);
+    remember(PROJECT_KEY, project);
+    update({
+      active: null,
+      pending: null,
+      openingError: null,
+      reopened: false,
+      openingGeneration: state.openingGeneration + 1,
+      draft: createInputDraft(),
+      autoSend: false,
+      carriedGoal: null,
+      terminalMode: "auto",
+      project,
+    });
+    return true;
+  }
+
+  /** The open chat gives way to a blank one once it is gone. */
+  async function deleteChat(
+    id: string,
+    options: { removeWorktree: boolean; discard: boolean },
+  ): Promise<"deleted" | "uncommitted_changes" | "busy"> {
+    const result = await api.deleteChat(id, options);
+    if (!result.ok) {
+      if (result.code === "uncommitted_changes" || result.code === "busy")
+        return result.code;
+      const error = new Error(result.message);
+      // The chat stays but its worktree is gone, so another try deletes only the chat.
+      if (result.code === "worktree_removed")
+        throw Object.assign(error, { worktreeRemoved: true });
+      throw error;
+    }
+    if (result.unreferencedHead)
+      toast(
+        `The removed worktree's last commit, ${result.unreferencedHead.slice(0, 12)}, is on no branch. Keep it with git branch <name> ${result.unreferencedHead.slice(0, 12)}.`,
+      );
+    if (state.active?.id === id)
+      startNew(
+        false,
+        options.removeWorktree ? chatProject(state.active) : undefined,
+      );
+    update({
+      conversations: state.conversations.filter((item) => item.id !== id),
+    });
+    return "deleted";
+  }
+
   async function refreshConversations() {
     const revision = ++historyRevision;
     update({ loadingConversations: true, historyError: null });
     try {
-      const conversations = await api.listConversations();
+      const conversations = (await api.listConversations()).map(
+        withUnconfirmed,
+      );
       if (revision === historyRevision)
         update({
           conversations,
@@ -145,8 +332,22 @@ export function createCodingSession(
     operation: (signal: AbortSignal) => Promise<CodingConversation>,
     kind: "create" | "open",
     id: string | null,
-    terminalMode: PermissionMode = "auto",
-    firstMessage?: string,
+    {
+      terminalMode = "auto",
+      firstMessage,
+      missingIsNew = false,
+      title,
+      goal = null,
+    }: {
+      terminalMode?: PermissionMode;
+      firstMessage?: string;
+      /** A missing chat leaves a blank landing instead of an error. */
+      missingIsNew?: boolean;
+      /** A created chat's provisional name; else the landing draft names it. */
+      title?: string | null;
+      /** A created chat starts this goal; the landing's prompt stays a draft. */
+      goal?: GoalDraftValues | null;
+    } = {},
   ): Promise<boolean> {
     // Uncertain creation is never blindly repeated. Inspect the shared catalog,
     // then deliberately reopen a saved identity; folder equality is not identity.
@@ -177,7 +378,7 @@ export function createCodingSession(
           await options.setTerminalMode(active, terminalMode);
         } catch (error) {
           // Creation succeeded. Keep the draft attached to its real conversation.
-          permissionError = `Your message is still a draft. Check terminal permissions before sending. ${errorText(error)}`;
+          permissionError = `Your ${goal ? "goal" : "message"} is still a draft. Check terminal permissions before sending. ${errorText(error)}`;
         }
       }
       current = null;
@@ -190,6 +391,13 @@ export function createCodingSession(
       if (kind === "create") remember(PROJECT_KEY, active.cwd);
       const draft = fromLanding ? state.draft : createInputDraft();
       if (firstMessage) draft.syncText(firstMessage);
+      const named =
+        kind === "create"
+          ? (title ?? (fromLanding ? promptTitle(draft.getSnapshot().text) : null))
+          : null;
+      const left = state.active?.id;
+      if (left && left !== active.id) void changeMeta(left, { seen: true }, false);
+      void changeMeta(active.id, { seen: true, unread: false }, false);
       update({
         active,
         pending: null,
@@ -197,9 +405,13 @@ export function createCodingSession(
         openingGeneration: state.openingGeneration + 1,
         reopened: kind === "open",
         draft,
-        autoSend: !permissionError && Boolean(draft.getSnapshot().text.trim()),
+        autoSend: !goal && !permissionError && Boolean(draft.getSnapshot().text.trim()),
+        carriedGoal: goal && { values: goal, start: !permissionError },
         terminalMode: "auto",
         openingError: permissionError,
+        ...(named
+          ? { provisionalTitles: { ...state.provisionalTitles, [active.id]: named } }
+          : {}),
         ...(kind === "create" ? { project: active.cwd } : {}),
       });
       void refreshConversations();
@@ -215,7 +427,11 @@ export function createCodingSession(
         "admissionRejected" in error &&
         error.admissionRejected === true
       ) {
-        if (!superseded) update({ openingError: errorText(error) });
+        if (!superseded) {
+          if (missingIsNew && "status" in error && error.status === 404)
+            startNew(false);
+          else update({ openingError: errorText(error) });
+        }
       } else if (!superseded || kind === "create") {
         // An abandoned open's fate is irrelevant; an unconfirmed create is not.
         update({
@@ -247,9 +463,14 @@ export function createCodingSession(
     const draft = state.draft.getSnapshot();
     if (draft.text || draft.images.length || draft.reading.length)
       return reject("Send or clear your current draft before handing off.");
-    if (!target.provider || !target.model ||
-        (target.provider === native.configuration.provider && target.model === native.configuration.model))
+    // A plan may start its fresh chat on the same model; a brief exists to change models.
+    const configuration = native.configuration;
+    const sameModel = target.provider === configuration.provider && target.model === configuration.model;
+    if (!target.provider || !target.model || (sameModel && transfer.kind === "brief"))
       return reject("Choose a different model for the handoff.");
+    const settings = sameModel
+      ? { reasoning: configuration.reasoning ?? undefined, preserve_thinking: configuration.preserve_thinking ?? undefined }
+      : {};
 
     let mode = native.configuration.mode;
     let context: string;
@@ -274,11 +495,34 @@ export function createCodingSession(
     if (mode !== "plan" && mode !== "build")
       return reject("The current coding mode cannot be carried to another conversation.");
     const permissions = source.terminalPermissions;
-    return open(
-      () => api.createConversation(active.cwd, { ...target, mode }, planSource),
+    const name = transfer.kind === "plan" ? plainTitle(transfer.plan.name) : null;
+    const opened = await open(
+      () => api.createConversation(active.cwd, { ...target, ...settings, mode }, planSource),
       "create", null,
-      active.cwd && permissions?.kind === "ready" ? permissions.permissions.terminal : "auto",
-      context,
+      {
+        terminalMode: active.cwd && permissions?.kind === "ready" ? permissions.permissions.terminal : "auto",
+        firstMessage: context,
+        title: name,
+      },
+    );
+    // A chat seeded with a plan keeps the plan's name: the harness can only title it by its seeding words.
+    if (opened && name && state.active) {
+      void changeMeta(state.active.id, { title: name }, false);
+    }
+    return opened;
+  }
+
+  function create(
+    cwd: string | null,
+    extra: { goal?: GoalDraftValues; title?: string | null } = {},
+  ) {
+    return open(
+      () => api.createConversation(cwd, options.startingMode
+        ? { ...state.selection, mode: options.startingMode() }
+        : state.selection),
+      "create",
+      null,
+      { terminalMode: !state.active && state.project ? state.terminalMode : "auto", ...extra },
     );
   }
 
@@ -292,42 +536,25 @@ export function createCodingSession(
     },
     refreshConversations,
     /** Start with the chosen model, with or without a project. */
-    startConversation(cwd: string | null = state.project) {
-      return open(
-        () => api.createConversation(cwd, options.startingMode
-          ? { ...state.selection, mode: options.startingMode() }
-          : state.selection),
-        "create",
-        null,
-        !state.active && state.project ? state.terminalMode : "auto",
-      );
-    },
+    startConversation: (cwd: string | null = state.project) => create(cwd),
+    /** Start a chat that starts this goal, named by its objective. */
+    startGoal: (goal: GoalDraftValues) =>
+      create(state.project, {
+        goal,
+        title: goal.objective.trim().split("\n")[0] || null,
+      }),
     handoff: (source: CodingRunState, target: HandoffTarget, context: string) =>
       startHandoff(source, target, { kind: "brief", context }),
     implementPlanWithModel: (source: CodingRunState, plan: NativePlan, target: HandoffTarget) =>
       startHandoff(source, target, { kind: "plan", plan }),
-    openConversation: (id: string) =>
-      open((signal) => api.openConversation(id, signal), "open", id),
+    /** `linked`: the address named it, so a chat that no longer exists leaves a blank landing, with no error. */
+    openConversation: (id: string, { linked = false } = {}) =>
+      open((signal) => api.openConversation(id, signal), "open", id, {
+        missingIsNew: linked,
+      }),
     /** A blank landing at once: a pending open is abandoned, never awaited.
      * A pending create is never withdrawn (false): it opens what it created. */
-    startNew() {
-      if (!supersede()) return false;
-      // New work starts where the open conversation is.
-      const project = state.active ? state.active.cwd : state.project;
-      remember(PROJECT_KEY, project);
-      update({
-        active: null,
-        pending: null,
-        openingError: null,
-        reopened: false,
-        openingGeneration: state.openingGeneration + 1,
-        draft: createInputDraft(),
-        autoSend: false,
-        terminalMode: "auto",
-        project,
-      });
-      return true;
-    },
+    startNew: () => startNew(true),
     selectDraftTerminalMode(mode: PermissionMode) {
       if (state.project && !state.active && !state.pending) update({ terminalMode: mode });
     },
@@ -360,8 +587,22 @@ export function createCodingSession(
       update({ selection: next });
     },
     clearAutoSend: () => update({ autoSend: false }),
+    clearCarriedGoal: () => update({ carriedGoal: null }),
     clearOpeningError: () => update({ openingError: null }),
-
+    /** Rename (title null restores the native one), pin or archive a chat. */
+    changeChat: (
+      id: string,
+      change: Pick<CodingChatMetaChange, "title" | "pinned" | "archived">,
+    ) => changeMeta(id, change, true),
+    /** Reading a chat also counts as having seen its latest turn. */
+    markUnread: (id: string, unread: boolean) =>
+      changeMeta(id, unread ? { unread } : { unread, seen: true }, true),
+    deleteChat,
+    clearChatError: () => update({ chatError: null }),
+    /** The page is going away: the open chat was seen until now. */
+    leave() {
+      if (state.active) void changeMeta(state.active.id, { seen: true }, false);
+    },
   };
 }
 

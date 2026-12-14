@@ -19,19 +19,28 @@ import {
   type DiffLine,
   EFFECT_TAG,
   approvalOptions,
-  approvalTitle,
+  approvalWording,
   commandWhere,
   editCounts,
   editLines,
+  editStartLine,
   fileFolder,
   fileName,
+  numberDiff,
 } from "./approval";
 import { childKey } from "./child-types";
 import type { DecisionProps, DecisionView } from "./composer-decisions";
 import { useCodingPanel } from "./panel-controller";
+import { projectFilesApi } from "./project-files-api";
+import { questionLive, requestPager } from "./question-flow";
 import type { CodingRunState } from "./run-session";
+import { agentTitle } from "./subagent";
 import { DiffCount, NumberedOptionCard } from "./ui";
-import { type Approval, approvalDestructive } from "./workspace-model";
+import {
+  type Approval,
+  approvalDestructive,
+  toSubagents,
+} from "./workspace-model";
 
 /** Make invisible control and bidi characters visible in a command a person approves. */
 const visible = (command: string) =>
@@ -44,14 +53,11 @@ function liveFor(
   state: CodingRunState,
   decision: DecisionProps<"approval">["decision"],
 ) {
-  const { target, status } = decision.form;
-  const current = state.answerTarget;
+  const { status } = decision.form;
   return (
     state.connection === "connected" &&
     !state.stopping &&
-    current?.subscription === target.subscription &&
-    current?.request_id === target.request_id &&
-    current?.user_request_id === target.user_request_id &&
+    questionLive(state, decision.form) &&
     (status === "waiting" || status === "error")
   );
 }
@@ -81,7 +87,7 @@ function ApprovalDecision({
             (approval.from as { subagentId: string }).subagentId,
         ) ?? null);
   const name = subagent
-    ? subagent.presentation?.agent || subagent.profile || "Subagent"
+    ? agentTitle(toSubagents([subagent], [], children.attempts)[0])
     : null;
   const question = form.question.questions[0];
   const reason = form.answers[0]?.freeform_text ?? "";
@@ -199,7 +205,7 @@ function ApprovalDecision({
             "Main agent"
           )
         }
-        pager={null}
+        pager={requestPager(decision.queue, run.showRequest)}
         label={approval.kind === "edit" ? "Edit approval" : "Command approval"}
         body={
           <ApprovalBody
@@ -210,6 +216,7 @@ function ApprovalDecision({
         }
         options={options}
         defaultSelected={selected}
+        typing={reason.length > 0}
         disabled={disabled}
         onChoose={(option) => void choose(option.id as ApprovalChoice)}
       >
@@ -304,7 +311,7 @@ function ApprovalTitle({
       </span>
     );
   }
-  return approvalTitle(approval);
+  return approvalWording(approval).question;
 }
 
 function ApprovalBody({
@@ -317,7 +324,8 @@ function ApprovalBody({
       {approval.reason}
     </p>
   );
-  if (approval.kind === "edit") return <MiniDiff approval={approval} />;
+  if (approval.kind === "edit")
+    return <MiniDiff approval={approval} project={project} />;
   if (approval.kind === "tool")
     return (
       <>
@@ -387,16 +395,75 @@ function ApprovalBody({
   );
 }
 
-function MiniDiff({ approval }: { approval: Approval & { kind: "edit" } }) {
-  const { change } = approval;
+// A file past this many pages shows its change without line numbers.
+const FILE_PAGES = 8;
+
+/** A project file's text as it is now; null while reading, or when it cannot be read whole. */
+function useFileText(project: string | null, path: string | null) {
+  const key = project && path !== null ? `${project}\0${path}` : null;
+  const [read, setRead] = useState<{ key: string; text: string | null }>();
+  useEffect(() => {
+    if (!project || path === null || key === null) return;
+    const abort = new AbortController();
+    const whole = async () => {
+      let text = "";
+      let offset = 0;
+      let revision: string | undefined;
+      for (let page = 0; page < FILE_PAGES; page++) {
+        const file = await projectFilesApi.file(
+          project,
+          path,
+          offset,
+          revision,
+          abort.signal,
+        );
+        if (file.kind !== "text") return null;
+        text += file.text;
+        if (file.next_offset === null) return text;
+        offset = file.next_offset;
+        revision = file.revision;
+      }
+      return null;
+    };
+    const settle = (text: string | null) => {
+      if (!abort.signal.aborted) setRead({ key, text });
+    };
+    whole().then(settle, () => settle(null));
+    return () => abort.abort();
+  }, [project, path, key]);
+  return read?.key === key ? read.text : null;
+}
+
+function MiniDiff({
+  approval,
+  project,
+}: { approval: Approval & { kind: "edit" }; project: string | null }) {
+  const { change, path } = approval;
+  const inProject =
+    project && change.kind === "replace"
+      ? path.startsWith("/")
+        ? path.startsWith(`${project}/`)
+          ? path.slice(project.length + 1)
+          : null
+        : path
+      : null;
+  const file = useFileText(project, inProject);
   // A whole-file write shows its new content; Studio does not read the file it replaces.
-  const rows: DiffLine[] =
+  const diff: DiffLine[] =
     change.kind === "write"
       ? change.content
           .replace(/\n$/, "")
           .split("\n")
           .map((text) => ({ kind: "context", text }))
       : (editLines(change) ?? []);
+  const start =
+    change.kind === "write"
+      ? 1
+      : file === null
+        ? null
+        : editStartLine(file, change.before);
+  const rows: (DiffLine & { line?: number })[] =
+    start === null ? diff : numberDiff(diff, start);
   return (
     <div
       role="region"
@@ -405,7 +472,7 @@ function MiniDiff({ approval }: { approval: Approval & { kind: "edit" } }) {
       }
       tabIndex={0}
       dir="ltr"
-      className="mx-1.5 max-h-60 overflow-auto rounded-md bg-coding-panel py-1.5 font-mono text-ui-11p5 leading-5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+      className="mx-1.5 max-h-60 overflow-auto rounded-md bg-(--coding-panel-bar) py-1.5 font-mono text-ui-11p5 leading-5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
     >
       {rows.map((line, index) => (
         // biome-ignore lint/suspicious/noArrayIndexKey: diff rows have no identity beyond their position
@@ -417,10 +484,19 @@ function MiniDiff({ approval }: { approval: Approval & { kind: "edit" } }) {
             line.kind === "added" && "bg-[rgb(23_184_139/0.10)]",
           )}
         >
+          {line.line !== undefined && (
+            <span
+              aria-hidden="true"
+              className="w-10 shrink-0 pr-2 text-right tabular-nums text-coding-progress-active"
+            >
+              {line.line}
+            </span>
+          )}
           <span
             aria-hidden="true"
             className={cn(
-              "w-6 shrink-0 text-center",
+              "shrink-0 text-center",
+              line.line === undefined ? "w-6" : "w-4",
               line.kind === "removed"
                 ? "text-coding-red-text"
                 : "text-coding-green-text",

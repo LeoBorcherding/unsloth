@@ -115,7 +115,7 @@ test("complete entry rejects recursive references, duplicate rows, unrelated ent
         f.ref,
         new AbortController().signal,
       ),
-      /immutable cut/,
+      /didn't load/,
     );
   }
   for (const data of [{}, null, "invalid"]) {
@@ -126,7 +126,7 @@ test("complete entry rejects recursive references, duplicate rows, unrelated ent
         { cut, entry_id: "entry" },
         new AbortController().signal,
       ),
-      /immutable cut/,
+      /didn't load/,
     );
   }
 });
@@ -156,7 +156,7 @@ test("page reference cuts and placeholder identity are validated before content 
         () => {},
         () => {},
       ),
-      /immutable cut/,
+      /didn't load/,
     );
   }
   assert.deepEqual(f.calls, []);
@@ -315,11 +315,8 @@ test("live deltas require a complete exact UTF8 base and immutable row identity"
     delta(7, "bad", { request_id: "other" }),
     delta(7, "bad", { entry_id: "saved" as never }),
   ])
-    assert.throws(() => applyTextDelta(first, event), /identity|offset/);
-  assert.throws(
-    () => applyTextDelta([], delta(4, "suffix")),
-    /complete UTF8 base/,
-  );
+    assert.throws(() => applyTextDelta(first, event), /couldn't read/);
+  assert.throws(() => applyTextDelta([], delta(4, "suffix")), /couldn't read/);
 });
 
 test("entry eviction removes whole saved groups, retains one full entry and never removes provisional rows", () => {

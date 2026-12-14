@@ -16,7 +16,9 @@ import {
   SquareTerminal,
 } from "lucide-react";
 import { type ReactNode, useEffect, useState } from "react";
+import { typedAddress } from "./browser-address";
 import { childDescription } from "./child-types";
+import { shortAge } from "./format";
 import type {
   PanelHost,
   PanelTarget,
@@ -89,12 +91,6 @@ const tiles: {
   },
 ];
 
-const ago = (at: number) => {
-  const minutes = Math.floor((Date.now() - at) / 60_000);
-  if (minutes < 1) return "now";
-  return minutes < 60 ? `${minutes}m` : `${Math.floor(minutes / 60)}h`;
-};
-
 function recentDetail({ tab }: RecentTab): string | null {
   if (tab.kind === "file")
     return tab.path?.split("/").slice(0, -1).join("/") || null;
@@ -141,12 +137,20 @@ function GoToField({ host }: { host: PanelHost }) {
         )
         .slice(0, 4)
     : [];
+  const typed = typedAddress(query);
+  const page = typed && {
+    key: "url",
+    label: typed.url,
+    icon: Globe,
+    target: { kind: "browser", url: typed.url } as const,
+  };
   const matches: {
     key: string;
     label: string;
     icon: LucideIcon;
     target: PanelTarget;
   }[] = [
+    ...(page && typed.sure ? [page] : []),
     ...agents.map((child) => ({
       key: `agent:${child.handle}:${child.attempt}`,
       label: childDescription(child),
@@ -162,6 +166,7 @@ function GoToField({ host }: { host: PanelHost }) {
       icon: File,
       target: { kind: "file", path } as const,
     })),
+    ...(page && !typed.sure ? [page] : []),
   ];
   return (
     <div className="flex flex-col gap-1">
@@ -173,7 +178,9 @@ function GoToField({ host }: { host: PanelHost }) {
         />
         <input
           aria-label="Open in panel"
-          placeholder={host.files ? "Open a file or agent" : "Open an agent"}
+          placeholder={
+            host.files ? "Open a file, URL or agent" : "Open a URL or agent"
+          }
           value={query}
           onChange={(event) => setQuery(event.target.value)}
           onKeyDown={(event) => {
@@ -303,7 +310,9 @@ function NewTab({ host }: { host: PanelHost }): ReactNode {
                   {detail}
                 </span>
                 <span className="shrink-0 text-xs text-muted-foreground">
-                  {ago(item.openedAt)}
+                  {shortAge(Date.now() - item.openedAt, {
+                    nowBelowMinute: true,
+                  })}
                 </span>
               </button>
             );

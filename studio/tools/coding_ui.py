@@ -8,6 +8,7 @@ HTTP API and open it deliberately from the sidebar. Nothing here is mocked.
 """
 from __future__ import annotations
 
+import json
 import re
 from urllib.parse import urlparse
 
@@ -18,6 +19,8 @@ MOBILE_SIDEBAR = '[data-sidebar="sidebar"][data-mobile="true"]'
 # connected conversation without one explains how Enter sends instead.
 SENDABLE = re.compile(r"^Enter sends")
 CONNECTED = re.compile(r"^(?!Loading native conversation|Disconnected)")
+# An activity group's header sits in its arrival wrapper; its rows mount only while open.
+ACTIVITY = '[data-testid="coding-activity-group"]'
 
 
 def _expect():
@@ -34,10 +37,8 @@ def saved_row(page, identifier):
 
 
 def header_action(page, name):
-    """A Recents header button. They show while the header is hovered, as chat's do."""
-    button = page.get_by_role("button", name=name, exact=True)
-    button.locator("xpath=..").hover()
-    return button
+    """A button in the Coding chat list's first header."""
+    return page.locator(SAVED).get_by_role("button", name=name, exact=True)
 
 
 def show_sidebar(page):
@@ -100,14 +101,11 @@ def create_conversation(context, base, headers, project, **body):
 
 
 def refresh_saved(page):
-    expect = _expect()
+    """The chat list reads the saved conversations again when the window regains focus."""
     show_sidebar(page)
-    refresh = header_action(page, "Refresh conversations")
-    expect(refresh).to_be_enabled(timeout=60000)
     with page.expect_response(lambda response: urlparse(response.url).path == "/api/coding/conversations"
                               and response.request.method == "GET", timeout=60000):
-        refresh.click()
-    expect(refresh).to_be_enabled(timeout=60000)
+        page.evaluate("window.dispatchEvent(new Event('focus'))")
 
 
 def open_saved(page, base, identifier, *, refresh=False, ready=True):
@@ -185,3 +183,39 @@ def open_context_usage(page):
     footer = page.get_by_test_id("coding-status-card").get_by_test_id("coding-context-usage")
     _expect()(footer).to_contain_text("Context", timeout=60000)
     return footer
+
+
+def activity_toggle(group):
+    """An activity group's disclosure header."""
+    return group.locator(":scope > div > button[aria-expanded]")
+
+
+def unfold_activity(scope, *, timeout=60000):
+    """Open every folded activity group by keyboard, so its tool rows mount."""
+    folded = scope.locator(f'{ACTIVITY} > div > button[aria-expanded="false"]')
+    for _ in range(folded.count()):
+        folded.first.press("Enter")
+    _expect()(folded).to_have_count(0, timeout=timeout)
+
+
+def tool_row(scope, call):
+    return scope.locator('[data-testid="coding-tool-row"][data-call-id=' + json.dumps(call) + ']')
+
+
+def tool_header(row):
+    """A tool row's own "<Verb> <argument>" disclosure. A group of one command has
+    none: its group header names the command and opens straight to the output."""
+    return row.locator(":scope > div > button[aria-expanded]")
+
+
+def expand_tool(row, *, timeout=60000):
+    """Show one mounted tool row's result by keyboard; returns the header that discloses it."""
+    _expect()(row).to_have_count(1, timeout=timeout)
+    toggle = tool_header(row)
+    if not toggle.count():
+        toggle = activity_toggle(row.locator(f"xpath=ancestor::*[@data-testid='coding-activity-group'][1]"))
+    if toggle.get_attribute("aria-expanded") != "true":
+        toggle.focus()
+        toggle.press("Enter")
+    _expect()(toggle).to_have_attribute("aria-expanded", "true", timeout=timeout)
+    return toggle

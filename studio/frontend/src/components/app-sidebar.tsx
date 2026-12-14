@@ -456,12 +456,9 @@ const MOVE_TO_MAX = 12;
 // Folder rows match their hover pill.
 const DROP_INTO_ROW_CUE = `${DROP_CUE_CLASS} before:pointer-events-none before:absolute before:inset-x-0 before:top-0 before:bottom-px before:rounded-full before:bg-wash-8 before:border-[1.5px] before:border-foreground before:content-['']`;
 /** Reports while it is mounted, so a folder row ProgressiveRows has not drawn reads nothing. */
-// Coding's conversations take the Recents slot on its route; loaded with the route's own chunk.
-const CodingRecents = lazy(() =>
-  import("@/features/coding/coding-recents").then((m) => ({ default: m.CodingRecents })),
-);
-const CodingRecentsActions = lazy(() =>
-  import("@/features/coding/coding-recents").then((m) => ({ default: m.CodingRecentsActions })),
+// Coding's chat list takes the chat sections' place on its route; loaded with the route's own chunk.
+const CodingSidebar = lazy(() =>
+  import("@/features/coding/coding-sidebar/coding-sidebar").then((m) => ({ default: m.CodingSidebar })),
 );
 
 function MountedFolder({
@@ -1541,7 +1538,6 @@ export function AppSidebar() {
     if (!(next && moreFocusReturning.current)) setMoreTooltipOpen(next);
   }, []);
   const [runsOpen, setRunsOpen] = useState(true);
-  const [codingOpen, setCodingOpen] = useState(true);
 
   useEffect(() => {
     if (!isChatRoute) return;
@@ -6637,32 +6633,9 @@ export function AppSidebar() {
         )}
 
         {isCodingRoute && (
-          <Collapsible open={codingOpen} onOpenChange={setCodingOpen} asChild>
-            <SidebarGroup className="group/sb-section group-data-[collapsible=icon]:hidden px-0 py-0">
-              <SidebarGroupLabel
-                className={cn(
-                  "sidebar-sticky-label sidebar-sticky-label-following group/sidebar-header gap-1",
-                  headerInset,
-                  scrolled && "is-scrolled",
-                )}
-              >
-                <CollapsibleTrigger className="cursor-pointer flex min-w-0 flex-1 items-center gap-1 group/sb-collap">
-                  {t("shell.navigation.recents")}
-                  <HugeiconsIcon icon={ChevronDownStandardIcon} className="size-3.5 opacity-0 transition-[transform,opacity] duration-200 group-hover/sb-section:opacity-100 group-hover/sb-collap:opacity-100 group-focus-visible/sb-collap:opacity-100 data-[state=open]:rotate-0 [[data-state=closed]_&]:rotate-[-90deg] [[data-state=closed]_&]:opacity-100" />
-                </CollapsibleTrigger>
-                <Suspense fallback={null}>
-                  <CodingRecentsActions />
-                </Suspense>
-              </SidebarGroupLabel>
-              <CollapsibleContent>
-                <SidebarGroupContent className={cn(unrailedRowPadding, "relative")}>
-                  <Suspense fallback={null}>
-                    <CodingRecents />
-                  </Suspense>
-                </SidebarGroupContent>
-              </CollapsibleContent>
-            </SidebarGroup>
-          </Collapsible>
+          <Suspense fallback={null}>
+            <CodingSidebar rowPadding={unrailedRowPadding} />
+          </Suspense>
         )}
 
         {showTrainingRecents && (

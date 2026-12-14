@@ -7,6 +7,13 @@ import type { RuntimeMaintenance } from "./runtime-maintenance";
 
 const healthy = (status: string | undefined) =>
   !status || ["running", "not_started"].includes(status);
+const STATUS_WORDS: Record<string, string> = {
+  disconnected: "Coding lost its connection.",
+  maintenance_unconfirmed: "Studio couldn't confirm Coding restarted.",
+  restart_prepared: "Coding is about to restart.",
+  stopped: "Coding has stopped.",
+  cleanup_failed: "Coding didn't shut down cleanly.",
+};
 
 /** Shown only when the Mimir process itself needs attention. Restart affects
  * every hosted conversation; native admission refuses it while work is busy. */
@@ -28,15 +35,15 @@ export function RuntimeNotice({
     );
   const unclean =
     cleanup && !cleanup.confirmed
-      ? `Mimir didn't shut down cleanly: ${cleanup.message}`
+      ? `Coding didn't shut down cleanly: ${cleanup.message}`
       : null;
   const message =
     [runtime.error, unclean].filter(Boolean).join(" ") ||
     (runtime.restarting || status === "restarting"
-      ? "Restarting Mimir…"
+      ? "Restarting Coding…"
       : status === "stopping"
-        ? "Mimir is stopping…"
-        : `Mimir runtime ${status?.replaceAll("_", " ") ?? "unavailable"}`);
+        ? "Coding is stopping…"
+        : (STATUS_WORDS[status ?? ""] ?? "Coding is unavailable."));
   return (
     <div
       className="mx-auto flex w-full max-w-3xl shrink-0 items-center gap-2 px-3 pt-1 text-xs sm:px-6"
@@ -66,11 +73,11 @@ export function RuntimeNotice({
           size="sm"
           className="h-7 shrink-0 rounded-full"
           data-testid="coding-runtime-restart"
-          title="Restarts Mimir for every conversation. Busy conversations refuse it."
+          title="Restarts Coding for every chat. It won't restart while a chat is working."
           disabled={busy}
           onClick={() => void maintenance.restart()}
         >
-          Restart Mimir
+          Restart Coding
         </Button>
       </div>
     </div>

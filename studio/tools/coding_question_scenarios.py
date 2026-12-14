@@ -33,8 +33,8 @@ def freeform_question(prompt):
 
 
 def answer_url(base, target):
-    values = [quote(target[key], safe="") for key in ("conversation_id", "request_id", "user_request_id")]
-    return base + f"/api/coding/conversations/{values[0]}/requests/{values[1]}/questions/{values[2]}/answers"
+    values = [quote(target[key], safe="") for key in ("conversation_id", "user_request_id")]
+    return base + f"/api/coding/conversations/{values[0]}/user-requests/{values[1]}/answers"
 
 
 def accepted_answer_rows(rows, expected):
@@ -154,7 +154,7 @@ def run_question_scenarios(page, context, base, provider, first, second_id, repo
                   const {subscription, position, event} = JSON.parse(line.slice(6));
                   window.codingQuestionViewTrace.push({subscription, position, type: event.type,
                     active_request: event.state?.active_request,
-                    question: event.state?.user_request?.id,
+                    questions: event.state?.user_requests?.map(request => request.id),
                     leaf: event.cut?.leaf ?? event.root?.cut?.leaf,
                     rows: event.rows?.map(row => ({id: row.id, kind: row.kind, answer: Boolean(row.answer)}))});
                   if (window.codingQuestionViewTrace.length > 300) window.codingQuestionViewTrace.shift();
@@ -190,19 +190,19 @@ def run_question_scenarios(page, context, base, provider, first, second_id, repo
         expect(card).to_be_visible(timeout=60000)
         expect(card.get_by_test_id("coding-answer-status")).to_have_text("Waiting for your answer", timeout=60000)
         question = card.get_by_test_id("coding-question-card")
-        target = {"conversation_id": conversation, "request_id": question.get_attribute("data-request-id"),
+        target = {"conversation_id": conversation, "request_id": request_id,
                   "user_request_id": question.get_attribute("data-question-id"), "subscription": question.get_attribute("data-subscription")}
-        assert target["request_id"] == request_id and target["user_request_id"] and target["subscription"]
+        assert target["user_request_id"] and target["subscription"]
         # Paging replaces the heading; the shell stays bound to the native question identity.
         card = page.get_by_test_id("coding-composer-surface").filter(has=page.locator(
             '[data-testid="coding-question-card"][data-question-id="' + target["user_request_id"] + '"]'))
         state = captured_state(base, headers, conversation)
-        assert state["active_request"] == request_id and state["pending_user_request"] is True
-        assert state["user_request"] == {"id": target["user_request_id"], "questions": questions}
+        assert state["active_request"] == request_id
+        assert state["user_requests"] == [{"id": target["user_request_id"], "questions": questions, "source": {"kind": "main"}}]
         # The answer takes the composer's input slot: the prompt (and its draft)
         # stays mounted but hidden, sending stays blocked, the composer's own
         # Stop stays in place, and no visible blocker/status line repeats it.
-        expect(send_blocker).to_have_text("Answer the native question first.", timeout=60000)
+        expect(send_blocker).to_have_text("Answer the question first.", timeout=60000)
         expect(page.get_by_label("Coding prompt", exact=True)).to_be_hidden()
         expect(page.get_by_role("button", name="Stop", exact=True)).to_have_count(1)
         expect(card.get_by_role("button", name="Stop", exact=True)).to_be_visible()
@@ -221,8 +221,7 @@ def run_question_scenarios(page, context, base, provider, first, second_id, repo
     def assert_waiting(target):
         state = captured_state(base, headers, conversation)
         assert state["active_request"] == target["request_id"]
-        assert state["user_request"]["id"] == target["user_request_id"]
-        assert state["pending_user_request"] is True
+        assert [request["id"] for request in state["user_requests"]] == [target["user_request_id"]]
         provider.assert_no_request()
 
     def reject(target, answers, reason, *, live_target=None):
@@ -355,8 +354,8 @@ def run_question_scenarios(page, context, base, provider, first, second_id, repo
         assert card.evaluate("el => [...el.querySelectorAll('input,textarea,button')].every(control => { const box = control.getBoundingClientRect(); return box.left >= 0 && box.right <= innerWidth; })")
         page.set_viewport_size({"width": 1440, "height": 1000})
 
-        for field, value in (("conversation_id", second_id), ("request_id", "stale-request"),
-                             ("user_request_id", "stale-user-request"), ("subscription", "stale-view")):
+        for field, value in (("conversation_id", second_id), ("user_request_id", "stale-user-request"),
+                             ("subscription", "stale-view")):
             reject({**target, field: value}, answers, "wrong-" + field, live_target=target)
         for reason, invalid in (
             ("unknown-question", [{**answers[0], "question_id": "wrong"}, *answers[1:]]),
@@ -367,7 +366,7 @@ def run_question_scenarios(page, context, base, provider, first, second_id, repo
             ("empty-answer", [*answers[:2], {**answers[2], "freeform_text": None}]),
         ):
             reject(target, invalid, reason, live_target=target)
-        scenario("A2-exact-live-question-validation", "Wrong conversation/request/question/subscription and invalid answer controls were rejected by actual native admission, preserving the waiting question and producing no provider continuation")
+        scenario("A2-exact-live-question-validation", "Wrong conversation/question/subscription and invalid answer controls were rejected by actual native admission, preserving the waiting question and producing no provider continuation")
         send(card, target, answers)
         complete(result_request("question-keyboard", answers), "QUESTION_KEYBOARD_COMPLETED")
         expect(accepted_rows).to_have_count(1)
@@ -512,7 +511,7 @@ def run_question_scenarios(page, context, base, provider, first, second_id, repo
         expect(page.get_by_role("button", name="Stop", exact=True)).to_have_count(0)
         expect_ready(page)
         state = captured_state(base, headers, conversation)
-        assert state["active_request"] is None and state["user_request"] is None and state["pending_user_request"] is False
+        assert state["active_request"] is None and state["user_requests"] == []
         assert any(item["id"] == stopped_target["request_id"] and item["status"] == "cancelled" for item in state["requests"])
         reject(reopened_target, stopped_answers, "cancelled-question-current-old-view")
         provider.assert_no_request()

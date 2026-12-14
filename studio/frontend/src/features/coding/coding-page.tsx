@@ -14,7 +14,10 @@ import {
   useState,
   useSyncExternalStore,
 } from "react";
+import { useNavigate, useRouterState } from "@tanstack/react-router";
 import { readCodingCatalog } from "./api";
+import { CHAT_PARAM, addressStep, firstAgreed } from "./chat-address";
+import { OpenChatBridge } from "./coding-sidebar/bridge";
 import { CodingWorkspace } from "./coding-workspace";
 import { CodingSurface } from "./coding-surface";
 import { CodingModelSelector } from "./coding-model-selector";
@@ -24,7 +27,8 @@ import { projectName } from "./project-name";
 import { useCodingPanel } from "./panel-controller";
 import { ProjectPicker, recentProjects } from "./project-picker";
 import type { CodingRun } from "./run-session";
-import { TerminalPermissionMenu } from "./terminal-permission-pill";
+import { chatName, chatProject } from "./session";
+import { TerminalPermissionMenu, TerminalPluginOutdated } from "./terminal-permission-pill";
 import { RuntimeNotice } from "./runtime-notice";
 import {
   codingMaintenance as maintenance,
@@ -47,8 +51,52 @@ function PanelToggle() {
   );
 }
 
+/** Keeps `?chat=` and the open chat in step: an address that moves opens its chat, a chat that moves is written into the address. */
+function useChatInAddress(open: string | null, settling: boolean) {
+  const navigate = useNavigate();
+  const value = useRouterState({
+    select: (router) =>
+      (router.location.search as Record<string, unknown>)[CHAT_PARAM],
+  });
+  const address = typeof value === "string" && value ? value : null;
+  const agreed = useRef(firstAgreed(address, open));
+  const first = useRef(true);
+  useEffect(() => {
+    if (settling) return;
+    const write = (id: string | null, replace: boolean) =>
+      void navigate({
+        to: "/coding",
+        search: (id ? { [CHAT_PARAM]: id } : {}) as never,
+        replace,
+      });
+    const step = addressStep(address, open, agreed.current);
+    const replace = first.current;
+    first.current = false;
+    if (!step) return;
+    if (step.kind === "record") {
+      agreed.current = step.id;
+      if (step.id !== address) write(step.id, replace);
+    } else if (step.kind === "new") {
+      agreed.current = null;
+      if (open) session.startNew();
+    } else {
+      agreed.current = step.id;
+      void session
+        .openConversation(step.id, { linked: true })
+        .then((opened) => {
+          if (opened) return;
+          // Missing, or not openable: the address follows what is open now.
+          const now = session.getSnapshot().active?.id ?? null;
+          agreed.current = now;
+          write(now, true);
+        });
+    }
+  }, [address, open, settling, navigate]);
+}
+
 export function CodingPage() {
   const state = useSyncExternalStore(session.subscribe, session.getSnapshot);
+  useChatInAddress(state.active?.id ?? null, state.pending !== null);
   const runtime = useSyncExternalStore(
     maintenance.subscribe,
     maintenance.getSnapshot,
@@ -81,13 +129,21 @@ export function CodingPage() {
   }, [signalReady]);
   useEffect(() => {
     void session.refreshConversations();
+    return session.leave;
   }, []);
   const creating = state.pending?.operation === "create";
+  const run = opened?.key === conversationKey ? opened.run : null;
   const chooseFolder = (invoker: HTMLElement) => {
     folderInvoker.current = invoker;
     setFolderOpen(true);
   };
   const project = state.project;
+  const listed =
+    state.active &&
+    state.conversations.find((item) => item.id === state.active?.id);
+  const activeProject = state.active
+    ? chatProject(listed || state.active)
+    : null;
   const workspace = state.active ? state.active.cwd : project;
   const landingBlocked = state.openingUncertainty
     ? "Check the sidebar: the last conversation may already have been created."
@@ -105,8 +161,9 @@ export function CodingPage() {
           key={JSON.stringify([workspace, conversationKey])}
           project={workspace}
           conversation={state.active}
-          run={opened?.key === conversationKey ? opened.run : null}
+          run={run}
         >
+          <OpenChatBridge conversationId={state.active?.id ?? null} run={run} />
           <div
             className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden pt-[var(--studio-content-top-inset,0px)]"
             data-testid="coding-shell"
@@ -125,16 +182,25 @@ export function CodingPage() {
               )}
             >
               <h2
-                className="min-w-0 truncate font-heading text-sm font-medium"
+                className="flex min-w-0 items-center gap-2 font-heading text-ui-13p5"
                 data-testid="coding-opened-conversation"
                 title={state.active?.cwd ?? undefined}
               >
-                {state.active
-                  ? state.active.title ||
-                    (state.active.cwd
-                      ? projectName(state.active.cwd)
-                      : "New conversation")
-                  : "New conversation"}
+                {activeProject && (
+                  <>
+                    <span className="shrink-0 whitespace-nowrap text-muted-foreground">
+                      {projectName(activeProject)}
+                    </span>
+                    <span aria-hidden className="shrink-0 text-muted-foreground/60">
+                      /
+                    </span>
+                  </>
+                )}
+                <span className="min-w-0 truncate font-medium">
+                  {state.active
+                    ? chatName(state, state.active) || "Untitled chat"
+                    : "New conversation"}
+                </span>
               </h2>
               {state.pending && (
                 <LoaderCircle
@@ -192,6 +258,8 @@ export function CodingPage() {
                 draft={state.draft}
                 autoSend={state.autoSend}
                 onAutoSent={session.clearAutoSend}
+                carriedGoal={state.carriedGoal}
+                onGoalCarried={session.clearCarriedGoal}
                 onConfigured={(configuration) =>
                   session.selectModel({
                     provider: configuration.provider ?? undefined,
@@ -206,7 +274,9 @@ export function CodingPage() {
                     ? null
                     : {
                         provider: state.selection?.provider,
-                        terminalPermissions: project && (runtime.status?.terminal_permissions_available || state.terminalMode !== "auto") ? (
+                        terminalPermissions: project && runtime.status?.terminal_permissions === "plugin_outdated" ? (
+                          <TerminalPluginOutdated />
+                        ) : project && (runtime.status?.terminal_permissions === "available" || state.terminalMode !== "auto") ? (
                           <TerminalPermissionMenu
                             key={project}
                             mode={state.terminalMode}
@@ -249,6 +319,7 @@ export function CodingPage() {
                           />
                         ),
                         onStart: () => void session.startConversation(),
+                        onStartGoal: (goal) => void session.startGoal(goal),
                         starting: creating,
                         blocked: landingBlocked,
                       }

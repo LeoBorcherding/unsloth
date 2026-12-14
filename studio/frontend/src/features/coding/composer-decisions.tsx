@@ -2,6 +2,7 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import type { ComponentType } from "react";
+import { goalDraftDecision } from "./goal-draft";
 import { approvalDecision } from "./pending-approval";
 import { planDecision } from "./plan-decision";
 import { questionDecision } from "./question-card";
@@ -41,6 +42,7 @@ export const composerDecisions: { [K in DecisionKind]: DecisionView<K> } = {
   approval: approvalDecision,
   question: questionDecision,
   plan: planDecision,
+  goal_draft: goalDraftDecision,
 };
 
 export function decisionOwnsInput(decision: ComposerDecision | null): boolean {
