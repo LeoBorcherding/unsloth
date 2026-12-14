@@ -7,7 +7,8 @@ use super::leaf::SessionLeafTarget;
 use mimir_types::SessionBranchState;
 
 use super::schema::{
-    PromptCommandStatus, SessionPlanLifecycle, SessionPromptCommand, SessionRunLifecycle,
+    PlanLifecycleStatus, PromptCommandStatus, SessionPlanLifecycle, SessionPromptCommand,
+    SessionRunLifecycle,
 };
 use super::transcript::SessionTranscript;
 use super::{SessionEntry, SessionFileContextRecord};
@@ -68,6 +69,37 @@ pub(crate) fn latest_plan_lifecycle_from_path(
         .rev()
         .find_map(|entry| entry.plan_lifecycle())
         .cloned()
+}
+
+/// The version of `plan`'s document after `latest` at `version`: 1 for a new
+/// plan, one more for a proposal that changed the document under review.
+pub(crate) fn next_plan_version(
+    version: u32,
+    latest: Option<&SessionPlanLifecycle>,
+    plan: &SessionPlanLifecycle,
+) -> u32 {
+    match latest {
+        Some(latest) if latest.artifact.plan_id == plan.artifact.plan_id => {
+            version
+                + u32::from(
+                    plan.status == PlanLifecycleStatus::ReviewPending
+                        && plan.fingerprint != latest.fingerprint,
+                )
+        }
+        _ => 1,
+    }
+}
+
+/// The version of the last plan's document over `lifecycles` in branch order;
+/// 0 without a plan.
+pub(crate) fn latest_plan_version<'a>(
+    lifecycles: impl Iterator<Item = &'a SessionPlanLifecycle>,
+) -> u32 {
+    lifecycles
+        .fold((0, None), |(version, latest), plan| {
+            (next_plan_version(version, latest, plan), Some(plan))
+        })
+        .0
 }
 
 pub(crate) fn active_plan_lifecycle_from_path(

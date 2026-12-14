@@ -106,12 +106,12 @@ const IMPORT_REGISTRY: [ImportEntry; 29] = [
         "human_command",
     ),
     entry(
-        "mimir:sessions/session-control@16.0.0",
+        "mimir:sessions/session-control@17.0.0",
         HostImport::SessionControl,
         "session_control",
     ),
     ImportEntry {
-        interface: "mimir:observations/session-observation@9.0.0",
+        interface: "mimir:observations/session-observation@10.0.0",
         service: None,
         fixture: "issue_31_policy",
     },
@@ -121,12 +121,12 @@ const IMPORT_REGISTRY: [ImportEntry; 29] = [
         "agent_runtime",
     ),
     entry(
-        "mimir:agent/agent-interception@6.0.0",
+        "mimir:agent/agent-interception@7.0.0",
         HostImport::AgentInterception,
         "agent_interceptor",
     ),
     entry(
-        "mimir:tools/tool-invocation@14.0.0",
+        "mimir:tools/tool-invocation@15.0.0",
         HostImport::ToolInvocation,
         "tool_catalog",
     ),
@@ -187,12 +187,12 @@ const IMPORT_REGISTRY: [ImportEntry; 29] = [
         "prompt_context",
     ),
     entry(
-        "mimir:agent/agent-handlers@6.0.0",
+        "mimir:agent/agent-handlers@7.0.0",
         HostImport::AgentHandlers,
         "agent_interceptor",
     ),
     ImportEntry {
-        interface: "mimir:agent/agent-types@6.0.0",
+        interface: "mimir:agent/agent-types@7.0.0",
         service: None,
         fixture: "agent_interceptor",
     },
@@ -524,7 +524,7 @@ mod tests {
         ] {
             let bytes = wat::parse_str(format!(
                 "(component (type $service (instance (type string) {exports})) \
-                 (import \"mimir:sessions/session-control@16.0.0\" (instance (type $service))))"
+                 (import \"mimir:sessions/session-control@17.0.0\" (instance (type $service))))"
             ))
             .unwrap();
             let component = component::Component::new(&engine, bytes).unwrap();
@@ -624,7 +624,7 @@ mod tests {
                             (result (result (error $session-error)))))
                     (export "[method]session.cancel-all"
                         (func (param "self" (borrow $session))))))
-                (import "mimir:sessions/session-control@16.0.0" (instance (type $service))))"#,
+                (import "mimir:sessions/session-control@17.0.0" (instance (type $service))))"#,
         )
         .unwrap();
         let component = component::Component::new(&engine, bytes).unwrap();
@@ -677,7 +677,7 @@ mod tests {
                     (export "report"
                         (func (param "context" $borrowed) (param "update" $update-type)
                             (result (result (error string)))))))
-                (import "mimir:tools/tool-invocation@14.0.0" (instance (type $service))))"#,
+                (import "mimir:tools/tool-invocation@15.0.0" (instance (type $service))))"#,
         )
         .unwrap();
         let component = component::Component::new(&engine, bytes).unwrap();
@@ -733,32 +733,32 @@ mod tests {
         for (retired, current) in [
             (
                 "mimir:observations/session-observation@7.0.0",
-                "mimir:observations/session-observation@9.0.0",
+                "mimir:observations/session-observation@10.0.0",
             ),
             (
                 "mimir:observations/session-observation@8.0.0",
-                "mimir:observations/session-observation@9.0.0",
+                "mimir:observations/session-observation@10.0.0",
             ),
             (
                 "mimir:sessions/session-control@9.0.0",
-                "mimir:sessions/session-control@16.0.0",
+                "mimir:sessions/session-control@17.0.0",
             ),
             (
                 "mimir:sessions/session-control@10.0.0",
-                "mimir:sessions/session-control@16.0.0",
+                "mimir:sessions/session-control@17.0.0",
             ),
             (
                 "mimir:tools/tool-invocation@7.0.0",
-                "mimir:tools/tool-invocation@14.0.0",
+                "mimir:tools/tool-invocation@15.0.0",
             ),
             (
                 "mimir:tools/tool-invocation@8.0.0",
-                "mimir:tools/tool-invocation@14.0.0",
+                "mimir:tools/tool-invocation@15.0.0",
             ),
             ("mimir:input/types@1.0.0", "mimir:input/types@2.0.0"),
             (
                 "mimir:sessions/session-control@13.0.0",
-                "mimir:sessions/session-control@16.0.0",
+                "mimir:sessions/session-control@17.0.0",
             ),
             (
                 "mimir:commands/human-commands@3.0.0",
@@ -766,15 +766,15 @@ mod tests {
             ),
             (
                 "mimir:tools/tool-invocation@11.0.0",
-                "mimir:tools/tool-invocation@14.0.0",
+                "mimir:tools/tool-invocation@15.0.0",
             ),
             (
                 "mimir:sessions/session-control@14.0.0",
-                "mimir:sessions/session-control@16.0.0",
+                "mimir:sessions/session-control@17.0.0",
             ),
             (
                 "mimir:tools/tool-invocation@12.0.0",
-                "mimir:tools/tool-invocation@14.0.0",
+                "mimir:tools/tool-invocation@15.0.0",
             ),
             ("mimir:tui/composer@8.0.0", "mimir:tui/composer@9.0.0"),
         ] {

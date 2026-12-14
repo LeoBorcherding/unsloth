@@ -1030,36 +1030,177 @@ async fn child_controls_are_parent_scoped_and_fenced_to_one_attempt() {
         Err(SessionError::Invalid(_))
     ));
     assert!(matches!(
-        session.access.stop_child("agent-done", 1),
+        session
+            .access
+            .stop_child("agent-done", 1, api::ControlSource::User),
         Ok(api::ChildControl::Terminal)
     ));
     assert!(matches!(
-        session.access.stop_child("agent-done", 2),
+        session
+            .access
+            .stop_child("agent-done", 2, api::ControlSource::User),
         Ok(api::ChildControl::AttemptChanged(1))
     ));
     assert!(matches!(
-        session.access.steer_child("agent-done", 1, "more".into()),
+        session
+            .access
+            .steer_child("agent-done", 1, "more".into(), api::ControlSource::User),
         Ok(api::ChildControl::Terminal)
     ));
     assert!(matches!(
-        session.access.steer_child("agent-done", 1, " ".into()),
+        session
+            .access
+            .steer_child("agent-done", 1, " ".into(), api::ControlSource::User),
         Err(SessionError::Invalid(_))
     ));
     assert!(matches!(
-        session.access.stop_child("agent-done", 0),
+        session
+            .access
+            .stop_child("agent-done", 0, api::ControlSource::User),
         Err(SessionError::Invalid(_))
     ));
     for result in [
-        session.access.stop_child("agent-missing", 1),
         session
             .access
-            .steer_child("agent-missing", 1, "text".into()),
+            .stop_child("agent-missing", 1, api::ControlSource::User),
+        session
+            .access
+            .steer_child("agent-missing", 1, "text".into(), api::ControlSource::User),
     ] {
         assert!(matches!(result, Err(SessionError::NotFound(_))));
     }
     assert!(matches!(
         session.access.child_outcome("agent-missing", 1),
         Err(SessionError::NotFound(_))
+    ));
+    session.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_restored_child_says_who_or_what_ended_its_attempt() {
+    use mimir_types::{SubagentRunStatus as Status, SubagentStopSource as Source};
+    let temp = tempfile::tempdir().unwrap();
+    let session = live_session(&temp, "child-ends");
+    let record = |handle: &str, status, stop, error: Option<&str>| {
+        let mut record = crate::subagents::test_support::delegation_record(handle, status);
+        record.stop_requested_by = stop;
+        record.error = error.map(Into::into);
+        record
+    };
+    session.live.subagents().restore(vec![
+        record("agent-user", Status::Stopped, Some(Source::User), None),
+        record("agent-parent", Status::Stopped, Some(Source::Parent), None),
+        record("agent-goal", Status::Stopped, Some(Source::Goal), None),
+        record("agent-unknown", Status::Stopped, None, None),
+        record(
+            "agent-failed",
+            Status::Failed,
+            None,
+            Some("Provider returned 500"),
+        ),
+        record(
+            "agent-deadline",
+            Status::Deadline,
+            None,
+            Some("Window ran out"),
+        ),
+        record("agent-active", Status::Running, None, None),
+        record("agent-done", Status::Completed, Some(Source::User), None),
+    ]);
+    let children = session.access.children().await.unwrap();
+    let ended_by = |handle: &str| {
+        children
+            .iter()
+            .find(|child| child.handle == handle)
+            .unwrap()
+            .ended_by
+            .clone()
+    };
+    assert!(matches!(ended_by("agent-user"), Some(api::ChildEnd::User)));
+    assert!(matches!(
+        ended_by("agent-parent"),
+        Some(api::ChildEnd::Parent)
+    ));
+    assert!(matches!(ended_by("agent-goal"), Some(api::ChildEnd::Goal)));
+    assert!(
+        ended_by("agent-unknown").is_none(),
+        "a stop saved without who asked is unknown"
+    );
+    assert!(matches!(
+        ended_by("agent-failed"),
+        Some(api::ChildEnd::Failure(message)) if message == "Provider returned 500"
+    ));
+    assert!(matches!(
+        ended_by("agent-deadline"),
+        Some(api::ChildEnd::Deadline)
+    ));
+    assert!(
+        matches!(ended_by("agent-active"), Some(api::ChildEnd::Restart)),
+        "an attempt still active when Mimir stopped was interrupted by the restart"
+    );
+    assert!(
+        ended_by("agent-done").is_none(),
+        "an attempt that completed before a stop took effect completed"
+    );
+    session.shutdown().await;
+}
+
+#[tokio::test]
+async fn the_sessions_own_terminals_can_be_read_and_stopped_by_launch() {
+    use mimir_tools::Tool as _;
+    let temp = tempfile::tempdir().unwrap();
+    let session = live_session(&temp, "terminals");
+    assert!(session.access.terminals().unwrap().is_empty());
+    let ctx = mimir_tools::ToolContext {
+        working_dir: temp.path().into(),
+        session_id: "terminals".into(),
+        cancel_token: CancellationToken::new(),
+        tool_call_id: None,
+        invocation_id: None,
+        invocation_deadline: None,
+        session_mode: mimir_types::SessionMode::Build,
+        tool_runtime: session.live.tool_runtime_for_test(),
+        extensions: mimir_tools::Extensions::default(),
+    };
+    let command = "printf 'serving\\n'; sleep 60";
+    let input = serde_json::json!({"command":command,"yield_time_ms":250,"timeout_seconds":120});
+    let launched = mimir_tools::shell::ShellTool.execute(input, &ctx).await;
+    assert!(!launched.is_error, "{}", launched.content);
+    let terminals = session.access.terminals().unwrap();
+    let [terminal] = terminals.as_slice() else {
+        panic!("one terminal: {terminals:?}");
+    };
+    assert!(matches!(terminal.status, api::TerminalStatus::Running));
+    assert_eq!(terminal.command, command);
+    assert_eq!(terminal.termination_reason, None);
+    let id = terminal.launch_id.clone();
+    let tail = session.access.terminal_tail(&id, 4).unwrap().unwrap();
+    assert_eq!(tail, "ing\n");
+
+    assert!(session.access.stop_terminal(&id).await.unwrap());
+    let stopped = session.access.terminals().unwrap();
+    assert!(matches!(stopped[0].status, api::TerminalStatus::Terminated));
+    assert!(matches!(
+        stopped[0].termination_reason,
+        Some(api::TerminationReason::StoppedByUser)
+    ));
+    assert!(
+        !session.access.stop_terminal(&id).await.unwrap(),
+        "already ended"
+    );
+    assert_eq!(
+        session.access.terminal_tail(&id, 4096).unwrap().as_deref(),
+        Some("serving\n")
+    );
+    let unknown = uuid::Uuid::new_v4().to_string();
+    assert!(matches!(
+        session.access.stop_terminal(&unknown).await,
+        Err(SessionError::NotFound(_))
+    ));
+    assert_eq!(session.access.terminal_tail(&unknown, 4096).unwrap(), None);
+    assert!(matches!(
+        session.access.stop_terminal("session-1").await,
+        Err(SessionError::Invalid(_))
     ));
     session.shutdown().await;
 }

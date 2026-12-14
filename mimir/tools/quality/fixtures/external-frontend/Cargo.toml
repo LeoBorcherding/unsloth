@@ -10,7 +10,7 @@ publish = false
 crate-type = ["cdylib"]
 
 [dependencies]
-mimir-plugin-sdk = "=0.16.0"
+mimir-plugin-sdk = "=0.17.0"
 wasip3 = "=0.9.0"
 futures = "0.3"
 serde = { version = "1", features = ["derive"] }

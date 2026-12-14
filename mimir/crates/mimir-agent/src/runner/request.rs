@@ -29,7 +29,7 @@ use super::{
     tool_invocation::tool_presentation,
 };
 
-/// Primary requests share one lane: modes and goals only append runtime context.
+/// Primary requests share one lane: modes and goals append runtime context.
 const PRIMARY_CACHE_LANE: &str = "primary";
 
 pub(super) const ASSISTANT_RETRY_MAX_RETRIES: u32 = 3;
@@ -139,9 +139,23 @@ pub(super) fn build_completion_request_with_prompt_context(
 ) -> Result<CompletionRequestBundle> {
     let model = super::resolved_model(agent);
 
-    // Every mode and goal state sees the same definitions; the active mode is
-    // enforced when a call is made, so switching never changes the prefix.
-    let tool_snapshot = agent.tools.snapshot_where(mimir_tools::Tool::is_available);
+    // Every mode sees the same definitions; the active mode is enforced when a
+    // call is made, so switching never changes the prefix. The goal tools are
+    // offered only to a goal run, where they can act; a run with no goal never
+    // sees them.
+    let goal_run = agent
+        .runtime
+        .tool_extensions
+        .get::<mimir_types::GoalContext>()
+        .is_some();
+    let tool_snapshot = agent.tools.snapshot_where(|tool| {
+        tool.is_available()
+            && (goal_run
+                || !matches!(
+                    tool.name(),
+                    mimir_tools::tool_names::UPDATE_GOAL | mimir_tools::tool_names::FINISH_GOAL
+                ))
+    });
     let tool_contracts = tool_snapshot
         .iter()
         .map(|tool| tool.descriptor().contract().clone())
@@ -1070,6 +1084,11 @@ fn contract_options_for_turn(
     execution: &ExecutionController,
     prompt_context: mimir_tools::prompt_context::PromptContextSnapshot,
 ) -> AgentContractOptions {
+    let goal = agent
+        .runtime
+        .tool_extensions
+        .get::<mimir_types::GoalContext>()
+        .and_then(|goal| goal.controller.snapshot());
     AgentContractOptions {
         mode,
         provider: agent.model_provider_id(&super::resolved_model(agent)).ok(),
@@ -1081,22 +1100,29 @@ fn contract_options_for_turn(
             let mut context = plan_lifecycle_context(agent)
                 .into_iter()
                 .collect::<Vec<_>>();
-            if let Some(task) = agent
-                .runtime
-                .tool_extensions
-                .get::<mimir_types::GoalContext>()
-                && let Some(record) = task.controller.snapshot()
-            {
-                let text = serde_json::json!({
+            if let Some(record) = &goal {
+                let mut state = serde_json::json!({
                     "objective": record.objective,
                     "phase": record.phase,
                     "cause": record.cause,
                     "reason": record.reason,
                     "round": record.work_rounds_started,
                     "reviewGap": record.review_gap,
-                })
-                .to_string();
-                context.push(ContractBlock::new("goal_state", text));
+                });
+                if !record.done_when.is_empty() {
+                    state["doneWhen"] = record
+                        .done_when
+                        .iter()
+                        .map(|criterion| criterion.text.as_str())
+                        .collect();
+                }
+                if let Some(max) = record.max_rounds {
+                    state["maxRounds"] = max.get().into();
+                }
+                if !record.accepted_alternatives.is_empty() {
+                    state["acceptedAlternatives"] = record.accepted_alternatives.clone().into();
+                }
+                context.push(ContractBlock::new("goal_state", state.to_string()));
             }
             if let Some(catalog) = agent
                 .runtime
@@ -1109,11 +1135,7 @@ fn contract_options_for_turn(
             context
         },
 
-        goal: agent
-            .runtime
-            .tool_extensions
-            .get::<mimir_types::GoalContext>()
-            .is_some(),
+        goal: goal.as_ref().map(crate::goal::prompt::execution),
         request_guidance,
     }
 }
@@ -2099,8 +2121,24 @@ mod tests {
             .tool(mimir_tools::file_read::ReadFileTool)
             .build()
             .expect("goal request agent should build");
+        let ordinary = build_completion_request_with_guidance(
+            &agent,
+            vec![Message::user("hello")],
+            Vec::new(),
+            SessionMode::Build,
+            &ExecutionController::new(None),
+        )
+        .request;
+        assert_eq!(
+            ordinary
+                .tools
+                .iter()
+                .map(|tool| tool.name.as_str())
+                .collect::<Vec<_>>(),
+            [mimir_tools::tool_names::READ_FILE],
+            "a run without a goal is not offered the goal tools"
+        );
         let id = mimir_types::GoalId::new("goal-test");
-        let duration = mimir_types::GoalDuration::from_seconds(1_800);
         let controller = mimir_types::GoalController::restored(mimir_types::GoalRecord {
             id: id.clone(),
             revision: 7,
@@ -2111,15 +2149,17 @@ mod tests {
             review_gap: None,
             work_rounds_started: 2,
             completion: None,
-            requested_duration: duration,
+            done_when: Vec::new(),
+            max_rounds: None,
             started_at: "2026-09-28T10:00:00Z".into(),
+            alternative: None,
+            accepted_alternatives: Vec::new(),
         });
         agent
             .runtime
             .tool_extensions
             .insert(mimir_types::GoalContext::with_controller(
                 id,
-                duration,
                 controller.clone(),
             ));
         let build_request = || {
@@ -2153,7 +2193,12 @@ mod tests {
             assert!(local.contains(expected), "missing {expected}");
         }
         controller
-            .block(7, "Waiting for a user decision".to_string())
+            .ask_user(
+                7,
+                mimir_types::GoalStop::Block,
+                "Waiting for a user decision".to_string(),
+                None,
+            )
             .unwrap();
         let second = build_request();
         assert_eq!(

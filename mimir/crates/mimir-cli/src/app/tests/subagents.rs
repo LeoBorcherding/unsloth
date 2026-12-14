@@ -94,7 +94,8 @@ async fn automatic_completion_follow_up_keeps_goal_context_and_status() {
         .lower_goal(
             crate::commands::GoalCommand::Start {
                 objective: "integrate delegated work".to_string(),
-                duration: mimir_types::GoalDuration::from_seconds(1_800),
+                done_when: Vec::new(),
+                max_rounds: None,
             },
             Some(mimir_agent::RunInput::new("integrate delegated work")),
             None,
@@ -141,7 +142,8 @@ async fn paused_goal_never_auto_starts_a_subagent_completion_follow_up() {
         .lower_goal(
             crate::commands::GoalCommand::Start {
                 objective: "integrate safely".to_string(),
-                duration: None,
+                done_when: Vec::new(),
+                max_rounds: None,
             },
             Some(mimir_agent::RunInput::new("integrate safely")),
             None,
@@ -1299,8 +1301,11 @@ async fn subagent_wait_clears_for_plan_review_and_paused_goal() {
                     review_gap: None,
                     work_rounds_started: 1,
                     completion: None,
-                    requested_duration: None,
+                    done_when: Vec::new(),
+                    max_rounds: None,
                     started_at: "2026-09-28T10:00:00Z".into(),
+                    alternative: None,
+                    accepted_alternatives: Vec::new(),
                 }));
         }
         let goal = app.controller().host_for_test().session.goal_context();

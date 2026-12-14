@@ -5,6 +5,7 @@ use std::fs::OpenOptions;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
@@ -12,13 +13,15 @@ use serde::Deserialize;
 use serde_json::Value;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
 
-use crate::retained_terminal::{RetainedShellState, RetainedTerminal, RetainedTerminalTimeout};
+use crate::retained_terminal::{
+    RetainedShellState, RetainedTerminal, RetainedTerminalTimeout, TerminationReason,
+};
 
 use crate::runtime_state::{ToolRuntimeState, WeakToolRuntimeState, unix_time_millis};
 use crate::tool_primitives::process_control;
 use crate::tool_primitives::shell::{
     DetectedShell, STATE_FILE_ENV, ShellKind, ShellStatePayload, default_shell,
-    parse_state_payload, wrap_state_command,
+    parse_state_payload, wrap_launched_state_command, wrap_state_command,
 };
 use crate::{
     PermissionLevel, RetainedTerminalStatus, ShellOutputStream, ShellState, ShellWaitOutcome, Tool,
@@ -27,6 +30,34 @@ use crate::{
 
 /// Model-facing shell tool.
 pub struct ShellTool;
+
+/// One command the shell is about to start, offered to the [`ShellLaunchPolicy`].
+#[derive(Debug, Clone)]
+pub struct ShellLaunch {
+    /// The shell call's context: its tool call, mode, cancellation and deadline.
+    pub context: ToolContext,
+    pub command: String,
+    pub working_directory: PathBuf,
+}
+
+/// A trusted program that starts a shell command for the host. The shell runs
+/// `program arguments... <shell> <shell arguments...>` and writes one JSON
+/// object to its stdin: `{"env": {...}, "writable": [...]}`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ShellLauncher {
+    pub program: String,
+    pub arguments: Vec<String>,
+}
+
+/// Decides how each shell command starts. A host places one in
+/// [`ToolContext::extensions`] as `Arc<dyn ShellLaunchPolicy>`; without one,
+/// every command starts directly.
+#[async_trait]
+pub trait ShellLaunchPolicy: Send + Sync {
+    /// `Ok(None)` starts the command directly, `Ok(Some)` through the
+    /// launcher, and `Err` refuses it with a reason the model reads.
+    async fn launcher(&self, launch: ShellLaunch) -> Result<Option<ShellLauncher>, String>;
+}
 
 const MAX_TERMINAL_READ_BYTES: u64 = 64 * 1024;
 const MAX_TERMINAL_LOG_BYTES: u64 = 8 * 1024 * 1024;
@@ -179,7 +210,7 @@ impl Tool for ShellTool {
 }
 
 pub(crate) fn shell_contract_usage() -> String {
-    let mut usage = "Capability: runs commands through retained sessions. The shell remains brave-by-default, with no built-in command allowlist or mandatory confirmation round. Every launch receives a non-interactive environment and disconnected stdin; commands that may prompt must still use non-interactive flags. A run that finishes within its effective 250-30000 ms yield window returns its final result; otherwise it returns a short numeric session_id. Inspect atomically drains only unread output and waits for its effective 5000-300000 ms window while collecting new output, returning early only when the process exits or the call is cancelled. Responses report requested and effective waits, and always distinguish wait expiry from terminal process state. Treat every response's terminal status as authoritative. The model never manages byte cursors. Terminate stops the retained process tree. timeout_seconds (default 120, max 86400) bounds the whole process lifetime, including after it yields; the process tree is stopped when it expires, when it is terminated, or when the session ends. For a dev server or watcher, set timeout_seconds to how long it is needed (for example 3600), keep its session_id, inspect it for logs, and terminate it when done. Do not detach it with nohup, setsid, or &; a detached process escapes this cleanup.".to_string();
+    let mut usage = "Capability: runs commands through retained sessions. Every launch receives a non-interactive environment and disconnected stdin; commands that may prompt must still use non-interactive flags. A run that finishes within its effective 250-30000 ms yield window returns its final result; otherwise it returns a short numeric session_id. Inspect atomically drains only unread output and waits for its effective 5000-300000 ms window while collecting new output, returning early only when the process exits or the call is cancelled. Responses report requested and effective waits, and always distinguish wait expiry from terminal process state. Treat every response's terminal status as authoritative. The model never manages byte cursors. Terminate stops the retained process tree. timeout_seconds (default 120, max 86400) bounds the whole process lifetime, including after it yields; the process tree is stopped when it expires, when it is terminated, or when the session ends. For a dev server or watcher, set timeout_seconds to how long it is needed (for example 3600), keep its session_id, inspect it for logs, and terminate it when done. Do not detach it with nohup, setsid, or &; the session cannot inspect or reliably stop a detached process.".to_string();
     usage.push_str(" For quiet or long-running commands, prefer a longer inspect wait (for example 30000-60000 ms) rather than repeated short empty polls. Do independent work between inspections when possible; inspect when new output or completion matters.");
     if cfg!(windows) {
         usage.push_str(" On Windows, prefer PowerShell cmdlets with -LiteralPath for user paths and verify absolute targets before recursive delete or move operations.");
@@ -192,8 +223,11 @@ struct PreparedShellCommand {
     cwd: PathBuf,
     env: Vec<(String, String)>,
     env_remove: Vec<String>,
-    state_path: PathBuf,
+    /// Private per-launch directory holding the shell-state file; the only
+    /// path a launcher must make writable.
+    state_dir: PathBuf,
     state_sequence: u64,
+    launcher: Option<ShellLauncher>,
 }
 
 impl PreparedShellCommand {
@@ -201,7 +235,11 @@ impl PreparedShellCommand {
         clippy::result_large_err,
         reason = "failure returns the complete owned outcome for diagnostics or rollback without an additional error-path allocation"
     )]
-    fn new(input: &ShellInput, ctx: &ToolContext, session_id: u32) -> Result<Self, ToolResult> {
+    async fn new(
+        input: &ShellInput,
+        ctx: &ToolContext,
+        session_id: u32,
+    ) -> Result<Self, ToolResult> {
         if input.command.trim().is_empty() {
             return Err(ToolResult::error("action=run requires a non-empty command"));
         }
@@ -209,32 +247,110 @@ impl PreparedShellCommand {
         let shell = default_shell();
         let (state_sequence, shell_state) = ctx.tool_runtime.begin_shell_execution();
         let (cwd, mut env, env_remove) = shell_state_snapshot(&shell, &shell_state, ctx);
-        let state_path = retained_log_path(&ctx.session_id, session_id).with_extension("state");
-        create_private_state_file(&state_path).map_err(|error| {
+        let state_dir = retained_log_path(&ctx.session_id, session_id).with_extension("state");
+        create_private_state_dir(&state_dir).map_err(|error| {
             ToolResult::error(format!(
-                "Failed to create private shell-state file: {error}"
+                "Failed to create private shell-state directory: {error}"
             ))
         })?;
         env.insert(
             STATE_FILE_ENV.to_string(),
-            state_path.to_string_lossy().into_owned(),
+            state_dir.join("state").to_string_lossy().into_owned(),
         );
-        Ok(Self {
+        let mut prepared = Self {
             shell,
             cwd,
             env: env.into_iter().collect(),
             env_remove,
-            state_path,
+            state_dir,
             state_sequence,
-        })
+            launcher: None,
+        };
+        if let Some(policy) = ctx.extensions.get::<Arc<dyn ShellLaunchPolicy>>() {
+            prepared.launcher = policy
+                .launcher(ShellLaunch {
+                    context: ctx.clone(),
+                    command: input.command.clone(),
+                    working_directory: prepared.cwd.clone(),
+                })
+                .await
+                .map_err(|reason| {
+                    ToolResult::refused(
+                        format!("Shell launch refused: {reason}"),
+                        mimir_types::ToolOutcome::Refused { reason },
+                    )
+                })?;
+        }
+        Ok(prepared)
+    }
+
+    fn state_path(&self) -> PathBuf {
+        self.state_dir.join("state")
+    }
+
+    /// The wrapped shell script, and for a launched command a capture of the
+    /// environment it starts with.
+    fn script(&self, command: &str) -> String {
+        if self.launcher.is_some() {
+            wrap_launched_state_command(self.shell.kind, command)
+        } else {
+            wrap_state_command(self.shell.kind, command)
+        }
+    }
+
+    /// The launcher's stdin: the variables the shell sets for the command and
+    /// the paths the command must be able to write.
+    fn launch_request(&self) -> Vec<u8> {
+        let env = self
+            .env
+            .iter()
+            .map(|(key, value)| (key.as_str(), value.as_str()))
+            .collect::<std::collections::BTreeMap<_, _>>();
+        serde_json::to_vec(&serde_json::json!({
+            "env": env,
+            "writable": [self.state_dir.to_string_lossy()],
+        }))
+        .expect("launch request serializes")
+    }
+
+    /// Re-reads a launched command's final environment as if it had started
+    /// from the environment a direct launch gives it, so variables the
+    /// launcher itself set or dropped are not taken for the command's own
+    /// exports or unsets.
+    fn rebase_launched_env(&self, end: Vec<(String, String)>) -> Vec<(String, String)> {
+        let Some(start) = std::fs::read_to_string(self.state_path().with_extension("start"))
+            .ok()
+            .as_deref()
+            .and_then(parse_state_payload)
+        else {
+            return end;
+        };
+        let start = start.env.into_iter().collect::<HashMap<_, _>>();
+        let mut env = std::env::vars().collect::<HashMap<_, _>>();
+        for key in &self.env_remove {
+            env.remove(key);
+        }
+        env.extend(self.env.iter().cloned());
+        env.remove(STATE_FILE_ENV);
+        let ended = end.iter().map(|(key, _)| key).collect::<HashSet<_>>();
+        env.retain(|key, _| !start.contains_key(key) || ended.contains(key));
+        for (key, value) in end {
+            if start.get(&key) != Some(&value) {
+                env.insert(key, value);
+            }
+        }
+        env.into_iter().collect()
     }
 
     /// Applies final cwd/environment state captured by the wrapped command.
     fn complete(&mut self, runtime: &ToolRuntimeState) -> RetainedShellState {
         let mut change = RetainedShellState::default();
-        if let Ok(payload) = std::fs::read_to_string(&self.state_path)
-            && let Some(payload) = parse_state_payload(&payload)
+        if let Ok(payload) = std::fs::read_to_string(self.state_path())
+            && let Some(mut payload) = parse_state_payload(&payload)
         {
+            if self.launcher.is_some() {
+                payload.env = self.rebase_launched_env(std::mem::take(&mut payload.env));
+            }
             let state = shell_state_from_payload(
                 &payload,
                 matches!(self.shell.kind, ShellKind::PowerShell | ShellKind::Cmd),
@@ -246,18 +362,17 @@ impl PreparedShellCommand {
             change.env_removed.sort_unstable();
             runtime.persist_shell_state_if_latest(self.state_sequence, state);
         }
-        let _ = std::fs::remove_file(&self.state_path);
         change
     }
 }
 
 impl Drop for PreparedShellCommand {
     fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.state_path);
+        let _ = std::fs::remove_dir_all(&self.state_dir);
     }
 }
 
-fn prepare_command(
+async fn prepare_command(
     input: &ShellInput,
     ctx: &ToolContext,
 ) -> Result<(u32, PreparedShellCommand, PathBuf, std::fs::File), Box<ToolResult>> {
@@ -267,6 +382,7 @@ fn prepare_command(
         )));
     };
     let prepared = PreparedShellCommand::new(input, ctx, session_id)
+        .await
         .map_err(Box::new)
         .inspect_err(|_| ctx.tool_runtime.release_terminal_session_id(session_id))?;
     let log_path = retained_log_path(&ctx.session_id, session_id);
@@ -315,6 +431,7 @@ fn register_retained_terminal(
         duration_ms: None,
         shell_state: RetainedShellState::default(),
         termination_reason: None,
+        requested_stop: None,
         timeout,
     };
     if ctx.tool_runtime.track_retained_terminal(terminal.clone()) {
@@ -334,22 +451,17 @@ fn complete_retained_terminal(
     status: RetainedTerminalStatus,
     exit_code: Option<i32>,
     started: Instant,
-    reason: &'static str,
+    reason: TerminationReason,
 ) {
     let state = prepared.complete(runtime);
     runtime.update_retained_terminal_shell_state(terminal, state);
-    if runtime
-        .retained_terminal_state(terminal)
-        .is_some_and(|terminal| terminal.status == RetainedTerminalStatus::Running)
-    {
-        runtime.finish_retained_terminal(
-            terminal,
-            status,
-            exit_code,
-            u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
-            reason,
-        );
-    }
+    runtime.finish_retained_terminal(
+        terminal,
+        status,
+        exit_code,
+        u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
+        reason,
+    );
 }
 
 async fn run_command(input: &ShellInput, ctx: &ToolContext) -> ToolResult {
@@ -377,7 +489,7 @@ async fn run_command(input: &ShellInput, ctx: &ToolContext) -> ToolResult {
         return ToolResult::error("Command lifetime is exhausted before launch");
     }
 
-    let launched = match start_retained_command(input, ctx, timeout, deadline) {
+    let launched = match start_retained_command(input, ctx, timeout, deadline).await {
         Ok(terminal) => terminal,
         Err(result) => return *result,
     };
@@ -416,50 +528,42 @@ async fn run_command(input: &ShellInput, ctx: &ToolContext) -> ToolResult {
         () = ctx.cancel_token.cancelled() => {}
         result = initial => return result,
     }
-    if let Err(error) = stop_retained(ctx, &launched, "cancelled").await {
+    if let Err(error) = ctx
+        .tool_runtime
+        .stop_retained_terminal(launched.launch_id, TerminationReason::Cancelled)
+        .await
+    {
         return ToolResult::error(format!("Shell retirement failed: {error}"));
     }
     drain_session(ctx, &launched, Duration::ZERO, true, wait_info).await
-}
-
-/// Stops a launch that is still running and records why.
-async fn stop_retained(
-    ctx: &ToolContext,
-    launched: &RetainedTerminal,
-    reason: &str,
-) -> std::io::Result<()> {
-    let Some(terminal) = ctx.tool_runtime.retained_terminal_state(launched) else {
-        return Ok(());
-    };
-    if terminal.status != RetainedTerminalStatus::Running {
-        return Ok(());
-    }
-    terminal.terminate().await?;
-    ctx.tool_runtime.finish_retained_terminal(
-        &terminal,
-        RetainedTerminalStatus::Terminated,
-        None,
-        unix_time_millis().saturating_sub(terminal.started_at_ms),
-        reason,
-    );
-    Ok(())
 }
 
 #[expect(
     clippy::too_many_lines,
     reason = "native process startup keeps pipe ownership and awaited reader cleanup together"
 )]
-fn start_retained_command(
+async fn start_retained_command(
     input: &ShellInput,
     ctx: &ToolContext,
     timeout: RetainedTerminalTimeout,
     deadline: tokio::time::Instant,
 ) -> Result<RetainedTerminal, Box<ToolResult>> {
-    let (session_id, mut prepared, log_path, log_file) = prepare_command(input, ctx)?;
+    let (session_id, mut prepared, log_path, log_file) = prepare_command(input, ctx).await?;
     let args = prepared
         .shell
-        .command_args(&wrap_state_command(prepared.shell.kind, &input.command));
-    let mut command = tokio::process::Command::new(&prepared.shell.path);
+        .command_args(&prepared.script(&input.command));
+    let mut command = if let Some(launcher) = &prepared.launcher {
+        let mut command = tokio::process::Command::new(&launcher.program);
+        command
+            .args(&launcher.arguments)
+            .arg(&prepared.shell.path)
+            .stdin(Stdio::piped());
+        command
+    } else {
+        let mut command = tokio::process::Command::new(&prepared.shell.path);
+        command.stdin(Stdio::null());
+        command
+    };
     command.kill_on_drop(true);
     for key in &prepared.env_remove {
         command.env_remove(key);
@@ -468,7 +572,6 @@ fn start_retained_command(
         .args(args)
         .current_dir(&prepared.cwd)
         .envs(prepared.env.iter().cloned())
-        .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     let mut ownership = match process_control::configure_shell_command(&mut command) {
@@ -557,6 +660,16 @@ fn start_retained_command(
         ));
     }
 
+    // A launcher that never reads its request must not hold up output settlement,
+    // so the write is owned apart from the readers and ends with the supervisor.
+    let mut launch_request = tokio::task::JoinSet::new();
+    if let Some(mut stdin) = child.stdin.take() {
+        let request = prepared.launch_request();
+        launch_request.spawn(async move {
+            let _ = stdin.write_all(&request).await;
+        });
+    }
+
     let monitored = terminal.clone();
     let supervisor = tokio::spawn(async move {
         let started = Instant::now();
@@ -565,24 +678,34 @@ fn start_retained_command(
                 Ok(Ok(exit)) if exit.success() => (
                     RetainedTerminalStatus::Completed,
                     exit.code(),
-                    "completed",
+                    TerminationReason::Completed,
                     true,
                 ),
-                Ok(Ok(exit)) => (RetainedTerminalStatus::Failed, exit.code(), "failed", true),
-                Ok(Err(_)) => (RetainedTerminalStatus::Failed, None, "wait_failed", false),
+                Ok(Ok(exit)) => (
+                    RetainedTerminalStatus::Failed,
+                    exit.code(),
+                    TerminationReason::Failed,
+                    true,
+                ),
+                Ok(Err(_)) => (
+                    RetainedTerminalStatus::Failed,
+                    None,
+                    TerminationReason::WaitFailed,
+                    false,
+                ),
                 Err(_) => {
                     let _ = monitored.terminate().await;
                     let exit = child.wait().await.ok();
                     (
                         RetainedTerminalStatus::Terminated,
                         exit.and_then(|exit| exit.code()),
-                        "timeout",
+                        TerminationReason::Timeout,
                         exit.is_some(),
                     )
                 }
             };
 
-        let reader_deadline = if reason == "timeout" {
+        let reader_deadline = if reason == TerminationReason::Timeout {
             tokio::time::Instant::now() + OUTPUT_SETTLE_GRACE
         } else {
             deadline
@@ -614,9 +737,10 @@ fn start_retained_command(
             reader_tasks.abort_all();
             while reader_tasks.join_next().await.is_some() {}
             status = RetainedTerminalStatus::Terminated;
-            reason = "timeout";
+            reason = TerminationReason::Timeout;
         }
         drop(log);
+        drop(launch_request);
         // Keep descendants alive while output drains; retire the exact group only
         // after settlement, or immediately if the native owner dies meanwhile.
         // Only an expired command lifetime is a timeout; bounded forced cleanup
@@ -624,12 +748,12 @@ fn start_retained_command(
         match ownership.retire(deadline).await {
             Ok(true) => {
                 status = RetainedTerminalStatus::Terminated;
-                reason = "timeout";
+                reason = TerminationReason::Timeout;
             }
             Ok(false) => {}
             Err(_) => {
                 status = RetainedTerminalStatus::Failed;
-                reason = "cleanup_failed";
+                reason = TerminationReason::CleanupFailed;
             }
         }
         if let Some(runtime) = runtime.upgrade() {
@@ -684,7 +808,11 @@ async fn terminate_session(input: &ShellInput, ctx: &ToolContext) -> ToolResult 
     let Some(terminal) = ctx.tool_runtime.retained_terminal(session_id) else {
         return ToolResult::error(format!("Unknown retained session: {session_id}"));
     };
-    if let Err(error) = stop_retained(ctx, &terminal, "user_terminated").await {
+    if let Err(error) = ctx
+        .tool_runtime
+        .stop_retained_terminal(terminal.launch_id, TerminationReason::StoppedByAgent)
+        .await
+    {
         return ToolResult::error(format!("Shell retirement failed: {error}"));
     }
     drain_session(ctx, &terminal, Duration::ZERO, false, None).await
@@ -808,7 +936,7 @@ fn terminal_result(
         "duration_ms": duration_ms,
         "terminationReason": terminal.termination_reason,
         "hasUnreadOutput": has_unread_output,
-        "timedOut": terminal.termination_reason.as_deref() == Some("timeout"),
+        "timedOut": terminal.termination_reason == Some(TerminationReason::Timeout),
         "requestedTimeoutSeconds": terminal.timeout.requested_seconds,
         "grantedTimeoutSeconds": std::time::Duration::from_millis(terminal.timeout.granted_ms).as_secs_f64(),
         "deadlineLimited": terminal.timeout.deadline_limited,
@@ -840,16 +968,31 @@ fn terminal_result(
     };
     let display = vec![mimir_types::DisplayContent::text(&result.content)];
     let result = result.with_display_content(display);
-    result.with_shell_metadata(metadata).with_model_guidance(format!(
-        "Retained terminal status:\n- session_id: {:?}\n- status: {status}\n- wait_outcome: {}\n- requested_yield_time_ms: {:?}\n- effective_yield_time_ms: {:?}\n- exit_code: {:?}\n- process_duration_ms: {duration_ms}\n- termination_reason: {:?}\n- has_unread_output: {has_unread_output}",
+    let mut guidance = format!(
+        "Retained terminal status:\n- session_id: {:?}\n- status: {status}\n- wait_outcome: {}\n- requested_yield_time_ms: {:?}\n- effective_yield_time_ms: {:?}\n- exit_code: {:?}\n- process_duration_ms: {duration_ms}\n- termination_reason: {}\n- has_unread_output: {has_unread_output}",
         retained_session_id,
         wait_outcome.as_str(),
         wait_info.map(|wait| wait.requested_ms),
         wait_info.map(|wait| wait.effective_ms),
         terminal.exit_code,
-        terminal.termination_reason
-    ))
+        terminal
+            .termination_reason
+            .map_or("none", TerminationReason::for_model)
+    );
+    if initial_response
+        && terminal.status == RetainedTerminalStatus::Running
+        && ctx.tool_runtime.is_child()
+    {
+        guidance.push_str("\n\n");
+        guidance.push_str(CHILD_TERMINAL_LIFETIME);
+    }
+    result
+        .with_shell_metadata(metadata)
+        .with_model_guidance(guidance)
 }
+
+/// A subagent's retained processes are stopped when its attempt settles.
+const CHILD_TERMINAL_LIFETIME: &str = "This command runs until you finish your task and is stopped then. Use it before you finish, and do not report it as still running.";
 
 fn terminal_result_content(
     terminal: &RetainedTerminal,
@@ -870,7 +1013,7 @@ fn terminal_result_content(
                 "(Background terminal completed with no new output)".to_string()
             }
             (RetainedTerminalStatus::Terminated, _)
-                if terminal.termination_reason.as_deref() == Some("timeout") =>
+                if terminal.termination_reason == Some(TerminationReason::Timeout) =>
             {
                 "(Background terminal timed out with no new output)".to_string()
             }
@@ -1110,15 +1253,14 @@ fn shell_state_snapshot(
     )
 }
 
-fn create_private_state_file(path: &Path) -> std::io::Result<()> {
-    let mut options = OpenOptions::new();
-    options.write(true).create_new(true);
+fn create_private_state_dir(path: &Path) -> std::io::Result<()> {
+    let mut builder = std::fs::DirBuilder::new();
     #[cfg(unix)]
     {
-        use std::os::unix::fs::OpenOptionsExt as _;
-        options.mode(0o600);
+        use std::os::unix::fs::DirBuilderExt as _;
+        builder.mode(0o700);
     }
-    options.open(path).map(drop)
+    builder.create(path)
 }
 
 fn shell_state_from_payload(payload: &ShellStatePayload, case_insensitive: bool) -> ShellState {
@@ -1231,6 +1373,9 @@ fn retained_log_path(runtime_session_id: &str, process_session_id: u32) -> PathB
 
 #[cfg(all(test, target_os = "linux"))]
 mod owner_loss_tests;
+
+#[cfg(all(test, unix))]
+mod launcher_tests;
 
 #[cfg(test)]
 mod tests {
@@ -1496,7 +1641,8 @@ mod tests {
                             .file_name()
                             .and_then(|name| name.to_str())
                             .is_some_and(|name| name.starts_with(&state_prefix))
-                        && std::fs::metadata(path).is_ok_and(|metadata| metadata.len() > 0)
+                        && std::fs::metadata(path.join("state"))
+                            .is_ok_and(|metadata| metadata.len() > 0)
                 })
         };
         let deadline = Instant::now() + Duration::from_secs(10);
@@ -1544,8 +1690,9 @@ mod tests {
         let ctx = test_ctx("native-registration-rollback");
         let input: ShellInput =
             serde_json::from_value(serde_json::json!({"command": "held"})).unwrap();
-        let (session_id, prepared, log_path, log_file) = prepare_command(&input, &ctx).unwrap();
-        let state_path = prepared.state_path.clone();
+        let (session_id, prepared, log_path, log_file) =
+            prepare_command(&input, &ctx).await.unwrap();
+        let state_dir = prepared.state_dir.clone();
         let (mut child, ownership) = crate::test_support::gated_shell().await;
         ctx.tool_runtime.release_terminal_session_id(session_id);
         let result = register_retained_terminal(
@@ -1574,7 +1721,7 @@ mod tests {
         drop(log_file);
         drop(prepared);
         assert!(!log_path.exists());
-        assert!(!state_path.exists());
+        assert!(!state_dir.exists());
         assert!(ctx.tool_runtime.retained_terminals().is_empty());
         for _ in 0..32 {
             assert!(
@@ -1894,7 +2041,138 @@ mod tests {
         assert!(ctx.tool_runtime.retained_terminals().is_empty());
     }
 
+    /// A background launch that outlives its termination grace, so a stop is
+    /// still in progress for a while after it begins.
+    #[cfg(target_os = "linux")]
+    async fn term_ignoring_launch(name: &str) -> (ToolContext, RetainedTerminal) {
+        let ctx = test_ctx(name);
+        let started = ShellTool
+            .execute(
+                serde_json::json!({
+                    "command": "trap '' TERM; while :; do sleep 0.01; done",
+                    "yield_time_ms": 250
+                }),
+                &ctx,
+            )
+            .await;
+        let session = started.metadata.unwrap()["sessionId"].as_u64().unwrap();
+        let terminal = ctx
+            .tool_runtime
+            .retained_terminal(u32::try_from(session).unwrap())
+            .unwrap();
+        (ctx, terminal)
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn a_stop_during_another_stop_returns_once_the_launch_has_ended() {
+        let (ctx, terminal) = term_ignoring_launch("concurrent-stop").await;
+        let runtime = ctx.tool_runtime.clone();
+        let launch = terminal.launch_id;
+        let first = tokio::spawn(async move {
+            runtime
+                .stop_retained_terminal(launch, TerminationReason::StoppedByUser)
+                .await
+                .unwrap()
+        });
+        terminal.stop.cancelled().await;
+
+        let second = ctx
+            .tool_runtime
+            .stop_retained_terminal(launch, TerminationReason::StoppedByAgent)
+            .await
+            .unwrap();
+        let stopped = ctx
+            .tool_runtime
+            .retained_terminal(terminal.session_id)
+            .unwrap();
+        assert_eq!(second, Some(true));
+        assert_eq!(stopped.status, RetainedTerminalStatus::Terminated);
+        assert_eq!(
+            stopped.termination_reason,
+            Some(TerminationReason::StoppedByUser),
+            "the first stop's reason is kept"
+        );
+        assert_eq!(first.await.unwrap(), Some(true));
+        assert_eq!(
+            ctx.tool_runtime
+                .stop_retained_terminal(launch, TerminationReason::StoppedByAgent)
+                .await
+                .unwrap(),
+            Some(false),
+            "an ended launch reports it had already ended"
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn a_stop_abandoned_before_the_launch_ended_can_be_retried() {
+        let (ctx, terminal) = term_ignoring_launch("abandoned-stop").await;
+        let runtime = ctx.tool_runtime.clone();
+        let launch = terminal.launch_id;
+        let abandoned = tokio::spawn(async move {
+            runtime
+                .stop_retained_terminal(launch, TerminationReason::StoppedByUser)
+                .await
+        });
+        terminal.stop.cancelled().await;
+        abandoned.abort();
+        assert!(abandoned.await.unwrap_err().is_cancelled());
+        let status = |ctx: &ToolContext| {
+            ctx.tool_runtime
+                .retained_terminal(terminal.session_id)
+                .unwrap()
+                .status
+        };
+        assert_eq!(status(&ctx), RetainedTerminalStatus::Running);
+
+        assert_eq!(
+            ctx.tool_runtime
+                .stop_retained_terminal(launch, TerminationReason::StoppedByAgent)
+                .await
+                .unwrap(),
+            Some(true)
+        );
+        assert_eq!(status(&ctx), RetainedTerminalStatus::Terminated);
+    }
+
     #[cfg(unix)]
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_subagent_is_told_its_background_command_ends_with_its_task() {
+        let main = test_ctx("retained-shell-main-lifetime");
+        let mut child = test_ctx("retained-shell-child-lifetime");
+        child.tool_runtime = crate::ToolRuntimeState::new().with_child_requests(
+            main.tool_runtime.user_requests().clone(),
+            "agent-1".into(),
+            std::sync::Arc::new(|| 1),
+        );
+        let run = serde_json::json!({"command": "exec sleep 30", "yield_time_ms": 250});
+        for (ctx, told) in [(&main, false), (&child, true)] {
+            let started = ShellTool.execute(run.clone(), ctx).await;
+            let guidance = started.model_guidance.clone().unwrap_or_default();
+            assert!(guidance.contains("- status: running"), "{guidance}");
+            assert_eq!(
+                guidance.contains(CHILD_TERMINAL_LIFETIME),
+                told,
+                "{guidance}"
+            );
+            let session = started.metadata.unwrap()["sessionId"].clone();
+            let stopped = ShellTool
+                .execute(
+                    serde_json::json!({"action": "terminate", "session_id": session}),
+                    ctx,
+                )
+                .await;
+            assert!(
+                !stopped
+                    .model_guidance
+                    .unwrap_or_default()
+                    .contains(CHILD_TERMINAL_LIFETIME)
+            );
+        }
+    }
+
     #[tokio::test(start_paused = true)]
     async fn explicit_server_lifetime_outlives_the_former_cap_until_terminated() {
         let ctx = test_ctx("retained-shell-lifetime");
@@ -1946,7 +2224,7 @@ mod tests {
             )
             .await;
         assert_eq!(metadata(&stopped)["status"], "terminated");
-        assert_eq!(metadata(&stopped)["terminationReason"], "user_terminated");
+        assert_eq!(metadata(&stopped)["terminationReason"], "stopped_by_agent");
         ctx.tool_runtime.settle_shell().await;
     }
 

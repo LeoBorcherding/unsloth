@@ -1,9 +1,10 @@
+use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
 use mimir_agent::{
     AgentInterception, GuestInterceptionIdentity, InterceptionFailure, InterceptionOwner,
     InterceptionPlacement, ModelRequestOutcome, ModelStreamError, ToolExecutionError,
-    ToolPreExecutionOutcome, TurnInputOutcome, TurnStoppingOutcome,
+    ToolPreExecution, ToolPreExecutionOutcome, TurnInputOutcome, TurnStoppingOutcome,
 };
 use mimir_plugin::{
     AgentInterceptionRegistration, AgentInterceptionService, GuestAgentInterceptorCallback,
@@ -16,24 +17,149 @@ use mimir_tools::ToolResult;
 
 use mimir_types::{ProviderFailure, StreamEvent};
 
-pub(crate) fn service(interception: AgentInterception) -> AgentInterceptionService {
+fn launcher_down(plugin_id: &str) -> String {
+    format!(
+        "the plugin `{plugin_id}`, which starts shell commands, stopped working; commands cannot run until it restarts or the user disables it"
+    )
+}
+
+/// The registered plugins at one point and the native listener standing in
+/// for them.
+#[derive(Default)]
+struct Watch {
+    plugins: BTreeMap<String, GuestInterceptor>,
+    standin: Option<mimir_agent::InterceptionRegistration>,
+}
+
+/// A crashed plugin's listeners are withdrawn with its activation. At the
+/// points where that would silently drop a safeguard, a native listener stands
+/// in while the plugin is mounted but not running: shell launches are refused,
+/// and tool calls go to the person, or are refused when nobody can answer.
+struct Standins {
+    interception: AgentInterception,
+    can_ask: bool,
+    launchers: Mutex<Watch>,
+    approvers: Mutex<Watch>,
+}
+
+impl Standins {
+    /// Records the plugin and moves the stand-in after every listener
+    /// registered so far, so running plugins still decide first.
+    fn record(self: &Arc<Self>, point: wit::Point, plugin_id: &str, guest: &GuestInterceptor) {
+        let standins = Arc::downgrade(self);
+        let (watch, standin) = match point {
+            wit::Point::ShellLaunch => (
+                &self.launchers,
+                self.interception.intercept_shell_launch(
+                    InterceptionOwner::native("shell-launchers"),
+                    InterceptionPlacement::Normal,
+                    move |_| {
+                        let standins = standins.upgrade();
+                        async move {
+                            let Some(standins) = standins else {
+                                return Ok(None);
+                            };
+                            match Self::down(&standins.launchers).await {
+                                Some(plugin_id) => Err(launcher_down(&plugin_id)),
+                                None => Ok(None),
+                            }
+                        }
+                    },
+                ),
+            ),
+            wit::Point::ToolPreExecution => (
+                &self.approvers,
+                self.interception.intercept_tool_pre_execution(
+                    InterceptionOwner::native("tool-approvers"),
+                    InterceptionPlacement::Normal,
+                    move |input| {
+                        let standins = standins.upgrade();
+                        async move {
+                            let Some(standins) = standins else {
+                                return Ok(ToolPreExecutionOutcome::Continue(input));
+                            };
+                            Ok(match Self::down(&standins.approvers).await {
+                                Some(plugin_id) => standins.approver_down(&plugin_id, input).await,
+                                None => ToolPreExecutionOutcome::Continue(input),
+                            })
+                        }
+                    },
+                ),
+            ),
+            _ => return,
+        };
+        let mut watch = watch.lock().expect("stand-in watch mutex poisoned");
+        watch.plugins.insert(plugin_id.to_string(), guest.clone());
+        watch.standin = Some(standin);
+    }
+
+    async fn down(watch: &Mutex<Watch>) -> Option<String> {
+        let plugins = watch
+            .lock()
+            .expect("stand-in watch mutex poisoned")
+            .plugins
+            .clone();
+        for (plugin_id, guest) in plugins {
+            if guest.is_down().await {
+                return Some(plugin_id);
+            }
+        }
+        None
+    }
+
+    /// The decision a call gets while the plugin that decides its approval is
+    /// not running. A shell run whose launch will be refused is not asked
+    /// about: the refusal is its one answer.
+    async fn approver_down(
+        &self,
+        plugin_id: &str,
+        input: ToolPreExecution,
+    ) -> ToolPreExecutionOutcome {
+        let starts_shell = input.tool_name() == mimir_tools::tool_names::SHELL
+            && input
+                .input
+                .get("action")
+                .is_none_or(|action| action == "run");
+        if starts_shell && Self::down(&self.launchers).await.is_some() {
+            return ToolPreExecutionOutcome::Continue(input);
+        }
+        let reason = format!(
+            "The plugin `{plugin_id}`, which decides approvals, stopped working, so this call needs your approval"
+        );
+        if self.can_ask {
+            ToolPreExecutionOutcome::Ask(input, reason)
+        } else {
+            ToolPreExecutionOutcome::Deny(input, reason)
+        }
+    }
+}
+
+/// `can_ask` says whether a frontend answers this session's user requests.
+pub(crate) fn service(interception: AgentInterception, can_ask: bool) -> AgentInterceptionService {
+    let standins = Arc::new(Standins {
+        interception,
+        can_ask,
+        launchers: Mutex::default(),
+        approvers: Mutex::default(),
+    });
     AgentInterceptionService::new(
         move |plugin_id, activation, callback_id, callback, point, placement, guest| {
             let identity = GuestInterceptionIdentity::new(plugin_id.clone(), callback_id);
-            let owner = InterceptionOwner::guest(plugin_id, activation);
+            let owner = InterceptionOwner::guest(plugin_id.clone(), activation);
             let placement = match placement {
                 wit::Placement::Normal => InterceptionPlacement::Normal,
                 wit::Placement::Prepend => InterceptionPlacement::Prepend,
             };
             let registration = register(
-                &interception,
+                &standins,
                 identity,
                 owner,
                 placement,
                 callback,
                 point,
-                guest,
+                guest.clone(),
             )?;
+            standins.record(point, &plugin_id, &guest);
             Ok(AgentInterceptionRegistration::new(move || async move {
                 registration.retire().await;
                 Ok(())
@@ -47,8 +173,7 @@ pub(crate) fn service(interception: AgentInterception) -> AgentInterceptionServi
     reason = "each interception point has a distinct typed adapter in this exhaustive dispatch"
 )]
 fn register(
-    interception: &AgentInterception,
-
+    standins: &Arc<Standins>,
     identity: GuestInterceptionIdentity,
     owner: InterceptionOwner,
     placement: InterceptionPlacement,
@@ -56,6 +181,8 @@ fn register(
     point: wit::Point,
     guest: GuestInterceptor,
 ) -> Result<mimir_agent::InterceptionRegistration, String> {
+    let interception = &standins.interception;
+    let standins = Arc::downgrade(standins);
     match point {
         wit::Point::TurnInput => {
             interception
@@ -168,16 +295,26 @@ fn register(
             placement,
             move |input| {
                 let guest = guest.clone();
+                let standins = standins.clone();
                 let callback = callback;
                 async move {
-                    match guest
+                    let decided = match guest
                         .intercept_tool_pre_execution(
                             callback,
                             tool_pre_to_wit(&input)?,
                             super::guest_tools::callback_context(input.execution_context())?,
                         )
-                        .await?
+                        .await
                     {
+                        Err(_) if guest.outage().is_some() => {
+                            let Some(standins) = standins.upgrade() else {
+                                return Err("the session is closing".to_string());
+                            };
+                            return Ok(standins.approver_down(&guest.plugin_id(), input).await);
+                        }
+                        decided => decided?,
+                    };
+                    match decided {
                         wit::ToolPreExecutionOutcome::Continue(effective) => Ok(
                             ToolPreExecutionOutcome::Continue(tool_pre_from_wit(effective, input)?),
                         ),
@@ -306,6 +443,37 @@ fn register(
                                 TurnStoppingOutcome::Steer(value)
                             }
                         })
+                    }
+                })
+        }
+        wit::Point::ShellLaunch => {
+            interception
+                .guest(identity)
+                .intercept_shell_launch(owner, placement, move |launch| {
+                    let guest = guest.clone();
+                    let callback = callback;
+                    async move {
+                        let input = wit::ShellLaunch {
+                            tool_call_id: launch.context.tool_call_id.clone().unwrap_or_default(),
+                            command: launch.command,
+                            working_directory: launch.working_directory.display().to_string(),
+                            mode: match launch.context.session_mode {
+                                mimir_types::SessionMode::Build => wit::Mode::Build,
+                                mimir_types::SessionMode::Plan => wit::Mode::Plan,
+                            },
+                        };
+                        let context = super::guest_tools::callback_context(&launch.context)?;
+                        let launcher = guest
+                            .intercept_shell_launch(callback, input, context)
+                            .await
+                            .map_err(|error| match guest.outage() {
+                                Some(_) => launcher_down(&guest.plugin_id()),
+                                None => error,
+                            })?;
+                        Ok(launcher.map(|launcher| mimir_tools::shell::ShellLauncher {
+                            program: launcher.program,
+                            arguments: launcher.arguments,
+                        }))
                     }
                 })
         }

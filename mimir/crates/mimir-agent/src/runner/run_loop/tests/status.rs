@@ -214,7 +214,7 @@ fn goal_status_boundary_clears_only_new_goals() {
         controller
             .pause(2, mimir_types::GoalCause::Manual, Some("pause".into()))
             .unwrap();
-        controller.resume(3, None).unwrap();
+        controller.resume(3).unwrap();
         assert!(!status_boundary_for_run(&agent, &input, SessionMode::Build));
     }
 }

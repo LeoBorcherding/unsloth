@@ -142,6 +142,7 @@ impl InspectionSession {
                 cwd: ".".into(),
                 title: None,
                 live: true,
+                updated_at: None,
             },
             configuration: self.queued.clone(),
             selection_unavailable: None,
@@ -149,6 +150,7 @@ impl InspectionSession {
             execution_preparation: None,
             active_request: Some("executing-request".into()),
             requests: vec![],
+            todos: None,
             plan: None,
             goal: None,
             goal_controls: wit::GoalControls {
@@ -315,10 +317,30 @@ impl PluginSession for InspectionSession {
     fn child_outcome(&self, _: &str, _: u32) -> Result<Option<wit::ChildOutcome>, SessionError> {
         unreachable!("not exercised")
     }
-    fn steer_child(&self, _: &str, _: u32, _: String) -> Result<wit::ChildControl, SessionError> {
+    fn steer_child(
+        &self,
+        _: &str,
+        _: u32,
+        _: String,
+        _: wit::ControlSource,
+    ) -> Result<wit::ChildControl, SessionError> {
         unreachable!("not exercised")
     }
-    fn stop_child(&self, _: &str, _: u32) -> Result<wit::ChildControl, SessionError> {
+    fn stop_child(
+        &self,
+        _: &str,
+        _: u32,
+        _: wit::ControlSource,
+    ) -> Result<wit::ChildControl, SessionError> {
+        unreachable!("not exercised")
+    }
+    fn terminals(&self) -> Result<Vec<wit::TerminalInfo>, SessionError> {
+        unreachable!("not exercised")
+    }
+    fn terminal_tail(&self, _: &str, _: u32) -> Result<Option<String>, SessionError> {
+        unreachable!("not exercised")
+    }
+    async fn stop_terminal(&self, _: &str) -> Result<bool, SessionError> {
         unreachable!("not exercised")
     }
 }

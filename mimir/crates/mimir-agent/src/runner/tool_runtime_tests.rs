@@ -643,7 +643,7 @@ mod tests {
             presentation.group.as_ref().map(|group| group.item.as_str()),
             Some("Bug fix")
         );
-        assert!(!styled.interrupted);
+        assert_eq!(styled.outcome, mimir_types::ToolOutcome::Completed);
 
         state.tool_ctx.cancel_token.cancel();
         let cancelled = run_tools_parallel(
@@ -655,7 +655,7 @@ mod tests {
         .await
         .remove(0);
         assert!(cancelled.result.is_error);
-        assert!(cancelled.interrupted);
+        assert_eq!(cancelled.outcome, mimir_types::ToolOutcome::Cancelled);
         let (finished, _) = super::super::tool_results::finalize_tool_output(
             &agent.runtime.tools,
             &cancelled,
@@ -664,6 +664,7 @@ mod tests {
         )
         .await;
         assert_eq!(finished.details["interrupted"], true);
+        assert_eq!(finished.outcome, mimir_types::ToolOutcome::Cancelled);
         let (finished, _) = super::super::tool_results::finalize_tool_output(
             &agent.runtime.tools,
             &styled,
@@ -1929,7 +1930,7 @@ mod tests {
         );
         assert!(matches!(
             results[0].result.retry_policy,
-            ToolRetryPolicy::PolicyDenied
+            ToolRetryPolicy::Refused
         ));
     }
 
@@ -2486,10 +2487,7 @@ mod tests {
         assert_eq!(executions, 1);
         assert!(!results[0].result.is_error, "{}", results[0].result.content);
         assert!(results[1].result.is_error);
-        assert_eq!(
-            results[1].result.content,
-            "Tool execution was not approved: One call only"
-        );
+        assert_eq!(results[1].result.content, "The user denied this tool call.");
     }
 
     #[tokio::test]
@@ -2507,7 +2505,7 @@ mod tests {
                 result.content,
                 "The user denied this tool call and said: Use the staging database instead."
             );
-            assert_eq!(result.retry_policy, ToolRetryPolicy::PolicyDenied);
+            assert_eq!(result.retry_policy, ToolRetryPolicy::Refused);
         }
     }
 

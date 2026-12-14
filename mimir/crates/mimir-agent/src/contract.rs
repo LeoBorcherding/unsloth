@@ -125,7 +125,8 @@ pub struct AgentContractOptions {
     /// Host facts, each its own retained runtime section.
     pub dynamic_context: Vec<ContractBlock>,
 
-    pub goal: bool,
+    /// The goal contract while a goal runs.
+    pub goal: Option<String>,
     pub request_guidance: Vec<RequestGuidance>,
 }
 
@@ -140,7 +141,7 @@ impl Default for AgentContractOptions {
             prompt_context: mimir_tools::prompt_context::PromptContextSnapshot::default(),
             dynamic_context: Vec::new(),
 
-            goal: false,
+            goal: None,
             request_guidance: Vec::new(),
         }
     }
@@ -252,12 +253,8 @@ fn build_runtime_sections(
     build_context: BuildPromptContext,
 ) -> Vec<ContractBlock> {
     let mut blocks = Vec::new();
-    if opts.goal {
-        push_runtime_section(
-            &mut blocks,
-            "goal_execution",
-            crate::goal::prompt::GOAL_PROMPT,
-        );
+    if let Some(goal) = &opts.goal {
+        push_runtime_section(&mut blocks, "goal_execution", goal);
     }
     push_runtime_section(&mut blocks, "mode", &mode_block(opts.mode, build_context));
     blocks.extend(runtime_sections(opts));
@@ -368,7 +365,7 @@ fn tool_use_block(tools: &[ToolContract]) -> String {
     {
         text.push_str(&shell_file_tools_bullet(tools));
         text.push_str(
-            "\n- shell is brave-by-default and requires no core command allowlist or confirmation round. Follow the active mode's behavioral scope; project trust gates project resources, not shell execution.\n\
+            "\n- Run shell commands without asking the user for permission first; the host applies any approval or sandbox policy and reports a refusal in the result. Follow the active mode's behavioral scope; project trust gates project resources, not shell execution.\n\
              - Treat shell terminal status as authoritative for exit, timeout, cwd/environment changes, and background processes. Do not assume success or process completion when status says otherwise.",
         );
     }
@@ -923,15 +920,19 @@ mod tests {
                 tools.clone(),
             )
         };
-        let baseline = render(SessionMode::Build, false);
-        for (mode, goal) in [(SessionMode::Plan, false), (SessionMode::Build, true)] {
+        let goal_prompt = || Some(crate::goal::prompt::GOAL_PROMPT.to_string());
+        let baseline = render(SessionMode::Build, None);
+        for (mode, goal) in [
+            (SessionMode::Plan, None),
+            (SessionMode::Build, goal_prompt()),
+        ] {
             let contract = render(mode, goal);
             assert_eq!(contract.stable_instructions, baseline.stable_instructions);
             assert_eq!(contract.tools, baseline.tools);
             assert_eq!(contract.request_shape, baseline.request_shape);
             assert_ne!(contract.runtime_context, baseline.runtime_context);
         }
-        let goal = render(SessionMode::Build, true);
+        let goal = render(SessionMode::Build, goal_prompt());
         assert_eq!(goal.runtime_context[0].name, "goal_execution");
     }
 

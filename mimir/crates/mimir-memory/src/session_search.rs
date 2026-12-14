@@ -522,6 +522,7 @@ mod tests {
             content: ToolResultContent::Text("found glacier-output".to_string()),
             is_error: false,
             details: serde_json::Value::Null,
+            outcome: None,
         };
         let path = journal(
             dir.path(),

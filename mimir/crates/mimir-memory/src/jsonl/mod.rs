@@ -1091,6 +1091,7 @@ impl ControlState {
 
     fn append(&mut self, entry: &SessionEntry) {
         metrics::JSONL_CONTROL_ENTRIES.increment();
+        self.snapshot.saw(entry);
         if let Some(command) = entry.prompt_command() {
             let state = crate::SessionRequestState {
                 command_id: command.command_id.clone(),
@@ -1108,6 +1109,11 @@ impl ControlState {
             }
         }
         if let Some(plan) = entry.plan_lifecycle() {
+            self.snapshot.latest_plan_version = crate::session_tree::next_plan_version(
+                self.snapshot.latest_plan_version,
+                self.snapshot.latest_plan_lifecycle.as_ref(),
+                plan,
+            );
             self.snapshot.latest_plan_lifecycle = Some(plan.clone());
         }
         if let Some(change) = entry.goal_change() {

@@ -4,6 +4,7 @@ use mimir_tools::{
     InvocationDeadline, ToolResult, ToolRetryPolicy,
     ask_user::{AskUserOption, AskUserQuestion, AskUserResponse},
 };
+use mimir_types::ToolOutcome;
 use tokio_util::sync::CancellationToken;
 
 use crate::{
@@ -88,8 +89,10 @@ pub(super) async fn run_tool_pre_execution(
         }
         ToolPreExecutionOutcome::Deny(effective, reason) => Err(effective_pre_failure(
             effective,
-            ToolResult::error(format!("Tool execution denied: {reason}"))
-                .with_retry_policy(ToolRetryPolicy::PolicyDenied),
+            ToolResult::refused(
+                format!("Tool execution denied: {reason}"),
+                ToolOutcome::Refused { reason },
+            ),
         )),
     }
 }
@@ -176,7 +179,7 @@ async fn request_tool_approval(
     let approval = mimir_tools::ask_user::ToolApprovalDetails {
         tool: effective.tool_name().to_owned(),
         cwd: request.tool_ctx.working_dir.display().to_string(),
-        reason: reason.clone(),
+        reason,
         input_json: (input_json.len() <= 64 * 1024).then_some(input_json),
     };
     let response = request
@@ -228,23 +231,28 @@ async fn request_tool_approval(
                 .map(str::trim)
                 .find(|text| !text.is_empty());
             let message = said.map_or_else(
-                || format!("Tool execution was not approved: {reason}"),
+                || "The user denied this tool call.".to_string(),
                 |said| format!("The user denied this tool call and said: {said}"),
             );
             Err(effective_pre_failure(
                 effective,
-                ToolResult::error(message).with_retry_policy(ToolRetryPolicy::PolicyDenied),
+                ToolResult::refused(
+                    message,
+                    ToolOutcome::Denied {
+                        reason: said.map(str::to_owned),
+                    },
+                ),
             ))
         }
         Bounded::Completed(Err(_)) | Bounded::Cancelled => Err(effective_pre_failure(
             effective,
             ToolResult::error("Tool approval was cancelled")
-                .with_retry_policy(ToolRetryPolicy::PolicyDenied),
+                .with_retry_policy(ToolRetryPolicy::Refused),
         )),
         Bounded::Deadline => Err(effective_pre_failure(
             effective,
             ToolResult::error("Tool approval stopped at the run deadline")
-                .with_retry_policy(ToolRetryPolicy::PolicyDenied),
+                .with_retry_policy(ToolRetryPolicy::Refused),
         )),
     }
 }

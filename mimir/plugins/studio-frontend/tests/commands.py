@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Real production-component commands/diagnostics/receipt/compression regression.
+"""Real production-component commands/usage/receipt/compression regression.
 
 Uses the existing deterministic loopback provider, not an external live model.
 No production configuration or credentials are used.
@@ -9,6 +9,7 @@ import argparse
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import uuid
 import struct
@@ -81,19 +82,15 @@ def main():
         assert shown["outcome"] == "display" and shown["text"] == "guest:public alias", shown
         handled = command("plan", "", "handled-operation")
         assert handled["outcome"] == "handled" and "request_id" not in handled and "text" not in handled, handled
+        qualified = command("fixture.commands:say", "qualified alias", "qualified-operation")
+        assert qualified["outcome"] == "display" and qualified["text"] == "guest:qualified alias", qualified
+        command("other.plugin:echo", error="unsupported_command")
         command("unknown", error="unsupported_command")
         command("quit", error="unsupported_command")
         call("prompt", {"submission_key":"forbidden-slash", "text":"  /unknown"}, "command_required")
         owner.call("ping")
         provider.unchanged(before)
         checked("handled-display-unknown-terminal-and-slash-never-infer")
-        for kind in ["context", "tokens", "retry", "execution"]:
-            diagnostic = call("diagnostics", {"kind":kind})
-            assert len(json.dumps(diagnostic)) < 16384
-            if kind == "context":
-                assert diagnostic["data"]["content_exposed"] is False
-                assert diagnostic["data"]["max_messages"] == 32 and diagnostic["data"]["max_bytes"] == 65536
-        checked("bounded-explicit-metadata-diagnostics")
         second = call("view")
         subscriptions = [start["subscription"], second["subscription"]]
         primary = call("prompt", {"submission_key":"held-primary", "text":"Wait for an exact Stop while an Any command remains held."})
@@ -123,8 +120,8 @@ def main():
         owner.call("close", {"conversation_id":other["info"]["id"]})
         provider.send(primary_stream, delta("Live progress while command is held."))
         for subscription in subscriptions:
-            owner.event(lambda frame: frame.get("subscription") == subscription and frame.get("event",{}).get("type") == "activity"
-                        and any("Live progress while command is held." in row.get("text","") for row in frame["event"].get("rows",[])))
+            owner.event(lambda frame: frame.get("subscription") == subscription and frame.get("event",{}).get("type") == "text_delta"
+                        and "Live progress while command is held." in frame["event"].get("delta",""))
             owner.event(lambda frame: frame.get("subscription") == subscription and frame.get("event",{}).get("type") == "usage"
                         and frame["event"].get("usage",{}).get("prompt_tokens") is not None)
         checked("held-handler-other-conversation-and-both-views-progress-and-usage")
@@ -140,7 +137,7 @@ def main():
             frame = owner.frame()
             trace.append({"process":owner.label,"response":frame})
             if "subscription" in frame:
-                owner.events.append(frame)
+                owner.observe(frame)
                 continue
             assert frame["id"] == held_id, frame
             assert frame["result"]["outcome"] == "display" and frame["result"]["text"] == "guest:held", frame
@@ -163,12 +160,13 @@ def main():
         assert any(row.get("text") == "Original public answer preserved." for row in original), original
         assert not any(row.get("text") == "guest:public alias" for row in original), "transient display must not be saved"
         checked("submitted-exact-id-native-busy-and-receipt-reconciliation-no-replay")
-        diagnostic = call("diagnostics", {"kind":"context"})
-        assert "Original public answer" not in json.dumps(diagnostic)
-        assert diagnostic["data"]["selected_messages"] > 0
         state = call("state")
         assert state["usage"]["prompt_tokens"] is not None, state
-        checked("observed-native-usage-and-context-not-transcript")
+        execution = state["usage"]["execution"]
+        assert execution["duration_ms"] is not None and execution["started_at_ms"] > 0, state
+        # The loopback provider reports no output tokens, so there is no rate.
+        assert state["usage"]["last_response"] is None, state
+        checked("observed-native-usage-and-request-timing")
         compression = command("compress", operation="compression-operation")
         assert compression["outcome"] == "submitted", compression
         # Native manual compression uses a dedicated summary prompt, not the
@@ -186,9 +184,13 @@ def main():
         refreshed = call("view")
         current, _ = owner.history(conversation, refreshed["event"]["root"]["cut"])
         by_id = {row["id"]:row for row in current}
+        def stable(row):
+            # A content reference names its entry at the cut it was read from.
+            return {**row, "content_ref": {**row["content_ref"], "cut": None}} if row and row["kind"] == "content_ref" else row
         for row in original:
-            assert by_id.get(row["id"]) == row, (row, by_id.get(row["id"]))
-        assert any(row.get("text") == "Conversation context compacted." for row in current), current
+            assert stable(by_id.get(row["id"])) == stable(row), (row, by_id.get(row["id"]))
+        hydrated = owner.expanded(conversation, current)
+        assert any(row.get("text") == "Conversation context compacted." for row in hydrated), hydrated
         checked("real-native-compression-completion-and-public-history-preservation")
         # Reattach a fresh atomic view before inspecting a deliberately discarded
         # display acknowledgment: lookup is read-only and contains the exact result.
@@ -196,6 +198,16 @@ def main():
         receipt = call("command_receipt", {"operation_id":"display-operation"})
         assert receipt["result"] == shown
         checked("fresh-view-and-lost-command-response-read-only-recovery")
+        for index in range(150):
+            bulk = command("echo", str(index), f"bulk-{index}")
+            assert bulk["outcome"] == "display" and bulk["text"] == f"guest:{index}", bulk
+        retried = command("operation", operation="retried-operation")
+        command("operation", operation="retried-operation", error="conflict")
+        assert call("command_receipt", {"operation_id":"retried-operation"}) == {"conversation_id":conversation,
+            "operation_id":"retried-operation", "status":"completed", "result":retried}
+        call("command_receipt", {"operation_id":"bulk-0"}, error="not_found")
+        assert call("command_receipt", {"operation_id":"bulk-149"})["result"]["text"] == "guest:149"
+        checked("150-sequential-commands-free-old-receipts-and-a-retry-runs-once")
         independent = owner.call("create", {"cwd":str(project)})["info"]["id"]
         independent_view = owner.call("view", {"conversation_id":independent})["subscription"]
         (project / "held-command.release").unlink()
@@ -222,7 +234,7 @@ def main():
             owner.responses[held_close] = frame
         assert owner.responses[held_close]["error"]["code"] in ["failed", "cancelled"]
         # The unrelated owner/view remains usable; close is not runtime shutdown.
-        owner.call("set_mode", {"conversation_id":independent, "mode":"plan"})
+        owner.call("configure", {"conversation_id":independent, "configuration":{"mode":"plan"}})
         owner.event(lambda frame: frame.get("subscription") == independent_view
                     and frame.get("event", {}).get("type") == "state"
                     and frame["event"]["state"]["configuration"]["mode"] == "plan")
@@ -248,6 +260,29 @@ def main():
         assert not Path(f"/proc/{eof_pid}").exists()
         processes.remove(reopened)
         checked("eof-awaits-held-invocation-and-native-process-cleanup")
+        manifest = (args.commands_package / "mimir-plugin.toml").read_text()
+        assert 'id = "fixture.commands"' in manifest, manifest
+        second = out / "second-commands-package"
+        second.mkdir()
+        shutil.copy(args.commands_package / "plugin.wasm", second / "plugin.wasm")
+        (second / "mimir-plugin.toml").write_text(manifest.replace('id = "fixture.commands"', 'id = "fixture.second"'))
+        install = subprocess.run([str(binary), "plugin", "install", str(second)], cwd=home, env=env,
+                                 capture_output=True, timeout=args.install_timeout)
+        assert install.returncode == 0, install.stderr.decode(errors="replace")
+        shared = Consumer(binary, env, home, out, "shared", trace)
+        processes.append(shared)
+        owner = shared
+        conversation = shared.call("create", {"cwd":str(project)})["info"]["id"]
+        listed = {d["name"] for d in call("commands")["commands"]}
+        assert {"fixture.commands:echo", "fixture.second:echo"} <= listed and "echo" not in listed, listed
+        ambiguous = command("echo", "either", "ambiguous-operation", error="ambiguous_command")
+        assert ambiguous["message"] == "Command /echo is ambiguous. Use /fixture.commands:echo or /fixture.second:echo.", ambiguous
+        assert call("command_receipt", {"operation_id":"ambiguous-operation"})["error"]["code"] == "ambiguous_command"
+        for plugin in ["fixture.commands", "fixture.second"]:
+            assert command(f"{plugin}:echo", plugin)["text"] == f"guest:{plugin}"
+        shared.finish()
+        processes.remove(shared)
+        checked("qualified-names-run-each-plugin-and-a-shared-short-name-is-ambiguous")
         report["status"] = "passed"
     except BaseException as error:
         report["status"] = "failed"

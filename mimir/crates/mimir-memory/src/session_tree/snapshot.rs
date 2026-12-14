@@ -14,7 +14,7 @@ use super::{
     reducers::{
         active_branch_state_from_path, active_file_context_records_from_path,
         active_mode_from_path, active_plan_lifecycle_from_path, current_run_lifecycle_from_path,
-        latest_plan_lifecycle_from_path, pending_prompt_commands_from_path,
+        latest_plan_lifecycle_from_path, latest_plan_version, pending_prompt_commands_from_path,
         prompt_commands_from_path, run_lifecycles_from_path,
     },
     tree_rows::tree_rows_from_entries,
@@ -55,6 +55,8 @@ pub struct SessionProjectionSnapshot {
     pub workspace_runtime_state: WorkspaceRuntimeState,
     pub transcript_counts: SessionTranscriptCounts,
     pub usage: Usage,
+    /// Time of the newest entry on the active branch.
+    pub updated_at: Option<chrono::DateTime<chrono::Utc>>,
 }
 
 /// Saved control state without prompt bodies, attachments, or transcript payloads.
@@ -62,7 +64,13 @@ pub struct SessionProjectionSnapshot {
 pub struct SessionControlSnapshot {
     pub prompt_commands: Vec<SessionRequestState>,
     pub latest_plan_lifecycle: Option<SessionPlanLifecycle>,
+    /// How many documents the latest plan has had on the active branch: 1 for
+    /// its first, plus one for each later proposal that changed it while under
+    /// review. 0 without a plan.
+    pub latest_plan_version: u32,
     pub goal: Option<mimir_types::GoalRecord>,
+    /// Time of the newest entry on the active branch.
+    pub updated_at: Option<chrono::DateTime<chrono::Utc>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -78,13 +86,28 @@ impl SessionControlSnapshot {
         Self {
             prompt_commands: request_states(path.iter().filter_map(|entry| entry.prompt_command())),
             latest_plan_lifecycle: latest_plan_lifecycle_from_path(path),
+            latest_plan_version: latest_plan_version(
+                path.iter().filter_map(|entry| entry.plan_lifecycle()),
+            ),
             goal: path
                 .iter()
                 .rev()
                 .find_map(|entry| entry.goal_change())
                 .map(|change| change.goal.clone()),
+            updated_at: path.iter().filter_map(|entry| entry_time(entry)).max(),
         }
     }
+
+    /// Keeps `updated_at` current as entries are appended to the active branch.
+    pub(crate) fn saw(&mut self, entry: &SessionEntry) {
+        self.updated_at = self.updated_at.max(entry_time(entry));
+    }
+}
+
+fn entry_time(entry: &SessionEntry) -> Option<chrono::DateTime<chrono::Utc>> {
+    chrono::DateTime::parse_from_rfc3339(entry.timestamp())
+        .ok()
+        .map(|time| time.with_timezone(&chrono::Utc))
 }
 
 fn request_states<'a>(
@@ -114,7 +137,14 @@ impl SessionProjectionSnapshot {
         SessionControlSnapshot {
             prompt_commands: request_states(self.prompt_commands.iter()),
             latest_plan_lifecycle: self.latest_plan_lifecycle.clone(),
+            latest_plan_version: latest_plan_version(self.display_items.iter().filter_map(
+                |entry| match &entry.item {
+                    SessionDisplayItem::PlanLifecycle(plan) => Some(plan),
+                    _ => None,
+                },
+            )),
             goal: self.goal.clone(),
+            updated_at: self.updated_at,
         }
     }
 }
@@ -134,6 +164,8 @@ pub struct TerminalRun {
 #[derive(Debug, Clone, PartialEq, serde::Serialize)]
 pub struct SessionDisplayEntry {
     pub entry_id: String,
+    /// The saved entry's own timestamp.
+    pub at: String,
     pub item: SessionDisplayItem,
 }
 
@@ -177,6 +209,7 @@ impl SessionDisplayEntryRef<'_> {
         mimir_types::metrics::JSONL_DISPLAY_ENTRIES.increment();
         SessionDisplayEntry {
             entry_id: self.entry_id.to_string(),
+            at: self.entry.timestamp().to_string(),
             item,
         }
     }
@@ -196,6 +229,14 @@ pub enum SessionDisplayItem {
     BranchSummary(String),
 
     PluginSnapshot(super::PluginDisplaySnapshot),
+    Goal(SessionGoalEvent),
+}
+
+/// A goal change a reader sees.
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+pub struct SessionGoalEvent {
+    pub event: mimir_types::GoalEvent,
+    pub change: mimir_types::GoalChange,
 }
 
 /// Persisted detail for a visible compaction checkpoint.
@@ -361,6 +402,10 @@ impl SessionProjectionSnapshot {
             workspace_runtime_state,
             transcript_counts,
             usage,
+            updated_at: active_path
+                .iter()
+                .filter_map(|entry| entry_time(entry))
+                .max(),
         }
     }
 }
@@ -618,6 +663,9 @@ fn has_display_item(entry: &SessionEntry) -> bool {
         || entry.compaction().is_some()
         || entry.branch_summary().is_some()
         || entry.plan_lifecycle().is_some()
+        || entry
+            .goal_change()
+            .is_some_and(|change| change.event().is_some())
         || entry.prompt_command().is_some_and(|command| {
             command.status == super::PromptCommandStatus::Started
                 && !command.subagent_completions.is_empty()
@@ -676,6 +724,14 @@ fn display_item_from_entry(entry: &SessionEntry) -> Option<SessionDisplayItem> {
     }
     if let Some(lifecycle) = entry.plan_lifecycle() {
         return Some(SessionDisplayItem::PlanLifecycle(lifecycle.clone()));
+    }
+    if let Some(change) = entry.goal_change() {
+        return change.event().map(|event| {
+            SessionDisplayItem::Goal(SessionGoalEvent {
+                event,
+                change: change.clone(),
+            })
+        });
     }
     entry.prompt_command().and_then(|command| {
         (command.status == super::PromptCommandStatus::Started

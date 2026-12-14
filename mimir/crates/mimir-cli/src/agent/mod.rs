@@ -506,22 +506,26 @@ impl MimirAgentBuilder {
 }
 
 /// Claims boundary input for the root agent: a bounded batch of background
-/// completions and every pending plugin notice, delivered as one hidden message.
+/// completions, every pending plugin notice and the user's actions on
+/// children, delivered as one hidden message.
 pub(crate) fn boundary_follow_up(
     runs: Option<&SubagentRuns>,
     notices: Option<&crate::runtime::notices::SessionNotices>,
 ) -> Option<mimir_agent::RunInput> {
     let completions = runs.map(SubagentRuns::take_pending_completions);
     let notices = notices.map(crate::runtime::notices::SessionNotices::take);
+    let actions = runs.map(SubagentRuns::take_user_actions);
     let completions = completions.unwrap_or_default();
     let notices = notices.unwrap_or_default();
-    if completions.is_empty() && notices.is_empty() {
+    let actions = actions.unwrap_or_default();
+    if completions.is_empty() && notices.is_empty() && actions.is_empty() {
         return None;
     }
     let workers = runs
         .filter(|_| !completions.is_empty())
         .map(SubagentRuns::session_worker_presentations);
-    let input = mimir_agent::RunInput::boundary_follow_up(completions, notices);
+    let input = mimir_agent::RunInput::boundary_follow_up(completions, notices)
+        .with_user_subagent_actions(actions);
     Some(match workers {
         Some(workers) => input.with_session_workers(workers),
         None => input,

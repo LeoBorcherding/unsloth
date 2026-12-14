@@ -98,6 +98,10 @@ def main():
         assert pending_request["questions"] == question["questions"], waiting
         assert pending_request["source"] == {"kind": "main"}, waiting
         assert "approval" not in pending_request, waiting
+        owner.call("summaries")
+        asked = owner.event(lambda frame: frame.get("subscription") == "summaries"
+                            and frame["event"]["type"] == "summary" and frame["event"]["summary"]["waiting"])
+        assert asked["event"]["summary"]["waiting"] == [{"kind": "question", "source": {"kind": "main"}, "request_id": pending}], asked
         answer = {"conversation_id": conversation, "subscription": live,
                   "user_request_id": pending, "answers": [
                       {"question_id": "q" * id_bytes, "selected_options": ["l" * label_bytes],
@@ -156,11 +160,12 @@ def main():
                                  and frame.get("event", {}).get("type") == "checkpoint"
                                  and frame["position"] > accepted["position"])
         rows, pages = owner.history(conversation, checkpoint["event"]["cut"])
-        answers = [row for row in rows if row.get("answer")]
+        answers = [row for row in owner.expanded(conversation, rows) if row.get("answer")]
         assert len(answers) == 1 and answers[0]["kind"] == "user", answers
         assert answers[0]["answer"]["request_id"] == request
         assert answers[0]["answer"]["user_request_id"] == pending
         assert answers[0]["answer"]["answers"] == answer["answers"]
+        assert answers[0]["answer"]["questions"] == question["questions"], "the answer row carries what was asked"
         checked("native controls and saved answers preserve IDs 128/129/4096, labels 1024/1025/8192 and freeform 16384/16385/32768 bytes; wrong label is rejected natively")
         report.update(cleared_position=cleared["position"], accepted_position=accepted["position"],
                       checkpoint_position=checkpoint["position"], saved_answer=answers[0])

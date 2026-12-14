@@ -338,8 +338,11 @@ fn completed_goal_record() -> mimir_types::GoalRecord {
             limitations: None,
             completed_at: "2026-09-28T10:05:00Z".into(),
         }),
-        requested_duration: None,
+        done_when: Vec::new(),
+        max_rounds: None,
         started_at: "2026-09-28T10:00:00Z".into(),
+        alternative: None,
+        accepted_alternatives: Vec::new(),
     }
 }
 
@@ -1506,6 +1509,7 @@ fn readable_plan_lifecycle_adds_no_transcript_row() {
         "session-a",
         &[mimir_memory::SessionDisplayEntry {
             entry_id: "plan-ready".into(),
+            at: String::new(),
             item: SessionDisplayItem::PlanLifecycle(lifecycle),
         }],
         None,
@@ -1531,6 +1535,7 @@ fn plan_lifecycle_renders_missing_artifact_error() {
         "session-a",
         &[mimir_memory::SessionDisplayEntry {
             entry_id: "plan-missing".into(),
+            at: String::new(),
             item: SessionDisplayItem::PlanLifecycle(lifecycle),
         }],
         None,
@@ -1572,6 +1577,7 @@ fn plan_lifecycle_renders_corrupt_artifact_error() {
             "session-a",
             &[mimir_memory::SessionDisplayEntry {
                 entry_id: "plan-corrupt".into(),
+                at: String::new(),
                 item: SessionDisplayItem::PlanLifecycle(lifecycle),
             }],
             None,
@@ -1597,18 +1603,22 @@ fn plugin_snapshot_replays_at_its_original_turn_and_part_anchor() {
     let items = vec![
         mimir_memory::SessionDisplayEntry {
             entry_id: "user".into(),
+            at: String::new(),
             item: SessionDisplayItem::Message(Message::user("request")),
         },
         mimir_memory::SessionDisplayEntry {
             entry_id: "assistant".into(),
+            at: String::new(),
             item: SessionDisplayItem::Message(Message::assistant("before dashboard")),
         },
         mimir_memory::SessionDisplayEntry {
             entry_id: "later".into(),
+            at: String::new(),
             item: SessionDisplayItem::Message(Message::user("after dashboard")),
         },
         mimir_memory::SessionDisplayEntry {
             entry_id: "saved".into(),
+            at: String::new(),
             item: SessionDisplayItem::PluginSnapshot(mimir_memory::PluginDisplaySnapshot {
                 plugin_id: "usage.plugin".into(),
                 title: "Usage".into(),

@@ -13,6 +13,9 @@ pub struct ActiveRequest {
     freeform_answers: Vec<String>,
     notes_visible: bool,
     pub(super) transient: bool,
+    /// The subagent waiting on it, named for the person; `None` for the main
+    /// agent.
+    pub(super) child: Option<String>,
 }
 
 impl ActiveRequest {
@@ -29,7 +32,12 @@ impl ActiveRequest {
             freeform_answers: vec![String::new(); question_count],
             notes_visible: false,
             transient: false,
+            child: None,
         }
+    }
+
+    pub fn child(&self) -> Option<&str> {
+        self.child.as_deref()
     }
 
     pub(super) fn bind_tool(&mut self, request: Self) {

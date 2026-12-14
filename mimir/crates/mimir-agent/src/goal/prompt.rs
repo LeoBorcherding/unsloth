@@ -11,7 +11,8 @@ Work
 
 Decide unattended
 - The user is not available for questions. Choose the most reasonable option, note it as an assumption, and continue.
-- Use update_goal pause only when continuing would need an unsafe or irreversible guess, and blocked only for an external prerequisite you have confirmed, such as missing access or credentials. Difficulty or a failing check is work to do, not a blocker.
+- Use update_goal pause only when continuing would need an unsafe or irreversible guess, and blocked only for an external prerequisite you have confirmed, such as missing access or credentials. Difficulty, a failing check, or a reversible choice within the objective is work to do, not a reason to stop.
+- When you do stop, state what you need from the user. If you could carry out a different path yourself that changes what the goal delivers or verifies, offer it as the alternative; the user may accept it instead of providing what you need.
 
 Finish
 - Before finishing, audit the objective requirement by requirement against current behavior: exercise the real entry points, inspect visual output when it matters, and cite concrete sources for research. Reuse evidence that is still valid; check again anything that changed since.
@@ -19,6 +20,28 @@ Finish
 
 Time
 - Watch the time remaining. When the finalization reserve is active, integrate and verify what you have, then call finish_goal or summarize honestly what is done and what remains. Running out of time never counts as completion.";
+
+const DONE_WHEN_GUIDANCE: &str = "\n\nDone when\n- goal_state.doneWhen lists the user's acceptance criteria. The goal is complete only when every one holds. Name each one, worded as written, as a requirement in your finish_goal checklist; the reviewer judges each criterion separately.";
+
+const ACCEPTED_ALTERNATIVES_GUIDANCE: &str = "\n\nAccepted alternatives\n- goal_state.acceptedAlternatives lists alternatives you proposed that the user accepted. They change the goal's terms: deliver and verify the goal on that basis, and say so in your finish_goal checklist.";
+
+const ROUND_LIMIT_GUIDANCE: &str = "\n\nRounds\n- goal_state.maxRounds caps the work rounds and goal_state.round is the current one. When the cap is reached the goal pauses without completing, so leave room to verify and call finish_goal before the last round ends.";
+
+/// The goal contract for `record`: the shared text, plus a paragraph for each
+/// term the user set, so a goal without them sends the shared text alone.
+pub(crate) fn execution(record: &mimir_types::GoalRecord) -> String {
+    let mut text = GOAL_PROMPT.to_string();
+    if !record.done_when.is_empty() {
+        text.push_str(DONE_WHEN_GUIDANCE);
+    }
+    if record.max_rounds.is_some() {
+        text.push_str(ROUND_LIMIT_GUIDANCE);
+    }
+    if !record.accepted_alternatives.is_empty() {
+        text.push_str(ACCEPTED_ALTERNATIVES_GUIDANCE);
+    }
+    text
+}
 
 pub(crate) const CONTINUE_GUIDANCE: &str =
     "Continue working toward the goal: take the next step the evidence supports.";
@@ -67,14 +90,17 @@ mod tests {
             id: mimir_types::GoalId::new("goal"),
             revision: 2,
             objective: "Ship CSV export".into(),
+            done_when: Vec::new(),
             phase: mimir_types::GoalPhase::Active,
             cause: mimir_types::GoalCause::NaturalContinuation,
             reason: None,
             review_gap: None,
             work_rounds_started: 2,
             completion: None,
-            requested_duration: None,
+            max_rounds: None,
             started_at: "2026-09-28T10:00:00Z".into(),
+            alternative: None,
+            accepted_alternatives: Vec::new(),
         };
         assert_eq!(continuation(&record, false), CONTINUE_GUIDANCE);
         record.review_gap = Some("run the CLI end to end".into());

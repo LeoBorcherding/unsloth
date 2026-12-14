@@ -6,25 +6,24 @@ use async_trait::async_trait;
 use mimir_runtime::ServiceKey;
 
 pub use crate::carrier::bindings::mimir::sessions::session_control::{
-    AcceptedAnswer, Answer, ApprovalDetails, ChildControl, ChildHeader, ChildInfo, ChildOutcome,
-    CommandResult, Compaction, CompactionBasis, CompactionMeasurement, CompactionTrigger,
-    Completion, Configuration, ConfigurationChange, ContextRevision, ContextSelection,
-    ContextSnapshot, Delivery, DisplayEntry, DisplayItem, EntryAnchor, EntryHeader, EntryPage,
-    EntrySelection, ExecutionPreparation, ExecutionPreparationPhase, FollowUpKind, GoalAction,
-    GoalAdmission, GoalCause, GoalChange, GoalControls, GoalInfo, GoalPhase, GoalStart, Input,
-    JournalCut, JournalRef, McpRemote, McpServer, McpStdio, McpTransport, Mode, ModelChoice,
-    Notice, PageEntry, PendingFollowUp, PlanArtifact, PlanDecision, PlanLifecycle, PlanStatus,
-    PluginSnapshot, ProviderChoice, Question, QuestionOption, Quiescence, ReasoningControl,
-    RequestInfo, RequestStatus, Retirement, SessionError, SessionInfo, SessionPage,
+    AcceptedAnswer, Answer, ApprovalDetails, ChildAttemptRef, ChildControl, ChildEnd, ChildHeader,
+    ChildInfo, ChildOutcome, CommandResult, Compaction, CompactionBasis, CompactionMeasurement,
+    CompactionTrigger, Completion, Configuration, ConfigurationChange, ContextRevision,
+    ContextSelection, ContextSnapshot, ControlSource, Delivery, DisplayEntry, DisplayItem,
+    EntryAnchor, EntryHeader, EntryPage, EntrySelection, ExecutionPreparation,
+    ExecutionPreparationPhase, FilePage, FollowUpKind, GoalAction, GoalAdmission, GoalCause,
+    GoalChange, GoalControls, GoalCriterion, GoalEvent, GoalEventKind, GoalGuidance, GoalInfo,
+    GoalPhase, GoalTerms, Input, JournalCut, JournalRef, McpRemote, McpServer, McpStdio,
+    McpTransport, Mode, ModelChoice, Notice, PageEntry, PendingFollowUp, PendingUserRequest,
+    PlanArtifact, PlanDecision, PlanLifecycle, PlanStatus, PluginSnapshot, ProjectFile,
+    ProviderChoice, Question, QuestionOption, Quiescence, ReasoningControl, RequestInfo,
+    RequestStatus, Retirement, SessionAgent, SessionError, SessionInfo, SessionPage,
     SkillDescription, SnapshotEmphasis, SnapshotSpan, SnapshotTone, SubagentCompletion,
-    SubagentDescription, SummaryDefault, SummaryTarget, UserRequest, ViewActivity,
-    ViewActivityItem, ViewCheckpoint, ViewChild, ViewDetail, ViewEvent, ViewItem, ViewObservation,
-    ViewStart, ViewState,
+    SubagentDescription, SummaryDefault, SummaryTarget, TerminalInfo, TerminalStatus,
+    TerminationReason, TodoItem, TodoList, TodoStatus, UserRequest, ViewActivity, ViewActivityItem,
+    ViewCheckpoint, ViewChild, ViewDetail, ViewEvent, ViewItem, ViewObservation, ViewStart,
+    ViewState,
 };
-pub use crate::carrier::bindings::mimir::sessions::session_control::{
-    ChildAttemptRef, PendingUserRequest, UserRequestSource,
-};
-pub use crate::carrier::bindings::mimir::sessions::session_control::{FilePage, ProjectFile};
 pub use crate::input_types::{
     FileSelection, Image, ReferenceKind, SkillSelection, SubagentSelection, TextRange,
 };
@@ -211,12 +210,28 @@ pub trait PluginSession: Send + Sync {
         handle: &str,
         attempt: u32,
         text: String,
+        source: ControlSource,
     ) -> Result<ChildControl, SessionError>;
     /// Request cancellation of exactly one attempt.
     ///
     /// # Errors
     /// Returns an error if the session retired or the child is unknown.
-    fn stop_child(&self, handle: &str, attempt: u32) -> Result<ChildControl, SessionError>;
+    fn stop_child(
+        &self,
+        handle: &str,
+        attempt: u32,
+        source: ControlSource,
+    ) -> Result<ChildControl, SessionError>;
+    /// Retained background terminals of this session's own model.
+    fn terminals(&self) -> Result<Vec<TerminalInfo>, SessionError>;
+    /// Recent output of one launch without consuming the model's unread output.
+    fn terminal_tail(
+        &self,
+        launch_id: &str,
+        max_bytes: u32,
+    ) -> Result<Option<String>, SessionError>;
+    /// Stop one running launch; false when it had already ended.
+    async fn stop_terminal(&self, launch_id: &str) -> Result<bool, SessionError>;
 }
 
 /// Shared session creation and restoration. Implementations reuse one live
@@ -276,6 +291,8 @@ pub trait SessionControl: Send + Sync {
         project_trust: Option<bool>,
         summary: SummaryDefault,
     ) -> Result<Arc<dyn PluginSession>, SessionError>;
+    /// Delete a saved session that no process has open.
+    async fn delete(&self, id: String) -> Result<(), SessionError>;
 }
 
 impl SessionError {
