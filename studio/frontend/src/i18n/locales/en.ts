@@ -8814,4 +8814,23 @@ export const en = {
       saveFailed: "Failed to save project",
     },
   },
+  apiSampling: {
+    title: "Saved sampling",
+    description: "Per-model sampling for API requests and new chats.",
+    empty:
+      "No saved sampling yet. Turn on \"{remember}\" in Chat's Sampling settings, or edit a model's sampling above.",
+    loadFailed: "Could not load saved sampling",
+    forgetFailed: "Failed to forget saved sampling",
+    edit: "Edit sampling",
+    editFor: "Edit sampling for {model}",
+    forget: "Forget this sampling",
+    forgetFor: "Forget sampling for {model}",
+    forgetting: "Forgetting",
+    dialogTitle: "Sampling",
+    dialogDescription:
+      "Fills what API requests to {model} leave out, and new chats start from it. Leave a field blank to follow the model's recommendation.",
+    range: "({min} to {max})",
+    recommended: "Recommended",
+    saving: "Saving",
+  },
 } as const;

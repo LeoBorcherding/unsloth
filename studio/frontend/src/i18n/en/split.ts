@@ -56,6 +56,7 @@ export const LAZY_SURFACES: Readonly<Record<string, readonly string[]>> = {
   translate: [],
   skills: [],
   decisions: [],
+  apiSampling: [],
 };
 
 type Tree = { [key: string]: string | Tree };

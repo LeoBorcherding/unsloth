@@ -1,11 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import "@/i18n/en/surfaces";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Spinner } from "@/components/ui/spinner";
 import { readAllSavedSampling } from "@/features/chat/api/model-sampling-defaults-api";
 import type { SavedSampling } from "@/features/chat/lib/sampling-memory";
+import { useT } from "@/i18n";
 import { TrashIcon } from "@/lib/hugeicons-derived";
 import { cn } from "@/lib/utils";
 import { SlidersHorizontalIcon } from "@hugeicons/core-free-icons";
@@ -30,6 +32,7 @@ export function SavedSamplingPanel({
   version: number;
   onEdit: (modelId: string) => void;
 }): ReactElement {
+  const t = useT();
   const [sampling, setSampling] = useState<Record<
     string,
     SavedSampling
@@ -57,10 +60,10 @@ export function SavedSamplingPanel({
         return;
       }
       setError(
-        err instanceof Error ? err.message : "Could not load saved sampling",
+        err instanceof Error ? err.message : t("apiSampling.loadFailed"),
       );
     }
-  }, []);
+  }, [t]);
 
   useEffect(() => {
     void load();
@@ -75,7 +78,7 @@ export function SavedSamplingPanel({
         toast.error(
           err instanceof Error
             ? err.message
-            : "Failed to forget saved sampling",
+            : t("apiSampling.forgetFailed"),
         );
       } finally {
         setForgetting((prev) => {
@@ -86,7 +89,7 @@ export function SavedSamplingPanel({
       }
       await load();
     },
-    [load],
+    [load, t],
   );
 
   const entries = Object.entries(sampling ?? {});
@@ -95,10 +98,10 @@ export function SavedSamplingPanel({
     <section className="flex flex-col gap-3 pt-2">
       <div className="flex flex-col gap-1">
         <h2 className="text-ui-16 font-semibold tracking-[-0.01em] text-foreground">
-          Saved sampling
+          {t("apiSampling.title")}
         </h2>
         <p className="text-sm text-muted-foreground">
-          Per-model sampling for API requests and new chats.
+          {t("apiSampling.description")}
         </p>
       </div>
 
@@ -122,8 +125,9 @@ export function SavedSamplingPanel({
             emptySingle ? "rounded-full py-3" : "rounded-xl py-6",
           )}
         >
-          No saved sampling yet. Turn on &quot;Remember for this model&quot; in
-          Chat&apos;s Sampling settings, or edit a model&apos;s sampling above.
+          {t("apiSampling.empty", {
+            remember: t("chatExtras.samplingFooter.remember"),
+          })}
         </p>
       ) : (
         <ul className="elevated-card flex flex-col divide-y divide-border/60 overflow-hidden bg-card dark:divide-background">
@@ -137,15 +141,15 @@ export function SavedSamplingPanel({
                   {modelId}
                 </span>
                 <span className="min-w-0 break-words text-ui-11 text-muted-foreground">
-                  {describeSampling(saved).join(" · ")}
+                  {describeSampling(saved, t).join(" · ")}
                 </span>
               </div>
               <div className="flex shrink-0 items-center gap-1">
                 <Button
                   variant="ghost"
                   size="icon-sm"
-                  aria-label={`Edit sampling for ${modelId}`}
-                  title="Edit sampling"
+                  aria-label={t("apiSampling.editFor", { model: modelId })}
+                  title={t("apiSampling.edit")}
                   onClick={() => onEdit(modelId)}
                 >
                   <HugeiconsIcon
@@ -157,13 +161,13 @@ export function SavedSamplingPanel({
                   variant="ghost"
                   size="icon-sm"
                   className="text-destructive hover:text-destructive"
-                  aria-label={`Forget sampling for ${modelId}`}
-                  title="Forget this sampling"
+                  aria-label={t("apiSampling.forgetFor", { model: modelId })}
+                  title={t("apiSampling.forget")}
                   disabled={forgetting.has(modelId)}
                   onClick={() => void forget(modelId, saved)}
                 >
                   {forgetting.has(modelId) ? (
-                    <Spinner label="Forgetting" />
+                    <Spinner label={t("apiSampling.forgetting")} />
                   ) : (
                     <HugeiconsIcon icon={TrashIcon} strokeWidth={1.75} />
                   )}

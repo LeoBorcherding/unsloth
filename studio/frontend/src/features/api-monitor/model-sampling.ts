@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import "../../i18n/en/surfaces.ts";
 import {
   SAMPLING_FIELDS,
   SAMPLING_RANGES,
@@ -8,21 +9,25 @@ import {
   type SavedSampling,
 } from "@/features/chat/lib/sampling-memory";
 import { snapToStep } from "@/features/model-picker/components/snap-to-step";
+import type { TranslationKey } from "@/i18n";
 
 /** Chat's slider labels. */
-export const SAMPLING_LABELS: Record<SamplingField, string> = {
-  temperature: "Temperature",
-  topP: "Top P",
-  topK: "Top K",
-  minP: "Min P",
-  repetitionPenalty: "Repetition Penalty",
-  presencePenalty: "Presence Penalty",
+export const SAMPLING_LABEL_KEYS: Record<SamplingField, TranslationKey> = {
+  temperature: "runSettings.sampling.temperature",
+  topP: "runSettings.sampling.topP",
+  topK: "runSettings.sampling.topK",
+  minP: "runSettings.sampling.minP",
+  repetitionPenalty: "runSettings.sampling.repetitionPenalty",
+  presencePenalty: "runSettings.sampling.presencePenalty",
 };
 
-export function describeSampling(sampling: SavedSampling): string[] {
+export function describeSampling(
+  sampling: SavedSampling,
+  t: (key: TranslationKey) => string,
+): string[] {
   return SAMPLING_FIELDS.flatMap((field) => {
     const value = sampling[field];
-    return value === undefined ? [] : [`${SAMPLING_LABELS[field]} ${value}`];
+    return value === undefined ? [] : [`${t(SAMPLING_LABEL_KEYS[field])} ${value}`];
   });
 }
 

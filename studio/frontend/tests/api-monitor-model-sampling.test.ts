@@ -4,6 +4,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
+import { enText } from "./helpers/en-text.ts";
 import { readSrc, registerStoreStubResolver } from "./helpers/kit.ts";
 
 registerStoreStubResolver();
@@ -57,11 +58,11 @@ test("a blank field follows the recommendation and a typed one is clamped as Cha
   assert.equal(readSamplingField("temperature", "  "), null);
   assert.equal(readSamplingField("temperature", "warm"), undefined);
   assert.equal(readSamplingField("temperature", "3"), 2);
-  assert.equal(readSamplingField("topP", "0.93"), 0.95);
+  assert.equal(readSamplingField("topP", "0.934"), 0.93);
   assert.equal(readSamplingField("topK", "20.4"), 20);
   assert.equal(readSamplingField("topK", "-1"), 0);
   assert.equal(readSamplingField("repetitionPenalty", "0.5"), 1);
-  assert.equal(readSamplingField("presencePenalty", "0.27"), 0.3);
+  assert.equal(readSamplingField("presencePenalty", "0.274"), 0.27);
 });
 
 test("the draft shows saved values and blanks, and parses back to them", () => {
@@ -154,8 +155,8 @@ test("a failed write leaves Chat's memory alone and reaches the caller", async (
 test("the API page and Chat's sliders share one set of ranges", () => {
   const sheet = readSrc("features/chat/chat-settings-sheet.tsx");
   const sampling = sheet.slice(
-    sheet.indexOf('<CollapsibleSection label="Sampling"'),
-    sheet.indexOf('<CollapsibleSection label="Tools"'),
+    sheet.indexOf('label={t("runSettings.sections.sampling")}'),
+    sheet.indexOf('label={t("runSettings.sections.tools")}'),
   );
   for (const field of SAMPLING_FIELDS) {
     assert.ok(
@@ -167,11 +168,11 @@ test("the API page and Chat's sliders share one set of ranges", () => {
 });
 
 test("the summary names each saved value in Chat's words", () => {
-  assert.deepEqual(describeSampling({ topK: 20, temperature: 0.3 }), [
+  assert.deepEqual(describeSampling({ topK: 20, temperature: 0.3 }, enText), [
     "Temperature 0.3",
     "Top K 20",
   ]);
-  assert.deepEqual(describeSampling({}), []);
+  assert.deepEqual(describeSampling({}, enText), []);
 });
 
 test("the list keeps only models with a usable saved value", async (t) => {

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import "@/i18n/en/surfaces";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -22,10 +23,11 @@ import {
   fromApiSampling,
   sameSampling,
 } from "@/features/chat/lib/sampling-memory";
+import { useT } from "@/i18n";
 import { type ReactElement, useEffect, useId, useState } from "react";
 import { toast } from "sonner";
 import {
-  SAMPLING_LABELS,
+  SAMPLING_LABEL_KEYS,
   type SamplingDraft,
   parseSamplingDraft,
   readSamplingField,
@@ -46,6 +48,7 @@ export function ModelSamplingDialog({
   modelId: string;
   onSaved: () => void;
 }): ReactElement {
+  const t = useT();
   // undefined while the first read is out.
   const [saved, setSaved] = useState<SavedSampling | null | undefined>();
   const [error, setError] = useState<string | null>(null);
@@ -71,7 +74,7 @@ export function ModelSamplingDialog({
           setError(
             err instanceof Error
               ? err.message
-              : "Failed to read saved sampling",
+              : t("chatExtras.samplingFooter.readFailed"),
           );
         }
       });
@@ -88,6 +91,9 @@ export function ModelSamplingDialog({
     return () => controller.abort();
   }, [open, modelId]);
 
+  const [descriptionBefore, descriptionAfter] = t(
+    "apiSampling.dialogDescription",
+  ).split("{model}");
   const next = parseSamplingDraft(draft);
   const unchanged =
     next !== null && saved !== undefined && sameSampling(next, saved ?? {});
@@ -100,15 +106,15 @@ export function ModelSamplingDialog({
       onSaved();
       toast.success(
         Object.keys(next).length > 0
-          ? "Sampling saved for this model."
-          : "Saved sampling forgotten for this model.",
+          ? t("chatExtras.samplingFooter.saved")
+          : t("chatExtras.samplingFooter.forgotten"),
       );
       onOpenChange(false);
     } catch (err: unknown) {
       toast.error(
         err instanceof Error
           ? err.message
-          : "Failed to save sampling for this model",
+          : t("chatExtras.samplingFooter.saveFailed"),
       );
     } finally {
       setSaving(false);
@@ -119,12 +125,11 @@ export function ModelSamplingDialog({
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="corner-squircle dialog-soft-surface gap-5 sm:max-w-md">
         <DialogHeader>
-          <DialogTitle>Sampling</DialogTitle>
+          <DialogTitle>{t("apiSampling.dialogTitle")}</DialogTitle>
           <DialogDescription>
-            Fills what API requests to{" "}
-            <span className="break-all font-mono">{modelId}</span> leave out,
-            and new chats start from it. Leave a field blank to follow the
-            model&apos;s recommendation.
+            {descriptionBefore}
+            <span className="break-all font-mono">{modelId}</span>
+            {descriptionAfter}
           </DialogDescription>
         </DialogHeader>
 
@@ -134,7 +139,7 @@ export function ModelSamplingDialog({
           </div>
         ) : saved === undefined ? (
           <span className="font-mono text-ui-12 text-muted-foreground">
-            Loading…
+            {t("common.loading")}
           </span>
         ) : (
           <div className="flex flex-col gap-3">
@@ -149,9 +154,9 @@ export function ModelSamplingDialog({
                   className="flex items-center justify-between gap-4"
                 >
                   <Label htmlFor={id}>
-                    {SAMPLING_LABELS[field]}
+                    {t(SAMPLING_LABEL_KEYS[field])}
                     <span className="font-normal text-muted-foreground">
-                      ({min} to {max})
+                      {t("apiSampling.range", { min, max })}
                     </span>
                   </Label>
                   <Input
@@ -163,7 +168,9 @@ export function ModelSamplingDialog({
                     spellCheck={false}
                     value={draft[field]}
                     placeholder={
-                      shown === undefined ? "Recommended" : String(shown)
+                      shown === undefined
+                        ? t("apiSampling.recommended")
+                        : String(shown)
                     }
                     aria-invalid={
                       readSamplingField(field, draft[field]) === undefined
@@ -194,7 +201,7 @@ export function ModelSamplingDialog({
 
         <DialogFooter>
           <Button variant="outline" onClick={() => onOpenChange(false)}>
-            Cancel
+            {t("common.cancel")}
           </Button>
           <Button
             disabled={
@@ -202,7 +209,11 @@ export function ModelSamplingDialog({
             }
             onClick={() => void save()}
           >
-            {saving ? <Spinner label="Saving" /> : "Save"}
+            {saving ? (
+              <Spinner label={t("apiSampling.saving")} />
+            ) : (
+              t("common.save")
+            )}
           </Button>
         </DialogFooter>
       </DialogContent>

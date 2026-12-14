@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import "@/i18n/en/surfaces";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Spinner } from "@/components/ui/spinner";
@@ -18,6 +19,7 @@ import {
 } from "@/features/model-picker/api/engines";
 import { engineDisplayName } from "@/lib/managed-engine";
 import { forgetPerModelConfigsForOverrideKeys } from "@/features/model-picker/model-config/saved-run-settings";
+import { useT } from "@/i18n";
 import { TrashIcon } from "@/lib/hugeicons-derived";
 import { SlidersHorizontalIcon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
@@ -146,6 +148,7 @@ export function SavedModelSettingsPanel({
 }: {
   onEditSampling: (modelId: string) => void;
 }): ReactElement {
+  const t = useT();
   const [overrides, setOverrides] = useState<ApiModelOverrides | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [engines, setEngines] = useState<EngineStatus[]>();
@@ -282,8 +285,8 @@ export function SavedModelSettingsPanel({
                   <Button
                     variant="ghost"
                     size="icon-sm"
-                    aria-label={`Edit sampling for ${modelId}`}
-                    title="Edit sampling"
+                    aria-label={t("apiSampling.editFor", { model: modelId })}
+                    title={t("apiSampling.edit")}
                     // Sampling is saved per model, so every quant's row edits the same entry.
                     onClick={() =>
                       onEditSampling(splitModelOverrideKey(modelId)[0])
