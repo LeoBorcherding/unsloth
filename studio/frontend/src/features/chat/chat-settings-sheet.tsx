@@ -142,6 +142,7 @@ import {
 } from "./types/runtime";
 
 import { effectiveMinPMode, isMinPMode } from "./lib/min-p-policy";
+import { SAMPLING_RANGES } from "./lib/sampling-memory";
 import { mlxSpecFallbackMessage } from "./lib/mlx-spec-fallback";
 import { resolveQwenThinkingParams } from "./utils/qwen-sampling-table";
 
@@ -1586,9 +1587,7 @@ export function ChatSettingsPanel({
               <ParamSlider
                 label={t("runSettings.sampling.temperature")}
                 value={params.temperature}
-                min={0}
-                max={2}
-                step={0.01}
+                {...SAMPLING_RANGES.temperature}
                 onChange={set("temperature")}
                 info={t("runSettings.sampling.temperatureInfo")}
               />
@@ -1597,9 +1596,7 @@ export function ChatSettingsPanel({
               <ParamSlider
                 label={t("runSettings.sampling.topP")}
                 value={params.topP}
-                min={0}
-                max={1}
-                step={0.01}
+                {...SAMPLING_RANGES.topP}
                 onChange={set("topP")}
                 format={(v) => (v === 1 ? t("runSettings.off") : undefined)}
                 info={t("runSettings.sampling.topPInfo")}
@@ -1609,9 +1606,7 @@ export function ChatSettingsPanel({
               <ParamSlider
                 label={t("runSettings.sampling.topK")}
                 value={params.topK}
-                min={0}
-                max={100}
-                step={1}
+                {...SAMPLING_RANGES.topK}
                 onChange={set("topK")}
                 format={(v) => (v === 0 ? t("runSettings.off") : undefined)}
                 info={t("runSettings.sampling.topKInfo")}
@@ -1650,9 +1645,7 @@ export function ChatSettingsPanel({
                   disabled={
                     isVllm && effectiveMinPMode(params) === "server-default"
                   }
-                  min={0}
-                  max={1}
-                  step={0.01}
+                  {...SAMPLING_RANGES.minP}
                   onChange={set("minP")}
                   info={t("runSettings.sampling.minPInfo")}
                 />
@@ -1662,9 +1655,7 @@ export function ChatSettingsPanel({
               <ParamSlider
                 label={t("runSettings.sampling.repetitionPenalty")}
                 value={params.repetitionPenalty}
-                min={1}
-                max={2}
-                step={0.01}
+                {...SAMPLING_RANGES.repetitionPenalty}
                 onChange={set("repetitionPenalty")}
                 format={(v) => (v === 1 ? t("runSettings.off") : undefined)}
                 info={t("runSettings.sampling.repetitionPenaltyInfo")}
@@ -1674,9 +1665,7 @@ export function ChatSettingsPanel({
               <ParamSlider
                 label={t("runSettings.sampling.presencePenalty")}
                 value={params.presencePenalty}
-                min={0}
-                max={2}
-                step={0.01}
+                {...SAMPLING_RANGES.presencePenalty}
                 onChange={set("presencePenalty")}
                 format={(v) => (v === 0 ? t("runSettings.off") : undefined)}
                 info={t("runSettings.sampling.presencePenaltyInfo")}

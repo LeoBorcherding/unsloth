@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import "@/i18n/en/surfaces";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Spinner } from "@/components/ui/spinner";
@@ -11,13 +12,16 @@ import {
   fetchModelOverrides,
   putModelOverride,
 } from "@/features/model-picker/api/model-overrides";
+import { splitModelOverrideKey } from "@/features/model-picker/model-config/model-identity";
 import {
   type EngineStatus,
   listEngines,
 } from "@/features/model-picker/api/engines";
 import { engineDisplayName } from "@/lib/managed-engine";
 import { forgetPerModelConfigsForOverrideKeys } from "@/features/model-picker/model-config/saved-run-settings";
+import { useT } from "@/i18n";
 import { TrashIcon } from "@/lib/hugeicons-derived";
+import { SlidersHorizontalIcon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import {
   type ReactElement,
@@ -139,7 +143,12 @@ function describeOverride(
   return parts;
 }
 
-export function SavedModelSettingsPanel(): ReactElement {
+export function SavedModelSettingsPanel({
+  onEditSampling,
+}: {
+  onEditSampling: (modelId: string) => void;
+}): ReactElement {
+  const t = useT();
   const [overrides, setOverrides] = useState<ApiModelOverrides | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [engines, setEngines] = useState<EngineStatus[]>();
@@ -272,21 +281,38 @@ export function SavedModelSettingsPanel(): ReactElement {
                     {summary.length > 0 ? summary.join(" · ") : "App defaults"}
                   </span>
                 </div>
-                <Button
-                  variant="ghost"
-                  size="icon-sm"
-                  className="shrink-0 text-destructive hover:text-destructive"
-                  aria-label={`Forget settings for ${modelId}`}
-                  title="Forget these settings"
-                  disabled={forgetting.has(modelId)}
-                  onClick={() => void forget(modelId)}
-                >
-                  {forgetting.has(modelId) ? (
-                    <Spinner label="Forgetting" />
-                  ) : (
-                    <HugeiconsIcon icon={TrashIcon} strokeWidth={1.75} />
-                  )}
-                </Button>
+                <div className="flex shrink-0 items-center gap-1">
+                  <Button
+                    variant="ghost"
+                    size="icon-sm"
+                    aria-label={t("apiSampling.editFor", { model: modelId })}
+                    title={t("apiSampling.edit")}
+                    // Sampling is saved per model, so every quant's row edits the same entry.
+                    onClick={() =>
+                      onEditSampling(splitModelOverrideKey(modelId)[0])
+                    }
+                  >
+                    <HugeiconsIcon
+                      icon={SlidersHorizontalIcon}
+                      strokeWidth={1.75}
+                    />
+                  </Button>
+                  <Button
+                    variant="ghost"
+                    size="icon-sm"
+                    className="text-destructive hover:text-destructive"
+                    aria-label={`Forget settings for ${modelId}`}
+                    title="Forget these settings"
+                    disabled={forgetting.has(modelId)}
+                    onClick={() => void forget(modelId)}
+                  >
+                    {forgetting.has(modelId) ? (
+                      <Spinner label="Forgetting" />
+                    ) : (
+                      <HugeiconsIcon icon={TrashIcon} strokeWidth={1.75} />
+                    )}
+                  </Button>
+                </div>
               </li>
             );
           })}

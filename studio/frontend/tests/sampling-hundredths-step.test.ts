@@ -9,12 +9,13 @@ import { enText } from "./helpers/en-text.ts";
 import { readSrc } from "./helpers/kit.ts";
 
 const SHEET = "features/chat/chat-settings-sheet.tsx";
-const INPUT = "features/model-picker/components/numeric-value-input.tsx";
+const SNAP = "features/model-picker/components/snap-to-step.ts";
+const MEMORY = "features/chat/lib/sampling-memory.ts";
 
 const SLIDERS = {
-  "Top P": "runSettings.sampling.topP",
-  "Repetition Penalty": "runSettings.sampling.repetitionPenalty",
-  "Presence Penalty": "runSettings.sampling.presencePenalty",
+  "Top P": ["runSettings.sampling.topP", "topP"],
+  "Repetition Penalty": ["runSettings.sampling.repetitionPenalty", "repetitionPenalty"],
+  "Presence Penalty": ["runSettings.sampling.presencePenalty", "presencePenalty"],
 };
 
 function sliderBlock(key: string): string {
@@ -24,15 +25,16 @@ function sliderBlock(key: string): string {
   return source.slice(at, source.indexOf("/>", at));
 }
 
-for (const [label, key] of Object.entries(SLIDERS)) {
+for (const [label, [key, field]] of Object.entries(SLIDERS)) {
   test(`${label} slider steps by 0.01`, () => {
     assert.equal(enText(key), label);
-    assert.match(sliderBlock(key), /step=\{0\.01\}/);
+    assert.match(sliderBlock(key), new RegExp(`\\{\\.\\.\\.SAMPLING_RANGES\\.${field}\\}`));
+    assert.match(readSrc(MEMORY), new RegExp(`${field}: \\{ min: \\d+, max: \\d+, step: 0\\.01 \\}`));
   });
 }
 
 function loadSnapToStep() {
-  const source = readSrc(INPUT);
+  const source = readSrc(SNAP);
   const start = source.indexOf("export function snapToStep");
   const end = source.indexOf("\n}\n", start) + 3;
   const js = stripTypeScriptTypes(source.slice(start, end)).replace("export ", "");
