@@ -42,7 +42,7 @@ test("native ordered view lifecycle closed cannot leave the preview connected", 
   ]);
   await assert.rejects(
     consumeCodingEvents(source.body, new AbortController().signal),
-    /native conversation view closed.*Reopen/,
+    /chat was closed.*Reopen/,
   );
   assert.equal(source.cancelled(), true);
 });
@@ -79,7 +79,7 @@ test("malformed disconnected payload cannot leave the preview connected", async 
   const source = stream(["event:disconnected\ndata:not-json\n\n"]);
   await assert.rejects(
     consumeCodingEvents(source.body, new AbortController().signal),
-    /disconnected/,
+    /lost the connection/,
   );
 });
 
@@ -89,7 +89,7 @@ test("normal EOF is a disconnection; error events remain failures", async () => 
       stream([": heartbeat\n\n"], true).body,
       new AbortController().signal,
     ),
-    /disconnected/,
+    /lost the connection/,
   );
   await assert.rejects(
     consumeCodingEvents(
@@ -132,7 +132,7 @@ test("unbounded event fragments fail explicitly", async () => {
   const source = stream([`data:${"x".repeat(2 * 1024 * 1024)}`]);
   await assert.rejects(
     consumeCodingEvents(source.body, new AbortController().signal),
-    /delivery bound/,
+    /too large to show/,
   );
   assert.equal(source.cancelled(), true);
 });
@@ -249,7 +249,7 @@ test("fragmented Unicode event larger than the parser frame bound is delivered e
     consumeCodingEvents(source.body, new AbortController().signal, (value) => {
       received.push(value);
     }),
-    /disconnected/,
+    /lost the connection/,
   );
   assert.deepEqual(received, [
     {
@@ -300,7 +300,7 @@ test("fragment assembly rejects gaps, changed identities, interleaving and neste
           received.push(value);
         },
       ),
-      /fragment/i,
+      /couldn't read/,
     );
     assert.deepEqual(received, []);
   }
@@ -310,7 +310,7 @@ test("fragment assembly rejects gaps, changed identities, interleaving and neste
         stream(fragmentFrames({ type }), true).body,
         new AbortController().signal,
       ),
-      /fragment/i,
+      /couldn't read/,
     );
 });
 

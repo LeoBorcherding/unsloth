@@ -383,7 +383,7 @@ async function harness(
         },
         active_request: null,
         requests: [],
-        pending_user_request: false,
+        user_requests: [],
       },
     },
   });

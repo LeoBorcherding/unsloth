@@ -32,6 +32,7 @@ import {
 import { boundedContentKeyDown } from "./bounded-content";
 import { FileChangeReport } from "./file-change-report";
 import type { CodingRow } from "./run-types";
+import { declinedWords, type ToolEnd, toolEnd } from "./transcript-model";
 
 /** Expanded/collapsed choices outlive remounts (history paging, reconnect). */
 const Disclosures = createContext<Map<string, boolean> | null>(null);
@@ -220,10 +221,9 @@ function diffStats(tool: Tool) {
   return known ? { added, removed } : null;
 }
 
-const statusText: Record<string, string> = {
-  failed: "Failed",
-  cancelled: "Cancelled",
-  interrupted: "Interrupted",
+const endLabel: Partial<Record<ToolEnd["kind"], string>> = {
+  cancelled: "Stopped",
+  held_back: "Failed",
 };
 
 /** Tree geometry, in px from the row's left edge: the trunk (x 12.5) runs
@@ -389,11 +389,13 @@ export function ToolReport({
   const [open, toggle] = useDisclosure(key, false);
   const detail = useId();
   if (!tool) return null;
-  const failed = tool.status === "failed";
+  const end = toolEnd(tool);
+  const words = end && declinedWords(end);
+  const failed = end?.kind === "failed";
   const running = tool.status === "running";
   const { verb, subject } = toolLabel(tool);
   const stats = diffStats(tool);
-  const status = statusText[tool.status];
+  const status = words?.label ?? (end && endLabel[end.kind]);
   const output = tool.output.replace(/\s+$/, "");
   return (
     <div
@@ -429,9 +431,7 @@ export function ToolReport({
                 </span>
               </span>
             )}
-            {status && !failed && (
-              <span className="shrink-0 text-[11px]">{status}</span>
-            )}
+            {status && <span className="shrink-0 text-[11px]">{status}</span>}
           </>
         }
       >
@@ -440,7 +440,11 @@ export function ToolReport({
             {tool.argument}
           </pre>
         )}
-        {tool.output_profile?.kind === "file_change" ? (
+        {words ? (
+          <p className="py-1 text-[12px] text-muted-foreground">
+            {words.sentence}
+          </p>
+        ) : tool.output_profile?.kind === "file_change" ? (
           <FileChangeReport profile={tool.output_profile} />
         ) : output ? (
           <pre
@@ -463,6 +467,57 @@ export function ToolReport({
           </p>
         )}
       </RailRow>
+    </div>
+  );
+}
+
+/** A lone command's output, boxed, as a group of one command opens to it. */
+export function CommandOutput({ row }: { row: CodingRow }) {
+  const tool = row.tool;
+  if (!tool) return null;
+  const end = toolEnd(tool);
+  const sentence = end && declinedWords(end)?.sentence;
+  const output = tool.output.replace(/\s+$/, "");
+  if (sentence)
+    return (
+      <p
+        className="mt-2 text-[13px] text-muted-foreground"
+        data-testid="coding-tool-row"
+        data-call-id={tool.call_id}
+        data-tool-status={tool.status}
+      >
+        {sentence}
+      </p>
+    );
+  return (
+    <div
+      className="mt-2 flex min-w-0 flex-col gap-1"
+      data-testid="coding-tool-row"
+      data-call-id={tool.call_id}
+      data-invocation-id={tool.invocation_id ?? undefined}
+      data-tool-status={tool.status}
+      data-reading-owner={tool.invocation_id ?? tool.call_id}
+    >
+      {output ? (
+        <pre
+          className="max-h-108 overflow-auto overscroll-contain whitespace-pre-wrap break-words rounded-[10px] border border-[#ebebea] bg-[#fbfbfa] px-3 py-2.5 font-mono text-[12px] leading-[19px] text-foreground/85 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring dark:border-[#2a2a2a] dark:bg-[#141414] dark:text-[#d4d4d4]"
+          // biome-ignore lint/a11y/noNoninteractiveTabindex: Bounded output needs keyboard scrolling.
+          tabIndex={0}
+          onKeyDown={boundedContentKeyDown}
+          aria-label="Tool output"
+        >
+          {output}
+        </pre>
+      ) : (
+        <p className="text-[12px] text-muted-foreground/70">
+          {tool.status === "running" ? "Running…" : "No output"}
+        </p>
+      )}
+      {tool.clipped && (
+        <p role="note" className="text-[11px] text-muted-foreground">
+          Output clipped
+        </p>
+      )}
     </div>
   );
 }

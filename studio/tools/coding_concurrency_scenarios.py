@@ -212,7 +212,7 @@ def run_concurrency_scenarios(page, context, base, provider, first, second, seco
     # Typing is never native work: the composer stays editable and regains focus,
     # while its send explanation names the withheld native view.
     expect(composer).to_be_focused()
-    expect(send_explanation).to_have_text("Waiting for a connected, reconstructed native view.")
+    expect(send_explanation).to_have_text("Waiting for the chat to connect.")
     expect(page.get_by_test_id("coding-unsent-draft")).to_have_value("OVERLAP_DISCONNECTED_CANCEL: preserve draft without authority")
     assert len(prompts) == count
     snapshot(page, "concurrency-disconnected-cancel-focus")
@@ -241,7 +241,7 @@ def run_concurrency_scenarios(page, context, base, provider, first, second, seco
     # The composer stays editable while delivery is pending, so focus returns to
     # it; the send explanation shows the held submission blocks another send.
     expect(composer).to_be_focused()
-    expect(send_explanation).to_have_text("Reconcile the unconfirmed submission first.", timeout=60000)
+    expect(send_explanation).to_have_text("Checking whether your last message arrived.", timeout=60000)
     deadline = time.monotonic() + 60
     while not delayed and time.monotonic() < deadline:
         page.wait_for_timeout(50)

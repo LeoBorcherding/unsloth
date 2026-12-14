@@ -1220,20 +1220,34 @@ function focusAfterLayout(selector: string): void {
 
 const SHOWN_TAB = '[role="tab"][aria-selected="true"]';
 
-function canGoBackIn(tab: BrowserTab | undefined): boolean {
+export function canGoBackIn(tab: BrowserTab | undefined): boolean {
   const native = nativePage(tab);
   return Boolean(
     tab && (tab.index > 0 || tab.pageHistory?.back || (native && (tab.nativeError || tab.nativeHistory?.back))),
   );
 }
 
-function goBackIn(tab: BrowserTab | undefined): void {
+export function goBackIn(tab: BrowserTab | undefined): void {
   if (!tab) return;
   const native = nativePage(tab);
   if (native && tab.nativeError && returnToNativePage(tab.id)) return;
   if (native && tab.nativeHistory?.back) nativeAction(tab.id, "back");
   else if (!tab.pageHistory?.back || !sendFrameCommand(tab.id, { command: "go", delta: -1 })) {
     useBrowserStore.getState().goBack(tab.id);
+  }
+}
+
+export function canGoForwardIn(tab: BrowserTab | undefined): boolean {
+  return Boolean(
+    tab && (tab.index < tab.history.length - 1 || tab.pageHistory?.forward || (nativePage(tab) && tab.nativeHistory?.forward)),
+  );
+}
+
+export function goForwardIn(tab: BrowserTab | undefined): void {
+  if (!tab) return;
+  if (nativePage(tab) && tab.nativeHistory?.forward) nativeAction(tab.id, "forward");
+  else if (!tab.pageHistory?.forward || !sendFrameCommand(tab.id, { command: "go", delta: 1 })) {
+    useBrowserStore.getState().goForward(tab.id);
   }
 }
 
@@ -1330,18 +1344,12 @@ function FloatButton() {
 /** `visible`: the panel's chat is shown (BrowserPanel `active`). */
 function WebToolbar({ tab, visible }: { tab: BrowserTab | undefined; visible: boolean }) {
   const t = useT();
-  const { goForward, reload } = useBrowserStore.getState();
+  const { reload } = useBrowserStore.getState();
   const native = nativePage(tab);
   const canGoBack = canGoBackIn(tab);
-  const canGoForward = Boolean(
-    tab && (tab.index < tab.history.length - 1 || tab.pageHistory?.forward || (native && tab.nativeHistory?.forward)),
-  );
+  const canGoForward = canGoForwardIn(tab);
   const back = () => goBackIn(tab);
-  const forward = () => {
-    if (!tab) return;
-    if (native && tab.nativeHistory?.forward) nativeAction(tab.id, "forward");
-    else if (!tab.pageHistory?.forward || !sendFrameCommand(tab.id, { command: "go", delta: 1 })) goForward(tab.id);
-  };
+  const forward = () => goForwardIn(tab);
   return (
     <>
       <div className="flex shrink-0 items-center gap-0.5">

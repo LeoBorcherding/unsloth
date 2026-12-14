@@ -74,10 +74,9 @@ test("main history ignores unrelated run errors and retains paging recovery afte
     active_request: null,
     running_configuration: null,
     requests: [],
-    pending_user_request: false,
     plan: null,
     action_disabled_reason: null,
-    user_request: null,
+    user_requests: [],
   };
   let deliver!: (event: unknown) => Promise<void>;
   let reads = 0;
@@ -229,7 +228,10 @@ test("main history ignores unrelated run errors and retains paging recovery afte
         ComposerFooter: "footer",
       },
       "./dock-strips": { DockStrips: "dock-strips" },
-      "./status-card": { StatusCard: "status-card" },
+      "./status-card": {
+        StatusCard: "status-card",
+        useStatusCardPinned: () => false,
+      },
       "./history-edge": edge,
       "./history-scroll": historyScroll,
       "./coding-model-selector": { CodingModelSelector: "model-picker" },
@@ -252,6 +254,7 @@ test("main history ignores unrelated run errors and retains paging recovery afte
         },
       },
       "./unsent-draft": { CodingUnsentDraft: "draft" },
+      "./workspace-model": { endedChanges: () => 0, toTurnTiming: () => ({ startedAt: null }) },
     },
   );
   const render = () => {

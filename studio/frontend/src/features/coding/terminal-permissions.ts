@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import { toast } from "sonner";
 import type { PermissionMode } from "../chat/stores/chat-runtime-store";
 import type { PermissionChange, PermissionsReply, RunApi } from "./run-types.ts";
 
@@ -27,7 +28,7 @@ const TERMINAL_MODES: readonly unknown[] = ["ask", "auto", "off", "full"];
 
 function parsePermissions(id: string, reply: PermissionsReply): Permissions | null {
   if (reply.conversation_id !== id)
-    throw new Error("Mimir returned permissions for a different conversation.");
+    throw new Error("Studio received permissions for a different chat. Try again.");
   const { terminal, edits, allow_edits_until_goal_ends } = reply;
   if (terminal === null && edits === null && allow_edits_until_goal_ends === null) return null;
   if (
@@ -35,13 +36,15 @@ function parsePermissions(id: string, reply: PermissionsReply): Permissions | nu
     (edits !== "ask" && edits !== "allow") ||
     typeof allow_edits_until_goal_ends !== "boolean"
   )
-    throw new Error("Mimir returned unknown permissions.");
+    throw new Error("Studio couldn't read the terminal permissions.");
   return { terminal: terminal as PermissionMode, edits, allowEditsUntilGoalEnds: allow_edits_until_goal_ends };
 }
 
 async function readPermissions(id: string, api: PermissionApi, change?: PermissionChange) {
   if (!api.permissions) return null;
-  return parsePermissions(id, await api.permissions(id, change));
+  const reply = await api.permissions(id, change);
+  if (typeof reply.notice === "string") toast(reply.notice);
+  return parsePermissions(id, reply);
 }
 
 function applied(permissions: Permissions, change: PermissionChange) {
@@ -103,7 +106,7 @@ export function createTerminalPermissions(
       if (displayed === null && state.permissions.terminal === "full")
         throw new Error("Full access is enabled. Review terminal permissions and send again.");
       if (displayed !== null && state.permissions.terminal !== displayed)
-        throw new Error("Terminal permissions changed in another view. Review the level and send again.");
+        throw new Error("Terminal permissions changed in another tab. Review the level and send again.");
     },
     async change(change: PermissionChange) {
       if (state.kind !== "ready" || applied(state.permissions, change)) return;
