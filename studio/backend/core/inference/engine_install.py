@@ -1362,7 +1362,7 @@ def _run(
         proc.stdout.close()
 
 
-def _build_arguments(engine: str) -> list[str]:
+def _build_arguments(engine: str, to_path = str) -> list[str]:
     """Wheels only, except the sdists the release names, built from hash-pinned build requirements."""
     sdists = profile(engine).get("sdists", ())
     if not sdists:
@@ -1372,7 +1372,7 @@ def _build_arguments(engine: str) -> list[str]:
         "--only-binary",
         ",".join(wheels),
         "--build-constraints",
-        str(_REQUIREMENTS / f"{profile(engine)['lock']}.build.txt"),
+        to_path(_REQUIREMENTS / f"{profile(engine)['lock']}.build.txt"),
         "--require-build-hashes",
     ]
 
@@ -1745,8 +1745,7 @@ def _install_wsl(engine: str, cancel: threading.Event) -> None:
                 "--python",
                 python,
                 "--require-hashes",
-                "--only-binary",
-                ":all:",
+                *_build_arguments(engine, wsl_host.to_guest_path),
                 *_index_arguments(engine),
                 lock,
             ]

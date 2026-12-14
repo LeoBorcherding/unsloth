@@ -105,6 +105,9 @@ def test_rocm_10_build_compiles_only_amds_rocm_sdist(rocm, monkeypatch):
     build = Path(arguments[arguments.index("--build-constraints") + 1])
     assert build.name == "vllm-linux-rocm100.build.txt"
     assert "setuptools==" in build.read_text() and "--hash=sha256:" in build.read_text()
+    # The WSL install hands uv the guest's view of the same file.
+    guest = install._build_arguments("vllm", lambda path: f"/mnt/c/{Path(path).name}")
+    assert guest[guest.index("--build-constraints") + 1] == "/mnt/c/vllm-linux-rocm100.build.txt"
     # Every other release stays wheels only.
     monkeypatch.setattr(install, "rocm_version", lambda: (7, 2))
     assert install._build_arguments("vllm") == ["--only-binary", ":all:"]
