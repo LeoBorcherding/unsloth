@@ -125,6 +125,35 @@ def main():
         _, root_stream = request(provider)
         provider.complete(root_stream, "Done.")
         frontend.completed(delegated["request_id"])
+
+        served = frontend.call("prompt", {"conversation_id": conversation, "submission_key": "serve-child",
+            "text": "Delegate a server and leave it running."})
+        _, root_stream = request(provider)
+        tool(provider, root_stream, "delegate-server", "agent", {"operation": {"kind": "launch",
+            "agent": "general-purpose"}, "brief": {"objective": "Start the server."}, "description": "Server",
+            "run_in_background": False})
+        _, child_stream = request(provider, child=True)
+        server = "printf 'serving\\n'; sleep 121"
+        tool(provider, child_stream, "serve-child", "shell",
+            {"command": server, "yield_time_ms": 250, "timeout_seconds": 300})
+        body, child_stream = request(provider, child=True)
+        told = "This command runs until you finish your task and is stopped then."
+        assert told in text(body), "the subagent is told its command ends with its task"
+        assert subprocess.run(["pgrep", "-f", "sleep 121"], capture_output=True).returncode == 0
+        report["child_told"] = told
+        provider.complete(child_stream, "Server started.")
+        body, root_stream = request(provider)
+        listed = [item for item in frontend.call("terminals", {"conversation_id": conversation})["terminals"]
+            if item["command"] == server]
+        assert all(item["status"] != "running" for item in listed), listed
+        assert subprocess.run(["pgrep", "-f", "sleep 121"], capture_output=True).returncode == 1, \
+            "the subagent's command ended with it"
+        assert not [line for line in text(body).splitlines() if "sleep 121" in line], \
+            "the parent's next request names no leftover command"
+        report["child_ended"] = {"listed": listed, "process": "gone"}
+        report["checks"].append("a subagent's command ends with the subagent, as it was told")
+        provider.complete(root_stream, "Done.")
+        frontend.completed(served["request_id"])
         frontend.call("close", {"conversation_id": conversation})
         frontend.finish()
         report["status"] = "passed"

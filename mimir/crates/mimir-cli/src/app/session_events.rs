@@ -20,23 +20,15 @@ impl App {
             if executing && !self.state.view.is_streaming {
                 self.state.view.begin_stream();
             }
-            if let Some(request) = self.session.runtime_state.as_ref().and_then(|state| {
-                state
-                    .user_requests()
-                    .pending()
-                    .into_iter()
-                    .find(|request| request.source == mimir_tools::SessionAgent::Main)
-            }) {
-                self.state.transcript.restore_user_request(&request);
-            }
         }
-        self.sync_child_user_requests();
+        self.sync_user_requests();
     }
 
-    /// Shows the subagents' pending requests from the session's request list,
-    /// in its order, each named by its subagent. Children announce no events
-    /// to this view, so the list is read again on every scheduled refresh.
-    pub(super) fn sync_child_user_requests(&mut self) {
+    /// Shows the session's pending requests from its request list, in its
+    /// order, naming the subagent behind each child request. Children announce
+    /// no events to this view, so the list is read again on every scheduled
+    /// refresh.
+    pub(super) fn sync_user_requests(&mut self) {
         use mimir_tools::SessionAgent;
         let Some(state) = self.session.runtime_state.as_ref() else {
             return;
@@ -45,13 +37,13 @@ impl App {
             .user_requests()
             .pending()
             .into_iter()
-            .filter(|request| matches!(request.source, SessionAgent::Child { .. }))
             .map(|request| {
-                let child = self.agent_label(&request.source);
+                let child = matches!(request.source, SessionAgent::Child { .. })
+                    .then(|| self.agent_label(&request.source));
                 (request, child)
             })
             .collect::<Vec<_>>();
-        if self.state.transcript.sync_child_user_requests(pending) {
+        if self.state.transcript.sync_user_requests(pending) {
             self.state.request_redraw();
         }
     }

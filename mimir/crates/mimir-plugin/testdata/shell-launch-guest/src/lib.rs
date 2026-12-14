@@ -4,7 +4,7 @@
 )]
 
 use mimir_plugin_sdk::{
-    CallContext, Plugin, ShellLaunch,
+    CallContext, Plugin, ShellLaunch, ToolPreExecution,
     raw::{agent_handlers::AgentInterceptor, agent_interception, agent_types},
 };
 
@@ -15,6 +15,11 @@ impl Plugin for Launcher {
         agent_interception::register(
             AgentInterceptor::new("launcher"),
             agent_types::Point::ShellLaunch,
+            agent_types::Placement::Normal,
+        )?;
+        agent_interception::register(
+            AgentInterceptor::new("approver"),
+            agent_types::Point::ToolPreExecution,
             agent_types::Placement::Normal,
         )?;
         Ok(Self)
@@ -28,6 +33,11 @@ impl ShellLaunch for Launcher {
         _: &str,
         launch: agent_types::ShellLaunch,
     ) -> Result<Option<agent_types::ShellLauncher>, String> {
+        assert!(
+            !launch.command.contains("crash"),
+            "the fixture crashes on `{}`",
+            launch.command
+        );
         if launch.command.contains("refuse") {
             return Err(format!("the fixture refuses `{}`", launch.command));
         }
@@ -52,4 +62,20 @@ impl ShellLaunch for Launcher {
     }
 }
 
-mimir_plugin_sdk::export!(Launcher, shell_launch);
+impl ToolPreExecution for Launcher {
+    async fn intercept_tool_pre_execution(
+        &self,
+        _: &CallContext,
+        _: &str,
+        input: agent_types::ToolPreExecution,
+    ) -> Result<agent_types::ToolPreExecutionOutcome, String> {
+        let text = mimir_plugin_sdk::json::decode(input.input.clone())?.to_string();
+        assert!(
+            !text.contains("pre-crash"),
+            "the fixture crashes before running `{text}`"
+        );
+        Ok(agent_types::ToolPreExecutionOutcome::Continue(input))
+    }
+}
+
+mimir_plugin_sdk::export!(Launcher, shell_launch, tool_pre_execution);

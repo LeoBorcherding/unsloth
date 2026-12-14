@@ -4489,4 +4489,5 @@ async fn serve_mcp_peer(
     let _ = stream.write_all(response.as_bytes()).await;
 }
 
+mod crashed_approvals;
 mod shell_launch;

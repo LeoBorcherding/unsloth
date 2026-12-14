@@ -13,7 +13,10 @@ async fn open_host(agent_dir: &std::path::Path, id: &str) -> (RuntimeHost, Sessi
     (runtime, host)
 }
 
-fn builder(runtime: &RuntimeHost, host: &SessionHost) -> crate::agent::MimirAgentBuilder {
+pub(super) fn builder(
+    runtime: &RuntimeHost,
+    host: &SessionHost,
+) -> crate::agent::MimirAgentBuilder {
     let connection = test_connection();
     let (builder, warning) = crate::agent::MimirAgentBuilder::for_session(
         host.session_config.clone(),
@@ -35,7 +38,10 @@ fn builder(runtime: &RuntimeHost, host: &SessionHost) -> crate::agent::MimirAgen
         )
 }
 
-fn parent(builder: &crate::agent::MimirAgentBuilder, host: &SessionHost) -> mimir_agent::Agent {
+pub(super) fn parent(
+    builder: &crate::agent::MimirAgentBuilder,
+    host: &SessionHost,
+) -> mimir_agent::Agent {
     builder
         .build_parent(ParentAgentBuild {
             connection: &test_connection(),
@@ -148,6 +154,74 @@ async fn an_sdk_plugin_wraps_refuses_or_passes_parent_and_subagent_shell_launche
     );
 
     drop((parent, child));
+    assert!(runtime.close_session(&mut host).await.completed());
+}
+
+pub(super) async fn plugin_mount_until(
+    host: &SessionHost,
+    active: bool,
+) -> Arc<mimir_runtime::MountHandle> {
+    let mount = Arc::clone(&host.plugin_mounts()[0].1);
+    tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        while mount.active_generation().await.is_some() != active {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the plugin mount should reach the expected state");
+    mount
+}
+
+#[tokio::test]
+async fn a_crashed_launcher_refuses_launches_until_it_restarts_or_is_disabled() {
+    const DOWN: &str = "Shell launch refused: the plugin `com.example.shell-launch`, which starts shell commands, stopped working; commands cannot run until it restarts or the user disables it";
+    let tempdir = tempfile::tempdir().unwrap();
+    install_guest(
+        tempdir.path(),
+        "com.example.shell-launch",
+        SHELL_LAUNCH_GUEST.as_slice(),
+    );
+    let (runtime, mut host) = open_host(tempdir.path(), "crashed-launcher").await;
+    let parent = parent(&builder(&runtime, &host), &host);
+
+    let crashed = shell(&parent, "touch crash").await;
+    assert_eq!(crashed.result, DOWN);
+    plugin_mount_until(&host, false).await;
+
+    let refused = shell(&parent, "touch while-down").await;
+    assert_eq!(refused.result, DOWN);
+    assert!(matches!(
+        refused.outcome,
+        mimir_types::ToolOutcome::Refused { .. }
+    ));
+    assert!(
+        !refused.model_result.contains("unavailable"),
+        "{}",
+        refused.model_result
+    );
+    assert!(!host.session_config.cwd.join("while-down").exists());
+
+    plugin_mount_until(&host, true).await;
+    let restarted = shell(&parent, "printf restarted").await;
+    assert!(
+        restarted.result.contains("launched by guest: build"),
+        "{}",
+        restarted.result
+    );
+
+    shell(&parent, "touch crash").await;
+    plugin_mount_until(&host, false).await;
+    assert_eq!(shell(&parent, "touch still-down").await.result, DOWN);
+    std::fs::write(
+        tempdir.path().join("settings.json"),
+        r#"{"plugins":{"com.example.shell-launch":{"enabled":false}}}"#,
+    )
+    .unwrap();
+    host.reconcile_plugins(&runtime).await;
+    let disabled = shell(&parent, "printf disabled").await;
+    assert_eq!(disabled.result, "Process completed, exit code 0\ndisabled");
+
+    drop(parent);
     assert!(runtime.close_session(&mut host).await.completed());
 }
 

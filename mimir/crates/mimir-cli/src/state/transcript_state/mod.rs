@@ -750,41 +750,26 @@ impl TranscriptState {
         changed
     }
 
-    pub(crate) fn restore_user_request(&mut self, request: &mimir_tools::ask_user::UserRequest) {
-        if let Some(current) = self.active_requests.current() {
-            let tool_id = current.id().to_string();
-            self.user_request_ready(&tool_id, &request.id);
-        } else {
-            self.start_tool_approval(
-                &request.id,
-                mimir_tools::tool_names::ASK_USER,
-                &request.questions,
-            );
-        }
-    }
-
-    /// Mirrors the children's pending requests, each named by its subagent.
-    pub(crate) fn sync_child_user_requests(
+    /// Mirrors the session's pending requests, each child's named by its
+    /// subagent.
+    pub(crate) fn sync_user_requests(
         &mut self,
-        pending: impl IntoIterator<Item = (mimir_tools::ask_user::UserRequest, String)>,
+        pending: impl IntoIterator<Item = (mimir_tools::ask_user::UserRequest, Option<String>)>,
     ) -> bool {
-        let changed =
-            self.active_requests
-                .sync_children(pending.into_iter().map(|(request, child)| {
-                    let name = request
-                        .approval
-                        .as_ref()
-                        .map_or(mimir_tools::tool_names::ASK_USER, |approval| {
-                            approval.tool.as_str()
-                        });
-                    let update = ToolStartedUpdate::from_arguments(
-                        &request.id,
-                        name,
-                        &serde_json::json!({"questions": request.questions}),
-                        ToolPresentation::new(ToolDisplayKind::UserRequest, "Ask user"),
-                    );
-                    (update, child)
-                }));
+        let changed = self
+            .active_requests
+            .sync(pending.into_iter().map(|(request, child)| {
+                let name = request
+                    .approval
+                    .as_ref()
+                    .map_or(mimir_tools::tool_names::ASK_USER, |approval| {
+                        approval.tool.as_str()
+                    });
+                (
+                    user_request_update(&request.id, name, &request.questions),
+                    child,
+                )
+            }));
         if changed {
             self.mark_progressing_changed();
         }
@@ -809,13 +794,10 @@ impl TranscriptState {
         name: &str,
         questions: &[mimir_tools::ask_user::AskUserQuestion],
     ) {
-        let update = ToolStartedUpdate::from_arguments(
-            id,
-            name,
-            &serde_json::json!({"questions": questions}),
-            ToolPresentation::new(ToolDisplayKind::UserRequest, "Ask user"),
-        );
-        if self.active_requests.start_approval(update) {
+        if self
+            .active_requests
+            .start_approval(user_request_update(id, name, questions))
+        {
             self.mark_progressing_changed();
         }
     }
@@ -1446,6 +1428,19 @@ impl TranscriptState {
             .iter()
             .position(|turn| turn.command_id == command_id)
     }
+}
+
+fn user_request_update(
+    id: &str,
+    name: &str,
+    questions: &[mimir_tools::ask_user::AskUserQuestion],
+) -> ToolStartedUpdate {
+    ToolStartedUpdate::from_arguments(
+        id,
+        name,
+        &serde_json::json!({"questions": questions}),
+        ToolPresentation::new(ToolDisplayKind::UserRequest, "Ask user"),
+    )
 }
 
 fn assistant_turn_has_visible_part(turn: &Turn) -> bool {
