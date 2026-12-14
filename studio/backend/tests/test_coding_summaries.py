@@ -53,6 +53,36 @@ def test_a_summary_keeps_only_what_the_chat_list_reads_and_skips_wait_kinds_it_d
     )}]
 
 
+def test_a_summary_without_keys_that_may_be_null_reads_them_as_null():
+    board = SummaryBoard()
+    queue = board.watch()
+    child = {"handle": "agent-1", "attempt": 1, "status": "running"}
+    sparse = summary("a", todos = {"completed": 0, "total": 2}, children = [child])
+    del sparse["updated_at"]
+    board.apply({"type": "summary", "summary": sparse})
+    del sparse["todos"]
+    board.apply({"type": "summary", "summary": sparse})
+    nulls = {"label": None, "profile": None, "activity": None}
+    assert drain(queue)[1:] == [
+        {"type": "summary", "summary": summary("a", updated_at = None, todos = {"in_progress": None},
+                                               children = [{"handle": "agent-1", "attempt": 1, **nulls}])},
+        {"type": "summary", "summary": summary("a", updated_at = None, todos = None,
+                                               children = [{"handle": "agent-1", "attempt": 1, **nulls}])},
+    ]
+
+
+def test_an_unreadable_summary_takes_its_chat_off_the_board_instead_of_leaving_the_old_status():
+    board = SummaryBoard()
+    waiting = [{"kind": "approval", "source": {"kind": "main"}, "request_id": "u1"}]
+    board.apply({"type": "summary", "summary": summary("a", waiting = waiting)})
+    board.apply({"type": "summary", "summary": summary("b")})
+    queue = board.watch()
+    board.apply({"type": "summary", "summary": summary("a", running = "yes")})
+    board.apply({"type": "summary", "summary": summary("c", running = "yes")})
+    assert drain(queue)[1:] == [{"type": "summary_closed", "conversation_id": "a"}], "a chat never shown stays unshown"
+    assert drain(board.watch()) == [{"type": "reset", "summaries": [summary("b")]}]
+
+
 def drain(queue):
     items = []
     while not queue.empty():

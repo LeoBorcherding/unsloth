@@ -507,10 +507,10 @@ test("pending and reconstructed goal actions guard configuration, commands and p
     for (const phase of ["pending", "reconciling"] as const) {
       await assert.rejects(
         h.run.configure({ model: "other" }),
-        /reconstructed/,
+        /Wait for/,
       );
-      await assert.rejects(h.run.executeCommand("compress"), /reconstructed/);
-      await assert.rejects(h.run.send("Keep the rich draft"), /reconstructed/);
+      await assert.rejects(h.run.executeCommand("compress"), /Wait for/);
+      await assert.rejects(h.run.send("Keep the rich draft"), /Wait for/);
       assert.deepEqual(calls, [], phase);
       if (phase === "pending") {
         accept({ conversation_id: "conversation", request_id: null });

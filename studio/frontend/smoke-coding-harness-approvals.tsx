@@ -29,6 +29,24 @@ import { useState } from "react";
 import type { SmokeSection } from "./smoke-coding-harness-main";
 import { childAttempt, runState } from "./tests/helpers/coding-fixtures";
 
+// The edit approval reads its file through the Files route to number its lines.
+const downloadPy = `${"# download worker\n".repeat(42)}    hdrs = {}\n    r = http.get(url, stream=True)\n    return r\n`;
+const pageFetch = window.fetch.bind(window);
+window.fetch = (input, init) =>
+  String(input).includes("/api/coding/project/file")
+    ? Promise.resolve(
+        Response.json({
+          kind: "text",
+          path: "hub/workers/download.py",
+          size: downloadPy.length,
+          revision: "smoke",
+          offset: 0,
+          next_offset: null,
+          text: downloadPy,
+        }),
+      )
+    : pageFetch(input, init);
+
 const approvalQuestion = {
   id: "approve_tool_execution",
   prompt: "Allow?",
@@ -322,6 +340,45 @@ export const approvalSections: SmokeSection[] = [
             },
           ],
         })}
+      />
+    ),
+  },
+  {
+    id: "question-beside-request",
+    title: "Question pages beside the request pager",
+    width: 712,
+    render: () => (
+      <Composer
+        initial={pending([
+          {
+            id: "u0",
+            source: { kind: "main" },
+            questions: [
+              {
+                id: "quant",
+                prompt: "Which quant should the export default to?",
+                allow_multiple: false,
+                options: [
+                  {
+                    label: "q4_k_m",
+                    description: "Smallest that keeps quality",
+                  },
+                  {
+                    label: "q8_0",
+                    description: "Near lossless, twice the size",
+                  },
+                ],
+              },
+              {
+                id: "notes",
+                prompt: "Anything else to keep in mind?",
+                allow_multiple: false,
+                options: [],
+              },
+            ],
+          },
+          gitStatus,
+        ])}
       />
     ),
   },

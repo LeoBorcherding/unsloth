@@ -13,7 +13,7 @@ import { duration } from "./format";
 import { useCodingPanel } from "./panel-controller";
 import type { CodingRun } from "./run-session";
 import type { CodingRow, NativeUserRequest } from "./run-types";
-import { agentIcon, agentLine } from "./subagent";
+import { agentIcon, agentLine, agentTitle } from "./subagent";
 import { Fold, useDisclosure } from "./tool-report";
 import type { TranscriptBlock } from "./transcript-model";
 import { StatusIcon } from "./ui";
@@ -62,7 +62,7 @@ export function AgentRow({ agent }: { agent: Subagent }) {
   return (
     <button
       type="button"
-      aria-label={`Open ${agent.name} in the side panel: ${line}`}
+      aria-label={`Open ${agentTitle(agent)} in the side panel: ${line}`}
       data-testid="coding-child-row"
       data-child-handle={agent.identity.handle}
       data-child-attempt={agent.identity.attempt}
@@ -147,6 +147,7 @@ export function AgentsCard({
   const agents = toSubagents(
     launches.flatMap((launch) => attemptOf(launch, state?.attempts ?? []) ?? []),
     requests,
+    state?.attempts,
   );
   if (block.kind === "child")
     return (

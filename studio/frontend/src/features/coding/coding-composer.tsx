@@ -31,7 +31,11 @@ import {
   discoverCodingSkills,
   discoverCodingSubagents,
 } from "./api";
-import { LOCAL_COMMANDS, parseCodingCommand } from "./command-types";
+import {
+  START_COMMANDS,
+  offeredCommands,
+  parseCodingCommand,
+} from "./command-types";
 import {
   type CodingFile,
   type CodingInputDraft,
@@ -61,7 +65,8 @@ import { useComposerPillFit } from "@/hooks/use-composer-pill-fit";
 import { FollowUpMenu, PendingFollowUps } from "./follow-ups";
 import { FOLLOW_UP_DELIVERIES, useFollowUpDelivery } from "./use-follow-up-delivery";
 import { ComposerDecisionHost, decisionOwnsInput } from "./composer-decisions";
-import { openGoalDraft } from "./goal-draft";
+import type { GoalDraftValues } from "./goal";
+import { GoalDraftChips, LandingGoalDraft, openGoalDraft } from "./goal-draft";
 import { composerToolbarChips } from "./composer-toolbar";
 import { submitCodingDraft } from "./run-runtime";
 import {
@@ -125,7 +130,7 @@ const commandItem = (option: CommandOption): CompletionItem => ({
   icon: Command,
   label: option.label,
   detail: option.description,
-  disabled: option.disabled,
+  disabled: null,
 });
 
 export function CodingComposer({
@@ -141,6 +146,9 @@ export function CodingComposer({
   starting = false,
   autoSend = false,
   onAutoSent,
+  onStartGoal,
+  carriedGoal = null,
+  onGoalCarried,
   footer,
   questionFocus = false,
   onQuestionFocusRelease,
@@ -160,6 +168,11 @@ export function CodingComposer({
   /** Send the carried new-conversation draft once this owner accepts it. */
   autoSend?: boolean;
   onAutoSent?: () => void;
+  /** New conversation: Start goal creates the conversation, which starts the goal. */
+  onStartGoal?: (goal: GoalDraftValues) => void;
+  /** The goal written on the landing, for the chat just created from it. */
+  carriedGoal?: { values: GoalDraftValues; start: boolean } | null;
+  onGoalCarried?: () => void;
   footer?: React.ReactNode;
   /** A newly asked native question may take focus (following latest activity). */
   questionFocus?: boolean;
@@ -199,6 +212,8 @@ export function CodingComposer({
   const [preview, setPreview] = useState<DraftImage | null>(null);
   const connected = state?.connection === "connected";
   const landing = Boolean(onStart);
+  // The landing's goal draft; the chat it starts opens it as its own.
+  const [landingGoal, setLandingGoal] = useState(false);
   const composing = useRef(false);
   // The shipped primitive suppresses composer updates during IME input. Keep
   // its controlled DOM value locally until compositionend commits it natively.
@@ -319,16 +334,10 @@ export function CodingComposer({
   }, [conversationId, connected, fileQuery, refresh]);
   const mode = state?.native?.configuration.mode;
   const busy = Boolean(state?.native?.active_request || state?.stopping);
-  const commands = [
-    ...(state?.commands ?? []),
-    ...LOCAL_COMMANDS.filter(
-      (local) =>
-        !state?.commands?.some(
-          (native) =>
-            native.name === local.name || native.aliases.includes(local.name),
-        ),
-    ),
-  ];
+  // A new chat has no registry yet; it offers what it can start with.
+  const commands = landing
+    ? [...START_COMMANDS]
+    : offeredCommands(state?.commands ?? null, mode);
   // Only the result for the current query may be selected.
   const fileCatalog = {
     ...catalog,
@@ -410,19 +419,15 @@ export function CodingComposer({
     const live = node ? commandQuery(text, node.selectionStart) : null;
     const start = live?.start ?? menu?.start ?? 0;
     const end = live?.end ?? menu?.end ?? text.length;
-    if (option.name === "goal" && run) {
+    if (option.name === "goal" && (run || (landing && onStartGoal))) {
       // A goal is written in its own draft, not as command text.
       const rest = `${text.slice(0, start)}${text.slice(end).replace(/^\s+/, "")}`;
       draft.syncText(text);
       draft.syncText(rest, { start, end });
       close(true);
       commitText(rest, start);
-      openGoalDraft(run, (objective) => {
-        const prompt = input.current?.value ?? "";
-        const next = prompt.trim() ? `${prompt}\n${objective}` : objective;
-        draft.syncText(next);
-        commitText(next, next.length);
-      });
+      if (run) openGoalDraft(run, restoreObjective);
+      else setLandingGoal(true);
       return;
     }
     const token = `/${option.name} `;
@@ -432,6 +437,19 @@ export function CodingComposer({
     close(true);
     commitText(next, start + token.length);
   };
+  /** A new goal left unstarted keeps its objective as prompt text. */
+  function restoreObjective(objective: string) {
+    const prompt = input.current?.value ?? "";
+    const next = prompt.trim() ? `${prompt}\n${objective}` : objective;
+    draft.syncText(next);
+    commitText(next, next.length);
+  }
+  // biome-ignore lint/correctness/useExhaustiveDependencies: opened once, as the chat arrives.
+  useEffect(() => {
+    if (!run || !carriedGoal) return;
+    onGoalCarried?.();
+    openGoalDraft(run, restoreObjective, carriedGoal);
+  }, [run, carriedGoal]);
   const select = (index: number) => {
     if (menu?.kind === "mention" && mentions[index])
       selectMention(mentions[index]);
@@ -501,7 +519,8 @@ export function CodingComposer({
     const mention = conversationId
       ? mentionQuery(node.value, node.selectionStart)
       : null;
-    const command = run ? commandQuery(node.value, node.selectionStart) : null;
+    const command =
+      run || landing ? commandQuery(node.value, node.selectionStart) : null;
     const query: Menu | null = mention
       ? { kind: "mention", ...mention }
       : command
@@ -548,7 +567,7 @@ export function CodingComposer({
   // A decision that answers through the input takes its slot and Send's; the
   // ordinary prompt and its draft stay mounted underneath.
   const decision = state ? composerDecision(state) : null;
-  const ownsInput = decisionOwnsInput(decision);
+  const ownsInput = decisionOwnsInput(decision) || (landing && landingGoal);
   const [inputSlot, setInputSlot] = useState<HTMLElement | null>(null);
   const [actionSlot, setActionSlot] = useState<HTMLElement | null>(null);
   return (
@@ -612,6 +631,20 @@ export function CodingComposer({
             slots={{ input: inputSlot, action: actionSlot }}
             focusOnArrival={questionFocus}
             onReleaseFocus={onQuestionFocusRelease ?? (() => focus())}
+          />
+        )}
+        {landing && landingGoal && onStartGoal && (
+          <LandingGoalDraft
+            draftKey={draft}
+            starting={starting}
+            blocked={sendBlocked}
+            onLeave={(restore) => {
+              setLandingGoal(false);
+              if (restore !== null) restoreObjective(restore);
+            }}
+            onStart={onStartGoal}
+            slots={{ input: inputSlot, action: actionSlot }}
+            onReleaseFocus={() => focus()}
           />
         )}
         {(model.images.length > 0 ||
@@ -781,11 +814,15 @@ export function CodingComposer({
                     menu?.kind === "command"
                       ? parseCodingCommand(event.currentTarget.value)
                       : null;
+                  // A bare /goal opens the goal draft, as picking it from the menu does.
+                  const goalDraft =
+                    (run || (landing && onStartGoal)) && command?.name === "goal" && !command.tail.trim();
                   const typed =
                     event.key === "Enter" &&
                     command !== null &&
                     command.name.length > 0 &&
-                    (!state?.commands ||
+                    !goalDraft &&
+                    (!(landing || state?.commands) ||
                       commands.some(
                         ({ name, aliases }) =>
                           name === command.name || aliases.includes(command.name),
@@ -832,7 +869,7 @@ export function CodingComposer({
             />
           </div>
           <div className="unsloth-composer-left" ref={pillRowRef} data-pill-compact={pillCompact}>
-            {decision?.kind !== "goal_draft" && <button
+            {decision?.kind !== "goal_draft" && !landingGoal && <button
               type="button"
               aria-label="Attach images"
               title={IMAGE_LIMITS}
@@ -857,6 +894,7 @@ export function CodingComposer({
               composerToolbarChips.map(({ id, Chip }) => (
                 <Chip key={id} state={state} run={run} />
               ))}
+            {landing && landingGoal && <GoalDraftChips draftKey={draft} />}
           </div>
           <div className="aui-composer-action-wrapper flex min-w-0 shrink items-center gap-1">
             {modelPicker}
@@ -967,7 +1005,7 @@ export function CodingComposer({
             (busy
               ? `${followUps.hint}. Stop ends the running work.`
               : conversationId
-                ? "Enter sends. Type / for commands and @ to mention files, skills or agents. Leaving this view does not stop work."
+                ? "Enter sends. Type / for commands and @ to mention files, skills or agents. Leaving this chat doesn't stop its work."
                 : "Enter starts a new conversation.")}
         </p>
       </div>

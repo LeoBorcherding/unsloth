@@ -51,18 +51,17 @@ export function createBackgroundTerminals(
     cancel();
     if (!(watched && api.terminals)) return;
     const current = ticket;
-    let terminals: BackgroundTerminal[];
+    let terminals: BackgroundTerminal[] | null = null;
     try {
       terminals = toBackgroundTerminals(
         (await api.terminals(id)).terminals,
         now(),
       );
     } catch {
-      // Unknown shows nothing; it is read again only while a run could change it.
-      terminals = [];
+      // A failed read says nothing about the commands: the last list stays and is read again.
     }
     if (current !== ticket) return;
-    update({ terminals });
+    if (terminals) update({ terminals });
     if (keepPolling(watched, runActive, terminals))
       timer = setTimeout(read, TERMINAL_POLL_MS);
   }

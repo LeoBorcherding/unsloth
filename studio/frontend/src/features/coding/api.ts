@@ -41,7 +41,7 @@ export async function codingRequest(
       reason.unslothTransportFailure === true
     )
       throw new Error(
-        "Coding response unconfirmed; work may still be running. Reconnect or inspect native history before another action. No coding request was replayed.",
+        "Studio couldn't confirm this went through, and work may still be running. Check the chat before you try again.",
         { cause: reason },
       );
     // Aborts and account/authentication policy errors retain their own identity.
@@ -113,7 +113,7 @@ function openedConversation(info: CodingConversation): CodingConversation {
     info.runtime_generation < 1
   )
     throw new Error(
-      "Native opening did not confirm its runtime generation. Inspect shared native history, then deliberately reopen the saved conversation; no owner operation can use an inferred generation.",
+      "Studio couldn't confirm this chat opened. Reopen it from the sidebar.",
     );
   return info;
 }
@@ -146,16 +146,16 @@ export const codingApi: CodingApi = {
       if (cursor === null) return conversations;
       if (typeof cursor !== "string" || cursor.length === 0)
         throw new Error(
-          "The native conversation catalog returned an invalid page cursor.",
+          "Studio couldn't load the full chat list. Refresh to try again.",
         );
       if (cursors.has(cursor))
         throw new Error(
-          "The native conversation catalog repeated a page cursor. Refresh to try again.",
+          "Studio couldn't load the full chat list. Refresh to try again.",
         );
       cursors.add(cursor);
     }
     throw new Error(
-      "The native conversation catalog exceeded 100 pages. The full history could not be loaded.",
+      "The chat list is too long to load in full.",
     );
   },
   async changeChatMeta(id, change) {
@@ -182,8 +182,10 @@ export const codingApi: CodingApi = {
       },
     );
     const body: unknown = await response.json();
-    if (isRecord(body) && body.ok === true && body.history === "kept")
-      return { ok: true, history: "kept" };
+    if (isRecord(body) && body.ok === true)
+      return typeof body.unreferenced_head === "string"
+        ? { ok: true, unreferencedHead: body.unreferenced_head }
+        : { ok: true };
     if (
       isRecord(body) &&
       body.ok === false &&
@@ -191,7 +193,7 @@ export const codingApi: CodingApi = {
       typeof body.message === "string"
     )
       return { ok: false, code: body.code, message: body.message };
-    throw new Error("Studio sent a removal result it could not read.");
+    throw new Error("Studio sent a delete result it could not read.");
   },
   async createConversation(cwd, configuration, planSource) {
     const response = await codingRequest("/conversations", {
@@ -360,7 +362,7 @@ export async function discoverCodingSubagents(
 /** Owner execution and views retain the generation confirmed by create/open. */
 export function createCodingRunApi(openingGeneration: number): RunApi {
   if (!Number.isSafeInteger(openingGeneration) || openingGeneration < 1)
-    throw new Error("A confirmed runtime generation from create/open is required. Deliberately reopen the saved conversation.");
+    throw new Error("Reopen this chat from the sidebar to continue.");
   const generationHeaders = { "X-Mimir-Runtime-Generation": String(openingGeneration) };
   return {
   async changeGoal(id, change) {
@@ -465,7 +467,7 @@ export function createCodingRunApi(openingGeneration: number): RunApi {
     const overlap = projectOverlap(await response.json());
     if (!overlap)
       throw new Error(
-        "The native project overlap check could not be confirmed. No prompt was sent.",
+        "Studio couldn't check for other chats working in this folder. Nothing was sent.",
       );
     return overlap;
   },
@@ -576,7 +578,7 @@ export function createCodingRunApi(openingGeneration: number): RunApi {
         },
       );
       if (!response.body)
-        throw new Error("The native event stream is unavailable.");
+        throw new Error("Studio lost the connection to this chat. Reconnect to keep following it.");
       if (!signal.aborted) onConnected();
       await consumeCodingEvents(response.body, signal, onView);
     },

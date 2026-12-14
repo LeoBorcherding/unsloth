@@ -14,7 +14,7 @@ from coding_ui import activity_toggle, expect_connected, expect_opened, header_a
 
 # The send explanation names the first blocker; it replaces disabled-prompt checks
 # because typing stays enabled while native admission is withheld.
-VIEW_BLOCKED = "Waiting for a connected, reconstructed native view."
+VIEW_BLOCKED = "Waiting for the chat to connect."
 
 
 VIEW_FAULT_SCRIPT = """(() => {

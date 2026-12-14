@@ -320,7 +320,7 @@ test("an endless or repeated catalog fails explicitly rather than showing incomp
   );
   await assert.rejects(
     repeated.api.codingApi.listConversations(),
-    /repeated a page cursor/,
+    /couldn't load the full chat list/,
   );
   assert.equal(repeated.requests.length, 2);
   let page = 0;
@@ -329,7 +329,7 @@ test("an endless or repeated catalog fails explicitly rather than showing incomp
   );
   await assert.rejects(
     unending.api.codingApi.listConversations(),
-    /exceeded 100 pages.*full history could not be loaded/,
+    /too long to load in full/,
   );
   assert.equal(unending.requests.length, 100);
 });
@@ -341,7 +341,7 @@ test("missing or malformed native page cursors cannot silently mean complete his
     );
     await assert.rejects(
       c.api.codingApi.listConversations(),
-      /invalid page cursor/,
+      /couldn't load the full chat list/,
     );
   }
 });
@@ -617,7 +617,7 @@ test("coding transport failure stays unconfirmed without claiming native work di
       assert.ok(reason instanceof Error);
       assert.match(
         reason.message,
-        /Coding response unconfirmed.*work may still be running/,
+        /couldn't confirm this went through.*work may still be running/,
       );
       assert.doesNotMatch(reason.message, /relaunch|isn't running/);
       assert.equal(reason.cause, transport);
@@ -753,11 +753,11 @@ test("create/open must acquire a valid generation; catalog/status cannot supply 
     );
     await assert.rejects(
       c.api.codingApi.createConversation("/project"),
-      /did not confirm its runtime generation/,
+      /couldn't confirm this chat opened/,
     );
     await assert.rejects(
       c.api.codingApi.openConversation("saved"),
-      /did not confirm its runtime generation/,
+      /couldn't confirm this chat opened/,
     );
     assert.equal(c.requests.length, 2, "opening responses are never replayed");
   }
@@ -773,7 +773,7 @@ test("create/open must acquire a valid generation; catalog/status cannot supply 
   ])
     assert.throws(
       () => c.api.createCodingRunApi(generation as number),
-      /confirmed runtime generation.*reopen/,
+      /Reopen this chat/,
     );
   assert.deepEqual(
     c.requests,
@@ -1101,7 +1101,7 @@ test("structured overlap refusal is distinct from native busy/capacity and malfo
   );
   await assert.rejects(
     malformed.api.createCodingRunApi(7).checkOverlap("id"),
-    /could not be confirmed.*No prompt was sent/,
+    /couldn't check for other chats.*Nothing was sent/,
   );
 });
 

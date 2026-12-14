@@ -7,6 +7,7 @@
 
 import type { ChildIdentity } from "../child-types.ts";
 import { projectName } from "../project-name.ts";
+import { chatName, chatProject } from "../session.ts";
 import type {
   CodingChatGit,
   CodingChatMeta,
@@ -17,6 +18,7 @@ import {
   type WaitReason,
   chatStatus,
 } from "../workspace-model.ts";
+import { endedAgents } from "../subagent.ts";
 import type { ChatActivity } from "./activity.ts";
 
 type GroupBy = "project" | "status" | "none";
@@ -65,6 +67,7 @@ export interface SubagentRow {
   identity: ChildIdentity;
   name: string;
   task: string;
+  label: string | null;
   activity: string | null;
   status: "running" | "waiting" | "unknown";
   /** What it waits on the user for, while waiting. */
@@ -76,6 +79,8 @@ export interface ChatRow {
   id: string;
   title: string;
   cwd: string | null;
+  /** The project group it sits in; see `CodingConversation.project`. */
+  project: string | null;
   open: boolean;
   status: ChatStatus;
   unread: boolean;
@@ -89,8 +94,8 @@ export interface ChatRow {
   secondLine: SecondLine | null;
   /** Running, waiting, or of unknown state; empty when switched off. */
   subagents: SubagentRow[];
-  /** Finished and failed subagents, folded into one row. */
-  finishedSubagents: number;
+  /** Ended subagents by how they ended, folded into one row; empty when none. */
+  endedSubagents: { count: number; word: string }[];
 }
 
 export interface ProjectGroup {
@@ -118,6 +123,8 @@ export interface SidebarInput {
   openId: string | null;
   prefs: DisplayPrefs;
   collapsed: ReadonlySet<string>;
+  /** Names of chats created here that the harness has not titled yet. */
+  provisionalTitles?: Readonly<Record<string, string>>;
 }
 
 /** Unread: marked so, or a turn ended after the user last looked and they are
@@ -208,16 +215,19 @@ function chatRow(
     finishedUnread: unread,
   });
   const subagents: SubagentRow[] = [];
-  let finishedSubagents = 0;
-  for (const agent of input.prefs.subagents ? (activity?.subagents ?? []) : [])
-    if (agent.status === "done" || agent.status === "failed")
-      finishedSubagents++;
-    else
+  const agents = input.prefs.subagents ? (activity?.subagents ?? []) : [];
+  for (const agent of agents)
+    if (
+      agent.status !== "done" &&
+      agent.status !== "stopped" &&
+      agent.status !== "failed"
+    )
       subagents.push({
         id: agent.id,
         identity: agent.identity,
         name: agent.name,
         task: agent.task,
+        label: agent.label,
         activity: agent.activity,
         status: agent.status,
         wait:
@@ -228,8 +238,16 @@ function chatRow(
       });
   return {
     id,
-    title: meta.title || conversation.title || "Untitled chat",
+    title:
+      chatName(
+        {
+          conversations: input.conversations,
+          provisionalTitles: input.provisionalTitles ?? {},
+        },
+        conversation,
+      ) || "Untitled chat",
     cwd: conversation.cwd,
+    project: chatProject(conversation),
     open,
     status,
     unread,
@@ -243,7 +261,7 @@ function chatRow(
         ? secondLine(status, activity, git, input.prefs)
         : null,
     subagents,
-    finishedSubagents,
+    endedSubagents: endedAgents(agents),
   };
 }
 
@@ -298,8 +316,8 @@ export function sidebarSections(input: SidebarInput): SidebarSection[] {
   const byPath = new Map<string, ChatRow[]>();
   const loose: ChatRow[] = [];
   for (const chat of chats)
-    if (chat.cwd === null) loose.push(chat);
-    else byPath.set(chat.cwd, [...(byPath.get(chat.cwd) ?? []), chat]);
+    if (chat.project === null) loose.push(chat);
+    else byPath.set(chat.project, [...(byPath.get(chat.project) ?? []), chat]);
   const projects = [...byPath].map(
     ([path, members]): ProjectGroup => ({
       path,
@@ -341,12 +359,13 @@ export type ListRow =
       kind: "finished";
       id: string;
       chat: ChatRow;
-      count: number;
+      ended: ChatRow["endedSubagents"];
       nested: boolean;
     };
 
 function chatRows(chat: ChatRow, nested: boolean): ListRow[] {
-  const threaded = chat.subagents.length > 0 || chat.finishedSubagents > 0;
+  const ended = chat.endedSubagents.length > 0;
+  const threaded = chat.subagents.length > 0 || ended;
   return [
     { kind: "chat", id: `chat:${chat.id}`, chat, nested, threaded },
     ...chat.subagents.map(
@@ -356,16 +375,16 @@ function chatRows(chat: ChatRow, nested: boolean): ListRow[] {
         chat,
         subagent,
         nested,
-        last: index === chat.subagents.length - 1 && !chat.finishedSubagents,
+        last: index === chat.subagents.length - 1 && !ended,
       }),
     ),
-    ...(chat.finishedSubagents
+    ...(ended
       ? [
           {
             kind: "finished",
             id: `finished:${chat.id}`,
             chat,
-            count: chat.finishedSubagents,
+            ended: chat.endedSubagents,
             nested,
           } as const,
         ]

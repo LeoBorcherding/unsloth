@@ -2,6 +2,7 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import { useSidebar } from "@/components/ui/sidebar";
+import { useIsAccountOwner } from "@/features/auth";
 import { useRevealLabel } from "@/features/library/reveal";
 import { copyToClipboard } from "@/lib/copy-to-clipboard";
 import { toast } from "@/lib/toast";
@@ -52,6 +53,7 @@ export function CodingSidebar({ rowPadding }: { rowPadding: string }) {
   const { display, collapsed, setDisplay, toggleProject } =
     useCodingSidebarPrefs();
   const revealLabel = useRevealLabel();
+  const owner = useIsAccountOwner();
   const { isMobile, setOpenMobile } = useSidebar();
 
   useEffect(() => {
@@ -77,9 +79,28 @@ export function CodingSidebar({ rowPadding }: { rowPadding: string }) {
         openId,
         prefs: display,
         collapsed: new Set(collapsed),
+        provisionalTitles: state.provisionalTitles,
       }),
-    [state.conversations, summaries, live, listedGit, openId, display, collapsed],
+    [
+      state.conversations,
+      state.provisionalTitles,
+      summaries,
+      live,
+      listedGit,
+      openId,
+      display,
+      collapsed,
+    ],
   );
+  // The harness titles a chat from its first saved prompt; read the list again once a chat it has not titled saves something.
+  const activity = { ...summaries, ...live.activity };
+  const untitledSaved = state.conversations.some((chat) => {
+    const saved = activity[chat.id]?.updatedAt ?? null;
+    return !chat.title && saved !== null && saved !== chat.updated_at;
+  });
+  useEffect(() => {
+    if (untitledSaved) void codingSession.refreshConversations();
+  }, [untitledSaved]);
 
   const leaveSheet = () => {
     if (isMobile) setOpenMobile(false);
@@ -117,11 +138,14 @@ export function CodingSidebar({ rowPadding }: { rowPadding: string }) {
             }),
           )
       : null,
-    deleteChat: (chat, { removeWorktree, discardChanges }) =>
-      codingSession.deleteChat(chat.id, {
-        removeWorktree,
-        discard: discardChanges,
-      }),
+    // History is shared across accounts, so the server lets only the owner delete.
+    deleteChat: owner
+      ? (chat, { removeWorktree, discardChanges }) =>
+          codingSession.deleteChat(chat.id, {
+            removeWorktree,
+            discard: discardChanges,
+          })
+      : null,
     toggleProject,
     wantGit,
   };

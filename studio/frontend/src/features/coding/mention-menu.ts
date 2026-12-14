@@ -220,10 +220,16 @@ export interface CommandOption {
   name: string;
   label: string;
   description: string;
-  disabled: string | null;
 }
 
-/** Effective native commands matching a typed prefix, aliases included. */
+// The design's menu order for the harness's own commands. The catalog does not say which
+// commands a plugin contributed, so every other command follows in the registry's order.
+const DESIGN_ORDER = ["goal", "plan", "review", "agents", "explore", "research", "compact", "model"];
+// Plugin commands Studio drives through its own controls; they reply with data for Studio, not prose.
+const STUDIO_DRIVEN = new Set(["git-workspace", "permissions"]);
+
+/** Commands usable now that match a typed prefix, aliases included: idle-only ones hide while busy,
+ * and the ones Studio's own controls drive are not offered. */
 export function commandItems(
   commands: readonly {
     name: string;
@@ -241,22 +247,30 @@ export function commandItems(
     if (names.some((name) => name.toLocaleLowerCase().includes(q))) return 1;
     return description.toLocaleLowerCase().includes(q) ? 2 : -1;
   };
+  const rank = (names: string[]) => {
+    const at = Math.min(
+      ...names.map((name) => DESIGN_ORDER.indexOf(name)).filter((i) => i >= 0),
+    );
+    return Number.isFinite(at) ? at : DESIGN_ORDER.length;
+  };
   return commands
-    .map((command, index) => ({
-      command,
-      index,
-      score: score([command.name, ...command.aliases], command.description),
-    }))
+    .filter((command) => !STUDIO_DRIVEN.has(command.name))
+    .filter((command) => !(busy && command.availability === "idle-only"))
+    .map((command, index) => {
+      const names = [command.name, ...command.aliases];
+      return {
+        command,
+        index,
+        rank: rank(names),
+        score: score(names, command.description),
+      };
+    })
     .filter((entry) => entry.score >= 0)
-    .sort((a, b) => a.score - b.score || a.index - b.index)
+    .sort((a, b) => a.score - b.score || a.rank - b.rank || a.index - b.index)
     .map(({ command }) => ({
       id: `command:${command.name}`,
       name: command.name,
       label: `/${command.name}`,
       description: command.description,
-      disabled:
-        busy && command.availability === "idle-only"
-          ? "Available when idle"
-          : null,
     }));
 }

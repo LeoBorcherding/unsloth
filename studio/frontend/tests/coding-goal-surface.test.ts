@@ -2,6 +2,11 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 import assert from "node:assert/strict";
 import test from "node:test";
+import * as React from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import * as jsxRuntime from "react/jsx-runtime";
+import type * as GoalDraftModule from "../src/features/coding/goal-draft.tsx";
+import * as goalModule from "../src/features/coding/goal.ts";
 import {
   draftValues,
   goalButtons,
@@ -10,7 +15,10 @@ import {
   goalStatusLine,
   goalStripModel,
 } from "../src/features/coding/goal.ts";
-import { goalEventLine } from "../src/features/coding/goal-events.ts";
+import {
+  checkTimes,
+  goalEventLine,
+} from "../src/features/coding/goal-events.ts";
 import type {
   CodingRow,
   GoalAction,
@@ -30,6 +38,7 @@ import {
   toGoal,
 } from "../src/features/coding/workspace-model.ts";
 import { runState } from "./helpers/coding-fixtures.ts";
+import { loadWithStubs } from "./helpers/module-stubs.ts";
 
 const all: GoalAction[] = ["start", "edit", "pause", "resume", "clear"];
 
@@ -257,10 +266,12 @@ test("Start sends the objective, one check per line and the turn limit", () => {
 });
 
 test("an open goal draft owns the composer after any request from the agent", () => {
-  assert.deepEqual(
-    composerDecision(runState({ goalDraft: { action: "start" } })),
-    { kind: "goal_draft", action: "start" },
-  );
+  const opening = { action: "start" as const };
+  assert.deepEqual(composerDecision(runState({ goalDraft: opening })), {
+    kind: "goal_draft",
+    action: "start",
+    opening,
+  });
   assert.equal(
     composerDecision(runState({ goalDraft: { action: "edit" } })),
     null,
@@ -287,6 +298,63 @@ test("an open goal draft owns the composer after any request from the agent", ()
   assert.equal(composerDecision(plan)?.kind, "plan");
 });
 
+test("a request that interrupts a goal draft leaves the draft's values as they were", () => {
+  const passthrough = ({ children }: { children?: React.ReactNode }) =>
+    React.createElement(React.Fragment, null, children);
+  const draft = loadWithStubs<typeof GoalDraftModule>(
+    new URL("../src/features/coding/goal-draft.tsx", import.meta.url),
+    {
+      react: {
+        ...React,
+        useSyncExternalStore: <T>(_subscribe: unknown, snapshot: () => T) =>
+          snapshot(),
+      },
+      "react/jsx-runtime": jsxRuntime,
+      "react-dom": { createPortal: (node: React.ReactNode) => node },
+      "@/components/ui/dropdown-menu": {
+        DropdownMenu: passthrough,
+        DropdownMenuContent: passthrough,
+        DropdownMenuItem: passthrough,
+        DropdownMenuTrigger: passthrough,
+      },
+      "lucide-react": { ChevronDown: "svg", ShieldCheck: "svg", Target: "svg" },
+      "./goal": goalModule,
+      "./workspace-model": { composerDecision: () => null },
+    },
+  );
+  let opening: { action: "start" | "edit" } | null = null;
+  const run = {
+    draftGoal(action: "start" | "edit" | null) {
+      opening = action && { action };
+    },
+  } as unknown as Parameters<typeof draft.openGoalDraft>[0];
+  const shown = () =>
+    renderToStaticMarkup(
+      React.createElement(
+        React.Fragment,
+        null,
+        React.createElement(draft.goalDraftDecision.Component, {
+          decision: { kind: "goal_draft", action: "start", opening },
+          state: runState({ goalDraft: opening }),
+          run,
+          slots: { input: null, action: null },
+          focusOnArrival: false,
+          onReleaseFocus() {},
+        } as never),
+        React.createElement(draft.GoalDraftChips, { draftKey: run }),
+      ),
+    );
+  draft.openGoalDraft(run, () => {}, {
+    values: { objective: "Resume downloads", doneWhen: "", maxTurns: 10 },
+    start: false,
+  });
+  assert.match(shown(), /Turn limit: 10 turns max/);
+  // An approval took the composer and was answered: the same draft returns.
+  assert.match(shown(), /Turn limit: 10 turns max/);
+  draft.openGoalDraft(run, () => {});
+  assert.match(shown(), /Turn limit: 30 turns max/, "a new draft starts empty");
+});
+
 test("the goal strip shows for a goal, or while one is being started", () => {
   const kinds = (state: ReturnType<typeof runState>) =>
     dockStrips(state).map((strip) => strip.kind);
@@ -307,12 +375,11 @@ test("each goal change reads as one line in its own words", () => {
     newlyMet: number[] = [],
   ): NativeGoalEvent => ({
     kind,
-    at: "2026-12-01T10:41:00Z",
     newly_met: newlyMet,
     goal: native(overrides),
   });
   const line = (value: NativeGoalEvent, before: NativeGoal | null = null) => {
-    const { label, detail, icon } = goalEventLine(value, before);
+    const { label, detail, icon } = goalEventLine(value, before, null);
     return [icon, label, detail];
   };
   assert.deepEqual(line(event("started", { done_when: criteria })), [
@@ -384,7 +451,44 @@ test("each goal change reads as one line in its own words", () => {
     "You cleared the goal",
     null,
   ]);
-  assert.match(goalEventLine(event("resumed"), null).time ?? "", /^10:41/);
+  assert.match(
+    goalEventLine(event("resumed"), null, "2026-12-01T10:41:00.000Z").time ??
+      "",
+    /^10:41/,
+    "a saved change shows its row's time",
+  );
+  assert.equal(
+    goalEventLine(event("resumed"), null, null).time,
+    null,
+    "a live change shows no time rather than now",
+  );
+});
+
+test("a check shows when the saved review met it; a live or another goal's change shows no time", () => {
+  const goal = native({ done_when: criteria });
+  const row = (
+    id: string,
+    at: string | null,
+    newlyMet: number[],
+    of: NativeGoal = goal,
+  ): CodingRow => ({
+    id,
+    kind: "goal",
+    text: "",
+    request_id: null,
+    at,
+    goal_event: { kind: "criteria_met", newly_met: newlyMet, goal: of },
+  });
+  const times = checkTimes(
+    [
+      row("g1", "2026-12-01T10:46:00.000Z", [0]),
+      row("g2", null, [1]),
+      row("g3", "2026-12-01T10:50:00.000Z", [2], native({ id: "other", done_when: criteria })),
+    ],
+    goal.id,
+  );
+  assert.deepEqual([...times.keys()], [criteria[0].text]);
+  assert.match(times.get(criteria[0].text) ?? "", /^10:46/);
 });
 
 test("goal rows become goal lines, and the message that started the goal is marked", () => {
@@ -398,7 +502,8 @@ test("goal rows become goal lines, and the message that started the goal is mark
     kind: "goal",
     text: "",
     request_id: null,
-    goal_event: { kind, at: "2026-12-01T10:41:00Z", newly_met: [], goal },
+    at: "2026-12-01T10:41:00Z",
+    goal_event: { kind, newly_met: [], goal },
   });
   const edited = native({ max_rounds: 50 });
   const rows: CodingRow[] = [

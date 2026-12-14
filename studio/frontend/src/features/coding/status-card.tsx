@@ -31,7 +31,8 @@ import {
 import { create } from "zustand";
 import { persist } from "zustand/middleware";
 import { approvalWording } from "./approval";
-import { duration, shortAge, tokenCount } from "./format";
+import { CommitMenu } from "./commit-box";
+import { duration, shortDuration, tokenCount } from "./format";
 import { pausedGoalLabel } from "./goal";
 import { useCodingPanel } from "./panel-controller";
 import type { CodingRun, CodingRunState } from "./run-session";
@@ -41,7 +42,8 @@ import {
   StillRunningRows,
   useBackgroundTerminals,
 } from "./status-background";
-import { agentIcon, agentLine } from "./subagent";
+import { agentIcon, agentLine, agentTitle, endedAgents } from "./subagent";
+import { useElapsed } from "./subagent-card";
 import type { TodoItem, TodoSnapshot } from "./todos";
 import { DiffCount, PillButton, StatusIcon } from "./ui";
 import {
@@ -53,6 +55,7 @@ import {
   type TurnTiming,
   type WaitReason,
   deriveWorkspace,
+  panelTabId,
   toApproval,
 } from "./workspace-model";
 
@@ -73,6 +76,10 @@ const useStatusCardPrefs = create<{
     },
   ),
 );
+
+/** Whether the card is pinned open, so the transcript can make room for it. */
+export const useStatusCardPinned = () =>
+  useStatusCardPrefs((prefs) => prefs.pinned);
 
 // What each pending request is, in the pill and the Waiting list.
 
@@ -263,6 +270,29 @@ function BranchSegment({
   );
 }
 
+/** A running agent's time keeps counting between the harness's reports. */
+function AgentElapsed({
+  agent,
+  compact,
+}: { agent: Subagent; compact: boolean }) {
+  const elapsed = useElapsed(
+    agent.elapsedMs,
+    agent.status === "running" || agent.status === "waiting",
+  );
+  return elapsed === null ? null : (
+    <span
+      className={cn(
+        "shrink-0 text-muted-foreground",
+        compact
+          ? "text-[11.5px]"
+          : "text-[12px] group-hover/agent:hidden group-focus-visible/agent:hidden",
+      )}
+    >
+      {duration(elapsed)}
+    </span>
+  );
+}
+
 function AgentRows({
   agents,
   compact,
@@ -273,7 +303,7 @@ function AgentRows({
       key={agent.id}
       type="button"
       data-testid="coding-status-agent"
-      aria-label={`Open ${agent.name} in the side panel`}
+      aria-label={`Open ${agentTitle(agent)} in the side panel`}
       className={cn(
         "group/agent flex w-full min-w-0 items-center gap-2.25 text-left hover:bg-panel-input-surface",
         compact
@@ -286,7 +316,7 @@ function AgentRows({
       <StatusIcon kind={agentIcon[agent.status]} />
       <span
         className={cn(
-          "shrink-0 font-semibold text-foreground",
+          "min-w-0 truncate font-semibold text-foreground",
           compact ? "text-[12.5px]" : "text-[13px]",
         )}
       >
@@ -300,18 +330,7 @@ function AgentRows({
       >
         {agentLine(agent)}
       </span>
-      {agent.elapsedMs !== null && (
-        <span
-          className={cn(
-            "shrink-0 text-muted-foreground",
-            compact
-              ? "text-[11.5px]"
-              : "text-[12px] group-hover/agent:hidden group-focus-visible/agent:hidden",
-          )}
-        >
-          {duration(agent.elapsedMs)}
-        </span>
-      )}
+      <AgentElapsed agent={agent} compact={compact} />
       {!compact && (
         <span
           aria-hidden={true}
@@ -471,7 +490,7 @@ function StatusPill({
           />
           {pill.elapsedMs === null
             ? "Done"
-            : `Done · ${shortAge(pill.elapsedMs)}`}
+            : `Done · ${shortDuration(pill.elapsedMs)}`}
         </button>,
       );
       if (pill.branch)
@@ -510,6 +529,22 @@ function StatusPill({
         );
       break;
   }
+  // Without a branch, tasks or agents, context use is what opens the card.
+  if (!segments.length && view.context)
+    segments.push(
+      <button
+        key="context"
+        type="button"
+        className={cn("flex h-full items-center gap-1.5 rounded-full", FOCUS)}
+        aria-label={`Context ${view.context.percent}% used. Show workspace details`}
+        onClick={onExpand}
+      >
+        <ContextRing percent={view.context.percent} high={view.context.high} />
+        <span className="text-muted-foreground">Context</span>
+        {view.context.estimated ? "~" : ""}
+        {view.context.percent}%
+      </button>,
+    );
   if (!segments.length) return null;
   const amber = pill.kind === "waiting" || pill.kind === "goal_blocked";
   return (
@@ -810,7 +845,9 @@ function WaitingCard({
   reasons: readonly WaitReason[];
   onCollapse: () => void;
 }) {
-  const names = new Map(view.subagents.map((agent) => [agent.id, agent.name]));
+  const names = new Map(
+    view.subagents.map((agent) => [agent.id, agentTitle(agent)]),
+  );
   const shown =
     view.decision?.kind === "approval" || view.decision?.kind === "question"
       ? view.decision.form.target.user_request_id
@@ -991,10 +1028,10 @@ function FinishedCard({
   const files = git?.changedFiles ?? null;
   const done =
     todos?.items.filter((item) => item.status === "completed").length ?? 0;
-  const finished = view.subagents.filter((agent) => agent.status === "done");
-  const failed = view.subagents.filter(
-    (agent) => agent.status === "failed",
-  ).length;
+  const finished = view.subagents.filter(
+    (agent) => agent.status === "done" || agent.status === "stopped",
+  );
+  const [endedLead, ...endedRest] = endedAgents(view.subagents);
   const tokens = finished.every((agent) => agent.tokens !== null)
     ? finished.reduce((sum, agent) => sum + (agent.tokens ?? 0), 0)
     : null;
@@ -1047,26 +1084,30 @@ function FinishedCard({
                 ? "Review changes"
                 : `Review ${files} ${files === 1 ? "file" : "files"}`}
             </PillButton>
-            <PillButton
-              variant="secondary"
-              size="lg"
-              aria-label="Commit in Changes"
-              onClick={() => panel.open({ kind: "changes" })}
-            >
-              Commit
-              <ChevronDown
-                className="size-3"
-                strokeWidth={2}
-                aria-hidden={true}
-              />
-            </PillButton>
+            {panel.commitActions.length > 0 && (
+              <CommitMenu
+                actions={panel.commitActions}
+                side="bottom"
+                onPick={(action) =>
+                  panel.open({ kind: "changes", commit: action.id })
+                }
+              >
+                <PillButton variant="secondary" size="lg">
+                  Commit
+                  <ChevronDown
+                    className="size-3"
+                    strokeWidth={2}
+                    aria-hidden={true}
+                  />
+                </PillButton>
+              </CommitMenu>
+            )}
           </div>
         )}
       </section>
       {goal?.status === "verified" ||
       todos?.items.length ||
-      finished.length ||
-      failed ||
+      endedLead ||
       background?.terminals.length ? (
         <div className="flex flex-col px-2 py-1">
           {goal?.status === "verified" && (
@@ -1105,7 +1146,7 @@ function FinishedCard({
               <TasksSection todos={todos} />
             </div>
           )}
-          {finished.length || failed ? (
+          {endedLead ? (
             <SummaryRow
               icon={
                 <Bot
@@ -1116,13 +1157,22 @@ function FinishedCard({
               }
               onClick={() => panel.open({ kind: "agents" })}
             >
-              {finished.length} {finished.length === 1 ? "agent" : "agents"}{" "}
-              finished
-              {failed > 0 && <Aside>· {failed} failed</Aside>}
+              {endedLead.count} {endedLead.count === 1 ? "agent" : "agents"}{" "}
+              {endedLead.word}
+              {endedRest.map(({ count, word }) => (
+                <Aside key={word}>
+                  · {count} {word}
+                </Aside>
+              ))}
               {tokens !== null && <Aside>· {tokenCount(tokens)} tokens</Aside>}
             </SummaryRow>
           ) : null}
-          {background && <StillRunningRows background={background} />}
+          {background && (
+            <StillRunningRows
+              background={background}
+              owners={ownerNames(view)}
+            />
+          )}
         </div>
       ) : null}
     </>
@@ -1130,6 +1180,12 @@ function FinishedCard({
 }
 
 // The card
+
+/** Each subagent's name by handle, for the commands it started. */
+const ownerNames = (view: CodingWorkspaceView) =>
+  new Map(
+    view.subagents.map((agent) => [agent.identity.handle, agentTitle(agent)]),
+  );
 
 export function StatusCardView({
   view,
@@ -1167,13 +1223,17 @@ export function StatusCardView({
       ? () => void run.executeCommand(compactName).catch(() => {})
       : null;
   let body: ReactNode;
-  if (pill.kind === "waiting")
+  if (pill.kind === "waiting" || pill.kind === "goal_blocked")
     body = (
       <WaitingCard
         view={view}
         state={state}
         run={run}
-        reasons={pill.reasons}
+        reasons={
+          pill.kind === "waiting"
+            ? pill.reasons
+            : [{ kind: "goal_blocked", from: "main" }]
+        }
         onCollapse={collapse}
       />
     );
@@ -1192,12 +1252,10 @@ export function StatusCardView({
         <BranchSection git={view.git} onCollapse={collapse} />
         {view.todos?.items.length ? <TasksSection todos={view.todos} /> : null}
         {view.subagents.length > 0 && <AgentsSection agents={view.subagents} />}
-        {background && <BackgroundSection terminals={background.terminals} />}
-        {view.context && (
-          <ContextFooter
-            context={view.context}
-            compact={compact}
-            timing={pill.kind === "working" ? view.timing : null}
+        {background && (
+          <BackgroundSection
+            terminals={background.terminals}
+            owners={ownerNames(view)}
           />
         )}
       </>
@@ -1213,6 +1271,15 @@ export function StatusCardView({
       )}
     >
       {body}
+      {view.context &&
+        pill.kind !== "waiting" &&
+        pill.kind !== "goal_blocked" && (
+          <ContextFooter
+            context={view.context}
+            compact={compact}
+            timing={pill.kind === "working" ? view.timing : null}
+          />
+        )}
     </section>
   );
 }
@@ -1222,10 +1289,13 @@ export function StatusCard({
   conversationId,
   state,
   run,
+  roomy,
 }: {
   conversationId: string;
   state: CodingRunState;
   run: CodingRun;
+  /** Whether the card fits beside the column; when it does not, it opens only on request, over it. */
+  roomy: boolean;
 }) {
   const panel = useCodingPanel();
   const children = useSyncExternalStore(
@@ -1234,9 +1304,18 @@ export function StatusCard({
   );
   const pinned = useStatusCardPrefs((prefs) => prefs.pinned);
   const setPinned = useStatusCardPrefs((prefs) => prefs.setPinned);
+  const [peek, setPeek] = useState(false);
+  // A card over the transcript gives way when one of its actions opens the panel.
+  const shown = panel.shown && panelTabId(panel.shown);
+  const [shownTab, setShownTab] = useState(shown);
+  if (shownTab !== shown) {
+    setShownTab(shown);
+    if (shown) setPeek(false);
+  }
+  const open = roomy ? pinned : peek;
   const background = useBackgroundTerminals(
     run,
-    pinned,
+    open,
     Boolean(state.native?.active_request),
   );
   const view = deriveWorkspace({
@@ -1251,8 +1330,8 @@ export function StatusCard({
       view={view}
       state={state}
       run={run}
-      pinned={pinned}
-      onPinnedChange={setPinned}
+      pinned={open}
+      onPinnedChange={roomy ? setPinned : setPeek}
       background={background}
     />
   );

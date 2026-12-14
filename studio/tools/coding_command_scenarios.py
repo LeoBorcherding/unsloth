@@ -143,13 +143,13 @@ def run_command_scenarios(page, context, base, provider, first, report, scenario
             expect(uncertainty).to_contain_text(f"/{handled_name} may or may not have run. It was not repeated.", timeout=60000)
             expect(check).to_be_enabled(timeout=60000)
             assert len(delivered) == 1
-            expect(blocker).to_have_text("Waiting for the native command outcome.", timeout=60000)
+            expect(blocker).to_have_text("Waiting for the command to finish.", timeout=60000)
             page.reload()
             open_saved(page, base, conversation, ready=False)
             expect(uncertainty).to_contain_text(f"/{handled_name} may or may not have run. It was not repeated.", timeout=60000)
             # The reopened view's own automatic receipt read must have failed before the outage ends.
             expect(check).to_be_enabled(timeout=60000)
-            expect(blocker).to_have_text("Waiting for the native command outcome.", timeout=60000)
+            expect(blocker).to_have_text("Waiting for the command to finish.", timeout=60000)
             snapshot(page, "commands-reloaded-uncertainty")
             receipt_outage["active"] = False
             with page.expect_response(lambda response: response.url == endpoint + "/commands/" + delivered[0]["operation_id"], timeout=60000) as receipt_reply:

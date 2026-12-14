@@ -177,7 +177,39 @@ export function createProjectFiles(root: string, api: ProjectFilesApi) {
         update({ search: { phase: "failed", message: message(error) } });
     }
   }
-  async function open(path: string) {
+  /** The selected tab and its section, once that section reads as text. */
+  function shownText() {
+    const selected = tab();
+    const document = selected && state.documents.get(documentKey(selected));
+    return selected &&
+      document?.phase === "ready" &&
+      document.value.kind === "text"
+      ? { selected, value: document.value }
+      : null;
+  }
+  async function next() {
+    const shown = shownText();
+    const offset = shown?.value.next_offset;
+    if (!shown || offset == null) return;
+    const { selected, value } = shown;
+    const moved = {
+      ...selected,
+      previous: [...selected.previous, selected.position],
+      position: {
+        offset,
+        firstLine:
+          selected.position.firstLine + value.text.split("\n").length - 1,
+      },
+    };
+    update({
+      tabs: state.tabs.map((item) =>
+        item.path === selected.path ? moved : item,
+      ),
+    });
+    await read(moved);
+  }
+  /** Opens `path`, paging forward to the section that holds `line`. */
+  async function open(path: string, line: number | null = null) {
     let selected = state.tabs.find((item) => item.path === path);
     if (!selected) {
       selected = {
@@ -189,6 +221,18 @@ export function createProjectFiles(root: string, api: ProjectFilesApi) {
       update({ tabs: [...state.tabs, selected], selected: path });
     } else update({ selected: path });
     await read(selected);
+    while (line !== null) {
+      const shown = shownText();
+      if (
+        shown?.selected.path !== path ||
+        shown.value.next_offset === null ||
+        line <
+          shown.selected.position.firstLine +
+            shown.value.text.split("\n").length
+      )
+        return;
+      await next();
+    }
   }
   return {
     root,
@@ -229,34 +273,7 @@ export function createProjectFiles(root: string, api: ProjectFilesApi) {
         ),
       });
     },
-    async next() {
-      const selected = tab();
-      const document = selected && state.documents.get(documentKey(selected));
-      if (
-        !selected ||
-        document?.phase !== "ready" ||
-        document.value.kind !== "text"
-      )
-        return;
-      const value = document.value;
-      const offset = value.next_offset;
-      if (offset === null) return;
-      const next = {
-        ...selected,
-        previous: [...selected.previous, selected.position],
-        position: {
-          offset,
-          firstLine:
-            selected.position.firstLine + value.text.split("\n").length - 1,
-        },
-      };
-      update({
-        tabs: state.tabs.map((item) =>
-          item.path === selected.path ? next : item,
-        ),
-      });
-      await read(next);
-    },
+    next,
     async previous() {
       const selected = tab();
       const position = selected?.previous.at(-1);

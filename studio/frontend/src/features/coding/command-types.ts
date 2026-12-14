@@ -86,7 +86,7 @@ export function parseCodingCommand(text: string) {
     : { name: input.slice(1, split + 1), tail: input.slice(split + 2).trim() };
 }
 
-/** Browser-side commands, offered only when the native registry lacks them. */
+/** Browser-side commands, run only when the native registry lacks them. */
 export const LOCAL_COMMANDS: readonly CodingCommand[] = [
   {
     name: "build",
@@ -96,3 +96,40 @@ export const LOCAL_COMMANDS: readonly CodingCommand[] = [
     availability: "any",
   },
 ];
+
+/** What a new chat can begin with before it exists: picking one on the landing
+ * starts the chat with it. The registry is per chat, so these are Studio's words. */
+export const START_COMMANDS: readonly CodingCommand[] = [
+  {
+    name: "goal",
+    aliases: [],
+    description: "Keep working until a review agrees the goal is done",
+    argument: null,
+    availability: "idle-only",
+  },
+  {
+    name: "plan",
+    aliases: [],
+    description: "Plan first; nothing changes until you approve the plan",
+    argument: "task",
+    availability: "idle-only",
+  },
+];
+
+/** The registry's commands, then the browser's own where the registry lacks them and they apply:
+ * leaving plan mode only while planning. */
+export function offeredCommands(
+  native: readonly CodingCommand[] | null,
+  mode: string | undefined,
+): CodingCommand[] {
+  const known = (name: string) =>
+    native?.some(
+      (command) => command.name === name || command.aliases.includes(name),
+    );
+  return [
+    ...(native ?? []),
+    ...(mode === "plan"
+      ? LOCAL_COMMANDS.filter((local) => !known(local.name))
+      : []),
+  ];
+}

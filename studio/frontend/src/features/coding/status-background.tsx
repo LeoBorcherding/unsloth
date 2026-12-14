@@ -91,16 +91,22 @@ function Elapsed({ since }: { since: number }) {
   return <>{duration(Math.max(0, now - since))}</>;
 }
 
+/** Subagent names by handle; a command of the main agent names no one. */
+export type OwnerNames = ReadonlyMap<string, string>;
+
 function Row({
   terminal,
+  owners,
   finished,
   children,
 }: {
   terminal: BackgroundTerminal;
+  owners: OwnerNames;
   /** In the turn-finished card, which says it outlived the turn. */
   finished: boolean;
   children: ReactNode;
 }) {
+  const owner = terminal.owner === null ? null : owners.get(terminal.owner);
   return (
     <li
       data-testid="coding-background-terminal"
@@ -112,10 +118,18 @@ function Row({
       <Dot pulse={!finished} />
       <span
         title={terminal.command}
-        className="min-w-0 truncate font-mono text-[12px] text-foreground"
+        className="min-w-12 shrink-[1000] truncate font-mono text-[12px] text-foreground"
       >
         {terminal.command}
       </span>
+      {owner && (
+        <span
+          title={owner}
+          className="min-w-0 max-w-[45%] truncate text-[12.5px] text-muted-foreground"
+        >
+          {owner}
+        </span>
+      )}
       {children}
     </li>
   );
@@ -124,11 +138,17 @@ function Row({
 const QUIET = "shrink-0 text-[12.5px] text-muted-foreground tabular-nums";
 
 /** While the agent works: where each command serves, and the page in the panel. */
-function WorkingRow({ terminal }: { terminal: BackgroundTerminal }) {
+function WorkingRow({
+  terminal,
+  owners,
+}: {
+  terminal: BackgroundTerminal;
+  owners: OwnerNames;
+}) {
   const panel = useCodingPanel();
   const { url, startedAt } = terminal;
   return (
-    <Row terminal={terminal} finished={false}>
+    <Row terminal={terminal} owners={owners} finished={false}>
       {url ? (
         <>
           <span className={QUIET}>{address(url)}</span>
@@ -136,7 +156,7 @@ function WorkingRow({ terminal }: { terminal: BackgroundTerminal }) {
             type="button"
             aria-label={`Open ${address(url)} in the side panel browser`}
             className={cn(
-              "ml-auto grid size-7 shrink-0 place-items-center rounded-full text-chat-icon-fg hover:bg-accent hover:text-foreground",
+              "-mr-[7px] ml-auto grid size-7 shrink-0 place-items-center rounded-full text-chat-icon-fg hover:bg-accent hover:text-foreground",
               FOCUS,
             )}
             onClick={() => panel.open({ kind: "browser", url })}
@@ -145,7 +165,7 @@ function WorkingRow({ terminal }: { terminal: BackgroundTerminal }) {
           </button>
         </>
       ) : startedAt !== null ? (
-        <span className={QUIET}>
+        <span className={cn(QUIET, "ml-auto")}>
           <Elapsed since={startedAt} />
         </span>
       ) : null}
@@ -156,15 +176,17 @@ function WorkingRow({ terminal }: { terminal: BackgroundTerminal }) {
 /** After the turn: what outlived it, and the way to stop it. */
 function FinishedRow({
   terminal,
+  owners,
   stopping,
   onStop,
 }: {
   terminal: BackgroundTerminal;
+  owners: OwnerNames;
   stopping: boolean;
   onStop: () => void;
 }) {
   return (
-    <Row terminal={terminal} finished={true}>
+    <Row terminal={terminal} owners={owners} finished={true}>
       <span className={QUIET}>still running</span>
       {stopping ? (
         <span
@@ -183,7 +205,7 @@ function FinishedRow({
           type="button"
           aria-label={`Stop ${terminal.command}`}
           className={cn(
-            "ml-auto h-6.5 shrink-0 rounded-full px-2.5 text-[12.5px] font-medium text-chat-icon-fg hover:bg-accent hover:text-foreground",
+            "-mr-1 ml-auto h-6.5 shrink-0 rounded-full px-2.5 text-[12.5px] font-medium text-chat-icon-fg hover:bg-accent hover:text-foreground",
             FOCUS,
           )}
           onClick={onStop}
@@ -198,13 +220,15 @@ function FinishedRow({
 /** The turn-finished card's rows: one per command still running. */
 export function StillRunningRows({
   background,
-}: { background: BackgroundView }) {
+  owners,
+}: { background: BackgroundView; owners: OwnerNames }) {
   return background.terminals.length > 0 ? (
     <ul aria-label="Still running">
       {background.terminals.map((terminal) => (
         <FinishedRow
           key={terminal.launchId}
           terminal={terminal}
+          owners={owners}
           stopping={background.stopping.includes(terminal.launchId)}
           onStop={() => background.onStop(terminal)}
         />
@@ -215,15 +239,20 @@ export function StillRunningRows({
 
 export function BackgroundSection({
   terminals,
-}: { terminals: readonly BackgroundTerminal[] }) {
+  owners,
+}: { terminals: readonly BackgroundTerminal[]; owners: OwnerNames }) {
   return terminals.length > 0 ? (
-    <section aria-label="Background" className="pt-2.5 pr-2 pb-2 pl-3.5">
+    <section aria-label="Background" className="px-3.5 pt-2.5 pb-2">
       <h3 className="mb-0.5 flex h-5 items-center text-[12px] font-medium text-muted-foreground">
         Background
       </h3>
       <ul>
         {terminals.map((terminal) => (
-          <WorkingRow key={terminal.launchId} terminal={terminal} />
+          <WorkingRow
+            key={terminal.launchId}
+            terminal={terminal}
+            owners={owners}
+          />
         ))}
       </ul>
     </section>

@@ -4,9 +4,11 @@
 // /goal for smoke-coding-harness.html: the command menu, the draft in a composer shell, and the
 // strip and card in each phase. Copy here is fixture content.
 
+import { CodingSurface } from "@/features/coding/coding-surface";
 import { ComposerDecisionHost } from "@/features/coding/composer-decisions";
 import { composerToolbarChips } from "@/features/coding/composer-toolbar";
 import { goalStrip } from "@/features/coding/goal-strip";
+import { createInputDraft } from "@/features/coding/input";
 import { CompletionList } from "@/features/coding/mention-list";
 import { CodingPanel } from "@/features/coding/panel-controller";
 import type { CodingRun, CodingRunState } from "@/features/coding/run-session";
@@ -82,10 +84,21 @@ const controls = (admitted: string[]): NativeState["goal_controls"] => ({
   ),
 });
 
-const state = (native: NativeGoal | null, admitted: string[]) =>
-  runState({}, { goal: native, goal_controls: controls(admitted) });
+const state = (
+  native: NativeGoal | null,
+  admitted: string[],
+  rows: CodingRow[] = [],
+) => runState({ rows }, { goal: native, goal_controls: controls(admitted) });
 
-const running = state(goal({}), ["edit", "pause", "clear"]);
+const firstCheckMet: CodingRow = {
+  id: "met",
+  kind: "goal",
+  text: "",
+  request_id: null,
+  at: "2026-12-01T10:46:00Z",
+  goal_event: { kind: "criteria_met", newly_met: [0], goal: goal({}) },
+};
+const running = state(goal({}), ["edit", "pause", "clear"], [firstCheckMet]);
 const paused = state(goal({ phase: "paused", cause: "user_paused" }), [
   "edit",
   "resume",
@@ -103,6 +116,18 @@ const blocked = state(
     reason:
       "The gated test model needs a Hugging Face token. Add HF_TOKEN under Settings › Secrets.",
     alternative: "Use public mirror",
+  }),
+  ["edit", "resume", "clear"],
+);
+const blockedLong = state(
+  goal({
+    phase: "blocked",
+    cause: "blocked",
+    rounds: 2,
+    reason:
+      "The test needs the API token's first four characters, which only you can read.",
+    alternative:
+      "You paste the token value (or just its first four characters) here and I write it to the file",
   }),
   ["edit", "resume", "clear"],
 );
@@ -166,6 +191,7 @@ const panel = {
     baseBranch: "main",
     worktree: false,
   },
+  commitActions: [],
   refreshGit() {},
 };
 
@@ -280,9 +306,9 @@ const event = (
   kind: "goal",
   text: "",
   request_id: null,
+  at: `2026-12-01T${at}:00Z`,
   goal_event: {
     kind,
-    at: `2026-12-01T${at}:00Z`,
     newly_met: newlyMet,
     goal: goal({ done_when: met(0), ...overrides }),
   },
@@ -318,7 +344,44 @@ const history: CodingRow[] = [
   event("e9", "verified", "10:52", { rounds: 6, done_when: met(4) }),
 ];
 
+const noRun = () => {};
+
+/** The real landing composer; tests/studio drive its menu and goal draft. */
+function Landing() {
+  const [draft] = useState(createInputDraft);
+  const [started, setStarted] = useState<string | null>(null);
+  return (
+    <div className="flex h-[440px] flex-col">
+      <CodingSurface
+        onRun={noRun}
+        conversationId={null}
+        runtimeStatus={null}
+        draft={draft}
+        landing={{
+          project: <span className="text-ui-12">unsloth</span>,
+          modelPicker: (
+            <span className="px-2.5 font-heading text-ui-13p5 font-medium">
+              Qwen3.6-35B-A3B
+            </span>
+          ),
+          onStart: () => {},
+          onStartGoal: (values) => setStarted(values.objective),
+          starting: false,
+          blocked: null,
+        }}
+      />
+      {started && <output data-testid="landing-goal-started">{started}</output>}
+    </div>
+  );
+}
+
 export const goalSections: SmokeSection[] = [
+  {
+    id: "goal-landing",
+    title: "New chat: the command menu and a goal started from it",
+    width: 640,
+    render: () => <Landing />,
+  },
   {
     id: "goal-command-menu",
     title: "Commands, with /goal chosen",
@@ -378,6 +441,12 @@ export const goalSections: SmokeSection[] = [
     title: "Blocked, opened",
     width: 453,
     render: () => <GoalDock initial={blocked} open={true} />,
+  },
+  {
+    id: "goal-card-blocked-long",
+    title: "Blocked, opened, with a long alternative",
+    width: 453,
+    render: () => <GoalDock initial={blockedLong} open={true} />,
   },
   {
     id: "goal-card-verified",

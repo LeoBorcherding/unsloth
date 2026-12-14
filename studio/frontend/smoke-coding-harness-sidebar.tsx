@@ -79,19 +79,21 @@ function agent(
   name: string,
   task: string,
   status: Subagent["status"],
+  end: Subagent["end"] = null,
 ): Subagent {
   return {
     id,
     identity: { handle: id, attempt: 1 },
     name,
     task,
+    label: null,
     status,
     activity: null,
     model: null,
     tokens: null,
     elapsedMs: 38_000,
-    startedAt: null,
-    permissions: null,
+    readOnly: false,
+    end,
   };
 }
 
@@ -115,6 +117,14 @@ const activity: Record<string, ChatActivity> = {
       agent("runner", "Test runner", "Run the hub tests", "waiting"),
       agent("explore", "Explore", "other retry paths", "running"),
       agent("lint", "Lint", "Check the diff", "done"),
+      agent("docs", "Docs check", "Check the docs", "stopped", {
+        kind: "user",
+        message: null,
+      }),
+      agent("types", "Type check", "Run the type check", "failed", {
+        kind: "failure",
+        message: "Provider returned 500",
+      }),
     ],
   },
   gguf: { ...quiet, running: true, doing: "Building · step 2 of 4" },
@@ -403,16 +413,21 @@ function Legend() {
   );
 }
 
-function DeleteDialog({ discard }: { discard: boolean }) {
+/** The dialog as it opens, or after Delete met `refusal`. */
+function DeleteDialog({
+  refusal,
+}: {
+  refusal: "uncommitted_changes" | "busy" | null;
+}) {
   const [container, setContainer] = useState<HTMLDivElement | null>(null);
   useEffect(() => {
-    if (!(discard && container)) return;
+    if (!(refusal && container)) return;
     const timer = setTimeout(() => {
       for (const button of container.querySelectorAll("button"))
-        if (button.textContent === "Remove") button.click();
+        if (button.textContent === "Delete") button.click();
     }, 100);
     return () => clearTimeout(timer);
-  }, [discard, container]);
+  }, [refusal, container]);
   const target = conversations[1];
   return (
     <div ref={setContainer} className="relative h-[170px] w-[280px]">
@@ -422,6 +437,7 @@ function DeleteDialog({ discard }: { discard: boolean }) {
             id: target.id,
             title: target.title ?? "",
             cwd: target.cwd,
+            project: target.cwd,
             open: false,
             status: { kind: "idle" },
             unread: false,
@@ -432,10 +448,10 @@ function DeleteDialog({ discard }: { discard: boolean }) {
             worktree: true,
             secondLine: null,
             subagents: [],
-            finishedSubagents: 0,
+            endedSubagents: [],
           }}
           worktree={{ branch: "feat/gguf-export" }}
-          onDelete={async () => "uncommitted_changes"}
+          onDelete={async () => refusal ?? "deleted"}
           onClose={noop}
           container={container}
         />
@@ -490,14 +506,20 @@ export const chatListSections: SmokeSection[] = [
   },
   {
     id: "sidebar-delete",
-    title: "Chat list · removing asks about the worktree",
+    title: "Chat list · deleting asks about the worktree",
     width: 312,
-    render: () => <DeleteDialog discard={false} />,
+    render: () => <DeleteDialog refusal={null} />,
   },
   {
     id: "sidebar-delete-discard",
-    title: "Chat list · removing with uncommitted changes",
+    title: "Chat list · deleting with uncommitted changes",
     width: 312,
-    render: () => <DeleteDialog discard={true} />,
+    render: () => <DeleteDialog refusal="uncommitted_changes" />,
+  },
+  {
+    id: "sidebar-delete-busy",
+    title: "Chat list · deleting a chat open elsewhere",
+    width: 312,
+    render: () => <DeleteDialog refusal="busy" />,
   },
 ];

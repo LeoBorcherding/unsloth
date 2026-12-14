@@ -4,7 +4,7 @@
 import { takeSseFrame } from "../../lib/sse-framing.ts";
 
 const DISCONNECTED =
-  "The native event stream disconnected. Reconnect to continue watching.";
+  "Studio lost the connection to this chat. Reconnect to keep following it.";
 
 async function checkFrame(
   frame: string,
@@ -22,16 +22,13 @@ async function checkFrame(
   if (event === "view") {
     const view = JSON.parse(data) as { event?: { type?: string } };
     if (view.event?.type === "invalidated")
-      throw Object.assign(
-        new Error(
-          "The native view was replaced. Refreshing the same conversation view.",
-        ),
-        { viewInvalidated: true },
-      );
+      throw Object.assign(new Error("Refreshing this chat."), {
+        viewInvalidated: true,
+      });
     if (view.event?.type === "closed")
       throw Object.assign(
         new Error(
-          "The native conversation view closed. Reopen the saved conversation to continue.",
+          "This chat was closed. Reopen it from the sidebar to continue.",
         ),
         { requiresReopen: true },
       );
@@ -65,7 +62,9 @@ function fragmentAssembler() {
     parts: string[];
   } | null = null;
   const invalid = () =>
-    new Error("Invalid native event fragments. Reconnect for a fresh view.");
+    new Error(
+      "Studio received an update it couldn't read. Reconnect to load the chat again.",
+    );
   return (value: unknown): unknown | null => {
     const view = value as Record<string, unknown>;
     const event = view?.event as Record<string, unknown> | undefined;
@@ -149,7 +148,7 @@ export async function consumeCodingEvents(
       while (frame && !signal.aborted) {
         if (frame.event.length > 2 * 1024 * 1024)
           throw new Error(
-            "The native event exceeded the delivery bound. Reconnect for a fresh view.",
+            "Studio received an update too large to show. Reconnect to load the chat again.",
           );
         await checkFrame(frame.event, accept);
         buffer = frame.remainder;
@@ -166,7 +165,7 @@ export async function consumeCodingEvents(
       }
       if (buffer.length > 2 * 1024 * 1024)
         throw new Error(
-          "The native event exceeded the delivery bound. Reconnect for a fresh view.",
+          "Studio received an update too large to show. Reconnect to load the chat again.",
         );
     }
   } finally {

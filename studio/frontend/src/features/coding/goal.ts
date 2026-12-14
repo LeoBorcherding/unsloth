@@ -10,22 +10,20 @@ export function goalActionDisabledReason(
   state: CodingRunState,
   action: GoalAction,
 ): string | null {
-  if (state.connection !== "connected")
-    return "Wait for a connected, reconstructed native goal state.";
+  if (state.connection !== "connected") return "Wait for the chat to connect.";
   if (state.goalChanging)
-    return "A goal action is awaiting native admission. Stop remains available.";
-  if (state.reconcilingGoal)
-    return "Inspecting a fresh native goal state; no action is replayed.";
+    return "Sending your goal change. You can still press Stop.";
+  if (state.reconcilingGoal) return "Checking the goal's latest state.";
   if (state.planControl)
-    return "Reconcile native plan or mode admission before changing the goal.";
+    return "Wait for the plan or mode change to finish before changing the goal.";
   if (state.stopping || state.reconcilingAction)
     return "Wait for main-session Stop and terminal cleanup to be confirmed.";
   if (state.submitting || state.uncertainSubmission)
-    return "Reconcile the pending prompt before changing the goal.";
+    return "Wait for your message to send before changing the goal.";
   if (state.configuring || state.configurationUncertain)
-    return "Reconcile the pending model configuration before changing the goal.";
+    return "Wait for the model change to finish before changing the goal.";
   if (state.commandBusy || state.uncertainCommand || state.storageError)
-    return "Resolve pending native command delivery before changing the goal.";
+    return "Wait for the command to finish before changing the goal.";
   if (state.overlapWarning)
     return "Resolve the project overlap warning before changing the goal.";
   const admission = state.native?.goal_controls?.actions.find(
@@ -33,8 +31,7 @@ export function goalActionDisabledReason(
   );
   return admission?.admitted
     ? null
-    : (admission?.reason ??
-        "Native goal management is unavailable. Reopen with a compatible runtime.");
+    : (admission?.reason ?? "This chat can't run goals.");
 }
 
 /** Met and total checks, when the goal has checks. */
@@ -159,8 +156,8 @@ export function goalStripModel(
 }
 
 /** Hours and minutes in the user's clock, "10:52". */
-export function clockTime(at: string): string | null {
-  const time = Date.parse(at);
+export function clockTime(at: string | null | undefined): string | null {
+  const time = at ? Date.parse(at) : Number.NaN;
   return Number.isNaN(time)
     ? null
     : new Date(time).toLocaleTimeString([], {

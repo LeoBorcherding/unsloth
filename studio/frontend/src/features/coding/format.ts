@@ -12,6 +12,11 @@ export function duration(ms: number): string {
     : `${minutes}m`;
 }
 
+/** `duration` without its seconds once it passes a minute, so a pill or row reads the card's time: 13s, 9m. */
+export function shortDuration(ms: number): string {
+  return duration(ms).replace(/ \d+s$/, "");
+}
+
 /** A compact age for a list row: now, 38s, 2m, 1h, 3d. */
 export function shortAge(ms: number, { nowBelowMinute = false } = {}): string {
   const seconds = Math.max(0, Math.floor(ms / 1000));

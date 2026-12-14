@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import type { GoalDraftValues } from "./goal";
 import { useExternalProvidersStore } from "@/features/chat";
 import { Button } from "@/components/ui/button";
 import {
@@ -10,6 +11,7 @@ import {
 } from "@assistant-ui/react";
 import { ArrowDown } from "lucide-react";
 import {
+  type RefObject,
   useEffect,
   useLayoutEffect,
   useRef,
@@ -34,7 +36,7 @@ import { type CodingConfiguration, studioConnectionBlockedReason } from "./model
 import { ProjectOverlapDialog } from "./project-overlap-dialog";
 import { CodingRecoveryControls } from "./recovery-controls";
 import { useCodingPanel } from "./panel-controller";
-import { StatusCard } from "./status-card";
+import { StatusCard, useStatusCardPinned } from "./status-card";
 import { codingRunAdapter } from "./run-runtime";
 import {
   type CodingRun,
@@ -63,6 +65,7 @@ import {
   createTranscriptReader,
 } from "./transcript-reader";
 import { CodingUnsentDraft } from "./unsent-draft";
+import { endedChanges, toTurnTiming } from "./workspace-model";
 
 const notice = "text-xs text-muted-foreground";
 const alert =
@@ -177,14 +180,6 @@ function StatusNotices({
           {state.planControlError}
         </p>
       )}
-      {state.planControlNotice && (
-        <output
-          data-testid="coding-plan-reconciliation"
-          className={`${notice} block break-words`}
-        >
-          {state.planControlNotice}
-        </output>
-      )}
       <CodingRecoveryControls state={state} run={run} />
       {(state.reconcilingAction || state.retryStop) && (
         <output
@@ -235,6 +230,8 @@ export interface CodingLanding {
   /** Model chip for the first request. */
   modelPicker: React.ReactNode;
   onStart: () => void;
+  /** Start goal on the landing: creates the chat, which starts the goal. */
+  onStartGoal: (goal: GoalDraftValues) => void;
   starting: boolean;
   blocked: string | null;
 }
@@ -249,6 +246,8 @@ export function CodingSurface({
   landing,
   autoSend = false,
   onAutoSent,
+  carriedGoal = null,
+  onGoalCarried,
   onConfigured,
   onRun,
 }: {
@@ -265,6 +264,8 @@ export function CodingSurface({
   landing?: CodingLanding | null;
   autoSend?: boolean;
   onAutoSent?: () => void;
+  carriedGoal?: { values: GoalDraftValues; start: boolean } | null;
+  onGoalCarried?: () => void;
   /** A confirmed model change, remembered for the next new conversation. */
   onConfigured?: (configuration: CodingConfiguration) => void;
 }) {
@@ -298,9 +299,24 @@ export function CodingSurface({
     if (priorRequest.current && requestId === null) refreshGit();
     priorRequest.current = requestId;
   }, [requestId, refreshGit]);
+  // The card's change counts follow the agent's writes while it works, not only at the end.
+  const ended = endedChanges(state?.rows ?? []);
+  const priorEnded = useRef(ended);
+  useEffect(() => {
+    if (ended > priorEnded.current) {
+      refreshGit();
+    }
+    priorEnded.current = ended;
+  }, [ended, refreshGit]);
   const [projection] = useState(createTranscriptProjection);
   const [disclosures] = useState(() => new Map<string, boolean>());
   const isLanding = !conversationId && Boolean(landing);
+  const statusShown = Boolean(run && state && conversationId);
+  const cardPinned = useStatusCardPinned();
+  const transcriptArea = useRef<HTMLDivElement>(null);
+  const roomy = useWiderThan(transcriptArea, CARD_BESIDE_COLUMN, isLanding);
+  // The pinned card sits beside the column when the surface is wide enough for both.
+  const besideCard = statusShown && cardPinned && roomy ? "sm:pr-[340px]" : "";
   const canEdit = isLanding ? !landing?.starting : codingCanEdit(state, run);
   const connectionsEnabled = useExternalProvidersStore((store) => store.connectionsEnabled);
   const sendBlocked =
@@ -475,6 +491,9 @@ export function CodingSurface({
       starting={Boolean(landing?.starting)}
       autoSend={autoSend && (!cwd || Boolean(state?.terminalPermissions))}
       onAutoSent={onAutoSent}
+      onStartGoal={isLanding ? landing?.onStartGoal : undefined}
+      carriedGoal={carriedGoal}
+      onGoalCarried={onGoalCarried}
       footer={
         <ComposerFooter
           cwd={cwd ?? null}
@@ -483,6 +502,7 @@ export function CodingSurface({
           conversationId={conversationId}
           state={state}
           run={run}
+          terminalPluginOutdated={runtimeStatus?.terminal_permissions === "plugin_outdated"}
         />
       }
       questionFocus={
@@ -543,13 +563,17 @@ export function CodingSurface({
           </div>
         ) : (
           <>
-            <div className="relative flex min-h-0 min-w-0 flex-1 gap-3 px-3 sm:px-6">
+            <div
+              ref={transcriptArea}
+              className={`relative flex min-h-0 min-w-0 flex-1 gap-3 px-3 sm:px-6 ${besideCard}`}
+            >
               {run && state && conversationId && (
                 <div className="pointer-events-none absolute top-3 right-3 z-10 sm:right-6">
                   <StatusCard
                     conversationId={conversationId}
                     state={state}
                     run={run}
+                    roomy={roomy}
                   />
                 </div>
               )}
@@ -568,7 +592,7 @@ export function CodingSurface({
               >
                 <div
                   ref={transcriptContent}
-                  className="mx-auto flex min-h-full w-full min-w-0 max-w-3xl flex-col gap-3 py-6"
+                  className={`mx-auto flex min-h-full w-full min-w-0 max-w-3xl flex-col gap-3 ${statusShown && !besideCard ? "pt-14 pb-6" : "py-6"}`}
                 >
                   {conversationId && !run && (
                     <p role="alert" className={`${alert} break-words text-sm`}>
@@ -594,6 +618,7 @@ export function CodingSurface({
                         blocks={blocks}
                         currentPlan={state?.viewingEarlier ? null : state?.native?.plan}
                         run={run ?? null}
+                        ending={state ?? null}
                         turnActions={
                           state?.native && !state.viewingEarlier ? (
                             <ReplyMenu state={state} />
@@ -610,8 +635,8 @@ export function CodingSurface({
                     !state.native.user_requests.length && (
                       // Mounted for the whole request so its timer is stable.
                       <WorkingLine
-                        key={state.native.active_request}
                         hidden={tailStreaming}
+                        startedAt={toTurnTiming(state.native.usage).startedAt}
                       />
                     )}
                   {state && (
@@ -690,7 +715,7 @@ export function CodingSurface({
               )}
             </div>
             <section
-              className="shrink-0 px-3 pb-2 sm:px-6"
+              className={`shrink-0 px-3 pb-2 sm:px-6 ${besideCard}`}
               aria-label="Prompt and request status"
             >
               <div className="mx-auto flex w-full min-w-0 max-w-3xl flex-col gap-2">
@@ -712,4 +737,26 @@ export function CodingSurface({
       </ThreadPrimitive.Root>
     </AssistantRuntimeProvider>
   );
+}
+
+/** The 768px column, the 300px card and their gaps and margins. */
+const CARD_BESIDE_COLUMN = 1132;
+
+function useWiderThan(
+  area: RefObject<HTMLElement | null>,
+  width: number,
+  remount: unknown,
+) {
+  const [wider, setWider] = useState(true);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: the area remounts with the landing view.
+  useEffect(() => {
+    const node = area.current;
+    if (!node) return;
+    const observer = new ResizeObserver(([entry]) =>
+      setWider((entry?.borderBoxSize[0]?.inlineSize ?? width) >= width),
+    );
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, [area, width, remount]);
+  return wider;
 }
