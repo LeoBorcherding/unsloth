@@ -43,6 +43,7 @@ class Frontend:
         self.trace = trace
         self.label = label
         self.events = []
+        self.fragments = {}
         self.responses = {}
         trace.append({"process": label, "pid": self.process.pid, "operation": "launch"})
 
@@ -68,6 +69,19 @@ class Frontend:
         assert 0 < size <= MAX_FRAME
         return json.loads(self.exact(size))
 
+    def observe(self, frame: dict):
+        """Keep a view frame, assembling a fragmented event once its last part arrives."""
+        event = frame.get("event", {})
+        if event.get("type") == "fragment":
+            key = (frame["subscription"], frame["position"])
+            parts = self.fragments.setdefault(key, [])
+            assert event["part"] == len(parts), frame
+            parts.append(event["data"])
+            if not event["last"]:
+                return
+            frame = {**frame, "event": json.loads("".join(self.fragments.pop(key)))}
+        self.events.append(frame)
+
     def call(self, method: str, params: dict | None = None, error: str | None = None, split: bool = False):
         self.sequence += 1
         request = {"id": self.sequence, "method": method, "params": params or {}}
@@ -85,7 +99,7 @@ class Frontend:
             response = self.frame()
             self.trace.append({"process": self.label, "response": safe_trace(response)})
             if "subscription" in response:
-                self.events.append(response)
+                self.observe(response)
                 continue
             if response["id"] != self.sequence:
                 # A retained native invocation can finish after later read/Stop
@@ -120,7 +134,7 @@ class Frontend:
             response = self.frame()
             self.trace.append({"process": self.label, "response": safe_trace(response)})
             if "subscription" in response:
-                self.events.append(response)
+                self.observe(response)
                 continue
             identifier = response.get("id")
             assert identifier in expected and identifier not in results, response
@@ -236,13 +250,7 @@ def main() -> None:
     # only; any provider/catalog HTTP traffic is counted and fails the final check.
     (agent / "settings.json").write_text(json.dumps({
         "defaultProvider": "studio-offline", "defaultModel": "global-model",
-        "defaultProjectTrust": "always", "model": {"thinkingEffort": "high"},
-        "plugins": {"example.disabled": {"enabled": False, "config": {"private": "SECRET_CANARY"}}}}))
-    disabled_package = agent / "plugins/example.disabled"
-    disabled_package.mkdir(parents = True)
-    (disabled_package / "plugin.wasm").write_bytes(b"disabled package must never execute")
-    (disabled_package / "mimir-plugin.toml").write_text(
-        'manifest_version = 1\nid = "example.disabled"\nversion = "1.0.0"\nartifact = "plugin.wasm"\nfrontends = ["headless"]\n')
+        "defaultProjectTrust": "always", "model": {"thinkingEffort": "high"}}))
     (agent / "models.json").write_text(json.dumps({"providers": {"studio-offline": {
         "name": "Offline metadata only", "baseUrl": f"http://127.0.0.1:{server.server_port}",
         "api": "openai-chat-completions", "auth": "none",
@@ -255,10 +263,6 @@ def main() -> None:
         "defaultModel": "project-model", "model": {"thinkingEffort": "low"},
         "hiddenModels": {"studio-offline": ["global-model"]},
         "skills": {"studio-disabled": {"enabled": False}}}))
-    skill = first / ".mimir/skills/studio-effective"
-    skill.mkdir(parents = True)
-    (skill / "SKILL.md").write_text(
-        '---\nname: studio-effective\ndescription: SECRET_CANARY private summary\n---\nSECRET_CANARY skill body\n')
     for project, name in [(first, "studio-enabled"), (first, "studio-disabled"), (second, "studio-second")]:
         skill = project / ".agents/skills" / name
         skill.mkdir(parents = True)
@@ -267,17 +271,6 @@ def main() -> None:
     trust_bytes = json.dumps({str(first.parent): False}).encode()
     trust_file.write_bytes(trust_bytes)
     before_settings = (agent / "settings.json").read_bytes()
-    managed = sandbox / "managed"
-    managed.mkdir()
-    managed_mcp = managed / "mcp.json"
-    managed_mcp.write_text(json.dumps({"mcpServers": {"docs": {
-        "command": "mcp-command-sentinel", "env": {"TOKEN": "mcp-credential-sentinel"},
-        "enabled": False}}}))
-    managed_bytes = managed_mcp.read_bytes()
-    (agent / "mcp.json").symlink_to(managed_mcp)
-    managed_mcp.chmod(0o400)
-    managed.chmod(0o500)
-    (first / ".mcp.json").write_text(json.dumps({"mcpServers": {"docs": {"requestTimeoutMs": 1234}}}))
 
     def launch(label: str, environment = env) -> Frontend:
         frontend = Frontend(binary, environment, first, out, label, trace)
@@ -347,173 +340,6 @@ def main() -> None:
         assert configured["running_configuration"] is None
         checked("native configuration response, default reset, same identity retention and invalid/error isolation without inference")
         checked("native canonical identities, independent conversations and saved ancestor distrust overridden by effective grant")
-        inventory = owner.call("mcp_inventory", {"conversation_id": id1})
-        assert inventory["live_available"] is True
-        assert all(secret not in json.dumps(inventory) for secret in ["mcp-command-sentinel", "mcp-credential-sentinel"])
-        docs = next(row for row in inventory["effective"] if row["name"] == "docs")
-        assert docs["state"] == "disabled"
-        assert len({field["source"] for field in docs["field_origins"]}) == 2
-        target = next(doc["source"] for doc in reversed(inventory["documents"]) if doc["scope"] == "workspace")
-        global_source = next(row["source"] for row in inventory["entries"] if row["name"] == "docs" and "mcp-command-sentinel" not in row["definition_json"])
-        raw_global = owner.call("mcp_edit", {"conversation_id": id1, "source": global_source, "name": "docs"})
-        assert "mcp-credential-sentinel" in raw_global["json"]
-        owner.call("mcp_release_edit", {"conversation_id": id1, "edit_id": raw_global["edit_id"]})
-        edit = owner.call("mcp_edit", {"conversation_id": id1, "source": target, "name": "docs"})
-        other = owner.call("mcp_edit", {"conversation_id": id1, "source": target, "name": "docs"})
-        assert json.loads(edit["json"]) == {}
-        def save(draft, text, error = None, conversation = id1):
-            return owner.call("mcp_save", {"conversation_id": conversation, "edit_id": draft["edit_id"], "revision": draft["revision"], "json": text}, error = error)
-        save(edit, '{"enabled":true}', error = "not_found", conversation = id2)
-        owner.call("mcp_edit", {"conversation_id": id2, "source": target, "name": "docs"}, error = "not_found")
-        saved = save(edit, '{"enabled":true}')
-        assert saved["configured_state"] == "enabled" and saved["inventory_error"] is None
-        draft = saved["draft"]
-        assert draft["edit_id"] == edit["edit_id"] and draft["revision"] != edit["revision"]
-        assert json.loads(draft["json"]) == {"enabled": True}
-        configured = next(row for row in saved["inventory"]["effective"] if row["name"] == "docs")
-        applied = next(row for row in saved["inventory"]["live"] if row["name"] == "docs" and row["ownership"] == "configured")
-        assert configured["state"] == "enabled" and applied["pending_apply"] is True and applied["status"] is None
-        assert owner.call("state", {"conversation_id": id1}) == state1
-        assert managed_mcp.read_bytes() == managed_bytes and list(managed.iterdir()) == [managed_mcp]
-        checked("workspace save inherits readable global symlink in non-writable managed directory without writing sidecars or changing global contents")
-        save(other, 'null', error = "conflict")
-        save(edit, 'null', error = "conflict")
-        error = save(draft, '{"enabled":true,"command":"do-not-echo-secret","args":7}', error = "invalid")
-        assert "do-not-echo-secret" not in error["message"]
-        error = save(draft, '{"do-not-echo-secret":', error = "invalid")
-        assert "do-not-echo-secret" not in error["message"]
-        # Real native access failure, then retry of the same retained revision.
-        directory = first / ".mimir"
-        directory.chmod(0o500)
-        try:
-            save(draft, '{"enabled":false}', error = "denied")
-        finally:
-            directory.chmod(0o700)
-        if os.name == "posix":
-            import fcntl
-            # Same-user registry identity is independent of this host's isolated
-            # HOME/TMPDIR/agent profile; aliases use the canonical document path.
-            registry = Path(f"/tmp/mimir-config-write-locks-{os.geteuid()}")
-            registry.mkdir(mode=0o700, exist_ok=True)
-            identity = hashlib.sha256(os.fsencode((directory / "mcp.json").resolve())).hexdigest()
-            with (registry / f"{identity}.lock").open("a+b") as lock:
-                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                save(draft, '{"enabled":false}', error = "busy")
-            checked("real cross-process native MCP writer busy refusal retains the editor revision")
-        path = directory / "mcp.json"
-        before = path.read_bytes()
-        for count in [90_000, 46_000]:
-            submitted = json.dumps({"args": ["x"] * count, "enabled": False}, separators=(",", ":"))
-            normalized = json.dumps(json.loads(submitted), indent=2)
-            assert len(submitted.encode()) < 512 * 1024
-            assert len(normalized.encode()) > 512 * 1024 or len(json.dumps(normalized).encode()) > 512 * 1024
-            save(draft, submitted, error="invalid")
-            assert path.read_bytes() == before
-            readable = owner.call("mcp_edit", {"conversation_id": id1, "source": target, "name": "docs"})
-            assert readable["json"] == draft["json"]
-            owner.call("mcp_release_edit", {"conversation_id": id1, "edit_id": readable["edit_id"]})
-        checked("compact JSON normalization and JSON-string encoding overflow refused before persistence; draft revision remains usable and definition can be reopened")
-        disabled_result = save(draft, '{"enabled":false}')
-        assert disabled_result["configured_state"] == "disabled" and disabled_result["inventory_error"] is None
-        disabled = disabled_result["draft"]
-        assert json.loads(path.read_text()) == {"mcpServers": {"docs": {"enabled": False}}}
-        path.write_text(path.read_text() + "\n  ")
-        save(disabled, 'null', error = "conflict")
-        latest = owner.call("mcp_edit", {"conversation_id": id1, "source": target, "name": "docs"})
-        assert latest["revision"] != disabled["revision"]
-        reconciled = save(latest, '{"enabled":false}')
-        assert reconciled["configured_state"] == "disabled" and reconciled["inventory_error"] is None
-        ordinary_document = path.read_bytes()
-        oversized_document = json.loads(ordinary_document)
-        oversized_count = MAX_FRAME // 512 + 1
-        oversized_document["mcpServers"].update({f"metadata-{index}": {"enabled": False, "command": "metadata-command-sentinel"} for index in range(oversized_count)})
-        path.write_text(json.dumps(oversized_document))
-        large_edit = owner.call("mcp_edit", {"conversation_id": id1, "source": target, "name": "docs"})
-        try:
-            ack = save(large_edit, '{"enabled":false,"args":["bounded-ack"]}')
-            assert ack["draft"]["revision"] != large_edit["revision"]
-            assert ack["draft"]["edit_id"] == large_edit["edit_id"]
-            assert ack["configured_state"] == "disabled"
-            assert ack["inventory"] is None and isinstance(ack["inventory_error"], str)
-            assert "saved" in ack["inventory_error"] and "metadata-command-sentinel" not in ack["inventory_error"]
-            assert json.loads(path.read_text())["mcpServers"]["docs"] == json.loads(ack["draft"]["json"])
-            save(large_edit, 'null', error="conflict")
-            retry = save(ack["draft"], '{"enabled":false}')
-            assert retry["draft"]["revision"] != ack["draft"]["revision"] and retry["inventory"] is None
-            assert owner.call("state", {"conversation_id": id1}) == state1
-        finally:
-            owner.call("mcp_release_edit", {"conversation_id": id1, "edit_id": large_edit["edit_id"]})
-            path.write_bytes(ordinary_document)
-        assert owner.call("mcp_inventory", {"conversation_id": id1})["live_available"] is True
-        checked(f"{oversized_count}-entry oversized inventory cannot turn committed save into failure: exact draft/revision and source configured state acknowledged, explicit metadata-unavailable status, retained revision usable for retry")
-        for retained in [edit, other, latest]:
-            owner.call("mcp_release_edit", {"conversation_id": id1, "edit_id": retained["edit_id"]})
-        save(disabled, 'null', error = "not_found")
-        owner.call("mcp_inventory", {"conversation_id": "not-open"}, error = "not_found")
-        assert "mcp-credential-sentinel" not in json.dumps(trace)
-        checked("real native scoped/redacted MCP inventory, raw editor isolation, exact saved revisions, configured-versus-applied, conflicting writers, cross-conversation refusal, validation/access failures retaining revision, deliberate reconciliation and resource release")
-        inspection = owner.call("extensions.inspect", {"conversation_id": id1})
-        assert inspection["inventory"]["frontend"] == "headless", inspection
-        assert inspection["inventory"]["reload"] is None
-        plugins = {entry["id"]: entry for entry in inspection["inventory"]["plugins"]}
-        frontend = plugins["studio.frontend"]
-        assert frontend["installed"] and frontend["enabled"] and frontend["selected"]
-        assert frontend["selected_frontend"] and frontend["live"] and frontend["mounted"]
-        disabled = plugins["example.disabled"]
-        assert disabled["installed"] and not disabled["enabled"] and not disabled["selected"] and not disabled["live"]
-        skill_names = {skill["name"] for skill in inspection["skills"]}
-        assert "studio-effective" in skill_names and "studio-disabled" not in skill_names
-        assert all(set(skill) == {"name", "bundled", "source"} for skill in inspection["skills"])
-        encoded = json.dumps(inspection)
-        assert "SECRET_CANARY" not in encoded and str(sandbox) not in encoded
-        operation = str(uuid.uuid4())
-        reloaded = owner.call("plugins.reload", {"conversation_id": id1, "operation_id": operation})
-        assert reloaded["operation_id"] == operation and reloaded["session_id"] == id1 and reloaded["status"] == "applied", reloaded
-        assert owner.call("plugins.reload", {"conversation_id": id1, "operation_id": operation}) == reloaded
-        assert owner.call("extensions.inspect", {"conversation_id": id1, "operation_id": operation})["inventory"]["reload"] == reloaded
-        assert owner.call("extensions.inspect", {"conversation_id": id2})["inventory"]["reload"] is None
-        assert owner.call("extensions.inspect", {"conversation_id": id1, "operation_id": str(uuid.uuid4())})["inventory"]["reload"] is None
-        policy = json.loads(before_settings)
-        policy["plugins"]["studio.frontend"] = {"enabled": False}
-        (agent / "settings.json").write_text(json.dumps(policy))
-        retained = owner.call("plugins.reload", {"conversation_id": id1, "operation_id": str(uuid.uuid4())})
-        assert retained["status"] == "applied", retained
-        state = owner.call("extensions.inspect", {"conversation_id": id1})
-        kept = next(entry for entry in state["inventory"]["plugins"] if entry["id"] == "studio.frontend")
-        assert kept["selected_frontend"] and kept["live"] and kept["pending"] and not kept["enabled"] and not kept["selected"], kept
-        assert kept["mount_id"] == frontend["mount_id"]
-        assert owner.call("extensions.inspect", {"conversation_id": id1, "operation_id": operation})["inventory"]["reload"] == reloaded
-        assert owner.call("ping")["plugin"] == "studio.frontend"
-        (agent / "settings.json").write_bytes(before_settings)
-        checked("native headless inventory, effective-only safe skills, disabled non-live package, scoped reload identity and pinned selected frontend")
-        frontend_manifest = agent / "plugins/studio.frontend/mimir-plugin.toml"
-        original_manifest = frontend_manifest.read_bytes()
-        assert b'lifetime = "runtime"' in original_manifest
-        frontend_manifest.write_bytes(original_manifest.replace(b'lifetime = "runtime"', b'lifetime = "session"'))
-        changed = owner.call("extensions.inspect", {"conversation_id": id1})
-        rows = {entry["lifetime"]: entry for entry in changed["inventory"]["plugins"] if entry["id"] == "studio.frontend"}
-        assert set(rows) == {"session", "runtime"}, rows
-        pinned, desired = rows["runtime"], rows["session"]
-        assert pinned["selected_frontend"] and pinned["live"] and pinned["pending"] and not pinned["installed"] and not pinned["selected"], pinned
-        assert pinned["mount_id"] == frontend["mount_id"]
-        assert desired["installed"] and desired["selected"] and not desired["selected_frontend"] and not desired["mounted"], desired
-        changed_reload = owner.call("plugins.reload", {"conversation_id": id1, "operation_id": str(uuid.uuid4())})
-        assert changed_reload["status"] == "applied", changed_reload
-        for identifier in [id1, id2]:
-            state = owner.call("extensions.inspect", {"conversation_id": identifier})
-            rows = {entry["lifetime"]: entry for entry in state["inventory"]["plugins"] if entry["id"] == "studio.frontend"}
-            assert set(rows) == {"session", "runtime"}, rows
-            assert rows["runtime"]["selected_frontend"] and rows["runtime"]["live"] and rows["runtime"]["mount_id"] == frontend["mount_id"], rows
-            assert not rows["runtime"]["installed"] and not rows["runtime"]["selected"] and rows["runtime"]["pending"], rows
-            assert rows["session"]["installed"] and rows["session"]["selected"] and not rows["session"]["selected_frontend"], rows
-            assert rows["session"]["mounted"] == (identifier == id1), rows
-        assert owner.call("ping")["plugin"] == "studio.frontend"
-        frontend_manifest.write_bytes(original_manifest)
-        restored = owner.call("plugins.reload", {"conversation_id": id1, "operation_id": str(uuid.uuid4())})
-        assert restored["status"] == "applied", restored
-        restored_rows = [entry for entry in owner.call("extensions.inspect", {"conversation_id": id1})["inventory"]["plugins"] if entry["id"] == "studio.frontend"]
-        assert len(restored_rows) == 1 and restored_rows[0]["lifetime"] == "runtime" and restored_rows[0]["mount_id"] == frontend["mount_id"], restored_rows
-        checked("native installed lifetime change preserves exact pinned runtime frontend beside the distinct session owner through scoped reload")
         skills1 = owner.call("skills", {"conversation_id": id1})["skills"]
         skills2 = owner.call("skills", {"conversation_id": id2})["skills"]
         enabled = next(skill for skill in skills1 if skill["qualified_name"] == "studio-enabled")
@@ -599,19 +425,6 @@ def main() -> None:
         assert replacement["event"]["type"] == "start"
         bounded.finish()
         checked("32 owning attachment and 64 view limits; closed views physically released and capacity reusable")
-        editors = launch("bounded-editors")
-        editor_id = editors.call("create", {"cwd": str(second)})["info"]["id"]
-        editor_inventory = editors.call("mcp_inventory", {"conversation_id": editor_id})
-        editor_source = next(doc["source"] for doc in reversed(editor_inventory["documents"]) if doc["scope"] == "workspace")
-        handles = [editors.call("mcp_edit", {"conversation_id": editor_id, "source": editor_source, "name": "resource"})["edit_id"] for _ in range(128)]
-        editors.call("mcp_edit", {"conversation_id": editor_id, "source": editor_source, "name": "resource"}, error = "limit")
-        editors.call("mcp_release_edit", {"conversation_id": editor_id, "edit_id": handles.pop()})
-        handles.append(editors.call("mcp_edit", {"conversation_id": editor_id, "source": editor_source, "name": "resource"})["edit_id"])
-        for handle in handles:
-            editors.call("mcp_release_edit", {"conversation_id": editor_id, "edit_id": handle})
-        assert editors.call("state", {"conversation_id": editor_id})["info"]["id"] == editor_id
-        editors.finish()
-        checked("128 native retained-editor limit and explicit release restores capacity without closing/reconfiguring conversation")
         empty_home, empty_agent = sandbox / "empty-home", sandbox / "empty-agent"
         empty_home.mkdir()
         empty_agent.mkdir()
@@ -629,7 +442,6 @@ def main() -> None:
         checked("native creation without configured models or credentials; disconnected configuration remains null")
         assert trust_file.read_bytes() == trust_bytes
         assert (agent / "settings.json").read_bytes() == before_settings
-        assert managed_mcp.read_bytes() == managed_bytes and list(managed.iterdir()) == [managed_mcp]
         assert file.read_text() == "preserve me"
         assert requests == [], requests
         checked("no global/trust mutation, preserved project file, zero provider HTTP requests and no prompt workload")
@@ -643,8 +455,6 @@ def main() -> None:
     finally:
         for process in processes:
             process.cleanup()
-        managed.chmod(0o700)
-        managed_mcp.chmod(0o600)
         server.shutdown()
         server.server_close()
         thread.join(timeout = 5)

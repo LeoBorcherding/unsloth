@@ -11,7 +11,7 @@ mod plugin_reconcile;
 mod reconcile;
 use attachments::{ServiceAttachment, TuiAttachment};
 pub(crate) use plugin_reconcile::{PluginLoaderSnapshot, ReconcileOutcome};
-pub(crate) use reconcile::{Desired, ExtensionSnapshot, Retained};
+pub(crate) use reconcile::{Desired, Retained};
 mod agent_adapter;
 use agent_adapter::{guest_agent_profile_contribution, guest_agent_run_service};
 mod mcp;
@@ -931,7 +931,10 @@ impl SessionHost {
                         })
                     },
                     observation_service,
-                    crate::agent::guest_interception::service(self.agent_interception.clone()),
+                    crate::agent::guest_interception::service(
+                        self.agent_interception.clone(),
+                        self.interactive,
+                    ),
                 ),
             )),
             Arc::new(ServiceAttachment::new(
@@ -1648,7 +1651,9 @@ impl SessionHost {
             .map(|snapshot| (snapshot.id, snapshot.attempt))
             .collect::<Vec<_>>();
         for (id, attempt) in &active {
-            let _ = self.subagents.stop(id, *attempt);
+            let _ =
+                self.subagents
+                    .stop(id, *attempt, crate::subagents::runs::ControlSource::Parent);
         }
         active.into_iter().map(|(id, _)| id).collect()
     }

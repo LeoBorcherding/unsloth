@@ -69,13 +69,11 @@ impl SessionController {
                 return Err("session command is active".into());
             }
         }
-        if self
+        if !self
             .user_requests
             .lock()
             .expect("session question state mutex poisoned")
-            .as_ref()
-            .and_then(mimir_tools::ToolRuntimeState::pending_user_request)
-            .is_some()
+            .is_empty()
         {
             return Err("session question is pending".into());
         }
@@ -101,12 +99,11 @@ impl SessionController {
         if self.follow_ups.has_unsettled() {
             return Err("extensions require an idle session; requests are queued, so let the queue finish first".into());
         }
-        if self
+        if !self
             .user_requests
             .lock()
             .expect("user request mutex poisoned")
-            .as_ref()
-            .is_some_and(|runtime| runtime.pending_user_request().is_some())
+            .is_empty()
         {
             return Err(
                 "extensions require an idle session; a question is pending, so answer it first"

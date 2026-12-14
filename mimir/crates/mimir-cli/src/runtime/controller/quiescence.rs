@@ -88,8 +88,7 @@ impl SessionController {
                 .user_requests
                 .lock()
                 .expect("user request mutex poisoned")
-                .as_ref()
-                .is_none_or(|runtime| runtime.pending_user_request().is_none());
+                .is_empty();
         drop(lifecycle);
         let after = self.eligibility_epoch();
         Ok(Quiescence {
@@ -130,12 +129,11 @@ impl SessionController {
             || lifecycle.protection_cleanup_pending
             || lifecycle.active_commands != 0
             || self.follow_ups.has_unsettled()
-            || self
+            || !self
                 .user_requests
                 .lock()
                 .expect("user request mutex poisoned")
-                .as_ref()
-                .is_some_and(|runtime| runtime.pending_user_request().is_some())
+                .is_empty()
         {
             return None;
         }

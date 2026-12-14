@@ -318,67 +318,6 @@ impl McpRuntime {
             .unwrap_or_else(|error| vec![error])
     }
 
-    /// Explicit Settings apply awaits configured connection attempts. Independent
-    /// session and SDK grants are retained unchanged, never reconnected here.
-    pub(crate) async fn apply_configured(
-        &self,
-        context: &mimir_tools::ToolContext,
-    ) -> Result<Vec<String>, String> {
-        // Caller holds try_management_guard through the entire native operation.
-        let clients = read_lock(&self.inner.session_servers).clone();
-        let mut diagnostics = self.reconfigure(clients, false).await?;
-        let servers = self.configured_servers();
-        connect_all(servers.clone(), CancellationToken::new()).await;
-        if servers
-            .iter()
-            .any(|server| server.status().state != McpConnectionState::Connected)
-        {
-            diagnostics.push("Configured MCP connection failed; check the saved definition and retry reconnect (transport details redacted)".into());
-        }
-        if !discover_configured_tools(servers, context).await {
-            diagnostics.push("Configured MCP tool discovery failed; reconnect after checking the server (details redacted)".into());
-        }
-        Ok(diagnostics)
-    }
-
-    fn configured_servers(&self) -> Vec<Arc<ServerState>> {
-        let sessions = read_lock(&self.inner.session_servers);
-        let attachments = read_lock(&self.inner.owned_servers)
-            .values()
-            .flatten()
-            .cloned()
-            .collect::<BTreeSet<_>>();
-        read_lock(&self.inner.servers)
-            .iter()
-            .filter(|(name, _)| !sessions.contains_key(*name) && !attachments.contains(*name))
-            .map(|(_, server)| server.clone())
-            .collect()
-    }
-
-    pub(crate) async fn reconnect_configured(
-        &self,
-        name: Option<&str>,
-        context: &mimir_tools::ToolContext,
-    ) -> Result<(), String> {
-        // Caller holds try_management_guard; configured owners cannot change here.
-        let mut servers = self.configured_servers();
-        if let Some(name) = name {
-            servers.retain(|server| server.name == name);
-            if servers.is_empty() {
-                return Err("MCP reconnect target is not an applied configured server; apply saved configuration first. Transient servers cannot be reconnected by Settings".into());
-            }
-        }
-        // Each native server has its own bounded deadline and awaited cleanup.
-        // Do not drop lifecycle futures at a transport's response timeout.
-        let reconnect = reconnect_all(&servers).await;
-        let discovered = discover_configured_tools(servers, context).await;
-        reconnect?;
-        if !discovered {
-            return Err("Configured MCP tool discovery failed (details redacted)".into());
-        }
-        Ok(())
-    }
-
     async fn reconfigure(
         &self,
         clients: BTreeMap<String, ServerConfig>,
@@ -585,12 +524,6 @@ impl McpRuntime {
             return Err("MCP runtime is closing".into());
         }
         Ok(guard)
-    }
-
-    pub(crate) fn try_management_guard(
-        &self,
-    ) -> Result<crate::runtime::activity::OperationGuard<'_>, String> {
-        self.inner.configuration.try_lock().map_err(|_| "MCP attachment or configuration work is active; wait for its awaited cleanup before applying".into())
     }
 
     pub(crate) fn try_retirement_guard(&self) -> Result<McpConfigurationGuard<'_>, String> {
@@ -1748,32 +1681,6 @@ async fn connect_all(servers: Vec<Arc<ServerState>>, cancel: CancellationToken) 
         }
     })
     .await;
-}
-
-async fn discover_configured_tools(
-    servers: Vec<Arc<ServerState>>,
-    context: &mimir_tools::ToolContext,
-) -> bool {
-    let failed = Arc::new(AtomicBool::new(false));
-    let failure = failed.clone();
-    let context = context.clone();
-    run_lifecycle_tasks(servers, move |server| {
-        let failure = failure.clone();
-        let context = context.clone();
-        async move {
-            let snapshot = server.snapshot();
-            if snapshot.connected
-                && snapshot
-                    .capabilities
-                    .is_some_and(|caps| caps.tools.is_some())
-                && server.tools(&context).await.is_err()
-            {
-                failure.store(true, Ordering::Release);
-            }
-        }
-    })
-    .await;
-    !failed.load(Ordering::Acquire)
 }
 
 async fn reconnect_all(servers: &[Arc<ServerState>]) -> Result<(), String> {

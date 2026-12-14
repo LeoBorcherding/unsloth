@@ -1,21 +1,19 @@
-//! Native command presentation and bounded, metadata-only session diagnostics.
+//! Native command presentation and bounded, metadata-only session usage.
 //! Never retain model messages, error reasons, provider payloads or tool arguments.
-use crate::{
-    projection::MAX_TEXT,
-    protocol::{DiagnosticKind, Error},
-};
+use crate::{projection::MAX_TEXT, protocol::Error};
 use mimir_plugin_sdk::public_rows::prefix;
 use mimir_plugin_sdk::raw::{
     agent_types as agent, human_commands as commands, session_control as api,
     session_observation as observed,
 };
 use serde_json::{Value, json};
-use std::collections::{HashMap, VecDeque};
+use std::{
+    collections::{HashMap, VecDeque},
+    time::Instant,
+};
 
 const MAX_COMMANDS: usize = 128;
-const MAX_RETRIES: usize = 8;
-pub const CONTEXT_MESSAGES: u32 = 32;
-pub const CONTEXT_BYTES: u32 = 64 * 1024;
+const SETTLED_RECEIPTS: usize = 128;
 
 pub fn catalog(id: &str, descriptors: &[commands::Descriptor]) -> Result<Value, Error> {
     // Do not silently omit an effective command or alter its executable identity.
@@ -57,11 +55,13 @@ pub fn outcome(id: &str, result: &api::CommandResult) -> Value {
     }
 }
 
-/// Volatile delivery receipts only. Never replay an action or evict an identity
-/// that could later be reused while this conversation attachment is retained.
+/// Volatile delivery receipts only. An operation ID runs at most once while its
+/// receipt is kept: every pending one and the latest `SETTLED_RECEIPTS` settled
+/// ones. Pending receipts are bounded by command admission, never evicted.
 #[derive(Default)]
 pub struct Receipts {
     values: HashMap<String, Option<Result<Value, Error>>>,
+    settled: VecDeque<String>,
 }
 impl Receipts {
     pub fn reserve(&mut self, operation: &str) -> Result<(), Error> {
@@ -71,9 +71,6 @@ impl Receipts {
                 "Command operation ID was already used. Inspect its receipt; do not replay the command.",
             ));
         }
-        if self.values.len() >= MAX_COMMANDS {
-            return Err(Error::limit());
-        }
         self.values.insert(operation.to_string(), None);
         Ok(())
     }
@@ -82,6 +79,12 @@ impl Receipts {
             .values
             .get_mut(operation)
             .expect("receipt was reserved before native dispatch") = Some(result.clone());
+        self.settled.push_back(operation.to_string());
+        if self.settled.len() > SETTLED_RECEIPTS
+            && let Some(oldest) = self.settled.pop_front()
+        {
+            self.values.remove(&oldest);
+        }
     }
     pub fn read(&self, conversation: &str, operation: &str) -> Result<Value, Error> {
         let receipt = self.values.get(operation).ok_or(Error::new(
@@ -102,34 +105,17 @@ impl Receipts {
     }
 }
 
-pub fn context(snapshot: &api::ContextSnapshot) -> Value {
-    // Structural roles only: no strings derived from content, IDs or provider data.
-    let roles: Vec<_> = snapshot
-        .messages
-        .iter()
-        .take(CONTEXT_MESSAGES as usize)
-        .map(|m| match m {
-            agent::Message::User(_) => "user",
-            agent::Message::Assistant(_) => "assistant",
-            agent::Message::ToolResult(_) => "tool_result",
-            agent::Message::System(_) => "system",
-        })
-        .collect();
-    json!({"revision":{"generation":snapshot.revision.generation},"selected_messages":roles.len(),
-        "omitted_messages":snapshot.omitted_messages,"incomplete_messages":snapshot.incomplete_messages,
-        "selected_bytes":snapshot.bytes,"roles":roles,"content_exposed":false,
-        "max_messages":CONTEXT_MESSAGES,"max_bytes":CONTEXT_BYTES})
-}
-
+/// When a request's execution started and how long it took, plus the last
+/// model response's output tokens and generation time (first response byte to
+/// turn completion), measured by this process when it observes them.
 #[derive(Default)]
 pub struct Diagnostics {
     prompt: Option<Value>,
     context_window: Option<u64>,
-    tokens: Option<Value>,
     request_usage: Option<Value>,
-    retries: VecDeque<Value>,
-    omitted_retries: u64,
     execution: Option<Value>,
+    response_started: Option<Instant>,
+    last_response: Option<Value>,
     compression: Option<Value>,
     // Native root observation sequence deduplicates multiple attached views.
     sequence: Option<u64>,
@@ -138,29 +124,11 @@ pub struct Diagnostics {
 impl Diagnostics {
     pub fn usage(&self) -> Value {
         json!({"prompt_tokens":self.prompt,"context_window":self.context_window,
-            "request_usage":self.request_usage,"stale":self.stale})
+            "request_usage":self.request_usage,"execution":self.execution,
+            "last_response":self.last_response,"stale":self.stale})
     }
     pub fn compression(&self) -> &Option<Value> {
         &self.compression
-    }
-    pub fn read(&self, kind: DiagnosticKind) -> Value {
-        match kind {
-            DiagnosticKind::Tokens => {
-                json!({"available":self.tokens.is_some() || self.prompt.is_some(),
-                "prompt_tokens":self.prompt,"context_window":self.context_window,"breakdown":self.tokens,"stale":self.stale})
-            }
-            DiagnosticKind::Retry => {
-                json!({"available":self.sequence.is_some(),"attempts":self.retries,
-                "omitted_attempts":self.omitted_retries,"max_attempts_retained":MAX_RETRIES,"reasons_exposed":false,"stale":self.stale})
-            }
-            DiagnosticKind::Execution => {
-                json!({"available":self.execution.is_some(),"latest":self.execution,
-                "compression":self.compression,"stale":self.stale})
-            }
-            DiagnosticKind::Context => {
-                unreachable!("context requires an explicitly requested native snapshot")
-            }
-        }
     }
     pub fn compression_started(&mut self, request: &str) {
         self.compression = Some(json!({"request_id":request,"status":"running","phase":null}));
@@ -187,9 +155,10 @@ impl Diagnostics {
             });
         }
     }
-    /// Update shared aggregates once; return whether this view must publish the
-    /// safe diagnostic projection, even when another view already aggregated it.
-    pub fn event(&mut self, event: &api::ViewEvent) -> bool {
+    /// Update shared aggregates once at `now` (`unix_ms` on the wall clock);
+    /// return whether this view must publish the safe usage projection, even
+    /// when another view already aggregated it.
+    pub fn event(&mut self, event: &api::ViewEvent, now: Instant, unix_ms: u64) -> bool {
         match &event.item {
             api::ViewItem::Start(start) | api::ViewItem::Reset(start) => {
                 self.stale |= matches!(event.item, api::ViewItem::Reset(_));
@@ -231,11 +200,9 @@ impl Diagnostics {
             Event::InputAccepted(_)
                 | Event::ContextProjection(_)
                 | Event::ContextSnapshot(_)
-                | Event::ModelRequestStarted(_)
                 | Event::CumulativeUsage(_)
                 | Event::TurnCompleted(_)
                 | Event::RunComplete(_)
-                | Event::ModelRetryScheduled(_)
                 | Event::ExecutionStarted(_)
                 | Event::ExecutionFinished(_)
                 | Event::HistoryCheckpoint(_)
@@ -248,11 +215,10 @@ impl Diagnostics {
         self.sequence = Some(sequence);
         match &value.observation.event {
             Event::InputAccepted(_) => {
-                self.retries.clear();
-                self.omitted_retries = 0;
-                self.execution = None;
-                self.tokens = None;
                 self.request_usage = None;
+                self.execution = None;
+                self.response_started = None;
+                self.last_response = None;
                 // Prior prompt measurement is not the newly admitted request's size.
                 self.stale = self.prompt.is_some();
             }
@@ -267,44 +233,35 @@ impl Diagnostics {
                     "estimated_tail_tokens":v.estimated_tail_tokens,"provider_confirmed":v.provider_confirmed}),
                 );
                 self.context_window = Some(v.context_window);
-                self.tokens = Some(
-                    json!({"system_prompt_tokens":v.system_prompt_tokens,"tool_definitions_tokens":v.tool_definitions_tokens,
-                    "conversation_history_tokens":v.conversation_history_tokens,"tool_results_tokens":v.tool_results_tokens,"attachments_tokens":v.attachments_tokens,
-                    "message_count":v.message_count,"tool_result_chars":v.tool_result_chars}),
-                );
                 self.stale = false;
             }
-            Event::ModelRequestStarted(v) => {
-                self.tokens = Some(
-                    json!({"token_estimate":v.token_estimate,"message_count":v.message_count,
-                    "system_prompt_tokens":v.system_prompt_tokens,"tool_definitions_tokens":v.tool_definitions_tokens,
-                    "conversation_history_tokens":v.conversation_history_tokens,"tool_results_tokens":v.tool_results_tokens,"attachments_tokens":v.attachments_tokens,
-                    "estimated":true}),
-                );
+            Event::ModelResponseStarted(_) => {
+                self.response_started = Some(now);
+                return false;
             }
             Event::CumulativeUsage(v) => self.request_usage = Some(usage(&v.request)),
-            Event::TurnCompleted(v) => self.request_usage = Some(usage(&v.usage)),
+            Event::TurnCompleted(v) => {
+                self.request_usage = Some(usage(&v.usage));
+                // Without a reported output count there is no generation rate.
+                let started = self.response_started.take();
+                self.last_response = started
+                    .filter(|_| v.usage.output_tokens > 0)
+                    .map(|started| {
+                        json!({"output_tokens":v.usage.output_tokens,
+                        "duration_ms":millis(now.saturating_duration_since(started))})
+                    });
+            }
             Event::RunComplete(v) => {
                 self.request_usage = Some(usage(&v.usage));
-                self.execution = Some(json!({"phase":"finished","summary":v.execution}));
-            }
-            Event::ModelRetryScheduled(v) => {
-                if self.retries.len() == MAX_RETRIES {
-                    self.retries.pop_front();
-                    self.omitted_retries += 1;
-                }
-                self.retries.push_back(json!({"attempt":v.attempt,"max_attempts":v.max_attempts,"delay_ms":v.delay_ms,"retry_after_ms":v.retry_after_ms}));
+                self.finish(v.execution.consumed_ms);
             }
             Event::ExecutionStarted(v) => {
-                self.execution = Some(json!({"phase":"running","snapshot":v}))
+                self.execution = Some(
+                    json!({"started_at_ms":unix_ms.saturating_sub(v.elapsed_ms),"duration_ms":null}),
+                );
             }
-            Event::ExecutionFinished(v) => {
-                self.execution = Some(json!({"phase":"finished","summary":v}))
-            }
+            Event::ExecutionFinished(v) => self.finish(v.consumed_ms),
             Event::HistoryCheckpoint(v) => {
-                if let Some(execution) = &v.execution {
-                    self.execution = Some(json!({"phase":"checkpoint","snapshot":execution}));
-                }
                 if v.trigger == "manual"
                     && let Some(compression) = self.compression.as_mut()
                 {
@@ -319,7 +276,6 @@ impl Diagnostics {
                 }
             }
             Event::HistoryCheckpointMeasurement(v) => {
-                self.execution = Some(json!({"phase":"checkpoint","snapshot":v.execution}));
                 if v.trigger == "manual"
                     && let Some(compression) = self.compression.as_mut()
                 {
@@ -331,6 +287,18 @@ impl Diagnostics {
         }
         true
     }
+    /// A finished execution keeps its observed start; one this process saw
+    /// only finish has an unknown start.
+    fn finish(&mut self, consumed_ms: u64) {
+        let started_at_ms = self
+            .execution
+            .as_ref()
+            .map_or(Value::Null, |execution| execution["started_at_ms"].clone());
+        self.execution = Some(json!({"started_at_ms":started_at_ms,"duration_ms":consumed_ms}));
+    }
+}
+fn millis(duration: std::time::Duration) -> u64 {
+    u64::try_from(duration.as_millis()).unwrap_or(u64::MAX)
 }
 fn usage(value: &agent::Usage) -> Value {
     json!({"input_tokens":value.input_tokens,"output_tokens":value.output_tokens})

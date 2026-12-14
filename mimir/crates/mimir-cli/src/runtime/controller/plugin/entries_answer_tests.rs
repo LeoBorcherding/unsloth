@@ -134,7 +134,7 @@ async fn accepted_answer_and_cleared_waiting_state_arrive_before_provider_contin
     let pending = tokio::time::timeout(std::time::Duration::from_secs(5), async {
         loop {
             if let api::ViewItem::State(state) = view.next().await.unwrap().item
-                && let Some(pending) = state.user_request
+                && let Some(pending) = state.user_requests.into_iter().next()
             {
                 break pending;
             }
@@ -148,9 +148,7 @@ async fn accepted_answer_and_cleared_waiting_state_arrive_before_provider_contin
         freeform_text: Some("accepted during active work".into()),
         none_of_above: false,
     }];
-    access
-        .answer(&request_id, &pending.id, answers.clone())
-        .unwrap();
+    access.answer(&pending.request.id, answers.clone()).unwrap();
     tokio::time::timeout(std::time::Duration::from_secs(5), entered.notified())
         .await
         .unwrap();
@@ -161,10 +159,11 @@ async fn accepted_answer_and_cleared_waiting_state_arrive_before_provider_contin
         .unwrap()
         .unwrap();
     assert_eq!(state.active_request.as_deref(), Some(request_id.as_str()));
-    assert!(state.user_request.is_none());
+    assert!(state.user_requests.is_empty());
     let expected = serde_json::to_value(api::AcceptedAnswer {
         request_id: request_id.clone(),
-        user_request_id: pending.id,
+        questions: Some(pending.request.questions),
+        user_request_id: pending.request.id,
         answers,
     })
     .unwrap();
@@ -176,7 +175,7 @@ async fn accepted_answer_and_cleared_waiting_state_arrive_before_provider_contin
             match view.next().await.unwrap().item {
                 api::ViewItem::State(state) => {
                     cleared |= state.active_request.as_deref() == Some(request_id.as_str())
-                        && state.user_request.is_none();
+                        && state.user_requests.is_empty();
                 }
                 api::ViewItem::Observation(observed) => {
                     if let Some(answer) = observed.answer {
@@ -299,7 +298,14 @@ async fn accepted_answer_survives_stop_in_post_execution_as_live_saved_and_resto
         .unwrap();
     let pending = tokio::time::timeout(std::time::Duration::from_secs(5), async {
         loop {
-            if let Some(pending) = access.state().await.unwrap().user_request {
+            if let Some(pending) = access
+                .state()
+                .await
+                .unwrap()
+                .user_requests
+                .into_iter()
+                .next()
+            {
                 break pending;
             }
             tokio::time::sleep(std::time::Duration::from_millis(5)).await;
@@ -313,18 +319,12 @@ async fn accepted_answer_survives_stop_in_post_execution_as_live_saved_and_resto
         freeform_text: Some("  acknowledged before Stop  ".into()),
         none_of_above: false,
     }];
-    access
-        .answer(&request_id, &pending.id, answers.clone())
-        .unwrap();
+    access.answer(&pending.request.id, answers.clone()).unwrap();
     tokio::time::timeout(std::time::Duration::from_secs(5), entered.notified())
         .await
         .unwrap();
-    assert!(access.state().await.unwrap().user_request.is_none());
-    assert!(
-        access
-            .answer(&request_id, &pending.id, answers.clone())
-            .is_err()
-    );
+    assert!(access.state().await.unwrap().user_requests.is_empty());
+    assert!(access.answer(&pending.request.id, answers.clone()).is_err());
     assert!(
         fixture.latest(16).await.entries.iter().all(|entry| {
             !matches!(entry, api::PageEntry::Entry(entry) if entry.answer.is_some())
@@ -341,7 +341,7 @@ async fn accepted_answer_survives_stop_in_post_execution_as_live_saved_and_resto
                 _ => continue,
             };
             if state.active_request.as_deref() == Some(request_id.as_str())
-                && state.user_request.is_none()
+                && state.user_requests.is_empty()
             {
                 break;
             }
@@ -353,8 +353,9 @@ async fn accepted_answer_survives_stop_in_post_execution_as_live_saved_and_resto
 
     let expected = serde_json::to_value(api::AcceptedAnswer {
         request_id: request_id.clone(),
-        user_request_id: pending.id.clone(),
+        user_request_id: pending.request.id.clone(),
         answers,
+        questions: Some(pending.request.questions.clone()),
     })
     .unwrap();
     let mut live_answers = Vec::new();
@@ -380,8 +381,8 @@ async fn accepted_answer_survives_stop_in_post_execution_as_live_saved_and_resto
         "one live accepted answer, despite downstream cancellation"
     );
     let state = access.state().await.unwrap();
-    assert!(state.active_request.is_none() && state.user_request.is_none());
-    assert!(access.answer(&request_id, &pending.id, Vec::new()).is_err());
+    assert!(state.active_request.is_none() && state.user_requests.is_empty());
+    assert!(access.answer(&pending.request.id, Vec::new()).is_err());
     let page = fixture.latest(16).await;
     let saved = page
         .entries
@@ -486,7 +487,6 @@ async fn accepted_answer_survives_native_journal_reopen_as_typed_public_metadata
     fixture
         .access()
         .answer(
-            &execution,
             &pending.id,
             vec![api::Answer {
                 question_id: "path".into(),

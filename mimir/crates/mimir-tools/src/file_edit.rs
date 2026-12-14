@@ -72,6 +72,10 @@ impl Tool for EditFileTool {
         true
     }
 
+    fn written_file(&self, input: &Value, working_dir: &std::path::Path) -> Option<String> {
+        crate::tool_presentation::workspace_file(input, working_dir)
+    }
+
     fn input_schema(&self) -> Value {
         serde_json::json!({
             "type": "object",

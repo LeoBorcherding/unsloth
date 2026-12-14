@@ -149,16 +149,11 @@ fn readable_managed_inherited_directory_does_not_require_write_permission() {
             .begin_add(McpConfigScope::Workspace, "docs", true)?;
         let saved = draft.save(r#"{"args":["scoped"]}"#, true)?;
         let toggled = saved.set_enabled(false, true)?;
-        let removed = toggled.remove(true)?;
-        Ok((saved, toggled, removed))
+        toggled.remove(true)
     })();
     // Restore our fixture's permissions even when the operation returns an error.
     fs::set_permissions(&managed, fs::Permissions::from_mode(0o755)).unwrap();
-    let (saved, toggled, removed) =
-        result.expect("read-only inherited parent must not deny a writable workspace edit");
-    assert_eq!(saved.configured_state(), Some(McpConfigState::Enabled));
-    assert_eq!(toggled.configured_state(), Some(McpConfigState::Disabled));
-    assert_eq!(removed.configured_state(), None);
+    result.expect("read-only inherited parent must not deny a writable workspace edit");
     assert_eq!(fs::read(&global).unwrap(), bytes);
     assert_eq!(fs::read_dir(&managed).unwrap().count(), 1);
     assert!(fixture.value(3)["mcpServers"].get("docs").is_none());

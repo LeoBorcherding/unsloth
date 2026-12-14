@@ -33,7 +33,8 @@ pub struct ToolRuntimeState {
     shell_execution_sequence: Arc<AtomicU64>,
     shell_state_sequence: Arc<AtomicU64>,
     pub(crate) retained_terminals: Arc<crate::retained_terminal::RetainedTerminalStore>,
-    ask_user_request: Arc<parking_lot::Mutex<Option<AskUserPending>>>,
+    user_requests: ask_user::UserRequests,
+    request_origin: RequestOrigin,
     question_epoch: Arc<AtomicU64>,
     file_access: file_access::FileAccess,
     file_context: file_context::FileContextStore,
@@ -54,52 +55,15 @@ struct RuntimeObservations {
     values: Vec<RuntimeObservation>,
 }
 
-struct AskUserPending {
-    request: ask_user::UserRequest,
-    response_tx: tokio::sync::oneshot::Sender<(Option<String>, ask_user::AskUserResponse)>,
-}
-
-/// An owned wait for one question request. Dropping it cancels only that request.
-pub struct AskUserWait {
-    request: ask_user::UserRequest,
-    runtime: ToolRuntimeState,
-    response_rx: tokio::sync::oneshot::Receiver<(Option<String>, ask_user::AskUserResponse)>,
-    accepted_request_id: Option<String>,
-}
-
-impl AskUserWait {
-    #[must_use]
-    pub fn request(&self) -> &ask_user::UserRequest {
-        &self.request
-    }
-
-    #[must_use]
-    pub fn accepted_request_id(&self) -> Option<&str> {
-        self.accepted_request_id.as_deref()
-    }
-}
-
-impl std::future::Future for AskUserWait {
-    type Output = Result<ask_user::AskUserResponse, tokio::sync::oneshot::error::RecvError>;
-    fn poll(
-        mut self: std::pin::Pin<&mut Self>,
-        cx: &mut std::task::Context<'_>,
-    ) -> std::task::Poll<Self::Output> {
-        std::pin::Pin::new(&mut self.response_rx)
-            .poll(cx)
-            .map(|result| {
-                result.map(|(request_id, response)| {
-                    self.accepted_request_id = request_id;
-                    response
-                })
-            })
-    }
-}
-
-impl Drop for AskUserWait {
-    fn drop(&mut self) {
-        self.runtime.cancel_user_request(&self.request.id);
-    }
+/// The agent this runtime's user requests come from.
+#[derive(Clone, Default)]
+enum RequestOrigin {
+    #[default]
+    Main,
+    Child {
+        handle: String,
+        attempt: Arc<dyn Fn() -> u32 + Send + Sync>,
+    },
 }
 
 /// Runtime access for a retained process's background work. It never keeps the
@@ -143,6 +107,20 @@ impl ToolRuntimeState {
     #[must_use]
     pub fn with_file_access(mut self, file_access: file_access::FileAccess) -> Self {
         self.file_access = file_access;
+        self
+    }
+
+    /// Publishes this child's user requests on its session's `requests`, tagged
+    /// with its handle and the attempt `attempt` reports when each is asked.
+    #[must_use]
+    pub fn with_child_requests(
+        mut self,
+        requests: ask_user::UserRequests,
+        handle: String,
+        attempt: Arc<dyn Fn() -> u32 + Send + Sync>,
+    ) -> Self {
+        self.user_requests = requests;
+        self.request_origin = RequestOrigin::Child { handle, attempt };
         self
     }
 
@@ -282,27 +260,20 @@ impl ToolRuntimeState {
         observations.sequence = 0;
     }
 
-    /// Starts a pending `ask_user` request for a session.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error when the session is already awaiting a user response.
+    /// Asks the user these questions.
     pub fn begin_ask_user(
         &self,
         questions: Vec<ask_user::AskUserQuestion>,
-    ) -> std::result::Result<AskUserWait, String> {
+    ) -> ask_user::AskUserWait {
         self.begin_user_request(questions, None)
     }
 
-    /// Starts a waiter carrying the host's exact proposed action.
-    ///
-    /// # Errors
-    /// Returns an error when the session already has a pending request.
+    /// Asks the user to approve the host's exact proposed action.
     pub fn begin_tool_approval(
         &self,
         questions: Vec<ask_user::AskUserQuestion>,
         approval: ask_user::ToolApprovalDetails,
-    ) -> std::result::Result<AskUserWait, String> {
+    ) -> ask_user::AskUserWait {
         self.begin_user_request(questions, Some(approval))
     }
 
@@ -310,74 +281,48 @@ impl ToolRuntimeState {
         &self,
         questions: Vec<ask_user::AskUserQuestion>,
         approval: Option<ask_user::ToolApprovalDetails>,
-    ) -> std::result::Result<AskUserWait, String> {
-        let mut pending = self.ask_user_request.lock();
-        if pending.is_some() {
-            return Err("ask_user is already awaiting a response for this session".to_string());
-        }
-        let (response_tx, response_rx) = tokio::sync::oneshot::channel();
-        let request = ask_user::UserRequest {
-            id: uuid::Uuid::new_v4().to_string(),
-            questions,
-            approval,
+    ) -> ask_user::AskUserWait {
+        let source = match &self.request_origin {
+            RequestOrigin::Main => ask_user::SessionAgent::Main,
+            RequestOrigin::Child { handle, attempt } => ask_user::SessionAgent::Child {
+                handle: handle.clone(),
+                attempt: attempt(),
+            },
         };
         self.question_epoch.fetch_add(1, Ordering::SeqCst);
-        *pending = Some(AskUserPending {
-            request: request.clone(),
-            response_tx,
-        });
-        Ok(AskUserWait {
-            request,
-            runtime: self.clone(),
-            response_rx,
-            accepted_request_id: None,
-        })
+        self.user_requests.begin(source, questions, approval)
     }
 
-    /// Answers this exact request. Invalid or stale responses leave it pending.
-    pub fn answer_ask_user(&self, id: &str, response: ask_user::AskUserResponse) -> bool {
-        self.answer_ask_user_for_request(id, None, response)
+    /// Whether this runtime is a subagent's; its retained processes end when
+    /// its attempt does.
+    pub(crate) const fn is_child(&self) -> bool {
+        matches!(self.request_origin, RequestOrigin::Child { .. })
     }
 
-    /// Correlates an accepted answer with its host-owned execution request.
-    pub fn answer_ask_user_for_request(
-        &self,
-        id: &str,
-        request_id: Option<String>,
-        response: ask_user::AskUserResponse,
-    ) -> bool {
-        self.ask_user_request
-            .lock()
-            .take_if(|pending| {
-                pending.request.id == id
-                    && ask_user::validate_response(&pending.request.questions, &response).is_ok()
+    /// The session's pending user requests, shared with its whole agent tree.
+    #[must_use]
+    pub fn user_requests(&self) -> &ask_user::UserRequests {
+        &self.user_requests
+    }
+
+    /// Whether this runtime's own agent is waiting on the user.
+    #[must_use]
+    pub fn has_pending_user_request(&self) -> bool {
+        self.user_requests
+            .any_from(|source| match (&self.request_origin, source) {
+                (RequestOrigin::Main, ask_user::SessionAgent::Main) => true,
+                (
+                    RequestOrigin::Child { handle, .. },
+                    ask_user::SessionAgent::Child { handle: asked, .. },
+                ) => handle == asked,
+                _ => false,
             })
-            .is_some_and(|pending| pending.response_tx.send((request_id, response)).is_ok())
     }
 
-    /// Returns the current question request, including its host-assigned identity.
+    /// Counts the requests this runtime's agent has asked.
     #[must_use]
     pub fn question_epoch(&self) -> u64 {
         self.question_epoch.load(Ordering::SeqCst)
-    }
-
-    #[must_use]
-    pub fn pending_user_request(&self) -> Option<ask_user::UserRequest> {
-        self.ask_user_request
-            .lock()
-            .as_ref()
-            .map(|pending| pending.request.clone())
-    }
-
-    /// Cancels this request, leaving any later request intact.
-    pub fn cancel_user_request(&self, id: &str) {
-        let mut pending = self.ask_user_request.lock();
-        if pending
-            .as_ref()
-            .is_some_and(|pending| pending.request.id == id)
-        {
-            pending.take();
-        }
     }
 
     /// Replaces the status snapshot.
@@ -536,6 +481,41 @@ pub(crate) fn unix_time_millis() -> u64 {
 mod tests {
     use super::*;
     use crate::RuntimeObservationKind;
+
+    #[test]
+    fn a_childs_requests_reach_its_session_tagged_with_their_attempt() {
+        let parent = ToolRuntimeState::new();
+        let attempt = Arc::new(std::sync::atomic::AtomicU32::new(1));
+        let child = ToolRuntimeState::new().with_child_requests(
+            parent.user_requests().clone(),
+            "child".into(),
+            {
+                let attempt = Arc::clone(&attempt);
+                Arc::new(move || attempt.load(Ordering::SeqCst))
+            },
+        );
+        let first = child.begin_ask_user(Vec::new());
+        attempt.store(2, Ordering::SeqCst);
+        let second = child.begin_ask_user(Vec::new());
+        let child_attempt = |attempt| ask_user::SessionAgent::Child {
+            handle: "child".into(),
+            attempt,
+        };
+        assert_eq!(
+            parent
+                .user_requests()
+                .pending()
+                .into_iter()
+                .map(|request| request.source)
+                .collect::<Vec<_>>(),
+            [child_attempt(1), child_attempt(2)]
+        );
+        assert!(child.has_pending_user_request());
+        assert!(!parent.has_pending_user_request());
+        drop((first, second));
+        assert!(parent.user_requests().is_empty());
+        assert!(!child.has_pending_user_request());
+    }
 
     #[test]
     fn later_shell_launch_prevents_stale_state_overwrite() {

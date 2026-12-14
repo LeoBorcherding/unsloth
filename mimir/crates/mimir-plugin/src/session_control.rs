@@ -6,26 +6,24 @@ use async_trait::async_trait;
 use mimir_runtime::ServiceKey;
 
 pub use crate::carrier::bindings::mimir::sessions::session_control::{
-    AcceptedAnswer, Answer, ApprovalDetails, ChildControl, ChildHeader, ChildInfo, ChildOutcome,
-    CommandResult, Compaction, CompactionBasis, CompactionMeasurement, CompactionTrigger,
-    Completion, Configuration, ConfigurationChange, ContextRevision, ContextSelection,
-    ContextSnapshot, Delivery, DisplayEntry, DisplayItem, EntryAnchor, EntryHeader, EntryPage,
-    EntrySelection, ExecutionPreparation, ExecutionPreparationPhase, ExtensionDiagnostics,
-    ExtensionFrontend, ExtensionInspection, ExtensionLifetime, FollowUpKind, GoalAction,
-    GoalAdmission, GoalCause, GoalChange, GoalControls, GoalInfo, GoalPhase, GoalStart, Input,
-    JournalCut, JournalRef, McpConfigEntry, McpConfigState, McpDocument, McpDraft, McpEffective,
-    McpError, McpFieldOrigin, McpInventory, McpLive, McpLiveStatus, McpOperation,
-    McpOperationInspection, McpOperationKind, McpOperationStatus, McpOwnership, McpRemote,
-    McpScope, McpServer, McpStdio, McpTransport, Mode, ModelChoice, Notice, PageEntry,
-    PendingFollowUp, PlanArtifact, PlanDecision, PlanLifecycle, PlanStatus, PluginInventoryEntry,
-    PluginReloadError, PluginReloadPhase, PluginReloadStatus, PluginSnapshot, ProviderChoice,
-    Question, QuestionOption, Quiescence, ReasoningControl, RequestInfo, RequestStatus, Retirement,
-    SessionError, SessionInfo, SessionPage, SkillDescription, SnapshotEmphasis, SnapshotSpan,
-    SnapshotTone, SubagentCompletion, SubagentDescription, SummaryDefault, SummaryTarget,
-    UserRequest, ViewActivity, ViewActivityItem, ViewCheckpoint, ViewChild, ViewDetail, ViewEvent,
-    ViewItem, ViewObservation, ViewStart, ViewState,
+    AcceptedAnswer, Answer, ApprovalDetails, ChildAttemptRef, ChildControl, ChildEnd, ChildHeader,
+    ChildInfo, ChildOutcome, CommandResult, Compaction, CompactionBasis, CompactionMeasurement,
+    CompactionTrigger, Completion, Configuration, ConfigurationChange, ContextRevision,
+    ContextSelection, ContextSnapshot, ControlSource, Delivery, DisplayEntry, DisplayItem,
+    EntryAnchor, EntryHeader, EntryPage, EntrySelection, ExecutionPreparation,
+    ExecutionPreparationPhase, FilePage, FollowUpKind, GoalAction, GoalAdmission, GoalCause,
+    GoalChange, GoalControls, GoalCriterion, GoalEvent, GoalEventKind, GoalGuidance, GoalInfo,
+    GoalPhase, GoalTerms, Input, JournalCut, JournalRef, McpRemote, McpServer, McpStdio,
+    McpTransport, Mode, ModelChoice, Notice, PageEntry, PendingFollowUp, PendingUserRequest,
+    PlanArtifact, PlanDecision, PlanLifecycle, PlanStatus, PluginSnapshot, ProjectFile,
+    ProviderChoice, Question, QuestionOption, Quiescence, ReasoningControl, RequestInfo,
+    RequestStatus, Retirement, SessionAgent, SessionError, SessionInfo, SessionPage,
+    SkillDescription, SnapshotEmphasis, SnapshotSpan, SnapshotTone, SubagentCompletion,
+    SubagentDescription, SummaryDefault, SummaryTarget, TerminalInfo, TerminalStatus,
+    TerminationReason, TodoItem, TodoList, TodoStatus, UserRequest, ViewActivity, ViewActivityItem,
+    ViewCheckpoint, ViewChild, ViewDetail, ViewEvent, ViewItem, ViewObservation, ViewStart,
+    ViewState,
 };
-pub use crate::carrier::bindings::mimir::sessions::session_control::{FilePage, ProjectFile};
 pub use crate::input_types::{
     FileSelection, Image, ReferenceKind, SkillSelection, SubagentSelection, TextRange,
 };
@@ -37,23 +35,6 @@ pub const SESSION_CONTROL_SERVICE: ServiceKey<SessionControlService> =
 #[async_trait]
 pub trait PluginMcpAttachment: Send + Sync {
     async fn close(&self) -> Result<(), SessionError>;
-}
-
-/// A retained native edit snapshot. Neither release nor save applies runtime state.
-/// Implementations must return sanitized errors and keep the snapshot on failure.
-/// Raw JSON is separate from Debug/serializable metadata.
-pub trait PluginMcpEdit: Send + Sync {
-    /// The snapshot's draft and raw JSON.
-    ///
-    /// # Errors
-    /// Returns a sanitized error when the snapshot can no longer be read.
-    fn read(&self) -> Result<(McpDraft, String), McpError>;
-    /// Saves new raw JSON over the snapshot taken at `revision`.
-    ///
-    /// # Errors
-    /// Returns a sanitized error when the revision is stale or the JSON is
-    /// invalid or cannot be written; the snapshot is kept.
-    fn save(&self, revision: &str, json: &str) -> Result<(McpDraft, String), McpError>;
 }
 
 /// One reader of a session's public view. Items keep coming until the session
@@ -78,30 +59,6 @@ pub trait PluginSession: Send + Sync {
     ) -> Result<FilePage, SessionError>;
     /// Rediscover without replacing provider owners or changing a running request.
     async fn refresh_models(&self) -> Result<Vec<ProviderChoice>, SessionError>;
-    /// The session's configured MCP servers and their state.
-    ///
-    /// # Errors
-    /// Returns an error when the session is closed or MCP state is unavailable.
-    fn mcp_inventory(&self) -> Result<McpInventory, McpError>;
-    async fn mcp_apply(&self, operation_id: String) -> Result<McpOperation, McpError>;
-    async fn mcp_reconnect(
-        &self,
-        operation_id: String,
-        name: Option<String>,
-    ) -> Result<McpOperation, McpError>;
-    /// The state of an earlier MCP apply or reconnect operation.
-    ///
-    /// # Errors
-    /// Returns an error when the operation is unknown or the session is closed.
-    fn mcp_inspect_operation(
-        &self,
-        operation_id: String,
-    ) -> Result<McpOperationInspection, McpError>;
-    /// Opens an edit snapshot of one MCP server definition.
-    ///
-    /// # Errors
-    /// Returns an error when the source or server is unknown or unreadable.
-    fn mcp_edit(&self, source: &str, name: &str) -> Result<Arc<dyn PluginMcpEdit>, McpError>;
     /// Native admission epoch and comprehensive idle eligibility.
     ///
     /// # Errors
@@ -180,16 +137,6 @@ pub trait PluginSession: Send + Sync {
     /// # Errors
     /// Returns an error if the session has retired.
     fn subagents(&self) -> Result<Vec<SubagentDescription>, SessionError>;
-    /// Read-only inventory of native package, selection and live owners.
-    async fn inspect_extensions(
-        &self,
-        operation_id: Option<String>,
-    ) -> Result<ExtensionInspection, SessionError>;
-    /// Deduplicated reconciliation through the native controller's idle boundary.
-    async fn reload_plugins(
-        &self,
-        operation_id: String,
-    ) -> Result<PluginReloadStatus, SessionError>;
     /// Read the request saved with this key anywhere in the journal, without admission.
     async fn submitted_request(
         &self,
@@ -234,16 +181,11 @@ pub trait PluginSession: Send + Sync {
         revision: String,
         change: GoalChange,
     ) -> Result<Option<String>, SessionError>;
-    /// Answer the currently pending request using its host-assigned identity.
+    /// Answer one pending request by its host-assigned identity.
     ///
     /// # Errors
     /// Returns an error if the request expired or the answer is invalid.
-    fn answer(
-        &self,
-        request_id: &str,
-        user_request_id: &str,
-        answers: Vec<Answer>,
-    ) -> Result<(), SessionError>;
+    fn answer(&self, user_request_id: &str, answers: Vec<Answer>) -> Result<(), SessionError>;
     async fn withdraw(&self, id: &str) -> Result<bool, SessionError>;
     async fn cancel_request(&self, id: &str) -> Result<bool, SessionError>;
     fn cancel_all(&self);
@@ -268,12 +210,28 @@ pub trait PluginSession: Send + Sync {
         handle: &str,
         attempt: u32,
         text: String,
+        source: ControlSource,
     ) -> Result<ChildControl, SessionError>;
     /// Request cancellation of exactly one attempt.
     ///
     /// # Errors
     /// Returns an error if the session retired or the child is unknown.
-    fn stop_child(&self, handle: &str, attempt: u32) -> Result<ChildControl, SessionError>;
+    fn stop_child(
+        &self,
+        handle: &str,
+        attempt: u32,
+        source: ControlSource,
+    ) -> Result<ChildControl, SessionError>;
+    /// Retained background terminals of this session's own model.
+    fn terminals(&self) -> Result<Vec<TerminalInfo>, SessionError>;
+    /// Recent output of one launch without consuming the model's unread output.
+    fn terminal_tail(
+        &self,
+        launch_id: &str,
+        max_bytes: u32,
+    ) -> Result<Option<String>, SessionError>;
+    /// Stop one running launch; false when it had already ended.
+    async fn stop_terminal(&self, launch_id: &str) -> Result<bool, SessionError>;
 }
 
 /// Shared session creation and restoration. Implementations reuse one live
@@ -333,6 +291,8 @@ pub trait SessionControl: Send + Sync {
         project_trust: Option<bool>,
         summary: SummaryDefault,
     ) -> Result<Arc<dyn PluginSession>, SessionError>;
+    /// Delete a saved session that no process has open.
+    async fn delete(&self, id: String) -> Result<(), SessionError>;
 }
 
 impl SessionError {

@@ -642,7 +642,8 @@ async fn exercise_goal(
         .execute_goal(
             crate::commands::GoalCommand::Start {
                 objective: GOAL.to_string(),
-                duration: None,
+                done_when: Vec::new(),
+                max_rounds: None,
             },
             Some(RunInput::new(GOAL)),
             None,

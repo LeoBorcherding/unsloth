@@ -314,7 +314,8 @@ async fn prepare_expiring_goal(controller: &SessionController) {
         .lower_goal(
             crate::commands::GoalCommand::Start {
                 objective: "expired goal".into(),
-                duration: None,
+                done_when: Vec::new(),
+                max_rounds: None,
             },
             Some(RunInput::new("expired goal")),
             Some(std::time::Duration::from_millis(10)),
@@ -718,7 +719,8 @@ async fn pending_goal_controller(
         .execute_goal(
             crate::commands::GoalCommand::Start {
                 objective: "original objective".into(),
-                duration: None,
+                done_when: Vec::new(),
+                max_rounds: None,
             },
             Some(RunInput::new("original objective")),
             None,
@@ -743,7 +745,8 @@ async fn existing_view_refreshes_goal_controls_after_edit_guidance_consumption()
     controller
         .execute_goal(
             crate::commands::GoalCommand::Edit {
-                objective: "edited objective".into(),
+                objective: Some("edited objective".into()),
+                max_rounds: None,
             },
             None,
             Some(&before.goal_controls.revision),
@@ -892,7 +895,7 @@ async fn realtime_receipts_wait_for_application_and_settle_each_id_once() {
         let lease = controller.acquire_prompt().unwrap();
         let root = lease.id().to_string();
         let run = lease.spawn(
-            RunInput::new("/goal 30m finish the receipt check"),
+            RunInput::new("/goal 30t finish the receipt check"),
             None,
             None,
         );
@@ -2056,7 +2059,8 @@ async fn child_drain_boundary(cancel_before_seal: bool) {
     if cancel_before_seal {
         assert!(controller.cancel_request(lease.id()).await.unwrap());
     } else {
-        runs.stop(&child, 1).unwrap();
+        runs.stop(&child, 1, crate::subagents::runs::ControlSource::Parent)
+            .unwrap();
     }
     tokio::time::timeout(
         std::time::Duration::from_secs(2),

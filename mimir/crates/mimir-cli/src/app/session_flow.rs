@@ -279,7 +279,8 @@ impl App {
             "Not stopped",
             run_id,
             attempt,
-            self.subagents.stop(run_id, attempt),
+            self.subagents
+                .stop(run_id, attempt, crate::subagents::runs::ControlSource::User),
         );
         self.finish_agents_run_action(outcome);
     }
@@ -289,7 +290,12 @@ impl App {
             "Guidance not sent",
             run_id,
             attempt,
-            self.subagents.steer(run_id, attempt, message),
+            self.subagents.steer(
+                run_id,
+                attempt,
+                message,
+                crate::subagents::runs::ControlSource::User,
+            ),
         );
         self.finish_agents_run_action(outcome);
     }

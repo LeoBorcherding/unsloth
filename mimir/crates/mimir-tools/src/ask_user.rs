@@ -7,6 +7,153 @@ pub struct UserRequest {
     pub questions: Vec<AskUserQuestion>,
     #[serde(skip)]
     pub approval: Option<ToolApprovalDetails>,
+    /// The agent waiting on it.
+    #[serde(skip)]
+    pub source: SessionAgent,
+}
+
+/// One agent of a session: its main agent or one attempt of a delegated child.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SessionAgent {
+    Main,
+    /// Exactly this attempt of a delegated child.
+    Child {
+        handle: String,
+        attempt: u32,
+    },
+}
+
+type Answer = (Option<String>, AskUserResponse);
+
+struct Pending {
+    request: UserRequest,
+    answer: tokio::sync::oneshot::Sender<Answer>,
+}
+
+/// A session's pending user requests in the order they were asked, shared by
+/// its agent tree. Answering or withdrawing one leaves the others pending.
+#[derive(Clone, Default)]
+pub struct UserRequests(std::sync::Arc<parking_lot::Mutex<Vec<Pending>>>);
+
+impl UserRequests {
+    pub(crate) fn begin(
+        &self,
+        source: SessionAgent,
+        questions: Vec<AskUserQuestion>,
+        approval: Option<ToolApprovalDetails>,
+    ) -> AskUserWait {
+        let (answer, response_rx) = tokio::sync::oneshot::channel();
+        let request = UserRequest {
+            id: uuid::Uuid::new_v4().to_string(),
+            questions,
+            approval,
+            source,
+        };
+        self.0.lock().push(Pending {
+            request: request.clone(),
+            answer,
+        });
+        AskUserWait {
+            request,
+            requests: self.clone(),
+            response_rx,
+            accepted_request_id: None,
+        }
+    }
+
+    #[must_use]
+    pub fn pending(&self) -> Vec<UserRequest> {
+        self.0
+            .lock()
+            .iter()
+            .map(|pending| pending.request.clone())
+            .collect()
+    }
+
+    #[must_use]
+    pub fn get(&self, id: &str) -> Option<UserRequest> {
+        self.0
+            .lock()
+            .iter()
+            .find(|pending| pending.request.id == id)
+            .map(|pending| pending.request.clone())
+    }
+
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.0.lock().is_empty()
+    }
+
+    pub(crate) fn any_from(&self, source: impl Fn(&SessionAgent) -> bool) -> bool {
+        self.0
+            .lock()
+            .iter()
+            .any(|pending| source(&pending.request.source))
+    }
+
+    /// Answers this exact request, correlated with the host execution that
+    /// accepted it. Invalid or stale responses leave every request pending.
+    pub fn answer(&self, id: &str, request_id: Option<String>, response: AskUserResponse) -> bool {
+        let mut pending = self.0.lock();
+        let Some(index) = pending.iter().position(|pending| {
+            pending.request.id == id
+                && validate_response(&pending.request.questions, &response).is_ok()
+        }) else {
+            return false;
+        };
+        pending
+            .remove(index)
+            .answer
+            .send((request_id, response))
+            .is_ok()
+    }
+
+    pub fn withdraw(&self, id: &str) {
+        self.0.lock().retain(|pending| pending.request.id != id);
+    }
+}
+
+/// An owned wait for one request. Dropping it withdraws only that request.
+pub struct AskUserWait {
+    request: UserRequest,
+    requests: UserRequests,
+    response_rx: tokio::sync::oneshot::Receiver<Answer>,
+    accepted_request_id: Option<String>,
+}
+
+impl AskUserWait {
+    #[must_use]
+    pub fn request(&self) -> &UserRequest {
+        &self.request
+    }
+
+    #[must_use]
+    pub fn accepted_request_id(&self) -> Option<&str> {
+        self.accepted_request_id.as_deref()
+    }
+}
+
+impl std::future::Future for AskUserWait {
+    type Output = Result<AskUserResponse, tokio::sync::oneshot::error::RecvError>;
+    fn poll(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Self::Output> {
+        std::pin::Pin::new(&mut self.response_rx)
+            .poll(cx)
+            .map(|result| {
+                result.map(|(request_id, response)| {
+                    self.accepted_request_id = request_id;
+                    response
+                })
+            })
+    }
+}
+
+impl Drop for AskUserWait {
+    fn drop(&mut self) {
+        self.requests.withdraw(&self.request.id);
+    }
 }
 
 /// The action captured at interception, before the exact answer waiter is published.
@@ -112,6 +259,15 @@ impl AskUserResponse {
             map.insert(Self::DETAILS_KEY.to_string(), response);
         }
     }
+}
+
+const QUESTIONS_DETAILS_KEY: &str = "ask_user_questions";
+
+/// Reads the questions an `ask_user` result answered. Results saved before
+/// the questions were recorded have none.
+#[must_use]
+pub fn questions_from_details(details: &Value) -> Option<Vec<AskUserQuestion>> {
+    serde_json::from_value(details.get(QUESTIONS_DETAILS_KEY)?.clone()).ok()
 }
 
 /// Validate the exact controls before consuming a native waiter.
@@ -227,12 +383,7 @@ impl Tool for AskUserQuestionTool {
             return ToolResult::error(error);
         }
 
-        let mut response_rx = match ctx.tool_runtime.begin_ask_user(input.questions.clone()) {
-            Ok(response_rx) => response_rx,
-            Err(error) => {
-                return ToolResult::error(error);
-            }
-        };
+        let mut response_rx = ctx.tool_runtime.begin_ask_user(input.questions.clone());
         if let Some(publisher) = ctx.extensions.get::<RequestPublisher>() {
             (publisher.0)(
                 ctx.tool_call_id.clone().unwrap_or_default(),
@@ -254,7 +405,9 @@ impl Tool for AskUserQuestionTool {
                             }
                             // A concurrent native answer can win while the responder
                             // returns; read this exact waiter rather than infer rejection.
-                            ctx.tool_runtime.answer_ask_user(&request.id, response);
+                            ctx.tool_runtime
+                                .user_requests()
+                                .answer(&request.id, None, response);
                             (&mut response_rx).await
                         }
                         Err(error) => return ToolResult::error(error),
@@ -272,6 +425,7 @@ impl Tool for AskUserQuestionTool {
                 let mut details = Value::Null;
                 response.write_to_details(&mut details);
                 details["ask_user_request_id"] = serde_json::json!(response_rx.request().id);
+                details[QUESTIONS_DETAILS_KEY] = serde_json::json!(response_rx.request().questions);
                 details["ask_user_active_request_id"] =
                     serde_json::json!(response_rx.accepted_request_id());
                 ToolResult::success(format!("User replied:\n{content}")).with_metadata(details)
@@ -418,9 +572,10 @@ mod tests {
                 .await
         });
         started.cancelled().await;
-        let request = runtime.pending_user_request().unwrap();
-        assert!(runtime.answer_ask_user(
+        let request = runtime.user_requests().pending().remove(0);
+        assert!(runtime.user_requests().answer(
             &request.id,
+            None,
             AskUserResponse {
                 answers: vec![AskUserAnswer {
                     question_id: "name".into(),
@@ -434,7 +589,7 @@ mod tests {
         let result = task.await.unwrap();
         assert!(!result.is_error);
         assert!(result.content.contains("  exact answer  "));
-        assert!(runtime.pending_user_request().is_none());
+        assert!(runtime.user_requests().is_empty());
     }
 
     #[test]
@@ -461,35 +616,38 @@ mod tests {
     #[tokio::test]
     async fn old_answer_and_waiter_cannot_consume_a_new_request() {
         let runtime = crate::ToolRuntimeState::new();
-        let first = runtime.begin_ask_user(Vec::new()).unwrap();
+        let first = runtime.begin_ask_user(Vec::new());
         let first_id = first.request().id.clone();
-        assert!(runtime.answer_ask_user(
+        assert!(runtime.user_requests().answer(
             &first_id,
+            None,
             AskUserResponse {
                 answers: Vec::new()
             }
         ));
-        let second = runtime.begin_ask_user(Vec::new()).unwrap();
+        let second = runtime.begin_ask_user(Vec::new());
         let second_id = second.request().id.clone();
         assert_ne!(first_id, second_id);
         drop(first);
-        assert!(!runtime.answer_ask_user(
+        assert!(!runtime.user_requests().answer(
             &first_id,
+            None,
             AskUserResponse {
                 answers: Vec::new()
             }
         ));
-        assert_eq!(runtime.pending_user_request().unwrap().id, second_id);
-        assert!(runtime.answer_ask_user(
+        assert_eq!(runtime.user_requests().pending()[0].id, second_id);
+        assert!(runtime.user_requests().answer(
             &second_id,
+            None,
             AskUserResponse {
                 answers: Vec::new()
             }
         ));
         assert!(second.await.is_ok());
-        let cancelled = runtime.begin_ask_user(Vec::new()).unwrap();
+        let cancelled = runtime.begin_ask_user(Vec::new());
         drop(cancelled);
-        assert!(runtime.pending_user_request().is_none());
+        assert!(runtime.user_requests().is_empty());
     }
 
     #[tokio::test]
@@ -522,8 +680,9 @@ mod tests {
                 none_of_above: true,
             }],
         };
-        assert!(runtime.answer_ask_user(
-            &runtime.pending_user_request().unwrap().id,
+        assert!(runtime.user_requests().answer(
+            &runtime.user_requests().pending()[0].id,
+            None,
             response.clone()
         ));
         let result = task.await.expect("ask_user task should finish");
@@ -540,12 +699,13 @@ mod tests {
                 .and_then(AskUserResponse::from_details),
             Some(response)
         );
-        assert!(
-            result
-                .metadata
-                .as_ref()
-                .is_some_and(|metadata| metadata.get("questions").is_none())
-        );
+        let questions = result
+            .metadata
+            .as_ref()
+            .and_then(questions_from_details)
+            .expect("the answered questions are saved with the response");
+        assert_eq!(questions[0].prompt, "Which file should I edit?");
+        assert_eq!(questions[0].options[1].label, "Nearest match");
         let start = AskUserQuestionTool.presentation(&serde_json::json!({}));
         assert_eq!(start.display_kind, ToolDisplayKind::UserRequest);
         assert_eq!(start.preview, ToolPreviewPolicy::Compact);

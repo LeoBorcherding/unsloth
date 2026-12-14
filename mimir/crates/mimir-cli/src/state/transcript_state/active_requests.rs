@@ -150,6 +150,37 @@ impl ActiveRequests {
         true
     }
 
+    /// Matches shown requests to the pending ones by request ID: withdraws
+    /// those no longer pending and shows each pending request not shown yet
+    /// after them. A question whose request is not known yet stays.
+    pub(super) fn sync(
+        &mut self,
+        pending: impl IntoIterator<Item = (ToolStartedUpdate, Option<String>)>,
+    ) -> bool {
+        let pending = pending.into_iter().collect::<Vec<_>>();
+        let before = self.requests.len();
+        self.requests.retain(|request| {
+            request
+                .request_id()
+                .is_none_or(|id| pending.iter().any(|(update, _)| update.id == id))
+        });
+        let mut changed = before != self.requests.len();
+        for (update, child) in pending {
+            if self
+                .requests
+                .iter()
+                .any(|request| request.request_id() == Some(update.id.as_str()))
+            {
+                continue;
+            }
+            if self.start_approval(update) {
+                self.requests.last_mut().expect("just added approval").child = child;
+                changed = true;
+            }
+        }
+        changed
+    }
+
     pub(super) fn finish_tool(&mut self, id: &str) -> bool {
         if !self.ids.has_seen(id) || self.ids.is_completed(id) {
             return false;

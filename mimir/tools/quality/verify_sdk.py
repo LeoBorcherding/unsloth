@@ -123,38 +123,6 @@ def frontend_counter_smoke(cli: Path, cwd: Path, env: dict[str, str]) -> None:
         if (refreshed["configuration"] != session["configuration"]
                 or refreshed["selection_unavailable"] != session["selection_unavailable"]):
             raise RuntimeError("model refresh changed the session's explicit selection")
-        inspection = call("inspect_extensions", handle="one")
-        if inspection["frontend"] != "headless" or not inspection["session_live_available"]:
-            raise RuntimeError(f"native headless inventory unavailable: {inspection}")
-        selected_frontend = next(entry for entry in inspection["plugins"] if entry["id"] == "example.external-frontend")
-        if not selected_frontend["selected_frontend"] or not selected_frontend["live"]:
-            raise RuntimeError(f"selected process frontend missing from native inventory: {selected_frontend}")
-        operation = "84c1b18e-61dc-4bc1-b366-dc80e6db9c37"
-        status = call("reload_plugins", handle="one", operation_id=operation)
-        if status["status"] != "applied" or status["operation_id"] != operation or status["session_id"] != session["info"]["id"]:
-            raise RuntimeError(f"scoped native reload failed: {status}")
-        if call("reload_plugins", handle="one", operation_id=operation) != status:
-            raise RuntimeError("retained operation UUID did not deduplicate native reload")
-        if call("inspect_extensions", handle="one", operation_id=operation)["reload"] != status:
-            raise RuntimeError("native reload status reconciliation did not preserve identity")
-        inventory = call("mcp_inventory", handle="one")
-        if not inventory["live_available"] or inventory["configured_tools"] != 0:
-            raise RuntimeError(f"native MCP inventory unavailable: {inventory}")
-        mcp_operation = "46550724-37e6-494e-895d-cfb10f1f55a9"
-        applied = call("mcp_apply", handle="one", operation_id=mcp_operation)
-        if applied["status"] != "completed" or applied["kind"] != "apply" or applied["session_id"] != session["info"]["id"] or applied["applied_revision"] != applied["saved_revision"]:
-            raise RuntimeError(f"native MCP apply failed: {applied}")
-        if call("mcp_apply", handle="one", operation_id=mcp_operation) != applied:
-            raise RuntimeError("retained native MCP operation was replayed")
-        inspected = call("mcp_inspect_operation", handle="one", operation_id=mcp_operation)
-        if inspected["operation"] != applied:
-            raise RuntimeError("native MCP outcome inspection lost identity")
-        unknown = call("mcp_inspect_operation", handle="one", operation_id="73d09f9a-33a2-46fb-9792-85f4dbba6968")
-        if unknown["operation"] is not None:
-            raise RuntimeError("native MCP lookup admitted an unknown operation")
-        reconnected = call("mcp_reconnect", handle="one", operation_id="1573ac26-6e98-4b6f-a688-6237d79efbe2", name=None)
-        if reconnected["status"] != "completed" or reconnected["kind"] != "reconnect":
-            raise RuntimeError(f"native MCP reconnect failed: {reconnected}")
         catalog = call("commands", handle="one")
         if "counter" not in {command["name"] for command in catalog}:
             raise RuntimeError(f"command catalog omitted counter: {catalog}")

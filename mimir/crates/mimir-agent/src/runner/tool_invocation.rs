@@ -96,7 +96,7 @@ impl ToolInvocationBroker {
 pub(super) struct ToolExecutionResult {
     pub(super) invocation_id: String,
     pub(super) presentation: ToolPresentation,
-    pub(super) interrupted: bool,
+    pub(super) outcome: mimir_types::ToolOutcome,
     pub(super) persistence_error: Option<String>,
     pub(super) tool_id: String,
     pub(super) tool_name: String,
@@ -425,6 +425,7 @@ pub(super) async fn publish_public_tool_result(
             content: mimir_types::ToolResultContent::Text(finished.result.clone()),
             is_error: finished.is_error,
             details: finished.details.clone(),
+            outcome: Some(finished.outcome.clone()),
         };
         let outcome = memory
             .append_entries(
@@ -528,6 +529,10 @@ async fn run_single_tool(
         .tool_ctx
         .extensions
         .insert(ToolInvocationLineage(lineage));
+    request
+        .tool_ctx
+        .extensions
+        .insert::<Arc<dyn mimir_tools::shell::ShellLaunchPolicy>>(Arc::new(interception.clone()));
     let tool = pinned.tool();
 
     let (tool_input, input_repairs) = pinned.descriptor().normalize_input(request.tool_input);
@@ -757,10 +762,12 @@ fn invocation_guard_error(
         return Some(result);
     }
     if approved_input.is_some_and(|approved| approved != input) {
-        return Some(
-            ToolResult::error("Permission denied: tool input changed after approval")
-                .with_retry_policy(ToolRetryPolicy::PolicyDenied),
-        );
+        return Some(ToolResult::refused(
+            "Permission denied: tool input changed after approval",
+            mimir_types::ToolOutcome::Refused {
+                reason: "tool input changed after approval".into(),
+            },
+        ));
     }
     None
 }
@@ -787,12 +794,16 @@ struct ToolStartedEmitter {
     tool_name: String,
     tool_id: String,
     invocation_id: String,
+    tool: Option<mimir_tools::PinnedTool>,
+    working_dir: std::path::PathBuf,
     started: Arc<tokio::sync::OnceCell<Result<ToolPresentation, String>>>,
 }
 
 impl ToolStartedEmitter {
     fn new(request: &ToolRunRequest) -> Self {
         Self {
+            tool: request.tool.clone(),
+            working_dir: request.tool_ctx.working_dir.clone(),
             events: request
                 .tool_ctx
                 .extensions
@@ -850,6 +861,9 @@ impl ToolStartedEmitter {
                             id: self.tool_id.clone(),
                             invocation_id: self.invocation_id.clone(),
                             presentation: presentation.clone(),
+                            target_path: self.tool.as_ref().and_then(|tool| {
+                                tool.tool().written_file(input, &self.working_dir)
+                            }),
                             input: super::tool_events::started_tool_input(
                                 &self.runtime.tool_runtime,
                                 &self.tool_name,
@@ -924,7 +938,15 @@ fn finish_tool_execution(
         .presentation
         .as_ref()
         .map_or(styled.clone(), |overrides| overrides.resolve(styled));
-    let interrupted = result.is_error && request.tool_ctx.cancel_token.is_cancelled();
+    let refusal = result.outcome.take();
+    let outcome = if !result.is_error {
+        mimir_types::ToolOutcome::Completed
+    } else if request.tool_ctx.cancel_token.is_cancelled() {
+        // A failure after cancellation reports the interruption, not the tool.
+        mimir_types::ToolOutcome::Cancelled
+    } else {
+        refusal.unwrap_or(mimir_types::ToolOutcome::Failed)
+    };
     // A run the call reported settles with the call unless its result says otherwise.
     if style.is_some_and(|style| style.subagent.is_some())
         && result
@@ -936,7 +958,7 @@ fn finish_tool_execution(
             .as_mut()
             .filter(|run| !run.status.is_terminal())
     {
-        run.status = if interrupted {
+        run.status = if outcome == mimir_types::ToolOutcome::Cancelled {
             mimir_types::SubagentRunStatus::Interrupted
         } else if result.is_error {
             mimir_types::SubagentRunStatus::Failed
@@ -957,8 +979,7 @@ fn finish_tool_execution(
     ToolExecutionResult {
         invocation_id: request.invocation_id,
         presentation,
-        // A failure after cancellation reports the interruption, not the tool.
-        interrupted,
+        outcome,
         persistence_error,
         tool_id: request.tool_id,
         tool_name: request.tool_name,
@@ -1069,11 +1090,7 @@ mod tests {
             .await
         });
         tokio::time::timeout(Duration::from_secs(1), async {
-            while runtime
-                .pending_user_request()
-                .map(|request| request.questions)
-                .is_none()
-            {
+            while runtime.user_requests().is_empty() {
                 tokio::task::yield_now().await;
             }
         })
@@ -1088,8 +1105,9 @@ mod tests {
             }],
         };
 
-        assert!(runtime.answer_ask_user(
-            &runtime.pending_user_request().unwrap().id,
+        assert!(runtime.user_requests().answer(
+            &runtime.user_requests().pending()[0].id,
+            None,
             response.clone()
         ));
         cancel_token.cancel();

@@ -1716,3 +1716,148 @@ async fn compaction_stays_stale_unless_only_new_input_was_queued() {
         );
     }
 }
+
+#[tokio::test]
+async fn goal_changes_reload_as_transcript_events_and_stay_out_of_model_context() {
+    use mimir_types::{
+        GoalCause, GoalCompletion, GoalController, GoalCriterion, GoalEvent, GoalPhase, GoalTerms,
+        GoalVerdict,
+    };
+    let temp = tempfile::tempdir().unwrap();
+    let memory = JsonlSessionStore::with_cwd(temp.path(), "/workspace/app");
+    memory
+        .checkpoint("goal", &[Message::user("ship it")], &[])
+        .await
+        .unwrap();
+    let criteria = || {
+        vec![
+            GoalCriterion::unmet("Partial file survives"),
+            GoalCriterion::unmet("Hub suite passes"),
+        ]
+    };
+    let judged = |evidence: [Option<&str>; 2]| {
+        criteria()
+            .into_iter()
+            .zip(evidence)
+            .map(|(criterion, evidence)| GoalCriterion {
+                evidence: evidence.map(Into::into),
+                ..criterion
+            })
+            .collect::<Vec<_>>()
+    };
+    let completion = || GoalCompletion {
+        checklist: Vec::new(),
+        limitations: None,
+        completed_at: "2026-09-28T10:30:00Z".into(),
+    };
+    let terms = |max| {
+        GoalTerms::new(
+            "ship it",
+            ["Partial file survives".into(), "Hub suite passes".into()],
+            std::num::NonZeroU32::new(max),
+        )
+        .unwrap()
+    };
+    let controller = GoalController::new(mimir_types::GoalRecord {
+        id: mimir_types::GoalId::new("goal-events"),
+        revision: 1,
+        objective: "ship it".into(),
+        done_when: criteria(),
+        phase: GoalPhase::Active,
+        cause: GoalCause::Started,
+        reason: None,
+        review_gap: None,
+        work_rounds_started: 1,
+        max_rounds: std::num::NonZeroU32::new(3),
+        completion: None,
+        started_at: "2026-09-28T10:00:00Z".into(),
+        alternative: None,
+        accepted_alternatives: Vec::new(),
+    });
+    let revision = || controller.snapshot().unwrap().revision;
+    let gap = |evidence| GoalVerdict::new(judged(evidence), Some("run the hub suite".into()));
+    controller.start_round(revision()).unwrap();
+    controller
+        .review(
+            revision(),
+            gap([Some("test_partial_kept passed"), None]),
+            completion(),
+        )
+        .unwrap();
+    controller
+        .review(revision(), gap([Some("still passes"), None]), completion())
+        .unwrap();
+    controller.edit(revision(), terms(3)).unwrap();
+    controller
+        .pause(revision(), GoalCause::UserPaused, None)
+        .unwrap();
+    controller.resume(revision()).unwrap();
+    controller
+        .ask_user(
+            revision(),
+            mimir_types::GoalStop::Block,
+            "needs a token".into(),
+            Some("Test against the public mirror".into()),
+        )
+        .unwrap();
+    controller.accept_alternative(revision()).unwrap();
+    controller
+        .pause(revision(), GoalCause::RoundLimit, None)
+        .unwrap();
+    controller.edit(revision(), terms(4)).unwrap();
+    controller.resume(revision()).unwrap();
+    let verdict = GoalVerdict::new(judged([Some("kept"), Some("9 passed")]), None);
+    controller
+        .review(revision(), verdict, completion())
+        .unwrap();
+    controller.clear(revision()).unwrap();
+    memory
+        .append_goal_changes(
+            "goal",
+            &mimir_types::GoalContext::with_controller(
+                mimir_types::GoalId::new("goal-events"),
+                controller,
+            ),
+        )
+        .await
+        .unwrap();
+    drop(memory);
+
+    let restored = JsonlSessionStore::with_cwd(temp.path(), "/workspace/app")
+        .project_session("goal", SessionLeafTarget::Default)
+        .await
+        .unwrap();
+    let events = restored
+        .display_items
+        .iter()
+        .filter_map(|entry| match &entry.item {
+            SessionDisplayItem::Goal(goal) => Some((goal.event, goal.change.newly_met.clone())),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        events,
+        [
+            (GoalEvent::Started, vec![]),
+            (GoalEvent::CriteriaMet, vec![0]),
+            (GoalEvent::Edited, vec![]),
+            (GoalEvent::Paused, vec![]),
+            (GoalEvent::Resumed, vec![]),
+            (GoalEvent::Blocked, vec![]),
+            (GoalEvent::AlternativeAccepted, vec![]),
+            (GoalEvent::RoundLimit, vec![]),
+            (GoalEvent::Edited, vec![]),
+            (GoalEvent::Resumed, vec![]),
+            (GoalEvent::Verified, vec![1]),
+            (GoalEvent::Cleared, vec![]),
+        ]
+    );
+    assert!(
+        restored
+            .display_items
+            .iter()
+            .all(|entry| entry.at.starts_with("20")),
+        "every public entry carries the time it was saved"
+    );
+    assert_eq!(restored.model_messages, [Message::user("ship it")]);
+}

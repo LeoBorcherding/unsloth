@@ -1094,6 +1094,7 @@ impl App {
         self.refresh_retained_terminals(false);
         self.refresh_git_branch_if_due();
         self.subagent_animation_active = self.refresh_inline_subagents();
+        self.sync_user_requests();
         self.refresh_agents_overlay();
         self.tick_streaming_status();
         self.tick_selection_autoscroll();

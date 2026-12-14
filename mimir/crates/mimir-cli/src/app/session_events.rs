@@ -20,15 +20,44 @@ impl App {
             if executing && !self.state.view.is_streaming {
                 self.state.view.begin_stream();
             }
-            if let Some(request) = self
-                .session
-                .runtime_state
-                .as_ref()
-                .and_then(mimir_tools::ToolRuntimeState::pending_user_request)
-            {
-                self.state.transcript.restore_user_request(&request);
-            }
         }
+        self.sync_user_requests();
+    }
+
+    /// Shows the session's pending requests from its request list, in its
+    /// order, naming the subagent behind each child request. Children announce
+    /// no events to this view, so the list is read again on every scheduled
+    /// refresh.
+    pub(super) fn sync_user_requests(&mut self) {
+        use mimir_tools::SessionAgent;
+        let Some(state) = self.session.runtime_state.as_ref() else {
+            return;
+        };
+        let pending = state
+            .user_requests()
+            .pending()
+            .into_iter()
+            .map(|request| {
+                let child = matches!(request.source, SessionAgent::Child { .. })
+                    .then(|| self.agent_label(&request.source));
+                (request, child)
+            })
+            .collect::<Vec<_>>();
+        if self.state.transcript.sync_user_requests(pending) {
+            self.state.request_redraw();
+        }
+    }
+
+    /// Names an agent of this session for the person.
+    pub(super) fn agent_label(&self, agent: &mimir_tools::SessionAgent) -> String {
+        let mimir_tools::SessionAgent::Child { handle, attempt } = agent else {
+            return "main agent".into();
+        };
+        let child = self.subagents.child(handle).map_or_else(
+            || format!("Subagent {handle}"),
+            |child| format!("Subagent \"{}\"", child.snapshot.description),
+        );
+        format!("{child}, attempt {attempt}")
     }
 
     pub(super) async fn handle_session_update(
@@ -155,12 +184,11 @@ impl App {
                 }
                 if matches!(event.as_ref(), mimir_agent::events::SessionEvent::Tool(
                     mimir_agent::events::ToolEvent::Finished(tool)) if tool.name == mimir_tools::tool_names::ASK_USER)
-                    && self
+                    && !self
                         .session
                         .runtime_state
                         .as_ref()
-                        .and_then(mimir_tools::ToolRuntimeState::pending_user_request)
-                        .is_none()
+                        .is_some_and(mimir_tools::ToolRuntimeState::has_pending_user_request)
                 {
                     self.state.transcript.settle_restored_question();
                 }

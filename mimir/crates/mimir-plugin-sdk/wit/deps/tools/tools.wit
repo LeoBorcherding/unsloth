@@ -1,11 +1,11 @@
-package mimir:tools@14.0.0;
+package mimir:tools@15.0.0;
 
 /// Invoke the tools of an owned conversation through its normal execution path.
 interface tool-invocation {
     use mimir:plugin-core/plugin-runtime@3.0.0.{call-context};
-    use mimir:sessions/session-control@16.0.0.{session};
+    use mimir:sessions/session-control@17.0.0.{session};
     use mimir:json/types@1.0.0.{json-value};
-    use mimir:agent/agent-types@6.0.0.{tool-result, tool-definition};
+    use mimir:agent/agent-types@7.0.0.{tool-result, tool-definition};
     use mimir:presentation/types@4.0.0.{tool-row-style, subagent-run-presentation};
     /// Transient presentation update for the current admitted tool call.
     variant update {

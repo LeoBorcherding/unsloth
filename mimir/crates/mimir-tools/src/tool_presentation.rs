@@ -8,6 +8,15 @@ use serde_json::Value;
 
 /// A native file operation explicitly declares where its input stores paths.
 #[must_use]
+/// The input's `path`, as the file tools resolve it, relative to
+/// `working_dir`; `None` outside it.
+pub(crate) fn workspace_file(input: &Value, working_dir: &std::path::Path) -> Option<String> {
+    let path = input.get("path")?.as_str()?;
+    let resolved = crate::tool_primitives::fs::resolve_path(path, working_dir);
+    let relative = resolved.strip_prefix(working_dir).ok()?;
+    (!relative.as_os_str().is_empty()).then(|| relative.to_string_lossy().into_owned())
+}
+
 pub(crate) fn files(
     kind: ToolDisplayKind,
     title: &str,

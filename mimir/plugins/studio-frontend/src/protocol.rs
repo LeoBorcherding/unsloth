@@ -11,6 +11,7 @@ pub const MAX_SESSIONS: usize = 32;
 pub const MAX_VIEWS: usize = 64;
 /// The largest request ID (2^53 - 1); used to size worst-case response envelopes.
 pub const MAX_REQUEST_ID: u64 = 9_007_199_254_740_991;
+const MAX_GOAL_CRITERIA: usize = 64;
 pub type RequestId = u64;
 
 #[derive(Deserialize)]
@@ -70,36 +71,10 @@ pub enum Mode {
     Plan,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum TerminalMode {
-    Ask,
-    Auto,
-    Off,
-    Full,
-}
-
-impl TerminalMode {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Ask => "ask",
-            Self::Auto => "auto",
-            Self::Off => "off",
-            Self::Full => "full",
-        }
-    }
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct TerminalPermissions {
-    pub conversation_id: String,
-    pub mode: Option<TerminalMode>,
-}
-
 pub enum Command {
     Ping,
     ConnectionFormats,
+    Summaries,
     SyncProviders(crate::connections::Snapshot),
     PrepareRestart,
     Shutdown,
@@ -108,7 +83,6 @@ pub enum Command {
     Project(crate::project_files::Operation),
     Models(String),
     RefreshModels(String),
-    TerminalPermissions(TerminalPermissions),
     Create {
         cwd: String,
         configuration: ConfigurationChange,
@@ -120,10 +94,6 @@ pub enum Command {
     },
     Open(String, api::SummaryDefault),
     State(String),
-    SetMode {
-        conversation_id: String,
-        mode: Mode,
-    },
     DecidePlan {
         conversation_id: String,
         plan_id: String,
@@ -142,21 +112,9 @@ pub enum Command {
         conversation_id: String,
         operation_id: String,
     },
-    Diagnostics {
-        conversation_id: String,
-        kind: DiagnosticKind,
-    },
     Configure {
         conversation_id: String,
         configuration: ConfigurationChange,
-    },
-    InspectExtensions {
-        conversation_id: String,
-        operation_id: Option<String>,
-    },
-    ReloadPlugins {
-        conversation_id: String,
-        operation_id: String,
     },
     Overlap(String),
     Skills(String),
@@ -169,32 +127,7 @@ pub enum Command {
     View(String),
     CloseView(String),
     Close(String),
-    McpInventory(String),
-    McpRun {
-        conversation_id: String,
-        operation_id: String,
-        name: Option<String>,
-        reconnect: bool,
-    },
-    McpInspectOperation {
-        conversation_id: String,
-        operation_id: String,
-    },
-    McpEdit {
-        conversation_id: String,
-        source: String,
-        name: String,
-    },
-    McpSave {
-        conversation_id: String,
-        edit_id: String,
-        revision: String,
-        json: String,
-    },
-    McpRelease {
-        conversation_id: String,
-        edit_id: String,
-    },
+    Delete(String),
     Prompt {
         conversation_id: String,
         submission_key: String,
@@ -218,7 +151,6 @@ pub enum Command {
     Answer {
         conversation_id: String,
         subscription: String,
-        request_id: String,
         user_request_id: String,
         answers: Vec<api::Answer>,
     },
@@ -245,6 +177,23 @@ pub enum Command {
         conversation_id: String,
         handle: String,
         attempt: u32,
+    },
+    /// Stops the attempt, or messages it as the user when `message` is set.
+    ControlChild {
+        conversation_id: String,
+        handle: String,
+        attempt: u32,
+        message: Option<String>,
+    },
+    Terminals(String),
+    TerminalTail {
+        conversation_id: String,
+        launch_id: String,
+        max_bytes: u32,
+    },
+    StopTerminal {
+        conversation_id: String,
+        launch_id: String,
     },
 }
 
@@ -320,12 +269,6 @@ struct Conversation {
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct SetMode {
-    conversation_id: String,
-    mode: Mode,
-}
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
 struct DecidePlan {
     conversation_id: String,
     plan_id: String,
@@ -344,20 +287,6 @@ struct Subscription {
     subscription: String,
 }
 
-#[derive(Debug, Clone, Copy, Deserialize, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum DiagnosticKind {
-    Context,
-    Tokens,
-    Retry,
-    Execution,
-}
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Diagnostics {
-    conversation_id: String,
-    kind: DiagnosticKind,
-}
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct NativeCommand {
@@ -372,35 +301,6 @@ struct NativeCommand {
 struct CommandReceipt {
     conversation_id: String,
     operation_id: String,
-}
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct McpReconnect {
-    conversation_id: String,
-    operation_id: String,
-    name: Option<String>,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct McpEdit {
-    conversation_id: String,
-    source: String,
-    name: String,
-}
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct McpSave {
-    conversation_id: String,
-    edit_id: String,
-    revision: String,
-    json: String,
-}
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct McpRelease {
-    conversation_id: String,
-    edit_id: String,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -456,14 +356,21 @@ struct ChangeGoal {
     revision: String,
     action: api::GoalAction,
     objective: Option<String>,
-    duration_seconds: Option<u64>,
+    done_when: Option<Vec<String>>,
+    max_rounds: Option<u32>,
+    guidance: Option<GoalGuidance>,
+}
+#[derive(Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+enum GoalGuidance {
+    AcceptAlternative,
+    Text { text: String },
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Answer {
     conversation_id: String,
     subscription: String,
-    request_id: String,
     user_request_id: String,
     answers: Vec<QuestionAnswer>,
 }
@@ -488,6 +395,21 @@ struct ChildDetail {
     conversation_id: String,
     handle: String,
     attempt: u32,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Terminal {
+    conversation_id: String,
+    launch_id: String,
+    max_bytes: Option<u32>,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct MessageChild {
+    conversation_id: String,
+    handle: String,
+    attempt: u32,
+    text: String,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -521,34 +443,6 @@ struct ClosePublicEntry {
     transfer_id: String,
 }
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct InspectExtensions {
-    conversation_id: String,
-    operation_id: Option<String>,
-}
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Operation {
-    conversation_id: String,
-    operation_id: String,
-}
-
-fn operation_id(value: &str) -> Result<(), Error> {
-    if value.len() != 36
-        || !value.bytes().enumerate().all(|(index, byte)| {
-            if [8, 13, 18, 23].contains(&index) {
-                byte == b'-'
-            } else {
-                byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte)
-            }
-        })
-    {
-        return Err(Error::invalid());
-    }
-    Ok(())
-}
-
 fn bounded(value: &str, max: usize) -> Result<(), Error> {
     if value.is_empty() || value.len() > max || value.contains('\0') {
         Err(Error::invalid())
@@ -570,14 +464,6 @@ fn conversation(params: Value) -> Result<String, Error> {
     let params: Conversation = decode(params)?;
     bounded(&params.conversation_id, MAX_ID)?;
     Ok(params.conversation_id)
-}
-
-/// `{conversation_id, operation_id}` with a UUID operation ID.
-fn operation(params: Value) -> Result<(String, String), Error> {
-    let params: Operation = decode(params)?;
-    bounded(&params.conversation_id, MAX_ID)?;
-    operation_id(&params.operation_id)?;
-    Ok((params.conversation_id, params.operation_id))
 }
 
 fn configuration(change: &ConfigurationChange) -> Result<(), Error> {
@@ -635,57 +521,6 @@ fn configure(params: Value) -> Result<Command, Error> {
     })
 }
 
-fn mcp_reconnect(params: Value) -> Result<Command, Error> {
-    let params: McpReconnect = decode(params)?;
-    bounded(&params.conversation_id, MAX_ID)?;
-    operation_id(&params.operation_id)?;
-    if let Some(name) = &params.name {
-        bounded(name, MAX_ID)?;
-    }
-    Ok(Command::McpRun {
-        conversation_id: params.conversation_id,
-        operation_id: params.operation_id,
-        name: params.name,
-        reconnect: true,
-    })
-}
-
-fn mcp_release(params: Value) -> Result<Command, Error> {
-    let params: McpRelease = decode(params)?;
-    bounded(&params.conversation_id, MAX_ID)?;
-    bounded(&params.edit_id, MAX_ID)?;
-    Ok(Command::McpRelease {
-        conversation_id: params.conversation_id,
-        edit_id: params.edit_id,
-    })
-}
-
-fn mcp_edit(params: Value) -> Result<Command, Error> {
-    let params: McpEdit = decode(params)?;
-    for value in [&params.conversation_id, &params.source, &params.name] {
-        bounded(value, MAX_ID)?;
-    }
-    Ok(Command::McpEdit {
-        conversation_id: params.conversation_id,
-        source: params.source,
-        name: params.name,
-    })
-}
-
-fn mcp_save(params: Value) -> Result<Command, Error> {
-    let params: McpSave = decode(params)?;
-    for value in [&params.conversation_id, &params.edit_id, &params.revision] {
-        bounded(value, MAX_ID)?;
-    }
-    bounded(&params.json, 512 * 1024)?;
-    Ok(Command::McpSave {
-        conversation_id: params.conversation_id,
-        edit_id: params.edit_id,
-        revision: params.revision,
-        json: params.json,
-    })
-}
-
 fn invoke(params: Value) -> Result<Command, Error> {
     let params: NativeCommand = decode(params)?;
     bounded(&params.conversation_id, MAX_ID)?;
@@ -716,15 +551,6 @@ fn receipt(params: Value) -> Result<Command, Error> {
     })
 }
 
-fn diagnostics(params: Value) -> Result<Command, Error> {
-    let params: Diagnostics = decode(params)?;
-    bounded(&params.conversation_id, MAX_ID)?;
-    Ok(Command::Diagnostics {
-        conversation_id: params.conversation_id,
-        kind: params.kind,
-    })
-}
-
 fn files(params: Value) -> Result<Command, Error> {
     let params: Files = decode(params)?;
     bounded(&params.conversation_id, MAX_ID)?;
@@ -742,7 +568,7 @@ fn files(params: Value) -> Result<Command, Error> {
 }
 
 fn change_goal(params: Value) -> Result<Command, Error> {
-    use api::{GoalAction, GoalChange, GoalStart};
+    use api::{GoalAction, GoalChange, GoalTerms};
     let params: ChangeGoal = decode(params)?;
     bounded(&params.conversation_id, MAX_ID)?;
     bounded(&params.revision, MAX_ID)?;
@@ -752,39 +578,43 @@ fn change_goal(params: Value) -> Result<Command, Error> {
             return Err(Error::invalid());
         }
     }
-    if params
-        .duration_seconds
-        .is_some_and(|seconds| !(1800..=MAX_REQUEST_ID).contains(&seconds))
+    if params.done_when.as_ref().is_some_and(|done_when| {
+        done_when.len() > MAX_GOAL_CRITERIA
+            || done_when.iter().any(|criterion| {
+                criterion.trim().is_empty() || bounded(criterion, 4 * 1024).is_err()
+            })
+    }) || params.max_rounds == Some(0)
     {
         return Err(Error::invalid());
     }
-    let change = match (params.action, params.objective, params.duration_seconds) {
-        (GoalAction::Start, Some(objective), duration_seconds) => GoalChange::Start(GoalStart {
-            objective,
-            duration_seconds,
-        }),
-        (GoalAction::Edit, Some(objective), None) => GoalChange::Edit(objective),
-        (GoalAction::Pause, None, None) => GoalChange::Pause,
-        (GoalAction::Resume, None, duration) => GoalChange::Resume(duration),
-        (GoalAction::Clear, None, None) => GoalChange::Clear,
+    if let Some(GoalGuidance::Text { text }) = &params.guidance {
+        bounded(text, 64 * 1024)?;
+        if text.trim().is_empty() {
+            return Err(Error::invalid());
+        }
+    }
+    let sets_terms = params.done_when.is_some() || params.max_rounds.is_some();
+    let guidance = params.guidance.map(|guidance| match guidance {
+        GoalGuidance::AcceptAlternative => api::GoalGuidance::AcceptAlternative,
+        GoalGuidance::Text { text } => api::GoalGuidance::Text(text),
+    });
+    let terms = |objective| GoalTerms {
+        objective,
+        done_when: params.done_when.unwrap_or_default(),
+        max_rounds: params.max_rounds,
+    };
+    let change = match (params.action, params.objective, guidance) {
+        (GoalAction::Start, Some(objective), None) => GoalChange::Start(terms(objective)),
+        (GoalAction::Edit, Some(objective), None) => GoalChange::Edit(terms(objective)),
+        (GoalAction::Pause, None, None) if !sets_terms => GoalChange::Pause,
+        (GoalAction::Resume, None, guidance) if !sets_terms => GoalChange::Resume(guidance),
+        (GoalAction::Clear, None, None) if !sets_terms => GoalChange::Clear,
         _ => return Err(Error::invalid()),
     };
     Ok(Command::ChangeGoal {
         conversation_id: params.conversation_id,
         revision: params.revision,
         change,
-    })
-}
-
-fn inspect_extensions(params: Value) -> Result<Command, Error> {
-    let params: InspectExtensions = decode(params)?;
-    bounded(&params.conversation_id, MAX_ID)?;
-    if let Some(id) = &params.operation_id {
-        operation_id(id)?;
-    }
-    Ok(Command::InspectExtensions {
-        conversation_id: params.conversation_id,
-        operation_id: params.operation_id,
     })
 }
 
@@ -840,15 +670,6 @@ fn cancel(params: Value) -> Result<Command, Error> {
     })
 }
 
-fn set_mode(params: Value) -> Result<Command, Error> {
-    let params: SetMode = decode(params)?;
-    bounded(&params.conversation_id, MAX_ID)?;
-    Ok(Command::SetMode {
-        conversation_id: params.conversation_id,
-        mode: params.mode,
-    })
-}
-
 fn decide_plan(params: Value) -> Result<Command, Error> {
     let params: DecidePlan = decode(params)?;
     bounded(&params.conversation_id, MAX_ID)?;
@@ -877,7 +698,6 @@ fn answer(params: Value) -> Result<Command, Error> {
     for identity in [
         &params.conversation_id,
         &params.subscription,
-        &params.request_id,
         &params.user_request_id,
     ] {
         bounded(identity, MAX_ID)?;
@@ -903,7 +723,6 @@ fn answer(params: Value) -> Result<Command, Error> {
     Ok(Command::Answer {
         conversation_id: params.conversation_id,
         subscription: params.subscription,
-        request_id: params.request_id,
         user_request_id: params.user_request_id,
         answers,
     })
@@ -975,17 +794,73 @@ fn read_entries(params: Value) -> Result<Command, Error> {
     })
 }
 
-fn child_detail(params: Value) -> Result<Command, Error> {
-    let params: ChildDetail = decode(params)?;
-    bounded(&params.conversation_id, MAX_ID)?;
-    bounded(&params.handle, MAX_ID)?;
-    if params.attempt == 0 {
+fn child_target(conversation_id: &str, handle: &str, attempt: u32) -> Result<(), Error> {
+    bounded(conversation_id, MAX_ID)?;
+    bounded(handle, MAX_ID)?;
+    if attempt == 0 {
         return Err(Error::invalid());
     }
+    Ok(())
+}
+
+fn child_detail(params: Value) -> Result<Command, Error> {
+    let params: ChildDetail = decode(params)?;
+    child_target(&params.conversation_id, &params.handle, params.attempt)?;
     Ok(Command::ChildDetail {
         conversation_id: params.conversation_id,
         handle: params.handle,
         attempt: params.attempt,
+    })
+}
+
+fn message_child(params: Value) -> Result<Command, Error> {
+    let params: MessageChild = decode(params)?;
+    child_target(&params.conversation_id, &params.handle, params.attempt)?;
+    bounded(&params.text, 64 * 1024)?;
+    if params.text.trim().is_empty() {
+        return Err(Error::invalid());
+    }
+    Ok(Command::ControlChild {
+        conversation_id: params.conversation_id,
+        handle: params.handle,
+        attempt: params.attempt,
+        message: Some(params.text),
+    })
+}
+
+fn stop_child(params: Value) -> Result<Command, Error> {
+    let params: ChildDetail = decode(params)?;
+    child_target(&params.conversation_id, &params.handle, params.attempt)?;
+    Ok(Command::ControlChild {
+        conversation_id: params.conversation_id,
+        handle: params.handle,
+        attempt: params.attempt,
+        message: None,
+    })
+}
+
+fn terminal(params: Value, tail: bool) -> Result<Command, Error> {
+    let params: Terminal = decode(params)?;
+    bounded(&params.conversation_id, MAX_ID)?;
+    bounded(&params.launch_id, MAX_ID)?;
+    Ok(if tail {
+        let max_bytes = params.max_bytes.unwrap_or(4096);
+        if !(1..=4096).contains(&max_bytes) {
+            return Err(Error::invalid());
+        }
+        Command::TerminalTail {
+            conversation_id: params.conversation_id,
+            launch_id: params.launch_id,
+            max_bytes,
+        }
+    } else {
+        if params.max_bytes.is_some() {
+            return Err(Error::invalid());
+        }
+        Command::StopTerminal {
+            conversation_id: params.conversation_id,
+            launch_id: params.launch_id,
+        }
     })
 }
 
@@ -1011,6 +886,7 @@ const METHODS: &[(&str, Parse)] = &[
     ("connection_formats", |p| {
         empty(p).map(|()| Command::ConnectionFormats)
     }),
+    ("summaries", |p| empty(p).map(|()| Command::Summaries)),
     ("sync_providers", |p| {
         crate::connections::parse(p).map(Command::SyncProviders)
     }),
@@ -1044,56 +920,20 @@ const METHODS: &[(&str, Parse)] = &[
     ("subagents", |p| conversation(p).map(Command::Subagents)),
     ("view", |p| conversation(p).map(Command::View)),
     ("close", |p| conversation(p).map(Command::Close)),
+    ("delete", |p| conversation(p).map(Command::Delete)),
     ("commands", |p| conversation(p).map(Command::Commands)),
-    ("mcp_inventory", |p| {
-        conversation(p).map(Command::McpInventory)
-    }),
     ("models", |p| conversation(p).map(Command::Models)),
-    ("terminal_permissions", |p| {
-        let params: TerminalPermissions = decode(p)?;
-        bounded(&params.conversation_id, MAX_ID)?;
-        Ok(Command::TerminalPermissions(params))
-    }),
     ("models.refresh", |p| {
         conversation(p).map(Command::RefreshModels)
     }),
-    ("mcp_apply", |p| {
-        operation(p).map(|(conversation_id, operation_id)| Command::McpRun {
-            conversation_id,
-            operation_id,
-            name: None,
-            reconnect: false,
-        })
-    }),
-    ("mcp_inspect_operation", |p| {
-        operation(p).map(
-            |(conversation_id, operation_id)| Command::McpInspectOperation {
-                conversation_id,
-                operation_id,
-            },
-        )
-    }),
-    ("plugins.reload", |p| {
-        operation(p).map(|(conversation_id, operation_id)| Command::ReloadPlugins {
-            conversation_id,
-            operation_id,
-        })
-    }),
-    ("mcp_reconnect", mcp_reconnect),
-    ("mcp_release_edit", mcp_release),
-    ("mcp_edit", mcp_edit),
-    ("mcp_save", mcp_save),
     ("command", invoke),
     ("command_receipt", receipt),
-    ("diagnostics", diagnostics),
     ("files", files),
     ("change_goal", change_goal),
     ("configure", configure),
-    ("extensions.inspect", inspect_extensions),
     ("prompt", prompt),
     ("withdraw", withdraw),
     ("cancel", cancel),
-    ("set_mode", set_mode),
     ("decide_plan", decide_plan),
     ("answer", answer),
     ("open_public_entry", open_public_entry),
@@ -1101,6 +941,11 @@ const METHODS: &[(&str, Parse)] = &[
     ("close_public_entry", close_public_entry),
     ("read_entries", read_entries),
     ("child_detail", child_detail),
+    ("message_child", message_child),
+    ("stop_child", stop_child),
+    ("terminals", |p| conversation(p).map(Command::Terminals)),
+    ("terminal_tail", |p| terminal(p, true)),
+    ("stop_terminal", |p| terminal(p, false)),
     ("close_view", close_view),
 ];
 
@@ -1183,80 +1028,9 @@ pub fn encode<T: Serialize>(value: &T) -> Result<Vec<u8>, Error> {
     Ok(frame)
 }
 
-/// Inventory is optional after native persistence has committed its exact draft.
-pub fn saved_result(
-    draft: Value,
-    configured_state: Value,
-    inventory: Result<Value, Error>,
-) -> Value {
-    let (inventory, inventory_error) = match inventory {
-        Ok(value) => (value, Value::Null),
-        Err(_) => (
-            Value::Null,
-            json!(
-                "Configuration saved, but MCP inventory is unavailable. Reduce oversized configuration metadata or refresh after the native read is available."
-            ),
-        ),
-    };
-    let mut result = json!({"draft":draft,"configured_state":configured_state,"inventory":inventory,"inventory_error":inventory_error});
-    // Use the largest permitted request ID so every actual response envelope fits.
-    if encode(&json!({"id":MAX_REQUEST_ID,"result":&result})).is_err() {
-        result["inventory"] = Value::Null;
-        result["inventory_error"] = json!(
-            "Configuration saved, but MCP inventory exceeds the response limit. Refresh after reducing oversized configuration metadata."
-        );
-    }
-    result
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn committed_save_ack_survives_oversized_inventory_without_clipping_draft() {
-        let draft = json!({"edit_id":"e".repeat(MAX_ID),"source":"s".repeat(MAX_ID),"name":"n".repeat(MAX_ID),"revision":"r".repeat(MAX_ID),"json":"\\\"".repeat(100_000)});
-        assert!(serde_json::to_vec(&draft["json"]).unwrap().len() <= 512 * 1024);
-        let normal = saved_result(draft.clone(), json!("disabled"), Ok(json!({"entries":[]})));
-        assert!(normal["inventory_error"].is_null());
-        assert!(normal["inventory"].is_object());
-        let oversized = saved_result(
-            draft.clone(),
-            json!("disabled"),
-            Ok(json!({"entries":[{"definition_json":"x".repeat(MAX_FRAME)}]})),
-        );
-        assert_eq!(oversized["draft"], draft);
-        assert_eq!(oversized["configured_state"], "disabled");
-        assert!(oversized["inventory"].is_null());
-        assert!(
-            oversized["inventory_error"]
-                .as_str()
-                .unwrap()
-                .contains("saved")
-        );
-        assert!(
-            !oversized["inventory_error"]
-                .as_str()
-                .unwrap()
-                .contains(&"x".repeat(100))
-        );
-        let frame = encode(&json!({"id":MAX_REQUEST_ID,"result":oversized})).unwrap();
-        assert!(frame.len() <= MAX_FRAME + 4);
-    }
-    #[test]
-    fn committed_save_ack_preserves_revision_when_native_inventory_is_unavailable() {
-        let draft = json!({"edit_id":"edit-1","revision":"committed","json":"{\"enabled\":false}"});
-        let result = saved_result(draft.clone(), json!("disabled"), Err(Error::limit()));
-        assert_eq!(result["draft"], draft);
-        assert_eq!(result["configured_state"], "disabled");
-        assert!(result["inventory"].is_null());
-        assert!(
-            result["inventory_error"]
-                .as_str()
-                .unwrap()
-                .contains("saved")
-        );
-    }
 
     #[test]
     fn partial_and_multiple_frames_round_trip() {
@@ -1344,56 +1118,7 @@ mod tests {
     }
 
     #[test]
-    fn mcp_operation_contract_requires_exact_native_identity_and_target() {
-        let op = "46550724-37e6-494e-895d-cfb10f1f55a9";
-        for method in ["mcp_apply", "mcp_reconnect", "mcp_inspect_operation"] {
-            let request: Request = serde_json::from_value(json!({"id":1,"method":method,"params":{"conversation_id":"native","operation_id":op}})).unwrap();
-            assert!(request.command().is_ok());
-            for params in [
-                json!({"conversation_id":"native","operation_id":"not-a-uuid"}),
-                json!({"conversation_id":"native","operation_id":op,"restart":true}),
-                json!({"conversation_id":"native","operation_id":op,"cancel_all":true}),
-            ] {
-                let request: Request =
-                    serde_json::from_value(json!({"id":1,"method":method,"params":params}))
-                        .unwrap();
-                assert_eq!(request.command().unwrap_err().1.code, "invalid");
-            }
-        }
-        for name in [None, Some("configured")] {
-            let request: Request = serde_json::from_value(json!({"id":1,"method":"mcp_reconnect","params":{"conversation_id":"native","operation_id":op,"name":name}})).unwrap();
-            assert!(matches!(
-                request.command().unwrap().1,
-                Command::McpRun {
-                    reconnect: true,
-                    ..
-                }
-            ));
-        }
-        let request: Request = serde_json::from_value(json!({"id":1,"method":"mcp_apply","params":{"conversation_id":"native","operation_id":op,"name":"configured"}})).unwrap();
-        assert!(request.command().is_err());
-    }
-
-    #[test]
-    fn mode_and_plan_commands_require_exact_native_selection() {
-        for mode in ["build", "plan"] {
-            let request: Request = serde_json::from_value(
-                json!({"id":1,"method":"set_mode","params":{"conversation_id":"c","mode":mode}}),
-            )
-            .unwrap();
-            let Command::SetMode {
-                conversation_id,
-                mode: selected,
-            } = request.command().unwrap().1
-            else {
-                panic!("mode")
-            };
-            assert_eq!(conversation_id, "c");
-            assert!(matches!(
-                (mode, selected),
-                ("build", Mode::Build) | ("plan", Mode::Plan)
-            ));
-        }
+    fn plan_commands_require_exact_native_selection() {
         for decision in ["implement", "implement_fresh", "save_and_stop"] {
             let request: Request = serde_json::from_value(json!({"id":2,"method":"decide_plan","params":{"conversation_id":"c","plan_id":"native-id","revision":format!("review_pending:{}", "a".repeat(64)),"decision":decision}})).unwrap();
             let Command::DecidePlan {
@@ -1422,11 +1147,6 @@ mod tests {
             assert!(request.command().is_err());
         }
         for (method, params) in [
-            ("set_mode", json!({"conversation_id":"c","mode":"auto"})),
-            (
-                "set_mode",
-                json!({"conversation_id":"c","mode":"plan","accept":true}),
-            ),
             (
                 "decide_plan",
                 json!({"conversation_id":"c","plan_id":"native-id","decision":"implement"}),
@@ -1448,11 +1168,11 @@ mod tests {
         for (action, extra) in [
             (
                 "start",
-                json!({"objective":"deliver","duration_seconds":1800}),
+                json!({"objective":"deliver","done_when":["tests pass"],"max_rounds":30}),
             ),
             ("edit", json!({"objective":"changed"})),
             ("pause", json!({})),
-            ("resume", json!({"duration_seconds":3600})),
+            ("resume", json!({"guidance":{"kind":"accept_alternative"}})),
             ("clear", json!({})),
         ] {
             let mut params =
@@ -1477,11 +1197,16 @@ mod tests {
             match (action, change) {
                 ("start", GoalChange::Start(value)) => {
                     assert_eq!(value.objective, "deliver");
-                    assert_eq!(value.duration_seconds, Some(1800));
+                    assert_eq!(value.done_when, ["tests pass"]);
+                    assert_eq!(value.max_rounds, Some(30));
                 }
-                ("edit", GoalChange::Edit(value)) => assert_eq!(value, "changed"),
-                ("pause", GoalChange::Pause) | ("clear", GoalChange::Clear) => {}
-                ("resume", GoalChange::Resume(value)) => assert_eq!(value, Some(3600)),
+                ("edit", GoalChange::Edit(value)) => {
+                    assert_eq!(value.objective, "changed");
+                    assert!(value.done_when.is_empty() && value.max_rounds.is_none());
+                }
+                ("resume", GoalChange::Resume(Some(api::GoalGuidance::AcceptAlternative)))
+                | ("pause", GoalChange::Pause)
+                | ("clear", GoalChange::Clear) => {}
                 _ => panic!("action payload changed"),
             }
         }
@@ -1491,9 +1216,12 @@ mod tests {
             json!({"conversation_id":"c","revision":"r","action":"start"}),
             json!({"conversation_id":"c","revision":"r","action":"edit","objective":"  "}),
             json!({"conversation_id":"c","revision":"r","action":"pause","objective":"hidden"}),
-            json!({"conversation_id":"c","revision":"r","action":"clear","duration_seconds":1800}),
-            json!({"conversation_id":"c","revision":"r","action":"resume","duration_seconds":1799}),
-            json!({"conversation_id":"c","revision":"r","action":"resume","duration_seconds":MAX_REQUEST_ID + 1}),
+            json!({"conversation_id":"c","revision":"r","action":"resume","duration_seconds":1800}),
+            json!({"conversation_id":"c","revision":"r","action":"resume","max_rounds":3}),
+            json!({"conversation_id":"c","revision":"r","action":"resume","guidance":{"kind":"text","text":" "}}),
+            json!({"conversation_id":"c","revision":"r","action":"pause","guidance":{"kind":"accept_alternative"}}),
+            json!({"conversation_id":"c","revision":"r","action":"start","objective":"x","max_rounds":0}),
+            json!({"conversation_id":"c","revision":"r","action":"start","objective":"x","done_when":[" "]}),
             json!({"conversation_id":"c","revision":"r","action":"complete"}),
             json!({"conversation_id":"c","revision":"r","action":"pause","force":true}),
         ] {
@@ -1516,7 +1244,7 @@ mod tests {
             let text = "t".repeat(text_bytes);
             let wire = json!({"id":1,"method":"answer","params":{
                 "conversation_id":"conversation","subscription":"view-1",
-                "request_id":"request","user_request_id":"question",
+                "user_request_id":"question",
                 "answers":[{"question_id":question,"selected_options":[label],"freeform_text":text}]
             }});
             let frame = encode(&wire).unwrap();
@@ -1533,14 +1261,14 @@ mod tests {
         }
         assert!(encode(&json!({"id":1,"method":"answer","params":{
             "conversation_id":"conversation","subscription":"view-1",
-            "request_id":"request","user_request_id":"question",
+            "user_request_id":"question",
             "answers":[{"question_id":"path","selected_options":[],"freeform_text":"x".repeat(MAX_FRAME)}]
         }})).is_err(), "the transport envelope remains bounded");
     }
 
     #[test]
     fn answer_requires_exact_bounded_target_and_controls() {
-        let valid = json!({"conversation_id":"conversation","subscription":"view-1","request_id":"request","user_request_id":"question","answers":[{"question_id":"path","selected_options":[],"freeform_text":"src"}]});
+        let valid = json!({"conversation_id":"conversation","subscription":"view-1","user_request_id":"question","answers":[{"question_id":"path","selected_options":[],"freeform_text":"src"}]});
         let decode = |params| {
             serde_json::from_value::<Request>(json!({"id":1,"method":"answer","params":params}))
                 .unwrap()
@@ -1550,7 +1278,6 @@ mod tests {
         for field in [
             "conversation_id",
             "subscription",
-            "request_id",
             "user_request_id",
             "answers",
         ] {
@@ -1570,34 +1297,7 @@ mod tests {
     }
 
     #[test]
-    fn mcp_contract_is_bounded_exact_and_debug_redacted() {
-        let request: Request = serde_json::from_value(json!({"id":1,"method":"mcp_save","params":{"conversation_id":"native","edit_id":"edit-1","revision":"r","json":"raw-secret"}})).unwrap();
-        assert!(!format!("{request:?}").contains("raw-secret"));
-        let (_, command) = request.command().unwrap();
-        assert!(!format!("{command:?}").contains("raw-secret"));
-        assert!(matches!(command, Command::McpSave { .. }));
-        for (method, params) in [
-            (
-                "mcp_inventory",
-                json!({"conversation_id":"native","path":"arbitrary"}),
-            ),
-            (
-                "mcp_edit",
-                json!({"conversation_id":"native","source":"s","name":"docs","scope":"workspace"}),
-            ),
-            (
-                "mcp_save",
-                json!({"conversation_id":"native","edit_id":"e","revision":"r","json":"x".repeat(512*1024+1)}),
-            ),
-        ] {
-            let request: Request =
-                serde_json::from_value(json!({"id":1,"method":method,"params":params})).unwrap();
-            assert_eq!(request.command().unwrap_err().1.code, "invalid");
-        }
-    }
-
-    #[test]
-    fn native_commands_and_diagnostics_have_exact_bounded_inputs() {
+    fn native_commands_have_exact_bounded_inputs() {
         for (method, params) in [
             ("commands", json!({"conversation_id":"c"})),
             (
@@ -1607,19 +1307,6 @@ mod tests {
             (
                 "command",
                 json!({"conversation_id":"c","operation_id":"operation","name":"qualified:command","tail":"arguments"}),
-            ),
-            (
-                "diagnostics",
-                json!({"conversation_id":"c","kind":"context"}),
-            ),
-            (
-                "diagnostics",
-                json!({"conversation_id":"c","kind":"tokens"}),
-            ),
-            ("diagnostics", json!({"conversation_id":"c","kind":"retry"})),
-            (
-                "diagnostics",
-                json!({"conversation_id":"c","kind":"execution"}),
             ),
         ] {
             let request: Request =
@@ -1636,19 +1323,6 @@ mod tests {
                     assert_eq!(operation_id, "operation");
                     assert_eq!(name, "qualified:command");
                     assert_eq!(tail, "arguments");
-                }
-                Command::Diagnostics {
-                    conversation_id,
-                    kind,
-                } => {
-                    assert_eq!(conversation_id, "c");
-                    assert!(matches!(
-                        kind,
-                        DiagnosticKind::Context
-                            | DiagnosticKind::Tokens
-                            | DiagnosticKind::Retry
-                            | DiagnosticKind::Execution
-                    ));
                 }
                 Command::Receipt {
                     conversation_id,
@@ -1675,13 +1349,6 @@ mod tests {
             let request: Request = serde_json::from_value(json!({"id":1,"method":"prompt","params":{"conversation_id":"c","submission_key":"k","text":text}})).unwrap();
             assert_eq!(request.command().unwrap_err().1.code, "command_required");
         }
-        for kind in ["history", "settings", "raw_context"] {
-            let request: Request = serde_json::from_value(
-                json!({"id":1,"method":"diagnostics","params":{"conversation_id":"c","kind":kind}}),
-            )
-            .unwrap();
-            assert_eq!(request.command().unwrap_err().1.code, "invalid");
-        }
     }
     #[test]
     fn prompt_delivery_reuses_keyed_rich_admission() {
@@ -1694,38 +1361,6 @@ mod tests {
             assert!(matches!(command, Command::Prompt { delivery, .. } if delivery == expected));
         }
         assert!(prompt(json!({"conversation_id":"c","submission_key":"k","text":"test","delivery":"urgent"})).is_err());
-    }
-
-    #[test]
-    fn maintenance_commands_have_exact_scope_and_canonical_operation_identity() {
-        let operation = "84c1b18e-61dc-4bc1-b366-dc80e6db9c37";
-        for params in [
-            json!({"conversation_id":"target"}),
-            json!({"conversation_id":"target","operation_id":operation}),
-        ] {
-            let request: Request = serde_json::from_value(
-                json!({"id":1,"method":"extensions.inspect","params":params}),
-            )
-            .unwrap();
-            assert!(
-                matches!(request.command().unwrap().1, Command::InspectExtensions { conversation_id, .. } if conversation_id == "target")
-            );
-        }
-        let request: Request = serde_json::from_value(json!({"id":1,"method":"plugins.reload","params":{"conversation_id":"target","operation_id":operation}})).unwrap();
-        assert!(
-            matches!(request.command().unwrap().1, Command::ReloadPlugins { conversation_id, operation_id } if conversation_id == "target" && operation_id == operation)
-        );
-        for params in [
-            json!({"conversation_id":"target"}),
-            json!({"conversation_id":"target","operation_id":"not-a-uuid"}),
-            json!({"conversation_id":"target","operation_id":operation,"all_sessions":true}),
-            json!({"conversation_id":"target","operation_id":operation.to_uppercase()}),
-        ] {
-            let request: Request =
-                serde_json::from_value(json!({"id":1,"method":"plugins.reload","params":params}))
-                    .unwrap();
-            assert_eq!(request.command().unwrap_err().1.code, "invalid");
-        }
     }
 
     #[test]
@@ -1750,36 +1385,6 @@ mod tests {
                 .get("overlap")
                 .is_none()
         );
-    }
-
-    #[test]
-    fn terminal_permissions_accepts_reads_and_only_known_modes() {
-        let parse = |params| {
-            serde_json::from_value::<Request>(
-                json!({"id":1, "method":"terminal_permissions", "params":params}),
-            )
-            .unwrap()
-            .command()
-        };
-        for mode in [None, Some("ask"), Some("auto"), Some("off"), Some("full")] {
-            let mut params = json!({"conversation_id":"c"});
-            if let Some(mode) = mode {
-                params["mode"] = json!(mode);
-            }
-            let (_, Command::TerminalPermissions(value)) = parse(params).unwrap() else {
-                panic!("terminal_permissions")
-            };
-            assert_eq!(value.conversation_id, "c");
-            assert_eq!(value.mode.map(TerminalMode::as_str), mode);
-        }
-        for params in [
-            json!({"conversation_id":""}),
-            json!({"conversation_id":"c","mode":"other"}),
-            json!({"conversation_id":"c","mode":true}),
-            json!({"conversation_id":"c","operation_id":"unexpected"}),
-        ] {
-            assert_eq!(parse(params).unwrap_err().1.code, "invalid");
-        }
     }
 
     #[test]
@@ -1840,8 +1445,10 @@ mod tests {
             | Command::Overlap(value)
             | Command::Skills(value)
             | Command::Subagents(value)
+            | Command::Terminals(value)
             | Command::View(value)
             | Command::Close(value)
+            | Command::Delete(value)
             | Command::CloseView(value) => assert_eq!(value, expected),
             Command::Create { cwd, .. } => assert_eq!(cwd, expected),
             Command::Files {
@@ -1861,20 +1468,6 @@ mod tests {
                 assert_eq!(configuration.provider.as_deref(), Some("p"));
                 assert_eq!(configuration.model.as_deref(), Some("alias/path"));
                 assert_eq!(configuration.reasoning.as_deref(), Some("high"));
-            }
-            Command::InspectExtensions {
-                conversation_id,
-                operation_id,
-            } => {
-                assert_eq!(conversation_id, expected);
-                assert!(operation_id.is_none());
-            }
-            Command::ReloadPlugins {
-                conversation_id,
-                operation_id,
-            } => {
-                assert_eq!(conversation_id, expected);
-                assert_eq!(operation_id, "84c1b18e-61dc-4bc1-b366-dc80e6db9c37");
             }
             Command::List { cwd, cursor } => {
                 assert_eq!(cwd.as_deref(), Some(expected));
@@ -1908,13 +1501,11 @@ mod tests {
             Command::Answer {
                 conversation_id,
                 subscription,
-                request_id,
                 user_request_id,
                 answers,
             } => {
                 assert_eq!(conversation_id, expected);
                 assert_eq!(subscription, "view-1");
-                assert_eq!(request_id, "request");
                 assert_eq!(user_request_id, "question");
                 assert_eq!(answers[0].freeform_text.as_deref(), Some("src"));
                 assert!(!answers[0].none_of_above);
@@ -1956,26 +1547,21 @@ mod tests {
             }
             Command::Ping
             | Command::ConnectionFormats
+            | Command::Summaries
             | Command::SyncProviders(_)
             | Command::Project(_)
             | Command::PrepareRestart
             | Command::Shutdown
             | Command::MaintenanceStatus
-            | Command::SetMode { .. }
             | Command::DecidePlan { .. }
             | Command::ChangeGoal { .. }
-            | Command::McpInventory(_)
-            | Command::McpRun { .. }
-            | Command::McpInspectOperation { .. }
-            | Command::McpEdit { .. }
-            | Command::McpSave { .. }
-            | Command::McpRelease { .. }
-            | Command::TerminalPermissions(_)
             | Command::Commands(_)
             | Command::Invoke { .. }
             | Command::Receipt { .. }
-            | Command::Diagnostics { .. }
-            | Command::ChildDetail { .. } => panic!("unexpected method"),
+            | Command::ChildDetail { .. }
+            | Command::ControlChild { .. }
+            | Command::TerminalTail { .. }
+            | Command::StopTerminal { .. } => panic!("unexpected method"),
         }
     }
 
@@ -2030,18 +1616,8 @@ mod tests {
                 "native-id",
             ),
             (
-                "extensions.inspect",
-                json!({"conversation_id":"native-id"}),
-                "native-id",
-            ),
-            (
                 "overlap",
                 json!({"conversation_id":"native-id"}),
-                "native-id",
-            ),
-            (
-                "plugins.reload",
-                json!({"conversation_id":"native-id","operation_id":"84c1b18e-61dc-4bc1-b366-dc80e6db9c37"}),
                 "native-id",
             ),
             (
@@ -2051,6 +1627,11 @@ mod tests {
             ),
             ("view", json!({"conversation_id":"native-id"}), "native-id"),
             ("close", json!({"conversation_id":"native-id"}), "native-id"),
+            (
+                "delete",
+                json!({"conversation_id":"native-id"}),
+                "native-id",
+            ),
             ("close_view", json!({"subscription":"view-1"}), "view-1"),
             (
                 "prompt",
@@ -2064,7 +1645,7 @@ mod tests {
             ),
             (
                 "answer",
-                json!({"conversation_id":"native-id","subscription":"view-1","request_id":"request","user_request_id":"question","answers":[{"question_id":"path","selected_options":[],"freeform_text":"src"}]}),
+                json!({"conversation_id":"native-id","subscription":"view-1","user_request_id":"question","answers":[{"question_id":"path","selected_options":[],"freeform_text":"src"}]}),
                 "native-id",
             ),
             (
@@ -2103,6 +1684,33 @@ mod tests {
             serde_json::to_value(selection.cut).unwrap(),
             json!({"journal":{"child":"agent-exact"},"leaf":"captured"})
         );
+        for (method, text) in [
+            ("stop_child", None),
+            ("message_child", Some("Use the fixture")),
+        ] {
+            let mut params = json!({"conversation_id":"c","handle":"agent-exact","attempt":2});
+            if let Some(text) = text {
+                params["text"] = json!(text);
+            }
+            let request: Request =
+                serde_json::from_value(json!({"id":1,"method":method,"params":params})).unwrap();
+            let (
+                _,
+                Command::ControlChild {
+                    handle,
+                    attempt,
+                    message,
+                    ..
+                },
+            ) = request.command().unwrap()
+            else {
+                panic!("{method}")
+            };
+            assert_eq!(
+                (handle.as_str(), attempt, message.as_deref()),
+                ("agent-exact", 2, text)
+            );
+        }
         let request: Request =
             serde_json::from_value(json!({"id":1,"method":"child_detail","params":{
                 "conversation_id":"c","handle":"agent-exact","attempt":1
@@ -2146,11 +1754,73 @@ mod tests {
             ("launch_child", json!({})),
             ("continue_child", json!({})),
             ("steer_child", json!({})),
-            ("stop_child", json!({})),
+            (
+                "stop_child",
+                json!({"conversation_id":"c","handle":"agent-exact","attempt":0}),
+            ),
+            (
+                "message_child",
+                json!({"conversation_id":"c","handle":"agent-exact","attempt":1,"text":"  "}),
+            ),
+            (
+                "message_child",
+                json!({"conversation_id":"c","handle":"agent-exact","attempt":1}),
+            ),
         ] {
             let request: Request =
                 serde_json::from_value(json!({"id":1,"method":method,"params":params})).unwrap();
             assert_eq!(request.command().unwrap_err().1.code, "invalid");
+        }
+    }
+
+    #[test]
+    fn terminal_methods_take_one_launch_and_a_bounded_tail() {
+        let command = |method: &str, params: Value| {
+            serde_json::from_value::<Request>(json!({"id":1,"method":method,"params":params}))
+                .unwrap()
+                .command()
+                .map(|(_, command)| command)
+                .map_err(|(_, error)| error.code)
+        };
+        let Ok(Command::TerminalTail { max_bytes, .. }) = command(
+            "terminal_tail",
+            json!({"conversation_id":"c","launch_id":"l"}),
+        ) else {
+            panic!("tail")
+        };
+        assert_eq!(max_bytes, 4096);
+        let Ok(Command::StopTerminal {
+            conversation_id,
+            launch_id,
+        }) = command(
+            "stop_terminal",
+            json!({"conversation_id":"c","launch_id":"l"}),
+        )
+        else {
+            panic!("stop")
+        };
+        assert_eq!((conversation_id.as_str(), launch_id.as_str()), ("c", "l"));
+        for (method, params) in [
+            (
+                "terminal_tail",
+                json!({"conversation_id":"c","launch_id":"l","max_bytes":0}),
+            ),
+            (
+                "terminal_tail",
+                json!({"conversation_id":"c","launch_id":"l","max_bytes":4097}),
+            ),
+            ("terminal_tail", json!({"conversation_id":"c"})),
+            (
+                "stop_terminal",
+                json!({"conversation_id":"c","launch_id":"l","max_bytes":1}),
+            ),
+            (
+                "stop_terminal",
+                json!({"conversation_id":"c","launch_id":"l".repeat(129)}),
+            ),
+            ("terminals", json!({})),
+        ] {
+            assert_eq!(command(method, params).err().as_deref(), Some("invalid"));
         }
     }
 }

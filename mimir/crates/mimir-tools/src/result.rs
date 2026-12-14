@@ -1,4 +1,4 @@
-use mimir_types::{ContentBlock, TOOL_RESULT_MODEL_GUIDANCE_KEY};
+use mimir_types::{ContentBlock, TOOL_RESULT_MODEL_GUIDANCE_KEY, ToolOutcome};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -19,6 +19,8 @@ pub struct ToolResult {
     pub display_content: Vec<mimir_types::DisplayContent>,
     pub retry_policy: ToolRetryPolicy,
     pub model_guidance: Option<String>,
+    /// A denial or refusal; the runner settles every other outcome when the call finishes.
+    pub outcome: Option<ToolOutcome>,
 }
 
 /// How the agent should treat a failed tool invocation.
@@ -31,6 +33,9 @@ pub enum ToolRetryPolicy {
     ContractRejected,
     /// Tool is unavailable or hidden in the current mode.
     PolicyDenied,
+    /// A policy, plugin or the user refused this one call; the tool stays
+    /// available.
+    Refused,
     /// The tool's provider is down; no call succeeds until it is back.
     Unavailable,
 }
@@ -43,6 +48,7 @@ impl ToolRetryPolicy {
             Self::Retryable => "retryable",
             Self::ContractRejected => "contract_rejected",
             Self::PolicyDenied => "policy_denied",
+            Self::Refused => "refused",
             Self::Unavailable => "unavailable",
         }
     }
@@ -63,6 +69,7 @@ impl ToolResult {
             display_content: Vec::new(),
             retry_policy: ToolRetryPolicy::Retryable,
             model_guidance: None,
+            outcome: None,
         }
     }
 
@@ -80,6 +87,16 @@ impl ToolResult {
             display_content: Vec::new(),
             retry_policy: ToolRetryPolicy::Retryable,
             model_guidance: None,
+            outcome: None,
+        }
+    }
+
+    /// A call the person or a policy refused before it ran; the tool stays available.
+    pub fn refused(content: impl Into<String>, outcome: ToolOutcome) -> Self {
+        Self {
+            retry_policy: ToolRetryPolicy::Refused,
+            outcome: Some(outcome),
+            ..Self::error(content)
         }
     }
 

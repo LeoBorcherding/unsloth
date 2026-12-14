@@ -81,10 +81,6 @@ impl PluginSelectionPlan {
         self.service_selection_failed
     }
 
-    pub(crate) fn enabled(&self, id: &str) -> bool {
-        !self.disabled_ids.contains(id)
-    }
-
     pub(crate) fn blocks_removal(&self, id: &str) -> bool {
         self.block_all || self.blocked_ids.contains(id)
     }

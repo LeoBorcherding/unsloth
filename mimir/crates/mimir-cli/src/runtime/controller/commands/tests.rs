@@ -510,13 +510,10 @@ async fn session_command_api_is_transient_busy_safe_and_returns_exact_submitted_
             .unwrap(),
         api::CommandResult::Handled
     ));
-    assert!(
-        controller
-            .invoke_command("unknown", "", &cancel)
-            .await
-            .unwrap_err()
-            .contains("unknown command")
-    );
+    assert!(matches!(
+        controller.invoke_command("unknown", "", &cancel).await,
+        Err(api::SessionError::NotFound(message)) if message.contains("unknown command")
+    ));
     let after = controller.projection().await.unwrap();
     assert_eq!(
         format!("{:?}", before.model_messages),
@@ -561,6 +558,7 @@ async fn session_command_api_rejects_unavailable_and_cancelled_invocations() {
             .invoke_command("idle", "", &cancel)
             .await
             .unwrap_err()
+            .message()
             .contains("idle session")
     );
     drop(active);
@@ -573,6 +571,55 @@ async fn session_command_api_rejects_unavailable_and_cancelled_invocations() {
             .is_err()
     );
     assert!(controller.follow_ups.ids().is_empty());
+    controller.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn session_command_api_accepts_qualified_names_and_refuses_a_shared_short_name() {
+    let (_temp, controller) = controller(crate::runtime::SessionFrontend::Headless);
+    let register = |plugin: &str, text: &str| {
+        let text = text.to_string();
+        controller
+            .commands
+            .add(
+                CommandOwner::guest(plugin, "activation"),
+                CommandDescriptor::new("permissions", "permissions", CommandArgument::None, 0)
+                    .availability(crate::commands::CommandAvailability::Any),
+                move |_| {
+                    let text = text.clone();
+                    async move { Ok(CommandOutcome::Display(text)) }
+                },
+            )
+            .unwrap()
+    };
+    let _first = register("first.plugin", "first");
+    let cancel = CancellationToken::new();
+    for name in ["permissions", "first.plugin:permissions"] {
+        assert!(matches!(
+            controller.invoke_command(name, "", &cancel).await.unwrap(),
+            api::CommandResult::Display(text) if text == "first"
+        ));
+    }
+    let _second = register("second.plugin", "second");
+    assert!(matches!(
+        controller.invoke_command("second.plugin:permissions", "", &cancel).await.unwrap(),
+        api::CommandResult::Display(text) if text == "second"
+    ));
+    let Err(api::SessionError::Invalid(message)) =
+        controller.invoke_command("permissions", "", &cancel).await
+    else {
+        panic!("a short name two plugins share must not pick one")
+    };
+    assert_eq!(
+        message,
+        "Command /permissions is ambiguous. Use /first.plugin:permissions or /second.plugin:permissions."
+    );
+    assert!(matches!(
+        controller
+            .invoke_command("third.plugin:permissions", "", &cancel)
+            .await,
+        Err(api::SessionError::NotFound(_))
+    ));
     controller.shutdown().await.unwrap();
 }
 
@@ -773,7 +820,8 @@ fn native_session_commands_share_one_lowering_contract() {
     let goal = lower_session_command(
         crate::commands::SessionCommand::Goal(crate::commands::GoalCommand::Start {
             objective: "finish safely".into(),
-            duration: None,
+            done_when: Vec::new(),
+            max_rounds: None,
         }),
         RunInput::new("/goal finish safely"),
     );

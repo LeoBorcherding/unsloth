@@ -9,6 +9,7 @@ interface agent-types {
         tool-execution,
         tool-post-execution,
         turn-stopping,
+        shell-launch,
     }
     enum placement { normal, prepend }
 
@@ -63,6 +64,11 @@ interface agent-types {
     }
     variant message-content { text(string), blocks(list<content-block>) }
     variant tool-result-content { text(string), blocks(list<content-block>) }
+    /// How a tool call ended. `denied`: the person declined it, with what
+    /// they typed, if anything. `refused`: a plugin's pre-execution deny, a
+    /// shell launch refusal or Mimir's approval guard refused it before it
+    /// ran, with the reason given. `cancelled`: a stop ended it.
+    variant tool-outcome { completed, failed, denied(option<string>), refused(string), cancelled }
     record usage {
         input-tokens: u64,
         output-tokens: u64,
@@ -99,6 +105,8 @@ interface agent-types {
         /// Optional projection of the exact persisted output profile.
         /// Absent for old/unprofiled output; generic details remain intact.
         output-profile: option<tool-output-profile>,
+        /// Absent in journals written before Mimir recorded outcomes.
+        outcome: option<tool-outcome>,
     }
     variant message {
         user(user-message),
@@ -234,7 +242,10 @@ interface agent-types {
         tool-name: string,
         input: json-value,
     }
-    enum tool-retry-policy { retryable, contract-rejected, policy-denied }
+    /// `policy-denied`: the tool is unavailable in the current mode or policy.
+    /// `refused`: a policy, plugin or the user refused this one call; the
+    /// tool stays available.
+    enum tool-retry-policy { retryable, contract-rejected, policy-denied, refused }
     record tool-result {
         content: string,
 
@@ -273,5 +284,21 @@ interface agent-types {
         tool-calls: list<finished-tool>,
     }
     variant turn-stopping-outcome { continue, stop, steer(string) }
+
+    enum mode { build, plan }
+    /// One native shell command about to start.
+    record shell-launch {
+        tool-call-id: string,
+        command: string,
+        /// Host path the command starts in.
+        working-directory: string,
+        mode: mode,
+    }
+    /// A trusted program that starts the command. Mimir runs
+    /// `program arguments... <shell> <shell-arguments...>`.
+    record shell-launcher {
+        program: string,
+        arguments: list<string>,
+    }
 
 }

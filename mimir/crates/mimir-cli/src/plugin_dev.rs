@@ -251,7 +251,7 @@ mod tests {
         assert_eq!(cargo["package"]["name"].as_str(), Some("my-plugin"));
         assert_eq!(
             cargo["dependencies"]["mimir-plugin-sdk"].as_str(),
-            Some("=0.16.0")
+            Some("=0.17.0")
         );
         let manifest = std::fs::read_to_string(directory.join("mimir-plugin.toml")).unwrap();
         assert!(manifest.contains("id = \"local.my-plugin\""), "{manifest}");

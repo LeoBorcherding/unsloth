@@ -142,6 +142,7 @@ impl InspectionSession {
                 cwd: ".".into(),
                 title: None,
                 live: true,
+                updated_at: None,
             },
             configuration: self.queued.clone(),
             selection_unavailable: None,
@@ -149,13 +150,14 @@ impl InspectionSession {
             execution_preparation: None,
             active_request: Some("executing-request".into()),
             requests: vec![],
+            todos: None,
             plan: None,
             goal: None,
             goal_controls: wit::GoalControls {
                 revision: "test".into(),
                 actions: vec![],
             },
-            user_request: None,
+            user_requests: Vec::new(),
         }
     }
 }
@@ -176,32 +178,6 @@ impl PluginSession for InspectionSession {
         unreachable!("not exercised")
     }
     async fn refresh_models(&self) -> Result<Vec<wit::ProviderChoice>, SessionError> {
-        unreachable!("not exercised")
-    }
-    fn mcp_inventory(&self) -> Result<wit::McpInventory, wit::McpError> {
-        unreachable!("not exercised")
-    }
-    async fn mcp_apply(&self, _: String) -> Result<wit::McpOperation, wit::McpError> {
-        unreachable!("not exercised")
-    }
-    async fn mcp_reconnect(
-        &self,
-        _: String,
-        _: Option<String>,
-    ) -> Result<wit::McpOperation, wit::McpError> {
-        unreachable!("not exercised")
-    }
-    fn mcp_inspect_operation(
-        &self,
-        _: String,
-    ) -> Result<wit::McpOperationInspection, wit::McpError> {
-        unreachable!("not exercised")
-    }
-    fn mcp_edit(
-        &self,
-        _: &str,
-        _: &str,
-    ) -> Result<Arc<dyn crate::session_control::PluginMcpEdit>, wit::McpError> {
         unreachable!("not exercised")
     }
     fn quiescence(&self) -> Result<wit::Quiescence, SessionError> {
@@ -278,15 +254,6 @@ impl PluginSession for InspectionSession {
     fn subagents(&self) -> Result<Vec<wit::SubagentDescription>, SessionError> {
         unreachable!("not exercised")
     }
-    async fn inspect_extensions(
-        &self,
-        _: Option<String>,
-    ) -> Result<wit::ExtensionInspection, SessionError> {
-        unreachable!("not exercised")
-    }
-    async fn reload_plugins(&self, _: String) -> Result<wit::PluginReloadStatus, SessionError> {
-        unreachable!("not exercised")
-    }
     async fn submitted_request(&self, _: String) -> Result<Option<String>, SessionError> {
         unreachable!("not exercised")
     }
@@ -332,7 +299,7 @@ impl PluginSession for InspectionSession {
     ) -> Result<Option<String>, SessionError> {
         unreachable!("not exercised")
     }
-    fn answer(&self, _: &str, _: &str, _: Vec<wit::Answer>) -> Result<(), SessionError> {
+    fn answer(&self, _: &str, _: Vec<wit::Answer>) -> Result<(), SessionError> {
         unreachable!("not exercised")
     }
     async fn withdraw(&self, _: &str) -> Result<bool, SessionError> {
@@ -350,10 +317,30 @@ impl PluginSession for InspectionSession {
     fn child_outcome(&self, _: &str, _: u32) -> Result<Option<wit::ChildOutcome>, SessionError> {
         unreachable!("not exercised")
     }
-    fn steer_child(&self, _: &str, _: u32, _: String) -> Result<wit::ChildControl, SessionError> {
+    fn steer_child(
+        &self,
+        _: &str,
+        _: u32,
+        _: String,
+        _: wit::ControlSource,
+    ) -> Result<wit::ChildControl, SessionError> {
         unreachable!("not exercised")
     }
-    fn stop_child(&self, _: &str, _: u32) -> Result<wit::ChildControl, SessionError> {
+    fn stop_child(
+        &self,
+        _: &str,
+        _: u32,
+        _: wit::ControlSource,
+    ) -> Result<wit::ChildControl, SessionError> {
+        unreachable!("not exercised")
+    }
+    fn terminals(&self) -> Result<Vec<wit::TerminalInfo>, SessionError> {
+        unreachable!("not exercised")
+    }
+    fn terminal_tail(&self, _: &str, _: u32) -> Result<Option<String>, SessionError> {
+        unreachable!("not exercised")
+    }
+    async fn stop_terminal(&self, _: &str) -> Result<bool, SessionError> {
         unreachable!("not exercised")
     }
 }

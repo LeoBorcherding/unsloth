@@ -366,12 +366,6 @@ impl ToolExecutionRuntime {
         })
     }
 
-    /// Returns the file access this runtime's tools take.
-    #[must_use]
-    pub fn file_access(&self) -> mimir_tools::file_access::FileAccess {
-        self.tool_runtime.file_access().clone()
-    }
-
     /// The latest coarse mode recorded by this runtime.
     #[must_use]
     pub fn recorded_mode(&self) -> Option<SessionMode> {
@@ -404,7 +398,7 @@ impl ToolExecutionRuntime {
     pub fn is_quiescent(&self) -> bool {
         self.active_calls.load(std::sync::atomic::Ordering::SeqCst) == 0
             && !self.cancellation.is_cancelled()
-            && self.tool_runtime.pending_user_request().is_none()
+            && !self.tool_runtime.has_pending_user_request()
             && !self.tool_runtime.has_unsettled_shell()
     }
 
@@ -435,9 +429,7 @@ impl ToolExecutionRuntime {
         if self.cancellation.is_cancelled() {
             return Err("tool session is retiring".to_string());
         }
-        if self.tool_runtime.pending_user_request().is_some()
-            || self.tool_runtime.has_unsettled_shell()
-        {
+        if self.tool_runtime.has_pending_user_request() || self.tool_runtime.has_unsettled_shell() {
             return Err("tool session has unanswered questions or retained process work".into());
         }
         Ok(guard)
@@ -738,24 +730,10 @@ impl Agent {
         }
     }
 
-    /// Answer the pending `ask_user` request for this session.
-    ///
-    /// Returns `false` when no user question is currently pending.
+    /// Returns the agent's shared tool runtime state (its questions, approvals and
+    /// background terminals) without borrowing an active run.
     #[must_use]
-    pub fn answer_user_question(
-        &self,
-        request_id: &str,
-        response: mimir_tools::ask_user::AskUserResponse,
-    ) -> bool {
-        self.runtime
-            .tools
-            .tool_runtime
-            .answer_ask_user(request_id, response)
-    }
-
-    /// Returns shared question state for input adapters without borrowing an active run.
-    #[must_use]
-    pub fn user_request_state(&self) -> mimir_tools::ToolRuntimeState {
+    pub fn tool_runtime_state(&self) -> mimir_tools::ToolRuntimeState {
         self.runtime.tools.tool_runtime.clone()
     }
 

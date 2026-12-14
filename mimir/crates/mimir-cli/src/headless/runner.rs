@@ -351,10 +351,6 @@ fn write_headless_goal_outcome(
     Ok(())
 }
 fn goal_json(record: &mimir_types::GoalRecord) -> Value {
-    let timing = record.requested_duration.map_or_else(
-        || json!({"kind": "unbounded"}),
-        |duration| json!({"kind": "bounded", "requestedSeconds": duration.seconds()}),
-    );
     json!({
         "id": record.id.as_str(),
         "objective": record.objective,
@@ -362,9 +358,10 @@ fn goal_json(record: &mimir_types::GoalRecord) -> Value {
         "cause": crate::goal::cause_label(record.cause),
         "reason": record.reason,
         "reviewGap": record.review_gap,
+        "doneWhen": record.done_when,
         "workTurns": record.work_rounds_started,
+        "maxWorkTurns": record.max_rounds,
         "startedAt": record.started_at,
-        "timing": timing,
         "completion": record.completion.as_ref().map(|completion| json!({
             "checklist": completion.checklist,
             "limitations": completion.limitations,

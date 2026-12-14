@@ -43,7 +43,6 @@ pub(super) struct McpRevisions {
 pub(crate) struct McpManagementSnapshot {
     pub(crate) saved_revision: String,
     pub(crate) applied_revision: Option<String>,
-    pub(crate) cleanup_pending: bool,
     /// Identity is (name, source): a disk definition never owns a session row.
     pub(crate) servers: Vec<McpManagementServer>,
     pub(crate) diagnostics: Vec<String>,
@@ -89,10 +88,7 @@ impl McpRuntime {
             .cloned()
             .collect::<BTreeSet<_>>();
 
-        let mut snapshot = McpManagementSnapshot {
-            cleanup_pending: !read_lock(&self.inner.retiring_servers).is_empty(),
-            ..McpManagementSnapshot::default()
-        };
+        let mut snapshot = McpManagementSnapshot::default();
         if let Some(inventory) = inventory {
             snapshot.saved_revision = self.desired_revision(inventory);
             let actual = current

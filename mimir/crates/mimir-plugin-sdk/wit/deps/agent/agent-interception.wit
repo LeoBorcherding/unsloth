@@ -57,6 +57,16 @@ interface turn-stopping-handler {
     intercept-turn-stopping: async func(callback: borrow<agent-interceptor>, context: borrow<call-context>, input: turn-stopping) -> result<turn-stopping-outcome, string>;
 }
 
+/// `ok(none)` starts the command directly, `ok(some)` starts it through the
+/// launcher, and `err` refuses it with a reason the model reads. When more
+/// than one listener returns a launcher, the launch is refused.
+interface shell-launch-handler {
+    use mimir:plugin-core/plugin-runtime@3.0.0.{call-context};
+    use agent-types.{shell-launch, shell-launcher};
+    use agent-handlers.{agent-interceptor};
+    intercept-shell-launch: async func(callback: borrow<agent-interceptor>, context: borrow<call-context>, input: shell-launch) -> result<option<shell-launcher>, string>;
+}
+
 /// Typed registration and explicit downstream authority for mutable agent boundaries.
 interface agent-interception {
     use mimir:plugin-core/plugin-runtime@3.0.0.{call-context};

@@ -19,7 +19,6 @@ mod children;
 mod context;
 mod entries;
 mod mcp;
-pub(super) mod mcp_config;
 #[cfg(test)]
 mod skill_tests;
 #[cfg(test)]
@@ -213,49 +212,6 @@ impl PluginSession for SessionAccess {
         self.controller()?.refresh_models().await
     }
 
-    fn mcp_inventory(&self) -> Result<api::McpInventory, api::McpError> {
-        let controller = self.controller().map_err(|_| api::McpError::Closed)?;
-        Ok(mcp_config::inventory(&controller))
-    }
-    async fn mcp_apply(&self, operation_id: String) -> Result<api::McpOperation, api::McpError> {
-        self.controller()
-            .map_err(|_| api::McpError::Closed)?
-            .request_mcp_operation(operation_id, api::McpOperationKind::Apply, None)
-            .await
-    }
-    async fn mcp_reconnect(
-        &self,
-        operation_id: String,
-        name: Option<String>,
-    ) -> Result<api::McpOperation, api::McpError> {
-        self.controller()
-            .map_err(|_| api::McpError::Closed)?
-            .request_mcp_operation(operation_id, api::McpOperationKind::Reconnect, name)
-            .await
-    }
-    fn mcp_inspect_operation(
-        &self,
-        operation_id: String,
-    ) -> Result<api::McpOperationInspection, api::McpError> {
-        let controller = self.controller().map_err(|_| api::McpError::Closed)?;
-        super::mcp_operations::validate_id(&operation_id)?;
-        Ok(api::McpOperationInspection {
-            operation: controller.mcp_operation(&operation_id),
-            inventory: mcp_config::inventory(&controller),
-        })
-    }
-    fn mcp_edit(
-        &self,
-        source: &str,
-        name: &str,
-    ) -> Result<Arc<dyn api::PluginMcpEdit>, api::McpError> {
-        mcp_config::begin(
-            &self.controller().map_err(|_| api::McpError::Closed)?,
-            source,
-            name,
-        )
-    }
-
     fn quiescence(&self) -> Result<api::Quiescence, SessionError> {
         self.controller()?.quiescence()
     }
@@ -333,21 +289,7 @@ impl PluginSession for SessionAccess {
         cancel: tokio_util::sync::CancellationToken,
     ) -> futures::future::BoxFuture<'static, Result<api::CommandResult, SessionError>> {
         let controller = self.controller();
-        Box::pin(async move {
-            controller?
-                .invoke_command(&name, &tail, &cancel)
-                .await
-                .map_err(|error| {
-                    if error.contains("already active")
-                        || error.contains("already queued")
-                        || error == "session admission is reserved for configuration or maintenance"
-                    {
-                        SessionError::Busy(error)
-                    } else {
-                        SessionError::Failed(error)
-                    }
-                })
-        })
+        Box::pin(async move { controller?.invoke_command(&name, &tail, &cancel).await })
     }
 
     async fn tools(
@@ -508,40 +450,49 @@ impl PluginSession for SessionAccess {
         change: api::GoalChange,
     ) -> Result<Option<String>, SessionError> {
         use super::goals::GoalCommandError;
-        use crate::commands::GoalCommand;
-        let duration = |seconds: Option<u64>| {
-            seconds
-                .map(|seconds| {
-                    mimir_types::GoalDuration::from_seconds(seconds).ok_or_else(|| {
-                        SessionError::Invalid("goal duration must be at least 30 minutes".into())
+        use crate::commands::{GoalCommand, GoalGuidance};
+        let terms = |terms: api::GoalTerms| {
+            let max_rounds = terms
+                .max_rounds
+                .map(|max| {
+                    std::num::NonZeroU32::new(max).ok_or_else(|| {
+                        SessionError::Invalid("a goal round limit must be at least 1".into())
                     })
                 })
-                .transpose()
+                .transpose()?;
+            mimir_types::GoalTerms::new(terms.objective, terms.done_when, max_rounds)
+                .map_err(|reason| SessionError::Invalid(reason.into()))
         };
         let (command, input) = match change {
-            api::GoalChange::Start(api::GoalStart {
-                objective,
-                duration_seconds,
-            }) => {
-                let objective = objective.trim().to_string();
-                if objective.is_empty() {
-                    return Err(SessionError::Invalid(
-                        "goal objective must not be empty".into(),
-                    ));
-                }
+            api::GoalChange::Start(start) => {
+                let start = terms(start)?;
                 (
                     GoalCommand::Start {
-                        objective: objective.clone(),
-                        duration: duration(duration_seconds)?,
+                        objective: start.objective().to_string(),
+                        done_when: start.done_when().to_vec(),
+                        max_rounds: start.max_rounds(),
                     },
-                    Some(mimir_agent::RunInput::new(objective)),
+                    Some(mimir_agent::RunInput::new(start.objective())),
                 )
             }
-            api::GoalChange::Edit(objective) => (GoalCommand::Edit { objective }, None),
+            api::GoalChange::Edit(edit) => {
+                let edit = terms(edit)?;
+                (
+                    GoalCommand::EditTerms {
+                        objective: edit.objective().to_string(),
+                        done_when: edit.done_when().to_vec(),
+                        max_rounds: edit.max_rounds(),
+                    },
+                    None,
+                )
+            }
             api::GoalChange::Pause => (GoalCommand::Pause, None),
-            api::GoalChange::Resume(seconds) => (
+            api::GoalChange::Resume(guidance) => (
                 GoalCommand::Resume {
-                    duration: duration(seconds)?,
+                    guidance: guidance.map(|guidance| match guidance {
+                        api::GoalGuidance::AcceptAlternative => GoalGuidance::AcceptAlternative,
+                        api::GoalGuidance::Text(text) => GoalGuidance::Text(text),
+                    }),
                 },
                 None,
             ),
@@ -594,10 +545,8 @@ impl PluginSession for SessionAccess {
             .user_requests
             .lock()
             .expect("session question state mutex poisoned")
-            .as_ref()
-            .and_then(mimir_tools::ToolRuntimeState::pending_user_request);
+            .get(id);
         Ok(request
-            .filter(|request| request.id == id)
             .and_then(|request| request.approval)
             .map(|details| api::ApprovalDetails {
                 tool: details.tool,
@@ -641,32 +590,6 @@ impl PluginSession for SessionAccess {
         context::snapshot(&controller, selection).await
     }
 
-    async fn inspect_extensions(
-        &self,
-        operation_id: Option<String>,
-    ) -> Result<api::ExtensionInspection, SessionError> {
-        if let Some(id) = &operation_id {
-            let parsed = uuid::Uuid::parse_str(id)
-                .map_err(|_| SessionError::Invalid("reload operation id must be a UUID".into()))?;
-            if parsed.to_string() != *id {
-                return Err(SessionError::Invalid(
-                    "reload operation id must be a canonical UUID".into(),
-                ));
-            }
-        }
-        Ok(self
-            .controller()?
-            .inspect_extensions(operation_id.as_deref())
-            .await)
-    }
-
-    async fn reload_plugins(
-        &self,
-        operation_id: String,
-    ) -> Result<api::PluginReloadStatus, SessionError> {
-        self.controller()?.request_plugin_reload(operation_id).await
-    }
-
     fn skills(&self) -> Result<Vec<api::SkillDescription>, SessionError> {
         Ok(skill_descriptions(
             &self.controller()?.presentation().prompt_context,
@@ -704,12 +627,56 @@ impl PluginSession for SessionAccess {
         handle: &str,
         attempt: u32,
         text: String,
+        source: api::ControlSource,
     ) -> Result<api::ChildControl, SessionError> {
-        children::steer(&*self.controller()?, handle, attempt, text)
+        children::steer(&*self.controller()?, handle, attempt, text, source)
     }
 
-    fn stop_child(&self, handle: &str, attempt: u32) -> Result<api::ChildControl, SessionError> {
-        children::stop(&*self.controller()?, handle, attempt)
+    fn stop_child(
+        &self,
+        handle: &str,
+        attempt: u32,
+        source: api::ControlSource,
+    ) -> Result<api::ChildControl, SessionError> {
+        children::stop(&*self.controller()?, handle, attempt, source)
+    }
+
+    fn terminals(&self) -> Result<Vec<api::TerminalInfo>, SessionError> {
+        Ok(self
+            .controller()?
+            .retained_terminals()
+            .into_iter()
+            .map(|(agent, terminal)| terminal_info(&agent, terminal))
+            .collect())
+    }
+
+    fn terminal_tail(
+        &self,
+        launch_id: &str,
+        max_bytes: u32,
+    ) -> Result<Option<String>, SessionError> {
+        let launch_id = launch(launch_id)?;
+        self.controller()?
+            .retained_terminal_tail(launch_id, max_bytes as usize)
+            .map_err(|_| SessionError::Failed("terminal output could not be read".into()))
+    }
+
+    async fn stop_terminal(&self, launch_id: &str) -> Result<bool, SessionError> {
+        let launch_id = launch(launch_id)?;
+        for (_, runtime) in self.controller()?.terminal_owners() {
+            let stopped = runtime
+                .stop_retained_terminal(launch_id, mimir_tools::TerminationReason::StoppedByUser)
+                .await
+                .map_err(|_| {
+                    SessionError::Failed("the terminal's processes could not be stopped".into())
+                })?;
+            if let Some(stopped) = stopped {
+                return Ok(stopped);
+            }
+        }
+        Err(SessionError::NotFound(
+            "no retained terminal has that launch id".into(),
+        ))
     }
 
     async fn submitted_request(
@@ -811,12 +778,7 @@ impl PluginSession for SessionAccess {
         Ok(configuration(&selected))
     }
 
-    fn answer(
-        &self,
-        request_id: &str,
-        user_request_id: &str,
-        answers: Vec<api::Answer>,
-    ) -> Result<(), SessionError> {
+    fn answer(&self, user_request_id: &str, answers: Vec<api::Answer>) -> Result<(), SessionError> {
         let controller = self.controller()?;
         let response = mimir_tools::ask_user::AskUserResponse {
             answers: answers
@@ -833,9 +795,7 @@ impl PluginSession for SessionAccess {
             .user_requests
             .lock()
             .expect("session question state mutex poisoned")
-            .as_ref()
-            .and_then(mimir_tools::ToolRuntimeState::pending_user_request)
-            .filter(|pending| pending.id == user_request_id)
+            .get(user_request_id)
             .ok_or_else(|| {
                 SessionError::NotFound("question request is no longer pending".into())
             })?;
@@ -843,7 +803,7 @@ impl PluginSession for SessionAccess {
             SessionError::Invalid("answer does not match pending question controls".into())
         })?;
         controller
-            .answer_user_request(Some(request_id), user_request_id, response)
+            .answer_user_request(user_request_id, response)
             .then_some(())
             .ok_or_else(|| SessionError::NotFound("question request is no longer pending".into()))
     }
@@ -902,6 +862,12 @@ pub(super) fn accepted_answer(
                 none_of_above: answer.none_of_above,
             })
             .collect(),
+        questions: mimir_tools::ask_user::questions_from_details(details).map(|questions| {
+            questions
+                .iter()
+                .map(crate::runtime::host::observation::guest_question)
+                .collect()
+        }),
     })
 }
 
@@ -926,12 +892,11 @@ pub(super) fn view_state(
         .lifecycle
         .lock()
         .expect("session lifecycle mutex poisoned");
-    let user_request = controller
+    let user_requests = controller
         .user_requests
         .lock()
         .expect("session question state mutex poisoned")
-        .as_ref()
-        .and_then(mimir_tools::ToolRuntimeState::pending_user_request);
+        .pending();
     let queued = controller.follow_ups.ids();
     api::ViewState {
         info: api::SessionInfo {
@@ -939,6 +904,7 @@ pub(super) fn view_state(
             cwd: controller.cwd.display().to_string(),
             title: None,
             live: !lifecycle.retiring,
+            updated_at: projection.updated_at.map(|time| time.to_rfc3339()),
         },
         configuration: configuration(&controller.configuration()),
         selection_unavailable: controller.configuration().unavailable,
@@ -976,15 +942,22 @@ pub(super) fn view_state(
                 }
             })
             .collect(),
+        todos: controller
+            .tool_runtime
+            .state()
+            .get_status_update()
+            .map(todo_list),
         plan: projection.latest_plan_lifecycle.as_ref().map(|plan| {
-            let mut snapshot = snapshot_plan(&controller.cwd, &controller.session_id, Some(plan))
-                .ok()
-                .flatten()
-                .unwrap_or_else(|| {
-                    let mut snapshot = recorded_plan(&controller.cwd, plan);
-                    snapshot.action_disabled_reason = Some("plan_file_unavailable".into());
-                    snapshot
-                });
+            let version = projection.latest_plan_version;
+            let mut snapshot =
+                snapshot_plan(&controller.cwd, &controller.session_id, Some(plan), version)
+                    .ok()
+                    .flatten()
+                    .unwrap_or_else(|| {
+                        let mut snapshot = recorded_plan(&controller.cwd, plan, version);
+                        snapshot.action_disabled_reason = Some("plan_file_unavailable".into());
+                        snapshot
+                    });
             if lifecycle.active_request.is_some() || !queued.is_empty() {
                 snapshot.action_disabled_reason = Some("busy".into());
             }
@@ -1000,9 +973,25 @@ pub(super) fn view_state(
                 presentation.stream_goal.as_ref(),
             )
         },
-        user_request: user_request
-            .as_ref()
-            .map(crate::runtime::host::observation::guest_user_request),
+        user_requests: user_requests
+            .iter()
+            .map(|request| api::PendingUserRequest {
+                request: crate::runtime::host::observation::guest_user_request(request),
+                source: session_agent(&request.source),
+            })
+            .collect(),
+    }
+}
+
+fn session_agent(agent: &mimir_tools::SessionAgent) -> api::SessionAgent {
+    match agent {
+        mimir_tools::SessionAgent::Main => api::SessionAgent::Main,
+        mimir_tools::SessionAgent::Child { handle, attempt } => {
+            api::SessionAgent::Child(api::ChildAttemptRef {
+                handle: handle.clone(),
+                attempt: *attempt,
+            })
+        }
     }
 }
 
@@ -1031,12 +1020,39 @@ const fn goal_cause(cause: mimir_types::GoalCause) -> api::GoalCause {
         Cause::UserInput => api::GoalCause::UserInput,
         Cause::Manual => api::GoalCause::Manual,
         Cause::TimeLimit => api::GoalCause::TimeLimit,
+        Cause::RoundLimit => api::GoalCause::RoundLimit,
         Cause::NoProgress => api::GoalCause::NoProgress,
         Cause::RuntimeFailure => api::GoalCause::RuntimeFailure,
         Cause::Restart => api::GoalCause::Restart,
         Cause::Blocked => api::GoalCause::Blocked,
         Cause::ReviewUnavailable => api::GoalCause::ReviewUnavailable,
         Cause::Cleared => api::GoalCause::Cleared,
+        Cause::AlternativeAccepted => api::GoalCause::AlternativeAccepted,
+    }
+}
+
+fn goal_event(goal: &mimir_memory::SessionGoalEvent) -> api::GoalEvent {
+    use mimir_types::GoalEvent as Event;
+    api::GoalEvent {
+        kind: match goal.event {
+            Event::Started => api::GoalEventKind::Started,
+            Event::Edited => api::GoalEventKind::Edited,
+            Event::Paused => api::GoalEventKind::Paused,
+            Event::Resumed => api::GoalEventKind::Resumed,
+            Event::Cleared => api::GoalEventKind::Cleared,
+            Event::Blocked => api::GoalEventKind::Blocked,
+            Event::CriteriaMet => api::GoalEventKind::CriteriaMet,
+            Event::RoundLimit => api::GoalEventKind::RoundLimit,
+            Event::Verified => api::GoalEventKind::Verified,
+            Event::AlternativeAccepted => api::GoalEventKind::AlternativeAccepted,
+        },
+        newly_met: goal
+            .change
+            .newly_met
+            .iter()
+            .map(|&index| u32::try_from(index).expect("criteria fit in u32"))
+            .collect(),
+        goal: goal_info(&goal.change.goal),
     }
 }
 
@@ -1046,9 +1062,14 @@ fn goal_info(record: &mimir_types::GoalRecord) -> api::GoalInfo {
         id: record.id.as_str().to_string(),
         revision: record.revision,
         objective: record.objective.clone(),
-        requested_duration_seconds: record
-            .requested_duration
-            .map(mimir_types::GoalDuration::seconds),
+        done_when: record
+            .done_when
+            .iter()
+            .map(|criterion| api::GoalCriterion {
+                text: criterion.text.clone(),
+                evidence: criterion.evidence.clone(),
+            })
+            .collect(),
         phase: match record.phase {
             Phase::Active => api::GoalPhase::Active,
             Phase::Paused => api::GoalPhase::Paused,
@@ -1059,12 +1080,15 @@ fn goal_info(record: &mimir_types::GoalRecord) -> api::GoalInfo {
         cause: goal_cause(record.cause),
         reason: record.reason.clone(),
         review_gap: record.review_gap.clone(),
-        work_turns: record.work_rounds_started,
+        rounds: record.work_rounds_started,
+        max_rounds: record.max_rounds.map(std::num::NonZeroU32::get),
         started_at: record.started_at.clone(),
         completion: record
             .completion
             .as_ref()
             .map(crate::runtime::host::observation::guest_goal_completion),
+        alternative: record.alternative.clone(),
+        accepted_alternatives: record.accepted_alternatives.clone(),
     }
 }
 
@@ -1072,6 +1096,7 @@ pub(super) fn snapshot_plan(
     cwd: &std::path::Path,
     session_id: &str,
     lifecycle: Option<&mimir_memory::SessionPlanLifecycle>,
+    version: u32,
 ) -> Result<Option<api::PlanArtifact>, String> {
     let Some(lifecycle) = lifecycle else {
         return Ok(None);
@@ -1081,7 +1106,7 @@ pub(super) fn snapshot_plan(
         mimir_memory::PlanLifecycleStatus::ReviewPending
             | mimir_memory::PlanLifecycleStatus::SavedStopped
     ) {
-        return Ok(Some(recorded_plan(cwd, lifecycle)));
+        return Ok(Some(recorded_plan(cwd, lifecycle, version)));
     }
     let store = crate::plan::PlanStore::for_cwd(cwd);
     let artifact = store.artifact_snapshot(session_id, &lifecycle.artifact);
@@ -1103,9 +1128,80 @@ pub(super) fn snapshot_plan(
         sections,
         stages,
         status,
+        version,
         fingerprint: document.fingerprint(),
         action_disabled_reason: plan_disabled_reason(lifecycle.status),
     }))
+}
+
+fn todo_list(snapshot: mimir_tools::status_update::StatusSnapshot) -> api::TodoList {
+    use mimir_tools::status_update::StatusItemStatus as Status;
+    api::TodoList {
+        items: snapshot
+            .items
+            .into_iter()
+            .map(|item| api::TodoItem {
+                step: item.step,
+                active_form: item.active_form,
+                status: match item.status {
+                    Status::Pending => api::TodoStatus::Pending,
+                    Status::InProgress => api::TodoStatus::InProgress,
+                    Status::Completed => api::TodoStatus::Completed,
+                    Status::Cancelled => api::TodoStatus::Cancelled,
+                    Status::Failed => api::TodoStatus::Failed,
+                },
+                blocked_by: item
+                    .blocked_by
+                    .into_iter()
+                    .map(|position| u32::try_from(position).unwrap_or(u32::MAX))
+                    .collect(),
+            })
+            .collect(),
+        next_step: snapshot.next_step,
+    }
+}
+
+fn launch(id: &str) -> Result<uuid::Uuid, SessionError> {
+    uuid::Uuid::parse_str(id).map_err(|_| SessionError::Invalid("launch id is not a UUID".into()))
+}
+
+fn terminal_info(
+    agent: &mimir_tools::SessionAgent,
+    terminal: mimir_tools::RetainedTerminalSnapshot,
+) -> api::TerminalInfo {
+    use mimir_tools::RetainedTerminalStatus as Status;
+    api::TerminalInfo {
+        launch_id: terminal.launch_id.to_string(),
+        agent: session_agent(agent),
+        session_id: terminal.session_id,
+        command: terminal.command,
+        cwd: terminal.cwd,
+        status: match terminal.status {
+            Status::Running => api::TerminalStatus::Running,
+            Status::Completed => api::TerminalStatus::Completed,
+            Status::Failed => api::TerminalStatus::Failed,
+            Status::Terminated => api::TerminalStatus::Terminated,
+        },
+        exit_code: terminal.exit_code,
+        duration_ms: terminal.duration_ms,
+        termination_reason: terminal.termination_reason.map(termination_reason),
+        unread_output: terminal.has_unread_output,
+    }
+}
+
+fn termination_reason(reason: mimir_tools::TerminationReason) -> api::TerminationReason {
+    use mimir_tools::TerminationReason as Reason;
+    match reason {
+        Reason::Completed => api::TerminationReason::Completed,
+        Reason::Failed => api::TerminationReason::Failed,
+        Reason::WaitFailed => api::TerminationReason::WaitFailed,
+        Reason::Timeout => api::TerminationReason::Timeout,
+        Reason::CleanupFailed => api::TerminationReason::CleanupFailed,
+        Reason::Cancelled => api::TerminationReason::Cancelled,
+        Reason::SessionTerminated => api::TerminationReason::SessionTerminated,
+        Reason::StoppedByAgent => api::TerminationReason::StoppedByAgent,
+        Reason::StoppedByUser => api::TerminationReason::StoppedByUser,
+    }
 }
 
 fn plan_disabled_reason(status: mimir_memory::PlanLifecycleStatus) -> Option<String> {
@@ -1120,6 +1216,7 @@ fn plan_disabled_reason(status: mimir_memory::PlanLifecycleStatus) -> Option<Str
 fn recorded_plan(
     cwd: &std::path::Path,
     plan: &mimir_memory::SessionPlanLifecycle,
+    version: u32,
 ) -> api::PlanArtifact {
     let markdown = plan.markdown.as_deref().unwrap_or("");
     let (sections, stages) = mimir_types::PlanProposal::from_markdown(markdown)
@@ -1133,6 +1230,7 @@ fn recorded_plan(
         sections,
         stages,
         status: plan_status(plan.status),
+        version,
         fingerprint: plan.fingerprint.clone(),
         action_disabled_reason: plan_disabled_reason(plan.status),
     }
@@ -1237,6 +1335,7 @@ impl SessionControl for RuntimeHost {
                         .cwd
                         .map_or_else(String::new, |cwd| cwd.display().to_string()),
                     title: (!info.title.is_empty()).then_some(info.title),
+                    updated_at: Some(info.updated_at.to_rfc3339()),
                 })
                 .collect(),
             next_cursor: listing.next_cursor,
@@ -1302,6 +1401,45 @@ impl SessionControl for RuntimeHost {
             summary,
         )
         .await
+    }
+
+    async fn delete(&self, id: String) -> Result<(), SessionError> {
+        let failed = |error: mimir_types::MimirError| SessionError::Failed(error.to_string());
+        let info = JsonlSessionStore::discover_session(self.session_discovery.root(), &id, None)
+            .await
+            .map_err(failed)?
+            .ok_or_else(|| SessionError::NotFound("saved session does not exist".into()))?;
+        let dir = info
+            .path
+            .as_deref()
+            .and_then(std::path::Path::parent)
+            .ok_or_else(|| SessionError::Failed("saved session has no folder".into()))?;
+        // Every executable open holds this lease until the session has shut down.
+        let _lease = mimir_memory::SessionLease::try_acquire(dir, &id)
+            .map_err(failed)?
+            .ok_or_else(|| {
+                SessionError::Busy("this conversation is open; close it before deleting".into())
+            })?;
+        // The journal goes last: an interrupted delete leaves it listed to retry.
+        for owned in [
+            crate::session::tool_output_artifact_dir(dir, &id).map_err(failed)?,
+            crate::session::subagent_journal_dir(dir, &id),
+        ] {
+            if let Err(error) = tokio::fs::remove_dir_all(&owned).await
+                && error.kind() != std::io::ErrorKind::NotFound
+            {
+                return Err(SessionError::Failed(error.to_string()));
+            }
+        }
+        mimir_memory::DelegationStore::new(dir.join("delegations"), &id)
+            .map_err(failed)?
+            .delete()
+            .await
+            .map_err(failed)?;
+        JsonlSessionStore::new(dir)
+            .delete_session(&id)
+            .await
+            .map_err(failed)
     }
 }
 

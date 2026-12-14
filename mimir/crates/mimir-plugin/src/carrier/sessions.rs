@@ -210,31 +210,15 @@ impl wit::HostWithStore<GuestStore> for HasSelf<GuestStore> {
         }
         accessor.with(|mut access| attach(access.get(), session))
     }
-}
 
-const MAX_MCP_METADATA_BYTES: usize = 1024 * 1024;
-
-fn bounded_mcp_inventory(value: wit::McpInventory) -> Result<wit::McpInventory, wit::McpError> {
-    struct Budget(usize);
-    impl std::io::Write for Budget {
-        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-            self.0 = self
-                .0
-                .checked_sub(bytes.len())
-                .ok_or_else(|| std::io::Error::other("MCP metadata budget exceeded"))?;
-            Ok(bytes.len())
-        }
-        fn flush(&mut self) -> std::io::Result<()> {
-            Ok(())
-        }
+    async fn delete(
+        accessor: &Accessor<GuestStore>,
+        context: CallContext,
+        id: String,
+    ) -> Result<(), SessionError> {
+        let service = accessor.with(|mut access| service(access.get(), &context))?;
+        service.0.delete(id).await
     }
-    // Check on the host before canonical ABI lowering allocates guest memory.
-    serde_json::to_writer(Budget(MAX_MCP_METADATA_BYTES), &value).map_err(|_| {
-        wit::McpError::Failed(
-            "MCP inventory exceeds the 1 MiB metadata limit; reduce configuration metadata".into(),
-        )
-    })?;
-    Ok(value)
 }
 
 impl wit::HostSession for GuestStore {
@@ -250,51 +234,6 @@ impl wit::HostSession for GuestStore {
         user_request_id: String,
     ) -> Result<Option<wit::ApprovalDetails>, SessionError> {
         session(self, &handle)?.approval_details(&user_request_id)
-    }
-
-    fn mcp_inventory(
-        &mut self,
-        handle: Resource<wit::Session>,
-    ) -> Result<wit::McpInventory, wit::McpError> {
-        session(self, &handle)
-            .map_err(|_| wit::McpError::Closed)?
-            .mcp_inventory()
-            .and_then(bounded_mcp_inventory)
-    }
-
-    fn mcp_inspect_operation(
-        &mut self,
-        handle: Resource<wit::Session>,
-        operation_id: String,
-    ) -> Result<wit::McpOperationInspection, wit::McpError> {
-        let mut inspection = session(self, &handle)
-            .map_err(|_| wit::McpError::Closed)?
-            .mcp_inspect_operation(operation_id)?;
-        inspection.inventory = bounded_mcp_inventory(inspection.inventory)?;
-        Ok(inspection)
-    }
-
-    fn mcp_edit(
-        &mut self,
-        handle: Resource<wit::Session>,
-        source: String,
-        name: String,
-    ) -> Result<Resource<wit::McpEdit>, wit::McpError> {
-        // Retained secret-bearing snapshots are bounded independently of sessions.
-        if self.mcp_edits.len() >= 128 {
-            return Err(wit::McpError::Busy(
-                "Too many retained MCP edits; release an edit before opening another".into(),
-            ));
-        }
-        let edit = session(self, &handle)
-            .map_err(|_| wit::McpError::Closed)?
-            .mcp_edit(&source, &name)?;
-        let rep = self.next_mcp_edit_rep;
-        self.next_mcp_edit_rep = rep
-            .checked_add(1)
-            .ok_or_else(|| wit::McpError::Failed("MCP edit identity exhausted".into()))?;
-        self.mcp_edits.insert(rep, edit);
-        Ok(Resource::new_own(rep))
     }
 
     fn quiescence(
@@ -325,11 +264,10 @@ impl wit::HostSession for GuestStore {
     fn answer(
         &mut self,
         handle: Resource<wit::Session>,
-        request_id: String,
         user_request_id: String,
         answers: Vec<wit::Answer>,
     ) -> Result<(), SessionError> {
-        session(self, &handle)?.answer(&request_id, &user_request_id, answers)
+        session(self, &handle)?.answer(&user_request_id, answers)
     }
     fn cancel_all(&mut self, handle: Resource<wit::Session>) {
         if let Ok(session) = session(self, &handle) {
@@ -362,16 +300,32 @@ impl wit::HostSession for GuestStore {
         child: String,
         attempt: u32,
         text: String,
+        source: wit::ControlSource,
     ) -> Result<wit::ChildControl, SessionError> {
-        session(self, &handle)?.steer_child(&child, attempt, text)
+        session(self, &handle)?.steer_child(&child, attempt, text, source)
     }
     fn stop_child(
         &mut self,
         handle: Resource<wit::Session>,
         child: String,
         attempt: u32,
+        source: wit::ControlSource,
     ) -> Result<wit::ChildControl, SessionError> {
-        session(self, &handle)?.stop_child(&child, attempt)
+        session(self, &handle)?.stop_child(&child, attempt, source)
+    }
+    fn terminals(
+        &mut self,
+        handle: Resource<wit::Session>,
+    ) -> Result<Vec<wit::TerminalInfo>, SessionError> {
+        session(self, &handle)?.terminals()
+    }
+    fn terminal_tail(
+        &mut self,
+        handle: Resource<wit::Session>,
+        launch_id: String,
+        max_bytes: u32,
+    ) -> Result<Option<String>, SessionError> {
+        session(self, &handle)?.terminal_tail(&launch_id, max_bytes)
     }
     fn drop(&mut self, handle: Resource<wit::Session>) -> wasmtime::Result<()> {
         match self
@@ -473,65 +427,6 @@ impl wit::HostSessionWithStore<GuestStore> for HasSelf<GuestStore> {
         result
     }
 
-    async fn inspect_extensions(
-        accessor: &Accessor<GuestStore>,
-        handle: Resource<wit::Session>,
-        context: CallContext,
-        operation_id: Option<String>,
-    ) -> Result<wit::ExtensionInspection, SessionError> {
-        let session = accessor.with(|mut access| {
-            let store = access.get();
-            operation(store, &context)?;
-            session(store, &handle)
-        })?;
-        session.inspect_extensions(operation_id).await
-    }
-
-    async fn mcp_apply(
-        accessor: &Accessor<GuestStore>,
-        handle: Resource<wit::Session>,
-        context: CallContext,
-        operation_id: String,
-    ) -> Result<wit::McpOperation, wit::McpError> {
-        let session = accessor.with(|mut access| {
-            let store = access.get();
-            operation(store, &context).map_err(|_| wit::McpError::Closed)?;
-            session(store, &handle).map_err(|_| wit::McpError::Closed)
-        })?;
-        session.mcp_apply(operation_id).await
-    }
-
-    async fn mcp_reconnect(
-        accessor: &Accessor<GuestStore>,
-        handle: Resource<wit::Session>,
-        context: CallContext,
-        operation_id: String,
-        name: Option<String>,
-    ) -> Result<wit::McpOperation, wit::McpError> {
-        let session = accessor.with(|mut access| {
-            let store = access.get();
-            operation(store, &context).map_err(|_| wit::McpError::Closed)?;
-            session(store, &handle).map_err(|_| wit::McpError::Closed)
-        })?;
-        session.mcp_reconnect(operation_id, name).await
-    }
-
-    async fn reload_plugins(
-        accessor: &Accessor<GuestStore>,
-        handle: Resource<wit::Session>,
-        context: CallContext,
-        operation_id: String,
-    ) -> Result<wit::PluginReloadStatus, SessionError> {
-        let session = accessor.with(|mut access| {
-            let store = access.get();
-            operation(store, &context)?;
-            session(store, &handle)
-        })?;
-        // Admission belongs to native. Losing/cancelling the reply must not
-        // cancel an already-admitted reconciliation or retarget another session.
-        session.reload_plugins(operation_id).await
-    }
-
     async fn command(
         accessor: &Accessor<GuestStore>,
         handle: Resource<wit::Session>,
@@ -582,6 +477,20 @@ impl wit::HostSessionWithStore<GuestStore> for HasSelf<GuestStore> {
             session(store, &handle)
         })?;
         session.cancel_request(&id).await
+    }
+
+    async fn stop_terminal(
+        accessor: &Accessor<GuestStore>,
+        handle: Resource<wit::Session>,
+        context: CallContext,
+        launch_id: String,
+    ) -> Result<bool, SessionError> {
+        let session = accessor.with(|mut access| {
+            let store = access.get();
+            operation(store, &context)?;
+            session(store, &handle)
+        })?;
+        session.stop_terminal(&launch_id).await
     }
 
     async fn read_entries(
@@ -883,42 +792,6 @@ impl wit::HostSessionWithStore<GuestStore> for HasSelf<GuestStore> {
     }
 }
 
-impl wit::HostMcpEdit for GuestStore {
-    fn read(
-        &mut self,
-        handle: Resource<wit::McpEdit>,
-    ) -> Result<(wit::McpDraft, String), wit::McpError> {
-        self.mcp_edits
-            .get(&handle.rep())
-            .ok_or(wit::McpError::Closed)?
-            .read()
-    }
-    fn save(
-        &mut self,
-        handle: Resource<wit::McpEdit>,
-        context: CallContext,
-        revision: String,
-        json: String,
-    ) -> Result<(wit::McpDraft, String), wit::McpError> {
-        operation(self, &context).map_err(|_| wit::McpError::Closed)?;
-        if json.len() > 512 * 1024 {
-            return Err(wit::McpError::Invalid(
-                "MCP draft exceeds the 512 KiB native edit limit".into(),
-            ));
-        }
-        self.mcp_edits
-            .get(&handle.rep())
-            .ok_or(wit::McpError::Closed)?
-            .save(&revision, &json)
-    }
-    fn drop(&mut self, handle: Resource<wit::McpEdit>) -> wasmtime::Result<()> {
-        self.mcp_edits
-            .remove(&handle.rep())
-            .ok_or_else(|| wasmtime::Error::msg("MCP edit has been released"))?;
-        Ok(())
-    }
-}
-
 impl wit::HostMcpAttachment for GuestStore {
     fn drop(&mut self, handle: Resource<wit::McpAttachment>) -> wasmtime::Result<()> {
         let attachment = self
@@ -951,7 +824,3 @@ impl wit::HostMcpAttachmentWithStore<GuestStore> for HasSelf<GuestStore> {
 #[cfg(test)]
 #[path = "sessions_mode_tests.rs"]
 mod tests;
-
-#[cfg(test)]
-#[path = "sessions_metadata_tests.rs"]
-mod metadata_tests;

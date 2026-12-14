@@ -9,7 +9,8 @@ use std::{
 use mimir_types::{
     ContentBlock, Message, MessageContent, MimirError, PluginNotice,
     PromptCommandSubagentCompletion, PromptCommandTextRange, Result, SubagentRunPresentation,
-    USER_PLUGIN_NOTICES_KEY, USER_SELECTED_MENTION_RANGES_KEY, UserMessage,
+    USER_PLUGIN_NOTICES_KEY, USER_SELECTED_MENTION_RANGES_KEY, UserMessage, UserSubagentAction,
+    UserSubagentActionKind,
 };
 
 use crate::{LineRange, RunInput, RunReference, RunReferenceKind, RunSkill, RunSubagentMention};
@@ -63,6 +64,7 @@ pub(super) async fn user_message_for_input_with_prompt_context(
         && input.subagent_mentions().is_empty()
         && input.subagent_completions().is_empty()
         && input.plugin_notices().is_empty()
+        && input.user_subagent_actions().is_empty()
         && input.session_workers().is_empty()
         && input.subagent_role_context().is_none()
     {
@@ -202,6 +204,9 @@ async fn resolve_model_context(
     if !input.plugin_notices().is_empty() {
         blocks.push(resolve_plugin_notices(input.plugin_notices()));
     }
+    if !input.user_subagent_actions().is_empty() {
+        blocks.push(resolve_user_subagent_actions(input.user_subagent_actions()));
+    }
     if !input.session_workers().is_empty() {
         let session_workers =
             resolve_session_workers(input.session_workers(), input.omitted_session_workers());
@@ -324,6 +329,32 @@ fn resolve_subagent_completions(completions: &[PromptCommandSubagentCompletion])
         }
         rendered.push_str("</subagent_completions>");
     }
+    rendered
+}
+
+fn resolve_user_subagent_actions(actions: &[UserSubagentAction]) -> String {
+    let mut rendered = String::from(
+        "<user_subagent_actions>\n<usage>The user acted directly on these subagents. Do not reverse a stop or contradict a message unless the user asks.</usage>\n",
+    );
+    for action in actions {
+        rendered.push_str("<action>\n<agent_id>");
+        push_xml_text(&mut rendered, &action.agent_id);
+        let _ = writeln!(
+            rendered,
+            "</agent_id>\n<attempt>{}</attempt>",
+            action.attempt
+        );
+        match &action.kind {
+            UserSubagentActionKind::Messaged(text) => {
+                rendered.push_str("<message>");
+                push_xml_text(&mut rendered, text);
+                rendered.push_str("</message>\n");
+            }
+            UserSubagentActionKind::Stopped => rendered.push_str("<stopped/>\n"),
+        }
+        rendered.push_str("</action>\n");
+    }
+    rendered.push_str("</user_subagent_actions>");
     rendered
 }
 
@@ -984,6 +1015,34 @@ mod tests {
         assert!(message.model_text().contains("<attempt>2</attempt>"));
         assert!(message.model_text().contains("operation=continue"));
         assert!(!message.model_text().contains("[SUBAGENT_COMPLETION]"));
+    }
+
+    #[tokio::test]
+    async fn user_subagent_actions_reach_the_parent_as_hidden_context() {
+        let temp = tempdir().expect("temp dir");
+        let agent = agent(temp.path());
+        let input = RunInput::boundary_follow_up([], []).with_user_subagent_actions([
+            mimir_types::UserSubagentAction {
+                agent_id: "agent-7".into(),
+                attempt: 2,
+                kind: mimir_types::UserSubagentActionKind::Messaged("Use <fixture> & skip".into()),
+            },
+            mimir_types::UserSubagentAction {
+                agent_id: "agent-8".into(),
+                attempt: 1,
+                kind: mimir_types::UserSubagentActionKind::Stopped,
+            },
+        ]);
+
+        let message = user_message_for_input(&agent, &input)
+            .await
+            .expect("message");
+
+        assert!(message.display_text().is_empty());
+        assert_eq!(
+            message.model_text(),
+            "<user_subagent_actions>\n<usage>The user acted directly on these subagents. Do not reverse a stop or contradict a message unless the user asks.</usage>\n<action>\n<agent_id>agent-7</agent_id>\n<attempt>2</attempt>\n<message>Use &lt;fixture&gt; &amp; skip</message>\n</action>\n<action>\n<agent_id>agent-8</agent_id>\n<attempt>1</attempt>\n<stopped/>\n</action>\n</user_subagent_actions>"
+        );
     }
 
     #[tokio::test]

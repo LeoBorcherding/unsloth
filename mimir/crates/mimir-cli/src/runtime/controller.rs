@@ -4,10 +4,8 @@ pub(crate) use commands::{
     CommandCompletion, MAX_PROMPT_IMAGES, RequestCompletion, SessionCommandCompletion,
     lower_session_command, plugin_input,
 };
-mod extension_inspection;
 mod extensions;
 mod goals;
-mod mcp_operations;
 pub(crate) use goals::UserCancellationFailure;
 mod execution;
 mod models;
@@ -238,7 +236,7 @@ pub(crate) struct SessionController {
     context_window: std::sync::atomic::AtomicU64,
     presentation: StdMutex<Arc<SessionPresentation>>,
     stream_control: StdMutex<Option<mimir_agent::AgentStreamControl>>,
-    user_requests: StdMutex<Option<mimir_tools::ToolRuntimeState>>,
+    user_requests: StdMutex<mimir_tools::ask_user::UserRequests>,
     commands: crate::commands::HumanCommandRegistry,
     tool_runtime: Arc<mimir_agent::ToolExecutionRuntime>,
     tool_catalog: mimir_tools::ToolCatalog,
@@ -259,9 +257,8 @@ pub(crate) struct SessionController {
     plugin_watch: StdMutex<Option<notify::RecommendedWatcher>>,
     /// Cross-process execution ownership, released only after cleanup settles.
     lease: StdMutex<Option<mimir_memory::SessionLease>>,
-    /// Native operation evidence, including the existing deferred idle retry.
-    plugin_reloads: StdMutex<plugin_watch::PluginReloads>,
-    mcp_operations: StdMutex<mcp_operations::McpOperations>,
+    /// A human reload is pending, including its deferred idle retry.
+    plugin_reload_pending: std::sync::atomic::AtomicBool,
 }
 
 fn reload_message(outcome: &super::host::ReconcileOutcome) -> String {
@@ -280,18 +277,66 @@ fn reload_message(outcome: &super::host::ReconcileOutcome) -> String {
     }
 }
 
+const RETAINED_TERMINAL_LIMIT: usize = 32;
+
 impl SessionController {
-    pub(crate) fn retained_terminal_snapshots(&self) -> Vec<mimir_tools::RetainedTerminalSnapshot> {
-        self.tool_runtime.state().retained_terminal_snapshots(32)
+    /// Every agent of the session whose terminals the host retains: the main
+    /// agent, then each child whose agent is held, at its current attempt.
+    pub(crate) fn terminal_owners(
+        &self,
+    ) -> Vec<(mimir_tools::SessionAgent, mimir_tools::ToolRuntimeState)> {
+        std::iter::once((mimir_tools::SessionAgent::Main, self.tool_runtime.state()))
+            .chain(self.subagents().child_tool_runtimes().into_iter().map(
+                |(handle, attempt, runtime)| {
+                    (
+                        mimir_tools::SessionAgent::Child { handle, attempt },
+                        runtime,
+                    )
+                },
+            ))
+            .collect()
     }
 
+    /// Every agent's retained terminals, running ones first, newest first.
+    pub(crate) fn retained_terminals(
+        &self,
+    ) -> Vec<(
+        mimir_tools::SessionAgent,
+        mimir_tools::RetainedTerminalSnapshot,
+    )> {
+        let mut terminals = self
+            .terminal_owners()
+            .into_iter()
+            .flat_map(|(agent, runtime)| {
+                runtime
+                    .retained_terminal_snapshots(RETAINED_TERMINAL_LIMIT)
+                    .into_iter()
+                    .map(move |terminal| (agent.clone(), terminal))
+            })
+            .collect::<Vec<_>>();
+        terminals.sort_by_key(|(_, terminal)| {
+            (
+                terminal.status != mimir_tools::RetainedTerminalStatus::Running,
+                std::cmp::Reverse(terminal.started_at_ms),
+            )
+        });
+        terminals.truncate(RETAINED_TERMINAL_LIMIT);
+        terminals
+    }
+
+    /// The most recent output of one launch of any agent, without consuming
+    /// what its model has not read.
     pub(crate) fn retained_terminal_tail(
         &self,
         launch_id: uuid::Uuid,
+        max_bytes: usize,
     ) -> std::io::Result<Option<String>> {
-        self.tool_runtime
-            .state()
-            .retained_terminal_tail(launch_id, 4096)
+        for (_, runtime) in self.terminal_owners() {
+            if let Some(tail) = runtime.retained_terminal_tail(launch_id, max_bytes)? {
+                return Ok(Some(tail));
+            }
+        }
+        Ok(None)
     }
 
     #[cfg(test)]
@@ -319,8 +364,10 @@ impl SessionController {
     pub(crate) fn attach_test_agent(&self, agent: Arc<mimir_agent::Agent>) {
         let mut host = self.host_for_test();
         host.session.attach_agent(agent);
-        *self.user_requests.lock().unwrap() =
-            host.session.agent().map(|agent| agent.user_request_state());
+        if let Some(agent) = host.session.agent() {
+            *self.user_requests.lock().unwrap() =
+                agent.tool_runtime_state().user_requests().clone();
+        }
         self.publish_presentation(&host);
     }
 
@@ -361,7 +408,7 @@ impl SessionController {
                 .as_ref()
                 .map_or(0, crate::llm::connection::Connection::context_window),
         );
-        let user_requests = Some(host.tool_runtime.state());
+        let user_requests = host.tool_runtime.state().user_requests().clone();
 
         let mut presentation = SessionPresentation::from_host(&host);
         presentation.mode = config.selected.mode;
@@ -415,8 +462,7 @@ impl SessionController {
             subagents: StdMutex::new(subagents),
             plugin_watch: StdMutex::new(None),
             lease: StdMutex::new(None),
-            plugin_reloads: StdMutex::new(plugin_watch::PluginReloads::default()),
-            mcp_operations: StdMutex::new(mcp_operations::McpOperations::default()),
+            plugin_reload_pending: std::sync::atomic::AtomicBool::new(false),
         }
     }
 
@@ -522,7 +568,6 @@ impl SessionController {
 
     pub(crate) fn answer_user_request(
         &self,
-        expected_request: Option<&str>,
         id: &str,
         response: mimir_tools::ask_user::AskUserResponse,
     ) -> bool {
@@ -534,8 +579,6 @@ impl SessionController {
                 .lock()
                 .expect("session lifecycle mutex poisoned");
             if lifecycle.ensure_active().is_err()
-                || expected_request
-                    .is_some_and(|request| lifecycle.active_request.as_deref() != Some(request))
                 || self
                     .prompt_cancel
                     .lock()
@@ -547,14 +590,7 @@ impl SessionController {
             self.user_requests
                 .lock()
                 .expect("session question state mutex poisoned")
-                .as_ref()
-                .is_some_and(|state| {
-                    state.answer_ask_user_for_request(
-                        id,
-                        lifecycle.active_request.clone(),
-                        response,
-                    )
-                })
+                .answer(id, lifecycle.active_request.clone(), response)
         };
         if answered {
             self.publish_update(SessionUpdate::State);
@@ -887,8 +923,12 @@ impl SessionController {
             .expect("session question state mutex poisoned") = host
             .session()
             .agent()
-            .map(|agent| agent.user_request_state())
-            .or_else(|| Some(host.tool_runtime.state()));
+            .map_or_else(
+                || host.tool_runtime.state(),
+                |agent| agent.tool_runtime_state(),
+            )
+            .user_requests()
+            .clone();
         let context_window = host
             .connected_provider
             .as_ref()

@@ -58,18 +58,6 @@ enum Action {
     State {
         handle: String,
     },
-    InspectExtensions {
-        handle: String,
-        operation_id: Option<String>,
-    },
-    ReloadPlugins {
-        handle: String,
-        operation_id: String,
-    },
-    McpInventory { handle: String },
-    McpApply { handle: String, operation_id: String },
-    McpReconnect { handle: String, operation_id: String, name: Option<String> },
-    McpInspectOperation { handle: String, operation_id: String },
     Children {
         handle: String,
     },
@@ -101,7 +89,6 @@ enum Action {
     },
     Answer {
         handle: String,
-        request: String,
         user_request: String,
         answers: Vec<api::Answer>,
     },
@@ -241,16 +228,11 @@ impl Fixture {
                         content: agent_types::ToolResultContent::Text("actual public output".into()), is_error: false,
                         details: mimir_plugin_sdk::json::to_wire(&json!({"generic":"kept"}))?,
                         output_profile: Some(profile),
+                        outcome: None,
                     };
                     json!({"live":live,"saved":saved})
                 },
                 Action::State { handle } => json!(self.session(&handle)?.state(context).await?),
-                Action::InspectExtensions { handle, operation_id } => json!(self.session(&handle)?.inspect_extensions(context, operation_id).await?),
-                Action::ReloadPlugins { handle, operation_id } => json!(self.session(&handle)?.reload_plugins(context, operation_id).await?),
-                Action::McpInventory { handle } => json!(self.session(&handle)?.mcp_inventory().map_err(|e| format!("{e:?}"))?),
-                Action::McpApply { handle, operation_id } => json!(self.session(&handle)?.mcp_apply(context, operation_id).await.map_err(|e| format!("{e:?}"))?),
-                Action::McpReconnect { handle, operation_id, name } => json!(self.session(&handle)?.mcp_reconnect(context, operation_id, name).await.map_err(|e| format!("{e:?}"))?),
-                Action::McpInspectOperation { handle, operation_id } => json!(self.session(&handle)?.mcp_inspect_operation(&operation_id).map_err(|e| format!("{e:?}"))?),
                 Action::Children { handle } => {
                     json!(self.session(&handle)?.children(context).await?)
                 }
@@ -296,11 +278,10 @@ impl Fixture {
                 ),
                 Action::Answer {
                     handle,
-                    request,
                     user_request,
                     answers,
                 } => {
-                    self.session(&handle)?.answer(&request, &user_request, &answers)?;
+                    self.session(&handle)?.answer(&user_request, &answers)?;
                     json!(true)
                 }
                 Action::DecidePlan {

@@ -127,10 +127,9 @@ fn agent_builds_receive_isolated_tool_extension_maps() {
     builder.tool_extensions.insert(41_u8);
 
     let parent_extensions = builder.agent_tool_extensions();
-    parent_extensions.insert(mimir_types::GoalContext::new(
-        mimir_types::GoalId::new("goal-parent"),
-        None,
-    ));
+    parent_extensions.insert(mimir_types::GoalContext::new(mimir_types::GoalId::new(
+        "goal-parent",
+    )));
     let child_extensions = builder.agent_tool_extensions();
 
     assert_eq!(child_extensions.get::<u8>().as_deref(), Some(&41));
@@ -481,6 +480,7 @@ fn build_summary_parent_and_child(
     let child = builder
         .build_subagent(crate::subagents::runs::SubagentBuildRequest {
             run_id: "child-run".to_string(),
+            attempt: std::sync::Arc::new(|| 1),
             launch: crate::subagents::runs::SubagentLaunch {
                 agent: "general".to_string(),
                 role: None,
@@ -524,6 +524,7 @@ fn build_summary_parent_and_child(
                 plan_eligible: false,
                 connection: child_connection,
                 effective_tools: Vec::new(),
+                can_modify_workspace: false,
                 mcp_servers: mimir_agent::profiles::AgentMcpScope::None,
                 preloaded_skills: Vec::new(),
                 reasoning_level: None,
@@ -665,7 +666,7 @@ fn tree_parent_and_child() -> (tempfile::TempDir, mimir_agent::Agent, mimir_agen
 #[tokio::test]
 async fn a_child_agents_write_blocks_the_parents_read() {
     let (_temp, parent, child) = tree_parent_and_child();
-    let (parent_state, child_state) = (parent.user_request_state(), child.user_request_state());
+    let (parent_state, child_state) = (parent.tool_runtime_state(), child.tool_runtime_state());
     let write = child_state.file_access().write().await;
     let blocked = tokio::time::timeout(
         std::time::Duration::from_millis(50),

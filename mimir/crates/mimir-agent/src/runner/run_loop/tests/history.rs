@@ -509,7 +509,7 @@ async fn empty_goal_resume_does_not_repeat_the_prior_user_message() {
             .unwrap(),
     );
     let input = RunInput::continue_task("").with_task_intent(TaskIntent::Goal {
-        goal: mimir_types::GoalContext::new(mimir_types::GoalId::new("goal-resume"), None),
+        goal: mimir_types::GoalContext::new(mimir_types::GoalId::new("goal-resume")),
     });
 
     collect_stream_events_input(agent, input).await;
