@@ -45,9 +45,8 @@ export function ProjectOverlapDialog({
             Other work is active in this project
           </AlertDialogTitle>
           <AlertDialogDescription>
-            Another coding conversation is working in the same canonical project
-            folder. Your prompt has not been admitted. Continue only if you
-            intend to overlap this work.
+            Another chat is working in this project folder. Your message hasn't
+            been sent. Continue only if you want both chats working here.
           </AlertDialogDescription>
         </AlertDialogHeader>
         <div className="min-w-0 space-y-3 text-sm">
@@ -69,15 +68,13 @@ export function ProjectOverlapDialog({
             </ul>
           </details>
           <p className="text-muted-foreground">
-            This warning is not a filesystem lock, sandbox, or comprehensive
-            nested-workspace detector. It does not grant authority over another
-            owner or guarantee absence of file conflicts. Native capacity limits
-            and conversation execution leases still apply.
+            Studio doesn't lock the folder, so both chats can change the same
+            files.
           </p>
           {disabled && (
             <output className="block">
-              Wait for the connected native view before continuing. You can
-              cancel this prompt now.
+              Wait for the chat to connect before continuing. You can cancel
+              this message now.
             </output>
           )}
         </div>

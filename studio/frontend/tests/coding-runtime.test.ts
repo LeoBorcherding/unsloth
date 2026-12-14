@@ -129,8 +129,7 @@ async function installedRuntime(
         configuration: { provider: "provider", model: "model", mode: "build" },
         active_request: null,
         requests: [],
-        pending_user_request: false,
-        user_request: null,
+        user_requests: [],
       },
       root: {
         cut: { journal: "root", leaf: rows.length ? "leaf" : null },
@@ -193,13 +192,12 @@ test("installed runtime upcoming assistant placeholder is not a native transcrip
     continuationRequested: null,
     planControl: null,
     planControlReconciling: false,
-    planControlUncertain: false,
-    planControlNotice: null,
     planControlError: null,
     goalChanging: null,
     reconcilingGoal: null,
     goalNotice: null,
-    answerTarget: null,
+    answerTargets: [],
+    shownRequest: null,
     answerForms: [],
     commands: null,
     discoveringCommands: false,
@@ -224,10 +222,9 @@ test("installed runtime upcoming assistant placeholder is not a native transcrip
         mode: "build",
       },
       active_request: "request",
-      pending_user_request: false,
       plan: null,
       action_disabled_reason: null,
-      user_request: null,
+      user_requests: [],
       requests: [
         { id: "request", status: "running", submission_key: "submission" },
       ],
@@ -292,7 +289,7 @@ test("coding route stays authenticated and excludes general-chat execution and t
       compilerOptions: { module: ts.ModuleKind.ESNext, jsx: ts.JsxEmit.ReactJSX },
     }).outputText;
     assert.doesNotMatch(
-      executable.replace('import { ContextUsageBar, useExternalProvidersStore } from "@/features/chat";', ""),
+      executable.replace('import { useExternalProvidersStore } from "@/features/chat";', ""),
       /from ["'][^"']*(?:features\/chat|app-sidebar|assistant-ui\/thread|chat-history|sandbox|model-picker)/,
     );
     assert.doesNotMatch(

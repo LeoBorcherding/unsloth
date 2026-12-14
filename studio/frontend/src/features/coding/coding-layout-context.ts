@@ -6,5 +6,4 @@ import { createContext } from "react";
 export const CodingLayoutHosts = createContext<{
   settingsPanel: HTMLElement | null;
   settingsTrigger: HTMLElement | null;
-  contextUsage: HTMLElement | null;
-}>({ settingsPanel: null, settingsTrigger: null, contextUsage: null });
+}>({ settingsPanel: null, settingsTrigger: null });

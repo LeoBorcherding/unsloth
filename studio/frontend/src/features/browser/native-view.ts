@@ -848,8 +848,8 @@ function movingWindow(): boolean {
 
 function pageRect(): { tab: BrowserTab; entry: Extract<BrowserEntry, { kind: "web" }>; rect: DOMRect } | null {
   const state = useBrowserStore.getState();
-  if (!state.open) return null;
-  const tab = state.tabs.find((candidate) => candidate.id === state.activeTabId);
+  const tabId = held ?? (state.open ? state.activeTabId : null);
+  const tab = state.tabs.find((candidate) => candidate.id === tabId);
   if (!tab || tab.nativeError) return null;
   const entry = currentEntry(tab);
   if (entry.kind !== "web") return null;
@@ -1366,7 +1366,35 @@ const MOTION_EVENTS = ["transitionrun", "transitionend", "animationstart", "anim
 const MOTION_MS = 500;
 let motionUntil = 0;
 
+// A page shown by another surface (Coding's side panel) in place of the chat's, with no chat or browser panel.
+let held: string | null = null;
+let starts = 0;
+let stopViews = () => {};
+let wake = () => {};
+
+/** Shows `tabId`'s page wherever its placeholder is, until the returned release. */
+export function holdNativePage(tabId: string): () => void {
+  held = tabId;
+  const stop = startNativeViews();
+  wake();
+  return () => {
+    if (held === tabId) held = null;
+    stop();
+  };
+}
+
+/** One sync loop however many surfaces show pages; the last to stop closes them. */
 export function startNativeViews(): () => void {
+  if (starts++ === 0) stopViews = runNativeViews();
+  let stopped = false;
+  return () => {
+    if (stopped) return;
+    stopped = true;
+    if (--starts === 0) stopViews();
+  };
+}
+
+function runNativeViews(): () => void {
   listenOnce();
   panelUp = true;
   let frame = 0;
@@ -1457,6 +1485,7 @@ export function startNativeViews(): () => void {
   };
   window.addEventListener(FLOATING_PRESS_EVENT, floatingPressed);
   const interval = window.setInterval(schedule, RECHECK_MS);
+  wake = schedule;
   void askLayered().then(schedule);
   schedule();
 
@@ -1474,6 +1503,7 @@ export function startNativeViews(): () => void {
     window.removeEventListener(FLOATING_MOVE_EVENT, floatingMoved);
     window.removeEventListener(FLOATING_PRESS_EVENT, floatingPressed);
     window.clearInterval(interval);
+    wake = () => {};
     panelUp = false;
     tooltipHold = 0;
     // close pages because hidden native views keep scripts and media running; a page at work

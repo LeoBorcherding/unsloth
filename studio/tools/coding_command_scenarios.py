@@ -143,13 +143,13 @@ def run_command_scenarios(page, context, base, provider, first, report, scenario
             expect(uncertainty).to_contain_text(f"/{handled_name} may or may not have run. It was not repeated.", timeout=60000)
             expect(check).to_be_enabled(timeout=60000)
             assert len(delivered) == 1
-            expect(blocker).to_have_text("Waiting for the native command outcome.", timeout=60000)
+            expect(blocker).to_have_text("Waiting for the command to finish.", timeout=60000)
             page.reload()
             open_saved(page, base, conversation, ready=False)
             expect(uncertainty).to_contain_text(f"/{handled_name} may or may not have run. It was not repeated.", timeout=60000)
             # The reopened view's own automatic receipt read must have failed before the outage ends.
             expect(check).to_be_enabled(timeout=60000)
-            expect(blocker).to_have_text("Waiting for the native command outcome.", timeout=60000)
+            expect(blocker).to_have_text("Waiting for the command to finish.", timeout=60000)
             snapshot(page, "commands-reloaded-uncertainty")
             receipt_outage["active"] = False
             with page.expect_response(lambda response: response.url == endpoint + "/commands/" + delivered[0]["operation_id"], timeout=60000) as receipt_reply:
@@ -195,22 +195,18 @@ def run_command_scenarios(page, context, base, provider, first, report, scenario
     scenario("A2-native-busy-admission", "Compression sent through the authenticated coding API (the composer cannot run commands while Running) was rejected natively while a real HTTP-provider request was running; accepted request settled normally")
 
     public_history = transcript.inner_text()
-    # The composer's context ring is the only rendered usage surface; it exists
+    # The status card's footer is the only rendered usage surface; it exists
     # exactly when native usage reports a context window.
-    ring = page.get_by_test_id("coding-context-usage")
     window = (captured_state(base, headers, conversation).get("usage") or {}).get("context_window")
     if window:
         usage = open_context_usage(page)
-        expect(usage).to_contain_text("tokens")
+        expect(usage).to_contain_text("%")
         snapshot(page, "commands-desktop-context")
-        page.keyboard.press("Escape")
-        expect(usage).to_have_count(0)
-        expect(ring).to_be_focused()
     else:
-        expect(ring).to_have_count(0)
+        expect(page.get_by_test_id("coding-context-usage")).to_have_count(0)
     assert transcript.inner_text() == public_history
     provider.assert_no_request()
-    scenario("A2-context-usage", "The context ring reflected native usage and the public transcript stayed unchanged")
+    scenario("A2-context-usage", "The status card footer reflected native usage and the public transcript stayed unchanged")
 
     compression = page.get_by_test_id("coding-compression-status")
     with page.expect_response(lambda response: response.url == endpoint + "/commands" and response.request.method == "POST", timeout=90000) as compressing:

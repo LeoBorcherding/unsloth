@@ -10,11 +10,11 @@ from __future__ import annotations
 import json
 import urllib.request
 
-from coding_ui import expect_connected, expect_opened, header_action, opened_id, prompt, saved_row
+from coding_ui import activity_toggle, expect_connected, expect_opened, header_action, opened_id, prompt, saved_row
 
 # The send explanation names the first blocker; it replaces disabled-prompt checks
 # because typing stays enabled while native admission is withheld.
-VIEW_BLOCKED = "Waiting for a connected, reconstructed native view."
+VIEW_BLOCKED = "Waiting for the chat to connect."
 
 
 VIEW_FAULT_SCRIPT = """(() => {
@@ -88,7 +88,7 @@ def run_recovery_scenarios(page, context, base, provider, first, second_id, repo
     def expand_latest_activity():
         # Settled turns fold their activity group and unmount its tool rows.
         group = page.get_by_test_id("coding-transcript").get_by_test_id("coding-activity-group").last
-        toggle = group.locator("button").first
+        toggle = activity_toggle(group)
         expect(toggle).to_be_visible(timeout=60000)
         if toggle.get_attribute("aria-expanded") != "true":
             toggle.click()

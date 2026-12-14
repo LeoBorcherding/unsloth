@@ -352,7 +352,7 @@ class InteractionRun:
         page, expect = self.page, self.expect
         group = page.get_by_test_id("coding-activity-group").filter(has_text="Thought process").last
         expect(group).to_be_visible()
-        toggle = group.locator(":scope > button[aria-expanded]")
+        toggle = coding_ui.activity_toggle(group)
         if toggle.get_attribute("aria-expanded") != "true":
             toggle.click()
         reasoning = group.get_by_test_id("coding-reasoning")
@@ -646,18 +646,13 @@ class InteractionRun:
         page.keyboard.press("Escape")
         page.keyboard.press("Escape")
         expect(picker).to_be_hidden()
-        usage = page.get_by_test_id("coding-context-usage")
-        expect(usage).to_be_visible()
         before = len([item for item in self.report["browser_requests"] if "/diagnostics/" in item["path"]])
-        # The ring's compact details open on click; there is no diagnostics surface.
+        # The status card's footer is the whole usage surface; there is no diagnostics surface.
         details = coding_ui.open_context_usage(page)
         details_text = details.inner_text()
-        assert "token" in details_text.lower() and len(details_text) < 200
+        assert "context" in details_text.lower() and len(details_text) < 200
         assert "{" not in details_text and "diagnostic" not in details_text.lower()
-        expect(page.get_by_role("dialog")).to_have_count(1)
         self.snapshot("minimal-context-details")
-        page.keyboard.press("Escape")
-        expect(details).to_be_hidden()
         after = len([item for item in self.report["browser_requests"] if "/diagnostics/" in item["path"]])
         assert before == after and provider_count == len(self.provider.pending)
         self.passed("compact-picker-context", {"context_details": details_text, "diagnostic_requests_before": before, "diagnostic_requests_after": after, "provider_requests_unchanged": True})

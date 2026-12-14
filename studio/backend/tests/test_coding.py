@@ -38,6 +38,9 @@ def coding_app(monkeypatch, tmp_path):
 @pytest.mark.parametrize("method,path,body", [
     ("GET", "/summary-model", None),
     ("PUT", "/summary-model", {"target": None}),
+    ("GET", "/command-allowlist?project=/tmp", None),
+    ("POST", "/command-allowlist", {"project": "/tmp", "command": "git status"}),
+    ("DELETE", "/command-allowlist?project=/tmp&prefix=git%20status", None),
     ("GET", "/projects/browse", None),
     ("GET", "/catalog?cwd=/", None),
     ("GET", "/catalog", None),
@@ -60,12 +63,12 @@ def coding_app(monkeypatch, tmp_path):
     ("POST", "/conversations/known-id/configuration", {"provider": "native-provider", "model": "native-model"}),
     ("POST", "/conversations/known-id/requests/exact-request/withdraw", None),
     ("POST", "/conversations/known-id/requests/exact-request/cancel", None),
-    ("POST", "/conversations/known-id/requests/exact-request/questions/exact-question/answers", {
+    ("POST", "/conversations/known-id/user-requests/exact-question/answers", {
         "subscription": "live-view", "answers": [{"question_id": "choice", "selected_options": ["One"], "freeform_text": None}]}),
     ("POST", "/conversations/known-id/entries", {"cut": {"journal": "root", "leaf": None}}),
     ("POST", "/conversations/known-id/mode", {"mode": "plan"}),
-    ("GET", "/conversations/known-id/terminal-permissions", None),
-    ("PUT", "/conversations/known-id/terminal-permissions", {"mode": "ask"}),
+    ("GET", "/conversations/known-id/permissions", None),
+    ("PUT", "/conversations/known-id/permissions", {"terminal": "ask"}),
     ("POST", "/conversations/known-id/plan-actions", {"plan_id": "exact-plan", "revision": "native-revision", "decision": "implement"}),
     ("POST", "/conversations/known-id/goal", {"revision": "native-revision", "action": "pause"}),
     ("GET", "/conversations/known-id/commands", None),
@@ -73,6 +76,11 @@ def coding_app(monkeypatch, tmp_path):
     ("GET", "/conversations/known-id/commands/command-op", None),
     ("POST", "/conversations/known-id/commit-message", {"comparison": "task"}),
     ("GET", "/conversations/known-id/children/agent-exact/attempts/1", None),
+    ("POST", "/conversations/known-id/children/agent-exact/attempts/1/messages", {"text": "Check the fixture."}),
+    ("POST", "/conversations/known-id/children/agent-exact/attempts/1/stop", None),
+    ("GET", "/summaries", None),
+    ("GET", "/conversations/known-id/terminals", None),
+    ("POST", "/conversations/known-id/terminals/launch-exact/stop", None),
 ])
 async def test_every_surface_requires_existing_studio_auth(coding_app, method, path, body):
     app, _ = coding_app
@@ -340,8 +348,9 @@ async def test_mode_and_plan_actions_keep_native_revision_and_admission(coding_a
         async def command(self, method, params, *, expected_generation = None):
             assert expected_generation == 1
             calls.append((method, params))
-            if method == "set_mode":
-                return {"conversation_id": params["conversation_id"], "mode": params["mode"]}
+            if method == "configure":
+                return {"provider": "p", "model": "m", "reasoning": None, "preserve_thinking": None,
+                        **params["configuration"]}
             raise CodingRuntimeError("stale_plan", "The native plan revision changed; inspect the current plan.")
     app.state.coding_runtime = RecordingRuntime()
     async with httpx.AsyncClient(transport = httpx.ASGITransport(app = app), base_url = "http://test", headers = headers) as client:
@@ -355,7 +364,8 @@ async def test_mode_and_plan_actions_keep_native_revision_and_admission(coding_a
         for invalid in ({"plan_id": "exact-plan", "decision": "implement"}, {**plan, "decision": "unknown"}, {**plan, "mode": "build"}):
             assert (await client.post("/api/coding/conversations/exact-conversation/plan-actions", json = invalid)).status_code == 422
         assert (await client.post("/api/coding/conversations/exact-conversation/mode", json = {"mode": "fast"})).status_code == 422
-    assert calls == [("set_mode", {"conversation_id": "exact-conversation", "mode": "plan"}), ("decide_plan", {"conversation_id": "exact-conversation", **plan})]
+    assert calls == [("configure", {"conversation_id": "exact-conversation", "configuration": {"mode": "plan"}}),
+                     ("decide_plan", {"conversation_id": "exact-conversation", **plan})]
 
 
 @pytest.mark.asyncio
@@ -373,15 +383,20 @@ async def test_goal_commands_preserve_native_admission_identity_and_refusals(cod
             return {"conversation_id": params["conversation_id"], "request_id": "goal-request" if params["action"] in ("start", "resume") else None}
     app.state.coding_runtime = RecordingRuntime()
     async with httpx.AsyncClient(transport = httpx.ASGITransport(app = app), base_url = "http://test", headers = headers) as client:
-        for action in ("start", "edit", "pause", "resume", "clear"):
-            body = {"revision": "exact-native-owner-goal-revision", "action": action}
-            if action in ("start", "edit"):
-                body["objective"] = "Native goal objective"
-            if action in ("start", "resume"):
-                body["duration_seconds"] = 1800
+        revision = {"revision": "exact-native-owner-goal-revision"}
+        for body in (
+            {"action": "start", "objective": "Native goal objective", "done_when": ["Tests pass", "Docs updated"], "max_rounds": 30},
+            {"action": "edit", "objective": "Native goal objective"},
+            {"action": "pause"},
+            {"action": "resume"},
+            {"action": "resume", "guidance": {"kind": "accept_alternative"}},
+            {"action": "resume", "guidance": {"kind": "text", "text": "Use the read-only token"}},
+            {"action": "clear"},
+        ):
+            body = {**revision, **body}
             result = await client.post("/api/coding/conversations/exact-conversation/goal", json = body)
             assert result.status_code == 200
-            assert result.json() == {"conversation_id": "exact-conversation", "request_id": "goal-request" if action in ("start", "resume") else None}
+            assert result.json() == {"conversation_id": "exact-conversation", "request_id": "goal-request" if body["action"] in ("start", "resume") else None}
             assert calls[-1] == ("change_goal", {"conversation_id": "exact-conversation", **body})
         for revision, message in (("stale-owner", "stale"), ("busy-owner", "unrelated")):
             result = await client.post("/api/coding/conversations/exact-conversation/goal", json = {"revision": revision, "action": "pause"})
@@ -394,8 +409,15 @@ async def test_goal_commands_preserve_native_admission_identity_and_refusals(cod
             {"revision": "r", "action": "start", "objective": " "},
             {"revision": "r", "action": "edit"},
             {"revision": "r", "action": "pause", "objective": "not allowed"},
-            {"revision": "r", "action": "resume", "duration_seconds": 5},
-            {"revision": "r", "action": "start", "objective": "work", "duration_seconds": True},
+            {"revision": "r", "action": "start", "objective": "work", "duration_seconds": 1800},
+            {"revision": "r", "action": "start", "objective": "work", "max_rounds": 0},
+            {"revision": "r", "action": "start", "objective": "work", "max_rounds": True},
+            {"revision": "r", "action": "start", "objective": "work", "done_when": [" "]},
+            {"revision": "r", "action": "start", "objective": "work", "done_when": ["x"] * 65},
+            {"revision": "r", "action": "resume", "max_rounds": 30},
+            {"revision": "r", "action": "pause", "guidance": {"kind": "accept_alternative"}},
+            {"revision": "r", "action": "resume", "guidance": {"kind": "text", "text": "  "}},
+            {"revision": "r", "action": "resume", "guidance": {"kind": "answer"}},
             {"revision": "r", "action": "clear", "force": True},
         ):
             result = await client.post("/api/coding/conversations/exact-conversation/goal", json = invalid)
@@ -404,7 +426,7 @@ async def test_goal_commands_preserve_native_admission_identity_and_refusals(cod
 
 
 @pytest.mark.asyncio
-async def test_child_inspection_forwards_exact_attempt_and_native_cut_without_controls(coding_app):
+async def test_child_inspection_forwards_exact_attempt_and_native_cut(coding_app):
     app, headers = coding_app
     calls = []
     outcome = {"handle": "agent-exact", "attempt": 1, "status": "completed", "result": "earlier result", "error": None}
@@ -436,13 +458,57 @@ async def test_child_inspection_forwards_exact_attempt_and_native_cut_without_co
         for journal in ["child", {"child": ""}, {"child": "agent-exact", "private": True}, {"child": "x" * 129}]:
             response = await client.post(prefix + "/entries", json = {"cut": {"journal": journal, "leaf": None}})
             assert response.status_code == 422
-        for action in ["launch", "continue", "steer", "stop"]:
+        for action in ["launch", "continue", "steer"]:
             response = await client.post(prefix + "/children/agent-exact/attempts/1/" + action)
             assert response.status_code == 404
     assert calls == [
         ("child_detail", {"conversation_id": "exact-conversation", "handle": "agent-exact", "attempt": 1}),
         ("read_entries", {"conversation_id": "exact-conversation", "cut": cut, "anchor": "latest", "max_entries": 100, "max_bytes": 262144}),
         ("child_detail", {"conversation_id": "exact-conversation", "handle": "agent-exact", "attempt": 3}),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_a_person_messages_or_stops_exactly_one_running_subagent(coding_app):
+    app, headers = coding_app
+    calls = []
+    control = {"agent-live": "accepted", "agent-done": "terminal", "agent-closing": "finalizing", "agent-old": "attempt_changed"}
+    class RecordingRuntime(RuntimeDouble):
+        async def command(self, method, params, *, expected_generation = None):
+            assert expected_generation == 1
+            calls.append((method, params))
+            if params["handle"] == "agent-unknown":
+                raise CodingRuntimeError("not_found", "Subagent was not found.")
+            state = control[params["handle"]]
+            return {"conversation_id": params["conversation_id"], "handle": params["handle"], "attempt": params["attempt"],
+                    "control": state, "current_attempt": 3 if state == "attempt_changed" else None}
+    app.state.coding_runtime = RecordingRuntime()
+    prefix = "/api/coding/conversations/exact-conversation/children"
+    async with httpx.AsyncClient(transport = httpx.ASGITransport(app = app), base_url = "http://test", headers = headers) as client:
+        sent = await client.post(prefix + "/agent-live/attempts/2/messages", json = {"text": "Check the fixture first."})
+        assert sent.status_code == 202
+        assert sent.json()["control"] == "accepted"
+        stopped = await client.post(prefix + "/agent-live/attempts/2/stop")
+        assert stopped.status_code == 202
+        assert stopped.json()["control"] == "accepted"
+        for handle, words in (("agent-done", "already finished"), ("agent-closing", "finishing"), ("agent-old", "started again")):
+            for action, body in (("messages", {"text": "Too late."}), ("stop", None)):
+                refused = await client.post(f"{prefix}/{handle}/attempts/1/{action}", json = body)
+                assert refused.status_code == 409, (handle, action)
+                assert words in refused.json()["detail"]
+        missing = await client.post(prefix + "/agent-unknown/attempts/1/stop")
+        assert missing.status_code == 404
+        before = len(calls)
+        for body in ({"text": ""}, {"text": "  \n"}, {"text": "x" * 65537}, {"text": "ok", "attempt": 1}, {}):
+            assert (await client.post(prefix + "/agent-live/attempts/2/messages", json = body)).status_code == 422, body
+        for attempt in ("0", "4294967296", "latest"):
+            assert (await client.post(prefix + f"/agent-live/attempts/{attempt}/stop")).status_code == 422
+        unpinned = await client.post(prefix + "/agent-live/attempts/2/stop", headers = {"X-Mimir-Runtime-Generation": ""})
+        assert unpinned.status_code == 422
+        assert len(calls) == before, "invalid input never reaches the agent"
+    assert calls[:2] == [
+        ("message_child", {"conversation_id": "exact-conversation", "handle": "agent-live", "attempt": 2, "text": "Check the fixture first."}),
+        ("stop_child", {"conversation_id": "exact-conversation", "handle": "agent-live", "attempt": 2}),
     ]
 
 
@@ -526,7 +592,7 @@ async def test_retired_same_generation_view_requires_deliberate_reopen_only_at_v
     try:
         async with httpx.AsyncClient(transport = httpx.ASGITransport(app = app), base_url = "http://test", headers = headers) as client:
             response = await client.get("/api/coding/conversations/retired/events")
-        assert response.status_code == {"not_found": 404, "closed": 502, "busy": 409}[code]
+        assert response.status_code == {"not_found": 404, "closed": 409, "busy": 409}[code]
         assert (response.headers.get("X-Mimir-Requires-Reopen") == "true") is requires_reopen
         # Other missing resources are not evidence that the execution owner died.
         with pytest.raises(CodingRuntimeError) as lookup:
@@ -989,6 +1055,10 @@ async def test_plan_handoff_creates_from_the_reviewed_native_revision(coding_app
             calls.append((method, params, expected_generation))
             if method == "state":
                 return state
+            if method == "decide_plan":
+                # As natively: the revision names the status, so saving changes it.
+                state["plan"] = {"id": "plan", "revision": "saved", "status": "saved_stopped"}
+                return {"conversation_id": "source", "plan_id": "plan", "decision": "save_and_stop", "request_id": None}
             assert method == "create"
             return {"info": {"id": "destination", "cwd": "/project", "runtime_generation": 7}}
 
@@ -999,10 +1069,166 @@ async def test_plan_handoff_creates_from_the_reviewed_native_revision(coding_app
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test", headers=headers) as client:
         response = await client.post("/api/coding/conversations", json=body)
         assert response.status_code == 201
+        # The source's plan stops waiting: saved there, implemented in the fresh chat.
         assert calls == [("state", {"conversation_id": "source"}, 7),
-                         ("create", {"cwd": "/project", "configuration": target}, 7)]
+                         ("create", {"cwd": "/project", "configuration": target}, 7),
+                         ("decide_plan", {"conversation_id": "source", "plan_id": "plan", "revision": "rev",
+                                          "decision": "save_and_stop"}, 7),
+                         ("state", {"conversation_id": "source"}, 7)]
+        calls.clear()
+        # A plan already saved is not saved again.
+        state["plan"] = {"id": "plan", "revision": "rev", "status": "saved_stopped"}
+        assert (await client.post("/api/coding/conversations", json=body)).status_code == 201
+        assert [method for method, _, _ in calls] == ["state", "create"]
         calls.clear()
         for patch in ({"revision": "updated"}, {"clipped": True}, {"status": "implementing"}):
             state["plan"] = {"id": "plan", "revision": "rev", "status": "review_pending", **patch}
             assert (await client.post("/api/coding/conversations", json=body)).status_code == 409
         assert all(method == "state" for method, _, _ in calls)
+
+        # Reopened, the source's saved plan names the chat implementing it; another revision does not.
+        plans = [{"id": "plan", "revision": "rev", "status": "saved_stopped"},
+                 {"id": "plan", "revision": "later", "status": "saved_stopped"},
+                 {"id": "plan", "revision": "rev", "status": "implementing"}]
+        events = [{"type": "state", "state": {"plan": dict(plan)}} for plan in plans] + [{"type": "closed"}]
+
+        class Viewer:
+            observation_epoch = "epoch"
+
+            async def configure_local_serving(self, request):
+                pass
+
+            async def subscribe(self, conversation, *, expected_generation = None):
+                queue = asyncio.Queue()
+                for n, event in enumerate(events):
+                    queue.put_nowait({"subscription": "view", "position": n, "event": event})
+                return "view", queue
+
+            async def unsubscribe(self, subscription):
+                pass
+
+        app.state.coding_runtime = Viewer()
+        response = await client.get("/api/coding/conversations/source/events")
+        seen = [json.loads(line[6:])["event"] for line in response.text.splitlines() if line.startswith("data: ")]
+        assert [event["state"]["plan"].get("implemented_in") for event in seen[:3]] == ["destination", None, None]
+
+
+@pytest.mark.asyncio
+async def test_a_plan_saved_by_its_handoff_names_the_chat_implementing_it(coding_app):
+    app, headers = coding_app
+    state = {"info": {"id": "source", "cwd": "/project"},
+             "plan": {"id": "plan", "revision": "review_pending:f", "status": "review_pending"}}
+
+    class PlanRuntime(RuntimeDouble):
+        observation_epoch = "epoch"
+
+        async def command(self, method, params, *, expected_generation=None):
+            if method == "decide_plan":
+                state["plan"] = {"id": "plan", "revision": "saved_stopped:f", "status": "saved_stopped"}
+                return {}
+            if method == "state":
+                return state
+            return {"info": {"id": "destination", "cwd": "/project", "runtime_generation": 7}}
+
+        async def subscribe(self, conversation, *, expected_generation = None):
+            queue = asyncio.Queue()
+            queue.put_nowait({"subscription": "view", "position": 0, "event": {"type": "state", "state": {"plan": dict(state["plan"])}}})
+            queue.put_nowait({"subscription": "view", "position": 1, "event": {"type": "closed"}})
+            return "view", queue
+
+        async def unsubscribe(self, subscription):
+            pass
+
+    app.state.coding_runtime = PlanRuntime()
+    source = {"conversation_id": "source", "runtime_generation": 7, "plan_id": "plan", "revision": "review_pending:f"}
+    body = {"cwd": "/project", "plan_source": source, "configuration": {"provider": "local", "model": "m", "mode": "build"}}
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test", headers=headers) as client:
+        assert (await client.post("/api/coding/conversations", json=body)).status_code == 201
+        response = await client.get("/api/coding/conversations/source/events")
+    seen = [json.loads(line[6:])["event"] for line in response.text.splitlines() if line.startswith("data: ")]
+    assert seen[0]["state"]["plan"]["implemented_in"] == "destination", "the source shows where its plan is implemented"
+
+
+@pytest.mark.asyncio
+async def test_a_source_view_open_during_a_plan_handoff_reloads_to_name_the_chat_implementing_it(coding_app):
+    app, headers = coding_app
+    plan = {"id": "plan", "revision": "saved_stopped:f", "status": "saved_stopped"}
+    views = []
+
+    class PlanRuntime(RuntimeDouble):
+        observation_epoch = "epoch"
+
+        async def command(self, method, params, *, expected_generation=None):
+            if method == "state":
+                return {"info": {"id": "source", "cwd": "/project"}, "plan": plan}
+            return {"info": {"id": "destination", "cwd": "/project", "runtime_generation": 7}}
+
+        async def subscribe(self, conversation, *, expected_generation = None):
+            queue = asyncio.Queue()
+            queue.put_nowait({"subscription": "view", "position": 0, "event": {"type": "state", "state": {"plan": dict(plan)}}})
+            if views:
+                queue.put_nowait({"subscription": "view", "position": 1, "event": {"type": "closed"}})
+            views.append(queue)
+            return "view", queue
+
+        async def unsubscribe(self, subscription):
+            pass
+
+    app.state.coding_runtime = PlanRuntime()
+    source = {"conversation_id": "source", "runtime_generation": 7, "plan_id": "plan", "revision": "saved_stopped:f"}
+    body = {"cwd": "/project", "plan_source": source, "configuration": {"provider": "local", "model": "m", "mode": "build"}}
+    seen = lambda response: [json.loads(line[6:])["event"] for line in response.text.splitlines() if line.startswith("data: ")]
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test", headers=headers) as client:
+        watching = asyncio.create_task(client.get("/api/coding/conversations/source/events"))
+        while not (views and views[0].empty()):
+            await asyncio.sleep(0.01)
+        assert (await client.post("/api/coding/conversations", json=body)).status_code == 201
+        before = seen(await asyncio.wait_for(watching, 5))
+        assert [event["type"] for event in before] == ["state", "invalidated"]
+        assert "implemented_in" not in before[0]["state"]["plan"]
+        after = seen(await client.get("/api/coding/conversations/source/events"))
+    assert after[0]["state"]["plan"]["implemented_in"] == "destination", "the reloaded view names the implementing chat"
+
+
+@pytest.mark.asyncio
+async def test_a_running_requests_start_reaches_the_browser_as_time_elapsed(coding_app):
+    import time
+
+    app, headers = coding_app
+    started = time.time_ns() // 1_000_000 - 5_000
+    running = {"execution": {"started_at_ms": started, "duration_ms": None},
+               "last_response": {"output_tokens": 812, "duration_ms": 9400}}
+    finished = {"execution": {"started_at_ms": started, "duration_ms": 552_000}, "last_response": None}
+    events = [
+        {"type": "start", "state": {"usage": running}},
+        {"type": "usage", "usage": running, "compression": None},
+        {"type": "state", "state": {"usage": finished}},
+        {"type": "usage", "usage": {"execution": {"started_at_ms": None, "duration_ms": None}}},
+        {"type": "usage", "usage": {"execution": None, "last_response": None}},
+    ]
+    items = [{"subscription": "view", "position": n, "event": event} for n, event in enumerate(events)]
+    items.append({"subscription": "view", "position": len(items), "event": {"type": "closed"}})
+
+    class Runtime:
+        observation_epoch = "epoch"
+
+        async def configure_local_serving(self, request):
+            pass
+
+        async def subscribe(self, conversation, *, expected_generation = None):
+            queue = asyncio.Queue()
+            for item in items:
+                queue.put_nowait(json.loads(json.dumps(item)))
+            return "view", queue
+
+        async def unsubscribe(self, subscription):
+            pass
+
+    app.state.coding_runtime = Runtime()
+    async with httpx.AsyncClient(transport = httpx.ASGITransport(app = app), base_url = "http://test", headers = headers) as client:
+        response = await client.get("/api/coding/conversations/saved/events")
+    observed = [json.loads(line[6:])["event"] for line in response.text.splitlines() if line.startswith("data: ")]
+    elapsed = [observed[0]["state"]["usage"]["execution"].pop("elapsed_ms"),
+               observed[1]["usage"]["execution"].pop("elapsed_ms")]
+    assert all(5_000 <= value < 65_000 for value in elapsed), elapsed
+    assert observed[:-1] == events, "Only a running request gains elapsed time; nothing else changes"
