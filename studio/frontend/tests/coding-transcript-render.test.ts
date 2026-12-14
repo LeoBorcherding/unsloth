@@ -18,6 +18,7 @@ import * as fileChanges from "../src/features/coding/file-changes.ts";
 import * as format from "../src/features/coding/format.ts";
 import type * as FileReport from "../src/features/coding/file-change-report.tsx";
 import * as planTypes from "../src/features/coding/plan-types.ts";
+import * as questionFlow from "../src/features/coding/question-flow.ts";
 import * as subagent from "../src/features/coding/subagent.ts";
 import * as workspaceModel from "../src/features/coding/workspace-model.ts";
 import { loadWithStubs } from "./helpers/module-stubs.ts";
@@ -52,6 +53,7 @@ const stubs: Record<string, unknown> = {
   "./plan-card": { PlanCard: () => null },
   "./goal-event-row": { GoalEventRow: () => null, GoalTag: () => null },
   "./plan-types": planTypes,
+  "./question-flow": questionFlow,
   "./reply-prose": replyProse,
 };
 const fileReport = loadWithStubs<typeof FileReport>(
@@ -171,6 +173,42 @@ test("unresolved saved entries render explicit content feedback and a retry with
   assert.match(markup, /Read failed/);
   assert.match(markup, /Retry loading entry/);
   assert.doesNotMatch(markup, /Content clipped|>Activity<|disabled/);
+});
+
+test("an answered question reads as the question and what was picked or typed", () => {
+  const answer = (questions: CodingRow["answer"] extends infer A ? A extends { questions?: infer Q } ? Q : never : never): CodingRow => ({
+    id: "answer:e1",
+    entry_id: "e1",
+    request_id: "r1",
+    kind: "user",
+    text: "q4_k_m",
+    answer: {
+      request_id: "r1",
+      user_request_id: "u1",
+      answers: [
+        { question_id: "quant", selected_options: ["q4_k_m"], freeform_text: null },
+        { question_id: "where", selected_options: [], freeform_text: "the export folder" },
+      ],
+      questions,
+    },
+  });
+  const render = (row: CodingRow) =>
+    renderToStaticMarkup(
+      React.createElement(transcript.TranscriptBlocks, {
+        blocks: projectTranscript([row], latestWindow()),
+        run: null,
+      }),
+    );
+  const markup = render(
+    answer([
+      { id: "quant", prompt: "Which quantization?", allow_multiple: false, options: [{ label: "q4_k_m", description: "Smaller" }] },
+      { id: "where", prompt: "Where should it go?", allow_multiple: false, options: [] },
+    ]),
+  );
+  assert.match(markup, />Which quantization\?<\/span>.*>q4_k_m<\/span>/);
+  assert.match(markup, />Where should it go\?<\/span>.*>the export folder<\/span>/);
+  assert.doesNotMatch(markup, /Answered/);
+  assert.match(render(answer(null)), />Answered<\/span>.*>q4_k_m<\/span>/, "an answer saved without its questions reads alone");
 });
 
 test("an agent launch is its own inspectable card; calls about the agent stay rows with their output", () => {
@@ -348,6 +386,69 @@ test("tool rows show the verb with its argument, and a group of one command is n
   assert.doesNotMatch(live, /Running<\/span>/);
   assert.match(live, /head -100/);
   assert.match(live, /title="crates\/mimir-cli\/src\/main.rs"[^>]*>main.rs</);
+});
+
+test("a call's row says how it ended from its outcome, never from its output", () => {
+  const ended = (
+    id: string,
+    output: string,
+    outcome: NonNullable<CodingRow["tool"]>["outcome"],
+  ): CodingRow => ({
+    id,
+    kind: "tool",
+    request_id: "request",
+    tool: {
+      invocation_id: id,
+      call_id: `call-${id}`,
+      request_id: "request",
+      name: "shell",
+      title: "Run command",
+      argument: `step ${id}`,
+      status: "failed",
+      output,
+      outcome,
+      clipped: false,
+      quiet: false,
+      row_group: null,
+      display_kind: "shell",
+    },
+  });
+  const rows = [
+    ended("denied", "The user denied this tool call and said: keep the build folder", {
+      kind: "denied",
+      reason: "keep the build folder",
+    }),
+    ended("refused", "Tool execution denied: Writes outside the project are off.", {
+      kind: "refused",
+      reason: "Writes outside the project are off.",
+    }),
+    ended("stopped", "partial output", { kind: "cancelled", reason: null }),
+    ended("failed", "The user denied this tool call.", { kind: "failed", reason: null }),
+    ended("old", "Shell launch refused: no runner", null),
+  ];
+  const blocks = projectTranscript(rows, latestWindow());
+  const memory = new Map<string, boolean>([
+    [blocks[0].key, true],
+    ...rows.map((row): [string, boolean] => [`invocation:${row.id}`, true]),
+  ]);
+  const markup = renderToStaticMarkup(
+    React.createElement(
+      toolReport.DisclosureMemory,
+      { value: memory },
+      React.createElement(transcript.TranscriptBlocks, { blocks, run: null }),
+    ),
+  );
+  assert.match(markup, /Ran 3 commands · 1 denied · 1 refused · 1 stopped · 2 failed/);
+  assert.match(markup, />You denied this</);
+  assert.match(markup, />You denied this and said: keep the build folder</);
+  assert.match(markup, />Refused</);
+  assert.match(markup, />Refused without asking: Writes outside the project are off\.</);
+  assert.match(markup, />Stopped</);
+  assert.match(markup, /aria-label="Tool output"[^>]*>partial output</);
+  assert.match(markup, /aria-label="Tool output"[^>]*>The user denied this tool call\.</);
+  assert.match(markup, /aria-label="Tool output"[^>]*>Shell launch refused: no runner</);
+  assert.equal(markup.match(/>You denied this</g)?.length, 1);
+  assert.equal(markup.match(/>Refused</g)?.length, 1);
 });
 
 test("accepted input uses the user bubble without a loading banner or native identity", () => {
@@ -664,25 +765,4 @@ test("arrival motion is disabled under both reduced-motion settings", async () =
       assert.ok(rule.includes(selector), `${selector} in ${rule}`);
     assert.match(block, /animation: none/);
   }
-});
-
-test("a stopped subagent's ended-run notice says the person stopped it, in plain words", () => {
-  const row: CodingRow = {
-    id: "child:agent-1:1:live:9",
-    kind: "notice",
-    text: "Mimir reported a runtime interruption. Awaiting terminal cleanup.",
-    entry_id: null,
-    request_id: null,
-  };
-  const render = (status: "stopped" | "failed") =>
-    renderToStaticMarkup(
-      React.createElement(transcript.TranscriptBlocks, {
-        blocks: projectTranscript([row], latestWindow()),
-        run: null,
-        ending: { subject: "agent", status },
-      }),
-    );
-  assert.match(render("stopped"), />You stopped this agent\.</);
-  assert.match(render("failed"), />This agent stopped because of an error\.</);
-  assert.doesNotMatch(render("stopped") + render("failed"), /Mimir|runtime/);
 });

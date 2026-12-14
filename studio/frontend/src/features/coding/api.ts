@@ -182,8 +182,10 @@ export const codingApi: CodingApi = {
       },
     );
     const body: unknown = await response.json();
-    if (isRecord(body) && body.ok === true && body.history === "kept")
-      return { ok: true, history: "kept" };
+    if (isRecord(body) && body.ok === true)
+      return typeof body.unreferenced_head === "string"
+        ? { ok: true, unreferencedHead: body.unreferenced_head }
+        : { ok: true };
     if (
       isRecord(body) &&
       body.ok === false &&
@@ -191,7 +193,7 @@ export const codingApi: CodingApi = {
       typeof body.message === "string"
     )
       return { ok: false, code: body.code, message: body.message };
-    throw new Error("Studio sent a removal result it could not read.");
+    throw new Error("Studio sent a delete result it could not read.");
   },
   async createConversation(cwd, configuration, planSource) {
     const response = await codingRequest("/conversations", {

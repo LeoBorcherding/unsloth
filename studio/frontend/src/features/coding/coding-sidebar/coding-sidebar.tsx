@@ -2,6 +2,7 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import { useSidebar } from "@/components/ui/sidebar";
+import { useIsAccountOwner } from "@/features/auth";
 import { useRevealLabel } from "@/features/library/reveal";
 import { copyToClipboard } from "@/lib/copy-to-clipboard";
 import { toast } from "@/lib/toast";
@@ -52,6 +53,7 @@ export function CodingSidebar({ rowPadding }: { rowPadding: string }) {
   const { display, collapsed, setDisplay, toggleProject } =
     useCodingSidebarPrefs();
   const revealLabel = useRevealLabel();
+  const owner = useIsAccountOwner();
   const { isMobile, setOpenMobile } = useSidebar();
 
   useEffect(() => {
@@ -136,11 +138,14 @@ export function CodingSidebar({ rowPadding }: { rowPadding: string }) {
             }),
           )
       : null,
-    deleteChat: (chat, { removeWorktree, discardChanges }) =>
-      codingSession.deleteChat(chat.id, {
-        removeWorktree,
-        discard: discardChanges,
-      }),
+    // History is shared across accounts, so the server lets only the owner delete.
+    deleteChat: owner
+      ? (chat, { removeWorktree, discardChanges }) =>
+          codingSession.deleteChat(chat.id, {
+            removeWorktree,
+            discard: discardChanges,
+          })
+      : null,
     toggleProject,
     wantGit,
   };

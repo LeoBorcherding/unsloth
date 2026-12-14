@@ -45,6 +45,18 @@ function fixtureRun(): CodingRun {
           elapsed_ms: 51_000,
         },
       }),
+      childAttempt("docs", {
+        status: "stopped",
+        ended_by: { kind: "user", message: null },
+        presentation: {
+          agent_id: "docs",
+          attempt: 1,
+          agent: "Docs check",
+          description: "Check the docs for the resume flag",
+          status: "stopped",
+          elapsed_ms: 12_000,
+        },
+      }),
     ],
     [],
   );

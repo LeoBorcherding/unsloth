@@ -132,6 +132,24 @@ test("the current plan is a document card: status, version, title, what it names
   assert.match(markup, />Open in panel</);
 });
 
+test("the Delivery Plan's text above its first step reads under Steps, before the steps", () => {
+  disclosure.open = false;
+  const markup = render({
+    plan: {
+      ...plan,
+      markdown: markdown.replace(
+        "## Delivery Plan\n",
+        "## Delivery Plan\nRun these against staging only.\n\n",
+      ),
+    },
+    current: true,
+  });
+  assert.match(
+    markup,
+    />Steps<\/h3>[\s\S]*Run these against staging only\.[\s\S]*Parse arguments/,
+  );
+});
+
 test("a plan without stages or a known version shows only what it has", () => {
   disclosure.open = false;
   const markup = render({

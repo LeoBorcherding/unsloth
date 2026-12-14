@@ -65,6 +65,7 @@ import {
   createTranscriptReader,
 } from "./transcript-reader";
 import { CodingUnsentDraft } from "./unsent-draft";
+import { endedChanges, toTurnTiming } from "./workspace-model";
 
 const notice = "text-xs text-muted-foreground";
 const alert =
@@ -298,6 +299,15 @@ export function CodingSurface({
     if (priorRequest.current && requestId === null) refreshGit();
     priorRequest.current = requestId;
   }, [requestId, refreshGit]);
+  // The card's change counts follow the agent's writes while it works, not only at the end.
+  const ended = endedChanges(state?.rows ?? []);
+  const priorEnded = useRef(ended);
+  useEffect(() => {
+    if (ended > priorEnded.current) {
+      refreshGit();
+    }
+    priorEnded.current = ended;
+  }, [ended, refreshGit]);
   const [projection] = useState(createTranscriptProjection);
   const [disclosures] = useState(() => new Map<string, boolean>());
   const isLanding = !conversationId && Boolean(landing);
@@ -492,6 +502,7 @@ export function CodingSurface({
           conversationId={conversationId}
           state={state}
           run={run}
+          terminalPluginOutdated={runtimeStatus?.terminal_permissions === "plugin_outdated"}
         />
       }
       questionFocus={
@@ -607,7 +618,7 @@ export function CodingSurface({
                         blocks={blocks}
                         currentPlan={state?.viewingEarlier ? null : state?.native?.plan}
                         run={run ?? null}
-                        ending={{ subject: "turn", state }}
+                        ending={state ?? null}
                         turnActions={
                           state?.native && !state.viewingEarlier ? (
                             <ReplyMenu state={state} />
@@ -624,8 +635,8 @@ export function CodingSurface({
                     !state.native.user_requests.length && (
                       // Mounted for the whole request so its timer is stable.
                       <WorkingLine
-                        key={state.native.active_request}
                         hidden={tailStreaming}
+                        startedAt={toTurnTiming(state.native.usage).startedAt}
                       />
                     )}
                   {state && (

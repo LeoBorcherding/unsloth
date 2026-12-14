@@ -10,6 +10,7 @@ import {
   mergePlanRecord,
   samePlanContent,
 } from "./plan-types.ts";
+import { type AnsweredQuestion, answeredQuestions } from "./question-flow.ts";
 import type { CodingRow } from "./run-types.ts";
 import type { TodoSnapshot, TodoStatus } from "./todos.ts";
 
@@ -25,7 +26,8 @@ export interface PlanStage {
 /** The plan body in document order; `steps` marks where the stages read. */
 type PlanPart =
   | { kind: "section"; title: string | null; markdown: string }
-  | { kind: "steps" };
+  /** `intro` is the Delivery Plan's Markdown above its first stage, "" when none. */
+  | { kind: "steps"; intro: string };
 
 export interface PlanDocument {
   parts: PlanPart[];
@@ -131,17 +133,17 @@ function stageTitle(title: string): string {
   }
 }
 
-function numberedStages(lines: readonly Line[]): [string, string[]][] {
+/** Each numbered item's title and lines, and the lines above the first. */
+function numberedStages(lines: readonly Line[]) {
+  const intro: string[] = [];
   const stages: [string, string[]][] = [];
   for (const line of lines) {
     const match = line.outside ? /^\d+[.)] (.*)$/.exec(line.text) : null;
-    const title = match?.[1]
-      .replaceAll("**", "")
-      .trim();
+    const title = match?.[1].replaceAll("**", "").trim();
     if (title) stages.push([title, []]);
-    else stages.at(-1)?.[1].push(line.text);
+    else (stages.at(-1)?.[1] ?? intro).push(line.text);
   }
-  return stages;
+  return { intro, stages };
 }
 
 function dedent(lines: readonly string[]): string {
@@ -157,6 +159,9 @@ const sourceExtensions = new Set(
     " ",
   ),
 );
+
+/** A plan or step title as plain words: the design draws titles without code spans. */
+export const plainTitle = (title: string) => title.replaceAll("`", "");
 
 /** Inline code that reads as a project path: it has a folder or a source file extension. */
 function isPath(code: string): boolean {
@@ -178,12 +183,15 @@ function stage(title: string, detail: string): PlanStage {
   return { title: stageTitle(title), detail, file };
 }
 
-/** The stage title without a trailing file chip, which views show beside it,
- * nor the dash or colon that led into the chip ("Entry point — `cli.py`"). */
+/** The stage title without a trailing file chip that a dash or colon leads
+ * into ("Entry point — `cli.py`"); views show that chip beside it. A chip that
+ * is part of the sentence ("Add tests in `tests/a.py`") stays in it. */
 export function stageLabel(stage: PlanStage): string {
   const chip = stage.file && `\`${stage.file}\``;
-  return chip && stage.title.endsWith(chip)
-    ? stage.title.slice(0, -chip.length).replace(/[\s:—–-]+$/u, "")
+  if (!chip || !stage.title.endsWith(chip)) return stage.title;
+  const lead = stage.title.slice(0, -chip.length);
+  return /[:—–-]\s*$/u.test(lead)
+    ? lead.replace(/[\s:—–-]+$/u, "")
     : stage.title;
 }
 
@@ -211,24 +219,25 @@ export function parsePlan(markdown: string): PlanDocument {
   // The title heading is the plan's name, which the views show on their own.
   const sections = splitSections(lines, level);
   let stages: PlanStage[] | null = null;
+  let intro = "";
   let delivery = -1;
   for (let index = sections.length - 1; index >= 0 && !stages; index--) {
     const section = sections[index];
     if (!section.title || !isDelivery(section.title)) continue;
     const inner = fencedLines(section.lines.join("\n"));
-    const byHeading = splitSections(inner, level + 1).slice(1);
+    const [above, ...byHeading] = splitSections(inner, level + 1);
+    const numbered = numberedStages(inner);
     const found = byHeading.length
       ? byHeading.map((item) => stage(item.title ?? "", body(item.lines)))
-      : numberedStages(inner).map(([title, rest]) =>
-          stage(title, dedent(rest)),
-        );
+      : numbered.stages.map(([title, rest]) => stage(title, dedent(rest)));
     if (found.length) {
       stages = found;
+      intro = body(byHeading.length ? above.lines : numbered.intro);
       delivery = index;
     }
   }
   const parts: PlanPart[] = sections.flatMap((section, index): PlanPart[] => {
-    if (index === delivery) return [{ kind: "steps" }];
+    if (index === delivery) return [{ kind: "steps", intro }];
     const markdown = body(section.lines);
     return hasContent(markdown)
       ? [{ kind: "section", title: section.title, markdown }]
@@ -246,21 +255,29 @@ export function parsePlan(markdown: string): PlanDocument {
 // History
 
 export interface PlanRevision {
-  /** 1 for the first proposal in the loaded rows. */
-  version: number;
   plan: NativePlan;
+  /** When it was proposed; null while live. */
+  at: string | null;
   /** The user's last message before this revision; null for the first. */
   feedback: string | null;
+  feedbackAt: string | null;
+  /** When the user approved this revision; null before, or while live. */
+  approvedAt: string | null;
 }
 
 export interface PlanHistory {
   revisions: PlanRevision[];
-  /** The user's answers to the agent's questions while it planned. */
-  decisions: string[];
+  /** The agent's questions the user answered while it planned. */
+  decisions: AnsweredQuestion[];
 }
 
+const approvedAt = (row: CodingRow) =>
+  row.plan?.status === "accepted" || row.plan?.status === "implementing"
+    ? (row.at ?? null)
+    : null;
+
 /**
- * One plan's revisions in transcript order. Only distinct text is a revision;
+ * One plan's revisions in the loaded rows, in order. Only distinct text is a revision;
  * lifecycle records (saved, accepted, implemented) repeat the one before. Answers
  * count from the message that started the plan up to its latest revision.
  */
@@ -269,9 +286,9 @@ export function planHistory(
   planId: string,
 ): PlanHistory | null {
   const revisions: PlanRevision[] = [];
-  const decisions: string[] = [];
-  let answers: string[] = [];
-  let feedback: string | null = null;
+  const decisions: AnsweredQuestion[] = [];
+  let answers: AnsweredQuestion[] = [];
+  let feedback: { text: string; at: string | null } | null = null;
   for (const row of rows) {
     if (row.plan) {
       if (row.plan.id !== planId) {
@@ -281,20 +298,23 @@ export function planHistory(
       const last = revisions.at(-1);
       if (last && samePlanContent(last.plan, row.plan)) {
         last.plan = mergePlanRecord(last.plan, row.plan);
+        last.approvedAt ??= approvedAt(row);
         continue;
       }
       revisions.push({
-        version: revisions.length + 1,
         plan: row.plan,
-        feedback: last ? feedback : null,
+        at: row.at ?? null,
+        feedback: (last && feedback?.text) || null,
+        feedbackAt: (last && feedback?.at) || null,
+        approvedAt: approvedAt(row),
       });
       decisions.push(...answers);
       answers = [];
       feedback = null;
     } else if (row.answer) {
-      if (row.text?.trim()) answers.push(row.text.trim());
+      answers.push(...(answeredQuestions(row.answer) ?? []));
     } else if (row.kind === "user" && row.text?.trim()) {
-      feedback = row.text.trim();
+      feedback = { text: row.text.trim(), at: row.at ?? null };
       if (!revisions.length) answers = [];
     }
   }

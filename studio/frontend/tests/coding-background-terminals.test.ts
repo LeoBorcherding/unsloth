@@ -107,6 +107,25 @@ test("an active run keeps polling, and its end reads once more before stopping",
   assert.equal(terminals.getSnapshot().terminals, null);
 });
 
+test("a failed read after the run keeps the last list and is retried while the card is open", async () => {
+  let failing = false;
+  const { terminals, reads, wait } = harness(() => {
+    if (failing) throw new Error("offline");
+    return [entry("server")];
+  });
+  terminals.watch(true, false);
+  await settle();
+  failing = true;
+  await wait(TERMINAL_POLL_MS);
+  await wait(TERMINAL_POLL_MS);
+  assert.equal(reads.length, 3);
+  assert.equal(terminals.getSnapshot().terminals?.[0].launchId, "server");
+  failing = false;
+  await wait(TERMINAL_POLL_MS);
+  assert.equal(reads.length, 4);
+  assert.equal(terminals.getSnapshot().terminals?.[0].launchId, "server");
+});
+
 test("Stop removes the row once the harness confirms, and a refusal keeps it", async () => {
   let listed = [entry("vite"), entry("api")];
   const { terminals, stops, refuseStops } = harness(() => listed);
@@ -133,7 +152,7 @@ test("Stop removes the row once the harness confirms, and a refusal keeps it", a
   );
 });
 
-test("only running commands are listed, by their first line, started on this clock", () => {
+test("only running commands are listed, by their first line, started on this clock, with the subagent that started each", () => {
   const rows = toBackgroundTerminals(
     [
       {
@@ -142,7 +161,11 @@ test("only running commands are listed, by their first line, started on this clo
         duration_ms: 4_000,
         url: "http://localhost:5173/",
       },
-      { ...entry("b"), duration_ms: null },
+      {
+        ...entry("b"),
+        duration_ms: null,
+        agent: { kind: "child", handle: "agent-7f", attempt: 2 },
+      },
       entry("c", "failed"),
     ],
     10_000,
@@ -153,7 +176,14 @@ test("only running commands are listed, by their first line, started on this clo
       command: "cd web && pnpm dev",
       startedAt: 6_000,
       url: "http://localhost:5173/",
+      owner: null,
     },
-    { launchId: "b", command: "pnpm dev", startedAt: null, url: null },
+    {
+      launchId: "b",
+      command: "pnpm dev",
+      startedAt: null,
+      url: null,
+      owner: "agent-7f",
+    },
   ]);
 });

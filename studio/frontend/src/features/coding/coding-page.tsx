@@ -27,8 +27,8 @@ import { projectName } from "./project-name";
 import { useCodingPanel } from "./panel-controller";
 import { ProjectPicker, recentProjects } from "./project-picker";
 import type { CodingRun } from "./run-session";
-import { chatName } from "./session";
-import { TerminalPermissionMenu } from "./terminal-permission-pill";
+import { chatName, chatProject } from "./session";
+import { TerminalPermissionMenu, TerminalPluginOutdated } from "./terminal-permission-pill";
 import { RuntimeNotice } from "./runtime-notice";
 import {
   codingMaintenance as maintenance,
@@ -138,6 +138,12 @@ export function CodingPage() {
     setFolderOpen(true);
   };
   const project = state.project;
+  const listed =
+    state.active &&
+    state.conversations.find((item) => item.id === state.active?.id);
+  const activeProject = state.active
+    ? chatProject(listed || state.active)
+    : null;
   const workspace = state.active ? state.active.cwd : project;
   const landingBlocked = state.openingUncertainty
     ? "Check the sidebar: the last conversation may already have been created."
@@ -176,16 +182,25 @@ export function CodingPage() {
               )}
             >
               <h2
-                className="min-w-0 truncate font-heading text-sm font-medium"
+                className="flex min-w-0 items-center gap-2 font-heading text-ui-13p5"
                 data-testid="coding-opened-conversation"
                 title={state.active?.cwd ?? undefined}
               >
-                {state.active
-                  ? chatName(state, state.active) ||
-                    (state.active.cwd
-                      ? projectName(state.active.cwd)
-                      : "New conversation")
-                  : "New conversation"}
+                {activeProject && (
+                  <>
+                    <span className="shrink-0 whitespace-nowrap text-muted-foreground">
+                      {projectName(activeProject)}
+                    </span>
+                    <span aria-hidden className="shrink-0 text-muted-foreground/60">
+                      /
+                    </span>
+                  </>
+                )}
+                <span className="min-w-0 truncate font-medium">
+                  {state.active
+                    ? chatName(state, state.active) || "Untitled chat"
+                    : "New conversation"}
+                </span>
               </h2>
               {state.pending && (
                 <LoaderCircle
@@ -259,7 +274,9 @@ export function CodingPage() {
                     ? null
                     : {
                         provider: state.selection?.provider,
-                        terminalPermissions: project && (runtime.status?.terminal_permissions_available || state.terminalMode !== "auto") ? (
+                        terminalPermissions: project && runtime.status?.terminal_permissions === "plugin_outdated" ? (
+                          <TerminalPluginOutdated />
+                        ) : project && (runtime.status?.terminal_permissions === "available" || state.terminalMode !== "auto") ? (
                           <TerminalPermissionMenu
                             key={project}
                             mode={state.terminalMode}

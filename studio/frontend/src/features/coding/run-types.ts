@@ -94,7 +94,6 @@ export interface NativeGoalEvent {
     | "round_limit"
     | "verified"
     | "alternative_accepted";
-  at: string;
   /** Indexes into `goal.done_when` this change's review found met first. */
   newly_met: number[];
   /** The goal as this change left it. */
@@ -180,6 +179,8 @@ export interface ConversationSummary {
 /** A background command the model started, with the local address its output names. */
 export interface BackgroundTerminalEntry {
   launch_id: string;
+  /** The agent that started it. */
+  agent?: UserRequestSource;
   command: string;
   status: "running" | "completed" | "failed" | "terminated";
   /** Grows while it runs. */
@@ -206,6 +207,8 @@ export interface PermissionsReply {
   terminal: PermissionMode | null;
   edits: "ask" | "allow" | null;
   allow_edits_until_goal_ends: boolean | null;
+  /** Sent once, when the plugin could not read or save this chat's permissions. */
+  notice?: string;
 }
 export interface NativeState {
   /** `updated_at`: RFC 3339 time of the newest saved entry, or null. */
@@ -271,6 +274,8 @@ export interface CodingRow {
   child?: ChildAttempt;
   text?: string;
   entry_id?: string | null;
+  /** When its journal entry was saved; null while live, absent on fragments and placeholders. */
+  at?: string | null;
   request_id?: string | null;
   clipped?: boolean;
   historical?: boolean;
@@ -280,6 +285,8 @@ export interface CodingRow {
     request_id: string;
     user_request_id: string;
     answers: NativeAnswer[];
+    /** What was asked, paired with `answers` by position; null for answers saved before the harness kept them. */
+    questions?: NativeQuestion[] | null;
   };
   image_count?: number;
   tool?: {
@@ -301,7 +308,16 @@ export interface CodingRow {
     subagent?: ChildPresentation | null;
     output_profile?: ToolOutputProfile | null;
     historical?: boolean;
+    /** The file a running write or edit writes, relative to the working directory; null otherwise. */
+    target_path?: string | null;
+    /** Null while running or saved, and on results saved before the harness recorded it. */
+    outcome?: ToolOutcome | null;
   };
+}
+/** How a finished call ended. `reason`: what the person typed with a denial, or why it was refused. */
+export interface ToolOutcome {
+  kind: "completed" | "failed" | "denied" | "refused" | "cancelled";
+  reason: string | null;
 }
 export interface ContentReference {
   cut: JournalCut;

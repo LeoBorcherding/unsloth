@@ -2,7 +2,7 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import type { CodingRunState, QuestionAnswerForm } from "./run-session.ts";
-import type { NativeAnswer, NativeQuestion } from "./run-types.ts";
+import type { CodingRow, NativeAnswer, NativeQuestion } from "./run-types.ts";
 import type { OptionPager } from "./ui/numbered-option-card.tsx";
 import type { RequestQueue } from "./workspace-model.ts";
 
@@ -81,4 +81,26 @@ export function questionStatus(form: OpenQuestionForm, live: boolean): string {
         ? "Answer not accepted · review the error and draft"
         : "";
   }
+}
+
+/** One answered question: what was asked, the chosen options' labels and any typed text. */
+export interface AnsweredQuestion {
+  prompt: string;
+  choices: string[];
+  text: string | null;
+}
+
+/** What an answer row answered, question by question; null when it was saved without its questions. */
+export function answeredQuestions(
+  answer: CodingRow["answer"],
+): AnsweredQuestion[] | null {
+  const questions = answer?.questions;
+  if (!(answer && questions)) return null;
+  return answer.answers.flatMap((given, index) => {
+    const question = questions[index];
+    const text = given.freeform_text?.trim() || null;
+    return question && (given.selected_options.length || text)
+      ? [{ prompt: question.prompt, choices: given.selected_options, text }]
+      : [];
+  });
 }

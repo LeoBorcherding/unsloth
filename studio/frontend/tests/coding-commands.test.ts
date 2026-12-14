@@ -171,7 +171,10 @@ function harness(storage = memorySubmissionStorage()) {
   };
 }
 
-function commandComposer(run: ReturnType<typeof createCodingRun>) {
+function commandComposer(
+  run: ReturnType<typeof createCodingRun> | null,
+  landing: Record<string, unknown> = {},
+) {
   let text = "";
   let hook = 0;
   const hooks: unknown[] = [];
@@ -260,9 +263,10 @@ function commandComposer(run: ReturnType<typeof createCodingRun>) {
     hook = 0;
     return nodes(
       composer.CodingComposer({
-        conversationId: "session",
+        conversationId: run ? "session" : null,
         run,
-        state: run.getSnapshot(),
+        state: run?.getSnapshot() ?? null,
+        ...landing,
         draft,
         canEdit: true,
         sendBlocked: null,
@@ -305,7 +309,7 @@ function commandComposer(run: ReturnType<typeof createCodingRun>) {
         },
       });
       // The primitive sends only when the production handler leaves Enter alone.
-      if (key === "Enter" && !shiftKey && !prevented) await run.send(text);
+      if (key === "Enter" && !shiftKey && !prevented) await run?.send(text);
       return { prevented, text };
     },
   };
@@ -350,6 +354,38 @@ test("cold Enter preserves /plan while native command discovery is pending", asy
     });
   } finally {
     release();
+    h.run.detach();
+  }
+});
+
+test("a bare /goal typed on the landing opens the goal draft instead of starting a chat", async () => {
+  let started = 0;
+  const composer = commandComposer(null, {
+    onStart: () => started++,
+    onStartGoal: () => {},
+  });
+  composer.type("/goal");
+  assert.deepEqual(await composer.press("Enter"), { prevented: true, text: "" });
+  assert.equal(started, 0, "no chat is created for a goal without an objective");
+});
+
+test("a bare /goal typed in a chat opens the goal draft; with an objective it goes to the harness", async () => {
+  const h = harness();
+  await h.start();
+  h.api.commands = async (id) => ({
+    conversation_id: id,
+    commands: [{ name: "goal", aliases: [], description: "Work toward a goal", argument: "objective", availability: "any" }],
+  });
+  await h.run.discoverCommands();
+  try {
+    const composer = commandComposer(h.run);
+    composer.type("/goal");
+    assert.deepEqual(await composer.press("Enter"), { prevented: true, text: "" });
+    assert.deepEqual(h.invocations, []);
+    composer.type("/goal Make every test pass");
+    assert.equal((await composer.press("Enter")).prevented, false);
+    assert.deepEqual(h.invocations, [{ name: "goal", tail: "Make every test pass" }]);
+  } finally {
     h.run.detach();
   }
 });

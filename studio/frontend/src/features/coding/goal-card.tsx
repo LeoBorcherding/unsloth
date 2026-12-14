@@ -10,6 +10,7 @@ import {
   goalProgress,
   goalStatusLine,
 } from "./goal";
+import { checkTimes } from "./goal-events";
 import { useCodingPanel } from "./panel-controller";
 import type { CodingRun, CodingRunState } from "./run-session";
 import type { GoalAction, GoalGuidance } from "./run-types";
@@ -84,7 +85,16 @@ function CheckGlyph({ status }: { status: GoalCheck["status"] }) {
   );
 }
 
-function Checks({ checks, mono }: { checks: GoalCheck[]; mono: boolean }) {
+function Checks({
+  checks,
+  mono,
+  times,
+}: {
+  checks: GoalCheck[];
+  mono: boolean;
+  /** When each check was met, by its text; the verified card shows none. */
+  times: ReadonlyMap<string, string>;
+}) {
   return (
     <ul className="flex flex-col">
       {checks.map((check, index) => (
@@ -116,6 +126,7 @@ function Checks({ checks, mono }: { checks: GoalCheck[]; mono: boolean }) {
                 )}
               >
                 {check.evidence}
+                {times.has(check.text) && ` · ${times.get(check.text)}`}
               </span>
             )}
           </span>
@@ -283,7 +294,11 @@ export function GoalCard({
               )}
             </p>
           )}
-          <Checks checks={checks} mono={verified} />
+          <Checks
+            checks={checks}
+            mono={verified}
+            times={verified ? new Map() : checkTimes(state.rows, goal.id)}
+          />
         </div>
       )}
       <div

@@ -8,6 +8,7 @@ import { CodingHttpError } from "../src/features/coding/errors.ts";
 import { chatName, createCodingSession } from "../src/features/coding/session.ts";
 import type {
   CodingApi,
+  CodingChatMeta,
   CodingConversation,
   CodingListedConversation,
 } from "../src/features/coding/types.ts";
@@ -41,7 +42,7 @@ const listed = (row: CodingConversation): CodingListedConversation => ({
 function nativeApi(overrides: Partial<CodingApi> = {}): CodingApi {
   return {
     listConversations: async () => [],
-    deleteChat: async () => ({ ok: true, history: "kept" }),
+    deleteChat: async () => ({ ok: true }),
     changeChatMeta: async () => unmarked,
     createConversation: async () => ({ id: "native-new", cwd: "/canonical" }),
     openConversation: async (id) => ({ id, cwd: "/saved" }),
@@ -649,11 +650,18 @@ test("handoff preview prioritizes the complete plan and recent public messages w
 
 test("another model implements only the current reviewed plan in a fresh Build conversation", async () => {
   const calls: unknown[][] = [];
+  let saved: CodingChatMeta = unmarked;
+  let listedRows: CodingListedConversation[] = [];
   const session = createCodingSession(nativeApi({
     async openConversation(id) { return { id, cwd: "/saved", runtime_generation: 9 }; },
     async createConversation(...args) {
       calls.push(args);
       return { id: "build-session", cwd: "/saved" };
+    },
+    listConversations: async () => listedRows,
+    async changeChatMeta(_id, change) {
+      saved = { ...saved, ...change };
+      return saved;
     },
   }), { setTerminalMode: async () => {} });
   await session.openConversation("source");
@@ -679,6 +687,11 @@ test("another model implements only the current reviewed plan in a fresh Build c
   assert.equal(session.getSnapshot().autoSend, true);
   const state = session.getSnapshot();
   assert.equal(chatName(state, { id: "build-session", cwd: "/saved" }), "Parser", "named by the plan, not its seeding words");
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  listedRows = [{ id: "build-session", cwd: "/saved", title: "Implement the following reviewed plan.", meta: saved, updated_at: 1 }];
+  await session.refreshConversations();
+  assert.equal(chatName(session.getSnapshot(), { id: "build-session", cwd: "/saved" }), "Parser",
+    "the harness's title from the seeding words does not replace the plan's name");
 });
 
 test("a new chat is named at once by what was asked, until the harness titles it", async () => {

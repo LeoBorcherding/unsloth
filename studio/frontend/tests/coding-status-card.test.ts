@@ -100,6 +100,7 @@ const { StatusCardView } = loadWithStubs<typeof StatusCardModule>(
     "./panel-controller": panelStub,
     "./status-background": background,
     "./subagent": subagent,
+    "./subagent-card": { useElapsed: (reported: number | null) => reported },
     "./ui": {
       DiffCount: ({
         added,
@@ -142,6 +143,8 @@ function render(
     pinned?: boolean;
     children?: ChildAttempt[];
     totals?: workspaceModel.GitChangeTotals | null;
+    /** False for a checkout without Git. */
+    git?: false;
     background?: BackgroundModule.BackgroundView;
   } = {},
 ) {
@@ -149,7 +152,10 @@ function render(
     conversationId: "chat",
     run: state,
     children: options.children ?? [],
-    git: git(options.totals === undefined ? null : options.totals),
+    git:
+      options.git === false
+        ? null
+        : git(options.totals === undefined ? null : options.totals),
     finishedUnread: false,
   });
   return renderToStaticMarkup(
@@ -313,6 +319,15 @@ test("a finished turn folds into summaries with Review and Commit", () => {
   );
   assert.match(html, /2 of 2 tasks/);
   assert.match(html.replace(/<[^>]+>/g, ""), /2 agents finished.* · 41k tokens/);
+  const stopped = childAttempt("c", {
+    status: "stopped",
+    presentation: { agent_id: "c", attempt: 1, agent: "Explore", description: "Look", status: "stopped" },
+  });
+  assert.match(
+    render(state, { children: [done("a", 30_000), stopped] }).replace(/<[^>]+>/g, ""),
+    /1 agent finished · 1 stopped/,
+    "an agent the person stopped is not counted as finished",
+  );
   assert.match(
     render(state, { pinned: false }),
     /Done</,
@@ -379,6 +394,33 @@ test("Compact shows only above 85% and only when the native command can run now"
   assert.doesNotMatch(
     render(runState({ commands: [compress] }, usage(500))),
     /Compact/,
+  );
+});
+
+test("a finished turn keeps context use, with Compact when it runs high", () => {
+  const finished = runState(
+    {
+      commands: [compress],
+      completion: { request_id: "r1", stop_reason: "end", error: null },
+    },
+    {
+      ...usage(900),
+      requests: [{ id: "r1", status: "completed", submission_key: null }],
+    },
+  );
+  assert.match(
+    render(finished),
+    /Turn finished.*Context .*90%.*900 \/ 1k.*Compact/,
+  );
+});
+
+test("without a branch, tasks or agents the pill still opens the card through context use", () => {
+  const pill = render(runState({}, usage(500)), { pinned: false, git: false });
+  assert.match(pill, /aria-label="Context 50% used\. Show workspace details"/);
+  assert.equal(
+    render(runState(), { pinned: false, git: false }),
+    "",
+    "nothing to show, no pill",
   );
 });
 
@@ -533,6 +575,26 @@ test("a finished turn with a verified goal says the reviewer accepted it and off
   const verified = goal({ checklist: [{ requirement: "Tests pass", evidence: "12 passed" }], limitations: null, completed_at: "2026-12-01T10:09:12Z" });
   assert.match(verified, /<button[^>]*aria-label="Goal verified, reviewer accepted. Show the goal"[^>]*>.*Goal verified.* · reviewer accepted/);
   assert.doesNotMatch(goal(null), /Goal verified|reviewer accepted/, "no review verdict reached Studio");
+});
+
+test("a subagent's command names the subagent and can be stopped like the main agent's", () => {
+  const view: BackgroundModule.BackgroundView = {
+    terminals: workspaceModel.toBackgroundTerminals(
+      [
+        { launch_id: "main", command: "pnpm dev", status: "running", duration_ms: 5_000, url: null, agent: { kind: "main" } },
+        { launch_id: "child", command: "pytest -f", status: "running", duration_ms: 5_000, url: null, agent: { kind: "child", handle: "runner", attempt: 1 } },
+      ],
+      Date.now(),
+    ),
+    stopping: [],
+    onStop() {},
+  };
+  const children = [childAttempt("runner", { profile: "test-runner", status: "completed" })];
+  const working = rowsOf(render(runState({}, running), { background: view, children }));
+  assert.doesNotMatch(working[0] ?? "", /Test runner/, "the main agent's command names no one");
+  assert.match(working[1] ?? "", /pytest -f<\/span>.*Test runner/);
+  const finished = rowsOf(render(finishedTurn(), { background: view, children }));
+  assert.match(finished[1] ?? "", /pytest -f<\/span>.*Test runner.*still running.*aria-label="Stop pytest -f"/);
 });
 
 test("a command being stopped says so in place of its Stop button", () => {

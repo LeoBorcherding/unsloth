@@ -13,13 +13,18 @@ import {
   Map as MapIcon,
   Minus,
 } from "lucide-react";
-import { type ReactNode, useState, useSyncExternalStore } from "react";
+import {
+  Fragment,
+  type ReactNode,
+  useState,
+  useSyncExternalStore,
+} from "react";
 import type { PanelView } from "./panel-controller";
+import { clockTime } from "./goal";
 import { PanelEmpty } from "./panel-empty";
 import { InlineCode } from "./plan-card";
 import {
   type DiffLine,
-  type PlanRevision,
   type StepStatus,
   lineDiff,
   stageLabel,
@@ -27,6 +32,8 @@ import {
 import type { CodingRun } from "./run-session";
 import { Chip, ProgressSegments } from "./ui";
 import { type Plan, type PlanStep, toPlan } from "./workspace-model";
+
+type NumberedRevision = Plan["revisions"][number];
 
 const statusChips: Record<Plan["status"], { label: string; icon: ReactNode }> =
   {
@@ -57,7 +64,7 @@ function CurrentPlan({ run }: { run: CodingRun }) {
 /** The plan beside the chat: where it stands, its steps, how it changed and what was decided. */
 function PlanView({ plan }: { plan: Plan }) {
   const chip = statusChips[plan.status];
-  const decisions = plan.history?.decisions ?? [];
+  const decisions = plan.decisions;
   return (
     <article
       className="flex min-h-0 flex-1 flex-col overflow-y-auto pb-1 font-heading"
@@ -100,24 +107,23 @@ function PlanView({ plan }: { plan: Plan }) {
             ),
         )
       )}
-      {plan.history && (
+      {plan.revisions.length > 0 && (
         <PanelSection title="Revisions" className="pt-2.5 pb-3">
-          {plan.history.revisions
-            .slice()
-            .reverse()
-            .map((revision) => (
+          {plan.revisions
+            .map((revision, index) => (
               <RevisionRow
                 key={revision.version}
                 revision={revision}
                 current={revision.version === plan.version}
-                previous={plan.history?.revisions[revision.version - 2] ?? null}
+                previous={plan.revisions[index - 1] ?? null}
               />
-            ))}
+            ))
+            .reverse()}
         </PanelSection>
       )}
       {decisions.length > 0 && (
         <PanelSection title="Decided along the way" className="pt-2.5 pb-4">
-          {decisions.map((answer, index) => (
+          {decisions.map((decision, index) => (
             <div
               // biome-ignore lint/suspicious/noArrayIndexKey: answers are positional in one plan.
               key={index}
@@ -129,10 +135,16 @@ function PlanView({ plan }: { plan: Plan }) {
                 strokeWidth={1.75}
               />
               <span className="min-w-0 break-words">
-                {answer}
-                <span className="text-muted-foreground">
-                  , your answer when asked
-                </span>
+                {decision.prompt}
+                {decision.choices.map((choice) => (
+                  <Fragment key={choice}>
+                    {" "}
+                    <code className="rounded-[4px] bg-secondary px-[5px] font-mono text-[11.5px]">
+                      {choice}
+                    </code>
+                  </Fragment>
+                ))}
+                {decision.text && ` ${decision.text}`}
               </span>
             </div>
           ))}
@@ -142,13 +154,14 @@ function PlanView({ plan }: { plan: Plan }) {
   );
 }
 
-/** "Step 2 of 4 · v2 approved by you" while building; what the plan holds before. */
+/** "Step 2 of 4 · v2 approved by you at 10:24" while building; what the plan holds before. */
 function PlanStanding({ plan }: { plan: Plan }) {
   const progress = plan.progress;
+  const approvedTime = clockTime(plan.approvedAt);
   const approved =
     plan.version !== null &&
     (plan.status === "building" || plan.status === "done")
-      ? `v${plan.version} approved by you`
+      ? `v${plan.version} approved by you${approvedTime ? ` at ${approvedTime}` : ""}`
       : null;
   const steps = plan.steps?.length ?? 0;
   const files = plan.document.files;
@@ -272,12 +285,16 @@ function RevisionRow({
   current,
   previous,
 }: {
-  revision: PlanRevision;
+  revision: NumberedRevision;
   current: boolean;
-  previous: PlanRevision | null;
+  previous: NumberedRevision | null;
 }) {
   const [comparing, setComparing] = useState(false);
   const first = revision.version === 1;
+  // Feedback's time when it led to this revision, else when it was proposed.
+  const time = clockTime(
+    revision.feedback ? revision.feedbackAt : revision.at,
+  );
   return (
     <div
       className="flex min-w-0 gap-2.5 py-1.5"
@@ -302,17 +319,26 @@ function RevisionRow({
         >
           {first ? "First draft" : (revision.feedback ?? "Revised")}
         </span>
-        {previous && (
+        {(previous || time) && (
           <span className="text-ui-12 text-muted-foreground">
-            {revision.feedback && "Your feedback · "}
-            <button
-              type="button"
-              aria-expanded={comparing}
-              onClick={() => setComparing((open) => !open)}
-              className="rounded text-nav-fg underline underline-offset-2 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-            >
-              {comparing ? "Hide changes" : `Compare with v${previous.version}`}
-            </button>
+            {[revision.feedback && "Your feedback", time]
+              .filter(Boolean)
+              .join(" · ")}
+            {previous && (
+              <>
+                {(revision.feedback || time) && " · "}
+                <button
+                  type="button"
+                  aria-expanded={comparing}
+                  onClick={() => setComparing((open) => !open)}
+                  className="rounded text-nav-fg underline underline-offset-2 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                >
+                  {comparing
+                    ? "Hide changes"
+                    : `Compare with v${previous.version}`}
+                </button>
+              </>
+            )}
           </span>
         )}
         {comparing && previous && (

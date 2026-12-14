@@ -15,7 +15,7 @@ import * as workspaceModel from "../src/features/coding/workspace-model.ts";
 import * as lucide from "lucide-react";
 import * as questionFlow from "../src/features/coding/question-flow.ts";
 import { loadWithStubs } from "./helpers/module-stubs.ts";
-import { createCodingRun } from "../src/features/coding/run-session.ts";
+import { codingSendBlockedReason, createCodingRun } from "../src/features/coding/run-session.ts";
 import { CodingHttpError } from "../src/features/coding/errors.ts";
 import type {
   AnswerTarget,
@@ -736,11 +736,14 @@ test("the composer presents only a host-confirmed approval with the complete eff
   try {
     await h.start(state);
     assert.equal(render(), "", "an ordinary question cannot impersonate a tool approval");
+    assert.equal(codingSendBlockedReason(h.run.getSnapshot()), "Answer the question first.");
     const command = "printf " + "x".repeat(270) + " distinguish-the-suffix";
     const approval = { tool: "shell", cwd: "/project/example", reason: "Run the tests", input: {command} };
     const confirmed = {...state, user_requests: [{...state.user_requests[0], approval}]};
     await h.event({type: "state", state: confirmed});
     assert.ok(render().includes(command));
+    assert.equal(codingSendBlockedReason(h.run.getSnapshot()), "Allow or deny the request above first.",
+      "a pending approval is not called a question");
     assert.equal(h.run.getSnapshot().answerForms[0].question.approval?.tool, "shell");
     assert.match(render(), /Allow once/);
     assert.match(render(), /Deny/);
@@ -803,6 +806,58 @@ test("the composer asks one question at a time with numbered options, paging and
     );
     assert.equal(questionFlow.hasAnswer({ ...form.answers[2], freeform_text: "  " }), false);
     assert.equal(questionFlow.hasAnswer({ ...form.answers[2], freeform_text: "x" }), true);
+  } finally {
+    h.run.detach();
+  }
+});
+
+test("with several requests pending, an earlier question of this request stays one click away", async () => {
+  const card = loadQuestionCard();
+  const h = harness();
+  try {
+    await h.start({
+      ...waiting(),
+      user_requests: [
+        {
+          id: "question",
+          source: { kind: "main" },
+          questions: [
+            {
+              id: "change",
+              prompt: "Which change?",
+              allow_multiple: false,
+              options: [{ label: "Focused", description: "" }],
+            },
+            {
+              id: "checks",
+              prompt: "Which checks?",
+              allow_multiple: false,
+              options: [{ label: "Unit", description: "" }],
+            },
+          ],
+        },
+      ],
+    });
+    const form = questionForm(h.run.getSnapshot());
+    assert.ok(form);
+    function SecondPage() {
+      const wizard = card.useQuestionWizard({
+        form,
+        run: h.run,
+        live: true,
+        focus: false,
+        onReleaseFocus() {},
+      });
+      if (!wizard) return null;
+      return React.createElement(card.QuestionPrompt, {
+        wizard: { ...wizard, index: 1, last: true },
+        requests: { index: 0, total: 2, onPrevious: null, onNext() {} },
+      });
+    }
+    const html = renderToStaticMarkup(React.createElement(SecondPage));
+    assert.match(html, /aria-label="Next request"/);
+    assert.match(html, /aria-label="Previous question"/);
+    assert.match(html.replace(/<[^>]+>/g, ""), /Question 2 of 2/);
   } finally {
     h.run.detach();
   }

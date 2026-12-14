@@ -88,7 +88,8 @@ export function CommitBox({
   const titleInput = useRef<HTMLInputElement>(null);
   useEffect(() => () => writing?.abort(), [writing]);
   useEffect(() => {
-    if (first) titleInput.current?.focus();
+    // After the panel has shown its tab, which takes focus as it opens.
+    if (first) requestAnimationFrame(() => titleInput.current?.focus());
   }, [first]);
   const actions = availableCommitActions(can);
   const picked = actions.find((action) => action.id === first);

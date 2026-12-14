@@ -3,6 +3,7 @@
 
 import assert from "node:assert/strict";
 import test from "node:test";
+import { toast } from "sonner";
 import type { PermissionMode } from "../src/features/chat/stores/chat-runtime-store";
 import type { RunApi } from "../src/features/coding/run-types.ts";
 import { changePermissions, createTerminalPermissions, type TerminalPermissions } from "../src/features/coding/terminal-permissions.ts";
@@ -143,4 +144,26 @@ test("asking before edits takes effect only when the plugin reads it back", asyn
     changePermissions("this-project", ignored, { allow_edits_until_goal_ends: true }),
     /did not take effect/,
   );
+});
+
+test("a notice from the plugin is shown to the person once", async () => {
+  const notice = "This conversation's saved permissions could not be read, so the defaults are in use.";
+  let replies = 0;
+  const api: Pick<RunApi, "permissions"> = {
+    async permissions(id) {
+      replies += 1;
+      return {
+        conversation_id: id,
+        terminal: "auto",
+        edits: "allow",
+        allow_edits_until_goal_ends: false,
+        ...(replies === 1 ? { notice } : {}),
+      };
+    },
+  };
+  const client = createTerminalPermissions("this-project", api, () => undefined);
+  await client.refresh();
+  await client.refresh();
+  const shown = toast.getHistory().filter((item) => "title" in item && item.title === notice);
+  assert.equal(shown.length, 1);
 });

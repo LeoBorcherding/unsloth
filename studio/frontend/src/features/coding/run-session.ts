@@ -2195,8 +2195,11 @@ export function codingSendBlockedReason(
   if (state.commandBusy || state.uncertainCommand)
     return "Waiting for the command to finish.";
   if (state.overlapWarning) return "Resolve the project overlap warning.";
-  if (state.native?.user_requests.length)
-    return "Answer the question first.";
+  const request = state.native?.user_requests[0];
+  if (request)
+    return request.approval
+      ? "Allow or deny the request above first."
+      : "Answer the question first.";
   if (state.native?.execution_preparation?.phase === "cleanup_pending")
     return "Waiting for local model cleanup.";
   return terminalSendBlockedReason(state);

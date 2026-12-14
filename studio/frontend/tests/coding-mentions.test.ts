@@ -642,7 +642,8 @@ test("the harness's own commands lead in the design's order, then the rest as th
   ];
   assert.deepEqual(
     commandItems(offeredCommands(registry, "build"), "", false).map((item) => item.name),
-    ["goal", "plan", "compress", "git-workspace", "permissions", "init"],
+    ["goal", "plan", "compress", "init"],
+    "the commands Studio's own controls drive are left out",
   );
   assert.deepEqual(
     offeredCommands(registry, "plan").map((item) => item.name).slice(-1),

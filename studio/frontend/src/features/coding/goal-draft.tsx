@@ -42,6 +42,9 @@ const drafts = new WeakMap<
     restore: ((text: string) => void) | null;
     /** Values the next opening shows instead of an empty draft. */
     next: GoalDraftValues | null;
+    /** The opening `values` were seeded for. A request that takes the composer
+     * remounts the form within the same opening, which keeps what was typed. */
+    opening: object | null;
     /** Start as soon as the chat can: the goal was already started on the landing. */
     startWhenReady: boolean;
   }
@@ -55,6 +58,7 @@ function draftOf(key: object) {
       listeners: new Set(),
       restore: null,
       next: null,
+      opening: null,
       startWhenReady: false,
     };
     drafts.set(key, draft);
@@ -107,6 +111,8 @@ function submit(
 interface DraftHost {
   /** The draft's store: the chat's run or the landing's prompt draft. */
   draftKey: object;
+  /** New for each time the draft is opened. */
+  opening: object;
   action: "start" | "edit";
   /** The goal an edit starts from. */
   goal: Goal | null;
@@ -133,6 +139,7 @@ function GoalDraft({
     <GoalDraftForm
       host={{
         draftKey: run,
+        opening: decision.opening,
         action,
         goal: decision.action === "edit" ? decision.goal : null,
         refusal,
@@ -171,10 +178,13 @@ export function LandingGoalDraft({
   slots: DecisionProps<"goal_draft">["slots"];
   onReleaseFocus: (id: string) => void;
 }) {
+  // Nothing on the landing interrupts a draft, so each mount is an opening.
+  const [opening] = useState({});
   return (
     <GoalDraftForm
       host={{
         draftKey,
+        opening,
         action: "start",
         goal: null,
         refusal: blocked,
@@ -200,11 +210,12 @@ function GoalDraftForm({
 }) {
   const { action, refusal, busy, notice } = host;
   const draft = draftOf(host.draftKey);
-  // Seeded once as the draft opens, before the toolbar reads it in this render.
-  useState(() => {
+  // Seeded as the draft opens, before the toolbar reads it in this render.
+  if (draft.opening !== host.opening) {
+    draft.opening = host.opening;
     draft.values = draft.next ?? draftValues(host.goal);
     draft.next = null;
-  });
+  }
   const [values, change] = useDraft(host.draftKey);
   const objective = useRef<HTMLTextAreaElement>(null);
   const chip = useRef<HTMLSpanElement>(null);

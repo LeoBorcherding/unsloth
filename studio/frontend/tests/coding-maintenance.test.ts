@@ -622,6 +622,7 @@ for (const ownerGeneration of [1, 2, 100]) {
       "./transcript-model": transcriptModel,
       "./tool-report": { DisclosureMemory: "disclosures" },
       "./unsent-draft": { CodingUnsentDraft: "draft" },
+      "./workspace-model": { endedChanges: () => 0, toTurnTiming: () => ({ startedAt: null }) },
       "./recovery-controls": { CodingRecoveryControls: "recovery" },
       "./coding-composer": composer,
       "./composer-footer": { CommandFeedback: "command-feedback", ComposerFooter: "footer" },
@@ -808,7 +809,7 @@ function openingApi(generation: number, calls: string[]): CodingApi {
     listConversations: async () => [
       { id: "saved", cwd: "/project", meta: unmarked, updated_at: null },
     ],
-    deleteChat: async () => ({ ok: true, history: "kept" }),
+    deleteChat: async () => ({ ok: true }),
     changeChatMeta: async () => unmarked,
     createConversation: async () => {
       calls.push("create");

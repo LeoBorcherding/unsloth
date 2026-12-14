@@ -156,8 +156,8 @@ export function goalStripModel(
 }
 
 /** Hours and minutes in the user's clock, "10:52". */
-export function clockTime(at: string): string | null {
-  const time = Date.parse(at);
+export function clockTime(at: string | null | undefined): string | null {
+  const time = at ? Date.parse(at) : Number.NaN;
   return Number.isNaN(time)
     ? null
     : new Date(time).toLocaleTimeString([], {

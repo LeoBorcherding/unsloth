@@ -16,6 +16,9 @@ export interface NativePlan {
     | "completed"
     | "abandoned";
   revision: string;
+  /** The harness's count: 1 for the first proposal, plus one per proposal that
+   * replaced it under review. Only on the session's current plan, never on rows. */
+  version?: number;
   clipped?: boolean;
   action_disabled_reason?: string | null;
   /** Added by Studio's backend: the chat this account implements this saved plan in. */

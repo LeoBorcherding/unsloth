@@ -84,10 +84,21 @@ const controls = (admitted: string[]): NativeState["goal_controls"] => ({
   ),
 });
 
-const state = (native: NativeGoal | null, admitted: string[]) =>
-  runState({}, { goal: native, goal_controls: controls(admitted) });
+const state = (
+  native: NativeGoal | null,
+  admitted: string[],
+  rows: CodingRow[] = [],
+) => runState({ rows }, { goal: native, goal_controls: controls(admitted) });
 
-const running = state(goal({}), ["edit", "pause", "clear"]);
+const firstCheckMet: CodingRow = {
+  id: "met",
+  kind: "goal",
+  text: "",
+  request_id: null,
+  at: "2026-12-01T10:46:00Z",
+  goal_event: { kind: "criteria_met", newly_met: [0], goal: goal({}) },
+};
+const running = state(goal({}), ["edit", "pause", "clear"], [firstCheckMet]);
 const paused = state(goal({ phase: "paused", cause: "user_paused" }), [
   "edit",
   "resume",
@@ -295,9 +306,9 @@ const event = (
   kind: "goal",
   text: "",
   request_id: null,
+  at: `2026-12-01T${at}:00Z`,
   goal_event: {
     kind,
-    at: `2026-12-01T${at}:00Z`,
     newly_met: newlyMet,
     goal: goal({ done_when: met(0), ...overrides }),
   },

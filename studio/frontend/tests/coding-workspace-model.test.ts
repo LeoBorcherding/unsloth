@@ -16,6 +16,8 @@ import {
   composerPlaceholder,
   deriveWorkspace,
   dockStrips,
+  endedChanges,
+  filesBeingWritten,
   goalActions,
   panelTabId,
   toContextUsage,
@@ -425,22 +427,22 @@ const planRow = (id: string, record: NativePlan): CodingRow => ({
   plan: record,
 });
 
-test("the plan's version counts its revisions, and is unknown while earlier history is not loaded", () => {
+test("the plan's version is the harness's number, and earlier loaded revisions count back from it", () => {
   const first = stagedPlan("review_pending", "# Export\n## Summary\nFirst.");
-  const second = stagedPlan("review_pending");
+  const second = { ...stagedPlan("review_pending"), version: 3 };
   const rows: CodingRow[] = [
     { id: "u1", kind: "user", text: "Plan the export" },
     planRow("p1", first),
     { id: "u2", kind: "user", text: "Use the converter" },
-    planRow("p2", second),
+    planRow("p2", stagedPlan("review_pending")),
   ];
   const view = workspace({ run: runState({ rows }, { plan: second }) });
-  assert.equal(view.plan?.version, 2);
+  assert.equal(view.plan?.version, 3, "the harness counted a revision the loaded rows do not hold");
   assert.deepEqual(
-    view.plan?.history?.revisions.map(({ version, feedback }) => [version, feedback]),
+    view.plan?.revisions.map(({ version, feedback }) => [version, feedback]),
     [
-      [1, null],
-      [2, "Use the converter"],
+      [2, null],
+      [3, "Use the converter"],
     ],
   );
   assert.deepEqual(
@@ -451,9 +453,14 @@ test("the plan's version counts its revisions, and is unknown while earlier hist
       ["Test", null, null],
     ],
   );
-  const partial = workspace({ run: runState({ rows, older: true }, { plan: second }) });
-  assert.equal(partial.plan?.version, null);
-  assert.equal(partial.plan?.history, null);
+  const unsent = workspace({
+    run: runState({ rows }, { plan: stagedPlan("review_pending") }),
+  });
+  assert.equal(unsent.plan?.version, null, "no number when the harness sends none");
+  assert.deepEqual(unsent.plan?.revisions, []);
+  const unloaded = workspace({ run: runState({}, { plan: second }) });
+  assert.equal(unloaded.plan?.version, 3, "the number needs no loaded history");
+  assert.deepEqual(unloaded.plan?.revisions, []);
   const noStages = workspace({ run: runState({}, { plan: plan("review_pending") }) });
   assert.equal(noStages.plan?.steps, null);
   assert.equal(noStages.plan?.progress, null);
@@ -620,8 +627,21 @@ test("subagents restored as running from history are not shown as running", () =
     ["unknown", "failed"],
   );
   assert.equal(view.status.kind, "idle");
-  assert.equal(view.subagents[0].startedAt, null);
-  assert.equal(view.subagents[0].permissions, null);
+});
+
+test("a subagent reads as read-only only when the harness says it cannot change the workspace", () => {
+  const view = workspace({
+    children: [
+      childAttempt("a", { can_modify_workspace: false }),
+      childAttempt("b", { can_modify_workspace: true }),
+      childAttempt("c", { can_modify_workspace: null }),
+      childAttempt("d"),
+    ],
+  });
+  assert.deepEqual(
+    view.subagents.map((agent) => agent.readOnly),
+    [true, false, false, false],
+  );
 });
 
 test("unknown usage and line counts stay unknown, never zero", () => {
@@ -771,4 +791,59 @@ test("a plan handed to another chat to implement waits on no one and offers no d
   assert.equal(composerDecision(handed), null);
   assert.deepEqual(dockStrips(handed), []);
   assert.equal(workspace({ run: handed }).status.kind, "idle");
+});
+
+test("the files being written are the running write and edit calls' target paths, and nothing else", () => {
+  const tool = (id: string, status: string, target: string | null): CodingRow => ({
+    id,
+    kind: "tool",
+    at: null,
+    tool: {
+      invocation_id: id,
+      call_id: id,
+      request_id: null,
+      name: "write_file",
+      title: "Writing file",
+      status,
+      output: "",
+      clipped: false,
+      quiet: false,
+      row_group: null,
+      target_path: target,
+    },
+  });
+  assert.deepEqual(
+    [
+      ...filesBeingWritten([
+        tool("a", "running", "hub/a.py"),
+        tool("b", "running", "hub/b.py"),
+        tool("c", "completed", "hub/c.py"),
+        tool("d", "running", null),
+        { id: "u", kind: "user", text: "hub/e.py" },
+      ]),
+    ],
+    ["hub/a.py", "hub/b.py"],
+  );
+});
+
+test("the checkout is read again after each write, edit or command ends, not after reads", () => {
+  const ended = (id: string, display_kind: string, status: string): CodingRow => ({
+    id,
+    kind: "tool",
+    at: null,
+    tool: {
+      invocation_id: id, call_id: id, request_id: null, name: id, title: id, status,
+      output: "", clipped: false, quiet: false, row_group: null, display_kind,
+    },
+  });
+  assert.equal(
+    endedChanges([
+      ended("edit", "file_change", "completed"),
+      ended("test", "shell", "failed"),
+      ended("write", "file_change", "running"),
+      ended("read", "file_read", "completed"),
+      { id: "u", kind: "user", text: "edit" },
+    ]),
+    2,
+  );
 });

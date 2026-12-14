@@ -55,6 +55,7 @@ export function ComposerFooter({
   conversationId,
   state,
   run,
+  terminalPluginOutdated,
 }: {
   cwd: string | null;
   picker?: ReactNode;
@@ -63,6 +64,7 @@ export function ComposerFooter({
   conversationId: string | null;
   state: CodingRunState | null;
   run: CodingRun | null;
+  terminalPluginOutdated?: boolean;
 }) {
   const compression = state?.native?.compression;
   return (
@@ -70,7 +72,12 @@ export function ComposerFooter({
       {(picker || cwd) && <WorkspaceBreadcrumb cwd={cwd} picker={picker} />}
       {draftPermissions ??
         (cwd && conversationId && run && state && (
-          <TerminalPermissionPill run={run} state={state} conversationId={conversationId} />
+          <TerminalPermissionPill
+            run={run}
+            state={state}
+            conversationId={conversationId}
+            pluginOutdated={Boolean(terminalPluginOutdated)}
+          />
         ))}
       {compression?.status === "running" && (
         <span

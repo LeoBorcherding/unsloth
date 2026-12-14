@@ -33,6 +33,8 @@ export type OptionPager = {
   onNext: (() => void) | null;
   /** What the arrows step through, for their names. Defaults to "request". */
   noun?: string;
+  /** Shown before `n of N`, when a second pager sits beside this one. */
+  label?: string;
 };
 
 /** The composer shell the card sits in; its keys reach the card from the prompt too. */
@@ -224,12 +226,13 @@ export function NumberedOptionCard({
   );
 }
 
-function Pager({
+export function Pager({
   index,
   total,
   onPrevious,
   onNext,
   noun = "request",
+  label,
 }: OptionPager) {
   const arrow =
     "grid size-5.5 place-items-center rounded-full text-chat-icon-fg hover:bg-chat-icon-bg-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring";
@@ -247,7 +250,7 @@ function Pager({
       ) : (
         <span aria-hidden="true" className="size-5.5" />
       )}
-      {`${index + 1} of ${total}`}
+      {`${label ? `${label} ` : ""}${index + 1} of ${total}`}
       {onNext ? (
         <button
           type="button"

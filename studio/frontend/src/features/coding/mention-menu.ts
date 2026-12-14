@@ -225,8 +225,11 @@ export interface CommandOption {
 // The design's menu order for the harness's own commands. The catalog does not say which
 // commands a plugin contributed, so every other command follows in the registry's order.
 const DESIGN_ORDER = ["goal", "plan", "review", "agents", "explore", "research", "compact", "model"];
+// Plugin commands Studio drives through its own controls; they reply with data for Studio, not prose.
+const STUDIO_DRIVEN = new Set(["git-workspace", "permissions"]);
 
-/** Commands usable now that match a typed prefix, aliases included: idle-only ones hide while busy. */
+/** Commands usable now that match a typed prefix, aliases included: idle-only ones hide while busy,
+ * and the ones Studio's own controls drive are not offered. */
 export function commandItems(
   commands: readonly {
     name: string;
@@ -251,6 +254,7 @@ export function commandItems(
     return Number.isFinite(at) ? at : DESIGN_ORDER.length;
   };
   return commands
+    .filter((command) => !STUDIO_DRIVEN.has(command.name))
     .filter((command) => !(busy && command.availability === "idle-only"))
     .map((command, index) => {
       const names = [command.name, ...command.aliases];

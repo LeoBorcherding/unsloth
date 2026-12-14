@@ -3,13 +3,18 @@
 
 import assert from "node:assert/strict";
 import test from "node:test";
-import type { ChildStatus } from "../src/features/coding/child-types.ts";
+import type {
+  ChildAttempt,
+  ChildEnd,
+  ChildStatus,
+} from "../src/features/coding/child-types.ts";
 import {
   agentIcon,
   agentInput,
   agentLine,
   agentTitle,
   canDirect,
+  endedAgents,
 } from "../src/features/coding/subagent.ts";
 import {
   summarySubagents,
@@ -71,6 +76,77 @@ test("a row shows what the agent is doing before its task, and a failure over bo
       agent("running", { ...task, activity: "stale", historical: true }),
     ),
     "Run the hub tests",
+  );
+});
+
+test("an agent that did not complete says who or what ended it", () => {
+  const task = { description: "Run the hub tests", activity: "Stopped" };
+  const ended = (
+    status: ChildStatus,
+    kind: ChildEnd["kind"],
+    message: string | null = null,
+  ) => agent(status, { ...task, ended_by: { kind, message } });
+  assert.deepEqual(
+    [
+      ended("stopped", "user"),
+      ended("stopped", "parent"),
+      ended("stopped", "conversation"),
+      ended("stopped", "goal"),
+      ended("failed", "failure", "Provider returned 500\n  retrying `chat`"),
+      ended("failed", "failure"),
+      ended("deadline", "deadline"),
+      ended("interrupted", "restart"),
+    ].map(agentLine),
+    [
+      "You stopped this agent",
+      "Stopped by its parent agent",
+      "Stopped along with the chat",
+      "Stopped when its goal paused or ended",
+      "Failed: Provider returned 500 retrying chat",
+      "Failed",
+      "Ran out of time",
+      "Interrupted by a restart",
+    ],
+  );
+  assert.equal(
+    agentLine({ ...ended("stopped", "user"), label: "Fix the parser" }),
+    "Fix the parser · You stopped this agent",
+  );
+  // An end the harness did not record reads as before.
+  assert.equal(agentLine(agent("stopped", task)), "Stopped");
+  assert.equal(agentLine(agent("failed", task)), "Failed · Run the hub tests");
+});
+
+test("ended agents count as finished, stopped or failed by how they ended", () => {
+  const counts = (attempts: ChildAttempt[]) =>
+    endedAgents(toSubagents(attempts, []))
+      .map(({ count, word }) => `${count} ${word}`)
+      .join(" · ");
+  const end = (kind: ChildEnd["kind"], message: string | null = null) => ({
+    ended_by: { kind, message },
+  });
+  assert.equal(
+    counts([
+      childAttempt("a", { status: "completed" }),
+      childAttempt("b", { status: "stopped", ...end("user") }),
+      childAttempt("c", { status: "failed", ...end("failure", "boom") }),
+      childAttempt("d", { status: "running" }),
+    ]),
+    "1 finished · 1 stopped · 1 failed",
+  );
+  assert.equal(
+    counts([
+      childAttempt("a", { status: "stopped", ...end("goal") }),
+      childAttempt("b", { status: "interrupted", ...end("restart") }),
+      childAttempt("c", { status: "deadline", ...end("deadline") }),
+    ]),
+    "2 stopped · 1 failed",
+    "a restart interrupts an agent, it does not fail it",
+  );
+  assert.equal(
+    counts([childAttempt("a", { status: "interrupted" })]),
+    "1 failed",
+    "with no recorded end, the status decides",
   );
 });
 

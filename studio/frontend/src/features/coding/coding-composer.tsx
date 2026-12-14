@@ -814,10 +814,14 @@ export function CodingComposer({
                     menu?.kind === "command"
                       ? parseCodingCommand(event.currentTarget.value)
                       : null;
+                  // A bare /goal opens the goal draft, as picking it from the menu does.
+                  const goalDraft =
+                    (run || (landing && onStartGoal)) && command?.name === "goal" && !command.tail.trim();
                   const typed =
                     event.key === "Enter" &&
                     command !== null &&
                     command.name.length > 0 &&
+                    !goalDraft &&
                     (!(landing || state?.commands) ||
                       commands.some(
                         ({ name, aliases }) =>

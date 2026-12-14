@@ -13,7 +13,8 @@ export interface CodingRuntimeStatus {
     | "stopped"
     | "cleanup_failed";
   generation: number;
-  terminal_permissions_available?: boolean;
+  /** Absent until Studio has checked the terminal plugin. */
+  terminal_permissions?: "available" | "plugin_outdated" | "unavailable";
   cleanup: {
     confirmed: boolean;
     exit_code: number | null;

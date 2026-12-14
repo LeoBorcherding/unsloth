@@ -34,10 +34,6 @@ def _key(account_id: str) -> str:
     return f"coding.chats:{account_id}"
 
 
-def _deleted_key(account_id: str) -> str:
-    return f"coding.deleted-chats:{account_id}"
-
-
 def read(account_id: str) -> dict[str, ChatMeta]:
     """Saved metadata by conversation ID. An ID that is absent has DEFAULT_META."""
     stored = get_app_setting(_key(account_id), {})
@@ -57,15 +53,9 @@ def update(account_id: str, conversation_id: str, changes: Mapping[str, object])
     return meta
 
 
-def deleted(account_id: str) -> set[str]:
-    """Chats this account deleted. Native history cannot delete them, so Studio stops listing them."""
-    return set(get_app_setting(_deleted_key(account_id), []))
-
-
 def delete(account_id: str, conversation_id: str) -> None:
+    """Drops this account's metadata for a chat the harness deleted."""
     with _update_lock:
-        ids = get_app_setting(_deleted_key(account_id), [])
         stored = get_app_setting(_key(account_id), {})
-        stored.pop(conversation_id, None)
-        upsert_app_settings({_deleted_key(account_id): sorted({*ids, conversation_id}), _key(account_id): stored},
-                            read_back = False)
+        if stored.pop(conversation_id, None) is not None:
+            upsert_app_settings({_key(account_id): stored}, read_back = False)

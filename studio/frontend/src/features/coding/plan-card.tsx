@@ -34,6 +34,7 @@ import {
   type PlanDocument,
   type PlanStage,
   parsePlan,
+  plainTitle,
   stageLabel,
 } from "./plan-model";
 import { planOverflows, planPreviewLimit } from "./plan-preview";
@@ -239,7 +240,7 @@ function CurrentPlan({
               id={`${id}-title`}
               className="font-heading text-ui-21 font-semibold tracking-[-0.01em] break-words"
             >
-              {plan.name}
+              {plainTitle(plan.name)}
             </h2>
             <PlanMeta document={document} />
           </div>
@@ -318,7 +319,7 @@ function PlanRecord({
           id={id}
           status={status}
           version={version}
-          name={plan.name}
+          name={plainTitle(plan.name)}
           toggle={{
             open,
             onToggle: toggle,
@@ -464,6 +465,9 @@ function PlanBody({
         part.kind === "steps" ? (
           // biome-ignore lint/suspicious/noArrayIndexKey: parts are positional in one document.
           <PlanSection key={index} title="Steps">
+            {part.intro && (
+              <MarkdownPreview markdown={part.intro} className={sectionProse} />
+            )}
             <PlanSteps stages={document.stages ?? []} />
           </PlanSection>
         ) : (
