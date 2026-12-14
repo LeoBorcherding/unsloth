@@ -35,7 +35,7 @@ import {
   committedMlxServerTuningState,
   committedServerTuningState,
 } from "../lib/server-tuning-fields";
-import { authFetch, getAuthSessionEpoch, getAuthToken } from "@/features/auth";
+import { authFetch, getAuthSessionEpoch, getAuthToken, refreshSession } from "@/features/auth";
 import { translate } from "@/i18n";
 import { applyRememberedToolApproval } from "../tool-approval";
 import { isNpuModelId } from "@/features/npu";
@@ -510,6 +510,7 @@ import {
   listGgufVariants,
   LoadModelError,
   loadModel,
+  newResumableStreamId,
   streamChatCompletions,
   StreamInterruptedError,
   validateModel,
@@ -563,6 +564,58 @@ import {
   offloadCountsFrom,
   offloadWarning,
 } from "../lib/partial-offload";
+
+/** A dropped connection no longer ends the server's reply, so Stop ends it by stream id. */
+function resumableLegacyStream(): { id: string; stop: () => void } {
+  const id = newResumableStreamId();
+  return {
+    id,
+    stop: () => {
+      // Plain fetch, not authFetch, as for the legacy cancel below: a 401 must not log the user out mid-stop.
+      // Each step is bounded, so a request stalled before its headers yields to the next retry.
+      const bounded = <T,>(step: (signal: AbortSignal) => Promise<T>): Promise<T> => {
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), 15_000);
+        return Promise.race([
+          step(controller.signal),
+          new Promise<never>((_, reject) =>
+            controller.signal.addEventListener("abort", () => reject(new Error("timed out"))),
+          ),
+        ]).finally(() => clearTimeout(timer));
+      };
+      const send = () =>
+        bounded((signal) => {
+          const token = getAuthToken();
+          return fetch(apiUrl(`/v1/chat/completions/resume/${id}`), {
+            method: "DELETE",
+            headers: token ? { Authorization: `Bearer ${token}` } : {},
+            keepalive: true,
+            signal,
+          });
+        });
+      // A disconnect no longer cancels, so neither an expired token nor being offline may drop Stop.
+      const deadline = Date.now() + 10 * 60_000;
+      let delay = 1_000;
+      const attempt = async (): Promise<void> => {
+        try {
+          let response = await send();
+          if (response.status === 401 && (await bounded(() => refreshSession()))) {
+            response = await send();
+          }
+          // 204 stopped it; 404 / 403 mean there is nothing of ours left to stop.
+          if (response.ok || response.status === 404 || response.status === 403) return;
+        } catch {
+          // Offline: retry below.
+        }
+        if (Date.now() + delay > deadline) return;
+        await new Promise((resolve) => setTimeout(resolve, delay));
+        delay = Math.min(delay * 2, 30_000);
+        return attempt();
+      };
+      void attempt();
+    },
+  };
+}
 
 /** Say what an automatic chat load unloaded to make room, e.g. the speech model read aloud uses. */
 function reportEvicted(loadResp: unknown): void {
@@ -7922,6 +7975,11 @@ export function createOpenAIStreamAdapter(
                     runSignal,
                     servedContextLength,
                     kvCacheHint,
+                    // Browser-panel tools run in this tab, so those turns still end with it.
+                    runtime.keepRunningWhenTabClosed === true &&
+                      !turnRequiresLegacyStream(requestPayload)
+                      ? { resumable: resumableLegacyStream() }
+                      : undefined,
                   );
             // Per run, not per module: two turns must not share a cycle.
             const canPublish = createStreamPublishGate();
