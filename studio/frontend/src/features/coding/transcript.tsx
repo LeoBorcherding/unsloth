@@ -8,6 +8,7 @@ import {
   Copy,
   Image as ImageIcon,
   Info,
+  Lock,
   MessageCircleQuestionMark,
 } from "lucide-react";
 import {
@@ -22,15 +23,18 @@ import {
 } from "react";
 import { restoreAnswerFocus } from "./answer-focus";
 import { boundedContentKeyDown } from "./bounded-content";
-import type { ChildView } from "./child-view";
 import { EntryContentStatus } from "./entry-content-status";
 import { duration } from "./format";
+import { GoalEventRow, GoalTag } from "./goal-event-row";
 import { type NativePlan, samePlanContent } from "./plan-types";
-import { PlanCard } from "./plan-card";
+import { PlanCard, PlanRequestChip } from "./plan-card";
 import { replyProse as prose } from "./reply-prose";
+import { answeredQuestions } from "./question-flow";
+import type { CodingRun } from "./run-session";
 import type { CodingRow } from "./run-types";
-import { SubagentRow } from "./subagent-card";
+import { AgentsCard } from "./subagent-card";
 import {
+  CommandOutput,
   Fold,
   ReasoningReport,
   ToolReport,
@@ -39,10 +43,12 @@ import {
   useDisclosure,
   useLatched,
 } from "./tool-report";
-import type {
-  ActivityItem,
-  PendingUserMessage,
-  TranscriptBlock,
+import {
+  type ActivityItem,
+  type PendingUserMessage,
+  type RunEnd,
+  type TranscriptBlock,
+  noticeText,
 } from "./transcript-model";
 
 // Focus intent only, not another answer/history store. A native answer row can
@@ -50,6 +56,31 @@ import type {
 export const AnswerFocus = createContext<{ current: string | null } | null>(
   null,
 );
+// Read only by notices, so a run's end does not re-render every memoized block.
+const RunEnding = createContext<RunEnd>(null);
+
+function NoticeBlock({
+  block,
+}: {
+  block: Extract<TranscriptBlock, { kind: "notice" }>;
+}) {
+  const text = noticeText(block.row, useContext(RunEnding));
+  return (
+    <div
+      className="flex min-w-0 gap-2 text-xs text-muted-foreground"
+      data-reading-key={block.key}
+      data-native-entry={block.row.id}
+    >
+      <Info className="mt-0.5 size-3.5 shrink-0" aria-hidden="true" />
+      <div className="min-w-0">
+        <Bounded text={text}>
+          <p className="whitespace-pre-wrap break-words">{text}</p>
+        </Bounded>
+        <Clipped row={block.row} />
+      </div>
+    </div>
+  );
+}
 
 const isLong = (text: string) =>
   text.length > 4000 || text.split("\n").length > 80;
@@ -116,12 +147,14 @@ function UserMessage({
   readingKey,
   nativeEntry,
   clipped = false,
+  chip,
 }: {
   text: string;
   imageCount: number;
   readingKey: string;
   nativeEntry?: string;
   clipped?: boolean;
+  chip?: React.ReactNode;
 }) {
   return (
     <div
@@ -131,7 +164,10 @@ function UserMessage({
     >
       <div className="min-w-0 max-w-[85%] rounded-[18px] bg-muted px-4 py-2.5 text-[15px] leading-6 dark:bg-accent">
         <Bounded text={text}>
-          <p className="whitespace-pre-wrap break-words">{text}</p>
+          <p className="whitespace-pre-wrap break-words">
+            {chip}
+            {text}
+          </p>
         </Bounded>
         {imageCount > 0 && (
           <p className="mt-1.5 flex items-center gap-1.5 text-xs text-muted-foreground">
@@ -147,6 +183,8 @@ function UserMessage({
   );
 }
 
+const userTags = { plan: <PlanRequestChip />, goal: <GoalTag /> };
+
 function UserBlock({
   block,
 }: { block: Extract<TranscriptBlock, { kind: "user" }> }) {
@@ -157,6 +195,7 @@ function UserBlock({
       readingKey={block.key}
       nativeEntry={block.row.id}
       clipped={block.row.clipped}
+      chip={block.tag && userTags[block.tag]}
     />
   );
 }
@@ -236,9 +275,16 @@ function AnswerBlock({
         answerFocus.current = questionId;
     };
   }, [questionId, answerFocus]);
-  const text = row.text ?? "";
+  // Each question with what was picked or typed; an answer saved without its questions reads alone.
+  const lines = answeredQuestions(row.answer)?.map((question) => ({
+    label: question.prompt,
+    text: [...question.choices, question.text ?? []].flat().join(", "),
+  })) ?? [{ label: "Answered", text: row.text ?? "" }];
+  const text = lines.map((item) => `${item.label} ${item.text}`).join("\n");
   // A long or multi-line answer opens in place; a short one is the whole record.
-  const long = text.includes("\n") || text.length > 90;
+  const long = lines.some(
+    (item) => item.text.includes("\n") || item.label.length + item.text.length > 90,
+  );
   const [open, toggle] = useDisclosure(`${block.key}:answer`, false);
   const shown = long && open;
   const content = (
@@ -247,14 +293,26 @@ function AnswerBlock({
         aria-hidden="true"
         className="mt-px size-3.5 shrink-0 self-start text-muted-foreground"
       />
-      <span className="shrink-0 font-medium text-muted-foreground">
-        Answered
-      </span>
-      <span className="sr-only">: </span>
-      <span
-        className={`min-w-0 flex-1 text-foreground/85 ${shown ? "whitespace-pre-wrap break-words" : "truncate"}`}
-      >
-        {text}
+      <span className="flex min-w-0 flex-1 flex-col">
+        {lines.map((item, index) => (
+          <span
+            // biome-ignore lint/suspicious/noArrayIndexKey: questions are positional in one answer.
+            key={index}
+            className={`flex min-w-0 gap-2 ${shown ? "flex-wrap" : ""}`}
+          >
+            <span
+              className={`font-medium text-muted-foreground ${shown ? "break-words" : "max-w-[60%] shrink-0 truncate"}`}
+            >
+              {item.label}
+            </span>
+            <span className="sr-only">: </span>
+            <span
+              className={`min-w-0 flex-1 text-foreground/85 ${shown ? "whitespace-pre-wrap break-words" : "truncate"}`}
+            >
+              {item.text}
+            </span>
+          </span>
+        ))}
       </span>
       {row.clipped && (
         <span className="shrink-0 text-xs text-muted-foreground">
@@ -394,10 +452,10 @@ function Arriving({
 /** Consecutive thinking and tool calls: one titled tree, open while it streams. */
 function ActivityBlock({
   block,
-  childView,
+  run,
 }: {
   block: Extract<TranscriptBlock, { kind: "activity" }>;
-  childView: ChildView | null;
+  run: CodingRun | null;
 }) {
   const groupElement = useRef<HTMLDivElement>(null);
   const rows = useId();
@@ -422,24 +480,7 @@ function ActivityBlock({
     });
     return () => { disposed = true; };
   }, [lastItemKey]);
-  if (block.agents)
-    return (
-      <div
-        className="min-w-0"
-        data-reading-key={block.key}
-        data-testid="coding-agent-group"
-      >
-        {block.items.map((item) => (
-          <div key={item.key} data-reading-key={item.key}>
-            <SubagentRow
-              row={item.row}
-              identity={item.kind === "tool" ? item.child : null}
-              view={childView}
-            />
-          </div>
-        ))}
-      </div>
-    );
+  if (block.agents) return <AgentsCard block={block} run={run} />;
   const { summary } = block;
   return (
     <div
@@ -470,12 +511,36 @@ function ActivityBlock({
             className={`min-w-0 truncate ${block.live ? "coding-shimmer" : ""}`}
           >
             {summary.text}
+            {summary.command && (
+              <>
+                {" "}
+                <span className="font-mono text-[12px] text-foreground">
+                  {summary.command}
+                </span>
+                {summary.failed > 0 && " · Failed"}
+              </>
+            )}
+            {summary.heldBack && (
+              <>
+                {summary.text && " · "}
+                <Lock
+                  className="mr-1.5 inline size-3.25 align-[-2px]"
+                  strokeWidth={1.75}
+                  aria-hidden="true"
+                />
+                {summary.heldBack}
+              </>
+            )}
           </span>
         </button>
       </Arriving>
       <Fold open={open} id={rows} className="min-w-0">
         {() =>
-          block.items.map((item, index) => {
+          summary.command ? (
+            <div data-reading-key={block.items[0].key}>
+              <CommandOutput row={block.items[0].row} />
+            </div>
+          ) : block.items.map((item, index) => {
             const next = block.items[index + 1];
             return (
               <Arriving
@@ -502,11 +567,11 @@ function ActivityBlock({
 
 const BlockView = memo(function BlockView({
   block,
-  childView,
+  run,
   actions,
 }: {
   block: TranscriptBlock;
-  childView: ChildView | null;
+  run: CodingRun | null;
   actions?: React.ReactNode;
 }) {
   switch (block.kind) {
@@ -519,18 +584,15 @@ const BlockView = memo(function BlockView({
     case "semantic":
       return <SemanticBlock block={block} />;
     case "activity":
-      return <ActivityBlock block={block} childView={childView} />;
+      return <ActivityBlock block={block} run={run} />;
     case "child":
-      return (
-        <div className="min-w-0" data-reading-key={block.key}>
-          <SubagentRow row={block.row} identity={block.child} view={childView} />
-        </div>
-      );
+      return <AgentsCard block={block} run={run} />;
     case "plan":
       return (
         <div className="min-w-0" data-reading-key={block.key}>
           <PlanCard
             plan={block.plan}
+            version={null}
             slot={block.key}
             superseded={block.superseded}
             actions={actions}
@@ -543,39 +605,29 @@ const BlockView = memo(function BlockView({
           <EntryContentStatus row={block.row} />
         </div>
       );
+    case "goal":
+      return <GoalEventRow block={block} />;
     case "notice":
-      return (
-        <div
-          className="flex min-w-0 gap-2 text-xs text-muted-foreground"
-          data-reading-key={block.key}
-          data-native-entry={block.row.id}
-        >
-          <Info className="mt-0.5 size-3.5 shrink-0" aria-hidden="true" />
-          <div className="min-w-0">
-            <Bounded text={block.row.text ?? ""}>
-              <p className="whitespace-pre-wrap break-words">
-                {block.row.text || "Native activity"}
-              </p>
-            </Bounded>
-            <Clipped row={block.row} />
-          </div>
-        </div>
-      );
+      return <NoticeBlock block={block} />;
   }
 });
 
 /** Blocks keyed by native presentation identity, never by list index. */
 export function TranscriptBlocks({
   blocks,
-  childView,
+  run,
   currentPlan,
   turnActions,
+  ending = null,
 }: {
   blocks: readonly TranscriptBlock[];
-  childView: ChildView | null;
+  /** The chat's run, for live subagents and their pending requests. */
+  run: CodingRun | null;
   currentPlan?: NativePlan | null;
   /** Actions under the latest finished reply or plan only. */
   turnActions?: React.ReactNode;
+  /** How the turns shown ended, for a notice a turn leaves when it ends early. */
+  ending?: RunEnd;
 }) {
   // The native current plan reads in its proposal's slot. Its latest revision
   // block is that slot unless the native text differs (a revision not yet saved).
@@ -595,11 +647,12 @@ export function TranscriptBlocks({
   const actionsAt = (key: string) =>
     turnActions && key === latestTurn && !tailPlan ? turnActions : undefined;
   return (
-    <>
+    <RunEnding.Provider value={ending}>
       {blocks.map((block) => currentPlan && block.key === currentKey ? (
         <div key={block.key} className="min-w-0" data-reading-key={block.key}>
           <PlanCard
             plan={currentPlan}
+            version={currentPlan.version ?? null}
             slot={block.key}
             current
             actions={actionsAt(block.key)}
@@ -609,46 +662,52 @@ export function TranscriptBlocks({
         <BlockView
           key={block.key}
           block={block}
-          childView={childView}
+          run={run}
           actions={actionsAt(block.key)}
         />
       ))}
       {tailPlan && (
         <div key={tailPlan.id} className="min-w-0">
-          <PlanCard plan={tailPlan} current actions={turnActions} />
+          <PlanCard plan={tailPlan} version={tailPlan.version ?? null} current actions={turnActions} />
         </div>
       )}
-    </>
+    </RunEnding.Provider>
   );
 }
 
-/** The request is running; shown while nothing streams at the tail. */
-export function WorkingLine({ hidden }: { hidden: boolean }) {
-  const [since] = useState(() => Date.now());
-  const [now, setNow] = useState(since);
+/** The request is running; shown while nothing streams at the tail. Its time
+ * counts from the request's own start, as the status card's does, and is left
+ * out when that start is unknown. */
+export function WorkingLine({
+  hidden,
+  startedAt,
+}: { hidden: boolean; startedAt: number | null }) {
+  const [now, setNow] = useState(Date.now);
   useEffect(() => {
     const timer = setInterval(() => setNow(Date.now()), 1000);
     return () => clearInterval(timer);
   }, []);
   return (
     <div
-      className="flex h-6 items-center gap-2 text-[12px] text-muted-foreground"
+      className="flex h-6 items-center gap-2 text-[13px] text-muted-foreground"
       data-testid="coding-working"
       hidden={hidden}
     >
-      <span className="flex gap-0.5" aria-hidden="true">
+      <span className="flex gap-[3px]" aria-hidden="true">
         {[0, 1, 2].map((dot) => (
           <span
             key={dot}
             className="size-1 animate-pulse rounded-full bg-muted-foreground"
-            style={{ animationDelay: `${dot * 150}ms` }}
+            style={{ animationDelay: `${dot * 200}ms` }}
           />
         ))}
       </span>
-      <span className="coding-shimmer">Working…</span>
-      <span className="text-[11px] text-muted-foreground/70">
-        {duration(now - since)}
-      </span>
+      <span>Working…</span>
+      {startedAt !== null && (
+        <span className="text-[12px] text-muted-foreground/80 tabular-nums">
+          {duration(Math.max(0, now - startedAt))}
+        </span>
+      )}
     </div>
   );
 }

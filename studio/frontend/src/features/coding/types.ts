@@ -8,6 +8,9 @@ import type { CodingConfigurationChange } from "./model-selection.ts";
 export interface CodingConversation {
   id: string;
   cwd: string | null;
+  /** The project folder it belongs to: the main checkout of the repository when
+   * `cwd` is a linked worktree. Read it through `chatProject`. */
+  project?: string | null;
   title?: string | null;
   /** Supervisor incarnation that actually opened this live owner (not catalog identity). */
   runtime_generation?: number;
@@ -34,7 +37,7 @@ export type CodingChatMetaChange = Partial<
 /** A saved conversation as the chat list reads it. */
 export interface CodingListedConversation extends CodingConversation {
   meta: CodingChatMeta;
-  /** Last activity in ms; not on the wire yet. */
+  /** Its newest saved entry, in ms; null when it has none. */
   updated_at: number | null;
 }
 
@@ -47,9 +50,14 @@ export interface CodingChatGit {
   worktree: boolean;
 }
 
-/** The Git plugin's refusal to remove a worktree; the chat is kept. */
+/** `ok` once the harness deleted the chat's history, or found it already gone.
+ * Refusals: `uncommitted_changes` (its worktree), `busy` (open in another process). */
 export type CodingChatDeletion =
-  | { ok: true }
+  | {
+      ok: true;
+      /** The removed detached worktree's commit that no branch or tag holds. */
+      unreferencedHead?: string;
+    }
   | { ok: false; code: string; message: string };
 
 export interface CodingProjectDirectory {
@@ -75,8 +83,8 @@ export interface CodingApi {
     id: string,
     change: CodingChatMetaChange,
   ): Promise<CodingChatMeta>;
-  /** Releases the chat and drops it from this account's list. `removeWorktree`
-   * removes its task worktree first; uncommitted work needs `discard`. */
+  /** Releases the chat and drops it from this account's list; its history stays.
+   * `removeWorktree` removes its task worktree first; uncommitted work needs `discard`. */
   deleteChat(
     id: string,
     options: { removeWorktree: boolean; discard: boolean },

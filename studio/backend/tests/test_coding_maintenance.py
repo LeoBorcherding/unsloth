@@ -410,7 +410,7 @@ async def test_owner_http_calls_are_fenced_before_delivery_even_after_other_tab_
                 ("POST", "/conversations/same-saved-id/mode", {"mode": "build"}),
                 ("POST", "/conversations/same-saved-id/configuration", {"provider": "native-provider", "model": "native-model", "reasoning": "high"}),
                 ("POST", "/conversations/same-saved-id/plan-actions", {"plan_id": "old-plan", "revision": "old-revision", "decision": "implement"}),
-                ("POST", "/conversations/same-saved-id/requests/exact/questions/question/answers", {"subscription": "view-1", "answers": [{"question_id": "choice", "selected_options": ["One"]}]}),
+                ("POST", "/conversations/same-saved-id/user-requests/question/answers", {"subscription": "view-1", "answers": [{"question_id": "choice", "selected_options": ["One"]}]}),
                 ("POST", "/conversations/same-saved-id/requests/exact/cancel", None),
                 ("POST", "/conversations/same-saved-id/entries", {"cut": {"journal": "root", "leaf": None}}),
                 ("GET", "/conversations/same-saved-id/events", None),

@@ -1,6 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
-import { childKey, sameChild, terminalChild } from "./child-types.ts";
+import {
+  childKey,
+  launchedAttempt,
+  sameChild,
+  terminalChild,
+} from "./child-types.ts";
 import {
   interruptEntryContent,
   readCompleteEntryPage,
@@ -30,18 +35,22 @@ const MAX_TEXT = 512 * 1024;
 const failure = (error: unknown) =>
   error instanceof Error
     ? error.message
-    : "Native child inspection could not be read.";
+    : "Studio couldn't load this agent.";
 const validIdentity = (child: ChildIdentity) =>
   typeof child?.handle === "string" &&
   child.handle.length > 0 &&
   Number.isSafeInteger(child.attempt) &&
   child.attempt > 0;
 
-/** A read-only, ephemeral projection of the parent's ordered native child view.
- * Transcripts are read lazily at its captured cuts; no child scheduler or polling. */
+/** An ephemeral projection of the parent's ordered native child view, and the
+ * person's message and Stop for one attempt. Transcripts are read lazily at its
+ * captured cuts; no child scheduler or polling. */
 export function createChildView(
   id: string,
-  api: Pick<RunApi, "readEntries" | "readPublicEntry" | "readChild">,
+  api: Pick<
+    RunApi,
+    "readEntries" | "readPublicEntry" | "readChild" | "messageChild" | "stopChild"
+  >,
   onReopen?: (error: unknown) => void,
 ) {
   let state: {
@@ -71,13 +80,13 @@ export function createChildView(
   };
   function put(child: ChildAttempt, historical = false, deferred = false) {
     if (!validIdentity(child))
-      throw new Error("Invalid native child attempt identity.");
+      throw new Error("Studio couldn't read an update about an agent.");
     if (
       child.cut &&
       (typeof child.cut.journal !== "object" ||
         child.cut.journal.child !== child.handle)
     )
-      throw new Error("Native child history belongs to another journal.");
+      throw new Error("Studio couldn't read an update about an agent.");
     const index = state.attempts.findIndex((item) => sameChild(item, child));
     // A saved observation cannot turn an attempt live or replace an ordered cut.
     const prior = state.attempts[index];
@@ -125,21 +134,7 @@ export function createChildView(
       const run = row.tool?.subagent;
       // Agent-looking tools without exact native attempt identity are not children.
       if (run?.attempt && run.agent_id)
-        put(
-          {
-            handle: run.agent_id,
-            attempt: run.attempt,
-            status: run.status,
-            completion_pending: false,
-            cut: null,
-            description: run.description,
-            profile: run.agent,
-            model: run.model,
-            presentation: run,
-          },
-          true,
-          deferred,
-        );
+        put(launchedAttempt({ ...run, attempt: run.attempt }), true, deferred);
     }
   }
   const selected = () =>
@@ -251,9 +246,9 @@ export function createChildView(
       (detail.child && !sameChild(detail.child, identity)) ||
       (detail.outcome && !sameChild(detail.outcome, identity))
     )
-      throw new Error("Native child details belong to another attempt.");
+      throw new Error("Studio received details for another run of this agent. Try again.");
     if (detail.outcome && !terminalChild(detail.outcome))
-      throw new Error("Native outcome did not identify a terminal attempt.");
+      throw new Error("Studio couldn't tell how this agent ended. Try again.");
     const prior = selected();
     if (detail.child && prior) {
       // Bounded 'children' reads can advance independently. Only fill descriptive
@@ -295,7 +290,7 @@ export function createChildView(
     }
     if (!current(g, identity) || revision !== historyRevision) return;
     if (page.newer)
-      throw new Error("The native latest child page omitted newer history.");
+      throw new Error("Studio couldn't load this agent's latest messages. Try again.");
     saved = page.rows.map((row) => ({ ...row, historical: true }));
     // Initial reads are older than activity arriving during the read. Checkpoints
     // prune their pre-cut suffix before reading, never erase post-cut activity.
@@ -369,6 +364,7 @@ export function createChildView(
     update({ inspection: null, tabs: [] });
   }
   return {
+    conversationId: id,
     getSnapshot: () => state,
     subscribe: notifications.subscribe,
     history,
@@ -419,7 +415,7 @@ export function createChildView(
     },
     activity(identity: ChildIdentity, rows: CodingRow[]) {
       if (!validIdentity(identity))
-        throw new Error("Invalid native child activity identity.");
+        throw new Error("Studio couldn't read an update about an agent.");
       const provisional = [...liveRows(identity)];
       for (const row of rows) {
         const index = provisional.findIndex((item) => item.id === row.id);
@@ -432,7 +428,7 @@ export function createChildView(
     },
     textDelta(identity: ChildIdentity, event: TextDelta) {
       if (!validIdentity(identity))
-        throw new Error("Invalid native child activity identity.");
+        throw new Error("Studio couldn't read an update about an agent.");
       live.set(childKey(identity), applyTextDelta(liveRows(identity), event));
       if (state.inspection && sameChild(identity, state.inspection))
         publish(true);
@@ -448,7 +444,7 @@ export function createChildView(
         cut.journal.child !== identity.handle
       )
         throw new Error(
-          "Native child checkpoint belongs to another attempt or journal.",
+          "Studio couldn't read an update about an agent.",
         );
       const child = state.attempts.find((item) => sameChild(item, identity));
       if (child) put({ ...child, cut }, Boolean(child.historical));
@@ -473,6 +469,15 @@ export function createChildView(
     },
     open,
     close,
+    /** Accepted is not delivered: the attempt's next `child` item settles it. */
+    async message(identity: ChildIdentity, text: string) {
+      if (!api.messageChild) throw new Error("Messaging an agent isn't available.");
+      await api.messageChild(id, identity, text);
+    },
+    async stop(identity: ChildIdentity) {
+      if (!api.stopChild) throw new Error("Stopping an agent isn't available.");
+      await api.stopChild(id, identity);
+    },
     async closeTab(identity: ChildIdentity) {
       const index = state.tabs.findIndex((tab) => sameChild(tab, identity));
       if (index < 0) return;

@@ -76,7 +76,7 @@ const native = (
   configuration: { provider: "p", model: "m", mode: "build", reasoning: null },
   active_request: null,
   requests,
-  pending_user_request: false,
+  user_requests: [],
 });
 
 async function harness(
@@ -287,7 +287,8 @@ function loadComposer(
       ...followUpControls,
       "./composer-decisions": { ComposerDecisionHost: () => null, decisionOwnsInput: () => false },
       "./composer-toolbar": { composerToolbarChips: [] },
-      "./workspace-model": { composerDecision: () => null },
+      "./goal-draft": { openGoalDraft: () => {} },
+      "./workspace-model": { composerDecision: () => null, composerPlaceholder: () => "Do anything…" },
       "./pending-submission": pendingSubmission,
       "./run-runtime": runRuntime,
       "./run-session": runSession,

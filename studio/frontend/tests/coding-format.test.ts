@@ -5,6 +5,7 @@ import test from "node:test";
 import {
   duration,
   shortAge,
+  shortDuration,
   tokenCount,
 } from "../src/features/coding/format.ts";
 
@@ -14,6 +15,17 @@ test("durations read as the design writes them", () => {
       duration,
     ),
     ["38s", "1m 12s", "2m", "5m 03s", "9m 12s", "12m", "1h 5m"],
+  );
+});
+
+test("a pill reads the same rounded time as its card, without the seconds past a minute", () => {
+  assert.deepEqual(
+    [12_600, 552_000, 3_900_000].map((ms) => [shortDuration(ms), duration(ms)]),
+    [
+      ["13s", "13s"],
+      ["9m", "9m 12s"],
+      ["1h 5m", "1h 5m"],
+    ],
   );
 });
 

@@ -4,7 +4,10 @@
 // Chat list fixtures for smoke-coding-harness.html: the real list, Display
 // options, chat menu and delete dialog, 280px wide.
 
-import type { ChatActivity } from "@/features/coding/coding-sidebar/activity";
+import {
+  type ChatActivity,
+  applySummaryEvent,
+} from "@/features/coding/coding-sidebar/activity";
 import {
   ChatList,
   type ChatListActions,
@@ -21,6 +24,7 @@ import type {
   CodingListedConversation,
 } from "@/features/coding/types";
 import { IconButton, StatusIcon, type StatusKind } from "@/features/coding/ui";
+import type { ConversationSummary } from "@/features/coding/run-types";
 import type { Subagent } from "@/features/coding/workspace-model";
 import { Plus } from "lucide-react";
 import { type ReactNode, useEffect, useRef, useState } from "react";
@@ -75,20 +79,21 @@ function agent(
   name: string,
   task: string,
   status: Subagent["status"],
+  end: Subagent["end"] = null,
 ): Subagent {
   return {
     id,
     identity: { handle: id, attempt: 1 },
-    parentChatId: "resume",
     name,
     task,
+    label: null,
     status,
     activity: null,
     model: null,
     tokens: null,
     elapsedMs: 38_000,
-    startedAt: null,
-    permissions: null,
+    readOnly: false,
+    end,
   };
 }
 
@@ -99,24 +104,48 @@ const quiet: ChatActivity = {
   subagents: [],
   model: null,
   turnEndedAt: null,
+  updatedAt: null,
 };
 const activity: Record<string, ChatActivity> = {
   resume: {
     ...quiet,
     running: true,
-    waits: [{ kind: "approval", from: { subagentId: "runner" } }],
+    waits: [
+      { kind: "approval", from: { subagentId: "runner" }, requestId: "u1" },
+    ],
     subagents: [
       agent("runner", "Test runner", "Run the hub tests", "waiting"),
       agent("explore", "Explore", "other retry paths", "running"),
       agent("lint", "Lint", "Check the diff", "done"),
+      agent("docs", "Docs check", "Check the docs", "stopped", {
+        kind: "user",
+        message: null,
+      }),
+      agent("types", "Type check", "Run the type check", "failed", {
+        kind: "failure",
+        message: "Provider returned 500",
+      }),
     ],
   },
   gguf: { ...quiet, running: true, doing: "Building · step 2 of 4" },
-  notebook: { ...quiet, waits: [{ kind: "question", from: "main" }] },
+  notebook: {
+    ...quiet,
+    waits: [{ kind: "question", from: "main", requestId: "u2" }],
+  },
 };
 const git: Record<string, CodingChatGit> = {
-  tokenizer: { branch: "fix/tok-cache", additions: 42, deletions: 8 },
-  gguf: { branch: "feat/gguf-export", additions: null, deletions: null },
+  tokenizer: {
+    branch: "fix/tok-cache",
+    additions: 42,
+    deletions: 8,
+    worktree: false,
+  },
+  gguf: {
+    branch: "feat/gguf-export",
+    additions: null,
+    deletions: null,
+    worktree: true,
+  },
 };
 
 const noop = () => {};
@@ -163,26 +192,94 @@ function Aside({
   );
 }
 
+const iso = (time: number) => new Date(time).toISOString();
+const seen = { seen_at: minutes(30) };
+/** Chats that are not open, as Mimir's summary stream reports them. */
+const summarized = [
+  chat("asks", "Round-trip GGUF export", studio, minutes(1), seen),
+  chat("works", "Speed up LoRA merge", studio, minutes(4), seen),
+  chat("ended", "Fix tokenizer padding", zoo, minutes(12), seen),
+  chat("quiet", "Notebook links", zoo, minutes(90), seen),
+];
+const summaryActivity = applySummaryEvent(
+  {},
+  {
+    type: "reset",
+    summaries: [
+      {
+        conversation_id: "asks",
+        updated_at: iso(minutes(1)),
+        running: true,
+        waiting: [
+          {
+            kind: "approval",
+            source: { kind: "child", handle: "agent-7f23", attempt: 1 },
+            request_id: "u1",
+          },
+        ],
+        todos: null,
+        children: [
+          {
+            handle: "agent-7f23",
+            attempt: 1,
+            label: "pytest export/test_gguf.py",
+            profile: "test-runner",
+            activity: null,
+          },
+        ],
+      },
+      {
+        conversation_id: "works",
+        updated_at: iso(minutes(4)),
+        running: true,
+        waiting: [],
+        todos: { in_progress: "Profiling the merge" },
+        children: [],
+      },
+      {
+        conversation_id: "ended",
+        updated_at: iso(minutes(12)),
+        running: false,
+        waiting: [],
+        todos: null,
+        children: [],
+      },
+      {
+        conversation_id: "quiet",
+        updated_at: iso(minutes(90)),
+        running: false,
+        waiting: [],
+        todos: null,
+        children: [],
+      },
+    ] satisfies ConversationSummary[],
+  },
+);
+
 function List({
   prefs = {},
   collapsed = [],
   displayIn,
   only,
+  fromSummaries = false,
 }: {
   prefs?: Partial<DisplayPrefs>;
   collapsed?: string[];
   /** Holds Display options open, drawn in this element. */
   displayIn?: HTMLElement | null;
   only?: string[];
+  /** Chats that are not open, with their status from summaries. */
+  fromSummaries?: boolean;
 }) {
   const [display, setDisplay] = useState({ ...DEFAULT_DISPLAY, ...prefs });
+  const listed = fromSummaries ? summarized : conversations;
   const sections = sidebarSections({
     conversations: only
-      ? conversations.filter((item) => only.includes(item.id))
-      : conversations,
-    activity,
+      ? listed.filter((item) => only.includes(item.id))
+      : listed,
+    activity: fromSummaries ? summaryActivity : activity,
     git,
-    openId: "resume",
+    openId: fromSummaries ? null : "resume",
     prefs: display,
     collapsed: new Set(collapsed),
   });
@@ -316,16 +413,21 @@ function Legend() {
   );
 }
 
-function DeleteDialog({ discard }: { discard: boolean }) {
+/** The dialog as it opens, or after Delete met `refusal`. */
+function DeleteDialog({
+  refusal,
+}: {
+  refusal: "uncommitted_changes" | "busy" | null;
+}) {
   const [container, setContainer] = useState<HTMLDivElement | null>(null);
   useEffect(() => {
-    if (!(discard && container)) return;
+    if (!(refusal && container)) return;
     const timer = setTimeout(() => {
       for (const button of container.querySelectorAll("button"))
         if (button.textContent === "Delete") button.click();
     }, 100);
     return () => clearTimeout(timer);
-  }, [discard, container]);
+  }, [refusal, container]);
   const target = conversations[1];
   return (
     <div ref={setContainer} className="relative h-[170px] w-[280px]">
@@ -335,6 +437,7 @@ function DeleteDialog({ discard }: { discard: boolean }) {
             id: target.id,
             title: target.title ?? "",
             cwd: target.cwd,
+            project: target.cwd,
             open: false,
             status: { kind: "idle" },
             unread: false,
@@ -342,12 +445,13 @@ function DeleteDialog({ discard }: { discard: boolean }) {
             archived: false,
             updatedAt: null,
             branch: "feat/gguf-export",
+            worktree: true,
             secondLine: null,
             subagents: [],
-            finishedSubagents: 0,
+            endedSubagents: [],
           }}
           worktree={{ branch: "feat/gguf-export" }}
-          onDelete={async () => "uncommitted_changes"}
+          onDelete={async () => refusal ?? "deleted"}
           onClose={noop}
           container={container}
         />
@@ -364,6 +468,16 @@ export const chatListSections: SmokeSection[] = [
     render: () => (
       <Aside>
         <List collapsed={[zoo, notebooks]} />
+      </Aside>
+    ),
+  },
+  {
+    id: "sidebar-summaries",
+    title: "Chat list · chats that are not open, from summaries",
+    width: 312,
+    render: () => (
+      <Aside>
+        <List fromSummaries />
       </Aside>
     ),
   },
@@ -392,14 +506,20 @@ export const chatListSections: SmokeSection[] = [
   },
   {
     id: "sidebar-delete",
-    title: "Chat list · delete asks about the worktree",
+    title: "Chat list · deleting asks about the worktree",
     width: 312,
-    render: () => <DeleteDialog discard={false} />,
+    render: () => <DeleteDialog refusal={null} />,
   },
   {
     id: "sidebar-delete-discard",
-    title: "Chat list · delete with uncommitted changes",
+    title: "Chat list · deleting with uncommitted changes",
     width: 312,
-    render: () => <DeleteDialog discard={true} />,
+    render: () => <DeleteDialog refusal="uncommitted_changes" />,
+  },
+  {
+    id: "sidebar-delete-busy",
+    title: "Chat list · deleting a chat open elsewhere",
+    width: 312,
+    render: () => <DeleteDialog refusal="busy" />,
   },
 ];

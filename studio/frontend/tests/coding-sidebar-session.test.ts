@@ -3,9 +3,11 @@
 
 import assert from "node:assert/strict";
 import test from "node:test";
+import { toast } from "sonner";
 import type * as Coding from "../src/features/coding/api.ts";
 import * as codingErrors from "../src/features/coding/errors.ts";
 import { consumeCodingEvents } from "../src/features/coding/events.ts";
+import { toUpdatedAt } from "../src/features/coding/workspace-model.ts";
 import { createCodingSession } from "../src/features/coding/session.ts";
 import type {
   CodingApi,
@@ -210,6 +212,54 @@ test("a refused change does not undo a newer one to the same chat", async () => 
   assert.equal(metaOf(session, "a")?.title, "Second");
 });
 
+test("a reply that arrives after a newer one does not bring back what the newer change replaced", async () => {
+  const fake = host([chat("a")]);
+  const answer = fake.api.changeChatMeta;
+  const replies: (() => void)[] = [];
+  // The host saves each change in the order sent and answers in the order released.
+  fake.api.changeChatMeta = async (id, change) => {
+    const saved = await answer(id, change);
+    await new Promise<void>((resolve) => replies.push(resolve));
+    return saved;
+  };
+  const session = createCodingSession(fake.api, { memory: null });
+  await session.refreshConversations();
+
+  const pinning = session.changeChat("a", { pinned: true });
+  const renaming = session.changeChat("a", { title: "Renamed" });
+  const renamingAgain = session.changeChat("a", { title: "Renamed again" });
+  await settle();
+  replies[2]();
+  await renamingAgain;
+  replies[1]();
+  await renaming;
+  replies[0]();
+  await pinning;
+  assert.deepEqual(
+    { title: metaOf(session, "a")?.title, pinned: metaOf(session, "a")?.pinned },
+    { title: "Renamed again", pinned: true },
+  );
+});
+
+test("deleting the open worktree chat with its worktree starts new work in the repository; keeping the worktree starts it there", async () => {
+  for (const [removeWorktree, project] of [
+    [true, "/repo"],
+    [false, "/repo/.worktrees/task"],
+  ] as const) {
+    const fake = host([chat("a")]);
+    fake.api.openConversation = async (id) => ({
+      id,
+      cwd: "/repo/.worktrees/task",
+      project: "/repo",
+    });
+    const session = createCodingSession(fake.api, { memory: null });
+    await session.refreshConversations();
+    await session.openConversation("a");
+    await session.deleteChat("a", { removeWorktree, discard: false });
+    assert.equal(session.getSnapshot().project, project);
+  }
+});
+
 function client(response: (path: string, init?: RequestInit) => Response) {
   const requests: { path: string; init?: RequestInit }[] = [];
   const api = loadWithStubs<typeof Coding>(
@@ -225,6 +275,7 @@ function client(response: (path: string, init?: RequestInit) => Response) {
       "@/lib/inference-response": inferenceResponse,
       "./events": { consumeCodingEvents },
       "./errors": codingErrors,
+      "./workspace-model": { toUpdatedAt },
     },
   );
   return { api, requests };
@@ -236,12 +287,16 @@ test("chat marks are read from the list and changed one chat at a time", async (
     init?.method === "PATCH"
       ? Response.json({ ...meta, pinned: true })
       : Response.json({
-          conversations: [{ id: "a", cwd: null, meta }],
+          conversations: [
+            { id: "a", cwd: null, meta, updated_at: "2026-12-09T13:52:03.681+00:00" },
+            { id: "b", cwd: null, meta: unmarked, updated_at: null },
+          ],
           next_cursor: null,
         }),
   );
   assert.deepEqual(await c.api.codingApi.listConversations(), [
-    { id: "a", cwd: null, meta, updated_at: null },
+    { id: "a", cwd: null, meta, updated_at: Date.UTC(2026, 11, 9, 13, 52, 3, 681) },
+    { id: "b", cwd: null, meta: unmarked, updated_at: null },
   ]);
   assert.deepEqual(
     await c.api.codingApi.changeChatMeta("a/b", { pinned: true, seen: true }),
@@ -304,7 +359,25 @@ test("opening a project folder asks the host's file manager for that path", asyn
   });
 });
 
-test("deleting the open chat leaves a blank chat and drops it from the list; uncommitted work waits for the user", async () => {
+test("a chat kept after its worktree was removed stays listed and says so in the server's words", async () => {
+  const fake = host([chat("a"), chat("b")]);
+  const session = createCodingSession(fake.api, { memory: null });
+  await session.refreshConversations();
+  const message =
+    "The worktree was removed. The chat could not be deleted. Delete it again.";
+  fake.answerDeletion({ ok: false, code: "worktree_removed", message });
+  await assert.rejects(
+    session.deleteChat("a", { removeWorktree: true, discard: false }),
+    (error: Error & { worktreeRemoved?: boolean }) =>
+      error.message === message && error.worktreeRemoved === true,
+  );
+  assert.deepEqual(
+    session.getSnapshot().conversations.map((row) => row.id),
+    ["a", "b"],
+  );
+});
+
+test("deleting the open chat leaves a blank chat and drops it from the list; uncommitted work and a chat open elsewhere wait for the user", async () => {
   const fake = host([chat("a"), chat("b")]);
   const session = createCodingSession(fake.api, { memory: null });
   await session.refreshConversations();
@@ -329,6 +402,21 @@ test("deleting the open chat leaves a blank chat and drops it from the list; unc
 
   fake.answerDeletion({
     ok: false,
+    code: "busy",
+    message: "This chat is open in another window or app.",
+  });
+  assert.equal(
+    await session.deleteChat("a", { removeWorktree: false, discard: false }),
+    "busy",
+  );
+  assert.deepEqual(
+    session.getSnapshot().conversations.map((row) => row.id),
+    ["a", "b"],
+    "the chat stays listed until the harness confirms the delete",
+  );
+
+  fake.answerDeletion({
+    ok: false,
     code: "locked",
     message: "The worktree is locked.",
   });
@@ -337,10 +425,20 @@ test("deleting the open chat leaves a blank chat and drops it from the list; unc
     /The worktree is locked\./,
   );
 
-  fake.answerDeletion({ ok: true });
+  fake.answerDeletion({ ok: true, unreferencedHead: "0123456789abcdef0123" });
   assert.equal(
     await session.deleteChat("a", { removeWorktree: true, discard: true }),
     "deleted",
+  );
+  assert.ok(
+    toast
+      .getHistory()
+      .some(
+        (item) =>
+          "title" in item &&
+          String(item.title).includes("0123456789ab, is on no branch"),
+      ),
+    "the person learns the removed worktree left a commit on no branch",
   );
   await settle();
   assert.equal(session.getSnapshot().active, null);

@@ -304,7 +304,7 @@ function runHarness(entries: () => Promise<EntryPage>) {
           },
           active_request: "R",
           requests: [{ id: "R", status: "running", submission_key: "k" }],
-          pending_user_request: false,
+          user_requests: [],
         },
       },
     });
