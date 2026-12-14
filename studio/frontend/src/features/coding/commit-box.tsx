@@ -9,7 +9,7 @@ import {
 import { isMacPlatform } from "@/features/settings";
 import { cn } from "@/lib/utils";
 import { ChevronDown, LoaderCircle, RefreshCw, Square } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { type ReactElement, useEffect, useRef, useState } from "react";
 import {
   type CommitAction,
   availableCommitActions,
@@ -31,16 +31,50 @@ export type WriteFromDiff = (
 
 type Outcome = { ok: boolean; text: string; url?: string | null };
 
+/** The commit actions valid now as a menu: the commit box's chevron and the finished card's Commit. */
+export function CommitMenu({
+  actions,
+  onPick,
+  side,
+  children,
+}: {
+  actions: readonly CommitAction[];
+  onPick: (action: CommitAction) => void;
+  side: "top" | "bottom";
+  /** The button that opens it. */
+  children: ReactElement;
+}) {
+  return (
+    <DropdownMenu>
+      <DropdownMenuTrigger asChild={true}>{children}</DropdownMenuTrigger>
+      <DropdownMenuContent
+        align="end"
+        side={side}
+        className="unsloth-plus-menu"
+      >
+        {actions.map((action) => (
+          <DropdownMenuItem key={action.id} onSelect={() => onPick(action)}>
+            {action.label}
+          </DropdownMenuItem>
+        ))}
+      </DropdownMenuContent>
+    </DropdownMenu>
+  );
+}
+
 /** A composer-like box: summary, description, write-from-diff, and the commit split button. */
 export function CommitBox({
   api,
   can,
+  first,
   writeFromDiff,
   comparison,
   onDone,
 }: {
   api: GitWorkspaceClient;
   can: GitCapabilities | null;
+  /** The action another surface picked; it leads and the summary takes focus. */
+  first: CommitAction["id"] | null;
   writeFromDiff: WriteFromDiff | null;
   comparison: GitComparison;
   onDone: () => void;
@@ -53,8 +87,15 @@ export function CommitBox({
   const [outcome, setOutcome] = useState<Outcome | null>(null);
   const titleInput = useRef<HTMLInputElement>(null);
   useEffect(() => () => writing?.abort(), [writing]);
+  useEffect(() => {
+    // After the panel has shown its tab, which takes focus as it opens.
+    if (first) requestAnimationFrame(() => titleInput.current?.focus());
+  }, [first]);
   const actions = availableCommitActions(can);
-  const [primary, ...more] = actions;
+  const picked = actions.find((action) => action.id === first);
+  const [primary, ...more] = picked
+    ? [picked, ...actions.filter((action) => action !== picked)]
+    : actions;
   if (!primary) return null;
   const mod = isMacPlatform() ? "⌘" : "Ctrl+";
 
@@ -235,31 +276,19 @@ export function CommitBox({
               </kbd>
             </button>
             {more.length > 0 && (
-              <DropdownMenu>
-                <DropdownMenuTrigger asChild>
-                  <button
-                    type="button"
-                    aria-label="More ways to commit"
-                    className="grid h-8 w-7.5 place-items-center rounded-r-full border-l border-white/14 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring dark:border-black/14"
-                  >
-                    <ChevronDown className="size-3.5" aria-hidden />
-                  </button>
-                </DropdownMenuTrigger>
-                <DropdownMenuContent
-                  align="end"
-                  side="top"
-                  className="unsloth-plus-menu"
+              <CommitMenu
+                actions={more}
+                side="top"
+                onPick={(action) => void run(action)}
+              >
+                <button
+                  type="button"
+                  aria-label="More ways to commit"
+                  className="grid h-8 w-7.5 place-items-center rounded-r-full border-l border-white/14 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring dark:border-black/14"
                 >
-                  {more.map((action) => (
-                    <DropdownMenuItem
-                      key={action.id}
-                      onSelect={() => void run(action)}
-                    >
-                      {action.label}
-                    </DropdownMenuItem>
-                  ))}
-                </DropdownMenuContent>
-              </DropdownMenu>
+                  <ChevronDown className="size-3.5" aria-hidden />
+                </button>
+              </CommitMenu>
             )}
           </div>
         </div>

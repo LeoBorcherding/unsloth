@@ -151,7 +151,7 @@ export function pendingSubmissionStore(
           !Array.isArray(value.image_manifest))
       )
         throw new Error(
-          "Invalid saved submission identity; delivery cannot be safely retried.",
+          "Studio couldn't read the message it saved in this browser, so it can't safely send it again.",
         );
       return {
         key: value.key,
@@ -195,7 +195,7 @@ export function pendingSubmissionStore(
       target.setItem(name, value);
       if (target.getItem(name) !== value)
         throw new Error(
-          "The pending submission identity could not be persisted.",
+          "Studio couldn't save your message in this browser.",
         );
     },
     /** The exact original images, or a refusal: never a different payload.
@@ -225,7 +225,7 @@ export function pendingSubmissionStore(
         target.removeItem(name);
         if (target.getItem(name) !== null)
           throw new Error(
-            "The reconciled submission identity could not be cleared.",
+            "Studio couldn't clear your sent message from this browser.",
           );
         void images()
           .delete(name)

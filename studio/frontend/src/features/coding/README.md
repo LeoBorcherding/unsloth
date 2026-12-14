@@ -3,10 +3,25 @@
 `/coding` is a page of Studio's shell: the same authenticated route gate, app
 sidebar and composer CSS as Chat, without importing ordinary chat execution, tool
 orchestration, model loading or transcript persistence. On this route the app
-sidebar's Recents lists the saved coding conversations instead of chats. The
+sidebar's chat sections give way to the Coding chat list (`coding-sidebar/`). The
 sidebar and the page are siblings in the shell, so they share one session
 (`shared-session.ts`) that lasts for the tab: leaving the route and coming back
 keeps the opened conversation.
+
+The address names the open chat as `/coding?chat=<id>` (`chat-address.ts`, kept in
+step by `useChatInAddress` in `coding-page.tsx`), the way New Chat uses `?thread=`.
+Opening a chat pushes it, so Back and Forward move between chats; a reload or a pasted
+link opens the chat it names, and a bare `/coding` keeps whatever chat is open. A chat
+the address names that no longer exists (404) leaves New conversation with no error.
+
+A chat's name is one rule, `chatName` in `session.ts`, for the header, the sidebar
+and the subagent view: the person's rename, else the harness's title, else what the
+chat was started with. A chat created here is named at once by its first prompt's
+first line, without a `/plan` or `/goal` command word (`promptTitle`); a chat seeded
+with a plan is named by the plan. Mimir lists a chat with no saved prompt as
+"Untitled session"; the backend passes that as no title, and the sidebar reads the
+list again once such a chat saves an entry, so the harness's title replaces the
+provisional one.
 
 Mimir’s production `studio.frontend` plugin owns Session Control attachments and
 saved public history. The browser keeps only an ephemeral Session View projection;
@@ -121,11 +136,12 @@ Apply/Revert controls or tool-selection pills. See **Transcript projection** bel
 ## Native mode and plan decisions (#239)
 
 There is no Build/Plan control. The native `/plan` command enters plan mode; the
-composer footer then shows a **Plan mode** chip (`coding-plan-mode`) from
-`state.configuration.mode` of the ordered native view. Its × — and `/build`, a
-browser command offered only when the native registry has none — sends
-`POST /mode {mode:"build"}`. Nothing changes optimistically, accepts a plan or
-rewrites running work.
+composer toolbar then shows a removable **Plan mode** chip (`plan-mode-chip.tsx`,
+`coding-plan-mode`) from `state.configuration.mode` of the ordered native view. Its
+× shows only while the mode can change, and sends `POST /mode {mode:"build"}`, as
+does `/build`, a browser command offered only in Plan mode and only when the native
+registry has none.
+Nothing changes optimistically, accepts a plan or rewrites running work.
 
 A **mode-only** command keeps the existing event stream: after a definite
 acknowledgment the ordered native `state` item settles it, including one that
@@ -137,21 +153,77 @@ usable throughout; Send, plan decisions, model and goal changes wait. Plan
 decisions still reconstruct a fresh captured view, as below.
 `POST /conversations/{id}/mode` sends only `{mode}` to native configuration.
 `POST /conversations/{id}/plan-actions` sends `{plan_id,revision,decision}` to native
-admission; decisions are `implement`, `implement_fresh`, and `save_and_stop`, not
-prompts or mode changes. Native current identity, revision and busy admission are
-authoritative. All admitted decisions return to Build; save-and-stop starts no
-implementation request. Fresh implementation clears model context, not saved public
-history.
+admission. Studio sends only `implement`; the route also accepts Mimir's
+`implement_fresh` and `save_and_stop`. Native current identity, revision and busy
+admission are authoritative, and an admitted decision returns to Build.
 
-The current plan reads as an unboxed document in reply typography under a quiet
-`Plan · status` label. A long plan previews to a viewport-bounded height (fading out
-with an alpha mask) and unfolds with **Show full plan**; its complete Markdown is
-always in the document, and keyboard focus inside the fold unfolds it. Copy and the
-turn's reply actions sit beneath it. The composer asks for a decision with three
-vertically stacked actions. Saving dismisses the question and leaves a collapsed
-control to resume implementation. Earlier plans and saved lifecycle rows are
-inspection-only one-line records (`Plan`, name, lifecycle) that open to the full
-plan, without actionable controls. Clipping is disclosed.
+**What a plan shows, and where it comes from** (`plan-model.ts`, `toPlan` in
+`workspace-model.ts`). Every value is derived from the run state; one Studio cannot
+derive is null and its element is hidden.
+
+- Steps are the Delivery Plan stages, parsed by the same rules as Mimir's plan
+  parser (`###` headings or top-level numbered items under "Delivery Plan",
+  titles without their "1." labels), so they are the titles implementing seeds into
+  the task list. A plan without stages has no steps; its sections show instead.
+  A step's file is the first inline-code path in its title, else its body (a
+  folder, or a source file extension). "names n files" counts those paths.
+- The version is the harness's `state.plan.version` (1 for a plan's first
+  proposal, plus one per proposal that replaced it under review); none is shown
+  when it is missing. The revisions are the distinct plan text among the loaded
+  rows' plan records up to the current text (lifecycle records repeat their
+  revision), numbered back from that version. The cause of a revision is the
+  user's last message before it. "Decided along the way" is each question the
+  agent asked from the message that started the plan to its latest revision, with
+  the chosen options' labels and any typed text (`answeredQuestions`, pairing the
+  answer row's `answers` with its `questions` by position), as far as the rows are
+  loaded. An answer saved before the harness kept its questions is left out there;
+  in the transcript it reads "Answered" with the answer, where an answer with its
+  questions reads each question followed by what was picked or typed.
+- Step progress comes only from `todoList(state)`, and only while each item's
+  step is this plan's stage title, in order. Otherwise steps have no status and
+  there is no progress bar.
+- A plan saved by an earlier session (`saved_stopped`) reads as Ready for review
+  with the same decision; Mimir still admits implementing it.
+
+**In the transcript** (`plan-card.tsx`) the current plan is a document card: a
+`Plan · status · v2` header (the version only on the current plan's card) with Open in panel, Copy and a menu (Copy plan file
+path, when the plan has one), then the title, the meta line, each section, and the
+numbered steps with file chips. A long plan previews to a viewport-bounded height
+with a fade and opens with **Show full plan**; the whole document is always in the
+DOM, and keyboard focus inside the fold opens it. The message that asked for the
+plan carries a `plan` tag (the user row before the plan's first record); the
+message that started a goal carries a `goal` tag instead. A write
+that plan mode refused reads as "n writes held back, plan mode is read-only", with
+a lock, in the activity line instead of an edit and a failure. In the same way a call
+the person denied counts as "n denied" and a call a plugin refused without asking as
+"n refused", never as run or failed; its row is neutral and reads "You denied this"
+(with what they typed) or "Refused" (with the reason). A call a stop ended counts as
+"n stopped" and its row reads "Stopped". `toolEnd` in `transcript-model.ts` reads all
+of this from the call's typed `outcome`; a result saved before Mimir recorded outcomes
+ended as its status says. The one exception is the held-back write: Mimir types it
+`failed`, so only its result's words ("Plan mode is read-only") tell it apart. While the decision
+is shown the prompt reads "Or say what to change…".
+
+**The decision** is the numbered card in the composer (`plan-decision.tsx`):
+1 **Implement** decides `implement`. 2 **Implement in a fresh chat** starts a new
+Build conversation from the complete reviewed plan, on the current model (with its
+reasoning settings) or the one picked under **Change model** (see Delivery and
+lifetime). 3 **Keep planning** sends nothing: it puts the cursor in the prompt,
+and the next message is the feedback. While the plan cannot be decided the card
+shows the reason and only Keep planning.
+
+**Above the composer** (`plan-strip.tsx`) a ready plan docks "Plan ready · title ·
+n steps · Implement" once its card has scrolled up out of view; while it is
+built, "Building · current step · progress · 2/4" opens the Plan tab.
+
+**The Plan tab** (`panel-plan.tsx`) shows the title with Ready, Building, Done or
+Abandoned; while building, progress and "Step 2 of 4 · v2 approved by you at 10:24"
+(the first accepting record's `at`); the steps with their status, file and "in
+progress"; the revisions newest first with the feedback that caused each, its time
+("Your feedback · 10:20", else when the revision was proposed) and **Compare with
+v1** (a line diff of the two records); and "Decided along the way". Times come only
+from saved rows' `at`; a live row's is null and hides the time. Steps show no time:
+the task list carries none.
 
 One plan identity reads in one place. Mimir records each lifecycle step (saved,
 accepted, implementing, implemented) as another plan entry, often under a new
@@ -162,39 +234,42 @@ proposal's). Only distinct text is a real revision: it gets its own block
 (`plan:{id}:{n}`) where it was proposed, and the earlier block reads **Revised**
 (`data-plan-superseded`). The native current plan renders in its latest
 revision's slot, or after the transcript when that slot is outside the bounded
-window or its text differs. A finished plan (Implemented or Abandoned) is
-always the one-line record, even when it is the native current plan: its text
-was read when proposed and opens on request instead of repeating. Historical
-reading windows apply the same folding to the rows they hold; handoff still
-reads the native current plan. Controls explain busy/refused
-states, action failures and reconnect uncertainty in text. After a mode/plan command,
-reconstruct a fresh captured view before permitting another choice (a mode-only
-command settles from ordered state instead, as above). Lost responses
-never trigger command replay. Late responses to a detached surface do not reconnect
-it. A subsequent choice must address the currently captured native revision;
-native stale validation is still required for races after browser checks.
+window or its text differs. A finished plan (Done or Abandoned) and an earlier
+revision are a one-line record that opens to the full plan, without decision
+controls. Controls explain busy/refused states, action failures and reconnect
+uncertainty in text. After a mode/plan command, reconstruct a fresh captured view
+before permitting another choice (a mode-only command settles from ordered state
+instead, as above). Lost responses never trigger command replay. Late responses to
+a detached surface do not reconnect it. A subsequent choice must address the
+currently captured native revision; native stale validation is still required for
+races after browser checks.
 
-Stable selectors: `coding-plan-decision`, `coding-current-plan`, `coding-historical-plan`,
-`coding-plan-content`, `coding-plan-status`, `coding-plan-toggle`, `coding-plan-mode`,
-`coding-plan-reconciliation`. Plan sections expose `data-plan-id`, `data-plan-status` and
-`data-plan-view` (`preview`, `full` or `collapsed`).
+Stable selectors: `coding-plan-decision`, `coding-plan-fresh-model`,
+`coding-current-plan`, `coding-historical-plan`, `coding-plan-content`,
+`coding-plan-status`, `coding-plan-toggle`, `coding-plan-mode`,
+`coding-plan-panel`, `coding-plan-revision`. Plan
+cards expose `data-plan-id`, `data-plan-status` and `data-plan-view` (`preview`,
+`full` or `collapsed`); panel steps expose `data-step-status`.
 
 ## Native questions in the composer (#237)
 
-The authoritative `state.user_request` supplies question IDs, prompts, native option
+Each pending request in `state.user_requests` supplies question IDs, prompts, native option
 labels/descriptions, and single/multiple selection. The open question is asked
 inside the composer shell (`question-card.tsx`, `question-flow.ts`), one question
-per page: the prompt and its numbered options (radio/checkbox inputs) at the top
-of the shell, with an `n/N` counter and Back when there are several; the typed
-answer in the composer's own input slot (same look and place); Next / Submit
-answer where Send sits. The composer's toolbar, model picker and Stop stay where
-they are. The ordinary prompt and its draft stay mounted but hidden, so the
-draft is untouched by answering. Tool approvals keep their own composer prompt.
+per page on the numbered option card: the prompt and its numbered options (a
+picked option's number is filled; `aria-pressed` on multiple choice), with an
+`n of N` pager when there are several (beside the title, as "Question n of N",
+when the corner pager steps through several pending requests); the typed answer in the composer's own
+input slot; Next / Submit answer where Send sits. The composer's toolbar, model
+picker and Stop stay where they are. The ordinary prompt and its draft stay
+mounted but hidden, so the draft is untouched by answering.
 
 There is no nested form: every control is an explicit button, and Enter is routed
 (newline with Shift) and never submits the composer form. Digits 1–9 pick an
 option unless text is being typed; a pointer or digit pick on a single-choice page
-moves to the next page, the last page never submits by itself. Escape goes back.
+moves to the next page, the last page never submits by itself. Enter on an empty
+answer takes the selected option and moves on (or submits on the last page).
+Escape goes back.
 While simply waiting there is no visible status line (the text stays available to
 assistive technology); submitting, unconfirmed and error states are shown in the
 shell. A newly asked question focuses its heading only while following latest
@@ -202,11 +277,12 @@ activity and only when focus is free; reconnect does not steal focus from an
 existing draft or earlier reading. When controls that held focus disappear after
 acceptance, focus moves to the accepted answer row.
 
-`POST /conversations/{id}/requests/{request_id}/questions/{user_request_id}/answers`
-uses `{subscription, answers:[{question_id,selected_options,freeform_text}]}`. Every
-answer captures the exact current live view, running request and pending native
-question identity. Browser guards invalidate old controls on Stop, replacement,
-completion, reconnect and detach; host/native validation is the final authority.
+`POST /conversations/{id}/user-requests/{user_request_id}/answers` uses
+`{subscription, answers:[{question_id,selected_options,freeform_text}]}`. Every
+answer captures the exact current live view and pending request identity.
+Browser guards invalidate old controls on Stop, replacement, completion of the
+main agent's turn, reconnect and detach; host/native validation is the final
+authority.
 A command being sent is **Submitting**, never accepted. Only a matching native
 acceptance or typed saved public answer evidence can confirm **Accepted**. The
 transcript shows native accepted answers as a quiet one-line **Answered** record
@@ -220,15 +296,66 @@ waiting, the retained draft is actionable only through explicit resubmission usi
 the new live view. If it is gone with no available accepted evidence, its outcome
 stays unconfirmed and the old draft cannot answer a replacement.
 Transport loss neither cancels the question nor releases the host owner. Native
-errors remain visible with their draft. Up to eight answer drafts are ephemeral,
-not saved public history; a full browser reload drops unsent drafts but never
+errors remain visible with their draft. Drafts for every pending request and up to
+eight others are ephemeral, not saved public history; a full browser reload drops unsent drafts but never
 replays an answer.
 
 Evidence selectors: `coding-question-card` (the question section, with native
-`data-question-id`, `data-request-id`, `data-subscription`, `data-question-page`),
-`coding-question-counter`, `coding-question-back`, `coding-question-next`,
-`coding-submit-answer`, `coding-answer-status` and `coding-question-answer`. The question leaves the composer when its accepted native
+`data-question-id`, `data-subscription`, `data-question-page`),
+`coding-question-next`, `coding-submit-answer`, `coding-answer-status` and
+`coding-question-answer`. The question leaves the composer when its accepted native
 transcript row is visible; no optimistic or duplicate answer row is added.
+
+## Composer decisions and approvals
+
+Approvals, the plan decision and questions render on one card at the top of the
+composer shell (`ui/numbered-option-card.tsx`), from `composerDecision(state)` in
+`workspace-model.ts`. Digits choose an option, Enter the selected one, Esc the
+cancel option and the arrows move the selection, from anywhere in the composer
+shell while the focused input is empty; once it holds text the keys type.
+
+Native state lists every pending request (`user_requests`, oldest first), each from
+the main agent or one subagent attempt. All of them wait in the status card, the
+sidebar row and the Agents list; a subagent with a pending request reads as
+waiting. The composer shows one at a time, the oldest unless the user paged:
+"1 of n" with previous and next on the card, or a Waiting row in the status card.
+Each request keeps its own draft, so a typed reason stays with the request it was
+typed for. A subagent's request names the subagent with "Open agent"; the main
+agent's says "Main agent". A main-agent request is answerable while its turn
+runs; a subagent's while the view lists it.
+
+A tool approval (`pending-approval.tsx`, logic in `approval.ts`) owns the composer
+input. Typing there and pressing Enter (or the send button) denies the call with the
+text, which reaches the model as the user's reason. The Studio backend adds
+`approval.policy {effect, outside_project, always_allow}` to a pending shell call
+that launches a command, whatever its other arguments: the effect tag (Read-only, Runs tests, Writes, Deletes files) shows only
+when Studio can tell. A deletion or a command outside the project is amber, selects
+Deny, and offers no grant; "can't be undone" shows only for a deletion or a write
+outside the project. "Always allow `<prefix>`" adds the backend's prefix to the
+project's allowlist (`POST /api/coding/command-allowlist`) and then allows the call.
+It is offered only in the Ask terminal mode, the only mode the allowlist changes.
+Inspecting or stopping a retained shell session launches nothing, so it asks as a
+plain tool call with its input, no effect tag and no grant.
+A file edit (`edit_file`, `write_file`, raised while "Ask before edits" is on) shows
+the file, its folder, `+/−` for a single replacement and a mini diff built from the
+tool input, with Open in panel. Its lines carry the file's numbers: a new file's from 1, and a
+replacement's from where its text occurs in the file, read through the Files route. When that
+text is not found exactly once, or the file cannot be read whole, the numbers are hidden.
+"Allow edits until the goal ends" shows only while a goal is active.
+
+The permissions control in the composer footer, after the project and branch
+(`terminal-permission-pill.tsx`, mounted by `composer-footer.tsx`), reads and changes
+`GET/PUT /api/coding/conversations/{id}/permissions`
+(`{terminal, edits, allow_edits_until_goal_ends}`); it names Full access first,
+then "Ask before edits", else the terminal mode. The backend runs the terminal
+plugin's own command by its qualified name, `studio.sandbox-terminal:permissions`
+(an empty tail reads, a JSON tail changes), and
+reads back the JSON it displays; without the plugin a read is all `null` and a
+change is refused.
+
+Stable selectors: `coding-tool-approval` (with `data-request-id`, the pending
+request's id),
+`coding-plan-decision`, `coding-plan-fresh-model`, `coding-question-card`.
 
 ## Concurrent conversations and overlap (#247)
 
@@ -253,40 +380,77 @@ cannot guarantee absence of file conflicts. Another process's saved conversation
 is still in use; Studio never forces it open, forks it, or steals its lease.
 Project changes create distinct conversations; reconnect retains native identity.
 
-## Child-attempt inspection (#241)
+## Subagents: the agents card and the subagent view
 
-Agent rows sit in their chronological transcript slot (exact `(handle, attempt)`
-identity from a child row or a launch's subagent presentation; live attempts not
-yet named by any row are listed after the transcript) and open a right-hand,
-inspection-only panel showing status, model, the collapsed task brief, the child's
-activity in the same groups as the main transcript, and its retained result; no launch,
-continue, steer, or individual Stop is exposed. On narrow screens the dismissible
-panel fills the transcript width, leaving connection feedback and the **main-session
-Stop** available below. Enter/Space activate native buttons, Escape dismisses from
-inside the inspector, and focus returns to the activating row (or its replacement
-or composer if that row is no longer available). Hidden narrow-screen transcript
-content is inert, while the inspector remains non-modal.
+A request that starts agents shows one **Started n agents** card in its
+chronological slot (`subagent-card.tsx`). Each row has the status icon, the
+agent's name (its profile, for example "Explore"), its latest activity line
+(`ChildDTO.activity`, else its task) or how it ended, elapsed
+time, and an open-in-panel affordance that reads **Open** on hover or focus. The
+whole row opens the agent in the side panel. A launch without an exact
+`(handle, attempt)` is an ordinary tool row with its output, and a lifecycle
+record whose launch is out of view shows its row alone. The panel's **Agents**
+tab lists the chat's attempts with the same rows (`panel-agents.tsx`). Both lay
+the chat's pending requests over the attempts (`usePendingRequests` and
+`toSubagents`), so an agent whose approval is pending reads as waiting in the
+card, the tab, the status card, the sidebar and its own view alike.
 
-`child-view.ts` consumes children from the same atomic parent start/reset and ordered
-child/activity/checkpoint items. Exact `(handle, attempt)` keys isolate continuation
-outcomes. History-only observations cannot make old work live. Descriptive reads
-cannot advance the ordered cut or lifecycle; terminal outcomes come only from the
-non-consuming native outcome read. Inspector navigation cancels obsolete reads,
-not native work. Disconnect/reconstruction leaves status unconfirmed until recapture.
+How an attempt that did not complete ended comes from `ChildDTO.ended_by`, worded by
+one table in `subagent.ts`: "You stopped this agent", "Stopped by its parent agent",
+"Stopped along with the chat", "Stopped when its goal paused or ended", "Failed:
+<error>", "Ran out of time" and "Interrupted by a restart". The same table says
+whether it counts as stopped or failed in "1 finished · 1 stopped · 1 failed" (a
+restart counts as stopped). Saved `child` rows leave `ended_by` out, so the
+`children` entry's value stands, and a reopened chat reads the same. An attempt with
+no recorded end reads as its status says ("Failed · task" after a failure).
 
-Child journals are loaded lazily at captured cuts, with native bounded paging and
-explicit clipping/unavailable labels. A journal through an attempt’s cut may include
-earlier retained context; it is not mislabeled as an attempt-only transcript. When
-an old attempt has no available exact cut, the current child journal is **not**
-substituted. The inspector retains at most 200 rows / 512 KiB of text and 512 compact
-attempt rows, and discloses omitted content. Results/errors use the bridge’s bounded
-public prefix with explicit clipping labels, never raw model context/private history.
-Reconnect uses a new atomic capture and preserves the selected exact historical
-attempt without relabeling it as current. Inspection never consumes parent delivery.
+One naming rule holds everywhere a subagent is named. The name is its profile
+formatted ("general-purpose" reads "General purpose"), never a raw id. When two or
+more subagents of the chat share that name (retries of one handle are one subagent),
+each carries the task its parent gave it as `label`: rows lead their second line with
+it ("Fix the parser · Read: core.py"), and places with no second line (panel tabs,
+whose tooltip is the full title, the subagent view's header, who asked in an approval,
+the status card's waiting rows, a compact sidebar row) read `agentTitle`
+("General purpose · Fix the parser").
 
-Stable selectors: `coding-child-row` and `coding-child-inspector` carry
-`data-child-handle` / `data-child-attempt`; the panel is the `Subagent` dialog. `--workload children` in the coding-route driver exercises actual native
-delegation with a deterministic protocol provider, not real-model acceptance.
+The subagent view (`child-inspector.tsx`) has a header (name, "Subagent of
+<chat>" with the chat's current name, Stop, more actions), chips for status
+(Waiting on you while one of its requests is pending) with running time, model,
+"Read-only" (only when the harness reports `can_modify_workspace: false`) and
+tokens (each hidden while unknown), the parent's task as a
+quote (the brief's Objective; "Show the whole brief" reveals the rest), the
+agent's own transcript in the main transcript's groups, a working line from its
+activity, how it ended (left out when its error below says so), its retained final
+report or error, and a small composer. Stop and the composer show only while the
+attempt is queued or running and the view is connected (`canDirect` in `subagent.ts`). Stop reads **Stopping…** and the
+composer leaves until a `child` item reports the end. A sent message reads
+**Message queued**: native accepted it, which is not delivery. More actions switches between
+attempts of one handle and opens the Agents tab. A new agent opens in the panel
+when the New tab's "Open agents here when they start" is on.
+
+Message and Stop go to exactly one attempt:
+`POST /conversations/{id}/children/{handle}/attempts/{attempt}/messages` (`{text}`,
+1 byte to 64 KiB, not blank) and `.../stop`, both pinned to the opening runtime
+generation. Native `message_child` / `stop_child` reply `accepted`; the routes
+return 202 for it and 409 with a plain reason for `terminal`, `finalizing` and
+`attempt_changed`, which changed nothing. The child reads a message as the
+person's, and the parent agent is told once at its next model boundary.
+
+`child-view.ts` consumes children from the same atomic parent start/reset and
+ordered child/activity/checkpoint items. Exact `(handle, attempt)` keys isolate
+continuation outcomes. History-only observations cannot make old work live.
+Child journals are loaded lazily at captured cuts, with native bounded paging; an
+old attempt without an exact cut never borrows the current journal. The view
+retains at most 200 rows / 512 KiB of text and 512 compact attempt rows. Results
+and errors are the bridge's bounded public prefix, labelled when shortened.
+Inspection never consumes the completion owed to the parent, and the main
+composer's Stop stays available beside the panel.
+
+Stable selectors: `coding-agent-group`, `coding-child-row` and
+`coding-child-inspector` (the `Subagent` region) carry `data-child-handle` /
+`data-child-attempt`; rows also carry `data-child-status` (`running`, `waiting`,
+`done`, `failed`, `unknown`). `--workload children` in the coding-route driver
+exercises actual native delegation with a deterministic protocol provider.
 
 ## Skill and subagent mentions and images (#242)
 
@@ -363,11 +527,18 @@ reasoning stay in the source. Studio restores the source project’s terminal
 permission level before sending. A failure leaves the reviewed message as a
 draft in the new conversation.
 
-In the plan decision, **Implement with fresh context** uses Mimir’s existing
-plan decision for the current model. Selecting another model starts a separate
-Build conversation from the complete reviewed plan in the same project. Studio
-checks the source runtime generation and plan revision before creating it. The
-planning conversation retains its plan for reference or another handoff.
+In the plan decision, **Implement in a fresh chat** starts a separate Build
+conversation from the complete reviewed plan in the same project, on the current
+model (keeping its reasoning settings) or the one chosen under Change model. Studio
+checks the source runtime generation and plan revision before creating it. Once the
+fresh chat exists the backend decides `save_and_stop` on the source's plan (the only
+plan decision that ends the review without implementing there), so it no longer
+waits on the person, and records the handoff in the source chat's meta
+(`plan_handoff`). A view of the source that is already open, in another tab for
+example, is sent `invalidated` and recaptures. The source's events then carry `plan.implemented_in`: its plan
+card reads "Implementing in another chat" with a button that opens that chat, the
+plan's status is `elsewhere`, and no decision or plan strip is offered for it. The
+fresh chat is named by the plan.
 
 Before **any** prompt HTTP send,
 `pending-submission.ts` writes and verifies one conversation-scoped delivery record
@@ -445,36 +616,70 @@ Stable browser evidence selectors: `coding-disconnect-banner`,
 `coding-delivery-recovery`, `coding-submission-storage-error`, `coding-unsent-draft`,
 `coding-action-reconciliation`, and `coding-opening-reconciliation`.
 
-## Autonomous goals (#240)
+## Goals
 
-`GoalSummary` is a compact keyboard-operable disclosure above the transcript. The
-native goal objective, phase/cause/reason, independent review gap and accepted
-completion checklist remain separate from ordinary request status. Only a native
-`complete` goal with its independent completion evidence is labeled verified;
-ordinary turns, model claims and HTTP acknowledgments do not establish completion.
-The expanded content is bounded/scrollable and controls wrap on narrow screens.
+Picking `/goal` in the command menu opens the goal draft in the composer
+(`goal-draft.tsx`): a `goal` chip and the objective, a "Done when" field (one check
+per line), a Reviewer indicator, a turn limit menu (`30 turns max` by default, or no
+limit) and `Start goal ↵`; the attach button steps aside. The reviewer is not a
+switch: every goal ends with a review. Escape, or Backspace in an empty objective,
+returns to the ordinary composer, keeping a new goal's typed objective as prompt
+text. While a goal runs the prompt reads "Steer the goal or queue a message…"; while
+it is blocked, "Tell the agent how to continue; sending resumes the goal…". A shown
+decision or a pending request outranks both, and sending then does not resume the
+goal (`composerPlaceholder` and `promptResumesGoal` in `workspace-model.ts`).
+Edit goal and New goal open the same draft; an edit starts from the current terms
+unless the harness only sent their start, and replaces all of them. A typed
+`/goal <objective>` still runs the harness command.
 
-`POST /conversations/{id}/goal` forwards native `{revision, action, objective?,
-duration_seconds?}` to `change_goal`. The native owner projects admitted actions
-and explanations in `goal_controls` and atomically rejects stale admission identities.
-Studio does not infer busy support or weaken native guards to enable a button.
-Start/edit drafts capture their original revision and remain visibly stale after a
-state change; they cannot submit against a different incarnation. All goal actions
-are disabled during incomplete reconstruction or uncertain delivery. A fresh captured
-view reconciles uncertain commands without replay. Late replies cannot revive a
-detached/superseded watcher. Main-session Stop remains separately available while a
-goal command is pending and retains its existing awaited-cleanup semantics.
+While a goal exists, a 40px strip sits above the composer (`goal-strip.tsx`):
+running (spinner, objective, check progress, `1/4 · turn 3`, Pause), paused,
+interrupted or at its turn limit (Resume when the harness admits it), blocked (amber,
+what the agent needs, Resume) and verified (shield, objective, `n turns`). Its
+chevron opens the card under it (`goal-card.tsx`): a status line, the objective, the
+checks (met with the review's evidence line, the first unmet one active while the goal
+runs, the rest pending), the agent's alternative as a button when it offered one, and
+only the actions the harness admits right now. There are no disabled buttons; while a
+change is on its way the strip says so ("Pausing…"). Running and paused cards end with
+one line: a turn ending doesn't finish the goal, only the reviewer can close it. Once
+verified the card says what the review did (it read the transcript and judged each
+check; it ran nothing again), lists each check with its evidence in mono and the
+limitations, and offers Review changes (the Changes tab, when the chat has Git), New
+goal and Clear. Typing in the composer while a goal is blocked resumes it with that
+text as guidance; the alternative's button resumes by accepting it.
 
-Pause is not Stop, clear is not history deletion, and reopening never resumes work.
-A native `restart` cause is shown as interrupted requiring explicit resume.
-The `--workload goals` coding-route browser driver exercises this product path with
-deterministic external provider/reviewer replies, not a real-model workload claim.
+`toGoal` in the workspace model reads the harness goal: `done_when` becomes the checks,
+`rounds` and `max_rounds` the turn and its limit, `reason` what the agent needs, and
+`alternative` the offer. Only a `complete` goal with the reviewer's completion is
+verified; one without it reads "Goal ended". `goal.ts` derives what each phase shows
+(`goalStripModel`, `goalStatusLine`, `goalButtons`, the draft's `goalChangeFromDraft`).
+Reopening never resumes work, Pause is not Stop, and Clear does not delete history.
+
+Goal changes arrive as transcript rows (`kind:"goal"`, `goal_event`) with empty text.
+`goal-events.ts` writes each as one quiet line (started, edited by you, paused,
+resumed, check met, blocked, alternative accepted, turn limit reached, verified,
+cleared) with the row's `at`, the time its entry was saved; a live row has none and
+shows no time. A met check in the running or paused card shows the time of the saved
+change whose review met it (`checkTimes`, matched by the check's text). It marks the user's message that started a goal with a `goal`
+chip: the harness runs the objective as that message, next to the `started` row.
+
+`POST /conversations/{id}/goal` forwards `{revision, action, objective?, done_when?,
+max_rounds?, guidance?}` to `change_goal`; only start and edit take the terms and only
+resume takes guidance (`{kind:"accept_alternative"}` or `{kind:"text", text}`). The
+harness checks admission against the revision and refuses stale ones. A refused or lost
+change is never sent again; Studio reads a fresh view and shows a plain notice. Stop
+stays available while a goal change is pending. The `--workload goals` browser driver
+exercises this path with deterministic provider and reviewer replies.
 
 ## Native slash commands (#243)
 
 Typing `/` as the prompt's first token opens the effective native registry
-(contributed names and aliases, descriptions, argument hints, availability) above
-the composer. Tab or Enter completes `/name `; a fully typed name runs on Enter.
+(contributed names and aliases, descriptions, availability) above the composer:
+an icon, `/name` and its description per row, the chosen row filled. Tab or Enter completes `/name `; a fully typed name runs on Enter.
+The design's commands (`/goal /plan /review /agents /explore /research /compact /model`,
+matched by name or alias) lead in that order; the rest follow in registry order, because
+the catalog does not say which plugin contributed a command. An idle-only command is not
+offered while the agent works.
 Unsupported/terminal-only attempts never become model prompts; prompt HTTP also
 refuses slash input; native busy/admission guards remain final. There is no
 Commands dialog and no diagnostics dialog.
@@ -489,7 +694,9 @@ identity/name, **not arguments**. Reload/reopen retains uncertainty. A fresh ato
 view must reconstruct before the read-only command receipt lookup can resolve that
 exact outcome. An incomplete/missing receipt (including runtime loss) remains unknown
 and blocks another mutation; **Check again** only reads again. No command is
-replayed and receipt storage does not promise generic exactly-once execution.
+replayed: every run sends a fresh operation ID, and if Mimir still answers that an
+ID already ran, the backend returns that run's receipt instead. Receipt storage does
+not promise generic exactly-once execution.
 
 The footer ring uses native current-session prompt/turn observations; clicking it
 shows used / window / remaining tokens, labeled estimated or stale where native says
@@ -528,7 +735,8 @@ request, not a request to follow its growth. See #253 below.
 Both tabs read Git through the `git-workspace` plugin command. The panel host
 reads the checkout and the default comparison (`task` for a plugin worktree,
 else `uncommitted`) once per settled turn and hands that listing to every
-surface; only the other comparison is read by the Changes tab itself.
+surface; only the other comparison is read by the Changes tab itself. A listing
+is every page the plugin returns, so Files and Changes see the same complete set.
 
 Files keeps the project viewer with the tree on its right. A changed file gets
 a File/Diff toggle and a green gutter mark on the lines its diff adds; a deleted
@@ -538,15 +746,19 @@ lines (the line numbers, Shift with the arrow keys, or a text drag) offers
 "Add to chat" (Cmd or Ctrl+L) and "Ask". Both append an `@path:44-46` reference to
 the composer draft; Ask leaves focus in the composer. Lines picked only on the
 removed side are written as removed lines. A file tab opened with a line pages
-to that line and centres it. The pulsing "being written" dot has no data yet:
-the run state carries no target path for a running edit.
+to that line and centres it. A pulsing green dot marks each file a running
+`write_file` or `edit_file` call is writing (`tool.target_path` of live running
+rows, `filesBeingWritten`); the harness sends no path for anything else.
 
 Changes shows "branch into base branch", the file count and `+/−` totals, one
 row per file and the unified diff of the open row, which takes the same line
 picking. The commit box offers only the actions `capabilities` admits:
 Commit, Commit and push, Commit and open PR, Amend last commit. The first is the
 primary button (Cmd or Ctrl+Enter), the rest sit in its menu, and a flow stops at
-the first refusal and shows the plugin's message. The write-from-diff button
+the first refusal and shows the plugin's message. The workspace reads
+`capabilities` with each Git listing and hands them to the panel and the status card,
+so one `CommitMenu` (`commit-box.tsx`) serves the commit box's chevron and the
+finished card's Commit. The write-from-diff button
 shows only while the conversation uses a Studio local model and no request is
 running; `POST /api/coding/conversations/{id}/commit-message` drafts a title
 and body from a bounded diff with that model, outside the conversation, and an
@@ -651,11 +863,12 @@ and **activity groups**. Consecutive tool and `reasoning` rows of one request fo
 one icon-led tree; reply text, a new request or a semantic answer ends it. Every
 tool invocation stays its own item with its public result, including several calls
 on one delegated attempt (e.g. a launch and a refused message); launches form their
-own headerless agent group. Lifecycle records of one attempt are deduplicated. Icons and summary verbs come from native `display_kind` (`shell`, `file_read`,
+own agents card. Lifecycle records of one attempt are deduplicated. Icons and summary verbs come from native `display_kind` (`shell`, `file_read`,
 `file_change`, `file_*_search`, `web`, `status`, `mcp`, …), never tool names; unknown
 kinds are counted as tools. The summary states real counts, distinct reported
 edited paths and failures ("Thought 2 times · Ran 2 commands · 1 failed"); empty
-reasoning is skipped, nothing is invented. A group opens itself only while live; a
+reasoning is skipped, nothing is invented. A group of exactly one command names it
+("Ran `pytest -x -q`") and opens straight to its boxed output. A group opens itself only while live; a
 reader's choice wins and survives remounts. Each item expands to its actual bounded
 output, typed file-change diff and native identities.
 
@@ -716,13 +929,9 @@ even when the turn then stops without one; a later request whose prompt has no
 public text does not take Copy from the earlier reply. A historical page trimmed
 before newer history or running work never finishes its last turn.
 
-A delegation launch
-(native `agent` tool) is one quiet **Agent** row on the activity-header column
-(icon, description, faint model, failure status or spinner, ↗) with no border or
-tinted fill; the whole row opens the inspector (`aria-expanded` reflects it) and
-is disabled only when there is no exact identity to inspect. Calls about an agent
-stay ordinary rows with their output, and a later lifecycle record of a launched
-attempt adds no second row. Inputs with no public text (delivered agent results) render nothing.
+A delegation launch (native `agent` tool) joins the request's agents card
+(see Subagents above); calls about an agent stay ordinary rows with their output,
+and a later lifecycle record of a launched attempt adds no second row. Inputs with no public text (delivered agent results) render nothing.
 Streaming replies use `MarkdownPreview streaming`: the shared incremental parse of
 only the growing tail and repaired unfinished syntax. Text never fades in: it
 shows in reading order whatever its Markdown kind, and a remount replays nothing.
@@ -732,9 +941,9 @@ streams at the tail.
 Layout: a header with the conversation title; a full-height transcript with delivery recovery and command feedback at its tail, and the
 status card floating at its top right; a bottom
 dock with question, approval and plan decisions, the current goal, the
-composer (attach, prompt, model chip, Send/Stop) and a footer (folder, branch, Plan mode
-chip, compaction). The runtime notice appears only when the Mimir
-process needs attention and offers **Restart Mimir**. Stable selectors:
+composer (attach, Plan mode chip, prompt, model chip, Send/Stop) and a footer
+(folder, branch, permissions, compaction). The runtime notice appears only when the Mimir
+process needs attention and offers **Restart Coding**. Stable selectors:
 `coding-activity-group`, `coding-reasoning`, `coding-tool-row`, `coding-child-row`,
 `coding-mention-list`, `coding-composer-surface`, `coding-plan-mode`,
 `coding-run-status` (screen-reader only).
@@ -745,17 +954,50 @@ process needs attention and offers **Restart Mimir**. Stable selectors:
 model. Collapsed it is a 34px pill whose segments each act: the branch with its
 line totals opens Changes, the running-agents count opens Agents and shows them on
 hover, the tasks count and the chevron pin the card open. Waiting and a blocked goal
-turn the pill amber and name the request; a finished turn shows a green check.
+turn the pill amber and name the request; a goal the harness paused (its turn limit,
+a question for the person, a restart) waits on the person too, one they paused does
+not; a finished turn shows a green check.
 Pinned open (remembered per browser) it is a 300px card: branch with file count,
-line totals, worktree and Review; the agent's task list; subagents, each opening in
+line totals, worktree and Review; the agent's task list (native `state.todos`, the
+model's own `update_status` list: progress it reports, not verified work, shown with
+the present-tense form while in progress); subagents worded as the agents card words
+them (`agentLine` and `agentIcon` in `subagent.ts`; the sidebar's subagent rows show
+the activity too), each opening in
 the side panel; and a context footer whose ring turns amber above 85% with Compact
-(the native compaction command, shown only when it can run). While something waits
+(the native compaction command, shown only when it can run). While the turn runs the
+footer shows the last model response's output speed (`usage.last_response`, output
+tokens over its streaming time), else the turn's time so far. The plugin stamps a
+request's start on its own clock, so the backend adds `execution.elapsed_ms` to each
+view event and the run rebases it on the browser's clock when it arrives. A finished
+turn reads "Done · 9m" in the pill and "Turn finished 9m 12s" in the card, from
+`usage.execution.duration_ms`. While something waits
 it lists every pending request instead, and each row scrolls to and focuses the
 composer, which is the only place requests are answered. After a turn it folds into
-Review, Commit (both open Changes), goal, task and agent summaries. Values the
+Review (opens Changes), Commit (a menu of the commit actions valid now; picking one
+opens Changes with that action first and the summary focused, and with none valid
+there is no Commit), goal, task and agent summaries. A verified goal
+reads "Goal verified · reviewer accepted" (Mimir writes a completion only when the
+review accepts) and opens the goal's card under the strip; tasks unfold in place and
+agents open the Agents tab. Values the
 harness does not report stay hidden. Selectors: `coding-status-pill` and
 `coding-status-card` (both with `data-status`), `coding-status-agent`,
-`coding-status-request`, `coding-context-usage`.
+`coding-status-request`, `coding-context-usage`, `coding-background-terminal`.
+
+Background lists the commands any agent of the chat left running (`shell` runs that
+yielded), the main agent's and every subagent's the harness still holds, from
+`GET /api/coding/conversations/{id}/terminals`. A subagent's row names it after the
+command (`agent.handle`, named by the shared subagent rule); the design's rows have
+no owner slot. Studio shows no ended commands, so it reads no `termination_reason`. The harness pushes nothing, so
+`background-terminals.ts` reads the list every 2 seconds only while the card is
+open and a run is active or a command still runs (`keepPolling`). A failed read
+keeps the last list and is retried on the same beat. Finished
+commands leave the list. While the agent works each row shows the command's first
+line, then the local address its output printed (the backend reads each running
+command's last 4 KiB, `core/coding_terminals.py`) with a globe that opens it in the
+panel's Browser tab, else how long it has run. After a turn the rows read "still
+running" with Stop (`POST .../terminals/{launch_id}/stop`, whichever agent owns it), which shows a spinner
+until the harness confirms the processes are gone, then the row leaves; a refusal
+raises a toast.
 
 ## Navigation, landing and Stop authority (interaction refresh)
 
@@ -793,6 +1035,16 @@ another; an uncertain create leaves the draft on the landing. A new composer who
 field is empty shows its draft's text; one that already has text is never
 overwritten.
 
+The landing's `/` menu offers `START_COMMANDS` (`/goal`, `/plan`), Studio's own
+words because the command registry belongs to a chat that does not exist yet.
+`/plan` stays command text, so Send creates the chat and sends it as the first
+message. `/goal` opens the goal draft on the landing (`LandingGoalDraft`, keyed by
+the landing's draft). Start goal calls `session.startGoal`, which creates the chat
+named by the objective and carries the goal (`carriedGoal`) instead of sending the
+prompt. The new chat's composer opens it as its own goal draft and starts it as
+soon as the chat admits a start. When the chat's terminal permissions failed, or a
+start is refused, the draft stays open with its values and the reason.
+
 `codingStopTarget(state)` is the only Stop gate. It targets the exact
 `active_request` this opened owner last reported, including while history is read,
 native recovery runs, or the event stream is lost, delayed or being rebuilt: cancel
@@ -803,15 +1055,67 @@ capture, while stopping or reconciling an action, or after owner loss/a new runt
 incarnation, so a successor, stale generation or another conversation is never
 cancelled.
 
-## Saved conversation list
+## Chat list
 
-`coding-recents.tsx` draws the saved conversations in the app sidebar's Recents
-section with the chat row's own shape (one line, the title, and the project folder
-as a quiet trailing label), a page of rows at a time (`ProgressiveRows`). Rows keep
-`data-conversation-id`, `aria-current`, `aria-busy` and the cwd title. The Recents
-header carries **Refresh conversations** and **New conversation**, shown on hover
-or focus like chat's header actions; clicking the **Coding** row while already on
-the route also starts a new conversation, which is the way in from the icon rail.
+`coding-sidebar/` draws the saved conversations below the app sidebar's nav rows,
+which stay Studio's own. `model.ts` is the whole list as data, with no React:
+sections (Projects, then Chats with no folder; or Needs you, Running, Finished,
+Idle; or one Chats list), project groups by `cwd`, and chat rows with their
+`ChatStatus` from `workspace-model.ts`, a second line, and subagent rows. A need
+bubbles up: a waiting subagent turns its chat and its project amber. The second
+line shows the first match of the need, what it is doing, its branch and line
+counts, and its model, as the Display options allow; compact rows have one line.
+Pinned chats lead, then chats that need you when that switch is on, then last
+activity or title. Last activity is the native `updated_at` (the newest saved
+entry) from the list, moved forward by the open chat's `state.info` and by
+summaries; a chat with none keeps the native order. Running and
+waiting subagents hang under their chat on a thread under its status icon;
+finished ones fold into one "n finished" row that opens the Agents view.
+
+Studio keeps each account's marks per chat (`meta`: name, pin, archive, unread,
+last seen) beside native history. The session shows a change at once and undoes
+it with an error if the host refuses. Opening a chat marks it read and seen;
+leaving it, by opening another, New, or leaving the page, marks it seen. A chat
+is unread when marked so, or when a turn ended after it was last seen and it is
+not open.
+
+What a chat is doing (`ChatActivity`) comes from two places. The open chat reports
+it into `live.ts`: `bridge.tsx`, inside the side panel's provider, derives it from
+the open run and also carries the list's requests to open a subagent or the Agents
+view in the panel. Every other chat the Mimir process has open reports through one
+stream, `GET /api/coding/summaries` (`summaries.ts`): the backend subscribes to the
+plugin's `summaries` once per process, keeps the latest summary per conversation
+(`core/coding_summaries.py`, which keeps only the fields the list reads, skips wait
+kinds it does not know and drops a summary it cannot read) and sends each browser a
+`reset` with all of them, then each `summary` and `summary_closed`, as `view` events.
+`summaryActivity` maps one to the same `ChatActivity`: its waits (approval, question,
+plan review, blocked goal, a goal the harness paused, with the subagent that asks),
+running, the task in progress, its running
+subagents, and, once its work stops, its `updated_at` as the end of its turn, so it
+reads unread when that is after the chat was last seen. The open chat's own report
+wins. While the stream is down no other chat shows a status, and it reconnects with
+backoff. Chats Mimir has not opened show from the list alone. Branches for other rows come from
+`GET .../git-summary`, read once per chat a minute while the row is on screen and
+again when its work stops. Display options and folded projects persist in
+`localStorage`.
+
+Rows keep `data-conversation-id`, `aria-current`, `aria-busy` and the cwd title.
+F2 or **Rename** in the right-click menu renames a row in place (Enter saves, Esc
+cancels). The menu shows only what applies: **Copy branch name** with a known
+branch, **Open folder** where the host can open a file manager for this user,
+and **Delete chat…**. The dialog reads "Delete this chat?" and, when the chat runs
+in a task worktree, offers to remove it through the Git plugin; uncommitted work
+needs a second, explicit discard. Deleting refuses while the chat works. Otherwise
+the backend removes the worktree when asked, closes the chat and asks the harness
+to delete its history (`delete`). The row leaves only when that succeeds; a chat
+already gone counts as deleted. A chat another window or app still has open is
+refused (`busy`): the dialog says "This chat is open elsewhere" with Close only.
+The harness answers `busy` only to the delete itself, and Git is reached only
+through the open chat, so a worktree removal asked for in the same delete has
+already happened by then; nothing else changes before the harness accepts. The first header carries
+**Display options** and **New conversation**; the list reads history again when
+the window regains focus. Clicking the **Coding** row while already on the route
+also starts a new conversation, which is the way in from the icon rail.
 
 ## Long-conversation reading (#253)
 
@@ -861,6 +1165,26 @@ Run the CPU-only rendered driver with `--workload reading`; it records desktop
 native tool/streaming work uses a deterministic HTTP provider; 1664-row long-history
 fixtures and delayed/disconnected browser transports are separately labelled.
 Neither is live-model acceptance or human implemented-UI review.
+
+## Side panel Browser tab
+
+The Browser tab shows one page through Studio's in-app browser, not an iframe
+of its own. `browser-page.tsx` keeps that page as a tab in the browser store
+under the `coding` key, which Chat's browser panel never lists, and forgets it
+when the tab closes or the route unmounts. In the desktop app it calls
+`holdNativePage`, so the same native page view Chat uses follows the tab's
+placeholder: it hides while the placeholder is hidden (another tab, a closed
+panel) and shows a snapshot while a menu or dialog covers it. A new window the
+page opens there (a `target=_blank` link, a popup) arrives as another page under
+the `coding` key; `followNewWindows` closes it and loads its address in the shown
+page, so Back returns to the opener. In a web build
+the page goes through the backend fetch like Chat's, so local addresses do not
+load there. A local address opens only when a person asks for it (the address
+field, the go-to field, the status card), as typing it in Chat's browser does.
+The tab's `url` follows the page's address while the tab is on screen, and a
+new `url` from a caller (`open({kind: "browser", url})`) navigates. The tab is
+labelled `:port` for a local dev server. The module loads with the first
+Browser tab.
 
 ## Verification
 

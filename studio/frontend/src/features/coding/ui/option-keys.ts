@@ -11,8 +11,11 @@ export type OptionKey = {
   shiftKey: boolean;
 };
 
+/** How an option was chosen. Questions treat Enter as "confirm" and a digit as "pick". */
+export type OptionChoice = "digit" | "enter" | "escape" | "pointer";
+
 export type OptionKeyAction =
-  | { kind: "choose"; index: number }
+  | { kind: "choose"; index: number; via: OptionChoice }
   | { kind: "select"; index: number }
   | null;
 
@@ -30,16 +33,18 @@ export function optionKeyAction(
   if (typing || event.metaKey || event.ctrlKey || event.altKey) return null;
   if (DIGIT.test(event.key)) {
     const index = Number(event.key) - 1;
-    return index < options.length ? { kind: "choose", index } : null;
+    return index < options.length
+      ? { kind: "choose", index, via: "digit" }
+      : null;
   }
   switch (event.key) {
     case "Enter":
       return event.shiftKey || selected >= options.length
         ? null
-        : { kind: "choose", index: selected };
+        : { kind: "choose", index: selected, via: "enter" };
     case "Escape": {
       const index = options.findIndex((option) => option.cancel);
-      return index < 0 ? null : { kind: "choose", index };
+      return index < 0 ? null : { kind: "choose", index, via: "escape" };
     }
     case "ArrowDown":
       return selected + 1 < options.length

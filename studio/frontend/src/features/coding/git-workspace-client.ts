@@ -34,15 +34,20 @@ export interface GitFile {
   deletions: number | null;
 }
 
+/** A comparison's whole changed-file listing. */
 export interface GitChanges {
   files: GitFile[];
   total: number;
-  /** Totals for the whole listing; null when Git could not count them. */
+  /** Null when Git could not count them. */
   additions: number | null;
   deletions: number | null;
-  next_offset: number | null;
   base: string;
 }
+
+type GitChangesPage = GitChanges & { next_offset: number | null };
+
+export const fileKey = (file: GitFile) =>
+  JSON.stringify([file.status, file.path, file.old_path]);
 
 export type GitPatch = { path: string; base: string } & (
   | { kind: "text"; text: string; revision: string }
@@ -66,7 +71,8 @@ export interface CommitMessage {
   body: string;
 }
 
-const COMMAND = "git-workspace";
+// Qualified, so another plugin registering the same short name cannot make it ambiguous.
+const COMMAND = "dev.mimir.git-workspace:git-workspace";
 function checkedWorkspace(workspace: GitWorkspace): GitWorkspace {
   if (
     !workspace ||
@@ -81,7 +87,7 @@ function checkedWorkspace(workspace: GitWorkspace): GitWorkspace {
     ].some((value) => value !== null && typeof value !== "string") ||
     typeof workspace.linked_worktree !== "boolean"
   ) {
-    throw new Error("Mimir returned an invalid Git checkout.");
+    throw new Error("Studio couldn't read the Git checkout.");
   }
   return workspace;
 }
@@ -104,26 +110,29 @@ export function createGitWorkspaceClient(
       reply.outcome !== "display" ||
       reply.clipped
     ) {
-      throw new Error("Mimir returned an incomplete Git workspace result.");
+      throw new Error("Studio received an incomplete Git result. Try again.");
     }
     try {
       return JSON.parse(reply.text) as T;
     } catch {
-      throw new Error("Mimir returned an unreadable Git workspace result.");
+      throw new Error("Studio couldn't read the Git result. Try again.");
     }
   }
 
   // The branch chip and panel may ask for the same comparison in one render.
   // Share the pending read only. An explicit refresh must reach Git again.
   const reads = new Map<string, Promise<unknown>>();
-  function read<T>(request: object): Promise<T> {
-    const tail = JSON.stringify(request);
-    let result = reads.get(tail);
+  function shared<T>(key: string, run: () => Promise<T>): Promise<T> {
+    let result = reads.get(key);
     if (!result) {
-      result = dispatch<T>(tail).finally(() => reads.delete(tail));
-      reads.set(tail, result);
+      result = run().finally(() => reads.delete(key));
+      reads.set(key, result);
     }
     return result as Promise<T>;
+  }
+  function read<T>(request: object): Promise<T> {
+    const tail = JSON.stringify(request);
+    return shared(tail, () => dispatch<T>(tail));
   }
 
   return {
@@ -141,11 +150,31 @@ export function createGitWorkspaceClient(
         await dispatch<GitWorkspace>(JSON.stringify({ op: "create", id })),
       );
       if (workspace.id !== id || !workspace.base)
-        throw new Error("Mimir did not confirm the requested worktree.");
+        throw new Error("Studio couldn't confirm the worktree was created.");
       return workspace;
     },
-    changes: (comparison: GitComparison, offset = 0) =>
-      read<GitChanges>({ op: "changes", comparison, offset }),
+    changes: (comparison: GitComparison) =>
+      shared(`changes:${comparison}`, async (): Promise<GitChanges> => {
+        const pages: GitChangesPage[] = [];
+        let offset: number | null = 0;
+        while (offset !== null) {
+          const page: GitChangesPage = await dispatch(
+            JSON.stringify({ op: "changes", comparison, offset }),
+          );
+          if (page.next_offset !== null && page.next_offset <= offset)
+            throw new Error("Studio couldn't read the Git result. Try again.");
+          pages.push(page);
+          offset = page.next_offset;
+        }
+        const { next_offset: _, ...listing } = pages[pages.length - 1];
+        // A file that moved between pages while Git was read is listed once.
+        const files = new Map(
+          pages
+            .flatMap((item) => item.files)
+            .map((file) => [fileKey(file), file]),
+        );
+        return { ...listing, files: [...files.values()] };
+      }),
     patch: (comparison: GitComparison, file: GitFile) =>
       read<GitPatch>({
         op: "patch",

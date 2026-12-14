@@ -9,7 +9,7 @@ from core.coding_runtime import CodingRuntimeError
 from .test_coding import RuntimeDouble, coding_app
 
 
-ANSWER_PATH = "/api/coding/conversations/exact-conversation/requests/exact-request/questions/exact-user-request/answers"
+ANSWER_PATH = "/api/coding/conversations/exact-conversation/user-requests/exact-user-request/answers"
 ANSWER_BODY = {"subscription": "exact-live-view", "answers": [
     {"question_id": "single", "selected_options": ["First"], "freeform_text": None},
     {"question_id": "multiple", "selected_options": ["One", "Two"], "freeform_text": "Keep this verbatim.\n"},
@@ -21,8 +21,8 @@ ANSWER_BODY = {"subscription": "exact-live-view", "answers": [
 async def test_answer_preserves_exact_identities_payload_and_native_ack(coding_app):
     app, headers = coding_app
     calls = []
-    ack = {"conversation_id": "exact-conversation", "request_id": "exact-request",
-           "user_request_id": "exact-user-request", "subscription": "exact-live-view", "accepted": True}
+    ack = {"conversation_id": "exact-conversation", "user_request_id": "exact-user-request",
+           "subscription": "exact-live-view", "accepted": True}
 
     class RecordingRuntime(RuntimeDouble):
         async def command(self, method, params, *, expected_generation = None):
@@ -35,7 +35,7 @@ async def test_answer_preserves_exact_identities_payload_and_native_ack(coding_a
         response = await client.post(ANSWER_PATH, json = ANSWER_BODY)
     assert response.status_code == 200
     assert response.json() == ack, "The HTTP layer must not invent acceptance or terminal settlement"
-    assert calls == [("answer", {"conversation_id": "exact-conversation", "request_id": "exact-request",
+    assert calls == [("answer", {"conversation_id": "exact-conversation",
                                 "user_request_id": "exact-user-request", **ANSWER_BODY})]
 
 
@@ -54,8 +54,8 @@ async def test_long_native_answer_fields_forward_verbatim(coding_app, question_l
         "freeform_text": " \n" + "é" * (freeform_length - 4) + "\r\n",
     }]}
     calls = []
-    ack = {"conversation_id": "exact-conversation", "request_id": "exact-request",
-           "user_request_id": "exact-user-request", "subscription": "exact-live-view", "accepted": True}
+    ack = {"conversation_id": "exact-conversation", "user_request_id": "exact-user-request",
+           "subscription": "exact-live-view", "accepted": True}
 
     class RecordingRuntime(RuntimeDouble):
         async def command(self, method, params, *, expected_generation = None):
@@ -67,7 +67,7 @@ async def test_long_native_answer_fields_forward_verbatim(coding_app, question_l
         response = await client.post(ANSWER_PATH, json = body)
     assert response.status_code == 200
     assert response.json() == ack
-    assert calls == [("answer", {"conversation_id": "exact-conversation", "request_id": "exact-request",
+    assert calls == [("answer", {"conversation_id": "exact-conversation",
                                   "user_request_id": "exact-user-request", **body}, 1)]
 
 
@@ -152,9 +152,9 @@ async def test_answer_ack_never_acquires_or_replaces_a_view_queue(view_open):
     stream = asyncio.StreamReader()
     subscription = "exact-live-view"
     state = {"subscription": subscription, "position": 25,
-             "event": {"type": "state", "state": {"pending_user_request": False}}}
+             "event": {"type": "state", "state": {"user_requests": []}}}
     ack = {"subscription": subscription, "conversation_id": "exact-conversation",
-           "request_id": "exact-request", "user_request_id": "exact-user-request", "accepted": True}
+           "user_request_id": "exact-user-request", "accepted": True}
 
     class Writer:
         def write(self, data):

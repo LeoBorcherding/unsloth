@@ -6,19 +6,16 @@
 import { IconButton, PillButton } from "@/features/coding/ui";
 import { Chip } from "@/features/coding/ui";
 import { DiffCount } from "@/features/coding/ui";
-import { type NumberedOption, NumberedOptionCard } from "@/features/coding/ui";
 import { ProgressSegments } from "@/features/coding/ui";
 import { SegmentedToggle } from "@/features/coding/ui";
 import { StatusIcon, type StatusKind } from "@/features/coding/ui";
 import { Strip } from "@/features/coding/ui";
 import {
   ChevronUp,
-  ListChecks,
   LoaderCircle,
   Map as MapIcon,
   PanelRight,
   Pause,
-  Shield,
   ShieldCheck,
   Target,
   TriangleAlert,
@@ -32,98 +29,6 @@ const statusRows: [StatusKind, string][] = [
   ["done", "Finished, not opened yet"],
   ["idle", "Idle"],
 ];
-
-function Composer({ placeholder }: { placeholder: string }) {
-  const [draft, setDraft] = useState("");
-  return (
-    <textarea
-      rows={1}
-      value={draft}
-      onChange={(event) => setDraft(event.target.value)}
-      placeholder={placeholder}
-      aria-label={placeholder}
-      className="mx-1.5 mt-1 resize-none bg-transparent font-sans text-ui-15 leading-6 text-foreground outline-none placeholder:text-muted-foreground"
-    />
-  );
-}
-
-const planOptions: NumberedOption[] = [
-  {
-    id: "implement",
-    label: "Implement",
-    detail: "Build it here, in this chat",
-  },
-  {
-    id: "fresh",
-    label: "Implement in a fresh chat",
-    detail: "Plan only, context cleared",
-    trailing: (
-      <span className="font-heading text-ui-12 text-muted-foreground">
-        Change model
-      </span>
-    ),
-  },
-  {
-    id: "keep",
-    label: "Keep planning",
-    detail: "Tell the agent what to change",
-  },
-];
-
-const approvalOptions: NumberedOption[] = [
-  { id: "once", label: "Allow once", detail: "Run it this time" },
-  {
-    id: "always",
-    label: "Always allow git status",
-    detail: "In this project, no more asks",
-  },
-  {
-    id: "deny",
-    label: "Deny",
-    detail: "The agent picks another way",
-    cancel: true,
-  },
-];
-
-const destructiveOptions: NumberedOption[] = [
-  { id: "once", label: "Allow once", detail: "Deletes the folder" },
-  {
-    id: "deny",
-    label: "Deny",
-    detail: "Selected by default here",
-    cancel: true,
-  },
-];
-
-function CommandBlock({
-  command,
-  cwd,
-  tag,
-  amber,
-}: { command: string; cwd: string; tag: string; amber: boolean }) {
-  return (
-    <div
-      className={`mx-1.5 flex items-start gap-2.5 rounded-md px-3 py-2.5 ${amber ? "bg-coding-amber-tint-strong" : "bg-panel-input-surface"}`}
-    >
-      <div className="flex min-w-0 flex-1 flex-col gap-0.75">
-        <span className="break-all font-mono text-ui-12p5 leading-[19px]">
-          <span className="text-muted-foreground">$ </span>
-          {command}
-        </span>
-        <span
-          className={`font-heading text-ui-12 ${amber ? "text-coding-amber-text" : "text-muted-foreground"}`}
-        >
-          {cwd}
-        </span>
-      </div>
-      <span
-        className={`flex h-5.5 shrink-0 items-center rounded-full bg-card px-2 font-heading text-ui-11p5 ${amber ? "font-semibold text-coding-amber-text" : "font-medium text-chat-icon-fg"}`}
-      >
-        {tag}
-      </span>
-    </div>
-  );
-}
 
 function Toggles() {
   const [view, setView] = useState<"file" | "diff">("file");
@@ -179,8 +84,6 @@ function Toggles() {
     </div>
   );
 }
-
-const noop = () => undefined;
 
 export const primitiveSections: SmokeSection[] = [
   {
@@ -306,88 +209,6 @@ export const primitiveSections: SmokeSection[] = [
             </>
           }
         />
-      </div>
-    ),
-  },
-  {
-    id: "plan-decision",
-    title: "NumberedOptionCard: plan",
-    width: 680,
-    render: () => (
-      <NumberedOptionCard
-        icon={<ListChecks strokeWidth={1.75} />}
-        title="What should happen with this plan?"
-        subtitle={null}
-        pager={null}
-        label="Plan decision"
-        options={planOptions}
-        onChoose={noop}
-        typing={false}
-      >
-        <Composer placeholder="Or say what to change…" />
-      </NumberedOptionCard>
-    ),
-  },
-  {
-    id: "approval",
-    title: "NumberedOptionCard: approvals",
-    width: 680,
-    render: () => (
-      <div className="flex flex-col gap-5">
-        <NumberedOptionCard
-          icon={<Shield strokeWidth={1.75} />}
-          title="Run this command?"
-          subtitle="Main agent"
-          pager={{ index: 0, total: 2, onPrevious: null, onNext: noop }}
-          label="Command approval"
-          body={
-            <>
-              <CommandBlock
-                command="git status --short"
-                cwd="in ~/code/unsloth-studio"
-                tag="Read-only"
-                amber={false}
-              />
-              <p className="mx-1.5 mt-0.5 mb-1 font-sans text-ui-13p5 leading-5 text-nav-fg">
-                To check the working tree for uncommitted changes before
-                editing.
-              </p>
-            </>
-          }
-          options={approvalOptions}
-          onChoose={noop}
-          typing={false}
-        >
-          <Composer placeholder="Or tell the agent what to do instead…" />
-        </NumberedOptionCard>
-        <NumberedOptionCard
-          icon={<TriangleAlert strokeWidth={1.75} />}
-          tone="amber"
-          title="Delete files outside the project?"
-          subtitle="Main agent"
-          pager={null}
-          label="Delete approval"
-          body={
-            <>
-              <CommandBlock
-                command="rm -rf ~/.cache/huggingface/hub/models--tiny-llama"
-                cwd="in ~ · outside unsloth-studio · can't be undone"
-                tag="Deletes files"
-                amber={true}
-              />
-              <p className="mx-1.5 mt-0.5 mb-1 font-sans text-ui-13p5 leading-5 text-nav-fg">
-                The cached test model looks corrupt; deleting it forces a clean
-                download.
-              </p>
-            </>
-          }
-          options={destructiveOptions}
-          defaultSelected={1}
-          onChoose={noop}
-          typing={false}
-        >
-          <Composer placeholder="Or tell the agent what to do instead…" />
-        </NumberedOptionCard>
       </div>
     ),
   },

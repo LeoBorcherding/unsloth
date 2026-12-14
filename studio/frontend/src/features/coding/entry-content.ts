@@ -21,7 +21,7 @@ const sameReference = (a: ContentReference, b: ContentReference) =>
   a.entry_id === b.entry_id && sameCut(a.cut, b.cut);
 const invalid = () =>
   new Error(
-    "Native saved entry content did not match its immutable cut or entry identity. Retry loading this entry.",
+    "This part of the chat didn't load. Try again.",
   );
 
 export function replaceEntryContent(
@@ -118,7 +118,7 @@ export function resolveEntryPage(
 ): EntryPage {
   signal.throwIfAborted();
   if (!raw || !sameCut(raw.cut, cut) || !Array.isArray(raw.rows))
-    throw new Error("Native history did not match the captured view cut.");
+    throw new Error("Studio couldn't load this part of the chat.");
   const page = { ...raw, rows: [...raw.rows] };
   const references: { row: CodingRow; ref: ContentReference }[] = [];
   for (const row of page.rows) {

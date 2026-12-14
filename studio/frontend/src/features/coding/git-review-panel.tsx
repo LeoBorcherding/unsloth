@@ -33,6 +33,7 @@ import {
   useState,
   useSyncExternalStore,
 } from "react";
+import type { CommitAction } from "./commit-actions";
 import { CommitBox, type WriteFromDiff } from "./commit-box";
 import { GitReviewDiff } from "./git-review-diff";
 import {
@@ -48,6 +49,7 @@ import {
   openGitWorkspace,
   writeCommitMessage,
 } from "./git-workspace-api";
+import { fileKey } from "./git-workspace-client";
 import type { PanelHost, PanelView, PanelViewProps } from "./panel-controller";
 import type { ReadState } from "./project-files";
 import type { CodingConversation } from "./types";
@@ -55,8 +57,6 @@ import { IconButton } from "./ui";
 
 const message = (error: unknown) =>
   error instanceof Error ? error.message : "Couldn’t read Git changes.";
-const fileKey = (file: GitFile) =>
-  JSON.stringify([file.status, file.path, file.old_path]);
 
 /** The letter a changed file shows, its spoken name, and its colour. */
 export const fileStatus: Record<
@@ -100,6 +100,9 @@ export interface GitSource {
   changes: ReadState<GitChanges>;
   refreshKey: number;
   refresh: () => void;
+  can: GitCapabilities | null;
+  /** The commit action to offer first. */
+  commit: CommitAction["id"] | null;
 }
 
 /** One comparison's changed files: the host's listing for the default, else read here while `active`. */
@@ -128,39 +131,9 @@ export function useGitChanges(
     };
   }, [own, active, api, comparison, refreshKey]);
   const base = own ? read : git.changes;
-  const [more, setMore] = useState<{
-    base: GitChanges;
-    changes: GitChanges;
-  } | null>(null);
-  const [paging, setPaging] = useState(false);
-  const listed = base.phase === "ready" ? base.value : null;
-  const changes = listed && more?.base === listed ? more.changes : listed;
-  async function loadMore() {
-    const offset = changes?.next_offset;
-    if (!listed || !changes || offset == null || paging) return;
-    setPaging(true);
-    try {
-      const next = await api.changes(comparison, offset);
-      setMore({
-        base: listed,
-        changes: {
-          ...next,
-          files: [
-            ...new Map(
-              [...changes.files, ...next.files].map((f) => [fileKey(f), f]),
-            ).values(),
-          ],
-        },
-      });
-    } finally {
-      setPaging(false);
-    }
-  }
   return {
-    changes,
+    changes: base.phase === "ready" ? base.value : null,
     error: base.phase === "failed" ? base.message : "",
-    paging,
-    loadMore,
   };
 }
 
@@ -350,13 +323,9 @@ export function GitReviewPanel({
   writeFromDiff: WriteFromDiff | null;
   worktree: ReactNode;
 }) {
-  const { api, workspace, refresh } = git;
+  const { api, workspace, refresh, can } = git;
   const [comparison, setComparison] = useState(defaultComparison(workspace));
-  const { changes, error, paging, loadMore } = useGitChanges(
-    git,
-    comparison,
-    visible,
-  );
+  const { changes, error } = useGitChanges(git, comparison, visible);
   const [selected, setSelected] = useState<string | null | undefined>(
     undefined,
   );
@@ -365,25 +334,6 @@ export function GitReviewPanel({
     selected === undefined && firstFile ? fileKey(firstFile) : selected;
   const file = changes?.files.find((item) => fileKey(item) === key) ?? null;
   const { patch, error: patchError } = usePatch(api, comparison, file);
-  const [can, setCan] = useState<GitCapabilities | null>(null);
-  // Capabilities follow each new listing: a commit, a push or a settled turn changes them.
-  const capabilitiesOf = useRef<GitChanges | null>(null);
-  useEffect(() => {
-    if (!changes || !visible || capabilitiesOf.current === changes) return;
-    capabilitiesOf.current = changes;
-    let current = true;
-    api
-      .capabilities()
-      .then((result) => {
-        if (current) setCan(result.ok ? result : null);
-      })
-      .catch(() => {
-        if (current) setCan(null);
-      });
-    return () => {
-      current = false;
-    };
-  }, [api, changes, visible]);
   const branch = workspace.branch ?? workspace.head?.slice(0, 8);
   // Commit stages everything, so the listing is the commit only when no task commit exists yet.
   const allInCommit =
@@ -488,89 +438,77 @@ export function GitReviewPanel({
             </p>
           </div>
         ) : (
-          <>
-            {changes.files.map((item) => {
-              const id = fileKey(item);
-              const expanded = id === key;
-              const slash = item.path.lastIndexOf("/");
-              const status = fileStatus[item.status];
-              return (
-                <div key={id} className="min-w-0">
-                  <button
-                    type="button"
-                    aria-expanded={expanded}
-                    title={
-                      item.old_path
-                        ? `${item.old_path} → ${item.path}`
-                        : item.path
-                    }
-                    onClick={() => setSelected(expanded ? null : id)}
+          changes.files.map((item) => {
+            const id = fileKey(item);
+            const expanded = id === key;
+            const slash = item.path.lastIndexOf("/");
+            const status = fileStatus[item.status];
+            return (
+              <div key={id} className="min-w-0">
+                <button
+                  type="button"
+                  aria-expanded={expanded}
+                  title={
+                    item.old_path
+                      ? `${item.old_path} → ${item.path}`
+                      : item.path
+                  }
+                  onClick={() => setSelected(expanded ? null : id)}
+                  className={cn(
+                    "flex h-8 w-full min-w-0 items-center gap-2.25 rounded-lg px-2 text-left text-ui-13 transition-colors hover:bg-[var(--panel-input-surface)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
+                    expanded && "bg-[var(--panel-input-surface)]",
+                  )}
+                >
+                  <span className="grid w-3 shrink-0 place-items-center text-muted-foreground">
+                    {expanded ? (
+                      <ChevronDown className="size-3" aria-hidden />
+                    ) : (
+                      <ChevronRight className="size-3" aria-hidden />
+                    )}
+                  </span>
+                  <span
+                    title={status.label}
                     className={cn(
-                      "flex h-8 w-full min-w-0 items-center gap-2.25 rounded-lg px-2 text-left text-ui-13 transition-colors hover:bg-[var(--panel-input-surface)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
-                      expanded && "bg-[var(--panel-input-surface)]",
+                      "w-3.5 shrink-0 font-mono text-ui-11 font-semibold",
+                      status.tone,
                     )}
                   >
-                    <span className="grid w-3 shrink-0 place-items-center text-muted-foreground">
-                      {expanded ? (
-                        <ChevronDown className="size-3" aria-hidden />
-                      ) : (
-                        <ChevronRight className="size-3" aria-hidden />
-                      )}
+                    <span aria-hidden>{status.letter}</span>
+                    <span className="sr-only">{status.label}</span>
+                  </span>
+                  <span className="shrink-0 truncate font-medium">
+                    {item.path.slice(slash + 1)}
+                  </span>
+                  <span className="min-w-0 flex-1 truncate text-ui-12 text-muted-foreground">
+                    {slash >= 0 ? item.path.slice(0, slash) : ""}
+                  </span>
+                  {!!item.additions && (
+                    <span className="shrink-0 font-mono text-ui-11p5 text-coding-green-text">
+                      +{item.additions}
                     </span>
-                    <span
-                      title={status.label}
-                      className={cn(
-                        "w-3.5 shrink-0 font-mono text-ui-11 font-semibold",
-                        status.tone,
-                      )}
-                    >
-                      <span aria-hidden>{status.letter}</span>
-                      <span className="sr-only">{status.label}</span>
-                    </span>
-                    <span className="shrink-0 truncate font-medium">
-                      {item.path.slice(slash + 1)}
-                    </span>
-                    <span className="min-w-0 flex-1 truncate text-ui-12 text-muted-foreground">
-                      {slash >= 0 ? item.path.slice(0, slash) : ""}
-                    </span>
-                    {!!item.additions && (
-                      <span className="shrink-0 font-mono text-ui-11p5 text-coding-green-text">
-                        +{item.additions}
-                      </span>
-                    )}
-                    <span className="w-7 shrink-0 font-mono text-ui-11p5 text-coding-red-text">
-                      {item.deletions ? `−${item.deletions}` : ""}
-                    </span>
-                  </button>
-                  {expanded && (
-                    <PatchView
-                      patch={patch}
-                      error={patchError}
-                      path={item.path}
-                      onReference={onReference}
-                      onRefresh={refresh}
-                    />
                   )}
-                </div>
-              );
-            })}
-            {changes.next_offset != null && (
-              <Button
-                className="m-2 self-start"
-                size="xs"
-                variant="ghost"
-                onClick={loadMore}
-                disabled={paging}
-              >
-                Show more files
-              </Button>
-            )}
-          </>
+                  <span className="w-7 shrink-0 font-mono text-ui-11p5 text-coding-red-text">
+                    {item.deletions ? `−${item.deletions}` : ""}
+                  </span>
+                </button>
+                {expanded && (
+                  <PatchView
+                    patch={patch}
+                    error={patchError}
+                    path={item.path}
+                    onReference={onReference}
+                    onRefresh={refresh}
+                  />
+                )}
+              </div>
+            );
+          })
         )}
       </div>
       <CommitBox
         api={api}
         can={can}
+        first={git.commit}
         writeFromDiff={writeFromDiff}
         comparison={comparison}
         onDone={refresh}
@@ -588,6 +526,8 @@ export function gitSource(host: PanelHost): GitSource | null {
     changes: host.git.changes,
     refreshKey: host.git.refreshKey,
     refresh: host.panel.refreshGit,
+    can: host.git.can,
+    commit: host.git.commit,
   };
 }
 

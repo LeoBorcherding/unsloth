@@ -18,8 +18,9 @@ import sys
 from pathlib import Path
 import tempfile
 import uuid
-from typing import Any
+from typing import Any, Literal
 
+from core.coding_summaries import SummaryBoard
 from state import active_generations
 from utils.account_context import AccountContext, OWNER_ACCOUNT_ID, current_account
 
@@ -32,6 +33,7 @@ TERMINATE_TIMEOUT = 10
 # development build. This setup bound never extends execution-command deadlines.
 INSTALL_TIMEOUT = 600
 PLUGIN_ID = "studio.frontend"
+SUMMARIES = "summaries"
 # Undelivered view items are bounded by the memory they retain, never by count:
 # a view opened mid-turn legitimately replays every native item since the last
 # checkpoint before its SSE body drains anything. A parsed item retains about
@@ -64,6 +66,10 @@ class ViewQueue(asyncio.Queue):
     def offer(self, item, size: int) -> None:
         self._cost = size + VIEW_ITEM_OVERHEAD
         self.put_nowait(item)
+
+
+# Whether the terminal plugin can take permission changes, or is installed but too old to load.
+TerminalPermissions = Literal["available", "plugin_outdated", "unavailable"]
 
 
 class CodingRuntimeError(Exception):
@@ -118,6 +124,9 @@ class CodingRuntime:
         self._pending: dict[int, asyncio.Future] = {}
         self._opening_views: set[int] = set()
         self._subscriptions: dict[str, ViewQueue] = {}
+        self.summaries = SummaryBoard()
+        self._summaries_generation: int | None = None
+        self._summaries_lock = asyncio.Lock()
         self._overflowed: set[str] = set()
         self._abandoned_views: set[int] = set()
         self._cleanup_tasks: set[asyncio.Task] = set()
@@ -207,7 +216,7 @@ class CodingRuntime:
             if manifest.get("id") != PLUGIN_ID:
                 raise ValueError("unexpected plugin ID")
         except (OSError, ValueError) as exc:
-            raise CodingRuntimeError("unavailable", "Coding couldn't start because its Mimir plugin package is invalid. Rebuild studio.frontend on the Studio host.") from exc
+            raise CodingRuntimeError("unavailable", "Coding couldn't start because its plugin package is invalid. Rebuild studio.frontend on the Studio host.") from exc
         installer = await asyncio.create_subprocess_exec(
             self.executable, "plugin", "install", self.package,
             stdin = asyncio.subprocess.DEVNULL, stdout = asyncio.subprocess.DEVNULL,
@@ -225,10 +234,10 @@ class CodingRuntime:
                         installer.kill()
                         await installer.wait()
             if isinstance(exc, TimeoutError):
-                raise CodingRuntimeError("unavailable", "Coding couldn't start because installing its Mimir plugin timed out. Check the studio.frontend package on the Studio host.") from exc
+                raise CodingRuntimeError("unavailable", "Coding couldn't start because installing its plugin timed out. Check the studio.frontend package on the Studio host.") from exc
             raise
         if installed != 0:
-            raise CodingRuntimeError("unavailable", "Coding couldn't start because Mimir couldn't install its studio.frontend plugin. Rebuild the plugin for this Mimir version.")
+            raise CodingRuntimeError("unavailable", "Coding couldn't start because its studio.frontend plugin didn't install. Rebuild the plugin for the coding agent on the Studio host.")
 
     def status(self) -> dict[str, Any]:
         state = "not_started"
@@ -248,7 +257,7 @@ class CodingRuntime:
             state = "running"
         return {"state": state, "generation": self._generation, "cleanup": self._cleanup}
 
-    async def _inspect_terminal_package(self) -> bool:
+    async def _inspect_terminal_package(self) -> TerminalPermissions:
         from packaging.version import Version
         proc = None
         try:
@@ -259,24 +268,26 @@ class CodingRuntime:
             )
             stdout, _ = await asyncio.wait_for(proc.communicate(), timeout = 60)
             if proc.returncode != 0:
-                return False
-            return any(
-                package["id"] == "studio.sandbox-terminal" and package["compatible"] is True
-                and package["lifetime"] == "session" and "headless" in package["enabled_frontends"]
-                and Version(package["version"]) >= Version("0.2.0")
-                for package in json.loads(stdout)["packages"]
-            )
+                return "unavailable"
+            for package in json.loads(stdout)["packages"]:
+                if package["id"] != "studio.sandbox-terminal":
+                    continue
+                if package["compatible"] is not True or Version(package["version"]) < Version("0.4.0"):
+                    return "plugin_outdated"
+                if package["lifetime"] == "session" and "headless" in package["enabled_frontends"]:
+                    return "available"
+            return "unavailable"
         except (OSError, TimeoutError, ValueError, TypeError, KeyError):
-            return False
+            return "unavailable"
         finally:
             if proc is not None and proc.returncode is None:
                 with contextlib.suppress(ProcessLookupError):
                     proc.kill()
                 await proc.communicate()
 
-    def _terminal_permissions_hint(self) -> bool | None:
+    def _terminal_permissions_hint(self) -> TerminalPermissions | None:
         if self._closing or self._failure or self._maintaining or not self._terminal_runner_allowed():
-            return False
+            return "unavailable"
         task = self._terminal_catalog
         if task is not None and not task.done():
             return None
@@ -295,7 +306,7 @@ class CodingRuntime:
                 if self._generation != generation or self.process is not process or self._closing:
                     return self.status()
                 if not isinstance(result, dict) or type(result.get("admitted")) is not bool or type(result.get("cleanup_failed")) is not bool:
-                    raise CodingRuntimeError("uncertain", "Native maintenance admission remains unconfirmed.")
+                    raise CodingRuntimeError("uncertain", "Studio couldn't confirm whether Coding can restart. Try again.")
                 self._restart_uncertain = False
                 self._restart_prepared = result["admitted"]
                 if result["cleanup_failed"]:
@@ -305,9 +316,9 @@ class CodingRuntime:
                 # A failed inspection leaves the process and the unknown state as they are.
                 pass
         status = self.status()
-        available = self._terminal_permissions_hint()
-        if available is not None:
-            status["terminal_permissions_available"] = available
+        terminal = self._terminal_permissions_hint()
+        if terminal is not None:
+            status["terminal_permissions"] = terminal
         return status
 
     async def configure_local_serving(self, request) -> None:
@@ -437,7 +448,7 @@ class CodingRuntime:
                         # Fit an atomic write before spawning; no buffered writer
                         # or credential-bearing environment survives into Mimir.
                         if len(bootstrap) > min(4096, os.fpathconf(write_fd, "PC_PIPE_BUF")):
-                            raise CodingRuntimeError("invalid", "Coding couldn't pass Studio's local model settings to Mimir.")
+                            raise CodingRuntimeError("invalid", "Coding couldn't pass Studio's local model settings to its coding agent.")
                         if os.write(write_fd, bootstrap) != len(bootstrap):
                             raise OSError("Incomplete private bootstrap write")
                         os.close(write_fd)
@@ -464,7 +475,7 @@ class CodingRuntime:
                     self._capability_directory = None
                 raise CodingRuntimeError(
                     "unavailable",
-                    "Coding could not start Mimir. Check that Mimir is installed on the Studio host "
+                    "Coding couldn't start its coding agent. Check that the agent is installed on the Studio host "
                     "and that UNSLOTH_MIMIR_EXECUTABLE points to it.",
                 ) from exc
             self._connection_account = None
@@ -496,6 +507,7 @@ class CodingRuntime:
             while not queue.empty():
                 queue.get_nowait()
             queue.put_nowait(error)
+        self.summaries.end(error)
 
     def _release_late_view(self, result: Any) -> None:
         if isinstance(result, dict) and isinstance(result.get("subscription"), str):
@@ -533,6 +545,9 @@ class CodingRuntime:
                 payload = json.loads(await self.process.stdout.readexactly(size))
                 if not isinstance(payload, dict):
                     raise ValueError("invalid response envelope")
+                if payload.get("subscription") == SUMMARIES:
+                    self.summaries.apply(payload.get("event"))
+                    continue
                 if isinstance(payload.get("subscription"), str):
                     subscription = payload["subscription"]
                     queue = self._subscriptions.get(subscription)
@@ -802,6 +817,18 @@ class CodingRuntime:
             raise
         key = result["subscription"]
         return key, self._subscriptions[key]
+
+    async def watch_summaries(self) -> None:
+        """Subscribes this process to every open conversation's summary, once per process."""
+        async with self._summaries_lock:
+            await self.start()
+            generation = self._generation
+            if self._summaries_generation == generation:
+                return
+            reply = await self.command(SUMMARIES, {}, expected_generation = generation)
+            if reply != {"subscription": SUMMARIES}:
+                raise CodingRuntimeError("protocol", "Coding sent an invalid response.")
+            self._summaries_generation = generation
 
     async def unsubscribe(self, subscription: str) -> None:
         queue = self._subscriptions.get(subscription)

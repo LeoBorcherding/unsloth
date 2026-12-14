@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
-import { ChevronRight, GitBranch, LoaderCircle, Map as MapIcon, Monitor, X } from "lucide-react";
+import { ChevronRight, GitBranch, LoaderCircle, Monitor, X } from "lucide-react";
 import type { ReactNode } from "react";
 import { useCodingPanel } from "./panel-controller";
 import { projectName } from "./project-name";
 import type { CodingRun, CodingRunState } from "./run-session";
-import { codingModeControlReason } from "./run-session";
+import { TerminalPermissionPill } from "./terminal-permission-pill";
 
 function WorkspaceBreadcrumb({ cwd, picker }: { cwd: string | null; picker?: ReactNode }) {
   const panel = useCodingPanel();
@@ -51,43 +51,34 @@ function WorkspaceBreadcrumb({ cwd, picker }: { cwd: string | null; picker?: Rea
 export function ComposerFooter({
   cwd,
   picker,
+  draftPermissions,
+  conversationId,
   state,
   run,
+  terminalPluginOutdated,
 }: {
   cwd: string | null;
   picker?: ReactNode;
+  /** The new chat's permissions menu, before a conversation exists. */
+  draftPermissions?: ReactNode;
+  conversationId: string | null;
   state: CodingRunState | null;
   run: CodingRun | null;
+  terminalPluginOutdated?: boolean;
 }) {
-  const mode = state?.native?.configuration.mode;
-  const leaving = state?.planControl?.kind === "mode";
   const compression = state?.native?.compression;
   return (
     <div className="mt-2 flex min-h-7 min-w-0 flex-wrap items-center gap-x-2 px-2 text-xs text-muted-foreground">
       {(picker || cwd) && <WorkspaceBreadcrumb cwd={cwd} picker={picker} />}
-      {mode === "plan" && (
-        <span
-          className="flex h-7 shrink-0 items-center gap-1 pl-2 text-muted-foreground"
-          data-testid="coding-plan-mode"
-        >
-          <MapIcon className="size-3.5" aria-hidden="true" />
-          Plan mode
-          <button
-            type="button"
-            className="flex size-7 items-center justify-center rounded-md hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50"
-            aria-label="Leave plan mode"
-            title={codingModeControlReason(state) ?? "Leave plan mode"}
-            disabled={Boolean(codingModeControlReason(state)) || leaving}
-            onClick={() => void run?.setMode("build")}
-          >
-            {leaving ? (
-              <LoaderCircle className="size-3 animate-spin" aria-hidden="true" />
-            ) : (
-              <X className="size-3" aria-hidden="true" />
-            )}
-          </button>
-        </span>
-      )}
+      {draftPermissions ??
+        (cwd && conversationId && run && state && (
+          <TerminalPermissionPill
+            run={run}
+            state={state}
+            conversationId={conversationId}
+            pluginOutdated={Boolean(terminalPluginOutdated)}
+          />
+        ))}
       {compression?.status === "running" && (
         <span
           className="shrink-0 coding-shimmer"

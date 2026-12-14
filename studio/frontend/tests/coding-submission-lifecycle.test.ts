@@ -76,7 +76,7 @@ const native = (
   configuration: { provider: "p", model: "m", mode: "build", reasoning: null },
   active_request: null,
   requests,
-  pending_user_request: false,
+  user_requests: [],
 });
 
 async function harness(
@@ -284,11 +284,11 @@ function loadComposer(
       "./inline-mention": { InlineMention: "inline-mention" },
       "./mention-menu": mentionMenu,
       "@/hooks/use-composer-pill-fit": { useComposerPillFit: () => ({}) },
-      "./terminal-permission-pill": { TerminalPermissionPill: () => null },
       ...followUpControls,
       "./composer-decisions": { ComposerDecisionHost: () => null, decisionOwnsInput: () => false },
       "./composer-toolbar": { composerToolbarChips: [] },
-      "./workspace-model": { composerDecision: () => null },
+      "./goal-draft": { openGoalDraft: () => {} },
+      "./workspace-model": { composerDecision: () => null, composerPlaceholder: () => "Do anything…" },
       "./pending-submission": pendingSubmission,
       "./run-runtime": runRuntime,
       "./run-session": runSession,
@@ -473,6 +473,14 @@ function sessionApi(
 ): CodingApi {
   return {
     listConversations: async () => [],
+    deleteChat: async () => ({ ok: true }),
+    changeChatMeta: async () => ({
+      title: null,
+      pinned: false,
+      archived: false,
+      unread: false,
+      seen_at: null,
+    }),
     createConversation,
     openConversation: async (id) => ({ id, cwd: "/saved" }),
     browseProjects: async () => ({
