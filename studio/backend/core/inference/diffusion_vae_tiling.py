@@ -23,6 +23,7 @@ from .diffusion_vae_oom import clear_partial_decode
 from .diffusion_vae_oom import free_first as oom_free_first
 from .diffusion_vae_oom import releasable_mib
 from .rocm_bf16 import is_rocm_torch
+from .diffusion_compiling import is_compiling as _thread_compiling
 
 WIDE_TILES_ENV = "UNSLOTH_DIFFUSION_VAE_WIDE_TILES"
 
@@ -781,6 +782,21 @@ def _log_full_map_once(vae: Any, engaged: bool, reason: str) -> None:
         )
 
 
+def _row_plan(vae: Any, z: Any) -> Optional[tuple[bool, tuple[int, int]]]:
+    """(floor tile fits, auto tile) one row decodes in with the device memory now; None without a device reading."""
+    try:
+        if _free_mib(vae, z) is None:
+            return None
+        _, tile, overlap = _geometry(vae)
+        stock = vae.__dict__.get("_unsloth_wide_stock_tile") or (stock_tiles(vae) or (0, 0))[0]
+        th_tw = choose_tiles(
+            z.shape[-2], z.shape[-1], decode_tile_budget(vae, z), tile, overlap, stock
+        )
+        return floor_shortfall(vae, z) is None, th_tw
+    except Exception:  # noqa: BLE001 - unknown figures: decode as before
+        return None
+
+
 def full_map_decode(
     vae: Any,
     z: Any,
@@ -789,11 +805,9 @@ def full_map_decode(
     """Whole-map decode of a VAE ``strips.full_map_ok`` reproduces, when its peak fits ``FREE_FRACTION`` of free
     memory (per-tile GroupNorm stats shift colour); None to tile."""
     try:
-        import torch
-
         from . import diffusion_vae_strips as strips
 
-        if torch.compiler.is_compiling() or z.dim() != 4 or not strips.full_map_ok(vae):
+        if _thread_compiling() or z.dim() != 4 or not strips.full_map_ok(vae):
             return None
         if (os.environ.get(MAX_TILE_ENV) or "").strip():
             _log_full_map_once(vae, False, f"{MAX_TILE_ENV} is set")
@@ -858,12 +872,23 @@ def install(vae: Any, logger: Any = None) -> bool:
             return full
         if wide_tiles_disabled() or stock_layout_ok(geometry, z.shape[-2], z.shape[-1]):
             return _stock(z, return_dict)
-        freed = free_for_whole_map(self, z)
+        # One row, not the batch: a batch-wide output allowance would keep a batch tiled that each row alone frees.
+        freed = free_for_whole_map(self, z[:1])
         if z.shape[0] > 1:
             # Per row: the tile budget and floor fit are priced for one image.
             import torch
 
-            dec = torch.cat([_wide(self, z[i : i + 1], False, freed)[0] for i in range(z.shape[0])])
+            rows, parked, solo = [], 0, _row_plan(self, z[:1])
+            for i in range(z.shape[0]):
+                row = z[i : i + 1]
+                if solo is not None and len(rows) > parked and _row_plan(self, row) != solo:
+                    # Earlier rows held on the card shrink this row's tiles (per-tile GroupNorm stats, other
+                    # pixels than alone): park them in host RAM so it decodes in a solo render's tiles.
+                    rows[parked:] = [r.to("cpu", copy = True) for r in rows[parked:]]
+                    parked = len(rows)
+                    _release_cache(row)
+                rows.append(_wide(self, row, False, freed)[0])
+            dec = torch.cat([r.to(z.device) for r in rows])
             if not return_dict:
                 return (dec,)
             from diffusers.models.autoencoders.vae import DecoderOutput

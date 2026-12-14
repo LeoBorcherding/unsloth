@@ -3,7 +3,9 @@
 
 // Per-model sampling the server fills into /v1 requests; Chat's Sampling footer and the API page share it.
 
+import "@/i18n/en/surfaces";
 import { authFetch } from "@/features/auth";
+import { translate } from "@/i18n";
 import { readFastApiError } from "@/lib/format-fastapi-error";
 import {
   type SavedSampling,
@@ -26,7 +28,10 @@ export async function readSavedSampling(
   const res = await authFetch(`${DEFAULTS_URL}?${query}`, { signal });
   if (!res.ok) {
     throw new Error(
-      await readFastApiError(res, "Failed to read saved sampling"),
+      await readFastApiError(
+        res,
+        translate("chatExtras.samplingFooter.readFailed"),
+      ),
     );
   }
   const body = (await res.json()) as {
@@ -42,7 +47,10 @@ export async function readAllSavedSampling(
   const res = await authFetch(DEFAULTS_URL, { signal });
   if (!res.ok) {
     throw new Error(
-      await readFastApiError(res, "Failed to read saved sampling"),
+      await readFastApiError(
+        res,
+        translate("chatExtras.samplingFooter.readFailed"),
+      ),
     );
   }
   const body = (await res.json()) as {
@@ -74,7 +82,10 @@ export async function writeSavedSampling(
   });
   if (!res.ok) {
     throw new Error(
-      await readFastApiError(res, "Failed to save sampling for this model"),
+      await readFastApiError(
+        res,
+        translate("chatExtras.samplingFooter.saveFailed"),
+      ),
     );
   }
 }
@@ -97,7 +108,7 @@ export async function readRecommendedSampling(
     throw new Error(
       await readFastApiError(
         res,
-        "Failed to read the model's recommended sampling",
+        translate("chatExtras.samplingFooter.recommendedFailed"),
       ),
     );
   }
@@ -112,6 +123,7 @@ export async function readRecommendedSampling(
       ? qwenThinking(
           modelId,
           status.reasoning_always_on === true || reasoningEnabled,
+          status.gguf_variant,
         )
       : null;
     return { ...base, ...qwen };

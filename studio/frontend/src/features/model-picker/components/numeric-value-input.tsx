@@ -13,6 +13,14 @@ import { snapToStep } from "./snap-to-step";
 
 export { snapToStep };
 
+// Radix snaps to min + k*step, so an off-grid max is otherwise unreachable by drag or End.
+// The tolerance keeps max - step itself: 1.4 - 0.05 evaluates just under 1.35.
+export function snapSliderToStep(value: number, step: number, min: number, max: number): number {
+  return value > min && value > max - step + step * 1e-9
+    ? max
+    : snapToStep(value, step, min, max);
+}
+
 function sanitizeNumeric(raw: string, allowNegative: boolean): string {
   const sign = allowNegative && raw.startsWith("-") ? "-" : "";
   const [head, ...rest] = raw.replace(/[^\d.]/g, "").split(".");
@@ -39,6 +47,9 @@ export const NumericValueInput = forwardRef<
     size?: number;
     disabled?: boolean;
     fixedWidth?: boolean;
+    // Focus opens an empty editor (showing placeholder) instead of String(value): value is only a stand-in.
+    emptyOnFocus?: boolean;
+    placeholder?: string;
   }
 >(function NumericValueInput(
   {
@@ -54,6 +65,8 @@ export const NumericValueInput = forwardRef<
     size: sizeAttr,
     disabled = false,
     fixedWidth = false,
+    emptyOnFocus = false,
+    placeholder,
   },
   ref,
 ) {
@@ -142,12 +155,13 @@ export const NumericValueInput = forwardRef<
             }
       }
       value={displayed}
+      placeholder={placeholder}
       aria-label={ariaLabel}
       onFocus={(e) => {
         cancelBlurCommitRef.current = false;
         dirtyRef.current = false;
         lastBlurCommittedRef.current = null;
-        const next = String(value);
+        const next = emptyOnFocus ? "" : String(value);
         draftRef.current = next;
         setDraft(next);
         setFocused(true);
@@ -190,7 +204,7 @@ export const NumericValueInput = forwardRef<
           cancelBlurCommitRef.current = true;
           dirtyRef.current = false;
           lastBlurCommittedRef.current = null;
-          const next = String(value);
+          const next = emptyOnFocus ? "" : String(value);
           draftRef.current = next;
           setDraft(next);
           e.currentTarget.blur();

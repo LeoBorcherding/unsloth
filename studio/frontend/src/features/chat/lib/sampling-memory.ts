@@ -28,11 +28,11 @@ export const SAMPLING_RANGES: Record<
   { min: number; max: number; step: number }
 > = {
   temperature: { min: 0, max: 2, step: 0.01 },
-  topP: { min: 0, max: 1, step: 0.05 },
+  topP: { min: 0, max: 1, step: 0.01 },
   topK: { min: 0, max: 100, step: 1 },
   minP: { min: 0, max: 1, step: 0.01 },
-  repetitionPenalty: { min: 1, max: 2, step: 0.05 },
-  presencePenalty: { min: 0, max: 2, step: 0.1 },
+  repetitionPenalty: { min: 1, max: 2, step: 0.01 },
+  presencePenalty: { min: 0, max: 2, step: 0.01 },
 };
 
 /** Min P on the server's choice stays unsaved. */
