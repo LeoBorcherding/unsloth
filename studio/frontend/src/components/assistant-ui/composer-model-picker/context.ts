@@ -12,6 +12,7 @@ import type {
   ModelSelectorChangeMeta,
   PerModelConfig,
 } from "@/features/model-picker";
+import type { ComparePaneKey } from "@/features/chat/stores/compare-reasoning-store";
 import { createContext, useContext } from "react";
 
 export interface ComposerRuntimeControls {
@@ -56,6 +57,8 @@ export interface ComposerModelPickerSource {
   onModelsChange: (deleted?: DeletedModelRef) => void;
   deleteDisabled: boolean;
   activeModelConfig: PerModelConfig | null;
+  /** The checkpoint `activeModelConfig` belongs to, when `selection.id` may name it by its public id. */
+  activeModelCheckpoint?: string | null;
   loadedContextLength: number | null;
   loaded: boolean;
   /** A panel opened to browse (Translate): the full list, never collapsed, opening on the models to download. */
@@ -70,6 +73,7 @@ export interface ComposerModelPickerSource {
   /** A choice owned outside Chat. Runtime controls opt into the full composer UI. */
   selection?: {
     id: string;
+    reasoningPane?: ComparePaneKey;
     ggufVariant: string | null;
     loaded?: boolean;
     operation?: "loading" | "unloading";

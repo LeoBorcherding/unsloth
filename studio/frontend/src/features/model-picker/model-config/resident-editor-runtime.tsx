@@ -46,6 +46,9 @@ type ResidentEditorRuntime = Pick<
   | "loadedPlacement"
   | "activePresetSource"
   | "loadedKvCacheDtype"
+  | "loadedEffectiveKvCacheDtype"
+  | "loadedEngramPrecision"
+  | "loadedIsDiffusion"
   | "loadedParallelSlots"
   | "loadedEffectiveNBatch"
   | "loadedEffectiveNUbatch"
@@ -93,6 +96,9 @@ function selectChatEditorRuntime(
     loadedPlacement: state.loadedPlacement,
     activePresetSource: state.activePresetSource,
     loadedKvCacheDtype: state.loadedKvCacheDtype,
+    loadedEffectiveKvCacheDtype: state.loadedEffectiveKvCacheDtype,
+    loadedEngramPrecision: state.loadedEngramPrecision,
+    loadedIsDiffusion: state.loadedIsDiffusion,
     loadedParallelSlots: state.loadedParallelSlots,
     loadedEffectiveNBatch: state.loadedEffectiveNBatch,
     loadedEffectiveNUbatch: state.loadedEffectiveNUbatch,
@@ -133,6 +139,9 @@ export function residentEditorRuntime({
     loadedPlacement: status ? loadedPlacementFrom(status) : null,
     activePresetSource: "custom",
     loadedKvCacheDtype: source.cache_type_kv ?? null,
+    loadedEffectiveKvCacheDtype: source.effective_cache_type_kv ?? source.cache_type_kv ?? null,
+    loadedEngramPrecision: source.engram_precision ?? null,
+    loadedIsDiffusion: source.is_diffusion ?? false,
     loadedNParallel: source.requested_parallel_slots ?? null,
     loadedNBatch: source.requested_n_batch ?? null,
     loadedNUbatch: source.requested_n_ubatch ?? null,

@@ -80,7 +80,7 @@ def launch(mode: str, session: str, root: str, env: dict[str, str], writable: tu
            command: list[str]) -> int:
     """Run the shell argv Mimir appended, confined to the checkout unless Full access builds."""
     cwd = os.getcwd()
-    safe_env = tools._build_safe_env(root, temp_dir = "/tmp")
+    safe_env = tools._build_safe_env(root, private_temp_dir = "/tmp")
     if mode == "full" and session == "build":
         # In place, so the command stays in the process group Mimir owns.
         os.dup2(os.open(os.devnull, os.O_RDONLY), 0)

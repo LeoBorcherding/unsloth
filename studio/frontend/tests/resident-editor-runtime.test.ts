@@ -15,6 +15,9 @@ import {
 
 registerStoreStubResolver();
 installLocalStorageFake();
+const { loadedContextFields } = await import(
+  "../src/features/model-picker/model-config/per-model-config.ts"
+);
 const { loadedGpuMemoryFields, normalizeSpeculativeType } = await import(
   "../src/features/chat/stores/chat-runtime-store.ts"
 );
@@ -47,6 +50,7 @@ const {
       loadedPlacementFrom,
       normalizeSpeculativeType,
     },
+    "./per-model-config": { loadedContextFields },
     "./resident-memory-request": { selectResidentEstimateSettings },
   },
 );

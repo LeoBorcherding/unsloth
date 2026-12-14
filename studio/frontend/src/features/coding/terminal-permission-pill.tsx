@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import { translate, useT } from "@/i18n";
 import { AlertDialog } from "@/components/ui/alert-dialog";
 import {
   DropdownMenu,
@@ -43,7 +44,7 @@ export function permissionsLabel(
   );
   if (terminal !== "full" && edits === "ask")
     return { label: "Ask before edits", Icon: Lock };
-  return { label: option?.label ?? terminal, Icon: option?.icon ?? Lock };
+  return { label: option ? translate(option.labelKey) : terminal, Icon: option?.icon ?? Lock };
 }
 
 export function TerminalPermissionMenu({
@@ -76,6 +77,7 @@ export function TerminalPermissionMenu({
   useEffect(() => {
     if (disabled && confirmRequested) onCloseRequest?.();
   }, [disabled, confirmRequested, onCloseRequest]);
+  const t = useT();
   const { label, Icon } = permissionsLabel(mode, edits);
 
   return (
@@ -118,14 +120,14 @@ export function TerminalPermissionMenu({
           >
             {PERMISSION_MODE_OPTIONS.filter(
               ({ value }) => value !== "full" || fullAccessAllowed,
-            ).map(({ value, label: name }) => (
+            ).map(({ value, labelKey }) => (
               <DropdownMenuRadioItem
                 key={value}
                 value={value}
                 className="items-start"
               >
                 <span className="flex flex-col">
-                  <span>{name}</span>
+                  <span>{t(labelKey)}</span>
                   <span className="text-xs text-muted-foreground">
                     {TERMINAL_DETAIL[value]}
                   </span>

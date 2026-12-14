@@ -65,6 +65,7 @@ import {
   toExternalBackendProviderType,
 } from "./external-providers";
 import { clearDeletedProviderSelection, useChatRuntimeStore } from "./stores/chat-runtime-store";
+import { learnServedWindows } from "./served-windows";
 import {
   providerSavesInFlight,
   useExternalProvidersStore,
@@ -376,6 +377,8 @@ export async function syncExternalProvidersFromBackend(
           config.api_type !== "responses" && config.api_type !== "systemone"
             ? normalizeCustomReasoningConfig(config.reasoning_config)
             : undefined,
+        requestUsage:
+          config.provider_type === "custom" ? config.request_usage === true : undefined,
 
         hasApiKey: config.has_api_key,
         shared: config.shared === true,
@@ -558,6 +561,7 @@ async function listForNewModels(
   });
   learnCatalogModelCapabilities(provider.providerType, listed, provider.baseUrl);
   learnModelDisplayNames(provider.providerType, listed);
+  learnServedWindows(provider, listed);
   const listedIds = pruneProviderModelIds(provider.providerType, [
     ...new Set(listed.map((model) => model.id.trim()).filter((id) => id.length > 0)),
   ]);

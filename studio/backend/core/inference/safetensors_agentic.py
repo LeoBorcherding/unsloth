@@ -64,6 +64,7 @@ from core.inference.mcp_images import (
     trim_image_turns,
 )
 from core.inference.tool_facts import STEPWISE, repeatable
+from core.inference.tool_tasks import offers_background_tasks
 from core.inference.tool_loop_controller import (
     TRUNCATED_TOOL_TURN_MESSAGE,
     ToolLoopController,
@@ -86,13 +87,11 @@ from core.inference.chat_template_helpers import (
 )
 from core.inference.passthrough_healing import nudge_enabled
 from state.tool_approvals import (
-    DECISION_EXPIRED,
-    TOOL_APPROVAL_EXPIRED_MESSAGE,
-    TOOL_REJECTED_MESSAGE,
     abort_tool_decision,
     begin_tool_decision,
     new_approval_id,
     decision_reason,
+    denied_tool_message,
     note_host_access,
     sandbox_paths_for_card,
     wait_tool_decision,
@@ -1208,6 +1207,11 @@ def run_safetensors_tool_loop(
                     content_accum,
                     reasoning_prefilled = reasoning_prefilled,
                 )
+                visible_intent_text = _reprompt_intent_text(
+                    content_accum,
+                    reasoning_prefilled = reasoning_prefilled,
+                    visible_only = True,
+                )
                 already_acted = any(record.executed for record in tool_controller.history)
                 if (
                     auto_heal_tool_calls
@@ -1225,15 +1229,11 @@ def run_safetensors_tool_loop(
                     and not tool_controller.awaiting_user
                     and (browser_turns or not already_acted)
                     and not is_reprompt_repeat(intent_text, last_reprompt_text)
-                    and is_short_intent_without_action(intent_text)
+                    and is_short_intent_without_action(intent_text, shown = bool(visible_intent_text))
                     # Markup stripped first: a call fenced inside <tool_call> is not an answer.
                     and not _has_answer_artifact(
                         strip_tool_markup(
-                            _reprompt_intent_text(
-                                content_accum,
-                                reasoning_prefilled = reasoning_prefilled,
-                                visible_only = True,
-                            ),
+                            visible_intent_text,
                             final = True,
                             enabled_tool_names = _enabled_tool_names,
                         )
@@ -1673,11 +1673,7 @@ def run_safetensors_tool_loop(
                     if provisional_match:
                         provisional_resolved = True
                     # An unanswered approval is not the user's decision; this string is the only record.
-                    _denied_text = (
-                        TOOL_APPROVAL_EXPIRED_MESSAGE
-                        if _decision_reason == DECISION_EXPIRED
-                        else TOOL_REJECTED_MESSAGE
-                    )
+                    _denied_text = denied_tool_message(_decision_reason)
                     yield {
                         "type": "tool_end",
                         "tool_name": decision.tool_name,
@@ -1826,6 +1822,10 @@ def run_safetensors_tool_loop(
                         kwargs["mcp_image"] = image_share["image"]
                     if _analyses is not None and _accepts_kwarg(execute_tool, "python_analyses"):
                         kwargs["python_analyses"] = _analyses
+                    if offers_background_tasks(tools) and _accepts_kwarg(
+                        execute_tool, "background_tasks"
+                    ):
+                        kwargs["background_tasks"] = True
                     if _read is not None:
                         kwargs["started_read"] = _read
                     return execute_tool(_decision.tool_name, _decision.arguments, **kwargs)

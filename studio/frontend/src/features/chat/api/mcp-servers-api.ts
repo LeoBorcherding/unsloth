@@ -17,6 +17,9 @@ export type McpImageInputMapping = {
   encoding: "base64" | "data_url";
 };
 
+export type McpOauthCallbackHost = "127.0.0.1" | "localhost";
+export const DEFAULT_MCP_OAUTH_CALLBACK_HOST: McpOauthCallbackHost = "127.0.0.1";
+
 export interface McpServerConfig {
   id: string;
   builtin_id: string | null;
@@ -27,10 +30,13 @@ export interface McpServerConfig {
   use_oauth: boolean;
   oauth_client_id?: string | null;
   has_oauth_client_secret?: boolean;
+  oauth_callback_host?: McpOauthCallbackHost | null;
   image_input_mappings?: McpImageInputMapping[];
   image_mappings_active?: boolean;
   /** Why new Coding conversations cannot call this server; null when they can. */
   coding_limit?: "local-command" | "oauth" | "studio-internal" | null;
+
+  probe_error?: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -55,6 +61,7 @@ export interface McpBuiltinConfig {
   min_blender_version: string | null;
   project_path?: string;
   installed?: boolean | null;
+  hosted?: boolean;
 }
 
 export interface BlenderMcpSettings {
@@ -228,6 +235,7 @@ export function createMcpServer(payload: {
   useOauth?: boolean;
   oauthClientId?: string | null;
   oauthClientSecret?: string;
+  oauthCallbackHost?: McpOauthCallbackHost | null;
   imageInputMappings?: McpImageInputMapping[];
 }): Promise<McpServerConfig> {
   return trackMcpServerMutation(
@@ -241,6 +249,7 @@ export function createMcpServer(payload: {
         use_oauth: payload.useOauth ?? false,
         oauth_client_id: payload.oauthClientId ?? null,
         oauth_client_secret: payload.oauthClientSecret ?? null,
+        oauth_callback_host: payload.oauthCallbackHost ?? null,
         image_input_mappings: payload.imageInputMappings ?? [],
       },
     }),
@@ -259,6 +268,7 @@ export function updateMcpServer(
     oauthClientId?: string | null;
     /** omit to keep the stored secret */
     oauthClientSecret?: string;
+    oauthCallbackHost?: McpOauthCallbackHost | null;
     imageInputMappings?: McpImageInputMapping[];
   },
 ): Promise<McpServerConfig> {
@@ -273,6 +283,8 @@ export function updateMcpServer(
     body.oauth_client_id = payload.oauthClientId;
   if (payload.oauthClientSecret !== undefined)
     body.oauth_client_secret = payload.oauthClientSecret;
+  if (payload.oauthCallbackHost !== undefined)
+    body.oauth_callback_host = payload.oauthCallbackHost;
   if (payload.imageInputMappings !== undefined)
     body.image_input_mappings = payload.imageInputMappings;
   return trackMcpServerMutation(
@@ -315,6 +327,7 @@ export function testMcpServer(payload: {
   useOauth?: boolean;
   oauthClientId?: string | null;
   oauthClientSecret?: string;
+  oauthCallbackHost?: McpOauthCallbackHost | null;
   serverId?: string;
 }): Promise<McpServerProbeResult> {
   return mcpRequest("/test", {
@@ -325,6 +338,7 @@ export function testMcpServer(payload: {
       use_oauth: payload.useOauth ?? false,
       oauth_client_id: payload.oauthClientId ?? null,
       oauth_client_secret: payload.oauthClientSecret ?? null,
+      oauth_callback_host: payload.oauthCallbackHost ?? null,
       server_id: payload.serverId ?? null,
     },
   });

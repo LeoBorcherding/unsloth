@@ -197,6 +197,10 @@ def _ensure_schema(conn: sqlite3.Connection) -> None:
         conn.execute("ALTER TABLE llm_providers ADD COLUMN extra_headers_json TEXT")
     if "shared" not in existing_cols:
         conn.execute("ALTER TABLE llm_providers ADD COLUMN shared INTEGER NOT NULL DEFAULT 0")
+    if "request_usage" not in existing_cols:
+        conn.execute(
+            "ALTER TABLE llm_providers ADD COLUMN request_usage INTEGER NOT NULL DEFAULT 0"
+        )
     # ALTER TABLE persists independently in SQLite, but its one-time data migration does not.
     conn.commit()
 
@@ -262,6 +266,7 @@ def create_provider(
     auto_compact_percent: Optional[int] = None,
     auto_compact_percent_by_model: Optional[dict] = None,
     manual_models: Optional[list[str]] = None,
+    request_usage: bool = False,
     *,
     context_windows: dict[str, int] | None = None,
     connection: sqlite3.Connection | None = None,
@@ -279,9 +284,9 @@ def create_provider(
                 models_json, available_models_json, max_output_tokens, api_type,
                 reasoning_config_json, extra_headers_json, shared, auto_compact_tokens,
                 compaction_mode, auto_compact_percent, auto_compact_percent_by_model_json,
-                context_windows_json, manual_models_json, created_at, updated_at
+                context_windows_json, manual_models_json, request_usage, created_at, updated_at
             )
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 id,
@@ -301,6 +306,7 @@ def create_provider(
                 _encode_auto_compact_by_model(auto_compact_percent_by_model),
                 json.dumps(context_windows) if context_windows else None,
                 _encode_models_json(manual_models),
+                1 if request_usage else 0,
                 now,
                 now,
             ),
@@ -332,6 +338,7 @@ def update_provider(
     auto_compact_percent_by_model: dict | None | object = _UNSET,
     context_windows: dict[str, int] | None = None,
     manual_models: Optional[list[str]] = None,
+    request_usage: bool | None = None,
 ) -> bool:
     """Update fields on an existing provider. Returns True if a row was updated."""
     updates = []
@@ -384,6 +391,9 @@ def update_provider(
     if shared is not None:
         updates.append("shared = ?")
         params.append(1 if shared else 0)
+    if request_usage is not None:
+        updates.append("request_usage = ?")
+        params.append(1 if request_usage else 0)
     if not updates:
         return False
     updates.append("updated_at = ?")
@@ -431,6 +441,7 @@ def _row_to_provider(row: sqlite3.Row) -> dict:
     data["available_models"] = available_models
     data["manual_models"] = manual_models
     data["shared"] = bool(data.get("shared"))
+    data["request_usage"] = bool(data.get("request_usage"))
     return data
 
 

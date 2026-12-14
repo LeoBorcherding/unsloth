@@ -31,6 +31,7 @@ import sys
 import textwrap
 import warnings
 import weakref
+import contextlib
 from contextlib import contextmanager
 from unsloth_zoo.compiler import create_new_function
 from unsloth_zoo.log import logger
@@ -376,6 +377,7 @@ def PatchRL(FastLanguageModel):
 
     @contextmanager
     def unsloth_unwrap_model_for_generation(model, *args, **kwargs):
+        was_training = getattr(model, "training", None)
         # Snapshot before the TRL unwrap CM turns checkpointing off; keep the mode, not a bool, to restore it
         use_gradient_checkpointing = next(
             (
@@ -386,7 +388,13 @@ def PatchRL(FastLanguageModel):
             False,
         )
         with unwrap_model_for_generation(model, *args, **kwargs) as unwrapped_model:
-            FastLanguageModel.for_inference(model)
+            from unsloth.models.gguf_packed import keep_gguf_int8_codes
+
+            from unsloth.models.float8_training import park_fp8_lora_for_rollout
+
+            # The for_training() below re-attaches the int8 / fp8 LoRA bases this detaches.
+            with keep_gguf_int8_codes(), park_fp8_lora_for_rollout():
+                FastLanguageModel.for_inference(model)
 
             # PPO's PolicyAndValueWrapper has no generate(); TRL generates through its .policy.
             generating_model = unwrapped_model
@@ -401,7 +409,8 @@ def PatchRL(FastLanguageModel):
                     kwargs = _caller_sampling_only(generating_model, kwargs)
                 # RL rollouts on the training model: CUDA-graph decode defaults on here
                 # (UNSLOTH_DECODE_CUDA_GRAPHS=0 opts out), off for plain model.generate().
-                with _decode_graphs.rl_generation():
+                # The rollout returns to training: the inner generate() (model in eval mode) keeps the int8 codes.
+                with _decode_graphs.rl_generation(), keep_gguf_int8_codes():
                     out = original_generate(*args, **kwargs)
                 if isinstance(out, torch.Tensor):
                     return out.clone()
@@ -423,6 +432,9 @@ def PatchRL(FastLanguageModel):
                     model,
                     use_gradient_checkpointing = use_gradient_checkpointing,
                 )
+                # for_training() sets train mode; TRL's RLOO keys its rollout buffer on model.training, so restore eval.
+                if was_training is False:
+                    model.eval()
 
     from transformers import Trainer
     from transformers.trainer_pt_utils import nested_detach
@@ -823,10 +835,19 @@ class Unsloth{RLTrainer_name}(_Unsloth{RLTrainer_name}):
             except Exception:
                 pass
         super().__init__({RLTrainer_call_args}{RLTrainer_kwargs})
+        if __import__("os").environ.get("UNSLOTH_DEBUG_NONFINITE", "0") not in ("", "0"):
+            try:
+                from unsloth.utils.nonfinite_debug import install_nonfinite_debug
+                install_nonfinite_debug(self)
+            except Exception as _unsloth_exc:
+                print(f"Unsloth: could not enable the non-finite module check ({{_unsloth_exc}}).")
         # A tensor parallel model (tp_native.tp_trainer_setup) stays on its training path: for_inference would
         # route the decoder layers onto decode paths outside the tensor parallel regions.
         if "model" in locals() and hasattr(model, "for_inference") and not getattr(self, "_unsloth_tensor_parallel", False):
             model.for_inference()
+        # Opt-in UNSLOTH_NVTX=1 phase ranges; a no-op otherwise.
+        from unsloth.utils.nvtx_ranges import maybe_install_nvtx_ranges
+        maybe_install_nvtx_ranges(self)
 {RLTrainer_post}
 pass
 '''
@@ -2402,6 +2423,12 @@ def _grpo_hidden_states_reproduce_logits(model, hidden_states, logits):
     get_output_embeddings = getattr(model, "get_output_embeddings", None)
     head = get_output_embeddings() if callable(get_output_embeddings) else None
     weight = getattr(head, "weight", None)
+    if isinstance(weight, torch.Tensor) and weight.dim() == 2:
+        config = _unsloth_get_model_config(model)
+        for holder in (config, getattr(config, "text_config", None)):
+            unpadded = getattr(holder, "unpadded_vocab_size", None)
+            if type(unpadded) is int and 0 < unpadded < weight.shape[0]:
+                return False
     if (
         detect_logit_transforms is None
         or not isinstance(weight, torch.Tensor)
@@ -3191,6 +3218,11 @@ def _patch_trl_rl_trainers_impl(trainer_file = "grpo_trainer"):
             "float32 = dtype == torch.float32\n"
             # Set only when the caller passed dtype = torch.float32 themselves: a request, not a side effect of upcasting, and immune to a second load.
             "user_float32 = bool(getattr(model, '_unsloth_user_float32', False))\n"
+            # config.dtype stays bfloat16 for a float32 load of a bf16 checkpoint; the embeddings say it computes in float32 (no fp16 autocast).
+            "if user_float32 and not float32:\n"
+            "    _unsloth_embed = model.get_input_embeddings() if hasattr(model, 'get_input_embeddings') else None\n"
+            "    if getattr(getattr(_unsloth_embed, 'weight', None), 'dtype', None) == torch.float32:\n"
+            "        float32, float16, bfloat16 = True, False, False\n"
             "if full_finetuning:\n"
             "    if bfloat16 and use_fp16: use_fp16 = False\n"
             "    if float16 and use_bf16: use_bf16 = False\n"
@@ -3212,7 +3244,7 @@ def _patch_trl_rl_trainers_impl(trainer_file = "grpo_trainer"):
             "    # args.mixed_precision is a new argument which needs to be set now\n"
             "elif (not use_bf16 and not use_fp16) and mixed_precision_dtype == 'float32' and float32 and user_float32 and not _bf16_supported():\n"
             # Without bf16 the only autocast is float16, whose exponent range overflows float32 to inf then NaN. Gated on the explicit request: fp16 autocast over fp32 master weights is the normal V100/T4 recipe (#4082).
-            "    print('Unsloth: Model is in float32 and this GPU has no bfloat16 support, so training stays in float32. Pass fp16 = True to force float16 mixed precision instead.')\n"
+            "    print('Unsloth: Model is in float32 and this device has no bfloat16 support, so training stays in float32. Pass fp16 = True to force float16 mixed precision instead.')\n"
             "    args.fp16 = False\n"
             "    args.bf16 = False\n"
             "    os.environ['ACCELERATE_MIXED_PRECISION'] = 'no'\n"
@@ -3268,7 +3300,9 @@ def _patch_trl_rl_trainers_impl(trainer_file = "grpo_trainer"):
             "if getattr(args, 'eval_strategy', 'no') != 'no':\n"
             "    eval_bsz = getattr(args, 'per_device_eval_batch_size', 8)\n"
             "    eval_generations = getattr(args, 'num_generations_eval', None) or getattr(args, 'num_generations', None) or 1\n"
-            "    if eval_bsz == 8 and args.per_device_train_batch_size < eval_bsz and (args.per_device_train_batch_size * args.world_size) % eval_generations == 0: args.per_device_eval_batch_size = args.per_device_train_batch_size\n"
+            "    if eval_bsz == 8 and args.per_device_train_batch_size < eval_bsz and (args.per_device_train_batch_size * args.world_size) % eval_generations == 0:\n"
+            "        self._unsloth_eval_batch_before_shrink = eval_bsz\n"
+            "        args.per_device_eval_batch_size = args.per_device_train_batch_size\n"
             "    if getattr(args, 'eval_accumulation_steps', None) is None and ga_steps is not None: args.eval_accumulation_steps = ga_steps\n"
             "fp16_full_eval = getattr(args, 'fp16_full_eval', False)\n"
             "if type(fp16_full_eval) is not bool: fp16_full_eval = False\n"
@@ -4048,7 +4082,8 @@ def _patch_trl_rl_trainers_impl(trainer_file = "grpo_trainer"):
             "if _unsloth_flash_adamw: optim = 'adamw_torch'\n"
             "_unsloth_adamw_4bit = str(getattr(optim, 'value', optim)).strip().lower() == 'adamw_4bit_unsloth'\n"
             "if _unsloth_adamw_4bit: optim = 'adamw_torch'\n"
-            "_unsloth_muon = str(getattr(optim, 'value', optim)).strip().lower() == 'muon'\n"
+            "_unsloth_muon_8bit = str(getattr(optim, 'value', optim)).strip().lower() == 'muon_8bit'\n"
+            "_unsloth_muon = _unsloth_muon_8bit or str(getattr(optim, 'value', optim)).strip().lower() == 'muon'\n"
             "if _unsloth_muon: optim = 'adamw_torch'\n"
         )
 
@@ -4059,6 +4094,9 @@ def _patch_trl_rl_trainers_impl(trainer_file = "grpo_trainer"):
             "    num_train_epochs = 3.0  # Default to 3 epochs if None, max_steps will override\n"
         )
         extra_args += num_train_epochs_check
+
+    if "max_steps" in call_args:
+        extra_args += "if max_steps is None: max_steps = -1\n"
 
     if "max_seq_length" not in call_args and "max_length" in call_args:
         max_seq_length_pre = """max_seq_length : Optional[int] = field(
@@ -4367,7 +4405,7 @@ def _patch_trl_rl_trainers_impl(trainer_file = "grpo_trainer"):
             "            unmark_adamw_4bit(self)\n"
             "        from unsloth.optimizers.muon import is_muon_marked, mark_muon, unmark_muon\n"
             "        if _unsloth_muon or is_muon_marked(self):\n"
-            "            mark_muon(self)\n"
+            "            mark_muon(self, eight_bit = _unsloth_muon_8bit)\n"
             "        else:\n"
             "            unmark_muon(self)\n"
         )
@@ -4739,6 +4777,17 @@ def _patch_trl_rl_trainers_impl(trainer_file = "grpo_trainer"):
     except Exception as e:
         logger.info(f"Unsloth: Could not wrap the full-eval cast for {RLTrainer_name}: {e}")
 
+    if trainer_file in ("dpo_trainer", "kto_trainer"):
+        # TRL's hash_module fails on DTensors.
+        if callable(getattr(created_module, "hash_module", None)):
+            created_module.hash_module = functools.partial(
+                _sharded_reference_hash, created_module.hash_module
+            )
+        try:
+            _wrap_fsdp2_precompute_reshard(getattr(created_module, f"Unsloth{RLTrainer_name}"))
+        except Exception as e:
+            logger.info(f"Unsloth: Could not reshard {RLTrainer_name}'s reference precompute: {e}")
+
     if trainer_file == "dpo_trainer":
         try:
             _wrap_dpo_precompute_cache_key(getattr(created_module, f"Unsloth{RLTrainer_name}"))
@@ -4753,6 +4802,16 @@ def _patch_trl_rl_trainers_impl(trainer_file = "grpo_trainer"):
             _wrap_grpo_vllm_lora_rounding(getattr(created_module, f"Unsloth{RLTrainer_name}"))
         except Exception as e:
             logger.info(f"Unsloth: Could not wrap the vLLM LoRA rounding for {RLTrainer_name}: {e}")
+
+    if trainer_file == "rloo_trainer":
+        # Generation exits through for_training(); RLOO's _prepare_inputs picks its buffering branch from
+        # model.training, so without restoring eval mode an eval batch fills the training buffer and _step.
+        try:
+            _wrap_grpo_generate_and_score(getattr(created_module, f"Unsloth{RLTrainer_name}"))
+        except Exception as e:
+            logger.info(
+                f"Unsloth: Could not wrap _generate_and_score_completions for {RLTrainer_name}: {e}"
+            )
 
     if trainer_file == "grpo_trainer":
         # Inside the optimizer-parking wrapper below, so a parked optimizer also covers the partial rollout.
@@ -4991,6 +5050,74 @@ def _guard_ref_adapter_for_tp(init, trainer = "DPOTrainer"):
         return f"{indent}if not _unsloth_tp_skip_ref_adapter(model, {trainer!r}):\n{body}"
 
     return _DPO_REF_ADAPTER_BLOCK.sub(_guard, init, count = 1)
+
+
+def _sharded_reference_hash(original, module):
+    from ._utils import _is_unsloth_tensor_parallel
+    from .fsdp2_native import is_native_fsdp2
+
+    if not (_is_unsloth_tensor_parallel(module) or is_native_fsdp2(module)):
+        return original(module)
+
+    import hashlib
+    import torch.distributed as dist
+    from .tp_native import _flag_device, _is_dtensor
+
+    digest = hashlib.sha256(b"unsloth-sharded-reference-v2")
+    for name, tensor in sorted(module.state_dict().items()):
+        layout = None
+        if _is_dtensor(tensor):
+            layout = (tensor.device_mesh.get_coordinate(), tensor.placements, tuple(tensor.shape))
+            tensor = tensor.to_local()
+        digest.update(repr((name, layout)).encode())
+        _hash_local_tensor(digest, tensor)
+
+    # TRL broadcasts rank 0's key, so every rank's digest has to be folded in.
+    local = torch.tensor(list(digest.digest()), dtype = torch.uint8, device = _flag_device())
+    hashes = [torch.empty_like(local) for _ in range(dist.get_world_size())]
+    dist.all_gather(hashes, local)
+    return hashlib.sha256(torch.stack(hashes).cpu().numpy().tobytes()).hexdigest()
+
+
+def _hash_local_tensor(digest, tensor):
+    # Wrapper subclasses (torchao Float8Tensor, FSDP2's ShardableFloat8Tensor) reject view(uint8): hash their inner tensors.
+    if type(tensor) not in (torch.Tensor, torch.nn.Parameter) and hasattr(
+        tensor, "__tensor_flatten__"
+    ):
+        attrs, _ = tensor.__tensor_flatten__()
+        digest.update(repr((type(tensor).__name__, tuple(attrs))).encode())
+        for attr in attrs:
+            _hash_local_tensor(digest, getattr(tensor, attr))
+        return
+    digest.update(repr((tensor.dtype, tuple(tensor.shape))).encode())
+    digest.update(tensor.detach().cpu().contiguous().reshape(-1).view(torch.uint8).numpy())
+
+
+def _wrap_fsdp2_precompute_reshard(trainer_class):
+    """No backward follows the ref precompute: reshard FSDP2 units and restore the requires_grad PEFT flipped."""
+    original = getattr(trainer_class, "_precompute_ref_logps", None)
+    if not callable(original) or getattr(original, "_unsloth_fsdp2_reshard", False):
+        return
+
+    @functools.wraps(original)
+    def _precompute_ref_logps(self, *args, **kwargs):
+        model = getattr(self, "ref_model", None) or getattr(self, "model", None)
+        from .fsdp2_native import is_native_fsdp2
+
+        if not is_native_fsdp2(model):
+            return original(self, *args, **kwargs)
+        saved = [(p, p.requires_grad) for p in model.parameters()]
+        try:
+            return original(self, *args, **kwargs)
+        finally:
+            from .fsdp2_save import _reshard_units, fsdp2_units
+            _reshard_units(fsdp2_units(model))
+            for p, enabled in saved:
+                if p.requires_grad != enabled:
+                    p.requires_grad_(enabled)
+
+    _precompute_ref_logps._unsloth_fsdp2_reshard = True
+    trainer_class._precompute_ref_logps = _precompute_ref_logps
 
 
 def _wrap_dpo_precompute_cache_key(trainer_class):
@@ -5713,6 +5840,7 @@ class _UnslothFusedLinearHead:
         outputs = ("entropy", "log_sum_sq_probs", "mean_logits", "is_top1"),
         support_ids = None,
         score_ids = None,
+        vocab_size = None,
     ):
         if self._legacy:
             args = (
@@ -5738,6 +5866,9 @@ class _UnslothFusedLinearHead:
                 logit_scale,
                 outputs,
             )
+        if vocab_size is not None:
+            # Only TRL's kernel takes the vocab_size bound; the zoo kernel does not.
+            return self.function.apply(*args, support_ids, score_ids, vocab_size)
         if self._score_ids:
             if support_ids is not None or score_ids is not None:
                 return self.function.apply(*args, support_ids, score_ids)
@@ -6427,6 +6558,38 @@ def _unsloth_patch_tree_recurrent(original):
     return patch_tree_recurrent
 
 
+# TRL >= 1.20 routes these models' own layers along each sample's tree path, under sdpa / eager, not its tree kernel.
+# The flag: whether that routing also holds on an Unsloth-loaded model (Qwen4-Exp / Qwen4-MoE leak under FastModel).
+_ASYNC_GRPO_TRL_TREE_ROUTERS = (
+    ("trl.kernels.tree_qwen4_exp", "patch_tree_qwen4_exp", False),
+    ("trl.kernels.tree_inkling2", "patch_tree_inkling2", True),
+)
+
+
+def _async_grpo_unsloth_loaded(model):
+    # Set by Unsloth's loaders (the config stamp also survives a save + stock reload: refused, as before).
+    return (
+        getattr(model, "_unsloth_owned_model", False) is True
+        or hasattr(model, "_unsloth_user_float32")
+        or getattr(getattr(model, "config", None), "unsloth_version", None) is not None
+    )
+
+
+def _async_grpo_mark_tree_routed(original, unsloth_loaded_ok = False):
+    @functools.wraps(original)
+    def router(model, *args, **kwargs):
+        routed = original(model, *args, **kwargs)
+        candidates = [model, getattr(model, "get_base_model", lambda: None)()]
+        candidates = [c for c in candidates if c is not None]
+        if routed and (unsloth_loaded_ok or not any(map(_async_grpo_unsloth_loaded, candidates))):
+            for candidate in candidates:
+                candidate._unsloth_trl_tree_routed = True
+        return routed
+
+    router._unsloth_tree_routed = True
+    return router
+
+
 def _unsloth_async_grpo_lm_head(
     original,
     flag,
@@ -6464,6 +6627,11 @@ def _unsloth_async_grpo_lm_head(
             attn = str(getattr(config, "_attn_implementation", None) or "")
             if tree_attention is not None and attn == tree_attention:
                 # TRL's own tree attention routes every segment along its path; it runs only on its GPU kernel.
+                return
+            if getattr(model, "_unsloth_trl_tree_routed", False) or getattr(
+                target, "_unsloth_trl_tree_routed", False
+            ):
+                # TRL routed this model's own layers along each sample's path: no position_ids resets to test.
                 return
             if "flash" in attn and not is_vlm:
                 # Varlen flash attention reads sequence boundaries from position_ids, as TRL expects; TRL builds
@@ -6530,10 +6698,14 @@ def _async_grpo_gguf_merged_sync(
     if getattr(trainer, "_lora_sync", False):
         return
     from .rl_replacements import (
+        _unsloth_vllm_checkpoint_reverter,
         _unsloth_vllm_gguf_experts,
         _unsloth_vllm_gguf_modules,
+        _unsloth_vllm_has_dtensors,
         _unsloth_vllm_iter_peft_merged,
         _unsloth_vllm_offloaded,
+        _unsloth_vllm_persistent_buffers,
+        _unsloth_vllm_quantized,
     )
 
     packed = bool(_unsloth_vllm_gguf_modules(model) or _unsloth_vllm_gguf_experts(model))
@@ -6548,13 +6720,31 @@ def _async_grpo_gguf_merged_sync(
             f"with {offloaded} into vLLM: those weights are not on the device between forwards. Keep every "
             "layer on the GPU, or train a LoRA adapter with a LoRA-enabled vLLM server."
         )
-    if not packed:
-        return
     state = getattr(getattr(trainer, "accelerator", None), "state", None)
     deepspeed_plugin = getattr(state, "deepspeed_plugin", None)
-    if getattr(trainer, "is_fsdp_enabled", False) or (
-        deepspeed_plugin is not None and getattr(deepspeed_plugin, "zero_stage", 0) == 3
-    ):
+    # Native FSDP2 leaves is_fsdp_enabled False; the manifest below would gather on rank 0 alone.
+    sharded = (
+        getattr(trainer, "is_fsdp_enabled", False)
+        or (deepspeed_plugin is not None and getattr(deepspeed_plugin, "zero_stage", 0) == 3)
+        or _unsloth_vllm_has_dtensors(model)
+    )
+    if not packed:
+        # vLLM rejects transformers 5 runtime names (Mixtral's fused mlp.experts.*): send the checkpoint's.
+        # TRL's walk skips the persistent buffers vLLM loads as weights.
+        if sharded:
+            from ._async_sharded_sync import install_sharded_stream
+            install_sharded_stream(trainer)
+            return
+        # Merging into packed 4 / 8-bit weights needs TRL's own path, renamed or split experts included:
+        # PEFT's bitsandbytes merge swaps in a new live weight and the stream would carry packed bytes.
+        if _unsloth_vllm_quantized(model):
+            return
+        if (
+            _unsloth_vllm_checkpoint_reverter(model) is None
+            and next(_unsloth_vllm_persistent_buffers(model), None) is None
+        ):
+            return
+    elif sharded:
         raise RuntimeError(
             f"Unsloth: {trainer_name} cannot sync a packed GGUF base into vLLM under FSDP or "
             "DeepSpeed ZeRO-3. Train on one process, or serve the adapter with a LoRA-enabled server."
@@ -6572,6 +6762,8 @@ def _async_grpo_gguf_merged_sync(
     transfer = getattr(trainer, "weight_transfer", None)
     info = getattr(transfer, "_weight_update_info", None)
     if transfer is not None and not isinstance(info, dict):
+        if not packed:
+            return
         raise RuntimeError(
             f"Unsloth: this TRL's {trainer_name} weight manifest is not recognised, so a packed GGUF "
             "base cannot be synced into vLLM. Serve the adapter with a LoRA-enabled vLLM server."
@@ -6754,12 +6946,38 @@ def _async_grpo_replays_sampling_masks(async_module):
     return any(callable(getattr(loop, "_check_sampling_replay", None)) for loop in loops)
 
 
+def _async_grpo_engine_spans_ranks(model):
+    """How the model's vLLM engine spans torchrun ranks, or None for a per-rank engine."""
+    llm = _fast_inference_engine(model)
+    ep = getattr(llm, "_unsloth_expert_parallel", None)
+    if isinstance(ep, int) and ep > 1:
+        return f"expert parallel over {ep} ranks"
+    parallel = getattr(
+        getattr(getattr(llm, "llm_engine", None), "vllm_config", None), "parallel_config", None
+    )
+    for key, what in (
+        ("tensor_parallel_size", "tensor parallel"),
+        ("pipeline_parallel_size", "pipeline parallel"),
+    ):
+        size = getattr(parallel, key, 1)
+        if isinstance(size, int) and size > 1:
+            return f"{what} over {size} ranks"
+    return None
+
+
 def _check_async_grpo_fast_inference(
     async_module,
     model,
     train_dataset,
     config = None,
 ):
+    spans = _async_grpo_engine_spans_ranks(model)
+    if spans is not None:
+        raise ValueError(
+            f"Unsloth: AsyncGRPOTrainer generates on the main process only, but this fast_inference vLLM engine is "
+            f"{spans}: every generate step needs all of those ranks, so training would hang. Use GRPOTrainer, "
+            "which generates on every rank, or load with fast_inference=False and run a separate vLLM server."
+        )
     if not hasattr(async_module, "select_adapter_sync"):
         raise ValueError(
             "Unsloth: AsyncGRPOTrainer with fast_inference=True syncs a LoRA adapter, which needs TRL >= 1.14. "
@@ -7024,6 +7242,19 @@ def _async_grpo_topr_compute_loss(compute_loss):
     return functools.wraps(compute_loss)(namespace[compute_loss.__name__])
 
 
+def _async_grpo_trl_normalizes_by_window(get_batch_samples):
+    """True when TRL's own AsyncGRPO get_batch_samples sums global_n_tokens over the window (TRL >= 1.20)."""
+    if get_batch_samples is None:
+        return False
+    if hasattr(get_batch_samples, "_unsloth_trl_window_mean"):
+        # Unsloth's own wrapper (patched twice): it recorded what TRL's method does.
+        return get_batch_samples._unsloth_trl_window_mean
+    try:
+        return "global_n_tokens" in inspect.getsource(get_batch_samples)
+    except (OSError, TypeError):
+        return False
+
+
 def _async_grpo_ga_window_tokens(batch_samples):
     # TRL divides each micro-batch by its own token count, then by the micro-batch count, so a 1-token micro-batch
     # weighs as much as a 7-token one. The window mean in every micro-batch makes that the window total.
@@ -7056,7 +7287,8 @@ def _async_distill_mm_fp32(a, b):
         except torch.cuda.OutOfMemoryError:
             raise
         except RuntimeError as e:
-            _ASYNC_DISTILL_MM_FAILED.append(e)
+            # The reason only: the exception's traceback would keep the failed call's tensors alive.
+            _ASYNC_DISTILL_MM_FAILED.append(f"{type(e).__name__}: {e}")
             logger.info(
                 f"Unsloth: bf16 -> fp32 lm_head matmul failed, using TRL's fp32 matmul: {e}"
             )
@@ -7103,10 +7335,40 @@ def _async_distill_fast_head(hidden, weight):
     )
 
 
+def _async_distill_autocast_available(device_type):
+    available = getattr(getattr(torch.amp, "autocast_mode", None), "is_autocast_available", None)
+    if available is None:
+        return True
+    try:
+        return bool(available(device_type))
+    except Exception:
+        return False
+
+
+# Read outside compile: torch < 2.12 Dynamo cannot trace torch._C._is_autocast_available (a graph break, and a
+# fullgraph error), so a compiled head reads this table instead.
+_ASYNC_DISTILL_AUTOCAST_AVAILABLE = {
+    device_type: _async_distill_autocast_available(device_type)
+    for device_type in ("cpu", "cuda", "xpu", "mps", "hpu", "meta")
+}
+
+
+def _async_distill_autocast_off(device_type):
+    # meta (shape-only runs) and other devices without autocast refuse an autocast context, even a disabled one.
+    available = _ASYNC_DISTILL_AUTOCAST_AVAILABLE.get(device_type)
+    if available is None:
+        available = _async_distill_autocast_available(device_type)
+    if not available:
+        return contextlib.nullcontext()
+    return torch.autocast(device_type = device_type, enabled = False)
+
+
 def _async_distill_head_logits(hidden_chunk, lm_head_weight):
     if not _async_distill_fast_head(hidden_chunk, lm_head_weight):
-        return hidden_chunk.float() @ lm_head_weight.float().t()
-    with torch.autocast(device_type = hidden_chunk.device.type, enabled = False):
+        # fp32 as the line reads, also under an enclosing autocast (the UNSLOTH_ASYNC_DISTILL_FP32_HEAD reference).
+        with _async_distill_autocast_off(hidden_chunk.device.type):
+            return hidden_chunk.float() @ lm_head_weight.float().t()
+    with _async_distill_autocast_off(hidden_chunk.device.type):
         return _AsyncDistillHeadLogits.apply(hidden_chunk, lm_head_weight)
 
 
@@ -7141,6 +7403,14 @@ def _patch_async_distill_head_matmul(module):
 _ASYNC_DISTILL_EMPTY_TEACHER_STATS = (
     "local_per_teacher_stats = hidden_valid.new_zeros(3 * num_teachers)"
 )
+# Same branch: `(sum) * 0.0` is NaN once an fp16 sum overflows; an empty slice's sum is 0 and stays connected.
+_ASYNC_DISTILL_EMPTY_TEACHER_LOSS = (
+    (
+        "loss = (hidden_states.sum() + lm_head_weight.sum()) * 0.0",
+        "loss = hidden_states[:0].sum() + lm_head_weight[:0].sum()",
+    ),
+    ("loss = loss + lm_head_bias.sum() * 0.0", "loss = loss + lm_head_bias[:0].sum()"),
+)
 
 
 def _patch_async_distill_teacher_stats(trainer_class):
@@ -7157,6 +7427,9 @@ def _patch_async_distill_teacher_stats(trainer_class):
         _ASYNC_DISTILL_EMPTY_TEACHER_STATS,
         "local_per_teacher_stats = hidden_valid.new_zeros(3 * num_teachers, dtype = torch.float32)",
     )
+    for old, new in _ASYNC_DISTILL_EMPTY_TEACHER_LOSS:
+        if source.count(old) == 1:
+            source = source.replace(old, new)
     namespace = {}
     exec(
         compile(source, f"<unsloth {compute_loss.__qualname__}>", "exec"),
@@ -7227,12 +7500,28 @@ def patch_trl_async_grpo():
         return original_create(model_id, *args, **kwargs)
 
     async_module.create_model_from_path = create_model_from_path
-    if callable(getattr(async_module, "patch_tree_recurrent", None)):
+    if callable(getattr(async_module, "patch_tree_ops", None)):
+        # TRL >= 1.20 renamed patch_tree_recurrent to patch_tree_ops (same arguments) and added indexed attention,
+        # which has no Unsloth namespace to follow and keeps TRL's result.
+        async_module.patch_tree_ops = _unsloth_patch_tree_recurrent(async_module.patch_tree_ops)
+    elif callable(getattr(async_module, "patch_tree_recurrent", None)):
         async_module.patch_tree_recurrent = _unsloth_patch_tree_recurrent(
             async_module.patch_tree_recurrent
         )
     elif callable(getattr(async_module, "patch_tree_gdn", None)):
         async_module.patch_tree_gdn = _unsloth_patch_tree_gdn(async_module.patch_tree_gdn)
+    for module_name, function_name, unsloth_loaded_ok in _ASYNC_GRPO_TRL_TREE_ROUTERS:
+        try:
+            kernel_module = importlib.import_module(module_name)
+        except Exception:
+            continue
+        router = getattr(kernel_module, function_name, None)
+        if callable(router) and not getattr(router, "_unsloth_tree_routed", False):
+            setattr(
+                kernel_module,
+                function_name,
+                _async_grpo_mark_tree_routed(router, unsloth_loaded_ok),
+            )
     tree_attention = getattr(async_module, "TREE_ATTENTION", None)
     for name, flag in heads:
         setattr(
@@ -7402,6 +7691,9 @@ def patch_trl_async_grpo():
 
     trainer_class.__init__ = __init__
     own_get_batch_samples = trainer_class.__dict__.get("get_batch_samples", None)
+    # TRL >= 1.20 normalizes by the window's trained tokens itself (num_items_in_batch from global_n_tokens), so the
+    # window mean below would only be redone.
+    trl_window_mean = _async_grpo_trl_normalizes_by_window(own_get_batch_samples)
 
     def get_batch_samples(self, *args, **kwargs):
         if own_get_batch_samples is not None:
@@ -7410,10 +7702,11 @@ def patch_trl_async_grpo():
             batch_samples, num_items_in_batch = super(trainer_class, self).get_batch_samples(
                 *args, **kwargs
             )
-        if getattr(self, "_unsloth_ga_token_mean", False):
+        if getattr(self, "_unsloth_ga_token_mean", False) and not trl_window_mean:
             batch_samples = _async_grpo_ga_window_tokens(batch_samples)
         return batch_samples, num_items_in_batch
 
+    get_batch_samples._unsloth_trl_window_mean = trl_window_mean
     trainer_class.get_batch_samples = get_batch_samples
     if original_train is not None:
 
@@ -7661,19 +7954,22 @@ def patch_trl_async_distillation():
 
         trainer_class._compute_loss = _compute_loss
     own_get_batch_samples = trainer_class.__dict__.get("get_batch_samples", None)
+    trl_window_mean = _async_grpo_trl_normalizes_by_window(own_get_batch_samples)
 
     def get_batch_samples(self, *args, **kwargs):
-        # TRL divides each micro-batch by its own token count; split the window total evenly, as for AsyncGRPO.
+        # TRL <= 1.19 divides each micro-batch by its own token count; split the window total evenly, as for
+        # AsyncGRPO. TRL >= 1.20 normalizes by the window total itself.
         if own_get_batch_samples is not None:
             batch_samples, num_items_in_batch = own_get_batch_samples(self, *args, **kwargs)
         else:
             batch_samples, num_items_in_batch = super(trainer_class, self).get_batch_samples(
                 *args, **kwargs
             )
-        if getattr(self, "_unsloth_ga_token_mean", False):
+        if getattr(self, "_unsloth_ga_token_mean", False) and not trl_window_mean:
             batch_samples = _async_grpo_ga_window_tokens(batch_samples)
         return batch_samples, num_items_in_batch
 
+    get_batch_samples._unsloth_trl_window_mean = trl_window_mean
     trainer_class.get_batch_samples = get_batch_samples
 
 

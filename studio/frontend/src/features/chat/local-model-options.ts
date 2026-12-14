@@ -35,7 +35,7 @@ function baseModelLabel(source: LocalModelInfo["source"]): string {
 /** One option per `id`: GGUF and safetensors in one dir would otherwise collide on React keys. */
 export function chatLocalModelOptions(
   rows: readonly (Pick<LocalModelInfo,
-    "id" | "source" | "task" | "path" | "display_name" | "updated_at" | "audio_type"
+    "id" | "source" | "task" | "path" | "display_name" | "updated_at" | "audio_type" | "is_strata_ple"
   > & { model_format?: string | null; partial?: LocalModelInfo["partial"] })[],
 ): LoraModelOption[] {
   const options: LoraModelOption[] = [];
@@ -63,6 +63,7 @@ export function chatLocalModelOptions(
       source: "local" as const,
       // A GGUF directory needs no `gguf` in its name: the scan's format says so.
       isGguf: isDirectGguf || model.model_format === "gguf" ? true : undefined,
+      ...(model.is_strata_ple && { isStrataPle: true }),
       isDirectGguf: isDirectGguf ? true : undefined,
       // An oMLX folder can have a plain name; its source is what marks it MLX.
       localSource: model.source,

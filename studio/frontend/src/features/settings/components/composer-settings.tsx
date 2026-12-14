@@ -109,7 +109,11 @@ export function FollowUpSettingsRow({ description, hint }: { description: string
   const behavior = useChatPreferencesStore((s) => s.followUpBehavior);
   const choose = useChatPreferencesStore((s) => s.setFollowUpBehavior);
   return (
-    <SettingsRow label={t("composerSettings.followUp")} description={description} hint={hint}>
+    <SettingsRow
+      label={t("composerSettings.followUp")}
+      description={description}
+      hint={hint}
+    >
       <div
         className="hub-tab-toggle inline-flex h-8 items-center rounded-full"
         role="group"

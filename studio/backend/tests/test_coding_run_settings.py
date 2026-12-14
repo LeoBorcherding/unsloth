@@ -123,7 +123,7 @@ async def test_state_reports_exact_kept_quant_and_restores_routing(monkeypatch, 
         pass
     monkeypatch.setattr(inference, "_reap_exited_workers", no_reap)
     monkeypatch.setattr(inference, "_slot_status", status)
-    monkeypatch.setattr(inference, "_llama_resident", lambda: (None, None))
+    monkeypatch.setattr(inference, "_llama_resident", lambda: (None, None, None))
     monkeypatch.setattr(inference, "_slot_entries_and_checkpoints", lambda: ([], {}, {}))
     result = await local.local_model_state(local.local_choice(selected)["id"], "subject")
     assert result["loaded"] and not result["loading"]
