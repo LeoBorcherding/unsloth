@@ -1,10 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-import { Button } from "@/components/ui/button";
-import { ChevronDown, ListChecks, LoaderCircle } from "lucide-react";
-import { useId, useState } from "react";
-import { ComposerDecision } from "./composer-decision";
+import { ListChecks } from "lucide-react";
+import { useState } from "react";
+import type { DecisionProps, DecisionView } from "./composer-decisions";
 import { ModelTargetPicker } from "./model-target-picker";
 import {
   type CodingTarget,
@@ -12,46 +11,33 @@ import {
   friendlyModelName,
   useCodingTargets,
 } from "./model-targets";
-import type { NativePlan, PlanDecision } from "./plan-types";
+import { plainTitle } from "./plan-model";
+import type { NativePlan } from "./plan-types";
 import {
-  codingPlanDecisionReason,
   type CodingRun,
   type CodingRunState,
+  codingPlanDecisionReason,
 } from "./run-session";
 import { codingSession } from "./shared-session";
+import { type NumberedOption, NumberedOptionCard } from "./ui";
 
-const choices: {
-  decision: PlanDecision;
-  label: string;
-  description: string;
-}[] = [
-  {
-    decision: "implement",
-    label: "Implement",
-    description: "Build it in this conversation.",
-  },
-  {
-    decision: "implement_fresh",
-    label: "Implement with fresh context",
-    description: "Build it from the plan alone, with a cleared context.",
-  },
-  {
-    decision: "save_and_stop",
-    label: "Save and stop",
-    description: "Keep the plan without building it yet.",
-  },
-];
+type PlanChoice = "implement" | "fresh_chat" | "keep_planning";
+
+/** Keep planning sends nothing: the user's next message is the feedback. */
+function focusPrompt() {
+  document
+    .querySelector<HTMLTextAreaElement>(
+      '[data-testid="coding-composer-surface"] textarea[aria-label="Coding prompt"]',
+    )
+    ?.focus();
+}
 
 export function PlanDecisionPrompt({
+  decision,
   state,
   run,
-}: { state: CodingRunState; run: CodingRun }) {
-  const plan = state.native?.plan;
-  if (
-    !plan ||
-    (plan.status !== "review_pending" && plan.status !== "saved_stopped")
-  )
-    return null;
+}: Pick<DecisionProps<"plan">, "decision" | "state" | "run">) {
+  const plan = decision.plan.native;
   // A new revision starts over on the current model.
   return (
     <PlanDecisionChoices
@@ -68,9 +54,8 @@ function PlanDecisionChoices({
   run,
   plan,
 }: { state: CodingRunState; run: CodingRun; plan: NativePlan }) {
-  const descriptionId = useId();
   const origin = state.native?.configuration ?? null;
-  // `null` implements here on the current model; a target starts a new Build conversation.
+  // `null` starts the fresh chat on the current model.
   const [target, setTarget] = useState<CodingTarget | null>(null);
   const [picking, setPicking] = useState(false);
   const [starting, setStarting] = useState(false);
@@ -79,131 +64,99 @@ function PlanDecisionChoices({
     origin,
     picking || target !== null,
   );
-  const saved = plan.status === "saved_stopped";
   const reason = codingPlanDecisionReason(state, plan);
-  const decide = (decision: PlanDecision) => {
-    if (decision !== "implement_fresh" || !target) {
-      void run.decidePlan(plan, decision);
-      return;
+  const freshModel =
+    target ??
+    (origin?.provider && origin.model
+      ? { provider: origin.provider, model: origin.model }
+      : null);
+  const choose = (choice: PlanChoice) => {
+    if (choice === "implement") void run.decidePlan(plan, "implement");
+    else if (choice === "keep_planning") focusPrompt();
+    else if (freshModel) {
+      setStarting(true);
+      void codingSession
+        .implementPlanWithModel(state, plan, {
+          provider: freshModel.provider,
+          model: freshModel.model,
+        })
+        // Success replaces this conversation's view; failure shows on the page.
+        .finally(() => setStarting(false));
     }
-    setStarting(true);
-    void codingSession
-      .implementPlanWithModel(state, plan, {
-        provider: target.provider,
-        model: target.model,
-      })
-      // Success replaces this conversation's view; failure shows on the page.
-      .finally(() => setStarting(false));
   };
-  const prompt = (
-    <ComposerDecision
-      icon={ListChecks}
-      question="What would you like to do with this plan?"
-      testId="coding-plan-decision"
-    >
-      <div className="-mx-2 grid gap-0.5" aria-label={plan.name} role="group">
-        {choices
-          .filter(({ decision }) => !saved || decision !== "save_and_stop")
-          .map(({ decision, label, description }, index) => {
-            const fresh = decision === "implement_fresh";
-            const elsewhere = fresh && target;
-            const shownLabel = elsewhere
-              ? `Implement with ${friendlyModelName(target.name)}`
-              : label;
-            const button = (
-              <Button
-                key={decision}
-                type="button"
-                variant="ghost"
-                aria-label={shownLabel}
-                aria-describedby={
-                  reason ? descriptionId : `${descriptionId}-${decision}`
-                }
-                disabled={
-                  starting ||
-                  Boolean(codingPlanDecisionReason(state, plan, decision))
-                }
-                data-decision={decision}
-                title={elsewhere ? exactTargetName(target) : undefined}
-                onClick={() => decide(decision)}
-                className="h-auto min-h-8 w-full min-w-0 flex-1 justify-start gap-2 rounded-md border-0 px-2 py-1 text-left whitespace-normal focus-visible:ring-1 focus-visible:ring-ring"
+  // Only answers that work now. Keep planning always does: it only moves to the prompt.
+  const options: NumberedOption[] = [
+    ...(reason
+      ? []
+      : [
+          {
+            id: "implement",
+            label: "Implement",
+            detail: "Build it here, in this chat",
+          },
+        ]),
+    ...(reason || !freshModel
+      ? []
+      : [
+          {
+            id: "fresh_chat",
+            label: "Implement in a fresh chat",
+            detail: "Plan only, context cleared",
+            trailing: (
+              <ModelTargetPicker
+                targets={targets}
+                origin={origin}
+                value={target}
+                onChange={setTarget}
+                open={picking}
+                onOpenChange={setPicking}
+                includeOrigin={true}
+                label="Search models for the fresh chat"
+                align="end"
               >
-                <span
-                  aria-hidden="true"
-                  className="grid size-5 shrink-0 place-items-center rounded-full bg-muted text-xs leading-none font-semibold text-muted-foreground tabular-nums"
+                <button
+                  type="button"
+                  disabled={starting}
+                  aria-label={`Change the model for the fresh chat. Now: ${target ? exactTargetName(target) : `current model, ${targets.originName}`}`}
+                  title={target ? exactTargetName(target) : targets.originName}
+                  data-testid="coding-plan-fresh-model"
+                  className="inline-flex h-7 shrink-0 items-center rounded-full px-1 font-heading text-ui-12 text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring data-[state=open]:text-foreground pointer-coarse:h-11"
                 >
-                  {starting && elsewhere ? (
-                    <LoaderCircle className="size-3 animate-spin" />
-                  ) : (
-                    index + 1
-                  )}
-                </span>
-                <span className="flex min-w-0 flex-wrap items-baseline gap-x-2">
-                  <span className="min-w-0 break-words">{shownLabel}</span>
-                  <span
-                    id={`${descriptionId}-${decision}`}
-                    className="text-xs font-normal text-muted-foreground"
-                  >
-                    {elsewhere
-                      ? "Starts a new Build conversation from this plan."
-                      : description}
-                  </span>
-                </span>
-              </Button>
-            );
-            if (!fresh) return button;
-            return (
-              <div key={decision} className="flex min-w-0 items-center gap-1">
-                {button}
-                <ModelTargetPicker
-                  targets={targets}
-                  origin={origin}
-                  value={target}
-                  onChange={setTarget}
-                  open={picking}
-                  onOpenChange={setPicking}
-                  includeOrigin={true}
-                  label="Search models to implement with"
-                  align="end"
-                >
-                  <button
-                    type="button"
-                    disabled={starting}
-                    aria-label={`Change the model for fresh context. Now: ${target ? exactTargetName(target) : `current model, ${targets.originName}`}`}
-                    title={
-                      target
-                        ? exactTargetName(target)
-                        : `Current model: ${targets.originName}`
-                    }
-                    data-testid="coding-plan-fresh-model"
-                    className="inline-flex h-7 shrink-0 items-center gap-1 rounded-md px-2 text-xs text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-50 data-[state=open]:bg-muted data-[state=open]:text-foreground pointer-coarse:h-11"
-                  >
-                    Change
-                    <ChevronDown className="size-3 shrink-0" aria-hidden="true" />
-                  </button>
-                </ModelTargetPicker>
-              </div>
-            );
-          })}
-      </div>
-      {reason && (
-        <output
-          id={descriptionId}
-          className="block text-xs text-muted-foreground"
-        >
-          {reason}
-        </output>
-      )}
-    </ComposerDecision>
-  );
-  return saved ? (
-    <details className="mx-1 mb-1">
-      <summary className="cursor-pointer rounded-md px-2 py-1 text-sm text-muted-foreground focus-visible:ring-2 focus-visible:ring-ring">
-        Resume saved plan · {plan.name}
-      </summary>
-      {prompt}
-    </details>
-  ) : (
-    prompt
+                  {target ? friendlyModelName(target.name) : "Change model"}
+                </button>
+              </ModelTargetPicker>
+            ),
+          },
+        ]),
+    {
+      id: "keep_planning",
+      label: "Keep planning",
+      detail: "Tell the agent what to change",
+    },
+  ];
+  return (
+    <div data-testid="coding-plan-decision">
+      <NumberedOptionCard
+        icon={<ListChecks strokeWidth={1.75} />}
+        title="What should happen with this plan?"
+        subtitle={null}
+        pager={null}
+        label={plainTitle(plan.name)}
+        options={options}
+        disabled={starting}
+        onChoose={(option) => choose(option.id as PlanChoice)}
+      >
+        {reason && (
+          <output className="mx-1.5 block text-ui-12 text-muted-foreground">
+            {reason}
+          </output>
+        )}
+      </NumberedOptionCard>
+    </div>
   );
 }
+
+export const planDecision: DecisionView<"plan"> = {
+  Component: PlanDecisionPrompt,
+  ownsInput: false,
+};

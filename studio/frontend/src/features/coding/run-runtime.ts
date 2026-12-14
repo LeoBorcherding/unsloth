@@ -53,7 +53,7 @@ const blockText = (block: TranscriptBlock) =>
     : block.row.text ||
       block.row.tool?.title ||
       block.row.tool?.name ||
-      "Native activity";
+      "Activity";
 
 /** assistant-ui owns the composer and run flags; Mimir owns rows and execution.
  * `isDisabled` means the text cannot be edited at all. Whether it can be sent

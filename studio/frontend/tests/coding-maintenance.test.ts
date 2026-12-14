@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-import * as questionFlow from "../src/features/coding/question-flow.ts";
 import { followUpControls } from "./fixtures/coding-follow-up-controls.ts";
 import assert from "node:assert/strict";
 import test from "node:test";
@@ -109,15 +108,11 @@ const composer = loadWithStubs<typeof Composer>(
     "./inline-mention": { InlineMention: "inline-mention" },
     "./mention-menu": mentionMenu,
     "@/hooks/use-composer-pill-fit": { useComposerPillFit: () => ({}) },
-    "./terminal-permission-pill": { TerminalPermissionPill: () => null },
     ...followUpControls,
-    "./pending-approval": { PendingApproval: () => null },
-    "./plan-decision": { PlanDecisionPrompt: () => null },
-      "./question-card": {
-        QuestionPrompt: () => null, QuestionAnswerInput: () => null,
-        QuestionAnswerButton: () => null, useQuestionWizard: () => null,
-      },
-      "./question-flow": questionFlow,
+    "./composer-decisions": { ComposerDecisionHost: () => null, decisionOwnsInput: () => false },
+      "./composer-toolbar": { composerToolbarChips: [] },
+      "./goal-draft": { openGoalDraft: () => {} },
+      "./workspace-model": { composerDecision: () => null, composerPlaceholder: () => "Do anything…" },
     "./pending-submission": pendingSubmission,
       "./run-runtime": runRuntime,
     "./run-session": runSession,
@@ -174,10 +169,7 @@ test("idle restart is explicit, replaces generation and reports deliberate reope
   await maintenance.restart();
   assert.deepEqual(calls, ["status", "restart", "status"]);
   assert.equal(maintenance.getSnapshot().status?.generation, 2);
-  assert.match(
-    maintenance.getSnapshot().notice ?? "",
-    /Deliberately reopen.*no accepted work/,
-  );
+  assert.equal(showNotice(maintenance), null, "a confirmed restart shows nothing");
 });
 
 for (const busy of [
@@ -202,10 +194,9 @@ for (const busy of [
     await maintenance.restart();
     assert.equal(restarts, 1);
     assert.equal(maintenance.getSnapshot().status?.generation, 1);
-    assert.equal(maintenance.getSnapshot().notice, null);
     assert.match(
       maintenance.getSnapshot().error ?? "",
-      /explicitly Stop.*confirmed native cleanup/,
+      /stop it and wait for it to finish/,
     );
     const rendered = showNotice(maintenance);
     assert.ok(
@@ -264,14 +255,6 @@ test("shutdown failure surfaces confirmed=false, native message and exit evidenc
   });
   await maintenance.restart();
   assert.equal(maintenance.getSnapshot().status?.state, "cleanup_failed");
-  assert.match(
-    maintenance.getSnapshot().notice ?? "",
-    /Fresh runtime status\/generation inspected/,
-  );
-  assert.doesNotMatch(
-    maintenance.getSnapshot().notice ?? "",
-    /Whole runtime restarted/,
-  );
   const rendered = showNotice(maintenance);
   const evidence = nodes(rendered).find(
     (node) => node.props["data-testid"] === "coding-runtime-status",
@@ -340,8 +323,7 @@ test("rendered interrupted control never auto-submits and explicit click is disa
       ],
       active_request: null,
       running_configuration: null,
-      pending_user_request: false,
-      user_request: null,
+      user_requests: [],
       plan: null,
       action_disabled_reason: null,
     },
@@ -365,7 +347,7 @@ test("rendered interrupted control never auto-submits and explicit click is disa
     true,
     "control remains focusable across asynchronous state changes",
   );
-  assert.match(String(button.props.title), /new prompt.*review/);
+  assert.match(String(button.props.title), /new message.*review/);
   assert.match(text(rendered), /didn't finish/);
   (button.props.onClick as () => void)();
   assert.equal(continued, 1);
@@ -420,7 +402,7 @@ test("stopping is pending native drain, not stopped, and blocks duplicate mainte
   });
   await maintenance.refresh();
   const rendered = showNotice(maintenance);
-  assert.match(text(rendered), /Mimir is stopping/);
+  assert.match(text(rendered), /Coding is stopping/);
   assert.equal(restartButton(rendered)?.props.disabled, true);
   await maintenance.restart();
   assert.equal(restarts, 0);
@@ -502,7 +484,7 @@ for (const ownerGeneration of [1, 2, 100]) {
             mode: "build",
           },
           active_request: "exact-request",
-          pending_user_request: false,
+          user_requests: [],
           requests: [
             {
               id: "exact-request",
@@ -542,7 +524,7 @@ for (const ownerGeneration of [1, 2, 100]) {
     };
     const surface = loadWithStubs<{
       CodingSurface: (props: {
-        onChildView: (view: unknown) => void;
+        onRun: (run: unknown) => void;
         conversationId: string;
         conversationGeneration?: number;
         runtimeStatus: CodingRuntimeStatus | null;
@@ -551,12 +533,9 @@ for (const ownerGeneration of [1, 2, 100]) {
         children: unknown;
       }) => StubElement;
     }>(new URL("../src/features/coding/coding-surface.tsx", import.meta.url), {
-      "react-dom": { createPortal: () => null },
-      "@/features/chat": { ContextUsageBar: "context-usage", useExternalProvidersStore: () => true },
+      "@/features/chat": { useExternalProvidersStore: () => true },
       "./model-selection": modelSelection,
-      "./coding-panels-context": { CodingPanels: { current: { refreshGit: () => {} } } },
-      "./coding-layout-context": { CodingLayoutHosts: { current: { contextUsage: null } } },
-      "./context-usage": { codingContextUsage: () => ({}) },
+      "./panel-controller": { useCodingPanel: () => ({ refreshGit: () => {} }) },
       "react/jsx-runtime": stubJsxRuntime(),
       "@/components/ui/button": { Button: "button" },
       "@/components/ui/popover": {
@@ -609,10 +588,12 @@ for (const ownerGeneration of [1, 2, 100]) {
       "./transcript-reader": transcriptReader,
       "./history-scroll": historyScroll,
       "./history-edge": historyEdge,
-      "./question-card": { QuestionChip: "question-card" },
-      "./question-flow": questionFlow,
       "./plan-card": { PlanCard: "plan-card" },
-      "./goal-summary": { GoalSummary: "goal-summary" },
+      "./dock-strips": { DockStrips: "dock-strips" },
+      "./status-card": {
+        StatusCard: "status-card",
+        useStatusCardPinned: () => false,
+      },
       "./run-runtime": { codingRunAdapter: () => ({}) },
       "./run-session": {
         createCodingRun: (
@@ -641,8 +622,8 @@ for (const ownerGeneration of [1, 2, 100]) {
       "./transcript-model": transcriptModel,
       "./tool-report": { DisclosureMemory: "disclosures" },
       "./unsent-draft": { CodingUnsentDraft: "draft" },
+      "./workspace-model": { endedChanges: () => 0, toTurnTiming: () => ({ startedAt: null }) },
       "./recovery-controls": { CodingRecoveryControls: "recovery" },
-      "./subagent-card": { ChildActivityRows: "children" },
       "./coding-composer": composer,
       "./composer-footer": { CommandFeedback: "command-feedback", ComposerFooter: "footer" },
       "./input": codingInput,
@@ -655,7 +636,7 @@ for (const ownerGeneration of [1, 2, 100]) {
       refIndex = 0;
       effectIndex = 0;
       return surface.CodingSurface({
-        onChildView: () => {},
+        onRun: () => {},
         conversationId: "saved",
         conversationGeneration: ownerGeneration,
         runtimeStatus,
@@ -743,7 +724,7 @@ for (const ownerGeneration of [1, 2, 100]) {
     effects.length = 0;
     stateIndex = refIndex = effectIndex = 0;
     const unfenced = surface.CodingSurface({
-      onChildView: () => {},
+      onRun: () => {},
       conversationId: "saved",
       runtimeStatus: running(ownerGeneration + 1),
       draft: codingInput.createInputDraft(),
@@ -795,7 +776,7 @@ test("unconfirmed native maintenance remains blocked through inspection until pr
   const prepared = showNotice(maintenance);
   const restart = restartButton(prepared)!;
   assert.equal(restart.props.disabled, false);
-  assert.match(text(prepared), /restart prepared/);
+  assert.match(text(prepared), /about to restart/);
   assert.equal(restarts, 0);
   (restart.props.onClick as () => void)();
   await new Promise((resolve) => setImmediate(resolve));
@@ -816,9 +797,20 @@ function deferred<T>() {
   });
   return { promise, resolve, reject };
 }
+const unmarked = {
+  title: null,
+  pinned: false,
+  archived: false,
+  unread: false,
+  seen_at: null,
+};
 function openingApi(generation: number, calls: string[]): CodingApi {
   return {
-    listConversations: async () => [{ id: "saved", cwd: "/project" }],
+    listConversations: async () => [
+      { id: "saved", cwd: "/project", meta: unmarked, updated_at: null },
+    ],
+    deleteChat: async () => ({ ok: true }),
+    changeChatMeta: async () => unmarked,
     createConversation: async () => {
       calls.push("create");
       return { id: "saved", cwd: "/project", runtime_generation: generation };
@@ -1002,10 +994,6 @@ for (const outcome of ["status", "error"] as const) {
     assert.ok(
       observed.every((status) => status === null || status === confirmed),
     );
-    assert.doesNotMatch(
-      maintenance.getSnapshot().notice ?? "",
-      /Whole runtime restarted/,
-    );
     assert.deepEqual(calls, ["open"]);
     assert.equal(
       restarts,
@@ -1105,7 +1093,7 @@ test("stream process loss retires cached cleanup and pre-loss reads before expos
   );
   fresh.resolve({ ...running(100), state: "disconnected", cleanup: null });
   await freshRead;
-  assert.match(text(showNotice(maintenance)), /Mimir runtime disconnected/);
+  assert.match(text(showNotice(maintenance)), /Coding lost its connection/);
   run.requireRuntimeReopen();
   assert.equal(
     boundaries,

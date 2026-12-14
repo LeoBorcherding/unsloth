@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
-export interface LineSelection {
-  start_line: number;
-  end_line: number;
-  excerpt: string;
-  location: string;
+import { fileMentionToken } from "./input.ts";
+
+/** Picked lines, numbered in the file they belong to. Removed lines exist only in the old file. */
+export interface LineRange {
+  side: "new" | "old";
+  start: number;
+  end: number;
 }
 
 export function patchRows(text: string) {
@@ -27,41 +29,49 @@ export function patchRows(text: string) {
     return { raw, index, before, after, hunk: Boolean(hunk), inHunk };
   });
 }
+export type PatchRow = ReturnType<typeof patchRows>[number];
 
-export function selectReviewLines(
-  rows: ReturnType<typeof patchRows>,
+const isLine = (row: PatchRow) =>
+  row.before !== undefined || row.after !== undefined;
+
+/** Rows from `anchor` to `index`; a range that would cross a hunk header shrinks to `index`. */
+export function selectDiffLines(
+  rows: readonly PatchRow[],
   index: number,
   anchor = index,
 ) {
-  const range = rows.slice(
-    Math.min(anchor, index),
-    Math.max(anchor, index) + 1,
-  );
-  const first = range.every(
-    (r) => r.before !== undefined || r.after !== undefined,
-  )
-    ? anchor
-    : index;
-  const selected = rows.slice(
-    Math.min(index, first),
-    Math.max(index, first) + 1,
-  );
-  const after = selected.flatMap((row) =>
+  const span = rows.slice(Math.min(anchor, index), Math.max(anchor, index) + 1);
+  const kept = span.every(isLine) ? anchor : index;
+  const first = Math.min(index, kept);
+  const last = Math.max(index, kept);
+  const selected = rows.slice(first, last + 1);
+  const added = selected.flatMap((row) =>
     row.after === undefined ? [] : [row.after],
   );
-  const source = after.length
-    ? after
+  const numbers = added.length
+    ? added
     : selected.flatMap((row) => (row.before === undefined ? [] : [row.before]));
-  const from = source[0];
-  const to = source.at(-1);
-  if (from === undefined || to === undefined) return null;
-  return {
-    first,
-    selection: {
-      start_line: selected[0].index + 1,
-      end_line: selected[selected.length - 1].index + 1,
-      excerpt: selected.map((row) => row.raw).join("\n"),
-      location: from === to ? String(from) : `${from}–${to}`,
-    },
-  };
+  const start = numbers[0];
+  const end = numbers.at(-1);
+  if (start === undefined || end === undefined) return null;
+  const range: LineRange = { side: added.length ? "new" : "old", start, end };
+  return { anchor: kept, first, last, range };
+}
+
+/** New-file line numbers that a patch adds or rewrites. */
+export function changedLines(patch: string): Set<number> {
+  const lines = new Set<number>();
+  for (const row of patchRows(patch))
+    if (row.raw[0] === "+" && row.after !== undefined) lines.add(row.after);
+  return lines;
+}
+
+/** What "Add to chat" writes: `@path:44-46`, or the removed lines of `@path`. */
+export function lineReference(path: string, range: LineRange): string {
+  const token = fileMentionToken({ path, kind: "file" }) ?? path;
+  const single = range.start === range.end;
+  const lines = single ? `${range.start}` : `${range.start}-${range.end}`;
+  return range.side === "new"
+    ? `${token}:${lines}`
+    : `${token} (removed ${single ? "line" : "lines"} ${lines})`;
 }

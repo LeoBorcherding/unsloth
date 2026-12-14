@@ -1,24 +1,28 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-import { createCodingRunApi } from "./api";
-import { createGitWorkspaceClient } from "./git-workspace-client";
+import { codingRequest, createCodingRunApi } from "./api";
+import {
+  createGitWorkspaceClient,
+  type GitComparison,
+  type GitWorkspaceClient,
+} from "./git-workspace-client";
 import { codingSession } from "./shared-session";
 import type { CodingConversation } from "./types";
 
 export type {
+  CommitMessage,
+  GitCapabilities,
   GitChanges,
-  GitComment,
   GitComparison,
   GitFile,
   GitPatch,
+  GitResult,
   GitWorkspace,
+  GitWorkspaceClient,
 } from "./git-workspace-client";
 
-const clients = new WeakMap<
-  CodingConversation,
-  ReturnType<typeof createGitWorkspaceClient>
->();
+const clients = new WeakMap<CodingConversation, GitWorkspaceClient>();
 
 export function gitWorkspace(conversation: CodingConversation) {
   let client = clients.get(conversation);
@@ -60,6 +64,37 @@ export async function openGitWorkspace(
   }
 }
 
-export function addReviewToComposer(source: CodingConversation, text: string) {
+/** Appends to the composer draft. Appending focuses the composer; "Add to chat" hands focus back. */
+export function addToChat(
+  source: CodingConversation,
+  text: string,
+  focusComposer: boolean,
+) {
+  const back = document.activeElement;
   currentSession(source).draft.appendText(text);
+  if (!focusComposer && back instanceof HTMLElement)
+    back.focus({ preventScroll: true });
+}
+
+/** A commit message the conversation's local model drafted from the diff. */
+export type WrittenMessage =
+  | { status: "ok"; title: string; body: string }
+  | { status: "unavailable" | "busy" | "failed"; message: string }
+  | { status: "empty" };
+
+export async function writeCommitMessage(
+  conversation: CodingConversation,
+  comparison: GitComparison,
+  signal: AbortSignal,
+): Promise<WrittenMessage> {
+  const response = await codingRequest(
+    `/conversations/${encodeURIComponent(conversation.id)}/commit-message`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ comparison }),
+      signal,
+    },
+  );
+  return await response.json();
 }

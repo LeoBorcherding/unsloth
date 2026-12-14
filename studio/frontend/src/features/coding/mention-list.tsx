@@ -1,6 +1,14 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
-import { AtSign, LoaderCircle, type LucideIcon } from "lucide-react";
+import { cn } from "@/lib/utils";
+import {
+  AtSign,
+  Expand,
+  LoaderCircle,
+  type LucideIcon,
+  Map as MapIcon,
+  Target,
+} from "lucide-react";
 import { Fragment, useEffect } from "react";
 import type { CodingFile } from "./input";
 import type { MentionCategory } from "./mention-menu";
@@ -18,6 +26,12 @@ export interface CompletionItem {
   path?: string;
   fileKind?: CodingFile["kind"];
 }
+
+const commandIcons: Record<string, LucideIcon> = {
+  goal: Target,
+  plan: MapIcon,
+  compress: Expand,
+};
 
 export const mentionOptionId = (list: string, index: number) =>
   `${list}-option-${index}`;
@@ -63,6 +77,14 @@ function Highlight({ text, query }: { text: string; query: string }) {
 function ItemIcon({ item }: { item: CompletionItem }) {
   if (item.path !== undefined)
     return <ProjectFileIcon path={item.path} kind={item.fileKind} />;
+  if (item.kind === "command") {
+    const Icon = commandIcons[item.label.slice(1)] ?? item.icon;
+    return (
+      <span className="grid w-4 shrink-0 place-items-center text-nav-fg">
+        <Icon className="size-3.75" strokeWidth={1.75} aria-hidden="true" />
+      </span>
+    );
+  }
   const Icon = item.icon;
   return (
     <Icon
@@ -116,6 +138,8 @@ export function CompletionList({
       heading.scrollIntoView({ block: "nearest" });
     option?.scrollIntoView({ block: "nearest" });
   }, [id, active]);
+  // The mention menu has a search and filters; the command menu has neither.
+  const commands = !filter;
   const failed = status.endsWith("Retry.");
   const pending = !failed && status.endsWith("…");
   const row = (item: CompletionItem, index: number) => {
@@ -133,7 +157,12 @@ export function CompletionList({
         data-highlighted={selected || undefined}
         data-mention-kind={item.kind}
         data-mention-name={item.label}
-        className="flex w-full min-w-0 cursor-pointer items-center gap-2.5 rounded-lg px-2 py-1.5 text-left text-ui-13 leading-5 text-foreground/90 aria-disabled:cursor-not-allowed aria-disabled:opacity-50 aria-selected:bg-accent aria-selected:text-foreground"
+        className={cn(
+          "flex w-full min-w-0 cursor-pointer items-center text-left aria-disabled:cursor-not-allowed aria-disabled:opacity-50",
+          commands
+            ? "h-9.5 gap-2.75 rounded-[9px] px-2.5 text-foreground aria-selected:bg-secondary"
+            : "gap-2.5 rounded-lg px-2 py-1.5 text-ui-13 leading-5 text-foreground/90 aria-selected:bg-accent aria-selected:text-foreground",
+        )}
         onMouseDown={(event) => event.preventDefault()}
         onMouseMove={() => {
           if (!item.disabled && !selected) onActive(index);
@@ -143,12 +172,27 @@ export function CompletionList({
         }}
       >
         <ItemIcon item={item} />
-        <span className="min-w-0 max-w-[60%] shrink-0 truncate">
-          <Highlight text={item.label} query={query} />
+        <span
+          className={
+            commands
+              ? "min-w-18 max-w-[60%] shrink-0 truncate text-ui-13p5 font-semibold"
+              : "min-w-0 max-w-[60%] shrink-0 truncate"
+          }
+        >
+          {commands ? (
+            item.label
+          ) : (
+            <Highlight text={item.label} query={query} />
+          )}
         </span>
-        {item.disabled ? (
-          <span className="min-w-0 flex-1 truncate text-ui-12 text-muted-foreground">
-            {item.disabled}
+        {item.disabled || commands ? (
+          <span
+            className={cn(
+              "min-w-0 flex-1 truncate text-muted-foreground",
+              commands ? "text-ui-12p5" : "text-ui-12",
+            )}
+          >
+            {item.disabled ?? item.detail}
           </span>
         ) : item.path !== undefined ? (
           // Long folders lose their start, keeping the nearest parents readable.
@@ -167,7 +211,14 @@ export function CompletionList({
     );
   };
   return (
-    <div className="menu-soft-surface-up dropdown-surface absolute bottom-full left-0 z-30 mb-1.5 flex w-[min(calc(30rem*var(--ui-space-scale,1)),100%)] flex-col overflow-hidden rounded-xl text-popover-foreground">
+    <div
+      className={cn(
+        "absolute bottom-full left-0 z-30 mb-1.5 flex w-[min(calc(30rem*var(--ui-space-scale,1)),100%)] flex-col overflow-hidden text-popover-foreground",
+        commands
+          ? "rounded-[14px] border border-coding-border bg-popover font-heading shadow-(--popup-shadow)"
+          : "menu-soft-surface-up dropdown-surface rounded-xl",
+      )}
+    >
       {filter && (
         <div className="px-1 pt-1">
           <label className="flex items-center gap-2.5 rounded-lg bg-muted/50 px-2 py-1.5 text-muted-foreground focus-within:ring-1 focus-within:ring-ring/50">
@@ -225,7 +276,10 @@ export function CompletionList({
         aria-label={label}
         data-testid="coding-mention-list"
         tabIndex={-1}
-        className="max-h-80 min-h-0 overflow-y-auto overscroll-contain p-1"
+        className={cn(
+          "max-h-80 min-h-0 overflow-y-auto overscroll-contain",
+          commands ? "p-1.5" : "p-1",
+        )}
       >
         {runs.map((run) =>
           headed ? (
@@ -278,6 +332,14 @@ export function CompletionList({
           {items.length} {items.length === 1 ? "match" : "matches"}
         </p>
       </div>
+      {commands && items.length > 0 && (
+        <p
+          aria-hidden="true"
+          className="px-4 pt-0.5 pb-2 text-right text-ui-12 text-muted-foreground"
+        >
+          ↑↓ to choose · ↵ to pick
+        </p>
+      )}
       {filter && (
         <div
           aria-hidden="true"

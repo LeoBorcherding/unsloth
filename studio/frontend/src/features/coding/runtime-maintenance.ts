@@ -13,7 +13,8 @@ export interface CodingRuntimeStatus {
     | "stopped"
     | "cleanup_failed";
   generation: number;
-  terminal_permissions_available?: boolean;
+  /** Absent until Studio has checked the terminal plugin. */
+  terminal_permissions?: "available" | "plugin_outdated" | "unavailable";
   cleanup: {
     confirmed: boolean;
     exit_code: number | null;
@@ -34,7 +35,6 @@ export function createRuntimeMaintenance(api: CodingRuntimeApi) {
     restarting: boolean;
     error: string | null;
     statusError: string | null;
-    notice: string | null;
     restartUncertainty: boolean;
   } = {
     status: null,
@@ -42,7 +42,6 @@ export function createRuntimeMaintenance(api: CodingRuntimeApi) {
     restarting: false,
     error: null,
     statusError: null,
-    notice: null,
     restartUncertainty: false,
   };
   let revision = 0;
@@ -53,9 +52,7 @@ export function createRuntimeMaintenance(api: CodingRuntimeApi) {
     for (const listener of listeners) listener();
   };
   const message = (reason: unknown) =>
-    reason instanceof Error
-      ? reason.message
-      : "Runtime operation could not be confirmed.";
+    reason instanceof Error ? reason.message : "Studio couldn't reach Coding.";
   async function refresh() {
     if (state.reading || (state.restarting && activeRestart === revision))
       return;
@@ -68,12 +65,6 @@ export function createRuntimeMaintenance(api: CodingRuntimeApi) {
           status,
           restartUncertainty: status.state === "maintenance_unconfirmed",
           statusError: null,
-          ...(state.restartUncertainty
-            ? {
-                notice:
-                  "Fresh runtime status/generation inspected. No restart was replayed. Deliberately reopen saved conversations only when the runtime is running; accepted work is not continued automatically.",
-              }
-            : {}),
         });
     } catch (reason) {
       if (current === revision) update({ statusError: message(reason) });
@@ -98,7 +89,6 @@ export function createRuntimeMaintenance(api: CodingRuntimeApi) {
         status: null,
         reading: false,
         statusError: null,
-        notice: null,
         restartUncertainty: true,
       });
     },
@@ -113,17 +103,10 @@ export function createRuntimeMaintenance(api: CodingRuntimeApi) {
         return;
       const current = ++revision; // A pre-restart status response cannot overwrite the result.
       activeRestart = current;
-      update({ restarting: true, reading: false, error: null, notice: null });
+      update({ restarting: true, reading: false, error: null });
       try {
         const status = await api.restart();
-        if (current === revision)
-          update({
-            status,
-            notice:
-              status.state === "running"
-                ? "Whole runtime restarted. Deliberately reopen saved conversations; no accepted work, answers or commands were replayed."
-                : "Runtime restart has not confirmed a running replacement. Inspect runtime status and cleanup evidence before reopening.",
-          });
+        if (current === revision) update({ status });
       } catch (reason) {
         const refused =
           reason instanceof Error &&
@@ -132,10 +115,10 @@ export function createRuntimeMaintenance(api: CodingRuntimeApi) {
         if (current === revision)
           update({
             restartUncertainty: !refused,
-            error: `${message(reason)} No restart was replayed. ${
+            error: `${message(reason)} Studio didn't try the restart again. ${
               refused
-                ? "If busy work was refused, explicitly Stop each affected conversation and wait for confirmed native cleanup before trying again."
-                : "Restart is unconfirmed. Inspect fresh runtime status/generation before another action; refresh status if inspection fails."
+                ? "If a chat is still working, stop it and wait for it to finish before you restart."
+                : "Studio couldn't confirm the restart. Wait for Coding's status to update before you try again."
             }`,
           });
       } finally {

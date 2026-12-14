@@ -37,7 +37,7 @@ import zlib
 
 from coding_picker_scenarios import picker_trigger, picker_panel, picker_row, open_model_list
 from coding_provider_fixture import ProviderFixture
-from coding_ui import create_and_open, enter_plan_mode, leave_plan_mode, open_saved
+from coding_ui import activity_toggle, create_and_open, enter_plan_mode, leave_plan_mode, open_saved
 
 
 SKILL = "refresh-visual"
@@ -365,7 +365,7 @@ def main() -> int:
                 assert any(item["id"] == ack["request_id"] and item["status"] == "completed" for item in native_state["requests"]), native_state
                 group = page.get_by_test_id("coding-activity-group")
                 expect(group).to_have_count(1)
-                toggle = group.locator(":scope > button")
+                toggle = activity_toggle(group)
                 if toggle.get_attribute("aria-expanded") != "true":
                     toggle.click()
                 for call, expected in (("refresh-write", "refresh-result.txt"), ("refresh-read", RESULT.strip())):
