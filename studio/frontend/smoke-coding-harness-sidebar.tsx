@@ -79,6 +79,7 @@ function agent(
   name: string,
   task: string,
   status: Subagent["status"],
+  end: Subagent["end"] = null,
 ): Subagent {
   return {
     id,
@@ -92,6 +93,7 @@ function agent(
     tokens: null,
     elapsedMs: 38_000,
     readOnly: false,
+    end,
   };
 }
 
@@ -115,6 +117,14 @@ const activity: Record<string, ChatActivity> = {
       agent("runner", "Test runner", "Run the hub tests", "waiting"),
       agent("explore", "Explore", "other retry paths", "running"),
       agent("lint", "Lint", "Check the diff", "done"),
+      agent("docs", "Docs check", "Check the docs", "stopped", {
+        kind: "user",
+        message: null,
+      }),
+      agent("types", "Type check", "Run the type check", "failed", {
+        kind: "failure",
+        message: "Provider returned 500",
+      }),
     ],
   },
   gguf: { ...quiet, running: true, doing: "Building · step 2 of 4" },
@@ -427,6 +437,7 @@ function DeleteDialog({
             id: target.id,
             title: target.title ?? "",
             cwd: target.cwd,
+            project: target.cwd,
             open: false,
             status: { kind: "idle" },
             unread: false,
@@ -437,7 +448,7 @@ function DeleteDialog({
             worktree: true,
             secondLine: null,
             subagents: [],
-            finishedSubagents: 0,
+            endedSubagents: [],
           }}
           worktree={{ branch: "feat/gguf-export" }}
           onDelete={async () => refusal ?? "deleted"}

@@ -151,6 +151,11 @@ async def test_permissions_go_through_the_terminal_plugins_permissions_command(c
             changed = await client.put(path, json = change)
             assert changed.json() == {"conversation_id": "exact-id", **current}
         assert current == {"terminal": "full", "edits": "allow", "allow_edits_until_goal_ends": False}
+        notice = "These permissions could not be saved, so they last only until this conversation is reopened."
+        current["notice"] = notice
+        told = await client.put(path, json = {"edits": "ask"})
+        assert told.json() == {"conversation_id": "exact-id", **current}, "the plugin's notice reaches the person"
+        del current["notice"]
         for invalid in ({}, {"terminal": None}, {"edits": "ask", "terminal": None}, {"terminal": "unknown"},
                         {"edits": "deny"}, {"allow_edits_until_goal_ends": "true"}, {"mode": "ask"},
                         {"terminal": "full", "force": True}):
@@ -164,7 +169,7 @@ async def test_permissions_go_through_the_terminal_plugins_permissions_command(c
         monkeypatch.setattr(policy, "full_access_permitted", lambda: False)
         denied = await client.put(path, json = {"terminal": "full", "edits": "ask"})
         assert denied.status_code == 400 and "owner" in denied.json()["detail"]
-    assert [json.loads(tail) if tail else None for tail in tails] == [None, *changes]
+    assert [json.loads(tail) if tail else None for tail in tails] == [None, *changes, {"edits": "ask"}]
 
 
 @pytest.mark.asyncio
@@ -206,3 +211,23 @@ async def test_an_unreadable_permissions_reply_is_a_plain_gateway_error(coding_a
         response = await client.get("/api/coding/conversations/exact-id/permissions")
     assert response.status_code == 502
     assert response.json()["detail"] == "The terminal plugin reported permissions Studio could not read."
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("code,status,detail", [
+    ("closed", 409, "This chat closed before Studio could finish. Try again."),
+    ("not_ready", 409, "This chat is not ready yet. Try again in a moment."),
+    ("cancelled", 503, "Coding stopped before it could finish. Try again."),
+])
+async def test_a_closing_or_unready_chat_and_a_stopped_operation_say_to_try_again(coding_app, code, status, detail):
+    app, headers = coding_app
+
+    class Runtime(RuntimeDouble):
+        async def command(self, method, params, *, expected_generation = None):
+            raise CodingRuntimeError(code, "Native diagnostic text.", requires_reopen = code == "closed")
+
+    app.state.coding_runtime = Runtime()
+    async with httpx.AsyncClient(transport = httpx.ASGITransport(app = app), base_url = "http://test", headers = headers) as client:
+        response = await client.get("/api/coding/conversations/saved/commands")
+    assert (response.status_code, response.json()["detail"]) == (status, detail)
+    assert (response.headers.get("X-Mimir-Requires-Reopen") == "true") == (code == "closed")

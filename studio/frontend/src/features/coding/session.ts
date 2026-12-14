@@ -1,12 +1,14 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import { toast } from "sonner";
 import type { PermissionMode } from "../chat/stores/chat-runtime-store";
 import { parseCodingCommand } from "./command-types.ts";
 import { type CodingInputDraft, createInputDraft } from "./input.ts";
 import type { GoalDraftValues } from "./goal.ts";
 import { handoffBlockedReason, handoffContextError } from "./model-handoff.ts";
 import { codingPlanDecisionReason, type CodingRunState } from "./run-session.ts";
+import { plainTitle } from "./plan-model.ts";
 import type { CodingMode, NativePlan } from "./plan-types.ts";
 import type { CodingConfigurationChange } from "./model-selection.ts";
 import {
@@ -86,6 +88,10 @@ export function chatName(
   );
 }
 
+/** The folder a chat's project group is named after; a worktree chat's is its repository's. */
+export const chatProject = (chat: CodingConversation) =>
+  chat.project ?? chat.cwd;
+
 /** A first prompt as a chat name: what was asked, without a `/plan` or `/goal` command word. */
 export function promptTitle(text: string): string | null {
   const command = parseCodingCommand(text);
@@ -152,10 +158,16 @@ export function createCodingSession(
   };
 
   // Marks the host has not confirmed yet, per chat. They stay on top of a list
-  // read meanwhile; a reply replaces only its own fields while another is out.
+  // read meanwhile. Replies can arrive out of order, so a reply settles only
+  // the fields no later change to the chat has touched.
+  let changesSent = 0;
   const unconfirmed = new Map<
     string,
-    { count: number; intended: Partial<CodingChatMeta> }
+    {
+      count: number;
+      intended: Partial<CodingChatMeta>;
+      latest: Partial<Record<keyof CodingChatMeta, number>>;
+    }
   >();
   const withUnconfirmed = (item: CodingListedConversation) => {
     const intended = unconfirmed.get(item.id)?.intended;
@@ -192,28 +204,27 @@ export function createCodingSession(
     const keys = Object.keys(intended) as (keyof CodingChatMeta)[];
     const before = state.conversations.find((item) => item.id === id)?.meta;
     const prior = unconfirmed.get(id);
+    const sent = ++changesSent;
     unconfirmed.set(id, {
       count: (prior?.count ?? 0) + 1,
       intended: { ...prior?.intended, ...intended },
+      latest: {
+        ...prior?.latest,
+        ...Object.fromEntries(keys.map((key) => [key, sent])),
+      },
     });
+    const own = () =>
+      keys.filter((key) => unconfirmed.get(id)?.latest[key] === sent);
     patchMeta(id, () => intended);
     if (asked) update({ chatError: null });
     try {
       const saved = await api.changeChatMeta(id, change);
-      patchMeta(id, () =>
-        unconfirmed.get(id)?.count === 1 ? saved : pick(saved, keys),
-      );
+      patchMeta(id, () => pick(saved, own()));
     } catch (error) {
       const overlay = unconfirmed.get(id)?.intended ?? {};
-      for (const key of keys)
-        if (overlay[key] === intended[key]) delete overlay[key];
-      if (before)
-        patchMeta(id, (meta) =>
-          pick(
-            before,
-            keys.filter((key) => meta[key] === intended[key]),
-          ),
-        );
+      const undone = own();
+      for (const key of undone) delete overlay[key];
+      if (before) patchMeta(id, () => pick(before, undone));
       if (asked)
         update({
           chatError: `This chat could not be updated. ${errorText(error)}`,
@@ -225,12 +236,14 @@ export function createCodingSession(
     }
   }
 
-  function startNew(leavingSeen: boolean) {
+  // New work starts where the open conversation is.
+  function startNew(
+    leavingSeen: boolean,
+    project = state.active ? state.active.cwd : state.project,
+  ) {
     if (!supersede()) return false;
     if (leavingSeen && state.active)
       void changeMeta(state.active.id, { seen: true }, false);
-    // New work starts where the open conversation is.
-    const project = state.active ? state.active.cwd : state.project;
     remember(PROJECT_KEY, project);
     update({
       active: null,
@@ -256,9 +269,21 @@ export function createCodingSession(
     if (!result.ok) {
       if (result.code === "uncommitted_changes" || result.code === "busy")
         return result.code;
-      throw new Error(result.message);
+      const error = new Error(result.message);
+      // The chat stays but its worktree is gone, so another try deletes only the chat.
+      if (result.code === "worktree_removed")
+        throw Object.assign(error, { worktreeRemoved: true });
+      throw error;
     }
-    if (state.active?.id === id) startNew(false);
+    if (result.unreferencedHead)
+      toast(
+        `The removed worktree's last commit, ${result.unreferencedHead.slice(0, 12)}, is on no branch. Keep it with git branch <name> ${result.unreferencedHead.slice(0, 12)}.`,
+      );
+    if (state.active?.id === id)
+      startNew(
+        false,
+        options.removeWorktree ? chatProject(state.active) : undefined,
+      );
     update({
       conversations: state.conversations.filter((item) => item.id !== id),
     });
@@ -470,7 +495,7 @@ export function createCodingSession(
     if (mode !== "plan" && mode !== "build")
       return reject("The current coding mode cannot be carried to another conversation.");
     const permissions = source.terminalPermissions;
-    const name = transfer.kind === "plan" ? transfer.plan.name : null;
+    const name = transfer.kind === "plan" ? plainTitle(transfer.plan.name) : null;
     const opened = await open(
       () => api.createConversation(active.cwd, { ...target, ...settings, mode }, planSource),
       "create", null,

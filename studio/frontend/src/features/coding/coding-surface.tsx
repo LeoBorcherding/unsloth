@@ -65,7 +65,7 @@ import {
   createTranscriptReader,
 } from "./transcript-reader";
 import { CodingUnsentDraft } from "./unsent-draft";
-import { endedChanges } from "./workspace-model";
+import { endedChanges, toTurnTiming } from "./workspace-model";
 
 const notice = "text-xs text-muted-foreground";
 const alert =
@@ -618,7 +618,7 @@ export function CodingSurface({
                         blocks={blocks}
                         currentPlan={state?.viewingEarlier ? null : state?.native?.plan}
                         run={run ?? null}
-                        ending={{ subject: "turn", state }}
+                        ending={state ?? null}
                         turnActions={
                           state?.native && !state.viewingEarlier ? (
                             <ReplyMenu state={state} />
@@ -635,8 +635,8 @@ export function CodingSurface({
                     !state.native.user_requests.length && (
                       // Mounted for the whole request so its timer is stable.
                       <WorkingLine
-                        key={state.native.active_request}
                         hidden={tailStreaming}
+                        startedAt={toTurnTiming(state.native.usage).startedAt}
                       />
                     )}
                   {state && (

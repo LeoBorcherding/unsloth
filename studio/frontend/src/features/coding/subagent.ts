@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-import type { ChildStatus } from "./child-types.ts";
+import type { ChildEnd, ChildStatus } from "./child-types.ts";
 import type { StatusKind } from "./ui/status-icon.tsx";
 import type { Subagent, SubagentStatus } from "./workspace-model.ts";
 
@@ -19,16 +19,40 @@ const plainLine = (text: string) =>
     .replace(/\s+/g, " ")
     .trim();
 
+/** Each way an attempt ends without completing: its line, and whether it
+ * counts as stopped or failed. */
+const ends: Record<
+  ChildEnd["kind"],
+  { line: string; counts: "stopped" | "failed" }
+> = {
+  user: { line: "You stopped this agent", counts: "stopped" },
+  parent: { line: "Stopped by its parent agent", counts: "stopped" },
+  conversation: { line: "Stopped along with the chat", counts: "stopped" },
+  goal: { line: "Stopped when its goal paused or ended", counts: "stopped" },
+  failure: { line: "Failed", counts: "failed" },
+  deadline: { line: "Ran out of time", counts: "failed" },
+  restart: { line: "Interrupted by a restart", counts: "stopped" },
+};
+
+export const endLine = (end: ChildEnd) =>
+  end.kind === "failure" && end.message
+    ? `Failed: ${plainLine(end.message)}`
+    : ends[end.kind].line;
+
+export const endStatus = (end: ChildEnd) => ends[end.kind].counts;
+
 /** A row's second text: what the agent is doing or how it ended, else its task.
  * One that shares its name leads with its task. A restored attempt never observed
  * live has no trustworthy activity. */
 export function agentLine(
-  agent: Pick<Subagent, "status" | "task" | "activity" | "label">,
+  agent: Pick<Subagent, "status" | "task" | "activity" | "label"> &
+    Partial<Pick<Subagent, "end">>,
 ): string {
   const task = plainLine(agent.task);
-  if (agent.status === "failed") return `Failed · ${task}`;
-  const activity =
-    agent.status === "unknown" || !agent.activity
+  if (agent.status === "failed" && !agent.end) return `Failed · ${task}`;
+  const activity = agent.end
+    ? endLine(agent.end)
+    : agent.status === "unknown" || !agent.activity
       ? ""
       : plainLine(agent.activity);
   const doing = activity && activity[0].toUpperCase() + activity.slice(1);
@@ -72,6 +96,20 @@ export const agentIcon: Record<SubagentStatus, StatusKind> = {
   failed: "idle",
   unknown: "idle",
 };
+
+const endedWords: [SubagentStatus, string][] = [
+  ["done", "finished"],
+  ["stopped", "stopped"],
+  ["failed", "failed"],
+];
+
+/** How the ended agents ended, in the Agents tab's terms: finished, stopped,
+ * failed, each only when some agent ended that way. */
+export const endedAgents = (agents: readonly { status: SubagentStatus }[]) =>
+  endedWords.flatMap(([status, word]) => {
+    const count = agents.filter((agent) => agent.status === status).length;
+    return count ? [{ count, word }] : [];
+  });
 
 /** The status chip's words; the waiting state comes from the model. */
 export function statusWords(agent: Subagent, status: ChildStatus): string {

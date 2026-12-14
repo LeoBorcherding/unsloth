@@ -59,6 +59,7 @@ const stubs = {
   },
   "../format": format,
   "../subagent": subagent,
+  "../subagent-card": { useElapsed: (reported: number | null) => reported },
   "../ui": {
     StatusIcon: ({ kind, label }: Props) =>
       h("span", { role: "img", "aria-label": label, "data-status": kind }),
@@ -318,6 +319,7 @@ test("running and waiting subagents hang under their chat; finished ones fold in
     tokens: null,
     elapsedMs: 38_000,
     readOnly: false,
+    end: null,
   });
   const activity: Record<string, ChatActivity> = {
     a: {
@@ -351,7 +353,7 @@ test("running and waiting subagents hang under their chat; finished ones fold in
     />Agent v<\/span><span[^>]*>Read: hub\/api\.py<\/span>/,
     "a running subagent shows its latest activity",
   );
-  assert.match(comfortable, />2 finished<span class="sr-only"> subagents</);
+  assert.match(comfortable, /Subagents: <\/span>2 finished</);
   const compact = list([conversation("a", "/p")], {
     activity,
     prefs: { density: "compact" },
@@ -372,6 +374,7 @@ test("a long history mounts a page of rows at a time", () => {
 });
 
 let state: Record<string, unknown>;
+let owner = true;
 const session = {
   subscribe: () => () => {},
   getSnapshot: () => state,
@@ -392,6 +395,7 @@ const { CodingSidebar } = loadWithStubs<typeof CodingSidebarModule>(
     "@/components/ui/sidebar": {
       useSidebar: () => ({ isMobile: false, setOpenMobile: noop }),
     },
+    "@/features/auth": { useIsAccountOwner: () => owner },
     "@/features/library/reveal": { useRevealLabel: () => null },
     "@/lib/copy-to-clipboard": { copyToClipboard: async () => true },
     "@/lib/toast": { toast: { success: noop, error: noop } },
@@ -467,6 +471,22 @@ test("the list says when it is empty, failed, or cannot open a chat yet", () => 
     }),
     /disabled=""/,
   );
+});
+
+test("only the installation owner is offered Delete, since chat history is shared", () => {
+  const chats = { conversations: [conversation("a", "/p")] };
+  assert.equal(menuOf(sidebar(chats), "a").at(-1), "Delete chat…");
+  owner = false;
+  try {
+    assert.deepEqual(menuOf(sidebar(chats), "a"), [
+      "Rename F2",
+      "Pin to top",
+      "Mark as unread",
+      "Archive",
+    ]);
+  } finally {
+    owner = true;
+  }
 });
 
 test("the first header offers Display options and a new conversation", () => {

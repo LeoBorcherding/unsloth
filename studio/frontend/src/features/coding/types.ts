@@ -8,6 +8,9 @@ import type { CodingConfigurationChange } from "./model-selection.ts";
 export interface CodingConversation {
   id: string;
   cwd: string | null;
+  /** The project folder it belongs to: the main checkout of the repository when
+   * `cwd` is a linked worktree. Read it through `chatProject`. */
+  project?: string | null;
   title?: string | null;
   /** Supervisor incarnation that actually opened this live owner (not catalog identity). */
   runtime_generation?: number;
@@ -47,11 +50,14 @@ export interface CodingChatGit {
   worktree: boolean;
 }
 
-/** The Git plugin's refusal to remove a worktree; the chat is kept. */
 /** `ok` once the harness deleted the chat's history, or found it already gone.
  * Refusals: `uncommitted_changes` (its worktree), `busy` (open in another process). */
 export type CodingChatDeletion =
-  | { ok: true }
+  | {
+      ok: true;
+      /** The removed detached worktree's commit that no branch or tag holds. */
+      unreferencedHead?: string;
+    }
   | { ok: false; code: string; message: string };
 
 export interface CodingProjectDirectory {

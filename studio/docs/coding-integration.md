@@ -78,13 +78,13 @@ These routes live in `routes/coding_connections.py` and are left out of the API 
 
 ### Conversations
 
-- `GET /conversations` pages through saved conversations with each chat's metadata for this account. It hides chats this account removed.
+- `GET /conversations` pages through saved conversations with each chat's metadata for this account. Each conversation reply also carries `project`: the main checkout of the repository when its `cwd` is a linked worktree (read from the worktree's Git files), otherwise its `cwd`. The chat list groups a worktree chat under that project.
 - `POST /conversations` creates a conversation. `cwd` is optional. `configuration` sets its first model and `mode`. `plan_source` implements a reviewed plan in a fresh chat.
 - `POST /conversations/{id}/open` opens a saved conversation in the current process.
 - `PATCH /conversations/{id}/meta` sets this account's `title`, `pinned`, `archived`, `unread` or `seen` for one chat.
-- `DELETE /conversations/{id}` removes a chat from this account's list. See [Remove a chat](#remove-a-chat).
+- `DELETE /conversations/{id}` deletes a chat's saved history for every account, and its worktree when asked. Only the installation owner may call it. See [Delete a chat](#delete-a-chat).
 - `GET /conversations/{id}/git-summary` returns the branch, added and deleted line counts, and whether the chat has its own worktree. It returns `null` when the chat is not open in Mimir or Git cannot be read.
-- `GET /summaries` streams, as `view` events, the status of every conversation the Mimir process has open: a `reset` with all of them, then each `summary` and `summary_closed`. A summary carries `conversation_id`, `updated_at`, `running`, `waiting` (`approval` and `question` with `request_id`, `plan_review`, `goal_blocked`, `goal_paused`, each with its `source`), `todos.in_progress` and the running `children`. Wait kinds Studio does not know are left out; an unreadable summary is dropped. When the process ends, the stream ends with `event: disconnected`.
+- `GET /summaries` streams, as `view` events, the status of every conversation the Mimir process has open: a `reset` with all of them, then each `summary` and `summary_closed`. A summary carries `conversation_id`, `updated_at`, `running`, `waiting` (`approval` and `question` with `request_id`, `plan_review`, `goal_blocked`, `goal_paused`, each with its `source`), `todos.in_progress` and the running `children`. Wait kinds Studio does not know are left out, and a key that may be null may also be missing. An unreadable summary takes that chat's earlier status off the list with `summary_closed`. When the process ends, the stream ends with `event: disconnected`.
 
 ### Live view and history
 
@@ -144,6 +144,8 @@ Both subagent controls fail with 409 when the attempt has finished, is writing i
 - A shell approval that launches a command (`action` absent or `run`) gets `approval.policy`, whatever else its `input` sets (`timeout_seconds`, `yield_time_ms`). The shell tool has no working-directory argument, so the outside-project check uses `approval.cwd`. Inspecting or terminating a retained session runs no command and gets no policy. See [Command policy](#command-policy).
 - A running request's `usage.execution` gets `elapsed_ms`, measured on the backend's clock.
 
+Mimir splits an event over 64 KiB into `fragment` parts. Studio joins the parts, adds its fields to the whole event, and sends it on in parts of at most 64 KiB again, so the browser joins them as it would Mimir's. Studio holds at most one view's backlog of parts. A sequence Mimir never sends, such as a missing part or another event between parts, ends the stream with `event: disconnected` and code `protocol`. A new stream starts without the parts of the one before.
+
 If Mimir stops, or the browser falls too far behind, the stream sends `event: disconnected` with `message`, `code` and `requires_reopen`. When `requires_reopen` is false, opening a new stream is enough. The stream sends a keepalive comment every 10 seconds and ends after a `closed` or `invalidated` event.
 
 ## Pending user requests
@@ -195,11 +197,11 @@ In `ask`, the check returns 10 unless a stored prefix covers the command. Then t
 | Mode | Label | What happens before a run |
 |---|---|---|
 | `ask` | Ask for approval | Check. Exit 0 runs. Any other result asks. |
-| `auto` | Approve for me | Check. Exit 0 runs and 10 asks. Any other result denies the run with `Studio could not check the terminal command.` |
+| `auto` | Approve for me | Check. Exit 0 runs and 10 asks. Any other result denies the run with `Studio could not check this command, so it did not run.` |
 | `off` | Run automatically | No check. The run starts in the sandbox. |
 | `full` | Full access | No check. In Build mode the run starts outside the sandbox. |
 
-`auto` is the plugin's default. The plugin binds an admitted run to its tool call ID, its command and the mode. If the mode changes before the launch, Mimir refuses it with `Shell launch refused: The terminal command or its permissions changed. Submit it again.`
+`auto` is the plugin's default. An approval's reason reads `It runs in Studio's sandbox.` The plugin asks only in `ask` and `auto`, whose runs always start in the sandbox, and approving a command does not widen it: a write outside the project fails with `Read-only file system`, and `/tmp` is the sandbox's own. When the check printed something, the approval's reason and the denial both end with `Studio's check said:` and its first KiB, so a launcher refusal is visible before anyone approves. The plugin binds an admitted run to its tool call ID, its command and the mode. If the mode changes before the launch, Mimir refuses it with `Shell launch refused: Studio did not admit this exact command for this call, or its terminal permissions changed. Run it again.`
 
 ### Launch a command
 
@@ -221,7 +223,8 @@ Every other case runs the command in the OS sandbox with the checkout as its roo
 - Each `writable` path is writable at the same path. Mimir records the shell's `cd` and `export` state there.
 - Studio's model folders are not mounted.
 - Stdin is `/dev/null`. Stdout and stderr belong to the command. Backend log lines never reach them.
-- In Plan mode the checkout is read-only, even under `full`. The `writable` paths stay writable.
+- In a linked worktree, the repository the worktree belongs to (its common Git directory, which holds the worktree's own Git directory) is mounted too, so Git works as in the repository's main checkout. The launcher mounts it only when the checkout's `.git` file names an entry `<repository>/worktrees/<name>` whose `gitdir` file names this checkout and whose `commondir` names a repository. Otherwise nothing extra is mounted and Git fails inside the sandbox.
+- In Plan mode the checkout is read-only, even under `full`, and so is a linked worktree's repository. The `writable` paths stay writable.
 
 ### Exit status and lifetime
 
@@ -237,6 +240,8 @@ Every other case runs the command in the OS sandbox with the checkout as its roo
 - `terminal` is `ask`, `auto`, `off` or `full`.
 - `edits` is `ask` or `allow`. With `ask`, every `edit_file` and `write_file` call raises a tool approval. The default is `allow`.
 - `allow_edits_until_goal_ends` set to true lets edits through until the active goal ends. It fails when no goal is active.
+
+Both replies carry `notice`, a sentence for the person, only when the plugin could not read the conversation's saved permissions and is using the defaults, or could not save a change that is nonetheless in force. The plugin sends each notice once.
 
 Before a conversation exists, the composer reads `terminal_permissions` from `GET /runtime` to decide whether to show the picker. With `plugin_outdated` (the package is installed but older than 0.4.0 or not compatible with this Mimir), the picker's place reads "Terminal plugin needs updating", on the landing and in a chat.
 
@@ -258,11 +263,18 @@ A restart asks Mimir to drain every hosted conversation, and Mimir refuses while
 
 ### Git workspace
 
-Studio reads Git for a project chat through the `git-workspace` command. The chat list shows each chat's branch and line counts from `git-summary`. Changes compares against `task`, which covers everything since the task started in a plugin worktree, or against `uncommitted`, which compares with `HEAD`. **Add to chat** puts selected diff lines in the draft. The commit box offers only the actions the plugin admits. Its draft button appears only while the conversation uses a Studio local model and no request runs.
+Studio reads Git for a project chat through the `git-workspace` command. The backend calls it by its qualified name, `dev.mimir.git-workspace:git-workspace`, so another plugin's command of the same name cannot take its place. The chat list shows each chat's branch and line counts from `git-summary`. Changes compares against `task`, which covers everything since the task started in a plugin worktree, or against `uncommitted`, which compares with `HEAD`. **Add to chat** puts selected diff lines in the draft. The commit box offers only the actions the plugin admits. Its draft button appears only while the conversation uses a Studio local model and no request runs.
+
+### What Git runs on the host
+
+The Git workspace plugin runs Git on the host, outside the sandbox. The agent's sandboxed commands can still write the checkout's Git settings: `.git/config`, `.git/hooks`, `.gitattributes` and nested repositories. In a worktree chat in Build mode the agent can write the settings of the repository the worktree belongs to, which every checkout of that repository uses, exactly as an agent in the main checkout can. Git starts programs those settings name, so this is what the agent can make Studio's Git calls run:
+
+- Reads, including the ones Studio makes without a click for the chat list, Changes and the commit box, never start the repository's filesystem monitor or its hooks, and never start diff drivers or text conversions. They do start the clean filters the repository's settings and attributes name, including those of a nested repository Git checks as a submodule. Turning filters off would show every filtered file, such as a Git LFS file, as changed.
+- Commit, amend, push, opening a pull request, starting a task in a worktree and removing one run Git with the repository's hooks, filters, credential helpers, SSH command and signing program, as a terminal would. Whatever the agent wrote there runs on the host when the person clicks.
 
 ### Delete a chat
 
-`DELETE /conversations/{id}` takes `{"remove_worktree": bool, "discard": bool}`. It fails with 409 while the chat is working. With `remove_worktree`, Studio asks the Git workspace plugin to remove the chat's worktree. If the plugin refuses, for example over uncommitted work without `discard`, the reply is `{"ok": false, "code": ..., "message": ...}` and the chat stays. Otherwise Studio resets the chat's terminal permissions to the defaults, closes it and calls Mimir's `delete`, which removes its saved history for every account (Mimir's history is shared). The reply is `{"ok": true}`, also for a chat already deleted. A chat another Mimir process has open is not deleted: `{"ok": false, "code": "busy", "message": ...}`. Git and the terminal plugin act before the close because they need the open session, so a `busy` refusal comes after any worktree removal and permission reset.
+`DELETE /conversations/{id}` takes `{"remove_worktree": bool, "discard": bool}`. Only the installation owner may delete a chat, because history is shared and removing a worktree can discard uncommitted work; any other account gets 403, and its chat list does not offer Delete. It fails with 409 while the chat is working. With `remove_worktree`, Studio asks the Git workspace plugin to remove the chat's worktree. If the plugin refuses, for example over uncommitted work without `discard`, the reply is `{"ok": false, "code": ..., "message": ...}` and the chat stays. Otherwise Studio closes it and calls Mimir's `delete`, which removes its saved history for every account (Mimir's history is shared). The reply is `{"ok": true}`, also for a chat already deleted. When the removed worktree was on a detached HEAD whose commit no branch or tag holds, the reply adds `unreferenced_head`, that commit's ID. Git may delete it later. A chat another Mimir process has open is not deleted: `{"ok": false, "code": "busy", "message": ...}`. Git acts before the close because it needs the open session, so a refusal from the close or the delete can come after the worktree is removed. Then the reply is `{"ok": false, "code": "worktree_removed", "message": ...}`: the worktree is gone, the chat stays, and the message says what to do. A chat Studio opened only to reach Git is closed again however the delete ends.
 
 ### Files
 

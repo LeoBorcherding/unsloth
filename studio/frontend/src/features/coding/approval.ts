@@ -67,9 +67,9 @@ export function approvalOptions(
           id: "allow",
           label: "Allow once",
           detail:
-            approval.effect === "deletes"
-              ? "Deletes the files"
-              : "Runs outside the project",
+            approval.outsideProject === true
+              ? "The sandbox blocks changes outside the project"
+              : "Deletes the files",
         },
         deny("Selected by default here"),
       ],
@@ -146,12 +146,8 @@ export function commandWhere(
     parts.push(
       project ? `outside ${projectName(project)}` : "outside the project",
     );
-  // Only a deletion, or a write outside the project, is beyond this project's undo.
-  if (
-    approval.effect === "deletes" ||
-    (approval.outsideProject === true && approval.effect === "writes")
-  )
-    parts.push("can't be undone");
+  // The sandbox refuses changes outside the project; a deletion inside it is real.
+  else if (approval.effect === "deletes") parts.push("can't be undone");
   return parts.join(" · ");
 }
 

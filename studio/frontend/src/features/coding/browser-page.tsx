@@ -65,6 +65,24 @@ function openPage(url: string, onMade: (id: string) => void): void {
   else made();
 }
 
+/** While `pageId` is shown, a new window its page opens (a `target=_blank` link,
+ * a popup) loads in it instead. The desktop browser makes such a window another
+ * page under Coding's key, which this panel never shows. */
+export function followNewWindows(
+  pageId: string,
+  onMade: (id: string) => void,
+): () => void {
+  return useBrowserStore.subscribe(({ tabs, closeTab }) => {
+    const opened = tabs.find(
+      (tab) => tab.chat === CODING_PAGE && tab.id !== pageId,
+    );
+    if (!opened) return;
+    const url = pageAddress(opened);
+    closeTab(opened.id);
+    if (url) openPage(url, onMade);
+  });
+}
+
 function AddressField({
   address,
   focus,
@@ -149,6 +167,10 @@ export function BrowserPage({ tab, host, active }: PanelViewProps<"browser">) {
   useEffect(
     () => (native && pageId ? holdNativePage(pageId) : undefined),
     [native, pageId],
+  );
+  useEffect(
+    () => (pageId ? followNewWindows(pageId, setPageId) : undefined),
+    [pageId],
   );
 
   const address = pageAddress(page);

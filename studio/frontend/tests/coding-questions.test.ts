@@ -811,6 +811,58 @@ test("the composer asks one question at a time with numbered options, paging and
   }
 });
 
+test("with several requests pending, an earlier question of this request stays one click away", async () => {
+  const card = loadQuestionCard();
+  const h = harness();
+  try {
+    await h.start({
+      ...waiting(),
+      user_requests: [
+        {
+          id: "question",
+          source: { kind: "main" },
+          questions: [
+            {
+              id: "change",
+              prompt: "Which change?",
+              allow_multiple: false,
+              options: [{ label: "Focused", description: "" }],
+            },
+            {
+              id: "checks",
+              prompt: "Which checks?",
+              allow_multiple: false,
+              options: [{ label: "Unit", description: "" }],
+            },
+          ],
+        },
+      ],
+    });
+    const form = questionForm(h.run.getSnapshot());
+    assert.ok(form);
+    function SecondPage() {
+      const wizard = card.useQuestionWizard({
+        form,
+        run: h.run,
+        live: true,
+        focus: false,
+        onReleaseFocus() {},
+      });
+      if (!wizard) return null;
+      return React.createElement(card.QuestionPrompt, {
+        wizard: { ...wizard, index: 1, last: true },
+        requests: { index: 0, total: 2, onPrevious: null, onNext() {} },
+      });
+    }
+    const html = renderToStaticMarkup(React.createElement(SecondPage));
+    assert.match(html, /aria-label="Next request"/);
+    assert.match(html, /aria-label="Previous question"/);
+    assert.match(html.replace(/<[^>]+>/g, ""), /Question 2 of 2/);
+  } finally {
+    h.run.detach();
+  }
+});
+
 test("tool approvals and answered questions never take the question slot", async () => {
   const h = harness();
   try {

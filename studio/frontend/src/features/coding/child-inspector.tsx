@@ -12,6 +12,7 @@ import {
   ArrowUp,
   Bot,
   Check,
+  Info,
   LoaderCircle,
   MoreHorizontal,
   X,
@@ -37,6 +38,7 @@ import {
   agentLine,
   agentTitle,
   canDirect,
+  endLine,
   statusWords,
 } from "./subagent";
 import { useChildState, useElapsed, usePendingRequests } from "./subagent-card";
@@ -527,11 +529,7 @@ function SubagentView({
                       // Reply prose reads one step smaller in the narrower panel.
                       className="flex min-w-0 flex-col gap-2 [&_.leading-7]:leading-[22px] [&_.text-\[15px\]]:text-[14px]"
                     >
-                      <TranscriptBlocks
-                        blocks={part}
-                        run={null}
-                        ending={{ subject: "agent", status }}
-                      />
+                      <TranscriptBlocks blocks={part} run={null} />
                     </div>
                   );
                 const first = firstInput;
@@ -577,6 +575,18 @@ function SubagentView({
                 </span>
               </div>
             )}
+            {agent.end &&
+              !(agent.end.kind === "failure" && outcome?.error) && (
+                <p
+                  className="flex min-w-0 gap-2 text-xs text-muted-foreground"
+                  data-testid="coding-child-end"
+                >
+                  <Info className="mt-0.5 size-3.5 shrink-0" aria-hidden="true" />
+                  <span className="min-w-0 break-words">
+                    {endLine(agent.end)}
+                  </span>
+                </p>
+              )}
             {outcome && (result || outcome.error) && (
               <section
                 aria-label="Subagent result"

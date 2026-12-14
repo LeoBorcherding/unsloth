@@ -182,7 +182,10 @@ export const codingApi: CodingApi = {
       },
     );
     const body: unknown = await response.json();
-    if (isRecord(body) && body.ok === true) return { ok: true };
+    if (isRecord(body) && body.ok === true)
+      return typeof body.unreferenced_head === "string"
+        ? { ok: true, unreferencedHead: body.unreferenced_head }
+        : { ok: true };
     if (
       isRecord(body) &&
       body.ok === false &&

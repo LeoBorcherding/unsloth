@@ -102,7 +102,6 @@ const listing: GitChanges = {
   total: 6,
   additions: 184,
   deletions: 37,
-  next_offset: null,
 };
 const workspace: GitWorkspace = {
   checkout: "/demo",

@@ -23,8 +23,9 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 from auth.authentication import get_current_credential
 from core import coding_chats
 from core.coding_command_policy import allowlists, classify, set_allowed
-from core.coding_runtime import CodingRuntimeError, active_runtimes, runtime_for
+from core.coding_runtime import VIEW_BUFFER_BYTES, CodingRuntimeError, active_runtimes, runtime_for
 from core.coding_terminals import served_url
+from core.coding_worktree import worktree_project
 from loggers import get_logger
 from models.model_load_config import ModelLoadConfig
 from utils.account_context import current_account_id
@@ -350,6 +351,15 @@ class PublicEntrySelection(BaseModel):
     entry_id: str = Field(min_length = 1, max_length = 128)
 
 
+# Mimir's words for these are diagnostics; to the person each means only "try again".
+_TRY_AGAIN = {
+    "closed": (409, "This chat closed before Studio could finish. Try again."),
+    "not_ready": (409, "This chat is not ready yet. Try again in a moment."),
+    # Mimir stopped the operation, as when it shuts down or the operation runs out of time.
+    "cancelled": (503, "Coding stopped before it could finish. Try again."),
+}
+
+
 def _http_error(exc: CodingRuntimeError) -> HTTPException:
     if exc.code == "overlap_required":
         return HTTPException(status_code = 409, detail = {
@@ -361,10 +371,11 @@ def _http_error(exc: CodingRuntimeError) -> HTTPException:
               "runtime_changed": 409, "stale_plan": 409, "stale_goal": 409,
               "unavailable": 503, "disconnected": 503, "uncertain": 504,
               "limit": 429, "failed": 502, "cleanup_failed": 502, "protocol": 502}.get(exc.code, 502)
+    status, detail = _TRY_AGAIN.get(exc.code, (status, exc.message))
     headers = {"Cache-Control": "no-store"}
     if exc.requires_reopen:
         headers["X-Mimir-Requires-Reopen"] = "true"
-    return HTTPException(status_code = status, detail = exc.message, headers = headers)
+    return HTTPException(status_code = status, detail = detail, headers = headers)
 
 
 async def _runtime(request: Request):
@@ -763,10 +774,14 @@ async def change_chat_meta(conversation_id: str, body: ChatMetaChange):
     return await asyncio.to_thread(coding_chats.update, current_account_id(), conversation_id, changes)
 
 
+# Qualified, so another plugin's `git-workspace` command can neither take it over nor make it ambiguous.
+_GIT_WORKSPACE_COMMAND = "dev.mimir.git-workspace:git-workspace"
+
+
 async def _git_workspace(runtime, conversation_id: str, request: dict) -> dict:
     operation_id = str(uuid.uuid4())
     reply = await runtime.command("command", {"conversation_id": conversation_id, "operation_id": operation_id,
-                                              "name": "git-workspace", "tail": json.dumps(request)})
+                                              "name": _GIT_WORKSPACE_COMMAND, "tail": json.dumps(request)})
     if (reply.get("conversation_id"), reply.get("operation_id"), reply.get("outcome")) != (
             conversation_id, operation_id, "display") or reply.get("clipped"):
         raise ValueError("incomplete Git workspace result")
@@ -818,6 +833,15 @@ async def _unless_missing(call):
         return None
 
 
+def _kept_chat(code: str, unreferenced_head) -> str:
+    """What the person reads when the worktree went but the chat stays."""
+    then = ("The chat is open in another window or app, so it was not deleted. Close it there, then delete the chat again."
+            if code == "busy" else "The chat could not be deleted. Delete it again.")
+    if isinstance(unreferenced_head, str):
+        then += f" The worktree's last commit, {unreferenced_head[:12]}, is on no branch. Keep it with git branch <name> {unreferenced_head[:12]}."
+    return "The worktree was removed. " + then
+
+
 @router.delete("/conversations/{conversation_id}")
 async def delete_conversation(request: Request, body: ChatDeletion,
                               conversation_id: str = ApiPath(min_length = 1, max_length = 128, pattern = r"^[^\x00-\x1f\x7f]+$")):
@@ -827,12 +851,22 @@ async def delete_conversation(request: Request, body: ChatDeletion,
     process has open, and nothing tells whether another process has it open short of
     the delete itself. So the worktree removal, when asked, is the one step that cannot
     wait for the delete's answer; every refusal that can come first does."""
+    from auth.policy import full_access_permitted
+
+    # History is shared across accounts, and removal can discard uncommitted work.
+    if not full_access_permitted():
+        raise HTTPException(403, "Only the installation owner can delete chats.")
+    unreferenced_head = None
+    removed_worktree = False
+    # A chat this route opened only to reach Git is closed again on every exit.
+    opened = False
     try:
         runtime = await _runtime(request)
         state = await _unless_missing(runtime.command("state", {"conversation_id": conversation_id}))
         if body.remove_worktree and state is None:
             # Git is reached through the chat's own session.
             state = await _unless_missing(runtime.command("open", {"conversation_id": conversation_id}))
+            opened = state is not None
         if state is not None and _busy(state):
             raise HTTPException(409, "This chat is still working. Stop it before deleting it.")
         if body.remove_worktree and state is not None:
@@ -848,20 +882,36 @@ async def delete_conversation(request: Request, body: ChatDeletion,
                 # The Git plugin's own refusal, for example uncommitted work; the chat stays.
                 return {"ok": False, "code": str(removed.get("code") or "failed"),
                         "message": str(removed.get("message") or "The worktree could not be removed.")}
+            removed_worktree = True
+            # A detached worktree's last commit that no branch or tag holds any more.
+            unreferenced_head = removed.get("unreferenced_head")
         if state is not None:
+            opened = False
             await runtime.command("close", {"conversation_id": conversation_id})
         try:
             # An already deleted chat answers not_found, which is the outcome asked for.
             await _unless_missing(runtime.command("delete", {"conversation_id": conversation_id}))
         except CodingRuntimeError as exc:
-            if exc.code != "busy":
+            if exc.code != "busy" or removed_worktree:
                 raise
             return {"ok": False, "code": "busy",
                     "message": "This chat is open in another window or app. Close it there, then delete it."}
     except CodingRuntimeError as exc:
-        raise _http_error(exc) from exc
+        if not removed_worktree:
+            raise _http_error(exc) from exc
+        return {"ok": False, "code": "worktree_removed", "message": _kept_chat(exc.code, unreferenced_head)}
+    finally:
+        if opened:
+            with anyio.CancelScope(shield = True):
+                try:
+                    await runtime.command("close", {"conversation_id": conversation_id})
+                except CodingRuntimeError:
+                    logger.warning("A Coding chat opened to remove its worktree was not confirmed closed")
     await asyncio.to_thread(coding_chats.delete, current_account_id(), conversation_id)
-    return {"ok": True}
+    reply = {"ok": True}
+    if isinstance(unreferenced_head, str):
+        reply["unreferenced_head"] = unreferenced_head
+    return reply
 
 
 def _chat_workspaces() -> Path:
@@ -877,8 +927,8 @@ def _conversation_info(info: dict) -> dict:
         info = {**info, "title": None}
     # Managed chat directories are durable native working directories, not user projects.
     if Path(info["cwd"]).parent.resolve() == _chat_workspaces().resolve():
-        return {**info, "cwd": None}
-    return info
+        return {**info, "cwd": None, "project": None}
+    return {**info, "project": worktree_project(info["cwd"])}
 
 
 class SummaryModelTarget(BaseModel):
@@ -1008,6 +1058,10 @@ async def create_conversation(body: ProjectSelection, request: Request):
     return _conversation_info(state["info"])
 
 
+# Each open event stream's conversation and queue, so a later plan handoff can reach it.
+_open_views: set[tuple[str, asyncio.Queue]] = set()
+
+
 async def _hand_off_plan(request: Request, source: ReviewedPlanSource, status: str, implementer: str) -> None:
     """The source chat's plan stops waiting for a decision: it is saved there and implemented in `implementer`."""
     revision = source.revision
@@ -1028,6 +1082,10 @@ async def _hand_off_plan(request: Request, source: ReviewedPlanSource, status: s
     handoff = {"plan_id": source.plan_id, "revision": revision, "conversation_id": implementer}
     await asyncio.to_thread(coding_chats.update, current_account_id(), source.conversation_id,
                             {"plan_handoff": handoff})
+    # A view of the source that is already open recaptures, and its new state names the implementing chat.
+    for conversation_id, queue in _open_views:
+        if conversation_id == source.conversation_id:
+            queue.put_nowait({"event": {"type": "invalidated"}})
 
 
 def _attach_plan_handoff(event, handoff: coding_chats.PlanHandoff | None) -> None:
@@ -1121,6 +1179,8 @@ class PermissionsReading(BaseModel):
     terminal: Literal["ask", "auto", "off", "full"]
     edits: Literal["ask", "allow"]
     allow_edits_until_goal_ends: bool
+    # Present once, when the plugin could not read or save this conversation's permissions.
+    notice: str | None = None
 
 
 _UNREAD_PERMISSIONS = {"terminal": None, "edits": None, "allow_edits_until_goal_ends": None}
@@ -1152,7 +1212,7 @@ async def _terminal_permissions(request: Request, conversation_id: str, generati
         permissions = PermissionsReading.model_validate_json(reply["text"])
     except (KeyError, TypeError, ValueError) as exc:
         raise HTTPException(502, "The terminal plugin reported permissions Studio could not read.") from exc
-    return {"conversation_id": conversation_id, **permissions.model_dump()}
+    return {"conversation_id": conversation_id, **permissions.model_dump(exclude_none = True)}
 
 
 @router.get("/conversations/{conversation_id}/permissions")
@@ -1248,7 +1308,7 @@ async def write_commit_message(conversation_id: str, body: CommitMessageRequest,
     async def git(operation: dict) -> dict:
         reply = await _command(request, "command", {
             "conversation_id": conversation_id, "operation_id": uuid.uuid4().hex,
-            "name": "git-workspace", "tail": json.dumps(operation),
+            "name": _GIT_WORKSPACE_COMMAND, "tail": json.dumps(operation),
         })
         try:
             if reply["outcome"] != "display" or reply.get("clipped"):
@@ -1427,6 +1487,44 @@ def _attach_turn_elapsed(event) -> None:
             execution["elapsed_ms"] = max(0, time.time_ns() // 1_000_000 - started)
 
 
+# The harness's part size (PROTOCOL.md, view transport), so no browser frame outgrows its own.
+_EVENT_PART = 64 * 1024
+
+
+def _add_fragment(parts: list[dict], item: dict) -> dict | None:
+    """Collects one part of an event the harness split and returns the whole item at
+    its last part. Raises ValueError for a sequence the harness never sends."""
+    event, first = item["event"], parts[0] if parts else item
+    data = event.get("data")
+    if (type(event.get("part")) is not int or event["part"] != len(parts) or not isinstance(data, str)
+            or (item.get("subscription"), item.get("position")) != (first.get("subscription"), first.get("position"))
+            or sum(len(part["event"]["data"]) for part in parts) + len(data) > VIEW_BUFFER_BYTES):
+        raise ValueError("broken event parts")
+    parts.append(item)
+    if event.get("last") is not True:
+        return None
+    whole = json.loads("".join(part["event"]["data"] for part in parts))
+    parts.clear()
+    if not isinstance(whole, dict) or not isinstance(whole.get("type"), str) or whole["type"] in (
+            "fragment", "closed", "invalidated"):
+        raise ValueError("unreadable rebuilt event")
+    return {**first, "event": whole}
+
+
+def _split(envelope: dict) -> list[dict]:
+    """A rebuilt event in parts again, as the harness sends one."""
+    data = json.dumps(envelope["event"], separators = (",", ":"))
+    if len(data) <= _EVENT_PART:
+        return [envelope]
+    return [{**envelope, "event": {"type": "fragment", "part": part, "last": start + _EVENT_PART >= len(data),
+                                   "data": data[start:start + _EVENT_PART]}}
+            for part, start in enumerate(range(0, len(data), _EVENT_PART))]
+
+
+def _disconnected(error: CodingRuntimeError) -> str:
+    return "event: disconnected\ndata: " + json.dumps({"message": error.message, "code": error.code, "requires_reopen": error.requires_reopen}) + "\n\n"
+
+
 @router.get("/conversations/{conversation_id}/events")
 async def conversation_events(conversation_id: str, request: Request,
                               generation: Generation):
@@ -1436,27 +1534,50 @@ async def conversation_events(conversation_id: str, request: Request,
         observation_epoch = runtime.observation_epoch
     except CodingRuntimeError as exc:
         raise _http_error(exc) from exc
-    metas = await asyncio.to_thread(coding_chats.read, current_account_id())
-    handoff = metas.get(conversation_id, coding_chats.DEFAULT_META)["plan_handoff"]
+    account = current_account_id()
 
     async def events():
-        while not await request.is_disconnected():
-            try:
-                item = await asyncio.wait_for(queue.get(), timeout = 10)
-            except TimeoutError:
-                yield ": keepalive\n\n"
-                continue
-            if isinstance(item, CodingRuntimeError):
-                yield "event: disconnected\ndata: " + json.dumps({"message": item.message, "code": item.code, "requires_reopen": item.requires_reopen}) + "\n\n"
-                return
-            _attach_command_policy(item.get("event"))
-            _attach_turn_elapsed(item.get("event"))
-            _attach_plan_handoff(item.get("event"), handoff)
-            # Positions are only comparable within the epoch this view was opened in.
-            envelope = {**item, "observation_epoch": observation_epoch}
-            yield "event: view\ndata: " + json.dumps(envelope, separators = (",", ":")) + "\n\n"
-            if item.get("event", {}).get("type") in ("closed", "invalidated"):
-                return
+        view = (conversation_id, queue)
+        _open_views.add(view)
+        try:
+            # Read once this view can hear of a later handoff, so none is missed.
+            metas = await asyncio.to_thread(coding_chats.read, account)
+            handoff = metas.get(conversation_id, coding_chats.DEFAULT_META)["plan_handoff"]
+            # An event the harness split, until its last part; a new view starts without one.
+            parts: list[dict] = []
+            while not await request.is_disconnected():
+                try:
+                    item = await asyncio.wait_for(queue.get(), timeout = 10)
+                except TimeoutError:
+                    yield ": keepalive\n\n"
+                    continue
+                if isinstance(item, CodingRuntimeError):
+                    yield _disconnected(item)
+                    return
+                event = item.get("event")
+                split = isinstance(event, dict) and event.get("type") == "fragment"
+                try:
+                    if split:
+                        item = _add_fragment(parts, item)
+                    elif parts and event.get("type") not in ("closed", "invalidated"):
+                        raise ValueError("an event came between the parts of another")
+                except ValueError:
+                    yield _disconnected(CodingRuntimeError(
+                        "protocol", "Studio received an update it couldn't read. Reconnect to load the chat again."))
+                    return
+                if item is None:
+                    continue
+                _attach_command_policy(item.get("event"))
+                _attach_turn_elapsed(item.get("event"))
+                _attach_plan_handoff(item.get("event"), handoff)
+                # Positions are only comparable within the epoch this view was opened in.
+                envelope = {**item, "observation_epoch": observation_epoch}
+                for frame in _split(envelope) if split else (envelope,):
+                    yield "event: view\ndata: " + json.dumps(frame, separators = (",", ":")) + "\n\n"
+                if item.get("event", {}).get("type") in ("closed", "invalidated"):
+                    return
+        finally:
+            _open_views.discard(view)
 
     # Disconnect releases only this view; the conversation keeps running.
     return NativeViewResponse(events(), runtime, subscription)

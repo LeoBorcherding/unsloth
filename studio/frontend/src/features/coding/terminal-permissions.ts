@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import { toast } from "sonner";
 import type { PermissionMode } from "../chat/stores/chat-runtime-store";
 import type { PermissionChange, PermissionsReply, RunApi } from "./run-types.ts";
 
@@ -41,7 +42,9 @@ function parsePermissions(id: string, reply: PermissionsReply): Permissions | nu
 
 async function readPermissions(id: string, api: PermissionApi, change?: PermissionChange) {
   if (!api.permissions) return null;
-  return parsePermissions(id, await api.permissions(id, change));
+  const reply = await api.permissions(id, change);
+  if (typeof reply.notice === "string") toast(reply.notice);
+  return parsePermissions(id, reply);
 }
 
 function applied(permissions: Permissions, change: PermissionChange) {

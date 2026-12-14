@@ -143,6 +143,8 @@ function render(
     pinned?: boolean;
     children?: ChildAttempt[];
     totals?: workspaceModel.GitChangeTotals | null;
+    /** False for a checkout without Git. */
+    git?: false;
     background?: BackgroundModule.BackgroundView;
   } = {},
 ) {
@@ -150,7 +152,10 @@ function render(
     conversationId: "chat",
     run: state,
     children: options.children ?? [],
-    git: git(options.totals === undefined ? null : options.totals),
+    git:
+      options.git === false
+        ? null
+        : git(options.totals === undefined ? null : options.totals),
     finishedUnread: false,
   });
   return renderToStaticMarkup(
@@ -314,6 +319,15 @@ test("a finished turn folds into summaries with Review and Commit", () => {
   );
   assert.match(html, /2 of 2 tasks/);
   assert.match(html.replace(/<[^>]+>/g, ""), /2 agents finished.* · 41k tokens/);
+  const stopped = childAttempt("c", {
+    status: "stopped",
+    presentation: { agent_id: "c", attempt: 1, agent: "Explore", description: "Look", status: "stopped" },
+  });
+  assert.match(
+    render(state, { children: [done("a", 30_000), stopped] }).replace(/<[^>]+>/g, ""),
+    /1 agent finished · 1 stopped/,
+    "an agent the person stopped is not counted as finished",
+  );
   assert.match(
     render(state, { pinned: false }),
     /Done</,
@@ -380,6 +394,33 @@ test("Compact shows only above 85% and only when the native command can run now"
   assert.doesNotMatch(
     render(runState({ commands: [compress] }, usage(500))),
     /Compact/,
+  );
+});
+
+test("a finished turn keeps context use, with Compact when it runs high", () => {
+  const finished = runState(
+    {
+      commands: [compress],
+      completion: { request_id: "r1", stop_reason: "end", error: null },
+    },
+    {
+      ...usage(900),
+      requests: [{ id: "r1", status: "completed", submission_key: null }],
+    },
+  );
+  assert.match(
+    render(finished),
+    /Turn finished.*Context .*90%.*900 \/ 1k.*Compact/,
+  );
+});
+
+test("without a branch, tasks or agents the pill still opens the card through context use", () => {
+  const pill = render(runState({}, usage(500)), { pinned: false, git: false });
+  assert.match(pill, /aria-label="Context 50% used\. Show workspace details"/);
+  assert.equal(
+    render(runState(), { pinned: false, git: false }),
+    "",
+    "nothing to show, no pill",
   );
 });
 

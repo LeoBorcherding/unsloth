@@ -248,3 +248,104 @@ async def test_landing_hint_needs_installed_permission_support(tmp_path, version
     executable.chmod(0o700)
     runtime = CodingRuntime(str(executable))
     assert await runtime._inspect_terminal_package() == expected
+
+
+def _git(cwd, *args):
+    subprocess.run(["git", "-c", "user.name=Fixture", "-c", "user.email=fixture@invalid",
+                    "-c", "commit.gpgsign=false", *args], cwd = cwd, check = True, capture_output = True)
+
+
+def _worktree(tmp_path):
+    """A repository with one commit and a linked worktree beside it."""
+    repo, task = tmp_path / "repo", tmp_path / "task"
+    repo.mkdir(parents = True)
+    _git(repo, "init", "-q", "-b", "main")
+    (repo / "tracked").write_text("base\n")
+    _git(repo, "add", "tracked")
+    _git(repo, "commit", "-qm", "base")
+    _git(repo, "worktree", "add", "-q", "-b", "task", str(task))
+    return repo, task
+
+
+def _planned_launch(monkeypatch, tmp_path, session, root):
+    """The sandbox plan the launcher builds for ``root``, without starting anything."""
+    import coding_sandbox_terminal as terminal
+
+    plans = []
+
+    def prepare(plan):
+        plans.append(plan)
+        raise terminal.os_sandbox.SandboxUnavailableError("planned only")
+
+    monkeypatch.setattr(terminal.os_sandbox, "prepare_tool_launch", prepare)
+    monkeypatch.setattr(terminal.tools, "_refresh_sandbox_memory_limit", lambda: None)
+    monkeypatch.chdir(root)
+    with pytest.raises(terminal.os_sandbox.SandboxUnavailableError):
+        terminal.launch("auto", session, str(root), {}, ("/tmp/state",), ["/bin/true"])
+    return plans[0]
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason = "Linux terminal helper")
+def test_a_linked_worktree_gets_its_repository_writable_in_build_and_read_only_in_plan(monkeypatch, tmp_path):
+    repo, task = _worktree(tmp_path)
+    common = os.path.realpath(repo / ".git")
+    build = _planned_launch(monkeypatch, tmp_path, "build", task)
+    assert (build.approved_write_paths, build.approved_read_paths) == (("/tmp/state", common), ())
+    plan = _planned_launch(monkeypatch, tmp_path, "plan", task)
+    assert (plan.approved_write_paths, plan.approved_read_paths) == (("/tmp/state",), (common,))
+
+    primary = _planned_launch(monkeypatch, tmp_path, "build", repo)
+    assert (primary.approved_write_paths, primary.approved_read_paths) == (("/tmp/state",), ()), \
+        "a primary checkout's Git directory is already inside it"
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason = "Linux terminal helper")
+def test_a_git_file_that_is_not_a_worktree_of_its_repository_mounts_nothing(monkeypatch, tmp_path):
+    repo, task = _worktree(tmp_path)
+    other, other_task = _worktree(tmp_path / "other")
+    entry = os.path.realpath(repo / ".git" / "worktrees" / "task")
+    forged = [
+        f"gitdir: {other / '.git' / 'worktrees' / 'task'}\n",  # a real entry, but of another checkout
+        f"gitdir: {repo / '.git'}\n",  # the repository itself, not a worktree entry
+        "gitdir: /\n",
+        f"gitdir: {entry}\ngitdir: {entry}\n",
+    ]
+    for text in forged:
+        (task / ".git").write_text(text)
+        launch = _planned_launch(monkeypatch, tmp_path, "build", task)
+        assert (launch.approved_write_paths, launch.approved_read_paths) == (("/tmp/state",), ()), text
+    (task / ".git").write_text(f"gitdir: {entry}\n")
+    (repo / ".git" / "worktrees" / "task" / "gitdir").write_text(f"{other_task / '.git'}\n")
+    launch = _planned_launch(monkeypatch, tmp_path, "build", task)
+    assert launch.approved_write_paths == ("/tmp/state",), "the entry must name this checkout"
+
+
+@pytest.mark.skipif(not _sandbox_engages(), reason = "needs the bubblewrap sandbox")
+def test_git_works_in_a_sandboxed_linked_worktree_as_in_its_repository(tmp_path):
+    import tempfile
+
+    # The sandbox has its own /tmp, which would hide a repository kept there.
+    with tempfile.TemporaryDirectory(dir = "/var/tmp") as scratch:
+        repo, task = _worktree(Path(scratch))
+
+        def launch(session, script):
+            return helper(tmp_path, task, "auto", "exec", session, task, "/bin/sh", "-c", script,
+                          stdin = json.dumps({"env": {}, "writable": []}))
+
+        git = "git -c user.name=Fixture -c user.email=fixture@invalid -c commit.gpgsign=false"
+        built = launch("build", f"""set -e
+            echo change >> tracked; {git} status --short; {git} add tracked; {git} commit -qm work
+            echo more >> tracked; {git} stash -q; {git} checkout -qb feature; {git} log --oneline -1
+            echo outside >> ../repo/tracked""")
+        assert "M tracked" in built.stdout and "work" in built.stdout, built.stderr
+        assert built.returncode != 0 and "Read-only file system" in built.stderr, \
+            "the primary checkout's files stay outside the sandbox"
+        assert (repo / "tracked").read_text() == "base\n"
+        log = subprocess.run(["git", "log", "--format=%s", "feature"], cwd = repo, capture_output = True, text = True)
+        assert log.stdout.splitlines()[0] == "work"
+        assert subprocess.run(["git", "stash", "list"], cwd = repo, capture_output = True, text = True).stdout
+
+        planned = launch("plan", f"{git} status --short; {git} log --oneline -1 && {git} branch planned")
+        assert "work" in planned.stdout and planned.returncode != 0
+        assert "Read-only file system" in planned.stderr
+        assert "planned" not in subprocess.run(["git", "branch"], cwd = repo, capture_output = True, text = True).stdout

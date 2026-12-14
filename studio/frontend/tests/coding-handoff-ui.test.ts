@@ -150,6 +150,7 @@ const common = {
   "./model-targets": { ...targetsModule, useCodingTargets: () => targets },
   "./run-session": runSession,
   "./shared-session": { codingSession },
+  "./plan-model": { plainTitle: (title: string) => title.replaceAll("`", "") },
 };
 const { PlanDecisionPrompt } = loadWithStubs<typeof PlanDecision>(
   new URL("../src/features/coding/plan-decision.tsx", import.meta.url),

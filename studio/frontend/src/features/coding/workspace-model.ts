@@ -6,6 +6,7 @@
 
 import {
   type ChildAttempt,
+  type ChildEnd,
   type ChildIdentity,
   childDescription,
   childKey,
@@ -20,6 +21,7 @@ import {
   type PlanStage,
   type StepStatus,
   parsePlan,
+  plainTitle,
   planHistory,
   planProgress,
   stageStatuses,
@@ -40,6 +42,7 @@ import type {
   NativeUserRequest,
   UserRequestSource,
 } from "./run-types.ts";
+import { endStatus } from "./subagent.ts";
 import { type TodoSnapshot, toTodoSnapshot, todoCounts } from "./todos.ts";
 
 /** Who raised a request: the chat's own agent or one of its subagents. */
@@ -99,6 +102,8 @@ export interface Subagent {
   elapsedMs: number | null;
   /** The harness says its tools cannot change the workspace; false when it can or when unknown. */
   readOnly: boolean;
+  /** Why it ended without completing; null while it runs, once it completed, or when unknown. */
+  end: ChildEnd | null;
 }
 
 const failedChild = new Set(["failed", "deadline", "interrupted"]);
@@ -108,6 +113,7 @@ const agentName = (profile: string) =>
 
 export function toSubagent(child: ChildAttempt): Subagent {
   const presentation = child.presentation ?? null;
+  const end = child.ended_by ?? null;
   return {
     id: childKey(child),
     identity: { handle: child.handle, attempt: child.attempt },
@@ -119,17 +125,20 @@ export function toSubagent(child: ChildAttempt): Subagent {
         ? child.historical
           ? "unknown"
           : "running"
-        : failedChild.has(child.status)
-          ? "failed"
-          : child.status === "stopped"
-            ? "stopped"
-            : "done",
+        : end
+          ? endStatus(end)
+          : failedChild.has(child.status)
+            ? "failed"
+            : child.status === "stopped"
+              ? "stopped"
+              : "done",
     activity: child.activity || null,
     model: child.model ?? presentation?.model ?? null,
     // Zero is what Mimir reports for a run it has not measured, such as one restored after a restart.
     tokens: presentation?.tokens || null,
     elapsedMs: presentation?.elapsed_ms || null,
     readOnly: child.can_modify_workspace === false,
+    end,
   };
 }
 
@@ -220,6 +229,7 @@ export const summarySubagents = (summary: ConversationSummary): Subagent[] => {
       tokens: null,
       elapsedMs: null,
       readOnly: false,
+      end: null,
     }),
   );
   return withWaits(tellApart(agents, agents), summary.waiting);
@@ -424,7 +434,7 @@ export function toPlan(
       : [];
   return {
     id: plan.id,
-    title: plan.name,
+    title: plainTitle(plan.name),
     markdown: plan.markdown,
     status,
     version,
@@ -554,9 +564,9 @@ export type ComposerDecision =
     }
   | { kind: "question"; form: OpenQuestionForm; queue: RequestQueue }
   | { kind: "plan"; plan: Plan }
-  /** `goal` is the one an edit replaces. */
-  | { kind: "goal_draft"; action: "start" }
-  | { kind: "goal_draft"; action: "edit"; goal: Goal };
+  /** `opening` is new each time the draft opens; `goal` is the one an edit replaces. */
+  | { kind: "goal_draft"; action: "start"; opening: object }
+  | { kind: "goal_draft"; action: "edit"; opening: object; goal: Goal };
 
 /** Pending requests own the composer even before their forms are answerable.
  * It shows the one the user paged to, else the oldest. */
@@ -596,10 +606,11 @@ export function composerDecision(
   const plan = toPlan(state);
   if (plan?.status === "ready") return { kind: "plan", plan };
   const draft = state.goalDraft;
-  if (draft?.action === "start") return { kind: "goal_draft", action: "start" };
+  if (draft?.action === "start")
+    return { kind: "goal_draft", action: "start", opening: draft };
   const goal = toGoal(state.native?.goal);
   if (draft?.action === "edit" && goal)
-    return { kind: "goal_draft", action: "edit", goal };
+    return { kind: "goal_draft", action: "edit", opening: draft, goal };
   return null;
 }
 

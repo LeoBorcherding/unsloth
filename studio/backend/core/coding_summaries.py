@@ -40,24 +40,24 @@ class _Wait(_Wire):
 
 
 class _Todos(_Wire):
-    in_progress: str | None
+    in_progress: str | None = None
 
 
 class _Attempt(_Wire):
     handle: str = Field(min_length = 1)
     attempt: int = Field(ge = 1)
-    label: str | None
-    profile: str | None
-    activity: str | None
+    label: str | None = None
+    profile: str | None = None
+    activity: str | None = None
 
 
 class _Summary(_Wire):
     """The fields the chat list reads; the wire's others are left out."""
     conversation_id: str = Field(min_length = 1)
-    updated_at: str | None
+    updated_at: str | None = None
     running: bool
     waiting: list[_Wait]
-    todos: _Todos | None
+    todos: _Todos | None = None
     children: list[_Attempt]
 
 
@@ -94,11 +94,17 @@ class SummaryBoard:
         if not isinstance(event, dict):
             return
         if event.get("type") == "summary":
-            summary = _summary(event.get("summary"))
-            if summary is None:
-                return
-            self._summaries[summary["conversation_id"]] = summary
-            event = {"type": "summary", "summary": summary}
+            value = event.get("summary")
+            summary = _summary(value)
+            if summary is not None:
+                self._summaries[summary["conversation_id"]] = summary
+                event = {"type": "summary", "summary": summary}
+            else:
+                # The chat's earlier status is no longer true; showing none is.
+                stale = value.get("conversation_id") if isinstance(value, dict) else None
+                if not isinstance(stale, str) or self._summaries.pop(stale, None) is None:
+                    return
+                event = {"type": "summary_closed", "conversation_id": stale}
         elif event.get("type") == "summary_closed" and isinstance(event.get("conversation_id"), str):
             self._summaries.pop(event["conversation_id"], None)
         else:

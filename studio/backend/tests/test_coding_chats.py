@@ -78,6 +78,33 @@ async def test_listed_chats_carry_default_meta_until_the_account_saves_some(chat
 
 
 @pytest.mark.asyncio
+async def test_a_chat_in_a_linked_worktree_belongs_to_the_project_of_its_repository(chats_app, tmp_path):
+    import subprocess
+
+    app, owner, _ = chats_app
+    repo, task, bare = tmp_path / "textkit", tmp_path / ".textkit.mimir-worktrees" / "v2-goal", tmp_path / "bare.git"
+    git = ["git", "-c", "user.name=Fixture", "-c", "user.email=fixture@invalid", "-c", "commit.gpgsign=false"]
+    subprocess.run([*git, "init", "-q", "-b", "main", str(repo)], check = True)
+    subprocess.run([*git, "-C", str(repo), "commit", "-q", "--allow-empty", "-m", "base"], check = True)
+    subprocess.run([*git, "-C", str(repo), "worktree", "add", "-q", "-b", "task", str(task)], check = True)
+    subprocess.run([*git, "clone", "-q", "--bare", str(repo), str(bare)], check = True)
+    subprocess.run([*git, "-C", str(bare), "worktree", "add", "-q", str(tmp_path / "from-bare"), "main"], check = True)
+    cwds = {"main": str(repo), "task": str(task), "from-bare": str(tmp_path / "from-bare"), "plain": str(tmp_path)}
+
+    class Checkouts(RuntimeDouble):
+        async def command(self, method, params, *, expected_generation = None):
+            return {"sessions": [{"id": key, "cwd": cwd, "title": None, "live": False} for key, cwd in cwds.items()],
+                    "next_cursor": None}
+
+    app.state.coding_runtime = Checkouts()
+    async with client(app, owner) as chats:
+        listed = (await chats.get(LIST)).json()["conversations"]
+    assert {row["id"]: row["project"] for row in listed} == {
+        "main": str(repo), "task": str(repo), "from-bare": cwds["from-bare"], "plain": str(tmp_path)}
+    assert {row["id"]: row["cwd"] for row in listed} == cwds, "the chat still works in its own checkout"
+
+
+@pytest.mark.asyncio
 async def test_meta_changes_are_validated_before_anything_is_saved(chats_app):
     app, owner, _ = chats_app
     async with client(app, owner) as chats:
@@ -192,7 +219,7 @@ class GitChats(RuntimeDouble):
         self.tails = []
 
     async def command(self, method, params, *, expected_generation = None):
-        assert method == "command" and params["name"] == "git-workspace"
+        assert method == "command" and params["name"] == "dev.mimir.git-workspace:git-workspace"
         self.tails.append(json.loads(params["tail"]))
         reply = self.replies.pop(0)
         if isinstance(reply, Exception):
@@ -241,12 +268,13 @@ async def test_git_summary_is_null_when_git_cannot_be_read(chats_app):
 class DeletableChats(RuntimeDouble):
     """A chat that is hosted (or not), with a task worktree whose removal answers `removal`.
 
-    `elsewhere` keeps it open in another process; `gone` means it was already deleted."""
+    `elsewhere` keeps it open in another process; `gone` means it was already deleted;
+    `failing` names a call ("close" or "delete") that answers `failed`."""
 
     def __init__(self, *, hosted = True, busy = False, worktree = True, removal = None, elsewhere = False,
-                 gone = False):
+                 gone = False, failing = None):
         self.hosted, self.busy, self.worktree = hosted, busy, worktree
-        self.elsewhere, self.gone = elsewhere, gone
+        self.elsewhere, self.gone, self.failing = elsewhere, gone, failing
         self.removal = removal or {"ok": True, "checkout": "/w"}
         self.calls = []
 
@@ -257,7 +285,7 @@ class DeletableChats(RuntimeDouble):
             return {"sessions": [{"id": conversation_id, "cwd": "/project", "title": "Native", "live": False}
                                  for conversation_id in ("first", "second")
                                  if not (self.gone and conversation_id == "first")], "next_cursor": None}
-        if method == "command" and params["name"] != "git-workspace":
+        if method == "command" and params["name"] != "dev.mimir.git-workspace:git-workspace":
             self.calls.append((params["name"], json.loads(params["tail"])))
             return {"conversation_id": params["conversation_id"], "operation_id": params["operation_id"],
                     "outcome": "display", "text": params["tail"]}
@@ -266,8 +294,10 @@ class DeletableChats(RuntimeDouble):
             self.calls.append(tail["op"] if tail["op"] != "remove" else ("remove", tail["id"], tail["discard"]))
             result = {**INSPECT, "base": "b" if self.worktree else None} if tail["op"] == "inspect" else self.removal
             return {"conversation_id": params["conversation_id"], "operation_id": params["operation_id"],
-                    "outcome": "display", "text": json.dumps(result)}
+                    "outcome": "display", "text": result if isinstance(result, str) else json.dumps(result)}
         self.calls.append(method)
+        if method == self.failing:
+            raise CodingRuntimeError("failed", "Mimir could not complete the operation.")
         if method == "delete":
             if self.elsewhere:
                 raise CodingRuntimeError("busy", "Conversation is open. Close it everywhere before deleting it.")
@@ -308,8 +338,18 @@ async def test_deleting_a_chat_closes_it_and_deletes_its_history(chats_app):
         assert (await listed_meta(chats))["first"] == DEFAULT, "the deleted chat's saved metadata went with it"
 
     unopened = DeletableChats(hosted = False)
-    response, _ = await delete_chat(app, managed, unopened, {})
+    response, _ = await delete_chat(app, owner, unopened, {})
     assert response.status_code == 200 and unopened.calls == ["state", "delete"], "an unopened chat has nothing to close"
+
+
+@pytest.mark.asyncio
+async def test_only_the_installation_owner_can_delete_a_chat_or_its_worktree(chats_app):
+    app, _, managed = chats_app
+    for body in ({}, {"remove_worktree": True}, {"remove_worktree": True, "discard": True}):
+        runtime = DeletableChats(hosted = False)
+        response, listed = await delete_chat(app, managed, runtime, body)
+        assert response.status_code == 403 and response.json()["detail"] == "Only the installation owner can delete chats."
+        assert listed == ["first", "second"] and runtime.calls == [], "nothing reaches Mimir or Git"
 
 
 @pytest.mark.asyncio
@@ -356,6 +396,45 @@ async def test_uncommitted_work_is_kept_until_the_user_discards_it(chats_app):
     response, listed = await delete_chat(app, owner, discarding, {"remove_worktree": True, "discard": True})
     assert response.status_code == 200 and listed == ["second"]
     assert ("remove", "cache", True) in discarding.calls
+    assert response.json() == {"ok": True}
+
+
+@pytest.mark.asyncio
+async def test_removing_a_detached_worktree_names_the_commit_no_branch_holds(chats_app):
+    app, owner, _ = chats_app
+    runtime = DeletableChats(removal = {"ok": True, "checkout": "/w/cache", "unreferenced_head": "1a2b3c"})
+    response, _ = await delete_chat(app, owner, runtime, {"remove_worktree": True})
+    assert response.json() == {"ok": True, "unreferenced_head": "1a2b3c"}
+
+
+@pytest.mark.asyncio
+async def test_a_chat_opened_only_to_remove_its_worktree_is_closed_whatever_stops_the_delete(chats_app):
+    app, owner, _ = chats_app
+    refusal = {"ok": False, "code": "uncommitted_changes", "message": "The worktree has uncommitted changes."}
+    for runtime, status in ((DeletableChats(hosted = False, removal = refusal), 200),
+                            (DeletableChats(hosted = False, worktree = False), 409),
+                            (DeletableChats(hosted = False, busy = True), 409),
+                            (DeletableChats(hosted = False, removal = "not json"), 502)):
+        response, listed = await delete_chat(app, owner, runtime, {"remove_worktree": True})
+        assert response.status_code == status and listed == ["first", "second"]
+        assert runtime.calls[:2] == ["state", "open"] and runtime.calls[-1] == "close", runtime.calls
+        assert "delete" not in runtime.calls
+
+
+@pytest.mark.asyncio
+async def test_a_chat_kept_after_its_worktree_was_removed_says_so_plainly(chats_app):
+    app, owner, _ = chats_app
+    for runtime, then in ((DeletableChats(failing = "close"), "The chat could not be deleted. Delete it again."),
+                          (DeletableChats(failing = "delete"), "The chat could not be deleted. Delete it again."),
+                          (DeletableChats(elsewhere = True), "The chat is open in another window or app, so it "
+                                                             "was not deleted. Close it there, then delete the chat again.")):
+        response, listed = await delete_chat(app, owner, runtime, {"remove_worktree": True})
+        assert response.status_code == 200, response.text
+        assert response.json() == {"ok": False, "code": "worktree_removed", "message": "The worktree was removed. " + then}
+        assert listed == ["first", "second"] and ("remove", "cache", False) in runtime.calls
+    detached = DeletableChats(failing = "delete", removal = {"ok": True, "checkout": "/w", "unreferenced_head": "1a2b3c"})
+    response, _ = await delete_chat(app, owner, detached, {"remove_worktree": True})
+    assert "1a2b3c, is on no branch" in response.json()["message"]
 
 
 @pytest.mark.asyncio

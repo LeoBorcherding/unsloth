@@ -257,7 +257,7 @@ export function CodingWorkspace({
         if (target.path) {
           const path = target.path;
           setLines((prior) => ({ ...prior, [path]: target.line ?? null }));
-          void files.open(path);
+          void files.open(path, target.line ?? null);
         } else ownTab({ kind: "file", path: null, line: null });
         show({ kind: "file" });
         return;

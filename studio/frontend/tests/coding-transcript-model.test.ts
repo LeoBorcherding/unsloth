@@ -4,11 +4,12 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { codingRunAdapter } from "../src/features/coding/run-runtime.ts";
 import type { CodingRunState } from "../src/features/coding/run-session.ts";
-import type { CodingRow } from "../src/features/coding/run-types.ts";
+import type { CodingRow, ToolOutcome } from "../src/features/coding/run-types.ts";
 import {
   createTranscriptProjection,
-  declined,
   declinedWords,
+  type ToolEnd,
+  toolEnd,
   noticeText,
   projectTranscript,
   summarizeActivity,
@@ -168,6 +169,7 @@ test("a write plan mode refused reads as held back, not as an edit or a failure"
       ...(failed.tool as NonNullable<CodingRow["tool"]>),
       output:
         "Plan mode is read-only: 'write_file' cannot change files until the user approves the plan.",
+      outcome: { kind: "failed", reason: null },
     },
   };
   const items = [tool("r1", { kind: "file_read" }), tool("r2", { kind: "file_read" }), refused]
@@ -184,29 +186,30 @@ test("a write plan mode refused reads as held back, not as an edit or a failure"
   );
 });
 
-test("a call the person denied or a plugin refused reads as such, not as a failure", () => {
-  const ended = (id: string, output: string, kind = "shell") => {
-    const row = tool(id, { kind, status: "failed" });
-    (row.tool as NonNullable<CodingRow["tool"]>).output = output;
+test("how a call ended comes from its outcome: denied, refused and stopped are not failures", () => {
+  const ended = (id: string, outcome: ToolOutcome | null, output = "Public") => {
+    const row = tool(id, { kind: "shell", status: outcome?.kind === "completed" ? "completed" : "failed" });
+    Object.assign(row.tool as NonNullable<CodingRow["tool"]>, { output, outcome });
     return row;
   };
-  const plain = ended("a", "The user denied this tool call.");
-  const said = ended("b", "The user denied this tool call and said: use the test fixture instead");
-  const blocked = ended("c", "Tool execution denied: Writes outside the project are off.");
-  const unlaunched = ended("e", "Shell launch refused: This command was not checked under the current terminal permissions. Run it again.");
-  const broken = ended("d", "exit status 2");
-  const items = [plain, said, blocked, unlaunched, broken].map((row) => ({
+  const plain = ended("a", { kind: "denied", reason: null });
+  const said = ended("b", { kind: "denied", reason: "use the test fixture instead" });
+  const blocked = ended("c", { kind: "refused", reason: "Writes outside the project are off." });
+  const stopped = ended("s", { kind: "cancelled", reason: null }, "partial output");
+  const broken = ended("d", { kind: "failed", reason: null }, "exit status 2");
+  const done = ended("e", { kind: "completed", reason: null });
+  const items = [plain, said, blocked, stopped, broken, done].map((row) => ({
     kind: "tool" as const,
     key: row.id,
     row,
     child: null,
   }));
   const summary = summarizeActivity(items);
-  assert.equal(summary.text, "Ran 1 command · 2 denied · 2 refused · 1 failed");
+  assert.equal(summary.text, "Ran 3 commands · 2 denied · 1 refused · 1 stopped · 1 failed");
   assert.equal(summary.failed, 1);
   const words = (row: CodingRow) => {
-    const no = declined(row.tool as NonNullable<CodingRow["tool"]>);
-    return no && declinedWords(no);
+    const end = toolEnd(row.tool as NonNullable<CodingRow["tool"]>);
+    return end && declinedWords(end);
   };
   assert.deepEqual(words(plain), { label: "You denied this", sentence: "You denied this." });
   assert.deepEqual(words(said), {
@@ -217,11 +220,7 @@ test("a call the person denied or a plugin refused reads as such, not as a failu
     label: "Refused",
     sentence: "Refused without asking: Writes outside the project are off.",
   });
-  assert.deepEqual(words(unlaunched), {
-    label: "Refused",
-    sentence: "Refused without asking: This command was not checked under the current terminal permissions. Run it again.",
-  });
-  assert.equal(words(broken), null);
+  for (const row of [stopped, broken, done]) assert.equal(words(row), null);
   // A lone denied command is named by what happened to it.
   (said.tool as NonNullable<CodingRow["tool"]>).argument = "rm -rf build";
   assert.deepEqual(
@@ -230,6 +229,27 @@ test("a call the person denied or a plugin refused reads as such, not as a failu
     ),
     { text: "You denied", command: "rm -rf build", failed: 0 },
   );
+  (stopped.tool as NonNullable<CodingRow["tool"]>).argument = "npm run dev";
+  assert.equal(summarizeActivity([items[3]]).text, "Stopped");
+});
+
+test("a result saved before outcomes existed ended as its status says, whatever its text", () => {
+  const old = (id: string, status: string, output: string) => {
+    const row = tool(id, { kind: "shell", status });
+    (row.tool as NonNullable<CodingRow["tool"]>).output = output;
+    return { kind: "tool" as const, key: id, row, child: null };
+  };
+  const items = [
+    old("a", "failed", "The user denied this tool call."),
+    old("b", "failed", "Shell launch refused: Studio's terminal runner is unavailable."),
+    old("c", "failed", "Plan mode is read-only: 'write_file' cannot change files until the user approves the plan."),
+    old("d", "completed", "ok"),
+  ];
+  for (const { row } of items)
+    assert.equal(declinedWords(toolEnd(row.tool as NonNullable<CodingRow["tool"]>) as ToolEnd), null);
+  const summary = summarizeActivity(items);
+  assert.equal(summary.text, "Ran 4 commands · 3 failed");
+  assert.equal(summary.heldBack, null);
 });
 
 test("semantic public answers and delegated attempts stay visible in their chronological slot", () => {
@@ -925,13 +945,10 @@ test("a run that ended early reads as the person's stop only when its status say
     requests: { id: string; status: string }[],
     extra: Partial<Pick<CodingRunState, "completion" | "stopping">> = {},
   ) => ({
-    subject: "turn" as const,
-    state: {
-      native: { requests } as unknown as CodingRunState["native"],
-      completion: null,
-      stopping: null,
-      ...extra,
-    },
+    native: { requests } as unknown as CodingRunState["native"],
+    completion: null,
+    stopping: null,
+    ...extra,
   });
   const stopped = "You stopped this turn.";
   const fault = "This turn stopped because of an error.";
@@ -944,19 +961,9 @@ test("a run that ended early reads as the person's stop only when its status say
   assert.equal(noticeText(ended("r1"), turn([{ id: "r1", status: "failed" }])), fault);
   assert.equal(noticeText(ended("r2"), turn(cancelled)), fault);
   assert.equal(noticeText(ended(null), turn(cancelled, { stopping: "r1" })), fault);
-  assert.equal(noticeText(ended("r1"), { subject: "turn", state: null }), fault);
-
-  assert.equal(
-    noticeText(ended(null), { subject: "agent", status: "stopped" }),
-    "You stopped this agent.",
-  );
-  for (const status of ["failed", "deadline", "interrupted", "completed"] as const)
-    assert.equal(
-      noticeText(ended(null), { subject: "agent", status }),
-      "This agent stopped because of an error.",
-    );
+  assert.equal(noticeText(ended("r1"), null), fault);
 
   const display: CodingRow = { ...ended(null), id: "display:7", text: "Compacted 12 messages." };
-  assert.equal(noticeText(display, { subject: "agent", status: "stopped" }), display.text);
-  assert.equal(noticeText({ ...display, text: "" }, { subject: "turn", state: null }), "Activity");
+  assert.equal(noticeText(display, turn(cancelled, { stopping: "r1" })), display.text);
+  assert.equal(noticeText({ ...display, text: "" }, null), "Activity");
 });

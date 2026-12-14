@@ -592,7 +592,7 @@ async def test_retired_same_generation_view_requires_deliberate_reopen_only_at_v
     try:
         async with httpx.AsyncClient(transport = httpx.ASGITransport(app = app), base_url = "http://test", headers = headers) as client:
             response = await client.get("/api/coding/conversations/retired/events")
-        assert response.status_code == {"not_found": 404, "closed": 502, "busy": 409}[code]
+        assert response.status_code == {"not_found": 404, "closed": 409, "busy": 409}[code]
         assert (response.headers.get("X-Mimir-Requires-Reopen") == "true") is requires_reopen
         # Other missing resources are not evidence that the execution owner died.
         with pytest.raises(CodingRuntimeError) as lookup:
@@ -1147,6 +1147,47 @@ async def test_a_plan_saved_by_its_handoff_names_the_chat_implementing_it(coding
         response = await client.get("/api/coding/conversations/source/events")
     seen = [json.loads(line[6:])["event"] for line in response.text.splitlines() if line.startswith("data: ")]
     assert seen[0]["state"]["plan"]["implemented_in"] == "destination", "the source shows where its plan is implemented"
+
+
+@pytest.mark.asyncio
+async def test_a_source_view_open_during_a_plan_handoff_reloads_to_name_the_chat_implementing_it(coding_app):
+    app, headers = coding_app
+    plan = {"id": "plan", "revision": "saved_stopped:f", "status": "saved_stopped"}
+    views = []
+
+    class PlanRuntime(RuntimeDouble):
+        observation_epoch = "epoch"
+
+        async def command(self, method, params, *, expected_generation=None):
+            if method == "state":
+                return {"info": {"id": "source", "cwd": "/project"}, "plan": plan}
+            return {"info": {"id": "destination", "cwd": "/project", "runtime_generation": 7}}
+
+        async def subscribe(self, conversation, *, expected_generation = None):
+            queue = asyncio.Queue()
+            queue.put_nowait({"subscription": "view", "position": 0, "event": {"type": "state", "state": {"plan": dict(plan)}}})
+            if views:
+                queue.put_nowait({"subscription": "view", "position": 1, "event": {"type": "closed"}})
+            views.append(queue)
+            return "view", queue
+
+        async def unsubscribe(self, subscription):
+            pass
+
+    app.state.coding_runtime = PlanRuntime()
+    source = {"conversation_id": "source", "runtime_generation": 7, "plan_id": "plan", "revision": "saved_stopped:f"}
+    body = {"cwd": "/project", "plan_source": source, "configuration": {"provider": "local", "model": "m", "mode": "build"}}
+    seen = lambda response: [json.loads(line[6:])["event"] for line in response.text.splitlines() if line.startswith("data: ")]
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test", headers=headers) as client:
+        watching = asyncio.create_task(client.get("/api/coding/conversations/source/events"))
+        while not (views and views[0].empty()):
+            await asyncio.sleep(0.01)
+        assert (await client.post("/api/coding/conversations", json=body)).status_code == 201
+        before = seen(await asyncio.wait_for(watching, 5))
+        assert [event["type"] for event in before] == ["state", "invalidated"]
+        assert "implemented_in" not in before[0]["state"]["plan"]
+        after = seen(await client.get("/api/coding/conversations/source/events"))
+    assert after[0]["state"]["plan"]["implemented_in"] == "destination", "the reloaded view names the implementing chat"
 
 
 @pytest.mark.asyncio

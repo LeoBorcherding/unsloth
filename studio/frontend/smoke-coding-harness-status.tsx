@@ -93,6 +93,20 @@ const finishedAgents = agents.map((child, index) => ({
   },
 }));
 
+const endedAgents: ChildAttempt[] = [
+  finishedAgents[2],
+  {
+    ...finishedAgents[0],
+    status: "stopped",
+    ended_by: { kind: "user", message: null },
+  },
+  {
+    ...finishedAgents[1],
+    status: "failed",
+    ended_by: { kind: "failure", message: "Provider returned 500" },
+  },
+];
+
 const workspace = (
   branch: string,
   totals: GitChangeTotals | null,
@@ -338,6 +352,14 @@ export const statusSections: SmokeSection[] = [
     ),
   },
   {
+    id: "status-pill-no-branch",
+    title: "Pill · idle outside Git",
+    width: 420,
+    render: () => (
+      <Card state={runState({}, usage(126_000))} git={null} pinned={false} />
+    ),
+  },
+  {
     id: "status-pill-working",
     title: "Pill · working",
     width: 420,
@@ -466,6 +488,35 @@ export const statusSections: SmokeSection[] = [
     width: 340,
     render: () => (
       <Card state={finished} children={finishedAgents} pinned={true} />
+    ),
+  },
+  {
+    id: "status-card-finished-ended",
+    title: "Card · turn finished, one agent stopped and one failed",
+    width: 340,
+    render: () => (
+      <Card state={finished} children={endedAgents} pinned={true} />
+    ),
+  },
+  {
+    id: "status-card-expanded-ended",
+    title: "Card · expanded while working, one agent stopped and one failed",
+    width: 340,
+    render: () => (
+      <Card
+        state={runState(
+          {},
+          {
+            ...running,
+            ...usage(126_000, {
+              execution: { started_at_ms: Date.now() - 72_000, duration_ms: null },
+              last_response: { output_tokens: 357, duration_ms: 9_400 },
+            }),
+          },
+        )}
+        children={[longNamed, ...endedAgents.slice(1)]}
+        pinned={true}
+      />
     ),
   },
   {

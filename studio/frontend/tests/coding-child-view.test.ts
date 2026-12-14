@@ -8,6 +8,8 @@ import type {
   ChildOutcome,
 } from "../src/features/coding/child-types.ts";
 import { createChildView } from "../src/features/coding/child-view.ts";
+import { agentLine } from "../src/features/coding/subagent.ts";
+import { toSubagent } from "../src/features/coding/workspace-model.ts";
 import type {
   CodingRow,
   EntryPage,
@@ -751,4 +753,35 @@ test("message and stop act on exactly the attempt shown, in its own conversation
     ],
     ["stop", "conversation", { handle: "agent-1", attempt: 2 }],
   ]);
+});
+
+test("a stopped agent's end outlives its saved row and a restart", async () => {
+  const line = (view: ReturnType<typeof harness>["view"]) => {
+    const first = view.getSnapshot().attempts.find((item) => item.attempt === 1);
+    return first && agentLine(toSubagent(first));
+  };
+  const stopped: ChildAttempt = {
+    ...child(1, "stopped"),
+    ended_by: { kind: "user", message: null },
+  };
+  // Saved child rows in the root transcript leave the end out.
+  const saved: CodingRow = {
+    id: "entry-7",
+    entry_id: "entry-7",
+    kind: "child",
+    child: { ...child(1, "stopped"), cut: null, historical: true },
+  };
+  const before = harness().view;
+  await before.child(child(1, "running"));
+  await before.child(stopped);
+  before.history([saved]);
+  assert.equal(line(before), "You stopped this agent");
+  await before.child(child(2, "running"));
+  before.history([saved]);
+  assert.equal(line(before), "You stopped this agent", "once a retry made it history");
+
+  const reopened = harness().view;
+  await reopened.capture([stopped], [saved]);
+  reopened.history([saved]);
+  assert.equal(line(reopened), line(before));
 });

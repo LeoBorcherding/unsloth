@@ -2,6 +2,11 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 import assert from "node:assert/strict";
 import test from "node:test";
+import * as React from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import * as jsxRuntime from "react/jsx-runtime";
+import type * as GoalDraftModule from "../src/features/coding/goal-draft.tsx";
+import * as goalModule from "../src/features/coding/goal.ts";
 import {
   draftValues,
   goalButtons,
@@ -33,6 +38,7 @@ import {
   toGoal,
 } from "../src/features/coding/workspace-model.ts";
 import { runState } from "./helpers/coding-fixtures.ts";
+import { loadWithStubs } from "./helpers/module-stubs.ts";
 
 const all: GoalAction[] = ["start", "edit", "pause", "resume", "clear"];
 
@@ -260,10 +266,12 @@ test("Start sends the objective, one check per line and the turn limit", () => {
 });
 
 test("an open goal draft owns the composer after any request from the agent", () => {
-  assert.deepEqual(
-    composerDecision(runState({ goalDraft: { action: "start" } })),
-    { kind: "goal_draft", action: "start" },
-  );
+  const opening = { action: "start" as const };
+  assert.deepEqual(composerDecision(runState({ goalDraft: opening })), {
+    kind: "goal_draft",
+    action: "start",
+    opening,
+  });
   assert.equal(
     composerDecision(runState({ goalDraft: { action: "edit" } })),
     null,
@@ -288,6 +296,63 @@ test("an open goal draft owns the composer after any request from the agent", ()
     },
   );
   assert.equal(composerDecision(plan)?.kind, "plan");
+});
+
+test("a request that interrupts a goal draft leaves the draft's values as they were", () => {
+  const passthrough = ({ children }: { children?: React.ReactNode }) =>
+    React.createElement(React.Fragment, null, children);
+  const draft = loadWithStubs<typeof GoalDraftModule>(
+    new URL("../src/features/coding/goal-draft.tsx", import.meta.url),
+    {
+      react: {
+        ...React,
+        useSyncExternalStore: <T>(_subscribe: unknown, snapshot: () => T) =>
+          snapshot(),
+      },
+      "react/jsx-runtime": jsxRuntime,
+      "react-dom": { createPortal: (node: React.ReactNode) => node },
+      "@/components/ui/dropdown-menu": {
+        DropdownMenu: passthrough,
+        DropdownMenuContent: passthrough,
+        DropdownMenuItem: passthrough,
+        DropdownMenuTrigger: passthrough,
+      },
+      "lucide-react": { ChevronDown: "svg", ShieldCheck: "svg", Target: "svg" },
+      "./goal": goalModule,
+      "./workspace-model": { composerDecision: () => null },
+    },
+  );
+  let opening: { action: "start" | "edit" } | null = null;
+  const run = {
+    draftGoal(action: "start" | "edit" | null) {
+      opening = action && { action };
+    },
+  } as unknown as Parameters<typeof draft.openGoalDraft>[0];
+  const shown = () =>
+    renderToStaticMarkup(
+      React.createElement(
+        React.Fragment,
+        null,
+        React.createElement(draft.goalDraftDecision.Component, {
+          decision: { kind: "goal_draft", action: "start", opening },
+          state: runState({ goalDraft: opening }),
+          run,
+          slots: { input: null, action: null },
+          focusOnArrival: false,
+          onReleaseFocus() {},
+        } as never),
+        React.createElement(draft.GoalDraftChips, { draftKey: run }),
+      ),
+    );
+  draft.openGoalDraft(run, () => {}, {
+    values: { objective: "Resume downloads", doneWhen: "", maxTurns: 10 },
+    start: false,
+  });
+  assert.match(shown(), /Turn limit: 10 turns max/);
+  // An approval took the composer and was answered: the same draft returns.
+  assert.match(shown(), /Turn limit: 10 turns max/);
+  draft.openGoalDraft(run, () => {});
+  assert.match(shown(), /Turn limit: 30 turns max/, "a new draft starts empty");
 });
 
 test("the goal strip shows for a goal, or while one is being started", () => {

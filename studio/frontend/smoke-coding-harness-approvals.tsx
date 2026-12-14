@@ -344,6 +344,45 @@ export const approvalSections: SmokeSection[] = [
     ),
   },
   {
+    id: "question-beside-request",
+    title: "Question pages beside the request pager",
+    width: 712,
+    render: () => (
+      <Composer
+        initial={pending([
+          {
+            id: "u0",
+            source: { kind: "main" },
+            questions: [
+              {
+                id: "quant",
+                prompt: "Which quant should the export default to?",
+                allow_multiple: false,
+                options: [
+                  {
+                    label: "q4_k_m",
+                    description: "Smallest that keeps quality",
+                  },
+                  {
+                    label: "q8_0",
+                    description: "Near lossless, twice the size",
+                  },
+                ],
+              },
+              {
+                id: "notes",
+                prompt: "Anything else to keep in mind?",
+                allow_multiple: false,
+                options: [],
+              },
+            ],
+          },
+          gitStatus,
+        ])}
+      />
+    ),
+  },
+  {
     id: "permissions-footer",
     title: "Composer footer permissions: asking before edits, then commands only",
     width: 420,

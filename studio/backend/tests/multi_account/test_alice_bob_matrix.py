@@ -29,7 +29,7 @@ from .inventory import (
     walk_router,
 )
 from .support import bearer
-from .factories_coding import NATIVE_OPERATIONS
+from .factories_coding import native_operations
 
 ACTORS = ("owner", "right", "wrong", "unauthenticated", "deactivated")
 
@@ -121,12 +121,12 @@ def test_object_route_account_matrix(case, actor, request):
     if coding_boundary is not None:
         # Standard Studio authentication must bind the real subject before the
         # shared-native boundary, and rejected identities must never reach it.
-        allowed = actor in ("owner", "right", "wrong")
-        assert coding_boundary.subjects == ([username] if allowed else [])
-        operation = NATIVE_OPERATIONS[case.key]
-        assert coding_boundary.operations == ([operation] if allowed else [])
+        allowed = actor in ("owner", "right", "wrong") and factory.expected(actor)[0] < 400
+        operations = native_operations(case.key)
+        assert coding_boundary.subjects == ([username] * len(operations) if allowed else [])
+        assert coding_boundary.operations == (operations if allowed else [])
         assert coding_boundary.released == (
-            ["matrix-view-1"] if allowed and operation == "view" else []
+            ["matrix-view-1"] if allowed and operations == ["view"] else []
         )
 
 

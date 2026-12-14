@@ -14,7 +14,8 @@ import type { ChatRow } from "./model";
 
 /** Deletes a chat's saved history, and its worktree when asked. A worktree with
  * uncommitted changes is kept unless `discardChanges` allows losing them; a chat
- * open in another window or app is not deleted (`busy`). */
+ * open in another window or app is not deleted (`busy`). An error with
+ * `worktreeRemoved` means the worktree went but the chat stayed. */
 export type DeleteChat = (
   chat: ChatRow,
   options: { removeWorktree: boolean; discardChanges: boolean },
@@ -45,6 +46,8 @@ export function DeleteChatDialog({
   container?: HTMLElement | null;
 }) {
   const [removeWorktree, setRemoveWorktree] = useState(true);
+  const [worktreeGone, setWorktreeGone] = useState(false);
+  const offered = worktree !== null && !worktreeGone;
   const [step, setStep] = useState<"confirm" | "discard" | "busy">(
     "confirm",
   );
@@ -57,13 +60,15 @@ export function DeleteChatDialog({
     setError(null);
     try {
       const outcome = await onDelete(chat, {
-        removeWorktree: worktree !== null && removeWorktree,
+        removeWorktree: offered && removeWorktree,
         discardChanges: discard,
       });
       if (outcome === "deleted") onClose();
       else setStep(outcome === "busy" ? "busy" : "discard");
     } catch (reason) {
       setError(errorText(reason));
+      if ((reason as { worktreeRemoved?: boolean }).worktreeRemoved)
+        setWorktreeGone(true);
     } finally {
       setBusy(false);
     }
@@ -108,7 +113,7 @@ export function DeleteChatDialog({
             {chat.title}. Its history is deleted.
           </DialogDescription>
         )}
-        {step === "confirm" && worktree && (
+        {step === "confirm" && offered && (
           // biome-ignore lint/a11y/noLabelWithoutControl: the checkbox inside is the control.
           <label className="flex items-start gap-2 text-ui-13 leading-[18px] text-nav-fg">
             <Checkbox

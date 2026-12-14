@@ -254,7 +254,7 @@ test("main history ignores unrelated run errors and retains paging recovery afte
         },
       },
       "./unsent-draft": { CodingUnsentDraft: "draft" },
-      "./workspace-model": { endedChanges: () => 0 },
+      "./workspace-model": { endedChanges: () => 0, toTurnTiming: () => ({ startedAt: null }) },
     },
   );
   const render = () => {

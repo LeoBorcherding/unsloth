@@ -52,14 +52,14 @@ class NativeCodingBoundary:
     async def command(self, method, params, *, expected_generation = None):
         assert params["conversation_id"] == CONVERSATION_ID
         # Git reads are best effort and go without a generation.
-        fenced = method in GENERATION_METHODS and params.get("name") != "git-workspace"
+        fenced = method in GENERATION_METHODS and params.get("name") != "dev.mimir.git-workspace:git-workspace"
         assert expected_generation == (1 if fenced else None)
         self.subjects.append(current_account().username)
         self.operations.append(method)
         if method == "open":
             assert params == {"conversation_id": CONVERSATION_ID}
             return {"info": {"id": CONVERSATION_ID, "title": SENTINEL, "cwd": "/project"}}
-        assert method in NATIVE_OPERATIONS.values()
+        assert any(method in native_operations(key) for key in NATIVE_OPERATIONS)
         if method == "state":
             return {"configuration": {"provider": SENTINEL}, "active_request": None, "requests": []}
         if method == "terminals":
@@ -121,6 +121,11 @@ FACTORIES = {
         "coding-conversation", {"cut": {"journal": "root", "leaf": None}, "entry_id": "matrix-entry"},
         fragment = SENTINEL, owner = (200,), wrong = (200,), reason = _SHARED_HISTORY_REASON,
     ),
+    "routes.coding:DELETE:/conversations/{conversation_id}": Factory(
+        "coding-conversation", {"remove_worktree": False, "discard": False}, owner = (200,), right = (403,),
+        wrong = (403,), reason = "Deleting shared history, or a worktree with its uncommitted work, is the "
+        "installation owner's call; every other account is refused before Mimir is reached.",
+    ),
 }
 
 # The route table stays explicit: adding a new coding endpoint must still fail
@@ -129,7 +134,17 @@ NATIVE_OPERATIONS = {
     "routes.coding:POST:/conversations/{conversation_id}/open": "open",
     "routes.coding:GET:/conversations/{conversation_id}/events": "view",
     "routes.coding:POST:/conversations/{conversation_id}/public-entry": "public_entry",
+    # An open chat is closed before Mimir deletes it.
+    "routes.coding:DELETE:/conversations/{conversation_id}": ("state", "close", "delete"),
 }
+
+
+def native_operations(key: str) -> list[str]:
+    """The Mimir calls one admitted request to this route makes, in order."""
+    operations = NATIVE_OPERATIONS[key]
+    return [operations] if isinstance(operations, str) else list(operations)
+
+
 GENERATION_METHODS = {
     "configure", "prompt", "cancel", "withdraw", "answer", "decide_plan", "change_goal", "command", "read_entries",
     "message_child", "stop_child", "terminals", "stop_terminal",
@@ -180,9 +195,6 @@ for method, suffix, operation, body, params, success in (
 # The shared-native boundary witnesses a subject only through a single Mimir call.
 _NO_SINGLE_CALL = "It makes {}, so the shared-native boundary cannot witness its subject; {} covers it."
 SKIPPED: dict[str, str] = {
-    "routes.coding:DELETE:/conversations/{conversation_id}": _NO_SINGLE_CALL.format(
-        "several Mimir calls (state, the permissions reset, close, delete)",
-        "test_coding_chats.py::test_deleting_a_chat_resets_its_permissions_closes_it_and_deletes_its_history"),
     "routes.coding:PATCH:/conversations/{conversation_id}/meta": _NO_SINGLE_CALL.format(
         "no Mimir call and saves only the acting account's own list metadata",
         "test_coding_chats.py::test_each_account_sees_and_changes_only_its_own_meta"),

@@ -210,9 +210,9 @@ def _parse(command: str) -> list[_Part] | None:
     nested: list = []
     try:
         tokens, _ = _scan(command, 0, nested, False)
+        return [part for found in (tokens, *nested) for part in _group(found)]
     except _Unreadable:
         return None
-    return [part for found in (tokens, *nested) for part in _group(found)]
 
 
 def _key(words: list[str | None]) -> tuple[str, ...] | None:

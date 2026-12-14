@@ -42,7 +42,7 @@ import {
   StillRunningRows,
   useBackgroundTerminals,
 } from "./status-background";
-import { agentIcon, agentLine, agentTitle } from "./subagent";
+import { agentIcon, agentLine, agentTitle, endedAgents } from "./subagent";
 import { useElapsed } from "./subagent-card";
 import type { TodoItem, TodoSnapshot } from "./todos";
 import { DiffCount, PillButton, StatusIcon } from "./ui";
@@ -55,6 +55,7 @@ import {
   type TurnTiming,
   type WaitReason,
   deriveWorkspace,
+  panelTabId,
   toApproval,
 } from "./workspace-model";
 
@@ -528,6 +529,22 @@ function StatusPill({
         );
       break;
   }
+  // Without a branch, tasks or agents, context use is what opens the card.
+  if (!segments.length && view.context)
+    segments.push(
+      <button
+        key="context"
+        type="button"
+        className={cn("flex h-full items-center gap-1.5 rounded-full", FOCUS)}
+        aria-label={`Context ${view.context.percent}% used. Show workspace details`}
+        onClick={onExpand}
+      >
+        <ContextRing percent={view.context.percent} high={view.context.high} />
+        <span className="text-muted-foreground">Context</span>
+        {view.context.estimated ? "~" : ""}
+        {view.context.percent}%
+      </button>,
+    );
   if (!segments.length) return null;
   const amber = pill.kind === "waiting" || pill.kind === "goal_blocked";
   return (
@@ -1014,9 +1031,7 @@ function FinishedCard({
   const finished = view.subagents.filter(
     (agent) => agent.status === "done" || agent.status === "stopped",
   );
-  const failed = view.subagents.filter(
-    (agent) => agent.status === "failed",
-  ).length;
+  const [endedLead, ...endedRest] = endedAgents(view.subagents);
   const tokens = finished.every((agent) => agent.tokens !== null)
     ? finished.reduce((sum, agent) => sum + (agent.tokens ?? 0), 0)
     : null;
@@ -1092,8 +1107,7 @@ function FinishedCard({
       </section>
       {goal?.status === "verified" ||
       todos?.items.length ||
-      finished.length ||
-      failed ||
+      endedLead ||
       background?.terminals.length ? (
         <div className="flex flex-col px-2 py-1">
           {goal?.status === "verified" && (
@@ -1132,7 +1146,7 @@ function FinishedCard({
               <TasksSection todos={todos} />
             </div>
           )}
-          {finished.length || failed ? (
+          {endedLead ? (
             <SummaryRow
               icon={
                 <Bot
@@ -1143,9 +1157,13 @@ function FinishedCard({
               }
               onClick={() => panel.open({ kind: "agents" })}
             >
-              {finished.length} {finished.length === 1 ? "agent" : "agents"}{" "}
-              finished
-              {failed > 0 && <Aside>· {failed} failed</Aside>}
+              {endedLead.count} {endedLead.count === 1 ? "agent" : "agents"}{" "}
+              {endedLead.word}
+              {endedRest.map(({ count, word }) => (
+                <Aside key={word}>
+                  · {count} {word}
+                </Aside>
+              ))}
               {tokens !== null && <Aside>· {tokenCount(tokens)} tokens</Aside>}
             </SummaryRow>
           ) : null}
@@ -1240,13 +1258,6 @@ export function StatusCardView({
             owners={ownerNames(view)}
           />
         )}
-        {view.context && (
-          <ContextFooter
-            context={view.context}
-            compact={compact}
-            timing={pill.kind === "working" ? view.timing : null}
-          />
-        )}
       </>
     );
   return (
@@ -1260,6 +1271,15 @@ export function StatusCardView({
       )}
     >
       {body}
+      {view.context &&
+        pill.kind !== "waiting" &&
+        pill.kind !== "goal_blocked" && (
+          <ContextFooter
+            context={view.context}
+            compact={compact}
+            timing={pill.kind === "working" ? view.timing : null}
+          />
+        )}
     </section>
   );
 }
@@ -1285,6 +1305,13 @@ export function StatusCard({
   const pinned = useStatusCardPrefs((prefs) => prefs.pinned);
   const setPinned = useStatusCardPrefs((prefs) => prefs.setPinned);
   const [peek, setPeek] = useState(false);
+  // A card over the transcript gives way when one of its actions opens the panel.
+  const shown = panel.shown && panelTabId(panel.shown);
+  const [shownTab, setShownTab] = useState(shown);
+  if (shownTab !== shown) {
+    setShownTab(shown);
+    if (shown) setPeek(false);
+  }
   const open = roomy ? pinned : peek;
   const background = useBackgroundTerminals(
     run,

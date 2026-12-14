@@ -10,7 +10,7 @@ test("the branch control and panel share an in-flight comparison and a later ref
   const client = createGitWorkspaceClient("source", {
     async command(id, name, tail, operation_id) {
       calls++;
-      assert.equal(name, "git-workspace");
+      assert.equal(name, "dev.mimir.git-workspace:git-workspace");
       assert.deepEqual(JSON.parse(tail), {
         op: "changes",
         comparison: "task",
@@ -37,6 +37,44 @@ test("the branch control and panel share an in-flight comparison and a later ref
   assert.equal(calls, 1);
   await client.changes("task");
   assert.equal(calls, 2);
+});
+
+test("a comparison's changed files include every page Git lists", async () => {
+  const offsets: number[] = [];
+  const file = (path: string) => ({
+    path,
+    status: "modified",
+    additions: 1,
+    deletions: 0,
+  });
+  const client = createGitWorkspaceClient("source", {
+    async command(id, _name, tail, operation_id) {
+      const { offset } = JSON.parse(tail);
+      offsets.push(offset);
+      const page =
+        offset === 0
+          ? { files: [file("a.ts"), file("b.ts")], next_offset: 2 }
+          : { files: [file("c.ts")], next_offset: null };
+      return {
+        conversation_id: id,
+        operation_id,
+        outcome: "display",
+        text: JSON.stringify({
+          ...page,
+          base: "123",
+          total: 3,
+          additions: 3,
+          deletions: 0,
+        }),
+      };
+    },
+  });
+  const changes = await client.changes("uncommitted");
+  assert.deepEqual(
+    changes.files.map((item) => item.path),
+    ["a.ts", "b.ts", "c.ts"],
+  );
+  assert.deepEqual(offsets, [0, 2]);
 });
 
 test("a clipped patch is rejected and its rename and untracked selectors reach Git", async () => {

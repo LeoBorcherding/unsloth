@@ -57,7 +57,7 @@ export const AnswerFocus = createContext<{ current: string | null } | null>(
   null,
 );
 // Read only by notices, so a run's end does not re-render every memoized block.
-const RunEnding = createContext<RunEnd>({ subject: "turn", state: null });
+const RunEnding = createContext<RunEnd>(null);
 
 function NoticeBlock({
   block,
@@ -618,7 +618,7 @@ export function TranscriptBlocks({
   run,
   currentPlan,
   turnActions,
-  ending = { subject: "turn", state: null },
+  ending = null,
 }: {
   blocks: readonly TranscriptBlock[];
   /** The chat's run, for live subagents and their pending requests. */
@@ -626,7 +626,7 @@ export function TranscriptBlocks({
   currentPlan?: NativePlan | null;
   /** Actions under the latest finished reply or plan only. */
   turnActions?: React.ReactNode;
-  /** How the runs shown ended, for a notice a run leaves when it ends early. */
+  /** How the turns shown ended, for a notice a turn leaves when it ends early. */
   ending?: RunEnd;
 }) {
   // The native current plan reads in its proposal's slot. Its latest revision
@@ -675,33 +675,39 @@ export function TranscriptBlocks({
   );
 }
 
-/** The request is running; shown while nothing streams at the tail. */
-export function WorkingLine({ hidden }: { hidden: boolean }) {
-  const [since] = useState(() => Date.now());
-  const [now, setNow] = useState(since);
+/** The request is running; shown while nothing streams at the tail. Its time
+ * counts from the request's own start, as the status card's does, and is left
+ * out when that start is unknown. */
+export function WorkingLine({
+  hidden,
+  startedAt,
+}: { hidden: boolean; startedAt: number | null }) {
+  const [now, setNow] = useState(Date.now);
   useEffect(() => {
     const timer = setInterval(() => setNow(Date.now()), 1000);
     return () => clearInterval(timer);
   }, []);
   return (
     <div
-      className="flex h-6 items-center gap-2 text-[12px] text-muted-foreground"
+      className="flex h-6 items-center gap-2 text-[13px] text-muted-foreground"
       data-testid="coding-working"
       hidden={hidden}
     >
-      <span className="flex gap-0.5" aria-hidden="true">
+      <span className="flex gap-[3px]" aria-hidden="true">
         {[0, 1, 2].map((dot) => (
           <span
             key={dot}
             className="size-1 animate-pulse rounded-full bg-muted-foreground"
-            style={{ animationDelay: `${dot * 150}ms` }}
+            style={{ animationDelay: `${dot * 200}ms` }}
           />
         ))}
       </span>
-      <span className="coding-shimmer">Working…</span>
-      <span className="text-[11px] text-muted-foreground/70">
-        {duration(now - since)}
-      </span>
+      <span>Working…</span>
+      {startedAt !== null && (
+        <span className="text-[12px] text-muted-foreground/80 tabular-nums">
+          {duration(Math.max(0, now - startedAt))}
+        </span>
+      )}
     </div>
   );
 }

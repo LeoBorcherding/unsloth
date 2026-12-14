@@ -197,8 +197,11 @@ that plan mode refused reads as "n writes held back, plan mode is read-only", wi
 a lock, in the activity line instead of an edit and a failure. In the same way a call
 the person denied counts as "n denied" and a call a plugin refused without asking as
 "n refused", never as run or failed; its row is neutral and reads "You denied this"
-(with what they typed) or "Refused" (with the plugin's reason). The wire marks all of
-these failed, so `declined` in `transcript-model.ts` reads the result Mimir wrote. While the decision
+(with what they typed) or "Refused" (with the reason). A call a stop ended counts as
+"n stopped" and its row reads "Stopped". `toolEnd` in `transcript-model.ts` reads all
+of this from the call's typed `outcome`; a result saved before Mimir recorded outcomes
+ended as its status says. The one exception is the held-back write: Mimir types it
+`failed`, so only its result's words ("Plan mode is read-only") tell it apart. While the decision
 is shown the prompt reads "Or say what to change…".
 
 **The decision** is the numbered card in the composer (`plan-decision.tsx`):
@@ -255,7 +258,8 @@ labels/descriptions, and single/multiple selection. The open question is asked
 inside the composer shell (`question-card.tsx`, `question-flow.ts`), one question
 per page on the numbered option card: the prompt and its numbered options (a
 picked option's number is filled; `aria-pressed` on multiple choice), with an
-`n of N` pager when there are several; the typed answer in the composer's own
+`n of N` pager when there are several (beside the title, as "Question n of N",
+when the corner pager steps through several pending requests); the typed answer in the composer's own
 input slot; Next / Submit answer where Send sits. The composer's toolbar, model
 picker and Stop stay where they are. The ordinary prompt and its draft stay
 mounted but hidden, so the draft is untouched by answering.
@@ -381,7 +385,7 @@ Project changes create distinct conversations; reconnect retains native identity
 A request that starts agents shows one **Started n agents** card in its
 chronological slot (`subagent-card.tsx`). Each row has the status icon, the
 agent's name (its profile, for example "Explore"), its latest activity line
-(`ChildDTO.activity`, else its task; "Failed · task" after a failure), elapsed
+(`ChildDTO.activity`, else its task) or how it ended, elapsed
 time, and an open-in-panel affordance that reads **Open** on hover or focus. The
 whole row opens the agent in the side panel. A launch without an exact
 `(handle, attempt)` is an ordinary tool row with its output, and a lifecycle
@@ -390,6 +394,15 @@ tab lists the chat's attempts with the same rows (`panel-agents.tsx`). Both lay
 the chat's pending requests over the attempts (`usePendingRequests` and
 `toSubagents`), so an agent whose approval is pending reads as waiting in the
 card, the tab, the status card, the sidebar and its own view alike.
+
+How an attempt that did not complete ended comes from `ChildDTO.ended_by`, worded by
+one table in `subagent.ts`: "You stopped this agent", "Stopped by its parent agent",
+"Stopped along with the chat", "Stopped when its goal paused or ended", "Failed:
+<error>", "Ran out of time" and "Interrupted by a restart". The same table says
+whether it counts as stopped or failed in "1 finished · 1 stopped · 1 failed" (a
+restart counts as stopped). Saved `child` rows leave `ended_by` out, so the
+`children` entry's value stands, and a reopened chat reads the same. An attempt with
+no recorded end reads as its status says ("Failed · task" after a failure).
 
 One naming rule holds everywhere a subagent is named. The name is its profile
 formatted ("general-purpose" reads "General purpose"), never a raw id. When two or
@@ -407,9 +420,9 @@ The subagent view (`child-inspector.tsx`) has a header (name, "Subagent of
 tokens (each hidden while unknown), the parent's task as a
 quote (the brief's Objective; "Show the whole brief" reveals the rest), the
 agent's own transcript in the main transcript's groups, a working line from its
-activity, its retained final report or error, and a small composer. Stop and the
-composer show only while the attempt is queued or running and the view is
-connected (`canDirect` in `subagent.ts`). Stop reads **Stopping…** and the
+activity, how it ended (left out when its error below says so), its retained final
+report or error, and a small composer. Stop and the composer show only while the
+attempt is queued or running and the view is connected (`canDirect` in `subagent.ts`). Stop reads **Stopping…** and the
 composer leaves until a `child` item reports the end. A sent message reads
 **Message queued**: native accepted it, which is not delivery. More actions switches between
 attempts of one handle and opens the Agents tab. A new agent opens in the panel
@@ -521,7 +534,8 @@ checks the source runtime generation and plan revision before creating it. Once 
 fresh chat exists the backend decides `save_and_stop` on the source's plan (the only
 plan decision that ends the review without implementing there), so it no longer
 waits on the person, and records the handoff in the source chat's meta
-(`plan_handoff`). The source's events then carry `plan.implemented_in`: its plan
+(`plan_handoff`). A view of the source that is already open, in another tab for
+example, is sent `invalidated` and recaptures. The source's events then carry `plan.implemented_in`: its plan
 card reads "Implementing in another chat" with a button that opens that chat, the
 plan's status is `elsewhere`, and no decision or plan strip is offered for it. The
 fresh chat is named by the plan.
@@ -721,7 +735,8 @@ request, not a request to follow its growth. See #253 below.
 Both tabs read Git through the `git-workspace` plugin command. The panel host
 reads the checkout and the default comparison (`task` for a plugin worktree,
 else `uncommitted`) once per settled turn and hands that listing to every
-surface; only the other comparison is read by the Changes tab itself.
+surface; only the other comparison is read by the Changes tab itself. A listing
+is every page the plugin returns, so Files and Changes see the same complete set.
 
 Files keeps the project viewer with the tree on its right. A changed file gets
 a File/Diff toggle and a green gutter mark on the lines its diff adds; a deleted
@@ -974,7 +989,8 @@ yielded), the main agent's and every subagent's the harness still holds, from
 command (`agent.handle`, named by the shared subagent rule); the design's rows have
 no owner slot. Studio shows no ended commands, so it reads no `termination_reason`. The harness pushes nothing, so
 `background-terminals.ts` reads the list every 2 seconds only while the card is
-open and a run is active or a command still runs (`keepPolling`). Finished
+open and a run is active or a command still runs (`keepPolling`). A failed read
+keeps the last list and is retried on the same beat. Finished
 commands leave the list. While the agent works each row shows the command's first
 line, then the local address its output printed (the backend reads each running
 command's last 4 KiB, `core/coding_terminals.py`) with a globe that opens it in the
@@ -1158,7 +1174,10 @@ under the `coding` key, which Chat's browser panel never lists, and forgets it
 when the tab closes or the route unmounts. In the desktop app it calls
 `holdNativePage`, so the same native page view Chat uses follows the tab's
 placeholder: it hides while the placeholder is hidden (another tab, a closed
-panel) and shows a snapshot while a menu or dialog covers it. In a web build
+panel) and shows a snapshot while a menu or dialog covers it. A new window the
+page opens there (a `target=_blank` link, a popup) arrives as another page under
+the `coding` key; `followNewWindows` closes it and loads its address in the shown
+page, so Back returns to the opener. In a web build
 the page goes through the backend fetch like Chat's, so local addresses do not
 load there. A local address opens only when a person asks for it (the address
 field, the go-to field, the status card), as typing it in Chat's browser does.

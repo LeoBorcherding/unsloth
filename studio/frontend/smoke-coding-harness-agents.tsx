@@ -5,7 +5,7 @@
 // panel's subagent view over a fixture child view. Copy here is fixture content.
 
 import { SidebarProvider } from "@/components/ui/sidebar";
-import type { ChildAttempt } from "@/features/coding/child-types";
+import type { ChildAttempt, ChildEnd } from "@/features/coding/child-types";
 import { createChildView } from "@/features/coding/child-view";
 import { CodingWorkspace } from "@/features/coding/coding-workspace";
 import { useCodingPanel } from "@/features/coding/panel-controller";
@@ -268,6 +268,19 @@ const finished = (child: ChildAttempt, activity: string, elapsed: number) => ({
   },
 });
 
+/** An attempt that ended without completing, as the harness recorded why. */
+const ended = (
+  child: ChildAttempt,
+  status: "stopped" | "failed",
+  end: ChildEnd,
+): ChildAttempt => ({
+  ...child,
+  status,
+  ended_by: end,
+  activity: status === "stopped" ? "Stopped" : "Failed",
+  presentation: child.presentation && { ...child.presentation, status },
+});
+
 export const agentSections: SmokeSection[] = [
   {
     id: "agents-card-running",
@@ -316,6 +329,39 @@ export const agentSections: SmokeSection[] = [
             explore(),
             "No other retry paths outside hub/workers",
             51_000,
+          ),
+        ]}
+      />
+    ),
+  },
+  {
+    id: "agents-card-ended",
+    title: "Transcript · one finished, one you stopped, one failed",
+    width: 680,
+    render: () => (
+      <AgentsCardFixture
+        agents={[
+          finished(
+            explore(),
+            "No other retry paths outside hub/workers",
+            51_000,
+          ),
+          ended(runner(), "stopped", { kind: "user", message: null }),
+          ended(
+            childAttempt("docs", {
+              ...explore(),
+              handle: "docs",
+              cut: cut("docs"),
+              description: "Check the docs for the resume flag",
+              presentation: {
+                ...explore().presentation,
+                agent_id: "docs",
+                agent: "Docs check",
+                description: "Check the docs for the resume flag",
+              } as ChildAttempt["presentation"],
+            }),
+            "failed",
+            { kind: "failure", message: "Provider returned 500" },
           ),
         ]}
       />
@@ -378,6 +424,21 @@ export const agentSections: SmokeSection[] = [
         ]}
         rows={childRows}
         open="explore"
+      />
+    ),
+  },
+  {
+    id: "subagent-view-stopped",
+    title: "Panel · subagent you stopped: how it ended, no Stop, no composer",
+    width: 1040,
+    render: () => (
+      <AgentPanel
+        agents={[
+          ended(runner(), "stopped", { kind: "user", message: null }),
+          explore(),
+        ]}
+        rows={childRows}
+        open="runner"
       />
     ),
   },

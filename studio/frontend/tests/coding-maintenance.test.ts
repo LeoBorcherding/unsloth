@@ -622,7 +622,7 @@ for (const ownerGeneration of [1, 2, 100]) {
       "./transcript-model": transcriptModel,
       "./tool-report": { DisclosureMemory: "disclosures" },
       "./unsent-draft": { CodingUnsentDraft: "draft" },
-      "./workspace-model": { endedChanges: () => 0 },
+      "./workspace-model": { endedChanges: () => 0, toTurnTiming: () => ({ startedAt: null }) },
       "./recovery-controls": { CodingRecoveryControls: "recovery" },
       "./coding-composer": composer,
       "./composer-footer": { CommandFeedback: "command-feedback", ComposerFooter: "footer" },

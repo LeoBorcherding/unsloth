@@ -32,7 +32,7 @@ import {
 import { boundedContentKeyDown } from "./bounded-content";
 import { FileChangeReport } from "./file-change-report";
 import type { CodingRow } from "./run-types";
-import { declined, declinedWords } from "./transcript-model";
+import { declinedWords, type ToolEnd, toolEnd } from "./transcript-model";
 
 /** Expanded/collapsed choices outlive remounts (history paging, reconnect). */
 const Disclosures = createContext<Map<string, boolean> | null>(null);
@@ -221,10 +221,9 @@ function diffStats(tool: Tool) {
   return known ? { added, removed } : null;
 }
 
-const statusText: Record<string, string> = {
-  failed: "Failed",
-  cancelled: "Cancelled",
-  interrupted: "Interrupted",
+const endLabel: Partial<Record<ToolEnd["kind"], string>> = {
+  cancelled: "Stopped",
+  held_back: "Failed",
 };
 
 /** Tree geometry, in px from the row's left edge: the trunk (x 12.5) runs
@@ -390,13 +389,13 @@ export function ToolReport({
   const [open, toggle] = useDisclosure(key, false);
   const detail = useId();
   if (!tool) return null;
-  const refusal = declined(tool);
-  const words = refusal && declinedWords(refusal);
-  const failed = tool.status === "failed" && !refusal;
+  const end = toolEnd(tool);
+  const words = end && declinedWords(end);
+  const failed = end?.kind === "failed";
   const running = tool.status === "running";
   const { verb, subject } = toolLabel(tool);
   const stats = diffStats(tool);
-  const status = words?.label ?? statusText[tool.status];
+  const status = words?.label ?? (end && endLabel[end.kind]);
   const output = tool.output.replace(/\s+$/, "");
   return (
     <div
@@ -432,9 +431,7 @@ export function ToolReport({
                 </span>
               </span>
             )}
-            {status && !failed && (
-              <span className="shrink-0 text-[11px]">{status}</span>
-            )}
+            {status && <span className="shrink-0 text-[11px]">{status}</span>}
           </>
         }
       >
@@ -478,8 +475,8 @@ export function ToolReport({
 export function CommandOutput({ row }: { row: CodingRow }) {
   const tool = row.tool;
   if (!tool) return null;
-  const refusal = declined(tool);
-  const sentence = refusal && declinedWords(refusal)?.sentence;
+  const end = toolEnd(tool);
+  const sentence = end && declinedWords(end)?.sentence;
   const output = tool.output.replace(/\s+$/, "");
   if (sentence)
     return (

@@ -72,6 +72,7 @@ const subagent = (
   tokens: null,
   elapsedMs: 38_000,
   readOnly: false,
+  end: null,
 });
 
 const activity = (overrides: Partial<ChatActivity> = {}): ChatActivity => ({
@@ -132,6 +133,7 @@ test("a waiting subagent makes its chat and its project need you, over running a
             subagent("runner", "waiting", "Test runner"),
             subagent("explore", "running", "Explore"),
             subagent("done", "done"),
+            subagent("halted", "stopped"),
             subagent("broken", "failed"),
             subagent("restored", "unknown"),
           ],
@@ -157,7 +159,11 @@ test("a waiting subagent makes its chat and its project need you, over running a
       ["restored", "unknown", null],
     ],
   );
-  assert.equal(row.finishedSubagents, 2);
+  assert.deepEqual(
+    row.endedSubagents.map(({ count, word }) => `${count} ${word}`),
+    ["1 finished", "1 stopped", "1 failed"],
+    "a stopped or failed agent is not counted as finished",
+  );
   assert.equal(find(list, "b").status.kind, "running");
 });
 
@@ -322,6 +328,30 @@ test("grouped by project: one group per folder, chats without one under Chats", 
   };
   assert.equal(named("C:\\work\\repo\\"), "repo");
   assert.equal(named("/"), "/");
+});
+
+test("a chat in a worktree sits in the group of its repository's project", () => {
+  const worktree = {
+    ...chat("w", "/work/.studio.mimir-worktrees/v2-goal"),
+    project: "/work/studio",
+  };
+  const [section] = sections([chat("a", "/work/studio"), worktree]);
+  assert.ok(section.kind === "projects");
+  assert.deepEqual(
+    section.projects.map((project) => [
+      project.name,
+      project.chats.map((row) => [row.id, row.cwd]),
+    ]),
+    [
+      [
+        "studio",
+        [
+          ["a", "/work/studio"],
+          ["w", "/work/.studio.mimir-worktrees/v2-goal"],
+        ],
+      ],
+    ],
+  );
 });
 
 test("grouped by status: needs you, running, finished, idle, leaving out empty groups", () => {

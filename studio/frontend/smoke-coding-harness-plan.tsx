@@ -14,7 +14,7 @@ import {
 import { PlanCard } from "@/features/coding/plan-card";
 import type { NativePlan } from "@/features/coding/plan-types";
 import type { CodingRun, CodingRunState } from "@/features/coding/run-session";
-import type { CodingRow } from "@/features/coding/run-types";
+import type { CodingRow, ToolOutcome } from "@/features/coding/run-types";
 import { TranscriptBlocks } from "@/features/coding/transcript";
 import {
   latestWindow,
@@ -110,6 +110,7 @@ const heldWrite: CodingRow = {
     status: "failed",
     output:
       "Plan mode is read-only: 'write_file' cannot change files until the user approves the plan.",
+    outcome: { kind: "failed", reason: null },
     clipped: false,
     quiet: false,
     row_group: null,
@@ -240,7 +241,7 @@ function Transcript() {
 const command = (
   id: string,
   argument: string,
-  status: string,
+  outcome: ToolOutcome,
   output: string,
 ): CodingRow => ({
   id,
@@ -253,8 +254,9 @@ const command = (
     name: "shell",
     title: argument,
     argument,
-    status,
+    status: "failed",
     output,
+    outcome,
     clipped: false,
     quiet: false,
     row_group: null,
@@ -271,16 +273,27 @@ const denialRows: CodingRow[] = [
   command(
     "d1",
     "rm -rf build",
-    "failed",
+    { kind: "denied", reason: "keep the build folder" },
     "The user denied this tool call and said: keep the build folder",
   ),
   command(
     "d2",
     "cp dist/app ~/bin/app",
-    "failed",
+    { kind: "refused", reason: "Writes outside the project are off." },
     "Tool execution denied: Writes outside the project are off.",
   ),
-  command("d3", "pytest -q", "failed", "1 failed, 12 passed"),
+  command(
+    "d3",
+    "pytest -q",
+    { kind: "failed", reason: null },
+    "1 failed, 12 passed",
+  ),
+  command(
+    "d5",
+    "npm run dev",
+    { kind: "cancelled", reason: null },
+    "VITE ready in 412 ms",
+  ),
   {
     id: "denials-reply",
     kind: "assistant",
@@ -290,7 +303,7 @@ const denialRows: CodingRow[] = [
   command(
     "d4",
     "rm -rf build/cache",
-    "failed",
+    { kind: "denied", reason: null },
     "The user denied this tool call.",
   ),
 ];

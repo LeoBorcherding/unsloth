@@ -483,21 +483,6 @@ export function ProjectFilesPanel({
   } | null>(null);
   const selection = picked?.key === sourceKey ? picked.lines : null;
 
-  // Opening at a line pages forward until the section that holds it.
-  const [reveal, setReveal] = useState<{ path: string; line: number } | null>(
-    null,
-  );
-  useEffect(() => {
-    if (selected && line !== null) setReveal({ path: selected.path, line });
-  }, [selected?.path, line]);
-  const revealLine =
-    reveal && selected && reveal.path === selected.path ? reveal.line : null;
-  useEffect(() => {
-    if (revealLine === null || document?.kind !== "text" || !selected) return;
-    const last = selected.position.firstLine + document.text.split("\n").length;
-    if (revealLine >= last && document.next_offset !== null) void files.next();
-  }, [revealLine, document, selected, files]);
-
   const language = selected
     ? attachmentTextLanguage(selected.path, null)
     : null;
@@ -665,7 +650,7 @@ export function ProjectFilesPanel({
                 onSelect={(lines) =>
                   setPicked(lines && { key: sourceKey, lines })
                 }
-                reveal={revealLine}
+                reveal={line}
                 onReference={
                   onReference &&
                   ((lines, ask) =>
@@ -788,7 +773,8 @@ function FileTab({
       files={host.files}
       git={gitSource(host)}
       active={active}
-      line={tab.line}
+      // A hidden Files pane holds the first file tab, not the selected one.
+      line={tab.path === host.files.activeTab()?.path ? tab.line : null}
       writing={writing}
       onReference={
         conversation &&

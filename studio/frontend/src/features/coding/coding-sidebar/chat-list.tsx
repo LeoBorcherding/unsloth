@@ -20,6 +20,7 @@ import {
 } from "lucide-react";
 import { type ReactNode, useEffect, useRef, useState } from "react";
 import { shortAge, shortDuration } from "../format";
+import { useElapsed } from "../subagent-card";
 import { agentLine, agentTitle } from "../subagent";
 import { DiffCount, StatusIcon, type StatusKind } from "../ui";
 import type { WaitReason } from "../workspace-model";
@@ -51,8 +52,8 @@ export interface ChatListActions {
   copyBranch(branch: string): void;
   /** Null when this host cannot open a file manager for the user. */
   openFolder: ((path: string) => void) | null;
-  /** Null while chats cannot be deleted. */
-  deleteChat: DeleteChat;
+  /** Null when this account may not delete chats. */
+  deleteChat: DeleteChat | null;
   toggleProject(path: string): void;
   /** A chat row is on screen; stable across renders. */
   wantGit(id: string, running: boolean): void;
@@ -351,9 +352,11 @@ function ChatRowView({
       >
         {chat.archived ? "Unarchive" : "Archive"}
       </MenuItem>,
-      <MenuItem key="delete" destructive={true} onSelect={onDelete}>
-        Delete chat…
-      </MenuItem>,
+      actions.deleteChat && (
+        <MenuItem key="delete" destructive={true} onSelect={onDelete}>
+          Delete chat…
+        </MenuItem>
+      ),
     ].filter(Boolean),
   ];
 
@@ -515,10 +518,11 @@ function SubagentRowView({
 }) {
   const { subagent, nested } = row;
   const waiting = subagent.status === "waiting";
-  const elapsed =
-    subagent.status === "running" && subagent.elapsedMs !== null
-      ? shortDuration(subagent.elapsedMs)
-      : null;
+  const running = useElapsed(
+    subagent.status === "running" ? subagent.elapsedMs : null,
+    true,
+  );
+  const elapsed = running === null ? null : shortDuration(running);
   const trailing =
     density === "compact" && waiting
       ? subagent.wait
@@ -592,10 +596,8 @@ function FinishedRowView({
         />
       </span>
       <span className="min-w-0 flex-1 truncate text-ui-12p5 text-coding-sidebar-muted">
-        {row.count} finished
-        <span className="sr-only">
-          {row.count === 1 ? " subagent" : " subagents"}
-        </span>
+        <span className="sr-only">Subagents: </span>
+        {row.ended.map(({ count, word }) => `${count} ${word}`).join(" · ")}
       </span>
     </button>
   );
@@ -752,7 +754,7 @@ export function ChatList({
           </div>
         );
       })}
-      {deleting && (
+      {deleting && actions.deleteChat && (
         <DeleteChatDialog
           chat={deleting}
           worktree={deleting.worktree ? { branch: deleting.branch } : null}
