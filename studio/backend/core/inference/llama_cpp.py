@@ -48113,7 +48113,14 @@ class LlamaCppBackend:
             and log_path is not None
             and self._is_signal_crash(exit_code)
         ):
-            record_crash_details(log_path, pid)
+            launched = getattr(self, "_process_env", None)
+            record_crash_details(
+                log_path,
+                pid,
+                launched[1]
+                if launched is not None and getattr(launched[0], "pid", None) == pid
+                else None,
+            )
         try:
             logger.info(
                 f"attempt log closed reason={reason} exit_code={exit_code} "

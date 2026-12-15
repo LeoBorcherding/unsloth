@@ -177,7 +177,23 @@ def test_a_hard_crash_records_details_for_the_crashed_pid(tmp_path, monkeypatch)
     recorded = _close_recording(
         b, tmp_path, monkeypatch, reason = "exited", exit_code = 0xC0000005, pid = 7
     )
-    assert recorded == [(b._llama_log_path, 7)]
+    assert recorded == [(b._llama_log_path, 7, None)]
+
+
+def test_crash_details_read_the_crashed_launch_env(tmp_path, monkeypatch):
+    b = _backend([])
+    launched = _types.SimpleNamespace(pid = 7)
+    b._process_env = (launched, {"DISABLE_RTSS_LAYER": "1"})
+    recorded = _close_recording(
+        b, tmp_path, monkeypatch, reason = "exited", exit_code = 0xC0000005, pid = 7
+    )
+    assert recorded == [(b._llama_log_path, 7, {"DISABLE_RTSS_LAYER": "1"})]
+    # Another launch's env is never attributed to this crash.
+    launched.pid = 8
+    recorded = _close_recording(
+        b, tmp_path, monkeypatch, reason = "exited", exit_code = 0xC0000005, pid = 7
+    )
+    assert recorded == [(b._llama_log_path, 7, None)]
 
 
 def test_a_kill_or_clean_exit_records_no_crash_details(tmp_path, monkeypatch):

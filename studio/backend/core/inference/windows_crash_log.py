@@ -5,14 +5,17 @@
 
 from __future__ import annotations
 
+import fnmatch
+import json
 import ntpath
+import os
 import subprocess
 import sys
 import threading
 import time
 import xml.etree.ElementTree as ET
 from pathlib import Path
-from typing import Optional
+from typing import Mapping, Optional
 
 _APPLICATION_ERROR_QUERY = (
     "*[System[Provider[@Name='Application Error'] and EventID=1000"
@@ -97,6 +100,13 @@ def _wait_for_fault(pid: int) -> Optional[str]:
 def _gpu_drivers() -> list[str]:
     import winreg
 
+    # The class key keeps records of removed cards; None (WMI failed) keeps every record.
+    try:
+        from utils.hardware.hardware import _claim_live_adapter, _windows_live_adapter_names
+
+        live = _windows_live_adapter_names()
+    except Exception:
+        live = None
     drivers = []
     try:
         with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, _DISPLAY_ADAPTERS_KEY) as adapters:
@@ -107,16 +117,36 @@ def _gpu_drivers() -> list[str]:
                         version = winreg.QueryValueEx(adapter, "DriverVersion")[0]
                 except OSError:
                     continue
+                if live is not None:
+                    claimed = _claim_live_adapter(name, live)
+                    if claimed is None:
+                        continue
+                    del live[claimed]
                 drivers.append(f"{name} {version}")
     except OSError:
         pass
     return drivers
 
 
-def _enabled_implicit_layers() -> list[str]:
+def _layer_manifests(env: Mapping[str, str]) -> list[str]:
     import winreg
 
-    layers = []
+    def _from_env(var: str) -> list[str]:
+        found = []
+        for entry in filter(None, (env.get(var) or "").split(os.pathsep)):
+            try:
+                names = sorted(f for f in os.listdir(entry) if f.lower().endswith(".json"))
+            except OSError:
+                if os.path.isfile(entry):  # The entry names a manifest itself.
+                    found.append(entry)
+                continue
+            found.extend(os.path.join(entry, f) for f in names)
+        return found
+
+    paths = _from_env("VK_ADD_IMPLICIT_LAYER_PATH")
+    if env.get("VK_IMPLICIT_LAYER_PATH"):
+        # Replaces the registry search, as the loader does.
+        return paths + _from_env("VK_IMPLICIT_LAYER_PATH")
     for hive in (winreg.HKEY_LOCAL_MACHINE, winreg.HKEY_CURRENT_USER):
         try:
             with winreg.OpenKey(hive, _IMPLICIT_LAYERS_KEY) as key:
@@ -124,17 +154,48 @@ def _enabled_implicit_layers() -> list[str]:
                     path, disabled, _ = winreg.EnumValue(key, index)
                     # The Vulkan loader skips any manifest whose value is nonzero.
                     if disabled == 0:
-                        layers.append(ntpath.basename(path))
+                        paths.append(path)
         except OSError:
             continue
+    return paths
+
+
+def _layer_is_active(layer: dict, env: Mapping[str, str]) -> bool:
+    enable = layer.get("enable_environment") or {}
+    if any(env.get(var.upper()) != value for var, value in enable.items()):
+        return False
+    if any(var.upper() in env for var in layer.get("disable_environment") or {}):
+        return False
+    disabled = {t.strip().lower() for t in env.get("VK_LOADER_LAYERS_DISABLE", "").split(",")}
+    if disabled & {"~implicit~", "~all~"}:
+        allowed = filter(None, env.get("VK_LOADER_LAYERS_ALLOW", "").split(","))
+        return any(fnmatch.fnmatch(layer.get("name", ""), pattern) for pattern in allowed)
+    return True
+
+
+def _implicit_layers(env: Optional[Mapping[str, str]] = None) -> list[str]:
+    # Windows env names are case-insensitive.
+    env = {k.upper(): v for k, v in (os.environ if env is None else env).items()}
+    layers = []
+    for path in _layer_manifests(env):
+        name = ntpath.basename(path)
+        try:
+            with open(path, encoding = "utf-8") as manifest:
+                data = json.load(manifest)
+            entries = data.get("layers") or [data.get("layer") or {}]
+            if not any(_layer_is_active(entry, env) for entry in entries):
+                name += " (inactive)"
+        except (OSError, ValueError, AttributeError, TypeError):
+            pass  # Unreadable: listed as registered, since whether it loads is unknown.
+        layers.append(name)
     return layers
 
 
-def _append_details(log_path: Path, pid: int) -> None:
+def _append_details(log_path: Path, pid: int, env: Optional[Mapping[str, str]] = None) -> None:
     lines = [
         f"[studio] crash {_wait_for_fault(pid) or 'module=unknown'}",
         f"[studio] gpu drivers: {', '.join(_gpu_drivers()) or 'unknown'}",
-        f"[studio] vulkan implicit layers: {', '.join(_enabled_implicit_layers()) or 'none'}",
+        f"[studio] vulkan implicit layers: {', '.join(_implicit_layers(env)) or 'none'}",
     ]
     try:
         with open(log_path, "a", encoding = "utf-8") as log:
@@ -143,14 +204,16 @@ def _append_details(log_path: Path, pid: int) -> None:
         pass
 
 
-def record_crash_details(log_path: Path, pid: int) -> None:
-    """Appends the details from a daemon thread, so a CPU fallback never waits on the event log."""
+def record_crash_details(
+    log_path: Path, pid: int, env: Optional[Mapping[str, str]] = None
+) -> None:
+    """Appends the details from a daemon thread, so a CPU fallback never waits on the event log. ``env`` is the crashed launch's environment (default: this process's)."""
     if sys.platform != "win32":
         return
     try:
         threading.Thread(
             target = _append_details,
-            args = (log_path, pid),
+            args = (log_path, pid, env),
             daemon = True,
             name = "llama-crash-details",
         ).start()

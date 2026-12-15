@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import json
 import subprocess
 import sys
 import types
@@ -133,31 +134,122 @@ def _fake_winreg(
     monkeypatch.setitem(sys.modules, "winreg", registry)
 
 
-def test_gpu_drivers_skip_subkeys_that_are_not_adapters(monkeypatch):
+def _adapters(monkeypatch, live):
+    from utils.hardware import hardware as hw
+
+    monkeypatch.setattr(hw, "_windows_live_adapter_names", lambda: live)
     root = f"HKLM\\{wcl._DISPLAY_ADAPTERS_KEY}"
     _fake_winreg(
         monkeypatch,
-        subkeys = {root: ["0000", "Properties"]},
+        subkeys = {root: ["0000", "0001", "Properties"]},
         values = {
             f"{root}\\0000": {"DriverDesc": "AMD Radeon RX 5700 XT", "DriverVersion": "32.0.1"},
+            f"{root}\\0001": {
+                "DriverDesc": "NVIDIA GeForce RTX 5060 Ti",
+                "DriverVersion": "32.0.15.7",
+            },
             f"{root}\\Properties": {},
         },
     )
+
+
+def test_gpu_drivers_list_only_present_adapters(monkeypatch):
+    # The RTX record outlives the removed card; WMI lists only the seated one.
+    _adapters(monkeypatch, ["AMD Radeon RX 5700 XT"])
     assert wcl._gpu_drivers() == ["AMD Radeon RX 5700 XT 32.0.1"]
 
 
-def test_implicit_layers_list_enabled_manifests_by_file_name_from_both_hives(monkeypatch):
+def test_gpu_drivers_keep_every_record_when_wmi_cannot_say(monkeypatch):
+    _adapters(monkeypatch, None)
+    assert wcl._gpu_drivers() == [
+        "AMD Radeon RX 5700 XT 32.0.1",
+        "NVIDIA GeForce RTX 5060 Ti 32.0.15.7",
+    ]
+
+
+def _manifest(directory, file_name, **layer):
+    path = directory / file_name
+    path.write_text(json.dumps({"file_format_version": "1.0.0", "layer": layer}), encoding = "utf-8")
+    return str(path)
+
+
+def test_implicit_layers_list_registered_manifests_by_file_name_from_both_hives(
+    monkeypatch, tmp_path
+):
+    a = _manifest(tmp_path, "VkLayer_a.json", name = "VK_LAYER_a")
+    c = _manifest(tmp_path, "VkLayer_c.json", name = "VK_LAYER_c")
     _fake_winreg(
         monkeypatch,
         values = {
-            f"HKLM\\{wcl._IMPLICIT_LAYERS_KEY}": {
-                r"C:\Tools\VkLayer_a.json": 0,
-                r"C:\Old\b.json": 1,
-            },
-            f"HKCU\\{wcl._IMPLICIT_LAYERS_KEY}": {r"C:\Users\me\VkLayer_c.json": 0},
+            f"HKLM\\{wcl._IMPLICIT_LAYERS_KEY}": {a: 0, r"C:\Old\b.json": 1},
+            f"HKCU\\{wcl._IMPLICIT_LAYERS_KEY}": {c: 0},
         },
     )
-    assert wcl._enabled_implicit_layers() == ["VkLayer_a.json", "VkLayer_c.json"]
+    assert wcl._implicit_layers({}) == ["VkLayer_a.json", "VkLayer_c.json"]
+
+
+def test_implicit_layers_mark_the_ones_their_environment_keeps_off(monkeypatch, tmp_path):
+    steam = _manifest(
+        tmp_path,
+        "steamoverlay_vulkan_layer64.json",
+        name = "VK_LAYER_VALVE_steam_overlay_64",
+        enable_environment = {"ENABLE_VK_LAYER_VALVE_steam_overlay_1": "1"},
+        disable_environment = {"DISABLE_VK_LAYER_VALVE_steam_overlay_1": "1"},
+    )
+    rtss = _manifest(
+        tmp_path,
+        "RTSSVkLayer64.json",
+        name = "VK_LAYER_RTSS",
+        disable_environment = {"DISABLE_RTSS_LAYER": "1"},
+    )
+    obs = _manifest(tmp_path, "obs-vulkan64.json", name = "VK_LAYER_OBS_hook")
+    _fake_winreg(
+        monkeypatch,
+        values = {f"HKLM\\{wcl._IMPLICIT_LAYERS_KEY}": {steam: 0, rtss: 0, obs: 0}},
+    )
+    assert wcl._implicit_layers({"disable_rtss_layer": "1"}) == [
+        "steamoverlay_vulkan_layer64.json (inactive)",
+        "RTSSVkLayer64.json (inactive)",
+        "obs-vulkan64.json",
+    ]
+    assert wcl._implicit_layers({"ENABLE_VK_LAYER_VALVE_steam_overlay_1": "1"})[0] == (
+        "steamoverlay_vulkan_layer64.json"
+    )
+    # The no-layers retry keeps only the allowed layers.
+    assert wcl._implicit_layers({
+        "VK_LOADER_LAYERS_DISABLE": "~implicit~",
+        "VK_LOADER_LAYERS_ALLOW": "*OBS*",
+    })[1:] == ["RTSSVkLayer64.json (inactive)", "obs-vulkan64.json"]
+
+
+def test_implicit_layers_include_the_env_layer_paths(monkeypatch, tmp_path):
+    registered = _manifest(tmp_path, "VkLayer_reg.json", name = "VK_LAYER_reg")
+    extra = tmp_path / "extra"
+    extra.mkdir()
+    _manifest(extra, "VkLayer_added.json", name = "VK_LAYER_added")
+    override = _manifest(tmp_path, "VkLayer_override.json", name = "VK_LAYER_override")
+    _fake_winreg(
+        monkeypatch,
+        values = {f"HKLM\\{wcl._IMPLICIT_LAYERS_KEY}": {registered: 0}},
+    )
+    assert wcl._implicit_layers({"VK_ADD_IMPLICIT_LAYER_PATH": str(extra)}) == [
+        "VkLayer_added.json",
+        "VkLayer_reg.json",
+    ]
+    # VK_IMPLICIT_LAYER_PATH replaces the registry search.
+    assert wcl._implicit_layers({"VK_IMPLICIT_LAYER_PATH": override}) == [
+        "VkLayer_override.json"
+    ]
+
+
+def test_unreadable_manifests_are_listed_as_registered(monkeypatch, tmp_path):
+    broken = tmp_path / "VkLayer_broken.json"
+    broken.write_text("{", encoding = "utf-8")
+    _fake_winreg(
+        monkeypatch,
+        values = {f"HKLM\\{wcl._IMPLICIT_LAYERS_KEY}": {str(broken): 0}},
+    )
+    assert wcl._implicit_layers({}) == ["VkLayer_broken.json"]
 
 
 def test_details_append_after_the_attempt_end_line(tmp_path, monkeypatch):
@@ -167,7 +259,7 @@ def test_details_append_after_the_attempt_end_line(tmp_path, monkeypatch):
     )
     monkeypatch.setattr(wcl, "_wait_for_fault", lambda pid: None)
     monkeypatch.setattr(wcl, "_gpu_drivers", lambda: ["GPU 1.0"])
-    monkeypatch.setattr(wcl, "_enabled_implicit_layers", lambda: [])
+    monkeypatch.setattr(wcl, "_implicit_layers", lambda env: [])
     wcl._append_details(log_path, 1)
     assert log_path.read_text(encoding = "utf-8").splitlines()[1:] == [
         "[studio] crash module=unknown",
@@ -195,5 +287,5 @@ def test_record_runs_off_the_calling_thread_on_windows(tmp_path, monkeypatch):
 
     monkeypatch.setattr(wcl.sys, "platform", "win32")
     monkeypatch.setattr(wcl.threading, "Thread", _Thread)
-    wcl.record_crash_details(tmp_path / "llama.log", 7)
-    assert started == [(wcl._append_details, (tmp_path / "llama.log", 7), True)]
+    wcl.record_crash_details(tmp_path / "llama.log", 7, {"A": "1"})
+    assert started == [(wcl._append_details, (tmp_path / "llama.log", 7, {"A": "1"}), True)]
