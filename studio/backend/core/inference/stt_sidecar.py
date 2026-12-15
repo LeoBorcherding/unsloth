@@ -1864,7 +1864,12 @@ class WhisperSttSidecar:
             try:
                 if on_progress is not None:
                     text = self._transcribe_decoded(
-                        model_id, decoded_audio, generate_kwargs, cancel_event, on_progress, **timing
+                        model_id,
+                        decoded_audio,
+                        generate_kwargs,
+                        cancel_event,
+                        on_progress,
+                        **timing,
                     )
                 elif cancel_event is None:
                     text = self._transcribe_decoded(

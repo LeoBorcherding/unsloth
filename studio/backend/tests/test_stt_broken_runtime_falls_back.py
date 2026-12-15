@@ -102,10 +102,16 @@ def test_the_fallback_fetches_the_transformers_snapshot_it_needs(monkeypatch):
     started = _shared_setup_1(monkeypatch, stt_sidecar)
 
     assert inference_routes._prepare_runtime_fallback_checkpoint("gguf", "mtmd", "small") is False
-    assert inference_routes._prepare_runtime_fallback_checkpoint("gguf", "transformers", "base") is False
+    assert (
+        inference_routes._prepare_runtime_fallback_checkpoint("gguf", "transformers", "base")
+        is False
+    )
     assert started == []
 
-    assert inference_routes._prepare_runtime_fallback_checkpoint("gguf", "transformers", "small") is True
+    assert (
+        inference_routes._prepare_runtime_fallback_checkpoint("gguf", "transformers", "small")
+        is True
+    )
     assert started == [("small", None)]
 
 

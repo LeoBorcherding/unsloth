@@ -465,7 +465,13 @@ def test_timed_segments_are_offset_by_their_window(monkeypatch):
     class FakeWorker:
         generation_config = SimpleNamespace(is_multilingual = True)
 
-        def transcribe_window(self, pcm, _generate_kwargs, _cancel_event = None, segments = False):
+        def transcribe_window(
+            self,
+            pcm,
+            _generate_kwargs,
+            _cancel_event = None,
+            segments = False,
+        ):
             assert segments is True
             consumed = min(len(np.frombuffer(pcm, dtype = np.float32)), 20 * 16000)
             return "words", consumed, [{"start": 1.0, "end": 2.5, "text": "words"}]
