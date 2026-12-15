@@ -83,31 +83,3 @@ def check_resident(expected: Optional[str]) -> None:
             f"not {expected}). Run the benchmark again."
         )
 
-
-class ScoringLoadGuardMiddleware:
-    """Pure ASGI: refuses model loads and unloads while a scoring runs, whichever route they use."""
-
-    def __init__(self, app):
-        self.app = app
-
-    async def __call__(self, scope, receive, send):
-        if (
-            _scorings
-            and scope.get("type") == "http"
-            and scope.get("method") == "POST"
-            and (path := scope.get("path") or "") in LOAD_PATHS
-        ):
-            from core.inference.llama_keepwarm import _carries_bearer_credentials
-
-            # Uncredentialed calls go on to the route's own 401.
-            if _carries_bearer_credentials(scope, path) and scoring_active():
-                from starlette.responses import JSONResponse
-                await JSONResponse(
-                    {
-                        "detail": "A benchmark is scoring this model. Stop the flow scoring it "
-                        "or let it finish, then try again."
-                    },
-                    status_code = 409,
-                )(scope, receive, send)
-                return
-        await self.app(scope, receive, send)
