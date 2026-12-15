@@ -17,11 +17,13 @@ import inspect
 import itertools
 import os
 import pickle
+import queue
 import struct
 import subprocess
 import sys
 import threading
 import time
+import weakref
 import traceback
 from contextlib import contextmanager
 from pathlib import Path
@@ -42,6 +44,10 @@ _CALLABLE = "__diffusion_worker_callable__"
 _CALLBACK = "__diffusion_worker_callback__"
 # A callable a call returned (a listener's remover), run in the worker on each call.
 _HANDLE = "__diffusion_worker_handle__"
+# A bare object() a call returned (a slot turn): only its identity matters, so it stays in the worker.
+_TOKEN = "__diffusion_worker_token__"
+# The slot turn and follow-up flag a route sets around generate, which a process boundary would drop.
+_SLOT_CONTEXT = "_unsloth_worker_slot_context"
 
 
 class DiffusionWorkerError(RuntimeError):
@@ -139,7 +145,9 @@ class DiffusionWorkerClient:
         self._send_lock = threading.Lock()
         self._session: Optional[_Session] = None
         self._ids = itertools.count(1)
-        self._callbacks: dict[int, tuple[Callable[..., Any], bool]] = {}
+        self._callbacks: dict[int, Callable[..., Any]] = {}
+        self._forget: "queue.SimpleQueue[tuple[str, int]]" = queue.SimpleQueue()
+        self._forget_started = False
         self._stderr_tail: collections.deque = collections.deque(maxlen = _STDERR_TAIL_LINES)
 
     @property
@@ -216,6 +224,10 @@ class DiffusionWorkerClient:
                 if message[0] == "ready":
                     session.ready.set()
                     continue
+                if message[0] == "forget_callback":
+                    # The worker dropped its stub (a listener removed, a load ended): nothing can call it.
+                    self._callbacks.pop(message[1], None)
+                    continue
                 if message[0] == "callback":
                     # Its own thread: a callback that calls into the worker must not stall this reader.
                     threading.Thread(
@@ -249,30 +261,45 @@ class DiffusionWorkerClient:
         time.sleep(0.1)
         self._mark_dead(session, "exited")
 
-    def register_callback(
-        self,
-        fn: Callable[..., Any],
-        *,
-        once: bool = False,
-    ) -> tuple:
+    def register_callback(self, fn: Callable[..., Any]) -> tuple:
         call_id = next(self._ids)
-        self._callbacks[call_id] = (fn, once)
+        self._callbacks[call_id] = fn
         return (_CALLBACK, call_id)
 
     def release_callbacks(self, ids: list[int]) -> None:
         for call_id in ids:
             self._callbacks.pop(call_id, None)
 
+    def forget(self, kind: str, ident: int) -> None:
+        """Tell the worker the server dropped its proxy for a handle or token. Safe from a finalizer:
+        it only queues, and a sender thread writes the frame."""
+        self._forget.put((kind, ident))
+        if not self._forget_started:
+            with self._lock:
+                if not self._forget_started:
+                    self._forget_started = True
+                    threading.Thread(
+                        target = self._send_forgets, daemon = True, name = "diffusion-worker-forget"
+                    ).start()
+
+    def _send_forgets(self) -> None:
+        while True:
+            kind, ident = self._forget.get()
+            session = self._session
+            if session is None or session.dead is not None:
+                continue
+            try:
+                _write_frame(session.proc.stdin, self._send_lock, ("forget", kind, ident))
+            except (OSError, ValueError):
+                pass
+
     def _run_callback(
         self, session: _Session, callback_id: int, request_id: int, body: bytes
     ) -> None:
         try:
-            entry = self._callbacks.get(callback_id)
-            if entry is None:
+            fn = self._callbacks.get(callback_id)
+            if fn is None:
                 raise DiffusionWorkerError("The server no longer holds this callback.")
-            fn, once = entry
-            if once:
-                self._callbacks.pop(callback_id, None)
             args, kwargs = pickle.loads(body)
             reply = (
                 "callback_result",
@@ -402,8 +429,16 @@ class DiffusionWorkerClient:
             proc.wait(timeout = 5)
 
 
-def _is_handle(value: Any) -> bool:
-    return isinstance(value, tuple) and len(value) == 2 and value[0] == _HANDLE
+class _RemoteToken:
+    """Stands in for an identity token the worker handed out (a slot turn)."""
+
+    __slots__ = ("ident", "__weakref__")
+
+    def __init__(self, ident: int) -> None:
+        self.ident = ident
+
+    def __repr__(self) -> str:
+        return f"<remote token {self.ident:#x}>"
 
 
 class _RemoteLock:
@@ -455,6 +490,7 @@ class DiffusionWorkerBackend:
         object.__setattr__(self, "_local_lock", threading.Lock())
         object.__setattr__(self, "_in_flight", 0)
         object.__setattr__(self, "_holders", [])
+        object.__setattr__(self, "_tokens", weakref.WeakValueDictionary())
 
     @staticmethod
     def _account() -> Any:
@@ -465,22 +501,16 @@ class DiffusionWorkerBackend:
         if isinstance(value, tuple) and len(value) == 3 and value[0] == _CALLABLE:
 
             def forward(*args: Any, **kwargs: Any) -> Any:
-                # An on_* callback lives until it fires; any other lives for the call, or, when the
-                # call hands back a remover, until that remover runs.
-                held: list[int] = []
-                args = tuple(self._outgoing(a, held) for a in args)
-                kwargs = {
-                    k: self._outgoing(v, held, once = k.startswith("on_")) for k, v in kwargs.items()
-                }
+                # A callback lives as long as the worker holds its stub; a failed call may never build one.
+                sent: list[int] = []
+                args = tuple(self._outgoing(a, sent) for a in args)
+                kwargs = {k: self._outgoing(v, sent) for k, v in kwargs.items()}
                 try:
                     result = self._client.call(name, *args, account = self._account(), **kwargs)
                 except BaseException:
-                    self._client.release_callbacks(held)
+                    self._client.release_callbacks(sent)
                     raise
-                if _is_handle(result):
-                    return self._incoming(result, held)
-                self._client.release_callbacks(held)
-                return result
+                return self._incoming(result)
 
             forward.__name__ = name
             # The routes probe the engine's signature to decide which options it takes.
@@ -502,30 +532,35 @@ class DiffusionWorkerBackend:
     def __setattr__(self, name: str, value: Any) -> None:
         raise AttributeError(f"{name} lives in the image worker and cannot be set from the server")
 
-    def _outgoing(
-        self,
-        value: Any,
-        held: list[int],
-        *,
-        once: bool = False,
-    ) -> Any:
+    def _outgoing(self, value: Any, sent: list[int]) -> Any:
+        if isinstance(value, _RemoteToken):
+            return (_TOKEN, value.ident)
         if callable(value) and not isinstance(value, type):
-            marker = self._client.register_callback(value, once = once)
-            if not once:
-                held.append(marker[1])
+            marker = self._client.register_callback(value)
+            sent.append(marker[1])
             return marker
         return value
 
-    def _incoming(self, value: tuple, held: list[int]) -> Callable[..., Any]:
-        handle = value[1]
+    def _incoming(self, value: Any) -> Any:
+        if not (isinstance(value, tuple) and len(value) == 2):
+            return value
+        kind, ident = value
+        if kind == _TOKEN:
+            # One proxy per worker object, so ``is`` and ``in`` on turns keep working in the server.
+            with self._local_lock:
+                token = self._tokens.get(ident)
+                if token is None:
+                    token = self._tokens[ident] = _RemoteToken(ident)
+                    weakref.finalize(token, self._client.forget, _TOKEN, ident)
+            return token
+        if kind == _HANDLE:
 
-        def call_handle(*args: Any, **kwargs: Any) -> Any:
-            try:
-                return self._client.call(_HANDLE, handle, *args, account = self._account(), **kwargs)
-            finally:
-                self._client.release_callbacks(held)
+            def call_handle(*args: Any, **kwargs: Any) -> Any:
+                return self._client.call(_HANDLE, ident, *args, account = self._account(), **kwargs)
 
-        return call_handle
+            weakref.finalize(call_handle, self._client.forget, _HANDLE, ident)
+            return call_handle
+        return value
 
     @property
     def _generate_lock(self) -> "_RemoteLock":
@@ -541,6 +576,15 @@ class DiffusionWorkerBackend:
             yield
         finally:
             self._client.cancel(call_id)
+
+    def _slot_context(self, sent: list[int]) -> Optional[tuple]:
+        diffusion = sys.modules.get("core.inference.diffusion")
+        if diffusion is None:
+            return None
+        turn, follow_up = diffusion._RESERVED_SLOT_TURN.get(), diffusion._SLOT_FOLLOW_UP.get()
+        if turn is None and not follow_up:
+            return None
+        return (self._outgoing(turn, sent), follow_up)
 
     def generation_in_flight(self) -> bool:
         return self._in_flight > 0
@@ -589,9 +633,16 @@ class DiffusionWorkerBackend:
             object.__setattr__(self, "_in_flight", self._in_flight + 1)
             self._holders.append(cancel)
         try:
-            call_id, pending = self._client.submit(
-                "call", "generate", (), kwargs, account = self._account()
-            )
+            sent: list[int] = []
+            kwargs = {k: self._outgoing(v, sent) for k, v in kwargs.items()}
+            kwargs[_SLOT_CONTEXT] = self._slot_context(sent)
+            try:
+                call_id, pending = self._client.submit(
+                    "call", "generate", (), kwargs, account = self._account()
+                )
+            except BaseException:
+                self._client.release_callbacks(sent)
+                raise
             sent = False
             # The parent's ticket (Stop, a superseding load) sets ``cancel``; the child stops only this call.
             while not pending.event.wait(0.05):
@@ -754,6 +805,23 @@ def _error_frame(call_id: int, exc: BaseException) -> tuple:
     return ("error", call_id, payload, type(exc).__name__, str(exc), traceback.format_exc())
 
 
+@contextmanager
+def _slot_context(context: Optional[tuple], incoming: Callable[[Any], Any]):
+    if context is None:
+        yield
+        return
+    from core.inference import diffusion
+
+    turn, follow_up = context
+    reserved = diffusion._RESERVED_SLOT_TURN.set(incoming(turn))
+    flag = diffusion._SLOT_FOLLOW_UP.set(follow_up)
+    try:
+        yield
+    finally:
+        diffusion._SLOT_FOLLOW_UP.reset(flag)
+        diffusion._RESERVED_SLOT_TURN.reset(reserved)
+
+
 def serve(target: Any, stdin, stdout) -> None:
     from core.inference.generation_ticket import GenerationTicket, generation_ticket
     from utils.account_context import run_as
@@ -763,9 +831,18 @@ def serve(target: Any, stdin, stdout) -> None:
     tickets_lock = threading.Lock()
     waiter_cm: dict[int, Any] = {}
     handles: dict[int, Callable[..., Any]] = {}
+    tokens: dict[int, object] = {}
     handle_ids = itertools.count(1)
     replies: dict[int, _Pending] = {}
     replies_lock = threading.Lock()
+    # Written by a sender thread: a finalizer can run while this thread already holds send_lock.
+    dropped: "queue.SimpleQueue[int]" = queue.SimpleQueue()
+
+    def send_dropped() -> None:
+        while True:
+            _write_frame(stdout, send_lock, ("forget_callback", dropped.get()))
+
+    threading.Thread(target = send_dropped, daemon = True, name = "diffusion-worker-dropped").start()
 
     def callback_stub(callback_id: int) -> Callable[..., Any]:
         def stub(*args: Any, **kwargs: Any) -> Any:
@@ -780,11 +857,26 @@ def serve(target: Any, stdin, stdout) -> None:
                 return pending.value
             raise pending.value
 
+        weakref.finalize(stub, dropped.put, callback_id)
         return stub
 
     def incoming(value: Any) -> Any:
-        if isinstance(value, tuple) and len(value) == 2 and value[0] == _CALLBACK:
-            return callback_stub(value[1])
+        if isinstance(value, tuple) and len(value) == 2:
+            if value[0] == _CALLBACK:
+                return callback_stub(value[1])
+            if value[0] == _TOKEN:
+                # A token the server dropped is gone from every queue too: a fresh one reads as absent.
+                return tokens.get(value[1]) or object()
+        return value
+
+    def outgoing(value: Any) -> Any:
+        if type(value) is object:
+            tokens[id(value)] = value
+            return (_TOKEN, id(value))
+        if callable(value) and not isinstance(value, type):
+            handle = next(handle_ids)
+            handles[handle] = value
+            return (_HANDLE, handle)
         return value
 
     def run(
@@ -811,8 +903,7 @@ def serve(target: Any, stdin, stdout) -> None:
             else:
                 method, args, kwargs = payload
                 if method == _HANDLE:
-                    # A returned callable is a remover: it runs once, then the worker drops it.
-                    fn, args = handles.pop(args[0]), args[1:]
+                    fn, args = handles[args[0]], args[1:]
                 else:
                     fn = target
                     for part in method.split("."):
@@ -822,16 +913,13 @@ def serve(target: Any, stdin, stdout) -> None:
                 recheck = kwargs.pop(_RECHECK, None)
                 if recheck is not None:
                     kwargs["only_if"] = _child_guard(target, recheck)
+                slot_context = kwargs.pop(_SLOT_CONTEXT, None)
 
                 def invoke() -> Any:
-                    with generation_ticket(ticket):
+                    with generation_ticket(ticket), _slot_context(slot_context, incoming):
                         return fn(*args, **kwargs)
 
-                value = run_as(account, invoke) if account is not None else invoke()
-                if callable(value) and not isinstance(value, type):
-                    handle = next(handle_ids)
-                    handles[handle] = value
-                    value = (_HANDLE, handle)
+                value = outgoing(run_as(account, invoke) if account is not None else invoke())
             frame = ("result", call_id, pickle.dumps(value, protocol = _PICKLE_PROTOCOL))
         except BaseException as exc:  # noqa: BLE001 - every failure goes back to the caller
             frame = _error_frame(call_id, exc)
@@ -849,6 +937,10 @@ def serve(target: Any, stdin, stdout) -> None:
         op = message[0]
         if op == "shutdown":
             return
+        if op == "forget":
+            _, kind, ident = message
+            (tokens if kind == _TOKEN else handles).pop(ident, None)
+            continue
         if op == "callback_result":
             _, request_id, ok, payload = message
             with replies_lock:

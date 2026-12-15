@@ -50,6 +50,7 @@ _FAKE = textwrap.dedent(
             self._generate_lock = threading.Lock()
             self.listeners = []
             self.turns = 0
+            self.slot_turns = []
 
         @property
         def is_loaded(self):
@@ -75,7 +76,9 @@ _FAKE = textwrap.dedent(
         def swap_state(self):
             self._state = threading.Lock()
 
-        def generate(self, *, steps=200, sampler=None, shift=None, **_):
+        def generate(self, *, steps=200, sampler=None, shift=None, context=False, **_):
+            if context:
+                return self.generate_context()
             cancel = threading.Event()
             bind_generation_cancel(cancel)
             self._gen_cancel = cancel
@@ -131,10 +134,10 @@ _FAKE = textwrap.dedent(
             self._loading = None
             self._state = threading.Lock()
 
-        def begin_load(self, *, on_load_ready=None):
+        def begin_load(self, *, on_load_ready=None, fail=False):
             def publish():
                 time.sleep(0.05)
-                if on_load_ready is not None:
+                if on_load_ready is not None and not fail:
                     on_load_ready("family-x")
 
             threading.Thread(target=publish).start()
@@ -172,6 +175,30 @@ _FAKE = textwrap.dedent(
 
         def turn_count(self):
             return self.turns
+
+        def reserve_slot_turn(self):
+            turn = object()
+            self.slot_turns.append(turn)
+            return turn
+
+        def slot_turn_ready(self, turn):
+            return not self.slot_turns or self.slot_turns[0] is turn or turn not in self.slot_turns
+
+        def release_slot_turn(self, turn):
+            if turn in self.slot_turns:
+                self.slot_turns.remove(turn)
+
+        def slot_turn_count(self):
+            return len(self.slot_turns)
+
+        def generate_context(self):
+            from core.inference import diffusion
+
+            turn = diffusion._RESERVED_SLOT_TURN.get()
+            return {
+                "is_queued_turn": turn is not None and turn in self.slot_turns,
+                "follow_up": diffusion._SLOT_FOLLOW_UP.get(),
+            }
 
         def unload(self, only_if=None, **kwargs):
             if only_if is not None and not only_if():
@@ -479,21 +506,54 @@ def test_a_load_callback_runs_in_the_server_and_is_then_dropped(backend):
     assert _until(lambda: not backend._client._callbacks)
 
 
+def test_a_load_that_never_publishes_drops_its_callback(backend):
+    seen = []
+    assert backend.begin_load(on_load_ready = seen.append, fail = True) is True
+    assert _until(lambda: not backend._client._callbacks)
+    assert seen == []
+
+
 def test_a_slot_listener_runs_in_the_server_until_removed(backend):
     woken = []
     remove = backend.add_slot_listener(lambda: woken.append(1))
     assert backend.notify_slot() == 1
     assert woken == [1]
+    assert backend._client._callbacks
     remove()
     assert backend.notify_slot() == 0
     assert woken == [1]
-    assert not backend._client._callbacks
+    # The worker's remover closes over the listener, so both go once the server drops the remover.
+    del remove
+    assert _until(lambda: not backend._client._callbacks)
 
 
 def test_an_abort_check_answers_from_the_server(backend):
     assert backend.idle_batch_race("p", abort = lambda: True) == {"plan": "p", "aborted": True}
     assert backend.idle_batch_race("p", abort = lambda: False)["aborted"] is False
-    assert not backend._client._callbacks
+    assert _until(lambda: not backend._client._callbacks)
+
+
+def test_slot_turns_keep_their_identity_in_the_server(backend):
+    first = backend.reserve_slot_turn()
+    second = backend.reserve_slot_turn()
+    assert first is not second
+    assert backend.slot_turn_ready(first) is True
+    assert backend.slot_turn_ready(second) is False
+    backend.release_slot_turn(first)
+    assert backend.slot_turn_ready(second) is True
+    backend.release_slot_turn(second)
+    assert backend.slot_turn_count() == 0
+
+
+def test_generate_sees_the_routes_slot_turn_and_follow_up(backend):
+    from core.inference import diffusion
+
+    turn = backend.reserve_slot_turn()
+    with diffusion.reserved_slot_turn(turn):
+        assert backend.generate(context = True) == {"is_queued_turn": True, "follow_up": False}
+    with diffusion.slot_follow_up():
+        assert backend.generate(context = True) == {"is_queued_turn": False, "follow_up": True}
+    backend.release_slot_turn(turn)
 
 
 def test_the_generate_lock_is_the_workers_own(backend):
