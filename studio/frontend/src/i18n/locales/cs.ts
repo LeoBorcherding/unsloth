@@ -1009,6 +1009,7 @@ export const cs = {
       compare: "Porovnat",
       export: "Exportovat",
       exportError: "Běhy benchmarků se nepodařilo exportovat.",
+      deleteError: "Běhy benchmarků se nepodařilo smazat.",
       done: "Hotovo",
     },
     graph: {

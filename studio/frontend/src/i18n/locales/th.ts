@@ -957,6 +957,7 @@ export const th = {
       compare: "เปรียบเทียบ",
       export: "ส่งออก",
       exportError: "ส่งออกการรันเบนช์มาร์กไม่สำเร็จ",
+      deleteError: "ลบการรันเบนช์มาร์กไม่สำเร็จ",
       done: "เสร็จสิ้น",
     },
     graph: {

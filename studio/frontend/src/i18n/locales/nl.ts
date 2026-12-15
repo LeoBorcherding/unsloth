@@ -1020,6 +1020,7 @@ export const nl = {
       compare: "Vergelijken",
       export: "Exporteren",
       exportError: "Kan benchmarkruns niet exporteren.",
+      deleteError: "Kan benchmarkruns niet verwijderen.",
       done: "Klaar",
     },
     graph: {

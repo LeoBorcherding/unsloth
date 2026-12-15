@@ -1008,6 +1008,7 @@ export const id = {
       compare: "Bandingkan",
       export: "Ekspor",
       exportError: "Gagal mengekspor proses benchmark.",
+      deleteError: "Gagal menghapus proses benchmark.",
       done: "Selesai",
     },
     graph: {

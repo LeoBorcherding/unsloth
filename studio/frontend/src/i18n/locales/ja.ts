@@ -82,6 +82,7 @@ export const ja = {
       compare: "比較",
       export: "エクスポート",
       exportError: "ベンチマーク実行のエクスポートに失敗しました。",
+      deleteError: "ベンチマーク実行の削除に失敗しました。",
       done: "完了",
     },
     graph: {

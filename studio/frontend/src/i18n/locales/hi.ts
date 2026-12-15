@@ -81,6 +81,7 @@ export const hi = {
       compare: "तुलना करें",
       export: "एक्सपोर्ट करें",
       exportError: "बेंचमार्क रन एक्सपोर्ट नहीं हो सके।",
+      deleteError: "बेंचमार्क रन हटाए नहीं जा सके।",
       done: "पूर्ण",
     },
     graph: {

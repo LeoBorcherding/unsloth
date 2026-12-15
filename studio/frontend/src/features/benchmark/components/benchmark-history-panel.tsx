@@ -673,36 +673,47 @@ export function BenchmarkHistoryPanel() {
     [t],
   );
 
-  const handleDelete = useCallback(
-    async (runId: string) => {
-      try {
-        await deleteBenchmarkRun(runId);
-        setRuns((prev) => prev.filter((r) => r.id !== runId));
-        if (selectedRun?.id === runId) {
-          setSelectedRun(null);
+  const deleteRuns = useCallback(
+    async (ids: string[]) => {
+      const deleted = new Set<string>();
+      let failure: string | null = null;
+      for (const id of ids) {
+        try {
+          const res = await deleteBenchmarkRun(id);
+          if (res.success === false) throw new Error(res.message);
+          deleted.add(id);
+        } catch (err) {
+          failure ??= err instanceof Error ? err.message : String(err);
         }
-      } catch {
+      }
+      if (deleted.size > 0) {
+        setRuns((prev) => prev.filter((r) => !deleted.has(r.id)));
+        setSelectedIds((prev) => {
+          const next = new Set(prev);
+          for (const id of deleted) next.delete(id);
+          return next;
+        });
+        setSelectedRun((prev) => (prev && deleted.has(prev.id) ? null : prev));
+      }
+      if (failure !== null) {
+        toast.error(t("benchmark.history.deleteError"), {
+          description: failure || undefined,
+        });
       }
       setDeleteTarget(null);
     },
-    [selectedRun],
+    [t],
   );
 
-  const handleBulkDelete = useCallback(async () => {
-    const ids = Array.from(selectedIds);
-    for (const id of ids) {
-      try {
-        await deleteBenchmarkRun(id);
-      } catch {
-      }
-    }
-    setRuns((prev) => prev.filter((r) => !selectedIds.has(r.id)));
-    if (selectedRun && selectedIds.has(selectedRun.id)) {
-      setSelectedRun(null);
-    }
-    setSelectedIds(new Set());
-    setDeleteTarget(null);
-  }, [selectedIds, selectedRun]);
+  const handleDelete = useCallback(
+    (runId: string) => deleteRuns([runId]),
+    [deleteRuns],
+  );
+
+  const handleBulkDelete = useCallback(
+    () => deleteRuns(Array.from(selectedIds)),
+    [deleteRuns, selectedIds],
+  );
 
   const detail = selectedRun;
 

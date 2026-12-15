@@ -81,6 +81,7 @@ export const ar = {
       compare: "مقارنة",
       export: "تصدير",
       exportError: "تعذّر تصدير عمليات تشغيل الاختبار.",
+      deleteError: "تعذّر حذف عمليات تشغيل الاختبار.",
       done: "تم",
     },
     graph: {

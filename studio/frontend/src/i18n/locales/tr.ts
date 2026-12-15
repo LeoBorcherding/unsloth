@@ -1004,6 +1004,7 @@ export const tr = {
       compare: "Karşılaştır",
       export: "Dışa aktar",
       exportError: "Kıyaslama çalıştırmaları dışa aktarılamadı.",
+      deleteError: "Kıyaslama çalıştırmaları silinemedi.",
       done: "Bitti",
     },
     graph: {

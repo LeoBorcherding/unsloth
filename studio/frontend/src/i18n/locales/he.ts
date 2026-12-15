@@ -81,6 +81,7 @@ export const he = {
       compare: "השוואה",
       export: "ייצוא",
       exportError: "ייצוא הרצות הבנצ'מרק נכשל.",
+      deleteError: "מחיקת הרצות הבנצ'מרק נכשלה.",
       done: "סיום",
     },
     graph: {

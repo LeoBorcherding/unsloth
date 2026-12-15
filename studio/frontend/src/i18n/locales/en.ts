@@ -910,6 +910,7 @@ export const en = {
       compare: "Compare",
       export: "Export",
       exportError: "Failed to export benchmark runs.",
+      deleteError: "Failed to delete benchmark runs.",
       done: "Done",
     },
     graph: {

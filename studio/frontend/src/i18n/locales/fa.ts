@@ -1002,6 +1002,7 @@ export const fa = {
       compare: "مقایسه",
       export: "خروجی گرفتن",
       exportError: "خروجی گرفتن از اجراهای بنچمارک انجام نشد.",
+      deleteError: "حذف اجراهای بنچمارک انجام نشد.",
       done: "انجام شد",
     },
     graph: {

@@ -81,6 +81,7 @@ export const fr = {
       compare: "Comparer",
       export: "Exporter",
       exportError: "Échec de l’export des benchmarks.",
+      deleteError: "Échec de la suppression des benchmarks.",
       done: "Terminé",
     },
     graph: {

@@ -1009,6 +1009,7 @@ export const vi = {
       compare: "So sánh",
       export: "Xuất",
       exportError: "Không xuất được các lần đo hiệu năng.",
+      deleteError: "Không xóa được các lần đo hiệu năng.",
       done: "Xong",
     },
     graph: {

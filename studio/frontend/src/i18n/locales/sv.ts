@@ -78,6 +78,7 @@ export const sv = {
       compare: "Jämför",
       export: "Exportera",
       exportError: "Det gick inte att exportera benchmarkkörningarna.",
+      deleteError: "Det gick inte att ta bort benchmarkkörningarna.",
       done: "Klar",
     },
     graph: {

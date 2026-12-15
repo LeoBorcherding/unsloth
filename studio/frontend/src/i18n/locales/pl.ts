@@ -1015,6 +1015,7 @@ export const pl = {
       compare: "Porównaj",
       export: "Eksportuj",
       exportError: "Nie udało się wyeksportować przebiegów benchmarków.",
+      deleteError: "Nie udało się usunąć przebiegów benchmarków.",
       done: "Gotowe",
     },
     graph: {

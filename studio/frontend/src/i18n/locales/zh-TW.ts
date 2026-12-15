@@ -954,6 +954,7 @@ export const zhTW = {
       compare: "比較",
       export: "匯出",
       exportError: "無法匯出基準測試執行。",
+      deleteError: "無法刪除基準測試執行。",
       done: "完成",
     },
     graph: {

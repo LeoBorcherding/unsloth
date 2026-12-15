@@ -81,6 +81,7 @@ export const zhCN = {
       compare: "对比",
       export: "导出",
       exportError: "导出基准测试运行失败。",
+      deleteError: "删除基准测试运行失败。",
       done: "完成",
     },
     graph: {

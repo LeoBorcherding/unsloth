@@ -81,6 +81,7 @@ export const es = {
       compare: "Comparar",
       export: "Exportar",
       exportError: "No se pudieron exportar las ejecuciones de benchmark.",
+      deleteError: "No se pudieron eliminar las ejecuciones de benchmark.",
       done: "Listo",
     },
     graph: {

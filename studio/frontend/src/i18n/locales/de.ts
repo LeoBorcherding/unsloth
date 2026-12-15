@@ -81,6 +81,7 @@ export const de = {
       compare: "Vergleichen",
       export: "Exportieren",
       exportError: "Benchmark-Läufe konnten nicht exportiert werden.",
+      deleteError: "Benchmark-Läufe konnten nicht gelöscht werden.",
       done: "Fertig",
     },
     graph: {

@@ -81,6 +81,7 @@ export const ptBR = {
       compare: "Comparar",
       export: "Exportar",
       exportError: "Falha ao exportar as execuções de benchmark.",
+      deleteError: "Falha ao excluir as execuções de benchmark.",
       done: "Concluído",
     },
     graph: {

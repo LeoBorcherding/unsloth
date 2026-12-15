@@ -81,6 +81,7 @@ export const ko = {
       compare: "비교",
       export: "내보내기",
       exportError: "벤치마크 실행을 내보내지 못했습니다.",
+      deleteError: "벤치마크 실행을 삭제하지 못했습니다.",
       done: "완료",
     },
     graph: {
