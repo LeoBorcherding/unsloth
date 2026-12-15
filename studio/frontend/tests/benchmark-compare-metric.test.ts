@@ -5,18 +5,23 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 
-import { pickPrimaryMetric } from "../src/features/benchmark/lib/compare-metrics.ts";
-
-test("Compare leads with the run's headline metric, as history does", () => {
-  const metrics = [
-    { name: "acc,none", score: 0.25 },
-    { name: "acc_norm,none", score: 0.3 },
-  ];
-  assert.equal(pickPrimaryMetric(metrics, "acc_norm,none")?.name, "acc_norm,none");
-  assert.equal(pickPrimaryMetric(metrics)?.name, "acc,none");
-  const dialog = readFileSync(
-    new URL("../src/features/benchmark/components/benchmark-compare-dialog.tsx", import.meta.url),
+const read = (f: string) =>
+  readFileSync(
+    new URL(`../src/features/benchmark/components/${f}`, import.meta.url),
     "utf8",
   );
-  assert.match(dialog, /selectedRuns\.find\(\(r\) => r\.id === detail\.id\)\?\.default_metric/);
+
+test("history cards and the graph run list lead with the run's own headline metric", () => {
+  const history = read("benchmark-history-panel.tsx");
+  assert.match(
+    history,
+    /run\.metrics\.find\(\(x\) => x\.name === run\.default_metric\)/,
+  );
+  assert.match(history, /const metric = getDefaultMetric\(run\);/);
+  const graph = read("benchmark-graph-dialog.tsx");
+  assert.match(
+    graph,
+    /run\.metrics\.find\(\(m\) => m\.name === run\.default_metric\)/,
+  );
+  assert.match(graph, /<RunScore metric=\{getDefaultMetric\(run\)\} \/>/);
 });

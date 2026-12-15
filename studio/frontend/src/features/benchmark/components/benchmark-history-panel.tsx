@@ -26,6 +26,7 @@ import {
 import { Spinner } from "@/components/ui/spinner";
 import { useDebouncedValue } from "@/hooks";
 import { useT } from "@/i18n";
+import { isDownloadCancelled } from "@/lib/native-files";
 import { toast } from "@/lib/toast";
 import {
   AlertCircleIcon,
@@ -50,41 +51,42 @@ import {
   getBenchmarkRunDetail,
   listBenchmarkRuns,
 } from "../api/benchmark-api";
-import { formatMetricValue, isRatioScore } from "../lib/compare-metrics";
+import {
+  formatMetricValue,
+  isDisplayMetric,
+  isRatioScore,
+  type MetricTone,
+  metricGoodness,
+  metricTone,
+  ratioTone,
+} from "../lib/compare-metrics";
 import { GraphDialog } from "./benchmark-graph-dialog";
 import { useBenchmarkRuntimeStore } from "../stores/benchmark-runtime-store";
-
-const NON_METRIC_PATTERNS = new Set([
-  "sample_len",
-  "num_samples",
-  "n_samples",
-  "effective_samples",
-  "alias",
-  "name",
-  "bootstrap_iters",
-]);
-
-function isDisplayMetric(m: { name: string }): boolean {
-  const lower = m.name.toLowerCase().trim();
-  if (NON_METRIC_PATTERNS.has(lower)) {
-    return false;
-  }
-  if (lower.startsWith("sample_len")) {
-    return false;
-  }
-  return true;
-}
 
 function formatStderr(m: BenchmarkRunMetric): string | null {
   const err = m.stderr != null ? Number.parseFloat(m.stderr) : Number.NaN;
   if (!Number.isFinite(err)) return null;
-  return isRatioScore(m) ? (err * 100).toFixed(1) : String(Number(err.toPrecision(4)));
+  return isRatioScore(m)
+    ? (err * 100).toFixed(1)
+    : String(Number(err.toPrecision(4)));
 }
 
-function getDefaultScore(run: BenchmarkRunSummary): number | null {
-  if (!run.default_metric) return null;
-  const m = run.metrics.find((x) => x.name === run.default_metric);
-  return m?.score ?? null;
+function getDefaultMetric(
+  run: BenchmarkRunSummary,
+): BenchmarkRunMetric | undefined {
+  if (!run.default_metric) return undefined;
+  return run.metrics.find((x) => x.name === run.default_metric);
+}
+
+function compareGoodness(
+  a: BenchmarkRunSummary,
+  b: BenchmarkRunSummary,
+): number {
+  const ma = getDefaultMetric(a);
+  const mb = getDefaultMetric(b);
+  const ga = ma ? metricGoodness(ma) : Number.NEGATIVE_INFINITY;
+  const gb = mb ? metricGoodness(mb) : Number.NEGATIVE_INFINITY;
+  return ga === gb ? 0 : ga < gb ? -1 : 1;
 }
 
 function formatDate(iso: string): string {
@@ -124,17 +126,9 @@ function sortRuns(
           new Date(a.created_at).getTime() - new Date(b.created_at).getTime(),
       );
     case "score_desc":
-      return sorted.sort((a, b) => {
-        const sa = getDefaultScore(a) ?? -1;
-        const sb = getDefaultScore(b) ?? -1;
-        return sb - sa;
-      });
+      return sorted.sort((a, b) => compareGoodness(b, a));
     case "score_asc":
-      return sorted.sort((a, b) => {
-        const sa = getDefaultScore(a) ?? -1;
-        const sb = getDefaultScore(b) ?? -1;
-        return sa - sb;
-      });
+      return sorted.sort(compareGoodness);
     case "task_asc":
       return sorted.sort((a, b) => a.task.localeCompare(b.task));
     case "model_asc":
@@ -144,10 +138,14 @@ function sortRuns(
   }
 }
 
-function scoreColor(score: number): string {
-  if (score >= 0.75) return "text-emerald-600 dark:text-emerald-400";
-  if (score >= 0.5) return "text-amber-600 dark:text-amber-400";
-  return "text-red-600 dark:text-red-400";
+const TONE_CLASS: Record<MetricTone, string> = {
+  good: "text-emerald-600 dark:text-emerald-400",
+  fair: "text-amber-600 dark:text-amber-400",
+  poor: "text-red-600 dark:text-red-400",
+};
+
+function scoreColor(tone: MetricTone | null): string {
+  return tone ? TONE_CLASS[tone] : "text-foreground";
 }
 
 function filterRuns(
@@ -178,8 +176,7 @@ function RunCard({
   onToggleSelect: () => void;
 }) {
   const t = useT();
-  const score = getDefaultScore(run);
-  const accuracy = score != null ? (score * 100).toFixed(1) : null;
+  const metric = getDefaultMetric(run);
 
   return (
     <div className="group flex w-full items-center gap-4 rounded-lg border border-border/60 bg-card px-4 py-3 transition-colors hover:bg-accent/50">
@@ -196,12 +193,14 @@ function RunCard({
         className="flex min-w-0 flex-1 items-center gap-4 text-left"
       >
         <div className="flex w-20 shrink-0 items-baseline justify-center">
-          {accuracy != null ? (
+          {metric ? (
             <span
-              className={`text-lg font-bold tabular-nums ${scoreColor(score ?? 0)}`}
+              className={`text-lg font-bold tabular-nums ${scoreColor(metricTone(metric))}`}
             >
-              {accuracy}
-              <span className="text-xs font-medium">%</span>
+              {formatMetricValue(metric)}
+              {isRatioScore(metric) && (
+                <span className="text-xs font-medium">%</span>
+              )}
             </span>
           ) : (
             <span className="text-xs text-muted-foreground">--</span>
@@ -375,7 +374,7 @@ function RunDetailView({
                 {t("benchmark.history.accuracy")}
               </div>
               <div
-                className={`mt-0.5 text-lg font-bold tabular-nums ${scoreColor(detail.correct_count / Math.max(detail.total_count, 1))}`}
+                className={`mt-0.5 text-lg font-bold tabular-nums ${scoreColor(ratioTone(detail.correct_count / Math.max(detail.total_count, 1)))}`}
               >
                 {accuracy}%
                 <span className="ml-1 text-xs font-normal text-muted-foreground/60">
@@ -413,7 +412,7 @@ function RunDetailView({
                   className="gap-1 px-3 py-1.5 text-xs"
                 >
                   <span className="text-muted-foreground/70">{m.name}:</span>
-                  <span className={scoreColor(m.score)}>
+                  <span className={scoreColor(metricTone(m))}>
                     {formatMetricValue(m)}
                     {isRatioScore(m) ? "%" : ""}
                   </span>
@@ -488,7 +487,7 @@ function CompareColumn({ detail }: { detail: BenchmarkRunDetail }) {
             {t("benchmark.history.accuracy")}
           </div>
           <div
-            className={`mt-0.5 text-lg font-bold tabular-nums ${scoreColor(detail.correct_count / Math.max(detail.total_count, 1))}`}
+            className={`mt-0.5 text-lg font-bold tabular-nums ${scoreColor(ratioTone(detail.correct_count / Math.max(detail.total_count, 1)))}`}
           >
             {accuracy}%
             <span className="ml-1 text-xs font-normal text-muted-foreground/60">
@@ -526,12 +525,14 @@ function CompareColumn({ detail }: { detail: BenchmarkRunDetail }) {
               className="gap-1 px-3 py-1.5 text-xs"
             >
               <span className="text-muted-foreground/70">{m.name}:</span>
-              <span className={scoreColor(m.score)}>
+              <span className={scoreColor(metricTone(m))}>
                 {formatMetricValue(m)}
                 {isRatioScore(m) ? "%" : ""}
               </span>
               {formatStderr(m) && (
-                <span className="text-muted-foreground/50">±{formatStderr(m)}</span>
+                <span className="text-muted-foreground/50">
+                  ±{formatStderr(m)}
+                </span>
               )}
             </Badge>
           ))}
@@ -659,45 +660,49 @@ export function BenchmarkHistoryPanel() {
     [t],
   );
 
-  const handleDelete = useCallback(
-    async (runId: string) => {
-      try {
-        await deleteBenchmarkRun(runId);
-        setRuns((prev) => prev.filter((r) => r.id !== runId));
-        if (selectedRun?.id === runId) {
-          setSelectedRun(null);
+  const deleteRuns = useCallback(
+    async (ids: string[]) => {
+      const deleted = new Set<string>();
+      let failure: string | null = null;
+      for (const id of ids) {
+        try {
+          const res = await deleteBenchmarkRun(id);
+          if (res.success === false) throw new Error(res.message);
+          deleted.add(id);
+        } catch (err) {
+          failure ??= err instanceof Error ? err.message : String(err);
         }
-      } catch {
+      }
+      if (deleted.size > 0) {
+        setRuns((prev) => prev.filter((r) => !deleted.has(r.id)));
+        setSelectedIds((prev) => {
+          const next = new Set(prev);
+          for (const id of deleted) next.delete(id);
+          return next;
+        });
+        setSelectedRun((prev) => (prev && deleted.has(prev.id) ? null : prev));
+      }
+      if (failure !== null) {
+        toast.error(t("benchmark.history.deleteError"), {
+          description: failure || undefined,
+        });
       }
       setDeleteTarget(null);
     },
-    [selectedRun],
+    [t],
   );
 
-  const handleBulkDelete = useCallback(async () => {
-    const ids = Array.from(selectedIds);
-    for (const id of ids) {
-      try {
-        await deleteBenchmarkRun(id);
-      } catch {
-      }
-    }
-    setRuns((prev) => prev.filter((r) => !selectedIds.has(r.id)));
-    if (selectedRun && selectedIds.has(selectedRun.id)) {
-      setSelectedRun(null);
-    }
-    setSelectedIds(new Set());
-    setDeleteTarget(null);
-  }, [selectedIds, selectedRun]);
+  const handleDelete = useCallback(
+    (runId: string) => deleteRuns([runId]),
+    [deleteRuns],
+  );
+
+  const handleBulkDelete = useCallback(
+    () => deleteRuns(Array.from(selectedIds)),
+    [deleteRuns, selectedIds],
+  );
 
   const detail = selectedRun;
-
-  const handleCompare = useCallback(() => {
-    if (selectedIds.size < 2) {
-      return;
-    }
-    setCompareMode(true);
-  }, [selectedIds]);
 
   const [compareMode, setCompareMode] = useState(false);
   const [compareDetails, setCompareDetails] = useState<BenchmarkRunDetail[]>(
@@ -713,8 +718,7 @@ export function BenchmarkHistoryPanel() {
       try {
         const d = await getBenchmarkRunDetail(id);
         details.push(d);
-      } catch {
-      }
+      } catch {}
     }
     setCompareDetails(details);
     setLoadingCompare(false);
@@ -820,17 +824,18 @@ export function BenchmarkHistoryPanel() {
                 try {
                   await exportBenchmarkRuns(Array.from(selectedIds));
                 } catch (err) {
+                  if (isDownloadCancelled(err)) return;
                   toast.error(
-                    err instanceof Error ? err.message : t("benchmark.history.exportError"),
+                    err instanceof Error
+                      ? err.message
+                      : t("benchmark.history.exportError"),
                   );
                 } finally {
                   setExporting(false);
                 }
               }}
             >
-              {exporting ? (
-                <Spinner className="mr-1 size-3" />
-              ) : null}
+              {exporting ? <Spinner className="mr-1 size-3" /> : null}
               {t("benchmark.history.export")}
             </Button>
             <Button

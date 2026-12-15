@@ -9,7 +9,8 @@ import { registerBundlerResolver } from "./helpers/kit.ts";
 
 registerBundlerResolver();
 
-const { modelLabels } = await import("../src/features/benchmark/lib/model-labels.ts");
+const { modelLabels } =
+  await import("../src/features/benchmark/lib/model-labels.ts");
 
 test("two models with one folder name stay two models, labelled with enough of their path", () => {
   const labels = modelLabels([
@@ -21,17 +22,43 @@ test("two models with one folder name stay two models, labelled with enough of t
   ]);
   assert.equal(labels["/exports/round-1/adapter"], "round-1/adapter");
   assert.equal(labels["/exports/round-2/adapter"], "round-2/adapter");
-  assert.equal(labels["unsloth/Qwen3-0.6B-GGUF:Q8_0"], "unsloth/Qwen3-0.6B-GGUF:Q8_0");
+  assert.equal(
+    labels["unsloth/Qwen3-0.6B-GGUF:Q8_0"],
+    "unsloth/Qwen3-0.6B-GGUF:Q8_0",
+  );
   assert.equal(labels["me/Qwen3-0.6B-GGUF:Q8_0"], "me/Qwen3-0.6B-GGUF:Q8_0");
   assert.equal(labels["org/solo"], "solo");
 });
 
-test("the scoreboard keys bars, colours and latest runs on the full model id", () => {
+test("the scoreboard keys bars, colours and latest runs on the full model id", async () => {
   const src = readFileSync(
-    new URL("../src/features/benchmark/components/eval-scoreboard.tsx", import.meta.url),
+    new URL(
+      "../src/features/benchmark/components/eval-scoreboard.tsx",
+      import.meta.url,
+    ),
     "utf8",
   );
   assert.doesNotMatch(src, /modelName\(/);
-  assert.match(src, /const model = run\.model;/);
-  assert.match(src, /if \(!models\.includes\(r\.model\)\) models\.push\(r\.model\);/);
+  const { scoreboardData } =
+    await import("../src/features/benchmark/lib/scoreboard.ts");
+  const run = (id: string, model: string) => ({
+    id,
+    task: "arc_easy",
+    model,
+    created_at: `2026-12-0${id}T00:00:00Z`,
+    default_metric: "acc,none",
+    metrics: [{ name: "acc,none", score: 0.5, stderr: null }],
+  });
+  const data = scoreboardData(
+    [
+      run("1", "/exports/round-1/adapter"),
+      run("2", "/exports/round-2/adapter"),
+    ] as never,
+    7,
+  );
+  assert.deepEqual(data.models, [
+    "/exports/round-1/adapter",
+    "/exports/round-2/adapter",
+  ]);
+  assert.equal(data.groups[0]?.bars.length, 2);
 });

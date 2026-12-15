@@ -24,33 +24,23 @@ import {
   ChevronDownStandardIcon,
   ChevronUpStandardIcon,
 } from "@/lib/chevron-icons";
+import { downloadFile, isDownloadCancelled } from "@/lib/native-files";
 import { AlertCircleIcon, Download01Icon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
-import { type ReactElement, useCallback, useMemo, useState } from "react";
+import {
+  type ReactElement,
+  useCallback,
+  useEffect,
+  useMemo,
+  useState,
+} from "react";
 import {
   BenchmarkRequestError,
   type BenchmarkRunMetric,
   type BenchmarkRunSummary,
   generateBenchmarkGraph,
 } from "../api/benchmark-api";
-import { formatMetricWithUnit } from "../lib/compare-metrics";
-
-function isDisplayMetric(m: { name: string }): boolean {
-  const lower = m.name.toLowerCase().trim();
-  const skip = new Set([
-    "sample_len",
-    "num_samples",
-    "n_samples",
-    "effective_samples",
-    "alias",
-    "name",
-    "bootstrap_iters",
-  ]);
-  if (skip.has(lower) || lower.startsWith("sample_len")) {
-    return false;
-  }
-  return true;
-}
+import { formatMetricWithUnit, isDisplayMetric } from "../lib/compare-metrics";
 
 function getDefaultMetric(
   run: BenchmarkRunSummary,
@@ -63,6 +53,17 @@ function runLabel(run: BenchmarkRunSummary): string {
   const model = run.model.split("/").pop() ?? run.model;
   const short = model.length > 20 ? `${model.slice(0, 18)}…` : model;
   return `${run.task} — ${short}`;
+}
+
+// Keeps the user's order for runs still selected and appends newly selected ones.
+function reconcileOrder(
+  order: string[],
+  runs: BenchmarkRunSummary[],
+): string[] {
+  const selected = new Set(runs.map((r) => r.id));
+  const kept = order.filter((id) => selected.has(id));
+  const keptSet = new Set(kept);
+  return [...kept, ...runs.map((r) => r.id).filter((id) => !keptSet.has(id))];
 }
 
 interface GraphDialogProps {
@@ -86,9 +87,7 @@ export function GraphDialog({
   selectedRuns,
 }: GraphDialogProps) {
   const t = useT();
-  const [orderedIds, setOrderedIds] = useState<string[]>(() =>
-    selectedRuns.map((r) => r.id),
-  );
+  const [orderedIds, setOrderedIds] = useState<string[]>([]);
   const [chartType, setChartType] = useState<
     "bar" | "line" | "grouped_bar" | "radar"
   >("bar");
@@ -97,26 +96,31 @@ export function GraphDialog({
   const [theme, setTheme] = useState("unsloth-dark");
   const [customThemeId, setCustomThemeId] = useState("");
   const [generating, setGenerating] = useState(false);
-  const [previewUrl, setPreviewUrl] = useState<string | null>(null);
+  const [preview, setPreview] = useState<{ url: string; blob: Blob } | null>(
+    null,
+  );
   const [graphError, setGraphError] = useState<string | null>(null);
 
-  useMemo(() => {
-    setOrderedIds((prev) => {
-      const selected = new Set(selectedRuns.map((r) => r.id));
-      const existing = prev.filter((id) => selected.has(id));
-      const newIds = selectedRuns
-        .map((r) => r.id)
-        .filter((id) => !existing.includes(id));
-      return [...existing, ...newIds];
-    });
-  }, [selectedRuns]);
+  const runIds = useMemo(
+    () => reconcileOrder(orderedIds, selectedRuns),
+    [orderedIds, selectedRuns],
+  );
 
   const orderedRuns = useMemo(() => {
     const runMap = new Map(selectedRuns.map((r) => [r.id, r]));
-    return orderedIds
+    return runIds
       .map((id) => runMap.get(id))
       .filter((r): r is BenchmarkRunSummary => r != null);
-  }, [orderedIds, selectedRuns]);
+  }, [runIds, selectedRuns]);
+
+  useEffect(() => {
+    if (!preview) return;
+    return () => URL.revokeObjectURL(preview.url);
+  }, [preview]);
+
+  useEffect(() => {
+    if (!open) setPreview(null);
+  }, [open]);
 
   const availableMetrics = useMemo(() => {
     const metrics: { label: string; value: string }[] = [
@@ -139,36 +143,29 @@ export function GraphDialog({
     ? pickedMetric
     : "__accuracy__";
 
-  const moveUp = useCallback((index: number) => {
-    setOrderedIds((prev) => {
-      if (index <= 0) {
-        return prev;
-      }
-      const next = [...prev];
-      [next[index - 1], next[index]] = [next[index], next[index - 1]];
-      return next;
-    });
-  }, []);
-
-  const moveDown = useCallback((index: number) => {
-    setOrderedIds((prev) => {
-      if (index >= prev.length - 1) {
-        return prev;
-      }
-      const next = [...prev];
-      [next[index], next[index + 1]] = [next[index + 1], next[index]];
-      return next;
-    });
-  }, []);
+  const swap = useCallback(
+    (from: number, to: number) => {
+      if (to < 0 || to >= runIds.length) return;
+      const next = [...runIds];
+      [next[from], next[to]] = [next[to], next[from]];
+      setOrderedIds(next);
+    },
+    [runIds],
+  );
+  const moveUp = useCallback((index: number) => swap(index, index - 1), [swap]);
+  const moveDown = useCallback(
+    (index: number) => swap(index, index + 1),
+    [swap],
+  );
 
   const handleGenerate = useCallback(async () => {
     setGenerating(true);
-    setPreviewUrl(null);
+    setPreview(null);
     setGraphError(null);
     const resolvedTheme = theme === "custom" ? customThemeId : theme;
     try {
       const blob = await generateBenchmarkGraph({
-        runIds: orderedIds,
+        runIds,
         chartType,
         metric: selectedMetric,
         width,
@@ -179,8 +176,7 @@ export function GraphDialog({
         setGraphError("Unexpected response from server");
         return;
       }
-      const url = URL.createObjectURL(blob);
-      setPreviewUrl(url);
+      setPreview({ url: URL.createObjectURL(blob), blob });
     } catch (err) {
       if (err instanceof BenchmarkRequestError) {
         setGraphError(err.message);
@@ -192,25 +188,19 @@ export function GraphDialog({
     } finally {
       setGenerating(false);
     }
-  }, [
-    orderedIds,
-    chartType,
-    selectedMetric,
-    width,
-    height,
-    theme,
-    customThemeId,
-  ]);
+  }, [runIds, chartType, selectedMetric, width, height, theme, customThemeId]);
 
-  const handleDownload = useCallback(() => {
-    if (!previewUrl) {
+  const handleDownload = useCallback(async () => {
+    if (!preview) {
       return;
     }
-    const a = document.createElement("a");
-    a.href = previewUrl;
-    a.download = "benchmark-chart.png";
-    a.click();
-  }, [previewUrl]);
+    try {
+      await downloadFile(preview.blob, "benchmark-chart.png", "image/png");
+    } catch (err) {
+      if (isDownloadCancelled(err)) return;
+      setGraphError(err instanceof Error ? err.message : String(err));
+    }
+  }, [preview]);
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -417,16 +407,20 @@ export function GraphDialog({
             </div>
           )}
 
-          {previewUrl && !generating && (
+          {preview && !generating && (
             <div className="overflow-hidden rounded-lg border border-border/40">
-              <img src={previewUrl} alt="Benchmark chart" className="w-full" />
+              <img src={preview.url} alt="Benchmark chart" className="w-full" />
             </div>
           )}
         </div>
 
         <DialogFooter>
-          {previewUrl && (
-            <Button variant="outline" size="sm" onClick={handleDownload}>
+          {preview && (
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => void handleDownload()}
+            >
               <HugeiconsIcon icon={Download01Icon} className="mr-1 size-3.5" />
               {t("benchmark.graph.download")}
             </Button>
@@ -436,7 +430,7 @@ export function GraphDialog({
             onClick={handleGenerate}
             disabled={
               generating ||
-              orderedIds.length === 0 ||
+              runIds.length === 0 ||
               (theme === "custom" && !customThemeId.trim())
             }
           >

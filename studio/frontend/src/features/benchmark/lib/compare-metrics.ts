@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-export const ACCURACY_LIKE_RE =
-  /(em|exact|strict|flexible|acc|f1|match|score)/i;
+const ACCURACY_LIKE_RE = /(em|exact|strict|flexible|acc|f1|match|score)/i;
 
 // Perplexity-style metrics (lm-eval word/byte_perplexity, bits_per_byte, TER) improve downward.
 const LOWER_IS_BETTER_RE =
@@ -14,6 +13,27 @@ export function isRatioScore(m: { name: string; score: number }): boolean {
 
 export function isLowerBetter(name: string): boolean {
   return LOWER_IS_BETTER_RE.test(name);
+}
+
+/** Sort key where bigger is always better, so perplexity-style metrics rank the right way round. */
+export function metricGoodness(m: { name: string; score: number }): number {
+  return isLowerBetter(m.name) ? -m.score : m.score;
+}
+
+export type MetricTone = "good" | "fair" | "poor";
+
+export function ratioTone(score: number): MetricTone {
+  if (score >= 0.75) return "good";
+  if (score >= 0.5) return "fair";
+  return "poor";
+}
+
+/** Other units have no fixed scale to judge against, so they get no tone. */
+export function metricTone(m: {
+  name: string;
+  score: number;
+}): MetricTone | null {
+  return isRatioScore(m) && !isLowerBetter(m.name) ? ratioTone(m.score) : null;
 }
 
 /** Number only; ratio metrics scaled to percent (caller adds the "%"). */
@@ -34,18 +54,6 @@ export function formatMetricWithUnit(m: {
   return `${formatMetricValue(m)}${isRatioScore(m) ? "%" : ""}`;
 }
 
-/** Best score across runs for one metric, honouring lower-is-better metrics. */
-export function bestMetricScore(
-  name: string,
-  scores: (number | null)[],
-): number | null {
-  const present = scores.filter(
-    (s): s is number => s != null && Number.isFinite(s),
-  );
-  if (present.length === 0) return null;
-  return isLowerBetter(name) ? Math.min(...present) : Math.max(...present);
-}
-
 export function isDisplayMetric(m: { name: string }): boolean {
   const lower = m.name.toLowerCase().trim();
   const skip = new Set([
@@ -61,15 +69,4 @@ export function isDisplayMetric(m: { name: string }): boolean {
     return false;
   }
   return true;
-}
-
-export function pickPrimaryMetric<M extends { name: string }>(
-  metrics: M[],
-  headline?: string | null,
-): M | undefined {
-  return (
-    (headline ? metrics.find((m) => m.name === headline) : undefined) ??
-    metrics.find((m) => isDisplayMetric(m) && ACCURACY_LIKE_RE.test(m.name)) ??
-    metrics.find(isDisplayMetric)
-  );
 }

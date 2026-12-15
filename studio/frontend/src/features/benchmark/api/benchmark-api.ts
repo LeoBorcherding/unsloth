@@ -3,6 +3,7 @@
 
 import { authFetch } from "@/features/auth";
 import { readFastApiError } from "@/lib/format-fastapi-error";
+import { downloadFile } from "@/lib/native-files";
 import { isAbortError, parseSseMessage } from "@/lib/sse-parser";
 
 const readError = (r: Response): Promise<string> => readFastApiError(r);
@@ -97,8 +98,12 @@ export interface BenchmarkTaskConfig {
   num_fewshot: number | null;
 }
 
-export async function fetchBenchmarkTaskConfig(taskId: string): Promise<BenchmarkTaskConfig> {
-  const response = await authFetch(`/api/benchmarks/evals/task/${encodeURIComponent(taskId)}/config`);
+export async function fetchBenchmarkTaskConfig(
+  taskId: string,
+): Promise<BenchmarkTaskConfig> {
+  const response = await authFetch(
+    `/api/benchmarks/evals/task/${encodeURIComponent(taskId)}/config`,
+  );
   return parseJson<BenchmarkTaskConfig>(response);
 }
 
@@ -114,7 +119,9 @@ export interface BenchmarkRunParams {
   run_token?: string;
 }
 
-export async function runBenchmark(params: BenchmarkRunParams): Promise<BenchmarkOperationResponse> {
+export async function runBenchmark(
+  params: BenchmarkRunParams,
+): Promise<BenchmarkOperationResponse> {
   const response = await authFetch("/api/benchmarks/evals/run", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -124,11 +131,15 @@ export async function runBenchmark(params: BenchmarkRunParams): Promise<Benchmar
 }
 
 export async function cancelBenchmark(): Promise<BenchmarkOperationResponse> {
-  const response = await authFetch("/api/benchmarks/evals/cancel", { method: "POST" });
+  const response = await authFetch("/api/benchmarks/evals/cancel", {
+    method: "POST",
+  });
   return parseJson<BenchmarkOperationResponse>(response);
 }
 
-export async function getBenchmarkStatus(runToken?: string): Promise<BenchmarkStatus> {
+export async function getBenchmarkStatus(
+  runToken?: string,
+): Promise<BenchmarkStatus> {
   const query = runToken ? `?run_token=${encodeURIComponent(runToken)}` : "";
   const response = await authFetch(`/api/benchmarks/evals/status${query}`);
   return parseJson<BenchmarkStatus>(response);
@@ -141,7 +152,6 @@ export interface BenchmarkLogEntry {
   line: string;
   ts: number | null;
 }
-
 
 export interface BenchmarkRunMetric {
   name: string;
@@ -185,18 +195,26 @@ export async function listBenchmarkRuns(): Promise<BenchmarkRunListResponse> {
   return parseJson<BenchmarkRunListResponse>(response);
 }
 
-export async function getBenchmarkRunDetail(runId: string): Promise<BenchmarkRunDetail> {
-  const response = await authFetch(`/api/benchmarks/evals/runs/${encodeURIComponent(runId)}`);
+export async function getBenchmarkRunDetail(
+  runId: string,
+): Promise<BenchmarkRunDetail> {
+  const response = await authFetch(
+    `/api/benchmarks/evals/runs/${encodeURIComponent(runId)}`,
+  );
   return parseJson<BenchmarkRunDetail>(response);
 }
 
-export async function deleteBenchmarkRun(runId: string): Promise<BenchmarkOperationResponse> {
-  const response = await authFetch(`/api/benchmarks/evals/runs/${encodeURIComponent(runId)}`, {
-    method: "DELETE",
-  });
+export async function deleteBenchmarkRun(
+  runId: string,
+): Promise<BenchmarkOperationResponse> {
+  const response = await authFetch(
+    `/api/benchmarks/evals/runs/${encodeURIComponent(runId)}`,
+    {
+      method: "DELETE",
+    },
+  );
   return parseJson<BenchmarkOperationResponse>(response);
 }
-
 
 export async function exportBenchmarkRuns(runIds: string[]): Promise<void> {
   const response = await authFetch("/api/benchmarks/evals/export", {
@@ -208,14 +226,8 @@ export async function exportBenchmarkRuns(runIds: string[]): Promise<void> {
     throw new BenchmarkRequestError(await readError(response), response.status);
   }
   const blob = await response.blob();
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement("a");
-  a.href = url;
-  a.download = "benchmark-export.json";
-  a.click();
-  URL.revokeObjectURL(url);
+  await downloadFile(blob, "benchmark-export.json", "application/json");
 }
-
 
 export interface BenchmarkGraphParams {
   runIds: string[];
@@ -226,7 +238,9 @@ export interface BenchmarkGraphParams {
   theme: string;
 }
 
-export async function generateBenchmarkGraph(params: BenchmarkGraphParams): Promise<Blob> {
+export async function generateBenchmarkGraph(
+  params: BenchmarkGraphParams,
+): Promise<Blob> {
   const response = await authFetch("/api/benchmarks/evals/graph", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -245,7 +259,6 @@ export async function generateBenchmarkGraph(params: BenchmarkGraphParams): Prom
   return response.blob();
 }
 
-
 export type BenchmarkLogEventName = "log" | "heartbeat" | "complete" | "error";
 
 export interface BenchmarkLogEvent {
@@ -255,8 +268,6 @@ export interface BenchmarkLogEvent {
   error?: string;
   active?: boolean;
 }
-
-
 
 export async function streamBenchmarkLogs(options: {
   signal: AbortSignal;
@@ -338,8 +349,7 @@ export async function streamBenchmarkLogs(options: {
             try {
               const payload = JSON.parse(parsed.data) as { active?: boolean };
               if (typeof payload.active === "boolean") active = payload.active;
-            } catch {
-            }
+            } catch {}
             options.onEvent({ event: "heartbeat", id: parsed.id, active });
           } else if (parsed.event === "progress") {
             options.onEvent({
@@ -358,8 +368,7 @@ export async function streamBenchmarkLogs(options: {
             try {
               const payload = JSON.parse(parsed.data) as { error?: string };
               if (payload.error) errorMessage = payload.error;
-            } catch {
-            }
+            } catch {}
             options.onEvent({
               event: "error",
               id: parsed.id,
@@ -379,7 +388,6 @@ export async function streamBenchmarkLogs(options: {
   } finally {
     try {
       await reader.cancel();
-    } catch {
-    }
+    } catch {}
   }
 }

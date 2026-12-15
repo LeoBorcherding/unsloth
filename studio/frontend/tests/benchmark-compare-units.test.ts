@@ -6,8 +6,8 @@ import { readFileSync } from "node:fs";
 import { test } from "node:test";
 
 import {
-  bestMetricScore,
   formatMetricWithUnit,
+  metricGoodness,
 } from "../src/features/benchmark/lib/compare-metrics.ts";
 
 const read = (f: string) =>
@@ -35,22 +35,52 @@ test("non-ratio metrics keep their own units", () => {
   );
 });
 
-test("lower-is-better metrics pick the minimum as best", () => {
-  assert.equal(bestMetricScore("word_perplexity,none", [12.3, 9.8, null]), 9.8);
-  assert.equal(bestMetricScore("ter,none", [40, 30]), 30);
-  assert.equal(bestMetricScore("acc,none", [0.2, 0.4]), 0.4);
-  assert.equal(bestMetricScore("acc,none", [null]), null);
+test("lower-is-better metrics rank the smaller score best", () => {
+  const best = (name: string, scores: number[]) =>
+    scores.reduce((a, b) =>
+      metricGoodness({ name, score: b }) > metricGoodness({ name, score: a })
+        ? b
+        : a,
+    );
+  assert.equal(best("word_perplexity,none", [12.3, 9.8]), 9.8);
+  assert.equal(best("ter,none", [40, 30]), 30);
+  assert.equal(best("acc,none", [0.2, 0.4]), 0.4);
 });
 
-test("compare table and graph run list use the shared unit-aware formatter", () => {
-  const compare = read("benchmark-compare-dialog.tsx");
-  assert.doesNotMatch(compare, /\(score \* 100\)\.toFixed/);
-  assert.match(compare, /formatMetricWithUnit\(\{\s*name: metricName/);
-  assert.match(compare, /bestMetricScore\(metricName, scores\)/);
+test("history and graph run list use the shared unit-aware formatter", () => {
   const graph = read("benchmark-graph-dialog.tsx");
   assert.doesNotMatch(graph, /function formatMetricValue/);
   assert.match(graph, /formatMetricWithUnit\(metric\)/);
   const history = read("benchmark-history-panel.tsx");
   assert.doesNotMatch(history, /function formatMetricValue/);
   assert.doesNotMatch(history, /m\.score >= 0 && m\.score <= 1 \? "%"/);
+  assert.doesNotMatch(history, /\(score \* 100\)\.toFixed/);
+  // Detail view and Compare columns: every metric badge pairs the value with its own unit.
+  assert.equal(
+    (
+      history.match(
+        /\{formatMetricValue\(m\)\}\s*\{isRatioScore\(m\) \? "%" : ""\}/g,
+      ) ?? []
+    ).length,
+    3,
+  );
+  assert.match(
+    history,
+    /\{formatMetricValue\(metric\)\}\s*\{isRatioScore\(metric\) && \(/,
+  );
+});
+
+test("history and graph share the one isDisplayMetric", () => {
+  for (const f of [
+    "benchmark-history-panel.tsx",
+    "benchmark-graph-dialog.tsx",
+  ]) {
+    const src = read(f);
+    assert.doesNotMatch(src, /function isDisplayMetric/, f);
+    assert.match(
+      src,
+      /import \{[^}]*\bisDisplayMetric\b[^}]*\} from "\.\.\/lib\/compare-metrics"/,
+      f,
+    );
+  }
 });

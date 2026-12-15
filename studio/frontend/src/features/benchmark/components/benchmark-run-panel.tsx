@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-
 import { SectionCard } from "@/components/section-card";
 import { Button } from "@/components/ui/button";
 import { Progress } from "@/components/ui/progress";
@@ -79,7 +78,11 @@ export function BenchmarkRunPanel({
   return (
     <SectionCard
       icon={<HugeiconsIcon icon={ChartAverageIcon} className="size-5" />}
-      title={task ? `Evals · ${task}` : "Evals"}
+      title={
+        task
+          ? t("benchmark.runPanel.titleWithTask", { task })
+          : t("benchmark.runPanel.title")
+      }
       description={stage || t(phaseLabel)}
       className="shadow-border border border-border/60 bg-card/90 ring-0"
       headerAction={
@@ -117,13 +120,21 @@ export function BenchmarkRunPanel({
           </span>
           {progressDetail && (
             <span className="rounded-full border border-border/60 px-2.5 py-1 text-ui-10 font-medium tabular-nums text-foreground/80">
-              {progressDetail.current} of {progressDetail.total}
+              {t("benchmark.runPanel.progressCount", {
+                current: progressDetail.current,
+                total: progressDetail.total,
+              })}
             </span>
           )}
           {progressDetail && (
             <span className="text-ui-10 tabular-nums text-muted-foreground">
-              {formatDuration(progressDetail.elapsed)} elapsed
-              {isActive && ` · ${formatDuration(progressDetail.eta)} left`}
+              {t("benchmark.runPanel.elapsed", {
+                time: formatDuration(progressDetail.elapsed),
+              })}
+              {isActive &&
+                ` · ${t("benchmark.runPanel.timeLeft", {
+                  time: formatDuration(progressDetail.eta),
+                })}`}
             </span>
           )}
         </div>
@@ -158,7 +169,9 @@ export function BenchmarkRunPanel({
                   showLog && "rotate-180",
                 )}
               />
-              {showLog ? "Hide log" : `Show log (${lines.length} lines)`}
+              {showLog
+                ? t("benchmark.runPanel.hideLog")
+                : t("benchmark.runPanel.showLog", { count: lines.length })}
             </button>
             {showLog && (
               <div className="max-h-48 overflow-y-auto rounded-xl bg-black/80 p-3 font-mono text-xs leading-relaxed">

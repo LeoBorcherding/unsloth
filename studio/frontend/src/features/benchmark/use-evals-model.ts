@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-
 import { useChatModelRuntime, useChatRuntimeStore } from "@/features/chat";
 import type {
   LoraModelOption,
@@ -10,6 +9,7 @@ import type {
 } from "@/features/model-picker/components/model-selector/types";
 import { type LocalModelInfo, listLocalModels } from "@/features/training";
 import { useT } from "@/i18n";
+import { toast } from "@/lib/toast";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { type ModelCheckpoints, fetchCheckpoints } from "./api/benchmark-api";
 import { followResidentGgufVariant } from "./lib/model-labels";
@@ -22,12 +22,7 @@ export interface EvalsModel {
 
   selectedModel: string | null;
   selectedModelSource:
-    | "hub"
-    | "lora"
-    | "exported"
-    | "local"
-    | "external"
-    | null;
+    "hub" | "lora" | "exported" | "local" | "external" | null;
   selectedGgufVariant: string | null;
   selectedModelIsDownloaded: boolean | null;
   downloadingForBenchmark: boolean;
@@ -214,8 +209,10 @@ export function useEvalsModel(): EvalsModel {
     [clearDownloadWatch],
   );
 
+  const pickEpochRef = useRef(0);
   const pick = useCallback(
     (value: string, meta: ModelSelectorChangeMeta) => {
+      const pickId = ++pickEpochRef.current;
       if (value !== selectedModel) {
         clearDownloadWatch();
       }
@@ -226,12 +223,13 @@ export function useEvalsModel(): EvalsModel {
       setDownloadingForBenchmark(false);
       const otherQuant =
         !!meta.ggufVariant &&
-        meta.ggufVariant.toLowerCase() !== (activeGgufVariant ?? "").toLowerCase();
+        meta.ggufVariant.toLowerCase() !==
+          (activeGgufVariant ?? "").toLowerCase();
       if (
         value &&
         (value !== (inferenceParams.checkpoint ?? undefined) || otherQuant)
       ) {
-        void selectModel({
+        selectModel({
           id: value,
           source: meta.source,
           isLora: meta.isLora,
@@ -241,6 +239,9 @@ export function useEvalsModel(): EvalsModel {
           isGguf: meta.isGguf,
           forceReload: true,
           throwOnError: true,
+        }).catch((err: unknown) => {
+          if (pickEpochRef.current !== pickId) return;
+          toast.error(err instanceof Error ? err.message : String(err));
         });
       }
     },
