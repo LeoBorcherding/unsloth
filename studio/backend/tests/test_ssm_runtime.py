@@ -926,6 +926,40 @@ def _zoo_covers_gdn(
     monkeypatch.setattr(ssm_runtime, "_zoo_triton_platform_usable", lambda: platform)
 
 
+@pytest.mark.parametrize(
+    "loaded, dist, expected",
+    [
+        ({"cuda": "13.0", "hip": None}, None, True),
+        ({"cuda": None, "hip": "7.2.53211"}, None, True),
+        ({"cuda": None, "hip": None}, None, False),
+        (None, "2.9.1+rocm7.2.1", True),
+        (None, "2.11.0+cu130", True),
+        (None, "2.11.0+cpu", False),
+    ],
+    ids = ["cuda", "rocm", "cpu", "rocm-dist", "cuda-dist", "cpu-dist"],
+)
+def test_zoo_triton_conv_platform_includes_rocm(monkeypatch, loaded, dist, expected):
+    # ROCm otherwise asks for causal-conv1d, which it can only get from a hipcc source build.
+    ssm_runtime._zoo_triton_platform_usable.cache_clear()
+    monkeypatch.setattr(ssm_runtime.sys, "platform", "linux")
+    real_find_spec = ssm_runtime.importlib.util.find_spec
+    monkeypatch.setattr(
+        ssm_runtime.importlib.util,
+        "find_spec",
+        lambda name, *a, **k: object() if name == "triton" else real_find_spec(name, *a, **k),
+    )
+    if loaded is None:
+        monkeypatch.delitem(sys.modules, "torch", raising = False)
+        monkeypatch.setattr(ssm_runtime.importlib.metadata, "version", lambda name: dist)
+    else:
+        fake = types.SimpleNamespace(version = types.SimpleNamespace(**loaded))
+        monkeypatch.setitem(sys.modules, "torch", fake)
+    try:
+        assert ssm_runtime._zoo_triton_platform_usable() is expected
+    finally:
+        ssm_runtime._zoo_triton_platform_usable.cache_clear()
+
+
 @pytest.mark.parametrize("name", _QWEN_GDN_NAMES)
 def test_qwen_gdn_models_skip_causal_conv1d_when_zoo_covers_decode(monkeypatch, name):
     _zoo_covers_gdn(monkeypatch)

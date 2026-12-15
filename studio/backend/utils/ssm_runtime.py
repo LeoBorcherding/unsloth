@@ -116,8 +116,9 @@ def zoo_triton_causal_conv1d_enabled() -> bool:
 
 @functools.lru_cache(maxsize = 1)
 def _zoo_triton_platform_usable() -> bool:
-    """Whether zoo's Triton conv can engage here: a CUDA torch (not ROCm) with Triton importable.
-    macOS, ROCm and a Windows install without triton-windows keep the prebuilt causal-conv1d.
+    """Whether zoo's Triton conv can engage here: a CUDA or ROCm torch with Triton importable. On ROCm
+    the alternative is a hipcc source build of causal-conv1d, which matched it on an R9700 (gfx1201).
+    macOS and a Windows install without triton-windows keep the prebuilt causal-conv1d.
     Read from torch's distribution version, so no model load pays for importing torch: ROCm and
     CPU builds carry `+rocm` / `+cpu`, a Windows CUDA build `+cu`, and a Linux PyPI torch with no
     local version is the CUDA build."""
@@ -126,14 +127,14 @@ def _zoo_triton_platform_usable() -> bool:
     torch = sys.modules.get("torch")
     if torch is not None:
         version = getattr(torch, "version", None)
-        return bool(getattr(version, "cuda", None)) and not getattr(version, "hip", None)
+        return bool(getattr(version, "cuda", None) or getattr(version, "hip", None))
     try:
         local = importlib.metadata.version("torch").partition("+")[2].lower()
     except importlib.metadata.PackageNotFoundError:
         return False
-    if local.startswith(("rocm", "cpu")):
+    if local.startswith("cpu"):
         return False
-    return local.startswith("cu") or (not local and sys.platform.startswith("linux"))
+    return local.startswith(("cu", "rocm")) or (not local and sys.platform.startswith("linux"))
 
 
 @functools.lru_cache(maxsize = 1)
