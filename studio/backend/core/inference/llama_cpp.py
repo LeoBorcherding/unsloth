@@ -17028,14 +17028,25 @@ class LlamaCppBackend:
 
     @classmethod
     def _should_retry_without_vulkan_layers(
-        cls, binary: Optional[str], env: Mapping[str, str], returncode: Optional[int]
+        cls,
+        binary: Optional[str],
+        env: Mapping[str, str],
+        returncode: Optional[int],
+        cmd: Optional[Sequence[str]] = None,
     ) -> bool:
+        # Judge the argv that crashed: a CPU replay swaps cmd[0] or pins --device none, and no layer is to blame there.
+        launched = cmd[0] if cmd else binary
+        try:
+            device = _last_flag_value(cmd or (), frozenset({"--device", "-dev"}))
+        except ValueError:
+            device = None
         return (
             sys.platform == "win32"
             and cls._vulkan_layers_faulted is None
             and cls._is_signal_crash(returncode)
             and cls._VULKAN_LAYERS_ENV not in env
-            and cls._is_vulkan_backend(binary)
+            and (device or "").strip().lower() != "none"
+            and cls._is_vulkan_backend(launched)
         )
 
     _SYSMEM_FALLBACK_RISK: dict[Optional[str], bool] = {}
@@ -45853,7 +45864,7 @@ class LlamaCppBackend:
                 if not healthy and not _load_cancelled():
                     _proc_snap_layers = self._process  # snapshot: re-reading races the teardown
                     _layers_rc = _proc_snap_layers.poll() if _proc_snap_layers is not None else None
-                    if self._should_retry_without_vulkan_layers(binary, env, _layers_rc):
+                    if self._should_retry_without_vulkan_layers(binary, env, _layers_rc, cmd):
                         logger.warning(
                             "llama-server hard-crashed at startup (exit %s) on Vulkan; retrying "
                             "once with implicit Vulkan layers disabled.",

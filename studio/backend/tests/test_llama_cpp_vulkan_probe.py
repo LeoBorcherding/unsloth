@@ -377,6 +377,27 @@ def test_layer_retry_stays_off(monkeypatch, host, env, returncode):
     assert not LlamaCppBackend._should_retry_without_vulkan_layers("bin", env, returncode)
 
 
+@pytest.mark.parametrize(
+    "cmd",
+    [
+        ["bin", "-m", "model.gguf", "--device", "none"],
+        ["bin", "-m", "model.gguf", "-dev", "None"],
+        ["cpu-bin", "-m", "model.gguf"],
+    ],
+)
+def test_layer_retry_stays_off_for_a_cpu_launch(monkeypatch, cmd):
+    _layer_retry_host(monkeypatch)
+    monkeypatch.setattr(
+        LlamaCppBackend, "_is_vulkan_backend", staticmethod(lambda binary: binary == "bin")
+    )
+    assert LlamaCppBackend._should_retry_without_vulkan_layers(
+        "bin", {}, _ACCESS_VIOLATION, ["bin", "-m", "model.gguf"]
+    )
+    assert not LlamaCppBackend._should_retry_without_vulkan_layers(
+        "bin", {}, _ACCESS_VIOLATION, cmd
+    )
+
+
 def test_layer_retry_precedes_the_flash_attention_retry():
     source = (Path(_BACKEND_DIR) / "core" / "inference" / "llama_cpp.py").read_text(
         encoding = "utf-8"
