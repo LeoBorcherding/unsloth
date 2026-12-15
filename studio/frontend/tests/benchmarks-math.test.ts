@@ -26,6 +26,7 @@ import {
   rampingRows,
   servedMismatch,
   spilled,
+  splitPrompts,
   sweepVariants,
   osShort,
   toMarkdown,
@@ -406,4 +407,10 @@ test("the speed floor: absolute under 2 tok/s, relative only on measured reps", 
   // fastest 0 is how an offload sweep turns the relative floor off.
   assert.equal(spilled(15, false, 0), false);
   assert.equal(spilled(0, false, 100), false);
+});
+
+test("the prompt editor and the run split custom prompts on the same separator", () => {
+  const text = "a\n----\nb\r\n --- \r\nc";
+  assert.equal(splitPrompts(text).length, 3);
+  assert.deepEqual(promptsFor("custom", text), ["a", "b", "c"]);
 });

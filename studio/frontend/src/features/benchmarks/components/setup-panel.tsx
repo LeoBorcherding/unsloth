@@ -45,6 +45,7 @@ import {
   type SweepKind,
   type Variant,
   familyOf,
+  splitPrompts,
 } from "../lib/bench-math";
 import { type BenchKind, useBenchmarksStore } from "../stores/benchmarks-store";
 import { BenchModelPicker } from "./bench-model-picker";
@@ -241,7 +242,7 @@ function PromptListEditor({
   value: string;
   onChange: (v: string) => void;
 }): ReactElement {
-  const list = value.split(/\r?\n[ \t]*---[ \t]*\r?\n/);
+  const list = splitPrompts(value);
   const items = list.length ? list : [""];
   const write = (next: string[]) => onChange(next.join(PROMPT_SEP));
   return (

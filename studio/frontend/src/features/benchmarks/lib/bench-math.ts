@@ -657,10 +657,14 @@ export const PROMPT_SETS: PromptSet[] = [
 
 export const CUSTOM_PROMPT_ID = "custom";
 
+/** Custom prompts, untrimmed: the editor's boxes and the run's prompts split the same way. */
+export function splitPrompts(custom: string): string[] {
+  return custom.split(/\r?\n[ \t]*---+[ \t]*\r?\n/);
+}
+
 export function promptsFor(setId: string, custom: string): string[] {
   if (setId === CUSTOM_PROMPT_ID) {
-    const lines = custom
-      .split(/\n\s*---+\s*\n/)
+    const lines = splitPrompts(custom)
       .map((p) => p.trim())
       .filter(Boolean);
     return lines.length ? lines : [];
