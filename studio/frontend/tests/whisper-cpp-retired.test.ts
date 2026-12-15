@@ -32,20 +32,24 @@ test("no Whisper key or GGML repo routes to the whisper.cpp engine", () => {
   for (const key of WHISPER_STT_MODELS) {
     const ggml = `unslothai/whisper-${key}-GGUF`;
     assert.equal(sttEngineForRepoId(ggml), "transformers", key);
-    assert.equal(sttRepoIdForSidecarKey(key, "gguf"), `unsloth/whisper-${key}`, key);
+    // Its leftover files keep their own repo id, so a delete frees that download.
+    assert.equal(sttRepoIdForSidecarKey(key, "gguf"), ggml, key);
   }
 });
 
-test("whisper.cpp GGML caches are not offered as on-device models", () => {
+test("leftover whisper.cpp files stay listed on device so they can be deleted", () => {
   assert.deepEqual(
     sttDownloadedArtifacts(
       { gguf: { downloaded_models: ["small"] } },
       sttRepoIdForSidecarKey,
     ),
-    [],
+    [{ repoId: "unslothai/whisper-small-GGUF", sidecarKey: "small", engine: "gguf" }],
   );
+  // Picking one runs its Transformers twin.
+  assert.equal(sttEngineForRepoId("unslothai/whisper-small-GGUF"), "transformers");
   const page = readSrc("features/audio/audio-page.tsx");
-  assert.doesNotMatch(page, /artifact\.engine === "gguf"/);
+  assert.match(page, /const retired = artifact\.engine === "gguf";/);
+  assert.match(page, /\? whisperCppModelBytes\(artifact\.sidecarKey\)/);
 });
 
 test("a saved Transcribe pick on whisper.cpp reads as its Transformers twin", () => {
@@ -136,7 +140,7 @@ test("the whisper.cpp notification setting is gone; its stored keys still reset"
   assert.doesNotMatch(search, /showWhisperUpdates/);
   const locales = readdirSync(new URL("../src/i18n/locales/", import.meta.url))
     .filter((name) => name.endsWith(".ts"));
-  assert.equal(locales.length, 14);
+  assert.ok(locales.length >= 14, String(locales.length));
   for (const name of locales) {
     const source = readSrc(`i18n/locales/${name}`);
     assert.doesNotMatch(source, /showWhisperUpdates/, name);

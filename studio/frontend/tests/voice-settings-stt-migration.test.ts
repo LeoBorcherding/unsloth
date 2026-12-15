@@ -81,7 +81,7 @@ test("v1 saves keep their model; only curated Whisper is marked for the host", (
   assert.equal(
     migrateVoiceSettings({ sttModel: "small", sttModelFromWhisperCpp: false }, 2)
       ?.sttModelFromWhisperCpp,
-    "user",
+    false,
   );
 });
 
