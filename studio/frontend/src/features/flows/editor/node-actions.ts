@@ -2,6 +2,7 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import { toast } from "sonner";
+import { downloadBlobStreaming, isDownloadCancelled } from "@/lib/native-files";
 import { fetchMediaBlob, mediaPath } from "../api";
 import { getSpec } from "../stores/catalog-store";
 import { useDocStore } from "../stores/doc-store";
@@ -27,15 +28,13 @@ export function rerollNode(nodeId: string): Promise<void> {
   return runFlow({ targetNodes: [nodeId], forceNodes: [nodeId] });
 }
 
+// Through native-files: an <a download> click does nothing in Unsloth Desktop.
 export function downloadBlob(blob: Blob, filename: string): void {
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement("a");
-  a.href = url;
-  a.download = filename;
-  document.body.appendChild(a);
-  a.click();
-  a.remove();
-  setTimeout(() => URL.revokeObjectURL(url), 10_000);
+  void downloadBlobStreaming(blob, filename).catch((error: unknown) => {
+    if (!isDownloadCancelled(error)) {
+      toast.error(error instanceof Error ? error.message : "Download failed");
+    }
+  });
 }
 
 export async function downloadNodeOutput(nodeId: string): Promise<void> {

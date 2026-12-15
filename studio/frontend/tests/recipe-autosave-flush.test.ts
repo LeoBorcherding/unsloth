@@ -341,12 +341,13 @@ function setup({ payload = { columns: ["a"] } as unknown, updatedAt = 2000 } = {
     "@tanstack/react-router": { useNavigate: () => () => undefined },
     "../data/recipes-db": db,
     "../data/recipes-api": { RecipeApiError },
+    "../data/open-in-flows": { openRecipeInFlows: async () => undefined },
   });
 
   const { useRecipePersistence } = loadWithStubs<{
     useRecipePersistence: (params: Record<string, unknown>) => {
       setWorkflowName: (v: string) => void;
-      persistRecipe: () => Promise<void>;
+      persistRecipe: () => Promise<boolean>;
       saveLoading: boolean;
     };
   }>(new URL("../src/features/recipe-studio/hooks/use-recipe-persistence.ts", import.meta.url), {

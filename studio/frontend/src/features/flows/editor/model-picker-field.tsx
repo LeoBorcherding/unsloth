@@ -100,15 +100,10 @@ export function FlowModelPicker({
       loadedMark="check"
       // Names the picked quant in the trigger ("GGUF · Q4_K_M"), as Chat does for the loaded one.
       activeGgufVariant={choice.variant ?? null}
-      selectedGgufVariant={choice.variant ?? null}
       onValueChange={(id, meta) => onChange(choiceFromPick(id, meta))}
       variant="ghost"
-      size="sm"
       placeholder={`Choose a ${kind === "tts" ? "speech" : kind} model`}
       className="nodrag -ml-2 h-8 w-fit max-w-[calc(100%+0.5rem)] !pl-2 !pr-1.5"
-      // Chat's header size and no-shrink name overflow an inspector column; the name truncates here.
-      triggerLabelClassName="shrink text-ui-13"
-      contentClassName="nodrag nowheel"
       {...KIND_PROPS[kind]}
     />
   );

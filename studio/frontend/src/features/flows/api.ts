@@ -2,10 +2,10 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import { authFetch } from "@/features/auth";
-import { isUnderKeepaliveBudget } from "@/features/chat/utils/settings-retry";
 import { hubTokenHeader } from "@/features/hub/lib/hub-token-header";
 import { useHfTokenStore } from "@/features/hub/stores/hf-token-store";
 import { readFastApiError } from "@/lib/format-fastapi-error";
+import { reserveKeepaliveBody } from "@/lib/keepalive-budget";
 import { openStreamResponse } from "@/lib/open-stream-response";
 import { readSseJsonEvents } from "@/lib/sse-json-events";
 import { isStudioMediaUrl } from "./media-url";
@@ -78,17 +78,21 @@ export const createFlow = (doc: FlowDocument) =>
 export const getFlow = (flowId: string) =>
   request<FlowRecord>(`/${encodeURIComponent(flowId)}`);
 
-export const saveFlow = (
+export const saveFlow = async (
   flowId: string,
   doc: FlowDocument,
   baseUpdatedAt: number | null,
   keepalive = false,
 ) => {
   const init = json("PUT", { doc, baseUpdatedAt });
-  // keepalive outlives a closing tab but only under the Fetch 64 KiB budget; larger flows go as a plain PUT.
-  if (keepalive && isUnderKeepaliveBudget(String(init.body)))
-    init.keepalive = true;
-  return request<FlowRecord>(`/${encodeURIComponent(flowId)}`, init);
+  // keepalive outlives a closing tab but only under the Fetch 64 KiB in-flight budget; past it the PUT goes plain.
+  const release = keepalive ? reserveKeepaliveBody(String(init.body)) : null;
+  if (release) init.keepalive = true;
+  try {
+    return await request<FlowRecord>(`/${encodeURIComponent(flowId)}`, init);
+  } finally {
+    release?.();
+  }
 };
 
 export const deleteFlow = (flowId: string) =>
