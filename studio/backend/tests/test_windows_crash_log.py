@@ -216,10 +216,12 @@ def test_implicit_layers_mark_the_ones_their_environment_keeps_off(monkeypatch, 
         "steamoverlay_vulkan_layer64.json"
     )
     # The no-layers retry keeps only the allowed layers.
-    assert wcl._implicit_layers({
-        "VK_LOADER_LAYERS_DISABLE": "~implicit~",
-        "VK_LOADER_LAYERS_ALLOW": "*OBS*",
-    })[1:] == ["RTSSVkLayer64.json (inactive)", "obs-vulkan64.json"]
+    assert wcl._implicit_layers(
+        {
+            "VK_LOADER_LAYERS_DISABLE": "~implicit~",
+            "VK_LOADER_LAYERS_ALLOW": "*OBS*",
+        }
+    )[1:] == ["RTSSVkLayer64.json (inactive)", "obs-vulkan64.json"]
 
 
 def test_implicit_layers_include_the_env_layer_paths(monkeypatch, tmp_path):
@@ -237,9 +239,7 @@ def test_implicit_layers_include_the_env_layer_paths(monkeypatch, tmp_path):
         "VkLayer_reg.json",
     ]
     # VK_IMPLICIT_LAYER_PATH replaces the registry search.
-    assert wcl._implicit_layers({"VK_IMPLICIT_LAYER_PATH": override}) == [
-        "VkLayer_override.json"
-    ]
+    assert wcl._implicit_layers({"VK_IMPLICIT_LAYER_PATH": override}) == ["VkLayer_override.json"]
 
 
 def test_unreadable_manifests_are_listed_as_registered(monkeypatch, tmp_path):

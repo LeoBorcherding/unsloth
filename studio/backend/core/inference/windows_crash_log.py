@@ -103,7 +103,6 @@ def _gpu_drivers() -> list[str]:
     # The class key keeps records of removed cards; None (WMI failed) keeps every record.
     try:
         from utils.hardware.hardware import _claim_live_adapter, _windows_live_adapter_names
-
         live = _windows_live_adapter_names()
     except Exception:
         live = None
@@ -191,7 +190,11 @@ def _implicit_layers(env: Optional[Mapping[str, str]] = None) -> list[str]:
     return layers
 
 
-def _append_details(log_path: Path, pid: int, env: Optional[Mapping[str, str]] = None) -> None:
+def _append_details(
+    log_path: Path,
+    pid: int,
+    env: Optional[Mapping[str, str]] = None,
+) -> None:
     lines = [
         f"[studio] crash {_wait_for_fault(pid) or 'module=unknown'}",
         f"[studio] gpu drivers: {', '.join(_gpu_drivers()) or 'unknown'}",
@@ -205,7 +208,9 @@ def _append_details(log_path: Path, pid: int, env: Optional[Mapping[str, str]] =
 
 
 def record_crash_details(
-    log_path: Path, pid: int, env: Optional[Mapping[str, str]] = None
+    log_path: Path,
+    pid: int,
+    env: Optional[Mapping[str, str]] = None,
 ) -> None:
     """Appends the details from a daemon thread, so a CPU fallback never waits on the event log. ``env`` is the crashed launch's environment (default: this process's)."""
     if sys.platform != "win32":
