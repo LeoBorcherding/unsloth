@@ -113,20 +113,6 @@ export const ar = {
       download: "تنزيل PNG",
       generating: "جارٍ إنشاء المخطط...",
     },
-    compare: {
-      title: "مقارنة عمليات تشغيل الاختبار",
-      description: "مقارنة جنبًا إلى جنب لـ {count} عملية تشغيل اختبار.",
-      loading: "جارٍ تحميل التفاصيل... ({loaded}/{total})",
-      sampleSummary: "نتائج العينات",
-      metricBreakdown: "مقارنة المقاييس",
-      metric: "المقياس",
-      failedToLoad: "تعذّر تحميل تفاصيل التشغيل",
-    },
-    guide: {
-      step1: "اختر نموذجًا لاختباره",
-      step2: "شغّل الاختبار",
-      step3: "راجع النتائج",
-    },
   },
   turns: {
     label: "الجولة {number}",

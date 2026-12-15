@@ -113,20 +113,6 @@ export const he = {
       download: "הורדת PNG",
       generating: "יוצר תרשים...",
     },
-    compare: {
-      title: "השוואת הרצות בנצ'מרק",
-      description: "השוואה זו לצד זו של {count} הרצות בנצ'מרק.",
-      loading: "טוען פרטים... ({loaded}/{total})",
-      sampleSummary: "תוצאות דגימות",
-      metricBreakdown: "השוואת מדדים",
-      metric: "מדד",
-      failedToLoad: "טעינת פרטי ההרצה נכשלה",
-    },
-    guide: {
-      step1: "בחרו מודל לבנצ'מרק",
-      step2: "הריצו את הבנצ'מרק",
-      step3: "עברו על התוצאות",
-    },
   },
   turns: {
     label: "סבב {number}",

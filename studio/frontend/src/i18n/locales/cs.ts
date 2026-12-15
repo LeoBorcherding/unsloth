@@ -1041,20 +1041,6 @@ export const cs = {
       download: "Stáhnout PNG",
       generating: "Generování grafu...",
     },
-    compare: {
-      title: "Porovnat běhy benchmarků",
-      description: "Porovnání běhů benchmarků vedle sebe ({count}).",
-      loading: "Načítání podrobností... ({loaded}/{total})",
-      sampleSummary: "Výsledky vzorků",
-      metricBreakdown: "Porovnání metrik",
-      metric: "Metrika",
-      failedToLoad: "Podrobnosti běhu se nepodařilo načíst",
-    },
-    guide: {
-      step1: "Vyberte model pro benchmark",
-      step2: "Spusťte benchmark",
-      step3: "Prohlédněte si výsledky",
-    },
   },
   common: {
     duplicate: "Duplikovat",

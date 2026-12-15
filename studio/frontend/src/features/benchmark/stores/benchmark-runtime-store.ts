@@ -352,12 +352,6 @@ const apiParams = {
       if (!isCurrent()) return;
 
       set({
-        phase: "running",
-      });
-
-      if (!isCurrent()) return;
-
-      set({
         phase: "success",
         isRunning: false,
         ownsRun: false,
@@ -389,11 +383,5 @@ const apiParams = {
 
 export function isBenchmarkPanelActive(state: BenchmarkRuntimeStore): boolean {
   return state.isRunning || state.phase !== "idle";
-}
-
-export function selectBenchmarkProgressPercent(state: BenchmarkRuntimeStore): number {
-  if (state.phase === "idle") return 0;
-  if (state.phase === "success") return 100;
-  return state.progressPercent;
 }
 

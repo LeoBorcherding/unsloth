@@ -717,13 +717,6 @@ export function BenchmarkHistoryPanel() {
 
   const detail = selectedRun;
 
-  const handleCompare = useCallback(() => {
-    if (selectedIds.size < 2) {
-      return;
-    }
-    setCompareMode(true);
-  }, [selectedIds]);
-
   const [compareMode, setCompareMode] = useState(false);
   const [compareDetails, setCompareDetails] = useState<BenchmarkRunDetail[]>(
     [],

@@ -1047,20 +1047,6 @@ export const pl = {
       download: "Pobierz PNG",
       generating: "Generowanie wykresu...",
     },
-    compare: {
-      title: "Porównaj przebiegi benchmarków",
-      description: "Porównanie przebiegów benchmarków obok siebie ({count}).",
-      loading: "Wczytywanie szczegółów... ({loaded}/{total})",
-      sampleSummary: "Wyniki próbek",
-      metricBreakdown: "Porównanie metryk",
-      metric: "Metryka",
-      failedToLoad: "Nie udało się wczytać szczegółów przebiegu",
-    },
-    guide: {
-      step1: "Wybierz model do benchmarku",
-      step2: "Uruchom benchmark",
-      step3: "Przejrzyj wyniki",
-    },
   },
   common: {
     duplicate: "Duplikuj",

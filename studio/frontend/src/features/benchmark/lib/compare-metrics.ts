@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-export const ACCURACY_LIKE_RE =
+const ACCURACY_LIKE_RE =
   /(em|exact|strict|flexible|acc|f1|match|score)/i;
 
 // Perplexity-style metrics (lm-eval word/byte_perplexity, bits_per_byte, TER) improve downward.
@@ -52,18 +52,6 @@ export function formatMetricWithUnit(m: {
   return `${formatMetricValue(m)}${isRatioScore(m) ? "%" : ""}`;
 }
 
-/** Best score across runs for one metric, honouring lower-is-better metrics. */
-export function bestMetricScore(
-  name: string,
-  scores: (number | null)[],
-): number | null {
-  const present = scores.filter(
-    (s): s is number => s != null && Number.isFinite(s),
-  );
-  if (present.length === 0) return null;
-  return isLowerBetter(name) ? Math.min(...present) : Math.max(...present);
-}
-
 export function isDisplayMetric(m: { name: string }): boolean {
   const lower = m.name.toLowerCase().trim();
   const skip = new Set([
@@ -79,15 +67,4 @@ export function isDisplayMetric(m: { name: string }): boolean {
     return false;
   }
   return true;
-}
-
-export function pickPrimaryMetric<M extends { name: string }>(
-  metrics: M[],
-  headline?: string | null,
-): M | undefined {
-  return (
-    (headline ? metrics.find((m) => m.name === headline) : undefined) ??
-    metrics.find((m) => isDisplayMetric(m) && ACCURACY_LIKE_RE.test(m.name)) ??
-    metrics.find(isDisplayMetric)
-  );
 }

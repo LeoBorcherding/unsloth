@@ -113,20 +113,6 @@ export const ptBR = {
       download: "Baixar PNG",
       generating: "Gerando gráfico...",
     },
-    compare: {
-      title: "Comparar Execuções de Benchmark",
-      description: "Comparação lado a lado de {count} execuções de benchmark.",
-      loading: "Carregando detalhes... ({loaded}/{total})",
-      sampleSummary: "Resultados das amostras",
-      metricBreakdown: "Comparação de métricas",
-      metric: "Métrica",
-      failedToLoad: "Falha ao carregar os detalhes da execução",
-    },
-    guide: {
-      step1: "Selecione um modelo para avaliar",
-      step2: "Execute o benchmark",
-      step3: "Revise os resultados",
-    },
   },
   turns: {
     label: "Turno {number}",

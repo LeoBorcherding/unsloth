@@ -113,20 +113,6 @@ export const hi = {
       download: "PNG डाउनलोड करें",
       generating: "चार्ट जनरेट हो रहा है...",
     },
-    compare: {
-      title: "बेंचमार्क रन की तुलना करें",
-      description: "{count} बेंचमार्क रन की साथ-साथ तुलना।",
-      loading: "विवरण लोड हो रहे हैं... ({loaded}/{total})",
-      sampleSummary: "सैंपल परिणाम",
-      metricBreakdown: "मेट्रिक तुलना",
-      metric: "मेट्रिक",
-      failedToLoad: "रन का विवरण लोड नहीं हो सका",
-    },
-    guide: {
-      step1: "बेंचमार्क के लिए एक मॉडल चुनें",
-      step2: "बेंचमार्क चलाएँ",
-      step3: "परिणामों की समीक्षा करें",
-    },
   },
   turns: {
     label: "टर्न {number}",

@@ -1041,20 +1041,6 @@ export const vi = {
       download: "Tải xuống PNG",
       generating: "Đang tạo biểu đồ...",
     },
-    compare: {
-      title: "So sánh các lần đo hiệu năng",
-      description: "So sánh song song {count} lần đo hiệu năng.",
-      loading: "Đang tải chi tiết... ({loaded}/{total})",
-      sampleSummary: "Kết quả mẫu",
-      metricBreakdown: "So sánh chỉ số",
-      metric: "Chỉ số",
-      failedToLoad: "Không tải được chi tiết lần chạy",
-    },
-    guide: {
-      step1: "Chọn mô hình để đo hiệu năng",
-      step2: "Chạy đo hiệu năng",
-      step3: "Xem lại kết quả",
-    },
   },
   common: {
     duplicate: "Nhân bản",

@@ -1040,20 +1040,6 @@ export const id = {
       download: "Unduh PNG",
       generating: "Membuat grafik...",
     },
-    compare: {
-      title: "Bandingkan Proses Benchmark",
-      description: "Perbandingan berdampingan dari {count} proses benchmark.",
-      loading: "Memuat detail... ({loaded}/{total})",
-      sampleSummary: "Hasil sampel",
-      metricBreakdown: "Perbandingan metrik",
-      metric: "Metrik",
-      failedToLoad: "Gagal memuat detail proses",
-    },
-    guide: {
-      step1: "Pilih model untuk di-benchmark",
-      step2: "Jalankan benchmark",
-      step3: "Tinjau hasilnya",
-    },
   },
   common: {
     duplicate: "Duplikat",

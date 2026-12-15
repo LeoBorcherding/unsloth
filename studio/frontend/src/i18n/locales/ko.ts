@@ -113,20 +113,6 @@ export const ko = {
       download: "PNG 다운로드",
       generating: "차트를 생성하는 중...",
     },
-    compare: {
-      title: "벤치마크 실행 비교",
-      description: "벤치마크 실행 {count}개를 나란히 비교합니다.",
-      loading: "세부 정보를 불러오는 중... ({loaded}/{total})",
-      sampleSummary: "샘플 결과",
-      metricBreakdown: "지표 비교",
-      metric: "지표",
-      failedToLoad: "실행 세부 정보를 불러오지 못했습니다",
-    },
-    guide: {
-      step1: "벤치마크할 모델을 선택하세요",
-      step2: "벤치마크를 실행하세요",
-      step3: "결과를 확인하세요",
-    },
   },
   turns: {
     label: "턴 {number}",

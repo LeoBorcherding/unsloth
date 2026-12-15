@@ -114,20 +114,6 @@ export const ja = {
       download: "PNG をダウンロード",
       generating: "チャートを生成中...",
     },
-    compare: {
-      title: "ベンチマーク実行を比較",
-      description: "{count} 件のベンチマーク実行を並べて比較します。",
-      loading: "詳細を読み込み中... ({loaded}/{total})",
-      sampleSummary: "サンプル結果",
-      metricBreakdown: "指標の比較",
-      metric: "指標",
-      failedToLoad: "実行の詳細の読み込みに失敗しました",
-    },
-    guide: {
-      step1: "ベンチマークするモデルを選択します",
-      step2: "ベンチマークを実行します",
-      step3: "結果を確認します",
-    },
   },
   turns: {
     label: "ターン {number}",

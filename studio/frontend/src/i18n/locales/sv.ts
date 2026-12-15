@@ -110,20 +110,6 @@ export const sv = {
       download: "Ladda ner PNG",
       generating: "Skapar diagram...",
     },
-    compare: {
-      title: "Jämför benchmarkkörningar",
-      description: "Jämförelse sida vid sida av {count} benchmarkkörningar.",
-      loading: "Läser in detaljer... ({loaded}/{total})",
-      sampleSummary: "Exempelresultat",
-      metricBreakdown: "Jämförelse av mått",
-      metric: "Mått",
-      failedToLoad: "Det gick inte att läsa in körningens detaljer",
-    },
-    guide: {
-      step1: "Välj en modell att benchmarka",
-      step2: "Kör benchmarken",
-      step3: "Granska resultaten",
-    },
   },
   turns: {
     label: "Tur {number}",

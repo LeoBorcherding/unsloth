@@ -1036,20 +1036,6 @@ export const tr = {
       download: "PNG İndir",
       generating: "Grafik oluşturuluyor...",
     },
-    compare: {
-      title: "Kıyaslama Çalıştırmalarını Karşılaştır",
-      description: "{count} kıyaslama çalıştırmasının yan yana karşılaştırması.",
-      loading: "Ayrıntılar yükleniyor... ({loaded}/{total})",
-      sampleSummary: "Örnek sonuçları",
-      metricBreakdown: "Metrik karşılaştırması",
-      metric: "Metrik",
-      failedToLoad: "Çalıştırma ayrıntıları yüklenemedi",
-    },
-    guide: {
-      step1: "Kıyaslanacak bir model seçin",
-      step2: "Kıyaslamayı çalıştırın",
-      step3: "Sonuçları inceleyin",
-    },
   },
   common: {
     duplicate: "Çoğalt",

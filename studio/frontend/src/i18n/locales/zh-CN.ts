@@ -113,20 +113,6 @@ export const zhCN = {
       download: "下载 PNG",
       generating: "正在生成图表...",
     },
-    compare: {
-      title: "对比基准测试运行",
-      description: "并排对比 {count} 次基准测试运行。",
-      loading: "正在加载详情... ({loaded}/{total})",
-      sampleSummary: "样本结果",
-      metricBreakdown: "指标对比",
-      metric: "指标",
-      failedToLoad: "运行详情加载失败",
-    },
-    guide: {
-      step1: "选择要进行基准测试的模型",
-      step2: "运行基准测试",
-      step3: "查看结果",
-    },
   },
   turns: {
     label: "第 {number} 轮",

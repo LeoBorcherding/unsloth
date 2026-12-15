@@ -110,20 +110,6 @@ export const it = {
       download: "Scarica PNG",
       generating: "Generazione del grafico...",
     },
-    compare: {
-      title: "Confronta esecuzioni di benchmark",
-      description: "Confronto affiancato di {count} esecuzioni di benchmark.",
-      loading: "Caricamento dei dettagli... ({loaded}/{total})",
-      sampleSummary: "Risultati dei campioni",
-      metricBreakdown: "Confronto delle metriche",
-      metric: "Metrica",
-      failedToLoad: "Impossibile caricare i dettagli dell'esecuzione",
-    },
-    guide: {
-      step1: "Seleziona un modello da valutare",
-      step2: "Esegui il benchmark",
-      step3: "Rivedi i risultati",
-    },
   },
   turns: {
     label: "Turno {number}",

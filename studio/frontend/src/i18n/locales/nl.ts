@@ -1052,20 +1052,6 @@ export const nl = {
       download: "PNG downloaden",
       generating: "Grafiek genereren...",
     },
-    compare: {
-      title: "Benchmarkruns vergelijken",
-      description: "Vergelijking naast elkaar van {count} benchmarkruns.",
-      loading: "Details laden... ({loaded}/{total})",
-      sampleSummary: "Resultaten per voorbeeld",
-      metricBreakdown: "Vergelijking van metrieken",
-      metric: "Metriek",
-      failedToLoad: "Kan rundetails niet laden",
-    },
-    guide: {
-      step1: "Selecteer een model om te benchmarken",
-      step2: "Voer de benchmark uit",
-      step3: "Bekijk de resultaten",
-    },
   },
   common: {
     duplicate: "Dupliceren",

@@ -113,20 +113,6 @@ export const de = {
       download: "PNG herunterladen",
       generating: "Diagramm wird erstellt...",
     },
-    compare: {
-      title: "Benchmark-Läufe vergleichen",
-      description: "Direkter Vergleich von {count} Benchmark-Läufen.",
-      loading: "Details werden geladen... ({loaded}/{total})",
-      sampleSummary: "Ergebnisse pro Beispiel",
-      metricBreakdown: "Metrikvergleich",
-      metric: "Metrik",
-      failedToLoad: "Details zum Lauf konnten nicht geladen werden",
-    },
-    guide: {
-      step1: "Wähle ein Modell zum Benchmarken aus",
-      step2: "Starte den Benchmark",
-      step3: "Sieh dir die Ergebnisse an",
-    },
   },
   turns: {
     label: "Runde {number}",

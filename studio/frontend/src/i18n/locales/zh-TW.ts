@@ -986,20 +986,6 @@ export const zhTW = {
       download: "下載 PNG",
       generating: "正在產生圖表...",
     },
-    compare: {
-      title: "比較基準測試執行",
-      description: "並排比較 {count} 次基準測試執行。",
-      loading: "正在載入詳細資料... ({loaded}/{total})",
-      sampleSummary: "樣本結果",
-      metricBreakdown: "指標比較",
-      metric: "指標",
-      failedToLoad: "無法載入執行詳細資料",
-    },
-    guide: {
-      step1: "選取要進行基準測試的模型",
-      step2: "執行基準測試",
-      step3: "檢視結果",
-    },
   },
   common: {
     duplicate: "建立副本",

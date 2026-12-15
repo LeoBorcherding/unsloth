@@ -942,20 +942,6 @@ export const en = {
       download: "Download PNG",
       generating: "Generating chart...",
     },
-    compare: {
-      title: "Compare Benchmark Runs",
-      description: "Side-by-side comparison of {count} benchmark runs.",
-      loading: "Loading details... ({loaded}/{total})",
-      sampleSummary: "Sample results",
-      metricBreakdown: "Metric comparison",
-      metric: "Metric",
-      failedToLoad: "Failed to load run details",
-    },
-    guide: {
-      step1: "Select a model to benchmark",
-      step2: "Run the benchmark",
-      step3: "Review the results",
-    },
   },
   common: {
     duplicate: "Duplicate",

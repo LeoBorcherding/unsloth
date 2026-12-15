@@ -113,20 +113,6 @@ export const ru = {
       download: "Скачать PNG",
       generating: "Создание диаграммы...",
     },
-    compare: {
-      title: "Сравнение запусков бенчмарков",
-      description: "Сравнение {count} запусков бенчмарков рядом друг с другом.",
-      loading: "Загрузка деталей... ({loaded}/{total})",
-      sampleSummary: "Результаты образцов",
-      metricBreakdown: "Сравнение метрик",
-      metric: "Метрика",
-      failedToLoad: "Не удалось загрузить детали запуска",
-    },
-    guide: {
-      step1: "Выберите модель для оценки",
-      step2: "Запустите бенчмарк",
-      step3: "Просмотрите результаты",
-    },
   },
   turns: {
     label: "Ход {number}",

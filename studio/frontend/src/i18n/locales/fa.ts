@@ -1034,20 +1034,6 @@ export const fa = {
       download: "دانلود PNG",
       generating: "در حال تولید نمودار...",
     },
-    compare: {
-      title: "مقایسهٔ اجراهای بنچمارک",
-      description: "مقایسهٔ کنار هم {count} اجرای بنچمارک.",
-      loading: "در حال بارگذاری جزئیات... ({loaded}/{total})",
-      sampleSummary: "نتایج نمونه‌ها",
-      metricBreakdown: "مقایسهٔ معیارها",
-      metric: "معیار",
-      failedToLoad: "بارگذاری جزئیات اجرا انجام نشد",
-    },
-    guide: {
-      step1: "یک مدل برای بنچمارک انتخاب کنید",
-      step2: "بنچمارک را اجرا کنید",
-      step3: "نتایج را بررسی کنید",
-    },
   },
   common: {
     duplicate: "تکثیر",
