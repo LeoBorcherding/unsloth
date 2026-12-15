@@ -10,6 +10,14 @@ const MAX_STEPS = 10_000;
 const MAX_DEPTH = 64;
 const MAX_DICE = 100;
 const MAX_SIDES = 1000;
+// A text or list a single op may build; chained blocks that double their input would grow without bound.
+const MAX_TEXT = 1_000_000;
+const MAX_LIST = 100_000;
+
+function text(s: string): string {
+  if (s.length > MAX_TEXT) throw new ExprError("text too long");
+  return s;
+}
 const DICE_RE = /^\s*(\d*)\s*d\s*(\d+)\s*(?:([+-])\s*(\d+))?\s*$/i;
 const OPS = new Set<string>(EXPR_OPS);
 
@@ -236,9 +244,13 @@ class Evaluator {
       case "+": {
         if (args.length === 0) return 0;
         if (args.every((a) => typeof a === "string"))
-          return (args as string[]).join("");
-        if (args.every((a) => Array.isArray(a)))
-          return (args as unknown[][]).flat(1);
+          return text((args as string[]).join(""));
+        if (args.every((a) => Array.isArray(a))) {
+          const lists = args as unknown[][];
+          if (lists.reduce((n, a) => n + a.length, 0) > MAX_LIST)
+            throw new ExprError("list too long");
+          return lists.flat(1);
+        }
         let total = 0;
         for (const a of args) total += num(a, op);
         return norm(total);
@@ -299,7 +311,7 @@ class Evaluator {
         return false;
       }
       case "concat":
-        return args.map(fmt).join("");
+        return text(args.map(fmt).join(""));
       case "lower":
       case "upper": {
         arity(1);

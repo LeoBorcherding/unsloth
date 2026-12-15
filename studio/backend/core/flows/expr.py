@@ -20,6 +20,9 @@ MAX_STEPS = 10_000
 MAX_DEPTH = 64
 MAX_DICE = 100
 MAX_SIDES = 1000
+# A text or list a single op may build; chained blocks that double their input would grow without bound.
+MAX_TEXT = 1_000_000
+MAX_LIST = 100_000
 
 _DICE_RE = re.compile(r"^\s*(\d*)\s*d\s*(\d+)\s*(?:([+-])\s*(\d+))?\s*$", re.IGNORECASE)
 _MASK = 0xFFFFFFFF
@@ -112,6 +115,12 @@ def _fmt(x: Any) -> str:
     if isinstance(x, str):
         return x
     return json.dumps(x, separators = (",", ":"), ensure_ascii = False)
+
+
+def _text(s: str) -> str:
+    if len(s) > MAX_TEXT:
+        raise ExprError("text too long")
+    return s
 
 
 def truthy(x: Any) -> bool:
@@ -263,8 +272,10 @@ class _Evaluator:
             if not args:
                 return 0
             if all(isinstance(a, str) for a in args):
-                return "".join(args)
+                return _text("".join(args))
             if all(isinstance(a, list) for a in args):
+                if sum(len(a) for a in args) > MAX_LIST:
+                    raise ExprError("list too long")
                 return [x for a in args for x in a]
             total = 0
             for a in args:
@@ -327,7 +338,7 @@ class _Evaluator:
                 return isinstance(b, str) and b in a
             return False
         if op == "concat":
-            return "".join(_fmt(a) for a in args)
+            return _text("".join(_fmt(a) for a in args))
         if op in ("lower", "upper"):
             arity(1)
             s = _fmt(args[0])

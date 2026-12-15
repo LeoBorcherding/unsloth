@@ -6,7 +6,16 @@ from pathlib import Path
 
 import pytest
 
-from core.flows.expr import ExprError, Prng, apply_sets, eval_expr, roll_dice, seed_from
+from core.flows.expr import (
+    MAX_LIST,
+    MAX_TEXT,
+    ExprError,
+    Prng,
+    apply_sets,
+    eval_expr,
+    roll_dice,
+    seed_from,
+)
 
 FIXTURES = json.loads(
     (Path(__file__).parent / "fixtures" / "flows_expr_cases.json").read_text(encoding = "utf-8")
@@ -83,3 +92,14 @@ def test_round_and_multiply_stay_bounded():
 def test_multiply_keeps_float_accumulator_like_browser():
     # 1.5 * 2 * 9007199254740991 in a JS double is 27021597764222972.
     assert eval_expr({"op": "*", "args": [1.5, 2, 9007199254740991]}) == 27021597764222972
+
+
+def test_text_and_lists_a_chain_could_double_are_capped():
+    half = "x" * (MAX_TEXT // 2)
+    assert len(eval_expr({"op": "+", "args": [{"var": "s"}, {"var": "s"}]}, {"s": half})) == MAX_TEXT
+    for op in ("+", "concat"):
+        with pytest.raises(ExprError, match = "text too long"):
+            eval_expr({"op": op, "args": [{"var": "s"}, {"var": "s"}, "x"]}, {"s": half})
+    items = [0] * (MAX_LIST // 2 + 1)
+    with pytest.raises(ExprError, match = "list too long"):
+        eval_expr({"op": "+", "args": [{"var": "l"}, {"var": "l"}]}, {"l": items})
