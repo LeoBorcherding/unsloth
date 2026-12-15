@@ -81,6 +81,8 @@ export function sttRepoIdForSidecarKey(
   const normalized = sidecarKey.trim().toLowerCase();
   if (engine === "audiocpp" || Object.hasOwn(AUDIOCPP_REPO_BY_KEY, normalized))
     return AUDIOCPP_REPO_BY_KEY[normalized] ?? sidecarKey;
+  // whisper.cpp's leftover files, listed so they can be deleted.
+  if (engine === "gguf") return GGUF_REPO_BY_KEY[normalized] ?? sidecarKey;
   if (engine === "mtmd") return MTMD_REPO_BY_KEY[normalized] ?? sidecarKey;
   return TRANSFORMERS_REPO_BY_KEY[normalized] ?? sidecarKey;
 }
@@ -117,29 +119,28 @@ export function isRetiredWhisperChoice(repo: string, engine: string): boolean {
 }
 
 type SttHostAvailability = {
-  transformers?: { available: boolean };
-  mtmd?: { available: boolean };
-  audiocpp?: { available: boolean };
+  gguf?: { serves_as?: "transformers" | "mtmd" | "audiocpp" | null };
 };
 
-/** Where a retired whisper.cpp pick goes on this host: null keeps its Transformers twin (PyTorch
- *  is here), otherwise llama.cpp Qwen3-ASR 0.6B, else audio.cpp's, as the backend serves the
- *  retired engine. undefined while the host cannot tell yet or has neither. */
+/** Where a retired whisper.cpp pick goes, as the backend serves the engine (`gguf.serves_as`):
+ *  null keeps its Transformers twin, otherwise Qwen3-ASR 0.6B on llama.cpp or audio.cpp.
+ *  undefined while no engine here can serve it. */
 export function retiredWhisperFallback(
   host: SttHostAvailability,
 ): { repo: string; engine: AudioSttEngine } | null | undefined {
-  if (host.transformers?.available === true) return null;
-  if (host.transformers?.available !== false) return undefined;
-  if (host.mtmd?.available) {
-    return { repo: MTMD_REPO_BY_KEY["qwen3-asr-0.6b"], engine: "mtmd" };
+  switch (host.gguf?.serves_as) {
+    case "transformers":
+      return null;
+    case "mtmd":
+      return { repo: MTMD_REPO_BY_KEY["qwen3-asr-0.6b"], engine: "mtmd" };
+    case "audiocpp":
+      return {
+        repo: AUDIOCPP_REPO_BY_KEY["audiocpp-qwen3-asr-0.6b"],
+        engine: "audiocpp",
+      };
+    default:
+      return undefined;
   }
-  if (host.audiocpp?.available) {
-    return {
-      repo: AUDIOCPP_REPO_BY_KEY["audiocpp-qwen3-asr-0.6b"],
-      engine: "audiocpp",
-    };
-  }
-  return undefined;
 }
 
 /** A saved Transcribe pick in its current form: a retired whisper.cpp repo or engine becomes

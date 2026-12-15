@@ -533,7 +533,6 @@ def test_llama_update_survives_unavailable_whisper_module(monkeypatch, tmp_path)
     import builtins
 
     llama_dir = _setup_llama(monkeypatch, tmp_path)
-    monkeypatch.setattr(upd, "_whisper_chain_status", lambda **kw: None)
     _patch_llama_installer(
         monkeypatch,
         on_start = lambda cmd: _write_llama_install(llama_dir, "b9518"),
@@ -1079,7 +1078,6 @@ def test_backend_switch_never_plans_audio(monkeypatch, tmp_path):
             },
         },
     )
-    monkeypatch.setattr(upd, "_repair_pairing_plan_or_empty", lambda *a, **k: {})
     monkeypatch.setattr(upd, "_env_backend_override", lambda: None)
     res = upd.start_backend_switch("cpu")
     assert res["started"] is False

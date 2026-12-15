@@ -10,7 +10,7 @@ import {
   STT_PICKER_MODELS,
   WHISPER_STT_MODELS,
   migrateVoiceSettings,
-  normalizeSttModelSource,
+  normalizeSttModelFromWhisperCpp,
   sttModelForHost,
 } from "../src/features/settings/stores/stt-model-catalog.ts";
 
@@ -44,7 +44,7 @@ test("recommended models are listed before the rest", () => {
 test("a save still on the old default moves to the recommended model", () => {
   const migrated = migrateVoiceSettings({ sttModel: "small" }, 0);
   assert.equal(migrated?.sttModel, DEFAULT_STT_MODEL);
-  assert.equal(migrated?.sttModelSource, "user");
+  assert.equal(migrated?.sttModelFromWhisperCpp, false);
 });
 
 test("the default is llama.cpp Qwen3-ASR 0.6B, recommended beside its 1.7B", () => {
@@ -64,93 +64,69 @@ test("v1 saves keep their model; only curated Whisper is marked for the host", (
   ]) {
     const migrated = migrateVoiceSettings({ sttModel: model, ttsRate: 1.5 }, 1);
     assert.equal(migrated?.sttModel, model, model);
-    assert.equal(migrated?.sttModelSource, "user", model);
+    assert.equal(migrated?.sttModelFromWhisperCpp, false, model);
     assert.equal(migrated?.ttsRate, 1.5);
   }
   for (const model of WHISPER_STT_MODELS) {
     const migrated = migrateVoiceSettings({ sttModel: model }, 1);
     assert.equal(migrated?.sttModel, model);
-    assert.equal(migrated?.sttModelSource, "whisper-cpp", model);
+    assert.equal(migrated?.sttModelFromWhisperCpp, true, model);
   }
   // no saved model is left for merge to fill with the default.
   assert.equal(
-    migrateVoiceSettings({ ttsRate: 1 }, 1)?.sttModelSource,
+    migrateVoiceSettings({ ttsRate: 1 }, 1)?.sttModelFromWhisperCpp,
     undefined,
   );
   // v2 saves are not re-migrated.
   assert.equal(
-    migrateVoiceSettings({ sttModel: "small", sttModelSource: "user" }, 2)
-      ?.sttModelSource,
+    migrateVoiceSettings({ sttModel: "small", sttModelFromWhisperCpp: false }, 2)
+      ?.sttModelFromWhisperCpp,
     "user",
   );
 });
 
-test("a saved source is kept when valid and inferred from the model otherwise", () => {
-  assert.equal(normalizeSttModelSource("user", DEFAULT_STT_MODEL), "user");
-  assert.equal(normalizeSttModelSource("default", "small"), "default");
-  assert.equal(normalizeSttModelSource("whisper-cpp", "small"), "whisper-cpp");
-  assert.equal(
-    normalizeSttModelSource("whisper-cpp", "qwen3-asr-1.7b"),
-    "user",
-  );
-  assert.equal(
-    normalizeSttModelSource(undefined, DEFAULT_STT_MODEL),
-    "default",
-  );
-  assert.equal(normalizeSttModelSource("bogus", "qwen3-asr-1.7b"), "user");
+test("only a saved Whisper pick stays marked for the host to settle", () => {
+  assert.equal(normalizeSttModelFromWhisperCpp(true, "small"), true);
+  assert.equal(normalizeSttModelFromWhisperCpp(true, "qwen3-asr-1.7b"), false);
+  assert.equal(normalizeSttModelFromWhisperCpp(false, "small"), false);
+  assert.equal(normalizeSttModelFromWhisperCpp(undefined, "small"), false);
+  assert.equal(normalizeSttModelFromWhisperCpp("whisper-cpp", "small"), false);
 });
 
-const host = (transformers: boolean, audiocpp: boolean, mtmd: boolean) => ({
-  transformers: { available: transformers },
-  audiocpp: { available: audiocpp },
-  mtmd: { available: mtmd },
+const host = (servesAs?: "transformers" | "mtmd" | "audiocpp" | null) => ({
+  gguf: { serves_as: servesAs },
 });
 
-test("a retired whisper.cpp pick keeps its key on Transformers, else becomes llama.cpp", () => {
-  const pick = { sttModel: "small", sttModelSource: "whisper-cpp" } as const;
-  assert.deepEqual(sttModelForHost(pick, host(true, true, true)), {
+test("a retired whisper.cpp pick goes where the host serves the engine", () => {
+  const pick = { sttModel: "small", sttModelFromWhisperCpp: true } as const;
+  assert.deepEqual(sttModelForHost(pick, host("transformers")), {
     sttModel: "small",
-    sttModelSource: "user",
+    sttModelFromWhisperCpp: false,
   });
   for (const model of WHISPER_STT_MODELS) {
     assert.deepEqual(
       sttModelForHost(
-        { sttModel: model, sttModelSource: "whisper-cpp" },
-        host(false, true, true),
+        { sttModel: model, sttModelFromWhisperCpp: true },
+        host("mtmd"),
       ),
-      { sttModel: DEFAULT_STT_MODEL, sttModelSource: "default" },
+      { sttModel: DEFAULT_STT_MODEL, sttModelFromWhisperCpp: false },
       model,
     );
   }
-  assert.deepEqual(sttModelForHost(pick, host(false, true, false)), {
+  assert.deepEqual(sttModelForHost(pick, host("audiocpp")), {
     sttModel: "audiocpp-qwen3-asr-0.6b",
-    sttModelSource: "default",
+    sttModelFromWhisperCpp: false,
   });
-  assert.equal(sttModelForHost(pick, host(false, false, false)), null);
-  // an older server without engine blocks leaves it pending.
+  // no engine can serve it yet, or the server did not say: it stays pending.
+  assert.equal(sttModelForHost(pick, host(null)), null);
   assert.equal(sttModelForHost(pick, {}), null);
-  // an explicit Whisper pick after the migration is never overridden.
-  assert.equal(
-    sttModelForHost(
-      { sttModel: "small", sttModelSource: "user" },
-      host(false, true, true),
-    ),
-    null,
-  );
 });
 
-test("the default and any user pick never move with the host", () => {
-  for (const sttModelSource of ["default", "user"] as const) {
-    for (const engines of [
-      host(true, false, true),
-      host(true, true, false),
-      host(false, false, false),
-    ]) {
+test("a model not saved under whisper.cpp never moves with the host", () => {
+  for (const sttModel of [DEFAULT_STT_MODEL, "small"]) {
+    for (const servesAs of ["transformers", "mtmd", "audiocpp", null] as const) {
       assert.equal(
-        sttModelForHost(
-          { sttModel: DEFAULT_STT_MODEL, sttModelSource },
-          engines,
-        ),
+        sttModelForHost({ sttModel, sttModelFromWhisperCpp: false }, host(servesAs)),
         null,
       );
     }
@@ -165,7 +141,7 @@ test("a deliberately chosen model is left alone", () => {
 test("choosing Whisper Small again survives, because v1 does not re-migrate", () => {
   const migrated = migrateVoiceSettings({ sttModel: "small" }, 1);
   assert.equal(migrated?.sttModel, "small");
-  assert.equal(migrated?.sttModelSource, "whisper-cpp");
+  assert.equal(migrated?.sttModelFromWhisperCpp, true);
 });
 
 test("migration keeps the rest of the save intact", () => {

@@ -11,6 +11,7 @@ import { formatSize as formatLibrarySize } from "../src/features/library/format.
 import {
   sttModelBytes,
   sttModelSize,
+  whisperCppModelBytes,
 } from "../src/features/settings/stores/stt-model-catalog.ts";
 import { readSrc } from "./helpers/kit.ts";
 
@@ -77,6 +78,9 @@ test("the Audio picker sorts dictation models by their byte size, not their labe
   assert.equal(sttModelBytes(model.key), model.sizeBytes);
   assert.equal(sttModelBytes("qwen3-asr-1.7b"), 2.5e9);
   const page = readSrc("features/audio/audio-page.tsx");
-  assert.match(page, /deviceSizeBytes: sttModelBytes\(/);
+  assert.match(page, /: sttModelBytes\(artifact\.sidecarKey\);[\s\S]*deviceSizeBytes: bytes,/);
+  // old whisper.cpp files are their f16 GGML size, not the Transformers snapshot's.
+  assert.equal(whisperCppModelBytes("small"), 488e6);
+  assert.equal(sttModelBytes("small"), 969e6);
   assert.ok(!/deviceSizeBytes\(size\)/.test(page));
 });

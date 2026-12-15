@@ -42,7 +42,7 @@ class _Sidecar:
         self.engine = engine
         self.transcribed = transcribed
 
-    def transcribe(self, _raw, model, _language, _fast):
+    def transcribe(self, _raw, model, _language, _fast, **_kwargs):
         self.transcribed.append((model, self.engine))
         return {"text": "hello"}
 
@@ -57,10 +57,14 @@ class _Host:
         self.downloads: list = []
         self.cancels: list = []
         self.unloads: list = []
+        # engine -> resident model id, read by the unload's ``released`` answer.
+        self.resident: dict = {}
         self._monkeypatch = monkeypatch
         self.pin(torch = True, audiocpp = True, mtmd = True)
 
     def pin(self, *, torch, audiocpp, mtmd):
+        # The route caches only a positive PyTorch probe; drop it so each pin is read fresh.
+        self._monkeypatch.setattr(ri, "_TRANSFORMERS_STT_READY", False)
         self._monkeypatch.setattr(stt_module, "is_available", lambda: torch)
         self._monkeypatch.setattr(audiocpp_module, "is_available", lambda: audiocpp)
         self._monkeypatch.setattr(mtmd_module, "is_available", lambda: mtmd)
@@ -79,9 +83,7 @@ def host(monkeypatch):
     monkeypatch.setattr(GgmlSttSidecar, "transcribe", _whisper_cpp_must_not_run)
     monkeypatch.setattr(ggml_module, "start_model_download", _whisper_cpp_must_not_run)
     monkeypatch.setattr(ri.account_access, "managed_account", lambda: False)
-    monkeypatch.setattr(ri, "_RETIRED_ALIAS_SERVED", {"load": set(), "download": set()})
-    monkeypatch.setattr(ri, "_DIRECT_STT_NOTES", {"load": {}, "download": {}})
-    monkeypatch.setattr(ri, "_prepare_runtime_fallback_checkpoint", lambda *_a: None)
+    monkeypatch.setattr(ri, "_prepare_runtime_fallback_checkpoint", lambda *_a: False)
 
     def load(
         model,
@@ -98,6 +100,7 @@ def host(monkeypatch):
                 "Run `unsloth studio update` to install them."
             )
         state.loads.append((model, engine))
+        state.resident[engine] = model
 
     def unload(
         engines,
@@ -105,11 +108,15 @@ def host(monkeypatch):
         wait = True,
     ):
         state.unloads.append((engines, expected_model))
+        for name in engines or list(state.resident):
+            # The registry frees only the model the caller names.
+            if expected_model is None or state.resident.get(name) == expected_model:
+                state.resident.pop(name, None)
         return []
 
     monkeypatch.setattr(ri, "_stt_lifecycle", lambda: (load, unload))
     monkeypatch.setattr(ri, "_stt_sidecar_for", lambda engine: _Sidecar(engine, state.transcribed))
-    monkeypatch.setattr(ri, "_stt_resident_model", lambda _engine: None)
+    monkeypatch.setattr(ri, "_stt_resident_model", lambda engine: state.resident.get(engine))
 
     def start_download(
         module,
@@ -147,306 +154,49 @@ def test_an_alias_loads_the_same_key_on_transformers(host, alias):
 
 @pytest.mark.parametrize("alias", ALIASES)
 def test_an_alias_downloads_through_transformers(host, alias):
-    asyncio.run(
-        ri.stt_download(
-            SttLoadRequest(model = "small", engine = alias), current_subject = "tester", hf_token = None
-        )
-    )
+    _download("small", alias)
     assert host.downloads == [("stt_sidecar", "transformers", "small")]
 
 
-def test_an_alias_cancels_the_transformers_download(host):
-    asyncio.run(
-        ri.stt_download(
-            SttLoadRequest(model = "small", engine = "gguf"), current_subject = "tester", hf_token = None
-        )
-    )
+def test_an_alias_cancel_is_scoped_to_its_mapped_model(host):
+    _download("small", "gguf")
     asyncio.run(ri.stt_download_cancel(SttLoadRequest(model = "small", engine = "gguf"), "tester"))
     assert host.cancels == [("stt_sidecar", "transformers", "small")]
 
 
-def test_an_alias_cancel_never_stops_a_download_it_did_not_start(host):
-    asyncio.run(
-        ri.stt_download(
-            SttLoadRequest(model = "small", engine = "transformers"),
-            current_subject = "tester",
-            hf_token = None,
-        )
-    )
-    asyncio.run(ri.stt_download_cancel(SttLoadRequest(model = "small", engine = "gguf"), "tester"))
-    assert host.cancels == []
-
-
-def test_an_alias_that_joins_a_direct_download_does_not_claim_it(host, monkeypatch):
-    asyncio.run(
-        ri.stt_download(
-            SttLoadRequest(model = "small", engine = "transformers"),
-            current_subject = "tester",
-            hf_token = None,
-        )
-    )
-    # The direct download is still running, so the alias request gets the same id back.
-    monkeypatch.setattr(
-        stt_module, "download_status", lambda: {"downloading": True, "download_id": "download-1"}
-    )
-    asyncio.run(
-        ri.stt_download(
-            SttLoadRequest(model = "small", engine = "gguf"), current_subject = "tester", hf_token = None
-        )
-    )
-    asyncio.run(ri.stt_download_cancel(SttLoadRequest(model = "small", engine = "gguf"), "tester"))
-    assert host.cancels == []
-
-
-def test_an_alias_overtaken_by_a_direct_download_does_not_claim_it(host, monkeypatch):
-    def validate_while_a_direct_download_starts(model, hf_token = None):
-        # The alias saw no download; a direct request starts it while the alias validates.
-        monkeypatch.setattr(
-            stt_module, "validate_remote_model", lambda m, hf_token = None: {"model": m}
-        )
-        asyncio.run(
-            ri.stt_download(
-                SttLoadRequest(model = "small", engine = "transformers"),
-                current_subject = "tester",
-                hf_token = None,
-            )
-        )
-        return {"model": model}
-
-    monkeypatch.setattr(stt_module, "download_status", lambda: {"downloading": False})
-    monkeypatch.setattr(
-        stt_module, "validate_remote_model", validate_while_a_direct_download_starts
-    )
-    asyncio.run(
-        ri.stt_download(
-            SttLoadRequest(model = "small", engine = "gguf"), current_subject = "tester", hf_token = None
-        )
-    )
-    asyncio.run(ri.stt_download_cancel(SttLoadRequest(model = "small", engine = "gguf"), "tester"))
-    assert host.cancels == []
-
-
-def _direct_qwen_load_lands_first(host, monkeypatch):
-    """The alias's load waits on the registry while a direct Qwen3-ASR load on llama.cpp finishes."""
-    load, unload = ri._stt_lifecycle()
-    overtaken = []
-
-    def load_after_a_direct_one(model, engine, *args, **kwargs):
-        if engine == "mtmd" and not overtaken:
-            overtaken.append(True)
-            monkeypatch.setattr(ri, "_stt_lifecycle", lambda: (load, unload))
-            _load(DEFAULT_MTMD_STT_MODEL, "mtmd")
-            monkeypatch.setattr(ri, "_stt_lifecycle", lambda: (load_after_a_direct_one, unload))
-        return load(model, engine, *args, **kwargs)
-
-    monkeypatch.setattr(ri, "_stt_lifecycle", lambda: (load_after_a_direct_one, unload))
+def test_without_pytorch_an_alias_cancel_names_the_llama_cpp_download(host):
     host.pin(torch = False, audiocpp = True, mtmd = True)
-    return overtaken
-
-
-def test_an_alias_load_overtaken_by_a_direct_load_does_not_claim_it(host, monkeypatch):
-    overtaken = _direct_qwen_load_lands_first(host, monkeypatch)
-    _load("small", "gguf")
-    assert overtaken
-    asyncio.run(ri.stt_unload(engine = "gguf", model = "small", current_subject = "tester"))
-    assert host.unloads == []
-
-
-def test_an_alias_transcription_overtaken_by_a_direct_load_does_not_claim_it(host, monkeypatch):
-    overtaken = _direct_qwen_load_lands_first(host, monkeypatch)
-    asyncio.run(ri._transcribe_audio_bytes(b"RIFFfake", "small", None, False, "gguf"))
-    assert overtaken
-    asyncio.run(ri.stt_unload(engine = "gguf", model = "small", current_subject = "tester"))
-    assert host.unloads == []
-
-
-def test_an_alias_load_nothing_overtook_still_frees_its_model(host):
-    host.pin(torch = False, audiocpp = True, mtmd = True)
-    _load("small", "gguf")
-    asyncio.run(ri.stt_unload(engine = "gguf", model = "small", current_subject = "tester"))
-    assert [list(engines) for engines, _ in host.unloads] == [["mtmd"]]
-
-
-def test_an_alias_cancel_during_a_direct_download_start_leaves_it_running(host, monkeypatch):
-    asyncio.run(
-        ri.stt_download(
-            SttLoadRequest(model = "small", engine = "gguf"), current_subject = "tester", hf_token = None
-        )
-    )
-    start = ri._start_account_stt_download
-
-    def start_then_a_legacy_cancel_arrives(*args, **kwargs):
-        download_id = start(*args, **kwargs)
-        # The direct transfer is cancellable before its request records the handoff.
-        asyncio.run(ri.stt_download_cancel(SttLoadRequest(model = "small", engine = "gguf"), "tester"))
-        return download_id
-
-    monkeypatch.setattr(ri, "_start_account_stt_download", start_then_a_legacy_cancel_arrives)
-    asyncio.run(
-        ri.stt_download(
-            SttLoadRequest(model = "small", engine = "transformers"),
-            current_subject = "tester",
-            hf_token = None,
-        )
-    )
-    assert host.cancels == []
-
-
-def test_an_alias_unload_during_a_direct_load_leaves_it_resident(host, monkeypatch):
-    host.pin(torch = False, audiocpp = True, mtmd = True)
-    _load("small", "gguf")
-    load, unload = ri._stt_lifecycle()
-
-    def load_then_a_legacy_unload_arrives(model, engine, *args, **kwargs):
-        load(model, engine, *args, **kwargs)
-        asyncio.run(ri.stt_unload(engine = "gguf", model = "small", current_subject = "tester"))
-
-    monkeypatch.setattr(ri, "_stt_lifecycle", lambda: (load_then_a_legacy_unload_arrives, unload))
-    host.unloads.clear()
-    _load(DEFAULT_MTMD_STT_MODEL, "mtmd")
-    assert host.unloads == []
-
-
-def test_a_failed_direct_download_hands_the_alias_its_download_back(host, monkeypatch):
-    from core.inference.stt_sidecar import SttModelCompatibilityError
-
-    asyncio.run(
-        ri.stt_download(
-            SttLoadRequest(model = "small", engine = "gguf"), current_subject = "tester", hf_token = None
-        )
-    )
-
-    def not_whisper(model, hf_token = None):
-        raise SttModelCompatibilityError(f"{model} is not a Whisper checkpoint")
-
-    monkeypatch.setattr(stt_module, "validate_remote_model", not_whisper)
-    with pytest.raises(HTTPException):
-        asyncio.run(
-            ri.stt_download(
-                SttLoadRequest(model = "someone/not-whisper", engine = "transformers"),
-                current_subject = "tester",
-                hf_token = None,
-            )
-        )
     asyncio.run(ri.stt_download_cancel(SttLoadRequest(model = "small", engine = "gguf"), "tester"))
-    assert host.cancels == [("stt_sidecar", "transformers", "small")]
+    assert host.cancels == [("stt_mtmd_sidecar", "mtmd", DEFAULT_MTMD_STT_MODEL)]
 
 
-def test_a_failed_direct_load_hands_the_alias_its_model_back(host, monkeypatch):
-    from core.inference.stt_sidecar import SttModelNotDownloadedError
+def _unload(engine, model):
+    response = asyncio.run(ri.stt_unload(engine = engine, model = model, current_subject = "tester"))
+    return json.loads(response.body)
 
-    host.pin(torch = False, audiocpp = True, mtmd = True)
+
+def test_an_alias_unload_frees_the_model_it_loaded(host):
     _load("small", "gguf")
-    load, unload = ri._stt_lifecycle()
-
-    def not_downloaded(*_args, **_kwargs):
-        raise SttModelNotDownloadedError("not downloaded yet")
-
-    monkeypatch.setattr(ri, "_stt_lifecycle", lambda: (not_downloaded, unload))
-    with pytest.raises(HTTPException):
-        _load("other/asr-model", "mtmd")
-    monkeypatch.setattr(ri, "_stt_lifecycle", lambda: (load, unload))
-    host.unloads.clear()
-    asyncio.run(ri.stt_unload(engine = "gguf", model = "small", current_subject = "tester"))
-    assert [list(engines) for engines, _ in host.unloads] == [["mtmd"]]
-
-
-def test_an_alias_unloads_the_transformers_model(host):
-    _load("small", "gguf")
-    asyncio.run(ri.stt_unload(engine = "gguf", model = "small", current_subject = "tester"))
+    assert _unload("gguf", "small")["released"] is True
     assert host.unloads == [(["transformers"], "small")]
+    assert host.resident == {}
 
 
-def test_an_alias_unload_never_frees_a_model_it_did_not_load(host):
-    host.pin(torch = False, audiocpp = True, mtmd = True)
-    # Qwen3-ASR loaded directly on llama.cpp, where an alias request would also run now.
-    _load(DEFAULT_MTMD_STT_MODEL, "mtmd")
-    asyncio.run(ri.stt_unload(engine = "gguf", model = "small", current_subject = "tester"))
-    assert host.unloads == []
-
-
-def test_an_alias_unload_still_frees_audio_cpp_after_llama_cpp_comes_back(host):
-    host.pin(torch = False, audiocpp = True, mtmd = False)
+def test_an_alias_unload_after_another_model_took_the_engine_says_so(host):
+    # A gguf client loads small, then the app loads another model on Transformers.
     _load("small", "gguf")
-    assert host.loads == [(DEFAULT_AUDIO_CPP_STT_MODEL, "audiocpp")]
-    # llama.cpp repaired mid-session: a fresh resolve would now pick it.
-    host.pin(torch = False, audiocpp = True, mtmd = True)
-    asyncio.run(ri.stt_unload(engine = "gguf", model = "small", current_subject = "tester"))
-    assert (["audiocpp"], DEFAULT_AUDIO_CPP_STT_MODEL) in host.unloads
+    _load("large-v3-turbo", "transformers")
+    body = _unload("gguf", "small")
+    assert host.unloads == [(["transformers"], "small")]
+    assert host.resident == {"transformers": "large-v3-turbo"}
+    assert body["released"] is False
 
 
-def test_an_alias_unload_still_frees_llama_cpp_after_pytorch_is_installed(host):
+def test_without_pytorch_an_alias_unload_names_llama_cpp_qwen3_asr(host):
     host.pin(torch = False, audiocpp = True, mtmd = True)
     _load("small", "gguf")
-    # PyTorch installed while the server runs: a fresh resolve would now pick Transformers.
-    host.pin(torch = True, audiocpp = True, mtmd = True)
-    asyncio.run(ri.stt_unload(engine = "gguf", model = "small", current_subject = "tester"))
+    assert _unload("gguf", "small")["released"] is True
     assert host.unloads == [(["mtmd"], DEFAULT_MTMD_STT_MODEL)]
-
-
-def test_a_direct_load_takes_the_engine_back_from_the_alias(host):
-    host.pin(torch = False, audiocpp = True, mtmd = True)
-    asyncio.run(ri._transcribe_audio_bytes(b"RIFFfake", "small", None, False, "gguf"))
-    host.pin(torch = True, audiocpp = True, mtmd = True)
-    # The alias's model is released, then Qwen3-ASR is loaded on llama.cpp directly.
-    asyncio.run(ri.stt_unload(current_subject = "tester"))
-    _load(DEFAULT_MTMD_STT_MODEL, "mtmd")
-    host.unloads.clear()
-    asyncio.run(ri.stt_unload(engine = "gguf", model = "small", current_subject = "tester"))
-    assert host.unloads == []
-
-
-def test_a_direct_load_alone_also_takes_the_engine_back(host):
-    host.pin(torch = False, audiocpp = True, mtmd = True)
-    _load("small", "gguf")
-    host.pin(torch = True, audiocpp = True, mtmd = True)
-    _load(DEFAULT_MTMD_STT_MODEL, "mtmd")
-    asyncio.run(ri.stt_unload(engine = "gguf", model = "small", current_subject = "tester"))
-    assert host.unloads == []
-
-
-def test_an_alias_load_that_reuses_a_direct_model_does_not_claim_it(host, monkeypatch):
-    host.pin(torch = False, audiocpp = True, mtmd = True)
-    _load(DEFAULT_MTMD_STT_MODEL, "mtmd")
-    resident = ri._stt_resolved_model_id(DEFAULT_MTMD_STT_MODEL, "mtmd")
-    monkeypatch.setattr(_Sidecar, "loaded_model", resident)
-    # The alias maps to that same Qwen3-ASR on llama.cpp and only reuses it.
-    _load("small", "gguf")
-    asyncio.run(ri._transcribe_audio_bytes(b"RIFFfake", "small", None, False, "gguf"))
-    asyncio.run(ri.stt_unload(engine = "gguf", model = "small", current_subject = "tester"))
-    assert host.unloads == []
-
-
-def test_a_failed_alias_load_does_not_mark_its_engine(host, monkeypatch):
-    from core.inference.stt_sidecar import SttModelNotDownloadedError
-
-    _, unload = ri._stt_lifecycle()
-
-    def not_downloaded(*_args, **_kwargs):
-        raise SttModelNotDownloadedError("not downloaded yet")
-
-    monkeypatch.setattr(ri, "_stt_lifecycle", lambda: (not_downloaded, unload))
-    host.pin(torch = False, audiocpp = True, mtmd = True)
-    with pytest.raises(HTTPException):
-        _load("small", "gguf")
-    host.pin(torch = True, audiocpp = True, mtmd = True)
-    asyncio.run(ri.stt_unload(engine = "gguf", model = "small", current_subject = "tester"))
-    # Nothing ran on llama.cpp, so a Qwen3-ASR loaded there directly is not the alias's to free.
-    assert host.unloads == []
-
-
-def test_an_alias_cancel_still_stops_an_audio_cpp_download_after_llama_cpp_comes_back(host):
-    host.pin(torch = False, audiocpp = True, mtmd = False)
-    asyncio.run(
-        ri.stt_download(
-            SttLoadRequest(model = "small", engine = "gguf"), current_subject = "tester", hf_token = None
-        )
-    )
-    assert host.downloads == [("stt_audiocpp_sidecar", "audiocpp", DEFAULT_AUDIO_CPP_STT_MODEL)]
-    # llama.cpp repaired mid-download: a fresh resolve would now pick it.
-    host.pin(torch = False, audiocpp = True, mtmd = True)
-    asyncio.run(ri.stt_download_cancel(SttLoadRequest(model = "small", engine = "gguf"), "tester"))
-    assert ("stt_audiocpp_sidecar", "audiocpp", DEFAULT_AUDIO_CPP_STT_MODEL) in host.cancels
 
 
 def _capabilities(model, engine, monkeypatch):
@@ -503,27 +253,26 @@ def _transcribe_source(model, engine):
         asyncio.run(ri.transcribe_audio_source(body, "tester"))
 
 
+def _download(model, engine):
+    asyncio.run(
+        ri.stt_download(
+            SttLoadRequest(model = model, engine = engine), current_subject = "tester", hf_token = None
+        )
+    )
+
+
 def test_without_pytorch_an_alias_runs_llama_cpp_qwen3_asr(host, monkeypatch):
     host.pin(torch = False, audiocpp = True, mtmd = True)
     _load("small", "gguf")
     asyncio.run(ri._transcribe_audio_bytes(b"RIFFfake", "large-v3", None, False, "gguf"))
-    asyncio.run(
-        ri.stt_download(
-            SttLoadRequest(model = "small", engine = "gguf"), current_subject = "tester", hf_token = None
-        )
-    )
-    asyncio.run(ri.stt_unload(engine = "gguf", model = "small", current_subject = "tester"))
+    _download("small", "gguf")
     seen = _stop_after_capabilities(monkeypatch)
     _transcribe_source("small", "gguf")
 
     assert host.loads == [(DEFAULT_MTMD_STT_MODEL, "mtmd"), (DEFAULT_MTMD_STT_MODEL, "mtmd")]
     assert host.transcribed == [(DEFAULT_MTMD_STT_MODEL, "mtmd")]
     assert host.downloads == [("stt_mtmd_sidecar", "mtmd", DEFAULT_MTMD_STT_MODEL)]
-    # Only the engine the alias ran on is freed, scoped to the model it was mapped to.
-    assert host.unloads == [(["mtmd"], DEFAULT_MTMD_STT_MODEL)]
     assert seen == [(DEFAULT_MTMD_STT_MODEL, "mtmd")]
-    # Managed accounts are checked against the repo the default ASR lives in.
-    assert ri._stt_repo_reference("small", "gguf") == "unslothai/Qwen3-ASR-0.6B-GGUF"
 
 
 def test_without_pytorch_or_llama_cpp_an_alias_runs_audio_cpp_qwen3_asr(host):
@@ -536,7 +285,17 @@ def test_without_pytorch_or_llama_cpp_an_alias_runs_audio_cpp_qwen3_asr(host):
         (DEFAULT_AUDIO_CPP_STT_MODEL, "audiocpp"),
     ]
     assert host.transcribed == [(DEFAULT_AUDIO_CPP_STT_MODEL, "audiocpp")]
-    assert ri._stt_repo_reference("small", "gguf") == "audio-cpp/audio.cpp-gguf"
+
+
+def test_a_managed_account_is_checked_against_the_repo_that_runs(host, monkeypatch):
+    host.pin(torch = False, audiocpp = True, mtmd = True)
+    checked = []
+    monkeypatch.setattr(ri.account_access, "managed_account", lambda: True)
+    monkeypatch.setattr(ri.account_access, "require_model_access", checked.append)
+    monkeypatch.setattr(ri.account_access, "resident_hidden", lambda *_a: False)
+    monkeypatch.setattr(ri.account_access, "note_resident_account", lambda *_a: None)
+    _load("small", "gguf")
+    assert checked == ["unslothai/Qwen3-ASR-0.6B-GGUF"]
 
 
 def test_with_no_engine_at_all_an_alias_reports_the_pytorch_501(host):
@@ -562,6 +321,76 @@ def test_other_engines_are_unchanged(host):
     ]
 
 
+def test_the_pytorch_probe_runs_off_the_event_loop(host, monkeypatch):
+    # The first probe imports PyTorch (seconds); on the loop it froze chat streams (#16783).
+    import threading
+
+    probed_on = []
+
+    def is_available():
+        probed_on.append(threading.current_thread() is threading.main_thread())
+        return True
+
+    monkeypatch.setattr(stt_module, "is_available", is_available)
+    _load("small", "gguf")
+    asyncio.run(ri._transcribe_audio_bytes(b"RIFFfake", "small", None, False, "gguf"))
+    _download("small", "gguf")
+    _unload("gguf", "small")
+    # The fake registry load probes too, also from a worker thread.
+    assert probed_on and not any(probed_on), probed_on
+
+
+def test_only_a_positive_pytorch_probe_is_cached(monkeypatch):
+    answers = iter([False, True, False])
+    calls = []
+
+    def is_available():
+        calls.append(True)
+        return next(answers)
+
+    monkeypatch.setattr(ri, "_TRANSFORMERS_STT_READY", False)
+    monkeypatch.setattr(stt_module, "is_available", is_available)
+    assert ri._transformers_stt_available() is False
+    # PyTorch installed while Unsloth Studio runs is found on the next probe, then kept.
+    assert ri._transformers_stt_available() is True
+    assert ri._transformers_stt_available() is True
+    assert len(calls) == 2
+
+
+@pytest.mark.parametrize("had_whisper_cpp_file", [True, False])
+def test_an_alias_load_starts_the_transformers_download_it_now_needs(
+    monkeypatch, had_whisper_cpp_file
+):
+    from core.inference.stt_sidecar import SttModelNotDownloadedError
+
+    started = []
+    monkeypatch.setattr(ri.account_access, "managed_account", lambda: False)
+    monkeypatch.setattr(ri.account_access, "account_scope", lambda: None)
+    monkeypatch.setattr(ri, "_TRANSFORMERS_STT_READY", True)
+    monkeypatch.setattr(stt_module, "is_model_downloaded", lambda _model: False)
+    monkeypatch.setattr(
+        ggml_module,
+        "_cached_model_path",
+        lambda _model: Path("/cache/whisper-small.bin") if had_whisper_cpp_file else None,
+    )
+    monkeypatch.setattr(
+        stt_module, "start_model_download", lambda model, _token: started.append(model)
+    )
+
+    def not_downloaded(*_args, **_kwargs):
+        raise SttModelNotDownloadedError("Whisper Small is not downloaded.")
+
+    monkeypatch.setattr(ri, "_stt_lifecycle", lambda: (not_downloaded, lambda *a, **k: []))
+    monkeypatch.setattr(ri, "_stt_sidecar_for", lambda engine: _Sidecar(engine, []))
+    with pytest.raises(HTTPException) as raised:
+        _load("small", "gguf")
+
+    assert raised.value.status_code == 409
+    # Only a model the user already had on whisper.cpp is fetched again on its own.
+    assert started == (["small"] if had_whisper_cpp_file else [])
+    assert ("started downloading" in raised.value.detail) is had_whisper_cpp_file
+
+
 def test_an_unknown_engine_no_longer_suggests_gguf():
     with pytest.raises(HTTPException) as raised:
         ri._resolve_stt_engine("no-such-engine")
@@ -569,9 +398,26 @@ def test_an_unknown_engine_no_longer_suggests_gguf():
     assert "'gguf'" not in raised.value.detail
 
 
-def test_status_never_offers_whisper_cpp(monkeypatch):
+@pytest.mark.parametrize(
+    "torch,mtmd,audiocpp,serves_as",
+    [
+        (True, True, True, "transformers"),
+        (False, True, True, "mtmd"),
+        (False, False, True, "audiocpp"),
+        (False, False, False, None),
+    ],
+)
+def test_status_never_offers_whisper_cpp(monkeypatch, torch, mtmd, audiocpp, serves_as):
+    monkeypatch.setattr(ri, "_TRANSFORMERS_STT_READY", False)
+    monkeypatch.setattr(stt_module, "is_available", lambda *_a: torch)
+    monkeypatch.setattr(mtmd_module, "is_available", lambda: mtmd)
+    monkeypatch.setattr(audiocpp_module, "is_available", lambda: audiocpp)
     monkeypatch.setattr(ggml_module, "is_available", lambda: True)
-    monkeypatch.setattr(ggml_module, "_cached_model_path", lambda _model: Path("/cache/ggml.bin"))
+    monkeypatch.setattr(
+        ggml_module,
+        "_cached_model_path",
+        lambda model: Path("/cache/ggml.bin") if model == "small" else None,
+    )
     monkeypatch.setattr(ri.account_access, "managed_account", lambda: False)
     # Even a whisper-server model somehow still resident is never advertised, so no client
     # picks the retired engine as the one to poll.
@@ -586,8 +432,10 @@ def test_status_never_offers_whisper_cpp(monkeypatch):
     assert gguf["loading"] is False
     assert gguf["device"] is None
     assert gguf["models"] == []
-    assert gguf["downloaded_models"] == []
     assert gguf["default_model"] is None
+    # Its leftover files stay listed so they can be found and deleted.
+    assert gguf["downloaded_models"] == ["small"]
+    assert gguf["serves_as"] == serves_as
     # Kept so old clients still parse the block.
     assert {"loaded_model", "loading", "device", "keep_alive_seconds", "download"} <= set(gguf)
 

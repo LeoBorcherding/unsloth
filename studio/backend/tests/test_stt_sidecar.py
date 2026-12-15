@@ -461,6 +461,30 @@ def test_long_audio_uses_a_quiet_boundary_without_merging_repeated_text(monkeypa
     assert calls == [{"num_beams": 5}, {"num_beams": 5}]
 
 
+def test_timed_segments_are_offset_by_their_window(monkeypatch):
+    class FakeWorker:
+        generation_config = SimpleNamespace(is_multilingual = True)
+
+        def transcribe_window(self, pcm, _generate_kwargs, _cancel_event = None, segments = False):
+            assert segments is True
+            consumed = min(len(np.frombuffer(pcm, dtype = np.float32)), 20 * 16000)
+            return "words", consumed, [{"start": 1.0, "end": 2.5, "text": "words"}]
+
+    sidecar = WhisperSttSidecar()
+    monkeypatch.setattr(sidecar, "load", lambda _model: FakeWorker())
+    found: list = []
+
+    sidecar._transcribe_decoded(
+        "small", np.zeros(35 * 16000, dtype = np.float32), {"num_beams": 1}, segments = found
+    )
+
+    # Each window reports times into itself; the second one starts 20 s into the clip.
+    assert found == [
+        {"start": 1.0, "end": 2.5, "text": "words"},
+        {"start": 21.0, "end": 22.5, "text": "words"},
+    ]
+
+
 def test_quiet_boundary_handles_a_long_pause_before_resumed_speech():
     audio = np.ones(50 * 16000, dtype = np.float32)
     audio[1::2] = -1

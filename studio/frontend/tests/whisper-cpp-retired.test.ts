@@ -81,10 +81,10 @@ test("dictation settles a retired whisper.cpp pick before it preloads or records
   const adapter = readSrc("features/chat/adapters/studio-model-dictation-adapter.ts");
   assert.match(
     adapter,
-    /const hostSettle =\s*!usesExternalEndpoint && settings\.sttModelSource === "whisper-cpp"\s*\?\s*settleSttModelForHost\(\)/,
+    /const hostSettle =\s*!usesExternalEndpoint && settings\.sttModelFromWhisperCpp\s*\?\s*settleSttModelForHost\(\)/,
   );
   const listen = adapter.slice(adapter.indexOf("  listen(): DictationAdapter.Session {"));
-  const awaited = listen.indexOf("await Promise.race([\n            hostSettle.then(");
+  const awaited = listen.indexOf("settledInTime = await settlesWithin(hostSettle, HOST_SETTLE_WAIT_MS);");
   const repinned = listen.indexOf("          adoptSettledModel();\n");
   const preload = listen.indexOf("        if (settledInTime) preload();");
   const firstSegment = listen.indexOf("        startSegment();\n        session.status");
@@ -94,7 +94,7 @@ test("dictation settles a retired whisper.cpp pick before it preloads or records
   // a slower read still switches later segments and preloads the settled model, never the stale pick.
   assert.match(
     listen,
-    /if \(!settledInTime\) \{[\s\S]*?void hostSettle\.then\(\(\) => \{\s*if \(ended \|\| cancelled\) return;\s*adoptSettledModel\(\);\s*preload\(\);[\s\S]*?settleBeforeSend = Promise\.race\(\[\s*hostSettle,/,
+    /if \(!settledInTime\) \{[\s\S]*?void hostSettle\.then\(\(\) => \{\s*if \(ended \|\| cancelled\) return;\s*adoptSettledModel\(\);\s*preload\(\);[\s\S]*?settleBeforeSend = settlesWithin\(\s*hostSettle,\s*HOST_SETTLE_SEND_WAIT_MS,/,
   );
   // and no segment is sent before that slow read lands (bounded, so a hung read cannot stall it).
   assert.match(
@@ -104,7 +104,7 @@ test("dictation settles a retired whisper.cpp pick before it preloads or records
   assert.match(adapter, /HOST_SETTLE_SEND_WAIT_MS = 15_000/);
   assert.match(adapter, /HOST_SETTLE_WAIT_MS = 2_000/);
   // only a whisper.cpp pick reads status; the read is shared per model and retried after a failure.
-  assert.match(adapter, /if \(sttModelSource !== "whisper-cpp"\) return Promise\.resolve\(\);/);
+  assert.match(adapter, /if \(!sttModelFromWhisperCpp\) return Promise\.resolve\(\);/);
   assert.match(
     adapter,
     /if \(hostSttModelSettle\?\.model === model\) return hostSttModelSettle\.promise;[\s\S]*?adoptHostSttModel\(status\)[\s\S]*?hostSttModelSettle = null;/,
@@ -150,20 +150,18 @@ test("a saved Transcribe whisper.cpp pick moves to Qwen3-ASR only without PyTorc
   assert.equal(isRetiredWhisperChoice("unslothai/whisper-small-GGUF", ""), true);
   assert.equal(isRetiredWhisperChoice("unsloth/whisper-small", "gguf"), true);
   assert.equal(isRetiredWhisperChoice("unsloth/whisper-small", "transformers"), false);
-  const host = (transformers?: boolean, mtmd?: boolean, audiocpp?: boolean) => ({
-    transformers: transformers === undefined ? undefined : { available: transformers },
-    mtmd: { available: Boolean(mtmd) },
-    audiocpp: { available: Boolean(audiocpp) },
+  const host = (servesAs?: "transformers" | "mtmd" | "audiocpp" | null) => ({
+    gguf: { serves_as: servesAs },
   });
-  assert.equal(retiredWhisperFallback(host(true, true, true)), null);
-  assert.deepEqual(retiredWhisperFallback(host(false, true, true)), {
+  assert.equal(retiredWhisperFallback(host("transformers")), null);
+  assert.deepEqual(retiredWhisperFallback(host("mtmd")), {
     repo: "unslothai/Qwen3-ASR-0.6B-GGUF",
     engine: "mtmd",
   });
-  assert.equal(retiredWhisperFallback(host(false, false, true))?.engine, "audiocpp");
-  // nothing to run it on yet, or an older server: decide on a later read.
-  assert.equal(retiredWhisperFallback(host(false, false, false)), undefined);
-  assert.equal(retiredWhisperFallback(host(undefined, true, true)), undefined);
+  assert.equal(retiredWhisperFallback(host("audiocpp"))?.engine, "audiocpp");
+  // nothing to run it on yet, or the server did not say: decide on a later read.
+  assert.equal(retiredWhisperFallback(host(null)), undefined);
+  assert.equal(retiredWhisperFallback({}), undefined);
   const sidecar = readSrc("features/audio/hooks/use-stt-sidecar.ts");
   assert.match(
     sidecar,
@@ -178,12 +176,8 @@ test("a saved Transcribe whisper.cpp pick moves to Qwen3-ASR only without PyTorc
 
 test("Audio page loads wait for a saved whisper.cpp pick to settle", () => {
   // the reference transcriber derives the engine from the settled repo id alone.
-  for (const engine of [true, false]) {
-    const fallback = retiredWhisperFallback({
-      transformers: { available: false },
-      mtmd: { available: engine },
-      audiocpp: { available: true },
-    });
+  for (const servesAs of ["mtmd", "audiocpp"] as const) {
+    const fallback = retiredWhisperFallback({ gguf: { serves_as: servesAs } });
     assert.ok(fallback);
     assert.equal(sttEngineForRepoId(fallback.repo), fallback.engine);
   }

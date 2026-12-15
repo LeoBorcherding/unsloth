@@ -17,9 +17,8 @@ import {
   STT_MODEL_REPOS,
   type SttHostEngines,
   type SttModel,
-  type SttModelSource,
   migrateVoiceSettings,
-  normalizeSttModelSource,
+  normalizeSttModelFromWhisperCpp,
   sttModelForHost,
 } from "./stt-model-catalog";
 import { syncSttDevicePreference } from "../api/stt-device";
@@ -122,8 +121,8 @@ export interface VoiceSettingsState {
   /** STT model used when dictationEngine is "model". */
   sttModel: SttModel;
   setSttModel: (value: SttModel) => void;
-  /** who chose `sttModel`; only a "user" pick is never adapted to the host. */
-  sttModelSource: SttModelSource;
+  /** a Whisper pick saved while whisper.cpp served it, settled once by the host. */
+  sttModelFromWhisperCpp: boolean;
   /** switch a retired whisper.cpp pick to a model this host can run. */
   adoptHostSttModel: (host: SttHostEngines) => void;
 
@@ -264,13 +263,12 @@ export const useVoiceSettingsStore = create<VoiceSettingsState>()(
             state.dictationLanguage,
           );
           const sttModel = compatible ? normalized : DEFAULT_STT_MODEL;
-          const sttModelSource: SttModelSource = compatible ? "user" : "default";
           // a quant belongs to the model it was selected for.
           return sttModel === state.sttModel
-            ? { sttModel, sttModelSource }
-            : { sttModel, sttModelSource, sttGgufVariant: "" };
+            ? { sttModel, sttModelFromWhisperCpp: false }
+            : { sttModel, sttModelFromWhisperCpp: false, sttGgufVariant: "" };
         }),
-      sttModelSource: "default",
+      sttModelFromWhisperCpp: false,
       adoptHostSttModel: (host) =>
         set((state) => {
           const next = sttModelForHost(state, host);
@@ -306,7 +304,7 @@ export const useVoiceSettingsStore = create<VoiceSettingsState>()(
                 dictationLanguage,
                 sttModel: DEFAULT_STT_MODEL,
                 sttGgufVariant: "",
-                sttModelSource: "default",
+                sttModelFromWhisperCpp: false,
               },
         ),
 
@@ -452,18 +450,17 @@ export const useVoiceSettingsStore = create<VoiceSettingsState>()(
           ? savedSttModel
           : DEFAULT_STT_MODEL;
         // a substituted model is the default's, whatever chose the saved one.
-        const sttModelSource =
+        const sttModelFromWhisperCpp =
           typeof saved?.sttModel === "string" &&
-          saved.sttModel.trim() === sttModel
-            ? normalizeSttModelSource(saved.sttModelSource, sttModel)
-            : "default";
+          saved.sttModel.trim() === sttModel &&
+          normalizeSttModelFromWhisperCpp(saved.sttModelFromWhisperCpp, sttModel);
         return {
           ...current,
           micDeviceId: asString(saved?.micDeviceId, "default"),
           dictationEngine,
           micTarget: saved?.micTarget === "model" ? "model" : "asr",
           sttModel,
-          sttModelSource,
+          sttModelFromWhisperCpp,
           sttGgufVariant:
             sttModel === savedSttModel
               ? asString(saved?.sttGgufVariant, "")

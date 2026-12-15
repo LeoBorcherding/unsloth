@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import threading
+from pathlib import Path
 
 import pytest
 
@@ -89,22 +90,22 @@ def test_an_amd_box_does_not_report_its_dictation_device_as_cuda(monkeypatch):
 
 
 def test_the_fallback_fetches_the_transformers_snapshot_it_needs(monkeypatch):
-    """The fallback must fetch the Transformers snapshot, or retries swap a 501 for a 409 not-downloaded."""
+    """A Whisper model downloaded for whisper.cpp now needs its Transformers snapshot, or every
+    retry of a "gguf" request answers 409 not-downloaded."""
     from core.inference import stt_sidecar
     from routes import inference as inference_routes
 
-    monkeypatch.setattr(stt_ggml_sidecar, "find_whisper_server_binary", lambda: "whisper-server")
-    monkeypatch.setattr(stt_ggml_sidecar, "slim_runtime_intact", lambda binary: True)
     monkeypatch.setattr(stt_sidecar, "is_model_downloaded", lambda model: False)
-    monkeypatch.setattr(stt_sidecar, "is_available", lambda: True)
+    cached = {"small": Path("/cache/whisper-small.bin")}
+    monkeypatch.setattr(stt_ggml_sidecar, "_cached_model_path", lambda model: cached.get(model))
+    monkeypatch.setattr(inference_routes.account_access, "account_scope", lambda: None)
     started = _shared_setup_1(monkeypatch, stt_sidecar)
 
-    inference_routes._prepare_runtime_fallback_checkpoint("gguf", "gguf", "small")
+    assert inference_routes._prepare_runtime_fallback_checkpoint("gguf", "mtmd", "small") is False
+    assert inference_routes._prepare_runtime_fallback_checkpoint("gguf", "transformers", "base") is False
     assert started == []
 
-    stt_ggml_sidecar.note_runtime_inference_failure("RemoteDisconnected")
-    engine = inference_routes._resolve_serving_stt_engine("gguf")
-    inference_routes._prepare_runtime_fallback_checkpoint("gguf", engine, "small")
+    assert inference_routes._prepare_runtime_fallback_checkpoint("gguf", "transformers", "small") is True
     assert started == [("small", None)]
 
 
@@ -141,4 +142,9 @@ def test_a_plain_transformers_pick_is_left_alone(monkeypatch):
         raise SttModelIdError("Another dictation model is still downloading; wait for it.")
 
     monkeypatch.setattr(stt_sidecar, "start_model_download", refuse)
-    inference_routes._prepare_runtime_fallback_checkpoint("gguf", "transformers", "small")
+    monkeypatch.setattr(inference_routes.account_access, "account_scope", lambda: None)
+    monkeypatch.setattr(stt_ggml_sidecar, "_cached_model_path", lambda model: Path("/cache/x.bin"))
+    assert (
+        inference_routes._prepare_runtime_fallback_checkpoint("gguf", "transformers", "small")
+        is False
+    )

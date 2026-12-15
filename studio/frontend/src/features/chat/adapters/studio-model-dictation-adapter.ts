@@ -39,6 +39,7 @@ import { getExternalProviderApiKey } from "../external-providers";
 import { useExternalProvidersStore } from "../stores/external-providers-store";
 import { startDictationLevelMeter } from "./dictation-level";
 import { type SegmentRecorder, createAudioRecorder } from "./pcm-recorder";
+import { settlesWithin } from "./settles-within";
 import { SttModelNotDownloadedError, sttRequestError } from "./stt-errors";
 // re-export preserves the public dictation entry point
 export { SttModelNotDownloadedError } from "./stt-errors";
@@ -317,7 +318,10 @@ export interface SttStatus {
   models: string[];
   /** Per-engine state; absent on servers predating the engine split. */
   transformers?: SttEngineStatus;
-  gguf?: SttEngineStatus;
+  /** whisper.cpp, retired: never available. serves_as names the engine its requests run on now. */
+  gguf?: SttEngineStatus & {
+    serves_as?: "transformers" | "mtmd" | "audiocpp" | null;
+  };
   mtmd?: SttEngineStatus;
   audiocpp?: SttEngineStatus;
   /** What the audio.cpp runtime can run; absent on servers predating it. */
@@ -367,14 +371,15 @@ export function sttEngineStatusFor(
 }
 
 // Concurrent callers share one status read. Once it lands a settled pick is no longer
-// "whisper-cpp", so nothing reads again; one no engine could serve yet reads on the next call.
+// marked, so nothing reads again; one no engine could serve yet reads on the next call.
 type HostSttModelSettle = { model: string; promise: Promise<void> };
 let hostSttModelSettle: HostSttModelSettle | null = null;
 
 /** Switch a retired whisper.cpp pick to a model this host can run. */
 export function settleSttModelForHost(): Promise<void> {
-  const { sttModel: model, sttModelSource } = useVoiceSettingsStore.getState();
-  if (sttModelSource !== "whisper-cpp") return Promise.resolve();
+  const { sttModel: model, sttModelFromWhisperCpp } =
+    useVoiceSettingsStore.getState();
+  if (!sttModelFromWhisperCpp) return Promise.resolve();
   if (hostSttModelSettle?.model === model) return hostSttModelSettle.promise;
   const settle: HostSttModelSettle = {
     model,
@@ -641,7 +646,7 @@ export class StudioModelDictationAdapter implements DictationAdapter {
     const sessionChatId = resolveDictationChatId(this.chatId);
     // A retired whisper.cpp pick may change for this host; nothing is recorded until it settles.
     const hostSettle =
-      !usesExternalEndpoint && settings.sttModelSource === "whisper-cpp"
+      !usesExternalEndpoint && settings.sttModelFromWhisperCpp
         ? settleSttModelForHost().catch(() => {})
         : null;
     // Set while a slow settle is still out: segments wait on it so none is sent to a model
@@ -1023,13 +1028,7 @@ export class StudioModelDictationAdapter implements DictationAdapter {
         };
         let settledInTime = true;
         if (hostSettle) {
-          settledInTime = false;
-          await Promise.race([
-            hostSettle.then(() => {
-              settledInTime = true;
-            }),
-            new Promise((resolve) => setTimeout(resolve, HOST_SETTLE_WAIT_MS)),
-          ]);
+          settledInTime = await settlesWithin(hostSettle, HOST_SETTLE_WAIT_MS);
           if (ended || cancelled) {
             stopStream(stream);
             stream = null;
@@ -1044,12 +1043,10 @@ export class StudioModelDictationAdapter implements DictationAdapter {
               adoptSettledModel();
               preload();
             });
-            settleBeforeSend = Promise.race([
+            settleBeforeSend = settlesWithin(
               hostSettle,
-              new Promise((resolve) =>
-                setTimeout(resolve, HOST_SETTLE_SEND_WAIT_MS),
-              ),
-            ]);
+              HOST_SETTLE_SEND_WAIT_MS,
+            );
           }
         }
         if (settledInTime) preload();

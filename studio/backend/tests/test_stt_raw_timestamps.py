@@ -1,7 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The raw transcription route's opt-in ``timestamps`` reaches only whisper.cpp."""
+"""The raw transcription route's opt-in ``timestamps`` reaches only Whisper on Transformers,
+which a retired whisper.cpp ("gguf") request also runs on."""
 
 from types import SimpleNamespace
 
@@ -28,7 +29,8 @@ def transcriptions(monkeypatch):
 
     sidecar = SimpleNamespace(loaded_model = None, device = None, transcribe = transcribe)
     monkeypatch.setattr(ri.account_access, "managed_account", lambda: False)
-    monkeypatch.setattr(ri, "_resolve_serving_stt_engine", lambda engine: engine)
+    # A "gguf" request is served by Transformers, as on a host with PyTorch.
+    monkeypatch.setattr(ri, "_resolve_serving_stt_engine", lambda engine: "transformers")
     monkeypatch.setattr(ri, "_prepare_runtime_fallback_checkpoint", lambda *args: None)
     monkeypatch.setattr(ri, "_stt_sidecar_for", lambda engine: sidecar)
     monkeypatch.setattr(ri, "_stt_lifecycle", lambda: (lambda *a, **k: None, lambda *a: []))
@@ -43,9 +45,10 @@ def client():
     return TestClient(app)
 
 
-def test_timestamps_reach_whisper_cpp_and_return_segments(client, transcriptions):
+@pytest.mark.parametrize("engine", ["transformers", "gguf"])
+def test_timestamps_reach_whisper_and_return_segments(client, transcriptions, engine):
     response = client.post(
-        "/raw", params = {"engine": "gguf", "model": "small", "timestamps": "true"}, content = b"a"
+        "/raw", params = {"engine": engine, "model": "small", "timestamps": "true"}, content = b"a"
     )
     assert response.status_code == 200, response.text
     assert transcriptions[0]["timestamps"] is True
@@ -65,7 +68,7 @@ def test_default_request_is_unchanged(client, transcriptions, engine):
     }
 
 
-@pytest.mark.parametrize("engine", ["mtmd", "transformers", "audiocpp"])
+@pytest.mark.parametrize("engine", ["mtmd", "audiocpp"])
 def test_other_engines_ignore_timestamps(client, transcriptions, engine):
     response = client.post(
         "/raw", params = {"engine": engine, "model": "small", "timestamps": "true"}, content = b"a"

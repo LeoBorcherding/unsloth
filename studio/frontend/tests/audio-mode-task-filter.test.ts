@@ -36,9 +36,10 @@ test("Whisper artifacts resolve to Transformers, retired GGML ids included", () 
     sttRepoIdForSidecarKey("small", "transformers"),
     "unsloth/whisper-small",
   );
+  // whisper.cpp's leftover files keep their own repo, so deleting one frees that download.
   assert.equal(
     sttRepoIdForSidecarKey("small", "gguf"),
-    "unsloth/whisper-small",
+    "unslothai/whisper-small-GGUF",
   );
   assert.equal(sttEngineForRepoId("unsloth/whisper-small"), "transformers");
   assert.equal(

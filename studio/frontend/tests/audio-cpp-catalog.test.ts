@@ -611,7 +611,7 @@ test("the saved quant is cleared with its model and rehydrated only beside it", 
   const store = readSrc("features/settings/stores/voice-settings-store.ts");
   assert.match(
     store,
-    /return sttModel === state\.sttModel\s*\?\s*\{ sttModel, sttModelSource \}\s*:\s*\{ sttModel, sttModelSource, sttGgufVariant: "" \};/,
+    /return sttModel === state\.sttModel\s*\?\s*\{ sttModel, sttModelFromWhisperCpp: false \}\s*:\s*\{ sttModel, sttModelFromWhisperCpp: false, sttGgufVariant: "" \};/,
   );
   assert.match(store, /sttModel: DEFAULT_STT_MODEL,\s*sttGgufVariant: "",/);
   assert.match(

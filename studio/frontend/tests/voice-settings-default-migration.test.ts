@@ -31,16 +31,16 @@ function persisted(): { state: Record<string, unknown>; version: number } {
   return JSON.parse(store.get(KEY) ?? "{}");
 }
 
-const ALL_ENGINES_HOST = {
-  transformers: { available: true },
-  audiocpp: { available: true },
-  mtmd: { available: true },
-};
+// /audio/stt/status's answer to where a retired whisper.cpp pick runs.
+const servedBy = (servesAs: "transformers" | "mtmd" | "audiocpp" | null) => ({
+  gguf: { serves_as: servesAs },
+});
+const ALL_ENGINES_HOST = servedBy("transformers");
 
 test("a user with no saved voice settings gets the llama.cpp default", async () => {
   const state = await hydrate(null);
   assert.equal(state.sttModel, "qwen3-asr-0.6b");
-  assert.equal(state.sttModelSource, "default");
+  assert.equal(state.sttModelFromWhisperCpp, false);
 });
 
 test("a v1 save on llama.cpp Qwen3-ASR 0.6B keeps it as the user's", async () => {
@@ -49,33 +49,33 @@ test("a v1 save on llama.cpp Qwen3-ASR 0.6B keeps it as the user's", async () =>
     version: 1,
   });
   assert.equal(state.sttModel, "qwen3-asr-0.6b");
-  assert.equal(state.sttModelSource, "user");
+  assert.equal(state.sttModelFromWhisperCpp, false);
   assert.equal(persisted().version, 2);
-  assert.equal(persisted().state.sttModelSource, "user");
+  assert.equal(persisted().state.sttModelFromWhisperCpp, false);
 });
 
 test("a v0 save on Whisper Small reaches llama.cpp Qwen3-ASR 0.6B as the user's", async () => {
   const state = await hydrate({ state: { sttModel: "small" }, version: 0 });
   assert.equal(state.sttModel, "qwen3-asr-0.6b");
-  assert.equal(state.sttModelSource, "user");
+  assert.equal(state.sttModelFromWhisperCpp, false);
 });
 
 test("a v1 save without a model gets the default", async () => {
   const state = await hydrate({ state: { ttsRate: 1.5 }, version: 1 });
   assert.equal(state.sttModel, "qwen3-asr-0.6b");
-  assert.equal(state.sttModelSource, "default");
+  assert.equal(state.sttModelFromWhisperCpp, false);
   assert.equal(state.ttsRate, 1.5);
 });
 
 test("an explicit llama.cpp pick survives hydration and the host", async () => {
   await hydrate({
-    state: { sttModel: "qwen3-asr-0.6b", sttModelSource: "user" },
+    state: { sttModel: "qwen3-asr-0.6b", sttModelFromWhisperCpp: false },
     version: 2,
   });
   useVoiceSettingsStore.getState().adoptHostSttModel(ALL_ENGINES_HOST);
   const state = useVoiceSettingsStore.getState();
   assert.equal(state.sttModel, "qwen3-asr-0.6b");
-  assert.equal(state.sttModelSource, "user");
+  assert.equal(state.sttModelFromWhisperCpp, false);
 });
 
 test("a v1 llama.cpp 1.7B pick is left alone as the user's", async () => {
@@ -84,35 +84,28 @@ test("a v1 llama.cpp 1.7B pick is left alone as the user's", async () => {
     version: 1,
   });
   assert.equal(state.sttModel, "qwen3-asr-1.7b");
-  assert.equal(state.sttModelSource, "user");
+  assert.equal(state.sttModelFromWhisperCpp, false);
 });
 
 test("a v1 Whisper pick settles once: Transformers with PyTorch, llama.cpp without", async () => {
   let state = await hydrate({ state: { sttModel: "large-v3" }, version: 1 });
   assert.equal(state.sttModel, "large-v3");
-  assert.equal(state.sttModelSource, "whisper-cpp");
+  assert.equal(state.sttModelFromWhisperCpp, true);
   state.adoptHostSttModel(ALL_ENGINES_HOST);
   state = useVoiceSettingsStore.getState();
   assert.equal(state.sttModel, "large-v3");
-  assert.equal(state.sttModelSource, "user");
+  assert.equal(state.sttModelFromWhisperCpp, false);
 
   state = await hydrate({ state: { sttModel: "small" }, version: 1 });
-  state.adoptHostSttModel({
-    ...ALL_ENGINES_HOST,
-    transformers: { available: false },
-  });
+  state.adoptHostSttModel(servedBy("mtmd"));
   state = useVoiceSettingsStore.getState();
   assert.equal(state.sttModel, "qwen3-asr-0.6b");
-  assert.equal(state.sttModelSource, "default");
+  assert.equal(state.sttModelFromWhisperCpp, false);
   assert.equal(persisted().state.sttModel, "qwen3-asr-0.6b");
 
   // audio.cpp's twin only when llama.cpp cannot serve it either.
   state = await hydrate({ state: { sttModel: "base" }, version: 1 });
-  state.adoptHostSttModel({
-    transformers: { available: false },
-    audiocpp: { available: true },
-    mtmd: { available: false },
-  });
+  state.adoptHostSttModel(servedBy("audiocpp"));
   assert.equal(
     useVoiceSettingsStore.getState().sttModel,
     "audiocpp-qwen3-asr-0.6b",
@@ -121,53 +114,53 @@ test("a v1 Whisper pick settles once: Transformers with PyTorch, llama.cpp witho
 
 test("the untouched default stays put whatever the host has", async () => {
   let state = await hydrate(null);
-  state.adoptHostSttModel({ ...ALL_ENGINES_HOST, mtmd: { available: false } });
+  state.adoptHostSttModel(servedBy("audiocpp"));
   state = useVoiceSettingsStore.getState();
   assert.equal(state.sttModel, "qwen3-asr-0.6b");
-  assert.equal(state.sttModelSource, "default");
+  assert.equal(state.sttModelFromWhisperCpp, false);
 });
 
 test("picking a model records it as the user's; a language reset records the default", async () => {
   let state = await hydrate(null);
   state.setSttModel("audiocpp-qwen3-asr-0.6b");
-  assert.equal(useVoiceSettingsStore.getState().sttModelSource, "user");
+  assert.equal(useVoiceSettingsStore.getState().sttModelFromWhisperCpp, false);
   state.setSttModel("audiocpp-moonshine-tiny");
   state = useVoiceSettingsStore.getState();
   assert.equal(state.sttModel, "audiocpp-moonshine-tiny");
-  assert.equal(state.sttModelSource, "user");
-  assert.equal(persisted().state.sttModelSource, "user");
+  assert.equal(state.sttModelFromWhisperCpp, false);
+  assert.equal(persisted().state.sttModelFromWhisperCpp, false);
   // Moonshine is English-only, so Japanese resets it to the default.
   state.setDictationLanguage("ja-JP");
   state = useVoiceSettingsStore.getState();
   assert.equal(state.sttModel, "qwen3-asr-0.6b");
-  assert.equal(state.sttModelSource, "default");
+  assert.equal(state.sttModelFromWhisperCpp, false);
   // an incompatible pick falls back to the default, not the user's.
   state.setSttModel("audiocpp-moonshine-small");
   state = useVoiceSettingsStore.getState();
   assert.equal(state.sttModel, "qwen3-asr-0.6b");
-  assert.equal(state.sttModelSource, "default");
+  assert.equal(state.sttModelFromWhisperCpp, false);
 });
 
 test("an invalid or language-incompatible saved model is replaced by the default's", async () => {
   let state = await hydrate({
-    state: { sttModel: "not a model", sttModelSource: "user" },
+    state: { sttModel: "not a model", sttModelFromWhisperCpp: false },
     version: 2,
   });
   assert.equal(state.sttModel, "qwen3-asr-0.6b");
-  assert.equal(state.sttModelSource, "default");
+  assert.equal(state.sttModelFromWhisperCpp, false);
   state = await hydrate({
     state: {
       sttModel: "audiocpp-moonshine-tiny",
-      sttModelSource: "user",
+      sttModelFromWhisperCpp: false,
       dictationLanguage: "ja-JP",
     },
     version: 2,
   });
   assert.equal(state.sttModel, "qwen3-asr-0.6b");
-  assert.equal(state.sttModelSource, "default");
+  assert.equal(state.sttModelFromWhisperCpp, false);
   state = await hydrate({
-    state: { sttModel: "small", sttModelSource: "bogus" },
+    state: { sttModel: "small", sttModelFromWhisperCpp: "bogus" },
     version: 2,
   });
-  assert.equal(state.sttModelSource, "user");
+  assert.equal(state.sttModelFromWhisperCpp, false);
 });

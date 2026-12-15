@@ -289,8 +289,8 @@ export interface SttDownloadedArtifact {
   engine: SttEngine;
 }
 
-/** Whisper's short keys are shared across engines, so keep the engine. whisper.cpp is retired, so its
- *  GGML caches are no longer offered. */
+/** Whisper's short keys are shared across engines, so keep the engine. whisper.cpp is retired, but its
+ *  leftover GGML downloads stay listed so they can still be deleted. */
 export function sttDownloadedArtifacts(
   status: SttDownloadedStatus,
   repoIdForSidecarKey: (sidecarKey: string, engine: SttEngine) => string,
@@ -300,6 +300,7 @@ export function sttDownloadedArtifacts(
   const blocks: readonly [SttEngine, SttDownloadedStatus | undefined][] = [
     ["transformers", status],
     ["transformers", status.transformers],
+    ["gguf", status.gguf],
     ["mtmd", status.mtmd],
     ["audiocpp", status.audiocpp],
   ];

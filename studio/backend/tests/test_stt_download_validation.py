@@ -132,8 +132,10 @@ def test_resolve_serving_stt_engine_never_serves_whisper_cpp(monkeypatch):
     monkeypatch.setattr(stt_module, "is_available", lambda: True)
     monkeypatch.setattr(audiocpp_module, "is_available", lambda: True)
     monkeypatch.setattr(mtmd_module, "is_available", lambda: True)
+    monkeypatch.setattr(ri, "_TRANSFORMERS_STT_READY", False)
     assert ri._resolve_serving_stt_engine("gguf") == "transformers"
     monkeypatch.setattr(stt_module, "is_available", lambda: False)
+    monkeypatch.setattr(ri, "_TRANSFORMERS_STT_READY", False)
     assert ri._resolve_serving_stt_engine("gguf") == "mtmd"
     monkeypatch.setattr(mtmd_module, "is_available", lambda: False)
     assert ri._resolve_serving_stt_engine("gguf") == "audiocpp"

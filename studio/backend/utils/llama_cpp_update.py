@@ -337,32 +337,10 @@ def _local_link_status() -> dict:
     return _flow.local_link_status(_job, _job_lock)
 
 
-def _whisper_chain_status(
-    *, force_refresh: bool = False, paired_llama_will_update: bool = False
-) -> Optional[dict]:
-    """Always None: whisper.cpp is retired, so the combined update item never offers, probes or chains it."""
-    return None
-
-
 def _merge_whisper_status(status: dict, *, force_refresh: bool = False) -> dict:
-    """Fold the whisper sub-status into the llama payload. whisper.cpp is retired, so this always reports ``whisper: None`` and a llama-or-None update_component; llama_update_available keeps the llama-only flag and the shape stays for old clients. All pre-existing top-level fields are preserved."""
+    """Keeps the payload's whisper fields for old clients: whisper.cpp is retired, so ``whisper`` is None and update_component is llama or None. llama_update_available keeps the llama-only flag."""
     status["llama_update_available"] = bool(status.get("update_available"))
-    plan = _whisper_chain_status(
-        force_refresh = force_refresh,
-        paired_llama_will_update = status["llama_update_available"],
-    )
-    if plan is None:
-        status["whisper"] = None
-        status["update_component"] = "llama" if status["llama_update_available"] else None
-        return status
-    sub = plan.get("status") or {}
-    status["whisper"] = {
-        "update_available": bool(plan.get("update_available")),
-        "installed_tag": sub.get("installed_tag"),
-        "latest_tag": sub.get("latest_tag"),
-        "update_size_bytes": sub.get("update_size_bytes"),
-        "skip_reason": plan.get("skip_reason"),
-    }
+    status["whisper"] = None
     status["update_component"] = "llama" if status["llama_update_available"] else None
     return status
 
@@ -1401,39 +1379,6 @@ def start_backend_switch(backend: str) -> dict:
     return _start_llama_job(backend_request = normalized)
 
 
-def _update_can_move_the_backend(llama_will_run: bool) -> bool:
-    """Whether an update that names no backend could still land on a different one. Detection re-runs, so a default can move under it; only an automatic install is exposed. Read from the marker rather than resolved, since resolving costs a subprocess at planning time and over-answering is cheap: the repair phase does nothing when the backend did not move."""
-    if not llama_will_run:
-        return False
-    return marker_backend_request(read_install_marker(_find_binary())) == "auto"
-
-
-def _repair_pairing_plan_or_empty(llama_will_run: bool, llama_skip_reason: Optional[str]) -> dict:
-    """The slim re-pair plan, or {} when there is nothing to re-pair against."""
-    try:
-        from utils import whisper_cpp_update
-        if not llama_will_run:
-            if llama_skip_reason != "already_selected":
-                return {}
-            if not whisper_cpp_update.slim_pairing_is_stale():
-                return {}
-        return whisper_cpp_update.repair_pairing_plan()
-    except Exception as exc:  # pragma: no cover - defensive
-        logger.debug("llama switch: whisper repair probe failed", error = str(exc))
-        return {}
-
-
-def _whisper_phase_plan(
-    backend_request: Optional[str],
-    *,
-    llama_will_run: bool,
-    llama_skip_reason: Optional[str] = None,
-    migration: bool = False,
-) -> dict:
-    """Whisper's half of the chained job. whisper.cpp is retired, so an update, migration or backend switch never installs or re-pairs it: the phase stays listed and is skipped as "retired"."""
-    return {"skip_reason": "retired"}
-
-
 def _claim_operation(backend_request: Optional[str]) -> bool:
     """Reserve the operation and publish its planning state atomically."""
     with _job_lock:
@@ -1571,35 +1516,13 @@ def _start_llama_job(backend_request: Optional[str] = None) -> dict:
                 }
                 llama_spec = None
 
-        whisper_plan = _whisper_phase_plan(
-            backend_request,
-            llama_will_run = llama_spec is not None,
-            llama_skip_reason = llama_plan.get("skip_reason"),
-            migration = migration,
-        )
-        whisper_spec = (whisper_plan or {}).get("phase")
         # audio.cpp ships its own ggml, so a backend switch never touches it.
         audio_plan = (_audio_chain_status() or {}) if backend_request is None or migration else {}
         audio_spec = audio_plan.get("phase")
-        if llama_spec is None and whisper_spec is None and audio_spec is None:
+        if llama_spec is None and audio_spec is None:
             # Nothing to run: answer with the llama refusal so the existing reasons (local_link / up_to_date / already_selected / ...) keep their meaning.
             refusal = llama_plan["refusal"]
             return _finish_planning_refusal(refusal["reason"], refusal["message"])
-
-        whisper_run = None
-        if whisper_spec is not None:
-            from utils import whisper_cpp_update as _whisper
-            whisper_run = (
-                (lambda set_progress: _whisper.run_repair_phase(whisper_spec, set_progress))
-                if whisper_spec.get("repair")
-                else (
-                    lambda set_progress: _whisper.run_chained_phase_after_llama(
-                        whisper_spec, set_progress
-                    )
-                )
-                if llama_spec is not None
-                else (lambda set_progress: _whisper.run_chained_phase(whisper_spec, set_progress))
-            )
 
         audio_run = None
         if audio_spec is not None:
@@ -1636,17 +1559,13 @@ def _start_llama_job(backend_request: Optional[str] = None) -> dict:
                 ),
             },
             {
+                # whisper.cpp is retired: listed for old clients, never run.
                 "name": "whisper",
                 "weight": _WHISPER_PHASE_WEIGHT,
-                "failure_message": (
-                    "whisper.cpp could not be re-paired with the new backend."
-                    if backend_request is not None
-                    else "whisper.cpp update failed."
-                ),
-                # The sidecar reload is whisper-internal; it must not trip the job-level reload flag the chat frontend resyncs on.
+                "failure_message": "whisper.cpp update failed.",
                 "affects_job_reload": False,
-                "skip_reason": (whisper_plan or {}).get("skip_reason") or "unavailable",
-                "run": whisper_run,
+                "skip_reason": "retired",
+                "run": None,
             },
             {
                 "name": "audio",
@@ -1670,7 +1589,6 @@ def _start_llama_job(backend_request: Optional[str] = None) -> dict:
             name
             for name, spec in (
                 ("llama.cpp", llama_spec),
-                ("whisper.cpp", whisper_spec),
                 ("audio.cpp", audio_spec),
             )
             if spec

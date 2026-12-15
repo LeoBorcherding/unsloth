@@ -39,11 +39,7 @@ const settleSource = ts
   .outputText.replace(/^export /gm, "");
 
 // A host without PyTorch: a retired whisper.cpp pick settles to llama.cpp Qwen3-ASR.
-const NO_PYTORCH = {
-  transformers: { available: false },
-  audiocpp: { available: true },
-  mtmd: { available: true },
-};
+const NO_PYTORCH = { gguf: { serves_as: "mtmd" } };
 
 test("only a retired whisper.cpp pick reads status, once per model", async () => {
   store.set(
@@ -51,7 +47,7 @@ test("only a retired whisper.cpp pick reads status, once per model", async () =>
     JSON.stringify({ state: { sttModel: "small" }, version: 1 }),
   );
   await useVoiceSettingsStore.persist.rehydrate();
-  assert.equal(useVoiceSettingsStore.getState().sttModelSource, "whisper-cpp");
+  assert.equal(useVoiceSettingsStore.getState().sttModelFromWhisperCpp, true);
 
   let statusReads = 0;
   const settleSttModelForHost = new Function(
@@ -65,7 +61,7 @@ test("only a retired whisper.cpp pick reads status, once per model", async () =>
 
   await settleSttModelForHost();
   assert.equal(useVoiceSettingsStore.getState().sttModel, "qwen3-asr-0.6b");
-  assert.equal(useVoiceSettingsStore.getState().sttModelSource, "default");
+  assert.equal(useVoiceSettingsStore.getState().sttModelFromWhisperCpp, false);
   assert.equal(statusReads, 1);
   // The settled default, and any pick after it, needs no read.
   await settleSttModelForHost();
@@ -81,10 +77,8 @@ test("a pick no engine could serve yet is read again on the next call", async ()
   );
   await useVoiceSettingsStore.persist.rehydrate();
 
-  let host = {
-    transformers: { available: false },
-    audiocpp: { available: false },
-    mtmd: { available: false },
+  let host: { gguf: { serves_as: string | null } } = {
+    gguf: { serves_as: null },
   };
   let statusReads = 0;
   const settleSttModelForHost = new Function(
@@ -97,9 +91,9 @@ test("a pick no engine could serve yet is read again on the next call", async ()
   }, useVoiceSettingsStore) as () => Promise<void>;
 
   await settleSttModelForHost();
-  assert.equal(useVoiceSettingsStore.getState().sttModelSource, "whisper-cpp");
+  assert.equal(useVoiceSettingsStore.getState().sttModelFromWhisperCpp, true);
   // llama.cpp installed later in the same page.
-  host = { ...host, mtmd: { available: true } };
+  host = { gguf: { serves_as: "mtmd" } };
   await settleSttModelForHost();
   assert.equal(statusReads, 2);
   assert.equal(useVoiceSettingsStore.getState().sttModel, "qwen3-asr-0.6b");

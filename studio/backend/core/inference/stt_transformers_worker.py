@@ -111,13 +111,17 @@ def transcribe_window(
     pcm: bytes,
     generate_kwargs: dict,
     cancel_event = None,
+    segments: bool = False,
 ):
-    """Takes pre-decoded PCM so the Transformers audio path (torchcodec, ffmpeg) is never used."""
+    """Takes pre-decoded PCM so the Transformers audio path (torchcodec, ffmpeg) is never used.
+    With ``segments`` it returns (text, consumed, timed segments) instead of (text, consumed)."""
     import numpy as np
     import torch
 
     segment = np.frombuffer(pcm, dtype = np.float32)
     kwargs = dict(generate_kwargs)
+    if segments:
+        kwargs["return_timestamps"] = True
     return_timestamps = bool(kwargs.get("return_timestamps"))
     if return_timestamps:
         kwargs["force_unique_generate_call"] = True
@@ -141,6 +145,7 @@ def transcribe_window(
     with torch.no_grad():
         generated = model.generate(features, **kwargs)
     consumed = len(segment)
+    timed: list = []
     if return_timestamps:
         row = generated[0]
         # One host copy: iterating an accelerator tensor syncs once per token.
@@ -149,8 +154,32 @@ def transcribe_window(
         if end:
             consumed = end * _TARGET_SAMPLE_RATE // _TIMESTAMPS_PER_SECOND
         generated = [[raw_tokens[index] for index in indices]]
+        if segments:
+            timed = _timed_segments(generated[0], model.generation_config, processor)
     text = processor.batch_decode(generated, skip_special_tokens = True)
-    return (text[0] if text else ""), consumed
+    text = text[0] if text else ""
+    return (text, consumed, timed) if segments else (text, consumed)
+
+
+def _timed_segments(tokens: list, generation_config, processor) -> list:
+    """Whisper's <|start|> text <|end|> runs as {start, end, text} in seconds into the window."""
+    timestamp_begin = generation_config.no_timestamps_token_id + 1
+    timed: list = []
+    start = None
+    text_tokens: list = []
+    for token in tokens:
+        if token >= timestamp_begin:
+            seconds = (token - timestamp_begin) / _TIMESTAMPS_PER_SECOND
+            if start is None:
+                start = seconds
+                continue
+            text = processor.decode(text_tokens, skip_special_tokens = True).strip()
+            if text:
+                timed.append({"start": start, "end": seconds, "text": text})
+            start, text_tokens = None, []
+        elif start is not None and token < generation_config.eos_token_id:
+            text_tokens.append(token)
+    return timed
 
 
 class _MlxSttModel:
@@ -324,6 +353,7 @@ def run_stt_worker(
                 if engine is None:
                     raise SttWorkerError("The dictation worker has no model loaded.")
                 cancellable = bool(command.get("cancellable"))
+                timed: list = []
                 if isinstance(engine, _MlxSttModel):
                     text, consumed = transcribe_mlx_window(
                         engine,
@@ -331,17 +361,21 @@ def run_stt_worker(
                         (command.get("generate_kwargs") or {}).get("language"),
                     )
                 else:
-                    text, consumed = transcribe_window(
+                    text, consumed, *timed = transcribe_window(
                         engine[0],
                         engine[1],
                         command["audio"],
                         command.get("generate_kwargs") or {},
                         cancel_event if cancellable else None,
+                        **({"segments": True} if command.get("segments") else {}),
                     )
                 if cancellable and cancel_event.is_set():
                     from core.inference.stt_sidecar import SttTranscriptionCancelledError
                     raise SttTranscriptionCancelledError("Transcription cancelled.")
-                _send(resp_queue, {"type": "text", "text": text, "consumed": consumed})
+                reply = {"type": "text", "text": text, "consumed": consumed}
+                if timed:
+                    reply["segments"] = timed[0]
+                _send(resp_queue, reply)
             elif kind == "shutdown":
                 _send(resp_queue, {"type": "shutdown_ack"})
                 return
@@ -499,7 +533,8 @@ class WhisperWorker:
         pcm: bytes,
         generate_kwargs: dict,
         cancel_event: Optional[threading.Event] = None,
-    ) -> tuple[str, int]:
+        segments: bool = False,
+    ) -> tuple:
         if self._cancel_event is not None:
             self._cancel_event.clear()
         self._send(
@@ -508,11 +543,15 @@ class WhisperWorker:
                 "audio": pcm,
                 "generate_kwargs": dict(generate_kwargs),
                 "cancellable": cancel_event is not None,
+                "segments": segments,
             }
         )
         response = self._await("text", _TRANSCRIBE_TIMEOUT_SECONDS, cancel_event, "transcribe")
         text = response.get("text")
-        return (text if isinstance(text, str) else ""), response["consumed"]
+        text = text if isinstance(text, str) else ""
+        if segments:
+            return text, response["consumed"], response.get("segments") or []
+        return text, response["consumed"]
 
     def is_alive(self) -> bool:
         process = self._process
@@ -707,11 +746,12 @@ class InProcessWhisperEngine:
         pcm: bytes,
         generate_kwargs: dict,
         cancel_event: Optional[threading.Event] = None,
-    ) -> tuple[str, int]:
+        segments: bool = False,
+    ) -> tuple:
         if self._model is None:
             raise SttWorkerError("The dictation worker has no model loaded.")
         result = transcribe_window(
-            self._model, self._processor, pcm, dict(generate_kwargs), cancel_event
+            self._model, self._processor, pcm, dict(generate_kwargs), cancel_event, segments
         )
         if cancel_event is not None and cancel_event.is_set():
             from core.inference.stt_sidecar import SttTranscriptionCancelledError

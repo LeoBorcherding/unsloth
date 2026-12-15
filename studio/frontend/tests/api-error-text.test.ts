@@ -46,6 +46,7 @@ const dictation = loadWithStubs<
     "../stores/external-providers-store": {},
     "./dictation-level": {},
     "./pcm-recorder": {},
+    "./settles-within": {},
     "./stt-errors": {},
     "./dictation-outcome": {},
     "./studio-web-speech-dictation-adapter": {},

@@ -1207,8 +1207,7 @@ def test_gguf_unload_targets_transformers_fallback_without_whisper_server(monkey
 
     monkeypatch.setattr(ggml_module, "is_available", lambda: False)  # no whisper-server
     monkeypatch.setattr(stt_module, "is_available", lambda: True)
-    # An earlier gguf load landed on the Transformers fallback.
-    monkeypatch.setattr(ri, "_RETIRED_ALIAS_SERVED", {"load": {"transformers"}, "download": set()})
+    monkeypatch.setattr(ri, "_TRANSFORMERS_STT_READY", False)
 
     calls: list = []
 

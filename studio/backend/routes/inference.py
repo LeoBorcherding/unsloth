@@ -28727,21 +28727,71 @@ def _resolve_stt_engine(engine: Optional[str]) -> str:
         return "audiocpp"
     raise HTTPException(
         status_code = 422,
-        detail = (
-            f"Unknown STT engine '{engine}'. Use 'transformers', 'gguf', 'mtmd', or 'audiocpp'."
-        ),
+        detail = (f"Unknown STT engine '{engine}'. Use 'transformers', 'mtmd', or 'audiocpp'."),
     )
 
 
+# Only a positive probe is cached, so PyTorch installed while Unsloth Studio runs is still found.
+_TRANSFORMERS_STT_READY = False
+
+
+def _transformers_stt_available() -> bool:
+    """Imports PyTorch on its first True; async routes reach it through asyncio.to_thread."""
+    global _TRANSFORMERS_STT_READY
+    if not _TRANSFORMERS_STT_READY:
+        from core.inference import stt_sidecar
+        _TRANSFORMERS_STT_READY = stt_sidecar.is_available()
+    return _TRANSFORMERS_STT_READY
+
+
+def _retired_alias_serving_engine() -> Optional[str]:
+    """Where a retired whisper.cpp ("gguf") request runs: Transformers, else llama.cpp's
+    Qwen3-ASR, else audio.cpp's. None when no engine here can serve it."""
+    from core.inference import stt_audiocpp_sidecar, stt_mtmd_sidecar
+
+    if _transformers_stt_available():
+        return "transformers"
+    if stt_mtmd_sidecar.is_available():
+        return "mtmd"
+    if stt_audiocpp_sidecar.is_available():
+        return "audiocpp"
+    return None
+
+
 def _resolve_serving_stt_engine(engine: Optional[str]) -> str:
-    """Falls back to Transformers when whisper-server is missing, instead of 501ing every recording."""
+    """The engine that serves a request. whisper.cpp is retired; its aliases go where
+    _retired_alias_serving_engine says, or to Transformers for its "needs PyTorch" 501.
+    May import PyTorch, so async callers use _serving_stt."""
     resolved = _resolve_stt_engine(engine)
     if resolved == "gguf":
-        from core.inference import stt_ggml_sidecar
-        if not stt_ggml_sidecar.is_available():
-            return "transformers"
-    # mtmd models exist in no other engine, so there is nothing to fall back to.
+        return _retired_alias_serving_engine() or "transformers"
     return resolved
+
+
+def _serving_stt_model(
+    requested_engine: Optional[str], serving_engine: str, model: Optional[str]
+) -> Optional[str]:
+    """A Whisper key sent as "gguf" keeps its key on Transformers; llama.cpp and audio.cpp
+    have no Whisper, so they get their Qwen3-ASR 0.6B."""
+    if _resolve_stt_engine(requested_engine) != "gguf":
+        return model
+    if serving_engine == "audiocpp":
+        from core.inference.audio_cpp_models import DEFAULT_AUDIO_CPP_STT_MODEL
+        return DEFAULT_AUDIO_CPP_STT_MODEL
+    if serving_engine == "mtmd":
+        from core.inference.stt_mtmd_sidecar import DEFAULT_MTMD_STT_MODEL
+        return DEFAULT_MTMD_STT_MODEL
+    return model
+
+
+async def _serving_stt(
+    requested_engine: Optional[str], model: Optional[str]
+) -> tuple[str, Optional[str]]:
+    """The (engine, model) a request runs on, with the retired alias mapped once."""
+    if _resolve_stt_engine(requested_engine) != "gguf":
+        return _resolve_stt_engine(requested_engine), model
+    serving = await asyncio.to_thread(_resolve_serving_stt_engine, requested_engine)
+    return serving, _serving_stt_model(requested_engine, serving, model)
 
 
 def _prepare_runtime_fallback_checkpoint(
@@ -28749,16 +28799,20 @@ def _prepare_runtime_fallback_checkpoint(
     serving_engine: str,
     model: Optional[str],
     hf_token: Optional[str] = None,
-) -> None:
-    """Fetches the Transformers snapshot a broken whisper.cpp falls back to; without it every retry raises SttModelNotDownloadedError."""
+) -> bool:
+    """For a retired whisper.cpp request whose model was downloaded for whisper.cpp, starts the
+    Transformers snapshot it now runs on, so the 409 it gets is retried into a transcript.
+    Returns whether a download is running for it."""
     if serving_engine != "transformers" or _resolve_stt_engine(requested_engine) != "gguf":
-        return
+        return False
     from core.inference import stt_ggml_sidecar, stt_sidecar
 
-    if stt_ggml_sidecar.runtime_inference_failure() is None:
-        return
+    if model not in stt_ggml_sidecar.GGML_STT_MODELS:
+        return False
     if stt_sidecar.is_model_downloaded(model):
-        return
+        return False
+    if stt_ggml_sidecar._cached_model_path(model) is None:
+        return False
     try:
         if account_access.account_scope() is None:
             stt_sidecar.start_model_download(model, hf_token)
@@ -28769,10 +28823,21 @@ def _prepare_runtime_fallback_checkpoint(
     except Exception as exc:  # noqa: BLE001 - preparation is best effort, never fatal
         # Another dictation model already downloading is common; the caller says not downloaded anyway.
         logger.info(
-            "Could not start the Transformers fallback download for STT model %r: %s",
+            "Could not start the Transformers download for retired whisper.cpp model %r: %s",
             model,
             exc,
         )
+        return False
+    return True
+
+
+def _not_downloaded_detail(error: Exception, fetching: bool) -> str:
+    if not fetching:
+        return str(error)
+    return (
+        f"{error} whisper.cpp is retired, so Unsloth Studio started downloading this model for "
+        "Transformers. Try again when the download finishes."
+    )
 
 
 def _stt_download_module(engine: str):
@@ -28943,9 +29008,10 @@ def _cancel_account_stt_download(
 
 
 def _stt_repo_reference(model, engine):
+    """The repo behind ``model`` on ``engine`` as named: "gguf" is whisper.cpp's own files."""
     from core.inference import stt_ggml_sidecar, stt_mtmd_sidecar, stt_sidecar
 
-    selected = _resolve_serving_stt_engine(engine)
+    selected = _resolve_stt_engine(engine)
     if selected == "gguf":
         return stt_ggml_sidecar.GGML_STT_REPOS.get(
             model or stt_ggml_sidecar.DEFAULT_GGML_STT_MODEL, model
@@ -29091,6 +29157,7 @@ async def stt_status(
     # Choosing the launch backend can run the binary's --version.
     audio_cpp_runtime = await asyncio.to_thread(_audio_cpp_runtime_status)
     transformers_available = await asyncio.to_thread(is_available, model)
+    retired_alias_serves_as = await asyncio.to_thread(_retired_alias_serving_engine)
 
     def downloaded_ids() -> tuple[list[str], list[str], list[str]]:
         transformers = [
@@ -29146,17 +29213,20 @@ async def stt_status(
                 "downloaded_models": mtmd_downloaded,
                 "download": stt_mtmd_sidecar.download_status(),
             },
-            # whisper.cpp (GGUF) engine.
+            # whisper.cpp (GGUF) engine: retired, so never offered. The keys stay for old clients;
+            # downloaded_models lists its leftover files so they can still be found and deleted,
+            # and serves_as names the engine a "gguf" request runs on now (null: none here).
             "gguf": {
-                "available": stt_ggml_sidecar.is_available(),
-                "loaded_model": ggml.loaded_model,
-                "loading": ggml.is_loading(),
-                "device": ggml.device,
+                "available": False,
+                "loaded_model": None,
+                "loading": False,
+                "device": None,
                 "keep_alive_seconds": ggml.keep_alive_seconds,
-                "default_model": stt_ggml_sidecar.DEFAULT_GGML_STT_MODEL,
-                "models": list(stt_ggml_sidecar.GGML_STT_MODELS.keys()),
+                "default_model": None,
+                "models": [],
                 "downloaded_models": gguf_downloaded,
                 "download": stt_ggml_sidecar.download_status(),
+                "serves_as": retired_alias_serves_as,
             },
             # models: recommended list plus downloads; downloaded_models: found by GGUF header in the HF cache.
             "audiocpp": {
@@ -29206,25 +29276,25 @@ async def stt_download(
         validate_remote_model,
     )
 
-    engine = _resolve_serving_stt_engine(payload.engine)
+    engine, model = await _serving_stt(payload.engine, payload.model)
     module = _stt_download_module(engine)
     try:
         # Confirm a custom repo is Whisper (metadata-only) before downloading into the shared cache.
         if engine == "transformers":
-            validated = await asyncio.to_thread(validate_remote_model, payload.model, hf_token)
+            validated = await asyncio.to_thread(validate_remote_model, model, hf_token)
             # Pin the download to the commit that was just validated so the
             # repo cannot be swapped between validation and snapshot_download.
             download_id = await asyncio.to_thread(
                 _start_account_stt_download,
                 module,
                 engine,
-                payload.model,
+                model,
                 hf_token,
                 validated.get("revision"),
             )
         else:
             download_id = await asyncio.to_thread(
-                _start_account_stt_download, module, engine, payload.model, hf_token
+                _start_account_stt_download, module, engine, model, hf_token
             )
     except SttModelIdError as e:
         raise HTTPException(status_code = 422, detail = str(e))
@@ -29242,15 +29312,15 @@ async def stt_download_cancel(
     Partial files stay cached, so the same download resumes. Cancelling when
     nothing is downloading is a no-op, so a double click cannot fail.
     """
-    from core.inference import stt_ggml_sidecar, stt_sidecar
-
-    engine = _resolve_serving_stt_engine(payload.engine if payload else None)
+    engine, model = await _serving_stt(
+        payload.engine if payload else None, payload.model if payload else None
+    )
     module = _stt_download_module(engine)
     status = await asyncio.to_thread(
         _cancel_account_stt_download,
         module,
         engine,
-        payload.model if payload else None,
+        model,
         payload.download_id if payload else None,
     )
     return JSONResponse(content = status)
@@ -29263,9 +29333,10 @@ async def stt_load(
     current_subject: str = Depends(get_current_subject),
 ):
     """Load the selected STT model after the user starts local dictation."""
+    engine, model = await _serving_stt(payload.engine, payload.model)
     if account_access.managed_account():
         await asyncio.to_thread(
-            account_access.require_model_access, _stt_repo_reference(payload.model, payload.engine)
+            account_access.require_model_access, _stt_repo_reference(model, engine)
         )
     from core.inference.stt_sidecar import (
         SttContextSizeError,
@@ -29279,12 +29350,11 @@ async def stt_load(
         get_stt_sidecar,
     )
 
-    engine = _resolve_serving_stt_engine(payload.engine)
-    await asyncio.to_thread(
+    fetching = await asyncio.to_thread(
         _prepare_runtime_fallback_checkpoint,
         payload.engine,
         engine,
-        payload.model,
+        model,
     )
     sidecar = _stt_sidecar_for(engine)
     load_stt, _ = _stt_lifecycle()
@@ -29296,7 +29366,7 @@ async def stt_load(
         await asyncio.to_thread(
             functools.partial(
                 load_stt,
-                payload.model,
+                model,
                 engine,
                 cancel_event,
                 device = payload.device,
@@ -29304,7 +29374,7 @@ async def stt_load(
             )
         )
     except SttModelNotDownloadedError as e:
-        raise HTTPException(status_code = 409, detail = str(e))
+        raise HTTPException(status_code = 409, detail = _not_downloaded_detail(e, fetching))
     except SttUnavailableError as e:
         raise HTTPException(status_code = 501, detail = str(e))
     except (SttLoadCancelledError, SttTranscriptionCancelledError) as e:
@@ -29324,7 +29394,7 @@ async def stt_load(
         await _stop_local_disconnect_cancel_watcher(disconnect_watcher)
     # The load lock is released and another account may have switched engines, so claim only ours.
     loaded = sidecar.loaded_model
-    if loaded is not None and loaded == _stt_resolved_model_id(payload.model, engine):
+    if loaded is not None and loaded == _stt_resolved_model_id(model, engine):
         account_access.note_resident_account(f"stt:{engine}", loaded)
     else:
         loaded = None
@@ -29375,8 +29445,10 @@ async def stt_unload(
     if engine is None:
         engines = None
     else:
-        # Serving resolver: a gguf pick without whisper-server is served by Transformers, so unload must target that engine or the resident model is never freed.
-        engines = [_resolve_serving_stt_engine(engine)]
+        # A retired "gguf" unload frees what such a load put there: the same engine and model.
+        # expected_model keeps it off a different model another caller loaded since.
+        serving, model = await _serving_stt(engine, model)
+        engines = [serving]
     if account_access.managed_account():
         engines = [
             candidate
@@ -29446,9 +29518,11 @@ async def _transcribe_audio_result(
     prompt: Optional[str] = None,
 ) -> dict:
     """source_path is read in place by audio.cpp; translate is honoured only by the Transformers sidecar."""
+    requested_engine = engine
+    serving_engine, model = await _serving_stt(engine, model)
     if account_access.managed_account():
         await asyncio.to_thread(
-            account_access.require_model_access, _stt_repo_reference(model, engine)
+            account_access.require_model_access, _stt_repo_reference(model, serving_engine)
         )
     from core.inference.stt_sidecar import (
         SttContextSizeError,
@@ -29471,16 +29545,15 @@ async def _transcribe_audio_result(
         if len(raw) > _MAX_AUDIO_RAW_BYTES:
             raise HTTPException(status_code = 413, detail = "Audio is too large.")
 
-    serving_engine = _resolve_serving_stt_engine(engine)
     if source_path is not None and serving_engine != "audiocpp":
         # Prepared WAVs are capped at 30 min; the encoded-upload cap would refuse past ~13 min.
         raw = await asyncio.to_thread(source_path.read_bytes)
         source_path = None
         if not raw:
             raise HTTPException(status_code = 400, detail = "Audio is empty.")
-    await asyncio.to_thread(
+    fetching = await asyncio.to_thread(
         _prepare_runtime_fallback_checkpoint,
-        engine,
+        requested_engine,
         serving_engine,
         model,
     )
@@ -29490,7 +29563,8 @@ async def _transcribe_audio_result(
     )
     if serving_engine == "mtmd":
         transcribe = functools.partial(transcribe, context_length = context_length, prompt = prompt)
-    elif serving_engine == "gguf" and timestamps:
+    elif serving_engine == "transformers" and timestamps and source_path is None:
+        # Whisper's segment timings, for the Translate page's video subtitles.
         transcribe = functools.partial(transcribe, timestamps = True)
     cancel_event = threading.Event() if request is not None or on_progress is not None else None
     disconnect_watcher = (
@@ -29590,7 +29664,7 @@ async def _transcribe_audio_result(
     except SttLoadCancelledError as e:
         raise HTTPException(status_code = 409, detail = str(e))
     except SttModelNotDownloadedError as e:
-        raise HTTPException(status_code = 409, detail = str(e))
+        raise HTTPException(status_code = 409, detail = _not_downloaded_detail(e, fetching))
     except SttModelBusyError as e:
         # Another client switching the dictation model is normal concurrency; say retry, not a failure.
         raise HTTPException(status_code = 409, detail = str(e))
@@ -29675,7 +29749,8 @@ async def transcribe_audio_raw(
     timestamps: bool = False,
 ):
     """Transcribe a raw audio body without base64 or JSON conversion overhead; ``timestamps``
-    adds whisper.cpp's segments (audio.cpp models that always time their text return them anyway)."""
+    adds Whisper's segments on Transformers (audio.cpp models that always time their text return
+    them anyway)."""
     chunks: list[bytes] = []
     size = 0
     async for chunk in request.stream():
@@ -29900,8 +29975,8 @@ async def transcribe_audio_source(
         )
 
     engine = body.engine or await asyncio.to_thread(_stt_engine_for_model, body.model)
-    serving_engine = _resolve_serving_stt_engine(engine)
-    caps = await asyncio.to_thread(stt_capabilities.capabilities_for, body.model, serving_engine)
+    serving_engine, serving_model = await _serving_stt(engine, body.model)
+    caps = await asyncio.to_thread(stt_capabilities.capabilities_for, serving_model, serving_engine)
     _refuse_stt_caps(caps, timestamps = body.timestamps, speakers = body.speakers)
     if accent_prompt and not caps.get("accent_hint"):
         raise _accent_refused()
@@ -29950,6 +30025,10 @@ async def stt_model_capabilities(
 ):
     """What ``model`` can add to a transcript (timestamps, speakers) and where it runs. Offline."""
     from core.inference import stt_capabilities
+
+    if engine is not None and _resolve_stt_engine(engine) == "gguf":
+        # Answer for the engine and model a retired whisper.cpp request runs on.
+        engine, model = await _serving_stt(engine, model)
     return await asyncio.to_thread(stt_capabilities.capabilities_for, model, engine)
 
 

@@ -28,7 +28,7 @@ const repoIdForSidecarKey = (key: string, engine: AudioSttEngine) => {
   return repos[key] ?? key;
 };
 
-test("STT On Device inventory follows the live sidecar engines, not whisper.cpp", () => {
+test("STT On Device inventory lists each engine's files, old whisper.cpp ones included", () => {
   assert.deepEqual(
     sttDownloadedArtifacts(
       {
@@ -50,6 +50,12 @@ test("STT On Device inventory follows the live sidecar engines, not whisper.cpp"
         repoId: "org/custom-whisper",
         sidecarKey: "org/custom-whisper",
         engine: "transformers",
+      },
+      // whisper.cpp is retired, but its download stays listed so it can be deleted.
+      {
+        repoId: "unslothai/whisper-small-GGUF",
+        sidecarKey: "small",
+        engine: "gguf",
       },
       {
         repoId: "unslothai/Qwen3-ASR-0.6B-GGUF",

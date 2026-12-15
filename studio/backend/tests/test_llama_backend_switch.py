@@ -24,7 +24,6 @@ import utils.whisper_cpp_update as whisper_upd  # noqa: E402
 MARKER = "UNSLOTH_PREBUILT_INFO.json"
 
 # Captured before the autouse fixture stubs them out on the module.
-_whisper_phase_plan = upd._whisper_phase_plan
 _resolve_backends_for_host = upd._resolve_backends_for_host
 
 
@@ -117,7 +116,6 @@ def _clean_state(monkeypatch, tmp_path):
         monkeypatch.delenv(name, raising = False)
     # nothing here may touch the network or the real whisper install
     monkeypatch.setattr(freshness, "_fetch_latest_release_tag", lambda repo, timeout = 5.0: None)
-    monkeypatch.setattr(upd, "_whisper_phase_plan", lambda *a, **k: {})
     monkeypatch.setattr(
         upd,
         "_resolve_backends_for_host",
@@ -444,38 +442,8 @@ def _whisper_must_not_run(monkeypatch):
         monkeypatch.setattr(whisper_upd, name, _reached)
 
 
-@pytest.mark.parametrize(
-    "backend_request,llama_will_run,llama_skip_reason,migration",
-    [
-        ("cuda", False, "already_selected", False),
-        ("cuda", False, "local_link", False),
-        ("vulkan", True, None, False),
-        ("auto", True, None, True),
-        (None, True, None, False),
-        (None, False, "up_to_date", False),
-    ],
-)
-def test_whisper_cpp_is_retired_from_every_plan(
-    monkeypatch, tmp_path, backend_request, llama_will_run, llama_skip_reason, migration
-):
-    # The marker's "auto" request is what let a plain update move the backend, and a stale
-    # slim pairing is the one refusal that used to start a repair-only job.
-    _install(monkeypatch, tmp_path)
-    _whisper_must_not_run(monkeypatch)
-
-    plan = _whisper_phase_plan(
-        backend_request,
-        llama_will_run = llama_will_run,
-        llama_skip_reason = llama_skip_reason,
-        migration = migration,
-    )
-
-    assert plan == {"skip_reason": "retired"}
-
-
 def test_a_switch_never_re_pairs_whisper(monkeypatch, tmp_path):
     install_dir = _install(monkeypatch, tmp_path)
-    monkeypatch.setattr(upd, "_whisper_phase_plan", _whisper_phase_plan)
     _whisper_must_not_run(monkeypatch)
     _patch_installer(
         monkeypatch,
@@ -500,7 +468,6 @@ def test_an_already_selected_switch_with_a_stale_pairing_stays_refused(monkeypat
         backend = "vulkan",
         backend_request = "vulkan",
     )
-    monkeypatch.setattr(upd, "_whisper_phase_plan", _whisper_phase_plan)
     _whisper_must_not_run(monkeypatch)
 
     action = upd.start_backend_switch("vulkan")
