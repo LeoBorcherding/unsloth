@@ -107,6 +107,7 @@ def _run_cpu_fallback_load(
     health_predicate = None,
     outcome = None,
     caps = None,
+    gguf_bytes = 1024,
 ):
     """``stall_launches``: 0-based launch indexes whose child stays alive while the
     health wait reports a startup stall (a hung driver rather than a crash), ended
@@ -133,7 +134,7 @@ def _run_cpu_fallback_load(
     backend._get_gpu_free_memory = lambda _binary = None, **_kw: []
     backend._read_gguf_metadata = lambda _path: None
     backend._can_estimate_kv = lambda: False
-    backend._get_gguf_size_bytes = lambda _path: 1024
+    backend._get_gguf_size_bytes = lambda _path: gguf_bytes
     backend._mmproj_vram_bytes = lambda _path: 0
     backend._resolve_launch_mmproj_path = lambda **_kwargs: (
         str(mmproj) if mmproj_from_argv else None
@@ -1963,6 +1964,26 @@ class TestFitStepCrashRetry:
         assert launches[1][0][launches[1][0].index("-c") + 1] == "8192"
         assert "--device" not in launches[1][0]
         assert launches[1][0][launches[1][0].index("--flash-attn") + 1] == "on"
+
+    @pytest.mark.parametrize("weights_gib, retried", ((13, False), (3, True)))
+    def test_fit_off_retry_needs_the_weights_to_fit_the_planned_gpus(
+        self, monkeypatch, tmp_path, weights_gib, retried
+    ):
+        # A 13 GB model on an 8 GB card oversubscribes and crawls under --fit off.
+        _backend, loaded, launches, _fallback_sources = _run_cpu_fallback_load(
+            monkeypatch,
+            tmp_path,
+            returncodes = [_WINDOWS_ACCESS_VIOLATION, None],
+            first_output = _FIT_STEP_CRASH_OUTPUT,
+            platform = "win32",
+            gpu_memory = lambda _backend, _binary, **_kw: [(0, 7_800, 8_176)],
+            gguf_bytes = weights_gib * 1024**3,
+        )
+
+        assert loaded is True
+        assert len(launches) == 2
+        assert _last_fit_mode(launches[0][0]) == "on"
+        assert (_last_fit_mode(launches[1][0]) == "off") is retried
 
     def test_a_crash_after_the_fit_step_keeps_the_old_recovery(self, monkeypatch, tmp_path):
         _backend, loaded, launches, fallback_sources = _run_cpu_fallback_load(

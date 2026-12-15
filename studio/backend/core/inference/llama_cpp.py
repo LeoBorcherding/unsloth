@@ -33567,6 +33567,8 @@ class LlamaCppBackend:
                 _restored_cpu_reprice: Union[str, bool, None] = None
                 # Whether the planner ran and could not fit; use_fit alone cannot tell.
                 _placement_verdict_partial = False
+                # Whether the weights fit the planned GPUs' free VRAM; None when unpriced (retry allowed).
+                _weights_fit_planned_gpus: Optional[bool] = None
                 _ctx_capped_for_vram = False
                 _ctx_before_fit = 0
                 # KV type the fit stepped to (None: unchanged); bound before the try for the except arm.
@@ -39595,6 +39597,11 @@ class LlamaCppBackend:
                             _on,
                             gpus,
                         )
+                        _on_free_mib = sum(free for idx, free in gpus if idx in _on)
+                        _weights_fit_planned_gpus = (
+                            max(1, gguf_size - _host_input_embd) + mmproj_size
+                            <= _on_free_mib * 1024 * 1024
+                        )
                     if (
                         not gpus
                         and not _detected_gpus
@@ -40668,6 +40675,7 @@ class LlamaCppBackend:
                     _metal_full_offload_pinned = False
                     # Not a verdict: this arm never priced anything, so the flag is set explicitly and cannot survive from a previous load
                     _placement_verdict_partial = False
+                    _weights_fit_planned_gpus = None
                     # Same reasoning: an unpriced load keeps llama.cpp's default.
                     _fit_load_mode = None
                     _planned_cache_ram = cache_ram
@@ -44786,6 +44794,9 @@ class LlamaCppBackend:
                             and not _capability_crash
                             and not _hip_rocr_mismatch
                             and self._fit_step_retry_eligible(run_cmd, extra_args, env)
+                            # --fit off puts every layer on the GPUs; oversized weights oversubscribe
+                            # and crawl, so those keep the existing recovery and CPU fallback.
+                            and _weights_fit_planned_gpus is not False
                         )
                         if _fit_step_crashed or (
                             not _did_fit_retry
