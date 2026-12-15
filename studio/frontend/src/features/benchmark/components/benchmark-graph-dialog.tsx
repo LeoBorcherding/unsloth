@@ -34,24 +34,7 @@ import {
   type BenchmarkRunSummary,
   generateBenchmarkGraph,
 } from "../api/benchmark-api";
-import { formatMetricWithUnit } from "../lib/compare-metrics";
-
-function isDisplayMetric(m: { name: string }): boolean {
-  const lower = m.name.toLowerCase().trim();
-  const skip = new Set([
-    "sample_len",
-    "num_samples",
-    "n_samples",
-    "effective_samples",
-    "alias",
-    "name",
-    "bootstrap_iters",
-  ]);
-  if (skip.has(lower) || lower.startsWith("sample_len")) {
-    return false;
-  }
-  return true;
-}
+import { formatMetricWithUnit, isDisplayMetric } from "../lib/compare-metrics";
 
 function getDefaultMetric(
   run: BenchmarkRunSummary,

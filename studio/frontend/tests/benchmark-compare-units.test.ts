@@ -60,3 +60,11 @@ test("history and graph run list use the shared unit-aware formatter", () => {
   );
   assert.match(history, /\{formatMetricValue\(metric\)\}\s*\{isRatioScore\(metric\) && \(/);
 });
+
+test("history and graph share the one isDisplayMetric", () => {
+  for (const f of ["benchmark-history-panel.tsx", "benchmark-graph-dialog.tsx"]) {
+    const src = read(f);
+    assert.doesNotMatch(src, /function isDisplayMetric/, f);
+    assert.match(src, /import \{[^}]*\bisDisplayMetric\b[^}]*\} from "\.\.\/lib\/compare-metrics"/, f);
+  }
+});

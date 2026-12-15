@@ -53,6 +53,7 @@ import {
 } from "../api/benchmark-api";
 import {
   formatMetricValue,
+  isDisplayMetric,
   isRatioScore,
   type MetricTone,
   metricGoodness,
@@ -61,27 +62,6 @@ import {
 } from "../lib/compare-metrics";
 import { GraphDialog } from "./benchmark-graph-dialog";
 import { useBenchmarkRuntimeStore } from "../stores/benchmark-runtime-store";
-
-const NON_METRIC_PATTERNS = new Set([
-  "sample_len",
-  "num_samples",
-  "n_samples",
-  "effective_samples",
-  "alias",
-  "name",
-  "bootstrap_iters",
-]);
-
-function isDisplayMetric(m: { name: string }): boolean {
-  const lower = m.name.toLowerCase().trim();
-  if (NON_METRIC_PATTERNS.has(lower)) {
-    return false;
-  }
-  if (lower.startsWith("sample_len")) {
-    return false;
-  }
-  return true;
-}
 
 function formatStderr(m: BenchmarkRunMetric): string | null {
   const err = m.stderr != null ? Number.parseFloat(m.stderr) : Number.NaN;
