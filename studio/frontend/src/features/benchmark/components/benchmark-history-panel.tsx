@@ -362,7 +362,7 @@ function RunDetailView({
 
       {detail && (
         <div className="space-y-4">
-          <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+          <div className={`grid grid-cols-2 gap-3 ${scored ? "sm:grid-cols-4" : "sm:grid-cols-3"}`}>
             <div className="rounded-lg border border-border/60 bg-card p-3">
               <div className="text-ui-10 font-medium text-muted-foreground/60">
                 {t("benchmark.history.task")}
@@ -480,7 +480,7 @@ function CompareColumn({ detail }: { detail: BenchmarkRunDetail }) {
 
   return (
     <div className="flex min-w-[calc(640px*var(--ui-space-scale,1))] flex-1 flex-col gap-4 rounded-lg border border-border/60 bg-card p-4">
-      <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+      <div className={`grid grid-cols-2 gap-3 ${scored ? "sm:grid-cols-4" : "sm:grid-cols-3"}`}>
         <div className="rounded-lg border border-border/60 bg-card p-3">
           <div className="text-ui-10 font-medium text-muted-foreground/60">
             {t("benchmark.history.task")}
