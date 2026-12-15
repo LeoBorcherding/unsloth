@@ -19,7 +19,7 @@ from typing import Any, Awaitable, Callable, Optional
 from urllib.parse import quote
 
 from core.flows import assets as asset_store
-from core.flows.registry import FlowNodeError
+from core.flows.registry import FlowCancelled, FlowNodeError
 
 IMAGE_PROGRESS_POLL_S = 1.0
 LOAD_DEADLINE_S = 4 * 3600
@@ -715,6 +715,10 @@ def note_loaded(ctx: Any, slot: str, repo: str) -> None:
         note(slot, repo)
 
 
+# Status reads in a row that may fail (a busy or restarting route) before the job is given up and stopped.
+STATUS_READ_TRIES = 3
+
+
 async def poll_job(
     ctx: Any,
     *,
@@ -733,10 +737,26 @@ async def poll_job(
     if cancel is not None:
         ctx.on_cancel(cancel)
     delay = interval if settle else 0.0
+    misses = 0
     while True:
         await asyncio.sleep(delay)
         delay = interval
-        payload = await status()
+        try:
+            payload = await status()
+        except FlowCancelled:
+            raise
+        except Exception:
+            misses += 1
+            if misses < STATUS_READ_TRIES:
+                continue
+            # Failing here would leave the job running where Stop can no longer reach it.
+            if cancel is not None:
+                try:
+                    await cancel()
+                except Exception:
+                    pass
+            raise
+        misses = 0
         state, progress, error = parse(payload)
         if progress:
             ctx.progress(**progress)
