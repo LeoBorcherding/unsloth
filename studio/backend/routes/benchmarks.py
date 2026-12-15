@@ -169,17 +169,28 @@ def _arbiter_holder(holder: str) -> str:
     return f"benchmark-sweep:{holder}"
 
 
+def _eval_slot_held() -> bool:
+    """An eval reserved or started but not yet under the scoring hold (a Flows Benchmark loading
+    its model): a sweep's reloads would swap the model it is about to score."""
+    from core.benchmark import orchestrator
+
+    backend = orchestrator._orchestrator
+    return backend is not None and backend.is_active()
+
+
 def _take_lease(lease: BenchmarkLease) -> dict[str, Any]:
     global _lease
     now = time.monotonic()
     with _lease_lock:
-        if lease.kind == "sweep" and hold._scorings:
+        if lease.kind == "sweep" and (hold._scorings or _eval_slot_held()):
             raise HTTPException(
                 status_code = 409,
                 detail = {
                     "error": "benchmark_running",
                     "kind": "eval",
-                    "message": "An evaluation is scoring the loaded model. Stop it or let it finish first.",
+                    "message": "An evaluation is scoring the loaded model. Stop it or let it finish first."
+                    if hold._scorings
+                    else "An evaluation is starting on the loaded model. Stop it or let it finish first.",
                 },
             )
         if _lease and _lease["holder"] != lease.holder and _lease["expires"] > now:

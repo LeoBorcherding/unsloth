@@ -476,3 +476,27 @@ def test_lease_outlasts_a_throttled_background_tab_renewal():
     # Chrome throttles a background tab's 15 s renewal to about once a minute; one late tick
     # must not lapse the lease mid-sweep.
     assert benchmarks_routes.LEASE_TTL_SECONDS > 2 * 60
+
+
+def test_a_sweep_cannot_start_while_an_eval_holds_the_run_slot(monkeypatch):
+    # Reserved (a Flows Benchmark loading its model) or started but not yet scoring: a sweep's
+    # reloads would swap the model the eval is about to score.
+    from core.benchmark import orchestrator
+
+    backend = orchestrator.BenchmarkOrchestrator()
+    monkeypatch.setattr(orchestrator, "_orchestrator", backend)
+    monkeypatch.setattr(benchmarks_routes, "_lease", None)
+    client = _client()
+    sweep = {"holder": "tab-aaaaaaaa", "kind": "sweep"}
+
+    assert backend.reserve(token = "flow-run-1")
+    refused = client.post("/api/benchmarks/lease", json = sweep)
+    assert refused.status_code == 409
+    assert refused.json()["detail"]["error"] == "benchmark_running"
+    assert refused.json()["detail"]["kind"] == "eval"
+    # Other lease kinds only mark the page busy, so they still pass.
+    assert client.post("/api/benchmarks/lease", json = {**sweep, "kind": "evals"}).status_code == 200
+    client.delete("/api/benchmarks/lease", params = {"holder": sweep["holder"]})
+
+    assert backend.cancel("flow-run-1")
+    assert client.post("/api/benchmarks/lease", json = sweep).status_code == 200
