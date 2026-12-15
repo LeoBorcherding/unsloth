@@ -402,7 +402,7 @@ class DiffusionWorkerBackend:
     @contextmanager
     def generation_waiter(self, cancel: threading.Event):
         # Registered in the child's backend, so a Stop during a load or unload reaches this waiter there.
-        call_id, pending = self._client.submit("waiter")
+        call_id, pending = self._client.submit("waiter", account = self._account())
 
         def relay() -> None:
             pending.event.wait()
@@ -458,9 +458,12 @@ class DiffusionWorkerBackend:
         only_if: Optional[Callable[[], bool]] = None,
         **kwargs: Any,
     ):
-        # A callable cannot cross, so the guard is checked here, just before the call.
+        # A callable cannot cross: checked here first, then rerun in the child under its load locks.
         if only_if is not None and not only_if():
             return None
+        recheck = _recheck_spec(only_if)
+        if recheck is not None:
+            kwargs[_RECHECK] = recheck
         return self._client.call("unload", account = self._account(), **kwargs)
 
     def shutdown(self) -> None:
@@ -540,6 +543,44 @@ def _rebuild_signature(encoded: Optional[list]) -> inspect.Signature:
     )
 
 
+_RECHECK = "_unsloth_worker_recheck"
+_NO_IDENT = object()
+
+
+def _ident(state: Any) -> Any:
+    if state is None:
+        return None
+    return state.ident if isinstance(state, _RemoteRef) else _NO_IDENT
+
+
+def _recheck_spec(only_if: Any) -> Optional[tuple]:
+    """The guard's inputs with child objects as ids, or None when it cannot be rerun in the child."""
+    spec = getattr(only_if, "recheck", None)
+    if spec is None:
+        return None
+    kind, *rest = spec
+    ident = _ident(rest[-1]())
+    if ident is _NO_IDENT:
+        return None
+    return (kind, *rest[:-1], ident)
+
+
+def _child_guard(engine: Any, spec: tuple) -> Callable[[], bool]:
+    from core.inference.media_load_ids import named_guard, resident_guard
+
+    kind, *rest = spec
+    ident = rest[-1]
+
+    def held() -> Any:
+        # The child's state, while it is still the object the server saw; None once it is gone.
+        state = getattr(engine, "_state", None)
+        return state if ident is not None and id(state) == ident else None
+
+    if kind == "named":
+        return named_guard(engine, rest[0], held)
+    return resident_guard(engine, held)
+
+
 def _encode_attr(name: str, value: Any) -> Any:
     if callable(value) and not isinstance(value, type):
         return (_CALLABLE, name, _encode_signature(value))
@@ -594,6 +635,9 @@ def serve(target: Any, stdin, stdout) -> None:
             else:
                 method, args, kwargs = payload
                 fn = getattr(target, method)
+                recheck = kwargs.pop(_RECHECK, None)
+                if recheck is not None:
+                    kwargs["only_if"] = _child_guard(target, recheck)
 
                 def invoke() -> Any:
                     with generation_ticket(ticket):
@@ -634,7 +678,12 @@ def serve(target: Any, stdin, stdout) -> None:
             ticket.bind(ended)
             try:
                 manager = target.generation_waiter(waited)
-                manager.__enter__()
+                # Under the caller's account, so an account-scoped Stop still selects this waiter.
+                account = pickle.loads(message[2])[0]
+                if account is not None:
+                    run_as(account, manager.__enter__)
+                else:
+                    manager.__enter__()
             except Exception as exc:  # noqa: BLE001 - reported on the call, never kills the loop
                 waiter = exc
             else:

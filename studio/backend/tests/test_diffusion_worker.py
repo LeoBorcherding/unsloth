@@ -26,6 +26,7 @@ _FAKE = textwrap.dedent(
     import sys
     import threading
     import time
+    import types
 
     from core.inference.generation_ticket import bind_generation_cancel
     from utils.account_context import current_account_id
@@ -43,7 +44,9 @@ _FAKE = textwrap.dedent(
             self._gen_cancel = None
             self.unloads = 0
             self.transition = False
-            self.waiters = set()
+            self.waiters = {}
+            self._load_token = None
+            self._loading = None
 
         @property
         def is_loaded(self):
@@ -88,20 +91,25 @@ _FAKE = textwrap.dedent(
             if cancel is not None:
                 cancel.set()
                 return True
-            # Mirrors DiffusionBackend: during a load or unload, Stop signals the queued waiters.
-            if not self.transition or not self.waiters:
+            # Mirrors DiffusionBackend: during a load or unload, Stop signals the caller's queued waiters.
+            if not self.transition:
                 return False
-            for waiter in list(self.waiters):
+            picked = [
+                waiter
+                for waiter, owner in list(self.waiters.items())
+                if expected_account is None or owner == expected_account
+            ]
+            for waiter in picked:
                 waiter.set()
-            return True
+            return bool(picked)
 
         @contextlib.contextmanager
         def generation_waiter(self, cancel):
-            self.waiters.add(cancel)
+            self.waiters[cancel] = current_account_id()
             try:
                 yield
             finally:
-                self.waiters.discard(cancel)
+                self.waiters.pop(cancel, None)
 
         def set_transition(self, value):
             self.transition = value
@@ -109,7 +117,20 @@ _FAKE = textwrap.dedent(
         def waiter_count(self):
             return len(self.waiters)
 
-        def unload(self, **kwargs):
+        def start_load(self, token):
+            self._load_token = token
+            self._loading = types.SimpleNamespace(error=None)
+
+        def fail_load(self):
+            self._loading.error = "failed"
+
+        def finish_load(self):
+            self._loading = None
+            self._state = threading.Lock()
+
+        def unload(self, only_if=None, **kwargs):
+            if only_if is not None and not only_if():
+                return None
             self.unloads += 1
             return {"unloads": self.unloads, **kwargs}
 
@@ -326,6 +347,74 @@ def test_worker_exits_when_the_server_goes_away(fake_dir):
 def test_unload_guard_is_checked_before_crossing(backend):
     assert backend.unload(only_if = lambda: False) is None
     assert backend.unload(only_if = lambda: True, expected_account = "a")["unloads"] == 1
+
+
+def test_account_scoped_stop_reaches_only_that_accounts_waiter(backend):
+    stopped = threading.Event()
+    token = bind_account(AccountContext("acct-7", "seven"))
+    try:
+        with backend.generation_waiter(stopped):
+            deadline = time.monotonic() + 5
+            while not backend.waiter_count() and time.monotonic() < deadline:
+                time.sleep(0.02)
+            backend.set_transition(True)
+            assert backend.cancel_generate(expected_account = "acct-8") is False
+            assert not stopped.is_set()
+            assert backend.cancel_generate(expected_account = "acct-7") is True
+            assert stopped.wait(5)
+    finally:
+        reset_account(token)
+
+
+def _named(backend, epoch):
+    from core.inference.media_load_ids import _weak
+
+    prior = _weak(backend._state)
+    guard = lambda: True  # noqa: E731 - the server's check already passed; the child decides
+    guard.recheck = ("named", epoch, prior)
+    return guard
+
+
+def test_unload_guard_is_rerun_in_the_worker_after_a_failed_load(backend):
+    backend.start_load("t1")
+    guard = _named(backend, "t1")
+    # The named load fails between the server's check and the child's unload.
+    backend.fail_load()
+    assert backend.unload(only_if = guard) is None
+    assert backend.unloads == 0
+
+
+def test_unload_guard_in_the_worker_still_unloads_a_named_load(backend):
+    backend.start_load("t1")
+    guard = _named(backend, "t1")
+    assert backend.unload(only_if = guard)["unloads"] == 1
+    backend.finish_load()
+    assert backend.unload(only_if = guard)["unloads"] == 2
+
+
+def test_resident_guard_in_the_worker_skips_a_replaced_model(backend):
+    from core.inference.media_load_ids import _weak
+
+    guard = lambda: True  # noqa: E731
+    guard.recheck = ("resident", _weak(backend._state))
+    backend.swap_state()
+    assert backend.unload(only_if = guard) is None
+    guard.recheck = ("resident", _weak(backend._state))
+    assert backend.unload(only_if = guard)["unloads"] == 1
+
+
+def test_still_named_guards_say_what_they_check():
+    from types import SimpleNamespace
+
+    from core.inference.media_load_ids import _still_named
+
+    record = SimpleNamespace(epoch = "t1", prior = lambda: None)
+    assert _still_named(record, None, SimpleNamespace()).recheck[:2] == ("named", "t1")
+    resident = lambda: None  # noqa: E731
+    assert _still_named(None, (None, None, resident), SimpleNamespace()).recheck == (
+        "resident",
+        resident,
+    )
 
 
 def test_get_diffusion_backend_returns_the_worker_proxy(monkeypatch):
