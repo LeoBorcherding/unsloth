@@ -411,3 +411,8 @@ def test_the_heap_topological_order_matches_the_sorted_list_one():
             if picks:
                 inputs[n] = {"a": [(p, "o") for p in picks]}
         assert _topo(nodes, inputs, {n: None for n in names}, {}) == reference(nodes, inputs)
+
+
+def test_json_nested_past_the_parser_limit_is_a_validation_error():
+    parsed, errors = parse_document("[" * 200_000)
+    assert parsed is None and "nested too deeply" in errors[0]["message"]

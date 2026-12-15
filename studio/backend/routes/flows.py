@@ -782,7 +782,8 @@ def _hub_cached(repo: str, variant: Optional[str] = None) -> Optional[bool]:
             if not files:
                 continue
             ggufs = [f for f in files if f.lower().endswith(".gguf")]
-            if not variant or not ggufs or _variant_complete(ggufs, variant):
+            # A pinned variant is a GGUF quant: other weights in the snapshot are not it.
+            if not variant or _variant_complete(ggufs, variant):
                 return True
         return False
     except Exception:
@@ -820,8 +821,9 @@ async def _model_report(request: Request, plan: compiler.Plan) -> list[dict]:
         report.append(
             {
                 **need,
+                # Resident slots name the repo, not its quant, so a pinned variant is checked on disk.
                 "downloaded": True
-                if loaded
+                if loaded and not need.get("variant")
                 else await asyncio.to_thread(_hub_cached, need["repo"], need.get("variant")),
                 "loaded": loaded,
                 "size_bytes": None,

@@ -94,6 +94,8 @@ def parse_document(raw: Any) -> tuple[Optional[dict], list[dict]]:
             raw = json.loads(raw)
         except ValueError as exc:
             return None, [issue(f"Not valid JSON: {exc}")]
+        except RecursionError:
+            return None, [issue("The flow is nested too deeply")]
     if not isinstance(raw, dict):
         return None, [issue("A flow is a JSON object")]
     if json_depth(raw) > schema.MAX_JSON_DEPTH:

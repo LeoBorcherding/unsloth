@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import asyncio
 import hashlib
 import io
 import json
@@ -499,3 +500,26 @@ def test_download_check_needs_the_weights_and_the_selected_quant(monkeypatch, tm
     assert flows_routes._hub_cached("org/other-quant-GGUF") is True
     _snapshot(tmp_path, "org/split-GGUF", "Q4_K_M/model-Q4_K_M-00002-of-00002.gguf")
     assert flows_routes._hub_cached("org/split-GGUF", "Q4_K_M") is True
+    # Other weights in a snapshot are not the pinned quant.
+    assert flows_routes._hub_cached("org/full", "Q4_K_M") is False
+
+
+def test_a_resident_repo_does_not_vouch_for_a_pinned_quant(monkeypatch):
+    from core.flows import compiler
+
+    async def resident(_request):
+        return {"llm": ["org/quant-GGUF"]}
+
+    monkeypatch.setattr(flows_routes, "_resident", resident)
+    monkeypatch.setattr(
+        compiler,
+        "model_needs",
+        lambda plan: [
+            {"kind": "chat", "repo": "org/quant-GGUF", "variant": "Q4_K_M"},
+            {"kind": "chat", "repo": "org/quant-GGUF", "variant": None},
+        ],
+    )
+    monkeypatch.setattr(flows_routes, "_hub_cached", lambda repo, variant = None: False)
+    pinned, plain = asyncio.run(flows_routes._model_report(None, None))
+    assert pinned["loaded"] and pinned["downloaded"] is False
+    assert plain["loaded"] and plain["downloaded"] is True
