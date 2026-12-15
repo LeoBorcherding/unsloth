@@ -125,12 +125,6 @@ def _is_number(raw: Any) -> bool:
     return isinstance(raw, (int, float)) and not isinstance(raw, bool)
 
 
-def _as_percent(raw: Any) -> Optional[float]:
-    if not _is_number(raw):
-        return None
-    return raw * 100.0 if 0.0 <= raw <= 1.0 else float(raw)
-
-
 # A chart point: (value, is_percent); value None when the run lacks the metric.
 _Point = tuple[Optional[float], bool]
 
@@ -164,14 +158,14 @@ def _get_metric_point(metrics: list[dict], metric_name: str) -> _Point:
     return _metric_point(name, raw)
 
 
-def _resolve_accuracy(run: dict[str, Any]) -> Optional[float]:
-    """Return the primary metric score for a run (0–100 scale), None if it has none."""
+def _resolve_accuracy(run: dict[str, Any]) -> _Point:
+    """The run's default metric, in its own unit: only a ratio is drawn as a percent."""
     default = run.get("default_metric", "")
     if default:
         for m in run.get("metrics", []):
             if m.get("name") == default:
-                return _as_percent(m.get("score"))
-    return None
+                return _metric_point(default, m.get("score"))
+    return None, False
 
 
 def _measured(scores: list[Optional[float]]) -> list[float]:
@@ -186,7 +180,7 @@ def _plotted(scores: list[Optional[float]]) -> list[float]:
 def _get_point_for_metric(run: dict[str, Any], metric_name: str) -> _Point:
     """Get (score, is_percent) for a run, handling the special __accuracy__ metric."""
     if metric_name == "__accuracy__":
-        return _resolve_accuracy(run), True
+        return _resolve_accuracy(run)
     return _get_metric_point(run.get("metrics", []), metric_name)
 
 

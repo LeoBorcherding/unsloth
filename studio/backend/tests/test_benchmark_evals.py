@@ -766,6 +766,12 @@ def test_chart_keeps_units_of_non_ratio_metrics():
     assert _get_score_for_metric(acc[0], "acc,none") == 80.0
     # The synthetic primary metric stays a percent.
     assert _get_score_for_metric(acc[0], "__accuracy__") == 80.0
+    # A non-ratio default keeps its unit on the default (Accuracy) chart too.
+    from core.benchmark.graph import _get_point_for_metric
+
+    assert _get_point_for_metric(bpb[0], "__accuracy__") == (0.8, False)
+    assert _get_point_for_metric(ppl[0], "__accuracy__") == (12.3, False)
+    assert _get_point_for_metric(acc[0], "__accuracy__") == (80.0, True)
 
     for inner in (_bar_chart_inner, _line_chart_inner):
         _, ax = inner(bpb, "bits_per_byte,none", 6, 4, "dark")
