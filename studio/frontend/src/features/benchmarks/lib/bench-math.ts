@@ -828,6 +828,21 @@ function finite(x: number | null): x is number {
   return x !== null && Number.isFinite(x);
 }
 
+/** Tokens a completion generated: llama-server's timings, else the usage chunk. Neither means
+ *  unknown: a streamed-delta count is chunks, not tokens. */
+export function completionTokens(
+  timings: Record<string, unknown>,
+  usageTokens: number | null,
+): number | null {
+  const n = timings.predicted_n;
+  if (typeof n === "number" && Number.isFinite(n)) return n;
+  return typeof usageTokens === "number" &&
+    Number.isFinite(usageTokens) &&
+    usageTokens > 0
+    ? usageTokens
+    : null;
+}
+
 export function aggregate(
   results: RunResult[],
   variants: Variant[],

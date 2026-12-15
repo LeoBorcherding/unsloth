@@ -12,6 +12,7 @@ import {
   aggregate,
   baseLine,
   canonicalSpec,
+  completionTokens,
   contextSteps,
   depthSeries,
   familyOf,
@@ -374,4 +375,11 @@ test("a context row served with a smaller window is skipped, not charted at its 
   assert.equal(servedMismatch(ctx128k, { context_length: 131072 }), null);
   assert.equal(servedMismatch(ctx128k, {}), null);
   assert.equal(servedMismatch({ label: "auto", load: { max_seq_length: 0 } }, { context_length: 8192 }), null);
+});
+
+test("a reply without server timings counts the usage chunk, never streamed deltas", () => {
+  assert.equal(completionTokens({ predicted_n: 256 }, 250), 256);
+  assert.equal(completionTokens({}, 250), 250);
+  assert.equal(completionTokens({}, 0), null);
+  assert.equal(completionTokens({}, null), null);
 });

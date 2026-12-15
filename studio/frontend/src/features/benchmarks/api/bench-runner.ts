@@ -25,6 +25,7 @@ import {
   type RunMeta,
   type RunResult,
   type VariantOutcome,
+  completionTokens,
   offloadDemand,
   promptsFor,
   servedMismatch,
@@ -114,7 +115,7 @@ async function readMeta(signal: AbortSignal): Promise<RunMeta> {
 interface Completion {
   ttftMs: number | null;
   wallMs: number;
-  clientTokens: number;
+  usageTokens: number | null;
   timings: Record<string, unknown>;
 }
 
@@ -214,7 +215,7 @@ async function streamOnce(
   const decoder = new TextDecoder();
   let buffer = "";
   let ttftMs: number | null = null;
-  let clientTokens = 0;
+  // Only the server's counts are tokens: one SSE delta can carry several.
   let usageTokens: number | null = null;
   let timings: Record<string, unknown> = {};
   let finished = false;
@@ -258,10 +259,7 @@ async function streamOnce(
           delta.reasoning_content,
           delta.reasoning,
         ].find((x) => typeof x === "string" && x.length > 0);
-        if (piece) {
-          clientTokens += 1;
-          if (ttftMs === null) ttftMs = performance.now() - started;
-        }
+        if (piece && ttftMs === null) ttftMs = performance.now() - started;
       }
     }
   }
@@ -269,7 +267,7 @@ async function streamOnce(
   return {
     ttftMs,
     wallMs: performance.now() - started,
-    clientTokens: usageTokens ?? clientTokens,
+    usageTokens,
     timings,
   };
 }
@@ -486,7 +484,7 @@ export async function runBenchmark(
           break;
         }
         const t = c.timings;
-        const genTokens = num(t.predicted_n);
+        const genTokens = completionTokens(t, c.usageTokens);
         const decodeMs = c.ttftMs === null ? null : c.wallMs - c.ttftMs;
         const result: RunResult = {
           variant: variant.label,
@@ -500,8 +498,8 @@ export async function runBenchmark(
           ttftMs: c.ttftMs,
           wallMs: c.wallMs,
           clientTps:
-            decodeMs && decodeMs > 0
-              ? ((genTokens ?? c.clientTokens) / decodeMs) * 1000
+            genTokens !== null && decodeMs && decodeMs > 0
+              ? (genTokens / decodeMs) * 1000
               : null,
           draftN: num(t.draft_n),
           draftAccepted: num(t.draft_n_accepted),
