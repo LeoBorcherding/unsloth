@@ -500,3 +500,30 @@ def test_a_sweep_cannot_start_while_an_eval_holds_the_run_slot(monkeypatch):
 
     assert backend.cancel("flow-run-1")
     assert client.post("/api/benchmarks/lease", json = sweep).status_code == 200
+
+
+def test_an_eval_claims_its_slot_under_the_sweep_check(monkeypatch):
+    # A sweep lease asked for while the eval is claiming its slot waits, then sees the eval.
+    import threading
+
+    from core.benchmark import orchestrator
+
+    backend = orchestrator.BenchmarkOrchestrator()
+    monkeypatch.setattr(orchestrator, "_orchestrator", backend)
+    monkeypatch.setattr(benchmarks_routes, "_lease", None)
+    client = _client()
+    sweep = {"holder": "tab-aaaaaaaa", "kind": "sweep"}
+    answers = []
+    racer = threading.Thread(
+        target = lambda: answers.append(client.post("/api/benchmarks/lease", json = sweep).status_code)
+    )
+
+    def claim():
+        racer.start()
+        racer.join(0.5)
+        assert racer.is_alive(), "the sweep lease got in between the check and the claim"
+        return backend.try_begin(None, "eval-1")
+
+    assert benchmarks_routes.sweep_refusal(claim) is not None
+    racer.join(5)
+    assert answers == [409]

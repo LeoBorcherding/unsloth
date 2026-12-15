@@ -444,8 +444,7 @@ async def run_benchmark(
         account = current_account()
         from routes.benchmarks import sweep_refusal
 
-        sweep_refusal()
-        run_seq = backend.try_begin(account, request.run_token)
+        run_seq = sweep_refusal(lambda: backend.try_begin(account, request.run_token))
         if run_seq is None:
             raise HTTPException(
                 status_code = 409,
@@ -638,8 +637,8 @@ async def reserve_benchmark(
     backend = get_benchmark_backend()
     from routes.benchmarks import sweep_refusal
 
-    sweep_refusal()
-    if not backend.reserve(current_account(), token):
+    account = current_account()
+    if not sweep_refusal(lambda: backend.reserve(account, token)):
         raise HTTPException(
             status_code = 409,
             detail = "The stopped benchmark is still finishing. Try again in a moment."

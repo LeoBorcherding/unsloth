@@ -5,7 +5,7 @@
 the run here as it goes, so a run survives a reload and shows up on every device."""
 
 import time
-from typing import Any, Literal, Optional
+from typing import Any, Callable, Literal, Optional, TypeVar
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, ConfigDict, Field
@@ -18,6 +18,8 @@ from hub.utils.host_paths import host_paths_visible, redact_host_paths, redact_p
 from storage.benchmark_runs_db import delete_run, get_run, list_runs, upsert_run
 
 router = APIRouter()
+
+_T = TypeVar("_T")
 
 MAX_RESULTS = 20_000
 MAX_RUNS_LISTED = 200
@@ -262,10 +264,13 @@ class SweepRunningError(RuntimeError):
     """A scoring cannot start: a Config sweep holds the one llama-server."""
 
 
-def sweep_refusal() -> None:
-    """409 for a run that would score under a running Config sweep (eval start and reservation)."""
+def sweep_refusal(claim: Optional[Callable[[], _T]] = None) -> Optional[_T]:
+    """409 for a run that would score under a running Config sweep (eval start and reservation).
+    `claim` takes the eval slot under the same lock, so a sweep lease can't land between the two."""
     with _lease_lock:
         busy = _sweep_holds_against(None)
+        if not busy and claim is not None:
+            return claim()
     if busy:
         raise HTTPException(
             status_code = 409,
