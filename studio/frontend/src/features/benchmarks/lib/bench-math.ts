@@ -789,6 +789,19 @@ export function completionTokens(
     : null;
 }
 
+// Below this, or below a fifth of the fastest row so far, a row is spilling, not running.
+const FLOOR_TPS = 2;
+const FLOOR_FRACTION = 0.2;
+
+/** Whether a measured rate means the row spilled out of VRAM; `fastest` 0 skips the relative floor. */
+export function spilled(rate: number, warmup: boolean, fastest: number): boolean {
+  if (!(rate > 0)) return false;
+  return (
+    rate < FLOOR_TPS ||
+    (!warmup && fastest > 0 && rate < fastest * FLOOR_FRACTION)
+  );
+}
+
 export function aggregate(
   results: RunResult[],
   variants: Variant[],

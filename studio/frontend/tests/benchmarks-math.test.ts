@@ -25,6 +25,7 @@ import {
   promptsFor,
   rampingRows,
   servedMismatch,
+  spilled,
   sweepVariants,
   osShort,
   toMarkdown,
@@ -395,4 +396,14 @@ test("KV, draft-cache and parallel rows drop chat's inherited flags for their fi
   assert.deepEqual(sent({ n_parallel: 2 }, ["--n-parallel", "4", "-np=3", "--jinja"]), ["--jinja"]);
   // Rows that don't set the field keep chat's flags.
   assert.deepEqual(sent({ n_parallel: 2 }, ["-ctk", "q8_0"]), ["-ctk", "q8_0"]);
+});
+
+test("the speed floor: absolute under 2 tok/s, relative only on measured reps", () => {
+  assert.equal(spilled(18, false, 100), true);
+  assert.equal(spilled(25, false, 100), false);
+  assert.equal(spilled(1.5, true, 0), true);
+  assert.equal(spilled(15, true, 100), false);
+  // fastest 0 is how an offload sweep turns the relative floor off.
+  assert.equal(spilled(15, false, 0), false);
+  assert.equal(spilled(0, false, 100), false);
 });
