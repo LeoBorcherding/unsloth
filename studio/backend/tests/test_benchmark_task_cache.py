@@ -84,3 +84,46 @@ def test_listing_tasks_builds_the_index_off_the_event_loop(monkeypatch, cold_cac
 
     assert built_on and built_on[0] != loop_thread
     assert "mmlu" in [t.id for t in response.tasks]
+
+
+class _FakeTaskManager:
+    def __init__(self, index):
+        self.task_index = index
+        self.all_tasks = list(index)
+
+
+def _task_config(monkeypatch, index, task_id):
+    manager = _FakeTaskManager(index)
+    monkeypatch.setattr(benchmark_routes, "_lm_eval_available", True)
+    monkeypatch.setattr(benchmark_routes, "_get_task_manager", lambda: manager)
+    response = asyncio.run(benchmark_routes.get_task_config(task_id, current_subject = "owner"))
+    return response.num_fewshot
+
+
+def test_task_config_reads_few_shot_from_an_included_template(tmp_path, monkeypatch):
+    import yaml
+
+    (tmp_path / "_default_template_yaml").write_text(
+        "dataset_path: TIGER-Lab/MMLU-Pro\nnum_fewshot: 5\nprocess_docs: !function utils.process_docs\n"
+    )
+    (tmp_path / "sub").mkdir()
+    (tmp_path / "sub" / "_mid.yaml").write_text("include: ../_default_template_yaml\nnum_fewshot: 3\n")
+    (tmp_path / "sub" / "math.yaml").write_text("include: _mid.yaml\ntask: mmlu_pro_math\n")
+    (tmp_path / "biology.yaml").write_text("include: _default_template_yaml\ntask: mmlu_pro_biology\n")
+    # A cycle must not recurse forever; the task still reads its own keys.
+    (tmp_path / "a.yaml").write_text("include: b.yaml\nnum_fewshot: 1\n")
+    (tmp_path / "b.yaml").write_text("include: a.yaml\n")
+    index = {
+        "mmlu_pro_biology": {"yaml_path": str(tmp_path / "biology.yaml")},
+        "mmlu_pro_math": {"yaml_path": str(tmp_path / "sub" / "math.yaml")},
+        "loop": {"yaml_path": str(tmp_path / "a.yaml")},
+    }
+    monkeypatch.delitem(yaml.FullLoader.yaml_constructors, "!function", raising = False)
+
+    assert _task_config(monkeypatch, index, "mmlu_pro_biology") == 5
+    # Relative to the including file's folder, nearest file wins.
+    assert _task_config(monkeypatch, index, "mmlu_pro_math") == 3
+    assert _task_config(monkeypatch, index, "loop") == 1
+    # The `!function` tag is handled without touching PyYAML's shared loader.
+    assert "!function" not in yaml.FullLoader.yaml_constructors
+

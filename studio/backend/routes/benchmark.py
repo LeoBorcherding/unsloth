@@ -264,6 +264,35 @@ async def list_benchmark_tasks(current_subject: str = Depends(get_current_subjec
         )
 
 
+class _TaskYamlLoader(yaml.SafeLoader):
+    pass
+
+
+# Task YAMLs tag Python hooks with `!function`; only plain keys are read here.
+_TaskYamlLoader.add_constructor("!function", lambda loader, node: None)
+
+
+def _load_task_yaml(path: Path, seen: frozenset[Path] = frozenset()) -> dict[str, Any]:
+    """A task YAML with its `include:` chain applied as lm_eval does: paths relative to the
+    including file, earlier includes and then the file's own keys winning."""
+    path = path.resolve()
+    if path in seen:
+        return {}
+    with open(path, encoding = "utf-8") as f:
+        cfg = yaml.load(f, Loader = _TaskYamlLoader)
+    if not isinstance(cfg, dict):
+        return {}
+    includes = cfg.pop("include", None)
+    if isinstance(includes, str):
+        includes = [includes]
+    merged: dict[str, Any] = {}
+    for include in reversed(includes if isinstance(includes, list) else []):
+        if isinstance(include, str):
+            merged.update(_load_task_yaml(path.parent / include, seen | {path}))
+    merged.update(cfg)
+    return merged
+
+
 @router.get("/task/{task_id}/config", response_model = BenchmarkTaskConfigResponse)
 async def get_task_config(task_id: str, current_subject: str = Depends(get_current_subject)):
     """Load a single task's YAML config and return its metadata (num_fewshot, etc.)."""
@@ -280,10 +309,8 @@ async def get_task_config(task_id: str, current_subject: str = Depends(get_curre
         if not yaml_path or yaml_path == -1:
             return BenchmarkTaskConfigResponse(task_id = task_id, num_fewshot = None)
 
-        yaml.add_constructor("!function", lambda loader, node: None, Loader = yaml.FullLoader)
-        with open(yaml_path, encoding = "utf-8") as f:
-            cfg = yaml.full_load(f)
-        if not isinstance(cfg, dict):
+        cfg = _load_task_yaml(Path(yaml_path))
+        if not cfg:
             return BenchmarkTaskConfigResponse(task_id = task_id, num_fewshot = None)
         nf = cfg.get("num_fewshot")
         if nf is None:
