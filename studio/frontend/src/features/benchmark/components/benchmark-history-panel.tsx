@@ -66,9 +66,7 @@ import { useBenchmarkRuntimeStore } from "../stores/benchmark-runtime-store";
 function formatStderr(m: BenchmarkRunMetric): string | null {
   const err = m.stderr != null ? Number.parseFloat(m.stderr) : Number.NaN;
   if (!Number.isFinite(err)) return null;
-  return isRatioScore(m)
-    ? (err * 100).toFixed(1)
-    : String(Number(err.toPrecision(4)));
+  return isRatioScore(m) ? (err * 100).toFixed(1) : String(Number(err.toPrecision(4)));
 }
 
 function getDefaultMetric(
@@ -78,10 +76,7 @@ function getDefaultMetric(
   return run.metrics.find((x) => x.name === run.default_metric);
 }
 
-function compareGoodness(
-  a: BenchmarkRunSummary,
-  b: BenchmarkRunSummary,
-): number {
+function compareGoodness(a: BenchmarkRunSummary, b: BenchmarkRunSummary): number {
   const ma = getDefaultMetric(a);
   const mb = getDefaultMetric(b);
   const ga = ma ? metricGoodness(ma) : Number.NEGATIVE_INFINITY;
@@ -530,9 +525,7 @@ function CompareColumn({ detail }: { detail: BenchmarkRunDetail }) {
                 {isRatioScore(m) ? "%" : ""}
               </span>
               {formatStderr(m) && (
-                <span className="text-muted-foreground/50">
-                  ±{formatStderr(m)}
-                </span>
+                <span className="text-muted-foreground/50">±{formatStderr(m)}</span>
               )}
             </Badge>
           ))}
@@ -718,7 +711,8 @@ export function BenchmarkHistoryPanel() {
       try {
         const d = await getBenchmarkRunDetail(id);
         details.push(d);
-      } catch {}
+      } catch {
+      }
     }
     setCompareDetails(details);
     setLoadingCompare(false);
@@ -826,16 +820,16 @@ export function BenchmarkHistoryPanel() {
                 } catch (err) {
                   if (isDownloadCancelled(err)) return;
                   toast.error(
-                    err instanceof Error
-                      ? err.message
-                      : t("benchmark.history.exportError"),
+                    err instanceof Error ? err.message : t("benchmark.history.exportError"),
                   );
                 } finally {
                   setExporting(false);
                 }
               }}
             >
-              {exporting ? <Spinner className="mr-1 size-3" /> : null}
+              {exporting ? (
+                <Spinner className="mr-1 size-3" />
+              ) : null}
               {t("benchmark.history.export")}
             </Button>
             <Button

@@ -5,16 +5,10 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 
-import {
-  metricGoodness,
-  metricTone,
-} from "../src/features/benchmark/lib/compare-metrics.ts";
+import { metricGoodness, metricTone } from "../src/features/benchmark/lib/compare-metrics.ts";
 
 const panel = readFileSync(
-  new URL(
-    "../src/features/benchmark/components/benchmark-history-panel.tsx",
-    import.meta.url,
-  ),
+  new URL("../src/features/benchmark/components/benchmark-history-panel.tsx", import.meta.url),
   "utf8",
 );
 

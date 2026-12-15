@@ -12,7 +12,7 @@ test("picking another quant of the loaded GGUF repo loads it before the eval run
   );
   assert.match(
     src,
-    /meta\.ggufVariant\.toLowerCase\(\) !==\s*\(activeGgufVariant \?\? ""\)\.toLowerCase\(\)/,
+    /meta\.ggufVariant\.toLowerCase\(\) !== \(activeGgufVariant \?\? ""\)\.toLowerCase\(\)/,
   );
   assert.match(
     src,

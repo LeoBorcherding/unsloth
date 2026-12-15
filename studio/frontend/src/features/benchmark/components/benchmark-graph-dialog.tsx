@@ -188,7 +188,15 @@ export function GraphDialog({
     } finally {
       setGenerating(false);
     }
-  }, [runIds, chartType, selectedMetric, width, height, theme, customThemeId]);
+  }, [
+    runIds,
+    chartType,
+    selectedMetric,
+    width,
+    height,
+    theme,
+    customThemeId,
+  ]);
 
   const handleDownload = useCallback(async () => {
     if (!preview) {

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+
 import { useChatModelRuntime, useChatRuntimeStore } from "@/features/chat";
 import type {
   LoraModelOption,
@@ -22,7 +23,12 @@ export interface EvalsModel {
 
   selectedModel: string | null;
   selectedModelSource:
-    "hub" | "lora" | "exported" | "local" | "external" | null;
+    | "hub"
+    | "lora"
+    | "exported"
+    | "local"
+    | "external"
+    | null;
   selectedGgufVariant: string | null;
   selectedModelIsDownloaded: boolean | null;
   downloadingForBenchmark: boolean;
@@ -223,8 +229,7 @@ export function useEvalsModel(): EvalsModel {
       setDownloadingForBenchmark(false);
       const otherQuant =
         !!meta.ggufVariant &&
-        meta.ggufVariant.toLowerCase() !==
-          (activeGgufVariant ?? "").toLowerCase();
+        meta.ggufVariant.toLowerCase() !== (activeGgufVariant ?? "").toLowerCase();
       if (
         value &&
         (value !== (inferenceParams.checkpoint ?? undefined) || otherQuant)

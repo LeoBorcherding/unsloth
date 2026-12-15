@@ -3,7 +3,10 @@
 
 import { hasAuthToken } from "@/features/auth";
 import { useEffect } from "react";
-import { getBenchmarkStatus, streamBenchmarkLogs } from "../api/benchmark-api";
+import {
+  getBenchmarkStatus,
+  streamBenchmarkLogs,
+} from "../api/benchmark-api";
 import { useBenchmarkRuntimeStore } from "../stores/benchmark-runtime-store";
 
 const STATUS_POLL_INTERVAL_MS = 5000;
