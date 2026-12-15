@@ -13,6 +13,12 @@ from core.flows.specs import SPECS_BY_TYPE
 from utils.notebooks import catalog
 
 
+@pytest.fixture(autouse = True)
+def not_on_mlx(monkeypatch):
+    # Pinned so the result does not depend on the host (Apple Silicon drops streaming).
+    monkeypatch.setattr(notebook_import, "_on_mlx", lambda: False)
+
+
 def _nb(*cells: str) -> bytes:
     return json.dumps(
         {

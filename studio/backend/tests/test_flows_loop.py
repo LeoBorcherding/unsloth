@@ -28,6 +28,13 @@ HELD = [
 
 
 @pytest.fixture(autouse = True)
+def adapters_carry_over(monkeypatch):
+    # Pinned so the result does not depend on the host (Apple Silicon restarts each round).
+    from core.flows import engine as engine_mod
+    monkeypatch.setattr(engine_mod, "_adapters_restart", lambda: False)
+
+
+@pytest.fixture(autouse = True)
 def fake_specs(monkeypatch):
     monkeypatch.setitem(
         SPECS_BY_TYPE,
