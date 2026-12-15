@@ -21,7 +21,9 @@ router = APIRouter()
 
 MAX_RESULTS = 20_000
 MAX_RUNS_LISTED = 200
-LEASE_TTL_SECONDS = 45
+# Renewed every 15 s, but a backgrounded Chrome tab throttles timers to about once a minute,
+# so this outlasts a throttled renewal; a closed tab still frees the GPU within a few minutes.
+LEASE_TTL_SECONDS = 150
 
 _lease_lock = hold._lock
 _lease: Optional[dict[str, Any]] = None

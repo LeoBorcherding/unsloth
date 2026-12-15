@@ -470,3 +470,9 @@ def test_api_key_callers_get_outcome_reasons_without_host_paths():
     assert redacted[0]["label"] == "MTP · 2 draft tokens" and redacted[0]["state"] == "error"
     assert redacted[1] == run["outcomes"][1]
     assert benchmarks_routes._redact_run(run, via_api_key = False)["outcomes"] == run["outcomes"]
+
+
+def test_lease_outlasts_a_throttled_background_tab_renewal():
+    # Chrome throttles a background tab's 15 s renewal to about once a minute; one late tick
+    # must not lapse the lease mid-sweep.
+    assert benchmarks_routes.LEASE_TTL_SECONDS > 2 * 60
