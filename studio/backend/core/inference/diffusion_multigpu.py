@@ -503,7 +503,6 @@ def _rocm_same_pack_ordinals(
     first launch), or why the load stays on one card. Fails open."""
     try:
         from utils.hardware.hardware import rocm_ordinals_on_another_arch_pack
-
         loaded, foreign = rocm_ordinals_on_another_arch_pack()
     except Exception:  # noqa: BLE001
         return tuple(ordinals), None
@@ -639,7 +638,10 @@ class OneCardNote:
 
 
 def one_card_note(
-    primary: Optional[int], ordinals: Any, *, torch_kernels: bool = True
+    primary: Optional[int],
+    ordinals: Any,
+    *,
+    torch_kernels: bool = True,
 ) -> tuple[Optional[MultiGpuSelection], Optional[OneCardNote]]:
     """The selection of a load given begin_load's ``_gpu_ordinals``, and the note when a multi-card request ends on
     one card. Selections are those of :func:`automatic_selection` / :func:`make_selection`."""

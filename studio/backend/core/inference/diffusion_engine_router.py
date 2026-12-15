@@ -1130,8 +1130,7 @@ def pins_native_engine(
     if forced == ENGINE_SD_CPP:
         return True
     return sd_cpp_pref not in _DISABLE_TOKENS and (
-        native_gguf_only(fam, model_kind)
-        or off_torch_sd_cpp_device() is not None
+        native_gguf_only(fam, model_kind) or off_torch_sd_cpp_device() is not None
     )
 
 
