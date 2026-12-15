@@ -547,9 +547,16 @@ def _bnb_ordered(t):
 
 
 def _multi_tensor_rounds(multi):
-    """Whether Unsloth's multi-tensor launch takes the step: it has no bfloat16 Triton route below sm80
-    (ROCm always has one), so there it declines and each weight takes the one-kernel route."""
-    return multi and (torch.version.hip is not None or torch.cuda.get_device_capability()[0] >= 8)
+    """Whether Unsloth's multi-tensor launch takes an installed bitsandbytes optimizer's step: it has no bfloat16
+    Triton route below sm80, and on ROCm it runs on the archs own_8bit routes (elsewhere the installed optimizer
+    keeps its own step), so there each weight takes the one-kernel route."""
+    if not multi:
+        return False
+    if torch.version.hip is not None:
+        from unsloth.optimizers.own_8bit import _ROCM_ROUTE_ARCHS
+        arch = str(torch.cuda.get_device_properties(0).gcnArchName).split(":", 1)[0].lower()
+        return arch.startswith(_ROCM_ROUTE_ARCHS)
+    return torch.cuda.get_device_capability()[0] >= 8
 
 
 def _bnb_train(

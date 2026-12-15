@@ -795,6 +795,38 @@ _LTX2_GUIDANCE_OFF: dict[str, float] = {
 }
 
 
+@contextlib.contextmanager
+def ltx2_audio_timing(pipe: Any, call: dict[str, Any], call_params: Any) -> Iterator[None]:
+    """Keep one audio token for one-frame LTX-2.x clips. The call dict is local to the render."""
+    if (
+        call.get("num_frames") != 1
+        or not call.get("frame_rate")
+        or not hasattr(pipe, "audio_hop_length")
+        or os.environ.get("UNSLOTH_LTX25_MIN_AUDIO", "1") == "0"
+    ):
+        yield
+        return
+    fps = float(call["frame_rate"])
+    hop = pipe.audio_hop_length
+    audio_rate = pipe.audio_sampling_rate / hop / pipe.audio_vae_temporal_compression_ratio
+    if round(1.0 / fps * audio_rate):
+        yield
+        return
+    if "motion_speed" in call_params:
+        # Video coordinates use frame_rate / motion_speed.
+        call["frame_rate"] = audio_rate
+        call["motion_speed"] = call.get("motion_speed", 1.0) * audio_rate / fps
+        yield
+        return
+
+    # Diffusers 0.41 uses frame_rate for video; scale only the audio hop, not the audio VAE, vocoder or mux rates.
+    try:
+        pipe.audio_hop_length = hop * audio_rate / fps
+        yield
+    finally:
+        pipe.audio_hop_length = hop
+
+
 def ltx2_distilled_guidance_kwargs(call_params: Any, guidance: Optional[float]) -> dict[str, float]:
     """Distilled LTX-2/2.3 guidance: STG, modality and rescale off, audio CFG = video CFG (one unguided forward per
     step). Only kwargs the installed pipeline accepts, so older diffusers get the call they always did."""
@@ -1295,11 +1327,26 @@ def install_ltx2_full_mask_drop(pipe: Any, logger: Any = None) -> int:
 LTX2_LEAN_CONNECTOR_ENV = "UNSLOTH_LTX2_LEAN_CONNECTOR_FEATURES"
 _LTX2_CONNECTORS_CLS = "LTX2TextConnectors"
 _LTX2_LEAN_CONNECTOR_ATTR = "_unsloth_lean_connector_features"
-# sha256 of ``inspect.getsource(LTX2TextConnectors.forward)`` this copy matches (diffusers 0.42.1); any other source
-# keeps the diffusers forward.
+# Accepted sha256 of ``inspect.getsource(LTX2TextConnectors.forward)``: 0.42.1, and 0.43.0 (docstring-only change).
 _LTX2_CONNECTORS_FORWARD_SHA256 = frozenset(
-    {"9764cf89cec9603d1190a95d5e3daa95cde08eb567ce19e2eee31644ed15f6dd"}
+    {
+        "9764cf89cec9603d1190a95d5e3daa95cde08eb567ce19e2eee31644ed15f6dd",
+        "cbd8c22c54401c054db9e797371332bc748e23e980e7ca66712b134b9dbaf878",
+    }
 )
+
+
+# diffusers' per_token_rms_norm, resolved at install: an import inside the compiled forward breaks its graph.
+_LTX2_PER_TOKEN_RMS_NORM: list = [None]
+
+
+def _ltx2_per_token_rms_norm() -> Any:
+    try:  # 0.43.0 moved the connectors; pipelines.ltx2.connectors keeps a class alias
+        from diffusers.models.condition_embedders.condition_embedder_ltx2 import per_token_rms_norm
+    except ImportError:
+        from diffusers.pipelines.ltx2.connectors import per_token_rms_norm
+    _LTX2_PER_TOKEN_RMS_NORM[0] = per_token_rms_norm
+    return per_token_rms_norm
 
 
 def ltx2_lean_connector_disabled() -> bool:
@@ -1328,7 +1375,8 @@ def _ltx2_lean_connectors_forward(
     import math
 
     import torch
-    from diffusers.pipelines.ltx2.connectors import per_token_rms_norm
+
+    per_token_rms_norm = _LTX2_PER_TOKEN_RMS_NORM[0] or _ltx2_per_token_rms_norm()
 
     if not self.config.per_modality_projections:
         return type(self).forward(
@@ -1402,6 +1450,7 @@ def install_ltx2_lean_connector_features(pipe: Any, logger: Any = None) -> bool:
             return False
         import types
 
+        _ltx2_per_token_rms_norm()
         connectors.forward = types.MethodType(_ltx2_lean_connectors_forward, connectors)
         setattr(connectors, _LTX2_LEAN_CONNECTOR_ATTR, True)
     except Exception:  # noqa: BLE001 - memory lever only; the diffusers forward stays

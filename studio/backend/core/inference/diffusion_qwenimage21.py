@@ -34,7 +34,8 @@ _CLASS = "QwenImage21Transformer2DModel"
 
 # Stock diffusers sources the fast forward relies on; any drift falls back to the stock forward.
 _FINGERPRINTS: dict[str, frozenset] = {
-    "forward": frozenset({"7c1fd48f75efbe41"}),
+    # 0.42.1; 0.43.0 (#15089) changes only the return annotation.
+    "forward": frozenset({"7c1fd48f75efbe41", "8788e29f4f074ce7"}),
     # 0.41.0; main d42ebf9c builds the same int64 block ids from a Python list instead of a tensor-repeats
     # repeat_interleave (Neuron lowering), so the ids are equal element for element.
     "build_token_metadata": frozenset({"51818c1674e0d406", "9282e4c4803957f8"}),
@@ -799,19 +800,31 @@ def _make_forward(mod: Any, stock: Any) -> Any:
         encoder_hidden_states = self.txt_in(encoder_hidden_states)
         self.__dict__["_unsloth_q21_text_dtype"][dtype_key] = encoder_hidden_states.dtype
         target_tokens = math.prod(img_shapes[0][-1])
-        joint_hidden_states = torch.cat(
-            [
-                encoder_hidden_states,
-                encoder_hidden_states.new_zeros(
-                    batch_size, target_tokens // 4, encoder_hidden_states.shape[2]
-                ),
-            ],
-            dim = 1,
+        direct = (
+            lay.tail_is_image
+            and lay.tail_all_target
+            and lay.text_positions.numel() == prefix_len == encoder_hidden_states.shape[1]
+            and lay.image_positions.numel() == hidden_states.shape[1] == target_tokens
+            and target_tokens % 4 == 0
+            and lay.repeats.numel() == prefix_len + target_tokens // 4
+            and encoder_hidden_states.dtype == hidden_states.dtype
         )
-        joint_hidden_states = joint_hidden_states.repeat_interleave(
-            lay.repeats, dim = 1, output_size = lay.total
-        )
-        joint_hidden_states[:, lay.image_positions] = hidden_states
+        if direct:
+            joint_hidden_states = torch.cat((encoder_hidden_states, hidden_states), dim = 1)
+        else:
+            joint_hidden_states = torch.cat(
+                [
+                    encoder_hidden_states,
+                    encoder_hidden_states.new_zeros(
+                        batch_size, target_tokens // 4, encoder_hidden_states.shape[2]
+                    ),
+                ],
+                dim = 1,
+            )
+            joint_hidden_states = joint_hidden_states.repeat_interleave(
+                lay.repeats, dim = 1, output_size = lay.total
+            )
+            joint_hidden_states[:, lay.image_positions] = hidden_states
 
         rotary_emb = lay.rotary_emb if rows is None else rows.rotary_emb
         target_token_mask = lay.target_token_mask
@@ -823,6 +836,7 @@ def _make_forward(mod: Any, stock: Any) -> Any:
         else:
             modulation_mask = None
         temb = self.time_text_embed(timestep, hidden_states)
+        del hidden_states, encoder_hidden_states
         modulation = self.modulation(temb)
 
         joint_key_valid = None
