@@ -2057,6 +2057,23 @@ class TestFitStepCrashHelpers:
         assert LlamaCppBackend._fit_step_retry_ctx(cmd, env, extras) == cmd
 
     @pytest.mark.parametrize(
+        "cmd, env",
+        (
+            (["llama-server", "--parallel", "4", "--kv-unified-per-slot", "2048"], {}),
+            (["llama-server", "-c", "0", "--kv_unified_per_slot=2048"], {}),
+            (["llama-server", "--parallel", "4"], {"LLAMA_ARG_KV_UNIFIED_PER_SLOT": "2048"}),
+        ),
+    )
+    def test_retry_ctx_keeps_a_per_slot_context(self, cmd, env):
+        # llama-server sizes the pool to n_parallel * N only while -c is unset.
+        cmd = [*cmd, "--fit", "off"]
+        assert LlamaCppBackend._fit_step_retry_ctx(cmd, env) == cmd
+
+    def test_retry_ctx_ignores_an_unset_per_slot_context(self):
+        cmd = ["llama-server", "--kv-unified-per-slot", "0", "--fit", "off"]
+        assert LlamaCppBackend._fit_step_retry_ctx(cmd, {})[-2:] == ["-c", "8192"]
+
+    @pytest.mark.parametrize(
         "cmd, extras, env, expected",
         (
             (["--fit", "on"], None, {}, True),

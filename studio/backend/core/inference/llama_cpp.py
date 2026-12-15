@@ -49154,6 +49154,15 @@ class LlamaCppBackend:
             return cmd
         if env and env.get("LLAMA_ARG_CTX_SIZE") is not None:
             return cmd
+        # A pinned -c would stop llama-server sizing the pool from --kv-unified-per-slot.
+        try:
+            per_slot = _last_flag_value(cmd, frozenset({"--kv-unified-per-slot"}))
+        except ValueError:
+            per_slot = None
+        if per_slot is None and env:
+            per_slot = env.get("LLAMA_ARG_KV_UNIFIED_PER_SLOT")
+        if _is_positive_int(per_slot):
+            return cmd
         floor = fit_ctx_in(cmd, env)
         floor = floor if floor is not None and floor > 0 else 8192
         streams = (
