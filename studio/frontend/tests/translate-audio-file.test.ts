@@ -74,7 +74,7 @@ test("every audio file the drop zone takes is transcribed, not sent to the docum
 test("an audio file is transcribed with the Voice settings model and fills the text box", () => {
   assert.match(
     audio,
-    /transcribeAudioBlob\(file, \{\s*model,\s*language: isModelDictationLanguage\(model, language\) \? language : "",\s*ggufVariant,\s*signal,\s*onSegments: timed/,
+    /transcribeAudioBlob\(file, \{\s*model,\s*\.\.\.\(fromWhisperCpp && !settled \? \{ engine: "gguf" as const \} : \{\}\),\s*language: isModelDictationLanguage\(model, language\) \? language : "",\s*ggufVariant,\s*signal,\s*onSegments: timed/,
   );
   assert.match(
     audio,
@@ -123,7 +123,12 @@ test("a saved whisper.cpp pick is settled for this host before Translate transcr
   assert.ok(settle > 0 && settle < send, "settles before the request");
   assert.match(
     audio,
-    /useVoiceSettingsStore\.getState\(\)\.sttModelFromWhisperCpp\s*\?\s*await settleSttModelForHost\(\)/,
+    /const fromWhisperCpp =\s*useVoiceSettingsStore\.getState\(\)\.sttModelFromWhisperCpp;\s*const settled = fromWhisperCpp\s*\?\s*await settleSttModelForHost\(\)/,
   );
   assert.match(audio, /const model = settled \?\? settings\.sttModel\.trim\(\);/);
+  // A failed read sends the retired alias, so the server's fallback still applies.
+  assert.match(
+    audio,
+    /\.\.\.\(fromWhisperCpp && !settled \? \{ engine: "gguf" as const \} : \{\}\)/,
+  );
 });

@@ -125,6 +125,11 @@ test("dictation settles a retired whisper.cpp pick before it preloads or records
   );
   const upload = readSrc("features/chat/hooks/use-chat-audio-upload.ts");
   assert.match(upload, /adoptHostSttModel\(status\)/);
+  // an unsettled pick (a failed read) goes as the retired alias, so the server picks the engine.
+  assert.match(
+    listen,
+    /if \(!settledModel\) \{\s*sessionEngine = "gguf";\s*return;\s*\}/,
+  );
 });
 
 test("the Voice picker shows Whisper rows from their Transformers repos", () => {

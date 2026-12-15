@@ -1007,9 +1007,13 @@ export class StudioModelDictationAdapter implements DictationAdapter {
         }
         // Segments read these when they are sent, so a settle can still switch the session.
         // Only to what the starting pick settles to: a model picked by hand meanwhile waits
-        // for the next dictation.
+        // for the next dictation. Unsettled (a failed read), it goes as the retired alias.
         const adoptSettledModel = (settledModel: string | null) => {
-          if (!settledModel || settledModel === sessionModel) return;
+          if (!settledModel) {
+            sessionEngine = "gguf";
+            return;
+          }
+          if (settledModel === sessionModel) return;
           sessionModel = settledModel;
           sessionLanguage = this.sessionLanguage(
             sessionModel,

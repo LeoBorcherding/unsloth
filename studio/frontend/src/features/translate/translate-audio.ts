@@ -40,7 +40,10 @@ export async function transcribeAudioFile(
     return null;
   }
   // A saved whisper.cpp pick runs on whatever this host settles it to; a hand pick is never moved.
-  const settled = useVoiceSettingsStore.getState().sttModelFromWhisperCpp
+  // Unsettled (a failed read), it goes as the retired alias and the server picks the engine.
+  const fromWhisperCpp =
+    useVoiceSettingsStore.getState().sttModelFromWhisperCpp;
+  const settled = fromWhisperCpp
     ? await settleSttModelForHost().catch(() => null)
     : null;
   const settings = useVoiceSettingsStore.getState();
@@ -62,6 +65,7 @@ export async function transcribeAudioFile(
     let segments: TranscriptSegment[] = [];
     const transcript = await transcribeAudioBlob(file, {
       model,
+      ...(fromWhisperCpp && !settled ? { engine: "gguf" as const } : {}),
       language: isModelDictationLanguage(model, language) ? language : "",
       ggufVariant,
       signal,
