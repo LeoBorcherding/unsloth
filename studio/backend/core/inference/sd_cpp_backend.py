@@ -39,6 +39,7 @@ from core.inference.diffusion_auto_policy import build_resolved_record, format_g
 from core.inference.diffusion_compat import flux2_inner_dim_for_pick
 from core.inference.diffusion_device import (
     auto_cuda_ordinal_for_load,
+    off_torch_kernels,
     resolve_diffusion_device_target,
     resolve_selected_cuda_ordinal,
     resolve_selected_cuda_ordinals,
@@ -4069,11 +4070,12 @@ class SdCppDiffusionBackend:
         # winner is never re-ranked against VRAM that has since moved.
         auto_ordinal = gpu_ordinal is None and not gpu_ids and off_torch is None
         if gpu_ordinal is None and gpu_ids:
-            gpu_ordinal = (
-                resolve_selected_cuda_ordinal(gpu_ids)
-                if resolve_diffusion_device_target().device == "cuda"
-                else None
-            )
+            with off_torch_kernels():
+                gpu_ordinal = (
+                    resolve_selected_cuda_ordinal(gpu_ids)
+                    if resolve_diffusion_device_target().device == "cuda"
+                    else None
+                )
         if not gguf_filename:
             raise ValueError(
                 "gguf_filename is required: the native engine loads single-file GGUF checkpoints only."
@@ -4098,7 +4100,8 @@ class SdCppDiffusionBackend:
             and resolve_diffusion_device_target().device == "cuda"
         ):
             if gpu_ids and len(set(gpu_ids)) > 1:
-                gpu_ordinals = resolve_selected_cuda_ordinals(gpu_ids)
+                with off_torch_kernels():
+                    gpu_ordinals = resolve_selected_cuda_ordinals(gpu_ids)
             elif not gpu_ids:
                 gpu_ordinals = AUTOMATIC_ORDINALS
         self._loading_family = fam

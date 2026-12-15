@@ -1120,6 +1120,19 @@ def native_gguf_only(fam: Optional[DiffusionFamily], model_kind: Optional[str]) 
     return model_kind == "gguf" and bool(getattr(fam, "native_transformer_files_only", False))
 
 
+def pins_native_engine(
+    fam: Optional[DiffusionFamily], *, engine: Optional[str], model_kind: Optional[str]
+) -> bool:
+    """A load sd.cpp serves whatever card is picked (``predict_engine``'s ``prefer_native``), knowable before the card."""
+    if model_kind and model_kind != "gguf":
+        return False
+    return (
+        _engine_config(engine)[0] == ENGINE_SD_CPP
+        or native_gguf_only(fam, model_kind)
+        or off_torch_sd_cpp_device() is not None
+    )
+
+
 # "1" lifts the CPU-only GGUF rule (restores the diffusers route).
 CPU_GGUF_DIFFUSERS_FALLBACK_ENV = "UNSLOTH_DIFFUSION_CPU_GGUF_DIFFUSERS_FALLBACK"
 

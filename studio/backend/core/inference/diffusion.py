@@ -7719,6 +7719,11 @@ class DiffusionBackend:
                 if resolve_diffusion_device_target().device == "cuda"
                 else None
             )
+        elif gpu_ordinal is not None and gpu_ids:
+            from utils.hardware import hardware as hw
+
+            # The route skips this for a pick it expected sd.cpp to serve.
+            hw.reject_ordinals_on_another_arch_pack([gpu_ordinal])
         gpu_ordinals = (
             resolve_selected_cuda_ordinals(gpu_ids)
             if gpu_ids

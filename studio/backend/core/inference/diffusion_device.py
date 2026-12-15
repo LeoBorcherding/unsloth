@@ -483,8 +483,22 @@ def resolve_selected_cuda_ordinals(gpu_ids: Optional[list[int]]) -> list[int]:
             f"(visible: {visible}). Clear the GPU selection to use the default device."
         )
     ordinals = sorted(dict.fromkeys(ordinals))
-    reject_ordinals_on_another_arch_pack(ordinals)
+    if _TORCH_KERNEL_GATE.get():
+        reject_ordinals_on_another_arch_pack(ordinals)
     return ordinals
+
+
+_TORCH_KERNEL_GATE: ContextVar[bool] = ContextVar("media_torch_kernel_gate", default = True)
+
+
+@contextmanager
+def off_torch_kernels():
+    """For a pick sd.cpp serves: sd-cli loads its own kernels in its own process, so the one-pack gate does not apply."""
+    token = _TORCH_KERNEL_GATE.set(False)
+    try:
+        yield
+    finally:
+        _TORCH_KERNEL_GATE.reset(token)
 
 
 def physical_gpu_id_for_ordinal(ordinal: Optional[int]) -> Optional[int]:

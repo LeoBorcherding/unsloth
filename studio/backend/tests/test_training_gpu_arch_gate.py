@@ -378,6 +378,54 @@ class TestOneLoadedPackPerProcess:
         _install(monkeypatch, self._torch(tmp_path, [_props("gfx1010:xnack-"), _props("gfx1034")]))
         assert dd.kpack_safe_auto_ordinal(None) is None
 
+    def test_an_sdk_wheel_without_a_hip_version_reads_the_rocm_tag(
+        self, monkeypatch, no_mask, tmp_path
+    ):
+        torch = self._torch(tmp_path, [_props("gfx1010:xnack-"), _props("gfx1034")], hip = None)
+        torch.__version__ = "2.11.0+rocm7.14.0"
+        _install(monkeypatch, torch)
+        assert _hw_module.rocm_ordinals_on_another_arch_pack() == ("gfx1010", {1})
+
+    def test_a_pick_sd_cpp_serves_is_not_refused(self, monkeypatch, no_mask, tmp_path):
+        from core.inference import diffusion_device as dd
+
+        _install(monkeypatch, self._torch(tmp_path, [_props("gfx1010:xnack-"), _props("gfx1034")]))
+        monkeypatch.setattr(_hw_module, "resolve_requested_gpu_ids", lambda ids: list(ids))
+        monkeypatch.setattr(_hw_module, "get_parent_visible_gpu_ids", lambda: [0, 1])
+        with dd.off_torch_kernels():
+            assert dd.resolve_selected_cuda_ordinals([1]) == [1]
+        with pytest.raises(ValueError):
+            dd.resolve_selected_cuda_ordinals([1])
+
+    @pytest.mark.parametrize(
+        "engine_env, engine, kind, gated",
+        [
+            ("sd_cpp", None, "gguf", False),
+            ("auto", "sd_cpp", "gguf", False),
+            ("auto", None, "gguf", True),
+            ("sd_cpp", None, "pipeline", True),
+        ],
+        ids = ["env_pins_native", "load_picks_native", "auto_gguf", "pipeline_runs_in_process"],
+    )
+    def test_the_image_route_gates_only_in_process_picks(
+        self, monkeypatch, no_mask, tmp_path, engine_env, engine, kind, gated
+    ):
+        from core.inference import diffusion_device as dd
+        from core.inference import diffusion_engine_router as router
+        from routes import inference as routes
+
+        _install(monkeypatch, self._torch(tmp_path, [_props("gfx1010:xnack-"), _props("gfx1034")]))
+        monkeypatch.setattr(_hw_module, "resolve_requested_gpu_ids", lambda ids: list(ids))
+        monkeypatch.setattr(_hw_module, "get_parent_visible_gpu_ids", lambda: [0, 1])
+        monkeypatch.setattr(router, "off_torch_sd_cpp_device", lambda *a, **k: None)
+        monkeypatch.setenv("UNSLOTH_DIFFUSION_ENGINE", engine_env)
+        with routes._torch_kernel_gate_for(None, engine, kind):
+            if gated:
+                with pytest.raises(ValueError):
+                    dd.resolve_selected_cuda_ordinals([1])
+            else:
+                assert dd.resolve_selected_cuda_ordinals([1]) == [1]
+
 
 class TestIdSpace:
     """Results are consumed as physical ids, so ordinals map through the mask."""

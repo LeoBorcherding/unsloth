@@ -7704,8 +7704,8 @@ def rocm_ordinals_on_another_arch_pack() -> tuple[str, set[int]]:
     try:
         import torch
 
-        match = re.match(r"(\d+)\.(\d+)", str(getattr(torch.version, "hip", "") or ""))
-        if not match or (int(match[1]), int(match[2])) >= _KPACK_PER_ARCH_HIP:
+        hip = _hip_runtime_version()
+        if hip is None or hip >= _KPACK_PER_ARCH_HIP:
             return "", set()
         packs = _torch_kernel_pack_arches(torch)
         if not packs or not torch.cuda.is_available():
