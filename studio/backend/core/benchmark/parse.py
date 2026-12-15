@@ -210,7 +210,9 @@ def _sample_correct(s: dict) -> bool:
 
 # Mirrors isRatioScore / isLowerBetter in frontend features/benchmark/lib/compare-metrics.ts.
 _ACCURACY_LIKE_RE = re.compile(r"(em|exact|strict|flexible|acc|f1|match|score)", re.IGNORECASE)
-_LOWER_IS_BETTER_RE = re.compile(r"(perplexity|bits_per_byte|loss|(^|[^a-z])ter([^a-z]|$))", re.IGNORECASE)
+_LOWER_IS_BETTER_RE = re.compile(
+    r"(perplexity|bits_per_byte|loss|(^|[^a-z])ter([^a-z]|$))", re.IGNORECASE
+)
 
 
 def metric_scores_samples(name: str) -> bool:
