@@ -14,6 +14,7 @@ import pickle
 import random
 import re
 import threading
+from collections import deque
 import time
 from pathlib import Path
 from typing import Any, Optional
@@ -905,6 +906,8 @@ class VoiceModels:
         self._voice_users: dict[str, float] = {}
         # Bumped when voice mode's release unloads the pick, so a decision already past available() stands down.
         self.release_generation = 0
+        # Voice sessions each account has released: a decision request still in flight from one is refused.
+        self._released_sessions: dict[str, deque] = {}
 
     _loaders = {"judge": _load_judge, "filler": _Filler, "interject": _Interject}
 
@@ -942,8 +945,17 @@ class VoiceModels:
         # Only the voice pick: a different resident model is System One's, not voice mode's.
         return bool(name) and laya_runtime.unload(only = name)
 
-    def release_decision(self, account: str) -> bool:
+    def session_released(self, account: str, session: Optional[str]) -> bool:
+        return bool(session) and session in self._released_sessions.get(account, ())
+
+    def release_decision(
+        self,
+        account: str,
+        session: Optional[str] = None,
+    ) -> bool:
         """Voice mode ended for this account: unload the Decision pick unless another account still uses voice."""
+        if session:
+            self._released_sessions.setdefault(account, deque(maxlen = 32)).append(session)
         self._voice_users.pop(account, None)
         if self._voice_in_use():
             return False
@@ -952,18 +964,26 @@ class VoiceModels:
 
     def fenced(self, since: int, fn, *args):
         """Run a decision begun at release generation ``since``; one that outlived a release leaves nothing loaded."""
-        from core.inference.voice_decisions import DecisionUnavailable, checkpoint_name
+        from core.inference.voice_decisions import (
+            DecisionUnavailable,
+            checkpoint_name,
+            stop_tracking,
+            track_used,
+        )
 
         if self.release_generation != since:
             raise DecisionUnavailable("Voice mode ended")
-        # The pick can switch mid-call: the release has to drop the checkpoint this call loads.
-        name = checkpoint_name()
+        # The pick can switch mid-call: the release has to drop the checkpoint this call actually used.
+        used = track_used()
+        if name := checkpoint_name():
+            used.add(name)
         try:
             return fn(*args)
         finally:
+            stop_tracking()
             if self.release_generation != since and not self._voice_in_use():
                 self._unload_pick()
-                if name:
+                for name in used:
                     self._unload_pick(name)
 
     def note_decision_error(self, message: str) -> None:
