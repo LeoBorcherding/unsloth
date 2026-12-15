@@ -35,12 +35,12 @@ _MASK_VARS = (
 
 
 def _props(
-    arch="",
+    arch = "",
     *,
-    attr="gcnArchName",
-    name="AMD Radeon RX 7700 XT",
+    attr = "gcnArchName",
+    name = "AMD Radeon RX 7700 XT",
 ):
-    p = types.SimpleNamespace(name=name)
+    p = types.SimpleNamespace(name = name)
     if arch:
         setattr(p, attr, arch)
     return p
@@ -49,20 +49,20 @@ def _props(
 def _fake_torch(
     devices,
     *,
-    arch_list=GFX110X,
-    vendor="amd",
-    available=True,
-    device_count=None,
+    arch_list = GFX110X,
+    vendor = "amd",
+    available = True,
+    device_count = None,
 ):
     torch = types.ModuleType("torch")
     if vendor == "amd":
-        torch.version = types.SimpleNamespace(hip="7.13.99004", cuda=None)
+        torch.version = types.SimpleNamespace(hip = "7.13.99004", cuda = None)
         torch.__version__ = "2.11.0+rocm7.13.0"
     elif vendor == "amd_sdk":
         torch.version = types.SimpleNamespace()
         torch.__version__ = "2.6.0+rocm6.4"
     else:
-        torch.version = types.SimpleNamespace(hip=None, cuda="12.4")
+        torch.version = types.SimpleNamespace(hip = None, cuda = "12.4")
         torch.__version__ = "2.6.0+cu124"
 
     def _get_device_properties(ordinal):
@@ -77,10 +77,10 @@ def _fake_torch(
         return list(arch_list)
 
     torch.cuda = types.SimpleNamespace(
-        is_available=lambda: available,
-        device_count=lambda: len(devices) if device_count is None else device_count,
-        get_arch_list=_get_arch_list,
-        get_device_properties=_get_device_properties,
+        is_available = lambda: available,
+        device_count = lambda: len(devices) if device_count is None else device_count,
+        get_arch_list = _get_arch_list,
+        get_device_properties = _get_device_properties,
     )
     return torch
 
@@ -88,16 +88,16 @@ def _fake_torch(
 @pytest.fixture
 def no_mask(monkeypatch):
     for var in _MASK_VARS:
-        monkeypatch.delenv(var, raising=False)
+        monkeypatch.delenv(var, raising = False)
     monkeypatch.setattr("utils.hardware.hardware.get_physical_gpu_count", lambda: 2)
 
 
-@pytest.fixture(autouse=True)
+@pytest.fixture(autouse = True)
 def _no_device_ordinal(monkeypatch):
-    monkeypatch.delenv("GPU_DEVICE_ORDINAL", raising=False)
+    monkeypatch.delenv("GPU_DEVICE_ORDINAL", raising = False)
 
 
-@pytest.fixture(autouse=True)
+@pytest.fixture(autouse = True)
 def _detection_is_declared_not_detected(monkeypatch):
     """Keeps detect_hardware() from latching IS_ROCM off the fake AMD torch session-wide."""
     monkeypatch.setattr(_hw_module, "DEVICE", DeviceType.CUDA)
@@ -134,7 +134,7 @@ class TestArchSpellings:
     def test_every_spelling_is_read(self, monkeypatch, no_mask, attr):
         _install(
             monkeypatch,
-            _fake_torch([_props("gfx1101", attr=attr), _props("gfx1036", attr=attr)]),
+            _fake_torch([_props("gfx1101", attr = attr), _props("gfx1036", attr = attr)]),
         )
         assert rocm_gpu_ids_without_torch_kernels() == {1}
 
@@ -146,14 +146,14 @@ class TestFailsOpen:
         # PTX JIT covers archs not listed, so filtering on NVIDIA drops working cards.
         _install(
             monkeypatch,
-            _fake_torch([_props("gfx1036")], arch_list=["sm_80", "sm_90"], vendor="nvidia"),
+            _fake_torch([_props("gfx1036")], arch_list = ["sm_80", "sm_90"], vendor = "nvidia"),
         )
         assert rocm_gpu_ids_without_torch_kernels() == set()
 
     def test_an_amd_sdk_wheel_still_gates(self, monkeypatch, no_mask):
         _install(
             monkeypatch,
-            _fake_torch([_props("gfx1101"), _props("gfx1036")], vendor="amd_sdk"),
+            _fake_torch([_props("gfx1101"), _props("gfx1036")], vendor = "amd_sdk"),
         )
         assert rocm_gpu_ids_without_torch_kernels() == {1}
 
@@ -165,17 +165,17 @@ class TestFailsOpen:
     def test_an_unreadable_arch_list_is_unknown(self, monkeypatch, no_mask):
         _install(
             monkeypatch,
-            _fake_torch([_props("gfx1036")], arch_list=RuntimeError("no arch list")),
+            _fake_torch([_props("gfx1036")], arch_list = RuntimeError("no arch list")),
         )
         assert rocm_gpu_ids_without_torch_kernels() == set()
 
     @pytest.mark.parametrize(
         "arch_list",
         [[], ["gfx11-generic"], ["gfx110X"], ["", "  "], ["garbage"], ["sm_90"]],
-        ids=["empty", "generic", "family_label", "blank", "garbage", "cuda_tokens"],
+        ids = ["empty", "generic", "family_label", "blank", "garbage", "cuda_tokens"],
     )
     def test_a_non_concrete_arch_list_is_unknown(self, monkeypatch, no_mask, arch_list):
-        _install(monkeypatch, _fake_torch([_props("gfx1101")], arch_list=arch_list))
+        _install(monkeypatch, _fake_torch([_props("gfx1101")], arch_list = arch_list))
         assert rocm_gpu_ids_without_torch_kernels() == set()
 
     @pytest.mark.parametrize(
@@ -185,13 +185,13 @@ class TestFailsOpen:
             ["gfx11-generic", "gfx1100"],
             ["gfx900", "gfx110X", "gfx1100"],
         ],
-        ids=["generic_last", "generic_first", "family_label_between"],
+        ids = ["generic_last", "generic_first", "family_label_between"],
     )
     def test_one_non_concrete_token_disables_the_whole_list(self, monkeypatch, no_mask, arch_list):
         # The concrete subset alone marks gfx1101 uncovered and drops it (#7624).
         _install(
             monkeypatch,
-            _fake_torch([_props("gfx1100"), _props("gfx1101")], arch_list=arch_list),
+            _fake_torch([_props("gfx1100"), _props("gfx1101")], arch_list = arch_list),
         )
         assert rocm_gpu_ids_without_torch_kernels() == set()
 
@@ -209,7 +209,7 @@ class TestFailsOpen:
     @pytest.mark.parametrize(
         "third",
         [_props(""), RuntimeError("cannot describe device")],
-        ids=["no_arch_attribute", "properties_raise"],
+        ids = ["no_arch_attribute", "properties_raise"],
     )
     def test_one_unreadable_device_does_not_spare_a_known_uncovered_one(
         self, monkeypatch, no_mask, third
@@ -222,14 +222,14 @@ class TestFailsOpen:
     @pytest.mark.parametrize(
         "second",
         [_props(""), RuntimeError("cannot describe device")],
-        ids=["no_arch_attribute", "properties_raise"],
+        ids = ["no_arch_attribute", "properties_raise"],
     )
     def test_an_unreadable_device_is_not_an_all_uncovered_host(self, monkeypatch, no_mask, second):
         _install(monkeypatch, _fake_torch([_props("gfx1036"), second]))
         assert rocm_gpu_ids_without_torch_kernels() == {0}
 
     def test_no_cuda_runtime_is_inert(self, monkeypatch, no_mask):
-        _install(monkeypatch, _fake_torch([_props("gfx1036")], available=False))
+        _install(monkeypatch, _fake_torch([_props("gfx1036")], available = False))
         assert rocm_gpu_ids_without_torch_kernels() == set()
 
     def test_a_uuid_mask_cannot_be_named_back(self, monkeypatch, no_mask):
@@ -265,7 +265,7 @@ class TestMultiArchKernelPacks:
     """#8847: Windows multi-arch torch installed with only the dGPU's device pack."""
 
     def _torch(self, tmp_path, devices, packs):
-        torch = _fake_torch(devices, arch_list=MULTIARCH)
+        torch = _fake_torch(devices, arch_list = MULTIARCH)
         root = tmp_path / "torch"
         root.mkdir()
         torch.__file__ = str(root / "__init__.py")
@@ -290,7 +290,7 @@ class TestMultiArchKernelPacks:
     @pytest.mark.parametrize(
         "packs",
         [None, [], ["torch_gfx110x.kpack", "torch_gfx1101.kpack"], ["README.txt"]],
-        ids=["no_pack_dir", "empty_pack_dir", "family_pack", "no_pack_files"],
+        ids = ["no_pack_dir", "empty_pack_dir", "family_pack", "no_pack_files"],
     )
     def test_an_unreadable_pack_layout_keeps_the_arch_list(
         self, monkeypatch, no_mask, tmp_path, packs
@@ -303,7 +303,7 @@ class TestMultiArchKernelPacks:
             tmp_path, [_props("gfx1036"), _props("gfx1101")], ["torch_gfx1101.kpack"]
         )
         _install(monkeypatch, torch)
-        with pytest.raises(ValueError, match=r"kernels for gfx1101 only"):
+        with pytest.raises(ValueError, match = r"kernels for gfx1101 only"):
             _hw_module.reject_gpu_ids_without_torch_kernels([0])
 
 
@@ -315,8 +315,8 @@ class TestOneLoadedPackPerProcess:
         self,
         tmp_path,
         devices,
-        packs=("torch_gfx1010.kpack", "torch_gfx1034.kpack"),
-        hip="7.14.60850",
+        packs = ("torch_gfx1010.kpack", "torch_gfx1034.kpack"),
+        hip = "7.14.60850",
     ):
         torch = TestMultiArchKernelPacks._torch(self, tmp_path, devices, packs)
         torch.version.hip = hip
@@ -334,7 +334,7 @@ class TestOneLoadedPackPerProcess:
             (["gfx1010", "gfx1034"], None, "7.14.60850"),
             (["", "gfx1034"], ("torch_gfx1010.kpack", "torch_gfx1034.kpack"), "7.14.60850"),
         ],
-        ids=["same_arch", "per_arch_runtime", "no_packs", "unread_first_card"],
+        ids = ["same_arch", "per_arch_runtime", "no_packs", "unread_first_card"],
     )
     def test_nothing_is_foreign(self, monkeypatch, no_mask, tmp_path, devices, packs, hip):
         _install(monkeypatch, self._torch(tmp_path, [_props(a) for a in devices], packs, hip))
@@ -353,7 +353,7 @@ class TestOneLoadedPackPerProcess:
         _install(monkeypatch, self._torch(tmp_path, [_props("gfx1010:xnack-"), _props("gfx1034")]))
         monkeypatch.setattr(_hw_module, "resolve_requested_gpu_ids", lambda ids: list(ids))
         monkeypatch.setattr(_hw_module, "get_parent_visible_gpu_ids", lambda: [0, 1])
-        with pytest.raises(ValueError, match=r"GPU 1 .*loads the gfx1010 kernels"):
+        with pytest.raises(ValueError, match = r"GPU 1 .*loads the gfx1010 kernels"):
             dd.resolve_selected_cuda_ordinals([1])
         with pytest.raises(ValueError):
             dd.resolve_selected_cuda_ordinals([0, 1])
@@ -375,7 +375,6 @@ class TestOneLoadedPackPerProcess:
         self, monkeypatch, no_mask, tmp_path
     ):
         from core.inference import diffusion_device as dd
-
         _install(monkeypatch, self._torch(tmp_path, [_props("gfx1010:xnack-"), _props("gfx1034")]))
         assert dd.kpack_safe_auto_ordinal(None) is None
 
@@ -393,7 +392,7 @@ class TestIdSpace:
         monkeypatch.setattr("utils.hardware.hardware.IS_ROCM", True)
         monkeypatch.setattr("utils.hardware.hardware.get_physical_gpu_count", lambda: 2)
         for var in _MASK_VARS:
-            monkeypatch.delenv(var, raising=False)
+            monkeypatch.delenv(var, raising = False)
         monkeypatch.setenv("ROCR_VISIBLE_DEVICES", "2,3")
         _install(monkeypatch, _fake_torch([_props("gfx1101"), _props("gfx1036")]))
 
@@ -423,7 +422,7 @@ class TestTheOrdinalToIdMapMustBeTotal:
             monkeypatch,
             _fake_torch(
                 [_props("gfx1101"), _props("gfx1036"), _props("gfx1036")],
-                device_count=3,
+                device_count = 3,
             ),
         )
         assert rocm_gpu_ids_without_torch_kernels() == set()
@@ -435,7 +434,7 @@ class TestTheOrdinalToIdMapMustBeTotal:
             monkeypatch,
             _fake_torch(
                 [_props("gfx1101"), _props("gfx1036"), _props("gfx1036")],
-                device_count=3,
+                device_count = 3,
             ),
         )
         monkeypatch.setattr(_hw_module, "get_device", lambda: DeviceType.CUDA)
@@ -449,7 +448,7 @@ class TestTheOrdinalToIdMapMustBeTotal:
                 ]
             },
         )
-        gpu_ids, _ = auto_select_gpu_ids("m", required_override_gb=8.0)
+        gpu_ids, _ = auto_select_gpu_ids("m", required_override_gb = 8.0)
         assert gpu_ids == [2]
 
     def test_amd_smi_undercounting_still_gates(self, monkeypatch, no_mask):
@@ -480,61 +479,61 @@ class TestSelectorWiring:
         self,
         *,
         uncovered,
-        devices=None,
-        required=(14.0, {"required_gb": 14.0}),
+        devices = None,
+        required = (14.0, {"required_gb": 14.0}),
     ):
         with (
-            patch("utils.hardware.hardware.get_device", return_value=DeviceType.CUDA),
+            patch("utils.hardware.hardware.get_device", return_value = DeviceType.CUDA),
             patch(
                 "utils.hardware.hardware.rocm_gpu_ids_without_torch_kernels",
-                return_value=uncovered,
+                return_value = uncovered,
             ),
             patch(
                 "utils.hardware.hardware.estimate_required_model_memory_gb",
-                return_value=required,
+                return_value = required,
             ),
             patch(
                 "utils.hardware.hardware.get_visible_gpu_utilization",
-                return_value=self.DEVICES if devices is None else devices,
+                return_value = self.DEVICES if devices is None else devices,
             ),
             patch(
                 "utils.hardware.hardware.get_parent_visible_gpu_ids",
-                return_value=[0, 1],
+                return_value = [0, 1],
             ),
         ):
             return auto_select_gpu_ids("unsloth/test")
 
     def test_the_ranked_path_never_offers_the_uncovered_gpu(self):
-        selected, _meta = self._run(uncovered={1})
+        selected, _meta = self._run(uncovered = {1})
         assert selected == [0]
 
     def test_the_unestimatable_fallback_is_filtered(self):
-        selected, metadata = self._run(uncovered={1}, required=(None, {}))
+        selected, metadata = self._run(uncovered = {1}, required = (None, {}))
         assert metadata["selection_mode"] == "fallback_all"
         assert selected == [0]
 
     def test_the_no_telemetry_fallback_is_filtered(self):
-        selected, metadata = self._run(uncovered={1}, devices={"devices": []})
+        selected, metadata = self._run(uncovered = {1}, devices = {"devices": []})
         assert metadata["selection_mode"] == "fallback_all"
         assert selected == [0]
 
     def test_a_covered_host_selects_exactly_as_before(self):
-        assert self._run(uncovered=set())[0] == self._run_ungated()
+        assert self._run(uncovered = set())[0] == self._run_ungated()
 
     def _run_ungated(self):
         with (
-            patch("utils.hardware.hardware.get_device", return_value=DeviceType.CUDA),
+            patch("utils.hardware.hardware.get_device", return_value = DeviceType.CUDA),
             patch(
                 "utils.hardware.hardware.estimate_required_model_memory_gb",
-                return_value=(14.0, {"required_gb": 14.0}),
+                return_value = (14.0, {"required_gb": 14.0}),
             ),
             patch(
                 "utils.hardware.hardware.get_visible_gpu_utilization",
-                return_value=self.DEVICES,
+                return_value = self.DEVICES,
             ),
             patch(
                 "utils.hardware.hardware.get_parent_visible_gpu_ids",
-                return_value=[0, 1],
+                return_value = [0, 1],
             ),
         ):
             return auto_select_gpu_ids("unsloth/test")[0]
@@ -554,7 +553,7 @@ class TestExportWorkerVisibility:
     def test_a_cuda_host_inherits_the_parent_visibility(self, monkeypatch, no_mask):
         _install(
             monkeypatch,
-            _fake_torch([_props(""), _props("")], arch_list=["sm_80"], vendor="nvidia"),
+            _fake_torch([_props(""), _props("")], arch_list = ["sm_80"], vendor = "nvidia"),
         )
         assert gpu_ids_with_torch_kernels() is None
 
@@ -590,13 +589,13 @@ class TestExportWorkerVisibility:
         monkeypatch.setattr(
             backend, "_wait_response", lambda *a, **k: {"success": True, "message": "loaded"}
         )
-        assert backend.load_checkpoint(str(tmp_path), load_in_4bit=True)[0]
+        assert backend.load_checkpoint(str(tmp_path), load_in_4bit = True)[0]
         assert spawned["resolved_gpu_ids"] == [0]
         assert spawned["device_backend"] == DeviceType.CUDA.value
 
         with patch.dict(os.environ):
             monkeypatch.setattr(sys, "platform", "win32")
-            apply_gpu_ids(spawned["resolved_gpu_ids"], backend=spawned["device_backend"])
+            apply_gpu_ids(spawned["resolved_gpu_ids"], backend = spawned["device_backend"])
             assert os.environ["HIP_VISIBLE_DEVICES"] == "0"
 
 
@@ -608,7 +607,7 @@ class TestThePinLandsOnTheKeptCard:
         monkeypatch,
         mask,
         *,
-        devices=("gfx1101", "gfx1036"),
+        devices = ("gfx1101", "gfx1036"),
     ):
         monkeypatch.setattr(sys, "platform", "linux")
         monkeypatch.setattr("utils.hardware.hardware.IS_ROCM", True)
@@ -623,7 +622,7 @@ class TestThePinLandsOnTheKeptCard:
         with patch.dict(os.environ):
             self._rocr(monkeypatch, "1,0")
             assert rocm_gpu_ids_without_torch_kernels() == {0}
-            apply_gpu_ids([1], backend=DeviceType.CUDA.value)
+            apply_gpu_ids([1], backend = DeviceType.CUDA.value)
             assert os.environ["HIP_VISIBLE_DEVICES"] == "0"
             assert os.environ["CUDA_VISIBLE_DEVICES"] == "0"
             # Clearing it would hand the child every agent, the gfx1036 among them.
@@ -634,13 +633,13 @@ class TestThePinLandsOnTheKeptCard:
         with patch.dict(os.environ):
             self._rocr(monkeypatch, "2,3")
             assert rocm_gpu_ids_without_torch_kernels() == {3}
-            apply_gpu_ids([2], backend=DeviceType.CUDA.value)
+            apply_gpu_ids([2], backend = DeviceType.CUDA.value)
             assert os.environ["HIP_VISIBLE_DEVICES"] == "0"
 
     def test_an_identity_mask_is_written_unchanged(self, monkeypatch):
         with patch.dict(os.environ):
             self._rocr(monkeypatch, "0,1")
-            apply_gpu_ids([1], backend=DeviceType.CUDA.value)
+            apply_gpu_ids([1], backend = DeviceType.CUDA.value)
             assert os.environ["HIP_VISIBLE_DEVICES"] == "1"
             assert os.environ["CUDA_VISIBLE_DEVICES"] == "1"
 
@@ -649,7 +648,7 @@ class TestThePinLandsOnTheKeptCard:
         with patch.dict(os.environ):
             self._rocr(monkeypatch, "1,0")
             os.environ["HIP_VISIBLE_DEVICES"] = "1,0"
-            apply_gpu_ids([1], backend=DeviceType.CUDA.value)
+            apply_gpu_ids([1], backend = DeviceType.CUDA.value)
             assert os.environ["HIP_VISIBLE_DEVICES"] == "1"
 
     def test_an_inherited_cuda_mask_is_already_relative(self, monkeypatch):
@@ -657,31 +656,31 @@ class TestThePinLandsOnTheKeptCard:
         with patch.dict(os.environ):
             self._rocr(monkeypatch, "1,0")
             os.environ["CUDA_VISIBLE_DEVICES"] = "1"
-            apply_gpu_ids([1], backend=DeviceType.CUDA.value)
+            apply_gpu_ids([1], backend = DeviceType.CUDA.value)
             assert os.environ["HIP_VISIBLE_DEVICES"] == "1"
             assert os.environ["CUDA_VISIBLE_DEVICES"] == "1"
 
     def test_a_uuid_rocr_mask_is_left_alone(self, monkeypatch):
         with patch.dict(os.environ):
             self._rocr(monkeypatch, "GPU-DEADBEEFDEADBEEF,1")
-            apply_gpu_ids([1], backend=DeviceType.CUDA.value)
+            apply_gpu_ids([1], backend = DeviceType.CUDA.value)
             assert os.environ["HIP_VISIBLE_DEVICES"] == "1"
 
     def test_windows_writes_physical_ids(self, monkeypatch):
         with patch.dict(os.environ):
             self._rocr(monkeypatch, "1,0")
             monkeypatch.setattr(sys, "platform", "win32")
-            apply_gpu_ids([1], backend=DeviceType.CUDA.value)
+            apply_gpu_ids([1], backend = DeviceType.CUDA.value)
             assert os.environ["HIP_VISIBLE_DEVICES"] == "1"
 
     def test_a_cuda_host_is_untouched(self, monkeypatch):
         with patch.dict(os.environ):
             monkeypatch.setattr(sys, "platform", "linux")
             monkeypatch.setattr("utils.hardware.hardware.IS_ROCM", False)
-            _install(monkeypatch, _fake_torch([_props("gfx1101")], vendor="nvidia"))
+            _install(monkeypatch, _fake_torch([_props("gfx1101")], vendor = "nvidia"))
             for var in ("HIP_VISIBLE_DEVICES", "ROCR_VISIBLE_DEVICES"):
                 os.environ.pop(var, None)
-            apply_gpu_ids([1, 3], backend=DeviceType.CUDA.value)
+            apply_gpu_ids([1, 3], backend = DeviceType.CUDA.value)
             assert os.environ["CUDA_VISIBLE_DEVICES"] == "1,3"
             assert "HIP_VISIBLE_DEVICES" not in os.environ
 
@@ -690,10 +689,10 @@ class TestThePinLandsOnTheKeptCard:
         with patch.dict(os.environ):
             monkeypatch.setattr(sys, "platform", "linux")
             monkeypatch.setattr("utils.hardware.hardware.IS_ROCM", False)
-            _install(monkeypatch, _fake_torch([_props("")], vendor="nvidia"))
+            _install(monkeypatch, _fake_torch([_props("")], vendor = "nvidia"))
             os.environ.pop("HIP_VISIBLE_DEVICES", None)
             os.environ["ROCR_VISIBLE_DEVICES"] = "1,0"
-            apply_gpu_ids([1], backend=DeviceType.CUDA.value)
+            apply_gpu_ids([1], backend = DeviceType.CUDA.value)
             assert os.environ["CUDA_VISIBLE_DEVICES"] == "1"
 
 
@@ -706,12 +705,12 @@ def test_the_precision_preflight_judges_the_card_an_automatic_load_moves_to(monk
     backend = d.DiffusionBackend.__new__(d.DiffusionBackend)
     monkeypatch.setattr(backend, "_target_for_ordinal", lambda fam, o: seen.append(o) or object())
     monkeypatch.setattr(
-        backend, "_assert_precision_for_target", lambda *a, **k: None, raising=False
+        backend, "_assert_precision_for_target", lambda *a, **k: None, raising = False
     )
     backend.assert_precision_available(
-        None, model_kind="pipeline", transformer_quant="int8", gpu_ordinal=None
+        None, model_kind = "pipeline", transformer_quant = "int8", gpu_ordinal = None
     )
     backend.assert_precision_available(
-        None, model_kind="pipeline", transformer_quant="int8", gpu_ordinal=0
+        None, model_kind = "pipeline", transformer_quant = "int8", gpu_ordinal = 0
     )
     assert seen == [1, 0]
