@@ -129,6 +129,7 @@ from .diffusion_device import (
     pin_cuda_ordinal,
     placed_cuda_ordinal,
     auto_cuda_ordinal_for_load,
+    kpack_safe_auto_ordinal,
     resolve_diffusion_device_target,
     resolve_selected_cuda_ordinal,
     resolve_selected_cuda_ordinals,
@@ -7743,7 +7744,7 @@ class DiffusionBackend:
         _refuse_lora_without_loader(fam, loras)
         if auto_ordinal:
             # Automatic, after validation: one GPU, Apple, CPU and ROCm skip every probe here.
-            gpu_ordinal = auto_cuda_ordinal_for_load()
+            gpu_ordinal = kpack_safe_auto_ordinal(auto_cuda_ordinal_for_load())
         card_replicas = None
         if gpu_ordinals == AUTOMATIC_ORDINALS:
             card_replicas, gpu_ordinals = self._plan_card_replicas(
