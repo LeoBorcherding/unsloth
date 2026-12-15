@@ -15,7 +15,7 @@ import {
 const { store } = installLocalStorageFake();
 registerBundlerResolver();
 
-const { useVoiceSettingsStore } =
+const { sttModelForHost, useVoiceSettingsStore } =
   await import("../src/features/settings/stores/voice-settings-store.ts");
 
 // The shipped settle is lifted out of the adapter rather than copied: importing the
@@ -38,7 +38,7 @@ const settleSource = ts
   .outputText.replace(/^export /gm, "");
 
 // A host without PyTorch: a retired whisper.cpp pick settles to llama.cpp Qwen3-ASR.
-const NO_PYTORCH = { gguf: { serves_as: "mtmd" } };
+const NO_PYTORCH = { gguf: { serves_as: "mtmd" as const } };
 
 test("only a retired whisper.cpp pick reads status, once per model", async () => {
   store.set(
@@ -52,11 +52,16 @@ test("only a retired whisper.cpp pick reads status, once per model", async () =>
   const settleSttModelForHost = new Function(
     "fetchSttStatus",
     "useVoiceSettingsStore",
+    "sttModelForHost",
     `${settleSource}; return settleSttModelForHost;`,
-  )(async () => {
-    statusReads++;
-    return NO_PYTORCH;
-  }, useVoiceSettingsStore) as () => Promise<string | null>;
+  )(
+    async () => {
+      statusReads++;
+      return NO_PYTORCH;
+    },
+    useVoiceSettingsStore,
+    sttModelForHost,
+  ) as () => Promise<string | null>;
 
   assert.equal(await settleSttModelForHost(), "qwen3-asr-0.6b");
   assert.equal(useVoiceSettingsStore.getState().sttModel, "qwen3-asr-0.6b");
@@ -83,11 +88,16 @@ test("a pick no engine could serve yet is read again on the next call", async ()
   const settleSttModelForHost = new Function(
     "fetchSttStatus",
     "useVoiceSettingsStore",
+    "sttModelForHost",
     `${settleSource}; return settleSttModelForHost;`,
-  )(async () => {
-    statusReads++;
-    return host;
-  }, useVoiceSettingsStore) as () => Promise<string | null>;
+  )(
+    async () => {
+      statusReads++;
+      return host;
+    },
+    useVoiceSettingsStore,
+    sttModelForHost,
+  ) as () => Promise<string | null>;
 
   await settleSttModelForHost();
   assert.equal(useVoiceSettingsStore.getState().sttModelFromWhisperCpp, true);
@@ -100,29 +110,44 @@ test("a pick no engine could serve yet is read again on the next call", async ()
   assert.equal(statusReads, 2);
 });
 
-test("a model picked while the read is out is neither moved nor handed to the session", async () => {
+async function pendingSettle() {
   store.set(
     "unsloth_voice_settings",
     JSON.stringify({ state: { sttModel: "small" }, version: 1 }),
   );
   await useVoiceSettingsStore.persist.rehydrate();
-
   let answer: (status: unknown) => void = () => {};
   const settleSttModelForHost = new Function(
     "fetchSttStatus",
     "useVoiceSettingsStore",
+    "sttModelForHost",
     `${settleSource}; return settleSttModelForHost;`,
   )(
     () => new Promise((resolve) => (answer = resolve)),
     useVoiceSettingsStore,
+    sttModelForHost,
   ) as () => Promise<string | null>;
+  return {
+    settled: settleSttModelForHost(),
+    answer: (s: unknown) => answer(s),
+  };
+}
 
-  const settled = settleSttModelForHost();
+test("a model picked while the read is out stays; the session gets its own pick's answer", async () => {
+  const { settled, answer } = await pendingSettle();
   useVoiceSettingsStore.getState().setSttModel("audiocpp-moonshine-tiny");
   answer(NO_PYTORCH);
-  assert.equal(await settled, null);
+  assert.equal(await settled, "qwen3-asr-0.6b");
   assert.equal(
     useVoiceSettingsStore.getState().sttModel,
     "audiocpp-moonshine-tiny",
   );
+});
+
+test("a session still gets its answer when another reader settled the store first", async () => {
+  const { settled, answer } = await pendingSettle();
+  // The Voice tab or a chat upload read status first and moved the pick.
+  useVoiceSettingsStore.getState().adoptHostSttModel(NO_PYTORCH);
+  answer(NO_PYTORCH);
+  assert.equal(await settled, "qwen3-asr-0.6b");
 });

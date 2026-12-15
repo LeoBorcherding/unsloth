@@ -27,6 +27,7 @@ import {
   resolveModelDictationLanguage,
   sttContextBody,
   sttListedQuantDownloaded,
+  sttModelForHost,
   sttModelVariant,
   useVoiceSettingsStore,
   withSttVariant,
@@ -376,7 +377,8 @@ type HostSttModelSettle = { model: string; promise: Promise<string | null> };
 let hostSttModelSettle: HostSttModelSettle | null = null;
 
 /** Switch a retired whisper.cpp pick to a model this host can run. Resolves to the model that
- *  pick settled to, or null when it did not settle (or was changed by hand meanwhile). */
+ *  pick settles to here, or null when no engine here can serve it yet. A pick changed by hand
+ *  meanwhile is not moved, but a session started on the old pick still gets its answer. */
 export function settleSttModelForHost(): Promise<string | null> {
   const { sttModel: model, sttModelFromWhisperCpp } =
     useVoiceSettingsStore.getState();
@@ -386,12 +388,14 @@ export function settleSttModelForHost(): Promise<string | null> {
     model,
     promise: fetchSttStatus().then(
       (status) => {
-        const before = useVoiceSettingsStore.getState();
-        const pinned = before.sttModel === model && before.sttModelFromWhisperCpp;
-        before.adoptHostSttModel(status);
+        useVoiceSettingsStore.getState().adoptHostSttModel(status);
         if (hostSttModelSettle === settle) hostSttModelSettle = null;
-        const after = useVoiceSettingsStore.getState();
-        return pinned && !after.sttModelFromWhisperCpp ? after.sttModel : null;
+        return (
+          sttModelForHost(
+            { sttModel: model, sttModelFromWhisperCpp: true },
+            status,
+          )?.sttModel ?? null
+        );
       },
       (error: unknown) => {
         if (hostSttModelSettle === settle) hostSttModelSettle = null;
@@ -1002,7 +1006,7 @@ export class StudioModelDictationAdapter implements DictationAdapter {
           return;
         }
         // Segments read these when they are sent, so a settle can still switch the session.
-        // Only the starting pick's own settle does: a model picked by hand meanwhile waits
+        // Only to what the starting pick settles to: a model picked by hand meanwhile waits
         // for the next dictation.
         const adoptSettledModel = (settledModel: string | null) => {
           if (!settledModel || settledModel === sessionModel) return;
