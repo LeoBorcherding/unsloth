@@ -923,6 +923,10 @@ export const ptBR = {
     apiNoBreakdown: "Modelos de API informam apenas um total, então não há detalhamento.",
     showPrompt: "Mostrar prompt",
     hidePrompt: "Ocultar prompt",
+    rereadTitle: "Reler o chat inteiro?",
+    rereadBody: "Este modelo escreve a configuração de raciocínio no início do prompt, então a próxima resposta precisa processar o chat de novo desde o começo (cerca de {tokens} tokens) antes de começar.",
+    rereadKeep: "Manter a configuração atual",
+    rereadChange: "Alterar mesmo assim",
   },
   // The chat header's "…" menu.
   chatMenu: {

@@ -921,6 +921,10 @@ export const ko = {
     apiNoBreakdown: "API 모델은 합계만 알려 주므로 세부 내역이 없습니다.",
     showPrompt: "프롬프트 보기",
     hidePrompt: "프롬프트 숨기기",
+    rereadTitle: "전체 채팅을 다시 읽을까요?",
+    rereadBody: "이 모델은 사고 설정을 프롬프트 맨 앞에 쓰기 때문에, 다음 답변을 시작하기 전에 채팅을 처음부터 다시 처리해야 합니다(약 {tokens}개 토큰).",
+    rereadKeep: "현재 설정 유지",
+    rereadChange: "그래도 변경",
   },
   // The chat header's "…" menu.
   chatMenu: {

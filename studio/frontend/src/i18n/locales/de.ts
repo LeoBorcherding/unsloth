@@ -924,6 +924,10 @@ export const de = {
     apiNoBreakdown: "API-Modelle melden nur eine Gesamtzahl, daher gibt es keine Aufschlüsselung.",
     showPrompt: "Prompt anzeigen",
     hidePrompt: "Prompt ausblenden",
+    rereadTitle: "Den ganzen Chat neu einlesen?",
+    rereadBody: "Dieses Modell schreibt die Denk-Einstellung an den Anfang seines Prompts. Die nächste Antwort muss den Chat daher zuerst noch einmal von vorn verarbeiten (etwa {tokens} Tokens).",
+    rereadKeep: "Aktuelle Einstellung behalten",
+    rereadChange: "Trotzdem ändern",
   },
   // The chat header's "…" menu.
   chatMenu: {

@@ -976,6 +976,10 @@ export const sv = {
     apiNoBreakdown: "API-modeller rapporterar bara en summa, så det finns ingen uppdelning.",
     showPrompt: "Visa prompt",
     hidePrompt: "Dölj prompt",
+    rereadTitle: "Läsa om hela chatten?",
+    rereadBody: "Den här modellen skriver tankeinställningen i början av sin prompt, så nästa svar måste bearbeta chatten igen från början (cirka {tokens} token) innan det startar.",
+    rereadKeep: "Behåll nuvarande inställning",
+    rereadChange: "Ändra ändå",
   },
   chatMenu: {
     more: "Chattalternativ",

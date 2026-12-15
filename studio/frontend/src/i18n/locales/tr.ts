@@ -1013,6 +1013,10 @@ export const tr = {
     apiNoBreakdown: "API modelleri yalnızca toplamı bildirir, bu yüzden döküm yok.",
     showPrompt: "İstemi göster",
     hidePrompt: "İstemi gizle",
+    rereadTitle: "Sohbetin tamamı yeniden okunsun mu?",
+    rereadBody: "Bu model düşünme ayarını isteminin başına yazar, bu yüzden sonraki yanıtın başlamadan önce sohbeti baştan yeniden işlemesi gerekir (yaklaşık {tokens} token).",
+    rereadKeep: "Mevcut ayarı koru",
+    rereadChange: "Yine de değiştir",
   },
   chatMenu: {
     more: "Sohbet seçenekleri",

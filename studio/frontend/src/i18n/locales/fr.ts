@@ -924,6 +924,10 @@ export const fr = {
     apiNoBreakdown: "Les modèles d'API n'indiquent qu'un total, il n'y a donc pas de détail.",
     showPrompt: "Afficher le prompt",
     hidePrompt: "Masquer le prompt",
+    rereadTitle: "Relire toute la conversation ?",
+    rereadBody: "Ce modèle écrit le réglage de réflexion au début de son prompt : la prochaine réponse doit donc retraiter la conversation depuis le début (environ {tokens} tokens) avant de commencer.",
+    rereadKeep: "Conserver le réglage actuel",
+    rereadChange: "Modifier quand même",
   },
   // The chat header's "…" menu.
   chatMenu: {

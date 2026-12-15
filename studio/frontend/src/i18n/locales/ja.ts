@@ -922,6 +922,10 @@ export const ja = {
     apiNoBreakdown: "API モデルは合計のみを報告するため、内訳はありません。",
     showPrompt: "プロンプトを表示",
     hidePrompt: "プロンプトを隠す",
+    rereadTitle: "チャット全体を読み直しますか？",
+    rereadBody: "このモデルは思考の設定をプロンプトの先頭に書き込むため、次の返信を始める前にチャットを最初から処理し直す必要があります（約 {tokens} トークン）。",
+    rereadKeep: "現在の設定のままにする",
+    rereadChange: "変更する",
   },
   // The chat header's "…" menu.
   chatMenu: {

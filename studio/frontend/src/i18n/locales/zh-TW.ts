@@ -967,6 +967,10 @@ export const zhTW = {
     apiNoBreakdown: "API 模型只回報總數，因此沒有細項。",
     showPrompt: "顯示提示詞",
     hidePrompt: "隱藏提示詞",
+    rereadTitle: "重新讀取整個對話？",
+    rereadBody: "此模型會把思考設定寫在提示詞開頭，因此下一則回覆開始前需要從頭重新處理整個對話（約 {tokens} 個 token）。",
+    rereadKeep: "保留目前設定",
+    rereadChange: "仍要變更",
   },
   chatMenu: {
     more: "聊天選項",

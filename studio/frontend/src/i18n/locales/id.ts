@@ -1019,6 +1019,10 @@ export const id = {
     apiNoBreakdown: "Model API hanya melaporkan total, jadi tidak ada rinciannya.",
     showPrompt: "Tampilkan prompt",
     hidePrompt: "Sembunyikan prompt",
+    rereadTitle: "Baca ulang seluruh chat?",
+    rereadBody: "Model ini menulis pengaturan berpikir di awal prompt-nya, jadi balasan berikutnya harus memproses ulang chat dari awal (sekitar {tokens} token) sebelum dimulai.",
+    rereadKeep: "Pertahankan pengaturan saat ini",
+    rereadChange: "Tetap ubah",
   },
   chatMenu: {
     more: "Opsi chat",

@@ -1019,6 +1019,10 @@ export const vi = {
     apiNoBreakdown: "Mô hình API chỉ báo cáo tổng số, nên không có bảng phân tích.",
     showPrompt: "Hiện prompt",
     hidePrompt: "Ẩn prompt",
+    rereadTitle: "Đọc lại toàn bộ cuộc trò chuyện?",
+    rereadBody: "Mô hình này ghi cài đặt suy nghĩ vào đầu prompt, nên câu trả lời tiếp theo phải xử lý lại cuộc trò chuyện từ đầu (khoảng {tokens} token) trước khi bắt đầu.",
+    rereadKeep: "Giữ cài đặt hiện tại",
+    rereadChange: "Vẫn thay đổi",
   },
   chatMenu: {
     more: "Tùy chọn cuộc trò chuyện",

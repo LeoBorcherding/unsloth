@@ -1029,6 +1029,10 @@ export const nl = {
     apiNoBreakdown: "API-modellen melden alleen een totaal, dus er is geen uitsplitsing.",
     showPrompt: "Prompt tonen",
     hidePrompt: "Prompt verbergen",
+    rereadTitle: "De hele chat opnieuw inlezen?",
+    rereadBody: "Dit model zet de denkinstelling aan het begin van zijn prompt, dus het volgende antwoord moet de chat eerst opnieuw vanaf het begin verwerken (ongeveer {tokens} tokens).",
+    rereadKeep: "Huidige instelling behouden",
+    rereadChange: "Toch wijzigen",
   },
   chatMenu: {
     more: "Chatopties",

@@ -1020,6 +1020,10 @@ export const cs = {
     apiNoBreakdown: "Modely přes API hlásí jen celkový součet, takže rozpis není k dispozici.",
     showPrompt: "Zobrazit prompt",
     hidePrompt: "Skrýt prompt",
+    rereadTitle: "Znovu načíst celý chat?",
+    rereadBody: "Tento model zapisuje nastavení přemýšlení na začátek promptu, takže další odpověď musí chat nejprve znovu zpracovat od začátku (asi {tokens} tokenů).",
+    rereadKeep: "Ponechat současné nastavení",
+    rereadChange: "Přesto změnit",
   },
   chatMenu: {
     more: "Možnosti chatu",

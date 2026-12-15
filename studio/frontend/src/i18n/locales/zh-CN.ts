@@ -921,6 +921,10 @@ export const zhCN = {
     apiNoBreakdown: "API 模型只报告总数，因此没有细分。",
     showPrompt: "显示提示词",
     hidePrompt: "隐藏提示词",
+    rereadTitle: "重新读取整个对话？",
+    rereadBody: "此模型会把思考设置写在提示词开头，因此下一条回复开始前需要从头重新处理整个对话（约 {tokens} 个 token）。",
+    rereadKeep: "保留当前设置",
+    rereadChange: "仍然更改",
   },
   // The chat header's "…" menu.
   chatMenu: {

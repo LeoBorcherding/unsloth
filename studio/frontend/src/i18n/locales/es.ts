@@ -924,6 +924,10 @@ export const es = {
     apiNoBreakdown: "Los modelos de API solo informan un total, así que no hay desglose.",
     showPrompt: "Mostrar prompt",
     hidePrompt: "Ocultar prompt",
+    rereadTitle: "¿Volver a leer todo el chat?",
+    rereadBody: "Este modelo escribe el ajuste de pensamiento al inicio de su prompt, así que la próxima respuesta tiene que procesar el chat de nuevo desde el principio (unos {tokens} tokens) antes de empezar.",
+    rereadKeep: "Mantener el ajuste actual",
+    rereadChange: "Cambiar de todos modos",
   },
   // The chat header's "…" menu.
   chatMenu: {

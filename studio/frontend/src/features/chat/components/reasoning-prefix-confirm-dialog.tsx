@@ -11,32 +11,36 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
+import { useT } from "@/i18n";
 import { useReasoningPrefixGuardStore } from "../lib/reasoning-prefix-guard";
 
 export function ReasoningPrefixConfirmDialog() {
   const pending = useReasoningPrefixGuardStore((s) => s.pending);
   const close = () => useReasoningPrefixGuardStore.setState({ pending: null });
+  const t = useT();
 
   return (
     <AlertDialog open={pending !== null} onOpenChange={(open) => !open && close()}>
       <AlertDialogContent>
         <AlertDialogHeader>
-          <AlertDialogTitle>Re-read the whole chat?</AlertDialogTitle>
+          <AlertDialogTitle>{t("context.rereadTitle")}</AlertDialogTitle>
           <AlertDialogDescription className="text-pretty leading-relaxed">
-            This model writes the thinking setting at the start of its prompt, so the next reply
-            has to process the chat again from the beginning (about{" "}
-            {(pending?.tokens ?? 0).toLocaleString()} tokens) before it starts.
+            {t("context.rereadBody", {
+              tokens: (pending?.tokens ?? 0).toLocaleString(),
+            })}
           </AlertDialogDescription>
         </AlertDialogHeader>
         <AlertDialogFooter>
-          <AlertDialogCancel variant="muted">Keep current setting</AlertDialogCancel>
+          <AlertDialogCancel variant="muted">
+            {t("context.rereadKeep")}
+          </AlertDialogCancel>
           <AlertDialogAction
             onClick={() => {
               pending?.apply();
               close();
             }}
           >
-            Change anyway
+            {t("context.rereadChange")}
           </AlertDialogAction>
         </AlertDialogFooter>
       </AlertDialogContent>

@@ -1027,6 +1027,10 @@ export const pl = {
     apiNoBreakdown: "Modele API raportują tylko sumę, więc nie ma podziału.",
     showPrompt: "Pokaż prompt",
     hidePrompt: "Ukryj prompt",
+    rereadTitle: "Wczytać cały czat od nowa?",
+    rereadBody: "Ten model zapisuje ustawienie myślenia na początku promptu, więc następna odpowiedź musi najpierw ponownie przetworzyć czat od początku (około {tokens} tokenów).",
+    rereadKeep: "Zachowaj obecne ustawienie",
+    rereadChange: "Zmień mimo to",
   },
   chatMenu: {
     more: "Opcje czatu",
