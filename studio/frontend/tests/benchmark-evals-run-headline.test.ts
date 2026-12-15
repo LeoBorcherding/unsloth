@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 
-import * as metrics from "../src/features/benchmark/lib/compare-metrics.ts";
+import { metricGoodness, metricTone } from "../src/features/benchmark/lib/compare-metrics.ts";
 
 const panel = readFileSync(
   new URL("../src/features/benchmark/components/benchmark-history-panel.tsx", import.meta.url),
@@ -13,8 +13,6 @@ const panel = readFileSync(
 );
 
 test("a lower-is-better metric ranks below a better (smaller) score", () => {
-  const { metricGoodness } = metrics as Record<string, (m: { name: string; score: number }) => number>;
-  assert.equal(typeof metricGoodness, "function");
   const ppl = (score: number) => ({ name: "word_perplexity,none", score });
   assert.ok(metricGoodness(ppl(9.8)) > metricGoodness(ppl(12.3)));
   const acc = (score: number) => ({ name: "acc,none", score });
@@ -22,8 +20,6 @@ test("a lower-is-better metric ranks below a better (smaller) score", () => {
 });
 
 test("only higher-is-better ratios get a good/fair/poor tone", () => {
-  const { metricTone } = metrics as Record<string, (m: { name: string; score: number }) => string | null>;
-  assert.equal(typeof metricTone, "function");
   assert.equal(metricTone({ name: "acc,none", score: 0.8 }), "good");
   assert.equal(metricTone({ name: "acc,none", score: 0.6 }), "fair");
   assert.equal(metricTone({ name: "acc,none", score: 0.2 }), "poor");
