@@ -126,8 +126,8 @@ test("families follow the mode, including legacy spellings", () => {
 });
 
 test("every preset has unique labels, since a label is a row's identity", () => {
-  for (const kind of ["spec", "draft", "ngram", "dspark", "kv", "context", "parallel", "tune"] as const) {
-    const labels = sweepVariants(kind, 131072).map((v) => v.label);
+  for (const kind of ["spec", "draft", "ngram", "dspark", "kv", "context", "parallel", "offload", "tune"] as const) {
+    const labels = sweepVariants(kind, 131072, { layers: 48, moeLayers: 40 }).map((v) => v.label);
     assert.equal(new Set(labels).size, labels.length, kind);
   }
 });

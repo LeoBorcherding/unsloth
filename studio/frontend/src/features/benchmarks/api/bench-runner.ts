@@ -570,7 +570,7 @@ export async function runBenchmark(
   return run;
 }
 
-// Not randomUUID: Studio on a LAN address is not a secure context.
+// Not randomUUID: Unsloth Studio on a LAN address is not a secure context.
 function loadRequestId(): string {
   return Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte) =>
     byte.toString(16).padStart(2, "0"),
