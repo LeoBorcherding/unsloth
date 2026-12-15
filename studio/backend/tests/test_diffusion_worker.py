@@ -47,6 +47,9 @@ _FAKE = textwrap.dedent(
             self.waiters = {}
             self._load_token = None
             self._loading = None
+            self._generate_lock = threading.Lock()
+            self.listeners = []
+            self.turns = 0
 
         @property
         def is_loaded(self):
@@ -127,6 +130,48 @@ _FAKE = textwrap.dedent(
         def finish_load(self):
             self._loading = None
             self._state = threading.Lock()
+
+        def begin_load(self, *, on_load_ready=None):
+            def publish():
+                time.sleep(0.05)
+                if on_load_ready is not None:
+                    on_load_ready("family-x")
+
+            threading.Thread(target=publish).start()
+            return True
+
+        def add_slot_listener(self, listener):
+            self.listeners.append(listener)
+
+            def remove():
+                self.listeners.remove(listener)
+
+            return remove
+
+        def notify_slot(self):
+            for listener in list(self.listeners):
+                listener()
+            return len(self.listeners)
+
+        def idle_batch_race(self, plan, *, abort):
+            return {"plan": plan, "aborted": abort()}
+
+        def try_render(self):
+            if not self._generate_lock.acquire(blocking=False):
+                return False
+            self._generate_lock.release()
+            return True
+
+        @contextlib.contextmanager
+        def jump_slot_queue(self):
+            self.turns += 1
+            try:
+                yield
+            finally:
+                self.turns -= 1
+
+        def turn_count(self):
+            return self.turns
 
         def unload(self, only_if=None, **kwargs):
             if only_if is not None and not only_if():
@@ -415,6 +460,61 @@ def test_still_named_guards_say_what_they_check():
         "resident",
         resident,
     )
+
+
+def _until(check, timeout = 5.0):
+    deadline = time.monotonic() + timeout
+    while not check() and time.monotonic() < deadline:
+        time.sleep(0.02)
+    return check()
+
+
+def test_a_load_callback_runs_in_the_server_and_is_then_dropped(backend):
+    seen = []
+    assert (
+        backend.begin_load(on_load_ready = lambda family: seen.append((family, os.getpid()))) is True
+    )
+    assert _until(lambda: seen)
+    assert seen == [("family-x", os.getpid())]
+    assert _until(lambda: not backend._client._callbacks)
+
+
+def test_a_slot_listener_runs_in_the_server_until_removed(backend):
+    woken = []
+    remove = backend.add_slot_listener(lambda: woken.append(1))
+    assert backend.notify_slot() == 1
+    assert woken == [1]
+    remove()
+    assert backend.notify_slot() == 0
+    assert woken == [1]
+    assert not backend._client._callbacks
+
+
+def test_an_abort_check_answers_from_the_server(backend):
+    assert backend.idle_batch_race("p", abort = lambda: True) == {"plan": "p", "aborted": True}
+    assert backend.idle_batch_race("p", abort = lambda: False)["aborted"] is False
+    assert not backend._client._callbacks
+
+
+def test_the_generate_lock_is_the_workers_own(backend):
+    lock = backend._generate_lock
+    assert lock.acquire(blocking = False) is True
+    try:
+        assert lock.locked() is True
+        assert backend.try_render() is False
+    finally:
+        lock.release()
+    assert backend.try_render() is True
+    with backend._generate_lock:
+        assert backend.try_render() is False
+    assert lock.acquire(timeout = 0.1) is True
+    lock.release()
+
+
+def test_a_slot_turn_is_held_in_the_worker(backend):
+    with backend.jump_slot_queue():
+        assert backend.turn_count() == 1
+    assert _until(lambda: backend.turn_count() == 0)
 
 
 def test_get_diffusion_backend_returns_the_worker_proxy(monkeypatch):
