@@ -37,7 +37,10 @@ function harness(initial: Record<string, unknown>) {
   let statusRequests = 0;
   let cleanup: (() => void) | undefined;
   const lifecycle = loadWithStubs<{ useBenchmarkRuntimeLifecycle: () => void }>(
-    new URL("../src/features/benchmark/hooks/use-benchmark-runtime-lifecycle.ts", import.meta.url),
+    new URL(
+      "../src/features/benchmark/hooks/use-benchmark-runtime-lifecycle.ts",
+      import.meta.url,
+    ),
     {
       react: {
         useEffect: (effect: () => (() => void) | undefined) => {
@@ -129,7 +132,11 @@ test("idle, status is polled slowly and not while hidden; a run polls fast", asy
     assert.equal(h.statusRequests(), 1);
     t.mock.timers.tick(ACTIVE_POLL_MS);
     await settle();
-    assert.equal(h.statusRequests(), 1, "idle must not poll at the active cadence");
+    assert.equal(
+      h.statusRequests(),
+      1,
+      "idle must not poll at the active cadence",
+    );
     t.mock.timers.tick(IDLE_POLL_MS - ACTIVE_POLL_MS);
     await settle();
     assert.equal(h.statusRequests(), 2);

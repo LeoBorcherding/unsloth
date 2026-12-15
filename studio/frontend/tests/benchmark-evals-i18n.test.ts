@@ -6,10 +6,18 @@ import { readFileSync } from "node:fs";
 import { test } from "node:test";
 
 const read = (p: string) =>
-  readFileSync(new URL(`../src/features/benchmark/${p}`, import.meta.url), "utf8");
+  readFileSync(
+    new URL(`../src/features/benchmark/${p}`, import.meta.url),
+    "utf8",
+  );
 
 const HARD_CODED: Record<string, RegExp[]> = {
-  "benchmark-page.tsx": [/>\s*Setup\s*</, /"log likelihood"/, /"generation"/, /placeholder="auto"/],
+  "benchmark-page.tsx": [
+    />\s*Setup\s*</,
+    /"log likelihood"/,
+    /"generation"/,
+    /placeholder="auto"/,
+  ],
   "components/benchmark-run-panel.tsx": [
     /`Evals · /,
     /"Evals"/,
@@ -27,7 +35,9 @@ const HARD_CODED: Record<string, RegExp[]> = {
     />Scores</,
     /\} samples\$\{/,
   ],
-  "components/evals-model-picker.tsx": [/placeholder="Pick a GGUF to benchmark"/],
+  "components/evals-model-picker.tsx": [
+    /placeholder="Pick a GGUF to benchmark"/,
+  ],
 };
 
 test("Evals page text goes through t(), not hard-coded English", () => {
@@ -50,5 +60,8 @@ test("the new keys exist in English", async () => {
 });
 
 test("comments name the app, never bare Studio", () => {
-  assert.doesNotMatch(read("stores/benchmark-runtime-store.ts"), /\/\/ Not randomUUID: Studio /);
+  assert.doesNotMatch(
+    read("stores/benchmark-runtime-store.ts"),
+    /\/\/ Not randomUUID: Studio /,
+  );
 });

@@ -22,13 +22,25 @@ import {
 import { useT } from "@/i18n";
 import { AlertCircleIcon, Rocket01Icon } from "@hugeicons/core-free-icons";
 import { cn } from "@/lib/utils";
-import { BENCH_CARD, RUN_BUTTON } from "@/features/benchmarks/components/bench-ui";
-import { CountInput, Field } from "@/features/benchmarks/components/setup-panel";
+import {
+  BENCH_CARD,
+  RUN_BUTTON,
+} from "@/features/benchmarks/components/bench-ui";
+import {
+  CountInput,
+  Field,
+} from "@/features/benchmarks/components/setup-panel";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useDebouncedValue } from "@/hooks";
-import type { BenchmarkTaskConfig, BenchmarkTaskInfo } from "./api/benchmark-api";
-import { fetchBenchmarkTaskConfig, fetchBenchmarkTasks } from "./api/benchmark-api";
+import type {
+  BenchmarkTaskConfig,
+  BenchmarkTaskInfo,
+} from "./api/benchmark-api";
+import {
+  fetchBenchmarkTaskConfig,
+  fetchBenchmarkTasks,
+} from "./api/benchmark-api";
 import type { EvalsModel } from "./use-evals-model";
 import { fewshotParam } from "./lib/fewshot";
 import { evalsPickerTasks } from "./lib/picker-tasks";
@@ -64,7 +76,9 @@ export function BenchmarkPage({ evals }: { evals: EvalsModel }) {
   const [tasks, setTasks] = useState<BenchmarkTaskInfo[]>([]);
   const [loadingTasks, setLoadingTasks] = useState(true);
   const [selectedTask, setSelectedTask] = useState("mmlu");
-  const [taskConfig, setTaskConfig] = useState<BenchmarkTaskConfig | null>(null);
+  const [taskConfig, setTaskConfig] = useState<BenchmarkTaskConfig | null>(
+    null,
+  );
   const fewshotSupported = taskConfig?.num_fewshot !== 0;
 
   useEffect(() => {
@@ -81,7 +95,9 @@ export function BenchmarkPage({ evals }: { evals: EvalsModel }) {
       .catch(() => {
         if (!cancelled) setTaskConfig(null);
       });
-    return () => { cancelled = true; };
+    return () => {
+      cancelled = true;
+    };
   }, [selectedTask]);
   const [taskSearch, setTaskSearch] = useState("");
   const taskAnchorRef = useRef<HTMLDivElement>(null);
@@ -104,8 +120,7 @@ export function BenchmarkPage({ evals }: { evals: EvalsModel }) {
           setTasks(evalsPickerTasks(data.tasks));
         }
       })
-      .catch(() => {
-      })
+      .catch(() => {})
       .finally(() => {
         if (!cancelled) setLoadingTasks(false);
       });
@@ -118,15 +133,29 @@ export function BenchmarkPage({ evals }: { evals: EvalsModel }) {
 
   const taskIndex = useMemo(() => {
     const curated = new Set([
-      "mmlu", "mmlu_pro", "gpqa_main_cot_zeroshot", "hellaswag",
-      "arc_challenge", "winogrande", "gsm8k", "hendrycks_math",
-      "ifeval", "truthfulqa_mc1", "longbench",
-      "bbh", "bbh_fewshot", "bbh_zeroshot",
+      "mmlu",
+      "mmlu_pro",
+      "gpqa_main_cot_zeroshot",
+      "hellaswag",
+      "arc_challenge",
+      "winogrande",
+      "gsm8k",
+      "hendrycks_math",
+      "ifeval",
+      "truthfulqa_mc1",
+      "longbench",
+      "bbh",
+      "bbh_fewshot",
+      "bbh_zeroshot",
     ]);
     const curatedIds: string[] = [];
     const rest: Array<{ id: string; lowerId: string; lowerName: string }> = [];
     for (const t of tasks) {
-      const entry = { id: t.id, lowerId: t.id.toLowerCase(), lowerName: t.name.toLowerCase() };
+      const entry = {
+        id: t.id,
+        lowerId: t.id.toLowerCase(),
+        lowerName: t.name.toLowerCase(),
+      };
       if (curated.has(t.id)) {
         curatedIds.push(t.id);
       } else {
@@ -139,14 +168,19 @@ export function BenchmarkPage({ evals }: { evals: EvalsModel }) {
   const taskItems = useMemo(() => {
     const q = debouncedTaskSearch.toLowerCase().trim();
     if (!q) {
-      return [...taskIndex.curatedIds, ...taskIndex.rest.map((e) => e.id)].slice(0, 50);
+      return [
+        ...taskIndex.curatedIds,
+        ...taskIndex.rest.map((e) => e.id),
+      ].slice(0, 50);
     }
 
     const words = q.split(/\s+/).filter(Boolean);
     const starts: string[] = [];
     const contains: string[] = [];
     for (const { id, lowerId, lowerName } of taskIndex.rest) {
-      const matchesAll = words.every((w) => lowerId.includes(w) || lowerName.includes(w));
+      const matchesAll = words.every(
+        (w) => lowerId.includes(w) || lowerName.includes(w),
+      );
       if (!matchesAll) continue;
       if (lowerId.startsWith(q) || lowerName.startsWith(q)) {
         starts.push(id);
@@ -171,7 +205,8 @@ export function BenchmarkPage({ evals }: { evals: EvalsModel }) {
     const model = evals.selectedModel;
     if (!model) return;
 
-    const resolvedSource = evals.selectedModelSource === "lora" ? "checkpoint" : "local";
+    const resolvedSource =
+      evals.selectedModelSource === "lora" ? "checkpoint" : "local";
 
     if (!isRunning) {
       resetBenchmarkRun();
@@ -197,32 +232,41 @@ export function BenchmarkPage({ evals }: { evals: EvalsModel }) {
       !evals.downloadingForBenchmark;
     if (needsDownload) {
       evals.setDownloadingForBenchmark(true);
-      evals.setDownloadWatch(subscribeJobListeners(DOWNLOAD_KIND.MODEL, model, {
-        onComplete: () => {
-          evals.setDownloadWatch(null);
-          evals.setDownloadingForBenchmark(false);
-          evals.setSelectedModelIsDownloaded(true);
-          setPanelOpen(true);
-          prepareHfTokenForUse(hfToken, { allowAnonymous: true }).then((preparedToken) => {
-            if (preparedToken.proceed) {
-              void runBenchmark(model, resolvedSource, selectedTask, extraParams);
-            } else {
-              // Declined token prompt: nothing runs, so don't leave a "Starting" panel open.
-              setPanelOpen(false);
-            }
-          });
-        },
-        onError: () => {
-          evals.setDownloadWatch(null);
-          evals.setDownloadingForBenchmark(false);
-          setPanelOpen(false);
-        },
-        onCancelled: () => {
-          evals.setDownloadWatch(null);
-          evals.setDownloadingForBenchmark(false);
-          setPanelOpen(false);
-        },
-      }));
+      evals.setDownloadWatch(
+        subscribeJobListeners(DOWNLOAD_KIND.MODEL, model, {
+          onComplete: () => {
+            evals.setDownloadWatch(null);
+            evals.setDownloadingForBenchmark(false);
+            evals.setSelectedModelIsDownloaded(true);
+            setPanelOpen(true);
+            prepareHfTokenForUse(hfToken, { allowAnonymous: true }).then(
+              (preparedToken) => {
+                if (preparedToken.proceed) {
+                  void runBenchmark(
+                    model,
+                    resolvedSource,
+                    selectedTask,
+                    extraParams,
+                  );
+                } else {
+                  // Declined token prompt: nothing runs, so don't leave a "Starting" panel open.
+                  setPanelOpen(false);
+                }
+              },
+            );
+          },
+          onError: () => {
+            evals.setDownloadWatch(null);
+            evals.setDownloadingForBenchmark(false);
+            setPanelOpen(false);
+          },
+          onCancelled: () => {
+            evals.setDownloadWatch(null);
+            evals.setDownloadingForBenchmark(false);
+            setPanelOpen(false);
+          },
+        }),
+      );
       void downloadManager.requestStart({
         kind: DOWNLOAD_KIND.MODEL,
         repoId: model,
@@ -233,14 +277,28 @@ export function BenchmarkPage({ evals }: { evals: EvalsModel }) {
     }
 
     setPanelOpen(true);
-    prepareHfTokenForUse(hfToken, { allowAnonymous: true }).then((preparedToken) => {
-      if (preparedToken.proceed) {
-        void runBenchmark(model, resolvedSource, selectedTask, extraParams);
-      } else {
-        setPanelOpen(false);
-      }
-    });
-  }, [evals, selectedTask, hfToken, runBenchmark, isRunning, resetBenchmarkRun, batchSize, numFewshot, maxTokens, fewshotSupported, taskConfig]);
+    prepareHfTokenForUse(hfToken, { allowAnonymous: true }).then(
+      (preparedToken) => {
+        if (preparedToken.proceed) {
+          void runBenchmark(model, resolvedSource, selectedTask, extraParams);
+        } else {
+          setPanelOpen(false);
+        }
+      },
+    );
+  }, [
+    evals,
+    selectedTask,
+    hfToken,
+    runBenchmark,
+    isRunning,
+    resetBenchmarkRun,
+    batchSize,
+    numFewshot,
+    maxTokens,
+    fewshotSupported,
+    taskConfig,
+  ]);
 
   const handleClosePanel = useCallback(() => {
     resetBenchmarkRun();
@@ -316,7 +374,9 @@ export function BenchmarkPage({ evals }: { evals: EvalsModel }) {
                         showClear={true}
                       />
                       <ComboboxContent anchor={taskAnchorRef}>
-                        <ComboboxEmpty>{t("benchmark.noTasksFound")}</ComboboxEmpty>
+                        <ComboboxEmpty>
+                          {t("benchmark.noTasksFound")}
+                        </ComboboxEmpty>
                         <ComboboxList>
                           {taskItems.map((id) => {
                             const info = tasks.find((x) => x.id === id);
@@ -432,7 +492,11 @@ export function BenchmarkPage({ evals }: { evals: EvalsModel }) {
           {showPanel && (
             <div>
               <BenchmarkRunPanel task={runTask} onClose={handleClosePanel} />
-              <div ref={panelEndRef} aria-hidden="true" className="h-px w-full" />
+              <div
+                ref={panelEndRef}
+                aria-hidden="true"
+                className="h-px w-full"
+              />
             </div>
           )}
           <EvalScoreboard />

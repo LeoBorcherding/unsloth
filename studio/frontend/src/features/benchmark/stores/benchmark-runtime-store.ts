@@ -91,12 +91,7 @@ async function recoverViaStatus(
 const MAX_LOG_LINES = 4000;
 
 export type BenchmarkPhase =
-  | "idle"
-  | "starting"
-  | "running"
-  | "success"
-  | "error"
-  | "canceled";
+  "idle" | "starting" | "running" | "success" | "error" | "canceled";
 
 export interface BenchmarkProgress {
   pct: number;
@@ -128,7 +123,17 @@ interface BenchmarkRuntimeState {
 }
 
 interface BenchmarkRuntimeActions {
-  run: (checkpointPath: string, modelSource: "checkpoint" | "hf" | "local", task?: string, extraParams?: { batch_size?: string; num_fewshot?: number | null; max_tokens?: number | null; expected_model?: string | null }) => Promise<void>;
+  run: (
+    checkpointPath: string,
+    modelSource: "checkpoint" | "hf" | "local",
+    task?: string,
+    extraParams?: {
+      batch_size?: string;
+      num_fewshot?: number | null;
+      max_tokens?: number | null;
+      expected_model?: string | null;
+    },
+  ) => Promise<void>;
   requestCancel: () => Promise<void>;
   appendLog: (entry: BenchmarkLogEntry, seq?: number) => void;
   setConnected: (value: boolean) => void;
@@ -136,7 +141,8 @@ interface BenchmarkRuntimeActions {
   reset: () => void;
 }
 
-export type BenchmarkRuntimeStore = BenchmarkRuntimeState & BenchmarkRuntimeActions;
+export type BenchmarkRuntimeStore = BenchmarkRuntimeState &
+  BenchmarkRuntimeActions;
 
 const initialState: BenchmarkRuntimeState = {
   phase: "idle",
@@ -159,7 +165,10 @@ const initialState: BenchmarkRuntimeState = {
   runId: 0,
 };
 
-function _parseProgress(line: string): { pct: number; detail: BenchmarkProgress | null } {
+function _parseProgress(line: string): {
+  pct: number;
+  detail: BenchmarkProgress | null;
+} {
   try {
     const parsed = JSON.parse(line);
     return { pct: parsed.pct, detail: parsed };
@@ -169,172 +178,174 @@ function _parseProgress(line: string): { pct: number; detail: BenchmarkProgress 
   }
 }
 
-export const useBenchmarkRuntimeStore = create<BenchmarkRuntimeStore>()((set, get) => ({
-  ...initialState,
+export const useBenchmarkRuntimeStore = create<BenchmarkRuntimeStore>()(
+  (set, get) => ({
+    ...initialState,
 
-  setConnected: (value) => set({ connected: value }),
+    setConnected: (value) => set({ connected: value }),
 
-  appendLog: (entry, seq) =>
-    set((state) => {
-      if (
-        typeof seq === "number" &&
-        state.lastSeq !== null &&
-        seq <= state.lastSeq
-      ) {
-        return state;
-      }
+    appendLog: (entry, seq) =>
+      set((state) => {
+        if (
+          typeof seq === "number" &&
+          state.lastSeq !== null &&
+          seq <= state.lastSeq
+        ) {
+          return state;
+        }
 
-      let progressPercent = state.progressPercent;
-      let progressDetail: BenchmarkProgress | null = state.progressDetail;
-      if (entry.stream === "progress") {
-        const parsed = _parseProgress(entry.line);
-        progressPercent = parsed.pct;
-        progressDetail = parsed.detail;
-      }
+        let progressPercent = state.progressPercent;
+        let progressDetail: BenchmarkProgress | null = state.progressDetail;
+        if (entry.stream === "progress") {
+          const parsed = _parseProgress(entry.line);
+          progressPercent = parsed.pct;
+          progressDetail = parsed.detail;
+        }
 
-      const next =
-        state.logLines.length >= MAX_LOG_LINES
-          ? state.logLines.slice(state.logLines.length - MAX_LOG_LINES + 1)
-          : state.logLines.slice();
-      next.push(entry);
-      return {
-        logLines: next,
-        lastSeq: typeof seq === "number" ? seq : state.lastSeq,
-        stage: entry.stream === "status" ? entry.line : state.stage,
-        progressPercent,
-        progressDetail,
-      };
-    }),
-
-  applyBackendStatus: (status) =>
-    set((state) => {
-      const base = { hasHydrated: true, backendActive: status.is_benchmark_active };
-      if (status.is_benchmark_active && !state.isRunning && !state.ownsRun) {
+        const next =
+          state.logLines.length >= MAX_LOG_LINES
+            ? state.logLines.slice(state.logLines.length - MAX_LOG_LINES + 1)
+            : state.logLines.slice();
+        next.push(entry);
         return {
-          ...base,
-          isRunning: true,
-          phase: "running" as const,
-          task: null,
-          logLines: [],
-          lastSeq: null,
-          stage: null,
-          progressPercent: 0,
-          progressDetail: null,
-          result: null,
-          error: null,
-          cancelRequested: false,
-          startedAt: Date.now(),
+          logLines: next,
+          lastSeq: typeof seq === "number" ? seq : state.lastSeq,
+          stage: entry.stream === "status" ? entry.line : state.stage,
+          progressPercent,
+          progressDetail,
         };
-      }
-      if (!status.is_benchmark_active && state.isRunning && !state.ownsRun) {
-        if (status.last_op_status === "error") {
+      }),
+
+    applyBackendStatus: (status) =>
+      set((state) => {
+        const base = {
+          hasHydrated: true,
+          backendActive: status.is_benchmark_active,
+        };
+        if (status.is_benchmark_active && !state.isRunning && !state.ownsRun) {
           return {
             ...base,
-            isRunning: false,
-            phase: "error" as const,
-            error: status.last_op_error ?? "Benchmark failed",
+            isRunning: true,
+            phase: "running" as const,
+            task: null,
+            logLines: [],
+            lastSeq: null,
+            stage: null,
+            progressPercent: 0,
+            progressDetail: null,
+            result: null,
+            error: null,
+            cancelRequested: false,
+            startedAt: Date.now(),
           };
         }
-        if (status.last_op_status === "cancelled") {
-          return { ...base, isRunning: false, phase: "canceled" as const };
+        if (!status.is_benchmark_active && state.isRunning && !state.ownsRun) {
+          if (status.last_op_status === "error") {
+            return {
+              ...base,
+              isRunning: false,
+              phase: "error" as const,
+              error: status.last_op_error ?? "Benchmark failed",
+            };
+          }
+          if (status.last_op_status === "cancelled") {
+            return { ...base, isRunning: false, phase: "canceled" as const };
+          }
+          if (status.last_op_status === "success") {
+            return {
+              ...base,
+              isRunning: false,
+              phase: "success" as const,
+            };
+          }
+          return { ...base, isRunning: false, phase: "idle" as const };
         }
-        if (status.last_op_status === "success") {
-          return {
-            ...base,
-            isRunning: false,
-            phase: "success" as const,
-          };
-        }
-        return { ...base, isRunning: false, phase: "idle" as const };
-      }
-      return base;
-    }),
+        return base;
+      }),
 
-  reset: () =>
-    set((state) => ({
-      ...initialState,
-      hasHydrated: state.hasHydrated,
-      backendActive: state.backendActive,
-      runId: state.runId,
-    })),
+    reset: () =>
+      set((state) => ({
+        ...initialState,
+        hasHydrated: state.hasHydrated,
+        backendActive: state.backendActive,
+        runId: state.runId,
+      })),
 
-  requestCancel: async () => {
-    if (!get().isRunning) return;
-    set({ cancelRequested: true });
-    try {
-      await cancelBenchmark();
-    } catch {
-    }
-  },
-
-  run: async (checkpointPath, modelSource, task, extraParams) => {
-    const { useBenchmarksStore } = await import(
-      "@/features/benchmarks/stores/benchmarks-store"
-    );
-    if (useBenchmarksStore.getState().live) {
-      set({
-        phase: "error",
-        error: "A Config sweep is running. Stop it or let it finish first.",
-      });
-      return;
-    }
-    const runId = get().runId + 1;
-
-    set({
-      runId,
-      isRunning: true,
-      ownsRun: true,
-      task: task ?? "mmlu",
-      phase: "starting",
-      stage: null,
-      progressPercent: 0,
-      progressDetail: null,
-      logLines: [],
-      lastSeq: null,
-      connected: false,
-      reconnecting: false,
-      startedAt: Date.now(),
-      result: null,
-      error: null,
-      cancelRequested: false,
-    });
-
-    const isCurrent = () => get().runId === runId;
-
-    const runToken = newRunToken();
-
-    const runRecoverableOp = async (
-      post: () => Promise<BenchmarkOperationResponse>,
-    ): Promise<void> => {
-      let baseline: number | null = null;
+    requestCancel: async () => {
+      if (!get().isRunning) return;
+      set({ cancelRequested: true });
       try {
-        baseline = (await getBenchmarkStatus()).last_op_seq ?? 0;
-      } catch {
-        baseline = null;
-      }
-      // A cancel sent while the status probe was pending found nothing to cancel.
-      if (get().cancelRequested) throw new BenchmarkCanceledError();
-      let res: BenchmarkOperationResponse;
-      try {
-        res = await post();
-      } catch (err) {
-        if (!isRecoverableTransportError(err)) throw err;
-        set({ reconnecting: true });
-        try {
-          await recoverViaStatus(baseline, runToken, isCurrent);
-        } finally {
-          if (isCurrent()) set({ reconnecting: false });
-        }
+        await cancelBenchmark();
+      } catch {}
+    },
+
+    run: async (checkpointPath, modelSource, task, extraParams) => {
+      const { useBenchmarksStore } =
+        await import("@/features/benchmarks/stores/benchmarks-store");
+      if (useBenchmarksStore.getState().live) {
+        set({
+          phase: "error",
+          error: "A Config sweep is running. Stop it or let it finish first.",
+        });
         return;
       }
-      if (res.success === false) {
-        if (res.details?.cancelled) throw new BenchmarkCanceledError();
-        throw new Error(res.message || "Benchmark failed");
-      }
-    };
+      const runId = get().runId + 1;
 
-    try {
-const apiParams = {
+      set({
+        runId,
+        isRunning: true,
+        ownsRun: true,
+        task: task ?? "mmlu",
+        phase: "starting",
+        stage: null,
+        progressPercent: 0,
+        progressDetail: null,
+        logLines: [],
+        lastSeq: null,
+        connected: false,
+        reconnecting: false,
+        startedAt: Date.now(),
+        result: null,
+        error: null,
+        cancelRequested: false,
+      });
+
+      const isCurrent = () => get().runId === runId;
+
+      const runToken = newRunToken();
+
+      const runRecoverableOp = async (
+        post: () => Promise<BenchmarkOperationResponse>,
+      ): Promise<void> => {
+        let baseline: number | null = null;
+        try {
+          baseline = (await getBenchmarkStatus()).last_op_seq ?? 0;
+        } catch {
+          baseline = null;
+        }
+        // A cancel sent while the status probe was pending found nothing to cancel.
+        if (get().cancelRequested) throw new BenchmarkCanceledError();
+        let res: BenchmarkOperationResponse;
+        try {
+          res = await post();
+        } catch (err) {
+          if (!isRecoverableTransportError(err)) throw err;
+          set({ reconnecting: true });
+          try {
+            await recoverViaStatus(baseline, runToken, isCurrent);
+          } finally {
+            if (isCurrent()) set({ reconnecting: false });
+          }
+          return;
+        }
+        if (res.success === false) {
+          if (res.details?.cancelled) throw new BenchmarkCanceledError();
+          throw new Error(res.message || "Benchmark failed");
+        }
+      };
+
+      try {
+        const apiParams = {
           checkpoint_path: checkpointPath,
           model_source: modelSource,
           task: task ?? "mmlu",
@@ -346,42 +357,40 @@ const apiParams = {
             ? { expected_model: extraParams.expected_model }
             : {}),
         };
-      await runRecoverableOp(() =>
-        runBenchmark(apiParams),
-      );
-      if (!isCurrent()) return;
+        await runRecoverableOp(() => runBenchmark(apiParams));
+        if (!isCurrent()) return;
 
-      set({
-        phase: "success",
-        isRunning: false,
-        ownsRun: false,
-        reconnecting: false,
-        result: "Benchmark completed",
-      });
-    } catch (err) {
-      if (!isCurrent()) return;
-      if (get().cancelRequested || err instanceof BenchmarkCanceledError) {
         set({
-          phase: "canceled",
+          phase: "success",
           isRunning: false,
           ownsRun: false,
           reconnecting: false,
-          error: null,
+          result: "Benchmark completed",
         });
-      } else {
-        set({
-          phase: "error",
-          isRunning: false,
-          ownsRun: false,
-          reconnecting: false,
-          error: err instanceof Error ? err.message : "Benchmark failed",
-        });
+      } catch (err) {
+        if (!isCurrent()) return;
+        if (get().cancelRequested || err instanceof BenchmarkCanceledError) {
+          set({
+            phase: "canceled",
+            isRunning: false,
+            ownsRun: false,
+            reconnecting: false,
+            error: null,
+          });
+        } else {
+          set({
+            phase: "error",
+            isRunning: false,
+            ownsRun: false,
+            reconnecting: false,
+            error: err instanceof Error ? err.message : "Benchmark failed",
+          });
+        }
       }
-    }
-  },
-}));
+    },
+  }),
+);
 
 export function isBenchmarkPanelActive(state: BenchmarkRuntimeStore): boolean {
   return state.isRunning || state.phase !== "idle";
 }
-

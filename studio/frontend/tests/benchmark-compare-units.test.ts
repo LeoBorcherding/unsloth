@@ -38,7 +38,9 @@ test("non-ratio metrics keep their own units", () => {
 test("lower-is-better metrics rank the smaller score best", () => {
   const best = (name: string, scores: number[]) =>
     scores.reduce((a, b) =>
-      metricGoodness({ name, score: b }) > metricGoodness({ name, score: a }) ? b : a,
+      metricGoodness({ name, score: b }) > metricGoodness({ name, score: a })
+        ? b
+        : a,
     );
   assert.equal(best("word_perplexity,none", [12.3, 9.8]), 9.8);
   assert.equal(best("ter,none", [40, 30]), 30);
@@ -55,16 +57,30 @@ test("history and graph run list use the shared unit-aware formatter", () => {
   assert.doesNotMatch(history, /\(score \* 100\)\.toFixed/);
   // Detail view and Compare columns: every metric badge pairs the value with its own unit.
   assert.equal(
-    (history.match(/\{formatMetricValue\(m\)\}\s*\{isRatioScore\(m\) \? "%" : ""\}/g) ?? []).length,
+    (
+      history.match(
+        /\{formatMetricValue\(m\)\}\s*\{isRatioScore\(m\) \? "%" : ""\}/g,
+      ) ?? []
+    ).length,
     3,
   );
-  assert.match(history, /\{formatMetricValue\(metric\)\}\s*\{isRatioScore\(metric\) && \(/);
+  assert.match(
+    history,
+    /\{formatMetricValue\(metric\)\}\s*\{isRatioScore\(metric\) && \(/,
+  );
 });
 
 test("history and graph share the one isDisplayMetric", () => {
-  for (const f of ["benchmark-history-panel.tsx", "benchmark-graph-dialog.tsx"]) {
+  for (const f of [
+    "benchmark-history-panel.tsx",
+    "benchmark-graph-dialog.tsx",
+  ]) {
     const src = read(f);
     assert.doesNotMatch(src, /function isDisplayMetric/, f);
-    assert.match(src, /import \{[^}]*\bisDisplayMetric\b[^}]*\} from "\.\.\/lib\/compare-metrics"/, f);
+    assert.match(
+      src,
+      /import \{[^}]*\bisDisplayMetric\b[^}]*\} from "\.\.\/lib\/compare-metrics"/,
+      f,
+    );
   }
 });

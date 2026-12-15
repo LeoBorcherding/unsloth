@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-const ACCURACY_LIKE_RE =
-  /(em|exact|strict|flexible|acc|f1|match|score)/i;
+const ACCURACY_LIKE_RE = /(em|exact|strict|flexible|acc|f1|match|score)/i;
 
 // Perplexity-style metrics (lm-eval word/byte_perplexity, bits_per_byte, TER) improve downward.
 const LOWER_IS_BETTER_RE =
@@ -30,7 +29,10 @@ export function ratioTone(score: number): MetricTone {
 }
 
 /** Other units have no fixed scale to judge against, so they get no tone. */
-export function metricTone(m: { name: string; score: number }): MetricTone | null {
+export function metricTone(m: {
+  name: string;
+  score: number;
+}): MetricTone | null {
   return isRatioScore(m) && !isLowerBetter(m.name) ? ratioTone(m.score) : null;
 }
 

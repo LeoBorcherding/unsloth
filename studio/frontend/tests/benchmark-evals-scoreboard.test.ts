@@ -8,7 +8,10 @@ import { test } from "node:test";
 
 register("./bundler-resolver.mjs", import.meta.url);
 
-const libUrl = new URL("../src/features/benchmark/lib/scoreboard.ts", import.meta.url);
+const libUrl = new URL(
+  "../src/features/benchmark/lib/scoreboard.ts",
+  import.meta.url,
+);
 
 type Run = {
   id: string;
@@ -19,7 +22,13 @@ type Run = {
   metrics: { name: string; score: number; stderr: string | null }[];
 };
 
-const run = (i: number, model: string, metric: string, score: number, task = "arc_easy"): Run => ({
+const run = (
+  i: number,
+  model: string,
+  metric: string,
+  score: number,
+  task = "arc_easy",
+): Run => ({
   id: `r${i}`,
   task,
   model,
@@ -31,7 +40,10 @@ const run = (i: number, model: string, metric: string, score: number, task = "ar
 async function load() {
   assert.ok(existsSync(libUrl), "scoreboard logic lives in lib/scoreboard.ts");
   return (await import(libUrl.href)) as {
-    scoreboardData: (runs: Run[], maxModels: number) => {
+    scoreboardData: (
+      runs: Run[],
+      maxModels: number,
+    ) => {
       groups: { task: string; bars: { model: string; score: number }[] }[];
       models: string[];
       best: { model: string; score: number } | undefined;
@@ -48,13 +60,18 @@ test("bits_per_byte in [0,1] is not drawn as a percent and cannot win Best score
     ],
     7,
   );
-  assert.deepEqual(data.groups.map((g) => g.task), ["arc_easy"]);
+  assert.deepEqual(
+    data.groups.map((g) => g.task),
+    ["arc_easy"],
+  );
   assert.equal(data.best?.model, "a");
 });
 
 test("the seven most recently evaluated models are shown, not the first seven ever", async () => {
   const { scoreboardData } = await load();
-  const runs = Array.from({ length: 9 }, (_, i) => run(i, `m${i}`, "acc,none", 0.5));
+  const runs = Array.from({ length: 9 }, (_, i) =>
+    run(i, `m${i}`, "acc,none", 0.5),
+  );
   const data = scoreboardData(runs, 7);
   assert.equal(data.models.length, 7);
   assert.ok(data.models.includes("m8"), "the newest model shows");
@@ -65,7 +82,10 @@ test("the seven most recently evaluated models are shown, not the first seven ev
 
 test("the scoreboard component uses the shared logic", () => {
   const board = readFileSync(
-    new URL("../src/features/benchmark/components/eval-scoreboard.tsx", import.meta.url),
+    new URL(
+      "../src/features/benchmark/components/eval-scoreboard.tsx",
+      import.meta.url,
+    ),
     "utf8",
   );
   assert.match(board, /scoreboardData\(runs, palette\.length\)/);

@@ -6,13 +6,19 @@ import { readFileSync } from "node:fs";
 import { test } from "node:test";
 
 const dialog = readFileSync(
-  new URL("../src/features/benchmark/components/benchmark-graph-dialog.tsx", import.meta.url),
+  new URL(
+    "../src/features/benchmark/components/benchmark-graph-dialog.tsx",
+    import.meta.url,
+  ),
   "utf8",
 );
 
 test("run order is derived during render, not set from inside useMemo", () => {
   assert.doesNotMatch(dialog, /useMemo\(\(\) => \{\s*setOrderedIds/);
-  assert.match(dialog, /const runIds = useMemo\(\s*\(\) => reconcileOrder\(orderedIds, selectedRuns\)/);
+  assert.match(
+    dialog,
+    /const runIds = useMemo\(\s*\(\) => reconcileOrder\(orderedIds, selectedRuns\)/,
+  );
 });
 
 test("each generated chart's object URL is revoked when replaced or on close", () => {
