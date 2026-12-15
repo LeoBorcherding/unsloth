@@ -19,3 +19,16 @@ test("picking another quant of the loaded GGUF repo loads it before the eval run
     /value !== \(inferenceParams\.checkpoint \?\? undefined\) \|\| otherQuant/,
   );
 });
+
+test("a failed pick load is caught and shown, unless a newer pick replaced it", () => {
+  const src = readFileSync(
+    new URL("../src/features/benchmark/use-evals-model.ts", import.meta.url),
+    "utf8",
+  );
+  assert.doesNotMatch(src, /void selectModel\(\{/);
+  assert.match(src, /const pickId = \+\+pickEpochRef\.current;/);
+  assert.match(
+    src,
+    /\}\)\.catch\(\(err: unknown\) => \{\s*if \(pickEpochRef\.current !== pickId\) return;\s*toast\.error\(/,
+  );
+});
