@@ -98,6 +98,39 @@ def test_load_pipeline_resolves_the_base_before_the_device_target(monkeypatch):
         assert _resolve_diffusion_compute_dtype(seen["fam"], torch.float16) is dtype, base
 
 
+def test_preflight_sizing_prices_the_promoted_base(monkeypatch):
+    # _run_load and download_plan size the pick before load_pipeline swaps the family; both must see float32.
+    from core.inference.diffusion import DiffusionBackend
+
+    seen = {}
+
+    class _Stop(Exception):
+        pass
+
+    def _target(
+        self,
+        fam,
+        ordinal = None,
+    ):
+        seen["fam"] = fam
+        raise _Stop
+
+    monkeypatch.setattr(DiffusionBackend, "_target_for_ordinal", _target)
+    z = detect_family("Tongyi-MAI/Z-Image-Turbo")
+    for base, dtype in (
+        ("Tongyi-MAI/Z-Image", torch.float32),
+        ("Tongyi-MAI/Z-Image-Turbo", torch.float16),
+    ):
+        DiffusionBackend().declared_footprint_shortfall(
+            z,
+            base,
+            base,
+            kind = "pipeline",
+            declared_files = [("transformer/diffusion_pytorch_model.safetensors", 1 << 30)],
+        )
+        assert _resolve_diffusion_compute_dtype(seen["fam"], torch.float16) is dtype, base
+
+
 def test_video_families_declare_only_native():
     # The video loader resolves the dtype but installs no guard hooks, so a patching recipe there would render black.
     for fam in _VIDEO_FAMILIES:

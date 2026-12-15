@@ -17110,6 +17110,8 @@ class DiffusionBackend:
         """Pre-download unified-memory refusal for pipeline picks only, from Hub sizes, against total capacity so a resident model is ignored."""
         if fam is None or kind != "pipeline":
             return None
+        # Same family load_pipeline resolves, so a float32-promoted base is priced at float32.
+        fam = family_for_base(fam, base)
         declared_files = list(declared_files or ())
         if (
             max(0, int(prequant_bytes or 0)) <= 0
