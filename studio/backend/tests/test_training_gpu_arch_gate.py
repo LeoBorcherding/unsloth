@@ -437,6 +437,28 @@ class TestOneLoadedPackPerProcess:
             else:
                 assert dd.resolve_selected_cuda_ordinals([1]) == [1]
 
+    @pytest.mark.parametrize("off_torch, kind", [("vulkan", "gguf"), (None, "gguf")])
+    def test_the_image_route_gates_when_the_native_engine_is_disabled(
+        self, monkeypatch, no_mask, tmp_path, off_torch, kind
+    ):
+        # UNSLOTH_DIFFUSION_SD_CPP=0 sends the load to diffusers before the off-torch device or a native-only GGUF counts.
+        from core.inference import diffusion_device as dd
+        from core.inference import diffusion_engine_router as router
+        from routes import inference as routes
+
+        _install(monkeypatch, self._torch(tmp_path, [_props("gfx1010:xnack-"), _props("gfx1034")]))
+        monkeypatch.setattr(_hw_module, "resolve_requested_gpu_ids", lambda ids: list(ids))
+        monkeypatch.setattr(_hw_module, "get_parent_visible_gpu_ids", lambda: [0, 1])
+        monkeypatch.setattr(router, "off_torch_sd_cpp_device", lambda *a, **k: off_torch)
+        monkeypatch.setattr(router, "native_gguf_only", lambda fam, kind: off_torch is None)
+        monkeypatch.setenv("UNSLOTH_DIFFUSION_ENGINE", "auto")
+        monkeypatch.setenv("UNSLOTH_DIFFUSION_SD_CPP", "0")
+        with routes._torch_kernel_gate_for(None, None, kind):
+            with pytest.raises(ValueError):
+                dd.resolve_selected_cuda_ordinals([1])
+        with routes._torch_kernel_gate_for(None, "sd_cpp", kind):
+            assert dd.resolve_selected_cuda_ordinals([1]) == [1]
+
 
 class TestIdSpace:
     """Results are consumed as physical ids, so ordinals map through the mask."""

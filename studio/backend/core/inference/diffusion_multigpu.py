@@ -433,15 +433,17 @@ def _masked_host_reason() -> Optional[str]:
         return None
 
 
-def automatic_selection(primary: Optional[int]) -> Optional[MultiGpuSelection]:
+def automatic_selection(
+    primary: Optional[int], *, torch_kernels: bool = True
+) -> Optional[MultiGpuSelection]:
     """The selection of an automatic load: the ranked card (or the current one) plus every other parent-visible CUDA
     card. None on one GPU, XPU, MPS and CPU (the same cheap gate automatic ranking uses); a ROCm host with several
     cards selects its discrete cards around the current one (no ranking)."""
-    return automatic_selection_and_reason(primary)[0]
+    return automatic_selection_and_reason(primary, torch_kernels = torch_kernels)[0]
 
 
 def automatic_selection_and_reason(
-    primary: Optional[int],
+    primary: Optional[int], *, torch_kernels: bool = True
 ) -> tuple[Optional[MultiGpuSelection], Optional[str]]:
     """:func:`automatic_selection` plus why a host past the ranking gate (several CUDA cards) ends on one card.
 
@@ -473,6 +475,8 @@ def automatic_selection_and_reason(
     ordinals: Sequence[int] = range(count)
     if rocm:
         ordinals, why = _rocm_discrete_ordinals(int(primary), count)
+        if why is None and torch_kernels:
+            ordinals, why = _rocm_same_pack_ordinals(int(primary), ordinals)
         if why is not None:
             return None, why
     return selection_and_reason(primary, ordinals, automatic = True)
@@ -490,6 +494,28 @@ def _rocm_automatic_host() -> bool:
         return len(hw.get_parent_visible_gpu_ids()) >= 2
     except Exception:  # noqa: BLE001 -- unknown host keeps one card
         return False
+
+
+def _rocm_same_pack_ordinals(
+    primary: int, ordinals: Sequence[int]
+) -> tuple[tuple[int, ...], Optional[str]]:
+    """``ordinals`` without the cards a pre-HIP-10.1 runtime would run on another arch's kernel pack (they fault at the
+    first launch), or why the load stays on one card. Fails open."""
+    try:
+        from utils.hardware.hardware import rocm_ordinals_on_another_arch_pack
+
+        loaded, foreign = rocm_ordinals_on_another_arch_pack()
+    except Exception:  # noqa: BLE001
+        return tuple(ordinals), None
+    kept = tuple(o for o in ordinals if o not in foreign)
+    if primary in kept and len(kept) >= 2:
+        return kept, None
+    left = [
+        f"cuda:{o} left out: this ROCm runtime loads the {loaded} kernels for every GPU in the process"
+        for o in ordinals
+        if o in foreign
+    ]
+    return (tuple(ordinals), None) if not left else ((), "; ".join(left))
 
 
 def _rocm_discrete_ordinals(primary: int, count: int) -> tuple[tuple[int, ...], Optional[str]]:
@@ -613,15 +639,19 @@ class OneCardNote:
 
 
 def one_card_note(
-    primary: Optional[int], ordinals: Any
+    primary: Optional[int], ordinals: Any, *, torch_kernels: bool = True
 ) -> tuple[Optional[MultiGpuSelection], Optional[OneCardNote]]:
     """The selection of a load given begin_load's ``_gpu_ordinals``, and the note when a multi-card request ends on
     one card. Selections are those of :func:`automatic_selection` / :func:`make_selection`."""
     automatic = ordinals == AUTOMATIC_ORDINALS
     # the reason is asked for only when the selection is None, so a load keeps calling the two selection functions
     if automatic:
-        selection = automatic_selection(primary)
-        why = automatic_selection_and_reason(primary)[1] if selection is None else None
+        selection = automatic_selection(primary, torch_kernels = torch_kernels)
+        why = (
+            automatic_selection_and_reason(primary, torch_kernels = torch_kernels)[1]
+            if selection is None
+            else None
+        )
     else:
         selection = make_selection(primary, ordinals)
         why = selection_and_reason(primary, ordinals)[1] if selection is None and ordinals else None
@@ -673,7 +703,11 @@ def with_load_selection(run_load: Callable[..., Any]) -> Callable[..., Any]:
     @functools.wraps(run_load)
     def wrapper(self: Any, *args: Any, **kwargs: Any) -> Any:
         ordinals = kwargs.pop("_gpu_ordinals", None)
-        selection, note = one_card_note(kwargs.get("gpu_ordinal"), ordinals)
+        selection, note = one_card_note(
+            kwargs.get("gpu_ordinal"),
+            ordinals,
+            torch_kernels = getattr(self, "runs_torch_kernels", True),
+        )
         if note is not None:
             _log_info("diffusion.multigpu: %s", note.summary())
         before = getattr(getattr(self, "_state", None), "pipe", None)

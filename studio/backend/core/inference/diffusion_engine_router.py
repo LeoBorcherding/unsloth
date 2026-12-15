@@ -1124,12 +1124,13 @@ def pins_native_engine(
     fam: Optional[DiffusionFamily], *, engine: Optional[str], model_kind: Optional[str]
 ) -> bool:
     """A load sd.cpp serves whatever card is picked (``predict_engine``'s ``prefer_native``), knowable before the card."""
-    forced = _engine_config(engine)[0]
+    forced, sd_cpp_pref, _mps = _engine_config(engine)
     if (model_kind and model_kind != "gguf") or forced == ENGINE_DIFFUSERS:
         return False
-    return (
-        forced == ENGINE_SD_CPP
-        or native_gguf_only(fam, model_kind)
+    if forced == ENGINE_SD_CPP:
+        return True
+    return sd_cpp_pref not in _DISABLE_TOKENS and (
+        native_gguf_only(fam, model_kind)
         or off_torch_sd_cpp_device() is not None
     )
 
