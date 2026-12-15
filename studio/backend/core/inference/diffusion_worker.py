@@ -148,6 +148,7 @@ class DiffusionWorkerClient:
         self._callbacks: dict[int, Callable[..., Any]] = {}
         self._forget: "queue.SimpleQueue[tuple[str, int]]" = queue.SimpleQueue()
         self._forget_started = False
+        self.on_ref_dead: Callable[[int], None] = lambda serial: None
         self._stderr_tail: collections.deque = collections.deque(maxlen = _STDERR_TAIL_LINES)
 
     @property
@@ -223,6 +224,9 @@ class DiffusionWorkerClient:
                 message = _read_frame(proc.stdout)
                 if message[0] == "ready":
                     session.ready.set()
+                    continue
+                if message[0] == "ref_dead":
+                    self.on_ref_dead(message[1])
                     continue
                 if message[0] == "forget_callback":
                     # The worker dropped its stub (a listener removed, a load ended): nothing can call it.
@@ -486,11 +490,16 @@ class DiffusionWorkerBackend:
             ),
         )
         object.__setattr__(self, "_refs", {})
+        self._client.on_ref_dead = self._ref_dead
         object.__setattr__(self, "_signatures", {})
         object.__setattr__(self, "_local_lock", threading.Lock())
         object.__setattr__(self, "_in_flight", 0)
         object.__setattr__(self, "_holders", [])
         object.__setattr__(self, "_tokens", weakref.WeakValueDictionary())
+
+    def _ref_dead(self, serial: int) -> None:
+        with self._local_lock:
+            self._refs.pop(serial, None)
 
     @staticmethod
     def _account() -> Any:
@@ -517,10 +526,13 @@ class DiffusionWorkerBackend:
             forward.__signature__ = _rebuild_signature(value[2])
             return forward
         if isinstance(value, tuple) and len(value) == 3 and value[0] == _RemoteRef.__name__:
-            key = (value[1], value[2])
-            ref = self._refs.get(key)
-            if ref is None:
-                ref = self._refs[key] = _RemoteRef(value[1], value[2])
+            # Serials are never reused, so a cached proxy only ever means the object it was made for;
+            # the worker says when that object dies, and the entry goes.
+            serial = value[2]
+            with self._local_lock:
+                ref = self._refs.get(serial)
+                if ref is None:
+                    ref = self._refs[serial] = _RemoteRef(value[1], serial)
             return ref
         return value
 
@@ -596,9 +608,18 @@ class DiffusionWorkerBackend:
     @contextmanager
     def generation_waiter(self, cancel: threading.Event):
         # Registered in the child's backend, so a Stop during a load or unload reaches this waiter there.
-        call_id, pending = self._client.submit(
-            "waiter", "generation_waiter", account = self._account()
-        )
+        with self._held_with_stop("generation_waiter", cancel):
+            yield
+
+    @contextmanager
+    def generation_rider(self, cancel: threading.Event):
+        # A request riding an open coalesced batch: a Stop reaches it in the child's backend too.
+        with self._held_with_stop("generation_rider", cancel):
+            yield
+
+    @contextmanager
+    def _held_with_stop(self, method: str, cancel: threading.Event):
+        call_id, pending = self._client.submit("waiter", method, account = self._account())
 
         def relay() -> None:
             pending.event.wait()
@@ -768,6 +789,57 @@ def _recheck_spec(only_if: Any) -> Optional[tuple]:
     return (kind, *rest[:-1], ident)
 
 
+class _RefSerials:
+    """Worker-side serials for live objects sent as refs. ``id()`` can be reused once an object dies;
+    a serial is tied to the object itself, held weakly where it can be, so it is never reused."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._next = itertools.count(1)
+        self._by_id: dict[int, tuple[int, Callable[[], Any]]] = {}
+        # Unweakrefable objects (a lock) are held strongly, only the latest per attribute name.
+        self._strong: dict[str, int] = {}
+        # Set by serve: queues a frame, so it is safe from a weakref callback mid-GC.
+        self.on_dead: Callable[[int], None] = lambda serial: None
+
+    def serial(self, name: str, value: Any) -> int:
+        key = id(value)
+        with self._lock:
+            entry = self._by_id.get(key)
+            if entry is not None and entry[1]() is value:
+                return entry[0]
+            serial = next(self._next)
+            try:
+                ref = weakref.ref(value, lambda _, key = key, serial = serial: self._drop(key, serial))
+            except TypeError:
+                ref = lambda value = value: value  # noqa: E731 - held: this id cannot be reused meanwhile
+                old = self._strong.get(name)
+                if old is not None and old != key:
+                    replaced = self._by_id.pop(old, None)
+                    if replaced is not None:
+                        self.on_dead(replaced[0])
+                self._strong[name] = key
+            self._by_id[key] = (serial, ref)
+            return serial
+
+    def matches(self, value: Any, serial: Optional[int]) -> bool:
+        if value is None or serial is None:
+            return False
+        with self._lock:
+            entry = self._by_id.get(id(value))
+        return entry is not None and entry[0] == serial and entry[1]() is value
+
+    def _drop(self, key: int, serial: int) -> None:
+        with self._lock:
+            entry = self._by_id.get(key)
+            if entry is not None and entry[0] == serial:
+                del self._by_id[key]
+        self.on_dead(serial)
+
+
+_SERIALS = _RefSerials()
+
+
 def _child_guard(engine: Any, spec: tuple) -> Callable[[], bool]:
     from core.inference.media_load_ids import named_guard, resident_guard
 
@@ -777,7 +849,7 @@ def _child_guard(engine: Any, spec: tuple) -> Callable[[], bool]:
     def held() -> Any:
         # The child's state, while it is still the object the server saw; None once it is gone.
         state = getattr(engine, "_state", None)
-        return state if ident is not None and id(state) == ident else None
+        return state if _SERIALS.matches(state, ident) else None
 
     if kind == "named":
         return named_guard(engine, rest[0], held)
@@ -793,7 +865,7 @@ def _encode_attr(name: str, value: Any) -> Any:
         pickle.dumps(value, protocol = _PICKLE_PROTOCOL)
         return value
     except Exception:  # noqa: BLE001 - live objects (a pipeline, an Event) go back as a ref
-        return (_RemoteRef.__name__, name, id(value))
+        return (_RemoteRef.__name__, name, _SERIALS.serial(name, value))
 
 
 def _error_frame(call_id: int, exc: BaseException) -> tuple:
@@ -836,13 +908,15 @@ def serve(target: Any, stdin, stdout) -> None:
     replies: dict[int, _Pending] = {}
     replies_lock = threading.Lock()
     # Written by a sender thread: a finalizer can run while this thread already holds send_lock.
-    dropped: "queue.SimpleQueue[int]" = queue.SimpleQueue()
+    outbox: "queue.SimpleQueue[tuple]" = queue.SimpleQueue()
 
-    def send_dropped() -> None:
+    def send_outbox() -> None:
         while True:
-            _write_frame(stdout, send_lock, ("forget_callback", dropped.get()))
+            _write_frame(stdout, send_lock, outbox.get())
 
-    threading.Thread(target = send_dropped, daemon = True, name = "diffusion-worker-dropped").start()
+    _SERIALS.on_dead = lambda serial: outbox.put(("ref_dead", serial))
+
+    threading.Thread(target = send_outbox, daemon = True, name = "diffusion-worker-outbox").start()
 
     def callback_stub(callback_id: int) -> Callable[..., Any]:
         def stub(*args: Any, **kwargs: Any) -> Any:
@@ -857,7 +931,7 @@ def serve(target: Any, stdin, stdout) -> None:
                 return pending.value
             raise pending.value
 
-        weakref.finalize(stub, dropped.put, callback_id)
+        weakref.finalize(stub, outbox.put, ("forget_callback", callback_id))
         return stub
 
     def incoming(value: Any) -> Any:
@@ -970,8 +1044,8 @@ def serve(target: Any, stdin, stdout) -> None:
             try:
                 account, method = pickle.loads(message[2])
                 # The queued waiter is told when a Stop reaches it; a slot turn just holds its place.
-                if method == "generation_waiter":
-                    manager = target.generation_waiter(waited)
+                if method in ("generation_waiter", "generation_rider"):
+                    manager = getattr(target, method)(waited)
                 elif method == "jump_slot_queue":
                     manager = target.jump_slot_queue()
                 else:

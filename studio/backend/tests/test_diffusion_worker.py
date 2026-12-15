@@ -37,6 +37,11 @@ _FAKE = textwrap.dedent(
             super().__init__(f"{a}/{b}")
 
 
+    class Holder:
+        def __init__(self):
+            self.lock = threading.Lock()
+
+
     class Fake:
         def __init__(self):
             self._state = threading.Lock()
@@ -51,6 +56,8 @@ _FAKE = textwrap.dedent(
             self.listeners = []
             self.turns = 0
             self.slot_turns = []
+            self.riders = {}
+            self._thing = Holder()
 
         @property
         def is_loaded(self):
@@ -116,6 +123,23 @@ _FAKE = textwrap.dedent(
                 yield
             finally:
                 self.waiters.pop(cancel, None)
+
+        @contextlib.contextmanager
+        def generation_rider(self, cancel):
+            self.riders[cancel] = current_account_id()
+            try:
+                yield
+            finally:
+                self.riders.pop(cancel, None)
+
+        def stop_riders(self):
+            for cancel in list(self.riders):
+                cancel.set()
+            return len(self.riders)
+
+        def renew_thing(self):
+            self._thing = None
+            self._thing = Holder()
 
         def set_transition(self, value):
             self.transition = value
@@ -575,6 +599,31 @@ def test_a_slot_turn_is_held_in_the_worker(backend):
     with backend.jump_slot_queue():
         assert backend.turn_count() == 1
     assert _until(lambda: backend.turn_count() == 0)
+
+
+def test_a_rider_is_held_in_the_worker_and_told_of_a_stop(backend):
+    stopped = threading.Event()
+    with backend.generation_rider(stopped):
+        # Entered in frame order, so the Stop sent right behind it already finds it.
+        assert backend.stop_riders() == 1
+        assert stopped.wait(5)
+    assert _until(lambda: backend.stop_riders() == 0)
+
+
+def test_a_replaced_object_never_reads_as_the_old_one(backend):
+    first = backend._thing
+    assert backend._thing is first
+    for _ in range(20):
+        # CPython often reuses the freed id() for the new object.
+        backend.renew_thing()
+        assert backend._thing is not first
+    assert _until(lambda: len(backend._refs) <= 3)
+
+
+def test_a_replaced_lock_never_reads_as_the_old_one(backend):
+    first = backend._state
+    backend.swap_state()
+    assert backend._state is not first
 
 
 def test_get_diffusion_backend_returns_the_worker_proxy(monkeypatch):
