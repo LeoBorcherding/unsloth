@@ -83,6 +83,38 @@ def test_an_allocation_failure_after_warmup_is_left_to_the_oom_rung():
     )
 
 
+@pytest.mark.parametrize(
+    "abort_line",
+    [
+        "D:\\a\\llama.cpp\\ggml\\src\\ggml-vulkan\\ggml-vulkan.cpp:16700: GGML_ASSERT(pipeline->compiled) failed",
+        "ggml_vulkan: Error: Missing op: SOFT_MAX\n/src/ggml/src/ggml-vulkan/ggml-vulkan.cpp:9120: fatal error",
+    ],
+)
+def test_a_ggml_abort_after_warmup_is_not_halved(abort_line):
+    assert (
+        lc._halved_ctx_after_vulkan_warmup_crash(
+            ["llama-server", "-c", "496384"],
+            "\n".join(WARMUP_CRASH + [abort_line]),
+            True,
+            _memory_failure,
+        )
+        is None
+    )
+
+
+def test_a_device_loss_after_warmup_still_halves():
+    lost = [
+        "E ggml_vulkan: device lost on AMD Radeon(TM) 8060S Graphics",
+        "E ggml_vulkan: queue.submit(submits, fence) at D:\\a\\ggml-vulkan.cpp:342",
+    ]
+    assert (
+        lc._halved_ctx_after_vulkan_warmup_crash(
+            ["llama-server", "-c", "496384"], "\n".join(WARMUP_CRASH + lost), True, _memory_failure
+        )
+        == 248064
+    )
+
+
 def test_no_halving_below_the_floor_or_without_a_context():
     floor = lc._CTX_HALVE_FLOOR
     out = "\n".join(WARMUP_CRASH)

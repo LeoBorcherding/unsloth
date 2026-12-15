@@ -8056,6 +8056,8 @@ def _halved_ctx_after_oom(cmd: Sequence[str], output: str, is_memory_failure) ->
 _WARMUP_MARKER = "warming up the model with an empty run"
 # A Vulkan warmup crash may also be a kernel bug no context fixes: two halvings at most.
 _CTX_WARMUP_HALVE_MAX = 2
+# ggml_abort's "file:line: " header, printed by GGML_ASSERT, GGML_ABORT and a missing Vulkan op.
+_GGML_ABORT_LINE_RE = re.compile(r"\.(?:c|cc|cpp|cu|h|hpp):\d+: ", re.MULTILINE)
 
 
 def _halved_ctx_after_vulkan_warmup_crash(
@@ -8063,15 +8065,17 @@ def _halved_ctx_after_vulkan_warmup_crash(
 ) -> Optional[int]:
     """Half of the launched -c when a Vulkan child hard-crashed in the warmup run (#21380).
 
-    The context and compute buffers were already allocated, so this is not the OOM the rung
-    above handles: on Windows AMD iGPUs a very large cache makes the warmup dispatch long
-    enough to lose the device, which kills the child with an NTSTATUS code and no message.
-    None when there is no -c, the child never reached warmup, the tail names a memory
-    failure (the OOM rung's case), or half drops below the floor."""
+    The buffers were already allocated, so this is not the OOM rung's case: a very large
+    cache can make the warmup dispatch run long enough to lose the device. None when there
+    is no -c, the child never reached warmup, the tail names a memory failure or a ggml
+    abort (a smaller context fixes neither), or half drops below the floor."""
     if "-c" not in cmd or not hard_crash:
         return None
     at = output.rfind(_WARMUP_MARKER)
-    if at < 0 or is_memory_failure(output[at:]):
+    if at < 0:
+        return None
+    tail = output[at:]
+    if is_memory_failure(tail) or _GGML_ABORT_LINE_RE.search(tail):
         return None
     try:
         ctx = int(cmd[list(cmd).index("-c") + 1])
