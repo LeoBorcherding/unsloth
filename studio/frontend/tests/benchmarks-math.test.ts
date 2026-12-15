@@ -12,6 +12,7 @@ import {
   aggregate,
   baseLine,
   canonicalSpec,
+  completionTokens,
   contextSteps,
   depthSeries,
   familyOf,
@@ -24,6 +25,8 @@ import {
   promptsFor,
   rampingRows,
   servedMismatch,
+  spilled,
+  splitPrompts,
   sweepVariants,
   osShort,
   toMarkdown,
@@ -123,8 +126,8 @@ test("families follow the mode, including legacy spellings", () => {
 });
 
 test("every preset has unique labels, since a label is a row's identity", () => {
-  for (const kind of ["spec", "draft", "ngram", "dspark", "kv", "context", "parallel", "tune"] as const) {
-    const labels = sweepVariants(kind, 131072).map((v) => v.label);
+  for (const kind of ["spec", "draft", "ngram", "dspark", "kv", "context", "parallel", "offload", "tune"] as const) {
+    const labels = sweepVariants(kind, 131072, { layers: 48, moeLayers: 40 }).map((v) => v.label);
     assert.equal(new Set(labels).size, labels.length, kind);
   }
 });
@@ -374,4 +377,40 @@ test("a context row served with a smaller window is skipped, not charted at its 
   assert.equal(servedMismatch(ctx128k, { context_length: 131072 }), null);
   assert.equal(servedMismatch(ctx128k, {}), null);
   assert.equal(servedMismatch({ label: "auto", load: { max_seq_length: 0 } }, { context_length: 8192 }), null);
+});
+
+test("a reply without server timings counts the usage chunk, never streamed deltas", () => {
+  assert.equal(completionTokens({ predicted_n: 256 }, 250), 256);
+  assert.equal(completionTokens({}, 250), 250);
+  assert.equal(completionTokens({}, 0), null);
+  assert.equal(completionTokens({}, null), null);
+});
+
+test("KV, draft-cache and parallel rows drop chat's inherited flags for their field", () => {
+  const sent = (load: Variant["load"], args: string[]) =>
+    variantLoad({ model_path: "m.gguf", llama_extra_args: args }, { label: "row", load }).llama_extra_args;
+  assert.deepEqual(sent({ cache_type_kv: "f16" }, ["-ctk", "q8_0", "--cache-type-v=q8_0", "-t", "8"]), ["-t", "8"]);
+  assert.deepEqual(
+    sent({ spec_draft_cache_type: "q4_0" }, ["-ctkd", "q8_0", "--spec-draft-type-v", "q8_0", "--cache-type-v-draft=f16", "--jinja"]),
+    ["--jinja"],
+  );
+  assert.deepEqual(sent({ n_parallel: 2 }, ["--n-parallel", "4", "-np=3", "--jinja"]), ["--jinja"]);
+  // Rows that don't set the field keep chat's flags.
+  assert.deepEqual(sent({ n_parallel: 2 }, ["-ctk", "q8_0"]), ["-ctk", "q8_0"]);
+});
+
+test("the speed floor: absolute under 2 tok/s, relative only on measured reps", () => {
+  assert.equal(spilled(18, false, 100), true);
+  assert.equal(spilled(25, false, 100), false);
+  assert.equal(spilled(1.5, true, 0), true);
+  assert.equal(spilled(15, true, 100), false);
+  // fastest 0 is how an offload sweep turns the relative floor off.
+  assert.equal(spilled(15, false, 0), false);
+  assert.equal(spilled(0, false, 100), false);
+});
+
+test("the prompt editor and the run split custom prompts on the same separator", () => {
+  const text = "a\n----\nb\r\n --- \r\nc";
+  assert.equal(splitPrompts(text).length, 3);
+  assert.deepEqual(promptsFor("custom", text), ["a", "b", "c"]);
 });

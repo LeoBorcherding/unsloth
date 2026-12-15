@@ -469,23 +469,6 @@ export function describeFallback(code: string): string {
   return FALLBACK_REASON[code] ?? code.replace(/_/g, " ");
 }
 
-export function userExtraArgs(
-  args: readonly string[] | null | undefined,
-): string[] {
-  const out: string[] = [];
-  const list = args ?? [];
-  for (let i = 0; i < list.length; i++) {
-    const eq = list[i].indexOf("=");
-    const name = eq >= 0 ? list[i].slice(0, eq) : list[i];
-    if (NGRAM_FLAGS.includes(name)) {
-      if (eq < 0) i++; // its value is a separate token
-      continue;
-    }
-    out.push(list[i]);
-  }
-  return out;
-}
-
 const OFFLOAD_VALUE_FLAGS = [
   "-ngl",
   "--gpu-layers",
@@ -496,96 +479,49 @@ const OFFLOAD_VALUE_FLAGS = [
   "--fit",
 ];
 const OFFLOAD_BOOL_FLAGS = ["-cmoe", "--cpu-moe"];
-
-function stripOffloadArgs(args: readonly string[] | null | undefined): string[] {
-  const out: string[] = [];
-  const list = args ?? [];
-  for (let i = 0; i < list.length; i++) {
-    const eq = list[i].indexOf("=");
-    const name = eq >= 0 ? list[i].slice(0, eq) : list[i];
-    if (OFFLOAD_VALUE_FLAGS.includes(name)) {
-      if (eq < 0) i++; // its value is a separate token
-      continue;
-    }
-    if (OFFLOAD_BOOL_FLAGS.includes(name)) continue;
-    out.push(list[i]);
-  }
-  return out;
-}
-
 const SPEC_DEPTH_FLAGS = [
   "--draft-max",
   "--draft-min",
   "--spec-draft-n-max",
   "--spec-draft-n-min",
 ];
-
-function stripSpecDepthArgs(args: readonly string[] | null | undefined): string[] {
-  const out: string[] = [];
-  const list = args ?? [];
-  for (let i = 0; i < list.length; i++) {
-    const eq = list[i].indexOf("=");
-    const name = eq >= 0 ? list[i].slice(0, eq) : list[i];
-    if (SPEC_DEPTH_FLAGS.includes(name)) {
-      if (eq < 0) i++; // its value is a separate token
-      continue;
-    }
-    out.push(list[i]);
-  }
-  return out;
-}
-
 const SPEC_MODE_VALUE_FLAGS = ["--spec-type"];
 const SPEC_MODE_BOOL_FLAGS = ["--spec-default"];
-
-function stripSpecModeArgs(args: readonly string[] | null | undefined): string[] {
-  const out: string[] = [];
-  const list = args ?? [];
-  for (let i = 0; i < list.length; i++) {
-    const eq = list[i].indexOf("=");
-    const name = eq >= 0 ? list[i].slice(0, eq) : list[i];
-    if (SPEC_MODE_VALUE_FLAGS.includes(name)) {
-      if (eq < 0) i++; // its value is a separate token
-      continue;
-    }
-    if (SPEC_MODE_BOOL_FLAGS.includes(name)) continue;
-    out.push(list[i]);
-  }
-  return out;
-}
-
 const CONTEXT_FLAGS = ["-c", "--ctx-size"];
+const PARALLEL_FLAGS = ["-np", "--parallel", "--n-parallel"];
+const KV_CACHE_FLAGS = ["-ctk", "--cache-type-k", "-ctv", "--cache-type-v"];
+const DRAFT_CACHE_FLAGS = [
+  "-ctkd",
+  "--cache-type-k-draft",
+  "--spec-draft-type-k",
+  "-ctvd",
+  "--cache-type-v-draft",
+  "--spec-draft-type-v",
+];
 
-function stripContextArgs(args: readonly string[] | null | undefined): string[] {
+function stripFlags(
+  args: readonly string[],
+  valueFlags: readonly string[],
+  boolFlags: readonly string[] = [],
+): string[] {
   const out: string[] = [];
-  const list = args ?? [];
-  for (let i = 0; i < list.length; i++) {
-    const eq = list[i].indexOf("=");
-    const name = eq >= 0 ? list[i].slice(0, eq) : list[i];
-    if (CONTEXT_FLAGS.includes(name)) {
+  for (let i = 0; i < args.length; i++) {
+    const eq = args[i].indexOf("=");
+    const name = eq >= 0 ? args[i].slice(0, eq) : args[i];
+    if (valueFlags.includes(name)) {
       if (eq < 0) i++; // its value is a separate token
       continue;
     }
-    out.push(list[i]);
+    if (boolFlags.includes(name)) continue;
+    out.push(args[i]);
   }
   return out;
 }
 
-const PARALLEL_FLAGS = ["-np", "--parallel"];
-
-function stripParallelArgs(args: readonly string[] | null | undefined): string[] {
-  const out: string[] = [];
-  const list = args ?? [];
-  for (let i = 0; i < list.length; i++) {
-    const eq = list[i].indexOf("=");
-    const name = eq >= 0 ? list[i].slice(0, eq) : list[i];
-    if (PARALLEL_FLAGS.includes(name)) {
-      if (eq < 0) i++; // its value is a separate token
-      continue;
-    }
-    out.push(list[i]);
-  }
-  return out;
+export function userExtraArgs(
+  args: readonly string[] | null | undefined,
+): string[] {
+  return stripFlags(args ?? [], NGRAM_FLAGS);
 }
 
 export function variantLoad<T extends LoadPayload>(
@@ -597,16 +533,26 @@ export function variantLoad<T extends LoadPayload>(
   // which /load would promote over the row's requested layer count. A row that owns speculative
   // decoding must not inherit chat's --spec-type / --spec-default (which would take the mode) nor
   // --draft-max / --spec-draft-n-max (which would override the depth the row asked for). A context
-  // row must not inherit chat's -c / --ctx-size, which last-wins over its requested window.
+  // row must not inherit chat's -c / --ctx-size, which last-wins over its requested window. KV and
+  // draft-cache rows must not inherit chat's cache-type flags, which the backend keeps over the field.
   let baseArgs = base.llama_extra_args ?? [];
-  if (variant.load.gpu_memory_mode !== undefined)
-    baseArgs = stripOffloadArgs(baseArgs);
-  if (variant.load.speculative_type !== undefined)
-    baseArgs = stripSpecModeArgs(stripSpecDepthArgs(baseArgs));
-  if (variant.load.max_seq_length !== undefined)
-    baseArgs = stripContextArgs(baseArgs);
-  if (variant.load.n_parallel !== undefined)
-    baseArgs = stripParallelArgs(baseArgs);
+  const load = variant.load;
+  if (load.gpu_memory_mode !== undefined)
+    baseArgs = stripFlags(baseArgs, OFFLOAD_VALUE_FLAGS, OFFLOAD_BOOL_FLAGS);
+  if (load.speculative_type !== undefined)
+    baseArgs = stripFlags(
+      baseArgs,
+      [...SPEC_MODE_VALUE_FLAGS, ...SPEC_DEPTH_FLAGS],
+      SPEC_MODE_BOOL_FLAGS,
+    );
+  if (load.max_seq_length !== undefined)
+    baseArgs = stripFlags(baseArgs, CONTEXT_FLAGS);
+  if (load.n_parallel !== undefined)
+    baseArgs = stripFlags(baseArgs, PARALLEL_FLAGS);
+  if (load.cache_type_kv !== undefined)
+    baseArgs = stripFlags(baseArgs, KV_CACHE_FLAGS);
+  if (load.spec_draft_cache_type !== undefined)
+    baseArgs = stripFlags(baseArgs, DRAFT_CACHE_FLAGS);
   return {
     ...base,
     ...rest,
@@ -711,10 +657,14 @@ export const PROMPT_SETS: PromptSet[] = [
 
 export const CUSTOM_PROMPT_ID = "custom";
 
+/** Custom prompts, untrimmed: the editor's boxes and the run's prompts split the same way. */
+export function splitPrompts(custom: string): string[] {
+  return custom.split(/\r?\n[ \t]*---+[ \t]*\r?\n/);
+}
+
 export function promptsFor(setId: string, custom: string): string[] {
   if (setId === CUSTOM_PROMPT_ID) {
-    const lines = custom
-      .split(/\n\s*---+\s*\n/)
+    const lines = splitPrompts(custom)
       .map((p) => p.trim())
       .filter(Boolean);
     return lines.length ? lines : [];
@@ -826,6 +776,34 @@ function mean(xs: number[]): number | null {
 
 function finite(x: number | null): x is number {
   return x !== null && Number.isFinite(x);
+}
+
+/** Tokens a completion generated: llama-server's timings, else the usage chunk. Neither means
+ *  unknown: a streamed-delta count is chunks, not tokens. */
+export function completionTokens(
+  timings: Record<string, unknown>,
+  usageTokens: number | null,
+): number | null {
+  const n = timings.predicted_n;
+  if (typeof n === "number" && Number.isFinite(n)) return n;
+  return typeof usageTokens === "number" &&
+    Number.isFinite(usageTokens) &&
+    usageTokens > 0
+    ? usageTokens
+    : null;
+}
+
+// Below this, or below a fifth of the fastest row so far, a row is spilling, not running.
+const FLOOR_TPS = 2;
+const FLOOR_FRACTION = 0.2;
+
+/** Whether a measured rate means the row spilled out of VRAM; `fastest` 0 skips the relative floor. */
+export function spilled(rate: number, warmup: boolean, fastest: number): boolean {
+  if (!(rate > 0)) return false;
+  return (
+    rate < FLOOR_TPS ||
+    (!warmup && fastest > 0 && rate < fastest * FLOOR_FRACTION)
+  );
 }
 
 export function aggregate(

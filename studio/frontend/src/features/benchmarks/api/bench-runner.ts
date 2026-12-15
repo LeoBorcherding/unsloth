@@ -25,9 +25,11 @@ import {
   type RunMeta,
   type RunResult,
   type VariantOutcome,
+  completionTokens,
   offloadDemand,
   promptsFor,
   servedMismatch,
+  spilled,
   variantLoad,
 } from "../lib/bench-math";
 
@@ -114,7 +116,7 @@ async function readMeta(signal: AbortSignal): Promise<RunMeta> {
 interface Completion {
   ttftMs: number | null;
   wallMs: number;
-  clientTokens: number;
+  usageTokens: number | null;
   timings: Record<string, unknown>;
 }
 
@@ -122,8 +124,6 @@ class RowLimitError extends Error {}
 
 const LOAD_LIMIT_MS = 8 * 60_000;
 const MIN_GEN_LIMIT_MS = 90_000;
-const FLOOR_TPS = 2;
-const FLOOR_FRACTION = 0.2;
 
 async function readVramUsedGb(signal: AbortSignal): Promise<number | null> {
   try {
@@ -214,7 +214,7 @@ async function streamOnce(
   const decoder = new TextDecoder();
   let buffer = "";
   let ttftMs: number | null = null;
-  let clientTokens = 0;
+  // Only the server's counts are tokens: one SSE delta can carry several.
   let usageTokens: number | null = null;
   let timings: Record<string, unknown> = {};
   let finished = false;
@@ -258,10 +258,7 @@ async function streamOnce(
           delta.reasoning_content,
           delta.reasoning,
         ].find((x) => typeof x === "string" && x.length > 0);
-        if (piece) {
-          clientTokens += 1;
-          if (ttftMs === null) ttftMs = performance.now() - started;
-        }
+        if (piece && ttftMs === null) ttftMs = performance.now() - started;
       }
     }
   }
@@ -269,7 +266,7 @@ async function streamOnce(
   return {
     ttftMs,
     wallMs: performance.now() - started,
-    clientTokens: usageTokens ?? clientTokens,
+    usageTokens,
     timings,
   };
 }
@@ -486,7 +483,7 @@ export async function runBenchmark(
           break;
         }
         const t = c.timings;
-        const genTokens = num(t.predicted_n);
+        const genTokens = completionTokens(t, c.usageTokens);
         const decodeMs = c.ttftMs === null ? null : c.wallMs - c.ttftMs;
         const result: RunResult = {
           variant: variant.label,
@@ -500,8 +497,8 @@ export async function runBenchmark(
           ttftMs: c.ttftMs,
           wallMs: c.wallMs,
           clientTps:
-            decodeMs && decodeMs > 0
-              ? ((genTokens ?? c.clientTokens) / decodeMs) * 1000
+            genTokens !== null && decodeMs && decodeMs > 0
+              ? (genTokens / decodeMs) * 1000
               : null,
           draftN: num(t.draft_n),
           draftAccepted: num(t.draft_n_accepted),
@@ -511,14 +508,7 @@ export async function runBenchmark(
         run.results.push(result);
         events.onResult(result);
         const rate = result.tps ?? result.clientTps ?? 0;
-        if (
-          rate > 0 &&
-          (rate < FLOOR_TPS ||
-            (!warmup &&
-              relativeFloor &&
-              fastest > 0 &&
-              rate < fastest * FLOOR_FRACTION))
-        ) {
+        if (spilled(rate, warmup, relativeFloor ? fastest : 0)) {
           rowFailure = `ran at ${rate.toFixed(1)} tok/s, far below the other rows, which means it spilled out of VRAM. Stopped to keep the machine responsive`;
           rowFailureLimited = true;
           rowFloorStop = true;
@@ -580,7 +570,7 @@ export async function runBenchmark(
   return run;
 }
 
-// Not randomUUID: Studio on a LAN address is not a secure context.
+// Not randomUUID: Unsloth Studio on a LAN address is not a secure context.
 function loadRequestId(): string {
   return Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte) =>
     byte.toString(16).padStart(2, "0"),
