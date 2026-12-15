@@ -24,7 +24,7 @@ test("history and scoreboard load on mount, mid-run included, and again when a r
   for (const file of ["components/benchmark-history-panel.tsx", "components/eval-scoreboard.tsx"]) {
     const src = read(file);
     assert.match(src, /\(s\) => s\.phase === "running" \|\| s\.phase === "starting",/, file);
-    assert.match(src, /\}, \[(fetchRuns, )?running\]\);/, file);
+    assert.match(src, /\}, \[(fetchRuns, )?running(, historyRevision)?\]\);/, file);
     assert.doesNotMatch(src, /if \(phase === "running" \|\| phase === "starting"\) return;/, file);
   }
 });

@@ -21,3 +21,12 @@ test("a deleted run leaves the selection, single delete included", () => {
   assert.match(panel, /for \(const id of deleted\) next\.delete\(id\);/);
   assert.match(panel, /const handleDelete = useCallback\(\s*\(runId: string\) => deleteRuns\(\[runId\]\)/);
 });
+
+test("a delete tells the scoreboard to refetch", () => {
+  const board = readFileSync(
+    new URL("../src/features/benchmark/components/eval-scoreboard.tsx", import.meta.url),
+    "utf8",
+  );
+  assert.match(panel, /if \(deleted\.size > 0\) \{\s*useBenchmarkRuntimeStore\.getState\(\)\.historyChanged\(\);/);
+  assert.match(board, /\}, \[running, historyRevision\]\);/);
+});

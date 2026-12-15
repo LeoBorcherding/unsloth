@@ -125,6 +125,8 @@ interface BenchmarkRuntimeState {
   hasHydrated: boolean;
   backendActive: boolean;
   runId: number;
+  /** Bumped when history changes outside a run (a delete), so every view of it refetches. */
+  historyRevision: number;
 }
 
 interface BenchmarkRuntimeActions {
@@ -134,6 +136,7 @@ interface BenchmarkRuntimeActions {
   setConnected: (value: boolean) => void;
   applyBackendStatus: (status: BenchmarkStatus) => void;
   reset: () => void;
+  historyChanged: () => void;
 }
 
 export type BenchmarkRuntimeStore = BenchmarkRuntimeState & BenchmarkRuntimeActions;
@@ -157,6 +160,7 @@ const initialState: BenchmarkRuntimeState = {
   hasHydrated: false,
   backendActive: false,
   runId: 0,
+  historyRevision: 0,
 };
 
 function _parseProgress(line: string): { pct: number; detail: BenchmarkProgress | null } {
@@ -173,6 +177,9 @@ export const useBenchmarkRuntimeStore = create<BenchmarkRuntimeStore>()((set, ge
   ...initialState,
 
   setConnected: (value) => set({ connected: value }),
+
+  historyChanged: () =>
+    set((state) => ({ historyRevision: state.historyRevision + 1 })),
 
   appendLog: (entry, seq) =>
     set((state) => {
@@ -256,6 +263,7 @@ export const useBenchmarkRuntimeStore = create<BenchmarkRuntimeStore>()((set, ge
       hasHydrated: state.hasHydrated,
       backendActive: state.backendActive,
       runId: state.runId,
+      historyRevision: state.historyRevision,
     })),
 
   requestCancel: async () => {

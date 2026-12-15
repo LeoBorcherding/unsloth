@@ -131,3 +131,12 @@ test("a dropped evaluation request does not adopt another tab's run as its own",
     setStatusScript([]);
   }
 });
+
+test("historyChanged bumps the revision and a reset keeps it", () => {
+  const store = useBenchmarkRuntimeStore;
+  const before = store.getState().historyRevision;
+  store.getState().historyChanged();
+  assert.equal(store.getState().historyRevision, before + 1);
+  store.getState().reset();
+  assert.equal(store.getState().historyRevision, before + 1);
+});

@@ -92,6 +92,7 @@ export function EvalScoreboard(): ReactElement | null {
   const running = useBenchmarkRuntimeStore(
     (s) => s.phase === "running" || s.phase === "starting",
   );
+  const historyRevision = useBenchmarkRuntimeStore((s) => s.historyRevision);
   const [runs, setRuns] = useState<BenchmarkRunSummary[]>([]);
 
   useEffect(() => {
@@ -104,7 +105,7 @@ export function EvalScoreboard(): ReactElement | null {
     return () => {
       cancelled = true;
     };
-  }, [running]);
+  }, [running, historyRevision]);
 
   const { groups, models, best, labels } = useMemo(() => {
     const data = scoreboardData(runs, palette.length);

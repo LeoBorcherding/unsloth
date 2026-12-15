@@ -667,6 +667,7 @@ export function BenchmarkHistoryPanel() {
         }
       }
       if (deleted.size > 0) {
+        useBenchmarkRuntimeStore.getState().historyChanged();
         setRuns((prev) => prev.filter((r) => !deleted.has(r.id)));
         setSelectedIds((prev) => {
           const next = new Set(prev);
