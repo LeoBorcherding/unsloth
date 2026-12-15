@@ -1,0 +1,70 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+
+const ACCURACY_LIKE_RE =
+  /(em|exact|strict|flexible|acc|f1|match|score)/i;
+
+// Perplexity-style metrics (lm-eval word/byte_perplexity, bits_per_byte, TER) improve downward.
+const LOWER_IS_BETTER_RE =
+  /(perplexity|bits_per_byte|loss|(^|[^a-z])ter([^a-z]|$))/i;
+
+export function isRatioScore(m: { name: string; score: number }): boolean {
+  return ACCURACY_LIKE_RE.test(m.name) && m.score >= 0 && m.score <= 1;
+}
+
+export function isLowerBetter(name: string): boolean {
+  return LOWER_IS_BETTER_RE.test(name);
+}
+
+/** Sort key where bigger is always better, so perplexity-style metrics rank the right way round. */
+export function metricGoodness(m: { name: string; score: number }): number {
+  return isLowerBetter(m.name) ? -m.score : m.score;
+}
+
+export type MetricTone = "good" | "fair" | "poor";
+
+export function ratioTone(score: number): MetricTone {
+  if (score >= 0.75) return "good";
+  if (score >= 0.5) return "fair";
+  return "poor";
+}
+
+/** Other units have no fixed scale to judge against, so they get no tone. */
+export function metricTone(m: { name: string; score: number }): MetricTone | null {
+  return isRatioScore(m) && !isLowerBetter(m.name) ? ratioTone(m.score) : null;
+}
+
+/** Number only; ratio metrics scaled to percent (caller adds the "%"). */
+export function formatMetricValue(m: { name: string; score: number }): string {
+  if (isRatioScore(m)) {
+    return (m.score * 100).toFixed(1);
+  }
+  if (Number.isInteger(m.score)) {
+    return String(m.score);
+  }
+  return m.score.toFixed(m.score < 1 ? 4 : 1);
+}
+
+export function formatMetricWithUnit(m: {
+  name: string;
+  score: number;
+}): string {
+  return `${formatMetricValue(m)}${isRatioScore(m) ? "%" : ""}`;
+}
+
+export function isDisplayMetric(m: { name: string }): boolean {
+  const lower = m.name.toLowerCase().trim();
+  const skip = new Set([
+    "sample_len",
+    "num_samples",
+    "n_samples",
+    "effective_samples",
+    "alias",
+    "name",
+    "bootstrap_iters",
+  ]);
+  if (skip.has(lower) || lower.startsWith("sample_len")) {
+    return false;
+  }
+  return true;
+}

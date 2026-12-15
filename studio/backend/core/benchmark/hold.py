@@ -16,6 +16,7 @@ _scorings = 0
 # A scoring outliving this would be a hung worker; the hold is let go when the worker ends anyway.
 SCORING_LEASE_S = 6 * 3600
 LOAD_PATHS = ("/api/inference/load", "/api/inference/unload")
+start_guards: list = []
 
 
 @contextlib.contextmanager
@@ -49,6 +50,8 @@ def scoring_hold():
     answers with. The scoring itself never loads."""
     global _scorings
     with _lock:
+        for guard in start_guards:
+            guard()
         _scorings += 1
     try:
         with _gpu_lease():
@@ -79,32 +82,3 @@ def check_resident(expected: Optional[str]) -> None:
             f"The model to score changed after it was loaded ({now or 'nothing'} is loaded now, "
             f"not {expected}). Run the benchmark again."
         )
-
-
-class ScoringLoadGuardMiddleware:
-    """Pure ASGI: refuses model loads and unloads while a scoring runs, whichever route they use."""
-
-    def __init__(self, app):
-        self.app = app
-
-    async def __call__(self, scope, receive, send):
-        if (
-            _scorings
-            and scope.get("type") == "http"
-            and scope.get("method") == "POST"
-            and (path := scope.get("path") or "") in LOAD_PATHS
-        ):
-            from core.inference.llama_keepwarm import _carries_bearer_credentials
-
-            # Uncredentialed calls go on to the route's own 401.
-            if _carries_bearer_credentials(scope, path) and scoring_active():
-                from starlette.responses import JSONResponse
-                await JSONResponse(
-                    {
-                        "detail": "A benchmark is scoring this model. Stop the flow scoring it "
-                        "or let it finish, then try again."
-                    },
-                    status_code = 409,
-                )(scope, receive, send)
-                return
-        await self.app(scope, receive, send)
