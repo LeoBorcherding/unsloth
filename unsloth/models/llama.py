@@ -1715,6 +1715,14 @@ def LlamaModel_fast_forward(
     all_hidden_states = () if output_hidden_states else None
     all_self_attns = () if output_attentions else None
     next_decoder_cache = () if use_cache else None
+    stage_prefill = (
+        use_cache
+        and past_key_values is None
+        and not self.training
+        and not torch.is_grad_enabled()
+        and _decode_graphs.call_plan() == "graph"
+        and _decode_graphs.graphable(self)
+    )
 
     # Gradient checkpointing methods (ie sqrt).
     if hasattr(self, "_gradient_checkpointing_boundaries"):
@@ -1917,9 +1925,13 @@ def LlamaModel_fast_forward(
             hidden_states = layer_outputs[0]
 
         if use_cache:
-            next_decoder_cache += (layer_outputs[2 if output_attentions else 1],)
+            kv = layer_outputs[2 if output_attentions else 1]
+            if stage_prefill:
+                kv = _decode_graphs._stage_prefill_kv(getattr(decoder_layer, "self_attn", None), kv)
+            next_decoder_cache += (kv,)
         if output_attentions:
             all_self_attns += (layer_outputs[1],)
+        del layer_outputs
 
     # The fused norms skip the norm's accelerate hook, so a split map's last layer and norm can sit on different cards.
     _final_norm = self.final_layernorm if IS_FALCON_H1 else self.norm
@@ -2602,82 +2614,12 @@ def PeftModel_fast_forward(
         )
 
 
-def _get_rope_theta(config, default = 10000.0):
-    """Get rope_theta from config, handling both transformers 4.x and 5.x."""
-    try:
-        return config.rope_theta
-    except (AttributeError, KeyError):
-        pass
-    rp = getattr(config, "rope_parameters", None)
-    if isinstance(rp, dict):
-        return rp.get("rope_theta", default)
-    return default
-
-
-def _rope_scaling_as_dict(rope_scaling):
-    """Normalize config.rope_scaling (dict or config object) to a dict; {} on failure."""
-    if isinstance(rope_scaling, dict):
-        return rope_scaling
-    for converter in ("to_dict", "dict"):
-        fn = getattr(rope_scaling, converter, None)
-        if callable(fn):
-            try:
-                d = fn()
-                if isinstance(d, dict):
-                    return d
-            except Exception:
-                pass
-    try:
-        return {k: v for k, v in vars(rope_scaling).items() if not k.startswith("_")}
-    except TypeError:
-        return {}
-
-
-def _user_rope_scaling(config, rope_scaling):
-    """The caller's rope_scaling as a dict. On transformers v5 it carries the config's rope_theta:
-    assigning rope_scaling there replaces all of rope_parameters, base included."""
-    scaling = dict(_rope_scaling_as_dict(rope_scaling))
-    if "rope_type" not in scaling and "type" in scaling:
-        scaling["rope_type"] = scaling["type"]
-    # Pin YaRN's pretraining window to the checkpoint's, before max_position_embeddings is widened.
-    if scaling.get("rope_type") == "yarn" and "original_max_position_embeddings" not in scaling:
-        existing = _rope_scaling_as_dict(
-            getattr(config, "rope_scaling", None) or getattr(config, "rope_parameters", None) or {}
-        )
-        scaling["original_max_position_embeddings"] = (
-            existing.get("original_max_position_embeddings") or config.max_position_embeddings
-        )
-    if isinstance(getattr(config, "rope_parameters", None), dict) and "rope_theta" not in scaling:
-        scaling["rope_theta"] = _get_rope_theta(config)
-    return scaling
-
-
-def _extended_rope_scaling(config, factor):
-    """RoPE scaling to extend a model past its native window. Keeps native llama3 as-is
-    (linear extension is far worse for long context); everything else gets linear. Returns
-    (scaling_or_None, type): None keeps llama3. The linear dict carries rope_theta so
-    transformers v5 (which stores it under rope_parameters) keeps the real base, not 10000.
-    Only llama3 is preserved because patch_llama_rope_scaling can only rebuild linear/llama3/
-    longrope and its longrope branch needs a top-level original_max_position_embeddings."""
-    existing = _rope_scaling_as_dict(
-        getattr(config, "rope_scaling", None) or getattr(config, "rope_parameters", None) or {}
-    )
-    existing_type = existing.get("rope_type") or existing.get("type")
-    if existing_type == "llama3":
-        return None, existing_type
-    if existing_type == "linear":
-        native = float(existing.get("factor") or 1.0)
-        window = config.max_position_embeddings
-        trained = max(window, getattr(config, "max_sequence_length", None) or 0)
-        # LongLoRA / lmsys keep the unscaled window; deepseek-coder's is already scaled.
-        if window / native < 2048:
-            trained = max(trained, window * native)
-        factor = max(native, native * factor * window / trained)
-    return {
-        "type": "linear",
-        "factor": factor,
-        "rope_theta": _get_rope_theta(config),
-    }, existing_type
+from ._rope_scaling import (
+    _get_rope_theta,
+    _rope_scaling_as_dict,
+    _user_rope_scaling,
+    _extended_rope_scaling,
+)
 
 
 def _llama3_inv_freq_from_config(
@@ -3543,12 +3485,18 @@ def unsloth_fast_generate(self, *args, **kwargs):
                 graphs = False
             else:
                 _decode_graphs.start_generation(plan_len)
+        # Beam search reorders the entire prompt cache before decode, wasting an early copy.
+        generation = kwargs.get("generation_config") or getattr(self, "generation_config", None)
+        beams = kwargs.get("num_beams") or getattr(generation, "num_beams", None) or 1
+        stage_prefill = graphs and _cache_key is None and beams == 1
         redos = _decode_graphs.EAGER_REDOS
         # Mixed precision autocast.
         try:
             with (
                 _decode_graphs.eager_scope() if plan == "eager" else contextlib.nullcontext(),
-                _decode_graphs.plan_scope("graph" if graphs else "eager"),
+                _decode_graphs.plan_scope(
+                    "graph" if graphs else "eager", stage_prefill = stage_prefill
+                ),
                 _get_inference_mode_context_manager(self),
                 torch.autocast(device_type = DEVICE_TYPE_TORCH, dtype = dtype),
             ):
@@ -4969,6 +4917,9 @@ class FastLlamaModel:
                 model.fast_generate = make_fast_generate_wrapper(model.generate)
                 model.fast_generate_batches = None
             else:
+                from .loader_utils import refuse_fast_inference_use_async
+
+                refuse_fast_inference_use_async(kwargs.get("use_async", False))
                 from unsloth_zoo.vllm_utils import (
                     load_vllm,
                     get_vllm_state_dict,
