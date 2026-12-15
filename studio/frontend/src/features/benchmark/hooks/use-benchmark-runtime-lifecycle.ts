@@ -10,7 +10,11 @@ import {
 import { useBenchmarkRuntimeStore } from "../stores/benchmark-runtime-store";
 
 const STATUS_POLL_INTERVAL_MS = 5000;
+// Idle: only catches a run started in another tab, so slow and skipped while hidden.
+const IDLE_STATUS_POLL_INTERVAL_MS = 30_000;
 const STREAM_RECONNECT_DELAY_MS = 600;
+// The run's POST can settle before its last log lines reach the stream.
+const STREAM_DRAIN_MS = 2000;
 
 export function useBenchmarkRuntimeLifecycle(): void {
   useEffect(() => {
@@ -18,13 +22,13 @@ export function useBenchmarkRuntimeLifecycle(): void {
     let openingStream = false;
     let streamController: AbortController | null = null;
     let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+    let drainTimer: ReturnType<typeof setTimeout> | null = null;
+    let statusPolling = false;
+    let statusTimer: ReturnType<typeof setTimeout> | null = null;
 
     const store = useBenchmarkRuntimeStore;
 
-    const isPanelActive = () => {
-      const state = store.getState();
-      return state.isRunning || state.phase !== "idle";
-    };
+    const isRunActive = () => store.getState().isRunning;
 
     const clearReconnect = () => {
       if (reconnectTimer) {
@@ -33,8 +37,16 @@ export function useBenchmarkRuntimeLifecycle(): void {
       }
     };
 
+    const clearDrain = () => {
+      if (drainTimer) {
+        clearTimeout(drainTimer);
+        drainTimer = null;
+      }
+    };
+
     const stopStream = () => {
       clearReconnect();
+      clearDrain();
       if (streamController) {
         streamController.abort();
         streamController = null;
@@ -43,12 +55,8 @@ export function useBenchmarkRuntimeLifecycle(): void {
     };
 
     const ensureStream = async () => {
-      if (
-        disposed ||
-        openingStream ||
-        streamController ||
-        !isPanelActive()
-      ) {
+      clearDrain();
+      if (disposed || openingStream || streamController || !isRunActive()) {
         return;
       }
 
@@ -75,11 +83,7 @@ export function useBenchmarkRuntimeLifecycle(): void {
           streamController = null;
         }
 
-        if (
-          !disposed &&
-          !controller.signal.aborted &&
-          isPanelActive()
-        ) {
+        if (!disposed && !controller.signal.aborted && isRunActive()) {
           reconnectTimer = setTimeout(() => {
             void ensureStream();
           }, STREAM_RECONNECT_DELAY_MS);
@@ -87,43 +91,73 @@ export function useBenchmarkRuntimeLifecycle(): void {
       }
     };
 
+    const scheduleStatusPoll = () => {
+      if (disposed) return;
+      if (statusTimer) clearTimeout(statusTimer);
+      const { isRunning, backendActive } = store.getState();
+      const active = isRunning || backendActive;
+      statusTimer = setTimeout(
+        () => {
+          statusTimer = null;
+          if (!active && document.hidden) return;
+          void pollStatus();
+        },
+        active ? STATUS_POLL_INTERVAL_MS : IDLE_STATUS_POLL_INTERVAL_MS,
+      );
+    };
+
     const pollStatus = async () => {
-      if (!hasAuthToken()) return;
+      if (statusPolling) return;
+      if (!hasAuthToken()) {
+        scheduleStatusPoll();
+        return;
+      }
+      statusPolling = true;
       try {
         const status = await getBenchmarkStatus();
         if (disposed) return;
         store.getState().applyBackendStatus(status);
-        if (isPanelActive()) {
+        if (isRunActive()) {
           void ensureStream();
         }
       } catch {
+      } finally {
+        statusPolling = false;
+        scheduleStatusPoll();
       }
     };
 
-    let prevActive = isPanelActive();
+    const onVisibilityChange = () => {
+      if (document.hidden || statusPolling || disposed) return;
+      if (statusTimer) clearTimeout(statusTimer);
+      statusTimer = null;
+      void pollStatus();
+    };
+
+    let prevActive = isRunActive();
     const unsubscribe = store.subscribe((state) => {
-      const active = state.isRunning || state.phase !== "idle";
-      if (active === prevActive) return;
-      prevActive = active;
-      if (active) {
+      if (state.isRunning === prevActive) return;
+      prevActive = state.isRunning;
+      if (!statusPolling) scheduleStatusPoll();
+      if (state.isRunning) {
         void ensureStream();
-      } else {
-        stopStream();
+      } else if (streamController || reconnectTimer) {
+        clearReconnect();
+        clearDrain();
+        drainTimer = setTimeout(stopStream, STREAM_DRAIN_MS);
       }
     });
 
     void pollStatus();
-    if (isPanelActive()) {
+    if (isRunActive()) {
       void ensureStream();
     }
-
-    const statusTimer = setInterval(() => {
-      void pollStatus();
-    }, STATUS_POLL_INTERVAL_MS);
+    document.addEventListener("visibilitychange", onVisibilityChange);
 
     return () => {
       disposed = true;
-      clearInterval(statusTimer);
+      if (statusTimer) clearTimeout(statusTimer);
+      document.removeEventListener("visibilitychange", onVisibilityChange);
       unsubscribe();
       stopStream();
     };
