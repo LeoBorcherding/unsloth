@@ -398,17 +398,28 @@ class TestOneLoadedPackPerProcess:
             dd.resolve_selected_cuda_ordinals([1])
 
     @pytest.mark.parametrize(
-        "engine_env, engine, kind, gated",
+        "engine_env, engine, kind, off_torch, gated",
         [
-            ("sd_cpp", None, "gguf", False),
-            ("auto", "sd_cpp", "gguf", False),
-            ("auto", None, "gguf", True),
-            ("sd_cpp", None, "pipeline", True),
+            ("sd_cpp", None, "gguf", None, False),
+            ("auto", "sd_cpp", "gguf", None, False),
+            ("auto", None, "gguf", None, True),
+            ("sd_cpp", None, "pipeline", None, True),
+            ("auto", None, "gguf", "vulkan", False),
+            ("diffusers", None, "gguf", "vulkan", True),
+            ("auto", "diffusers", "gguf", "vulkan", True),
         ],
-        ids = ["env_pins_native", "load_picks_native", "auto_gguf", "pipeline_runs_in_process"],
+        ids = [
+            "env_pins_native",
+            "load_picks_native",
+            "auto_gguf",
+            "pipeline_runs_in_process",
+            "off_torch_device",
+            "env_forces_diffusers_over_off_torch",
+            "load_picks_diffusers_over_off_torch",
+        ],
     )
     def test_the_image_route_gates_only_in_process_picks(
-        self, monkeypatch, no_mask, tmp_path, engine_env, engine, kind, gated
+        self, monkeypatch, no_mask, tmp_path, engine_env, engine, kind, off_torch, gated
     ):
         from core.inference import diffusion_device as dd
         from core.inference import diffusion_engine_router as router
@@ -417,7 +428,7 @@ class TestOneLoadedPackPerProcess:
         _install(monkeypatch, self._torch(tmp_path, [_props("gfx1010:xnack-"), _props("gfx1034")]))
         monkeypatch.setattr(_hw_module, "resolve_requested_gpu_ids", lambda ids: list(ids))
         monkeypatch.setattr(_hw_module, "get_parent_visible_gpu_ids", lambda: [0, 1])
-        monkeypatch.setattr(router, "off_torch_sd_cpp_device", lambda *a, **k: None)
+        monkeypatch.setattr(router, "off_torch_sd_cpp_device", lambda *a, **k: off_torch)
         monkeypatch.setenv("UNSLOTH_DIFFUSION_ENGINE", engine_env)
         with routes._torch_kernel_gate_for(None, engine, kind):
             if gated:

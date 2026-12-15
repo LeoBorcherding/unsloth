@@ -1124,10 +1124,11 @@ def pins_native_engine(
     fam: Optional[DiffusionFamily], *, engine: Optional[str], model_kind: Optional[str]
 ) -> bool:
     """A load sd.cpp serves whatever card is picked (``predict_engine``'s ``prefer_native``), knowable before the card."""
-    if model_kind and model_kind != "gguf":
+    forced = _engine_config(engine)[0]
+    if (model_kind and model_kind != "gguf") or forced == ENGINE_DIFFUSERS:
         return False
     return (
-        _engine_config(engine)[0] == ENGINE_SD_CPP
+        forced == ENGINE_SD_CPP
         or native_gguf_only(fam, model_kind)
         or off_torch_sd_cpp_device() is not None
     )
