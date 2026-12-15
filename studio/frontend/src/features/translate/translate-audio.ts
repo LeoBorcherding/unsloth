@@ -4,6 +4,7 @@
 import {
   SttModelNotDownloadedError,
   type TranscriptSegment,
+  settleSttModelForHost,
   transcribeAudioBlob,
 } from "@/features/chat";
 import {
@@ -38,8 +39,12 @@ export async function transcribeAudioFile(
     );
     return null;
   }
+  // A saved whisper.cpp pick runs on whatever this host settles it to; a hand pick is never moved.
+  const settled = useVoiceSettingsStore.getState().sttModelFromWhisperCpp
+    ? await settleSttModelForHost().catch(() => null)
+    : null;
   const settings = useVoiceSettingsStore.getState();
-  const model = settings.sttModel.trim();
+  const model = settled ?? settings.sttModel.trim();
   if (!model) {
     toast.error(t("settings.voice.dictation.audioUploadChooseModel"), {
       action: {
@@ -49,7 +54,10 @@ export async function transcribeAudioFile(
     });
     return null;
   }
-  const ggufVariant = sttModelVariant(model, settings.sttGgufVariant);
+  const ggufVariant = sttModelVariant(
+    model,
+    settled ? "" : settings.sttGgufVariant,
+  );
   try {
     let segments: TranscriptSegment[] = [];
     const transcript = await transcribeAudioBlob(file, {

@@ -690,6 +690,7 @@ export {
   cancelSttDownload,
   fetchSttStatus,
   loadSttModel,
+  settleSttModelForHost,
   startSttDownload,
   sttEngineFor,
   sttEngineStatusFor,

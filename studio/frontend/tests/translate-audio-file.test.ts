@@ -78,7 +78,7 @@ test("an audio file is transcribed with the Voice settings model and fills the t
   );
   assert.match(
     audio,
-    /const ggufVariant = sttModelVariant\(model, settings\.sttGgufVariant\);/,
+    /const ggufVariant = sttModelVariant\(\s*model,\s*settled \? "" : settings\.sttGgufVariant,\s*\);/,
   );
   assert.match(audio, /requestSttDownload\(model, \{ ggufVariant \}\);/);
   // A text typed or picked from history while the file transcribes wins.
@@ -115,4 +115,15 @@ test("only a video asks for segment timings, and timed segments load as SRT", ()
     adapter,
     /if \(options\.onSegments\) params\.set\("timestamps", "true"\);/,
   );
+});
+
+test("a saved whisper.cpp pick is settled for this host before Translate transcribes it", () => {
+  const settle = audio.indexOf("await settleSttModelForHost()");
+  const send = audio.indexOf("await transcribeAudioBlob(file, {");
+  assert.ok(settle > 0 && settle < send, "settles before the request");
+  assert.match(
+    audio,
+    /useVoiceSettingsStore\.getState\(\)\.sttModelFromWhisperCpp\s*\?\s*await settleSttModelForHost\(\)/,
+  );
+  assert.match(audio, /const model = settled \?\? settings\.sttModel\.trim\(\);/);
 });
