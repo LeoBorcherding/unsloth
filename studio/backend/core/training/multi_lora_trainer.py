@@ -68,6 +68,12 @@ def _adam_betas(config: dict) -> tuple[float, float]:
     return (0.9 if beta1 is None else float(beta1), 0.999 if beta2 is None else float(beta2))
 
 
+def _max_grad_norm(config: dict) -> float:
+    # 0 turns clipping off, so only an unset value falls back to 1.0.
+    value = config.get("max_grad_norm")
+    return 1.0 if value is None else float(value)
+
+
 def _send(
     event_queue,
     kind: str,
@@ -1530,7 +1536,7 @@ def _build_sft_trainer(
         "gradient_accumulation_steps": grad_accum,
         "max_steps": total,
         "learning_rate": float(live[0].config.get("learning_rate", 2e-4)),
-        "max_grad_norm": float(config.get("max_grad_norm", 1.0) or 1.0),
+        "max_grad_norm": _max_grad_norm(config),
         "bf16": bf16,
         "fp16": fp16,
         "logging_strategy": "no",

@@ -191,6 +191,15 @@ def test_batched_lora_optimizer_takes_the_betas():
     assert _adam_betas({"adam_beta1": 0.0}) == (0.0, 0.999)
 
 
+def test_batched_lora_keeps_a_zero_grad_norm():
+    from core.training.multi_lora_trainer import _max_grad_norm
+
+    assert _max_grad_norm({}) == 1.0
+    assert _max_grad_norm({"max_grad_norm": None}) == 1.0
+    assert _max_grad_norm({"max_grad_norm": 0.1}) == 0.1
+    assert _max_grad_norm({"max_grad_norm": 0}) == 0.0
+
+
 def test_every_batched_adamw_gets_the_betas():
     from core.training import multi_lora_trainer
 
