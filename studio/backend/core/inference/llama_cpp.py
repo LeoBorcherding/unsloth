@@ -14458,14 +14458,12 @@ class LlamaCppBackend:
         """Whether a --fit off launch's layer split leaves every card within its free VRAM:
         the pass-through --tensor-split, else llama.cpp's own (layer counts weighted by free
         memory). Uneven layers can overflow a card the summed free VRAM hides."""
-        free = [max(0.0, float(free_mib.get(i, 0.0))) * 1024 * 1024 for i in devices]
         if not devices:
             return True
+        free = [max(0.0, float(free_mib.get(i, 0.0))) * 1024 * 1024 for i in devices]
         shares = _extra_args_tensor_split(extra_args, env)
         # llama.cpp zero-pads a short list and ignores entries past the device count.
-        shares = (
-            [*shares, *([0.0] * len(devices))][: len(devices)] if shares is not None else free
-        )
+        shares = [*shares, *([0.0] * len(devices))][: len(devices)] if shares is not None else free
         if sum(shares) <= 0:
             return weights_bytes + main_bytes <= sum(free)
         layout = self._tensor_spill_layout(model_path) if len(devices) > 1 else None
