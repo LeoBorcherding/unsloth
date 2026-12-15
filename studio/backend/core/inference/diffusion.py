@@ -8348,7 +8348,7 @@ class DiffusionBackend:
                 skipped_files_out = skipped_transformer_files,
                 local_files_only = local_files_only,
                 fp16_twins = kind == "pipeline"
-                and self._fp16_load_target(fam, kwargs.get("gpu_ordinal")),
+                and self._fp16_load_target(family_for_base(fam, base), kwargs.get("gpu_ordinal")),
                 resident_file_sizes_out = resident_sizes,
                 fetch_repos_out = fetch_repos,
                 file_sizes_out = planned_sizes,
@@ -10371,12 +10371,12 @@ class DiffusionBackend:
             failures_out = plan_failures,
             fp16_twins = kind == "pipeline"
             and allow_device_probe
-            and self._fp16_load_target(fam, load_kwargs.get("gpu_ordinal")),
+            and self._fp16_load_target(family_for_base(fam, base), load_kwargs.get("gpu_ordinal")),
         )
         if (
             kind == "pipeline"
             and base_files
-            and self._dense_twins_ok(fam, load_kwargs.get("gpu_ordinal"))
+            and self._dense_twins_ok(family_for_base(fam, base), load_kwargs.get("gpu_ordinal"))
         ):
             base_total = sizes.get(base, sizes.get(repo_id, 0))
             kept_total = _drop_dense_twin_files(
