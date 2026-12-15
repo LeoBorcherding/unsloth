@@ -143,8 +143,9 @@ def test_a_clean_environment_reports_nothing_dropped():
 
 
 def test_the_fit_recovery_rungs_stand_down_for_this_refusal():
-    """A startup crash, so the --fit rungs would take it first and waste a load."""
+    import ast
     import inspect
+    import textwrap
 
     import ast
     import textwrap
