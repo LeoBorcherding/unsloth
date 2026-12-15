@@ -428,3 +428,45 @@ def test_a_sweep_cannot_start_under_another_operations_gpu_lease(monkeypatch):
         refused = client.post("/api/benchmarks/lease", json = {"holder": "tab-aaaaaaaa"})
     assert refused.status_code == 409 and refused.json()["detail"]["error"] == "gpu_leased"
     assert benchmarks_routes._lease is None
+
+
+def test_api_key_callers_get_saved_settings_without_host_paths():
+    run = _run()
+    run["base"] = [
+        {"field": "cache_type_kv", "label": "KV Cache Dtype", "value": "q8_0"},
+        {
+            "field": "llama_extra_args",
+            "label": "Extra llama-server args",
+            "value": "--model-draft /home/someone/models/mtp-draft.gguf --threads 8",
+        },
+    ]
+    redacted = benchmarks_routes._redact_run(run, via_api_key = True)
+    assert redacted["base"][0]["value"] == "q8_0"
+    assert redacted["base"][1]["value"].startswith("--model-draft ")
+    assert "/home/someone" not in redacted["base"][1]["value"]
+    # The joined args lost their boundaries, so nothing after a path survives: spaces and
+    # dash-led components could still be part of it.
+    for path in ("/home/alice/My Models/draft.gguf", "/home/alice/My -Models/draft.gguf"):
+        run["base"][1]["value"] = f"--model-draft {path} --threads 8"
+        value = benchmarks_routes._redact_run(run, via_api_key = True)["base"][1]["value"]
+        assert not any(part in value for part in ("alice", "Models", "draft.gguf")), value
+    # A session caller sees what it saved.
+    assert benchmarks_routes._redact_run(run, via_api_key = False)["base"] == run["base"]
+
+
+def test_api_key_callers_get_outcome_reasons_without_host_paths():
+    run = _run()
+    run["outcomes"] = [
+        {
+            "label": "MTP · 2 draft tokens",
+            "state": "error",
+            "reason": "Failed to load /home/someone/models/Qwen4-35B-A3B-UD-Q4_K_XL.gguf: out of memory",
+        },
+        {"label": "Speculation off", "state": "done"},
+    ]
+    redacted = benchmarks_routes._redact_run(run, via_api_key = True)["outcomes"]
+    assert redacted[0]["reason"].startswith("Failed to load ")
+    assert "/home/someone" not in redacted[0]["reason"]
+    assert redacted[0]["label"] == "MTP · 2 draft tokens" and redacted[0]["state"] == "error"
+    assert redacted[1] == run["outcomes"][1]
+    assert benchmarks_routes._redact_run(run, via_api_key = False)["outcomes"] == run["outcomes"]

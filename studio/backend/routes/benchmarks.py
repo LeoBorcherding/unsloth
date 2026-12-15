@@ -14,7 +14,7 @@ from auth.authentication import authenticated_via_api_key, get_current_subject
 from core.benchmark import hold
 from core.benchmark.hold import LOAD_PATHS
 from core.inference import gpu_arbiter
-from hub.utils.host_paths import host_paths_visible, redact_host_paths
+from hub.utils.host_paths import host_paths_visible, redact_host_paths, redact_paths_in_text
 from storage.benchmark_runs_db import delete_run, get_run, list_runs, upsert_run
 
 router = APIRouter()
@@ -28,10 +28,10 @@ _lease: Optional[dict[str, Any]] = None
 
 
 def _redact_run(run: dict[str, Any], *, via_api_key: bool) -> dict[str, Any]:
-    """`model` and `config.tuneModel` hold the resolved absolute path of a local GGUF, the same
-    host identity the inference status route hides from API-key callers. The path redactor keys
-    on field name and neither is one it knows, so route them through identity keys it does and
-    map the references back."""
+    """Hide the local GGUF path in `model` and `config.tuneModel` from API-key callers, as inference
+    status does, and any path in chat's saved settings (`--model-draft /...` in the extra args) or
+    in a row's failure reason.
+    The redactor keys on field names it knows, so map them through those and back."""
     if host_paths_visible(via_api_key):
         return run
     config = run.get("config")
@@ -42,6 +42,23 @@ def _redact_run(run: dict[str, Any], *, via_api_key: bool) -> dict[str, Any]:
     )
     out = dict(run)
     out["model"] = ids["active_model"]
+    if isinstance(run.get("base"), list):
+        out["base"] = [
+            # Whole value: from a path on it is removed, since the joined args lost their
+            # boundaries and any token after it could still be part of the path.
+            {**b, "value": redact_paths_in_text(b["value"])}
+            if isinstance(b, dict) and isinstance(b.get("value"), str)
+            else b
+            for b in run["base"]
+        ]
+    if isinstance(run.get("outcomes"), list):
+        # A failed load's reason is the server's error, which can name the GGUF path.
+        out["outcomes"] = [
+            {**o, "reason": redact_paths_in_text(o["reason"])}
+            if isinstance(o, dict) and isinstance(o.get("reason"), str)
+            else o
+            for o in run["outcomes"]
+        ]
     if isinstance(config, dict) and "tuneModel" in config:
         out["config"] = {**config, "tuneModel": ids["model_name"]}
     return out
