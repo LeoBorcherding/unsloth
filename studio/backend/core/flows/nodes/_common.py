@@ -1104,8 +1104,8 @@ def resident_variant(status: dict, asked: Optional[str] = None) -> Optional[str]
 # slot -> (repo, adapter ids, diffusion load count) Flows baked into a quantized build.
 _BAKED_LORAS: dict[str, tuple[str, frozenset, int]] = {}
 QUANT_BUILDS = ("int8", "fp8", "nvfp4", "mxfp8")
-# Copy of diffusion_memory.IMAGE_REFUSAL_STREAMED_LORA so Flows avoids importing diffusion_memory.
-STREAMED_LORA_REFUSAL = "streamed-lora-weights"
+# Copy of diffusion_lora.LORA_RELOAD_REFUSAL so Flows avoids importing the diffusion stack.
+LORA_RELOAD_REFUSAL = "lora-reload"
 
 
 async def _baked_loras_ready(ctx: Any, model: Optional[dict], loras: list[dict]) -> None:
@@ -1327,8 +1327,8 @@ async def generate_image(
     try:
         payload = await render()
     except FlowNodeError as exc:
-        # Only block-streamed loads refuse (others re-bake in place): one reload, one retry.
-        if getattr(exc, "refusal", None) != STREAMED_LORA_REFUSAL or control is not None:
+        # A build that fixes its adapters at load time refuses new ones: one reload, one retry.
+        if getattr(exc, "refusal", None) != LORA_RELOAD_REFUSAL or control is not None:
             raise
         if not await _reload_with_loras(ctx, model, lora_body):
             raise

@@ -373,8 +373,8 @@ def _run_baked_nodes(monkeypatch, sets, placement):
     from core.inference import diffusion_lora, diffusion_memory, gpu_arbiter
     from core.inference.diffusion import DiffusionBackend
 
-    fixed = getattr(diffusion_memory, "StreamedLoraWeightsFixedError", ())
-    tag = getattr(diffusion_memory, "IMAGE_REFUSAL_STREAMED_LORA", None)
+    fixed = diffusion_lora.LoraReloadRequiredError
+    tag = diffusion_lora.LORA_RELOAD_REFUSAL
     repo = "unsloth/FLUX.2-klein-4B-GGUF"
     backend = DiffusionBackend()
     loads, counts, held = [], {gpu_arbiter.DIFFUSION: 0}, {}
@@ -493,27 +493,24 @@ def test_baked_unchanged_set_does_not_reload(monkeypatch, placement):
     assert [len(n) for n in nodes] == [2, 0, 0], nodes
 
 
-def test_streamed_lora_refusal_is_tagged_through_the_flows_caller():
+def test_lora_reload_refusal_is_tagged_through_the_flows_caller():
     import httpx
     from core.flows import caller as flow_caller
-    from core.inference import diffusion, diffusion_memory
+    from core.inference import diffusion, diffusion_lora, diffusion_memory
     from types import SimpleNamespace
 
-    assert _common.STREAMED_LORA_REFUSAL == diffusion_memory.IMAGE_REFUSAL_STREAMED_LORA
+    assert _common.LORA_RELOAD_REFUSAL == diffusion_lora.LORA_RELOAD_REFUSAL
     state = SimpleNamespace(cuda_graphs = (SimpleNamespace(placement = SimpleNamespace(mode = "group")),))
-    with pytest.raises(diffusion_memory.StreamedLoraWeightsFixedError):
+    with pytest.raises(diffusion_lora.LoraReloadRequiredError):
         diffusion._refuse_weight_change_on_streamed_graph(state)
-    assert issubclass(diffusion_memory.StreamedLoraWeightsFixedError, ValueError)
     response = httpx.Response(
         400,
         json = {"detail": "fixed"},
-        headers = {
-            diffusion_memory.IMAGE_REFUSAL_HEADER: diffusion_memory.IMAGE_REFUSAL_STREAMED_LORA
-        },
+        headers = {diffusion_memory.IMAGE_REFUSAL_HEADER: diffusion_lora.LORA_RELOAD_REFUSAL},
     )
     with pytest.raises(flow_caller.RouteError) as raised:
         flow_caller.parse_body(response)
-    assert raised.value.refusal == _common.STREAMED_LORA_REFUSAL
+    assert raised.value.refusal == _common.LORA_RELOAD_REFUSAL
 
 
 @pytest.mark.parametrize("named", [None, {"repo": "someone/flux2-finetune-GGUF"}])
