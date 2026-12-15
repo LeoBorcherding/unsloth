@@ -23,8 +23,8 @@ import subprocess
 import sys
 import threading
 import time
-import weakref
 import traceback
+import weakref
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Callable, Optional
@@ -96,11 +96,12 @@ class _RemoteRef:
     """Stands in for a child attribute that cannot cross (a load state holding a pipeline): truthy,
     and the same object for as long as the child holds the same one, so identity checks still work."""
 
-    __slots__ = ("name", "ident")
+    __slots__ = ("name", "ident", "generation")
 
-    def __init__(self, name: str, ident: int) -> None:
+    def __init__(self, name: str, ident: int, generation: int) -> None:
         self.name = name
         self.ident = ident
+        self.generation = generation
 
     def __repr__(self) -> str:
         return f"<remote {self.name} {self.ident:#x}>"
@@ -146,10 +147,14 @@ class DiffusionWorkerClient:
         self._session: Optional[_Session] = None
         self._ids = itertools.count(1)
         self._callbacks: dict[int, Callable[..., Any]] = {}
-        self._forget: "queue.SimpleQueue[tuple[str, int]]" = queue.SimpleQueue()
-        self._forget_started = False
+        # Bumped per child: serials, handles and tokens are only meaningful to the child that made them.
+        self.generation = 0
+        self._forget: "queue.SimpleQueue[tuple[int, str, int]]" = queue.SimpleQueue()
         self.on_ref_dead: Callable[[int], None] = lambda serial: None
         self._stderr_tail: collections.deque = collections.deque(maxlen = _STDERR_TAIL_LINES)
+        threading.Thread(
+            target = self._send_forgets, daemon = True, name = "diffusion-worker-forget"
+        ).start()
 
     @property
     def pid(self) -> Optional[int]:
@@ -190,6 +195,7 @@ class DiffusionWorkerClient:
                         f"Could not start the image worker with {self.python_executable}: {exc}"
                     ) from exc
                 session = self._session = _Session(proc)
+                self.generation += 1
                 threading.Thread(
                     target = self._drain_stderr,
                     args = (proc,),
@@ -274,23 +280,17 @@ class DiffusionWorkerClient:
         for call_id in ids:
             self._callbacks.pop(call_id, None)
 
-    def forget(self, kind: str, ident: int) -> None:
+    def forget(self, generation: int, kind: str, ident: int) -> None:
         """Tell the worker the server dropped its proxy for a handle or token. Safe from a finalizer:
-        it only queues, and a sender thread writes the frame."""
-        self._forget.put((kind, ident))
-        if not self._forget_started:
-            with self._lock:
-                if not self._forget_started:
-                    self._forget_started = True
-                    threading.Thread(
-                        target = self._send_forgets, daemon = True, name = "diffusion-worker-forget"
-                    ).start()
+        it takes no lock, only queues, and a sender thread writes the frame."""
+        self._forget.put((generation, kind, ident))
 
     def _send_forgets(self) -> None:
         while True:
-            kind, ident = self._forget.get()
+            generation, kind, ident = self._forget.get()
             session = self._session
-            if session is None or session.dead is not None:
+            # A respawned child reuses ids, so a dead child's forget must never reach it.
+            if session is None or session.dead is not None or generation != self.generation:
                 continue
             try:
                 _write_frame(session.proc.stdin, self._send_lock, ("forget", kind, ident))
@@ -379,12 +379,6 @@ class DiffusionWorkerClient:
             pass
 
     @staticmethod
-    def check_entered(pending: _Pending) -> None:
-        # A waiter the worker could not enter answers at once with its error.
-        if pending.event.wait(0.0) and not pending.ok:
-            raise pending.value
-
-    @staticmethod
     def result(pending: _Pending) -> Any:
         pending.event.wait()
         if pending.ok:
@@ -436,10 +430,11 @@ class DiffusionWorkerClient:
 class _RemoteToken:
     """Stands in for an identity token the worker handed out (a slot turn)."""
 
-    __slots__ = ("ident", "__weakref__")
+    __slots__ = ("ident", "generation", "__weakref__")
 
-    def __init__(self, ident: int) -> None:
+    def __init__(self, ident: int, generation: int) -> None:
         self.ident = ident
+        self.generation = generation
 
     def __repr__(self) -> str:
         return f"<remote token {self.ident:#x}>"
@@ -496,6 +491,16 @@ class DiffusionWorkerBackend:
         object.__setattr__(self, "_in_flight", 0)
         object.__setattr__(self, "_holders", [])
         object.__setattr__(self, "_tokens", weakref.WeakValueDictionary())
+        object.__setattr__(self, "_cache_generation", 0)
+
+    def _current_caches(self) -> int:
+        """Call with ``_local_lock`` held: drop proxies a dead child made, whose ids a new child reuses."""
+        generation = self._client.generation
+        if generation != self._cache_generation:
+            self._refs.clear()
+            self._tokens.clear()
+            object.__setattr__(self, "_cache_generation", generation)
+        return generation
 
     def _ref_dead(self, serial: int) -> None:
         with self._local_lock:
@@ -530,9 +535,10 @@ class DiffusionWorkerBackend:
             # the worker says when that object dies, and the entry goes.
             serial = value[2]
             with self._local_lock:
+                generation = self._current_caches()
                 ref = self._refs.get(serial)
                 if ref is None:
-                    ref = self._refs[serial] = _RemoteRef(value[1], serial)
+                    ref = self._refs[serial] = _RemoteRef(value[1], serial, generation)
             return ref
         return value
 
@@ -546,7 +552,8 @@ class DiffusionWorkerBackend:
 
     def _outgoing(self, value: Any, sent: list[int]) -> Any:
         if isinstance(value, _RemoteToken):
-            return (_TOKEN, value.ident)
+            # A dead child's token names nothing in this one: sent as absent.
+            return (_TOKEN, value.ident if value.generation == self._client.generation else None)
         if callable(value) and not isinstance(value, type):
             marker = self._client.register_callback(value)
             sent.append(marker[1])
@@ -560,17 +567,22 @@ class DiffusionWorkerBackend:
         if kind == _TOKEN:
             # One proxy per worker object, so ``is`` and ``in`` on turns keep working in the server.
             with self._local_lock:
+                generation = self._current_caches()
                 token = self._tokens.get(ident)
                 if token is None:
-                    token = self._tokens[ident] = _RemoteToken(ident)
-                    weakref.finalize(token, self._client.forget, _TOKEN, ident)
+                    token = self._tokens[ident] = _RemoteToken(ident, generation)
+                    weakref.finalize(token, self._client.forget, generation, _TOKEN, ident)
             return token
         if kind == _HANDLE:
+            generation = self._client.generation
 
             def call_handle(*args: Any, **kwargs: Any) -> Any:
+                # What it would undo (a listener) died with the child that handed it out.
+                if generation != self._client.generation:
+                    return None
                 return self._client.call(_HANDLE, ident, *args, account = self._account(), **kwargs)
 
-            weakref.finalize(call_handle, self._client.forget, _HANDLE, ident)
+            weakref.finalize(call_handle, self._client.forget, generation, _HANDLE, ident)
             return call_handle
         return value
 
@@ -581,10 +593,9 @@ class DiffusionWorkerBackend:
 
     @contextmanager
     def jump_slot_queue(self):
-        # Held in the worker until this exits, like a queued waiter.
-        call_id, pending = self._client.submit("waiter", "jump_slot_queue", account = self._account())
+        # Held in the worker until this exits, like a queued waiter; only a place in line, so nothing waits on it.
+        call_id, _ = self._client.submit("waiter", "jump_slot_queue", account = self._account())
         try:
-            self._client.check_entered(pending)
             yield
         finally:
             self._client.cancel(call_id)
@@ -664,12 +675,12 @@ class DiffusionWorkerBackend:
             except BaseException:
                 self._client.release_callbacks(sent)
                 raise
-            sent = False
+            stop_sent = False
             # The parent's ticket (Stop, a superseding load) sets ``cancel``; the child stops only this call.
             while not pending.event.wait(0.05):
-                if not sent and cancel.is_set():
+                if not stop_sent and cancel.is_set():
                     self._client.cancel(call_id)
-                    sent = True
+                    stop_sent = True
             return self._client.result(pending)
         finally:
             with self._local_lock:
@@ -685,7 +696,7 @@ class DiffusionWorkerBackend:
         # A callable cannot cross: checked here first, then rerun in the child under its load locks.
         if only_if is not None and not only_if():
             return None
-        recheck = _recheck_spec(only_if)
+        recheck = _recheck_spec(only_if, self._client.generation)
         if recheck is not None:
             kwargs[_RECHECK] = recheck
         return self._client.call("unload", account = self._account(), **kwargs)
@@ -771,19 +782,22 @@ _RECHECK = "_unsloth_worker_recheck"
 _NO_IDENT = object()
 
 
-def _ident(state: Any) -> Any:
+def _ident(state: Any, generation: int) -> Any:
     if state is None:
         return None
-    return state.ident if isinstance(state, _RemoteRef) else _NO_IDENT
+    if not isinstance(state, _RemoteRef):
+        return _NO_IDENT
+    # A dead child's state is gone: None, so the child reads it as no longer resident.
+    return state.ident if state.generation == generation else None
 
 
-def _recheck_spec(only_if: Any) -> Optional[tuple]:
-    """The guard's inputs with child objects as ids, or None when it cannot be rerun in the child."""
+def _recheck_spec(only_if: Any, generation: int) -> Optional[tuple]:
+    """The guard's inputs with child objects as serials, or None when it cannot be rerun in the child."""
     spec = getattr(only_if, "recheck", None)
     if spec is None:
         return None
     kind, *rest = spec
-    ident = _ident(rest[-1]())
+    ident = _ident(rest[-1](), generation)
     if ident is _NO_IDENT:
         return None
     return (kind, *rest[:-1], ident)
@@ -794,7 +808,8 @@ class _RefSerials:
     a serial is tied to the object itself, held weakly where it can be, so it is never reused."""
 
     def __init__(self) -> None:
-        self._lock = threading.Lock()
+        # Reentrant: a weakref callback can run _drop mid-GC on a thread already inside serial().
+        self._lock = threading.RLock()
         self._next = itertools.count(1)
         self._by_id: dict[int, tuple[int, Callable[[], Any]]] = {}
         # Unweakrefable objects (a lock) are held strongly, only the latest per attribute name.

@@ -423,6 +423,39 @@ def test_crash_fails_the_call_and_the_next_call_respawns(backend):
     assert backend.status()["pid"] != first_pid
 
 
+def _respawn(backend):
+    with pytest.raises(DiffusionWorkerCrashed):
+        backend.crash()
+    backend.status()
+
+
+def test_a_dead_workers_turn_reads_as_absent_in_the_new_one(backend):
+    stale = backend.reserve_slot_turn()
+    _respawn(backend)
+    fresh = backend.reserve_slot_turn()
+    assert fresh is not stale
+    # The new worker's queue holds only ``fresh``; the dead one's turn is not in it.
+    assert backend.slot_turn_ready(stale) is True
+    assert backend.slot_turn_ready(fresh) is True
+    backend.release_slot_turn(stale)
+    assert backend.slot_turn_count() == 1
+
+
+def test_a_dead_workers_ref_never_reads_as_the_new_ones(backend):
+    stale = backend._thing
+    _respawn(backend)
+    assert backend._thing is not stale
+    assert backend._thing is backend._thing
+
+
+def test_a_dead_workers_remover_does_nothing(backend):
+    remove = backend.add_slot_listener(lambda: None)
+    _respawn(backend)
+    backend.add_slot_listener(lambda: None)
+    assert remove() is None
+    assert backend.notify_slot() == 1
+
+
 def test_shutdown_kills_the_worker_and_fails_waiting_calls(backend):
     pid = backend.status()["pid"]
     thread, out = _start_generate(backend)
