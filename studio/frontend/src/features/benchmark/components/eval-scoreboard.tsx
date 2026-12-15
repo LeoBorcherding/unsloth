@@ -17,10 +17,11 @@ import {
   listBenchmarkRuns,
 } from "../api/benchmark-api";
 import { modelLabels } from "../lib/model-labels";
+import { scoreboardData } from "../lib/scoreboard";
 import { useBenchmarkRuntimeStore } from "../stores/benchmark-runtime-store";
 
-// The Benchmarks page's validated categorical order, minus its neutral. Assigned by first
-// appearance and never cycled: an eighth model is left to the history list.
+// The Benchmarks page's validated categorical order, minus its neutral. Never cycled: the
+// seven most recently evaluated models are shown, older ones are left to the history list.
 const MODEL_COLORS = {
   light: [
     "#2a78d6",
@@ -41,22 +42,6 @@ const MODEL_COLORS = {
     "#9085e9",
   ],
 };
-
-interface Bar {
-  model: string;
-  score: number;
-  stderr: number | null;
-  run: BenchmarkRunSummary;
-}
-
-function score(
-  run: BenchmarkRunSummary,
-): { score: number; stderr: number | null } | null {
-  const m = run.metrics.find((x) => x.name === run.default_metric);
-  if (!m || m.score < 0 || m.score > 1) return null;
-  const err = m.stderr != null ? Number.parseFloat(m.stderr) : Number.NaN;
-  return { score: m.score, stderr: Number.isFinite(err) ? err : null };
-}
 
 const pct = (n: number) => `${(n * 100).toFixed(1)}%`;
 
@@ -120,32 +105,8 @@ export function EvalScoreboard(): ReactElement | null {
   }, [running]);
 
   const { groups, models, best, labels } = useMemo(() => {
-    const newestFirst = [...runs].sort((a, b) =>
-      b.created_at.localeCompare(a.created_at),
-    );
-    const models: string[] = [];
-    for (const r of [...newestFirst].reverse()) {
-      if (!models.includes(r.model)) models.push(r.model);
-    }
-    const shown = models.slice(0, palette.length);
-    const byTask = new Map<string, Bar[]>();
-    for (const run of newestFirst) {
-      const s = score(run);
-      const model = run.model;
-      if (!s || !shown.includes(model)) continue;
-      const bars = byTask.get(run.task) ?? [];
-      if (bars.some((b) => b.model === model)) continue;
-      bars.push({ model, ...s, run });
-      byTask.set(run.task, bars);
-    }
-    const groups = [...byTask.entries()].map(([task, bars]) => ({
-      task,
-      bars: bars.sort((a, b) => b.score - a.score),
-    }));
-    const best = groups
-      .flatMap((g) => g.bars)
-      .sort((a, b) => b.score - a.score)[0];
-    return { groups, models: shown, best, labels: modelLabels(shown) };
+    const data = scoreboardData(runs, palette.length);
+    return { ...data, labels: modelLabels(data.models) };
   }, [runs, palette.length]);
 
   if (groups.length === 0) return null;
