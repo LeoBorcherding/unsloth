@@ -3289,6 +3289,7 @@ def _hip_apu(
     free_mib,
     carve_mib = 512,
     unified = frozenset({0}),
+    used_mib = 0,
 ):
     """A Windows ROCm APU whose HIP free reading is ``free_mib`` (PAL adds the shared heap)."""
     import types
@@ -3311,6 +3312,23 @@ def _hip_apu(
         "_igpu_dedicated_memory_bytes",
         staticmethod(lambda *_a, **_kw: None if carve_mib is None else carve_mib * 1024**2),
     )
+    monkeypatch.setattr(
+        LlamaCppBackend,
+        "_igpu_dedicated_used_bytes",
+        staticmethod(lambda: None if used_mib is None else used_mib * 1024**2),
+    )
+
+
+def test_a_used_carve_out_backs_only_its_free_part(monkeypatch):
+    """8 GiB carve-out with 6 GiB in use: the HIP reading already dropped by the 6 GiB."""
+    _hip_apu(monkeypatch, free_mib = 110_079, carve_mib = 8_192, used_mib = 6_144)
+    monkeypatch.setattr(
+        LlamaCppBackend, "_available_system_memory_mib", staticmethod(lambda: 54_335)
+    )
+    assert LlamaCppBackend._rocm_apu_unbacked_free_mib([0]) == 110_079 - 54_335 - 2_048
+    # Unreadable usage credits the whole carve-out, as before.
+    _hip_apu(monkeypatch, free_mib = 110_079, carve_mib = 8_192, used_mib = None)
+    assert LlamaCppBackend._rocm_apu_unbacked_free_mib([0]) == 110_079 - 54_335 - 8_192
 
 
 def test_the_unbacked_part_of_a_strix_halo_hip_reading(monkeypatch):

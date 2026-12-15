@@ -17517,7 +17517,9 @@ class LlamaCppBackend:
                     "registry?); keeping the plain --fit-target headroom"
                 )
             return 0
-        backed_mib = avail + int(carve_out) // (1024 * 1024)
+        # Only the unused carve-out backs the reading: what sits there already left HIP free.
+        used = LlamaCppBackend._igpu_dedicated_used_bytes() or 0
+        backed_mib = avail + max(0, int(carve_out) - int(used)) // (1024 * 1024)
         unbacked = max(0, free_mib - backed_mib)
         if unbacked:
             logger.info(
