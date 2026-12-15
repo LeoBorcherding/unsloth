@@ -103,6 +103,7 @@ from .diffusion_families import (
     resolve_base_repo,
     resolve_local_gguf_child,
     supported_family_names,
+    family_for_base,
     family_for_checkpoint,
     family_pipeline_class,
     companion_base,
@@ -8347,7 +8348,7 @@ class DiffusionBackend:
                 skipped_files_out = skipped_transformer_files,
                 local_files_only = local_files_only,
                 fp16_twins = kind == "pipeline"
-                and self._fp16_load_target(fam, kwargs.get("gpu_ordinal")),
+                and self._fp16_load_target(family_for_base(fam, base), kwargs.get("gpu_ordinal")),
                 resident_file_sizes_out = resident_sizes,
                 fetch_repos_out = fetch_repos,
                 file_sizes_out = planned_sizes,
@@ -10370,12 +10371,12 @@ class DiffusionBackend:
             failures_out = plan_failures,
             fp16_twins = kind == "pipeline"
             and allow_device_probe
-            and self._fp16_load_target(fam, load_kwargs.get("gpu_ordinal")),
+            and self._fp16_load_target(family_for_base(fam, base), load_kwargs.get("gpu_ordinal")),
         )
         if (
             kind == "pipeline"
             and base_files
-            and self._dense_twins_ok(fam, load_kwargs.get("gpu_ordinal"))
+            and self._dense_twins_ok(family_for_base(fam, base), load_kwargs.get("gpu_ordinal"))
         ):
             base_total = sizes.get(base, sizes.get(repo_id, 0))
             kept_total = _drop_dense_twin_files(
@@ -11542,6 +11543,8 @@ class DiffusionBackend:
             )
         # The base the checkpoint was named for (klein 9B KV), not the companion ``base``; else base_repo.
         checkpoint_base = _checkpoint_base or base_repo
+        # Before the device target: a base the fp16 guard does not hold on resolves float32.
+        fam = family_for_base(fam, base)
         # ``base`` is the upstream id for reports; ``fetch_base`` is the only id handed to downloads.
         fetch_base = _fetch_base or prefer_ungated_mirror(base, hf_token)
         target = self._target_for_ordinal(fam, gpu_ordinal)
@@ -17107,6 +17110,8 @@ class DiffusionBackend:
         """Pre-download unified-memory refusal for pipeline picks only, from Hub sizes, against total capacity so a resident model is ignored."""
         if fam is None or kind != "pipeline":
             return None
+        # Same family load_pipeline resolves, so a float32-promoted base is priced at float32.
+        fam = family_for_base(fam, base)
         declared_files = list(declared_files or ())
         if (
             max(0, int(prequant_bytes or 0)) <= 0
