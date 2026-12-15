@@ -107,9 +107,13 @@ def test_task_config_reads_few_shot_from_an_included_template(tmp_path, monkeypa
         "dataset_path: TIGER-Lab/MMLU-Pro\nnum_fewshot: 5\nprocess_docs: !function utils.process_docs\n"
     )
     (tmp_path / "sub").mkdir()
-    (tmp_path / "sub" / "_mid.yaml").write_text("include: ../_default_template_yaml\nnum_fewshot: 3\n")
+    (tmp_path / "sub" / "_mid.yaml").write_text(
+        "include: ../_default_template_yaml\nnum_fewshot: 3\n"
+    )
     (tmp_path / "sub" / "math.yaml").write_text("include: _mid.yaml\ntask: mmlu_pro_math\n")
-    (tmp_path / "biology.yaml").write_text("include: _default_template_yaml\ntask: mmlu_pro_biology\n")
+    (tmp_path / "biology.yaml").write_text(
+        "include: _default_template_yaml\ntask: mmlu_pro_biology\n"
+    )
     # A cycle must not recurse forever; the task still reads its own keys.
     (tmp_path / "a.yaml").write_text("include: b.yaml\nnum_fewshot: 1\n")
     (tmp_path / "b.yaml").write_text("include: a.yaml\n")

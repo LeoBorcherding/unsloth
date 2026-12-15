@@ -82,4 +82,3 @@ def check_resident(expected: Optional[str]) -> None:
             f"The model to score changed after it was loaded ({now or 'nothing'} is loaded now, "
             f"not {expected}). Run the benchmark again."
         )
-
