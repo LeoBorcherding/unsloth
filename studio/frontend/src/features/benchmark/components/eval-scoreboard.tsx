@@ -4,6 +4,7 @@
 
 import { BENCH_CARD } from "@/features/benchmarks/components/bench-ui";
 import { useTheme } from "@/features/settings";
+import { useT } from "@/i18n";
 import { cn } from "@/lib/utils";
 import {
   type ReactElement,
@@ -85,6 +86,7 @@ function Tile({
 }
 
 export function EvalScoreboard(): ReactElement | null {
+  const t = useT();
   const { resolved } = useTheme();
   const palette = MODEL_COLORS[resolved === "dark" ? "dark" : "light"];
   const running = useBenchmarkRuntimeStore(
@@ -116,25 +118,27 @@ export function EvalScoreboard(): ReactElement | null {
     <div className="flex flex-col gap-4">
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
         <Tile
-          label="Best score"
+          label={t("benchmark.scoreboard.bestScore")}
           value={best ? pct(best.score) : "—"}
           detail={best ? `${best.run.task} · ${labels[best.model]}` : undefined}
         />
         <Tile
-          label="Benchmarks"
+          label={t("benchmark.scoreboard.benchmarks")}
           value={groups.length}
           detail={groups.map((g) => g.task).join(", ")}
         />
         <Tile
-          label="Models"
+          label={t("benchmark.scoreboard.models")}
           value={models.length}
-          detail="Latest run of each shown"
+          detail={t("benchmark.scoreboard.latestRunOfEach")}
         />
       </div>
 
       <section className={cn(BENCH_CARD, "flex flex-col gap-5 p-4 sm:p-5")}>
         <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5">
-          <span className="text-ui-13 font-medium text-foreground">Scores</span>
+          <span className="text-ui-13 font-medium text-foreground">
+            {t("benchmark.scoreboard.scores")}
+          </span>
           <span className="flex min-w-0 flex-wrap gap-x-3 gap-y-1 text-ui-11 text-muted-foreground">
             {models.map((m) => (
               <span key={m} className="flex min-w-0 items-center gap-1.5">
@@ -158,8 +162,12 @@ export function EvalScoreboard(): ReactElement | null {
               <div
                 key={b.model}
                 className="grid grid-cols-[minmax(0,calc(180px*var(--ui-space-scale,1)))_minmax(0,1fr)_calc(64px*var(--ui-space-scale,1))] items-center gap-3"
-                title={`${b.run.model}\n${b.run.n_samples} samples${
-                  b.run.num_fewshot ? ` · ${b.run.num_fewshot}-shot` : ""
+                title={`${b.run.model}\n${t("benchmark.history.samples", {
+                  count: b.run.n_samples,
+                })}${
+                  b.run.num_fewshot
+                    ? ` · ${t("benchmark.history.shotCount", { count: b.run.num_fewshot })}`
+                    : ""
                 } · ${new Date(b.run.created_at).toLocaleString()}`}
               >
                 <ModelLabel model={labels[b.model] ?? b.model} />

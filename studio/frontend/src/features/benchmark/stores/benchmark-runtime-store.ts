@@ -26,7 +26,7 @@ const RECOVERY_MAX_STATUS_FAILS = 5;
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
-// Not randomUUID: Studio on a LAN address is not a secure context.
+// Not randomUUID: Unsloth Studio on a LAN address is not a secure context.
 function newRunToken(): string {
   return Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte) =>
     byte.toString(16).padStart(2, "0"),

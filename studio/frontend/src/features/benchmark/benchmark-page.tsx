@@ -269,7 +269,7 @@ export function BenchmarkPage({ evals }: { evals: EvalsModel }) {
           )}
         >
           <span className="text-ui-11 font-medium tracking-nav text-muted-foreground">
-            Setup
+            {t("benchmark.setupLabel")}
           </span>
 
           {evals.modelsError && (
@@ -324,9 +324,9 @@ export function BenchmarkPage({ evals }: { evals: EvalsModel }) {
                             const typeLabel = !tl
                               ? null
                               : tl.includes("log")
-                                ? "log likelihood"
+                                ? t("benchmark.taskTypeLogLikelihood")
                                 : tl === "greedy_until"
-                                  ? "generation"
+                                  ? t("benchmark.taskTypeGeneration")
                                   : tl;
                             return (
                               <ComboboxItem
@@ -381,7 +381,7 @@ export function BenchmarkPage({ evals }: { evals: EvalsModel }) {
                       const v = e.target.value;
                       setBatchSize(v === "" ? 0 : Math.max(0, Number(v) || 0));
                     }}
-                    placeholder="auto"
+                    placeholder={t("benchmark.batchSizeAuto")}
                     min={0}
                     max={512}
                     step={1}

@@ -3,9 +3,11 @@
 
 
 import { BenchModelPicker } from "@/features/benchmarks/components/bench-model-picker";
+import { useT } from "@/i18n";
 import type { EvalsModel } from "../use-evals-model";
 
 export function EvalsModelPicker({ evals }: { evals: EvalsModel }) {
+  const t = useT();
   return (
     <BenchModelPicker
       models={evals.models}
@@ -22,7 +24,7 @@ export function EvalsModelPicker({ evals }: { evals: EvalsModel }) {
       }
       variant="ghost"
       className="!h-[calc(34px*var(--ui-space-scale,1))] max-w-full"
-      placeholder="Pick a GGUF to benchmark"
+      placeholder={t("benchmark.modelPickerPlaceholder")}
       onPick={evals.pick}
     />
   );
