@@ -8,10 +8,15 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 
 import {
+  argumentsAreBlank,
   createMcpStdioSnapshot,
+  looksLikeCommandLine,
   resolveMcpStdioUrl,
 } from "../src/features/chat/mcp-server-form.ts";
-import { normalizeMcpUrl } from "../src/features/chat/mcp-server-url.ts";
+import {
+  normalizeMcpUrl,
+  UNSLOTH_STUDIO_TOOLS_MCP_URL,
+} from "../src/features/chat/mcp-server-url.ts";
 import {
   readAfterPendingMcpServerMutations,
   readMcpServerMutationSnapshot,
@@ -28,6 +33,9 @@ const CHAT_MCP_SERVERS_DIALOG = readSrc(
 );
 const MCP_COMPOSER_BUTTON = readSrc("features/chat/mcp-composer-button.tsx");
 const SYSTEMONE_API = readSrc("features/settings/api/systemone.ts");
+const TOOL_PROFILE_DIALOG = readSrc(
+  "features/recipe-studio/dialogs/tool-profile/tool-profile-dialog.tsx",
+);
 
 function deferred<T>() {
   let resolve!: (value: T | PromiseLike<T>) => void;
@@ -109,6 +117,64 @@ test("the helper never parses, splits, joins, trims, or quotes commands", () => 
   const helper = readSrc("features/chat/mcp-server-form.ts");
   assert.doesNotMatch(helper, /\.(?:split|join|trim)\s*\(/);
   assert.doesNotMatch(helper, /JSON\.stringify|replace\s*\(/);
+});
+
+test("a pasted command line is offered a split, a single executable is not", () => {
+  for (const line of [
+    "npx -y @modelcontextprotocol/server-everything",
+    "uvx mcp-server-time",
+    "python\t-m mod",
+    "C:\\Program Files\\nodejs\\node.exe",
+  ]) {
+    assert.equal(looksLikeCommandLine(line), true, line);
+  }
+  for (const executable of ["", "npx", " npx ", "uvx\n", "/usr/local/bin/uvx"]) {
+    assert.equal(looksLikeCommandLine(executable), false, executable);
+  }
+});
+
+test("a command line is only split by the backend after the offer is clicked", () => {
+  const split = sourceBetween(
+    CHAT_MCP_SERVERS_DIALOG,
+    "async function splitCommandLine",
+    "function handleOpenChange",
+  );
+  assert.match(
+    split,
+    /setCodecPending\(true\);[\s\S]*await decodeMcpStdioCommand\(form\.url\);\s*if \(formGenerationRef\.current !== generation\) return;\s*setCodecError\(null\);[\s\S]*url: decoded\.command,\s*arguments: argumentsFromStrings\(decoded\.arguments \?\? \[\]\)/,
+  );
+  assert.equal(
+    CHAT_MCP_SERVERS_DIALOG.match(/splitCommandLine\(\)/g)?.length,
+    2,
+    "only the offer's button may split the executable",
+  );
+  assert.match(
+    CHAT_MCP_SERVERS_DIALOG,
+    /addressIsCommand &&\s*!decodingCommand &&\s*form\.arguments\.length === 0 &&\s*looksLikeCommandLine\(form\.url\) && \([\s\S]*?disabled=\{formPending\}\s*onClick=\{\(\) => void splitCommandLine\(\)\}[\s\S]*?Split into arguments/,
+  );
+  assert.match(
+    TOOL_PROFILE_DIALOG,
+    /looksLikeCommandLine\(provider\.command \?\? ""\) &&[\s\S]*?onClick=\{\(\) => onSplitProviderCommand\(provider\)\}[\s\S]*?Split into arguments/,
+  );
+  assert.match(
+    TOOL_PROFILE_DIALOG,
+    /async function splitProviderCommand[\s\S]*await decodeMcpStdioCommand\(command\)/,
+  );
+});
+
+test("a recipe split never overwrites arguments typed while it was pending", () => {
+  assert.equal(argumentsAreBlank(undefined), true);
+  assert.equal(argumentsAreBlank(["", "  "]), true);
+  assert.equal(argumentsAreBlank(["", "--local-timezone=UTC"]), false);
+  const split = sourceBetween(
+    TOOL_PROFILE_DIALOG,
+    "async function splitProviderCommand",
+    "function addProviderArg",
+  );
+  assert.match(
+    split,
+    /await decodeMcpStdioCommand\(command\);[\s\S]*providersRef\.current\.map\(\(provider\) =>\s*provider\.id === target\.id &&\s*provider\.command === command &&\s*argumentsAreBlank\(provider\.args\)\s*\?/,
+  );
 });
 
 test("the dialog wires backend codec calls, stale guards, and a stdio-only editor", () => {
@@ -745,14 +811,15 @@ test("every list consumer uses the shared pending-mutation read barrier", () => 
   assert.deepEqual(listOccurrences, [
     "api/mcp-servers-api.ts",
     "chat-mcp-servers-dialog.tsx",
+    "components/edit-project-dialog.tsx",
     "mcp-composer-button.tsx",
     "runtime-provider.tsx",
   ]);
 
   assert.equal(
     MCP_SERVERS_API.match(/return trackMcpServerMutation\(/g)?.length,
-    5,
-    "create, update, delete, import, and managed Blender updates must register at the API boundary",
+    6,
+    "create, update, delete, import, and managed Blender and editor updates must register at the API boundary",
   );
   assert.match(
     listApi,
@@ -785,6 +852,11 @@ test("every list consumer uses the shared pending-mutation read barrier", () => 
   assert.match(
     composerRefresh,
     /await listMcpServers\(\{\s*waitForPendingMutations,\s*minimumMutationEpoch,\s*\}\)/,
+  );
+  // Project edits need a settled list so a just-disabled server is never preselected.
+  assert.match(
+    readFileSync(join(chatRoot, "components/edit-project-dialog.tsx"), "utf8"),
+    /\blistMcpServers\(\)/,
   );
   assert.match(
     CHAT_MCP_SERVERS_DIALOG,
@@ -856,6 +928,24 @@ test("the Decisions row stays hidden while the Decision API is off", () => {
     MCP_COMPOSER_BUTTON,
     /const enabledCount = servers\.filter\([\s\S]*decisionsUrl !== null \|\| normalizeMcpUrl\(s\.url\) !== "studio:decisions"/,
   );
+});
+
+test("Unsloth Studio is the first preset, any loopback port, and never a custom row", () => {
+  const url = "http://127.0.0.1/mcp/studio-tools";
+  assert.equal(UNSLOTH_STUDIO_TOOLS_MCP_URL, url);
+  const urls = [
+    url,
+    "http://localhost:8889/mcp/studio-tools/",
+    "http://[::1]:8888/mcp/studio-tools",
+    url.replace("http", "https"),
+    url.replace("127.0.0.1", "example.com"),
+    `${url}/extra`,
+  ];
+  const studio = urls.map((u) => normalizeMcpUrl(u) === "studio:tools");
+  assert.deepEqual(studio, [true, true, true, false, false, false]);
+  const presetThenFilter =
+    /const MCP_PRESETS: readonly McpPreset\[\] = \[\s*\{\s*id: "unsloth-studio",\s*displayName: "Unsloth",\s*url: UNSLOTH_STUDIO_TOOLS_MCP_URL,[\s\S]*const customServers = servers\.filter\([^;]*normalizeMcpUrl\(s\.url\) !== "studio:tools"/;
+  assert.match(MCP_COMPOSER_BUTTON, presetThenFilter);
 });
 
 test("an older Decision API settings response cannot replace a newer one", () => {

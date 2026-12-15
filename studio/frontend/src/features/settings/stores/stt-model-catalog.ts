@@ -10,10 +10,10 @@ import {
   type AudioCppSttKey,
   audioCppDisplayName,
   audioCppModelFor,
-  audioCppSizeLabel,
   audioCppWorkflowsFor,
   isAudioCppFolderId,
 } from "../../audio/audio-cpp-catalog.ts";
+import { formatBytes } from "../../hub/lib/format.ts";
 
 /** Mirrored by the backend sidecars; picker order, recommended first. */
 export const STT_MODELS = [
@@ -100,6 +100,24 @@ export const STT_MODEL_REPOS: Record<DefaultSttModel, string> = {
     AUDIO_CPP_DICTATION_MODELS.map((model) => [model.key, model.id]),
   ) as Record<AudioCppSttKey, string>),
 };
+export function sttPickerModels(
+  downloadedAudioCpp: readonly string[],
+): readonly SttModel[] {
+  const listed = new Set(
+    STT_PICKER_MODELS.flatMap((model) => [
+      model.toLowerCase(),
+      (STT_MODEL_REPOS[model as DefaultSttModel] ?? model).toLowerCase(),
+    ]),
+  );
+  const extra = downloadedAudioCpp.filter((id) => {
+    const key = id.toLowerCase();
+    if (listed.has(key)) return false;
+    listed.add(key);
+    return true;
+  });
+  return [...STT_PICKER_MODELS, ...extra];
+}
+
 export const DEFAULT_STT_MODEL: DefaultSttModel = "qwen3-asr-0.6b";
 /** The same model on audio.cpp, for a host whose llama.cpp cannot serve it. */
 const AUDIO_CPP_DEFAULT_STT_MODEL: DefaultSttModel = "audiocpp-qwen3-asr-0.6b";
@@ -206,20 +224,17 @@ export const STT_MODEL_NAMES: Record<DefaultSttModel, string> = {
   ) as Record<AudioCppSttKey, string>),
 };
 // Whisper sizes are the Transformers snapshots; mtmd sizes include the mmproj.
-export const STT_MODEL_SIZES: Record<DefaultSttModel, string> = {
-  tiny: "155 MB",
-  base: "295 MB",
-  small: "969 MB",
-  "large-v3-turbo": "1.6 GB",
-  "large-v3": "3.1 GB",
-  "qwen3-asr-0.6b": "1.0 GB",
-  "qwen3-asr-1.7b": "2.5 GB",
+const STT_MODEL_BYTES: Record<DefaultSttModel, number> = {
+  tiny: 155e6,
+  base: 295e6,
+  small: 969e6,
+  "large-v3-turbo": 1.6e9,
+  "large-v3": 3.1e9,
+  "qwen3-asr-0.6b": 1e9,
+  "qwen3-asr-1.7b": 2.5e9,
   ...(Object.fromEntries(
-    AUDIO_CPP_DICTATION_MODELS.map((model) => [
-      model.key,
-      audioCppSizeLabel(model.sizeBytes),
-    ]),
-  ) as Record<AudioCppSttKey, string>),
+    AUDIO_CPP_DICTATION_MODELS.map((model) => [model.key, model.sizeBytes]),
+  ) as Record<AudioCppSttKey, number>),
 };
 
 export function sttModelName(model: SttModel): string {
@@ -282,6 +297,11 @@ export function sttListedQuantDownloaded(
   );
 }
 
+export function sttModelBytes(model: SttModel): number | undefined {
+  return STT_MODEL_BYTES[model as DefaultSttModel];
+}
+
 export function sttModelSize(model: SttModel): string {
-  return STT_MODEL_SIZES[model as DefaultSttModel] ?? "";
+  const bytes = sttModelBytes(model);
+  return bytes ? formatBytes(bytes) : "";
 }

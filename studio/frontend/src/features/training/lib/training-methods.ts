@@ -6,6 +6,7 @@ import type {
   ModelType,
   TrainingMethod,
 } from "@/types/training";
+import type { DecisionLayout } from "../api/models-api";
 import type { LoraVariant } from "../types/config";
 
 const BACKEND_TRAINING_TYPE: Record<TrainingMethod, string> = {
@@ -35,13 +36,6 @@ export function getTrainingMethodLabel(
     return TRAINING_METHOD_LABELS[trainingMethod as TrainingMethod];
   }
   return TRAINING_METHOD_LABELS.full;
-}
-
-export function isTrainingMethodSupportedOnDevice(
-  trainingMethod: TrainingMethod,
-  deviceType?: string,
-): boolean {
-  return deviceType !== "mac" || trainingMethod !== "cpt";
 }
 
 export function isTrainingModelTypeSupportedOnDevice(
@@ -81,4 +75,11 @@ export function parseBackendTrainingMethod(
 
 export function isRawTextDatasetFormat(datasetFormat: DatasetFormat): boolean {
   return datasetFormat === "raw";
+}
+
+export function trainingTakesContextLength(
+  modelType: ModelType | null | undefined,
+  layout: DecisionLayout | null | undefined,
+): boolean {
+  return modelType !== "decision" || layout === "clef" || layout === "llm";
 }

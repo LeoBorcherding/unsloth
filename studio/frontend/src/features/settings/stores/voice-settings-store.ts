@@ -6,6 +6,10 @@ import { isAudioCppFolderId } from "../../audio/audio-cpp-catalog";
 import { create } from "zustand";
 import { createJSONStorage, persist } from "zustand/middleware";
 import {
+  DEFAULT_STT_CONTEXT_LENGTH,
+  normalizeSttContextLength,
+} from "./stt-context";
+import {
   DEFAULT_STT_MODEL,
   type DefaultSttModel,
   STT_MODELS,
@@ -18,8 +22,11 @@ import {
   normalizeSttModelSource,
   sttModelForHost,
 } from "./stt-model-catalog";
+import { syncSttDevicePreference } from "../api/stt-device";
+import { speechModelKey } from "../api/openai-model-catalog";
 
 export * from "./stt-model-catalog";
+export * from "./stt-context";
 
 // Adapters read these at call time, so changes apply without reloading the chat runtime.
 
@@ -80,6 +87,9 @@ export function isSttModelLanguageCompatible(
 
 export type DictationEngine = "browser" | "model" | "custom";
 
+/** "model" attaches a clip for an audio-input model, else falls back to "asr". */
+export type MicTarget = "asr" | "model";
+
 /** Mirrors the backend `SttLoadRequest.device`; "gpu" is not offered since it adds nothing. */
 export type SttDevice = "auto" | "cpu";
 
@@ -106,6 +116,9 @@ export interface VoiceSettingsState {
   dictationEngine: DictationEngine;
   setDictationEngine: (value: DictationEngine) => void;
 
+  micTarget: MicTarget;
+  setMicTarget: (value: MicTarget) => void;
+
   /** STT model used when dictationEngine is "model". */
   sttModel: SttModel;
   setSttModel: (value: SttModel) => void;
@@ -121,6 +134,10 @@ export interface VoiceSettingsState {
   /** "cpu" keeps the model in system RAM; loads and transcriptions apply the current value. */
   sttDevice: SttDevice;
   setSttDevice: (value: SttDevice) => void;
+
+  /** Qwen3-ASR context: zero fits each recording; a positive value is a fixed limit. */
+  sttContextLength: number;
+  setSttContextLength: (value: number) => void;
 
   sttProviderId: string;
   setSttProviderId: (value: string) => void;
@@ -166,6 +183,16 @@ export interface VoiceSettingsState {
   /** Saved Audio voice id the "studio" engine speaks in; "" for the model's own voice. */
   ttsStudioVoiceId: string;
   setTtsStudioVoiceId: (value: string) => void;
+
+  ttsStudioBuiltinVoices: Record<string, string>;
+  ttsStudioBuiltinFamilies: Record<string, string>;
+  setTtsStudioBuiltinVoice: (
+    model: string,
+    voice: string,
+    family?: string | null,
+  ) => void;
+  ttsStudioLastModel: string;
+  setTtsStudioLastModel: (value: string) => void;
 
   /** speechSynthesis voiceURI, or "default" for the system voice. */
   ttsVoiceURI: string;
@@ -225,6 +252,9 @@ export const useVoiceSettingsStore = create<VoiceSettingsState>()(
       dictationEngine: isTauri ? "model" : "browser",
       setDictationEngine: (dictationEngine) => set({ dictationEngine }),
 
+      micTarget: "asr",
+      setMicTarget: (micTarget) => set({ micTarget }),
+
       sttModel: DEFAULT_STT_MODEL,
       setSttModel: (value) =>
         set((state) => {
@@ -251,7 +281,16 @@ export const useVoiceSettingsStore = create<VoiceSettingsState>()(
       setSttGgufVariant: (sttGgufVariant) => set({ sttGgufVariant }),
 
       sttDevice: DEFAULT_STT_DEVICE,
-      setSttDevice: (value) => set({ sttDevice: normalizeSttDevice(value) }),
+      setSttDevice: (value) => {
+        const sttDevice = normalizeSttDevice(value);
+        set({ sttDevice });
+        // Server default for cold /v1/audio/transcriptions loads (#15280).
+        syncSttDevicePreference(sttDevice);
+      },
+
+      sttContextLength: DEFAULT_STT_CONTEXT_LENGTH,
+      setSttContextLength: (value) =>
+        set({ sttContextLength: normalizeSttContextLength(value) }),
 
       sttProviderId: "",
       setSttProviderId: (sttProviderId) => set({ sttProviderId }),
@@ -357,6 +396,28 @@ export const useVoiceSettingsStore = create<VoiceSettingsState>()(
       ttsStudioVoiceId: "",
       setTtsStudioVoiceId: (ttsStudioVoiceId) => set({ ttsStudioVoiceId }),
 
+      ttsStudioBuiltinVoices: {},
+      ttsStudioBuiltinFamilies: {},
+      setTtsStudioBuiltinVoice: (model, voice, family) =>
+        set((state) => {
+          const key = speechModelKey(model);
+          if (!key) return {};
+          const ttsStudioBuiltinVoices = { ...state.ttsStudioBuiltinVoices };
+          const ttsStudioBuiltinFamilies = { ...state.ttsStudioBuiltinFamilies };
+          if (voice) ttsStudioBuiltinVoices[key] = voice;
+          else delete ttsStudioBuiltinVoices[key];
+          if (voice && family) ttsStudioBuiltinFamilies[key] = family;
+          else delete ttsStudioBuiltinFamilies[key];
+          // An idle unload before the next read aloud must still find this model's speaker.
+          return {
+            ttsStudioBuiltinVoices,
+            ttsStudioBuiltinFamilies,
+            ttsStudioLastModel: model,
+          };
+        }),
+      ttsStudioLastModel: "",
+      setTtsStudioLastModel: (ttsStudioLastModel) => set({ ttsStudioLastModel }),
+
       ttsVoiceURI: "default",
       setTtsVoiceURI: (ttsVoiceURI) => set({ ttsVoiceURI }),
 
@@ -400,6 +461,7 @@ export const useVoiceSettingsStore = create<VoiceSettingsState>()(
           ...current,
           micDeviceId: asString(saved?.micDeviceId, "default"),
           dictationEngine,
+          micTarget: saved?.micTarget === "model" ? "model" : "asr",
           sttModel,
           sttModelSource,
           sttGgufVariant:
@@ -407,6 +469,7 @@ export const useVoiceSettingsStore = create<VoiceSettingsState>()(
               ? asString(saved?.sttGgufVariant, "")
               : "",
           sttDevice: normalizeSttDevice(saved?.sttDevice),
+          sttContextLength: normalizeSttContextLength(saved?.sttContextLength),
           sttProviderId: asString(saved?.sttProviderId, ""),
           sttProviderModel: asString(saved?.sttProviderModel, ""),
           dictationLanguage,
@@ -428,6 +491,13 @@ export const useVoiceSettingsStore = create<VoiceSettingsState>()(
           ttsProviderModel: asString(saved?.ttsProviderModel, ""),
           ttsProviderVoice: asString(saved?.ttsProviderVoice, ""),
           ttsStudioVoiceId: asString(saved?.ttsStudioVoiceId, ""),
+          ttsStudioBuiltinVoices: normalizeModelMap(
+            saved?.ttsStudioBuiltinVoices,
+          ),
+          ttsStudioBuiltinFamilies: normalizeModelMap(
+            saved?.ttsStudioBuiltinFamilies,
+          ),
+          ttsStudioLastModel: asString(saved?.ttsStudioLastModel, ""),
           ttsVoiceURI: asString(saved?.ttsVoiceURI, "default"),
           ttsRate: clampNumber(saved?.ttsRate, 0.5, 2, 1),
           ttsPitch: clampNumber(saved?.ttsPitch, 0, 2, 1),
@@ -437,9 +507,26 @@ export const useVoiceSettingsStore = create<VoiceSettingsState>()(
     },
   ),
 );
+if (typeof window !== "undefined") {
+  window.addEventListener("storage", (event) => {
+    if (event.key === useVoiceSettingsStore.persist.getOptions().name) {
+      void useVoiceSettingsStore.persist.rehydrate();
+    }
+  });
+}
 
 function asString(value: unknown, fallback: string): string {
   return typeof value === "string" && value ? value : fallback;
+}
+
+function normalizeModelMap(value: unknown): Record<string, string> {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return {};
+  const entries: Record<string, string> = {};
+  for (const [model, entry] of Object.entries(value)) {
+    const key = speechModelKey(model);
+    if (key && typeof entry === "string" && entry) entries[key] = entry;
+  }
+  return entries;
 }
 
 function normalizeRecentDictations(value: unknown): RecentDictation[] {
@@ -510,6 +597,21 @@ const WHISPER_DICTATION_LANGUAGES = new Set([
 
 /** Only literal "auto" resolves, and only to a language both the model and Whisper honor;
  * otherwise it stays auto-detect rather than 422ing every dictation. */
+export function isModelDictationLanguage(
+  model: SttModel,
+  language: string,
+): boolean {
+  const primary = language
+    .trim()
+    .replaceAll("_", "-")
+    .toLowerCase()
+    .split("-", 1)[0];
+  return (
+    isSttModelLanguageCompatible(model, language) &&
+    WHISPER_DICTATION_LANGUAGES.has(primary)
+  );
+}
+
 export function resolveModelDictationLanguage(
   model: SttModel,
   requested: string,

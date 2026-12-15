@@ -3,6 +3,7 @@
 
 import { sttEngineFor } from "@/features/chat/adapters/studio-model-dictation-adapter";
 import { useVoiceSettingsStore, withSttVariant } from "@/features/settings";
+import { sttContextBody } from "@/features/settings/stores/stt-context";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { transcribeAudioInput } from "../api";
 import { type AudioSourceSelection, sourceRefOf } from "../audio-run-request";
@@ -42,14 +43,16 @@ export function useReferenceTranscribe({
         if (controller.signal.aborted) return;
         const voice = useVoiceSettingsStore.getState();
         const model = repo ? sttSidecarKeyFor(repo) : voice.sttModel;
+        const engine = repo ? sttEngineForRepoId(repo) : sttEngineFor(model);
         const result = await transcribeAudioInput(
           sourceRefOf(reference),
           {
             // the Settings model uses its saved quant; a Transcribe selection is already resident.
             model: repo ? model : withSttVariant(model, voice.sttGgufVariant),
-            engine: repo ? sttEngineForRepoId(repo) : sttEngineFor(model),
+            engine,
             device: voice.sttDevice,
             purpose,
+            ...sttContextBody(model, engine, voice.sttContextLength),
           },
           controller.signal,
         );

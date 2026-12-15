@@ -14,9 +14,7 @@ import {
 import {
   DropdownMenu,
   DropdownMenuContent,
-  DropdownMenuGroup,
   DropdownMenuItem,
-  DropdownMenuLabel,
   DropdownMenuSeparator,
   DropdownMenuSub,
   DropdownMenuSubContent,
@@ -33,6 +31,7 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { isTauri } from "@/lib/api-base";
+import { matchesSearch, searchTerms } from "@/lib/search-match";
 import { cn } from "@/lib/utils";
 import { isDownloadCancelled, pickNativeChatImport } from "@/lib/native-files";
 import { toast } from "@/lib/toast";
@@ -63,9 +62,9 @@ import { GuidedTour, useGuidedTourController } from "@/features/tour";
 import { buildProjectsTourSteps } from "./tour";
 import { EditProjectDialog } from "./components/edit-project-dialog";
 import { NewProjectDialog } from "./components/new-project-dialog";
+import { TrashIcon } from "@/lib/hugeicons-derived";
 import {
-  Archive03Icon,
-  Delete02Icon,
+  ArchiveIcon,
   Download01Icon,
   Edit03Icon,
   PencilEdit02Icon,
@@ -85,12 +84,12 @@ import { ArrowDownIcon } from "lucide-react";
 import { useNavigate } from "@tanstack/react-router";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
-  COMBINED_EXPORT_FORMATS_LIST,
   exportBulkConversationsMerged,
   exportBulkConversationsSeparate,
-  EXPORT_FORMATS_LIST,
   type ConvExportFormat,
 } from "./prompt-storage/prompt-storage-dialog";
+import { BulkExportItems } from "./components/bulk-export-items";
+import { ExportFormatItems } from "./components/export-format-items";
 import {
   fileImportSource,
   nativeImportSource,
@@ -104,12 +103,26 @@ import { createHistoryRefreshDebounce } from "./utils/chat-history-revision";
 import { groupThreads, type SidebarItem } from "./hooks/use-chat-sidebar-items";
 import { ProjectMenuItems } from "./components/project-menu-items";
 import { SectionNameDialog } from "./components/section-name-dialog";
+import {
+  imeOwnsInputKeydown,
+  inputImeHandlers,
+  newInputImeState,
+} from "./utils/composer-preferences";
 import { useFileProjectInSection } from "./hooks/use-file-project-in-section";
 import {
   normalizeSectionName,
   useSidebarOrganizationStore,
 } from "./stores/sidebar-organization-store";
-import { runChatImport } from "./utils/import-chats";
+import {
+  chatsInFolder,
+  childFolders,
+  FOLDER_NAME_MAX,
+  folderTree,
+  type ProjectFolder,
+  resolveChatFolderId,
+  useProjectFoldersStore,
+} from "./stores/project-folders-store";
+import { CHAT_IMPORT_ACCEPT, runChatImport } from "./utils/import-chats";
 
 const PROJECTS_PAGE_STEP = 12;
 // Streaming fires the history event per chunk, so debounce reloads.
@@ -147,6 +160,48 @@ function formatUpdated(
     day: "numeric",
     year: then.getFullYear() === now.getFullYear() ? undefined : "numeric",
   });
+}
+
+type ProjectChatEntry =
+  | { kind: "folder"; folder: ProjectFolder; depth: number }
+  | { kind: "chat"; chat: SidebarItem; depth: number };
+
+function buildProjectChatEntries(
+  folders: readonly ProjectFolder[],
+  folderByChatId: Record<string, string>,
+  projectId: string,
+  chats: readonly SidebarItem[],
+  openFolderIds: ReadonlySet<string>,
+): ProjectChatEntry[] {
+  const chatIds = chats.map((chat) => chat.id);
+  const chatById = new Map(chats.map((chat) => [chat.id, chat]));
+  const entries: ProjectChatEntry[] = [];
+  const pushChats = (folderId: string | null, depth: number): void => {
+    for (const id of chatsInFolder(
+      folders,
+      folderByChatId,
+      chatIds,
+      projectId,
+      folderId,
+    )) {
+      const chat = chatById.get(id);
+      if (chat) {
+        entries.push({ kind: "chat", chat, depth });
+      }
+    }
+  };
+  const walkFolders = (parentId: string | null, depth: number): void => {
+    for (const folder of childFolders(folders, projectId, parentId)) {
+      entries.push({ kind: "folder", folder, depth });
+      if (openFolderIds.has(folder.id)) {
+        walkFolders(folder.id, depth + 1);
+        pushChats(folder.id, depth + 1);
+      }
+    }
+  };
+  walkFolders(null, 0);
+  pushChats(null, 0);
+  return entries;
 }
 
 export function ProjectsPage({
@@ -202,6 +257,22 @@ export function ProjectsPage({
   const [deleting, setDeleting] = useState<ProjectRecord | null>(null);
   const [renamingChat, setRenamingChat] = useState<SidebarItem | null>(null);
   const [chatNameDraft, setChatNameDraft] = useState("");
+  const [folderDialog, setFolderDialog] = useState<
+    | { kind: "rename"; folderId: string }
+    | { kind: "create"; projectId: string; parentId: string | null; chatId?: string }
+    | null
+  >(null);
+  const [folderNameDraft, setFolderNameDraft] = useState("");
+  const folderImeRef = useRef(newInputImeState());
+  const [openFolderIds, setOpenFolderIds] = useState<ReadonlySet<string>>(
+    () => new Set(),
+  );
+  const projectFolders = useProjectFoldersStore((s) => s.folders);
+  const folderByChatId = useProjectFoldersStore((s) => s.folderByChatId);
+  const createProjectFolder = useProjectFoldersStore((s) => s.createFolder);
+  const renameProjectFolder = useProjectFoldersStore((s) => s.renameFolder);
+  const deleteProjectFolder = useProjectFoldersStore((s) => s.deleteFolder);
+  const setChatProjectFolder = useProjectFoldersStore((s) => s.setChatFolder);
   const [deletingChat, setDeletingChat] = useState<SidebarItem | null>(null);
   const [deleteFilesOnDelete, setDeleteFilesOnDelete] = useState(false);
 
@@ -333,9 +404,9 @@ export function ProjectsPage({
   }
 
   const sortedProjects = useMemo(() => {
-    const trimmed = query.trim().toLowerCase();
-    const filtered = trimmed
-      ? projects.filter((p) => p.name.toLowerCase().includes(trimmed))
+    const terms = searchTerms(query);
+    const filtered = terms.length > 0
+      ? projects.filter((p) => matchesSearch(terms, p.name, p.instructions))
       : projects.slice();
     // By last use, as the sidebar orders them: a project's updatedAt only moves on an edit.
     filtered.sort((a, b) =>
@@ -483,6 +554,147 @@ export function ProjectsPage({
     }
   }
 
+  function toggleFolderOpen(folderId: string) {
+    setOpenFolderIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(folderId)) {
+        next.delete(folderId);
+      } else {
+        next.add(folderId);
+      }
+      return next;
+    });
+  }
+
+  function startFolderRename(folder: ProjectFolder) {
+    setFolderNameDraft(folder.name);
+    setFolderDialog({ kind: "rename", folderId: folder.id });
+  }
+
+  function newProjectFolderAt(
+    projectId: string,
+    parentId: string | null,
+    chatId?: string,
+  ) {
+    setFolderNameDraft(t("projectsPage.newFolder"));
+    setFolderDialog({ kind: "create", projectId, parentId, chatId });
+  }
+
+  function commitFolderDialog() {
+    const dialog = folderDialog;
+    const name = folderNameDraft.trim();
+    setFolderDialog(null);
+    if (!(dialog && name)) {
+      return;
+    }
+    if (dialog.kind === "rename") {
+      renameProjectFolder(dialog.folderId, name);
+      return;
+    }
+    const id = createProjectFolder(dialog.projectId, dialog.parentId, name);
+    if (!id) {
+      return;
+    }
+    const parentId = dialog.parentId;
+    if (parentId !== null) {
+      setOpenFolderIds((prev) => new Set(prev).add(parentId));
+    }
+    if (dialog.chatId) {
+      setChatProjectFolder(dialog.chatId, id);
+      setOpenFolderIds((prev) => new Set(prev).add(id));
+    }
+  }
+
+  function renderFolderRow(folder: ProjectFolder, depth: number) {
+    const open = openFolderIds.has(folder.id);
+    return (
+      <div
+        key={`folder-${folder.id}`}
+        style={{ marginInlineStart: `calc(${depth} * 1rem)` }}
+        className="group/folder-row flex items-center gap-2 rounded-full py-1.5 pl-5 pr-5 text-left text-sm text-muted-foreground transition-colors hover:bg-muted/70 hover:text-foreground dark:hover:bg-[rgb(255_255_255_/_calc(0.055*var(--contrast-wash-gain,1)))]"
+      >
+        <button
+          type="button"
+          onClick={() => toggleFolderOpen(folder.id)}
+          aria-expanded={open}
+          className="flex min-w-0 flex-1 cursor-pointer items-center gap-2 rounded-full text-left focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+        >
+          <HugeiconsIcon
+            icon={ChevronDownStandardIcon}
+            strokeWidth={1.75}
+            className={cn(
+              "size-3 shrink-0 transition-transform",
+              !open && "-rotate-90",
+            )}
+          />
+          <HugeiconsIcon
+            icon={Folder02Icon}
+            strokeWidth={1.75}
+            className="size-4 shrink-0"
+          />
+          <span className="min-w-0 truncate">{folder.name}</span>
+        </button>
+        <div className="relative flex w-8 shrink-0 items-center justify-end">
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+              <button
+                type="button"
+                onClick={(e) => e.stopPropagation()}
+                aria-label={t("projectsPage.folderOptions")}
+                className="absolute right-0 flex size-7 shrink-0 items-center justify-center rounded-full text-muted-foreground opacity-0 transition hover:bg-[rgb(0_0_0_/_calc(0.05*var(--contrast-wash-gain,1)))] hover:text-foreground focus-visible:opacity-100 group-hover/folder-row:opacity-100 pointer-coarse:opacity-100 data-[state=open]:opacity-100"
+              >
+                <HugeiconsIcon
+                  icon={MoreHorizontalIcon}
+                  strokeWidth={1.75}
+                  className="size-icon"
+                />
+              </button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent
+              side="bottom"
+              align="end"
+              sideOffset={0}
+              onClick={(e) => e.stopPropagation()}
+              onKeyDown={(e) => e.stopPropagation()}
+              className="app-user-menu menu-soft-surface menu-flat-destructive ring-0 w-52 font-heading rounded-xl border-0"
+            >
+              <DropdownMenuItem
+                onSelect={() => newProjectFolderAt(folder.projectId, folder.id)}
+              >
+                <HugeiconsIcon
+                  icon={PlusSignIcon}
+                  strokeWidth={1.75}
+                  className="size-icon"
+                />
+                <span>{t("projectsPage.newSubfolder")}</span>
+              </DropdownMenuItem>
+              <DropdownMenuItem onSelect={() => startFolderRename(folder)}>
+                <HugeiconsIcon
+                  icon={Edit03Icon}
+                  strokeWidth={1.75}
+                  className="size-icon"
+                />
+                <span>{t("common.rename")}</span>
+              </DropdownMenuItem>
+              <DropdownMenuSeparator />
+              <DropdownMenuItem
+                variant="destructive"
+                onSelect={() => deleteProjectFolder(folder.id)}
+              >
+                <HugeiconsIcon
+                  icon={TrashIcon}
+                  strokeWidth={1.75}
+                  className="size-icon"
+                />
+                <span>{t("projectsPage.deleteFolder")}</span>
+              </DropdownMenuItem>
+            </DropdownMenuContent>
+          </DropdownMenu>
+        </div>
+      </div>
+    );
+  }
+
   function activeThreadId(): string | undefined {
     return useChatRuntimeStore.getState().activeThreadId ?? undefined;
   }
@@ -564,8 +776,6 @@ export function ProjectsPage({
   }
 
   // Split around {name} so the name can be emphasised.
-  const deleteChatText = t("projectsPage.deleteChatDescription").split("{name}");
-  const deleteProjectText = t("projectsPage.deleteProjectDescription").split("{name}");
   const importText = t("projectsPage.importDestination").split("{name}");
 
   const Shell = embedded ? "div" : "main";
@@ -580,7 +790,7 @@ export function ProjectsPage({
       <input
         ref={globalImportRef}
         type="file"
-        accept=".json,.jsonl,.ndjson,.csv"
+        accept={CHAT_IMPORT_ACCEPT}
         className="hidden"
         onChange={(e) => {
           const file = e.target.files?.[0];
@@ -636,53 +846,13 @@ export function ProjectsPage({
               <DropdownMenuSub>
                 <DropdownMenuSubTrigger>{t("projectsPage.exportAllProjects")}</DropdownMenuSubTrigger>
                 <DropdownMenuSubContent className="w-52">
-                  <DropdownMenuGroup>
-                    <DropdownMenuLabel className="pb-1 pt-2 text-ui-11 font-medium">
-                      {t("projectsPage.combined")}
-                    </DropdownMenuLabel>
-                    {COMBINED_EXPORT_FORMATS_LIST.map(({ fmt, label }) => (
-                      <DropdownMenuItem key={`ap-m-${fmt}`} onSelect={() => void handleBulkProjectExport("projects", fmt, true)}>
-                        {label}
-                      </DropdownMenuItem>
-                    ))}
-                  </DropdownMenuGroup>
-                  <DropdownMenuSeparator />
-                  <DropdownMenuGroup>
-                    <DropdownMenuLabel className="pb-1 pt-2 text-ui-11 font-medium">
-                      {t("projectsPage.perChat")}
-                    </DropdownMenuLabel>
-                    {EXPORT_FORMATS_LIST.map(({ fmt, label }) => (
-                      <DropdownMenuItem key={`ap-s-${fmt}`} onSelect={() => void handleBulkProjectExport("projects", fmt, false)}>
-                        {label}
-                      </DropdownMenuItem>
-                    ))}
-                  </DropdownMenuGroup>
+                  <BulkExportItems onExport={(fmt, merged) => void handleBulkProjectExport("projects", fmt, merged)} />
                 </DropdownMenuSubContent>
               </DropdownMenuSub>
               <DropdownMenuSub>
                 <DropdownMenuSubTrigger>{t("projectsPage.exportProjectsAndRecents")}</DropdownMenuSubTrigger>
                 <DropdownMenuSubContent className="w-52">
-                  <DropdownMenuGroup>
-                    <DropdownMenuLabel className="pb-1 pt-2 text-ui-11 font-medium">
-                      {t("projectsPage.combined")}
-                    </DropdownMenuLabel>
-                    {COMBINED_EXPORT_FORMATS_LIST.map(({ fmt, label }) => (
-                      <DropdownMenuItem key={`all-m-${fmt}`} onSelect={() => void handleBulkProjectExport("all", fmt, true)}>
-                        {label}
-                      </DropdownMenuItem>
-                    ))}
-                  </DropdownMenuGroup>
-                  <DropdownMenuSeparator />
-                  <DropdownMenuGroup>
-                    <DropdownMenuLabel className="pb-1 pt-2 text-ui-11 font-medium">
-                      {t("projectsPage.perChat")}
-                    </DropdownMenuLabel>
-                    {EXPORT_FORMATS_LIST.map(({ fmt, label }) => (
-                      <DropdownMenuItem key={`all-s-${fmt}`} onSelect={() => void handleBulkProjectExport("all", fmt, false)}>
-                        {label}
-                      </DropdownMenuItem>
-                    ))}
-                  </DropdownMenuGroup>
+                  <BulkExportItems onExport={(fmt, merged) => void handleBulkProjectExport("all", fmt, merged)} />
                 </DropdownMenuSubContent>
               </DropdownMenuSub>
             </DropdownMenuContent>
@@ -773,6 +943,7 @@ export function ProjectsPage({
             const pinned = pinnedProjectIdSet.has(project.id);
             const chatsOpen = openProjectIds.has(project.id);
             const chats = projectChats[project.id];
+            const chatFolderTree = folderTree(projectFolders, project.id);
             return (
             <div key={`wrap-${project.id}`}>
             <div
@@ -901,11 +1072,29 @@ export function ProjectsPage({
                   >
                     {t("projectsPage.loadChatsFailed")}
                   </button>
-                ) : chats.length === 0 ? (
-                  <p className="py-1 pl-5 text-sm text-muted-foreground">{t("projectsPage.noChats")}</p>
                 ) : (
                   <>
-                    {chats.map((chat) => {
+                    {chats.length === 0 && (
+                      <p className="py-1 pl-5 text-sm text-muted-foreground">{t("projectsPage.noChats")}</p>
+                    )}
+                    {buildProjectChatEntries(
+                      projectFolders,
+                      folderByChatId,
+                      project.id,
+                      chats,
+                      openFolderIds,
+                    ).map((entry) => {
+                      if (entry.kind === "folder") {
+                        return renderFolderRow(entry.folder, entry.depth);
+                      }
+                      const chat = entry.chat;
+                      const chatDepth = entry.depth;
+                      const chatFolderId = resolveChatFolderId(
+                        projectFolders,
+                        folderByChatId,
+                        chat.id,
+                        project.id,
+                      );
                       const chatPinned = pinnedChatIdSet.has(chat.id);
                       const chatThreadIds = getSidebarItemThreadIds(chat);
                       const chatUnread = chatThreadIds.some((id) =>
@@ -914,6 +1103,9 @@ export function ProjectsPage({
                       return (
                       <div
                         key={chat.id}
+                        style={{
+                          marginInlineStart: `calc(${chatDepth} * 1rem)`,
+                        }}
                         className="group/chat-row flex items-center gap-3 rounded-full py-1.5 pl-5 pr-5 text-left text-sm text-muted-foreground transition-colors hover:bg-muted/70 hover:text-foreground dark:hover:bg-[rgb(255_255_255_/_calc(0.055*var(--contrast-wash-gain,1)))]"
                       >
                         <button
@@ -1008,17 +1200,13 @@ export function ProjectsPage({
                                   <span>{t("common.export")}</span>
                                 </DropdownMenuSubTrigger>
                                 <DropdownMenuSubContent className="w-52">
-                                  {chatExportOptions().map(({ label, format }) => (
-                                    <DropdownMenuItem
-                                      key={`${chat.id}-${label}`}
-                                      onSelect={(e) => {
-                                        e.stopPropagation();
-                                        void handleChatExport(chat, format);
-                                      }}
-                                    >
-                                      {label}
-                                    </DropdownMenuItem>
-                                  ))}
+                                  <ExportFormatItems
+                                    options={chatExportOptions().map(({ label, format }) => ({ key: format, label }))}
+                                    onSelect={(format, e) => {
+                                      e.stopPropagation();
+                                      void handleChatExport(chat, format);
+                                    }}
+                                  />
                                   <DropdownMenuSeparator />
                                   <DropdownMenuItem
                                     onSelect={() =>
@@ -1032,9 +1220,44 @@ export function ProjectsPage({
                                 </DropdownMenuSubContent>
                               </DropdownMenuSub>
                               <OpenChatFolderItem item={chat} />
+                              <DropdownMenuSub>
+                                <DropdownMenuSubTrigger>
+                                  <HugeiconsIcon icon={Folder02Icon} strokeWidth={1.75} className="size-icon mr-1" />
+                                  <span>{t("projectsPage.moveToFolder")}</span>
+                                </DropdownMenuSubTrigger>
+                                <DropdownMenuSubContent className="w-52">
+                                  {chatFolderTree.length > 0 ? (
+                                    <>
+                                      {chatFolderTree.map(({ folder: f, depth }) => (
+                                        <DropdownMenuItem
+                                          key={f.id}
+                                          disabled={f.id === chatFolderId}
+                                          style={{ paddingInlineStart: `calc(0.5rem + ${depth} * 0.75rem)` }}
+                                          onSelect={() => setChatProjectFolder(chat.id, f.id)}
+                                        >
+                                          <HugeiconsIcon icon={Folder02Icon} strokeWidth={1.75} className="size-icon" />
+                                          <span className="truncate">{f.name}</span>
+                                        </DropdownMenuItem>
+                                      ))}
+                                      <DropdownMenuSeparator />
+                                      <DropdownMenuItem
+                                        disabled={chatFolderId === null}
+                                        onSelect={() => setChatProjectFolder(chat.id, null)}
+                                      >
+                                        <span>{t("projectsPage.removeFromFolder")}</span>
+                                      </DropdownMenuItem>
+                                    </>
+                                  ) : (
+                                    <DropdownMenuItem onSelect={() => newProjectFolderAt(project.id, null, chat.id)}>
+                                      <HugeiconsIcon icon={PlusSignIcon} strokeWidth={1.75} className="size-icon" />
+                                      <span>{t("projectsPage.newFolder")}</span>
+                                    </DropdownMenuItem>
+                                  )}
+                                </DropdownMenuSubContent>
+                              </DropdownMenuSub>
                               <DropdownMenuSeparator />
                               <DropdownMenuItem onSelect={() => void archiveChat(chat)}>
-                                <HugeiconsIcon icon={Archive03Icon} strokeWidth={1.75} className="size-icon" />
+                                <HugeiconsIcon icon={ArchiveIcon} strokeWidth={1.75} className="size-icon" />
                                 <span>{t("projectsPage.archive")}</span>
                               </DropdownMenuItem>
                               <DropdownMenuItem
@@ -1045,7 +1268,7 @@ export function ProjectsPage({
                                     : void deleteChat(chat, alwaysDeleteChatFiles)
                                 }
                               >
-                                <HugeiconsIcon icon={Delete02Icon} strokeWidth={1.75} className="size-icon" />
+                                <HugeiconsIcon icon={TrashIcon} strokeWidth={1.75} className="size-icon" />
                                 <span>{t("common.delete")}</span>
                               </DropdownMenuItem>
                             </DropdownMenuContent>
@@ -1063,6 +1286,14 @@ export function ProjectsPage({
                         {t("projectsPage.refreshChatsFailed")}
                       </button>
                     )}
+                    <button
+                      type="button"
+                      onClick={() => newProjectFolderAt(project.id, null)}
+                      className="flex items-center gap-2 self-start rounded-full py-1 pl-5 pr-5 text-left text-sm text-muted-foreground underline-offset-2 transition-colors hover:text-foreground"
+                    >
+                      <HugeiconsIcon icon={PlusSignIcon} strokeWidth={1.75} className="size-4" />
+                      <span>{t("projectsPage.newFolder")}</span>
+                    </button>
                   </>
                 )}
               </div>
@@ -1143,6 +1374,64 @@ export function ProjectsPage({
       </Dialog>
 
       <Dialog
+        open={folderDialog !== null}
+        onOpenChange={(open) => {
+          if (!open) {
+            setFolderDialog(null);
+          }
+        }}
+      >
+        <DialogContent
+          className="corner-squircle dialog-soft-surface sm:max-w-md"
+          aria-describedby={undefined}
+        >
+          <DialogHeader>
+            <DialogTitle>
+              {t(
+                folderDialog?.kind === "create"
+                  ? "projectsPage.newFolder"
+                  : "projectsPage.renameFolder",
+              )}
+            </DialogTitle>
+          </DialogHeader>
+          <Input
+            value={folderNameDraft}
+            onChange={(e) => setFolderNameDraft(e.target.value)}
+            {...inputImeHandlers(folderImeRef.current)}
+            onKeyDown={(e) => {
+              if (imeOwnsInputKeydown(e, folderImeRef.current)) return;
+              if (e.key === "Enter") {
+                e.preventDefault();
+                commitFolderDialog();
+              }
+            }}
+            autoFocus
+            maxLength={FOLDER_NAME_MAX}
+            placeholder={t("projectsPage.folderName")}
+            aria-label={t("projectsPage.folderName")}
+            className="focus-visible:border-input focus-visible:ring-0"
+          />
+          <DialogFooter className="flex-wrap gap-2 sm:justify-end">
+            <Button
+              type="button"
+              variant="ghost"
+              onClick={() => setFolderDialog(null)}
+            >
+              {t("common.cancel")}
+            </Button>
+            <Button
+              type="button"
+              variant="dark"
+              onClick={() => commitFolderDialog()}
+              disabled={!folderNameDraft.trim()}
+            >
+              {t("common.save")}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog
         open={deletingChat !== null}
         onOpenChange={(open) => {
           if (!open) setDeletingChat(null);
@@ -1153,9 +1442,9 @@ export function ProjectsPage({
             <DialogTitle>{t("projectsPage.deleteChat")}</DialogTitle>
           </DialogHeader>
           <p className="text-sm text-muted-foreground">
-            {deleteChatText[0]}
-            <em>{deletingChat?.title}</em>
-            {deleteChatText[1]}
+            {t("projectsPage.deleteChatDescription", {
+              name: deletingChat?.title ?? "",
+            })}
           </p>
           <DeleteChatFilesSwitch
             id="projects-delete-chat-files"
@@ -1224,9 +1513,9 @@ export function ProjectsPage({
             <DialogTitle>{t("projectsPage.deleteProject")}</DialogTitle>
           </DialogHeader>
           <p className="text-sm text-muted-foreground">
-            {deleteProjectText[0]}
-            <em>{deleting?.name}</em>
-            {deleteProjectText[1]}
+            {t("projectsPage.deleteProjectDescription", {
+              name: deleting?.name ?? "",
+            })}
           </p>
           <DeleteChatFilesSwitch
             id="projects-delete-project-files"
