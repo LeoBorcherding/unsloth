@@ -179,6 +179,8 @@ export interface BenchmarkRunDetail extends BenchmarkRunSummary {
   samples: BenchmarkSampleResult[];
   correct_count: number;
   total_count: number;
+  /** False for perplexity-style tasks, where a sample is not right or wrong. */
+  samples_scored?: boolean;
 }
 
 export async function listBenchmarkRuns(): Promise<BenchmarkRunListResponse> {

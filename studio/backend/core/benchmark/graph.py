@@ -4,7 +4,6 @@
 """Generate benchmark comparison charts using matplotlib."""
 
 import io
-import re
 from typing import Any, Optional
 
 import matplotlib
@@ -13,6 +12,8 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import matplotlib.ticker as mticker
 import numpy as np
+
+from core.benchmark.parse import _ACCURACY_LIKE_RE
 
 
 _DARK_THEME: dict[str, Any] = {
@@ -112,11 +113,7 @@ def _make_label(run: dict[str, Any]) -> str:
     return f"{task}\n{short_model}\n{date_str}"
 
 
-# Mirrors isRatioScore in frontend features/benchmark/lib/compare-metrics.ts so the
-# PNG agrees with the results table: perplexity / bits_per_byte keep their own units.
-_ACCURACY_LIKE_RE = re.compile(r"(em|exact|strict|flexible|acc|f1|match|score)", re.IGNORECASE)
-
-
+# Same test as the results table, so perplexity / bits_per_byte keep their own units in the PNG.
 def _is_ratio_score(name: str, score: float) -> bool:
     return bool(_ACCURACY_LIKE_RE.search(name)) and 0.0 <= score <= 1.0
 

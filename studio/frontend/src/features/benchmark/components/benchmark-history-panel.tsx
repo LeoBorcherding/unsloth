@@ -252,7 +252,10 @@ function RunCard({
   );
 }
 
-function SampleRow({ sample }: { sample: BenchmarkSampleResult }) {
+function SampleRow({
+  sample,
+  scored,
+}: { sample: BenchmarkSampleResult; scored: boolean }) {
   const t = useT();
   const [expanded, setExpanded] = useState(false);
 
@@ -264,7 +267,7 @@ function SampleRow({ sample }: { sample: BenchmarkSampleResult }) {
         className="flex w-full items-center gap-3 px-4 py-2.5 text-left text-xs transition-colors hover:bg-accent/30"
       >
         <span className="shrink-0">
-          {sample.correct ? (
+          {!scored ? null : sample.correct ? (
             <HugeiconsIcon
               icon={CheckmarkCircle01Icon}
               className="size-4 text-emerald-500"
@@ -339,6 +342,8 @@ function RunDetailView({
     detail && detail.total_count > 0
       ? ((detail.correct_count / detail.total_count) * 100).toFixed(1)
       : null;
+  // A perplexity task's samples have no verdict, so a correct count would read as 0%.
+  const scored = detail?.samples_scored !== false;
 
   return (
     <div className="space-y-4">
@@ -364,19 +369,21 @@ function RunDetailView({
               </div>
               <div className="mt-0.5 text-sm font-semibold">{detail.task}</div>
             </div>
-            <div className="rounded-lg border border-border/60 bg-card p-3">
-              <div className="text-ui-10 font-medium text-muted-foreground/60">
-                {t("benchmark.history.accuracy")}
+            {scored && (
+              <div className="rounded-lg border border-border/60 bg-card p-3">
+                <div className="text-ui-10 font-medium text-muted-foreground/60">
+                  {t("benchmark.history.accuracy")}
+                </div>
+                <div
+                  className={`mt-0.5 text-lg font-bold tabular-nums ${scoreColor(ratioTone(detail.correct_count / Math.max(detail.total_count, 1)))}`}
+                >
+                  {accuracy}%
+                  <span className="ml-1 text-xs font-normal text-muted-foreground/60">
+                    ({detail.correct_count}/{detail.total_count})
+                  </span>
+                </div>
               </div>
-              <div
-                className={`mt-0.5 text-lg font-bold tabular-nums ${scoreColor(ratioTone(detail.correct_count / Math.max(detail.total_count, 1)))}`}
-              >
-                {accuracy}%
-                <span className="ml-1 text-xs font-normal text-muted-foreground/60">
-                  ({detail.correct_count}/{detail.total_count})
-                </span>
-              </div>
-            </div>
+            )}
             <div className="rounded-lg border border-border/60 bg-card p-3">
               <div className="text-ui-10 font-medium text-muted-foreground/60">
                 {t("benchmark.history.model")}
@@ -421,21 +428,23 @@ function RunDetailView({
             </div>
           )}
 
-          <Progress
-            value={
-              detail.total_count > 0
-                ? (detail.correct_count / detail.total_count) * 100
-                : 0
-            }
-            className="h-2 bg-[color-mix(in_oklab,var(--foreground)_calc(5%*var(--contrast-wash-gain,1)),transparent)]"
-            indicatorClassName={
-              detail.correct_count / Math.max(detail.total_count, 1) >= 0.8
-                ? "bg-green-400"
-                : detail.correct_count / Math.max(detail.total_count, 1) >= 0.5
-                  ? "bg-orange-400"
-                  : "bg-red-400"
-            }
-          />
+          {scored && (
+            <Progress
+              value={
+                detail.total_count > 0
+                  ? (detail.correct_count / detail.total_count) * 100
+                  : 0
+              }
+              className="h-2 bg-[color-mix(in_oklab,var(--foreground)_calc(5%*var(--contrast-wash-gain,1)),transparent)]"
+              indicatorClassName={
+                detail.correct_count / Math.max(detail.total_count, 1) >= 0.8
+                  ? "bg-green-400"
+                  : detail.correct_count / Math.max(detail.total_count, 1) >= 0.5
+                    ? "bg-orange-400"
+                    : "bg-red-400"
+              }
+            />
+          )}
 
           <div>
             <h3 className="mb-2 text-sm font-medium text-foreground/80">
@@ -450,7 +459,7 @@ function RunDetailView({
                 </div>
               ) : (
                 detail.samples.map((s) => (
-                  <SampleRow key={s.doc_id} sample={s} />
+                  <SampleRow key={s.doc_id} sample={s} scored={scored} />
                 ))
               )}
             </div>
@@ -467,6 +476,7 @@ function CompareColumn({ detail }: { detail: BenchmarkRunDetail }) {
     detail.total_count > 0
       ? ((detail.correct_count / detail.total_count) * 100).toFixed(1)
       : null;
+  const scored = detail.samples_scored !== false;
 
   return (
     <div className="flex min-w-[calc(640px*var(--ui-space-scale,1))] flex-1 flex-col gap-4 rounded-lg border border-border/60 bg-card p-4">
@@ -477,19 +487,21 @@ function CompareColumn({ detail }: { detail: BenchmarkRunDetail }) {
           </div>
           <div className="mt-0.5 text-sm font-semibold">{detail.task}</div>
         </div>
-        <div className="rounded-lg border border-border/60 bg-card p-3">
-          <div className="text-ui-10 font-medium text-muted-foreground/60">
-            {t("benchmark.history.accuracy")}
+        {scored && (
+          <div className="rounded-lg border border-border/60 bg-card p-3">
+            <div className="text-ui-10 font-medium text-muted-foreground/60">
+              {t("benchmark.history.accuracy")}
+            </div>
+            <div
+              className={`mt-0.5 text-lg font-bold tabular-nums ${scoreColor(ratioTone(detail.correct_count / Math.max(detail.total_count, 1)))}`}
+            >
+              {accuracy}%
+              <span className="ml-1 text-xs font-normal text-muted-foreground/60">
+                ({detail.correct_count}/{detail.total_count})
+              </span>
+            </div>
           </div>
-          <div
-            className={`mt-0.5 text-lg font-bold tabular-nums ${scoreColor(ratioTone(detail.correct_count / Math.max(detail.total_count, 1)))}`}
-          >
-            {accuracy}%
-            <span className="ml-1 text-xs font-normal text-muted-foreground/60">
-              ({detail.correct_count}/{detail.total_count})
-            </span>
-          </div>
-        </div>
+        )}
         <div className="rounded-lg border border-border/60 bg-card p-3">
           <div className="text-ui-10 font-medium text-muted-foreground/60">
             {t("benchmark.history.model")}
@@ -532,21 +544,23 @@ function CompareColumn({ detail }: { detail: BenchmarkRunDetail }) {
         </div>
       )}
 
-      <Progress
-        value={
-          detail.total_count > 0
-            ? (detail.correct_count / detail.total_count) * 100
-            : 0
-        }
-        className="h-2 bg-[color-mix(in_oklab,var(--foreground)_calc(5%*var(--contrast-wash-gain,1)),transparent)]"
-        indicatorClassName={
-          detail.correct_count / Math.max(detail.total_count, 1) >= 0.8
-            ? "bg-green-400"
-            : detail.correct_count / Math.max(detail.total_count, 1) >= 0.5
-              ? "bg-orange-400"
-              : "bg-red-400"
-        }
-      />
+      {scored && (
+        <Progress
+          value={
+            detail.total_count > 0
+              ? (detail.correct_count / detail.total_count) * 100
+              : 0
+          }
+          className="h-2 bg-[color-mix(in_oklab,var(--foreground)_calc(5%*var(--contrast-wash-gain,1)),transparent)]"
+          indicatorClassName={
+            detail.correct_count / Math.max(detail.total_count, 1) >= 0.8
+              ? "bg-green-400"
+              : detail.correct_count / Math.max(detail.total_count, 1) >= 0.5
+                ? "bg-orange-400"
+                : "bg-red-400"
+          }
+        />
+      )}
 
       <div>
         <h3 className="mb-2 text-sm font-medium text-foreground/80">
@@ -560,7 +574,7 @@ function CompareColumn({ detail }: { detail: BenchmarkRunDetail }) {
               {t("benchmark.history.noSampleData")}
             </div>
           ) : (
-            detail.samples.map((s) => <SampleRow key={s.doc_id} sample={s} />)
+            detail.samples.map((s) => <SampleRow key={s.doc_id} sample={s} scored={scored} />)
           )}
         </div>
       </div>

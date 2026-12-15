@@ -225,6 +225,9 @@ class BenchmarkRunDetail(BaseModel):
     )
     correct_count: int = Field(0, description = "Number of correct samples")
     total_count: int = Field(0, description = "Total number of samples")
+    samples_scored: bool = Field(
+        True, description = "Whether each sample is right or wrong (false for perplexity tasks)"
+    )
 
 
 class BenchmarkGraphRequest(BaseModel):

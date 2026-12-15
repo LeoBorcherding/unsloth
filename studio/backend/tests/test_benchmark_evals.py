@@ -821,3 +821,22 @@ def test_grouped_and_radar_plot_every_run_of_a_repeated_model_task():
             _, ax = inner(runs, "acc,none", 6, 4, "dark")
             series = plotted(ax)
             assert series[a][0] == 90.0 and series[b][0] == 40.0
+
+
+@pytest.mark.parametrize(
+    ("metric", "scored"),
+    [
+        ("acc,none", True),
+        ("exact_match,strict-match", True),
+        ("pass@1", True),
+        ("word_perplexity,none", False),
+        ("bits_per_byte,none", False),
+    ],
+)
+def test_run_detail_scores_samples_only_for_right_or_wrong_metrics(monkeypatch, metric, scored):
+    from storage import studio_db
+
+    run = {"id": "r", "n_samples": 1, "default_metric": pick_default_metric([{"name": metric}])}
+    monkeypatch.setattr(studio_db, "get_benchmark_run", lambda run_id: dict(run))
+    monkeypatch.setattr(studio_db, "get_benchmark_samples", lambda run_id: [{"correct": 0}])
+    assert studio_db.get_benchmark_run_detail("r")["samples_scored"] is scored
