@@ -163,3 +163,42 @@ test("closing the tab sends an unsaved edit as a keepalive save even with no deb
     api.setFlowsTransport(null);
   }
 });
+
+test("a stale conflict toast's Reload leaves the flow open now alone", async () => {
+  const { toast } = await import("sonner");
+  const a = doc([node("x", "input.text", [0, 0], { value: "mine" })]);
+  a.id = "a";
+  const theirs = { ...a, nodes: [node("x", "input.text", [0, 0], { value: "theirs" })] };
+  api.setFlowsTransport(async (url, init) => {
+    if (init?.method === "PUT")
+      return new Response(JSON.stringify({ detail: "conflict" }), { status: 409 });
+    assert.match(String(url), /\/a$/);
+    return new Response(JSON.stringify({ id: "a", name: "A", doc: theirs, updatedAt: 9 }), {
+      status: 200,
+      headers: { "content-type": "application/json" },
+    });
+  });
+  try {
+    useDocStore.getState().load(a);
+    A.beginSaveSession("a", 1, "stale");
+    assert.equal(await A.flushSave(), false);
+    const conflict = toast
+      .getToasts()
+      .find((t) => "title" in t && t.title === "This flow changed somewhere else");
+    const reload = (conflict as { cancel?: { onClick: () => void } } | undefined)?.cancel;
+    assert.ok(reload, "the conflict toast offers Reload");
+
+    const b = doc([node("y", "input.text", [0, 0], { value: "other flow" })]);
+    b.id = "b";
+    A.endSaveSession();
+    useDocStore.getState().load(b);
+    A.beginSaveSession("b", 1, documentSignature(b));
+    reload.onClick();
+    await new Promise((r) => setTimeout(r, 0));
+    assert.equal(useDocStore.getState().graph.nodes.y?.params.value, "other flow");
+    assert.equal(useDocStore.getState().graph.nodes.x, undefined);
+  } finally {
+    A.endSaveSession();
+    api.setFlowsTransport(null);
+  }
+});

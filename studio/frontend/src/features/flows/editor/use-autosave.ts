@@ -129,7 +129,9 @@ async function performSave(force = false, keepalive = false): Promise<boolean> {
         action: {
           label: "Keep mine",
           onClick: () => {
+            if (session !== current) return;
             void getFlow(current.flowId).then((record) => {
+              if (session !== current) return;
               current.baseUpdatedAt = record.updatedAt;
               void performSave(true);
             });
@@ -138,7 +140,10 @@ async function performSave(force = false, keepalive = false): Promise<boolean> {
         cancel: {
           label: "Reload",
           onClick: () => {
+            // The toast outlives the editor: another flow open by now must not be replaced.
+            if (session !== current) return;
             void getFlow(current.flowId).then((record) => {
+              if (session !== current) return;
               useDocStore.getState().load(record.doc);
               beginSaveSession(
                 record.id,
