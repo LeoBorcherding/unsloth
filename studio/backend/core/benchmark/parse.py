@@ -215,9 +215,15 @@ _LOWER_IS_BETTER_RE = re.compile(
 )
 
 
+_CORPUS_METRICS = frozenset({"f1", "mcc", "bleu", "chrf", "ter"})
+
+
 def metric_scores_samples(name: str) -> bool:
     """True when each sample under this headline metric is right or wrong, so a correct count means something."""
     if not name or _LOWER_IS_BETTER_RE.search(name):
+        return False
+    # Corpus-level: lm_eval keeps (reference, prediction) pairs per sample, not a verdict.
+    if name.split(",")[0] in _CORPUS_METRICS:
         return False
     return name.startswith("pass@") or bool(_ACCURACY_LIKE_RE.search(name))
 

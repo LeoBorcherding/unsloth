@@ -831,6 +831,8 @@ def test_grouped_and_radar_plot_every_run_of_a_repeated_model_task():
         ("pass@1", True),
         ("word_perplexity,none", False),
         ("bits_per_byte,none", False),
+        ("f1,none", False),
+        ("mcc,none", False),
     ],
 )
 def test_run_detail_scores_samples_only_for_right_or_wrong_metrics(monkeypatch, metric, scored):
