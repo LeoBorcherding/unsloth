@@ -110,6 +110,18 @@ const TRANSFORMERS_TWIN_BY_GGUF_REPO = new Map<string, string>(
   ]),
 );
 
+const GGUF_REPO_BY_TRANSFORMERS_TWIN = new Map<string, string>(
+  Object.entries(GGUF_REPO_BY_KEY).map(([key, repoId]) => [
+    TRANSFORMERS_REPO_BY_KEY[key].toLowerCase(),
+    repoId,
+  ]),
+);
+
+/** whisper.cpp's GGML repo for a curated Whisper's Transformers repo, else null. */
+export function retiredWhisperGgufRepo(repo: string): string | null {
+  return GGUF_REPO_BY_TRANSFORMERS_TWIN.get(repo.trim().toLowerCase()) ?? null;
+}
+
 /** Whether a saved Transcribe pick was a whisper.cpp one: its GGML repo or its engine. */
 export function isRetiredWhisperChoice(repo: string, engine: string): boolean {
   return (

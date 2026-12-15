@@ -10,6 +10,7 @@ import {
   canonicalSttChoice,
   isRetiredWhisperChoice,
   retiredWhisperFallback,
+  retiredWhisperGgufRepo,
   sttEngineForRepoId,
   sttRepoIdForSidecarKey,
 } from "../src/features/audio/stt-artifacts.ts";
@@ -198,7 +199,7 @@ test("Audio page loads wait for a saved whisper.cpp pick to settle", () => {
   );
   assert.match(
     sidecar,
-    /const settleSavedSttRepo = useCallback\([\s\S]*?if \(!repo \|\| repo !== retiredWhisperRepo\.current\) return repo;\s*if \(retiredWhisperPick\.current\) await refreshSttStatus\(\);[\s\S]*?retiredWhisperSettled\.current \?\? repo/,
+    /const settleSavedSttRepo = useCallback\([\s\S]*?if \(!repo \|\| repo !== retiredWhisperRepo\.current\) return repo;\s*if \(retiredWhisperPick\.current\) await refreshSttStatus\(\);[\s\S]*?if \(retiredWhisperSettled\.current\) return retiredWhisperSettled\.current;/,
   );
   const transcription = readSrc("features/audio/hooks/use-transcription.ts");
   const prepare = transcription.slice(transcription.indexOf("const prepareTranscriptionModel"));
@@ -222,4 +223,22 @@ test("Audio page loads wait for a saved whisper.cpp pick to settle", () => {
   }
   const page = readSrc("features/audio/audio-page.tsx");
   assert.equal(page.match(/settleSttRepo: settleSavedSttRepo,/g)?.length, 3);
+});
+
+test("a Transcribe pick the host could not settle goes as whisper.cpp's repo on the retired engine", () => {
+  assert.equal(retiredWhisperGgufRepo("unsloth/whisper-small"), "unslothai/whisper-small-GGUF");
+  assert.equal(retiredWhisperGgufRepo("Unsloth/Whisper-Large-v3"), "unslothai/whisper-large-v3-GGUF");
+  assert.equal(retiredWhisperGgufRepo("unslothai/Qwen3-ASR-0.6B-GGUF"), null);
+  assert.equal(retiredWhisperGgufRepo("someone/whisper-small"), null);
+  const sidecar = readSrc("features/audio/hooks/use-stt-sidecar.ts");
+  // Settled first; only a pick still unsettled after the read takes the retired engine.
+  assert.match(
+    sidecar,
+    /if \(retiredWhisperSettled\.current\) return retiredWhisperSettled\.current;\s*const retired = retiredWhisperPick\.current\s*\?\s*retiredWhisperGgufRepo\(repo\)\s*:\s*null;\s*if \(!retired\) return repo;\s*sttEngines\.current\.set\(retired\.toLowerCase\(\), "gguf"\);\s*return retired;/,
+  );
+  const reference = readSrc("features/audio/hooks/use-reference-transcribe.ts");
+  assert.match(
+    reference,
+    /: repo !== sttRepo && isRetiredWhisperChoice\(repo, ""\)\s*\?\s*"gguf"/,
+  );
 });

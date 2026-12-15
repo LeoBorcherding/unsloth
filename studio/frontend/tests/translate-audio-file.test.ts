@@ -123,9 +123,12 @@ test("a saved whisper.cpp pick is settled for this host before Translate transcr
   assert.ok(settle > 0 && settle < send, "settles before the request");
   assert.match(
     audio,
-    /const fromWhisperCpp =\s*useVoiceSettingsStore\.getState\(\)\.sttModelFromWhisperCpp;\s*const settled = fromWhisperCpp\s*\?\s*await settleSttModelForHost\(\)/,
+    /const settings = useVoiceSettingsStore\.getState\(\);\s*const fromWhisperCpp = settings\.sttModelFromWhisperCpp;\s*const settled = fromWhisperCpp\s*\?\s*await settleSttModelForHost\(\)/,
   );
+  // The model is read with the pick the request started on, so a hand pick made meanwhile
+  // never inherits the retired alias.
   assert.match(audio, /const model = settled \?\? settings\.sttModel\.trim\(\);/);
+  assert.equal(audio.match(/useVoiceSettingsStore\.getState\(\)/g)?.length, 1);
   // A failed read sends the retired alias, so the server's fallback still applies.
   assert.match(
     audio,

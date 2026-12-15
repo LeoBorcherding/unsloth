@@ -39,14 +39,14 @@ export async function transcribeAudioFile(
     );
     return null;
   }
-  // A saved whisper.cpp pick runs on whatever this host settles it to; a hand pick is never moved.
-  // Unsettled (a failed read), it goes as the retired alias and the server picks the engine.
-  const fromWhisperCpp =
-    useVoiceSettingsStore.getState().sttModelFromWhisperCpp;
+  // The request keeps the pick it started with. A saved whisper.cpp pick runs on whatever this
+  // host settles it to; unsettled (a failed read), it goes as the retired alias and the server
+  // picks the engine.
+  const settings = useVoiceSettingsStore.getState();
+  const fromWhisperCpp = settings.sttModelFromWhisperCpp;
   const settled = fromWhisperCpp
     ? await settleSttModelForHost().catch(() => null)
     : null;
-  const settings = useVoiceSettingsStore.getState();
   const model = settled ?? settings.sttModel.trim();
   if (!model) {
     toast.error(t("settings.voice.dictation.audioUploadChooseModel"), {

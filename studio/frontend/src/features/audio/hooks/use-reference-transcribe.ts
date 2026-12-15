@@ -8,6 +8,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { transcribeAudioInput } from "../api";
 import { type AudioSourceSelection, sourceRefOf } from "../audio-run-request";
 import { sttEngineForRepoId, sttSidecarKeyFor } from "../catalog";
+import { isRetiredWhisperChoice } from "../stt-artifacts";
 
 /** fills the prompt without a transcript entry or language hint for cross-lingual references. */
 export function useReferenceTranscribe({
@@ -43,7 +44,13 @@ export function useReferenceTranscribe({
         if (controller.signal.aborted) return;
         const voice = useVoiceSettingsStore.getState();
         const model = repo ? sttSidecarKeyFor(repo) : voice.sttModel;
-        const engine = repo ? sttEngineForRepoId(repo) : sttEngineFor(model);
+        // whisper.cpp's repo comes back only for a pick the host could not settle: the retired
+        // engine lets the server pick where it runs.
+        const engine = !repo
+          ? sttEngineFor(model)
+          : repo !== sttRepo && isRetiredWhisperChoice(repo, "")
+            ? "gguf"
+            : sttEngineForRepoId(repo);
         const result = await transcribeAudioInput(
           sourceRefOf(reference),
           {

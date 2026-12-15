@@ -37,6 +37,7 @@ import {
   isAudioSttEngine,
   isRetiredWhisperChoice,
   retiredWhisperFallback,
+  retiredWhisperGgufRepo,
 } from "../stt-artifacts";
 import type { AudioHostState } from "./audio-host-state";
 
@@ -199,14 +200,20 @@ export function useSttSidecar({
 
   /** `repo` as a load should use it. The saved whisper.cpp pick reads the host first when no
    *  status read has settled it yet, so a host without PyTorch loads the Qwen3-ASR it moves to
-   *  instead of the Transformers twin the backend refuses. */
+   *  instead of the Transformers twin the backend refuses. Still unsettled (a failed read), it
+   *  goes as whisper.cpp's repo on the retired engine, and the server picks where it runs. */
   const settleSavedSttRepo = useCallback(
     async (repo: string | null): Promise<string | null> => {
       if (!repo || repo !== retiredWhisperRepo.current) return repo;
       if (retiredWhisperPick.current) await refreshSttStatus();
-      return repo === retiredWhisperRepo.current
-        ? (retiredWhisperSettled.current ?? repo)
-        : repo;
+      if (repo !== retiredWhisperRepo.current) return repo;
+      if (retiredWhisperSettled.current) return retiredWhisperSettled.current;
+      const retired = retiredWhisperPick.current
+        ? retiredWhisperGgufRepo(repo)
+        : null;
+      if (!retired) return repo;
+      sttEngines.current.set(retired.toLowerCase(), "gguf");
+      return retired;
     },
     [refreshSttStatus],
   );
