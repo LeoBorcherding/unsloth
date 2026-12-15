@@ -357,8 +357,9 @@ export async function fetchSttStatus(
   return (await response.json()) as SttStatus;
 }
 
-/** The engine block that owns `model`. Whisper runs on Transformers; an older server may still
- *  report it under an available whisper.cpp block. mtmd and audiocpp models run nowhere else. */
+/** The engine block that owns `model`. Whisper runs on Transformers; the whisper.cpp block is
+ *  read only for an explicit "gguf" override and only while it says it is available.
+ *  mtmd and audiocpp models run nowhere else. */
 export function sttEngineStatusFor(
   status: SttStatus,
   model: string,
