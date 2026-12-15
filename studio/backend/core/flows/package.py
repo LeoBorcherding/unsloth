@@ -208,7 +208,7 @@ async def _embed(value: Any, read_media: ReadMedia, files: dict[str, tuple[bytes
         data, mime = got
         try:
             parsed = json.loads(data)
-        except (UnicodeDecodeError, ValueError):
+        except (UnicodeDecodeError, ValueError, RecursionError):
             parsed = None
         clean = scrub(parsed)
         if parsed is not None and clean != parsed:

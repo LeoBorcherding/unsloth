@@ -97,6 +97,8 @@ def test_importer_never_executes_notebook_code(tmp_path):
 def test_not_a_notebook_is_refused():
     with pytest.raises(notebook_import.NotebookImportError):
         notebook_import.read_notebook(b"not json", "x.ipynb")
+    with pytest.raises(notebook_import.NotebookImportError):
+        notebook_import.read_notebook(b"[" * 200_000, "x.ipynb")
 
 
 def test_import_notebook_route(flows_client):

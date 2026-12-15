@@ -334,7 +334,7 @@ class _Reader(ast.NodeVisitor):
 def _cells(data: bytes) -> list[str]:
     try:
         nb = json.loads(data)
-    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+    except (UnicodeDecodeError, json.JSONDecodeError, RecursionError) as exc:
         raise NotebookImportError("That is not a notebook (.ipynb) file") from exc
     cells = nb.get("cells") if isinstance(nb, dict) else None
     if not isinstance(cells, list):

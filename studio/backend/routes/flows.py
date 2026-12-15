@@ -1408,7 +1408,7 @@ async def call_webhook(request: Request, token: str) -> dict:
     try:
         # Strict like the Python and HTTP blocks: NaN / Infinity would make the run's snapshot unreadable.
         payload = json.loads(data, parse_constant = _reject_constant) if data.strip() else {}
-    except ValueError:
+    except (ValueError, RecursionError):
         raise HTTPException(status_code = 400, detail = "The body must be JSON")
     from utils.account_context import arun_as
 

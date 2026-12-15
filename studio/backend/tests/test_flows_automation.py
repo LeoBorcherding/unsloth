@@ -303,6 +303,7 @@ def test_webhook_needs_its_secret_approval_and_a_small_json_body(client):
     assert snap["nodes"]["w"]["outputs"]["payload"] == {"a": 1}
     assert client.post(path, content = b"not json").status_code == 400
     assert client.post(path, content = b'{"a": NaN}').status_code == 400
+    assert client.post(path, content = b"[" * 100_000).status_code == 400
     big = json.dumps({"x": "y" * (flows_routes.WEBHOOK_MAX_BYTES + 1)})
     assert client.post(path, content = big).status_code == 413
 
