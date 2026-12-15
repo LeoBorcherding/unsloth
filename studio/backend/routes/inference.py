@@ -29773,6 +29773,7 @@ async def transcribe_audio_raw(
                     device,
                     on_progress,
                     context_length = context_length,
+                    timestamps = timestamps,
                 ),
                 title,
             ),
