@@ -842,3 +842,35 @@ def test_run_detail_scores_samples_only_for_right_or_wrong_metrics(monkeypatch, 
     monkeypatch.setattr(studio_db, "get_benchmark_run", lambda run_id: dict(run))
     monkeypatch.setattr(studio_db, "get_benchmark_samples", lambda run_id: [{"correct": 0}])
     assert studio_db.get_benchmark_run_detail("r")["samples_scored"] is scored
+
+
+@pytest.mark.parametrize("scored", [True, False])
+def test_export_keeps_an_unscored_run_free_of_verdicts(monkeypatch, scored):
+    import asyncio
+
+    from models.benchmark import BenchmarkExportRequest
+    from storage import studio_db
+
+    detail = {
+        "id": "r",
+        "task": "squad",
+        "model": "m",
+        "metrics": [],
+        "n_samples": 1,
+        "created_at": "2026-12-15T00:00:00",
+        "output_path": "",
+        "correct_count": 0,
+        "total_count": 1,
+        "samples": [{"doc_id": 0, "correct": 0}],
+        "samples_scored": scored,
+    }
+    monkeypatch.setattr(studio_db, "get_benchmark_run_detail", lambda run_id: dict(detail))
+    response = asyncio.run(
+        benchmark_routes.export_benchmark_runs(
+            BenchmarkExportRequest(run_ids = ["r"]), current_subject = "u", via_api_key = False
+        )
+    )
+    [entry] = json.loads(response.body)
+    assert entry["samples_scored"] is scored
+    assert entry["correct_count"] == (0 if scored else None)
+    assert entry["samples"][0]["correct"] == (0 if scored else None)

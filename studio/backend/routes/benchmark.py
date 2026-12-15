@@ -1042,8 +1042,13 @@ async def export_benchmark_runs(
                 "correct_count": run.get("correct_count", 0),
                 "total_count": run.get("total_count", 0),
                 "samples": run.get("samples", []),
+                "samples_scored": run.get("samples_scored", True),
                 "results": results_json,
             }
+            if not entry["samples_scored"]:
+                # No per-sample verdict for this metric: a stored `correct` of 0 would read as wrong.
+                entry["correct_count"] = None
+                entry["samples"] = [{**smp, "correct": None} for smp in entry["samples"]]
             if not host_paths_visible(via_api_key):
                 entry = _redact_eval_run(entry, via_api_key = via_api_key)
                 entry["results"] = None
