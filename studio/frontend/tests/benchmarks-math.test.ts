@@ -383,3 +383,16 @@ test("a reply without server timings counts the usage chunk, never streamed delt
   assert.equal(completionTokens({}, 0), null);
   assert.equal(completionTokens({}, null), null);
 });
+
+test("KV, draft-cache and parallel rows drop chat's inherited flags for their field", () => {
+  const sent = (load: Variant["load"], args: string[]) =>
+    variantLoad({ model_path: "m.gguf", llama_extra_args: args }, { label: "row", load }).llama_extra_args;
+  assert.deepEqual(sent({ cache_type_kv: "f16" }, ["-ctk", "q8_0", "--cache-type-v=q8_0", "-t", "8"]), ["-t", "8"]);
+  assert.deepEqual(
+    sent({ spec_draft_cache_type: "q4_0" }, ["-ctkd", "q8_0", "--spec-draft-type-v", "q8_0", "--cache-type-v-draft=f16", "--jinja"]),
+    ["--jinja"],
+  );
+  assert.deepEqual(sent({ n_parallel: 2 }, ["--n-parallel", "4", "-np=3", "--jinja"]), ["--jinja"]);
+  // Rows that don't set the field keep chat's flags.
+  assert.deepEqual(sent({ n_parallel: 2 }, ["-ctk", "q8_0"]), ["-ctk", "q8_0"]);
+});
