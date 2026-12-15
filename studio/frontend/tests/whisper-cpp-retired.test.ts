@@ -89,7 +89,7 @@ test("dictation settles a retired whisper.cpp pick before it preloads or records
   );
   const listen = adapter.slice(adapter.indexOf("  listen(): DictationAdapter.Session {"));
   const awaited = listen.indexOf("settledInTime = await settlesWithin(hostSettle, HOST_SETTLE_WAIT_MS);");
-  const repinned = listen.indexOf("          adoptSettledModel();\n");
+  const repinned = listen.indexOf("adoptSettledModel(await hostSettle);");
   const preload = listen.indexOf("        if (settledInTime) preload();");
   const firstSegment = listen.indexOf("        startSegment();\n        session.status");
   const microphone = listen.indexOf("await navigator.mediaDevices.getUserMedia(");
@@ -98,7 +98,7 @@ test("dictation settles a retired whisper.cpp pick before it preloads or records
   // a slower read still switches later segments and preloads the settled model, never the stale pick.
   assert.match(
     listen,
-    /if \(!settledInTime\) \{[\s\S]*?void hostSettle\.then\(\(\) => \{\s*if \(ended \|\| cancelled\) return;\s*adoptSettledModel\(\);\s*preload\(\);[\s\S]*?settleBeforeSend = settlesWithin\(\s*hostSettle,\s*HOST_SETTLE_SEND_WAIT_MS,/,
+    /\} else \{[\s\S]*?void hostSettle\.then\(\(settledModel\) => \{\s*if \(ended \|\| cancelled\) return;\s*adoptSettledModel\(settledModel\);\s*preload\(\);[\s\S]*?settleBeforeSend = settlesWithin\(\s*hostSettle,\s*HOST_SETTLE_SEND_WAIT_MS,/,
   );
   // and no segment is sent before that slow read lands (bounded, so a hung read cannot stall it).
   assert.match(
@@ -108,7 +108,7 @@ test("dictation settles a retired whisper.cpp pick before it preloads or records
   assert.match(adapter, /HOST_SETTLE_SEND_WAIT_MS = 15_000/);
   assert.match(adapter, /HOST_SETTLE_WAIT_MS = 2_000/);
   // only a whisper.cpp pick reads status; the read is shared per model and retried after a failure.
-  assert.match(adapter, /if \(!sttModelFromWhisperCpp\) return Promise\.resolve\(\);/);
+  assert.match(adapter, /if \(!sttModelFromWhisperCpp\) return Promise\.resolve\(null\);/);
   assert.match(
     adapter,
     /if \(hostSttModelSettle\?\.model === model\) return hostSttModelSettle\.promise;[\s\S]*?adoptHostSttModel\(status\)[\s\S]*?hostSttModelSettle = null;/,

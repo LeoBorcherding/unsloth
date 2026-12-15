@@ -372,21 +372,26 @@ export function sttEngineStatusFor(
 
 // Concurrent callers share one status read. Once it lands a settled pick is no longer
 // marked, so nothing reads again; one no engine could serve yet reads on the next call.
-type HostSttModelSettle = { model: string; promise: Promise<void> };
+type HostSttModelSettle = { model: string; promise: Promise<string | null> };
 let hostSttModelSettle: HostSttModelSettle | null = null;
 
-/** Switch a retired whisper.cpp pick to a model this host can run. */
-export function settleSttModelForHost(): Promise<void> {
+/** Switch a retired whisper.cpp pick to a model this host can run. Resolves to the model that
+ *  pick settled to, or null when it did not settle (or was changed by hand meanwhile). */
+export function settleSttModelForHost(): Promise<string | null> {
   const { sttModel: model, sttModelFromWhisperCpp } =
     useVoiceSettingsStore.getState();
-  if (!sttModelFromWhisperCpp) return Promise.resolve();
+  if (!sttModelFromWhisperCpp) return Promise.resolve(null);
   if (hostSttModelSettle?.model === model) return hostSttModelSettle.promise;
   const settle: HostSttModelSettle = {
     model,
     promise: fetchSttStatus().then(
       (status) => {
-        useVoiceSettingsStore.getState().adoptHostSttModel(status);
+        const before = useVoiceSettingsStore.getState();
+        const pinned = before.sttModel === model && before.sttModelFromWhisperCpp;
+        before.adoptHostSttModel(status);
         if (hostSttModelSettle === settle) hostSttModelSettle = null;
+        const after = useVoiceSettingsStore.getState();
+        return pinned && !after.sttModelFromWhisperCpp ? after.sttModel : null;
       },
       (error: unknown) => {
         if (hostSttModelSettle === settle) hostSttModelSettle = null;
@@ -647,7 +652,7 @@ export class StudioModelDictationAdapter implements DictationAdapter {
     // A retired whisper.cpp pick may change for this host; nothing is recorded until it settles.
     const hostSettle =
       !usesExternalEndpoint && settings.sttModelFromWhisperCpp
-        ? settleSttModelForHost().catch(() => {})
+        ? settleSttModelForHost().catch(() => null)
         : null;
     // Set while a slow settle is still out: segments wait on it so none is sent to a model
     // this host may not run.
@@ -997,20 +1002,19 @@ export class StudioModelDictationAdapter implements DictationAdapter {
           return;
         }
         // Segments read these when they are sent, so a settle can still switch the session.
-        const adoptSettledModel = () => {
-          const settled = useVoiceSettingsStore.getState();
-          if (settled.sttModel === sessionModel) return;
-          sessionModel = settled.sttModel;
+        // Only the starting pick's own settle does: a model picked by hand meanwhile waits
+        // for the next dictation.
+        const adoptSettledModel = (settledModel: string | null) => {
+          if (!settledModel || settledModel === sessionModel) return;
+          sessionModel = settledModel;
           sessionLanguage = this.sessionLanguage(
             sessionModel,
             false,
-            settled.dictationLanguage,
+            settings.dictationLanguage,
           );
           sessionEngine = sttEngineFor(sessionModel);
-          sessionVariant = sttModelVariant(
-            sessionModel,
-            settled.sttGgufVariant,
-          );
+          // The settle clears the saved quant.
+          sessionVariant = sttModelVariant(sessionModel, "");
         };
         const preload = () => {
           if (!usesExternalEndpoint && sessionEngine) {
@@ -1034,13 +1038,14 @@ export class StudioModelDictationAdapter implements DictationAdapter {
             stream = null;
             return;
           }
-          adoptSettledModel();
-          if (!settledInTime) {
+          if (settledInTime) {
+            adoptSettledModel(await hostSettle);
+          } else {
             // A slow status read still switches the segments recorded after it lands, and
             // the saved pick is not preloaded meanwhile: it may be one this host cannot run.
-            void hostSettle.then(() => {
+            void hostSettle.then((settledModel) => {
               if (ended || cancelled) return;
-              adoptSettledModel();
+              adoptSettledModel(settledModel);
               preload();
             });
             settleBeforeSend = settlesWithin(

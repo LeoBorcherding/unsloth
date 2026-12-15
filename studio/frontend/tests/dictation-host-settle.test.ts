@@ -15,9 +15,8 @@ import {
 const { store } = installLocalStorageFake();
 registerBundlerResolver();
 
-const { useVoiceSettingsStore } = await import(
-  "../src/features/settings/stores/voice-settings-store.ts"
-);
+const { useVoiceSettingsStore } =
+  await import("../src/features/settings/stores/voice-settings-store.ts");
 
 // The shipped settle is lifted out of the adapter rather than copied: importing the
 // module would drag in the auth pages for one function, and this runs it against the
@@ -57,9 +56,9 @@ test("only a retired whisper.cpp pick reads status, once per model", async () =>
   )(async () => {
     statusReads++;
     return NO_PYTORCH;
-  }, useVoiceSettingsStore) as () => Promise<void>;
+  }, useVoiceSettingsStore) as () => Promise<string | null>;
 
-  await settleSttModelForHost();
+  assert.equal(await settleSttModelForHost(), "qwen3-asr-0.6b");
   assert.equal(useVoiceSettingsStore.getState().sttModel, "qwen3-asr-0.6b");
   assert.equal(useVoiceSettingsStore.getState().sttModelFromWhisperCpp, false);
   assert.equal(statusReads, 1);
@@ -88,7 +87,7 @@ test("a pick no engine could serve yet is read again on the next call", async ()
   )(async () => {
     statusReads++;
     return host;
-  }, useVoiceSettingsStore) as () => Promise<void>;
+  }, useVoiceSettingsStore) as () => Promise<string | null>;
 
   await settleSttModelForHost();
   assert.equal(useVoiceSettingsStore.getState().sttModelFromWhisperCpp, true);
@@ -99,4 +98,31 @@ test("a pick no engine could serve yet is read again on the next call", async ()
   assert.equal(useVoiceSettingsStore.getState().sttModel, "qwen3-asr-0.6b");
   await settleSttModelForHost();
   assert.equal(statusReads, 2);
+});
+
+test("a model picked while the read is out is neither moved nor handed to the session", async () => {
+  store.set(
+    "unsloth_voice_settings",
+    JSON.stringify({ state: { sttModel: "small" }, version: 1 }),
+  );
+  await useVoiceSettingsStore.persist.rehydrate();
+
+  let answer: (status: unknown) => void = () => {};
+  const settleSttModelForHost = new Function(
+    "fetchSttStatus",
+    "useVoiceSettingsStore",
+    `${settleSource}; return settleSttModelForHost;`,
+  )(
+    () => new Promise((resolve) => (answer = resolve)),
+    useVoiceSettingsStore,
+  ) as () => Promise<string | null>;
+
+  const settled = settleSttModelForHost();
+  useVoiceSettingsStore.getState().setSttModel("audiocpp-moonshine-tiny");
+  answer(NO_PYTORCH);
+  assert.equal(await settled, null);
+  assert.equal(
+    useVoiceSettingsStore.getState().sttModel,
+    "audiocpp-moonshine-tiny",
+  );
 });
