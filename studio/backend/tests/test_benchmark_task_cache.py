@@ -127,3 +127,14 @@ def test_task_config_reads_few_shot_from_an_included_template(tmp_path, monkeypa
     # The `!function` tag is handled without touching PyYAML's shared loader.
     assert "!function" not in yaml.FullLoader.yaml_constructors
 
+
+def test_task_index_build_does_not_grow_lm_evals_own_task_list(monkeypatch):
+    manager = _FakeTaskManager({"some_new_task": {}})
+    owned = manager.all_tasks
+    monkeypatch.setattr(benchmark_routes, "_lm_eval_available", True)
+    monkeypatch.setattr(benchmark_routes, "_get_task_manager", lambda: manager)
+
+    ids = [t.id for t in benchmark_routes._build_task_cache()]
+
+    assert "some_new_task" in ids and "mmlu" in ids
+    assert owned == ["some_new_task"]

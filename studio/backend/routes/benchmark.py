@@ -164,7 +164,8 @@ def _build_task_cache() -> list[BenchmarkTaskInfo]:
     try:
         if _lm_eval_available:
             logger.info("lm_eval available — building task index...")
-            all_names = _get_task_manager().all_tasks
+            # A copy: curated ids are appended below, and this list is lm_eval's own.
+            all_names = list(_get_task_manager().all_tasks)
             logger.info(f"Loaded {len(all_names)} tasks from lm_eval: first 5 = {all_names[:5]}")
         else:
             logger.warning("lm_eval not available — using curated tasks only")
