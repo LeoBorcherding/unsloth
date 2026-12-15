@@ -14427,6 +14427,67 @@ class LlamaCppBackend:
         return shares
 
     @staticmethod
+    def _llama_split_counts(shares: List[float], n: int) -> Optional[List[int]]:
+        """Rows per device under llama.cpp's split: row r goes to the first device whose
+        cumulative share exceeds r / n. None when no share is positive."""
+        weights = [max(0.0, float(x)) for x in shares]
+        total = sum(weights)
+        if total <= 0 or not weights:
+            return None
+        cum, counts, start = 0.0, [], 0
+        for w in weights:
+            cum += w / total
+            end = start
+            while end < n and end / n < cum:
+                end += 1
+            counts.append(end - start)
+            start = end
+        counts[-1] += n - start
+        return counts
+
+    def _weights_fit_each_card(
+        self,
+        model_path: Optional[str],
+        devices: List[int],
+        free_mib: Mapping[int, float],
+        weights_bytes: int,
+        main_bytes: int,
+        extra_args: Optional[Iterable[str]],
+        env: Optional[Mapping[str, str]],
+    ) -> bool:
+        """Whether a --fit off launch's layer split leaves every card within its free VRAM:
+        the pass-through --tensor-split, else llama.cpp's own (layer counts weighted by free
+        memory). Uneven layers can overflow a card the summed free VRAM hides."""
+        free = [max(0.0, float(free_mib.get(i, 0.0))) * 1024 * 1024 for i in devices]
+        if not devices:
+            return True
+        shares = _extra_args_tensor_split(extra_args, env)
+        # llama.cpp zero-pads a short list and ignores entries past the device count.
+        shares = (
+            [*shares, *([0.0] * len(devices))][: len(devices)] if shares is not None else free
+        )
+        if sum(shares) <= 0:
+            return weights_bytes + main_bytes <= sum(free)
+        layout = self._tensor_spill_layout(model_path) if len(devices) > 1 else None
+        if layout is not None and layout.complete and layout.blocks:
+            # Relative sizes only: the output row rides the last device's run.
+            rows = [float(b.spillable_bytes + b.resident_bytes) for b in layout.blocks]
+            rows.append(float(layout.lm_head_bytes + layout.other_resident_bytes))
+            counts = self._llama_split_counts(shares, len(rows))
+            scale = weights_bytes / sum(rows) if sum(rows) > 0 else 0.0
+            if counts is None or scale <= 0:
+                return weights_bytes + main_bytes <= sum(free)
+            placed, start = [], 0
+            for c in counts:
+                placed.append(sum(rows[start : start + c]) * scale)
+                start += c
+        else:
+            placed = [weights_bytes * x / sum(shares) for x in shares]
+        # A projector loads on the main (first) device.
+        placed[0] += main_bytes
+        return all(b <= f for b, f in zip(placed, free))
+
+    @staticmethod
     def _byte_balanced_split(
         gpu_indices: List[int],
         free_mib: dict[int, float],
@@ -14460,21 +14521,11 @@ class LlamaCppBackend:
                 start += c
             return True
 
-        # llama.cpp's default: device of rank r is the first whose cumulative free share > r / n.
-        free = [max(0.0, float(free_mib.get(i, 0.0))) for i in gpu_indices]
-        total = sum(free)
-        if total > 0:
-            cum, default, start = 0.0, [], 0
-            for f in free:
-                cum += f / total
-                end = start
-                while end < n and end / n < cum:
-                    end += 1
-                default.append(end - start)
-                start = end
-            default[-1] += n - start
-            if fits(default):
-                return None
+        default = LlamaCppBackend._llama_split_counts(
+            [float(free_mib.get(i, 0.0)) for i in gpu_indices], n
+        )
+        if default is not None and fits(default):
+            return None
 
         def greedy(scale: float) -> Optional[List[int]]:
             # Each card up to ``scale`` of its room, in order; the last takes the rest.
@@ -39597,10 +39648,14 @@ class LlamaCppBackend:
                             _on,
                             gpus,
                         )
-                        _on_free_mib = sum(free for idx, free in gpus if idx in _on)
-                        _weights_fit_planned_gpus = (
-                            max(1, gguf_size - _host_input_embd) + mmproj_size
-                            <= _on_free_mib * 1024 * 1024
+                        _weights_fit_planned_gpus = self._weights_fit_each_card(
+                            model_path,
+                            _on,
+                            dict(gpus),
+                            max(1, gguf_size - _host_input_embd),
+                            mmproj_size,
+                            extra_args,
+                            os.environ,
                         )
                     if (
                         not gpus
@@ -41155,6 +41210,9 @@ class LlamaCppBackend:
                             list(gpu_indices),
                         )
                         use_fit, _mixed_split = True, None
+                        # No count split fits these cards, so a --fit off retry on them overflows.
+                        _weights_fit_planned_gpus = False
+                        _split_pick = list(gpu_indices)
                         # An explicit pick stays pinned (the mask below needs gpu_indices); an
                         # auto Vulkan fit keeps its discrete pool, as above; else every card.
                         if not gpu_ids:
@@ -41163,6 +41221,18 @@ class LlamaCppBackend:
                                 if is_vulkan_backend and _detected_gpus
                                 else None
                             )
+                            # Widened: the retry runs on these cards, so judge it there.
+                            _retry_on = list(gpu_indices or [idx for idx, _ in _detected_gpus])
+                            if _retry_on != _split_pick:
+                                _weights_fit_planned_gpus = self._weights_fit_each_card(
+                                    model_path,
+                                    _retry_on,
+                                    {**dict(_detected_gpus), **dict(gpus or ())},
+                                    max(1, gguf_size - _host_input_embd),
+                                    mmproj_size,
+                                    extra_args,
+                                    os.environ,
+                                )
                 if gpu_memory_mode == "manual" and gpu_layers >= 0:
                     # --fit off: _ctx_integrity_flags must not add --fit-ctx.
                     use_fit = False

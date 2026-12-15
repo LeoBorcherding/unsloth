@@ -1985,6 +1985,53 @@ class TestFitStepCrashRetry:
         assert _last_fit_mode(launches[0][0]) == "on"
         assert (_last_fit_mode(launches[1][0]) == "off") is retried
 
+    @pytest.mark.parametrize("split, retried", (("1,1", False), ("10,2", True)))
+    def test_fit_off_retry_needs_each_card_to_hold_its_share(
+        self, monkeypatch, tmp_path, split, retried
+    ):
+        # 11 GB fits 10 + 2 GB summed, but an even split puts 5.5 GB on the 2 GB card.
+        _backend, loaded, launches, _fallback_sources = _run_cpu_fallback_load(
+            monkeypatch,
+            tmp_path,
+            returncodes = [_WINDOWS_ACCESS_VIOLATION, None],
+            first_output = _FIT_STEP_CRASH_OUTPUT,
+            platform = "win32",
+            gpu_memory = lambda _backend, _binary, **_kw: [
+                (0, 10 * 1024, 12 * 1024),
+                (1, 2 * 1024, 4 * 1024),
+            ],
+            gguf_bytes = 11 * 1024**3,
+            extra_args = ["--tensor-split", split],
+        )
+
+        assert loaded is True
+        assert len(launches) == 2
+        assert _last_fit_mode(launches[0][0]) == "on"
+        assert (_last_fit_mode(launches[1][0]) == "off") is retried
+
+    def test_per_card_fit_follows_llama_cpp_layer_count_split(self, monkeypatch):
+        from types import SimpleNamespace
+
+        # Free-weighted counts give the 2 GB card the last 2 of 12 rows; heavy rows there overflow it.
+        backend = LlamaCppBackend()
+        rows = [0.5] * 10 + [3.0, 3.0]
+        layout = SimpleNamespace(
+            complete = True,
+            blocks = [SimpleNamespace(spillable_bytes = r, resident_bytes = 0) for r in rows[:-1]],
+            lm_head_bytes = rows[-1],
+            other_resident_bytes = 0,
+        )
+        monkeypatch.setattr(backend, "_tensor_spill_layout", lambda _path: layout)
+        free = {0: 10 * 1024, 1: 2 * 1024}
+        weights = 11 * 1024**3
+
+        assert backend._weights_fit_each_card("m", [0, 1], free, weights, 0, None, {}) is False
+        layout.blocks = [SimpleNamespace(spillable_bytes = 1.0, resident_bytes = 0)] * 11
+        layout.lm_head_bytes = 1.0
+        assert backend._weights_fit_each_card("m", [0, 1], free, weights, 0, None, {}) is True
+        # One card keeps the plain weights-vs-free check, layout unread.
+        assert backend._weights_fit_each_card("m", [0], {0: 12 * 1024}, weights, 0, None, {})
+
     def test_a_crash_after_the_fit_step_keeps_the_old_recovery(self, monkeypatch, tmp_path):
         _backend, loaded, launches, fallback_sources = _run_cpu_fallback_load(
             monkeypatch,
