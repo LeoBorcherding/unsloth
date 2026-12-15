@@ -74,7 +74,9 @@ def build(
 ):
     from transformers import AutoConfig, AutoModelForCausalLM
 
-    probe = AutoConfig.from_pretrained(repo)
+    from tests._tiny_fixture_revisions import revision
+
+    probe = AutoConfig.from_pretrained(repo, revision = revision(repo))
     values = probe.to_dict()
     values["num_hidden_layers"] = layers
     values.pop("layer_types", None)  # rebuilt for the new depth (sliding / full pattern)
@@ -191,9 +193,8 @@ def _read_adapter(path):
 
 
 def _enable_reentrant_gc(model):
-    """Reentrant checkpointing only back-propagates into a segment whose input requires grad; with the
-    embeddings frozen (LoRA) that needs enable_input_require_grads, which transformers 4.x
-    gradient_checkpointing_enable does not do for a PEFT model (5.x does)."""
+    """Reentrant checkpointing needs a grad-requiring input: frozen LoRA embeddings need
+    enable_input_require_grads, which transformers 4.x skips for PEFT but 5.x does."""
     model.gradient_checkpointing_enable(gradient_checkpointing_kwargs = {"use_reentrant": True})
     model.enable_input_require_grads()
 
@@ -358,6 +359,14 @@ def _case_refusals(rank, world, tmp):
         ppn.apply_pipeline_parallel(model, mesh)
 
     catch("tied_trainable", tied_trainable)
+    rows = {"trainable_token_indices": {"embed_tokens": [3, 5]}}
+    catch(
+        "tied_token_rows", lambda: ppn.apply_pipeline_parallel(build(LLAMA, tie = True, **rows), mesh)
+    )
+    catch(
+        "untied_token_rows",
+        lambda: ppn.apply_pipeline_parallel(build(LLAMA, tie = False, **rows), mesh),
+    )
     catch("too_many_stages", lambda: ppn.apply_pipeline_parallel(build(LLAMA, layers = 1), mesh))
     catch(
         "mesh_2d",
@@ -708,11 +717,15 @@ def test_pp2_grad_scaler_found_inf_is_max_over_stages():
 
 def test_pp2_refusals():
     out = _spawn("refusals", 2)[0]
-    assert "mixture-of-experts" in (out["moe"] or ""), out["moe"]
+    # Since #18165 an uncarried MoE (OLMoE here) splits with its router aux loss off; turning the loss on is
+    # what is refused, covered in test_pp_moe_aux_off_gloo.py.
+    assert out["moe"] is None, out["moe"]
     assert "mixture-of-experts" in (out["mla"] or "") or "latent attention" in (
         out["mla"] or ""
     ), out["mla"]
     assert "tied input / output embeddings" in (out["tied_trainable"] or ""), out["tied_trainable"]
+    assert "trainable_token_indices" in (out["tied_token_rows"] or ""), out["tied_token_rows"]
+    assert out["untied_token_rows"] is None, out["untied_token_rows"]
     assert "at least one layer per stage" in (out["too_many_stages"] or ""), out["too_many_stages"]
     assert "1-D pp mesh" in (out["mesh_2d"] or ""), out["mesh_2d"]
     assert "PR #2071" in (out["old_zoo_1f1b"] or ""), out["old_zoo_1f1b"]
@@ -770,6 +783,30 @@ def test_layer_call_format_reads_tuple_loops():
             return hidden_states
 
     assert ppn._layer_call_format(Decoder(), "layers") == "tuple"
+
+
+def test_layer_call_format_knows_the_renamed_checkpointing_layer():
+    class ActivationCheckpointingLayer(torch.nn.Module):
+        pass
+
+    class Decoder(torch.nn.Module):
+        gradient_checkpointing = True
+
+        def __init__(self):
+            super().__init__()
+            self.layers = torch.nn.ModuleList()
+
+        def forward(self, hidden_states):
+            for decoder_layer in self.layers:
+                if isinstance(decoder_layer, ActivationCheckpointingLayer):
+                    hidden_states = decoder_layer(hidden_states)
+                else:
+                    hidden_states = self._gradient_checkpointing_func(
+                        decoder_layer.__call__, hidden_states
+                    )
+            return hidden_states
+
+    assert ppn._layer_call_format(Decoder(), "layers") == "tensor"
 
 
 def test_non_last_stage_compiles_as_one_graph():

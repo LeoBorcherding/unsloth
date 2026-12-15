@@ -1,11 +1,13 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { enText } from "./helpers/en-text.ts";
 import ts from "@typescript/typescript6";
 import { readSrc } from "./helpers/kit.ts";
 import {
   composerKeyEventForImeSubmit,
   composerSubmitIntent,
   imeKeydownBlocksComposerSubmit,
+  parkedSendSteer,
 } from "../src/features/chat/utils/composer-preferences.ts";
 
 const text = readSrc("components/assistant-ui/thread.tsx");
@@ -52,6 +54,11 @@ const reservedSendCallback = lift(
     ts.isArrowFunction(n) &&
     n.getText(source).startsWith("(...alsoGuard: string[]) =>") &&
     n.getText(source).includes("reservePreStreamRun"),
+);
+const steerParkedSendCallback = lift(
+  (n) =>
+    ts.isArrowFunction(n) &&
+    n.getText(source).startsWith("(state: Omit<ParkedSendSteerState"),
 );
 function createCallback(
   code: string,
@@ -221,15 +228,21 @@ for (const active of ["runtime", "pre-stream", "queue", "idle"]) {
   });
 }
 
-for (const active of ["runtime", "pre-stream", "queue"]) {
-  test(`a queued attachment stays parked through ${active} state and sends once (#9210)`, () => {
+for (const [active, behavior] of ["runtime", "pre-stream", "queue"].flatMap(
+  (a) => [
+    [a, "queue"],
+    [a, "steer"],
+  ],
+)) {
+  test(`a ${behavior} attachment stays parked through ${active} state and sends once (#9210)`, () => {
     const calls: string[] = [];
     const state = { active: true };
     const pendingSendRef = { current: true };
+    const pendingFollowUpBehaviorRef = { current: behavior };
     const deps = {
       pendingSend: true,
       pendingSendRef,
-      pendingFollowUpBehaviorRef: { current: "queue" },
+      pendingFollowUpBehaviorRef,
       indexingActive: false,
       threadScopedSettingsPending: false,
       threadIsRunning: false,
@@ -246,6 +259,7 @@ for (const active of ["runtime", "pre-stream", "queue"]) {
           getState: () => ({
             isRunning: state.active && active === "runtime",
           }),
+          cancelRun: () => calls.push("cancel-run") && (state.active = false),
         }),
       },
       setPendingSend: () => undefined,
@@ -254,6 +268,7 @@ for (const active of ["runtime", "pre-stream", "queue"]) {
       preStreamThreadIds: ["own-chat"],
       isResearchActive: false,
       findPromptQueueEntry: () => state.active && active === "queue",
+      hasPendingQueueStart: () => false,
       usePromptQueueUI: { getState: () => ({}) },
       disableQueue: false,
       canQueueCurrentPrompt: false,
@@ -267,14 +282,29 @@ for (const active of ["runtime", "pre-stream", "queue"]) {
       sendReservedComposer: () => calls.push("send"),
       toast: { error: () => calls.push("error") },
     };
-    const release = createCallback(releaseCallback, deps);
+    const steerParkedSend = createCallback(steerParkedSendCallback, {
+      ...deps,
+      parkedSendSteer,
+      cancelPreStreamRunForThreadIds: () => calls.push("cancel-pre-stream"),
+    });
+    const release = createCallback(releaseCallback, {
+      ...deps,
+      steerParkedSend,
+    });
     release();
-    assert.deepEqual(calls, []);
+    // queued prompts stay ahead of the image.
+    const cancels =
+      behavior === "queue" || active === "queue"
+        ? []
+        : active === "runtime"
+          ? ["cancel-pre-stream", "cancel-run"]
+          : ["cancel-pre-stream"];
+    assert.deepEqual(calls, cancels);
     assert.equal(pendingSendRef.current, true);
     state.active = false;
     release();
     release();
-    assert.deepEqual(calls, ["dismiss", "clear", "send"]);
+    assert.deepEqual(calls, [...cancels, "dismiss", "clear", "send"]);
   });
 }
 
@@ -301,6 +331,7 @@ test("main cancels an audio upload only after a normal send reservation succeeds
       },
       preStreamRunReservationRef: { current: null },
       toast: { error: () => calls.push("refused") },
+      translate: enText,
       cancelAudioUpload: () => calls.push("cancel-upload"),
       claimThreadCreation: () => calls.push("claim"),
       projectScope: null,
@@ -323,6 +354,21 @@ test("main cancels an audio upload only after a normal send reservation succeeds
   ]);
 });
 
+test("the composer's right controls keep their element across keystrokes", () => {
+  const memo = text.slice(
+    text.indexOf("const rightControls = useMemo("),
+    text.indexOf("const documentsBar = useMemo("),
+  );
+  assert.match(memo, /<ComposerRightControls/);
+  for (const prop of ["onSendClick", "onDictateClick", "onQueueClick"]) {
+    assert.match(memo, new RegExp(`${prop}=\\{onRightControls\\w+\\}`));
+  }
+  assert.match(memo, /audioUploadBusy=\{audioUploadBusy\}/);
+  assert.doesNotMatch(memo, /audioUpload=\{|=\{\(\) =>|=\{handleSubmit\}|=\{startDictation\}/);
+  assert.match(text, /rightControlHandlersRef\.current = \{ handleSubmit, startDictation \};/);
+  assert.match(text, /\{rightControls\}/);
+});
+
 test("main, edit and comparison composers use the setting and expose settings access", () => {
   assert.match(text, /submitMode="none"/);
   assert.match(
@@ -331,15 +377,16 @@ test("main, edit and comparison composers use the setting and expose settings ac
   );
   assert.match(
     text,
-    /onQueueClick=\{\(\) => formRef.current\?\.requestSubmit\(\)\}/,
+    /const onRightControlsQueue = useCallback\(\s*\(\) => formRef\.current\?\.requestSubmit\(\),/,
   );
-  assert.match(text, /scrollTarget: "chat-composer"/);
+  assert.match(text, /onQueueClick=\{onRightControlsQueue\}/);
+  assert.match(text, /<PlusMenuFooter \/>/);
   const compare = readSrc("features/chat/shared-composer.tsx");
   assert.match(
     compare,
     /composerSubmitIntent\(\s*imeKey \? composerKeyEventForImeSubmit\(e\) : e,\s*sendShortcut,\s*text,?\s*\)/,
   );
-  assert.match(compare, /scrollTarget: "chat-composer"/);
+  assert.match(compare, /<PlusMenuFooter \/>/);
   const page = readSrc("features/chat/chat-page.tsx");
   assert.match(
     page,

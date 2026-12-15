@@ -11,6 +11,7 @@ export {
 } from "./constants";
 export {
   addScanFolder,
+  checkCheckpointUpdate,
   listCachedDatasets,
   listCachedGguf,
   listCachedModels,
@@ -18,6 +19,7 @@ export {
   DELETABLE_LOCAL_SOURCES,
   deleteCachedModel,
   deleteLocalModel,
+  deleteUploadedDataset,
   revealLocalModel,
   fetchDeleteImpact,
   fetchOrphanCompanions,
@@ -33,6 +35,7 @@ export {
   type BaseModelSource,
   type CompanionAssetInfo,
   type DeleteImpact,
+  type EngramTableDetail,
   type GgufVariantDetail,
   type GgufVariantsResponse,
   type LocalDatasetInfo,

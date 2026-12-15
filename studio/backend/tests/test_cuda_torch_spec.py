@@ -49,8 +49,7 @@ def test_cuda_spec_bounds(monkeypatch, index, allowed, rejected):
 
 
 def test_cuda_spec_matches_rocm_211_upper_bound(monkeypatch):
-    """CUDA and the AMD per-arch spec target the same torch 2.11.x family, so their
-    upper bounds must stay in lockstep (bump both together at 2.12.x)."""
+    """CUDA and the AMD per-arch spec share torch 2.11.x, so their upper bounds must bump together at 2.12.x."""
     mod = _load_module(monkeypatch)
     rocm211 = mod._ROCM_TORCH211_PKG_SPEC
 
