@@ -31,7 +31,6 @@ HELD = [
 def a_trainer_that_continues_adapters(monkeypatch):
     # The host decides this otherwise: on Apple Silicon every round would restart from the base.
     from core.flows import engine as engine_mod
-
     monkeypatch.setattr(engine_mod, "_adapters_restart", lambda: False)
 
 

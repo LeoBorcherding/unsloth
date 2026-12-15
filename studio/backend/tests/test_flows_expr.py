@@ -96,7 +96,9 @@ def test_multiply_keeps_float_accumulator_like_browser():
 
 def test_text_and_lists_a_chain_could_double_are_capped():
     half = "x" * (MAX_TEXT // 2)
-    assert len(eval_expr({"op": "+", "args": [{"var": "s"}, {"var": "s"}]}, {"s": half})) == MAX_TEXT
+    assert (
+        len(eval_expr({"op": "+", "args": [{"var": "s"}, {"var": "s"}]}, {"s": half})) == MAX_TEXT
+    )
     for op in ("+", "concat"):
         with pytest.raises(ExprError, match = "text too long"):
             eval_expr({"op": op, "args": [{"var": "s"}, {"var": "s"}, "x"]}, {"s": half})
