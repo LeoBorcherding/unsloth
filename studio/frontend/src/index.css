@@ -7719,12 +7719,18 @@ html[data-glass] .wallpaper-preview[data-wallpaper-conversation] .wallpaper-prev
   --glass-composer-boost: 9%;
   --glass-blur: calc(max(var(--glass-read-blur) + var(--glass-rise) * max(0px, 2 * (var(--glass-blur-base) + 5px) - 12px), (var(--glass-blur-base) + 5px) * var(--glass-strength, 1)) + var(--glass-repaint, 0) * .01px);
 }
-/* No blur: the thread viewport's mask is a backdrop root. A character chat's own turns are unboxed text, like the replies. */
+/* The user's bubble takes the composer's tint and edge, code blocks the panes' darker floor. No blur: the
+   thread viewport's mask is a backdrop root. A character chat's own turns are unboxed text, like the replies.
+   --glass-on (0 at strength 0%) clears both. */
 html[data-glass] :is([data-wallpaper-workspace], [data-chat-content-root])[data-wallpaper-ready][data-wallpaper-ready] .aui-user-message-content:not(.character-user *) {
-  background-color: color-mix(in srgb, var(--glass-composer-fill) min(96%, calc((max(calc(var(--glass-tint) + 14%), var(--glass-read-floor, 0%), var(--glass-composer-floor)) + 9%) * var(--glass-opacity, 1))), transparent);
+  background-color: color-mix(in srgb, var(--glass-composer-fill) min(96%, calc((max(calc(var(--glass-tint) + 14%), var(--glass-read-floor, 0%), var(--glass-composer-floor)) + 9%) * var(--glass-opacity, 1) * var(--glass-on, 1))), transparent);
+  border-color: transparent;
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--foreground) calc(14% * var(--glass-on, 1)), transparent), inset 0 1px 0 rgb(255 255 255 / calc(.08 * var(--glass-on, 1)));
 }
 html[data-glass] :is([data-wallpaper-workspace], [data-chat-content-root])[data-wallpaper-ready][data-wallpaper-ready] .aui-thread-root [data-streamdown="code-block"] {
-  background-color: color-mix(in srgb, var(--glass-composer-fill) min(96%, calc((max(calc(var(--glass-tint) + 14%), var(--glass-read-floor, 0%), var(--glass-pane-floor)) + 9%) * var(--glass-opacity, 1))), transparent);
+  background-color: color-mix(in srgb, var(--glass-composer-fill) min(96%, calc((max(calc(var(--glass-tint) + 14%), var(--glass-read-floor, 0%), var(--glass-pane-floor)) + 9%) * var(--glass-opacity, 1) * var(--glass-on, 1))), transparent);
+  border-color: transparent;
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--foreground) calc(14% * var(--glass-on, 1)), transparent), inset 0 1px 0 rgb(255 255 255 / calc(.08 * var(--glass-on, 1)));
 }
 html[data-glass="frosted"][data-chat-wallpaper-workspace-ready] [data-windows-glass-frame]::before,
 html[data-glass="frosted"][data-chat-wallpaper-workspace-ready] [data-slot="sidebar-inner"],

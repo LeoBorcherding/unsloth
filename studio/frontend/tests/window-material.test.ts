@@ -345,17 +345,6 @@ test("docked Run settings rounds its top corner only while no pinned sidebar str
 	assert.match(docked, /\{settingsContent\}\n\s*<\/div>\n\s*$/);
 });
 
-test("glass tints the user's bubble and thread code blocks like the composer, with no blur", () => {
-	const css = readFileSync(new URL("../src/index.css", import.meta.url), "utf8");
-	const host = String.raw`html\[data-glass\] :is\(\[data-wallpaper-workspace\], \[data-chat-content-root\]\)\[data-wallpaper-ready\]\[data-wallpaper-ready\]`;
-	const rule = (target: string) => new RegExp(`${host} ${target} \\{([^}]*)\\}`).exec(css)?.[1] ?? "";
-	const bubble = rule(String.raw`\.aui-user-message-content:not\(\.character-user \*\)`);
-	const code = rule(String.raw`\.aui-thread-root \[data-streamdown="code-block"\]`);
-	assert.match(bubble, /var\(--glass-composer-fill\)[^;]*var\(--glass-composer-floor\)\) \+ 9%\)/);
-	assert.match(code, /var\(--glass-composer-fill\)[^;]*var\(--glass-pane-floor\)\) \+ 9%\)/);
-	for (const block of [bubble, code]) assert.doesNotMatch(block, /backdrop-filter/);
-});
-
 test("the narrow window's Run settings sheet takes the docked panel's glass", () => {
 	const css = readFileSync(new URL("../src/index.css", import.meta.url), "utf8");
 	const sheet = readFileSync(new URL("../src/features/chat/chat-settings-sheet.tsx", import.meta.url), "utf8");
@@ -367,6 +356,27 @@ test("the narrow window's Run settings sheet takes the docked panel's glass", ()
 	const monitor = readFileSync(new URL("../src/components/floating-monitor.tsx", import.meta.url), "utf8");
 	assert.match(monitor, /document\.querySelector\('\[data-slot="chat-settings-panel"\]'\)/);
 	assert.match(monitor, /if \(!attach\(\)\) \{\n\s*setPaintedSettingsWidth\(0\);\n\s*frame = requestAnimationFrame/);
+});
+
+test("glass tints the user's bubble and thread code blocks like the composer, with its edge and no blur", () => {
+	const css = readFileSync(new URL("../src/index.css", import.meta.url), "utf8");
+	const host = String.raw`html\[data-glass\] :is\(\[data-wallpaper-workspace\], \[data-chat-content-root\]\)\[data-wallpaper-ready\]\[data-wallpaper-ready\]`;
+	const rule = (target: string) => new RegExp(`${host} ${target} \\{([^}]*)\\}`).exec(css)?.[1] ?? "";
+	const bubble = rule(String.raw`\.aui-user-message-content:not\(\.character-user \*\)`);
+	const code = rule(String.raw`\.aui-thread-root \[data-streamdown="code-block"\]`);
+	assert.match(bubble, /var\(--glass-composer-fill\)[^;]*var\(--glass-composer-floor\)\) \+ 9%\)/);
+	// Code reads at the panes' floor, a step darker than the bubble.
+	assert.match(code, /var\(--glass-composer-fill\)[^;]*var\(--glass-pane-floor\)\) \+ 9%\)/);
+	// The thread viewport's mask is a backdrop root, so a blur here would frost only the wash.
+	for (const block of [bubble, code]) assert.doesNotMatch(block, /backdrop-filter/);
+	// Strength 0% clears both; with no --glass-on set, the fill is unchanged.
+	for (const block of [bubble, code])
+		assert.match(block, /\* var\(--glass-opacity, 1\) \* var\(--glass-on, 1\)\)\), transparent\)/);
+	// The composer's edge in place of the solid border, cleared at 0% with the fill.
+	for (const block of [bubble, code]) {
+		assert.match(block, /border-color: transparent;/);
+		assert.match(block, /box-shadow: inset 0 0 0 1px color-mix\(in srgb, var\(--foreground\) calc\(14% \* var\(--glass-on, 1\)\), transparent\), inset 0 1px 0 rgb\(255 255 255 \/ calc\(\.08 \* var\(--glass-on, 1\)\)\);/);
+	}
 });
 
 test("glass frosts sticky bars in panels and popups, floating buttons, and softens shared shadows", () => {
