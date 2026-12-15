@@ -2611,7 +2611,10 @@ def family_for_base(fam: Any, base: Optional[str]) -> Any:
     """``fam`` without its fp16 guard when ``base`` is in ``fp16_guard_excluded_bases``, so float16 promotes to float32."""
     if fam is None or not base or not getattr(fam, "fp16_guard", None):
         return fam
-    if str(base).strip().lower() not in getattr(fam, "fp16_guard_excluded_bases", ()):
+    key = str(base).strip().lower()
+    # A pipeline pick of a mirror (unsloth/Z-Image-GGUF) names the mirror, not the upstream base it copies.
+    key = _MIRROR_UPSTREAM.get(key, key).lower()
+    if key not in getattr(fam, "fp16_guard_excluded_bases", ()):
         return fam
     return replace(fam, fp16_guard = None)
 

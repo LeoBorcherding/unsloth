@@ -61,6 +61,15 @@ def test_undistilled_zimage_base_promotes_to_fp32():
     assert family_for_base(z, None) is z
 
 
+def test_a_pipeline_pick_of_the_zimage_mirror_promotes_to_fp32():
+    # A pipeline load of the mirror uses the mirror id as its base; the Turbo mirror keeps the guard.
+    from core.inference.diffusion_families import family_for_base
+
+    z = detect_family("Tongyi-MAI/Z-Image-Turbo")
+    assert family_for_base(z, "unsloth/Z-Image-GGUF").fp16_guard is None
+    assert family_for_base(z, "unsloth/Z-Image-Turbo") is z
+
+
 def test_load_pipeline_resolves_the_base_before_the_device_target(monkeypatch):
     from core.inference.diffusion import DiffusionBackend
 
