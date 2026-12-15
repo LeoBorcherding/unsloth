@@ -16,6 +16,24 @@ export function isLowerBetter(name: string): boolean {
   return LOWER_IS_BETTER_RE.test(name);
 }
 
+/** Sort key where bigger is always better, so perplexity-style metrics rank the right way round. */
+export function metricGoodness(m: { name: string; score: number }): number {
+  return isLowerBetter(m.name) ? -m.score : m.score;
+}
+
+export type MetricTone = "good" | "fair" | "poor";
+
+export function ratioTone(score: number): MetricTone {
+  if (score >= 0.75) return "good";
+  if (score >= 0.5) return "fair";
+  return "poor";
+}
+
+/** Other units have no fixed scale to judge against, so they get no tone. */
+export function metricTone(m: { name: string; score: number }): MetricTone | null {
+  return isRatioScore(m) && !isLowerBetter(m.name) ? ratioTone(m.score) : null;
+}
+
 /** Number only; ratio metrics scaled to percent (caller adds the "%"). */
 export function formatMetricValue(m: { name: string; score: number }): string {
   if (isRatioScore(m)) {

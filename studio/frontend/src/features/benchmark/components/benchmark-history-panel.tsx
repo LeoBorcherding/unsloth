@@ -51,7 +51,14 @@ import {
   getBenchmarkRunDetail,
   listBenchmarkRuns,
 } from "../api/benchmark-api";
-import { formatMetricValue, isRatioScore } from "../lib/compare-metrics";
+import {
+  formatMetricValue,
+  isRatioScore,
+  type MetricTone,
+  metricGoodness,
+  metricTone,
+  ratioTone,
+} from "../lib/compare-metrics";
 import { GraphDialog } from "./benchmark-graph-dialog";
 import { useBenchmarkRuntimeStore } from "../stores/benchmark-runtime-store";
 
@@ -82,10 +89,19 @@ function formatStderr(m: BenchmarkRunMetric): string | null {
   return isRatioScore(m) ? (err * 100).toFixed(1) : String(Number(err.toPrecision(4)));
 }
 
-function getDefaultScore(run: BenchmarkRunSummary): number | null {
-  if (!run.default_metric) return null;
-  const m = run.metrics.find((x) => x.name === run.default_metric);
-  return m?.score ?? null;
+function getDefaultMetric(
+  run: BenchmarkRunSummary,
+): BenchmarkRunMetric | undefined {
+  if (!run.default_metric) return undefined;
+  return run.metrics.find((x) => x.name === run.default_metric);
+}
+
+function compareGoodness(a: BenchmarkRunSummary, b: BenchmarkRunSummary): number {
+  const ma = getDefaultMetric(a);
+  const mb = getDefaultMetric(b);
+  const ga = ma ? metricGoodness(ma) : Number.NEGATIVE_INFINITY;
+  const gb = mb ? metricGoodness(mb) : Number.NEGATIVE_INFINITY;
+  return ga === gb ? 0 : ga < gb ? -1 : 1;
 }
 
 function formatDate(iso: string): string {
@@ -125,17 +141,9 @@ function sortRuns(
           new Date(a.created_at).getTime() - new Date(b.created_at).getTime(),
       );
     case "score_desc":
-      return sorted.sort((a, b) => {
-        const sa = getDefaultScore(a) ?? -1;
-        const sb = getDefaultScore(b) ?? -1;
-        return sb - sa;
-      });
+      return sorted.sort((a, b) => compareGoodness(b, a));
     case "score_asc":
-      return sorted.sort((a, b) => {
-        const sa = getDefaultScore(a) ?? -1;
-        const sb = getDefaultScore(b) ?? -1;
-        return sa - sb;
-      });
+      return sorted.sort(compareGoodness);
     case "task_asc":
       return sorted.sort((a, b) => a.task.localeCompare(b.task));
     case "model_asc":
@@ -145,10 +153,14 @@ function sortRuns(
   }
 }
 
-function scoreColor(score: number): string {
-  if (score >= 0.75) return "text-emerald-600 dark:text-emerald-400";
-  if (score >= 0.5) return "text-amber-600 dark:text-amber-400";
-  return "text-red-600 dark:text-red-400";
+const TONE_CLASS: Record<MetricTone, string> = {
+  good: "text-emerald-600 dark:text-emerald-400",
+  fair: "text-amber-600 dark:text-amber-400",
+  poor: "text-red-600 dark:text-red-400",
+};
+
+function scoreColor(tone: MetricTone | null): string {
+  return tone ? TONE_CLASS[tone] : "text-foreground";
 }
 
 function filterRuns(
@@ -179,8 +191,7 @@ function RunCard({
   onToggleSelect: () => void;
 }) {
   const t = useT();
-  const score = getDefaultScore(run);
-  const accuracy = score != null ? (score * 100).toFixed(1) : null;
+  const metric = getDefaultMetric(run);
 
   return (
     <div className="group flex w-full items-center gap-4 rounded-lg border border-border/60 bg-card px-4 py-3 transition-colors hover:bg-accent/50">
@@ -197,12 +208,14 @@ function RunCard({
         className="flex min-w-0 flex-1 items-center gap-4 text-left"
       >
         <div className="flex w-20 shrink-0 items-baseline justify-center">
-          {accuracy != null ? (
+          {metric ? (
             <span
-              className={`text-lg font-bold tabular-nums ${scoreColor(score ?? 0)}`}
+              className={`text-lg font-bold tabular-nums ${scoreColor(metricTone(metric))}`}
             >
-              {accuracy}
-              <span className="text-xs font-medium">%</span>
+              {formatMetricValue(metric)}
+              {isRatioScore(metric) && (
+                <span className="text-xs font-medium">%</span>
+              )}
             </span>
           ) : (
             <span className="text-xs text-muted-foreground">--</span>
@@ -376,7 +389,7 @@ function RunDetailView({
                 {t("benchmark.history.accuracy")}
               </div>
               <div
-                className={`mt-0.5 text-lg font-bold tabular-nums ${scoreColor(detail.correct_count / Math.max(detail.total_count, 1))}`}
+                className={`mt-0.5 text-lg font-bold tabular-nums ${scoreColor(ratioTone(detail.correct_count / Math.max(detail.total_count, 1)))}`}
               >
                 {accuracy}%
                 <span className="ml-1 text-xs font-normal text-muted-foreground/60">
@@ -414,7 +427,7 @@ function RunDetailView({
                   className="gap-1 px-3 py-1.5 text-xs"
                 >
                   <span className="text-muted-foreground/70">{m.name}:</span>
-                  <span className={scoreColor(m.score)}>
+                  <span className={scoreColor(metricTone(m))}>
                     {formatMetricValue(m)}
                     {isRatioScore(m) ? "%" : ""}
                   </span>
@@ -489,7 +502,7 @@ function CompareColumn({ detail }: { detail: BenchmarkRunDetail }) {
             {t("benchmark.history.accuracy")}
           </div>
           <div
-            className={`mt-0.5 text-lg font-bold tabular-nums ${scoreColor(detail.correct_count / Math.max(detail.total_count, 1))}`}
+            className={`mt-0.5 text-lg font-bold tabular-nums ${scoreColor(ratioTone(detail.correct_count / Math.max(detail.total_count, 1)))}`}
           >
             {accuracy}%
             <span className="ml-1 text-xs font-normal text-muted-foreground/60">
@@ -527,7 +540,7 @@ function CompareColumn({ detail }: { detail: BenchmarkRunDetail }) {
               className="gap-1 px-3 py-1.5 text-xs"
             >
               <span className="text-muted-foreground/70">{m.name}:</span>
-              <span className={scoreColor(m.score)}>
+              <span className={scoreColor(metricTone(m))}>
                 {formatMetricValue(m)}
                 {isRatioScore(m) ? "%" : ""}
               </span>
