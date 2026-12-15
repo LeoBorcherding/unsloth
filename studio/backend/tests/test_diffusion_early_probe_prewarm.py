@@ -91,10 +91,53 @@ def test_switches_and_non_cuda_cards_start_nothing(monkeypatch):
     monkeypatch.setenv("UNSLOTH_DIFFUSION_INT8_GEMM", "0")
     assert not gemm.start_early_probe_prewarm(0, rotated = True, producer = False)
     monkeypatch.delenv("UNSLOTH_DIFFUSION_INT8_GEMM")
-    monkeypatch.setattr(gemm, "is_rocm_torch", lambda t: True)
-    assert not gemm.start_early_probe_prewarm(0, rotated = True, producer = False)
     gemm.join_early_probe_prewarm()
     assert calls == []
+
+
+def _rdna(monkeypatch, gate = None):
+    """ROCm host with the RDNA parity probe stubbed: records (device, thread name)."""
+    import core.inference.diffusion_native_w8a8_rdna as rdna
+
+    seen = []
+
+    def prepare(device = None):
+        if gate is not None:
+            assert gate.wait(10)
+        seen.append((str(device), threading.current_thread().name))
+        return True
+
+    monkeypatch.setattr(gemm, "is_rocm_torch", lambda t: True)
+    monkeypatch.setattr(rdna, "prepare", prepare)
+    monkeypatch.setattr(rdna, "rdna_triton_disabled", lambda: False)
+    return seen
+
+
+def test_rocm_runs_the_rdna_parity_probe_early_on_its_own_thread(monkeypatch):
+    # gfx1151: the W8A8 kernels' parity probe (cold Triton compiles) runs beside the reads, joined before timing
+    calls = _record(monkeypatch)
+    gate = threading.Event()
+    seen = _rdna(monkeypatch, gate)
+    assert gemm.start_early_probe_prewarm(1, rotated = True, producer = True)
+    assert not gemm.start_early_probe_prewarm(1, rotated = True, producer = True)  # one per card
+    gate.set()
+    gemm.join_early_probe_prewarm(1)
+    assert seen == [("cuda:1", "unsloth-rdna-parity-early")]
+    assert calls == []  # the CUDA warm-up never runs on ROCm
+    assert not gemm.start_early_probe_prewarm(1, rotated = True, producer = True)  # done: not again
+
+
+def test_rocm_early_parity_switches(monkeypatch):
+    import core.inference.diffusion_native_w8a8_rdna as rdna
+
+    seen = _rdna(monkeypatch)
+    monkeypatch.setenv(cq.PROBE_PREWARM_ENV, "0")
+    assert not gemm.start_early_probe_prewarm(0, rotated = True, producer = True)
+    monkeypatch.delenv(cq.PROBE_PREWARM_ENV)
+    monkeypatch.setattr(rdna, "rdna_triton_disabled", lambda: True)
+    assert not gemm.start_early_probe_prewarm(0, rotated = True, producer = True)
+    gemm.join_early_probe_prewarm()
+    assert seen == []
 
 
 def test_a_card_with_saved_verdicts_compiles_nothing_early(monkeypatch):
@@ -181,3 +224,46 @@ def test_joining_never_blocks_inside_tracing_or_capture(monkeypatch):
     gate.set()
     gemm.join_early_probe_prewarm()
     assert gemm._EARLY_PREWARM == {} and len(calls) == 1
+
+
+def test_a_joiner_racing_the_start_waits_for_the_warm_up(monkeypatch):
+    # A joiner that runs between publishing the entry and ``start()`` must still wait for the worker.
+    calls = _record(monkeypatch)
+    base = threading.Thread
+    seen = {}
+
+    def joiner():
+        gemm.join_early_probe_prewarm(0)
+        seen["calls_at_return"] = len(calls)
+
+    class RacingThread(base):
+        def start(self):
+            other = base(target = joiner)
+            other.start()
+            other.join(0.5)  # on the racy order the joiner finishes here, before the worker starts
+            super().start()
+            seen["joiner"] = other
+
+    monkeypatch.setattr(gemm.threading, "Thread", RacingThread)
+    assert gemm.start_early_probe_prewarm(0, rotated = True, producer = True)
+    seen["joiner"].join(10)
+    assert not seen["joiner"].is_alive()
+    assert seen["calls_at_return"] == 1
+    assert 0 not in gemm._EARLY_PREWARM
+
+
+def test_a_failed_thread_start_leaves_no_entry_and_allows_a_retry(monkeypatch):
+    calls = _record(monkeypatch)
+    base = threading.Thread
+
+    class FailingThread(base):
+        def start(self):
+            raise RuntimeError("can't start new thread")
+
+    monkeypatch.setattr(gemm.threading, "Thread", FailingThread)
+    assert not gemm.start_early_probe_prewarm(0, rotated = True, producer = True)
+    assert 0 not in gemm._EARLY_PREWARM
+    monkeypatch.setattr(gemm.threading, "Thread", base)
+    assert gemm.start_early_probe_prewarm(0, rotated = True, producer = True)
+    gemm.join_early_probe_prewarm(0)
+    assert len(calls) == 1
