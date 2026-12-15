@@ -24,6 +24,7 @@ import {
   ChevronDownStandardIcon,
   ChevronUpStandardIcon,
 } from "@/lib/chevron-icons";
+import { downloadFile, isDownloadCancelled } from "@/lib/native-files";
 import { AlertCircleIcon, Download01Icon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { type ReactElement, useCallback, useMemo, useState } from "react";
@@ -97,7 +98,9 @@ export function GraphDialog({
   const [theme, setTheme] = useState("unsloth-dark");
   const [customThemeId, setCustomThemeId] = useState("");
   const [generating, setGenerating] = useState(false);
-  const [previewUrl, setPreviewUrl] = useState<string | null>(null);
+  const [preview, setPreview] = useState<{ url: string; blob: Blob } | null>(
+    null,
+  );
   const [graphError, setGraphError] = useState<string | null>(null);
 
   useMemo(() => {
@@ -163,7 +166,7 @@ export function GraphDialog({
 
   const handleGenerate = useCallback(async () => {
     setGenerating(true);
-    setPreviewUrl(null);
+    setPreview(null);
     setGraphError(null);
     const resolvedTheme = theme === "custom" ? customThemeId : theme;
     try {
@@ -179,8 +182,7 @@ export function GraphDialog({
         setGraphError("Unexpected response from server");
         return;
       }
-      const url = URL.createObjectURL(blob);
-      setPreviewUrl(url);
+      setPreview({ url: URL.createObjectURL(blob), blob });
     } catch (err) {
       if (err instanceof BenchmarkRequestError) {
         setGraphError(err.message);
@@ -202,15 +204,17 @@ export function GraphDialog({
     customThemeId,
   ]);
 
-  const handleDownload = useCallback(() => {
-    if (!previewUrl) {
+  const handleDownload = useCallback(async () => {
+    if (!preview) {
       return;
     }
-    const a = document.createElement("a");
-    a.href = previewUrl;
-    a.download = "benchmark-chart.png";
-    a.click();
-  }, [previewUrl]);
+    try {
+      await downloadFile(preview.blob, "benchmark-chart.png", "image/png");
+    } catch (err) {
+      if (isDownloadCancelled(err)) return;
+      setGraphError(err instanceof Error ? err.message : String(err));
+    }
+  }, [preview]);
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -417,16 +421,20 @@ export function GraphDialog({
             </div>
           )}
 
-          {previewUrl && !generating && (
+          {preview && !generating && (
             <div className="overflow-hidden rounded-lg border border-border/40">
-              <img src={previewUrl} alt="Benchmark chart" className="w-full" />
+              <img src={preview.url} alt="Benchmark chart" className="w-full" />
             </div>
           )}
         </div>
 
         <DialogFooter>
-          {previewUrl && (
-            <Button variant="outline" size="sm" onClick={handleDownload}>
+          {preview && (
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => void handleDownload()}
+            >
               <HugeiconsIcon icon={Download01Icon} className="mr-1 size-3.5" />
               {t("benchmark.graph.download")}
             </Button>

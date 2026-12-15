@@ -26,6 +26,7 @@ import {
 import { Spinner } from "@/components/ui/spinner";
 import { useDebouncedValue } from "@/hooks";
 import { useT } from "@/i18n";
+import { isDownloadCancelled } from "@/lib/native-files";
 import { toast } from "@/lib/toast";
 import {
   AlertCircleIcon,
@@ -820,6 +821,7 @@ export function BenchmarkHistoryPanel() {
                 try {
                   await exportBenchmarkRuns(Array.from(selectedIds));
                 } catch (err) {
+                  if (isDownloadCancelled(err)) return;
                   toast.error(
                     err instanceof Error ? err.message : t("benchmark.history.exportError"),
                   );

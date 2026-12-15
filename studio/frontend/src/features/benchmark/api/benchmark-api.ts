@@ -3,6 +3,7 @@
 
 import { authFetch } from "@/features/auth";
 import { readFastApiError } from "@/lib/format-fastapi-error";
+import { downloadFile } from "@/lib/native-files";
 import { isAbortError, parseSseMessage } from "@/lib/sse-parser";
 
 const readError = (r: Response): Promise<string> => readFastApiError(r);
@@ -208,12 +209,7 @@ export async function exportBenchmarkRuns(runIds: string[]): Promise<void> {
     throw new BenchmarkRequestError(await readError(response), response.status);
   }
   const blob = await response.blob();
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement("a");
-  a.href = url;
-  a.download = "benchmark-export.json";
-  a.click();
-  URL.revokeObjectURL(url);
+  await downloadFile(blob, "benchmark-export.json", "application/json");
 }
 
 
