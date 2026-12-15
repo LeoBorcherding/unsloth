@@ -27,7 +27,13 @@ import {
 import { downloadFile, isDownloadCancelled } from "@/lib/native-files";
 import { AlertCircleIcon, Download01Icon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
-import { type ReactElement, useCallback, useMemo, useState } from "react";
+import {
+  type ReactElement,
+  useCallback,
+  useEffect,
+  useMemo,
+  useState,
+} from "react";
 import {
   BenchmarkRequestError,
   type BenchmarkRunMetric,
@@ -47,6 +53,17 @@ function runLabel(run: BenchmarkRunSummary): string {
   const model = run.model.split("/").pop() ?? run.model;
   const short = model.length > 20 ? `${model.slice(0, 18)}…` : model;
   return `${run.task} — ${short}`;
+}
+
+// Keeps the user's order for runs still selected and appends newly selected ones.
+function reconcileOrder(
+  order: string[],
+  runs: BenchmarkRunSummary[],
+): string[] {
+  const selected = new Set(runs.map((r) => r.id));
+  const kept = order.filter((id) => selected.has(id));
+  const keptSet = new Set(kept);
+  return [...kept, ...runs.map((r) => r.id).filter((id) => !keptSet.has(id))];
 }
 
 interface GraphDialogProps {
@@ -70,9 +87,7 @@ export function GraphDialog({
   selectedRuns,
 }: GraphDialogProps) {
   const t = useT();
-  const [orderedIds, setOrderedIds] = useState<string[]>(() =>
-    selectedRuns.map((r) => r.id),
-  );
+  const [orderedIds, setOrderedIds] = useState<string[]>([]);
   const [chartType, setChartType] = useState<
     "bar" | "line" | "grouped_bar" | "radar"
   >("bar");
@@ -86,23 +101,26 @@ export function GraphDialog({
   );
   const [graphError, setGraphError] = useState<string | null>(null);
 
-  useMemo(() => {
-    setOrderedIds((prev) => {
-      const selected = new Set(selectedRuns.map((r) => r.id));
-      const existing = prev.filter((id) => selected.has(id));
-      const newIds = selectedRuns
-        .map((r) => r.id)
-        .filter((id) => !existing.includes(id));
-      return [...existing, ...newIds];
-    });
-  }, [selectedRuns]);
+  const runIds = useMemo(
+    () => reconcileOrder(orderedIds, selectedRuns),
+    [orderedIds, selectedRuns],
+  );
 
   const orderedRuns = useMemo(() => {
     const runMap = new Map(selectedRuns.map((r) => [r.id, r]));
-    return orderedIds
+    return runIds
       .map((id) => runMap.get(id))
       .filter((r): r is BenchmarkRunSummary => r != null);
-  }, [orderedIds, selectedRuns]);
+  }, [runIds, selectedRuns]);
+
+  useEffect(() => {
+    if (!preview) return;
+    return () => URL.revokeObjectURL(preview.url);
+  }, [preview]);
+
+  useEffect(() => {
+    if (!open) setPreview(null);
+  }, [open]);
 
   const availableMetrics = useMemo(() => {
     const metrics: { label: string; value: string }[] = [
@@ -125,27 +143,20 @@ export function GraphDialog({
     ? pickedMetric
     : "__accuracy__";
 
-  const moveUp = useCallback((index: number) => {
-    setOrderedIds((prev) => {
-      if (index <= 0) {
-        return prev;
-      }
-      const next = [...prev];
-      [next[index - 1], next[index]] = [next[index], next[index - 1]];
-      return next;
-    });
-  }, []);
-
-  const moveDown = useCallback((index: number) => {
-    setOrderedIds((prev) => {
-      if (index >= prev.length - 1) {
-        return prev;
-      }
-      const next = [...prev];
-      [next[index], next[index + 1]] = [next[index + 1], next[index]];
-      return next;
-    });
-  }, []);
+  const swap = useCallback(
+    (from: number, to: number) => {
+      if (to < 0 || to >= runIds.length) return;
+      const next = [...runIds];
+      [next[from], next[to]] = [next[to], next[from]];
+      setOrderedIds(next);
+    },
+    [runIds],
+  );
+  const moveUp = useCallback((index: number) => swap(index, index - 1), [swap]);
+  const moveDown = useCallback(
+    (index: number) => swap(index, index + 1),
+    [swap],
+  );
 
   const handleGenerate = useCallback(async () => {
     setGenerating(true);
@@ -154,7 +165,7 @@ export function GraphDialog({
     const resolvedTheme = theme === "custom" ? customThemeId : theme;
     try {
       const blob = await generateBenchmarkGraph({
-        runIds: orderedIds,
+        runIds,
         chartType,
         metric: selectedMetric,
         width,
@@ -178,7 +189,7 @@ export function GraphDialog({
       setGenerating(false);
     }
   }, [
-    orderedIds,
+    runIds,
     chartType,
     selectedMetric,
     width,
@@ -427,7 +438,7 @@ export function GraphDialog({
             onClick={handleGenerate}
             disabled={
               generating ||
-              orderedIds.length === 0 ||
+              runIds.length === 0 ||
               (theme === "custom" && !customThemeId.trim())
             }
           >
