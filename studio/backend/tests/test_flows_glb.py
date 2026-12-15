@@ -116,3 +116,24 @@ def test_packages_carry_models_and_refuse_bad_ones():
     assert next(iter(files.values()))[1] == "model/gltf-binary"
     with pytest.raises(package.PackageError, match = "outside files"):
         package.read_package(_package(make_glb({**TRI, "buffers": [{"uri": "x.bin"}]})))
+
+
+@pytest.mark.parametrize(
+    "key, value",
+    [
+        ("accessors", 5),
+        ("accessors", {"0": {"count": 3}}),
+        ("buffers", 7),
+        ("images", 1),
+        ("meshes", 3),
+        ("nodes", 3),
+        ("extensionsUsed", "KHR_draco_mesh_compression"),
+    ],
+)
+def test_a_malformed_gltf_is_refused_not_crashed(key, value):
+    with pytest.raises(glb.GlbError, match = "not valid"):
+        glb.inspect_glb(make_glb({**TRI, key: value}))
+
+
+def test_a_non_string_extension_name_is_ignored():
+    assert glb.inspect_glb(make_glb({**TRI, "extensionsUsed": [{"a": 1}]}))["triangles"] == 1

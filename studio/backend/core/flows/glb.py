@@ -23,6 +23,18 @@ UNSUPPORTED_EXTENSIONS = {
 }
 
 
+# glTF 2.0 arrays this reads; another type there is a malformed file, not a crash.
+_ARRAY_KEYS = (
+    "accessors",
+    "meshes",
+    "nodes",
+    "buffers",
+    "images",
+    "extensionsUsed",
+    "extensionsRequired",
+)
+
+
 class GlbError(ValueError):
     pass
 
@@ -84,7 +96,9 @@ def inspect_glb(data: bytes) -> dict:
         doc = json.loads(data[20 : 20 + chunk_len])
     except (UnicodeDecodeError, ValueError, RecursionError):
         raise GlbError("The model's glTF JSON is not valid") from None
-    if not isinstance(doc, dict):
+    if not isinstance(doc, dict) or any(
+        not isinstance(doc.get(key, []), list) for key in _ARRAY_KEYS
+    ):
         raise GlbError("The model's glTF JSON is not valid")
     for key in ("buffers", "images"):
         for entry in doc.get(key) or []:
@@ -92,7 +106,12 @@ def inspect_glb(data: bytes) -> dict:
                 raise GlbError(
                     "The model points at outside files; export it as a single .glb with everything embedded"
                 )
-    used = set(doc.get("extensionsRequired") or []) | set(doc.get("extensionsUsed") or [])
+    used = {
+        ext
+        for key in ("extensionsRequired", "extensionsUsed")
+        for ext in doc.get(key) or []
+        if isinstance(ext, str)
+    }
     for ext, what in UNSUPPORTED_EXTENSIONS.items():
         if ext in used:
             raise GlbError(
