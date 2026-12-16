@@ -14445,6 +14445,18 @@ class LlamaCppBackend:
         counts[-1] += n - start
         return counts
 
+    @classmethod
+    def _main_card_view(
+        cls, extra_args: Optional[Iterable[str]], pinned: bool
+    ) -> tuple[Optional[Iterable[str]], Mapping[str, str]]:
+        """Extras and env as the child sees them for its main card: a gpu_ids pin drops -mg and
+        LLAMA_ARG_MAIN_GPU."""
+        if not pinned:
+            return extra_args, os.environ
+        env = dict(os.environ)
+        cls._clear_device_placement_env(env)
+        return cls._strip_device_extra_args(extra_args), env
+
     def _weights_fit_each_card(
         self,
         model_path: Optional[str],
@@ -14461,10 +14473,14 @@ class LlamaCppBackend:
         if not devices:
             return True
         free = [max(0.0, float(free_mib.get(i, 0.0))) * 1024 * 1024 for i in devices]
+        # argv only: the child's env loses a non-layer LLAMA_ARG_SPLIT_MODE, or Studio's -sm wins.
         split_mode = _extra_args_split_mode(extra_args, {})
         if split_mode == "none":
-            # Everything loads on devices[--main-gpu]; an unreadable index declines the retry.
+            # Everything loads on devices[--main-gpu], argv else LLAMA_ARG_MAIN_GPU (even blank,
+            # which llama.cpp rejects); an unreadable index declines the retry.
             raw = _extra_args_device(extra_args, {"--main-gpu", "-mg"})
+            if raw is None and env is not None:
+                raw = env.get("LLAMA_ARG_MAIN_GPU")
             try:
                 main = 0 if raw is None else int(str(raw).strip())
             except ValueError:
@@ -39671,8 +39687,7 @@ class LlamaCppBackend:
                             dict(gpus),
                             max(1, gguf_size - _host_input_embd),
                             mmproj_size,
-                            extra_args,
-                            os.environ,
+                            *self._main_card_view(extra_args, _gpu_ids_own_device_flags),
                         )
                     if (
                         not gpus
@@ -41247,8 +41262,7 @@ class LlamaCppBackend:
                                     {**dict(_detected_gpus), **dict(gpus or ())},
                                     max(1, gguf_size - _host_input_embd),
                                     mmproj_size,
-                                    extra_args,
-                                    os.environ,
+                                    *self._main_card_view(extra_args, _gpu_ids_own_device_flags),
                                 )
                 if gpu_memory_mode == "manual" and gpu_layers >= 0:
                     # --fit off: _ctx_integrity_flags must not add --fit-ctx.

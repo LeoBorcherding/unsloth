@@ -2099,6 +2099,37 @@ class TestFitStepCrashRetry:
             args = [*none, "--main-gpu", bad]
             assert backend._weights_fit_each_card("m", [0, 1], free, weights, 0, args, {}) is False
 
+    def test_per_card_fit_in_split_mode_none_reads_the_main_card_from_env(self):
+        # The child inherits LLAMA_ARG_MAIN_GPU, so -sm none loads on that card unless -mg is set.
+        backend = LlamaCppBackend()
+        free = {0: 16 * 1024, 1: 8 * 1024}
+        weights = 12 * 1024**3
+        none = ["--split-mode", "none"]
+
+        def fit(args, env):
+            return backend._weights_fit_each_card("m", [0, 1], free, weights, 0, args, env)
+
+        assert fit(none, {}) is True
+        assert fit(none, {"LLAMA_ARG_MAIN_GPU": "1"}) is False
+        # argv wins over env, as in llama.cpp.
+        assert fit([*none, "-mg", "0"], {"LLAMA_ARG_MAIN_GPU": "1"}) is True
+        for bad in ("", " ", "x", "2", "-1"):
+            assert fit(none, {"LLAMA_ARG_MAIN_GPU": bad}) is False
+        # An inherited split mode never reaches the child's -sm, so it does not count here.
+        assert fit(None, {"LLAMA_ARG_SPLIT_MODE": "none", "LLAMA_ARG_MAIN_GPU": "1"}) is True
+
+    def test_per_card_fit_main_card_view_follows_a_gpu_ids_pin(self, monkeypatch):
+        # A gpu_ids pin drops -mg and LLAMA_ARG_MAIN_GPU from the child, so the main card is 0.
+        monkeypatch.setenv("LLAMA_ARG_MAIN_GPU", "1")
+        args = ["--split-mode", "none", "-mg", "1"]
+
+        extras, env = LlamaCppBackend._main_card_view(args, pinned = False)
+        assert list(extras) == args and env.get("LLAMA_ARG_MAIN_GPU") == "1"
+        extras, env = LlamaCppBackend._main_card_view(args, pinned = True)
+        assert list(extras) == ["--split-mode", "none"]
+        assert "LLAMA_ARG_MAIN_GPU" not in env
+        assert os.environ["LLAMA_ARG_MAIN_GPU"] == "1"
+
     def test_a_crash_after_the_fit_step_keeps_the_old_recovery(self, monkeypatch, tmp_path):
         _backend, loaded, launches, fallback_sources = _run_cpu_fallback_load(
             monkeypatch,
