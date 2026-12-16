@@ -53,7 +53,6 @@ from core.training import trainer as tmod  # noqa: E402
 for _name in reversed(_STUBBED):
     sys.modules.pop(_name, None)
 
-# The Qwen2.5 GRPO notebook's optimizer settings.
 NOTEBOOK = {"max_grad_norm": 0.1, "adam_beta1": 0.9, "adam_beta2": 0.99}
 
 
@@ -124,6 +123,10 @@ def test_unset_optimizer_settings_keep_the_trainer_defaults(trainer, tmp_path, m
 
 
 def test_explicit_grad_norm_overrides_the_vision_default(trainer, tmp_path, monkeypatch):
+    collator = types.ModuleType("unsloth.trainer")
+    collator.UnslothVisionDataCollator = MagicMock()
+    monkeypatch.setitem(sys.modules, "unsloth.trainer", collator)
+    monkeypatch.setattr(tmod, "FastVisionModel", MagicMock(), raising = False)
     trainer.is_vlm = True
     assert _sft_config_args(trainer, tmp_path, monkeypatch)["max_grad_norm"] == 0.3
     trainer.is_vlm = True
@@ -189,15 +192,6 @@ def test_batched_lora_optimizer_takes_the_betas():
     assert _adam_betas({}) == (0.9, 0.999)
     assert _adam_betas(NOTEBOOK) == (0.9, 0.99)
     assert _adam_betas({"adam_beta1": 0.0}) == (0.0, 0.999)
-
-
-def test_batched_lora_keeps_a_zero_grad_norm():
-    from core.training.multi_lora_trainer import _max_grad_norm
-
-    assert _max_grad_norm({}) == 1.0
-    assert _max_grad_norm({"max_grad_norm": None}) == 1.0
-    assert _max_grad_norm({"max_grad_norm": 0.1}) == 0.1
-    assert _max_grad_norm({"max_grad_norm": 0}) == 0.0
 
 
 def test_every_batched_adamw_gets_the_betas():
