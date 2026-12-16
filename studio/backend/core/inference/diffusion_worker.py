@@ -301,6 +301,11 @@ class DiffusionWorkerClient:
         for call_id in ids:
             self._callbacks.pop(call_id, None)
 
+    def is_live(self, generation: int) -> bool:
+        """Whether that child is still the running one: dead counts as gone before any respawn."""
+        session = self._session
+        return session is not None and session.generation == generation and session.dead is None
+
     def forget(self, generation: int, kind: str, ident: int) -> None:
         """Tell the worker the server dropped its proxy for a handle or token. Safe from a finalizer:
         it takes no lock, only queues, and a sender thread writes the frame."""
@@ -627,7 +632,7 @@ class DiffusionWorkerBackend:
     def _outgoing(self, value: Any, sent: list[int]) -> Any:
         if isinstance(value, _RemoteToken):
             # A dead child's token names nothing in this one: sent as absent.
-            return (_TOKEN, value.ident if value.generation == self._client.generation else None)
+            return (_TOKEN, value.ident if self._client.is_live(value.generation) else None)
         if callable(value) and not isinstance(value, type):
             marker = self._client.register_callback(value)
             sent.append(marker[1])
@@ -651,10 +656,21 @@ class DiffusionWorkerBackend:
         if kind == _HANDLE:
 
             def call_handle(*args: Any, **kwargs: Any) -> Any:
-                # What it would undo (a listener) died with the child that handed it out.
-                if generation != self._client.generation:
+                # What it would undo (a listener) died with the child that handed it out, and pinned,
+                # so a crash before any respawn starts no worker to receive a handle it never issued.
+                try:
+                    return self._client.call_from(
+                        _HANDLE,
+                        ident,
+                        *args,
+                        account = self._account(),
+                        only_generation = generation,
+                        **kwargs,
+                    )[0]
+                except DiffusionWorkerCrashed:
+                    if self._client.is_live(generation):
+                        raise
                     return None
-                return self._client.call(_HANDLE, ident, *args, account = self._account(), **kwargs)
 
             weakref.finalize(call_handle, self._client.forget, generation, _HANDLE, ident)
             return call_handle

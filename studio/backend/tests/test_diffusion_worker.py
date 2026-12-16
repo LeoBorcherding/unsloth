@@ -494,6 +494,16 @@ def test_a_dead_workers_remover_does_nothing(backend):
     assert backend.notify_slot() == 1
 
 
+def test_a_remover_after_a_crash_starts_no_worker(backend):
+    remove = backend.add_slot_listener(lambda: None)
+    generation = backend._client.generation
+    with pytest.raises(DiffusionWorkerCrashed):
+        backend.crash()
+    # Not respawned yet: the remover must neither start a worker nor fail the cleanup it runs in.
+    assert remove() is None
+    assert backend._client.generation == generation
+
+
 def test_shutdown_kills_the_worker_and_fails_waiting_calls(backend):
     pid = backend.status()["pid"]
     thread, out = _start_generate(backend)
