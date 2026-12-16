@@ -2920,7 +2920,18 @@ async def get_gguf_variants_answer(
                 [SimpleNamespace(rfilename = name) for name in by_filename]
             )
             name = getattr(picked, "rfilename", None)
-            return name is not None and by_filename[name] >= listed_sizes.get(name, 1) * 0.99
+            if name is None:
+                return False
+            from hub.utils.gguf_lookup_tables import shard_names
+
+            # Every shard, against its listed size: a head the repo no longer lists has none to trust.
+            return all(
+                listed_sizes.get(shard, 0) > 0
+                and _filenames_cached_in_snapshot(
+                    by_filename, frozenset({shard}), listed_sizes[shard]
+                )
+                for shard in shard_names(name)
+            )
 
         def _main_with_superseded_mtp(
             requirement: _GgufVariantRequirement, quant: str, size_bytes: int

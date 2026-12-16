@@ -5402,7 +5402,16 @@ def test_an_older_copy_is_judged_by_its_own_revision(monkeypatch, tmp_path, cach
 
 
 @pytest.mark.parametrize(
-    "cache_case", ["same-snapshot", "resharded-main", "other-snapshot", "undersized-drafter"]
+    "cache_case",
+    [
+        "same-snapshot",
+        "resharded-main",
+        "split-drafter",
+        "other-snapshot",
+        "undersized-drafter",
+        "unlisted-drafter",
+        "split-drafter-short-shard",
+    ],
 )
 def test_a_repo_that_switches_mtp_drafter_offers_an_update_not_a_partial(
     monkeypatch, tmp_path, cache_case
@@ -5429,11 +5438,24 @@ def test_a_repo_that_switches_mtp_drafter_offers_an_update_not_a_partial(
     )
     (snapshot / cached_main).write_bytes(b"m" * 100)
     drafter_home = snapshot if cache_case != "other-snapshot" else snapshots_dir / "rev1"
-    (drafter_home / old_mtp).parent.mkdir(parents = True)
-    (drafter_home / old_mtp).write_bytes(b"d" * (15 if cache_case == "undersized-drafter" else 30))
+    (drafter_home / "MTP").mkdir(parents = True)
+    old_drafter = {old_mtp: 15 if cache_case == "undersized-drafter" else 30}
+    if cache_case.startswith("split-drafter"):
+        split = "MTP/mtp-Qwen3.8-Flash-Next-Q4_K_M-{:05d}-of-00002.gguf"
+        old_drafter = {
+            split.format(1): 15,
+            split.format(2): 5 if cache_case.endswith("shard") else 15,
+        }
+    for name, size in old_drafter.items():
+        (drafter_home / name).write_bytes(b"d" * size)
+    listed_drafter = (
+        []
+        if cache_case == "unlisted-drafter"
+        else [_sibling(name, 15 if "-of-" in name else 30, "old-mtp") for name in old_drafter]
+    )
     siblings = [
         _sibling(main_name, 100, "main"),
-        _sibling(old_mtp, 30, "old-mtp"),
+        *listed_drafter,
         _sibling("MTP/mtp-Qwen3.8-Flash-Next-Q8_0.gguf", 40, "nested-q8"),
         _sibling(new_mtp, 40, "root-q8"),
     ]
@@ -5473,12 +5495,12 @@ def test_a_repo_that_switches_mtp_drafter_offers_an_update_not_a_partial(
     else:
         assert variant.pending_drafter_filename == new_mtp
         assert variant.pending_drafter_size_bytes == 40
-    if cache_case in {"same-snapshot", "resharded-main"}:
+    if cache_case in {"same-snapshot", "resharded-main", "split-drafter"}:
         assert variant.downloaded is True
         assert variant.partial is False
         assert variant.update_available is True
     else:
-        # Nothing the loader can open beside the main file: it must still go through the manager.
+        # No drafter here proven whole (truncated, unlisted, elsewhere): it must still go through the manager.
         assert variant.downloaded is False
         assert variant.partial is True
         assert variant.update_available is False
