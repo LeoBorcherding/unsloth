@@ -690,6 +690,7 @@ export {
   cancelSttDownload,
   fetchSttStatus,
   loadSttModel,
+  settleSttModelForHost,
   startSttDownload,
   sttEngineFor,
   sttEngineStatusFor,
@@ -697,6 +698,7 @@ export {
   type TranscriptSegment,
   unloadSttModel,
   validateSttModel,
+  voiceSttRequestModel,
   type SttDownloadStatus,
   type SttEngine,
 } from "./adapters/studio-model-dictation-adapter";

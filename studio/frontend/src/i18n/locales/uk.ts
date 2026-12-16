@@ -4629,7 +4629,6 @@ export const uk = {
       mlxVersion: "Версія MLX",
       fastflowlmVersion: "Версія FastFlowLM",
       lemonadeVersion: "Версія Lemonade",
-      whisperCppVersion: "Версія whisper.cpp",
       engines: {
         title: "Рушії",
         description:

@@ -296,6 +296,33 @@ def test_child_resumes_a_long_clip_after_its_last_complete_segment(
     assert processor.attention_mask.moved_to == ["cuda"]
 
 
+class _TextProcessor(_RecordingProcessor):
+    def decode(self, tokens, **_kwargs):
+        return " ".join(f"w{token}" for token in tokens)
+
+
+def test_segments_carry_whisper_timings_for_each_closed_run(monkeypatch):
+    # <|0.00|> 11 <|2.50|><|2.50|> 22 <|5.00|>, then a segment the window cut off.
+    tokens = [50258, 50259, 50359, _at(0), 11, _at(2.5), _at(2.5), 22, _at(5.0)]
+    model = _TimestampedModel(tokens + [_at(28.4), 33, _EOS])
+    processor = _TextProcessor()
+    _install_fake_transformers(monkeypatch, model = model, processor = processor)
+    pcm = np.zeros(480000, dtype = np.float32).tobytes()
+
+    text, consumed, segments = worker_module.transcribe_window(
+        model, processor, pcm, {"num_beams": 1}, segments = True
+    )
+
+    assert model.generate_kwargs["return_timestamps"] is True
+    assert text == "decoded"
+    # The cut-off run is decoded again from 5 s by the next window.
+    assert consumed == 5 * 16000
+    assert segments == [
+        {"start": 0.0, "end": 2.5, "text": "w11"},
+        {"start": 2.5, "end": 5.0, "text": "w22"},
+    ]
+
+
 class _DeviceRow:
     """An accelerator row: each iterated element is its own device-to-host read."""
 

@@ -34,10 +34,11 @@ import type {
   ExternalModelOption,
   ModelOption,
 } from "@/features/model-picker/components/model-selector/types";
+import { formatBytes } from "@/features/hub/lib/format";
 import { useVoiceSettingsStore } from "@/features/settings";
 import {
   sttModelBytes,
-  sttModelSize,
+  whisperCppModelBytes,
 } from "@/features/settings/stores/stt-model-catalog";
 import { usePersistedChoice } from "@/hooks/use-persisted-choice";
 import { usePersistedToggle } from "@/hooks/use-persisted-toggle";
@@ -382,6 +383,7 @@ export function AudioPage({
     sttLoadAbort,
     deferredSttLoad,
     refreshSttStatus,
+    settleSavedSttRepo,
     sttSelected,
     sttReady,
     releaseTranscribeSelection,
@@ -424,6 +426,7 @@ export function AudioPage({
     ensureSttLoaded,
     setLastSttRepo,
     refreshSttStatus,
+    settleSavedSttRepo,
     sttEngineFor,
     readSttResidency,
     sttLoadGeneration,
@@ -710,6 +713,7 @@ export function AudioPage({
     replayQueuedTtsPick,
     audioOptionValues,
     sttRepo: cloneSttRepo,
+    settleSttRepo: settleSavedSttRepo,
     sttReady: cloneSttReady,
     onClonePage: active && pageWorkflow === "clone",
   });
@@ -732,6 +736,7 @@ export function AudioPage({
     replayQueuedTtsPick,
     audioOptionValues,
     sttRepo: cloneSttRepo,
+    settleSttRepo: settleSavedSttRepo,
   });
   const edit = useEditGeneration({
     status,
@@ -752,6 +757,7 @@ export function AudioPage({
     replayQueuedTtsPick,
     audioOptionValues,
     sttRepo: cloneSttRepo,
+    settleSttRepo: settleSavedSttRepo,
   });
   const separate = useSeparateGeneration({
     status,
@@ -1744,6 +1750,10 @@ export function AudioPage({
     ],
   );
   const sttOnDeviceModels = downloadedSttArtifacts.map((artifact) => {
+    const retired = artifact.engine === "gguf";
+    const bytes = retired
+      ? whisperCppModelBytes(artifact.sidecarKey)
+      : sttModelBytes(artifact.sidecarKey);
     const catalogModel = MODELS_BY_MODE.transcribe.find(
       (model) => model.id.toLowerCase() === artifact.repoId.toLowerCase(),
     );
@@ -1753,15 +1763,13 @@ export function AudioPage({
         name: artifact.repoId.split("/").pop() || artifact.repoId,
         description: "Speech-to-text",
       }),
+      // Old whisper.cpp files: picking one runs Whisper on Transformers, deleting frees the space.
+      ...(retired ? { description: "Old whisper.cpp files, no longer used" } : {}),
       isGguf: artifact.engine !== "transformers",
       deviceQuant:
-        artifact.engine === "mtmd"
-          ? "Q8_0"
-          : artifact.engine === "gguf"
-            ? "F16"
-            : undefined,
-      deviceSize: sttModelSize(artifact.sidecarKey) || undefined,
-      deviceSizeBytes: sttModelBytes(artifact.sidecarKey),
+        artifact.engine === "mtmd" ? "Q8_0" : retired ? "F16" : undefined,
+      deviceSize: bytes ? formatBytes(bytes) : undefined,
+      deviceSizeBytes: bytes,
       deviceLoaded:
         artifact.sidecarKey === sttLoadedModel &&
         artifact.engine === sttLoadedEngine,

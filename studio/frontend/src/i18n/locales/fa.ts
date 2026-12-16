@@ -4582,7 +4582,6 @@ export const fa = {
       mlxVersion: "نسخهٔ MLX",
       fastflowlmVersion: "نسخهٔ FastFlowLM",
       lemonadeVersion: "نسخهٔ Lemonade",
-      whisperCppVersion: "نسخهٔ whisper.cpp",
       engines: {
         title: "موتورها",
         description:

@@ -4317,7 +4317,6 @@ export const ru = {
       mlxVersion: "Версия MLX",
       fastflowlmVersion: "Версия FastFlowLM",
       lemonadeVersion: "Версия Lemonade",
-      whisperCppVersion: "Версия whisper.cpp",
       engines: {
         title: "Движки",
         description: "Среды выполнения, с помощью которых Unsloth запускает модели. Обновления устанавливаются в фоне, без перезапуска.",

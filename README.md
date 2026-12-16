@@ -382,6 +382,8 @@ Setup also installs [audio.cpp](https://github.com/0xShug0/audio.cpp) (prebuilt 
 - `UNSLOTH_AUDIO_CPP_ACCELERATOR=cpu` (or `cuda`, `vulkan`, `metal`) picks the bundle instead of auto-detecting. On a host with both NVIDIA and AMD cards, `vulkan` runs voice on the AMD card.
 - `AUDIOCPP_SERVER_PATH=/path/to/audiocpp_server` uses your own build.
 
+Unsloth Studio no longer installs or updates whisper.cpp: Whisper models run on Transformers, and a saved whisper.cpp pick moves there automatically (or to llama.cpp's Qwen3-ASR on an install without PyTorch). An existing `whisper.cpp` folder is left on disk.
+
 </details>
 
 #### Uninstall

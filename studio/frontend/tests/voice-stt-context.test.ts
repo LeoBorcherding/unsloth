@@ -9,6 +9,7 @@ import type { transcribeAudioInput } from "../src/features/audio/api.ts";
 import { sourceRefOf } from "../src/features/audio/audio-run-request.ts";
 import type { useReferenceTranscribe } from "../src/features/audio/hooks/use-reference-transcribe.ts";
 import {
+  isRetiredWhisperChoice,
   sttEngineForRepoId,
   sttSidecarKeyFor,
 } from "../src/features/audio/stt-artifacts.ts";
@@ -178,7 +179,14 @@ test("loads, microphone/upload audio, sources and reference clips send the saved
     ),
     {
       "@/features/chat/adapters/studio-model-dictation-adapter": {
-        sttEngineFor: scope.sttEngineFor,
+        voiceSttRequestModel: async () => {
+          const voice = useVoiceSettingsStore.getState();
+          return {
+            model: voice.sttModel,
+            engine: scope.sttEngineFor(voice.sttModel),
+            ggufVariant: voice.sttGgufVariant,
+          };
+        },
       },
       "@/features/settings": {
         useVoiceSettingsStore,
@@ -194,6 +202,7 @@ test("loads, microphone/upload audio, sources and reference clips send the saved
       "../api": { transcribeAudioInput: reference },
       "../audio-run-request": { sourceRefOf },
       "../catalog": { sttEngineForRepoId, sttSidecarKeyFor },
+      "../stt-artifacts": { isRetiredWhisperChoice },
     },
   );
 

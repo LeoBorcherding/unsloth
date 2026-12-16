@@ -4646,7 +4646,6 @@ export const pl = {
       mlxVersion: "Wersja MLX",
       fastflowlmVersion: "Wersja FastFlowLM",
       lemonadeVersion: "Wersja Lemonade",
-      whisperCppVersion: "Wersja whisper.cpp",
       engines: {
         title: "Silniki",
         description:

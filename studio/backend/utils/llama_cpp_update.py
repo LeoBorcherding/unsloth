@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""In-app llama.cpp prebuilt update: the *apply* half over utils.llama_cpp_freshness, running install_llama_prebuilt.py to download the newest bundle for this host and atomically swap it in. ``update_available`` (installed_tag != latest_tag) is laxer than freshness' ``stale`` (which also requires the install to be >= 3 days old); the UI shows the update affordance on update_available. The install is slow, so it runs on a daemon thread and callers poll get_update_status(). Everything fails open: a missing marker, offline GitHub or a source build reports update_available=False and never blocks the app. Mechanics (managed-root resolution, local-link detection, the resolve probe, the streamed installer run) live in utils.prebuilt.update_flow; this module keeps the llama policy and the job dict. whisper.cpp piggybacks on this single update item: status folds in a whisper sub-status (update_available becomes the union) and apply chains a whisper phase when whisper is behind (update_flow.run_chained_update, whisper_cpp_update.chained_phase_plan). audio.cpp rides along the same way as a third phase (audio_cpp_update.chained_phase_plan)."""
+"""In-app llama.cpp prebuilt update: the *apply* half over utils.llama_cpp_freshness, running install_llama_prebuilt.py to download the newest bundle for this host and atomically swap it in. ``update_available`` (installed_tag != latest_tag) is laxer than freshness' ``stale`` (which also requires the install to be >= 3 days old); the UI shows the update affordance on update_available. The install is slow, so it runs on a daemon thread and callers poll get_update_status(). Everything fails open: a missing marker, offline GitHub or a source build reports update_available=False and never blocks the app. Mechanics (managed-root resolution, local-link detection, the resolve probe, the streamed installer run) live in utils.prebuilt.update_flow; this module keeps the llama policy and the job dict. audio.cpp rides along on this single update item: status folds in an audio.cpp sub-status (update_available becomes the union) and apply chains an audio.cpp phase when it is behind (update_flow.run_chained_update, audio_cpp_update.chained_phase_plan). whisper.cpp is retired: its status slot is always None and its phase is always skipped as "retired", so Unsloth Studio never updates or re-pairs it."""
 
 from __future__ import annotations
 
@@ -337,69 +337,16 @@ def _local_link_status() -> dict:
     return _flow.local_link_status(_job, _job_lock)
 
 
-def _whisper_chain_status(
-    *, force_refresh: bool = False, paired_llama_will_update: bool = False
-) -> Optional[dict]:
-    """Whisper's piggyback plan for the combined update item (whisper_cpp_update.chained_phase_plan). None disables the piggyback: fail-open so whisper can never break the llama status or apply."""
-    try:
-        from utils import whisper_cpp_update
-        return whisper_cpp_update.chained_phase_plan(
-            force_refresh = force_refresh,
-            paired_llama_will_update = paired_llama_will_update,
-        )
-    except Exception as exc:  # pragma: no cover - defensive
-        logger.debug("llama update: whisper piggyback probe failed", error = str(exc))
-        return None
-
-
 def _merge_whisper_status(status: dict, *, force_refresh: bool = False) -> dict:
-    """Fold the whisper sub-status into the llama payload: the llama update item is the single UI surface. whisper.cpp does not join the update_available union (it rides along, _settle_whisper_rider) while llama_update_available keeps the llama-only flag. All pre-existing top-level fields are preserved."""
+    """Keeps the payload's whisper fields for old clients: whisper.cpp is retired, so ``whisper`` is None and update_component is llama or None. llama_update_available keeps the llama-only flag."""
     status["llama_update_available"] = bool(status.get("update_available"))
-    plan = _whisper_chain_status(
-        force_refresh = force_refresh,
-        paired_llama_will_update = status["llama_update_available"],
-    )
-    if plan is None:
-        status["whisper"] = None
-        status["update_component"] = "llama" if status["llama_update_available"] else None
-        return status
-    sub = plan.get("status") or {}
-    status["whisper"] = {
-        "update_available": bool(plan.get("update_available")),
-        "installed_tag": sub.get("installed_tag"),
-        "latest_tag": sub.get("latest_tag"),
-        "update_size_bytes": sub.get("update_size_bytes"),
-        "skip_reason": plan.get("skip_reason"),
-    }
+    status["whisper"] = None
     status["update_component"] = "llama" if status["llama_update_available"] else None
     return status
 
 
-def _whisper_retry_owed() -> bool:
-    """The last job's whisper phase failed, so its Retry may run whisper by itself."""
-    with _job_lock:
-        phases = _job.get("phases") or {}
-    return (phases.get("whisper") or {}).get("state") == _flow.PHASE_ERROR
-
-
-def _settle_whisper_rider(status: dict) -> dict:
-    """List a pending whisper.cpp release only beside a llama.cpp update, backend migration or audio.cpp update it can ride with, or for the Retry of a whisper phase that failed."""
-    whisper = status.get("whisper")
-    if not whisper or not whisper.get("update_available"):
-        return status
-    if status.get("update_available") or status.get("backend_migration_available"):
-        return status
-    if _whisper_retry_owed():
-        status["update_available"] = True
-        status["update_component"] = "whisper"
-        return status
-    whisper["update_available"] = False
-    whisper["skip_reason"] = "waits_for_llama"
-    return status
-
-
 def _audio_chain_status(*, force_refresh: bool = False) -> Optional[dict]:
-    """audio.cpp's plan for the combined update item. None disables it: fail-open like the whisper probe."""
+    """audio.cpp's plan for the combined update item. None disables it: fail-open, so audio.cpp can never break the llama status or apply."""
     try:
         from utils import audio_cpp_update
         return audio_cpp_update.chained_phase_plan(force_refresh = force_refresh)
@@ -431,12 +378,11 @@ def _merge_audio_status(status: dict, *, force_refresh: bool = False) -> dict:
 
 
 def get_update_status(*, force_refresh: bool = False) -> dict:
-    """Report whether an update is available plus the job state. This is the single main update item: llama.cpp drives it and the whisper and audio.cpp phases are folded in (_merge_whisper_status, _merge_audio_status). force_refresh bypasses the 24h release cache for an explicit "check now"."""
+    """Report whether an update is available plus the job state. This is the single main update item: llama.cpp drives it and the audio.cpp phase is folded in (_merge_audio_status); the retired whisper.cpp slot is always None (_merge_whisper_status). force_refresh bypasses the 24h release cache for an explicit "check now"."""
     with _freshness_flow.shared_release_fetches():
         status = _llama_only_status(force_refresh = force_refresh)
         status = _merge_whisper_status(status, force_refresh = force_refresh)
-        status = _merge_audio_status(status, force_refresh = force_refresh)
-    return _settle_whisper_rider(status)
+        return _merge_audio_status(status, force_refresh = force_refresh)
 
 
 def get_update_changelog(
@@ -1388,7 +1334,7 @@ def _plan_llama_phase(backend_request: Optional[str] = None) -> dict:
 
 
 def start_update() -> dict:
-    """Kick off a background update job chaining the llama phase with whisper and audio.cpp phases that run only when their component is behind; each phase no-ops cleanly when its component is current or unmanaged. Idempotent: a second call while one is running returns the in-flight job."""
+    """Kick off a background update job chaining the llama phase with an audio.cpp phase that runs only when audio.cpp is behind; each phase no-ops cleanly when its component is current or unmanaged, and the retired whisper.cpp phase never runs. Idempotent: a second call while one is running returns the in-flight job."""
     if update_checks_disabled():
         with _job_lock:
             job = dict(_job)
@@ -1431,52 +1377,6 @@ def start_backend_switch(backend: str) -> dict:
         }
 
     return _start_llama_job(backend_request = normalized)
-
-
-def _update_can_move_the_backend(llama_will_run: bool) -> bool:
-    """Whether an update that names no backend could still land on a different one. Detection re-runs, so a default can move under it; only an automatic install is exposed. Read from the marker rather than resolved, since resolving costs a subprocess at planning time and over-answering is cheap: the repair phase does nothing when the backend did not move."""
-    if not llama_will_run:
-        return False
-    return marker_backend_request(read_install_marker(_find_binary())) == "auto"
-
-
-def _repair_pairing_plan_or_empty(llama_will_run: bool, llama_skip_reason: Optional[str]) -> dict:
-    """The slim re-pair plan, or {} when there is nothing to re-pair against."""
-    try:
-        from utils import whisper_cpp_update
-        if not llama_will_run:
-            if llama_skip_reason != "already_selected":
-                return {}
-            if not whisper_cpp_update.slim_pairing_is_stale():
-                return {}
-        return whisper_cpp_update.repair_pairing_plan()
-    except Exception as exc:  # pragma: no cover - defensive
-        logger.debug("llama switch: whisper repair probe failed", error = str(exc))
-        return {}
-
-
-def _whisper_phase_plan(
-    backend_request: Optional[str],
-    *,
-    llama_will_run: bool,
-    llama_skip_reason: Optional[str] = None,
-    migration: bool = False,
-) -> dict:
-    """Whisper's half of the chained job: catch up on releases for an update, or re-pair with the new backend for a switch. A switch that installs nothing leaves llama's ggml where it was, so there is nothing to re-pair and a refused switch stays refused instead of becoming a whisper-only job. The exception is what a failed re-pair leaves behind: llama runs first and records the new backend, so a retryable whisper failure ends with llama on the requested backend and dictation still hardlinked to the old runtime, making a retry ``already_selected`` and stranding the user unless they switch away and back. So allow a repair-only job for that one refusal, and only while the pairing is genuinely stale."""
-    # A migration needs whisper's chained plan; the repair-only branch drops updates.
-    if backend_request is None or migration:
-        chained = (
-            _whisper_chain_status(force_refresh = True, paired_llama_will_update = llama_will_run) or {}
-        )
-        if chained.get("phase") is not None:
-            return chained
-        if backend_request is None:
-            if not _update_can_move_the_backend(llama_will_run):
-                return chained
-            # Whisper has nothing to catch up on, so the chained answer stands unless a re-pair is owed.
-            repair = _repair_pairing_plan_or_empty(llama_will_run, llama_skip_reason)
-            return repair if repair.get("phase") is not None else chained
-    return _repair_pairing_plan_or_empty(llama_will_run, llama_skip_reason)
 
 
 def _claim_operation(backend_request: Optional[str]) -> bool:
@@ -1557,8 +1457,6 @@ def _run_claimed_job(phases: list[dict]) -> None:
 
 def _start_llama_job(backend_request: Optional[str] = None) -> dict:
     """Shared body of start_update() and start_backend_switch()."""
-    # Read before the claim replaces the previous job.
-    whisper_retry = _whisper_retry_owed()
     if not _claim_operation(backend_request):
         with _job_lock:
             return {
@@ -1618,45 +1516,13 @@ def _start_llama_job(backend_request: Optional[str] = None) -> dict:
                 }
                 llama_spec = None
 
-        whisper_plan = _whisper_phase_plan(
-            backend_request,
-            llama_will_run = llama_spec is not None,
-            llama_skip_reason = llama_plan.get("skip_reason"),
-            migration = migration,
-        )
-        whisper_spec = (whisper_plan or {}).get("phase")
         # audio.cpp ships its own ggml, so a backend switch never touches it.
         audio_plan = (_audio_chain_status() or {}) if backend_request is None or migration else {}
         audio_spec = audio_plan.get("phase")
-        if (
-            backend_request is None
-            and llama_spec is None
-            and audio_spec is None
-            and whisper_spec is not None
-            and not whisper_spec.get("repair")
-            and not whisper_retry
-        ):
-            # whisper.cpp rides along with a llama.cpp or audio.cpp update and never runs a job by itself.
-            whisper_spec = None
-        if llama_spec is None and whisper_spec is None and audio_spec is None:
+        if llama_spec is None and audio_spec is None:
             # Nothing to run: answer with the llama refusal so the existing reasons (local_link / up_to_date / already_selected / ...) keep their meaning.
             refusal = llama_plan["refusal"]
             return _finish_planning_refusal(refusal["reason"], refusal["message"])
-
-        whisper_run = None
-        if whisper_spec is not None:
-            from utils import whisper_cpp_update as _whisper
-            whisper_run = (
-                (lambda set_progress: _whisper.run_repair_phase(whisper_spec, set_progress))
-                if whisper_spec.get("repair")
-                else (
-                    lambda set_progress: _whisper.run_chained_phase_after_llama(
-                        whisper_spec, set_progress
-                    )
-                )
-                if llama_spec is not None
-                else (lambda set_progress: _whisper.run_chained_phase(whisper_spec, set_progress))
-            )
 
         audio_run = None
         if audio_spec is not None:
@@ -1693,17 +1559,13 @@ def _start_llama_job(backend_request: Optional[str] = None) -> dict:
                 ),
             },
             {
+                # whisper.cpp is retired: listed for old clients, never run.
                 "name": "whisper",
                 "weight": _WHISPER_PHASE_WEIGHT,
-                "failure_message": (
-                    "whisper.cpp could not be re-paired with the new backend."
-                    if backend_request is not None
-                    else "whisper.cpp update failed."
-                ),
-                # The sidecar reload is whisper-internal; it must not trip the job-level reload flag the chat frontend resyncs on.
+                "failure_message": "whisper.cpp update failed.",
                 "affects_job_reload": False,
-                "skip_reason": (whisper_plan or {}).get("skip_reason") or "unavailable",
-                "run": whisper_run,
+                "skip_reason": "retired",
+                "run": None,
             },
             {
                 "name": "audio",
@@ -1727,15 +1589,12 @@ def _start_llama_job(backend_request: Optional[str] = None) -> dict:
             name
             for name, spec in (
                 ("llama.cpp", llama_spec),
-                ("whisper.cpp", whisper_spec),
                 ("audio.cpp", audio_spec),
             )
             if spec
         )
         if backend_request is not None and llama_spec is not None:
             starting_message = f"Installing the {backend_request} llama.cpp build..."
-        elif backend_request is not None:
-            starting_message = "Re-pairing whisper.cpp with llama.cpp..."
         else:
             starting_message = f"Downloading and installing the latest {running} prebuilt..."
 

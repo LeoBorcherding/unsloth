@@ -4596,7 +4596,6 @@ export const tr = {
       mlxVersion: "MLX Sürümü",
       fastflowlmVersion: "FastFlowLM Sürümü",
       lemonadeVersion: "Lemonade Sürümü",
-      whisperCppVersion: "whisper.cpp Sürümü",
       engines: {
         title: "Motorlar",
         description:

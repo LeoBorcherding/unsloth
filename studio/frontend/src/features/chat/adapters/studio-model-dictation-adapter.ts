@@ -27,6 +27,7 @@ import {
   resolveModelDictationLanguage,
   sttContextBody,
   sttListedQuantDownloaded,
+  sttModelForHost,
   sttModelVariant,
   useVoiceSettingsStore,
   withSttVariant,
@@ -39,6 +40,7 @@ import { getExternalProviderApiKey } from "../external-providers";
 import { useExternalProvidersStore } from "../stores/external-providers-store";
 import { startDictationLevelMeter } from "./dictation-level";
 import { type SegmentRecorder, createAudioRecorder } from "./pcm-recorder";
+import { settlesWithin } from "./settles-within";
 import { SttModelNotDownloadedError, sttRequestError } from "./stt-errors";
 // re-export preserves the public dictation entry point
 export { SttModelNotDownloadedError } from "./stt-errors";
@@ -61,6 +63,10 @@ const MAX_SEGMENT_MS = 28_000;
 const SILENCE_CUT_MS = 280;
 // Raw RMS (0..1) above which a frame counts as speech (well above the room floor after noise suppression).
 const VOICE_RMS = 0.015;
+// How long dictation waits for the host to settle the model before recording with the saved one.
+const HOST_SETTLE_WAIT_MS = 2_000;
+// How long a recorded segment then waits for that settle before it is sent anyway.
+const HOST_SETTLE_SEND_WAIT_MS = 15_000;
 
 // Prefer Opus; the backend decodes any of these with PyAV.
 const PREFERRED_MIME_TYPES = [
@@ -84,8 +90,9 @@ const stopStream = (stream: MediaStream | null) => {
   }
 };
 
-/** Decided by the model: Whisper ids on whisper.cpp, mtmd on llama.cpp, GGUF audio runtime ids
- *  on audiocpp, a custom HF repo on Transformers. */
+/** Decided by the model: mtmd on llama.cpp, GGUF audio runtime ids on audiocpp, Whisper ids and a
+ *  custom HF repo on Transformers. "gguf" is the retired whisper.cpp engine, still read from older
+ *  servers' status. */
 export type SttEngine = "transformers" | "gguf" | "mtmd" | "audiocpp";
 
 export function sttEngineFor(model: string): SttEngine {
@@ -96,9 +103,8 @@ export function sttEngineFor(model: string): SttEngine {
     (!isCuratedSttModel(id) && /-GGUF\/?$/i.test(id))
   )
     return "audiocpp";
-  // whisper.cpp is Whisper-only, so the newer ASR models go to llama.cpp.
-  if (MTMD_STT_MODELS.has(model.trim())) return "mtmd";
-  return isCuratedSttModel(model) ? "gguf" : "transformers";
+  if (MTMD_STT_MODELS.has(id)) return "mtmd";
+  return "transformers";
 }
 
 function externalSttLanguage(language: string): string | undefined {
@@ -313,7 +319,10 @@ export interface SttStatus {
   models: string[];
   /** Per-engine state; absent on servers predating the engine split. */
   transformers?: SttEngineStatus;
-  gguf?: SttEngineStatus;
+  /** whisper.cpp, retired: never available. serves_as names the engine its requests run on now. */
+  gguf?: SttEngineStatus & {
+    serves_as?: "transformers" | "mtmd" | "audiocpp" | null;
+  };
   mtmd?: SttEngineStatus;
   audiocpp?: SttEngineStatus;
   /** What the audio.cpp runtime can run; absent on servers predating it. */
@@ -348,7 +357,9 @@ export async function fetchSttStatus(
   return (await response.json()) as SttStatus;
 }
 
-/** Without whisper-server a curated Whisper is served by Transformers, so fall back to it. */
+/** The engine block that owns `model`. Whisper runs on Transformers; the whisper.cpp block is
+ *  read only for an explicit "gguf" override and only while it says it is available.
+ *  mtmd and audiocpp models run nowhere else. */
 export function sttEngineStatusFor(
   status: SttStatus,
   model: string,
@@ -359,6 +370,63 @@ export function sttEngineStatusFor(
   if (engine === "audiocpp") return status.audiocpp;
   if (engine === "gguf" && status.gguf?.available) return status.gguf;
   return status.transformers;
+}
+
+// Concurrent callers share one status read. Once it lands a settled pick is no longer
+// marked, so nothing reads again; one no engine could serve yet reads on the next call.
+type HostSttModelSettle = { model: string; promise: Promise<string | null> };
+let hostSttModelSettle: HostSttModelSettle | null = null;
+
+/** Switch a retired whisper.cpp pick to a model this host can run. Resolves to the model that
+ *  pick settles to here, or null when no engine here can serve it yet. A pick changed by hand
+ *  meanwhile is not moved, but a session started on the old pick still gets its answer. */
+export function settleSttModelForHost(): Promise<string | null> {
+  const { sttModel: model, sttModelFromWhisperCpp } =
+    useVoiceSettingsStore.getState();
+  if (!sttModelFromWhisperCpp) return Promise.resolve(null);
+  if (hostSttModelSettle?.model === model) return hostSttModelSettle.promise;
+  const settle: HostSttModelSettle = {
+    model,
+    promise: fetchSttStatus().then(
+      (status) => {
+        useVoiceSettingsStore.getState().adoptHostSttModel(status);
+        if (hostSttModelSettle === settle) hostSttModelSettle = null;
+        return (
+          sttModelForHost(
+            { sttModel: model, sttModelFromWhisperCpp: true },
+            status,
+          )?.sttModel ?? null
+        );
+      },
+      (error: unknown) => {
+        if (hostSttModelSettle === settle) hostSttModelSettle = null;
+        throw error;
+      },
+    ),
+  };
+  hostSttModelSettle = settle;
+  return settle.promise;
+}
+
+/** The Voice model a one-off transcription runs, read once so a pick changed meanwhile never
+ *  mixes in: a saved whisper.cpp pick settles for this host first, and goes on the retired engine
+ *  while it cannot, so the server picks where it runs. */
+export async function voiceSttRequestModel(): Promise<{
+  model: string;
+  engine: SttEngine;
+  ggufVariant: string;
+}> {
+  const voice = useVoiceSettingsStore.getState();
+  const fromWhisperCpp = voice.sttModelFromWhisperCpp;
+  const settled = fromWhisperCpp
+    ? await settleSttModelForHost().catch(() => null)
+    : null;
+  const model = settled ?? voice.sttModel.trim();
+  return {
+    model,
+    engine: fromWhisperCpp && !settled ? "gguf" : sttEngineFor(model),
+    ggufVariant: settled ? "" : voice.sttGgufVariant,
+  };
 }
 
 export async function validateSttModel(
@@ -586,7 +654,7 @@ export class StudioModelDictationAdapter implements DictationAdapter {
     const sessionProviderId = usesExternalEndpoint
       ? settings.sttProviderId.trim()
       : undefined;
-    const sessionModel = usesExternalEndpoint
+    let sessionModel = usesExternalEndpoint
       ? settings.sttProviderModel.trim()
       : settings.sttModel;
     if (usesExternalEndpoint && (!sessionProviderId || !sessionModel)) {
@@ -595,18 +663,26 @@ export class StudioModelDictationAdapter implements DictationAdapter {
       );
     }
     beginDictationSession();
-    const sessionLanguage = this.sessionLanguage(
+    let sessionLanguage = this.sessionLanguage(
       sessionModel,
       usesExternalEndpoint,
       settings.dictationLanguage,
     );
-    const sessionEngine = usesExternalEndpoint
+    let sessionEngine = usesExternalEndpoint
       ? undefined
       : sttEngineFor(sessionModel);
-    const sessionVariant = usesExternalEndpoint
+    let sessionVariant = usesExternalEndpoint
       ? null
       : sttModelVariant(sessionModel, settings.sttGgufVariant);
     const sessionChatId = resolveDictationChatId(this.chatId);
+    // A retired whisper.cpp pick may change for this host; nothing is recorded until it settles.
+    const hostSettle =
+      !usesExternalEndpoint && settings.sttModelFromWhisperCpp
+        ? settleSttModelForHost().catch(() => null)
+        : null;
+    // Set while a slow settle is still out: segments wait on it so none is sent to a model
+    // this host may not run.
+    let settleBeforeSend: Promise<unknown> | null = null;
 
     const speechStartCallbacks = new Set<() => void>();
     const speechEndCallbacks = new Set<
@@ -740,6 +816,8 @@ export class StudioModelDictationAdapter implements DictationAdapter {
       worker = true;
       void (async () => {
         try {
+          if (settleBeforeSend) await settleBeforeSend;
+          if (cancelled) return;
           const text = await transcribeAudioBlob(item.blob, {
             model: sessionModel,
             language: sessionLanguage,
@@ -949,18 +1027,64 @@ export class StudioModelDictationAdapter implements DictationAdapter {
           stream = null;
           return;
         }
-        if (!usesExternalEndpoint && sessionEngine) {
-          // warm the model only after mic access; the backend never downloads here
-          void loadSttModel(
+        // Segments read these when they are sent, so a settle can still switch the session.
+        // Only to what the starting pick settles to: a model picked by hand meanwhile waits
+        // for the next dictation. Unsettled (a failed read), it goes as the retired alias.
+        const adoptSettledModel = (settledModel: string | null) => {
+          if (!settledModel) {
+            sessionEngine = "gguf";
+            return;
+          }
+          if (settledModel === sessionModel) return;
+          sessionModel = settledModel;
+          sessionLanguage = this.sessionLanguage(
             sessionModel,
-            sessionEngine,
-            undefined,
-            undefined,
-            sessionVariant,
-          ).catch((error: unknown) =>
-            reportTranscriptionError(error, "preload"),
+            false,
+            settings.dictationLanguage,
           );
+          sessionEngine = sttEngineFor(sessionModel);
+          // The settle clears the saved quant.
+          sessionVariant = sttModelVariant(sessionModel, "");
+        };
+        const preload = () => {
+          if (!usesExternalEndpoint && sessionEngine) {
+            // warm the model only after mic access; the backend never downloads here
+            void loadSttModel(
+              sessionModel,
+              sessionEngine,
+              undefined,
+              undefined,
+              sessionVariant,
+            ).catch((error: unknown) =>
+              reportTranscriptionError(error, "preload"),
+            );
+          }
+        };
+        let settledInTime = true;
+        if (hostSettle) {
+          settledInTime = await settlesWithin(hostSettle, HOST_SETTLE_WAIT_MS);
+          if (ended || cancelled) {
+            stopStream(stream);
+            stream = null;
+            return;
+          }
+          if (settledInTime) {
+            adoptSettledModel(await hostSettle);
+          } else {
+            // A slow status read still switches the segments recorded after it lands, and
+            // the saved pick is not preloaded meanwhile: it may be one this host cannot run.
+            void hostSettle.then((settledModel) => {
+              if (ended || cancelled) return;
+              adoptSettledModel(settledModel);
+              preload();
+            });
+            settleBeforeSend = settlesWithin(
+              hostSettle,
+              HOST_SETTLE_SEND_WAIT_MS,
+            );
+          }
         }
+        if (settledInTime) preload();
         stopLevelMeter = startDictationLevelMeter(stream, (rawRms, now) => {
           onAudioFrame(rawRms, now);
         });

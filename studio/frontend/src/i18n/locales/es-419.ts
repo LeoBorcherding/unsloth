@@ -4660,7 +4660,6 @@ export const es419 = {
       mlxVersion: "Versión de MLX",
       fastflowlmVersion: "Versión de FastFlowLM",
       lemonadeVersion: "Versión de Lemonade",
-      whisperCppVersion: "Versión de whisper.cpp",
       engines: {
         title: "Motores",
         description:

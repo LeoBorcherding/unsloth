@@ -398,8 +398,9 @@ test("ASR repos and folders run on the audiocpp engine; saved keys still resolve
   assert.equal(sttRepoIdForSidecarKey(QWEN_ASR, "audiocpp"), QWEN_ASR);
   assert.equal(sttEngineForRepoId("audiocpp-moonshine-small"), "audiocpp");
   assert.equal(isKnownSttArtifactRepoId(KOKORO), false);
+  // The curated Qwen3-ASR GGUFs keep llama.cpp; the retired Whisper GGUFs run on Transformers.
   assert.equal(sttEngineForRepoId("unslothai/Qwen3-ASR-0.6B-GGUF"), "mtmd");
-  assert.equal(sttEngineForRepoId("unslothai/whisper-small-GGUF"), "gguf");
+  assert.equal(sttEngineForRepoId("unslothai/whisper-small-GGUF"), "transformers");
   assert.equal(sttRepoIdForSidecarKey("qwen3-asr-0.6b", "mtmd"), "unslothai/Qwen3-ASR-0.6B-GGUF");
 });
 
@@ -610,7 +611,7 @@ test("the saved quant is cleared with its model and rehydrated only beside it", 
   const store = readSrc("features/settings/stores/voice-settings-store.ts");
   assert.match(
     store,
-    /return sttModel === state\.sttModel\s*\?\s*\{ sttModel \}\s*:\s*\{ sttModel, sttGgufVariant: "" \};/,
+    /return sttModel === state\.sttModel\s*\?\s*\{ sttModel, sttModelFromWhisperCpp: false \}\s*:\s*\{ sttModel, sttModelFromWhisperCpp: false, sttGgufVariant: "" \};/,
   );
   assert.match(store, /sttModel: DEFAULT_STT_MODEL,\s*sttGgufVariant: "",/);
   assert.match(
@@ -628,7 +629,7 @@ test("every Settings dictation path carries the saved quant", () => {
   );
   assert.match(adapter, /sttModelVariant\(model, settings\.sttGgufVariant\)/);
   // the session pins the quant for preload and every segment.
-  assert.match(adapter, /const sessionVariant = usesExternalEndpoint\s*\?\s*null\s*:\s*sttModelVariant\(sessionModel, settings\.sttGgufVariant\);/);
+  assert.match(adapter, /let sessionVariant = usesExternalEndpoint\s*\?\s*null\s*:\s*sttModelVariant\(sessionModel, settings\.sttGgufVariant\);/);
   assert.match(adapter, /ggufVariant: sessionVariant,/);
   assert.match(adapter, /sessionEngine,\s*undefined,\s*undefined,\s*sessionVariant,/);
 
@@ -707,7 +708,8 @@ test("every Settings dictation path carries the saved quant", () => {
   );
 
   const reference = readSrc("features/audio/hooks/use-reference-transcribe.ts");
-  assert.match(reference, /withSttVariant\(model, voice\.sttGgufVariant\)/);
+  // The Voice model's saved quant comes from voiceSttRequestModel (none for a settled whisper.cpp pick).
+  assert.match(reference, /withSttVariant\(model, request\.ggufVariant\)/);
 });
 
 test("the quant Select appears for package folders with more than one quant", () => {

@@ -5,6 +5,7 @@ import {
   SttModelNotDownloadedError,
   type TranscriptSegment,
   transcribeAudioBlob,
+  voiceSttRequestModel,
 } from "@/features/chat";
 import {
   applyDictationDictionary,
@@ -38,8 +39,11 @@ export async function transcribeAudioFile(
     );
     return null;
   }
-  const settings = useVoiceSettingsStore.getState();
-  const model = settings.sttModel.trim();
+  const {
+    model,
+    engine,
+    ggufVariant: savedVariant,
+  } = await voiceSttRequestModel();
   if (!model) {
     toast.error(t("settings.voice.dictation.audioUploadChooseModel"), {
       action: {
@@ -49,11 +53,12 @@ export async function transcribeAudioFile(
     });
     return null;
   }
-  const ggufVariant = sttModelVariant(model, settings.sttGgufVariant);
+  const ggufVariant = sttModelVariant(model, savedVariant);
   try {
     let segments: TranscriptSegment[] = [];
     const transcript = await transcribeAudioBlob(file, {
       model,
+      engine,
       language: isModelDictationLanguage(model, language) ? language : "",
       ggufVariant,
       signal,

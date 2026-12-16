@@ -289,7 +289,8 @@ export interface SttDownloadedArtifact {
   engine: SttEngine;
 }
 
-/** Whisper uses one short key for distinct Transformers and whisper.cpp downloads, so keep the engine. */
+/** Whisper's short keys are shared across engines, so keep the engine. whisper.cpp is retired, but its
+ *  leftover GGML downloads stay listed so they can still be deleted. */
 export function sttDownloadedArtifacts(
   status: SttDownloadedStatus,
   repoIdForSidecarKey: (sidecarKey: string, engine: SttEngine) => string,

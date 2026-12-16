@@ -4392,7 +4392,6 @@ export const zhTW = {
       mlxVersion: "MLX 版本",
       fastflowlmVersion: "FastFlowLM 版本",
       lemonadeVersion: "Lemonade 版本",
-      whisperCppVersion: "whisper.cpp 版本",
       engines: {
         title: "引擎",
         description:

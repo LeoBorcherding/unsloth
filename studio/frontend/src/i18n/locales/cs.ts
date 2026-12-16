@@ -4615,7 +4615,6 @@ export const cs = {
       mlxVersion: "Verze MLX",
       fastflowlmVersion: "Verze FastFlowLM",
       lemonadeVersion: "Verze Lemonade",
-      whisperCppVersion: "Verze whisper.cpp",
       engines: {
         title: "Moduly",
         description:

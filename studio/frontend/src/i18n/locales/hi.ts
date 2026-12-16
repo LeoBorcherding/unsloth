@@ -4311,7 +4311,6 @@ export const hi = {
       mlxVersion: "MLX संस्करण",
       fastflowlmVersion: "FastFlowLM संस्करण",
       lemonadeVersion: "Lemonade संस्करण",
-      whisperCppVersion: "whisper.cpp संस्करण",
       engines: {
         title: "इंजन",
         description: "वे रनटाइम जिनसे Unsloth मॉडल चलाता है। अपडेट बैकग्राउंड में इंस्टॉल होते हैं, रीस्टार्ट की ज़रूरत नहीं।",

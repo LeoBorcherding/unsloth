@@ -4381,7 +4381,6 @@ export const he = {
       mlxVersion: "גרסת MLX",
       fastflowlmVersion: "גרסת FastFlowLM",
       lemonadeVersion: "גרסת Lemonade",
-      whisperCppVersion: "גרסת whisper.cpp",
       engines: {
         title: "מנועים",
         description: "סביבות ההרצה ש-Unsloth משתמש בהן כדי להריץ מודלים. העדכונים מותקנים ברקע, ללא הפעלה מחדש.",

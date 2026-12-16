@@ -4642,7 +4642,6 @@ export const nl = {
       mlxVersion: "MLX-versie",
       fastflowlmVersion: "FastFlowLM-versie",
       lemonadeVersion: "Lemonade-versie",
-      whisperCppVersion: "whisper.cpp-versie",
       engines: {
         title: "Engines",
         description:

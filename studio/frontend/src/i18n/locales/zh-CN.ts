@@ -4231,7 +4231,6 @@ export const zhCN = {
       mlxVersion: "MLX 版本",
       fastflowlmVersion: "FastFlowLM 版本",
       lemonadeVersion: "Lemonade 版本",
-      whisperCppVersion: "whisper.cpp 版本",
       engines: {
         title: "引擎",
         description: "Unsloth 用来运行模型的运行时。更新在后台安装，无需重启。",

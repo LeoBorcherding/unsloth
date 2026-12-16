@@ -32,7 +32,16 @@ export const RECOMMENDED_STT_MODELS: ReadonlySet<SttModel> = new Set([
   "qwen3-asr-1.7b",
 ]);
 
-/** Served by llama.cpp mtmd (GGUF plus audio mmproj); whisper.cpp is Whisper-only. */
+/** The curated Whisper checkpoints, served by Transformers. */
+export const WHISPER_STT_MODELS: ReadonlySet<SttModel> = new Set([
+  "tiny",
+  "base",
+  "small",
+  "large-v3-turbo",
+  "large-v3",
+]);
+
+/** Served by llama.cpp mtmd (GGUF plus audio mmproj). */
 export const MTMD_STT_MODELS: ReadonlySet<SttModel> = new Set([
   "qwen3-asr-0.6b",
   "qwen3-asr-1.7b",
@@ -110,19 +119,77 @@ export function sttPickerModels(
 }
 
 export const DEFAULT_STT_MODEL: DefaultSttModel = "qwen3-asr-0.6b";
+/** The same model on audio.cpp, for a host whose llama.cpp cannot serve it. */
+const AUDIO_CPP_DEFAULT_STT_MODEL: DefaultSttModel = "audiocpp-qwen3-asr-0.6b";
+/** The default before Qwen3-ASR, used only by the v1 migration. */
 const LEGACY_DEFAULT_STT_MODEL = "small";
 
-/** v0 defaulted to Whisper Small, so a stored "small" is usually untouched; move it to the
- * recommended model. Re-picking Small persists at v1 and sticks. */
+/** A saved Whisper pick from when whisper.cpp served it: it settles once the host says where
+ * the retired engine runs. Anything else, or a Whisper pick made since, is never moved. */
+export function normalizeSttModelFromWhisperCpp(
+  value: unknown,
+  model: SttModel,
+): boolean {
+  return value === true && WHISPER_STT_MODELS.has(model);
+}
+
+/**
+ * v0's default was Whisper Small, so a stored "small" is far more often a
+ * default nobody touched than a deliberate pick. Move those to the recommended
+ * model; choosing Small again persists at v1 and sticks. Any other saved model
+ * was chosen on purpose and is left alone.
+ *
+ * v2 marks a saved Whisper pick for the host to settle now that whisper.cpp
+ * is retired. A save without a model gets the default when it is merged.
+ */
 export function migrateVoiceSettings(
   persisted: unknown,
   fromVersion: number,
 ): Record<string, unknown> | undefined {
-  const saved = persisted as Record<string, unknown> | undefined;
+  let saved = persisted as Record<string, unknown> | undefined;
   if (fromVersion < 1 && saved?.sttModel === LEGACY_DEFAULT_STT_MODEL) {
-    return { ...saved, sttModel: DEFAULT_STT_MODEL };
+    saved = { ...saved, sttModel: DEFAULT_STT_MODEL };
+  }
+  if (fromVersion < 2 && typeof saved?.sttModel === "string") {
+    saved = {
+      ...saved,
+      sttModelFromWhisperCpp: WHISPER_STT_MODELS.has(saved.sttModel.trim()),
+    };
   }
   return saved;
+}
+
+/** The part of `/audio/stt/status` that says where a retired whisper.cpp pick runs. */
+export interface SttHostEngines {
+  transformers?: { available: boolean };
+  gguf?: { serves_as?: "transformers" | "mtmd" | "audiocpp" | null };
+}
+
+/**
+ * The model to switch to on this host, or null to keep the current one. A
+ * retired whisper.cpp pick goes where the backend serves the engine
+ * (`gguf.serves_as`): its own key on Transformers, otherwise the default
+ * Qwen3-ASR 0.6B on llama.cpp or audio.cpp. Any other model is never changed.
+ */
+export function sttModelForHost(
+  current: { sttModel: SttModel; sttModelFromWhisperCpp: boolean },
+  host: SttHostEngines,
+): { sttModel: SttModel; sttModelFromWhisperCpp: false } | null {
+  if (!current.sttModelFromWhisperCpp) return null;
+  switch (host.gguf?.serves_as) {
+    case "transformers":
+      return { sttModel: current.sttModel, sttModelFromWhisperCpp: false };
+    case "mtmd":
+      return { sttModel: DEFAULT_STT_MODEL, sttModelFromWhisperCpp: false };
+    case "audiocpp":
+      return {
+        sttModel: AUDIO_CPP_DEFAULT_STT_MODEL,
+        sttModelFromWhisperCpp: false,
+      };
+    default:
+      // No engine can serve it yet (or the host has not said): ask again later.
+      return null;
+  }
 }
 
 // Separate name and size so lists can right-align the size.
@@ -143,11 +210,11 @@ export const STT_MODEL_NAMES: Record<DefaultSttModel, string> = {
     ]),
   ) as Record<AudioCppSttKey, string>),
 };
-// Whisper sizes are f16 GGML; mtmd sizes include the mmproj.
+// Whisper sizes are the Transformers snapshots; mtmd sizes include the mmproj.
 const STT_MODEL_BYTES: Record<DefaultSttModel, number> = {
-  tiny: 78e6,
-  base: 148e6,
-  small: 488e6,
+  tiny: 155e6,
+  base: 295e6,
+  small: 969e6,
   "large-v3-turbo": 1.6e9,
   "large-v3": 3.1e9,
   "qwen3-asr-0.6b": 1e9,
@@ -224,4 +291,17 @@ export function sttModelBytes(model: SttModel): number | undefined {
 export function sttModelSize(model: SttModel): string {
   const bytes = sttModelBytes(model);
   return bytes ? formatBytes(bytes) : "";
+}
+
+// f16 GGML files a retired whisper.cpp install left in the Hugging Face cache.
+const WHISPER_CPP_MODEL_BYTES: Record<string, number> = {
+  tiny: 78e6,
+  base: 148e6,
+  small: 488e6,
+  "large-v3-turbo": 1.6e9,
+  "large-v3": 3.1e9,
+};
+
+export function whisperCppModelBytes(model: SttModel): number | undefined {
+  return WHISPER_CPP_MODEL_BYTES[model];
 }

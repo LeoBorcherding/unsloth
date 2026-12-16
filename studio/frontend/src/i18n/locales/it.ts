@@ -4189,7 +4189,6 @@ export const it = {
       mlxVersion: "Versione di MLX",
       fastflowlmVersion: "Versione di FastFlowLM",
       lemonadeVersion: "Versione di Lemonade",
-      whisperCppVersion: "Versione di whisper.cpp",
       engines: {
         title: "Motori",
         description: "I runtime che Unsloth usa per eseguire i modelli. Gli aggiornamenti si installano in background, senza riavvio.",

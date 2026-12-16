@@ -4303,7 +4303,6 @@ export const ar = {
       mlxVersion: "إصدار MLX",
       fastflowlmVersion: "إصدار FastFlowLM",
       lemonadeVersion: "إصدار Lemonade",
-      whisperCppVersion: "إصدار whisper.cpp",
       engines: {
         title: "المحركات",
         description: "بيئات التشغيل التي يستخدمها Unsloth لتشغيل النماذج. تُثبَّت التحديثات في الخلفية دون إعادة تشغيل.",

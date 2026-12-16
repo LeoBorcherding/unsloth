@@ -4260,7 +4260,6 @@ export const ja = {
       mlxVersion: "MLX バージョン",
       fastflowlmVersion: "FastFlowLM バージョン",
       lemonadeVersion: "Lemonade バージョン",
-      whisperCppVersion: "whisper.cpp バージョン",
       engines: {
         title: "エンジン",
         description: "Unsloth がモデルの実行に使うランタイムです。更新はバックグラウンドでインストールされ、再起動は不要です。",

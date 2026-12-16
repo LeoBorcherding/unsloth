@@ -17,11 +17,6 @@ from core.inference import llama_cpp as llama_cpp_module
 from core.inference.llama_cpp import LlamaCppBackend
 
 
-@pytest.fixture(autouse = True)
-def _no_whisper_piggyback(monkeypatch):
-    monkeypatch.setattr(u, "_whisper_chain_status", lambda **kwargs: None)
-
-
 def _make_link(link: Path, target: Path) -> None:
     """Create a directory junction (Windows) or symlink (POSIX); neither needs elevation."""
     target.mkdir(parents = True, exist_ok = True)

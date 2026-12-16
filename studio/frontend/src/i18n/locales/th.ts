@@ -4428,7 +4428,6 @@ export const th = {
       mlxVersion: "เวอร์ชัน MLX",
       fastflowlmVersion: "เวอร์ชัน FastFlowLM",
       lemonadeVersion: "เวอร์ชัน Lemonade",
-      whisperCppVersion: "เวอร์ชัน whisper.cpp",
       engines: {
         title: "เอนจิน",
         description:

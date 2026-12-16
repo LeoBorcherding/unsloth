@@ -4598,7 +4598,6 @@ export const vi = {
       mlxVersion: "Phiên bản MLX",
       fastflowlmVersion: "Phiên bản FastFlowLM",
       lemonadeVersion: "Phiên bản Lemonade",
-      whisperCppVersion: "Phiên bản whisper.cpp",
       engines: {
         title: "Công cụ chạy",
         description:

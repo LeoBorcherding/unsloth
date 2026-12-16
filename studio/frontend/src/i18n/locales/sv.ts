@@ -4491,7 +4491,6 @@ export const sv = {
       mlxVersion: "MLX-version",
       fastflowlmVersion: "FastFlowLM-version",
       lemonadeVersion: "Lemonade-version",
-      whisperCppVersion: "whisper.cpp-version",
       engines: {
         title: "Motorer",
         description: "Körmiljöerna som Unsloth använder för att köra modeller. Uppdateringar installeras i bakgrunden, utan omstart.",

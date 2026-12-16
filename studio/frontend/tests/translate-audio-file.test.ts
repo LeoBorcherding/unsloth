@@ -74,11 +74,11 @@ test("every audio file the drop zone takes is transcribed, not sent to the docum
 test("an audio file is transcribed with the Voice settings model and fills the text box", () => {
   assert.match(
     audio,
-    /transcribeAudioBlob\(file, \{\s*model,\s*language: isModelDictationLanguage\(model, language\) \? language : "",\s*ggufVariant,\s*signal,\s*onSegments: timed/,
+    /transcribeAudioBlob\(file, \{\s*model,\s*engine,\s*language: isModelDictationLanguage\(model, language\) \? language : "",\s*ggufVariant,\s*signal,\s*onSegments: timed/,
   );
   assert.match(
     audio,
-    /const ggufVariant = sttModelVariant\(model, settings\.sttGgufVariant\);/,
+    /const ggufVariant = sttModelVariant\(model, savedVariant\);/,
   );
   assert.match(audio, /requestSttDownload\(model, \{ ggufVariant \}\);/);
   // A text typed or picked from history while the file transcribes wins.
@@ -115,4 +115,15 @@ test("only a video asks for segment timings, and timed segments load as SRT", ()
     adapter,
     /if \(options\.onSegments\) params\.set\("timestamps", "true"\);/,
   );
+});
+
+test("Translate reads the Voice model once, settled for this host, before it transcribes", () => {
+  const read = audio.indexOf("await voiceSttRequestModel()");
+  const send = audio.indexOf("await transcribeAudioBlob(file, {");
+  assert.ok(read > 0 && read < send, "settles before the request");
+  assert.match(
+    audio,
+    /const \{\s*model,\s*engine,\s*ggufVariant: savedVariant,?\s*\} = await voiceSttRequestModel\(\);/,
+  );
+  assert.doesNotMatch(audio, /useVoiceSettingsStore\.getState\(\)/);
 });

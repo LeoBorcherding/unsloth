@@ -4355,7 +4355,6 @@ export const de = {
       mlxVersion: "MLX-Version",
       fastflowlmVersion: "FastFlowLM-Version",
       lemonadeVersion: "Lemonade-Version",
-      whisperCppVersion: "whisper.cpp-Version",
       engines: {
         title: "Engines",
         description: "Die Laufzeiten, mit denen Unsloth Modelle ausführt. Updates werden im Hintergrund installiert, ohne Neustart.",

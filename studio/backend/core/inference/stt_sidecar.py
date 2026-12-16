@@ -1740,9 +1740,10 @@ class WhisperSttSidecar:
         generate_kwargs: dict,
         cancel_event: Optional[threading.Event] = None,
         on_progress = None,
+        segments: Optional[list] = None,
     ) -> str:
         """Windowing stays in the parent, so a cancel stops between 30s windows even while the
-        worker is busy."""
+        worker is busy. A ``segments`` list collects Whisper's timed segments, in seconds."""
         import numpy as np
 
         if cancel_event is not None and cancel_event.is_set():
@@ -1775,7 +1776,17 @@ class WhisperSttSidecar:
                     window_generate_kwargs["return_timestamps"] = True
             segment = decoded_audio[start:end]
             pcm = np.ascontiguousarray(segment, dtype = np.float32).tobytes()
-            text, consumed = engine.transcribe_window(pcm, window_generate_kwargs, cancel_event)
+            if segments is not None and supports_timestamps:
+                text, consumed, timed = engine.transcribe_window(
+                    pcm, window_generate_kwargs, cancel_event, segments = True
+                )
+                offset = start / _TARGET_SAMPLE_RATE
+                segments.extend(
+                    {**item, "start": item["start"] + offset, "end": item["end"] + offset}
+                    for item in timed
+                )
+            else:
+                text, consumed = engine.transcribe_window(pcm, window_generate_kwargs, cancel_event)
             parts.append(text)
             start += consumed
             if on_progress is not None:
@@ -1799,8 +1810,10 @@ class WhisperSttSidecar:
         cancel_event: Optional[threading.Event] = None,
         on_progress = None,
         task: str = "transcribe",
+        timestamps: bool = False,
     ) -> dict:
-        """Accepts any container PyAV can decode; task=translate returns English text."""
+        """Accepts any container PyAV can decode; task=translate returns English text.
+        ``timestamps`` adds Whisper's timed ``segments`` when the checkpoint has them."""
         if cancel_event is not None and cancel_event.is_set():
             raise SttTranscriptionCancelledError("Transcription cancelled.")
         # A set language beats auto-detect. API takes BCP-47; Whisper wants short codes like en or fr.
@@ -1845,30 +1858,43 @@ class WhisperSttSidecar:
         if fast:
             # Short voiced clips: greedy decoding drops beam search for latency.
             generate_kwargs["num_beams"] = 1
+        segments: Optional[list] = [] if timestamps else None
+        timing = {"segments": segments} if timestamps else {}
         with self._lock:
             try:
                 if on_progress is not None:
                     text = self._transcribe_decoded(
-                        model_id, decoded_audio, generate_kwargs, cancel_event, on_progress
+                        model_id,
+                        decoded_audio,
+                        generate_kwargs,
+                        cancel_event,
+                        on_progress,
+                        **timing,
                     )
                 elif cancel_event is None:
-                    text = self._transcribe_decoded(model_id, decoded_audio, generate_kwargs)
+                    text = self._transcribe_decoded(
+                        model_id, decoded_audio, generate_kwargs, **timing
+                    )
                 else:
                     text = self._transcribe_decoded(
                         model_id,
                         decoded_audio,
                         generate_kwargs,
                         cancel_event,
+                        **timing,
                     )
             finally:
                 self._schedule_idle_unload_locked()
         duration = (len(decoded_audio) / _TARGET_SAMPLE_RATE) if len(decoded_audio) else None
-        return {
+        result = {
             "text": text,
             "language": lang,
             "duration": duration,
             "model": model_id,
         }
+        if segments:
+            result["segments"] = segments
+        return result
 
     def cancel_transcription(self, cancel_event: threading.Event) -> bool:
         """Only this request's event is set, so a cancel never reaches another request's window."""

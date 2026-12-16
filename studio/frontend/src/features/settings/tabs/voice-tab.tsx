@@ -143,14 +143,13 @@ const DICTATION_LANGUAGES: { value: string; label: string }[] = [
 const TTS_PREVIEW_TEXT =
   "Hello from Unsloth! This is a preview of the selected voice.";
 
-/** Curated Whisper models come from the Unsloth GGUF repos (stt_ggml_sidecar.py). */
+/** Source repository shown under a model row. A package of the shared GGUF
+ * repo is already named after its folder, so its row shows the name alone. */
 function sttModelSource(model: SttModel): string {
   if (AUDIO_CPP_STT_MODELS.has(model) || isAudioCppFolderId(model)) {
     return sttModelName(model);
   }
-  return isCuratedSttModel(model) && !MTMD_STT_MODELS.has(model)
-    ? `unslothai/whisper-${model}-GGUF`
-    : getSttModelRepo(model);
+  return getSttModelRepo(model);
 }
 
 /**
@@ -845,6 +844,9 @@ export function VoiceTab() {
       try {
         const status = await fetchSttStatus(statusNonce, sttModel);
         if (cancelled) return;
+        // a retired whisper.cpp pick may switch for this host; the effect reruns for it.
+        useVoiceSettingsStore.getState().adoptHostSttModel(status);
+        if (useVoiceSettingsStore.getState().sttModel !== sttModel) return;
         setDownloadedSttModels(
           new Set(
             [
@@ -860,10 +862,8 @@ export function VoiceTab() {
             (model) => sttEngineFor(model) === "audiocpp",
           ),
         );
-        // A curated model prefers the GGUF (whisper.cpp) engine, but without whisper-server the
-        // backend serves it through Transformers instead of failing. Fall back to the Transformers
-        // status here too, or the model shows as unavailable and download is blocked even though it
-        // works. mtmd and audio.cpp models run nowhere else, so they never fall back.
+        // Whisper reads the Transformers block, or an older server's available whisper.cpp
+        // block. mtmd and audio.cpp models run nowhere else, so they never fall back.
         const engineStatus = sttEngineStatusFor(status, sttModel);
         if (!engineStatus?.available) {
           setSttPhase("unavailable");

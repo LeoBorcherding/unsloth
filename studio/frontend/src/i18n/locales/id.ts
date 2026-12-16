@@ -4597,7 +4597,6 @@ export const id = {
       mlxVersion: "Versi MLX",
       fastflowlmVersion: "Versi FastFlowLM",
       lemonadeVersion: "Versi Lemonade",
-      whisperCppVersion: "Versi whisper.cpp",
       engines: {
         title: "Engine",
         description:

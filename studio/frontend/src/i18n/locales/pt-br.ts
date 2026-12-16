@@ -4319,7 +4319,6 @@ export const ptBR = {
       mlxVersion: "Versão do MLX",
       fastflowlmVersion: "Versão do FastFlowLM",
       lemonadeVersion: "Versão do Lemonade",
-      whisperCppVersion: "Versão do whisper.cpp",
       engines: {
         title: "Motores",
         description: "Os runtimes que o Unsloth usa para executar modelos. As atualizações são instaladas em segundo plano, sem reiniciar.",

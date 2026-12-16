@@ -30,6 +30,7 @@ const MTMD_REPO_BY_KEY: Record<string, string> = {
   "qwen3-asr-1.7b": "unslothai/Qwen3-ASR-1.7B-GGUF",
 };
 
+// whisper.cpp's GGML repos, retired: a saved one resolves to its Transformers twin.
 const GGUF_REPO_BY_KEY: Record<string, string> = {
   tiny: "unslothai/whisper-tiny-GGUF",
   base: "unslothai/whisper-base-GGUF",
@@ -58,7 +59,7 @@ const ENGINE_BY_REPO = new Map<string, AudioSttEngine>([
     (repoId) => [repoId.toLowerCase(), "transformers"] as const,
   ),
   ...Object.values(GGUF_REPO_BY_KEY).map(
-    (repoId) => [repoId.toLowerCase(), "gguf"] as const,
+    (repoId) => [repoId.toLowerCase(), "transformers"] as const,
   ),
   ...Object.values(MTMD_REPO_BY_KEY).map(
     (repoId) => [repoId.toLowerCase(), "mtmd"] as const,
@@ -80,12 +81,14 @@ export function sttRepoIdForSidecarKey(
   const normalized = sidecarKey.trim().toLowerCase();
   if (engine === "audiocpp" || Object.hasOwn(AUDIOCPP_REPO_BY_KEY, normalized))
     return AUDIOCPP_REPO_BY_KEY[normalized] ?? sidecarKey;
+  // whisper.cpp's leftover files, listed so they can be deleted.
   if (engine === "gguf") return GGUF_REPO_BY_KEY[normalized] ?? sidecarKey;
   if (engine === "mtmd") return MTMD_REPO_BY_KEY[normalized] ?? sidecarKey;
   return TRANSFORMERS_REPO_BY_KEY[normalized] ?? sidecarKey;
 }
 
-/** Resolve from the picker artifact, not the shared short sidecar key. */
+/** Resolve from the picker artifact, not the shared short sidecar key. Curated Qwen3-ASR GGUFs run on
+ *  llama.cpp, retired Whisper GGUFs on Transformers, other GGUF ASR on audio.cpp, safetensors on Transformers. */
 export function sttEngineForRepoId(
   repoId: string,
   isGguf?: boolean | null,
@@ -98,4 +101,68 @@ export function sttEngineForRepoId(
   return isGguf || isAudioCppFolderId(normalized) || GGUF_REPO_SUFFIX.test(leaf)
     ? "audiocpp"
     : "transformers";
+}
+
+const TRANSFORMERS_TWIN_BY_GGUF_REPO = new Map<string, string>(
+  Object.entries(GGUF_REPO_BY_KEY).map(([key, repoId]) => [
+    repoId.toLowerCase(),
+    TRANSFORMERS_REPO_BY_KEY[key],
+  ]),
+);
+
+const GGUF_REPO_BY_TRANSFORMERS_TWIN = new Map<string, string>(
+  Object.entries(GGUF_REPO_BY_KEY).map(([key, repoId]) => [
+    TRANSFORMERS_REPO_BY_KEY[key].toLowerCase(),
+    repoId,
+  ]),
+);
+
+/** whisper.cpp's GGML repo for a curated Whisper's Transformers repo, else null. */
+export function retiredWhisperGgufRepo(repo: string): string | null {
+  return GGUF_REPO_BY_TRANSFORMERS_TWIN.get(repo.trim().toLowerCase()) ?? null;
+}
+
+/** Whether a saved Transcribe pick was a whisper.cpp one: its GGML repo or its engine. */
+export function isRetiredWhisperChoice(repo: string, engine: string): boolean {
+  return (
+    engine === "gguf" ||
+    TRANSFORMERS_TWIN_BY_GGUF_REPO.has(repo.trim().toLowerCase())
+  );
+}
+
+type SttHostAvailability = {
+  gguf?: { serves_as?: "transformers" | "mtmd" | "audiocpp" | null };
+};
+
+/** Where a retired whisper.cpp pick goes, as the backend serves the engine (`gguf.serves_as`):
+ *  null keeps its Transformers twin, otherwise Qwen3-ASR 0.6B on llama.cpp or audio.cpp.
+ *  undefined while no engine here can serve it. */
+export function retiredWhisperFallback(
+  host: SttHostAvailability,
+): { repo: string; engine: AudioSttEngine } | null | undefined {
+  switch (host.gguf?.serves_as) {
+    case "transformers":
+      return null;
+    case "mtmd":
+      return { repo: MTMD_REPO_BY_KEY["qwen3-asr-0.6b"], engine: "mtmd" };
+    case "audiocpp":
+      return {
+        repo: AUDIOCPP_REPO_BY_KEY["audiocpp-qwen3-asr-0.6b"],
+        engine: "audiocpp",
+      };
+    default:
+      return undefined;
+  }
+}
+
+/** A saved Transcribe pick in its current form: a retired whisper.cpp repo or engine becomes
+ *  its Transformers twin. Other picks pass through unchanged. */
+export function canonicalSttChoice(
+  repo: string,
+  engine: string,
+): { repo: string; engine: string } {
+  return {
+    repo: TRANSFORMERS_TWIN_BY_GGUF_REPO.get(repo.trim().toLowerCase()) ?? repo,
+    engine: engine === "gguf" ? "transformers" : engine,
+  };
 }
