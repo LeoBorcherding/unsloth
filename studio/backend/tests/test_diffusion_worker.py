@@ -42,9 +42,17 @@ _FAKE = textwrap.dedent(
             self.lock = threading.Lock()
 
 
+    class Slotted:
+        # Neither picklable nor weakrefable, like some engine state.
+        __slots__ = ("lock",)
+
+        def __init__(self):
+            self.lock = threading.Lock()
+
+
     class Fake:
         def __init__(self):
-            self._state = threading.Lock()
+            self._state = Holder()
             self._active_generate_account = None
             self._gen_cancel = None
             self.unloads = 0
@@ -53,6 +61,8 @@ _FAKE = textwrap.dedent(
             self._load_token = None
             self._loading = None
             self._generate_lock = threading.Lock()
+            self._lock = threading.Lock()
+            self._slotted = Slotted()
             self.listeners = []
             self.turns = 0
             self.slot_turns = []
@@ -81,7 +91,7 @@ _FAKE = textwrap.dedent(
             os._exit(3)
 
         def swap_state(self):
-            self._state = threading.Lock()
+            self._state = Holder()
 
         def generate(self, *, steps=200, sampler=None, shift=None, context=False, **_):
             if context:
@@ -156,7 +166,7 @@ _FAKE = textwrap.dedent(
 
         def finish_load(self):
             self._loading = None
-            self._state = threading.Lock()
+            self._state = Holder()
 
         def begin_load(self, *, on_load_ready=None, fail=False):
             def publish():
@@ -182,6 +192,15 @@ _FAKE = textwrap.dedent(
 
         def idle_batch_race(self, plan, *, abort):
             return {"plan": plan, "aborted": abort()}
+
+        def swap_slotted(self):
+            self._slotted = Slotted()
+
+        def try_state(self):
+            if not self._lock.acquire(blocking=False):
+                return False
+            self._lock.release()
+            return True
 
         def try_render(self):
             if not self._generate_lock.acquire(blocking=False):
@@ -653,10 +672,40 @@ def test_a_replaced_object_never_reads_as_the_old_one(backend):
     assert _until(lambda: len(backend._refs) <= 3)
 
 
-def test_a_replaced_lock_never_reads_as_the_old_one(backend):
-    first = backend._state
-    backend.swap_state()
-    assert backend._state is not first
+def test_a_replaced_unweakrefable_object_never_reads_as_the_old_one(backend):
+    first = backend._slotted
+    assert backend._slotted is first
+    backend.swap_slotted()
+    assert backend._slotted is not first
+
+
+def test_any_lock_attribute_is_the_workers_own(backend):
+    with backend._lock:
+        assert backend.try_state() is False
+    assert backend.try_state() is True
+
+
+def test_a_lock_taken_in_a_dead_worker_is_not_released_in_the_new_one(backend):
+    lock = backend._lock
+    assert lock.acquire(blocking = False) is True
+    _respawn(backend)
+    lock.release()
+    # The new worker's lock was never taken, so it is free and the release above left it alone.
+    assert backend.try_state() is True
+
+
+def test_a_result_from_a_dead_worker_is_never_cached_as_the_new_ones(backend):
+    from core.inference.diffusion_worker import _TOKEN
+
+    backend.status()
+    old = backend._client.generation
+    _respawn(backend)
+    ref = backend._wrap("_thing", ("_RemoteRef", "_thing", 1), old)
+    assert ref.generation == old
+    assert backend._wrap("_thing", ("_RemoteRef", "_thing", 1), old) is not ref
+    token = backend._incoming((_TOKEN, 7), old)
+    assert token.generation == old
+    assert backend._outgoing(token, []) == (_TOKEN, None)
 
 
 def test_get_diffusion_backend_returns_the_worker_proxy(monkeypatch):

@@ -48,6 +48,9 @@ _HANDLE = "__diffusion_worker_handle__"
 _TOKEN = "__diffusion_worker_token__"
 # The slot turn and follow-up flag a route sets around generate, which a process boundary would drop.
 _SLOT_CONTEXT = "_unsloth_worker_slot_context"
+# A threading.Lock attribute (_lock, _generate_lock): acquired and released in the worker.
+_LOCK = "__diffusion_worker_lock__"
+_LOCK_TYPE = type(threading.Lock())
 
 
 class DiffusionWorkerError(RuntimeError):
@@ -108,19 +111,22 @@ class _RemoteRef:
 
 
 class _Pending:
-    __slots__ = ("event", "ok", "value")
+    __slots__ = ("event", "ok", "value", "generation")
 
-    def __init__(self) -> None:
+    def __init__(self, generation: int = 0) -> None:
         self.event = threading.Event()
         self.ok = False
         self.value: Any = None
+        # The child that answers; a respawned one reuses its ids, so results are read against this.
+        self.generation = generation
 
 
 class _Session:
     """One child process and the calls waiting on it; ``dead`` is set once, under ``lock``."""
 
-    def __init__(self, proc: subprocess.Popen) -> None:
+    def __init__(self, proc: subprocess.Popen, generation: int) -> None:
         self.proc = proc
+        self.generation = generation
         self.lock = threading.Lock()
         self.pending: dict[int, _Pending] = {}
         self.dead: Optional[str] = None
@@ -194,8 +200,8 @@ class DiffusionWorkerClient:
                     raise DiffusionWorkerError(
                         f"Could not start the image worker with {self.python_executable}: {exc}"
                     ) from exc
-                session = self._session = _Session(proc)
                 self.generation += 1
+                session = self._session = _Session(proc, self.generation)
                 threading.Thread(
                     target = self._drain_stderr,
                     args = (proc,),
@@ -356,7 +362,7 @@ class DiffusionWorkerClient:
         body = pickle.dumps((account, *payload), protocol = _PICKLE_PROTOCOL)
         session = self._ensure_started()
         call_id = next(self._ids)
-        pending = _Pending()
+        pending = _Pending(session.generation)
         with session.lock:
             if session.dead is not None:
                 raise DiffusionWorkerCrashed(session.dead)
@@ -392,12 +398,25 @@ class DiffusionWorkerClient:
         account: Any = None,
         **kwargs: Any,
     ) -> Any:
+        return self.call_from(method, *args, account = account, **kwargs)[0]
+
+    def call_from(
+        self,
+        method: str,
+        *args: Any,
+        account: Any = None,
+        **kwargs: Any,
+    ) -> tuple[Any, int]:
+        """The result and the generation of the child that produced it."""
         _, pending = self.submit("call", method, args, kwargs, account = account)
-        return self.result(pending)
+        return self.result(pending), pending.generation
 
     def getattr(self, name: str) -> Any:
+        return self.getattr_from(name)[0]
+
+    def getattr_from(self, name: str) -> tuple[Any, int]:
         _, pending = self.submit("getattr", name)
-        return self.result(pending)
+        return self.result(pending), pending.generation
 
     def shutdown(self, timeout: float = _SHUTDOWN_TIMEOUT_SECONDS) -> None:
         with self._lock:
@@ -441,28 +460,38 @@ class _RemoteToken:
 
 
 class _RemoteLock:
-    """The worker backend's ``_generate_lock``, acquired and released in the worker."""
+    """A ``threading.Lock`` attribute of the worker backend (``_generate_lock``, ``_lock``), acquired
+    and released in the worker, so the server's segmenter, detailer and handoff checks stay off its renders."""
 
-    __slots__ = ("_client",)
+    __slots__ = ("_client", "_name", "_held")
 
-    def __init__(self, client: "DiffusionWorkerClient") -> None:
+    def __init__(self, client: "DiffusionWorkerClient", name: str) -> None:
         self._client = client
+        self._name = name
+        self._held: Optional[int] = None
 
     def acquire(
         self,
         blocking: bool = True,
         timeout: float = -1,
     ) -> bool:
-        return self._client.call("_generate_lock.acquire", blocking, timeout)
+        acquired, generation = self._client.call_from(f"{self._name}.acquire", blocking, timeout)
+        if acquired:
+            self._held = generation
+        return acquired
 
     def release(self) -> None:
+        held, self._held = self._held, None
+        # Taken in a worker that has since died: the lock died with it, and the new one's is free.
+        if held is not None and held != self._client.generation:
+            return
         try:
-            self._client.call("_generate_lock.release")
+            self._client.call(f"{self._name}.release")
         except DiffusionWorkerCrashed:
-            pass  # the lock died with the worker
+            pass
 
     def locked(self) -> bool:
-        return self._client.call("_generate_lock.locked")
+        return self._client.call(f"{self._name}.locked")
 
     def __enter__(self) -> bool:
         return self.acquire()
@@ -493,14 +522,15 @@ class DiffusionWorkerBackend:
         object.__setattr__(self, "_tokens", weakref.WeakValueDictionary())
         object.__setattr__(self, "_cache_generation", 0)
 
-    def _current_caches(self) -> int:
-        """Call with ``_local_lock`` held: drop proxies a dead child made, whose ids a new child reuses."""
-        generation = self._client.generation
-        if generation != self._cache_generation:
+    def _caches_for(self, generation: int) -> bool:
+        """Call with ``_local_lock`` held. Drops proxies a dead child made, whose ids a new child reuses;
+        False for a result from a child that is no longer current, which must not be cached."""
+        current = self._client.generation
+        if current != self._cache_generation:
             self._refs.clear()
             self._tokens.clear()
-            object.__setattr__(self, "_cache_generation", generation)
-        return generation
+            object.__setattr__(self, "_cache_generation", current)
+        return generation == current
 
     def _ref_dead(self, serial: int) -> None:
         with self._local_lock:
@@ -511,7 +541,9 @@ class DiffusionWorkerBackend:
         from utils.account_context import current_account
         return current_account()
 
-    def _wrap(self, name: str, value: Any) -> Any:
+    def _wrap(self, name: str, value: Any, generation: int) -> Any:
+        if isinstance(value, tuple) and len(value) == 2 and value[0] == _LOCK:
+            return _RemoteLock(self._client, value[1])
         if isinstance(value, tuple) and len(value) == 3 and value[0] == _CALLABLE:
 
             def forward(*args: Any, **kwargs: Any) -> Any:
@@ -520,11 +552,13 @@ class DiffusionWorkerBackend:
                 args = tuple(self._outgoing(a, sent) for a in args)
                 kwargs = {k: self._outgoing(v, sent) for k, v in kwargs.items()}
                 try:
-                    result = self._client.call(name, *args, account = self._account(), **kwargs)
+                    result, produced_by = self._client.call_from(
+                        name, *args, account = self._account(), **kwargs
+                    )
                 except BaseException:
                     self._client.release_callbacks(sent)
                     raise
-                return self._incoming(result)
+                return self._incoming(result, produced_by)
 
             forward.__name__ = name
             # The routes probe the engine's signature to decide which options it takes.
@@ -535,7 +569,8 @@ class DiffusionWorkerBackend:
             # the worker says when that object dies, and the entry goes.
             serial = value[2]
             with self._local_lock:
-                generation = self._current_caches()
+                if not self._caches_for(generation):
+                    return _RemoteRef(value[1], serial, generation)
                 ref = self._refs.get(serial)
                 if ref is None:
                     ref = self._refs[serial] = _RemoteRef(value[1], serial, generation)
@@ -545,7 +580,7 @@ class DiffusionWorkerBackend:
     def __getattr__(self, name: str) -> Any:
         if name.startswith("__"):
             raise AttributeError(name)
-        return self._wrap(name, self._client.getattr(name))
+        return self._wrap(name, *self._client.getattr_from(name))
 
     def __setattr__(self, name: str, value: Any) -> None:
         raise AttributeError(f"{name} lives in the image worker and cannot be set from the server")
@@ -560,21 +595,21 @@ class DiffusionWorkerBackend:
             return marker
         return value
 
-    def _incoming(self, value: Any) -> Any:
+    def _incoming(self, value: Any, generation: int) -> Any:
         if not (isinstance(value, tuple) and len(value) == 2):
             return value
         kind, ident = value
         if kind == _TOKEN:
             # One proxy per worker object, so ``is`` and ``in`` on turns keep working in the server.
             with self._local_lock:
-                generation = self._current_caches()
+                if not self._caches_for(generation):
+                    return _RemoteToken(ident, generation)
                 token = self._tokens.get(ident)
                 if token is None:
                     token = self._tokens[ident] = _RemoteToken(ident, generation)
                     weakref.finalize(token, self._client.forget, generation, _TOKEN, ident)
             return token
         if kind == _HANDLE:
-            generation = self._client.generation
 
             def call_handle(*args: Any, **kwargs: Any) -> Any:
                 # What it would undo (a listener) died with the child that handed it out.
@@ -585,11 +620,6 @@ class DiffusionWorkerBackend:
             weakref.finalize(call_handle, self._client.forget, generation, _HANDLE, ident)
             return call_handle
         return value
-
-    @property
-    def _generate_lock(self) -> "_RemoteLock":
-        # The segmenter, detailer and prompt upsampler take the worker's own lock to stay off its renders.
-        return _RemoteLock(self._client)
 
     @contextmanager
     def jump_slot_queue(self):
@@ -872,6 +902,8 @@ def _child_guard(engine: Any, spec: tuple) -> Callable[[], bool]:
 
 
 def _encode_attr(name: str, value: Any) -> Any:
+    if isinstance(value, _LOCK_TYPE):
+        return (_LOCK, name)
     if callable(value) and not isinstance(value, type):
         return (_CALLABLE, name, _encode_signature(value))
     if value is None or isinstance(value, (bool, int, float, str, bytes)):
