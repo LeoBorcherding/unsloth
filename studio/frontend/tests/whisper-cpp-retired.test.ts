@@ -242,3 +242,17 @@ test("a Transcribe pick the host could not settle goes as whisper.cpp's repo on 
     /: repo !== sttRepo && isRetiredWhisperChoice\(repo, ""\)\s*\?\s*"gguf"/,
   );
 });
+
+test("a reference transcript on the Voice model settles a saved whisper.cpp pick first", () => {
+  const reference = readSrc("features/audio/hooks/use-reference-transcribe.ts");
+  assert.match(
+    reference,
+    /const voiceFromWhisperCpp = !repo && voice\.sttModelFromWhisperCpp;\s*const settledVoice = voiceFromWhisperCpp\s*\?\s*await settleSttModelForHost\(\)\.catch\(\(\) => null\)/,
+  );
+  assert.match(reference, /: \(settledVoice \?\? voice\.sttModel\);/);
+  assert.match(
+    reference,
+    /const engine = !repo\s*\?\s*voiceFromWhisperCpp && !settledVoice\s*\?\s*"gguf"\s*:\s*sttEngineFor\(model\)/,
+  );
+  assert.match(reference, /withSttVariant\(model, settledVoice \? "" : voice\.sttGgufVariant\)/);
+});
