@@ -55401,6 +55401,20 @@ def _fallback_gate_kwarg(begin_load, gate) -> dict:
     return {}
 
 
+def _torch_kernel_gate_for(fam, engine, kind):
+    """No ROCm one-kernel-pack refusal for a pick sd.cpp serves; DiffusionBackend re-checks its card if it falls back."""
+    from contextlib import nullcontext
+
+    from core.inference.diffusion_device import off_torch_kernels
+    from core.inference.diffusion_engine_router import pins_native_engine
+
+    try:
+        native = pins_native_engine(fam, engine = engine, model_kind = kind)
+    except Exception:  # noqa: BLE001 -- refuse_engine_pick already answered a bad engine; keep the gate
+        native = False
+    return off_torch_kernels() if native else nullcontext()
+
+
 async def _selected_gpu_ordinal(gpu_ids, *, allow_ranking: bool = True) -> Optional[int]:
     """The torch ordinal for a request's ``gpu_ids``, or None when there is nothing to honour.
 
@@ -55660,7 +55674,10 @@ async def diffusion_download_plan(
         gpu_ordinal = None
         training = fam is not None and await asyncio.to_thread(_training_is_active)
         if fam is not None:
-            gpu_ordinal = await _selected_gpu_ordinal(request.gpu_ids, allow_ranking = not training)
+            with _torch_kernel_gate_for(fam, request.engine, kind):
+                gpu_ordinal = await _selected_gpu_ordinal(
+                    request.gpu_ids, allow_ranking = not training
+                )
         # Plan for the engine /images/load will pick: a GGUF on a GPU-less host routes to native
         # sd.cpp, which reads different files. Card-scoped, since the failure records are per card.
         predicted = (
@@ -56043,7 +56060,8 @@ async def load_diffusion_model_gated(
         device = await asyncio.to_thread(lambda: resolve_diffusion_device_target().device)
         needs_gpu = device != "cpu"
         # Refuse bad picks before eviction or staging; begin_load re-checks only after the arbiter takes GPU
-        gpu_ordinal = await _selected_gpu_ordinal(request.gpu_ids)
+        with _torch_kernel_gate_for(fam, request.engine, kind):
+            gpu_ordinal = await _selected_gpu_ordinal(request.gpu_ids)
 
         def _preflight(target):
             # Gated/unreadable-companion refusal, asked of ONE engine (they check different repos).

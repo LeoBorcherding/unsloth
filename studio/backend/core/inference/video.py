@@ -133,6 +133,7 @@ from .diffusion_device import (
     pin_cuda_ordinal,
     placed_cuda_ordinal,
     auto_cuda_ordinal_for_load,
+    kpack_safe_auto_ordinal,
     resolve_diffusion_device_target,
     resolve_selected_cuda_ordinal,
     resolve_selected_cuda_ordinals,
@@ -780,6 +781,7 @@ def assert_video_precision_available(
         checkpoint_filename = checkpoint_filename,
         checkpoint_repo = checkpoint_repo,
     )
+    gpu_ordinal = kpack_safe_auto_ordinal(gpu_ordinal)
     if getattr(fam, "name", None) == "minimax-h3" and model_kind == "pipeline":
         # Refuse before the eviction and the pull: without bf16 every precision lands on the dense weights.
         with diffusion_device_scope(gpu_ordinal):
@@ -8304,7 +8306,7 @@ class VideoBackend:
         )
         if auto_ordinal:
             # Automatic, after validation: one GPU, Apple, CPU and ROCm skip every probe here.
-            gpu_ordinal = auto_cuda_ordinal_for_load()
+            gpu_ordinal = kpack_safe_auto_ordinal(auto_cuda_ordinal_for_load())
         # Refuse an EXPLICIT precision this host can never honor BEFORE the load starts, so the route answers 409 with
         # the reason instead of evicting the resident model and pulling tens of GB first. Footprint-dependent declines
         # still surface via load-progress. The ROUTE makes the same call earlier still (see

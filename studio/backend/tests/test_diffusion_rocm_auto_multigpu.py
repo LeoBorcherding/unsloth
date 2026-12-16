@@ -263,3 +263,35 @@ def test_nvidia_replica_card_room_is_nvidia_smi_only(monkeypatch):
     assert cr.replica_card_limit_mib(1) is None
     monkeypatch.setattr(sd_cpp_multigpu, "card_limit_mib", lambda o: 9000)
     assert cr.replica_card_limit_mib(1) == 9000
+
+
+def test_rocm_automatic_leaves_out_cards_on_another_kernel_pack(monkeypatch):
+    # Before HIP 10.1 one kernel pack serves every card in the process, so a card of another arch faults at launch.
+    from utils.hardware import hardware as hw
+
+    _host(monkeypatch, physical = 3, visible = (0, 1, 2))
+    monkeypatch.setattr(hw, "rocm_ordinals_on_another_arch_pack", lambda: ("gfx1100", {2}))
+    selection, note = mg.automatic_selection_and_reason(0)
+    assert note is None and selection is not None and selection.secondaries == (1,)
+    monkeypatch.setattr(hw, "rocm_ordinals_on_another_arch_pack", lambda: ("gfx1100", {1, 2}))
+    selection, note = mg.automatic_selection_and_reason(0)
+    assert selection is None and note is not None and "cuda:1" in note and "gfx1100" in note
+    assert mg.one_card_note(0, mg.AUTOMATIC_ORDINALS)[0] is None
+
+
+def test_sd_cpp_automatic_keeps_cards_on_another_kernel_pack(monkeypatch):
+    # sd-cli loads its own kernels in its own process.
+    from core.inference.sd_cpp_backend import SdCppDiffusionBackend
+    from utils.hardware import hardware as hw
+
+    _host(monkeypatch)
+    monkeypatch.setattr(hw, "rocm_ordinals_on_another_arch_pack", lambda: ("gfx1100", {1}))
+    seen = []
+
+    @mg.with_load_selection
+    def _run_load(self, **kwargs):
+        seen.append(mg.current_selection())
+
+    backend = SdCppDiffusionBackend.__new__(SdCppDiffusionBackend)
+    _run_load(backend, gpu_ordinal = 0, _gpu_ordinals = mg.AUTOMATIC_ORDINALS)
+    assert seen[0] is not None and seen[0].secondaries == (1,)

@@ -129,6 +129,7 @@ from .diffusion_device import (
     pin_cuda_ordinal,
     placed_cuda_ordinal,
     auto_cuda_ordinal_for_load,
+    kpack_safe_auto_ordinal,
     resolve_diffusion_device_target,
     resolve_selected_cuda_ordinal,
     resolve_selected_cuda_ordinals,
@@ -6490,6 +6491,8 @@ class DiffusionBackend:
             # The variant base the loader derives from the pick's name (a FLUX.2 Klein 9B checkpoint), network-free:
             # judged on the family default, the int8 gate would check another variant's encoder file.
             base_repo = named_variant_base(fam, repo_id, gguf_filename) or base_repo
+        # Judge the card the automatic load will move to, not a card 0 the loaded kernel pack can't run.
+        gpu_ordinal = kpack_safe_auto_ordinal(gpu_ordinal)
         with diffusion_device_scope(gpu_ordinal):
             target = self._target_for_ordinal(fam, gpu_ordinal)
             return self._assert_precision_for_target(
@@ -7716,6 +7719,11 @@ class DiffusionBackend:
                 if resolve_diffusion_device_target().device == "cuda"
                 else None
             )
+        elif gpu_ordinal is not None and gpu_ids:
+            from utils.hardware import hardware as hw
+
+            # The route skips this for a pick it expected sd.cpp to serve.
+            hw.reject_ordinals_on_another_arch_pack([gpu_ordinal])
         gpu_ordinals = (
             resolve_selected_cuda_ordinals(gpu_ids)
             if gpu_ids
@@ -7743,7 +7751,7 @@ class DiffusionBackend:
         _refuse_lora_without_loader(fam, loras)
         if auto_ordinal:
             # Automatic, after validation: one GPU, Apple, CPU and ROCm skip every probe here.
-            gpu_ordinal = auto_cuda_ordinal_for_load()
+            gpu_ordinal = kpack_safe_auto_ordinal(auto_cuda_ordinal_for_load())
         card_replicas = None
         if gpu_ordinals == AUTOMATIC_ORDINALS:
             card_replicas, gpu_ordinals = self._plan_card_replicas(

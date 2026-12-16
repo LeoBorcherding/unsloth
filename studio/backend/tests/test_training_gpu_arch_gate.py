@@ -307,6 +307,184 @@ class TestMultiArchKernelPacks:
             _hw_module.reject_gpu_ids_without_torch_kernels([0])
 
 
+class TestOneLoadedPackPerProcess:
+    """RX 5700 XT (gfx1010) + RX 6500 XT (gfx1034), both packs installed: the rocm7.14.0 HIP runtime loads the gfx1010
+    pack for both cards, and the image engine's first kernel on the 6500 XT kills the backend."""
+
+    def _torch(
+        self,
+        tmp_path,
+        devices,
+        packs = ("torch_gfx1010.kpack", "torch_gfx1034.kpack"),
+        hip = "7.14.60850",
+    ):
+        torch = TestMultiArchKernelPacks._torch(self, tmp_path, devices, packs)
+        torch.version.hip = hip
+        return torch
+
+    def test_the_second_arch_is_foreign(self, monkeypatch, no_mask, tmp_path):
+        _install(monkeypatch, self._torch(tmp_path, [_props("gfx1010:xnack-"), _props("gfx1034")]))
+        assert _hw_module.rocm_ordinals_on_another_arch_pack() == ("gfx1010", {1})
+
+    @pytest.mark.parametrize(
+        "devices, packs, hip",
+        [
+            (["gfx1201", "gfx1201"], ("torch_gfx1201.kpack",), "7.14.60850"),
+            (["gfx1010", "gfx1034"], ("torch_gfx1010.kpack", "torch_gfx1034.kpack"), "10.1.62500"),
+            (["gfx1010", "gfx1034"], None, "7.14.60850"),
+            (["", "gfx1034"], ("torch_gfx1010.kpack", "torch_gfx1034.kpack"), "7.14.60850"),
+        ],
+        ids = ["same_arch", "per_arch_runtime", "no_packs", "unread_first_card"],
+    )
+    def test_nothing_is_foreign(self, monkeypatch, no_mask, tmp_path, devices, packs, hip):
+        _install(monkeypatch, self._torch(tmp_path, [_props(a) for a in devices], packs, hip))
+        assert _hw_module.rocm_ordinals_on_another_arch_pack()[1] == set()
+
+    def test_an_uncovered_first_card_loads_the_next_pack(self, monkeypatch, no_mask, tmp_path):
+        torch = self._torch(
+            tmp_path, [_props("gfx1036"), _props("gfx1101")], ("torch_gfx1101.kpack",)
+        )
+        _install(monkeypatch, torch)
+        assert _hw_module.rocm_ordinals_on_another_arch_pack() == ("gfx1101", {0})
+
+    def test_an_image_pick_of_the_second_card_is_refused(self, monkeypatch, no_mask, tmp_path):
+        from core.inference import diffusion_device as dd
+
+        _install(monkeypatch, self._torch(tmp_path, [_props("gfx1010:xnack-"), _props("gfx1034")]))
+        monkeypatch.setattr(_hw_module, "resolve_requested_gpu_ids", lambda ids: list(ids))
+        monkeypatch.setattr(_hw_module, "get_parent_visible_gpu_ids", lambda: [0, 1])
+        with pytest.raises(ValueError, match = r"GPU 1 .*loads the gfx1010 kernels"):
+            dd.resolve_selected_cuda_ordinals([1])
+        with pytest.raises(ValueError):
+            dd.resolve_selected_cuda_ordinals([0, 1])
+        assert dd.resolve_selected_cuda_ordinals([0]) == [0]
+
+    def test_an_automatic_load_leaves_a_card_0_that_cannot_run_the_pack(
+        self, monkeypatch, no_mask, tmp_path
+    ):
+        from core.inference import diffusion_device as dd
+
+        torch = self._torch(
+            tmp_path, [_props("gfx1036"), _props("gfx1101")], ("torch_gfx1101.kpack",)
+        )
+        _install(monkeypatch, torch)
+        assert dd.kpack_safe_auto_ordinal(None) == 1
+        assert dd.kpack_safe_auto_ordinal(0) == 0
+
+    def test_an_automatic_load_stays_put_when_card_0_runs_the_pack(
+        self, monkeypatch, no_mask, tmp_path
+    ):
+        from core.inference import diffusion_device as dd
+        _install(monkeypatch, self._torch(tmp_path, [_props("gfx1010:xnack-"), _props("gfx1034")]))
+        assert dd.kpack_safe_auto_ordinal(None) is None
+
+    def test_an_sdk_wheel_without_a_hip_version_reads_the_rocm_tag(
+        self, monkeypatch, no_mask, tmp_path
+    ):
+        torch = self._torch(tmp_path, [_props("gfx1010:xnack-"), _props("gfx1034")], hip = None)
+        torch.__version__ = "2.11.0+rocm7.14.0"
+        _install(monkeypatch, torch)
+        assert _hw_module.rocm_ordinals_on_another_arch_pack() == ("gfx1010", {1})
+
+    def test_a_pick_sd_cpp_serves_is_not_refused(self, monkeypatch, no_mask, tmp_path):
+        from core.inference import diffusion_device as dd
+
+        _install(monkeypatch, self._torch(tmp_path, [_props("gfx1010:xnack-"), _props("gfx1034")]))
+        monkeypatch.setattr(_hw_module, "resolve_requested_gpu_ids", lambda ids: list(ids))
+        monkeypatch.setattr(_hw_module, "get_parent_visible_gpu_ids", lambda: [0, 1])
+        with dd.off_torch_kernels():
+            assert dd.resolve_selected_cuda_ordinals([1]) == [1]
+        with pytest.raises(ValueError):
+            dd.resolve_selected_cuda_ordinals([1])
+
+    @pytest.mark.parametrize(
+        "engine_env, engine, kind, off_torch, gated",
+        [
+            ("sd_cpp", None, "gguf", None, False),
+            ("auto", "sd_cpp", "gguf", None, False),
+            ("auto", None, "gguf", None, True),
+            ("sd_cpp", None, "pipeline", None, True),
+            ("auto", None, "gguf", "vulkan", False),
+            ("diffusers", None, "gguf", "vulkan", True),
+            ("auto", "diffusers", "gguf", "vulkan", True),
+        ],
+        ids = [
+            "env_pins_native",
+            "load_picks_native",
+            "auto_gguf",
+            "pipeline_runs_in_process",
+            "off_torch_device",
+            "env_forces_diffusers_over_off_torch",
+            "load_picks_diffusers_over_off_torch",
+        ],
+    )
+    def test_the_image_route_gates_only_in_process_picks(
+        self, monkeypatch, no_mask, tmp_path, engine_env, engine, kind, off_torch, gated
+    ):
+        from core.inference import diffusion_device as dd
+        from core.inference import diffusion_engine_router as router
+        from routes import inference as routes
+
+        _install(monkeypatch, self._torch(tmp_path, [_props("gfx1010:xnack-"), _props("gfx1034")]))
+        monkeypatch.setattr(_hw_module, "resolve_requested_gpu_ids", lambda ids: list(ids))
+        monkeypatch.setattr(_hw_module, "get_parent_visible_gpu_ids", lambda: [0, 1])
+        monkeypatch.setattr(router, "off_torch_sd_cpp_device", lambda *a, **k: off_torch)
+        monkeypatch.setattr(router, "predict_engine", lambda *a, **k: router.ENGINE_SD_CPP)
+        monkeypatch.setenv("UNSLOTH_DIFFUSION_ENGINE", engine_env)
+        with routes._torch_kernel_gate_for(types.SimpleNamespace(), engine, kind):
+            if gated:
+                with pytest.raises(ValueError):
+                    dd.resolve_selected_cuda_ordinals([1])
+            else:
+                assert dd.resolve_selected_cuda_ordinals([1]) == [1]
+
+    @pytest.mark.parametrize("predicted", ["diffusers", ValueError])
+    def test_the_image_route_gates_an_off_torch_load_that_falls_back(
+        self, monkeypatch, no_mask, tmp_path, predicted
+    ):
+        # No usable sd.cpp build (install off): selection falls back to diffusers on torch's card, so the gate stays.
+        from core.inference import diffusion_device as dd
+        from core.inference import diffusion_engine_router as router
+        from routes import inference as routes
+
+        def _predict(*a, **k):
+            if predicted is ValueError:
+                raise ValueError("refused")
+            return predicted
+
+        _install(monkeypatch, self._torch(tmp_path, [_props("gfx1010:xnack-"), _props("gfx1034")]))
+        monkeypatch.setattr(_hw_module, "resolve_requested_gpu_ids", lambda ids: list(ids))
+        monkeypatch.setattr(_hw_module, "get_parent_visible_gpu_ids", lambda: [0, 1])
+        monkeypatch.setattr(router, "off_torch_sd_cpp_device", lambda *a, **k: "vulkan")
+        monkeypatch.setattr(router, "predict_engine", _predict)
+        monkeypatch.setenv("UNSLOTH_DIFFUSION_ENGINE", "auto")
+        with routes._torch_kernel_gate_for(types.SimpleNamespace(), None, "gguf"):
+            with pytest.raises(ValueError):
+                dd.resolve_selected_cuda_ordinals([1])
+
+    @pytest.mark.parametrize("off_torch, kind", [("vulkan", "gguf"), (None, "gguf")])
+    def test_the_image_route_gates_when_the_native_engine_is_disabled(
+        self, monkeypatch, no_mask, tmp_path, off_torch, kind
+    ):
+        # UNSLOTH_DIFFUSION_SD_CPP=0 sends the load to diffusers before the off-torch device or a native-only GGUF counts.
+        from core.inference import diffusion_device as dd
+        from core.inference import diffusion_engine_router as router
+        from routes import inference as routes
+
+        _install(monkeypatch, self._torch(tmp_path, [_props("gfx1010:xnack-"), _props("gfx1034")]))
+        monkeypatch.setattr(_hw_module, "resolve_requested_gpu_ids", lambda ids: list(ids))
+        monkeypatch.setattr(_hw_module, "get_parent_visible_gpu_ids", lambda: [0, 1])
+        monkeypatch.setattr(router, "off_torch_sd_cpp_device", lambda *a, **k: off_torch)
+        monkeypatch.setattr(router, "native_gguf_only", lambda fam, kind: off_torch is None)
+        monkeypatch.setenv("UNSLOTH_DIFFUSION_ENGINE", "auto")
+        monkeypatch.setenv("UNSLOTH_DIFFUSION_SD_CPP", "0")
+        with routes._torch_kernel_gate_for(None, None, kind):
+            with pytest.raises(ValueError):
+                dd.resolve_selected_cuda_ordinals([1])
+        with routes._torch_kernel_gate_for(None, "sd_cpp", kind):
+            assert dd.resolve_selected_cuda_ordinals([1]) == [1]
+
+
 class TestIdSpace:
     """Results are consumed as physical ids, so ordinals map through the mask."""
 
@@ -622,3 +800,23 @@ class TestThePinLandsOnTheKeptCard:
             os.environ["ROCR_VISIBLE_DEVICES"] = "1,0"
             apply_gpu_ids([1], backend = DeviceType.CUDA.value)
             assert os.environ["CUDA_VISIBLE_DEVICES"] == "1"
+
+
+def test_the_precision_preflight_judges_the_card_an_automatic_load_moves_to(monkeypatch):
+    from core.inference import diffusion as d
+
+    seen = []
+    monkeypatch.setattr(d, "kpack_safe_auto_ordinal", lambda o: 1 if o is None else o)
+    monkeypatch.setattr(d, "precision_fallback_allowed", lambda: False)
+    backend = d.DiffusionBackend.__new__(d.DiffusionBackend)
+    monkeypatch.setattr(backend, "_target_for_ordinal", lambda fam, o: seen.append(o) or object())
+    monkeypatch.setattr(
+        backend, "_assert_precision_for_target", lambda *a, **k: None, raising = False
+    )
+    backend.assert_precision_available(
+        None, model_kind = "pipeline", transformer_quant = "int8", gpu_ordinal = None
+    )
+    backend.assert_precision_available(
+        None, model_kind = "pipeline", transformer_quant = "int8", gpu_ordinal = 0
+    )
+    assert seen == [1, 0]

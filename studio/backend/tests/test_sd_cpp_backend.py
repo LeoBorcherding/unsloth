@@ -2775,6 +2775,45 @@ def test_the_native_engine_resolves_a_bare_gpu_selection_itself(monkeypatch):
     assert captured["gpu_ordinal"] == 1
 
 
+def test_the_native_engine_skips_the_torch_kernel_pack_gate(monkeypatch):
+    # sd-cli loads its own kernels in its own process, so the torch process's one loaded pack cannot refuse its card.
+    import core.inference.sd_cpp_backend as backend_module
+    from core.inference import diffusion_device as dd
+    from utils.hardware import hardware as hw
+
+    monkeypatch.setattr(hw, "rocm_ordinals_on_another_arch_pack", lambda: ("gfx1010", {1}))
+    monkeypatch.setattr(hw, "resolve_requested_gpu_ids", lambda ids: list(ids))
+    monkeypatch.setattr(hw, "get_parent_visible_gpu_ids", lambda: [0, 1])
+    monkeypatch.setattr(
+        backend_module,
+        "resolve_diffusion_device_target",
+        lambda **kw: types.SimpleNamespace(device = "cuda"),
+    )
+    monkeypatch.setattr(
+        backend_module,
+        "resolve_selected_cuda_ordinal",
+        lambda ids: dd.resolve_selected_cuda_ordinals(ids)[0],
+    )
+    b = SdCppDiffusionBackend(engine = _FakeEngine())
+    captured: dict = {}
+
+    def _fake_thread(
+        target = None,
+        kwargs = None,
+        **_,
+    ):
+        captured.update(kwargs or {})
+        return types.SimpleNamespace(start = lambda: None, join = lambda *a, **k: None)
+
+    monkeypatch.setattr(backend_module.threading, "Thread", _fake_thread)
+    b.begin_load(
+        "unsloth/Z-Image-Turbo-GGUF",
+        gguf_filename = "z-image-turbo-Q4_K_M.gguf",
+        gpu_ids = [1],
+    )
+    assert captured["gpu_ordinal"] == 1
+
+
 def test_an_unresolvable_device_pin_says_so_and_still_loads(tmp_path, capsys):
     # Older builds treat --list-devices as fatal, so an unresolved pick runs on the default device.
     binary = tmp_path / "sd-cli-old"
