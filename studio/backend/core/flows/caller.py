@@ -86,6 +86,7 @@ def revoke_run_key(key_id: Optional[int]) -> None:
         return
     try:
         from auth import storage
+
         # Deleted, not deactivated: every run, invoke and probe mints one, so rows would pile up.
         storage.delete_internal_api_key(key_id)
     except Exception:

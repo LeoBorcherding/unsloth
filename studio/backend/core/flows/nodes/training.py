@@ -564,7 +564,6 @@ def _names_media(file: str) -> bool:
     if file.lower().endswith(".parquet"):
         # Compressed pages hide the text: read only string leaves, never an Image struct's bytes.
         import pyarrow.parquet as pq
-
         try:
             parquet = pq.ParquetFile(file)
             schema = parquet.schema

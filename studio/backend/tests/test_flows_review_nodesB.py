@@ -23,12 +23,7 @@ class Ctx:
         self.inputs, self.params = inputs or {}, params or {}
         self.seed, self.node_id = 7, "n1"
 
-    async def call(
-        self,
-        method,
-        path,
-        **kw,
-    ):
+    async def call(self, method, path, **kw):
         self.calls.append((method, path, kw.get("json")))
         return self.answer(method, path, kw.get("json"))
 
@@ -122,7 +117,11 @@ def test_embed_rank_batches_inputs_and_skips_empty_strings():
 def _chain(n):
     # c0 reads c1, c1 reads c2, ...: listed first, so each visit descends the whole chain.
     return [
-        {"name": f"c{i}", "column_type": "expression", "expr": "{{ c%d }}" % (i + 1) if i < n - 1 else "1"}
+        {
+            "name": f"c{i}",
+            "column_type": "expression",
+            "expr": "{{ c%d }}" % (i + 1) if i < n - 1 else "1",
+        }
         for i in range(n)
     ]
 
@@ -183,7 +182,8 @@ def test_names_media_reads_string_leaves_only(tmp_path):
         pa.table(
             {
                 "text": ["plain"] * rows,
-                "image": [{"bytes": blob, "path": None}] * (rows - 1) + [{"bytes": blob, "path": "x.png"}],
+                "image": [{"bytes": blob, "path": None}] * (rows - 1)
+                + [{"bytes": blob, "path": "x.png"}],
             }
         ),
         file,

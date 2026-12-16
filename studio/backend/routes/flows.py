@@ -468,8 +468,7 @@ def export_recipe(body: RecipeExportBody) -> dict:
         and not n.get("disabled")
     }
     wired = any(
-        e.get("target") in steps and e.get("target_port") == "seed"
-        for e in doc.get("edges") or []
+        e.get("target") in steps and e.get("target_port") == "seed" for e in doc.get("edges") or []
     )
     try:
         graph = recipe_graph(doc, body.group_id, wired)

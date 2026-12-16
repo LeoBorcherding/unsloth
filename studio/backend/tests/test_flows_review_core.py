@@ -131,7 +131,6 @@ async def test_an_unnamed_flow_output_is_returned_as_result():
 
 def test_a_run_key_outlives_a_spare_that_starts_the_longest_run():
     from core.flows.schema import MAX_RUN_SECONDS
-
     lifetime = flow_caller.FLOW_KEY_LIFETIME.total_seconds()
     assert lifetime > MAX_RUN_SECONDS + engine_mod.SPARE_KEY_IDLE_S
 

@@ -304,9 +304,7 @@ async def embed_rank(ctx: NodeContext) -> dict:
     vectors: dict[str, Any] = {}
     for start in range(0, len(texts), EMBED_BATCH):
         batch = texts[start : start + EMBED_BATCH]
-        answer = await ctx.call(
-            "POST", "/v1/embeddings", json = {"model": "default", "input": batch}
-        )
+        answer = await ctx.call("POST", "/v1/embeddings", json = {"model": "default", "input": batch})
         rows = answer.get("data") if isinstance(answer, dict) else None
         if not isinstance(rows, list) or len(rows) != len(batch):
             raise FlowNodeError("The embedding model returned no vectors")

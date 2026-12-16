@@ -2504,7 +2504,6 @@ def _adapters_restart() -> bool:
 
 def _local_fingerprint(path: str) -> Optional[list]:
     from hub.services.models.account_access import model_visible
-
     if not model_visible(path):
         # Never walked: this account's load refuses it, and no cached output may match it.
         return [["unlisted", uuid.uuid4().hex]]

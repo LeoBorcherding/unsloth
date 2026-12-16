@@ -399,7 +399,9 @@ def chart(
         values = [_number(points[v].get(column)) if v in points else None for v in seen_x]
         entry: dict[str, Any] = {"name": name, "y": values}
         if error:
-            entry["error"] = [_number(points[v].get(error)) if v in points else None for v in seen_x]
+            entry["error"] = [
+                _number(points[v].get(error)) if v in points else None for v in seen_x
+            ]
         series.append(entry)
     units = {by_id[m].get("unit") for m in y}
     unit = units.pop() if len(units) == 1 else None
