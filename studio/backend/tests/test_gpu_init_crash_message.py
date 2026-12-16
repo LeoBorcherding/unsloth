@@ -2091,7 +2091,9 @@ class TestFitStepCrashRetry:
         assert backend._weights_fit_each_card("m", [0, 1], free, weights, 0, None, {}) is True
         assert backend._weights_fit_each_card("m", [0, 1], free, weights, 0, none, {}) is False
         # -mg indexes the launch-ordered devices.
-        assert backend._weights_fit_each_card("m", [0, 1], free, weights, 0, [*none, "-mg", "1"], {})
+        assert backend._weights_fit_each_card(
+            "m", [0, 1], free, weights, 0, [*none, "-mg", "1"], {}
+        )
         assert backend._weights_fit_each_card("m", [1, 0], free, weights, 0, none, {}) is True
         for bad in ("x", "2", "-1"):
             args = [*none, "--main-gpu", bad]
