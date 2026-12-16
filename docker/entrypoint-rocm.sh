@@ -156,9 +156,11 @@ DEV_ROOT="${UNSLOTH_DEV_ROOT:-}"
 BUILD_INFO="${UNSLOTH_ROCM_BUILD_INFO:-/etc/unsloth-rocm-build}"
 IMAGE_ROCM=""
 IMAGE_GFX=""
+IMAGE_TORCH_SPEC=""
 if [[ -r "$BUILD_INFO" ]]; then
     IMAGE_ROCM="$(sed -n 's/^ROCM_VERSION=//p' "$BUILD_INFO")"
     IMAGE_GFX="$(sed -n 's/^ROCM_GFX=//p' "$BUILD_INFO")"
+    IMAGE_TORCH_SPEC="$(sed -n 's/^TORCH_SPEC=//p' "$BUILD_INFO")"
 fi
 # A per-arch image has native kernels; a leftover HSA_OVERRIDE_GFX_VERSION would present
 # an arch the image lacks.
@@ -327,8 +329,9 @@ fi
 
 # Check 3: torch.cuda.is_available() on a HIP build; check torch.version.hip first.
 # Checks 3 and 4 share one interpreter: each `python -` re-imports torch (seconds per start).
-IMAGE_ROCM="$IMAGE_ROCM" UNSLOTH_ROCM_DEV_PATH="$UNSLOTH_ROCM_DEV_PATH" IMAGE_GFX="$IMAGE_GFX" python - >&2 <<'PY' || exit 1
+IMAGE_ROCM="$IMAGE_ROCM" UNSLOTH_ROCM_DEV_PATH="$UNSLOTH_ROCM_DEV_PATH" IMAGE_GFX="$IMAGE_GFX" IMAGE_TORCH_SPEC="$IMAGE_TORCH_SPEC" python - >&2 <<'PY' || exit 1
 import os
+import re
 import sys
 
 import torch
@@ -404,6 +407,14 @@ def rocm_tuple(v):
 
 
 here = rocm_tuple(image_rocm)
+# A ROCm 10 image carries AMD's device kernels for the arches named by its torch extras.
+rocm10_devices = set(re.findall(r"device-(gfx[0-9a-z]+)", os.environ.get("IMAGE_TORCH_SPEC", "")))
+# Every arch whl-next publishes a device extra for (Dockerfile.rocm's 10.1.0 check).
+ROCM10_ARCHES = {"gfx908", "gfx90a", "gfx942", "gfx950", "gfx1010", "gfx1011", "gfx1012", "gfx1200", "gfx1201", "gfx1250"}
+ROCM10_ARCHES |= {f"gfx103{i}" for i in range(7)} | {f"gfx110{i}" for i in range(4)} | {f"gfx115{i}" for i in range(4)}
+if here >= (10, 0):
+    print(f"NOTE: ROCm {image_rocm} image: no bitsandbytes (it has no ROCm 10 library yet), so")
+    print("      load_in_4bit is unavailable; train 16-bit LoRA (load_in_4bit=False).")
 
 # gfx -> (family, note). Families only: the marketing-name tables live in
 # install.sh and studio/, and are kept in parity by their own test.
@@ -485,7 +496,21 @@ for i in range(torch.cuda.device_count()):
         print("       with UNSLOTH_ALLOW_CPU=1) or llama.cpp over Vulkan for inference.")
         print("       UNSLOTH_SKIP_GPU_CHECK=1 bypasses this check; the results stay wrong.")
         sys.exit(1)
-    if image_gfx:
+    if here >= (10, 0):
+        if arch in rocm10_devices:
+            print(f"  -> {fam or arch}: AMD device kernels for {arch} on ROCm {image_rocm}")
+        elif arch not in ROCM10_ARCHES:
+            print(f"  NOTE: AMD's ROCm 10 wheels have no device kernels for {arch}, so this image cannot run on it.")
+            if arch == "gfx906":
+                print("        Use the gfx906 image: ROCM_VERSION=6.3.4 bash docker/build.sh --rocm --gfx gfx906")
+            else:
+                # every arch the ROCm 7 wheels carry is in ROCM10_ARCHES, so none of them has an image either
+                print(f"        No prebuilt ROCm 7 wheels carry {arch} either; HSA_OVERRIDE_GFX_VERSION to the")
+                print("        nearest built arch on the ROCm 7 image is the only route, and it may not work.")
+        else:
+            print(f"  NOTE: this ROCm {image_rocm} image carries device kernels for {' '.join(sorted(rocm10_devices))},")
+            print(f"        not {arch}. Rebuild: ROCM_VERSION={image_rocm} ROCM_GFX={arch} bash docker/build.sh --rocm")
+    elif image_gfx:
         if arch == image_gfx or (arch in RDNA4 and image_gfx in RDNA4):
             print(f"  -> {fam}: this image was built for {image_gfx}")
             if image_gfx == "gfx906":
