@@ -40,6 +40,7 @@ _FAKE = textwrap.dedent(
     class Holder:
         def __init__(self):
             self.lock = threading.Lock()
+            self.placed_ordinal = 1
 
 
     class Slotted:
@@ -467,6 +468,24 @@ def test_a_dead_workers_ref_never_reads_as_the_new_ones(backend):
     assert backend._thing is backend._thing
 
 
+def test_a_refs_attributes_are_read_from_that_object_in_the_worker(backend):
+    state = backend._state
+    assert state.placed_ordinal == 1
+    assert getattr(state, "missing", None) is None
+    assert state.lock and state.lock is state.lock
+    backend.swap_state()
+    # The old state died in the worker: nothing to read, rather than the new state's value.
+    assert getattr(state, "placed_ordinal", None) is None
+    assert backend._state.placed_ordinal == 1
+
+
+def test_a_dead_workers_ref_reads_no_attributes(backend):
+    stale = backend._state
+    _respawn(backend)
+    assert getattr(stale, "placed_ordinal", None) is None
+    assert backend._state.placed_ordinal == 1
+
+
 def test_a_dead_workers_remover_does_nothing(backend):
     remove = backend.add_slot_listener(lambda: None)
     _respawn(backend)
@@ -701,7 +720,7 @@ def test_a_result_from_a_dead_worker_is_never_cached_as_the_new_ones(backend):
     old = backend._client.generation
     _respawn(backend)
     ref = backend._wrap("_thing", ("_RemoteRef", "_thing", 1), old)
-    assert ref.generation == old
+    assert ref._ref_generation == old
     assert backend._wrap("_thing", ("_RemoteRef", "_thing", 1), old) is not ref
     token = backend._incoming((_TOKEN, 7), old)
     assert token.generation == old

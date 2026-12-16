@@ -99,17 +99,30 @@ def _read_frame(stream) -> Any:
 
 class _RemoteRef:
     """Stands in for a child attribute that cannot cross (a load state holding a pipeline): truthy,
-    and the same object for as long as the child holds the same one, so identity checks still work."""
+    and the same object for as long as the child holds the same one, so identity checks still work.
+    Reading an attribute asks the worker for it on that exact object."""
 
-    __slots__ = ("name", "ident", "generation")
+    __slots__ = ("_ref_name", "_ref_serial", "_ref_generation", "_reader")
 
-    def __init__(self, name: str, ident: int, generation: int) -> None:
-        self.name = name
-        self.ident = ident
-        self.generation = generation
+    def __init__(
+        self,
+        name: str,
+        serial: int,
+        generation: int,
+        reader: Optional[Callable[["_RemoteRef", str], Any]] = None,
+    ) -> None:
+        self._ref_name = name
+        self._ref_serial = serial
+        self._ref_generation = generation
+        self._reader = reader
+
+    def __getattr__(self, attr: str) -> Any:
+        if attr.startswith("__") or self._reader is None:
+            raise AttributeError(attr)
+        return self._reader(self, attr)
 
     def __repr__(self) -> str:
-        return f"<remote {self.name} {self.ident:#x}>"
+        return f"<remote {self._ref_name} {self._ref_serial:#x}>"
 
 
 class _Pending:
@@ -582,12 +595,26 @@ class DiffusionWorkerBackend:
             serial = value[2]
             with self._local_lock:
                 if not self._caches_for(generation):
-                    return _RemoteRef(value[1], serial, generation)
+                    return _RemoteRef(value[1], serial, generation, self._read_ref)
                 ref = self._refs.get(serial)
                 if ref is None:
-                    ref = self._refs[serial] = _RemoteRef(value[1], serial, generation)
+                    ref = self._refs[serial] = _RemoteRef(
+                        value[1], serial, generation, self._read_ref
+                    )
             return ref
         return value
+
+    def _read_ref(self, ref: _RemoteRef, attr: str) -> Any:
+        name = f"{ref._ref_name}.{attr}"
+        try:
+            _, pending = self._client.submit(
+                "refattr", ref._ref_serial, attr, only_generation = ref._ref_generation
+            )
+            value = self._client.result(pending)
+        except DiffusionWorkerCrashed as exc:
+            # The object died with its worker: nothing to read, so getattr(..., default) still works.
+            raise AttributeError(attr) from exc
+        return self._wrap(name, value, ref._ref_generation)
 
     def __getattr__(self, name: str) -> Any:
         if name.startswith("__"):
@@ -836,7 +863,7 @@ def _ident(state: Any, generation: int) -> Any:
     if not isinstance(state, _RemoteRef):
         return _NO_IDENT
     # A dead child's state is gone: None, so the child reads it as no longer resident.
-    return state.ident if state.generation == generation else None
+    return state._ref_serial if state._ref_generation == generation else None
 
 
 def _recheck_spec(only_if: Any, generation: int) -> Optional[tuple]:
@@ -860,6 +887,7 @@ class _RefSerials:
         self._lock = threading.RLock()
         self._next = itertools.count(1)
         self._by_id: dict[int, tuple[int, Callable[[], Any]]] = {}
+        self._by_serial: dict[int, int] = {}
         # Unweakrefable objects (a lock) are held strongly, only the latest per attribute name.
         self._strong: dict[str, int] = {}
         # Set by serve: queues a frame, so it is safe from a weakref callback mid-GC.
@@ -880,10 +908,21 @@ class _RefSerials:
                 if old is not None and old != key:
                     replaced = self._by_id.pop(old, None)
                     if replaced is not None:
+                        self._by_serial.pop(replaced[0], None)
                         self.on_dead(replaced[0])
                 self._strong[name] = key
+            if entry is not None:
+                self._by_serial.pop(entry[0], None)
             self._by_id[key] = (serial, ref)
+            self._by_serial[serial] = key
             return serial
+
+    def get(self, serial: int) -> Any:
+        """The live object a serial names, or None once it is gone."""
+        with self._lock:
+            key = self._by_serial.get(serial)
+            entry = self._by_id.get(key) if key is not None else None
+            return entry[1]() if entry is not None and entry[0] == serial else None
 
     def matches(self, value: Any, serial: Optional[int]) -> bool:
         if value is None or serial is None:
@@ -897,6 +936,7 @@ class _RefSerials:
             entry = self._by_id.get(key)
             if entry is not None and entry[0] == serial:
                 del self._by_id[key]
+            self._by_serial.pop(serial, None)
         self.on_dead(serial)
 
 
@@ -931,6 +971,19 @@ def _encode_attr(name: str, value: Any) -> Any:
         return value
     except Exception:  # noqa: BLE001 - live objects (a pipeline, an Event) go back as a ref
         return (_RemoteRef.__name__, name, _SERIALS.serial(name, value))
+
+
+def _encode_ref_attr(name: str, value: Any) -> Any:
+    # Plain data crosses; anything live (a pipeline, a lock, a bound method) stays a ref to read further.
+    if value is None or isinstance(value, (bool, int, float, str, bytes)):
+        return value
+    if not isinstance(value, _LOCK_TYPE) and not callable(value):
+        try:
+            pickle.dumps(value, protocol = _PICKLE_PROTOCOL)
+            return value
+        except Exception:  # noqa: BLE001
+            pass
+    return (_RemoteRef.__name__, name, _SERIALS.serial(name, value))
 
 
 def _error_frame(call_id: int, exc: BaseException) -> tuple:
@@ -1069,6 +1122,13 @@ def serve(target: Any, stdin, stdout) -> None:
                 value = waited.is_set()
             elif op == "getattr":
                 value = _encode_attr(payload[0], getattr(target, payload[0]))
+            elif op == "refattr":
+                serial, attr = payload
+                held = _SERIALS.get(serial)
+                if held is None:
+                    raise AttributeError(attr)
+                # Its own strong-hold slot, so it never evicts a top-level attribute of the same name.
+                value = _encode_ref_attr(f"@ref.{attr}", getattr(held, attr))
             else:
                 method, args, kwargs = payload
                 if method == _HANDLE:
