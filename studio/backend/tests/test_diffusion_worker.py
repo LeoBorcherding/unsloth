@@ -70,6 +70,10 @@ _FAKE = textwrap.dedent(
             self._state = threading.Lock()
 
         def generate(self, *, steps=200, sampler=None, shift=None, **_):
+            if steps == 0:
+                from core.inference import diffusion_bg_compile as bg
+
+                return {"flags": bg.render_flags(), "eager": bg.eager_forced()}
             cancel = threading.Event()
             bind_generation_cancel(cancel)
             self._gen_cancel = cancel
@@ -224,6 +228,19 @@ def test_generation_runs_as_the_calling_account(backend):
     finally:
         reset_account(token)
     assert result == {"images": ["ok"], "account": "acct-7"}
+
+
+def test_detailer_render_flags_reach_the_worker(backend):
+    from core.inference import diffusion_bg_compile
+
+    assert backend.generate(steps = 0) == {"flags": {}, "eager": False}
+    with diffusion_bg_compile.auxiliary_pass():
+        inside = backend.generate(steps = 0)
+    assert inside == {
+        "flags": {"force_eager": True, "no_record": True, "auxiliary": True},
+        "eager": True,
+    }
+    assert backend.generate(steps = 0) == {"flags": {}, "eager": False}
 
 
 def _start_generate(backend, ticket = None):

@@ -989,6 +989,33 @@ def auxiliary() -> bool:
     return _AUXILIARY.get()
 
 
+_RENDER_FLAGS = {
+    "force_eager": _FORCE_EAGER,
+    "no_capture": _NO_CAPTURE,
+    "no_record": _NO_RECORD,
+    "auxiliary": _AUXILIARY,
+}
+
+
+def render_flags() -> dict[str, bool]:
+    """This context's render flags that are on, to carry them across the image worker's process boundary."""
+    return {name: True for name, var in _RENDER_FLAGS.items() if var.get()}
+
+
+@contextlib.contextmanager
+def render_flags_applied(flags: Optional[dict[str, bool]]):
+    tokens = [
+        (_RENDER_FLAGS[name], _RENDER_FLAGS[name].set(True))
+        for name in (flags or {})
+        if name in _RENDER_FLAGS
+    ]
+    try:
+        yield
+    finally:
+        for var, token in reversed(tokens):
+            var.reset(token)
+
+
 @contextlib.contextmanager
 def auxiliary_pass():
     """Detailer crop inpaints: eager, uncaptured, unrecorded, uncounted. Each box is its own size, so compiling
