@@ -398,6 +398,23 @@ def test_layer_retry_stays_off_for_a_cpu_launch(monkeypatch, cmd):
     )
 
 
+def test_layer_free_env_drops_user_enable_and_allow_globs():
+    from core.inference import windows_crash_log as wcl
+
+    user = {"VK_LOADER_LAYERS_ENABLE": "*rtss*", "VK_LOADER_LAYERS_ALLOW": "*", "A": "1"}
+    env = dict(user)
+    saved = LlamaCppBackend._disable_implicit_vulkan_layers(env)
+    assert env == {
+        "VK_LOADER_LAYERS_DISABLE": "~implicit~",
+        "VK_LOADER_LAYERS_ALLOW": "*AMD_switchable_graphics*",
+        "A": "1",
+    }
+    assert not wcl._layer_is_active({"name": "VK_LAYER_RTSS"}, env)
+    assert wcl._layer_is_active({"name": "VK_LAYER_AMD_switchable_graphics_64"}, env)
+    LlamaCppBackend._restore_env(env, saved)
+    assert env == user
+
+
 def test_layer_retry_precedes_the_flash_attention_retry():
     source = (Path(_BACKEND_DIR) / "core" / "inference" / "llama_cpp.py").read_text(
         encoding = "utf-8"

@@ -17027,6 +17027,25 @@ class LlamaCppBackend:
     _vulkan_layers_faulted: Optional[bool] = None
 
     @classmethod
+    def _disable_implicit_vulkan_layers(cls, env: dict) -> dict:
+        """Returns the values it replaced, for _restore_env."""
+        keys = (cls._VULKAN_LAYERS_ENV, cls._VULKAN_LAYERS_ALLOW[0], "VK_LOADER_LAYERS_ENABLE")
+        saved = {key: env.get(key) for key in keys}
+        env.setdefault(cls._VULKAN_LAYERS_ENV, "~implicit~")
+        # The loader force-enables an ENABLE match and exempts an ALLOW match, so a user glob keeps the crashing layer on.
+        env.pop("VK_LOADER_LAYERS_ENABLE", None)
+        env[cls._VULKAN_LAYERS_ALLOW[0]] = cls._VULKAN_LAYERS_ALLOW[1]
+        return saved
+
+    @staticmethod
+    def _restore_env(env: dict, saved: Mapping[str, Optional[str]]) -> None:
+        for key, value in saved.items():
+            if value is None:
+                env.pop(key, None)
+            else:
+                env[key] = value
+
+    @classmethod
     def _should_retry_without_vulkan_layers(
         cls,
         binary: Optional[str],
@@ -45265,8 +45284,7 @@ class LlamaCppBackend:
                 self._memory_pending_launch = _mem_settings
                 self._vram_fraction_pending = _budget_priced_placement()
                 if LlamaCppBackend._vulkan_layers_faulted and self._is_vulkan_backend(binary):
-                    env.setdefault(self._VULKAN_LAYERS_ENV, "~implicit~")
-                    env.setdefault(*self._VULKAN_LAYERS_ALLOW)
+                    self._disable_implicit_vulkan_layers(env)
                 healthy = False
                 try:
                     healthy = _spawn_and_wait(cmd)
@@ -45871,9 +45889,7 @@ class LlamaCppBackend:
                             _layers_rc,
                         )
                         self._kill_process()
-                        env[self._VULKAN_LAYERS_ENV] = "~implicit~"
-                        _allow_added = self._VULKAN_LAYERS_ALLOW[0] not in env
-                        env.setdefault(*self._VULKAN_LAYERS_ALLOW)
+                        _layers_saved = self._disable_implicit_vulkan_layers(env)
                         healthy = _spawn_and_wait(cmd, label = "-nolayers")
                         if healthy or not _load_cancelled():
                             LlamaCppBackend._vulkan_layers_faulted = healthy
@@ -45883,9 +45899,7 @@ class LlamaCppBackend:
                                 "an installed Vulkan layer caused the crash."
                             )
                         else:
-                            env.pop(self._VULKAN_LAYERS_ENV, None)
-                            if _allow_added:
-                                env.pop(self._VULKAN_LAYERS_ALLOW[0], None)
+                            self._restore_env(env, _layers_saved)
 
                 # FA kernels hard-crash on some ROCm builds; retry FA-off before dropping vision or MTP.
                 # An abort after a GPU allocation failure is out of memory, not the FA kernel:
