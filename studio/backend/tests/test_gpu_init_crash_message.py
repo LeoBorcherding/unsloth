@@ -1930,9 +1930,7 @@ def _uniform_layout(monkeypatch, rows = 12):
         lm_head_bytes = 1.0,
         other_resident_bytes = 0,
     )
-    monkeypatch.setattr(
-        LlamaCppBackend, "_tensor_spill_layout", lambda _self, _path, **_kw: layout
-    )
+    monkeypatch.setattr(LlamaCppBackend, "_tensor_spill_layout", lambda _self, _path, **_kw: layout)
 
 
 def _last_fit_mode(cmd):
