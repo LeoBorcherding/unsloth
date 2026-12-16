@@ -103,6 +103,12 @@ def _run_cpu_fallback_load(
     stall_kind = "no_progress",
     gpu_memory = None,
     staged_env = None,
+    n_ctx = 4096,
+    health_predicate = None,
+    outcome = None,
+    caps = None,
+    gguf_bytes = 1024,
+    gpu_ids = None,
 ):
     """``stall_launches``: 0-based launch indexes whose child stays alive while the
     health wait reports a startup stall (a hung driver rather than a crash), ended
@@ -129,7 +135,7 @@ def _run_cpu_fallback_load(
     backend._get_gpu_free_memory = lambda _binary = None, **_kw: []
     backend._read_gguf_metadata = lambda _path: None
     backend._can_estimate_kv = lambda: False
-    backend._get_gguf_size_bytes = lambda _path: 1024
+    backend._get_gguf_size_bytes = lambda _path: gguf_bytes
     backend._mmproj_vram_bytes = lambda _path: 0
     backend._resolve_launch_mmproj_path = lambda **_kwargs: (
         str(mmproj) if mmproj_from_argv else None
@@ -151,6 +157,7 @@ def _run_cpu_fallback_load(
     backend.probe_server_capabilities = lambda _binary: {
         "found": True,
         "supports_no_mmproj_offload": True,
+        **(caps or {}),
     }
     backend._record_server_pid = lambda _pid: None
     backend._clear_server_pid = lambda: None
@@ -166,7 +173,7 @@ def _run_cpu_fallback_load(
     health_timeouts = []
 
     class _Process:
-        pid = 123
+        pid = None
         stdout = ()
 
         def __init__(self, returncode):
@@ -187,6 +194,8 @@ def _run_cpu_fallback_load(
     def _popen(cmd, **kwargs):
         index = len(launches)
         launches.append((list(cmd), dict(kwargs["env"])))
+        if outcome is not None:
+            return _Process(outcome(list(cmd))[0])
         return _Process(returncodes[index])
 
     def _wait_for_health(timeout, **_kw):
@@ -194,6 +203,10 @@ def _run_cpu_fallback_load(
         health_timeouts.append(timeout)
         backend._health_wait_stalled = False
         backend._health_wait_stall_kind = None
+        if outcome is not None:
+            code, output = outcome(launches[-1][0])
+            backend._stdout_lines = [output]
+            return code is None
         if len(launches) == 1 and first_output:
             backend._stdout_lines = [first_output]
         if cancel_after is not None and len(launches) >= cancel_after:
@@ -202,6 +215,8 @@ def _run_cpu_fallback_load(
             backend._health_wait_stalled = True
             backend._health_wait_stall_kind = stall_kind
             return False
+        if health_predicate is not None:
+            return health_predicate(launches[-1][0])
         return returncodes[len(launches) - 1] is None
 
     cleanups = []
@@ -241,9 +256,11 @@ def _run_cpu_fallback_load(
             gguf_path = str(gguf),
             mmproj_path = str(mmproj) if mmproj_from_argv else None,
             model_identifier = "owner/model",
+            n_ctx = n_ctx,
             is_vision = mmproj_from_argv,
             extra_args = list(extra_args) if extra_args else None,
             cpu_fallback = cpu_fallback,
+            gpu_ids = gpu_ids,
         )
     )
     return backend, loaded, launches, fallback_sources
@@ -1278,7 +1295,7 @@ def test_terminal_signal_with_explicit_child_placement_does_not_replay(
     launches = []
 
     class _SignalProcess:
-        pid = 123
+        pid = None
         returncode = -11
         stdout = ()
 
@@ -1564,10 +1581,12 @@ def _run_full_offload_spawns(
     monkeypatch,
     tmp_path,
     *,
-    outputs,
-    returncodes,
+    outputs = (),
+    returncodes = (),
     bundle_devices = ("ROCm0",),
     sink = None,
+    outcome = None,
+    caps = None,
 ):
     """Runs load_model with --fit off; use_system_rocm=False skips /opt/rocm/lib, as the retry does."""
 
@@ -1595,7 +1614,7 @@ def _run_full_offload_spawns(
     monkeypatch.setattr(
         LlamaCppBackend, "_is_vulkan_backend", staticmethod(lambda _binary = None: False)
     )
-    backend.probe_server_capabilities = lambda _binary: {"found": True}
+    backend.probe_server_capabilities = lambda _binary: {"found": True, **(caps or {})}
     backend._record_server_pid = lambda _pid: None
     backend._clear_server_pid = lambda: None
     monkeypatch.setenv("UNSLOTH_STUDIO_HOME", str(tmp_path / "studio"))
@@ -1625,7 +1644,7 @@ def _run_full_offload_spawns(
         sink["terminated"] = terminated
 
     class _Process:
-        pid = 123
+        pid = None
         stdout = ()
 
         def __init__(self, returncode):
@@ -1651,11 +1670,17 @@ def _run_full_offload_spawns(
             return _real_popen(cmd, **kwargs)
         idx = len(launches)
         launches.append((list(cmd), dict(kwargs["env"])))
+        if outcome is not None:
+            return _Process(outcome(list(cmd))[0])
         code = returncodes[idx] if idx < len(returncodes) else 1
         return _Process(code)
 
     def _wait_for_health(timeout = 600.0, **_kw):
         idx = len(launches) - 1
+        if outcome is not None:
+            code, output = outcome(launches[-1][0])
+            backend._stdout_lines = [output]
+            return code is None
         if 0 <= idx < len(outputs):
             backend._stdout_lines = [outputs[idx]]
         code = returncodes[idx] if 0 <= idx < len(returncodes) else 1
@@ -1884,3 +1909,526 @@ def test_every_launch_honours_the_studio_thread_cap(
     )
     assert error is None and loaded and len(launches) == 2
     assert [_thread_values(cmd) for cmd, _env in launches] == [expected, expected]
+
+
+# The tail of the RX 5700 XT log in #16395: the child dies in the fit step's device-memory query.
+_FIT_STEP_CRASH_OUTPUT = "\n".join(
+    (
+        "0.00.085.772 I srv    load_model: local path 'models/LFM3-1.7B-Q6_K.gguf'",
+        "0.00.085.785 I cmn  common_fit_a: fitting params to device memory ...",
+        "0.00.085.824 I common_params_fit_impl: getting device memory data for initial parameters:",
+    )
+)
+_WINDOWS_ACCESS_VIOLATION = 0xC0000005
+
+
+def _uniform_layout(monkeypatch, rows = 12):
+    # Equal-sized layers, so llama.cpp's layer-count split matches the summed shares.
+    layout = SimpleNamespace(
+        complete = True,
+        blocks = [SimpleNamespace(spillable_bytes = 1.0, resident_bytes = 0)] * (rows - 1),
+        lm_head_bytes = 1.0,
+        other_resident_bytes = 0,
+    )
+    monkeypatch.setattr(LlamaCppBackend, "_tensor_spill_layout", lambda _self, _path, **_kw: layout)
+
+
+def _last_fit_mode(cmd):
+    modes = [cmd[i + 1] for i, tok in enumerate(cmd[:-1]) if tok == "--fit"]
+    return modes[-1] if modes else None
+
+
+class TestFitStepCrashRetry:
+    def test_failed_fit_off_retry_keeps_flash_attention_recovery(self, monkeypatch, tmp_path):
+        _backend, loaded, launches, fallback_sources = _run_cpu_fallback_load(
+            monkeypatch,
+            tmp_path,
+            returncodes = [_WINDOWS_ACCESS_VIOLATION, _WINDOWS_ACCESS_VIOLATION, None],
+            first_output = _FIT_STEP_CRASH_OUTPUT,
+            platform = "win32",
+            cpu_fallback_available = False,
+            health_predicate = lambda cmd: (
+                _last_fit_mode(cmd) == "on" and cmd[cmd.index("--flash-attn") + 1] == "off"
+            ),
+        )
+        assert loaded is True
+        assert fallback_sources == []
+        assert len(launches) == 3
+        assert [_last_fit_mode(cmd) for cmd, _env in launches] == ["on", "off", "on"]
+
+    def test_a_crash_inside_the_fit_step_retries_on_the_gpu_with_fit_off(
+        self, monkeypatch, tmp_path
+    ):
+        _backend, loaded, launches, fallback_sources = _run_cpu_fallback_load(
+            monkeypatch,
+            tmp_path,
+            returncodes = [_WINDOWS_ACCESS_VIOLATION, None],
+            first_output = _FIT_STEP_CRASH_OUTPUT,
+            platform = "win32",
+            n_ctx = 0,
+        )
+
+        assert loaded is True
+        assert fallback_sources == []
+        assert len(launches) == 2
+        assert _last_fit_mode(launches[0][0]) == "on"
+        assert _last_fit_mode(launches[1][0]) == "off"
+        assert launches[0][0][launches[0][0].index("-c") + 1] == "0"
+        assert launches[1][0][launches[1][0].index("-c") + 1] == "8192"
+        assert "--device" not in launches[1][0]
+        assert launches[1][0][launches[1][0].index("--flash-attn") + 1] == "on"
+
+    @pytest.mark.parametrize("weights_gib, retried", ((13, False), (3, True)))
+    def test_fit_off_retry_needs_the_weights_to_fit_the_planned_gpus(
+        self, monkeypatch, tmp_path, weights_gib, retried
+    ):
+        # A 13 GB model on an 8 GB card oversubscribes and crawls under --fit off.
+        _backend, loaded, launches, _fallback_sources = _run_cpu_fallback_load(
+            monkeypatch,
+            tmp_path,
+            returncodes = [_WINDOWS_ACCESS_VIOLATION, None],
+            first_output = _FIT_STEP_CRASH_OUTPUT,
+            platform = "win32",
+            gpu_memory = lambda _backend, _binary, **_kw: [(0, 7_800, 8_176)],
+            gguf_bytes = weights_gib * 1024**3,
+        )
+
+        assert loaded is True
+        assert len(launches) == 2
+        assert _last_fit_mode(launches[0][0]) == "on"
+        assert (_last_fit_mode(launches[1][0]) == "off") is retried
+
+    @pytest.mark.parametrize("split, retried", (("1,1", False), ("10,2", True)))
+    def test_fit_off_retry_needs_each_card_to_hold_its_share(
+        self, monkeypatch, tmp_path, split, retried
+    ):
+        # 11 GB fits 10 + 2 GB summed, but an even split puts 5.5 GB on the 2 GB card.
+        _uniform_layout(monkeypatch)
+        _backend, loaded, launches, _fallback_sources = _run_cpu_fallback_load(
+            monkeypatch,
+            tmp_path,
+            returncodes = [_WINDOWS_ACCESS_VIOLATION, None],
+            first_output = _FIT_STEP_CRASH_OUTPUT,
+            platform = "win32",
+            gpu_memory = lambda _backend, _binary, **_kw: [
+                (0, 10 * 1024, 12 * 1024),
+                (1, 2 * 1024, 4 * 1024),
+            ],
+            gguf_bytes = 11 * 1024**3,
+            extra_args = ["--tensor-split", split],
+        )
+
+        assert loaded is True
+        assert len(launches) == 2
+        assert _last_fit_mode(launches[0][0]) == "on"
+        assert (_last_fit_mode(launches[1][0]) == "off") is retried
+
+    @pytest.mark.parametrize("gpu_ids, retried", (((0, 1), True), ((1, 0), False)))
+    def test_fit_off_retry_pairs_split_shares_with_the_launch_device_order(
+        self, monkeypatch, tmp_path, gpu_ids, retried
+    ):
+        # Picked as [1, 0], the 10 GB share lands on the 2 GB card.
+        _uniform_layout(monkeypatch)
+        _backend, loaded, launches, _fallback_sources = _run_cpu_fallback_load(
+            monkeypatch,
+            tmp_path,
+            returncodes = [_WINDOWS_ACCESS_VIOLATION, None],
+            first_output = _FIT_STEP_CRASH_OUTPUT,
+            platform = "win32",
+            gpu_memory = lambda _backend, _binary, **_kw: [
+                (0, 10 * 1024, 12 * 1024),
+                (1, 2 * 1024, 4 * 1024),
+            ],
+            gguf_bytes = 11 * 1024**3,
+            extra_args = ["--tensor-split", "10,2"],
+            gpu_ids = gpu_ids,
+        )
+
+        assert loaded is True
+        assert len(launches) == 2
+        assert _last_fit_mode(launches[0][0]) == "on"
+        assert (_last_fit_mode(launches[1][0]) == "off") is retried
+
+    def test_per_card_fit_follows_llama_cpp_layer_count_split(self, monkeypatch):
+        from types import SimpleNamespace
+
+        # Free-weighted counts give the 2 GB card the last 2 of 12 rows; heavy rows there overflow it.
+        backend = LlamaCppBackend()
+        rows = [0.5] * 10 + [3.0, 3.0]
+        layout = SimpleNamespace(
+            complete = True,
+            blocks = [SimpleNamespace(spillable_bytes = r, resident_bytes = 0) for r in rows[:-1]],
+            lm_head_bytes = rows[-1],
+            other_resident_bytes = 0,
+        )
+        monkeypatch.setattr(backend, "_tensor_spill_layout", lambda _path: layout)
+        free = {0: 10 * 1024, 1: 2 * 1024}
+        weights = 11 * 1024**3
+
+        assert backend._weights_fit_each_card("m", [0, 1], free, weights, 0, None, {}) is False
+        layout.blocks = [SimpleNamespace(spillable_bytes = 1.0, resident_bytes = 0)] * 11
+        layout.lm_head_bytes = 1.0
+        assert backend._weights_fit_each_card("m", [0, 1], free, weights, 0, None, {}) is True
+        # One card keeps the plain weights-vs-free check, layout unread.
+        assert backend._weights_fit_each_card("m", [0], {0: 12 * 1024}, weights, 0, None, {})
+
+    def test_per_card_fit_declines_a_layer_split_without_a_complete_layout(self, monkeypatch):
+        # 11 GB fits 10 + 2 GB by free-weighted shares, but with no layer sizes a heavy run on
+        # the 2 GB card can't be ruled out, so the --fit off retry is declined.
+        backend = LlamaCppBackend()
+        free = {0: 10 * 1024, 1: 2 * 1024}
+        weights = 11 * 1024**3
+        for layout in (None, SimpleNamespace(complete = False, blocks = [])):
+            monkeypatch.setattr(backend, "_tensor_spill_layout", lambda _path: layout)
+            assert backend._weights_fit_each_card("m", [0, 1], free, weights, 0, None, {}) is False
+            split = ["--tensor-split", "10,2"]
+            assert backend._weights_fit_each_card("m", [0, 1], free, weights, 0, split, {}) is False
+            # Exact without layer sizes: row/tensor shares of every weight, -sm none, one card.
+            row = [*split, "--split-mode", "row"]
+            assert backend._weights_fit_each_card("m", [0, 1], free, weights, 0, row, {}) is True
+            none = ["--split-mode", "none"]
+            assert backend._weights_fit_each_card(
+                "m", [0, 1], {0: 12 * 1024, 1: 2 * 1024}, weights, 0, none, {}
+            )
+            assert backend._weights_fit_each_card("m", [0], {0: 12 * 1024}, weights, 0, None, {})
+
+    def test_per_card_fit_in_row_mode_places_each_share_of_every_weight(self, monkeypatch):
+        from types import SimpleNamespace
+
+        # Light last rows: a 10,2 layer split fits, but a row split puts 1/6 of 13 GB on the 2 GB card.
+        backend = LlamaCppBackend()
+        layout = SimpleNamespace(
+            complete = True,
+            blocks = [SimpleNamespace(spillable_bytes = 1.0, resident_bytes = 0)] * 10
+            + [SimpleNamespace(spillable_bytes = 0.1, resident_bytes = 0)],
+            lm_head_bytes = 0.1,
+            other_resident_bytes = 0,
+        )
+        monkeypatch.setattr(backend, "_tensor_spill_layout", lambda _path: layout)
+        free = {0: 13 * 1024, 1: 2 * 1024}
+        weights = 13 * 1024**3
+        split = ["--tensor-split", "10,2"]
+
+        assert backend._weights_fit_each_card("m", [0, 1], free, weights, 0, split, {}) is True
+        for mode in ("row", "tensor"):
+            args = [*split, "--split-mode", mode]
+            assert backend._weights_fit_each_card("m", [0, 1], free, weights, 0, args, {}) is False
+
+    def test_per_card_fit_in_split_mode_none_loads_on_the_main_card(self, monkeypatch):
+        # 12 GB passes as 6 + 6 on two 8 GB cards, but -sm none puts it all on --main-gpu.
+        _uniform_layout(monkeypatch)
+        backend = LlamaCppBackend()
+        free = {0: 8 * 1024, 1: 16 * 1024}
+        weights = 12 * 1024**3
+        none = ["--split-mode", "none"]
+
+        assert backend._weights_fit_each_card("m", [0, 1], free, weights, 0, None, {}) is True
+        assert backend._weights_fit_each_card("m", [0, 1], free, weights, 0, none, {}) is False
+        # -mg indexes the launch-ordered devices.
+        assert backend._weights_fit_each_card(
+            "m", [0, 1], free, weights, 0, [*none, "-mg", "1"], {}
+        )
+        assert backend._weights_fit_each_card("m", [1, 0], free, weights, 0, none, {}) is True
+        for bad in ("x", "2", "-1"):
+            args = [*none, "--main-gpu", bad]
+            assert backend._weights_fit_each_card("m", [0, 1], free, weights, 0, args, {}) is False
+
+    def test_per_card_fit_in_split_mode_none_reads_the_main_card_from_env(self, monkeypatch):
+        # The child inherits LLAMA_ARG_MAIN_GPU, so -sm none loads on that card unless -mg is set.
+        _uniform_layout(monkeypatch)
+        backend = LlamaCppBackend()
+        free = {0: 16 * 1024, 1: 8 * 1024}
+        weights = 12 * 1024**3
+        none = ["--split-mode", "none"]
+
+        def fit(args, env):
+            return backend._weights_fit_each_card("m", [0, 1], free, weights, 0, args, env)
+
+        assert fit(none, {}) is True
+        assert fit(none, {"LLAMA_ARG_MAIN_GPU": "1"}) is False
+        # argv wins over env, as in llama.cpp.
+        assert fit([*none, "-mg", "0"], {"LLAMA_ARG_MAIN_GPU": "1"}) is True
+        for bad in ("", " ", "x", "2", "-1"):
+            assert fit(none, {"LLAMA_ARG_MAIN_GPU": bad}) is False
+        # An inherited split mode never reaches the child's -sm, so it does not count here.
+        assert fit(None, {"LLAMA_ARG_SPLIT_MODE": "none", "LLAMA_ARG_MAIN_GPU": "1"}) is True
+
+    def test_per_card_fit_main_card_view_follows_a_gpu_ids_pin(self, monkeypatch):
+        # A gpu_ids pin drops -mg and LLAMA_ARG_MAIN_GPU from the child, so the main card is 0.
+        monkeypatch.setenv("LLAMA_ARG_MAIN_GPU", "1")
+        args = ["--split-mode", "none", "-mg", "1"]
+
+        extras, env = LlamaCppBackend._main_card_view(args, pinned = False)
+        assert list(extras) == args and env.get("LLAMA_ARG_MAIN_GPU") == "1"
+        extras, env = LlamaCppBackend._main_card_view(args, pinned = True)
+        assert list(extras) == ["--split-mode", "none"]
+        assert "LLAMA_ARG_MAIN_GPU" not in env
+        assert os.environ["LLAMA_ARG_MAIN_GPU"] == "1"
+
+    def test_a_crash_after_the_fit_step_keeps_the_old_recovery(self, monkeypatch, tmp_path):
+        _backend, loaded, launches, fallback_sources = _run_cpu_fallback_load(
+            monkeypatch,
+            tmp_path,
+            returncodes = [_WINDOWS_ACCESS_VIOLATION, None],
+            first_output = _FIT_STEP_CRASH_OUTPUT + "\nload_tensors: offloaded 17/17 layers to GPU",
+            platform = "win32",
+        )
+
+        assert loaded is True
+        assert len(launches) == 2
+        assert all(_last_fit_mode(cmd) == "on" for cmd, _env in launches)
+
+    def test_a_fit_off_retry_that_also_crashes_still_reaches_the_cpu_replay(
+        self, monkeypatch, tmp_path
+    ):
+        crash = _WINDOWS_ACCESS_VIOLATION
+        _backend, loaded, launches, fallback_sources = _run_cpu_fallback_load(
+            monkeypatch,
+            tmp_path,
+            returncodes = [crash, crash, crash, None],
+            first_output = _FIT_STEP_CRASH_OUTPUT,
+            platform = "win32",
+        )
+
+        assert loaded is True
+        assert _last_fit_mode(launches[1][0]) == "off"
+        assert len(fallback_sources) == 1
+        assert "--device" in launches[-1][0]
+
+    @pytest.mark.parametrize("extras", (["--fit", "on"], ["-fit", "on"]))
+    def test_a_user_chosen_fit_is_not_overridden(self, monkeypatch, tmp_path, extras):
+        _backend, _loaded, launches, _fallback_sources = _run_cpu_fallback_load(
+            monkeypatch,
+            tmp_path,
+            returncodes = [_WINDOWS_ACCESS_VIOLATION, None],
+            first_output = _FIT_STEP_CRASH_OUTPUT,
+            platform = "win32",
+            extra_args = extras,
+        )
+
+        assert all(_last_fit_mode(cmd) == "on" for cmd, _env in launches)
+
+
+class TestFitStepCrashHelpers:
+    @pytest.mark.parametrize(
+        "args, env, expected",
+        (
+            (["--parallel", "8", "--no-kv-unified"], {}, "65536"),
+            (["--parallel", "8", "--kv-unified"], {}, "8192"),
+            ([], {"LLAMA_ARG_N_PARALLEL": "4", "LLAMA_ARG_KV_UNIFIED": "off"}, "32768"),
+        ),
+    )
+    def test_retry_ctx_preserves_per_slot_floor(self, args, env, expected):
+        cmd = ["llama-server", "--fit-ctx", "8192", *args]
+        assert LlamaCppBackend._fit_step_retry_ctx(cmd, env)[-1] == expected
+
+    @pytest.mark.parametrize(
+        "lines, expected",
+        (
+            (_FIT_STEP_CRASH_OUTPUT.splitlines(), True),
+            ([*_FIT_STEP_CRASH_OUTPUT.splitlines(), "", "[studio] attempt end exit_code=1"], True),
+            (["llama_params_fit: failed to fit params to free device memory"], True),
+            ([*_FIT_STEP_CRASH_OUTPUT.splitlines(), "load_tensors: loading model tensors"], False),
+            (["main: model loaded"], False),
+            ([], False),
+        ),
+    )
+    def test_is_fit_step_crash(self, lines, expected):
+        assert LlamaCppBackend._is_fit_step_crash(lines) is expected
+
+    def test_retry_ctx_pins_the_fit_floor_when_no_context_is_named(self):
+        cmd = ["llama-server", "--fit", "on", "--fit-ctx", "16384", "--fit", "off"]
+        assert LlamaCppBackend._fit_step_retry_ctx(cmd, {})[-2:] == ["-c", "16384"]
+        assert LlamaCppBackend._fit_step_retry_ctx(["llama-server"], {})[-2:] == ["-c", "8192"]
+
+    @pytest.mark.parametrize(
+        "cmd, env, extras",
+        (
+            (["llama-server", "-c", "4096", "--fit", "off"], {}, None),
+            (
+                ["llama-server", "--ctx-size", "0", "--fit", "off"],
+                {},
+                ["--ctx-size", "0"],
+            ),
+            (["llama-server", "--fit", "off"], {"LLAMA_ARG_CTX_SIZE": "2048"}, None),
+            (["llama-server", "-c", "0", "--fit", "off"], {"LLAMA_ARG_CTX_SIZE": "0"}, None),
+        ),
+    )
+    def test_retry_ctx_keeps_a_named_context(self, cmd, env, extras):
+        assert LlamaCppBackend._fit_step_retry_ctx(cmd, env, extras) == cmd
+
+    @pytest.mark.parametrize(
+        "cmd, env",
+        (
+            (["llama-server", "--parallel", "4", "--kv-unified-per-slot", "2048"], {}),
+            (["llama-server", "-c", "0", "--kv_unified_per_slot=2048"], {}),
+            (["llama-server", "--parallel", "4"], {"LLAMA_ARG_KV_UNIFIED_PER_SLOT": "2048"}),
+        ),
+    )
+    def test_retry_ctx_keeps_a_per_slot_context(self, cmd, env):
+        # llama-server sizes the pool to n_parallel * N only while -c is unset.
+        cmd = [*cmd, "--fit", "off"]
+        assert LlamaCppBackend._fit_step_retry_ctx(cmd, env) == cmd
+
+    def test_retry_ctx_ignores_an_unset_per_slot_context(self):
+        cmd = ["llama-server", "--kv-unified-per-slot", "0", "--fit", "off"]
+        assert LlamaCppBackend._fit_step_retry_ctx(cmd, {})[-2:] == ["-c", "8192"]
+
+    @pytest.mark.parametrize(
+        "cmd, extras, env, expected",
+        (
+            (["--fit", "on"], None, {}, True),
+            (["-c", "4096"], None, {}, True),
+            (["--fit", "on"], ["--fit", "on"], {}, False),
+            (["--fit", "on"], None, {"LLAMA_ARG_FIT": "on"}, False),
+            (["--fit", "off"], None, {}, False),
+        ),
+    )
+    def test_retry_eligibility(self, cmd, extras, env, expected):
+        assert LlamaCppBackend._fit_step_retry_eligible(cmd, extras, env) is expected
+
+
+class TestForcedFitOffFitStepCrash:
+    """#16395 as logged: --fit off crashes, every --fit on child dies in the fit step, and
+    only --flash-attn off with --fit off is left untried."""
+
+    @staticmethod
+    def _outcome(cmd):
+        fa_off = cmd[cmd.index("--flash-attn") + 1] == "off" if "--flash-attn" in cmd else False
+        if _last_fit_mode(cmd) == "on":
+            return _WINDOWS_ACCESS_VIOLATION, _FIT_STEP_CRASH_OUTPUT
+        if fa_off:
+            return None, ""
+        return _WINDOWS_ACCESS_VIOLATION, "load_tensors: offloaded 17/17 layers to GPU"
+
+    def test_flash_attn_off_retry_tries_fit_off_without_repeating_launches(
+        self, monkeypatch, tmp_path
+    ):
+        monkeypatch.setattr(llama_cpp.sys, "platform", "win32")
+        # No bundle GPU, so the ROCm bundle-only rung stays out of this sequence.
+        launches, loaded, error = _run_full_offload_spawns(
+            monkeypatch, tmp_path, outcome = self._outcome, bundle_devices = ()
+        )
+        cmds = [cmd for cmd, _env in launches]
+        modes = [
+            (
+                _last_fit_mode(cmd),
+                cmd[cmd.index("--flash-attn") + 1] if "--flash-attn" in cmd else None,
+            )
+            for cmd in cmds
+        ]
+        assert error is None, modes
+        assert loaded, modes
+        assert modes == [("off", "on"), ("on", "on"), ("on", "off"), ("off", "off")]
+
+
+_LOCK = ["--load-mode", "mmap+mlock"]
+
+
+def _has_lock(cmd):
+    return any(cmd[i : i + 2] == _LOCK for i in range(len(cmd) - 1))
+
+
+def _flash(cmd):
+    return cmd[cmd.index("--flash-attn") + 1] if "--flash-attn" in cmd else None
+
+
+@pytest.fixture
+def keep_resident(monkeypatch):
+    # Apple Silicon always reads host-resident, which would keep every lock on a Mac runner.
+    monkeypatch.setattr("utils.hardware.is_apple_silicon", lambda: False)
+    monkeypatch.setattr(
+        "utils.model_memory_settings.capture_model_memory_settings",
+        lambda publish: (publish((True, False)), (True, False))[1],
+    )
+
+
+class TestFitStepRetryPageLock:
+    def test_the_fit_off_rung_drops_a_lock_an_earlier_rung_added(
+        self, monkeypatch, tmp_path, keep_resident
+    ):
+        monkeypatch.setattr(llama_cpp.sys, "platform", "win32")
+        launches, loaded, error = _run_full_offload_spawns(
+            monkeypatch,
+            tmp_path,
+            outcome = TestForcedFitOffFitStepCrash._outcome,
+            caps = {"supports_load_mode": True},
+            bundle_devices = (),
+        )
+        cmds = [cmd for cmd, _env in launches if "-m" in cmd]
+        assert error is None and loaded
+        assert [(_last_fit_mode(c), _flash(c)) for c in cmds][-1] == ("off", "off")
+        assert _has_lock(cmds[1])
+        assert not _has_lock(cmds[-1])
+
+    def test_a_no_flash_fit_on_relaunch_re_arms_the_lock(
+        self, monkeypatch, tmp_path, keep_resident
+    ):
+        def outcome(cmd):
+            if _flash(cmd) == "off" and _last_fit_mode(cmd) == "on":
+                return None, ""
+            if _last_fit_mode(cmd) == "on":
+                return _WINDOWS_ACCESS_VIOLATION, _FIT_STEP_CRASH_OUTPUT
+            return _WINDOWS_ACCESS_VIOLATION, "load_tensors: offloaded 17/17 layers to GPU"
+
+        backend, loaded, launches, _sources = _run_cpu_fallback_load(
+            monkeypatch,
+            tmp_path,
+            returncodes = [],
+            platform = "win32",
+            cpu_fallback_available = False,
+            outcome = outcome,
+            caps = {"supports_load_mode": True},
+        )
+        cmds = [cmd for cmd, _env in launches if "-m" in cmd]
+        assert loaded is True
+        assert [(_last_fit_mode(c), _flash(c)) for c in cmds] == [
+            ("on", "on"),
+            ("off", "on"),
+            ("on", "off"),
+        ]
+        assert _has_lock(cmds[0]) and not _has_lock(cmds[1])
+        assert _has_lock(cmds[2])
+        assert backend._memory_mlock_applicable is True
+
+
+def test_a_no_flash_fit_on_relaunch_drops_the_fit_off_rungs_directio(monkeypatch, tmp_path):
+    monkeypatch.setattr(
+        "utils.model_memory_settings.capture_model_memory_settings",
+        lambda publish: (publish((False, True)), (False, True))[1],
+    )
+    monkeypatch.setattr(
+        LlamaCppBackend,
+        "_weights_in_host_memory",
+        lambda _self, **kw: not kw["fully_gpu_offloaded"],
+    )
+    monkeypatch.setattr(
+        LlamaCppBackend,
+        "_gpu_offload_confirmed",
+        lambda _self, _binary, _env, _gpus, host_resident, dio_possible, *_a: (
+            dio_possible and not host_resident
+        ),
+    )
+
+    def outcome(cmd):
+        if _flash(cmd) == "off" and _last_fit_mode(cmd) == "on":
+            return None, ""
+        if _last_fit_mode(cmd) == "on":
+            return _WINDOWS_ACCESS_VIOLATION, _FIT_STEP_CRASH_OUTPUT
+        return _WINDOWS_ACCESS_VIOLATION, "load_tensors: offloaded 17/17 layers to GPU"
+
+    _backend, loaded, launches, _sources = _run_cpu_fallback_load(
+        monkeypatch,
+        tmp_path,
+        returncodes = [],
+        platform = "win32",
+        cpu_fallback_available = False,
+        outcome = outcome,
+        caps = {"supports_load_mode": True},
+    )
+    cmds = [cmd for cmd, _env in launches if "-m" in cmd]
+    dio = ["--load-mode", "dio"]
+    has_dio = [any(c[i : i + 2] == dio for i in range(len(c) - 1)) for c in cmds]
+    assert loaded is True
+    assert [_last_fit_mode(c) for c in cmds] == ["on", "off", "on"]
+    assert has_dio == [False, True, False]

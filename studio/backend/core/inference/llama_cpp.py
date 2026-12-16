@@ -175,6 +175,7 @@ from core.inference.llama_server_args import (
     load_mode_left_auto,
     memory_env_selects_load_mode,
     memory_state_satisfies_settings,
+    fit_ctx_in,
     fit_is_effectively_on,
     fit_target_margin_in,
     MANAGED_DIO_FLAGS,
@@ -14426,6 +14427,100 @@ class LlamaCppBackend:
         return shares
 
     @staticmethod
+    def _llama_split_counts(shares: List[float], n: int) -> Optional[List[int]]:
+        """Rows per device under llama.cpp's split: row r goes to the first device whose
+        cumulative share exceeds r / n. None when no share is positive."""
+        weights = [max(0.0, float(x)) for x in shares]
+        total = sum(weights)
+        if total <= 0 or not weights:
+            return None
+        cum, counts, start = 0.0, [], 0
+        for w in weights:
+            cum += w / total
+            end = start
+            while end < n and end / n < cum:
+                end += 1
+            counts.append(end - start)
+            start = end
+        counts[-1] += n - start
+        return counts
+
+    @classmethod
+    def _main_card_view(
+        cls, extra_args: Optional[Iterable[str]], pinned: bool
+    ) -> tuple[Optional[Iterable[str]], Mapping[str, str]]:
+        """Extras and env as the child sees them for its main card: a gpu_ids pin drops -mg and
+        LLAMA_ARG_MAIN_GPU."""
+        if not pinned:
+            return extra_args, os.environ
+        env = dict(os.environ)
+        cls._clear_device_placement_env(env)
+        return cls._strip_device_extra_args(extra_args), env
+
+    def _weights_fit_each_card(
+        self,
+        model_path: Optional[str],
+        devices: List[int],
+        free_mib: Mapping[int, float],
+        weights_bytes: int,
+        main_bytes: int,
+        extra_args: Optional[Iterable[str]],
+        env: Optional[Mapping[str, str]],
+    ) -> bool:
+        """Whether a --fit off launch's layer split leaves every card within its free VRAM:
+        the pass-through --tensor-split, else llama.cpp's own (layer counts weighted by free
+        memory). Uneven layers can overflow a card the summed free VRAM hides; a layer split
+        with no readable layout is not proven."""
+        if not devices:
+            return True
+        free = [max(0.0, float(free_mib.get(i, 0.0))) * 1024 * 1024 for i in devices]
+        # argv only: the child's env loses a non-layer LLAMA_ARG_SPLIT_MODE, or Studio's -sm wins.
+        split_mode = _extra_args_split_mode(extra_args, {})
+        if split_mode == "none":
+            # Everything loads on devices[--main-gpu], argv else LLAMA_ARG_MAIN_GPU (even blank,
+            # which llama.cpp rejects); an unreadable index declines the retry.
+            raw = _extra_args_device(extra_args, {"--main-gpu", "-mg"})
+            if raw is None and env is not None:
+                raw = env.get("LLAMA_ARG_MAIN_GPU")
+            try:
+                main = 0 if raw is None else int(str(raw).strip())
+            except ValueError:
+                return False
+            if not 0 <= main < len(devices):
+                return False
+            return weights_bytes + main_bytes <= free[main]
+        shares = _extra_args_tensor_split(extra_args, env)
+        # llama.cpp zero-pads a short list and ignores entries past the device count.
+        shares = [*shares, *([0.0] * len(devices))][: len(devices)] if shares is not None else free
+        if sum(shares) <= 0:
+            return weights_bytes + main_bytes <= sum(free)
+        # Row and tensor modes split every weight by rows, so each card holds its share of all of them.
+        row_split = split_mode in ("row", "tensor")
+        layout = (
+            self._tensor_spill_layout(model_path) if len(devices) > 1 and not row_split else None
+        )
+        if layout is not None and layout.complete and layout.blocks:
+            # Relative sizes only: the output row rides the last device's run.
+            rows = [float(b.spillable_bytes + b.resident_bytes) for b in layout.blocks]
+            rows.append(float(layout.lm_head_bytes + layout.other_resident_bytes))
+            counts = self._llama_split_counts(shares, len(rows))
+            scale = weights_bytes / sum(rows) if sum(rows) > 0 else 0.0
+            if counts is None or scale <= 0:
+                return weights_bytes + main_bytes <= sum(free)
+            placed, start = [], 0
+            for c in counts:
+                placed.append(sum(rows[start : start + c]) * scale)
+                start += c
+        elif len(devices) > 1 and not row_split:
+            # No layer sizes: a summed share can't show a heavy run landing on the smaller card.
+            return False
+        else:
+            placed = [weights_bytes * x / sum(shares) for x in shares]
+        # A projector loads on the main (first) device.
+        placed[0] += main_bytes
+        return all(b <= f for b, f in zip(placed, free))
+
+    @staticmethod
     def _byte_balanced_split(
         gpu_indices: List[int],
         free_mib: dict[int, float],
@@ -14459,21 +14554,11 @@ class LlamaCppBackend:
                 start += c
             return True
 
-        # llama.cpp's default: device of rank r is the first whose cumulative free share > r / n.
-        free = [max(0.0, float(free_mib.get(i, 0.0))) for i in gpu_indices]
-        total = sum(free)
-        if total > 0:
-            cum, default, start = 0.0, [], 0
-            for f in free:
-                cum += f / total
-                end = start
-                while end < n and end / n < cum:
-                    end += 1
-                default.append(end - start)
-                start = end
-            default[-1] += n - start
-            if fits(default):
-                return None
+        default = LlamaCppBackend._llama_split_counts(
+            [float(free_mib.get(i, 0.0)) for i in gpu_indices], n
+        )
+        if default is not None and fits(default):
+            return None
 
         def greedy(scale: float) -> Optional[List[int]]:
             # Each card up to ``scale`` of its room, in order; the last takes the rest.
@@ -33566,6 +33651,8 @@ class LlamaCppBackend:
                 _restored_cpu_reprice: Union[str, bool, None] = None
                 # Whether the planner ran and could not fit; use_fit alone cannot tell.
                 _placement_verdict_partial = False
+                # Whether the weights fit the planned GPUs' free VRAM; None when unpriced (retry allowed).
+                _weights_fit_planned_gpus: Optional[bool] = None
                 _ctx_capped_for_vram = False
                 _ctx_before_fit = 0
                 # KV type the fit stepped to (None: unchanged); bound before the try for the except arm.
@@ -39594,6 +39681,18 @@ class LlamaCppBackend:
                             _on,
                             gpus,
                         )
+                        # --tensor-split shares follow the launch's device order, not the planner's.
+                        _launch_on, _ = self._picker_ordered_gpu_indices(
+                            gpu_ids, _on, tp_tensor_split
+                        )
+                        _weights_fit_planned_gpus = self._weights_fit_each_card(
+                            model_path,
+                            list(_launch_on),
+                            dict(gpus),
+                            max(1, gguf_size - _host_input_embd),
+                            mmproj_size,
+                            *self._main_card_view(extra_args, _gpu_ids_own_device_flags),
+                        )
                     if (
                         not gpus
                         and not _detected_gpus
@@ -40667,6 +40766,7 @@ class LlamaCppBackend:
                     _metal_full_offload_pinned = False
                     # Not a verdict: this arm never priced anything, so the flag is set explicitly and cannot survive from a previous load
                     _placement_verdict_partial = False
+                    _weights_fit_planned_gpus = None
                     # Same reasoning: an unpriced load keeps llama.cpp's default.
                     _fit_load_mode = None
                     _planned_cache_ram = cache_ram
@@ -41146,6 +41246,9 @@ class LlamaCppBackend:
                             list(gpu_indices),
                         )
                         use_fit, _mixed_split = True, None
+                        # No count split fits these cards, so a --fit off retry on them overflows.
+                        _weights_fit_planned_gpus = False
+                        _split_pick = list(gpu_indices)
                         # An explicit pick stays pinned (the mask below needs gpu_indices); an
                         # auto Vulkan fit keeps its discrete pool, as above; else every card.
                         if not gpu_ids:
@@ -41154,6 +41257,17 @@ class LlamaCppBackend:
                                 if is_vulkan_backend and _detected_gpus
                                 else None
                             )
+                            # Widened: the retry runs on these cards, so judge it there.
+                            _retry_on = list(gpu_indices or [idx for idx, _ in _detected_gpus])
+                            if _retry_on != _split_pick:
+                                _weights_fit_planned_gpus = self._weights_fit_each_card(
+                                    model_path,
+                                    _retry_on,
+                                    {**dict(_detected_gpus), **dict(gpus or ())},
+                                    max(1, gguf_size - _host_input_embd),
+                                    mmproj_size,
+                                    *self._main_card_view(extra_args, _gpu_ids_own_device_flags),
+                                )
                 if gpu_memory_mode == "manual" and gpu_layers >= 0:
                     # --fit off: _ctx_integrity_flags must not add --fit-ctx.
                     use_fit = False
@@ -43611,6 +43725,25 @@ class LlamaCppBackend:
                 _rocm_signal_undo: Optional[tuple] = None
                 _rocm_retry_undone = False
 
+                # The page-lock a recovery rung appended; a later --fit off rung strips it.
+                _retry_lock_flags: list = []
+
+                def _rearm_resident_lock(run: list, reason: str) -> list:
+                    """A relaunch that turns the fitter on may leave weights in host RAM."""
+                    nonlocal _mem_host_resident
+                    if not _mem_should_mlock or _mem_host_resident:
+                        return run
+                    lock = keep_resident_lock_flags(load_mode_support(server_caps))
+                    _mem_host_resident = True
+                    # An unknown build gets no lock, so none is owed either.
+                    self._memory_mlock_applicable = bool(lock)
+                    if not lock:
+                        return run
+                    _retry_lock_flags[:] = lock
+                    self._memory_policy_active = True
+                    logger.info("Model Memory: re-applying the page-lock for the %s.", reason)
+                    return [*run, *lock]
+
                 def _enable_managed_fit_for_no_flash(fa_cmd: list) -> list:
                     """Restores Unsloth's own --fit on for a --flash-attn off respawn, which is re-
                     placed and needs it."""
@@ -43636,6 +43769,23 @@ class LlamaCppBackend:
                         "priced with flash attention on."
                     )
                     return flipped
+
+                def _refit_for_no_flash(fa_cmd: list) -> list:
+                    """The re-enabled fitter may leave layers on the host, so residency is re-asked."""
+                    flipped = _enable_managed_fit_for_no_flash(fa_cmd)
+                    if flipped is fa_cmd:
+                        return fa_cmd
+                    # DirectIO reads CPU layers into buffers.
+                    flipped = self._drop_managed_dio(
+                        flipped,
+                        "the --flash-attn off retry runs the fitter again",
+                        clear_record = False,
+                    )
+                    rearmed = _rearm_resident_lock(
+                        flipped, "--flash-attn off retry; it runs the fitter again"
+                    )
+                    self._record_memory_state(rearmed, env)
+                    return rearmed
 
                 def _drop_fit_load_mode_for_no_flash(fa_cmd: list) -> list:
                     """Drops Unsloth's --load-mode on a --flash-attn off respawn (OOM instead of paging); do NOT clear the record, since the CPU fallback replays these tokens."""
@@ -43766,7 +43916,8 @@ class LlamaCppBackend:
                     """Up to four launches (first, ROCm env correction, no-MoE-cache retry, --fit
                     recovery); separate flags keep a library mix from spending the fit slot, so a
                     VRAM crash after the correction can still fit-retry; a widened --fit recovery
-                    that fails gets one more launch on the planned cards."""
+                    that fails gets one more launch on the planned cards, and a crash inside
+                    llama.cpp's fit step gets its own --fit off launch."""
                     # _mem_host_resident too: the --fit on retry re-arms the
                     # page-lock and writes it back, which without this makes the
                     # read below an UnboundLocalError instead.
@@ -43789,11 +43940,13 @@ class LlamaCppBackend:
                     run_cmd = self._rs_keep_tail_floor_argv(run_cmd, env)
                     _fit_retry_allowed = self._fit_off_retry_eligible(run_cmd, use_fit)
                     _did_fit_retry = False
+                    _did_fit_step_retry = False
+                    _fit_off_crashed = False
                     _did_moe_cache_retry = False
                     _did_ubatch_retry = False
                     _did_keep_tail_retry = False
                     _ctx_halvings = 0
-                    for _spawn_attempt in range(5 + _CTX_HALVE_MAX):
+                    for _spawn_attempt in range(6 + _CTX_HALVE_MAX):
                         if _spawn_attempt:
                             run_cmd = self._drop_managed_lazy_mode(run_cmd, "startup")
                         # Drops an orphan Popen a concurrent load may have stored before we
@@ -44467,6 +44620,10 @@ class LlamaCppBackend:
                             and _crashed_proc.poll() is not None
                             and _crashed_proc.returncode != 0
                         )
+                        # A fit-on child dying in the fit step: a fit-on relaunch repeats it unless it drops a split.
+                        _in_fit_step = fit_is_effectively_on(
+                            run_cmd, env
+                        ) and self._is_fit_step_crash(self._stdout_lines[-50:])
                         # Split-axis aborts and old builds refusing tensor-mode quantized KV are not
                         # fit problems.
                         _startup_output = "\n".join(self._stdout_lines[-50:])
@@ -44650,10 +44807,13 @@ class LlamaCppBackend:
                             not _did_fit_retry
                             and fully_gpu_offloaded
                             and _startup_crashed
+                            and not (_in_fit_step and not self._mixed_split_flags)
                             and not _capability_crash
                             and not _hip_rocr_mismatch
                         ):
                             # Our VRAM math was optimistic: fall back to --fit on and let llama.cpp offload; DSpark takes this path too (fit only skips its sidecar reserve).
+                            # A failed --fit off launch: the fit-step rung must not replay it.
+                            _fit_off_crashed = not fit_is_effectively_on(run_cmd, env)
                             logger.warning(
                                 "llama-server crashed during startup (exit code %s) "
                                 "with forced --fit off; the fit estimate was optimistic, "
@@ -44697,21 +44857,9 @@ class LlamaCppBackend:
                                 clear_record = False,
                             )
                             # With --fit off, -ngl defaults to every layer, so the host-resident verdict may no longer hold.
-                            if _mem_should_mlock and not _mem_host_resident:
-                                _retry_lock = keep_resident_lock_flags(
-                                    load_mode_support(server_caps)
-                                )
-                                _run.extend(_retry_lock)
-                                _mem_host_resident = True
-                                # An unknown build gets no lock, so none is owed either.
-                                self._memory_mlock_applicable = bool(_retry_lock)
-                                if _retry_lock:
-                                    self._memory_policy_active = True
-                                    logger.info(
-                                        "Model Memory: re-applying the page-lock for "
-                                        "the --fit on retry; the full-offload "
-                                        "prediction did not hold."
-                                    )
+                            _run = _rearm_resident_lock(
+                                _run, "--fit on retry; the full-offload prediction did not hold"
+                            )
                             _widen_fit_retry_mask(_run)
                             run_cmd = _run
                             self._record_memory_state(_run, env)
@@ -44743,22 +44891,50 @@ class LlamaCppBackend:
                                 _did_fit_retry = True
                                 self._vram_fit_context_length = None
                                 continue
-                        if (
+                        _fit_step_crashed = (
+                            not _did_fit_step_retry
+                            and not _fit_off_crashed
+                            and _startup_crashed
+                            and _in_fit_step
+                            and not _capability_crash
+                            and not _hip_rocr_mismatch
+                            and self._fit_step_retry_eligible(run_cmd, extra_args, env)
+                            # --fit off puts every layer on the GPUs; oversized weights oversubscribe
+                            # and crawl, so those keep the existing recovery and CPU fallback.
+                            and _weights_fit_planned_gpus is not False
+                        )
+                        if _fit_step_crashed or (
                             not _did_fit_retry
                             and _fit_retry_allowed
                             and _startup_crashed
                             and not _capability_crash
                             and not _hip_rocr_mismatch
                         ):
-                            logger.warning(
-                                "llama-server crashed during startup (exit code %s) "
-                                "with the default memory-fit step enabled; Unsloth "
-                                "already verified the model fits, retrying once "
-                                "with --fit off. Crash log: %s",
-                                _crashed_proc.returncode,
-                                self._llama_log_path,
-                            )
-                            run_cmd = [*run_cmd, "--fit", "off"]
+                            if _fit_step_crashed:
+                                logger.warning(
+                                    "llama-server crashed during startup (exit code %s) "
+                                    "inside llama.cpp's memory-fit step, before any "
+                                    "weights loaded; retrying once with --fit off. "
+                                    "Crash log: %s",
+                                    _crashed_proc.returncode,
+                                    self._llama_log_path,
+                                )
+                            else:
+                                logger.warning(
+                                    "llama-server crashed during startup (exit code %s) "
+                                    "with the default memory-fit step enabled; Unsloth "
+                                    "already verified the model fits, retrying once "
+                                    "with --fit off. Crash log: %s",
+                                    _crashed_proc.returncode,
+                                    self._llama_log_path,
+                                )
+                            run_cmd = [
+                                *(self._without_flags(run_cmd, {"-fit", "--fit"}) or run_cmd),
+                                "--fit",
+                                "off",
+                            ]
+                            if _fit_step_crashed:
+                                run_cmd = self._fit_step_retry_ctx(run_cmd, env, extra_args)
                             # Mirror of the --fit on retry: with --fit off, -ngl defaults to every
                             # layer, so the host-resident verdict may stop holding; drop the
                             # page-lock rather than reserve a host copy of a fully offloaded model.
@@ -44775,8 +44951,13 @@ class LlamaCppBackend:
                                 _mem_host_resident = False
                                 # So a later save is not compared against a dropped lock.
                                 self._memory_mlock_applicable = False
-                                if _mem_managed:
-                                    run_cmd = _without_subsequence(run_cmd, _mem_managed)
+                                _locks = [
+                                    flags for flags in (_mem_managed, _retry_lock_flags) if flags
+                                ]
+                                for _lock in _locks:
+                                    run_cmd = _without_subsequence(run_cmd, _lock)
+                                _retry_lock_flags.clear()
+                                if _locks:
                                     # The managed flag is the policy's only mark on the child unless
                                     # it also scrubbed or stripped; an identical unmanaged child
                                     # must not be torn down when toggles go off.
@@ -44805,7 +44986,10 @@ class LlamaCppBackend:
                                         " ".join(_retry_dio),
                                     )
                                 self._record_memory_state(run_cmd, env)
-                            _did_fit_retry = True
+                            if _fit_step_crashed:
+                                _did_fit_step_retry = True
+                            else:
+                                _did_fit_retry = True
                             continue
                         # Estimate ran low: halve context rather than fail or drop the drafter.
                         _half_ctx = (
@@ -45857,7 +46041,7 @@ class LlamaCppBackend:
                                 "--flash-attn off retry."
                             )
                         _fa_cmd = _drop_fit_load_mode_for_no_flash(_fa_cmd)
-                        _fa_cmd = _enable_managed_fit_for_no_flash(_fa_cmd)
+                        _fa_cmd = _refit_for_no_flash(_fa_cmd)
                         _flash_attn_known_off = True
                         cmd = _fa_cmd
                         healthy = _spawn_and_wait(_fa_cmd, label = "-noflash")
@@ -45944,7 +46128,7 @@ class LlamaCppBackend:
                                 "--flash-attn off retry."
                             )
                         _fa_cmd = _drop_fit_load_mode_for_no_flash(_fa_cmd)
-                        _fa_cmd = _enable_managed_fit_for_no_flash(_fa_cmd)
+                        _fa_cmd = _refit_for_no_flash(_fa_cmd)
                         _flash_attn_known_off = True
                         cmd = _fa_cmd
                         healthy = (
@@ -49049,6 +49233,64 @@ class LlamaCppBackend:
             )
         except Exception as e:
             logger.debug(f"MoE cache warm-up request failed: {e}")
+
+    _FIT_STEP_LOG_RE = re.compile(r"\b(?:common_(?:params_)?fit|llama_params_fit)")
+
+    @classmethod
+    def _is_fit_step_crash(cls, lines: "Iterable[str]") -> bool:
+        # Studio appends an attempt-end marker after the child's last line.
+        for line in reversed("\n".join(entry or "" for entry in lines or ()).splitlines()):
+            text = line.strip()
+            if not text or text.startswith("[studio]"):
+                continue
+            return cls._FIT_STEP_LOG_RE.search(text) is not None
+        return False
+
+    @staticmethod
+    def _fit_step_retry_eligible(
+        cmd: "list[str]", extra_args: "Optional[Iterable[str]]", env: "Optional[Mapping[str, str]]"
+    ) -> bool:
+        if _extra_args_set_any_flag(extra_args, {"-fit", "--fit"}):
+            return False
+        if env and env.get("LLAMA_ARG_FIT") is not None:
+            return False
+        return fit_is_effectively_on(cmd, env)
+
+    @staticmethod
+    def _fit_step_retry_ctx(
+        cmd: "list[str]",
+        env: "Optional[Mapping[str, str]]",
+        extra_args: "Optional[Iterable[str]]" = None,
+    ) -> "list[str]":
+        # Studio emits -c 0 for Auto too; extras/env distinguish an explicit native context.
+        context_flags = {"-c", "--ctx-size"}
+        if _extra_args_set_any_flag(extra_args, context_flags):
+            return cmd
+        if _last_flag_value(cmd, context_flags) not in (None, "0"):
+            return cmd
+        if env and env.get("LLAMA_ARG_CTX_SIZE") is not None:
+            return cmd
+        # A pinned -c would stop llama-server sizing the pool from --kv-unified-per-slot.
+        try:
+            per_slot = _last_flag_value(cmd, frozenset({"--kv-unified-per-slot"}))
+        except ValueError:
+            per_slot = None
+        if per_slot is None and env:
+            per_slot = env.get("LLAMA_ARG_KV_UNIFIED_PER_SLOT")
+        if _is_positive_int(per_slot):
+            return cmd
+        floor = fit_ctx_in(cmd, env)
+        floor = floor if floor is not None and floor > 0 else 8192
+        streams = (
+            1
+            if _kv_unified_from_args(cmd, env = env or {})
+            else max(1, _extra_args_n_parallel(cmd, env or {}) or 1)
+        )
+        return [
+            *(strip_context_only(cmd) or []),
+            "-c",
+            str(floor * streams),
+        ]
 
     def _probe_mtp_decode(self, timeout: float = 60.0) -> bool:
         """/health can pass while MTP crashes on decode; probe a completion. False on error."""
