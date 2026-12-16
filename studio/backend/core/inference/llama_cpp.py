@@ -14461,13 +14461,24 @@ class LlamaCppBackend:
         if not devices:
             return True
         free = [max(0.0, float(free_mib.get(i, 0.0))) * 1024 * 1024 for i in devices]
+        split_mode = _extra_args_split_mode(extra_args, {})
+        if split_mode == "none":
+            # Everything loads on devices[--main-gpu]; an unreadable index declines the retry.
+            raw = _extra_args_device(extra_args, {"--main-gpu", "-mg"})
+            try:
+                main = 0 if raw is None else int(str(raw).strip())
+            except ValueError:
+                return False
+            if not 0 <= main < len(devices):
+                return False
+            return weights_bytes + main_bytes <= free[main]
         shares = _extra_args_tensor_split(extra_args, env)
         # llama.cpp zero-pads a short list and ignores entries past the device count.
         shares = [*shares, *([0.0] * len(devices))][: len(devices)] if shares is not None else free
         if sum(shares) <= 0:
             return weights_bytes + main_bytes <= sum(free)
         # Row and tensor modes split every weight by rows, so each card holds its share of all of them.
-        row_split = _extra_args_split_mode(extra_args, {}) in ("row", "tensor")
+        row_split = split_mode in ("row", "tensor")
         layout = (
             self._tensor_spill_layout(model_path) if len(devices) > 1 and not row_split else None
         )

@@ -2081,6 +2081,22 @@ class TestFitStepCrashRetry:
             args = [*split, "--split-mode", mode]
             assert backend._weights_fit_each_card("m", [0, 1], free, weights, 0, args, {}) is False
 
+    def test_per_card_fit_in_split_mode_none_loads_on_the_main_card(self):
+        # 12 GB passes as 6 + 6 on two 8 GB cards, but -sm none puts it all on --main-gpu.
+        backend = LlamaCppBackend()
+        free = {0: 8 * 1024, 1: 16 * 1024}
+        weights = 12 * 1024**3
+        none = ["--split-mode", "none"]
+
+        assert backend._weights_fit_each_card("m", [0, 1], free, weights, 0, None, {}) is True
+        assert backend._weights_fit_each_card("m", [0, 1], free, weights, 0, none, {}) is False
+        # -mg indexes the launch-ordered devices.
+        assert backend._weights_fit_each_card("m", [0, 1], free, weights, 0, [*none, "-mg", "1"], {})
+        assert backend._weights_fit_each_card("m", [1, 0], free, weights, 0, none, {}) is True
+        for bad in ("x", "2", "-1"):
+            args = [*none, "--main-gpu", bad]
+            assert backend._weights_fit_each_card("m", [0, 1], free, weights, 0, args, {}) is False
+
     def test_a_crash_after_the_fit_step_keeps_the_old_recovery(self, monkeypatch, tmp_path):
         _backend, loaded, launches, fallback_sources = _run_cpu_fallback_load(
             monkeypatch,
