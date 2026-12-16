@@ -39646,9 +39646,13 @@ class LlamaCppBackend:
                             _on,
                             gpus,
                         )
+                        # --tensor-split shares follow the launch's device order, not the planner's.
+                        _launch_on, _ = self._picker_ordered_gpu_indices(
+                            gpu_ids, _on, tp_tensor_split
+                        )
                         _weights_fit_planned_gpus = self._weights_fit_each_card(
                             model_path,
-                            _on,
+                            list(_launch_on),
                             dict(gpus),
                             max(1, gguf_size - _host_input_embd),
                             mmproj_size,

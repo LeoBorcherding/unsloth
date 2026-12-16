@@ -108,6 +108,7 @@ def _run_cpu_fallback_load(
     outcome = None,
     caps = None,
     gguf_bytes = 1024,
+    gpu_ids = None,
 ):
     """``stall_launches``: 0-based launch indexes whose child stays alive while the
     health wait reports a startup stall (a hung driver rather than a crash), ended
@@ -259,6 +260,7 @@ def _run_cpu_fallback_load(
             is_vision = mmproj_from_argv,
             extra_args = list(extra_args) if extra_args else None,
             cpu_fallback = cpu_fallback,
+            gpu_ids = gpu_ids,
         )
     )
     return backend, loaded, launches, fallback_sources
@@ -2002,6 +2004,31 @@ class TestFitStepCrashRetry:
             ],
             gguf_bytes = 11 * 1024**3,
             extra_args = ["--tensor-split", split],
+        )
+
+        assert loaded is True
+        assert len(launches) == 2
+        assert _last_fit_mode(launches[0][0]) == "on"
+        assert (_last_fit_mode(launches[1][0]) == "off") is retried
+
+    @pytest.mark.parametrize("gpu_ids, retried", (((0, 1), True), ((1, 0), False)))
+    def test_fit_off_retry_pairs_split_shares_with_the_launch_device_order(
+        self, monkeypatch, tmp_path, gpu_ids, retried
+    ):
+        # Picked as [1, 0], the 10 GB share lands on the 2 GB card.
+        _backend, loaded, launches, _fallback_sources = _run_cpu_fallback_load(
+            monkeypatch,
+            tmp_path,
+            returncodes = [_WINDOWS_ACCESS_VIOLATION, None],
+            first_output = _FIT_STEP_CRASH_OUTPUT,
+            platform = "win32",
+            gpu_memory = lambda _backend, _binary, **_kw: [
+                (0, 10 * 1024, 12 * 1024),
+                (1, 2 * 1024, 4 * 1024),
+            ],
+            gguf_bytes = 11 * 1024**3,
+            extra_args = ["--tensor-split", "10,2"],
+            gpu_ids = gpu_ids,
         )
 
         assert loaded is True
