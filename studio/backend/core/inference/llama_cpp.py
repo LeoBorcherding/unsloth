@@ -129,6 +129,7 @@ from core.inference.stream_errors import (
     stopping_word_from_chunk,
     stream_error_from_chunk,
 )
+from core.inference.windows_crash_log import record_crash_details
 from hub.utils.hf_errors import modelscope_missing
 from hub.utils.hf_tokens import (
     call_hub_with_anonymous_retry,
@@ -17006,6 +17007,76 @@ class LlamaCppBackend:
         backends = LlamaCppBackend._installed_ggml_backends(binary)
         return "sycl" in backends and not backends.intersection({"cuda", "hip", "vulkan"})
 
+    _VULKAN_LAYERS_ENV = "VK_LOADER_LAYERS_DISABLE"
+    # AMD's switchable-graphics layer decides how a hybrid system lists its GPUs; dropping it
+    # can move Vulkan0 to a different card than the one Studio planned for.
+    _VULKAN_LAYERS_ALLOW = ("VK_LOADER_LAYERS_ALLOW", "*AMD_switchable_graphics*")
+    # Each manifest's own opt-out, for overlay and capture layers known to crash Vulkan apps.
+    _VULKAN_OVERLAY_LAYER_OPT_OUTS = (
+        "DISABLE_RTSS_LAYER",
+        "DISABLE_VULKAN_OW_OVERLAY_LAYER",
+        "DISABLE_VULKAN_OW_OBS_CAPTURE",
+        "DISABLE_VULKAN_OBS_CAPTURE",
+        "DISABLE_TWITCH_VULKAN_OVERLAY",
+        "DISABLE_FPSMON_LAYER",
+        "DISABLE_PLAYCLAW_LAYER",
+        "DISABLE_VK_LAYER_reshade_1",
+        "VK_LAYER_bandicam_helper_DEBUG_1",
+    )
+    # None until a Windows startup crash has tried a launch without implicit layers.
+    _vulkan_layers_faulted: Optional[bool] = None
+
+    @staticmethod
+    def _implicit_layers_disabled(disabled: Optional[str]) -> bool:
+        return bool(
+            {"~all~", "~implicit~"} & {f.strip().lower() for f in (disabled or "").split(",")}
+        )
+
+    @classmethod
+    def _disable_implicit_vulkan_layers(cls, env: dict) -> dict:
+        """Returns the values it replaced, for _restore_env."""
+        keys = (cls._VULKAN_LAYERS_ENV, cls._VULKAN_LAYERS_ALLOW[0], "VK_LOADER_LAYERS_ENABLE")
+        saved = {key: env.get(key) for key in keys}
+        disabled = env.get(cls._VULKAN_LAYERS_ENV, "")
+        if not cls._implicit_layers_disabled(disabled):
+            env[cls._VULKAN_LAYERS_ENV] = ",".join(f for f in (disabled, "~implicit~") if f)
+        # The loader force-enables an ENABLE match and exempts an ALLOW match, so a user glob keeps the crashing layer on.
+        env.pop("VK_LOADER_LAYERS_ENABLE", None)
+        env[cls._VULKAN_LAYERS_ALLOW[0]] = cls._VULKAN_LAYERS_ALLOW[1]
+        return saved
+
+    @staticmethod
+    def _restore_env(env: dict, saved: Mapping[str, Optional[str]]) -> None:
+        for key, value in saved.items():
+            if value is None:
+                env.pop(key, None)
+            else:
+                env[key] = value
+
+    @classmethod
+    def _should_retry_without_vulkan_layers(
+        cls,
+        binary: Optional[str],
+        env: Mapping[str, str],
+        returncode: Optional[int],
+        cmd: Optional[Sequence[str]] = None,
+    ) -> bool:
+        # Judge the argv that crashed: a CPU replay swaps cmd[0] or pins --device none, and no layer is to blame there.
+        launched = cmd[0] if cmd else binary
+        try:
+            device = _last_flag_value(cmd or (), frozenset({"--device", "-dev"}))
+        except ValueError:
+            device = None
+        return (
+            sys.platform == "win32"
+            and cls._vulkan_layers_faulted is None
+            and cls._is_signal_crash(returncode)
+            # A user's own disable list (e.g. one Steam layer) didn't stop this crash; only skip when implicit layers are already off.
+            and not cls._implicit_layers_disabled(env.get(cls._VULKAN_LAYERS_ENV))
+            and (device or "").strip().lower() != "none"
+            and cls._is_vulkan_backend(launched)
+        )
+
     _SYSMEM_FALLBACK_RISK: dict[Optional[str], bool] = {}
 
     @staticmethod
@@ -23790,6 +23861,8 @@ class LlamaCppBackend:
                 _rocblas_lib = os.path.join(_hip_path, "bin", "rocblas", "library")
                 if os.path.isdir(_rocblas_lib):
                     env.setdefault("ROCBLAS_TENSILE_LIBPATH", _rocblas_lib)
+            for _opt_out in LlamaCppBackend._VULKAN_OVERLAY_LAYER_OPT_OUTS:
+                env.setdefault(_opt_out, "1")
         elif sys.platform == "darwin":
             # dyld ignores LD_LIBRARY_PATH. A healthy prebuilt resolves via @loader_path; one with wrong
             # install names dies in dyld without this.
@@ -45219,6 +45292,8 @@ class LlamaCppBackend:
                 # _process is unset until Popen, so mark the load committed for saves; Popen and every exit below clear it, so a failed spawn cannot leave it stuck.
                 self._memory_pending_launch = _mem_settings
                 self._vram_fraction_pending = _budget_priced_placement()
+                if LlamaCppBackend._vulkan_layers_faulted and self._is_vulkan_backend(binary):
+                    self._disable_implicit_vulkan_layers(env)
                 healthy = False
                 try:
                     healthy = _spawn_and_wait(cmd)
@@ -45811,6 +45886,29 @@ class LlamaCppBackend:
                         _auto_ctx_checkpoints = _decide_auto_ctx_checkpoints()
                         _auto_ckpt_emitted = _emit_auto_ctx_checkpoints(cmd)
                         healthy = _spawn_and_wait(cmd, label = "-single-seq")
+
+                # Overlay tools register implicit Vulkan layers that can fault in vkCreateDevice.
+                if not healthy and not _load_cancelled():
+                    _proc_snap_layers = self._process  # snapshot: re-reading races the teardown
+                    _layers_rc = _proc_snap_layers.poll() if _proc_snap_layers is not None else None
+                    if self._should_retry_without_vulkan_layers(binary, env, _layers_rc, cmd):
+                        logger.warning(
+                            "llama-server hard-crashed at startup (exit %s) on Vulkan; retrying "
+                            "once with implicit Vulkan layers disabled.",
+                            _layers_rc,
+                        )
+                        self._kill_process()
+                        _layers_saved = self._disable_implicit_vulkan_layers(env)
+                        healthy = _spawn_and_wait(cmd, label = "-nolayers")
+                        if healthy or not _load_cancelled():
+                            LlamaCppBackend._vulkan_layers_faulted = healthy
+                        if healthy:
+                            logger.warning(
+                                "llama-server started with implicit Vulkan layers disabled; "
+                                "an installed Vulkan layer caused the crash."
+                            )
+                        else:
+                            self._restore_env(env, _layers_saved)
 
                 # FA kernels hard-crash on some ROCm builds; retry FA-off before dropping vision or MTP.
                 # An abort after a GPU allocation failure is out of memory, not the FA kernel:
@@ -48010,6 +48108,7 @@ class LlamaCppBackend:
         *,
         reason: str = "closed",
         exit_code: "Optional[int]" = None,
+        pid: "Optional[int]" = None,
     ) -> None:
         """Clear shutdown state per lifecycle from run_server before anything can spawn; take _teardown_lock first so an in-progress kill finishes first"""
         self._llama_log_tee_failed = False
@@ -48030,6 +48129,21 @@ class LlamaCppBackend:
         except Exception:
             pass
         self._llama_log_fh = None
+        log_path = getattr(self, "_llama_log_path", None)
+        if (
+            reason == "exited"
+            and pid is not None
+            and log_path is not None
+            and self._is_signal_crash(exit_code)
+        ):
+            launched = getattr(self, "_process_env", None)
+            record_crash_details(
+                log_path,
+                pid,
+                dict(launched[1])
+                if launched is not None and getattr(launched[0], "pid", None) == pid
+                else None,
+            )
         try:
             logger.info(
                 f"attempt log closed reason={reason} exit_code={exit_code} "
@@ -48190,7 +48304,9 @@ class LlamaCppBackend:
                 stdout_thread.join(timeout = 2)
                 self._stdout_thread = None
             self._close_attempt_log(
-                reason = "exited" if _exited_first else "killed", exit_code = _exit_code
+                reason = "exited" if _exited_first else "killed",
+                exit_code = _exit_code,
+                pid = _killed_pid,
             )
 
     def _other_planned_vram_mib(self) -> dict[int, int]:
