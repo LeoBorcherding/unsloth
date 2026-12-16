@@ -14,7 +14,6 @@ import {
   DOWNLOAD_KIND,
   downloadManager,
   ggufVariantsMatch,
-  publicModelId,
   useDeviceInventorySources,
   useRepoDownload,
 } from "@/features/hub";
@@ -37,6 +36,7 @@ import {
   useMemo,
   useState,
 } from "react";
+import { checkpointNamesMonitor } from "../slots-settings-request";
 import { monitorSelection } from "../use-resident-run-target";
 import { ModelLoadError } from "./model-load-error";
 
@@ -352,8 +352,7 @@ export function ApiModelLoadControls({
   // The monitor reports a local GGUF by its public id (file stem), Chat's runtime by its path.
   const runtimeIsResident =
     isLoaded &&
-    runtimeCheckpoint != null &&
-    publicModelId(runtimeCheckpoint) === effectiveModel &&
+    checkpointNamesMonitor(runtimeCheckpoint, effectiveModel) &&
     (!(runtimeVariant && activeGgufVariant) ||
       ggufVariantsMatch(runtimeVariant, activeGgufVariant));
 
