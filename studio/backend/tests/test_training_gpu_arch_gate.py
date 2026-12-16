@@ -429,13 +429,38 @@ class TestOneLoadedPackPerProcess:
         monkeypatch.setattr(_hw_module, "resolve_requested_gpu_ids", lambda ids: list(ids))
         monkeypatch.setattr(_hw_module, "get_parent_visible_gpu_ids", lambda: [0, 1])
         monkeypatch.setattr(router, "off_torch_sd_cpp_device", lambda *a, **k: off_torch)
+        monkeypatch.setattr(router, "predict_engine", lambda *a, **k: router.ENGINE_SD_CPP)
         monkeypatch.setenv("UNSLOTH_DIFFUSION_ENGINE", engine_env)
-        with routes._torch_kernel_gate_for(None, engine, kind):
+        with routes._torch_kernel_gate_for(types.SimpleNamespace(), engine, kind):
             if gated:
                 with pytest.raises(ValueError):
                     dd.resolve_selected_cuda_ordinals([1])
             else:
                 assert dd.resolve_selected_cuda_ordinals([1]) == [1]
+
+    @pytest.mark.parametrize("predicted", ["diffusers", ValueError])
+    def test_the_image_route_gates_an_off_torch_load_that_falls_back(
+        self, monkeypatch, no_mask, tmp_path, predicted
+    ):
+        # No usable sd.cpp build (install off): selection falls back to diffusers on torch's card, so the gate stays.
+        from core.inference import diffusion_device as dd
+        from core.inference import diffusion_engine_router as router
+        from routes import inference as routes
+
+        def _predict(*a, **k):
+            if predicted is ValueError:
+                raise ValueError("refused")
+            return predicted
+
+        _install(monkeypatch, self._torch(tmp_path, [_props("gfx1010:xnack-"), _props("gfx1034")]))
+        monkeypatch.setattr(_hw_module, "resolve_requested_gpu_ids", lambda ids: list(ids))
+        monkeypatch.setattr(_hw_module, "get_parent_visible_gpu_ids", lambda: [0, 1])
+        monkeypatch.setattr(router, "off_torch_sd_cpp_device", lambda *a, **k: "vulkan")
+        monkeypatch.setattr(router, "predict_engine", _predict)
+        monkeypatch.setenv("UNSLOTH_DIFFUSION_ENGINE", "auto")
+        with routes._torch_kernel_gate_for(types.SimpleNamespace(), None, "gguf"):
+            with pytest.raises(ValueError):
+                dd.resolve_selected_cuda_ordinals([1])
 
     @pytest.mark.parametrize("off_torch, kind", [("vulkan", "gguf"), (None, "gguf")])
     def test_the_image_route_gates_when_the_native_engine_is_disabled(

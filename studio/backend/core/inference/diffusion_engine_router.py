@@ -1129,9 +1129,17 @@ def pins_native_engine(
         return False
     if forced == ENGINE_SD_CPP:
         return True
-    return sd_cpp_pref not in _DISABLE_TOKENS and (
-        native_gguf_only(fam, model_kind) or off_torch_sd_cpp_device() is not None
-    )
+    if sd_cpp_pref in _DISABLE_TOKENS:
+        return False
+    if native_gguf_only(fam, model_kind):
+        return True
+    if fam is None or off_torch_sd_cpp_device() is None:
+        return False
+    # The off-torch card pins native only while selection keeps it there: a fallback lands on torch's card.
+    try:
+        return predict_engine(fam, model_kind = model_kind, engine = engine) == ENGINE_SD_CPP
+    except ValueError:
+        return False
 
 
 # "1" lifts the CPU-only GGUF rule (restores the diffusers route).
