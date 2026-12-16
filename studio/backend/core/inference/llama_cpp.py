@@ -17031,7 +17031,9 @@ class LlamaCppBackend:
         """Returns the values it replaced, for _restore_env."""
         keys = (cls._VULKAN_LAYERS_ENV, cls._VULKAN_LAYERS_ALLOW[0], "VK_LOADER_LAYERS_ENABLE")
         saved = {key: env.get(key) for key in keys}
-        env.setdefault(cls._VULKAN_LAYERS_ENV, "~implicit~")
+        disabled = env.get(cls._VULKAN_LAYERS_ENV, "")
+        if not {"~all~", "~implicit~"} & {f.strip().lower() for f in disabled.split(",")}:
+            env[cls._VULKAN_LAYERS_ENV] = ",".join(f for f in (disabled, "~implicit~") if f)
         # The loader force-enables an ENABLE match and exempts an ALLOW match, so a user glob keeps the crashing layer on.
         env.pop("VK_LOADER_LAYERS_ENABLE", None)
         env[cls._VULKAN_LAYERS_ALLOW[0]] = cls._VULKAN_LAYERS_ALLOW[1]

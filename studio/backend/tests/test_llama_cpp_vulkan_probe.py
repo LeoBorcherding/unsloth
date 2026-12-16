@@ -415,6 +415,21 @@ def test_layer_free_env_drops_user_enable_and_allow_globs():
     assert env == user
 
 
+@pytest.mark.parametrize(
+    "user_disable, expected",
+    [("VK_LAYER_foo", "VK_LAYER_foo,~implicit~"), ("~all~", "~all~"), ("x, ~IMPLICIT~", "x, ~IMPLICIT~")],
+)
+def test_layer_free_env_keeps_a_user_disable_list_and_adds_implicit(user_disable, expected):
+    from core.inference import windows_crash_log as wcl
+
+    env = {"VK_LOADER_LAYERS_DISABLE": user_disable}
+    saved = LlamaCppBackend._disable_implicit_vulkan_layers(env)
+    assert env["VK_LOADER_LAYERS_DISABLE"] == expected
+    assert not wcl._layer_is_active({"name": "VK_LAYER_RTSS"}, env)
+    LlamaCppBackend._restore_env(env, saved)
+    assert env == {"VK_LOADER_LAYERS_DISABLE": user_disable}
+
+
 def test_layer_retry_precedes_the_flash_attention_retry():
     source = (Path(_BACKEND_DIR) / "core" / "inference" / "llama_cpp.py").read_text(
         encoding = "utf-8"
