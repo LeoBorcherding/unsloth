@@ -417,7 +417,11 @@ def test_layer_free_env_drops_user_enable_and_allow_globs():
 
 @pytest.mark.parametrize(
     "user_disable, expected",
-    [("VK_LAYER_foo", "VK_LAYER_foo,~implicit~"), ("~all~", "~all~"), ("x, ~IMPLICIT~", "x, ~IMPLICIT~")],
+    [
+        ("VK_LAYER_foo", "VK_LAYER_foo,~implicit~"),
+        ("~all~", "~all~"),
+        ("x, ~IMPLICIT~", "x, ~IMPLICIT~"),
+    ],
 )
 def test_layer_free_env_keeps_a_user_disable_list_and_adds_implicit(user_disable, expected):
     from core.inference import windows_crash_log as wcl
