@@ -128,7 +128,21 @@ export function checkpointNamesMonitor(
   checkpoint: string | null | undefined,
   monitorId: string,
 ): checkpoint is string {
-  return Boolean(checkpoint?.trim()) && modelIdsMatch(publicModelId(checkpoint ?? ""), monitorId);
+  const path = checkpoint?.trim();
+  if (!path) {
+    return false;
+  }
+  const publicId = publicModelId(path);
+  if (modelIdsMatch(publicId, monitorId)) {
+    return true;
+  }
+  // An API call by the advertised `publisher/model` id (LM Studio layout) renames the monitor's model.
+  const wanted = monitorId.trim().split("/");
+  if (wanted.length < 2 || publicId === path) {
+    return false;
+  }
+  const tail = path.replace(/\\/g, "/").replace(/\/+$/, "").split("/").slice(-wanted.length);
+  return tail.length === wanted.length && modelIdsMatch(tail.join("/"), wanted.join("/"));
 }
 
 /** Residency test; a stale quant fails it. A local load matches through the server's resident checkpoint. */

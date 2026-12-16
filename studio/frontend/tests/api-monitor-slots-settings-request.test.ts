@@ -222,6 +222,36 @@ test("a model Chat loaded from a local file matches the monitor's file-stem id t
   }
 });
 
+test("an API call by the LM Studio publisher/model id still names the model Chat loaded from that folder", () => {
+  const monitorId = "Qwen4-35B-A3b/abliterated";
+  for (const path of [
+    "/Users/u/.lmstudio/models/Qwen4-35B-A3b/abliterated",
+    "C:\\Users\\u\\.lmstudio\\models\\Qwen4-35B-A3b\\abliterated\\",
+  ]) {
+    const resident = { ...GGUF, checkpoint: path, ggufVariant: "Q6_K" };
+    const monitor = { id: monitorId, ggufVariant: "Q6_K", checkpoint: path };
+    assert.equal(checkpointNamesMonitor(path, monitorId), true);
+    // Chat's row for the same load is named by the folder alone.
+    assert.equal(
+      residentMatchesMonitor(resident, { ...monitor, served: [{ id: "abliterated", checkpoint: path }] }),
+      true,
+    );
+  }
+  // Another publisher's folder of the same name is a different model.
+  const other = "/m/Other-Publisher/abliterated";
+  assert.equal(checkpointNamesMonitor(other, monitorId), false);
+  assert.equal(
+    residentMatchesMonitor({ ...GGUF, checkpoint: other, ggufVariant: "Q6_K" }, {
+      id: monitorId,
+      ggufVariant: "Q6_K",
+      checkpoint: "/Users/u/.lmstudio/models/Qwen4-35B-A3b/abliterated",
+    }),
+    false,
+  );
+  // A Hub repo id is matched as an id, never by a path tail.
+  assert.equal(checkpointNamesMonitor("unsloth/abliterated", "x/unsloth/abliterated"), false);
+});
+
 test("a kept HF-cache file of the primary's repo still needs the primary's quant", () => {
   const resident = {
     ...GGUF,

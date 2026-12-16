@@ -10,6 +10,7 @@ import {
 import { useMemo } from "react";
 import {
   type ResidentRunTarget,
+  checkpointNamesMonitor,
   residentMatchesMonitor,
 } from "./slots-settings-request";
 
@@ -92,7 +93,7 @@ export function useResidentRunTarget(
   return useMemo(() => {
     const { id, ggufVariant: monitorVariant } = monitorSelection(activeModel);
     // The picker's own test for handing Run settings the live config (runtimeIsResident).
-    if (!id || checkpoint == null || publicModelId(checkpoint) !== id) {
+    if (!id || !checkpointNamesMonitor(checkpoint, id)) {
       return null;
     }
     const model = models.find((entry) => entry.id === checkpoint);
