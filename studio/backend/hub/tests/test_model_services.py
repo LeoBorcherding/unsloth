@@ -5291,7 +5291,9 @@ def test_cached_flash_next_quant_needs_managed_mtp_before_it_is_downloaded(
     assert after.variants[0].pending_drafter_size_bytes == 0
 
 
-@pytest.mark.parametrize("cache_case", ["same-snapshot", "other-snapshot", "undersized-drafter"])
+@pytest.mark.parametrize(
+    "cache_case", ["same-snapshot", "resharded-main", "other-snapshot", "undersized-drafter"]
+)
 def test_a_repo_that_switches_mtp_drafter_offers_an_update_not_a_partial(
     monkeypatch, tmp_path, cache_case
 ):
@@ -5310,7 +5312,12 @@ def test_a_repo_that_switches_mtp_drafter_offers_an_update_not_a_partial(
     old_mtp = "MTP/mtp-Qwen3.8-Flash-Next-Q4_K_M.gguf"
     new_mtp = "mtp-Qwen3.8-Flash-Next-Q8_0.gguf"
     (snapshot / main_name).parent.mkdir(parents = True)
-    (snapshot / main_name).write_bytes(b"m" * 100)
+    cached_main = (
+        "UD-IQ4_XS/Qwen3.8-Flash-Next-UD-IQ4_XS-00001-of-00002.gguf"
+        if cache_case == "resharded-main"
+        else main_name
+    )
+    (snapshot / cached_main).write_bytes(b"m" * 100)
     drafter_home = snapshot if cache_case != "other-snapshot" else snapshots_dir / "rev1"
     (drafter_home / old_mtp).parent.mkdir(parents = True)
     (drafter_home / old_mtp).write_bytes(b"d" * (15 if cache_case == "undersized-drafter" else 30))
@@ -5350,10 +5357,13 @@ def test_a_repo_that_switches_mtp_drafter_offers_an_update_not_a_partial(
     )
 
     variant = asyncio.run(gguf_variants.get_gguf_variants_response(repo_id)).variants[0]
-    # The Update action names the new drafter as the transfer either way.
-    assert variant.pending_drafter_filename == new_mtp
-    assert variant.pending_drafter_size_bytes == 40
-    if cache_case == "same-snapshot":
+    # The drafter is named as the transfer only when it is all that changed.
+    if cache_case == "resharded-main":
+        assert variant.pending_drafter_filename is None
+    else:
+        assert variant.pending_drafter_filename == new_mtp
+        assert variant.pending_drafter_size_bytes == 40
+    if cache_case in {"same-snapshot", "resharded-main"}:
         assert variant.downloaded is True
         assert variant.partial is False
         assert variant.update_available is True

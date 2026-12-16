@@ -2406,9 +2406,11 @@ async def get_gguf_variants_answer(
             name = getattr(picked, "rfilename", None)
             return name is not None and by_filename[name] >= listed_sizes.get(name, 1) * 0.99
 
-        def _main_with_superseded_mtp(requirement: _GgufVariantRequirement) -> bool:
+        def _main_with_superseded_mtp(
+            requirement: _GgufVariantRequirement, quant: str, size_bytes: int
+        ) -> bool:
             """Main cached beside a whole MTP head the repo has since replaced: an update, not a partial."""
-            for by_filename, _by_quant in cached_snapshots:
+            for by_filename, by_quant in cached_snapshots:
                 missing = [
                     file
                     for file in _non_mmproj_companions(requirement)
@@ -2417,8 +2419,12 @@ async def get_gguf_variants_answer(
                 if (
                     missing
                     and all(drafter_path_kind(file.path) == "mtp" for file in missing)
-                    and _filenames_cached_in_snapshot(
-                        by_filename, requirement.main_filenames, requirement.main_size_bytes
+                    # Bytes too: a re-sharded quant keeps its old shard names here.
+                    and (
+                        _filenames_cached_in_snapshot(
+                            by_filename, requirement.main_filenames, requirement.main_size_bytes
+                        )
+                        or (size_bytes > 0 and by_quant.get(quant, 0) >= size_bytes * 0.99)
                     )
                     and _snapshot_has_its_own_mtp(by_filename)
                 ):
@@ -2443,7 +2449,7 @@ async def get_gguf_variants_answer(
                 return True
             if (
                 requirement is not None
-                and _main_with_superseded_mtp(requirement)
+                and _main_with_superseded_mtp(requirement, quant, variant.size_bytes)
                 and (
                     not requirement.mmproj_filenames
                     or _any_mmproj_cached(requirement.mmproj_filenames)
