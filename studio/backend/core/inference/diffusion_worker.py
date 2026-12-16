@@ -359,10 +359,17 @@ class DiffusionWorkerClient:
         op: str,
         *payload: Any,
         account: Any = None,
+        only_generation: Optional[int] = None,
     ) -> tuple[int, _Pending]:
         # Pickled here, so an argument that cannot cross fails this call alone.
         body = pickle.dumps((account, *payload), protocol = _PICKLE_PROTOCOL)
-        session = self._ensure_started()
+        if only_generation is None:
+            session = self._ensure_started()
+        else:
+            # Pinned to one child: never start another for it. The dead check below covers a race.
+            session = self._session
+            if session is None or session.generation != only_generation:
+                raise DiffusionWorkerCrashed("The image worker that call was meant for is gone.")
         call_id = next(self._ids)
         pending = _Pending(session.generation)
         with session.lock:
@@ -376,10 +383,6 @@ class DiffusionWorkerClient:
                 session.pending.pop(call_id, None)
             raise DiffusionWorkerCrashed("The image worker is unreachable.") from exc
         return call_id, pending
-
-    def is_current(self, generation: int) -> bool:
-        session = self._session
-        return session is not None and session.dead is None and session.generation == generation
 
     def cancel(self, call_id: int) -> None:
         session = self._session
@@ -411,10 +414,14 @@ class DiffusionWorkerClient:
         method: str,
         *args: Any,
         account: Any = None,
+        only_generation: Optional[int] = None,
         **kwargs: Any,
     ) -> tuple[Any, int]:
-        """The result and the generation of the child that produced it."""
-        _, pending = self.submit("call", method, args, kwargs, account = account)
+        """The result and the generation of the child that produced it; ``only_generation`` pins the
+        call to that child, failing with DiffusionWorkerCrashed rather than starting another."""
+        _, pending = self.submit(
+            "call", method, args, kwargs, account = account, only_generation = only_generation
+        )
         return self.result(pending), pending.generation
 
     def getattr(self, name: str) -> Any:
@@ -488,12 +495,10 @@ class _RemoteLock:
 
     def release(self) -> None:
         held, self._held = self._held, None
-        # Taken in a worker that has since died (respawned or not yet): the lock died with it, so
-        # nothing is released and no worker is started just to release a lock it never took.
-        if held is not None and not self._client.is_current(held):
-            return
+        # Pinned to the worker it was taken in: if that one died (respawned or not), the lock died with
+        # it, so nothing is released and no worker is started to release a lock it never took.
         try:
-            self._client.call(f"{self._name}.release")
+            self._client.call_from(f"{self._name}.release", only_generation = held)
         except DiffusionWorkerCrashed:
             pass
 

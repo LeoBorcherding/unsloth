@@ -717,6 +717,17 @@ def test_a_lock_held_when_the_worker_died_starts_no_worker_to_release(backend):
     assert backend._client.pid is None
 
 
+def test_a_call_pinned_to_a_dead_worker_never_reaches_the_new_one(backend):
+    backend.status()
+    old = backend._client.generation
+    _respawn(backend)
+    pid = backend._client.pid
+    with pytest.raises(DiffusionWorkerCrashed):
+        backend._client.call_from("_lock.release", only_generation = old)
+    assert backend._client.pid == pid
+    assert backend.try_state() is True
+
+
 def test_reclaimable_vram_is_read_in_the_worker(backend):
     # This box has no CUDA or XPU device, so the worker's own allocator reports nothing; the call still
     # runs there rather than in the server.
