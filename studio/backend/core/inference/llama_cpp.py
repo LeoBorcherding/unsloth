@@ -17028,7 +17028,9 @@ class LlamaCppBackend:
 
     @staticmethod
     def _implicit_layers_disabled(disabled: Optional[str]) -> bool:
-        return bool({"~all~", "~implicit~"} & {f.strip().lower() for f in (disabled or "").split(",")})
+        return bool(
+            {"~all~", "~implicit~"} & {f.strip().lower() for f in (disabled or "").split(",")}
+        )
 
     @classmethod
     def _disable_implicit_vulkan_layers(cls, env: dict) -> dict:
