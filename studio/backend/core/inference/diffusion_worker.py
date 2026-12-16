@@ -38,6 +38,7 @@ _READY_TIMEOUT_SECONDS = 120.0
 _SHUTDOWN_TIMEOUT_SECONDS = 10.0
 _STDERR_TAIL_LINES = 40
 _CALLABLE = "__diffusion_worker_callable__"
+_RENDER_FLAGS = "_unsloth_worker_render_flags"
 
 
 class DiffusionWorkerError(RuntimeError):
@@ -437,6 +438,12 @@ class DiffusionWorkerBackend:
             object.__setattr__(self, "_in_flight", self._in_flight + 1)
             self._holders.append(cancel)
         try:
+            from core.inference.diffusion_bg_compile import render_flags
+
+            # auxiliary_pass() and friends are ContextVars here; the child only sees what is sent.
+            flags = render_flags()
+            if flags:
+                kwargs = {**kwargs, _RENDER_FLAGS: flags}
             call_id, pending = self._client.submit(
                 "call", "generate", (), kwargs, account = self._account()
             )
@@ -562,6 +569,7 @@ def _error_frame(call_id: int, exc: BaseException) -> tuple:
 
 
 def serve(target: Any, stdin, stdout) -> None:
+    from core.inference.diffusion_bg_compile import render_flags_applied
     from core.inference.generation_ticket import GenerationTicket, generation_ticket
     from utils.account_context import run_as
 
@@ -594,9 +602,10 @@ def serve(target: Any, stdin, stdout) -> None:
             else:
                 method, args, kwargs = payload
                 fn = getattr(target, method)
+                flags = kwargs.pop(_RENDER_FLAGS, None)
 
                 def invoke() -> Any:
-                    with generation_ticket(ticket):
+                    with generation_ticket(ticket), render_flags_applied(flags):
                         return fn(*args, **kwargs)
 
                 value = run_as(account, invoke) if account is not None else invoke()
