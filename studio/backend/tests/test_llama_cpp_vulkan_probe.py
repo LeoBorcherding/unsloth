@@ -360,6 +360,13 @@ def test_layer_retry_runs_for_a_windows_vulkan_hard_crash(monkeypatch):
     assert LlamaCppBackend._should_retry_without_vulkan_layers("bin", {}, _ACCESS_VIOLATION)
 
 
+@pytest.mark.parametrize("disabled", ["*steam*", "VK_LAYER_foo,VK_LAYER_bar", ""])
+def test_layer_retry_runs_when_a_user_disable_list_leaves_implicit_layers_on(monkeypatch, disabled):
+    _layer_retry_host(monkeypatch)
+    env = {"VK_LOADER_LAYERS_DISABLE": disabled}
+    assert LlamaCppBackend._should_retry_without_vulkan_layers("bin", env, _ACCESS_VIOLATION)
+
+
 @pytest.mark.parametrize(
     "host, env, returncode",
     [
@@ -367,7 +374,8 @@ def test_layer_retry_runs_for_a_windows_vulkan_hard_crash(monkeypatch):
         ({"vulkan": False}, {}, _ACCESS_VIOLATION),
         ({"faulted": True}, {}, _ACCESS_VIOLATION),
         ({"faulted": False}, {}, _ACCESS_VIOLATION),
-        ({}, {"VK_LOADER_LAYERS_DISABLE": "*steam*"}, _ACCESS_VIOLATION),
+        ({}, {"VK_LOADER_LAYERS_DISABLE": "~implicit~"}, _ACCESS_VIOLATION),
+        ({}, {"VK_LOADER_LAYERS_DISABLE": "*steam*, ~ALL~"}, _ACCESS_VIOLATION),
         ({}, {}, 1),
         ({}, {}, None),
     ],

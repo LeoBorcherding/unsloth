@@ -17026,13 +17026,17 @@ class LlamaCppBackend:
     # None until a Windows startup crash has tried a launch without implicit layers.
     _vulkan_layers_faulted: Optional[bool] = None
 
+    @staticmethod
+    def _implicit_layers_disabled(disabled: Optional[str]) -> bool:
+        return bool({"~all~", "~implicit~"} & {f.strip().lower() for f in (disabled or "").split(",")})
+
     @classmethod
     def _disable_implicit_vulkan_layers(cls, env: dict) -> dict:
         """Returns the values it replaced, for _restore_env."""
         keys = (cls._VULKAN_LAYERS_ENV, cls._VULKAN_LAYERS_ALLOW[0], "VK_LOADER_LAYERS_ENABLE")
         saved = {key: env.get(key) for key in keys}
         disabled = env.get(cls._VULKAN_LAYERS_ENV, "")
-        if not {"~all~", "~implicit~"} & {f.strip().lower() for f in disabled.split(",")}:
+        if not cls._implicit_layers_disabled(disabled):
             env[cls._VULKAN_LAYERS_ENV] = ",".join(f for f in (disabled, "~implicit~") if f)
         # The loader force-enables an ENABLE match and exempts an ALLOW match, so a user glob keeps the crashing layer on.
         env.pop("VK_LOADER_LAYERS_ENABLE", None)
@@ -17065,7 +17069,8 @@ class LlamaCppBackend:
             sys.platform == "win32"
             and cls._vulkan_layers_faulted is None
             and cls._is_signal_crash(returncode)
-            and cls._VULKAN_LAYERS_ENV not in env
+            # A user's own disable list (e.g. one Steam layer) didn't stop this crash; only skip when implicit layers are already off.
+            and not cls._implicit_layers_disabled(env.get(cls._VULKAN_LAYERS_ENV))
             and (device or "").strip().lower() != "none"
             and cls._is_vulkan_backend(launched)
         )
