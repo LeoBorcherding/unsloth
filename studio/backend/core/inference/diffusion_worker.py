@@ -27,7 +27,7 @@ import traceback
 import weakref
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Any, Callable, Optional
+from typing import Any, Callable, Iterable, Optional
 
 _BACKEND_PATH = str(Path(__file__).resolve().parent.parent.parent)
 _ENABLE_TOKENS = frozenset({"1", "on", "true", "yes"})
@@ -53,6 +53,7 @@ _LOCK = "__diffusion_worker_lock__"
 _LOCK_TYPE = type(threading.Lock())
 # A call to one of this module's worker-side helpers rather than to the backend.
 _WORKER_FN = "@"
+_RENDER_FLAGS = "_unsloth_worker_render_flags"
 
 
 class DiffusionWorkerError(RuntimeError):
@@ -146,6 +147,8 @@ class _Session:
         self.pending: dict[int, _Pending] = {}
         self.dead: Optional[str] = None
         self.ready = threading.Event()
+        # Callback ids sent to this child, dropped when it dies; a replacement's are its own.
+        self.callbacks: set[int] = set()
 
 
 class DiffusionWorkerClient:
@@ -352,8 +355,10 @@ class DiffusionWorkerClient:
                 message = f"The image worker {what} (exit code {code})."
                 session.dead = f"{message}\n{tail}" if tail else message
             pending, session.pending = session.pending, {}
-            # Callbacks belong to calls in the dead worker; a respawned one never names them.
-            self._callbacks.clear()
+            # Only the callbacks sent to this worker: a request may already have sent its own to a replacement.
+            for callback_id in session.callbacks:
+                self._callbacks.pop(callback_id, None)
+            session.callbacks.clear()
         session.ready.set()
         for item in pending.values():
             item.value = DiffusionWorkerCrashed(session.dead)
@@ -378,6 +383,7 @@ class DiffusionWorkerClient:
         *payload: Any,
         account: Any = None,
         only_generation: Optional[int] = None,
+        callbacks: Iterable[int] = (),
     ) -> tuple[int, _Pending]:
         # Pickled here, so an argument that cannot cross fails this call alone.
         body = pickle.dumps((account, *payload), protocol = _PICKLE_PROTOCOL)
@@ -394,6 +400,7 @@ class DiffusionWorkerClient:
             if session.dead is not None:
                 raise DiffusionWorkerCrashed(session.dead)
             session.pending[call_id] = pending
+            session.callbacks.update(callbacks)
         try:
             _write_frame(session.proc.stdin, self._send_lock, (op, call_id, body))
         except (OSError, ValueError) as exc:
@@ -433,12 +440,19 @@ class DiffusionWorkerClient:
         *args: Any,
         account: Any = None,
         only_generation: Optional[int] = None,
+        sent_callbacks: Iterable[int] = (),
         **kwargs: Any,
     ) -> tuple[Any, int]:
         """The result and the generation of the child that produced it; ``only_generation`` pins the
         call to that child, failing with DiffusionWorkerCrashed rather than starting another."""
         _, pending = self.submit(
-            "call", method, args, kwargs, account = account, only_generation = only_generation
+            "call",
+            method,
+            args,
+            kwargs,
+            account = account,
+            only_generation = only_generation,
+            callbacks = sent_callbacks,
         )
         return self.result(pending), pending.generation
 
@@ -583,7 +597,7 @@ class DiffusionWorkerBackend:
                 kwargs = {k: self._outgoing(v, sent) for k, v in kwargs.items()}
                 try:
                     result, produced_by = self._client.call_from(
-                        name, *args, account = self._account(), **kwargs
+                        name, *args, account = self._account(), sent_callbacks = sent, **kwargs
                     )
                 except BaseException:
                     self._client.release_callbacks(sent)
@@ -759,9 +773,15 @@ class DiffusionWorkerBackend:
             sent: list[int] = []
             kwargs = {k: self._outgoing(v, sent) for k, v in kwargs.items()}
             kwargs[_SLOT_CONTEXT] = self._slot_context(sent)
+            from core.inference.diffusion_bg_compile import render_flags
+
+            # auxiliary_pass() and friends are ContextVars here; the child only sees what is sent.
+            flags = render_flags()
+            if flags:
+                kwargs[_RENDER_FLAGS] = flags
             try:
                 call_id, pending = self._client.submit(
-                    "call", "generate", (), kwargs, account = self._account()
+                    "call", "generate", (), kwargs, account = self._account(), callbacks = sent
                 )
             except BaseException:
                 self._client.release_callbacks(sent)
@@ -1059,6 +1079,7 @@ def _slot_context(context: Optional[tuple], incoming: Callable[[Any], Any]):
 
 
 def serve(target: Any, stdin, stdout) -> None:
+    from core.inference.diffusion_bg_compile import render_flags_applied
     from core.inference.generation_ticket import GenerationTicket, generation_ticket
     from utils.account_context import run_as
 
@@ -1161,10 +1182,12 @@ def serve(target: Any, stdin, stdout) -> None:
                 if recheck is not None:
                     kwargs["only_if"] = _child_guard(target, recheck)
                 slot_context = kwargs.pop(_SLOT_CONTEXT, None)
+                flags = kwargs.pop(_RENDER_FLAGS, None)
 
                 def invoke() -> Any:
                     with generation_ticket(ticket), _slot_context(slot_context, incoming):
-                        return fn(*args, **kwargs)
+                        with render_flags_applied(flags):
+                            return fn(*args, **kwargs)
 
                 value = outgoing(run_as(account, invoke) if account is not None else invoke())
             frame = ("result", call_id, pickle.dumps(value, protocol = _PICKLE_PROTOCOL))

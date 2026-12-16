@@ -97,6 +97,10 @@ _FAKE = textwrap.dedent(
         def generate(self, *, steps=200, sampler=None, shift=None, context=False, **_):
             if context:
                 return self.generate_context()
+            if steps == 0:
+                from core.inference import diffusion_bg_compile as bg
+
+                return {"flags": bg.render_flags(), "eager": bg.eager_forced()}
             cancel = threading.Event()
             bind_generation_cancel(cancel)
             self._gen_cancel = cancel
@@ -363,6 +367,19 @@ def test_generation_runs_as_the_calling_account(backend):
     assert result == {"images": ["ok"], "account": "acct-7"}
 
 
+def test_detailer_render_flags_reach_the_worker(backend):
+    from core.inference import diffusion_bg_compile
+
+    assert backend.generate(steps = 0) == {"flags": {}, "eager": False}
+    with diffusion_bg_compile.auxiliary_pass():
+        inside = backend.generate(steps = 0)
+    assert inside == {
+        "flags": {"force_eager": True, "no_record": True, "auxiliary": True},
+        "eager": True,
+    }
+    assert backend.generate(steps = 0) == {"flags": {}, "eager": False}
+
+
 def _start_generate(backend, ticket = None):
     out = {}
 
@@ -609,6 +626,18 @@ def test_a_load_callback_runs_in_the_server_and_is_then_dropped(backend):
     assert _until(lambda: seen)
     assert seen == [("family-x", os.getpid())]
     assert _until(lambda: not backend._client._callbacks)
+
+
+def test_a_dead_workers_cleanup_keeps_the_replacements_callbacks(backend):
+    backend.status()
+    old = backend._client._session
+    _respawn(backend)
+    woken = []
+    backend.add_slot_listener(lambda: woken.append(1))
+    # The old reader finishing its cleanup after the replacement took a callback.
+    backend._client._mark_dead(old, "exited")
+    assert backend.notify_slot() == 1
+    assert woken == [1]
 
 
 def test_a_load_that_never_publishes_drops_its_callback(backend):
