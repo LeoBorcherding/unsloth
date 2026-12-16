@@ -239,20 +239,14 @@ test("a Transcribe pick the host could not settle goes as whisper.cpp's repo on 
   const reference = readSrc("features/audio/hooks/use-reference-transcribe.ts");
   assert.match(
     reference,
-    /: repo !== sttRepo && isRetiredWhisperChoice\(repo, ""\)\s*\?\s*"gguf"/,
+    /repo !== sttRepo && isRetiredWhisperChoice\(repo, ""\)\s*\?\s*\("gguf" as const\)/,
   );
 });
 
-test("a reference transcript on the Voice model settles a saved whisper.cpp pick first", () => {
+test("every one-off transcription on the Voice model settles a saved whisper.cpp pick first", () => {
   const reference = readSrc("features/audio/hooks/use-reference-transcribe.ts");
-  assert.match(
-    reference,
-    /const voiceFromWhisperCpp = !repo && voice\.sttModelFromWhisperCpp;\s*const settledVoice = voiceFromWhisperCpp\s*\?\s*await settleSttModelForHost\(\)\.catch\(\(\) => null\)/,
-  );
-  assert.match(reference, /: \(settledVoice \?\? voice\.sttModel\);/);
-  assert.match(
-    reference,
-    /const engine = !repo\s*\?\s*voiceFromWhisperCpp && !settledVoice\s*\?\s*"gguf"\s*:\s*sttEngineFor\(model\)/,
-  );
-  assert.match(reference, /withSttVariant\(model, settledVoice \? "" : voice\.sttGgufVariant\)/);
+  assert.match(reference, /: await voiceSttRequestModel\(\);/);
+  const editor = readSrc("features/characters/components/editor/voice-editor.tsx");
+  assert.match(editor, /const \{ model, engine, ggufVariant \} = await voiceSttRequestModel\(\);/);
+  assert.doesNotMatch(editor, /sttEngineFor\(voice\.sttModel\)/);
 });

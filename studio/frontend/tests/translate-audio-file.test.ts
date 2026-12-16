@@ -74,11 +74,11 @@ test("every audio file the drop zone takes is transcribed, not sent to the docum
 test("an audio file is transcribed with the Voice settings model and fills the text box", () => {
   assert.match(
     audio,
-    /transcribeAudioBlob\(file, \{\s*model,\s*\.\.\.\(fromWhisperCpp && !settled \? \{ engine: "gguf" as const \} : \{\}\),\s*language: isModelDictationLanguage\(model, language\) \? language : "",\s*ggufVariant,\s*signal,\s*onSegments: timed/,
+    /transcribeAudioBlob\(file, \{\s*model,\s*engine,\s*language: isModelDictationLanguage\(model, language\) \? language : "",\s*ggufVariant,\s*signal,\s*onSegments: timed/,
   );
   assert.match(
     audio,
-    /const ggufVariant = sttModelVariant\(\s*model,\s*settled \? "" : settings\.sttGgufVariant,\s*\);/,
+    /const ggufVariant = sttModelVariant\(model, savedVariant\);/,
   );
   assert.match(audio, /requestSttDownload\(model, \{ ggufVariant \}\);/);
   // A text typed or picked from history while the file transcribes wins.
@@ -117,21 +117,13 @@ test("only a video asks for segment timings, and timed segments load as SRT", ()
   );
 });
 
-test("a saved whisper.cpp pick is settled for this host before Translate transcribes it", () => {
-  const settle = audio.indexOf("await settleSttModelForHost()");
+test("Translate reads the Voice model once, settled for this host, before it transcribes", () => {
+  const read = audio.indexOf("await voiceSttRequestModel()");
   const send = audio.indexOf("await transcribeAudioBlob(file, {");
-  assert.ok(settle > 0 && settle < send, "settles before the request");
+  assert.ok(read > 0 && read < send, "settles before the request");
   assert.match(
     audio,
-    /const settings = useVoiceSettingsStore\.getState\(\);\s*const fromWhisperCpp = settings\.sttModelFromWhisperCpp;\s*const settled = fromWhisperCpp\s*\?\s*await settleSttModelForHost\(\)/,
+    /const \{\s*model,\s*engine,\s*ggufVariant: savedVariant,?\s*\} = await voiceSttRequestModel\(\);/,
   );
-  // The model is read with the pick the request started on, so a hand pick made meanwhile
-  // never inherits the retired alias.
-  assert.match(audio, /const model = settled \?\? settings\.sttModel\.trim\(\);/);
-  assert.equal(audio.match(/useVoiceSettingsStore\.getState\(\)/g)?.length, 1);
-  // A failed read sends the retired alias, so the server's fallback still applies.
-  assert.match(
-    audio,
-    /\.\.\.\(fromWhisperCpp && !settled \? \{ engine: "gguf" as const \} : \{\}\)/,
-  );
+  assert.doesNotMatch(audio, /useVoiceSettingsStore\.getState\(\)/);
 });

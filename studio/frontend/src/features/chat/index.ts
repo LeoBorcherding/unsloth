@@ -698,6 +698,7 @@ export {
   type TranscriptSegment,
   unloadSttModel,
   validateSttModel,
+  voiceSttRequestModel,
   type SttDownloadStatus,
   type SttEngine,
 } from "./adapters/studio-model-dictation-adapter";

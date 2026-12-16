@@ -151,3 +151,68 @@ test("a session still gets its answer when another reader settled the store firs
   answer(NO_PYTORCH);
   assert.equal(await settled, "qwen3-asr-0.6b");
 });
+
+// voiceSttRequestModel sits right after the settle; lifted with it so it calls the real one.
+const requestEnd =
+  source.indexOf(
+    "\n}\n",
+    source.indexOf("export async function voiceSttRequestModel("),
+  ) + 2;
+const requestSource = ts
+  .transpileModule(source.slice(start, requestEnd), {
+    compilerOptions: { target: ts.ScriptTarget.ES2020 },
+  })
+  .outputText.replace(/^export /gm, "");
+
+function voiceRequest(status: () => Promise<unknown>) {
+  const engineFor = (model: string) =>
+    model.startsWith("qwen3-asr") ? "mtmd" : "transformers";
+  return new Function(
+    "fetchSttStatus",
+    "useVoiceSettingsStore",
+    "sttModelForHost",
+    "sttEngineFor",
+    `${requestSource}; return voiceSttRequestModel;`,
+  )(
+    status,
+    useVoiceSettingsStore,
+    sttModelForHost,
+    engineFor,
+  ) as () => Promise<{
+    model: string;
+    engine: string;
+    ggufVariant: string;
+  }>;
+}
+
+test("a one-off request on a saved whisper.cpp pick runs where the host settles it", async () => {
+  store.set(
+    "unsloth_voice_settings",
+    JSON.stringify({ state: { sttModel: "small" }, version: 1 }),
+  );
+  await useVoiceSettingsStore.persist.rehydrate();
+  assert.deepEqual(await voiceRequest(async () => NO_PYTORCH)(), {
+    model: "qwen3-asr-0.6b",
+    engine: "mtmd",
+    ggufVariant: "",
+  });
+});
+
+test("a one-off request goes on the retired engine while the host cannot be read", async () => {
+  store.set(
+    "unsloth_voice_settings",
+    JSON.stringify({ state: { sttModel: "small" }, version: 1 }),
+  );
+  await useVoiceSettingsStore.persist.rehydrate();
+  const request = voiceRequest(async () => {
+    throw new Error("offline");
+  });
+  assert.equal((await request()).engine, "gguf");
+  // A hand pick is never sent on the retired engine.
+  useVoiceSettingsStore.getState().setSttModel("small");
+  assert.deepEqual(await request(), {
+    model: "small",
+    engine: "transformers",
+    ggufVariant: "",
+  });
+});

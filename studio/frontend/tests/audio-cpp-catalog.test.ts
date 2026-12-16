@@ -708,8 +708,8 @@ test("every Settings dictation path carries the saved quant", () => {
   );
 
   const reference = readSrc("features/audio/hooks/use-reference-transcribe.ts");
-  // A settled whisper.cpp pick has no quant; any other Voice model keeps the saved one.
-  assert.match(reference, /withSttVariant\(model, settledVoice \? "" : voice\.sttGgufVariant\)/);
+  // The Voice model's saved quant comes from voiceSttRequestModel (none for a settled whisper.cpp pick).
+  assert.match(reference, /withSttVariant\(model, request\.ggufVariant\)/);
 });
 
 test("the quant Select appears for package folders with more than one quant", () => {

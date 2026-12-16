@@ -14,7 +14,7 @@ import {
 import { Slider } from "@/components/ui/slider";
 import { transcribeAudioInput, uploadAudioInput } from "@/features/audio/api";
 import { audioModelLabel } from "@/features/audio/audio-workspace-utils";
-import { sttEngineFor } from "@/features/chat/adapters/studio-model-dictation-adapter";
+import { voiceSttRequestModel } from "@/features/chat/adapters/studio-model-dictation-adapter";
 import { useAudioVoicesStore } from "@/features/audio/stores/audio-voices-store";
 import { curateSystemVoices, StudioSpeechSynthesisAdapter } from "@/features/chat/adapters/studio-speech-synthesis-adapter";
 import { ensureSpeechModel, loadedSpeechModels, unloadSpeechModel } from "@/features/chat/voice/speech-model-loader";
@@ -68,15 +68,15 @@ function previewText(greeting: string, name: string): string {
 /** The clip's words, with the speech-to-text model from Voice settings, as the Audio page does for a reference. */
 async function transcribeSample(inputId: string): Promise<string> {
   const voice = useVoiceSettingsStore.getState();
-  const engine = sttEngineFor(voice.sttModel);
+  const { model, engine, ggufVariant } = await voiceSttRequestModel();
   const result = await transcribeAudioInput(
     { input_id: inputId },
     {
-      model: withSttVariant(voice.sttModel, voice.sttGgufVariant),
+      model: withSttVariant(model, ggufVariant),
       engine,
       device: voice.sttDevice,
       purpose: "reference",
-      ...sttContextBody(voice.sttModel, engine, voice.sttContextLength),
+      ...sttContextBody(model, engine, voice.sttContextLength),
     },
   );
   return result.text.trim();

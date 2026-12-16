@@ -408,6 +408,27 @@ export function settleSttModelForHost(): Promise<string | null> {
   return settle.promise;
 }
 
+/** The Voice model a one-off transcription runs, read once so a pick changed meanwhile never
+ *  mixes in: a saved whisper.cpp pick settles for this host first, and goes on the retired engine
+ *  while it cannot, so the server picks where it runs. */
+export async function voiceSttRequestModel(): Promise<{
+  model: string;
+  engine: SttEngine;
+  ggufVariant: string;
+}> {
+  const voice = useVoiceSettingsStore.getState();
+  const fromWhisperCpp = voice.sttModelFromWhisperCpp;
+  const settled = fromWhisperCpp
+    ? await settleSttModelForHost().catch(() => null)
+    : null;
+  const model = settled ?? voice.sttModel.trim();
+  return {
+    model,
+    engine: fromWhisperCpp && !settled ? "gguf" : sttEngineFor(model),
+    ggufVariant: settled ? "" : voice.sttGgufVariant,
+  };
+}
+
 export async function validateSttModel(
   model: string,
   hfToken?: string,
