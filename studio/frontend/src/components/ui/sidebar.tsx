@@ -349,6 +349,7 @@ function Sidebar({
         data-slot="sidebar-container"
         data-side={side}
         data-held-out={heldOut || undefined}
+        data-native-cover={heldOut ? "" : undefined}
         // Hover spans panel and edge; only leaving both retracts it.
         onPointerEnter={holdsOut ? () => setPeeking(true) : undefined}
         onPointerLeave={holdsOut ? () => setPeeking(false) : undefined}
@@ -424,7 +425,7 @@ function SidebarResizeHandle({
   const t = useT()
 
   return (
-    <div ref={ref} className="contents">
+    <div ref={ref} className="contents" data-native-rail="">
       <PanelResizeHandle
         edge={side === "right" ? "left" : "right"}
         open={open}
@@ -465,7 +466,8 @@ function SidebarResizeHandle({
         dragHint={t("shell.resize.drag")}
         shortcut="ModB"
         dataSlot="sidebar-resize-handle"
-        className={className}
+        // Keep the resize target clear of the scrollbar, with its line on the seam.
+        className={cn("-me-1 after:me-1 after:pointer-events-none", className)}
       />
     </div>
   )

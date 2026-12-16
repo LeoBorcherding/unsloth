@@ -272,6 +272,12 @@ const FIELDS: FieldCase[] = [
     same: true,
     different: false,
   },
+  {
+    key: "mlxPreserveDtype",
+    statusKey: "mlx_preserve_dtype",
+    same: true,
+    different: false,
+  },
   { key: "mlxPleOffload", statusKey: "mlx_offload", same: 0.5, different: "off", wrap: offloadRequest("ple") },
   {
     key: "mlxExpertOffload",
@@ -485,6 +491,9 @@ test("every PerModelConfig field is either compared or deliberately excluded", (
     "engineKvCacheDtype",
     "engineSeed",
     "engineGpuMemoryUtilization",
+    // Compared ahead of the table for a Strata resident.
+    "engineMtp",
+    "engineParallelRequests",
     // Compared ahead of the table, against the status's requested load_in_4bit.
     "loadIn4bit",
     // Qualifies selectedGpuIds rather than adding a dimension of its own: it is read, as
@@ -492,6 +501,10 @@ test("every PerModelConfig field is either compared or deliberately excluded", (
     "selectedGpuIndexKind",
     // Compared through standing.splitRatio, which the caller seeds from it.
     "tensorSplit",
+    // NPU picks never adopt a resident: loadNpuModel always reaches /load, which compares them.
+    "npuPowerMode",
+    "npuPrefillChunkLen",
+    "npuImgPreResize",
   ]);
   const unclassified = [...declared].filter(
     (field) => !compared.has(field) && !excluded.has(field),

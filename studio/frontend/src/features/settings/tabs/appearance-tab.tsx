@@ -38,6 +38,7 @@ import { SettingsRow } from "../components/settings-row";
 import { SidebarMenuCustomizer } from "../components/sidebar-menu-customizer";
 import { SidebarNavCustomizer } from "../components/sidebar-nav-customizer";
 import { SettingsSection } from "../components/settings-section";
+import { ThemeFileSection } from "../appearance-theme/theme-file-section";
 import { ThemeSegmented } from "../components/theme-segmented";
 import { gpuRenderingNotes } from "../gpu-rendering-notes";
 import { useGpuRenderingSetting } from "../hooks/use-gpu-rendering-setting";
@@ -161,30 +162,43 @@ export function AppearanceTab() {
   const t = useT();
   const { pinned, setPinned } = useSidebarPin();
   const sidebarNavSectionRef = useRef<HTMLDivElement | null>(null);
+  const profileMenuSectionRef = useRef<HTMLDivElement | null>(null);
   const scrollTarget = useSettingsDialogStore((s) => s.scrollTarget);
   const consumeScrollTarget = useSettingsDialogStore(
     (s) => s.consumeScrollTarget,
   );
   useEffect(() => {
-    if (scrollTarget !== "appearance-sidebar-nav") return;
+    if (
+      scrollTarget !== "appearance-sidebar-nav" &&
+      scrollTarget !== "appearance-profile-menu"
+    ) {
+      return;
+    }
+    const section =
+      scrollTarget === "appearance-sidebar-nav"
+        ? sidebarNavSectionRef
+        : profileMenuSectionRef;
     const frame = window.requestAnimationFrame(() => {
-      sidebarNavSectionRef.current?.scrollIntoView({
+      section.current?.scrollIntoView({
         block: "start",
         behavior: "smooth",
       });
-      consumeScrollTarget("appearance-sidebar-nav");
+      consumeScrollTarget(scrollTarget);
     });
     return () => window.cancelAnimationFrame(frame);
   }, [consumeScrollTarget, scrollTarget]);
   return (
     <div className="settings-page">
-      <header className="flex flex-col gap-1">
-        <h1 className="text-xl font-semibold font-heading">
-          {t("settings.appearance.title")}
-        </h1>
-        <p className="text-xs text-muted-foreground">
-          {t("settings.appearance.description")}
-        </p>
+      <header className="flex items-start justify-between gap-4">
+        <div className="flex min-w-0 flex-col gap-1">
+          <h1 className="text-xl font-semibold font-heading">
+            {t("settings.appearance.title")}
+          </h1>
+          <p className="text-xs text-muted-foreground">
+            {t("settings.appearance.description")}
+          </p>
+        </div>
+        <ResetCustomizationButton />
       </header>
 
       <SettingsSection title={t("settings.appearance.theme.title")}>
@@ -302,6 +316,8 @@ export function AppearanceTab() {
         ))}
       </SettingsSection>
 
+      <ThemeFileSection />
+
       {isTauri ? (
         <SettingsSection title={t("settings.appearance.gpuRendering.sectionTitle")}>
           <GpuRenderingRow />
@@ -327,17 +343,15 @@ export function AppearanceTab() {
         </SettingsSection>
       </div>
 
-      <SettingsSection
-        title={t("settings.appearance.sidebarMenu.title")}
-        description={t("settings.appearance.sidebarMenu.description")}
-      >
-        <div className="pt-3">
-          <SidebarMenuCustomizer />
-        </div>
-      </SettingsSection>
-
-      <div className="flex justify-end border-t border-border/60 pt-4">
-        <ResetCustomizationButton />
+      <div ref={profileMenuSectionRef} className="scroll-mt-4">
+        <SettingsSection
+          title={t("settings.appearance.sidebarMenu.title")}
+          description={t("settings.appearance.sidebarMenu.description")}
+        >
+          <div className="pt-3">
+            <SidebarMenuCustomizer />
+          </div>
+        </SettingsSection>
       </div>
     </div>
   );

@@ -37,6 +37,7 @@ from hub.schemas.inventory import (
     AddScanFolderRequest,
     CachedGgufResponse,
     CachedModelsResponse,
+    CheckpointUpdateResponse,
     DeleteCachedModelResponse,
     DeleteImpactResponse,
     GgufVariantsResponse,
@@ -153,7 +154,7 @@ def get_models_folder(
 @router.get("/sdxl-checkpoint", response_model = bool)
 def is_sdxl_checkpoint(
     repo_id: str = Query(..., min_length = 1, max_length = 192),
-    filename: str = Query(..., pattern = r"(?i)^[^/\\]+\.safetensors$"),
+    filename: str = Query(..., pattern = r"(?i)^(?:[^/\\.][^/\\]*/)*[^/\\]+\.safetensors$"),
     revision: Optional[str] = Query(None, pattern = r"^[0-9a-f]{40}$"),
     hf_token: HfTokenArg = Depends(get_request_hf_token),
     current_subject: str = Depends(get_current_subject),
@@ -204,6 +205,16 @@ async def get_gguf_variants(
     )
 
 
+@router.get("/checkpoint-update", response_model = CheckpointUpdateResponse)
+async def get_checkpoint_update(
+    repo_id: str = Query(..., max_length = 256),
+    load_path: Optional[str] = Query(None, max_length = 4096),
+    hf_token: HfTokenArg = Depends(get_request_hf_token),
+    current_subject: str = Depends(get_current_subject),
+):
+    return await gguf_variants.checkpoint_update_response(repo_id, hf_token, load_path)
+
+
 @router.post("/download", response_model = DownloadStartResponse, status_code = 202)
 async def download_model(
     body: DownloadModelRequest,
@@ -251,6 +262,7 @@ async def get_active_downloads(
 async def get_model_transport_status(
     repo_id: str = Query(..., description = "HuggingFace repo ID"),
     gguf_variant: str = Query("", description = "Quantization variant (empty for safetensors)"),
+    update_cache_path: Optional[str] = Query(None, max_length = 4096),
     hf_token: HfTokenArg = Depends(get_request_hf_token),
     current_subject: str = Depends(get_current_subject),
     via_api_key: bool = Depends(authenticated_via_api_key),
@@ -260,6 +272,7 @@ async def get_model_transport_status(
             repo_id,
             gguf_variant,
             hf_token,
+            update_cache_path = update_cache_path,
         ),
         via_api_key = via_api_key,
     )
