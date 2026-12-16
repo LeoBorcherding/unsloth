@@ -66,6 +66,7 @@ function world(
     missing?: string;
     sttLoad?: () => Promise<void>;
     turnWarm?: () => Promise<void>;
+    transcribe?: (wav: Blob, opts: { signal?: AbortSignal }) => Promise<string>;
   } = {},
 ) {
   const mic: { exact: string | null }[] = [];
@@ -180,7 +181,8 @@ function world(
           loads.stt += 1;
           return options.sttLoad?.() ?? Promise.resolve();
         },
-        transcribeAudioBlob: () => Promise.resolve(""),
+        transcribeAudioBlob: (wav: Blob, opts: { signal?: AbortSignal }) =>
+          options.transcribe?.(wav, opts) ?? Promise.resolve(""),
       },
       "./studio-web-speech-dictation-adapter": {
         isMissingDeviceError: (error: { name?: string }) =>
@@ -351,5 +353,35 @@ test("the shared track's mute and unmute are traced with whether a reply was pla
   assert.equal(typeof mic[1].data.mutedMs, "number");
   w.bridge.registerVoicePlayback(null);
   session.cancel();
+  w.bridge.setLoopMode("off");
+});
+
+test("voice off while a turn is being transcribed aborts that STT request", async () => {
+  const signals: AbortSignal[] = [];
+  const w = world({
+    transcribe: (_wav, opts) => {
+      if (opts.signal) signals.push(opts.signal);
+      return new Promise(() => {});
+    },
+  });
+  w.bridge.setLoopMode("active");
+  const session = new w.adapter.StudioVoiceLoopAdapter().listen();
+  await settle();
+  await settle();
+  const p = processors.at(-1);
+  const feed = (rms: number, n: number) => {
+    for (let i = 0; i < n; i++) {
+      const data = new Float32Array(4096).fill(rms);
+      p?.onaudioprocess?.({ inputBuffer: { getChannelData: () => data } });
+    }
+  };
+  feed(0.005, 10);
+  feed(0.2, 6);
+  void session.stop();
+  for (let i = 0; i < 5 && signals.length === 0; i++) await settle();
+  assert.equal(signals.length, 1, "the turn reached STT");
+  assert.equal(signals[0].aborted, false);
+  session.cancel();
+  assert.equal(signals[0].aborted, true);
   w.bridge.setLoopMode("off");
 });

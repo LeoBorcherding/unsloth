@@ -30146,7 +30146,7 @@ def _voice_model_or_503(name: str, session: Optional[str] = None):
     # Sent before voice mode ended but handled after the release: it would load the model with no release left.
     if models.session_released(account, session):
         raise HTTPException(status_code = 503, detail = "Voice mode ended")
-    models.note_voice_user(account)
+    models.note_voice_user(account, session)
     if not models.available(name):
         raise HTTPException(
             status_code = 503, detail = f"Voice {name} model is unavailable: {models.reason(name)}"
