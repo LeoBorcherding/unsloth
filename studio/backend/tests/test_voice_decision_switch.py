@@ -311,7 +311,10 @@ def test_a_symlinked_child_outside_the_folder_is_not_listed(monkeypatch, tmp_pat
     root = (tmp_path / "shared").resolve()
     root.mkdir()
     outside = _clef_folder(tmp_path / "elsewhere")
-    os.symlink(outside, root / "linked")
+    try:
+        os.symlink(outside, root / "linked")
+    except OSError as exc:
+        pytest.skip(f"cannot create symlinks here: {exc}")
     inside = _clef_folder(root / "real")
     os.symlink(inside, root / "alias")
     monkeypatch.setattr(catalog, "_custom_roots", lambda: [(root, False)])
