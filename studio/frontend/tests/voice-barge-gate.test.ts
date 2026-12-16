@@ -31,7 +31,7 @@ test("a held burst cuts in, a short one does not", () => {
 test("a loud leak raises the bar above the fixed minimum", () => {
   const gate = createBargeGate();
   feed(gate, 0.04, 100);
-  assert.equal(feed(gate, 0.08, 10), false);
+  assert.equal(feed(gate, 0.07, 10), false);
   assert.equal(feed(gate, 0.2, 6), true);
 });
 
@@ -79,9 +79,11 @@ test("a gap longer than a word break starts the run over", () => {
 
 test("speech held just under the bar does not lift the echo floor", () => {
   const gate = createBargeGate(450);
-  feed(gate, 0.02, 40);
-  const bar = gate.bleed * 3;
+  // A floor whose 2x bar (BARGE_OVER_BLEED) clears the fixed 0.045, so the ceiling is what guards it.
+  feed(gate, 0.03, 40);
+  const bar = gate.bleed * 2;
+  assert.ok(bar > 0.045);
   assert.equal(feed(gate, bar * 0.92, 60), false);
-  assert.ok(gate.bleed < 0.022, `floor ran to ${gate.bleed}`);
+  assert.ok(gate.bleed < 0.033, `floor ran to ${gate.bleed}`);
   assert.equal(feed(gate, bar * 1.15, 6), true);
 });

@@ -48,7 +48,24 @@ export function voiceIdServes(serving: string, id: string): boolean {
   return a.endsWith(`/${folder}`) || a.endsWith(`\\${folder}`);
 }
 
+export function servedVoiceTtsModel(serving: readonly string[]): string | null {
+  return VOICE_TTS_MODELS.find((id) => serving.some((s) => voiceIdServes(s, id))) ?? null;
+}
+
+// The GPU fit estimate counts the loaded chat model, so a small card refuses the voice; audio.cpp TTS runs on CPU.
 export function voiceLoadNeedsCpu(error: unknown): boolean {
   const message = error instanceof Error ? error.message : String(error ?? "");
   return /enough (free )?memory|out of memory/i.test(message);
+}
+
+const builtinSpeakers = new Map<string, readonly string[]>();
+
+export function rememberVoiceSpeakers(modelId: string, values: readonly string[]): void {
+  builtinSpeakers.set(modelId.toLowerCase(), values);
+}
+
+// A speaker from another model's list must not reach the synthesizer; an unfetched list keeps the saved pick.
+export function voiceSpeakerFor(modelId: string, speaker: string): string {
+  const values = builtinSpeakers.get(modelId.toLowerCase());
+  return speaker && (!values || values.includes(speaker)) ? speaker : "";
 }

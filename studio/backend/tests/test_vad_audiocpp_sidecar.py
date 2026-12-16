@@ -2,9 +2,10 @@
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import threading
+import time
+from types import SimpleNamespace
 
 import pytest
-from types import SimpleNamespace
 
 from core.inference import audio_cpp_models as acm
 from core.inference import vad_audiocpp_sidecar as vad
@@ -56,6 +57,22 @@ def test_only_vad_models_resolve(monkeypatch):
         vad.resolve_vad_model(fake.id)
     with pytest.raises(vad.VadError, match = "not an audio GGUF"):
         vad.resolve_vad_model("not a model id at all!!")
+
+
+def test_a_download_drops_the_cached_miss_so_the_next_load_sees_it(monkeypatch):
+    """The load route downloads on a miss and loads again at once; that load must not reuse the miss."""
+    entry = SimpleNamespace(id = vad.DEFAULT_VAD_MODEL)
+    monkeypatch.setattr(vad, "resolve_vad_model", lambda *a, **k: entry)
+    from core.inference import audio_cpp_backend
+
+    monkeypatch.setattr(
+        audio_cpp_backend.AudioCppBackend, "_download_missing", staticmethod(lambda *a: True)
+    )
+    miss = (vad.DEFAULT_VAD_MODEL.lower(), "", False, "", (), "")
+    monkeypatch.setitem(acm._resolve_cache, miss, (time.monotonic(), None))
+
+    assert vad.AudioCppVadSidecar().download(None) == vad.DEFAULT_VAD_MODEL
+    assert miss not in acm._resolve_cache
 
 
 def test_a_detect_keeps_the_server_it_loaded_until_the_run_ends(monkeypatch):
@@ -121,7 +138,7 @@ def test_a_download_resolves_the_repo_with_the_callers_token(monkeypatch):
         "_download_missing",
         staticmethod(lambda e, token: seen.append(("download", token))),
     )
-    monkeypatch.setattr(acm, "forget", lambda identifier = None: seen.append(("forget", identifier)))
+    monkeypatch.setattr(vad, "forget", lambda identifier = None: seen.append(("forget", identifier)))
     monkeypatch.setattr(vad.AudioCppVadSidecar, "__init__", lambda self: None)
     sidecar = vad.AudioCppVadSidecar()
     assert sidecar.download("org/private-vad-GGUF", "hf_secret") == "org/private-vad-GGUF"

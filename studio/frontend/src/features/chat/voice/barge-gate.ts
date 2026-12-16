@@ -2,7 +2,9 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 const BARGE_IN_RMS = 0.045;
-const BARGE_OVER_BLEED = 3;
+// 3x needed a raised voice on speakers; the detector rejects bleed anyway.
+const BARGE_OVER_BLEED = 2;
+// A cough or dropped object decays inside ~300 ms and must not cut the reply.
 const BARGE_IN_MS = 450;
 // Inter-word dips up to this long keep a run going: one quiet frame used to zero it.
 const BARGE_GAP_MS = 350;

@@ -308,7 +308,7 @@ function readAloudError(
     );
   }
   // Only this 404 is about the voice; another one (a model hidden from the account) must not
-  // drop the user's choice.
+  // drop the user's choice. Voice mode names its own voice, so the setting is not the stale one.
   if (readAloud && voiceId && /saved voice no longer exists/i.test(detail)) {
     // A character's own voice is fixed in its editor; the Settings choice stays.
     if (characterVoice) {
@@ -332,7 +332,7 @@ export async function generateStudioTtsAudio(
   signal?: AbortSignal,
   voiceId?: string,
   speechModel?: { path: string; variant?: string; automatic: boolean },
-  voiceMode?: { model: string; voiceId: string },
+  voiceMode?: { model: string; voiceId: string; speaker?: string },
 ): Promise<string> {
   const ttsStudioVoiceId = voiceMode
     ? voiceMode.voiceId
@@ -353,6 +353,7 @@ export async function generateStudioTtsAudio(
       max_tokens: TTS_MAX_TOKENS,
       ...(model ? { model } : {}),
       ...(ttsStudioVoiceId ? { voice_id: ttsStudioVoiceId } : {}),
+      ...(voiceMode?.speaker ? { audio_options: { voice: voiceMode.speaker } } : {}),
     }),
     signal,
   });

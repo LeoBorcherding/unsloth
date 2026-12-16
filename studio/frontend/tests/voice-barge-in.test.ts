@@ -5,6 +5,12 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import * as bargeGate from "../src/features/chat/voice/barge-gate.ts";
+import * as clipSpeculation from "../src/features/chat/voice/clip-speculation.ts";
+import * as hearingHint from "../src/features/chat/voice/hearing-hint.ts";
+import * as heldEdit from "../src/features/chat/voice/held-edit.ts";
+import * as layaOutcomes from "../src/features/chat/voice/laya-outcomes.ts";
+import * as micHealth from "../src/features/chat/voice/mic-health.ts";
+import * as turnComplete from "../src/features/chat/voice/turn-complete.ts";
 import { loadWithStubs } from "./helpers/module-stubs.ts";
 
 type Bridge = typeof import("../src/features/chat/voice/voice-loop-bridge.ts");
@@ -38,8 +44,11 @@ function world() {
       return { gain: { value: 1 }, connect() {} };
     }
   }
-  const track = { readyState: "live", stop() {} };
-  Object.defineProperty(globalThis, "window", { value: { AudioContext: FakeAudioContext }, configurable: true });
+  const track = Object.assign(new EventTarget(), { readyState: "live", label: "mic", muted: false, stop() {} });
+  Object.defineProperty(globalThis, "window", {
+    value: { AudioContext: FakeAudioContext, addEventListener() {}, removeEventListener() {} },
+    configurable: true,
+  });
   Object.defineProperty(globalThis, "navigator", {
     configurable: true,
     value: {
@@ -55,6 +64,7 @@ function world() {
     setVoiceTranscribing() {},
     setSttSlotLoaded() {},
     setVadSlotLoaded() {},
+    setVoiceInputsLoading() {},
   };
   const bridge = loadWithStubs<Bridge>(
     new URL("../src/features/chat/voice/voice-loop-bridge.ts", import.meta.url),
@@ -66,7 +76,23 @@ function world() {
       "@/features/chat/adapters/pcm-recorder": { encodeWav: () => new ArrayBuffer(0) },
       "@/features/chat/stores/chat-runtime-store": { useChatRuntimeStore: { getState: () => runtime } },
       "@/features/chat/voice/barge-gate": bargeGate,
+      "@/features/chat/voice/clip-speculation": clipSpeculation,
+      "@/features/chat/voice/hearing-hint": hearingHint,
+      "@/features/chat/voice/held-edit": heldEdit,
+      "@/features/chat/voice/laya-outcomes": layaOutcomes,
+      "@/features/chat/voice/mic-health": micHealth,
+      "@/features/chat/voice/voice-decisions": { publishSttDecision: () => {}, publishVadDecision: () => {} },
+      "@/features/chat/voice/voice-models-client": {
+        JUDGE_SEND_THRESHOLD: 0.5,
+        judgeTurnComplete: () => Promise.resolve(null),
+        reportLayaOutcome: () => {},
+        warmTurnModel: () => Promise.resolve(),
+      },
+      "@/features/chat/voice/voice-spectrum": { attachInputSpectrum: () => {}, detachInputSpectrum: () => {} },
+      "@/features/chat/voice/voice-trace": { voiceTrace: () => {} },
+      "@/i18n": { translate: (key: string) => key },
       "@/features/chat/voice/turn-complete": {
+        ...turnComplete,
         isBackchannel: () => false,
         joinTurn: (a: string, b: string) => `${a} ${b}`,
         looksUnfinished: () => false,
@@ -85,7 +111,10 @@ function world() {
       "@/features/chat/voice/voice-loop-bridge": bridge,
       "@/features/settings/stores/stt-download-prompt-store": { requestSttDownload: () => {} },
       "@/features/settings/stores/voice-settings-store": {
-        useVoiceSettingsStore: { getState: () => ({ micDeviceId: "default", sttModel: "whisper" }) },
+        useVoiceSettingsStore: {
+          getState: () => ({ micDeviceId: "default", sttModel: "whisper" }),
+          subscribe: () => () => {},
+        },
       },
       "@/lib/toast": { toast: { error: () => {} } },
       "./stt-errors": { SttModelNotDownloadedError: class extends Error {} },
@@ -155,6 +184,34 @@ test("a session ending while the detector is asked does not leave the reply paus
   frames(w.p, 0.2, 3);
   w.session.cancel();
   assert.deepEqual(w.events, ["pause", "vad asked", "resume"]);
+});
+
+test("muting while the detector is asked resumes the reply and takes no barge-in, even on a yes", async () => {
+  const w = await listening();
+  frames(w.p, 0.2, 3);
+  w.adapter.setMicMuted(true);
+  frames(w.p, 0.2, 1);
+  assert.deepEqual(w.events, ["pause", "vad asked", "resume"]);
+  w.vad[0].resolve({ speech_ms: 1000 });
+  await settle();
+  // Still muted: loud frames reach neither the gate nor the detector.
+  frames(w.p, 0.2, 6);
+  assert.deepEqual(w.events, ["pause", "vad asked", "resume"]);
+  w.adapter.setMicMuted(false);
+  w.session.cancel();
+  assert.deepEqual(w.events, ["pause", "vad asked", "resume"]);
+});
+
+test("a yes that lands after a mute and unmute does not take the reply back", async () => {
+  const w = await listening();
+  frames(w.p, 0.2, 3);
+  w.adapter.setMicMuted(true);
+  frames(w.p, 0.2, 1);
+  w.adapter.setMicMuted(false);
+  w.vad[0].resolve({ speech_ms: 1000 });
+  await settle();
+  assert.deepEqual(w.events, ["pause", "vad asked", "resume"]);
+  w.session.cancel();
 });
 
 test("dictation arms after a slow previous session ends, not after a capped retry", async () => {

@@ -237,6 +237,7 @@ export const CHAT_WEB_FETCH_TOOLS_ENABLED_KEY =
   "unsloth_chat_web_fetch_tools_enabled";
 const CHAT_VOICE_MODEL_ID_KEY = "unsloth_chat_voice_model_id";
 const CHAT_VOICE_SAVED_ID_KEY = "unsloth_chat_voice_saved_id";
+const CHAT_VOICE_SPEAKER_KEY = "unsloth_chat_voice_speaker";
 const CHAT_STT_MODEL_ID_KEY = "unsloth_chat_stt_model_id";
 const CHAT_VAD_MODEL_ID_KEY = "unsloth_chat_vad_model_id";
 export const CHAT_RAG_SOURCE_KEY = "unsloth_chat_rag_source";
@@ -3261,14 +3262,20 @@ type ChatRuntimeStore = {
   voiceMode: VoiceMode;
   selectedVoiceModelId: string;
   selectedVoiceId: string;
+  selectedVoiceSpeaker: string;
   selectedSttModelId: string;
   selectedVadModelId: string;
   vadSlotLoaded: boolean;
   sttSlotLoaded: boolean;
+  /** STT or the turn model still loading for this voice session: the mic drops frames until both are up. */
+  voiceInputsLoading: boolean;
   voiceSlotLoading: boolean;
   voiceSlotLoaded: boolean;
   voiceTranscribing: boolean;
   voiceHearing: boolean;
+  voiceHeldForEdit: boolean;
+  voiceMuted: boolean;
+  voicePaused: boolean;
   voiceOrbState: VoiceOrbState | null;
   voiceOrbCollapsed: boolean;
   ensureVoiceSlotLoaded: (() => Promise<boolean>) | null;
@@ -3281,14 +3288,19 @@ type ChatRuntimeStore = {
   setVoiceMode: (mode: VoiceMode) => void;
   setSelectedVoiceModelId: (id: string) => void;
   setSelectedVoiceId: (id: string) => void;
+  setSelectedVoiceSpeaker: (speaker: string) => void;
   setSelectedSttModelId: (id: string) => void;
   setSelectedVadModelId: (id: string) => void;
   setVadSlotLoaded: (loaded: boolean) => void;
+  setVoiceInputsLoading: (loading: boolean) => void;
   setSttSlotLoaded: (loaded: boolean) => void;
   setVoiceSlotLoading: (loading: boolean) => void;
   setVoiceSlotLoaded: (loaded: boolean) => void;
   setVoiceTranscribing: (transcribing: boolean) => void;
   setVoiceHearing: (hearing: boolean) => void;
+  setVoiceHeldForEdit: (held: boolean) => void;
+  setVoiceMuted: (muted: boolean) => void;
+  setVoicePaused: (paused: boolean) => void;
   setVoiceOrbState: (state: VoiceOrbState | null) => void;
   setVoiceOrbCollapsed: (collapsed: boolean) => void;
   setModelRequiresTrustRemoteCode: (required: boolean) => void;
@@ -5279,14 +5291,19 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
   voiceMode: "off" as const,
   selectedVoiceModelId: migrateVoiceTtsModel(loadString(CHAT_VOICE_MODEL_ID_KEY, "")),
   selectedVoiceId: loadString(CHAT_VOICE_SAVED_ID_KEY, ""),
+  selectedVoiceSpeaker: loadString(CHAT_VOICE_SPEAKER_KEY, ""),
   selectedSttModelId: loadString(CHAT_STT_MODEL_ID_KEY, "") || VOICE_DEFAULT_STT_MODEL,
   selectedVadModelId: loadString(CHAT_VAD_MODEL_ID_KEY, "") || VOICE_DEFAULT_VAD_MODEL,
   vadSlotLoaded: false,
   sttSlotLoaded: false,
+  voiceInputsLoading: false,
   voiceSlotLoading: false,
   voiceSlotLoaded: false,
   voiceTranscribing: false,
   voiceHearing: false,
+  voiceHeldForEdit: false,
+  voiceMuted: false,
+  voicePaused: false,
   voiceOrbState: null,
   voiceOrbCollapsed: false,
   ensureVoiceSlotLoaded: null,
@@ -5482,25 +5499,37 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
       }
       return { loadingModelPick: null };
     }),
+  // Clears the orb's last state too: a stale "listening" came back over the welcome composer on reopen.
   setVoiceMode: (voiceMode) =>
     set(
       voiceMode === "off"
-        ? { voiceMode, voiceOrbCollapsed: false, voiceHearing: false }
+        ? { voiceMode, voiceOrbCollapsed: false, voiceHearing: false, voiceOrbState: null, voicePaused: false }
         : { voiceMode },
     ),
   setVoiceHearing: (voiceHearing) => set({ voiceHearing }),
+  setVoiceHeldForEdit: (voiceHeldForEdit) => set({ voiceHeldForEdit }),
+  setVoiceMuted: (voiceMuted) => set(voiceMuted ? { voiceMuted, voiceHearing: false } : { voiceMuted }),
+  setVoicePaused: (voicePaused) => set(voicePaused ? { voicePaused, voiceHearing: false } : { voicePaused }),
   setVoiceOrbState: (voiceOrbState) => set({ voiceOrbState }),
   setVoiceOrbCollapsed: (voiceOrbCollapsed) => set({ voiceOrbCollapsed }),
   setEnsureVoiceSlotLoaded: (ensureVoiceSlotLoaded) => set({ ensureVoiceSlotLoaded }),
+  // A built-in speaker belongs to one model's list, so a new TTS model drops it.
   setSelectedVoiceModelId: (selectedVoiceModelId) =>
-    set(() => {
+    set((s) => {
       saveString(CHAT_VOICE_MODEL_ID_KEY, selectedVoiceModelId);
-      return { selectedVoiceModelId };
+      if (selectedVoiceModelId === s.selectedVoiceModelId) return { selectedVoiceModelId };
+      saveString(CHAT_VOICE_SPEAKER_KEY, "");
+      return { selectedVoiceModelId, selectedVoiceSpeaker: "" };
     }),
   setSelectedVoiceId: (selectedVoiceId) =>
     set(() => {
       saveString(CHAT_VOICE_SAVED_ID_KEY, selectedVoiceId);
       return { selectedVoiceId };
+    }),
+  setSelectedVoiceSpeaker: (selectedVoiceSpeaker) =>
+    set(() => {
+      saveString(CHAT_VOICE_SPEAKER_KEY, selectedVoiceSpeaker);
+      return { selectedVoiceSpeaker };
     }),
   setSelectedSttModelId: (selectedSttModelId) =>
     set(() => {
@@ -5514,6 +5543,7 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
     }),
   setVadSlotLoaded: (vadSlotLoaded) => set({ vadSlotLoaded }),
   setSttSlotLoaded: (sttSlotLoaded) => set({ sttSlotLoaded }),
+  setVoiceInputsLoading: (voiceInputsLoading) => set({ voiceInputsLoading }),
   setVoiceSlotLoading: (voiceSlotLoading) => set({ voiceSlotLoading }),
   setVoiceSlotLoaded: (voiceSlotLoaded) => set({ voiceSlotLoaded }),
   setVoiceTranscribing: (voiceTranscribing) => set({ voiceTranscribing }),

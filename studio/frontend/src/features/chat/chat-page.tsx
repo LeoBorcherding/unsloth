@@ -41,6 +41,7 @@ import {
   loadVoiceMode,
   requestVoiceThreadReset,
 } from "@/features/chat/voice/voice-loop-bridge";
+import { clearHeldTurn } from "@/features/chat/adapters/studio-voice-loop-adapter";
 import {
   type ComposerModelPickerSource,
   ComposerModelPickerContext,
@@ -102,6 +103,7 @@ import { ChatHeaderMenu, ChatTitleMenu } from "./components/chat-header-menu";
 import { EditorPreviewPanel } from "./editor-preview/editor-preview-panel";
 import { DeleteChatFilesSwitch } from "./components/delete-chat-files-switch";
 import { chatLocalModelOptions } from "./local-model-options";
+import { releaseVoiceDecision } from "./voice/voice-decide-model";
 import {
   type NativeIntent,
   NativeAttachmentTargetContext,
@@ -410,19 +412,9 @@ const FullViewChatBar = lazyWithoutSuspense(() =>
 const FullViewChatButton = lazyWithoutSuspense(() =>
   import("@/features/browser/full-view-chat").then((module) => module.FullViewChatButton),
 );
-const SttModelSelector = lazy(() =>
+const VoicePanel = lazy(() =>
   loadVoiceMode().then((module) => ({
-    default: module.SttModelSelector,
-  })),
-);
-const VoiceModelSelector = lazy(() =>
-  loadVoiceMode().then((module) => ({
-    default: module.VoiceModelSelector,
-  })),
-);
-const VadModelSelector = lazy(() =>
-  loadVoiceMode().then((module) => ({
-    default: module.VadModelSelector,
+    default: module.VoicePanel,
   })),
 );
 
@@ -931,12 +923,14 @@ const SingleContent = memo(function SingleContent({
       return;
     }
     // Thread birth (null -> __LOCALID_xxx) is not a switch: skip the reset but advance the ref.
+    // Birth follows a send that consumed any held fragment, so one still held belongs to a draft left for a saved chat.
     if (prev === null && current !== null) {
+      if (getVoiceMode() !== "off") clearHeldTurn();
       prevVoiceThreadIdRef.current = current;
       return;
     }
     if (getVoiceMode() !== "off") {
-      requestVoiceThreadReset();
+      requestVoiceThreadReset(prev);
     }
     prevVoiceThreadIdRef.current = current;
   }, [activeThreadId]);
@@ -3055,9 +3049,11 @@ const ContextPanel = lazy(() =>
   })),
 );
 
-function releaseVoiceDetector(): void {
+// Neither the speech detector nor the decision model has an idle unload tied to voice mode.
+function releaseVoiceModels(): void {
   void unloadVadModel();
   useChatRuntimeStore.getState().setVadSlotLoaded(false);
+  void releaseVoiceDecision();
 }
 
 // `search` comes from RootLayout so ChatPage stays mounted off-route; `active` is false there.
@@ -3385,7 +3381,6 @@ export function ChatPage({
   const selectedVadModelId = useChatRuntimeStore((s) => s.selectedVadModelId);
   const setSelectedVadModelId = useChatRuntimeStore((s) => s.setSelectedVadModelId);
   const vadSlotLoaded = useChatRuntimeStore((s) => s.vadSlotLoaded);
-  const sttSlotLoaded = useChatRuntimeStore((s) => s.sttSlotLoaded);
   const setSelectedSttModelId = useChatRuntimeStore(
     (s) => s.setSelectedSttModelId,
   );
@@ -3393,8 +3388,9 @@ export function ChatPage({
     createVoiceSlotOwner({
       api: loadVoiceMode,
       pickedVoice: () => useChatRuntimeStore.getState().selectedVoiceModelId,
+      pickVoice: (id) => useChatRuntimeStore.getState().setSelectedVoiceModelId(id),
       hasChatModel: () => Boolean(useChatRuntimeStore.getState().params.checkpoint),
-      voiceOff: () => useChatRuntimeStore.getState().voiceMode === "off",
+      voiceOff: () => useChatRuntimeStore.getState().voiceMode !== "active",
       setLoaded: (loaded) =>
         useChatRuntimeStore.getState().setVoiceSlotLoaded(loaded),
       setLoading: (loading) =>
@@ -3418,9 +3414,7 @@ export function ChatPage({
     if (voiceSlot.loadedId !== selectedVoiceModelId) {
       useChatRuntimeStore.getState().setVoiceSlotLoaded(false);
     }
-    void (voiceSlot.pending ?? Promise.resolve(true)).then(() =>
-      voiceSlot.ensure(),
-    );
+    void voiceSlot.ensureAfterPending();
   }, [voiceMode, selectedVoiceModelId, hasChatCheckpoint, voiceSlot]);
 
   const prevVoiceModeRef = useRef(voiceMode);
@@ -3429,7 +3423,7 @@ export function ChatPage({
     prevVoiceModeRef.current = voiceMode;
     if (voiceMode !== "off") return;
     voiceSlot.unloadOwn();
-    if (was !== "off") releaseVoiceDetector();
+    if (was !== "off") releaseVoiceModels();
   }, [voiceMode, voiceSlot]);
 
   useEffect(() => {
@@ -3437,7 +3431,7 @@ export function ChatPage({
     return () => {
       voiceSlot.close();
       if (prevVoiceModeRef.current !== "off") {
-        releaseVoiceDetector();
+        releaseVoiceModels();
         endVoiceOnSignOut();
         useChatRuntimeStore.getState().setVoiceMode("off");
       }
@@ -5518,27 +5512,16 @@ export function ChatPage({
             )}
             <Suspense fallback={null}>
               {view.mode !== "compare" && voiceMode !== "off" && (
-                <VadModelSelector
-                  value={selectedVadModelId}
-                  onValueChange={setSelectedVadModelId}
-                  loaded={vadSlotLoaded}
-                  disabled={!hasActiveModel}
-                />
-              )}
-              {view.mode !== "compare" && voiceMode !== "off" && (
-                <SttModelSelector
-                  value={selectedSttModelId}
-                  onValueChange={setSelectedSttModelId}
-                  disabled={!hasActiveModel}
-                  ready={sttSlotLoaded}
-                />
-              )}
-              {view.mode !== "compare" && voiceMode !== "off" && (
-                <VoiceModelSelector
-                  value={selectedVoiceModelId}
-                  onValueChange={setSelectedVoiceModelId}
-                  loading={voiceSlotLoading}
-                  loaded={voiceSlotLoaded}
+                <VoicePanel
+                  vadModelId={selectedVadModelId}
+                  onVadModelChange={setSelectedVadModelId}
+                  vadLoaded={vadSlotLoaded}
+                  sttModelId={selectedSttModelId}
+                  onSttModelChange={setSelectedSttModelId}
+                  ttsModelId={selectedVoiceModelId}
+                  onTtsModelChange={setSelectedVoiceModelId}
+                  ttsLoading={voiceSlotLoading}
+                  ttsLoaded={voiceSlotLoaded}
                   disabled={!hasActiveModel}
                 />
               )}

@@ -8,17 +8,32 @@ import { readSrc } from "./helpers/kit.ts";
 
 const chatPage = readSrc("features/chat/chat-page.tsx");
 
-test("voice mode going off releases the speech detector, which has no idle unload", () => {
+test("voice mode going off releases the speech detector and the decision model", () => {
   assert.match(
     chatPage,
-    /function releaseVoiceDetector\(\): void \{\s*void unloadVadModel\(\);\s*useChatRuntimeStore\.getState\(\)\.setVadSlotLoaded\(false\);/,
+    /function releaseVoiceModels\(\): void \{\s*void unloadVadModel\(\);\s*useChatRuntimeStore\.getState\(\)\.setVadSlotLoaded\(false\);\s*void releaseVoiceDecision\(\);/,
   );
-  assert.match(chatPage, /if \(was !== "off"\) releaseVoiceDetector\(\);/);
+  assert.match(chatPage, /if \(was !== "off"\) releaseVoiceModels\(\);/);
+});
+
+test("the decision release goes to the account-scoped backend route", () => {
+  const client = readSrc("features/chat/voice/voice-decide-model.ts");
+  assert.match(
+    client,
+    /export async function releaseVoiceDecision\(\): Promise<void> \{\s*const headers = voiceSessionHeaders\(\);\s*voiceSession = crypto\.randomUUID\(\);\s*await authFetch\(`\$\{URL\}\/release`, \{ method: "POST", headers \}\)/,
+  );
+});
+
+test("decision requests carry the voice session a release ends", () => {
+  const models = readSrc("features/chat/voice/voice-models-client.ts");
+  const sends = models.match(/\.\.\.voiceSessionHeaders\(\)/g) ?? [];
+  // The post() helper behind judge, filler and interject, and the turn-model warm-up.
+  assert.equal(sends.length, 2);
 });
 
 test("leaving Chat with voice mode on releases the speech detector too", () => {
   assert.match(
     chatPage,
-    /voiceSlot\.close\(\);\s*if \(prevVoiceModeRef\.current !== "off"\) \{\s*releaseVoiceDetector\(\);/,
+    /voiceSlot\.close\(\);\s*if \(prevVoiceModeRef\.current !== "off"\) \{\s*releaseVoiceModels\(\);/,
   );
 });
