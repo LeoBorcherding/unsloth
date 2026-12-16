@@ -14466,7 +14466,11 @@ class LlamaCppBackend:
         shares = [*shares, *([0.0] * len(devices))][: len(devices)] if shares is not None else free
         if sum(shares) <= 0:
             return weights_bytes + main_bytes <= sum(free)
-        layout = self._tensor_spill_layout(model_path) if len(devices) > 1 else None
+        # Row and tensor modes split every weight by rows, so each card holds its share of all of them.
+        row_split = _extra_args_split_mode(extra_args, {}) in ("row", "tensor")
+        layout = (
+            self._tensor_spill_layout(model_path) if len(devices) > 1 and not row_split else None
+        )
         if layout is not None and layout.complete and layout.blocks:
             # Relative sizes only: the output row rides the last device's run.
             rows = [float(b.spillable_bytes + b.resident_bytes) for b in layout.blocks]

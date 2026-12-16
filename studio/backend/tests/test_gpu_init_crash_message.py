@@ -2059,6 +2059,28 @@ class TestFitStepCrashRetry:
         # One card keeps the plain weights-vs-free check, layout unread.
         assert backend._weights_fit_each_card("m", [0], {0: 12 * 1024}, weights, 0, None, {})
 
+    def test_per_card_fit_in_row_mode_places_each_share_of_every_weight(self, monkeypatch):
+        from types import SimpleNamespace
+
+        # Light last rows: a 10,2 layer split fits, but a row split puts 1/6 of 13 GB on the 2 GB card.
+        backend = LlamaCppBackend()
+        layout = SimpleNamespace(
+            complete = True,
+            blocks = [SimpleNamespace(spillable_bytes = 1.0, resident_bytes = 0)] * 10
+            + [SimpleNamespace(spillable_bytes = 0.1, resident_bytes = 0)],
+            lm_head_bytes = 0.1,
+            other_resident_bytes = 0,
+        )
+        monkeypatch.setattr(backend, "_tensor_spill_layout", lambda _path: layout)
+        free = {0: 13 * 1024, 1: 2 * 1024}
+        weights = 13 * 1024**3
+        split = ["--tensor-split", "10,2"]
+
+        assert backend._weights_fit_each_card("m", [0, 1], free, weights, 0, split, {}) is True
+        for mode in ("row", "tensor"):
+            args = [*split, "--split-mode", mode]
+            assert backend._weights_fit_each_card("m", [0, 1], free, weights, 0, args, {}) is False
+
     def test_a_crash_after_the_fit_step_keeps_the_old_recovery(self, monkeypatch, tmp_path):
         _backend, loaded, launches, fallback_sources = _run_cpu_fallback_load(
             monkeypatch,
