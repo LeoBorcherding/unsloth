@@ -159,7 +159,11 @@ def _layer_manifests(env: Mapping[str, str]) -> list[str]:
     return paths
 
 
-def _name_matches(name: str, filters: str, special: tuple = ("~all~",)) -> bool:
+def _name_matches(
+    name: str,
+    filters: str,
+    special: tuple = ("~all~",),
+) -> bool:
     # The loader's comma-delimited, case-insensitive glob filters.
     name = name.lower()
     patterns = (p.strip().lower() for p in filters.split(","))

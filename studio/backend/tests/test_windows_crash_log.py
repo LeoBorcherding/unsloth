@@ -260,12 +260,15 @@ def test_implicit_layers_honor_the_loader_name_filters(monkeypatch, tmp_path):
         "steamoverlay_vulkan_layer64.json",
     ]
     # Its disable_environment still wins over everything.
-    assert wcl._implicit_layers(
-        {
-            "VK_LOADER_LAYERS_ENABLE": "~all~",
-            "DISABLE_VK_LAYER_VALVE_steam_overlay_1": "1",
-        }
-    )[2] == "steamoverlay_vulkan_layer64.json (inactive)"
+    assert (
+        wcl._implicit_layers(
+            {
+                "VK_LOADER_LAYERS_ENABLE": "~all~",
+                "DISABLE_VK_LAYER_VALVE_steam_overlay_1": "1",
+            }
+        )[2]
+        == "steamoverlay_vulkan_layer64.json (inactive)"
+    )
 
 
 def test_implicit_layers_include_the_env_layer_paths(monkeypatch, tmp_path):
