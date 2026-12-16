@@ -159,16 +159,26 @@ def _layer_manifests(env: Mapping[str, str]) -> list[str]:
     return paths
 
 
+def _name_matches(name: str, filters: str, special: tuple = ("~all~",)) -> bool:
+    # The loader's comma-delimited, case-insensitive glob filters.
+    name = name.lower()
+    patterns = (p.strip().lower() for p in filters.split(","))
+    return any(p and (p in special or fnmatch.fnmatchcase(name, p)) for p in patterns)
+
+
 def _layer_is_active(layer: dict, env: Mapping[str, str]) -> bool:
+    # Same precedence as the loader's loader_implicit_layer_is_enabled.
+    name = layer.get("name", "")
+    if any(var.upper() in env for var in layer.get("disable_environment") or {}):
+        return False
+    if _name_matches(name, env.get("VK_LOADER_LAYERS_ENABLE", "")):
+        return True
     enable = layer.get("enable_environment") or {}
     if any(env.get(var.upper()) != value for var, value in enable.items()):
         return False
-    if any(var.upper() in env for var in layer.get("disable_environment") or {}):
-        return False
-    disabled = {t.strip().lower() for t in env.get("VK_LOADER_LAYERS_DISABLE", "").split(",")}
-    if disabled & {"~implicit~", "~all~"}:
-        allowed = filter(None, env.get("VK_LOADER_LAYERS_ALLOW", "").split(","))
-        return any(fnmatch.fnmatch(layer.get("name", ""), pattern) for pattern in allowed)
+    disabled = env.get("VK_LOADER_LAYERS_DISABLE", "")
+    if _name_matches(name, disabled, ("~all~", "~implicit~")):
+        return _name_matches(name, env.get("VK_LOADER_LAYERS_ALLOW", ""))
     return True
 
 

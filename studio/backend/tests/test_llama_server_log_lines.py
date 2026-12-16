@@ -196,6 +196,18 @@ def test_crash_details_read_the_crashed_launch_env(tmp_path, monkeypatch):
     assert recorded == [(b._llama_log_path, 7, None)]
 
 
+def test_crash_details_get_a_snapshot_of_the_launch_env(tmp_path, monkeypatch):
+    b = _backend([])
+    env = {"DISABLE_RTSS_LAYER": "1"}
+    b._process_env = (_types.SimpleNamespace(pid = 7), env)
+    recorded = _close_recording(
+        b, tmp_path, monkeypatch, reason = "exited", exit_code = 0xC0000005, pid = 7
+    )
+    # The no-layers retry mutates the same dict before the worker reads it.
+    env["VK_LOADER_LAYERS_DISABLE"] = "~implicit~"
+    assert recorded == [(b._llama_log_path, 7, {"DISABLE_RTSS_LAYER": "1"})]
+
+
 def test_a_kill_or_clean_exit_records_no_crash_details(tmp_path, monkeypatch):
     b = _backend([])
     assert not _close_recording(

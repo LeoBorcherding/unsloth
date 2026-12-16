@@ -224,6 +224,50 @@ def test_implicit_layers_mark_the_ones_their_environment_keeps_off(monkeypatch, 
     )[1:] == ["RTSSVkLayer64.json (inactive)", "obs-vulkan64.json"]
 
 
+def test_implicit_layers_honor_the_loader_name_filters(monkeypatch, tmp_path):
+    rtss = _manifest(tmp_path, "RTSSVkLayer64.json", name = "VK_LAYER_RTSS")
+    obs = _manifest(tmp_path, "obs-vulkan64.json", name = "VK_LAYER_OBS_hook")
+    steam = _manifest(
+        tmp_path,
+        "steamoverlay_vulkan_layer64.json",
+        name = "VK_LAYER_VALVE_steam_overlay_64",
+        enable_environment = {"ENABLE_VK_LAYER_VALVE_steam_overlay_1": "1"},
+        disable_environment = {"DISABLE_VK_LAYER_VALVE_steam_overlay_1": "1"},
+    )
+    _fake_winreg(
+        monkeypatch,
+        values = {f"HKLM\\{wcl._IMPLICIT_LAYERS_KEY}": {rtss: 0, obs: 0, steam: 0}},
+    )
+    # Globs match layer names case-insensitively.
+    assert wcl._implicit_layers({"VK_LOADER_LAYERS_DISABLE": "vk_layer_rtss, *obs*"})[:2] == [
+        "RTSSVkLayer64.json (inactive)",
+        "obs-vulkan64.json (inactive)",
+    ]
+    assert wcl._implicit_layers({"VK_LOADER_LAYERS_DISABLE": "~all~"})[:2] == [
+        "RTSSVkLayer64.json (inactive)",
+        "obs-vulkan64.json (inactive)",
+    ]
+    assert wcl._implicit_layers({"VK_LOADER_LAYERS_DISABLE": "~explicit~"})[:2] == [
+        "RTSSVkLayer64.json",
+        "obs-vulkan64.json",
+    ]
+    # The enable list beats the disable list and the layer's enable_environment.
+    assert wcl._implicit_layers(
+        {"VK_LOADER_LAYERS_DISABLE": "*", "VK_LOADER_LAYERS_ENABLE": "*rtss,*steam*"}
+    ) == [
+        "RTSSVkLayer64.json",
+        "obs-vulkan64.json (inactive)",
+        "steamoverlay_vulkan_layer64.json",
+    ]
+    # Its disable_environment still wins over everything.
+    assert wcl._implicit_layers(
+        {
+            "VK_LOADER_LAYERS_ENABLE": "~all~",
+            "DISABLE_VK_LAYER_VALVE_steam_overlay_1": "1",
+        }
+    )[2] == "steamoverlay_vulkan_layer64.json (inactive)"
+
+
 def test_implicit_layers_include_the_env_layer_paths(monkeypatch, tmp_path):
     registered = _manifest(tmp_path, "VkLayer_reg.json", name = "VK_LAYER_reg")
     extra = tmp_path / "extra"

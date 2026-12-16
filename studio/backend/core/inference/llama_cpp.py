@@ -48117,7 +48117,7 @@ class LlamaCppBackend:
             record_crash_details(
                 log_path,
                 pid,
-                launched[1]
+                dict(launched[1])
                 if launched is not None and getattr(launched[0], "pid", None) == pid
                 else None,
             )
