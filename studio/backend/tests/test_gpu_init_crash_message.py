@@ -1922,6 +1922,19 @@ _FIT_STEP_CRASH_OUTPUT = "\n".join(
 _WINDOWS_ACCESS_VIOLATION = 0xC0000005
 
 
+def _uniform_layout(monkeypatch, rows = 12):
+    # Equal-sized layers, so llama.cpp's layer-count split matches the summed shares.
+    layout = SimpleNamespace(
+        complete = True,
+        blocks = [SimpleNamespace(spillable_bytes = 1.0, resident_bytes = 0)] * (rows - 1),
+        lm_head_bytes = 1.0,
+        other_resident_bytes = 0,
+    )
+    monkeypatch.setattr(
+        LlamaCppBackend, "_tensor_spill_layout", lambda _self, _path, **_kw: layout
+    )
+
+
 def _last_fit_mode(cmd):
     modes = [cmd[i + 1] for i, tok in enumerate(cmd[:-1]) if tok == "--fit"]
     return modes[-1] if modes else None
@@ -1992,6 +2005,7 @@ class TestFitStepCrashRetry:
         self, monkeypatch, tmp_path, split, retried
     ):
         # 11 GB fits 10 + 2 GB summed, but an even split puts 5.5 GB on the 2 GB card.
+        _uniform_layout(monkeypatch)
         _backend, loaded, launches, _fallback_sources = _run_cpu_fallback_load(
             monkeypatch,
             tmp_path,
@@ -2016,6 +2030,7 @@ class TestFitStepCrashRetry:
         self, monkeypatch, tmp_path, gpu_ids, retried
     ):
         # Picked as [1, 0], the 10 GB share lands on the 2 GB card.
+        _uniform_layout(monkeypatch)
         _backend, loaded, launches, _fallback_sources = _run_cpu_fallback_load(
             monkeypatch,
             tmp_path,
@@ -2059,6 +2074,26 @@ class TestFitStepCrashRetry:
         # One card keeps the plain weights-vs-free check, layout unread.
         assert backend._weights_fit_each_card("m", [0], {0: 12 * 1024}, weights, 0, None, {})
 
+    def test_per_card_fit_declines_a_layer_split_without_a_complete_layout(self, monkeypatch):
+        # 11 GB fits 10 + 2 GB by free-weighted shares, but with no layer sizes a heavy run on
+        # the 2 GB card can't be ruled out, so the --fit off retry is declined.
+        backend = LlamaCppBackend()
+        free = {0: 10 * 1024, 1: 2 * 1024}
+        weights = 11 * 1024**3
+        for layout in (None, SimpleNamespace(complete = False, blocks = [])):
+            monkeypatch.setattr(backend, "_tensor_spill_layout", lambda _path: layout)
+            assert backend._weights_fit_each_card("m", [0, 1], free, weights, 0, None, {}) is False
+            split = ["--tensor-split", "10,2"]
+            assert backend._weights_fit_each_card("m", [0, 1], free, weights, 0, split, {}) is False
+            # Exact without layer sizes: row/tensor shares of every weight, -sm none, one card.
+            row = [*split, "--split-mode", "row"]
+            assert backend._weights_fit_each_card("m", [0, 1], free, weights, 0, row, {}) is True
+            none = ["--split-mode", "none"]
+            assert backend._weights_fit_each_card(
+                "m", [0, 1], {0: 12 * 1024, 1: 2 * 1024}, weights, 0, none, {}
+            )
+            assert backend._weights_fit_each_card("m", [0], {0: 12 * 1024}, weights, 0, None, {})
+
     def test_per_card_fit_in_row_mode_places_each_share_of_every_weight(self, monkeypatch):
         from types import SimpleNamespace
 
@@ -2081,8 +2116,9 @@ class TestFitStepCrashRetry:
             args = [*split, "--split-mode", mode]
             assert backend._weights_fit_each_card("m", [0, 1], free, weights, 0, args, {}) is False
 
-    def test_per_card_fit_in_split_mode_none_loads_on_the_main_card(self):
+    def test_per_card_fit_in_split_mode_none_loads_on_the_main_card(self, monkeypatch):
         # 12 GB passes as 6 + 6 on two 8 GB cards, but -sm none puts it all on --main-gpu.
+        _uniform_layout(monkeypatch)
         backend = LlamaCppBackend()
         free = {0: 8 * 1024, 1: 16 * 1024}
         weights = 12 * 1024**3
@@ -2099,8 +2135,9 @@ class TestFitStepCrashRetry:
             args = [*none, "--main-gpu", bad]
             assert backend._weights_fit_each_card("m", [0, 1], free, weights, 0, args, {}) is False
 
-    def test_per_card_fit_in_split_mode_none_reads_the_main_card_from_env(self):
+    def test_per_card_fit_in_split_mode_none_reads_the_main_card_from_env(self, monkeypatch):
         # The child inherits LLAMA_ARG_MAIN_GPU, so -sm none loads on that card unless -mg is set.
+        _uniform_layout(monkeypatch)
         backend = LlamaCppBackend()
         free = {0: 16 * 1024, 1: 8 * 1024}
         weights = 12 * 1024**3

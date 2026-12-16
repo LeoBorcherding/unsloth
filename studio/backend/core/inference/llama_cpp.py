@@ -14469,7 +14469,8 @@ class LlamaCppBackend:
     ) -> bool:
         """Whether a --fit off launch's layer split leaves every card within its free VRAM:
         the pass-through --tensor-split, else llama.cpp's own (layer counts weighted by free
-        memory). Uneven layers can overflow a card the summed free VRAM hides."""
+        memory). Uneven layers can overflow a card the summed free VRAM hides; a layer split
+        with no readable layout is not proven."""
         if not devices:
             return True
         free = [max(0.0, float(free_mib.get(i, 0.0))) * 1024 * 1024 for i in devices]
@@ -14510,6 +14511,9 @@ class LlamaCppBackend:
             for c in counts:
                 placed.append(sum(rows[start : start + c]) * scale)
                 start += c
+        elif len(devices) > 1 and not row_split:
+            # No layer sizes: a summed share can't show a heavy run landing on the smaller card.
+            return False
         else:
             placed = [weights_bytes * x / sum(shares) for x in shares]
         # A projector loads on the main (first) device.
