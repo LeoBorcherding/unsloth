@@ -150,6 +150,13 @@ def _stat(values: list[float], stat: str) -> Optional[float]:
     return math.fsum(values)
 
 
+def _hashable(value: Any) -> Any:
+    # List and dict cells (rows from JSON) group by their JSON text instead of failing as dict keys.
+    if isinstance(value, (list, dict)):
+        return (type(value).__name__, json.dumps(value, sort_keys = True, default = str))
+    return value
+
+
 def _fresh(name: str, taken: set[str]) -> str:
     out, i = name, 2
     while out in taken:
@@ -187,13 +194,14 @@ def aggregate(table: dict, group_by: list[str], metrics: list[str], stat: str) -
             for c in table["columns"]
             if c.get("type") == "number" and c["id"] not in group_by
         ]
-    groups: dict[tuple, list[dict]] = {}
+    groups: dict[tuple, tuple[tuple, list[dict]]] = {}
     for row in table["rows"]:
-        groups.setdefault(tuple(row.get(g) for g in group_by), []).append(row)
+        key = tuple(row.get(g) for g in group_by)
+        groups.setdefault(tuple(_hashable(v) for v in key), (key, []))[1].append(row)
     by_id = {c["id"]: c for c in table["columns"]}
     count_id = _fresh("n", set(group_by) | set(metrics))
     rows = []
-    for key, members in groups.items():
+    for key, members in groups.values():
         out = dict(zip(group_by, key))
         for m in metrics:
             values = [v for v in (_number(r.get(m)) for r in members) if v is not None]
@@ -253,7 +261,7 @@ def compare(
             return tuple(
                 _number(row.get(c))
                 if c in numeric and _number(row.get(c)) is not None
-                else row.get(c)
+                else _hashable(row.get(c))
                 for c in key
             )
 
@@ -358,10 +366,16 @@ def chart(
         return _number(v) if numeric_x and _number(v) is not None else v
 
     # Insertion order without a list scan per row (a 100k-row table would be quadratic).
-    xs: list[Any] = list(dict.fromkeys(x_of(row) for row in table["rows"]))
+    seen_x: dict[Any, Any] = {}
+    for row in table["rows"]:
+        seen_x.setdefault(_hashable(x_of(row)), x_of(row))
+    xs: list[Any] = list(seen_x.values())
     series = []
+    seen_groups: dict[Any, Any] = {}
+    for r in table["rows"] if group else ():
+        seen_groups.setdefault(_hashable(r.get(group)), r.get(group))
     names = (
-        [(str(g), g) for g in dict.fromkeys(r.get(group) for r in table["rows"])]
+        [(str(g), k) for k, g in seen_groups.items()]
         if group
         else [(by_id[m].get("label", m), None) for m in y]
     )
@@ -373,19 +387,19 @@ def chart(
         column = y[0] if group else y[i]
         points: dict[Any, dict] = {}
         for row in table["rows"]:
-            if group and row.get(group) != gval:
+            if group and _hashable(row.get(group)) != gval:
                 continue
-            if x_of(row) in points:
+            if _hashable(x_of(row)) in points:
                 where = f" in series {name!r}" if group else ""
                 raise FlowNodeError(
                     f"More than one row has {x} = {x_of(row)!r}{where}; "
                     "average repeats with Aggregate first, or add a series column"
                 )
-            points[x_of(row)] = row
-        values = [_number(points[v].get(column)) if v in points else None for v in xs]
+            points[_hashable(x_of(row))] = row
+        values = [_number(points[v].get(column)) if v in points else None for v in seen_x]
         entry: dict[str, Any] = {"name": name, "y": values}
         if error:
-            entry["error"] = [_number(points[v].get(error)) if v in points else None for v in xs]
+            entry["error"] = [_number(points[v].get(error)) if v in points else None for v in seen_x]
         series.append(entry)
     units = {by_id[m].get("unit") for m in y}
     unit = units.pop() if len(units) == 1 else None

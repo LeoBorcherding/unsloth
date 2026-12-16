@@ -400,9 +400,7 @@ export async function fetchMediaBlob(
   return response.blob();
 }
 
-/**
- * Every reconnect starts with a `snapshot`, so a gap is never silent.
- */
+/** Each reconnect asks for events after the last one seen; the server replays the gap from storage, then sends a `snapshot` once the run is no longer live. */
 export async function followRunEvents(
   runId: string,
   afterSeq: number,

@@ -26,8 +26,6 @@ import { CopyTextButton } from "./copy-text";
 import { accentTone } from "./node-tones";
 import { portInk } from "./theme-colors";
 
-/** Per-type content plugs in through `node-looks.ts`. */
-
 /** Centre of the two-line header: where flow-in and collapsed ports sit. */
 export const HEADER_MID = 22;
 

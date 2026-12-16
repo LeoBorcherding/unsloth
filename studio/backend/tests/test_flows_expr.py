@@ -73,18 +73,25 @@ def test_dice_range():
 
 
 def test_round_and_multiply_stay_bounded():
-    import time
+    # Bounded by work, not the clock: the digits are refused before 10 ** digits is built, and a product
+    # stops at the first step past the largest double instead of growing a 1.5M-digit int.
+    for digits in (1_000_000, -10_000_000):
+        with pytest.raises(ExprError, match = "round digits"):
+            eval_expr({"op": "round", "args": [1, digits]})
+    with pytest.raises(ExprError, match = "out of range"):
+        eval_expr({"op": "round", "args": [1e300, 100]})
+    steps = []
 
-    start = time.monotonic()
-    for expr in (
-        {"op": "round", "args": [1, 1_000_000]},
-        {"op": "round", "args": [1, -10_000_000]},
-        {"op": "round", "args": [1e300, 100]},
-        {"op": "*", "args": [{"var": "x"}] * 5000},
-    ):
-        with pytest.raises(ExprError):
-            eval_expr(expr, {"x": 10**300})
-    assert time.monotonic() - start < 1.0
+    class Big(int):
+        def __mul__(self, other):
+            steps.append(1)
+            return int(self) * other
+
+        __rmul__ = __mul__
+
+    with pytest.raises(ExprError, match = "out of range"):
+        eval_expr({"op": "*", "args": [{"var": "x"}] * 5000}, {"x": Big(10**300)})
+    assert len(steps) <= 2
     assert eval_expr({"op": "round", "args": [1.23456, 2]}) == 1.23
     assert eval_expr({"op": "*", "args": [2, 3, 4]}) == 24
 

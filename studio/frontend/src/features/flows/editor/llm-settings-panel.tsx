@@ -104,6 +104,19 @@ function num(value: unknown, fallback: number): number {
   return typeof value === "number" && Number.isFinite(value) ? value : fallback;
 }
 
+const PIN_KEYS = ["custom_context_length", "max_seq_length"] as const;
+
+/** The card's load settings over Chat's saved ones; the context pin is one setting, so the card's replaces both saved fields. */
+export function loadOverSaved(
+  saved: LoadSettings | null | undefined,
+  own: LoadSettings,
+): LoadSettings {
+  const base = { ...saved };
+  if (PIN_KEYS.some((k) => own[k] != null))
+    for (const k of PIN_KEYS) delete base[k];
+  return { ...base, ...own };
+}
+
 function shortModel(key: string): string {
   return key.split("/").pop() ?? key;
 }
@@ -352,7 +365,7 @@ export function LlmSettingsPanel({
                 const own = node.params.load as LoadSettings | null;
                 if (own && Object.keys(own).length > 0) {
                   // Over what is saved, so a field this card leaves unset keeps Chat's value.
-                  const config = fromApiOverride({ ...savedLoad, ...own });
+                  const config = fromApiOverride(loadOverSaved(savedLoad, own));
                   if (savePerModelConfig(key, variant, config))
                     syncModelOverride(key, variant, config);
                 }
@@ -499,7 +512,6 @@ export function LlmSettingsPanel({
                   button in Chat's composer does. Off for JSON output.
                 </InfoHint>
               </div>
-              {/* JSON output always runs without thinking, so the switch reads off there. */}
               <Switch
                 aria-label="Thinking"
                 checked={thinkingSwitch(node.params).checked}
@@ -510,7 +522,6 @@ export function LlmSettingsPanel({
               />
             </div>
           )}
-          {/* JSON output runs with thinking off, so a level would do nothing there. */}
           {has("reasoning_effort") &&
             showsReasoningEffort(node.params) && (
             <div className="flex items-center justify-between gap-3">

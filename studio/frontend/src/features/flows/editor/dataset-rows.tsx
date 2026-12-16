@@ -5,6 +5,7 @@ import { Badge } from "@/components/ui/badge";
 import { DataTable } from "@/components/ui/data-table";
 import type { ColumnDef } from "@tanstack/react-table";
 import { useMemo } from "react";
+import { literalColumn } from "../dataset/dataset-value";
 import { readable } from "./value-kinds";
 
 type Row = Record<string, unknown>;
@@ -51,7 +52,7 @@ export function DatasetRows({ value }: { value: DatasetPreviewValue }) {
     for (const row of value.preview)
       for (const key of Object.keys(row)) if (!keys.includes(key)) keys.push(key);
     return keys.map((key) => ({
-      accessorKey: key,
+      ...literalColumn(key),
       header: () => <span className="text-ui-11 font-semibold">{key}</span>,
       cell: ({ getValue }) => cell(getValue()),
     }));

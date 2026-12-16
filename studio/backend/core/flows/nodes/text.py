@@ -297,15 +297,25 @@ async def embed_rank(ctx: NodeContext) -> dict:
     items = [as_text(i) for i in ctx.inputs.get("items") or []]
     if not items:
         return {"ranked": [], "best": ""}
-    answer = await ctx.call(
-        "POST", "/v1/embeddings", json = {"model": "default", "input": [query, *items]}
-    )
-    rows = answer.get("data") if isinstance(answer, dict) else None
-    if not isinstance(rows, list) or len(rows) != len(items) + 1:
-        raise FlowNodeError("The embedding model returned no vectors")
-    vectors = [r.get("embedding") for r in sorted(rows, key = lambda r: r.get("index", 0))]
+    from core.flows.nodes.memory import EMBED_BATCH
+
+    # The route refuses empty strings and more than EMBED_BATCH inputs; an empty text scores 0.
+    texts = [t for t in dict.fromkeys([query, *items]) if t]
+    vectors: dict[str, Any] = {}
+    for start in range(0, len(texts), EMBED_BATCH):
+        batch = texts[start : start + EMBED_BATCH]
+        answer = await ctx.call(
+            "POST", "/v1/embeddings", json = {"model": "default", "input": batch}
+        )
+        rows = answer.get("data") if isinstance(answer, dict) else None
+        if not isinstance(rows, list) or len(rows) != len(batch):
+            raise FlowNodeError("The embedding model returned no vectors")
+        rows = sorted(rows, key = lambda r: r.get("index", 0))
+        vectors.update(zip(batch, (r.get("embedding") for r in rows)))
     scored = sorted(
-        zip(items, (_cosine(vectors[0], v) for v in vectors[1:])), key = lambda p: p[1], reverse = True
+        ((t, _cosine(vectors[query], vectors[t]) if query and t else 0.0) for t in items),
+        key = lambda p: p[1],
+        reverse = True,
     )
     top = [text for text, _ in scored[: int(ctx.params.get("top_k") or 5)]]
     return {"ranked": top, "best": top[0]}

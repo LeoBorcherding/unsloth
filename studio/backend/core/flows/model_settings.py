@@ -6,8 +6,8 @@
 remember, and what an API load applies) for load settings. No store of their own: Save and Load in the editor
 write and read those same rows. Keys a connected input sets are left alone.
 
-A card's own load settings are kept in that override's shape (`load`), so one mapping turns either into the
-load request: the one auto-switch loads use."""
+A card's own load settings (`load`) use that override's shape, so the auto-switch mapping turns either into a
+load request."""
 
 from __future__ import annotations
 

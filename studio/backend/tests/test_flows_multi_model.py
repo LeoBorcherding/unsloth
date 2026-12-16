@@ -318,7 +318,8 @@ def test_unload_after_run_matches_a_gguf_listed_with_its_variant(monkeypatch):
     assert unloaded == [f"{SMALL}:Q4_K_M"]
 
 
-# How many status GETs one model step costs: the residency checks of a step share one read.
+# How many status GETs one model step costs: a residency read is one GET each of the chat, image
+# and video status (3), and the checks before or after a load share it rather than re-reading.
 
 
 class _ReadCtx:

@@ -20,7 +20,8 @@ MAX_STEPS = 10_000
 MAX_DEPTH = 64
 MAX_DICE = 100
 MAX_SIDES = 1000
-# A text or list a single op may build; chained blocks that double their input would grow without bound.
+# A text or list a single op may build, checked before building; chained blocks that double their
+# input would grow without bound.
 MAX_TEXT = 1_000_000
 MAX_LIST = 100_000
 
@@ -94,8 +95,11 @@ _MAX_DOUBLE = 1.7976931348623157e308
 
 
 def _norm(x: Any) -> Any:
-    if isinstance(x, int) and not isinstance(x, bool) and abs(x) > _MAX_DOUBLE:
-        raise ExprError("number out of range")
+    if isinstance(x, int) and not isinstance(x, bool):
+        if abs(x) > _MAX_DOUBLE:
+            raise ExprError("number out of range")
+        # The browser has only doubles: past 2**53 an int rounds the way JS rounds it.
+        return float(x) if abs(x) > 2**53 else x
     if isinstance(x, float):
         if math.isnan(x) or math.isinf(x):
             raise ExprError("number out of range")
@@ -104,17 +108,119 @@ def _norm(x: Any) -> Any:
     return x
 
 
-def _fmt(x: Any) -> str:
+def _js_num(x: Any) -> str:
+    """JS ``String(x)``: 0.00001, 1e-7, 1e+21 and 10000000000000000 where repr differs."""
+    x = _norm(x)
+    if isinstance(x, int):
+        return str(x)
+    mant, _, exp = repr(abs(x)).partition("e")
+    whole, _, frac = mant.partition(".")
+    run = whole + frac
+    digits = run.lstrip("0").rstrip("0")
+    k = len(digits)
+    # x = digits * 10 ** (n - k), as in ECMA-262 Number::toString.
+    n = len(whole) + int(exp or 0) - (len(run) - len(run.lstrip("0")))
+    if k <= n <= 21:
+        out = digits + "0" * (n - k)
+    elif 0 < n <= 21:
+        out = digits[:n] + "." + digits[n:]
+    elif -6 < n <= 0:
+        out = "0." + "0" * -n + digits
+    else:
+        e = n - 1
+        head = digits[0] + ("." + digits[1:] if k > 1 else "")
+        out = f"{head}e{'+' if e >= 0 else '-'}{abs(e)}"
+    return "-" + out if x < 0 else out
+
+
+_SURROGATE = re.compile("[\ud800-\udfff]")
+
+
+def _js_key_order(d: dict) -> list:
+    """JS object key order: array-index keys first, ascending, then the rest as inserted."""
+    index = {
+        k
+        for k in d
+        if isinstance(k, str)
+        and k.isascii()
+        and k.isdigit()
+        and (k == "0" or k[0] != "0")
+        and int(k) < 2**32 - 1
+    }
+    return sorted(index, key = int) + [k for k in d if k not in index]
+
+
+def _json(x: Any, room: Optional[int]) -> str:
+    """JS ``JSON.stringify(x)``, refusing past ``room`` characters before building more than that."""
+    out: list[str] = []
+    size = 0
+
+    def put(s: str) -> None:
+        nonlocal size
+        size += len(s)
+        if room is not None and size > room:
+            raise ExprError("text too long")
+        out.append(s)
+
+    def walk(v: Any) -> None:
+        if v is None or isinstance(v, bool):
+            put("null" if v is None else "true" if v else "false")
+        elif _is_num(v):
+            put("null" if isinstance(v, float) and not math.isfinite(v) else _js_num(v))
+        elif isinstance(v, str):
+            if room is not None and size + len(v) + 2 > room:
+                raise ExprError("text too long")
+            # A lone surrogate is escaped, as JSON.stringify does.
+            quoted = json.dumps(v, ensure_ascii = False)
+            put(_SURROGATE.sub(lambda m: "\\u%04x" % ord(m.group()), quoted))
+        elif isinstance(v, (list, tuple)):
+            put("[")
+            for i, item in enumerate(v):
+                if i:
+                    put(",")
+                walk(item)
+            put("]")
+        elif isinstance(v, dict):
+            put("{")
+            for i, k in enumerate(_js_key_order(v)):
+                if i:
+                    put(",")
+                walk(k if isinstance(k, str) else _fmt(k))
+                put(":")
+                walk(v[k])
+            put("}")
+        else:
+            put(json.dumps(v))
+
+    walk(x)
+    return "".join(out)
+
+
+def _fmt(x: Any, room: Optional[int] = None) -> str:
+    """``room`` caps the text: past it ExprError("text too long"), raised before building it."""
     if x is None:
         return ""
     if isinstance(x, bool):
         return "true" if x else "false"
     if _is_num(x):
-        x = _norm(x)
-        return str(x) if isinstance(x, int) else repr(x)
+        return _js_num(x)
     if isinstance(x, str):
+        if room is not None and len(x) > room:
+            raise ExprError("text too long")
         return x
-    return json.dumps(x, separators = (",", ":"), ensure_ascii = False)
+    return _json(x, room)
+
+
+def _join(parts: list) -> str:
+    """Concatenated text, refused before it is built when it would pass MAX_TEXT."""
+    out, room = [], MAX_TEXT
+    for part in parts:
+        text = _fmt(part, room)
+        if len(text) > room:
+            raise ExprError("text too long")
+        room -= len(text)
+        out.append(text)
+    return "".join(out)
 
 
 def _text(s: str) -> str:
@@ -272,15 +378,19 @@ class _Evaluator:
             if not args:
                 return 0
             if all(isinstance(a, str) for a in args):
-                return _text("".join(args))
+                return _join(args)
             if all(isinstance(a, list) for a in args):
                 if sum(len(a) for a in args) > MAX_LIST:
                     raise ExprError("list too long")
                 return [x for a in args for x in a]
             total = 0
             for a in args:
-                total += _num(a, op)
-            return _norm(total)
+                # Rounded every step, as the browser's doubles are.
+                try:
+                    total = _norm(total + _num(a, op))
+                except OverflowError:
+                    raise ExprError("number out of range") from None
+            return total
         if op == "-":
             if len(args) == 1:
                 return _norm(-_num(args[0], op))
@@ -289,14 +399,14 @@ class _Evaluator:
         if op == "*":
             total = 1
             for a in args:
-                # Bound each step without changing its type, so float chains match the browser player.
+                # Bound and round each step like the browser's doubles; a float total stays a float.
                 try:
                     total = total * _num(a, op)
                 except OverflowError:
                     raise ExprError("number out of range") from None
-                if isinstance(total, int) and abs(total) > _MAX_DOUBLE:
-                    raise ExprError("number out of range")
-                if isinstance(total, float) and (math.isnan(total) or math.isinf(total)):
+                if isinstance(total, int):
+                    total = _norm(total)
+                elif math.isnan(total) or math.isinf(total):
                     raise ExprError("number out of range")
             return _norm(total)
         if op in ("/", "%"):
@@ -338,11 +448,11 @@ class _Evaluator:
                 return isinstance(b, str) and b in a
             return False
         if op == "concat":
-            return _text("".join(_fmt(a) for a in args))
+            return _join(args)
         if op in ("lower", "upper"):
             arity(1)
-            s = _fmt(args[0])
-            return s.lower() if op == "lower" else s.upper()
+            s = _fmt(args[0], MAX_TEXT)
+            return _text(s.lower() if op == "lower" else s.upper())
         if op == "randint":
             arity(2)
             lo, hi = int(_num(args[0], op)), int(_num(args[1], op))

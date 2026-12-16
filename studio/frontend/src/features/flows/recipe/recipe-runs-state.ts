@@ -81,9 +81,10 @@ export async function readRunPage(
   },
 ): Promise<{ dataset?: unknown; total?: unknown }> {
   const saved = savedRunDataset(record);
+  // Only surfaces with no saved rows either: a transform always has its own.
   const fromJob =
     record.output_ref || !record.jobId
-      ? Promise.reject(new Error("transformed output"))
+      ? Promise.reject(new Error("This run has no saved rows to show"))
       : read.job(record.jobId, { limit: size, offset });
   return fromJob.catch(async (error) => {
     if (!saved) throw error;
@@ -95,4 +96,25 @@ export async function readRunPage(
         : page.total;
     return { dataset: page.rows, total };
   });
+}
+
+/** Keeps a polled list to its newest answer: a poll is skipped while one is in flight, and an
+ * answer older than the newest load started is dropped. */
+export function pollGuard() {
+  let latest = 0;
+  let busy = false;
+  return {
+    /** A ticket for a new load, or null for a poll that would stack on one still in flight. */
+    start(poll: boolean): number | null {
+      if (poll && busy) return null;
+      busy = true;
+      return ++latest;
+    },
+    /** Whether ``ticket`` is still the newest load; its answer may be applied only then. */
+    finish(ticket: number): boolean {
+      if (ticket !== latest) return false;
+      busy = false;
+      return true;
+    },
+  };
 }

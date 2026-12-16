@@ -116,7 +116,8 @@ def test_a_dropped_background_call_stops_within_a_fraction_of_a_second(monkeypat
             await asyncio.wait_for(call, 10)
 
     asyncio.run(go())
-    assert stopped_at[0] - left_at[0] < 0.3
+    # A few disconnect polls, not the run's own length; slack for a loaded CI box.
+    assert stopped_at[0] - left_at[0] < 10 * flows_routes.DISCONNECT_POLL_S
 
 
 class _Probe:
@@ -544,6 +545,7 @@ def test_an_abandoned_lease_expires(no_gpu_lease, monkeypatch):
 
     lease = arb.operation_lease("bench", "run-1", 1)
     lease.__enter__()
+    _HELD.append(lease)
     arb._lease_holder.set(None)
     assert arb.lease_refusal() is not None
     arb._lease["expires"] = time.monotonic() - 1
@@ -614,6 +616,7 @@ async def test_an_exclusive_node_waits_for_another_lease(no_gpu_lease, monkeypat
 
     other = arb.operation_lease("eval", "someone", 60, label = "Evaluate Model")
     other.__enter__()
+    _HELD.append(other)
     arb._lease_holder.set(None)
     eng = make_engine({"test.measure": measure})
     parsed, _ = parse_document(doc([node("m", "test.measure")]))

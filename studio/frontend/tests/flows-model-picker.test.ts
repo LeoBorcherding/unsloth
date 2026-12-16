@@ -47,6 +47,8 @@ test("every saved-settings write tells its listeners once it settles", async () 
 
 // Param fields a doc never stored show the default the run will use, not an empty box.
 
+const hooks: unknown[] = [];
+let hookAt = 0;
 const { ParamField } = loadWithStubs<{
   ParamField: (p: { spec: Record<string, unknown>; value: unknown; onChange: (v: unknown) => void }) => {
     props: Record<string, unknown>;
@@ -54,12 +56,31 @@ const { ParamField } = loadWithStubs<{
 }>(
   new URL("../src/features/flows/editor/param-fields.tsx", import.meta.url),
   stubEveryImport({
-    react: { __esModule: true, memo: (f: unknown) => f },
+    react: {
+      __esModule: true,
+      memo: (f: unknown) => f,
+      // One component's hooks, kept between renders until `hooks.length = 0`.
+      useState: <T,>(v: T) => {
+        const k = hookAt++;
+        if (!(k in hooks)) hooks[k] = v;
+        return [hooks[k], (n: unknown) => (hooks[k] = n)];
+      },
+    },
     "react/jsx-runtime": stubJsxRuntime(),
   }),
 );
-const field = (spec: Record<string, unknown>, value: unknown) =>
-  ParamField({ spec: { id: "p", label: "P", ...spec }, value, onChange: () => undefined }).props;
+type El = { type?: unknown; props: Record<string, unknown> };
+const field = (
+  spec: Record<string, unknown>,
+  value: unknown,
+  onChange: (v: unknown) => void = () => undefined,
+) => {
+  hookAt = 0;
+  // Field components (NumberField) render one level down.
+  let el = ParamField({ spec: { id: "p", label: "P", ...spec }, value, onChange }) as El;
+  while (typeof el.type === "function" && "spec" in el.props) el = (el.type as (p: unknown) => El)(el.props);
+  return el.props;
+};
 
 const defaults: [string, Record<string, unknown>, unknown, string, unknown][] = [
   ["an unset number shows its default", { kind: "number", default: 0.7 }, undefined, "value", "0.7"],
@@ -73,6 +94,24 @@ const defaults: [string, Record<string, unknown>, unknown, string, unknown][] = 
 ];
 for (const [name, spec, value, prop, shown] of defaults) {
   test(`param field: ${name}`, () => {
+    hooks.length = 0;
     assert.equal(field(spec, value)[prop], shown);
   });
 }
+
+test("a cleared number box stays empty while typing and falls back to its default on blur", () => {
+  hooks.length = 0;
+  const spec = { kind: "int", default: 4, min: 1 };
+  const saved: unknown[] = [];
+  const onChange = (v: unknown) => saved.push(v);
+  const box = () => field(spec, 9, onChange) as unknown as {
+    value: string;
+    onChange: (e: { target: { value: string } }) => void;
+    onBlur: () => void;
+  };
+  box().onChange({ target: { value: "" } });
+  assert.equal(box().value, "");
+  assert.deepEqual(saved, []);
+  box().onBlur();
+  assert.deepEqual(saved, [4]);
+});

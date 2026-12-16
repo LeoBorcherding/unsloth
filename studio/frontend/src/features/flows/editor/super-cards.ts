@@ -245,10 +245,10 @@ export function extraOwners(
   if (!byPosition.size) return found;
   const areas: [string, [number, number, number, number]][] = [];
   for (const [group, card] of foldedFrames(graph, owner))
-    if (byPosition.has(card) && graph.groups[group]) areas.push([card, graph.groups[group].rect]);
+    if (byPosition.has(card) && Object.hasOwn(graph.groups, group)) areas.push([card, graph.groups[group].rect]);
   for (const card of closed) {
     if (!byPosition.has(card.id)) continue;
-    const members = card.members.filter((id) => graph.nodes[id]);
+    const members = card.members.filter((id) => Object.hasOwn(graph.nodes, id));
     if (!members.length) continue;
     const x0 = Math.min(...members.map((id) => graph.nodes[id].pos[0]));
     const y0 = Math.min(...members.map((id) => graph.nodes[id].pos[1]));
@@ -450,6 +450,8 @@ export function applySuperCards(
       selectable: false,
       deletable: false,
       focusable: false,
+      // An end on the card is a "super:" id, not a node a dragged end could connect from.
+      reconnectable: false,
     });
   }
 

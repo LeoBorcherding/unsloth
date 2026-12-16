@@ -1,9 +1,10 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""How a flow run reaches Unsloth Studio: in-process through its own routes, as a short-lived internal API key
+"""How a flow run reaches Unsloth Studio: in-process through its own routes, as an internal API key
 minted for the run's account, exactly as the MCP server forwards (see ``studio_mcp/forward.py``). The route
-families are Flows' own list: MCP's plus the Library and Flows assets, so MCP's list is never widened for this."""
+families are Flows' own list: MCP's plus the Library, benchmark evals, the RAG routes nodes use and
+two read-only GETs, so MCP's list is never widened for this."""
 
 from __future__ import annotations
 
@@ -18,18 +19,20 @@ import httpx
 from studio_mcp.caller import Caller
 from studio_mcp.forward import ALLOWED_PREFIXES as MCP_PREFIXES
 from studio_mcp.forward import FORWARD_BASE_URL, FORWARD_CLIENT, HF_TOKEN_HEADER
+from core.flows.schema import MAX_RUN_SECONDS
 from utils.account_context import AccountContext
 
 FLOW_KEY_NAME = "flows workflow"
-FLOW_KEY_LIFETIME = timedelta(hours = 24)
+# A spare key waits this long for its run; the engine retires it after that.
+SPARE_KEY_IDLE_S = 600.0
+# A spare can start the longest run, and teardown after its time limit still calls Unsloth Studio.
+FLOW_KEY_LIFETIME = timedelta(seconds = MAX_RUN_SECONDS + SPARE_KEY_IDLE_S, hours = 1)
 
 FLOW_PREFIXES = tuple(
     dict.fromkeys(
         (
             *MCP_PREFIXES,
             "/api/library/",
-            "/api/flows/assets",
-            "/api/hub/",
             "/api/benchmarks/evals/",
         )
     )
@@ -64,7 +67,7 @@ def checked_path(url: httpx.URL, method: str = "GET") -> str:
 
 
 def mint_run_key(account: AccountContext) -> tuple[str, int]:
-    """A 24 h internal key for the run's account; the run revokes it when it ends."""
+    """An internal key for the run's account that outlives the longest run; the run deletes it."""
     from auth import storage
 
     expires_at = (datetime.now(timezone.utc) + FLOW_KEY_LIFETIME).isoformat()
@@ -83,7 +86,8 @@ def revoke_run_key(key_id: Optional[int]) -> None:
         return
     try:
         from auth import storage
-        storage.revoke_internal_api_key(key_id)
+        # Deleted, not deactivated: every run, invoke and probe mints one, so rows would pile up.
+        storage.delete_internal_api_key(key_id)
     except Exception:
         pass
 

@@ -53,7 +53,8 @@ test("each source reads as a short title and summary, never a raw ref", () => {
   assert.equal(datasetTitle(stored), "bench-rows.jsonl");
   assert.equal(datasetSummary(recipe), "Data Recipe · 20 rows");
   assert.equal(datasetSummary(rowsDataset), "Uploaded · 7 rows · 2 columns");
-  assert.equal(datasetSummary(hub, 1234), "Hugging Face · 1,234 rows");
+  // Counts follow the reader's locale, as elsewhere in the app, so the expected text does too.
+  assert.equal(datasetSummary(hub, 1234), `Hugging Face · ${(1234).toLocaleString()} rows`);
 });
 
 test("paging uses the reader's total, then the value's count, then how far rows came back", () => {

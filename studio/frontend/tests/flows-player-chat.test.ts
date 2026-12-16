@@ -107,7 +107,7 @@ test("a failed load keeps the chat blocked and offers Retry instead of opening a
   assert.equal(h.resetDisabled(), false, "opens once the load succeeds");
 });
 
-test("New chat waits for the saved conversation so a late load cannot restore it", async () => {
+test("New chat stays disabled until the saved conversation has loaded", async () => {
   let finish: (v: unknown) => void = () => {};
   const h = chatHarness(() => new Promise((r) => (finish = r)));
   assert.equal(h.resetDisabled(), true);

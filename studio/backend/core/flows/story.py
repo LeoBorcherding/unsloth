@@ -10,9 +10,12 @@ Player conventions (see `studio/frontend/src/features/flows/player/story/reducer
 
 from __future__ import annotations
 
+import copy
 import math
 import re
 from typing import Any, Optional
+
+from pydantic import ValidationError
 
 from core.flows.expr import Prng, seed_from
 from core.flows.schema import StoryManifest, StoryScene
@@ -47,6 +50,10 @@ class StoryCompileError(ValueError):
 def slug(text: Any, fallback: str = "x") -> str:
     s = re.sub(r"[^a-z0-9]+", "_", str(text or "").lower()).strip("_")[:40]
     return s or fallback
+
+
+def dict_list(value: Any) -> list[dict]:
+    return [v for v in value if isinstance(v, dict)] if isinstance(value, list) else []
 
 
 def _unique(base: str, taken: set[str]) -> str:
@@ -944,19 +951,18 @@ def repair_live_scene(
     or to existing scenes when the model names one."""
     if not isinstance(raw, dict):
         raise StoryCompileError("the model did not return a scene object")
-    story = state.get("story") or {}
-    chars = story.get("characters") or []
+    story = state.get("story") if isinstance(state.get("story"), dict) else {}
     char_lookup = {}
-    for c in chars:
+    for c in dict_list(story.get("characters")):
         char_lookup[str(c.get("id", "")).lower()] = c.get("id")
         char_lookup[str(c.get("name", "")).lower()] = c.get("id")
-    known = {s.get("id") for s in story.get("scenes") or []}
+    known = {s.get("id") for s in dict_list(story.get("scenes")) if isinstance(s.get("id"), str)}
     depth = len(state.get("history") or [])
     base = seed_from("live", state.get("scene_id"), depth, state.get("choice"))
     sid = f"gen_{base:08x}"
     lines = []
-    for ln in raw.get("lines") or []:
-        if isinstance(ln, dict) and str(ln.get("text") or "").strip():
+    for ln in dict_list(raw.get("lines")):
+        if str(ln.get("text") or "").strip():
             spk = str(ln.get("speaker") or "").strip().lower()
             line = {"speaker": char_lookup.get(spk), "text": str(ln["text"]).strip()[:1200]}
             if line["speaker"] and _expression(ln):
@@ -983,18 +989,19 @@ def repair_live_scene(
             "kind": kind,
         }
     else:
-        for j, c in enumerate((raw.get("choices") or [])[:choices]):
-            if not isinstance(c, dict) or not str(c.get("text") or "").strip():
+        for j, c in enumerate(dict_list(raw.get("choices"))[:choices]):
+            if not str(c.get("text") or "").strip():
                 continue
-            goto = c.get("goto") if c.get("goto") in known else f"gen_{seed_from(sid, j):08x}"
+            goto = c.get("goto") if isinstance(c.get("goto"), str) and c["goto"] in known else None
+            goto = goto or f"gen_{seed_from(sid, j):08x}"
             choice: dict[str, Any] = {
                 "id": f"{sid}_{j + 1}",
                 "text": str(c["text"]).strip()[:200],
                 "goto": goto,
             }
             sets = {}
-            for eff in c.get("effects") or []:
-                if isinstance(eff, dict) and eff.get("var") and isinstance(eff.get("add"), int):
+            for eff in dict_list(c.get("effects")):
+                if eff.get("var") and isinstance(eff.get("add"), int):
                     name = slug(eff["var"])
                     sets[name] = {
                         "op": "+",
@@ -1010,7 +1017,11 @@ def repair_live_scene(
             scene["choices"] = [
                 {"id": f"{sid}_1", "text": "Continue", "goto": f"gen_{seed_from(sid, 0):08x}"}
             ]
-    return StoryScene.model_validate(scene).model_dump(by_alias = True, exclude_none = True)
+    try:
+        return StoryScene.model_validate(scene).model_dump(by_alias = True, exclude_none = True)
+    except ValidationError as exc:
+        msg = exc.errors()[0]["msg"]
+        raise StoryCompileError(f"the model wrote a scene that does not fit: {msg}") from exc
 
 
 def authored_sounds(doc: dict, node_outputs: dict, warnings: list[str]) -> dict[str, dict]:
@@ -1035,7 +1046,8 @@ def compile_story_report(doc: dict, node_outputs: Optional[dict] = None) -> tupl
     picked = most_downstream(doc, node_outputs, STORY_SOURCE_TYPES, "story")
     manifest: Optional[dict] = None
     if picked is not None and isinstance(picked[1], dict):
-        manifest = dict(picked[1])
+        # finalize edits scenes in place; picked[1] can be a live run's outputs.
+        manifest = copy.deepcopy(picked[1])
     else:
         manifest = compile_authored(doc, node_outputs, warnings)
     if manifest is None:

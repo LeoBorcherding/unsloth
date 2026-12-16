@@ -31,6 +31,13 @@ interface LoopInput {
   partialStep: { step: number; total: number } | null;
 }
 
+const LIVE: ReadonlySet<NodeStatus> = new Set([
+  "queued",
+  "waiting",
+  "loading_model",
+  "running",
+]);
+
 function num(value: unknown, fallback: number): number {
   return typeof value === "number" && Number.isFinite(value) ? value : fallback;
 }
@@ -52,8 +59,10 @@ function roundsOf(value: unknown): LoopRound[] {
 export function loopView(input: LoopInput): LoopView {
   const total = Math.max(1, num(input.params.rounds, 3));
   const target = num(input.params.target, 90);
-  const live = input.status === "running" || input.status === "queued";
-  // A rerun keeps the last run's outputs until it ends: while it runs, only its own rounds show.
+  const live = LIVE.has(input.status);
+  // A cache hit is a finished run too.
+  const ended = input.status === "done" || input.status === "cached";
+  // A rerun keeps the last run's outputs until it ends: until then, only its own rounds show.
   const finished = live ? undefined : input.outputs?.history;
   const rounds = roundsOf(live ? input.partial?.history : (finished ?? input.partial?.history));
   const scores = rounds
@@ -75,7 +84,7 @@ export function loopView(input: LoopInput): LoopView {
     finished && typeof finished === "object"
       ? (finished as { stopped?: string }).stopped
       : undefined;
-  if (input.status === "done" && best) {
+  if (ended && best) {
     return {
       headline:
         stopped === "target"
@@ -88,7 +97,7 @@ export function loopView(input: LoopInput): LoopView {
       done: true,
     };
   }
-  if (input.status === "done" && rounds.length)
+  if (ended && rounds.length)
     return {
       headline: "No round scored all its test rows",
       detail,

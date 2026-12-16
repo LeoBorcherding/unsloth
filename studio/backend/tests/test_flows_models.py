@@ -51,6 +51,8 @@ def test_a_loaded_repo_is_reused_even_when_the_node_names_a_variant(monkeypatch)
     monkeypatch.setattr(loading, "resident_slots", fake_slots)
     monkeypatch.setattr(loading, "_resident", fake_resident)
     monkeypatch.setattr(_common, "_caller", lambda ctx: ctx.caller)
+    monkeypatch.setattr(_common, "_LOADED_VARIANT", {})
+    monkeypatch.setattr(_common, "_LOADED_OPTIONS", {})
     ctx = _Ctx()
     choice = {"repo": "unsloth/Qwen3-4B-Instruct-2507-GGUF", "variant": "Q4_K_M"}
 

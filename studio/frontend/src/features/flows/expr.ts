@@ -10,13 +10,99 @@ const MAX_STEPS = 10_000;
 const MAX_DEPTH = 64;
 const MAX_DICE = 100;
 const MAX_SIDES = 1000;
-// A text or list a single op may build; chained blocks that double their input would grow without bound.
+// A text or list a single op may build, checked before building; chained blocks that double their
+// input would grow without bound.
 const MAX_TEXT = 1_000_000;
 const MAX_LIST = 100_000;
 
+// Code points, as Python's len counts them, so a cap trips on the same text on both sides.
+// Counting stops past `limit`.
+function cpLen(s: string, limit = Number.POSITIVE_INFINITY): number {
+  let n = 0;
+  for (let i = 0; i < s.length && n <= limit; i++, n++) {
+    const c = s.charCodeAt(i);
+    if (c >= 0xd800 && c <= 0xdbff) {
+      const d = s.charCodeAt(i + 1);
+      if (d >= 0xdc00 && d <= 0xdfff) i++;
+    }
+  }
+  return n;
+}
+
 function text(s: string): string {
-  if (s.length > MAX_TEXT) throw new ExprError("text too long");
+  if (cpLen(s, MAX_TEXT) > MAX_TEXT) throw new ExprError("text too long");
   return s;
+}
+
+// JSON.stringify, refusing past `room` code points before building more than that.
+function stringify(x: unknown, room: number): string {
+  const out: string[] = [];
+  let size = 0;
+  const put = (s: string) => {
+    size += cpLen(s, room - size);
+    if (size > room) throw new ExprError("text too long");
+    out.push(s);
+  };
+  const walk = (v: unknown): void => {
+    if (typeof v === "string") {
+      if (size + cpLen(v, room - size) + 2 > room)
+        throw new ExprError("text too long");
+      put(JSON.stringify(v));
+    } else if (Array.isArray(v)) {
+      put("[");
+      v.forEach((item, i) => {
+        if (i) put(",");
+        walk(item === undefined || typeof item === "function" ? null : item);
+      });
+      put("]");
+    } else if (isObj(v)) {
+      put("{");
+      let first = true;
+      for (const k of Object.keys(v)) {
+        if (v[k] === undefined || typeof v[k] === "function") continue;
+        if (!first) put(",");
+        first = false;
+        put(JSON.stringify(k));
+        put(":");
+        walk(v[k]);
+      }
+      put("}");
+    } else {
+      put(JSON.stringify(v) ?? "null");
+    }
+  };
+  walk(x);
+  return out.join("");
+}
+
+// Concatenated text, refused before it is built when it would pass MAX_TEXT.
+function joinText(parts: unknown[]): string {
+  const out: string[] = [];
+  let room = MAX_TEXT;
+  for (const part of parts) {
+    const s = fmtCapped(part, room);
+    const n = cpLen(s, room);
+    if (n > room) throw new ExprError("text too long");
+    room -= n;
+    out.push(s);
+  }
+  return out.join("");
+}
+
+function fmtCapped(x: unknown, room: number): string {
+  return typeof x === "object" && x !== null ? stringify(x, room) : fmt(x);
+}
+
+// Python orders text by code point; JS by UTF-16 unit, which sorts emoji before U+E000..U+FFFF.
+function cmpText(a: string, b: string): number {
+  let i = 0;
+  while (i < a.length && i < b.length) {
+    const x = a.codePointAt(i) as number;
+    const y = b.codePointAt(i) as number;
+    if (x !== y) return x - y;
+    i += x > 0xffff ? 2 : 1;
+  }
+  return Number(i < a.length) - Number(i < b.length);
 }
 const DICE_RE = /^\s*(\d*)\s*d\s*(\d+)\s*(?:([+-])\s*(\d+))?\s*$/i;
 const OPS = new Set<string>(EXPR_OPS);
@@ -231,20 +317,21 @@ class Evaluator {
           (typeof a === "string" && typeof b === "string");
         if (!ok)
           throw new ExprError(`${op} compares two numbers or two strings`);
-        const x = a as number | string;
-        const y = b as number | string;
+        const c =
+          typeof a === "string"
+            ? cmpText(a, b as string)
+            : Number(a > (b as number)) - Number(a < (b as number));
         return op === "<"
-          ? x < y
+          ? c < 0
           : op === "<="
-            ? x <= y
+            ? c <= 0
             : op === ">"
-              ? x > y
-              : x >= y;
+              ? c > 0
+              : c >= 0;
       }
       case "+": {
         if (args.length === 0) return 0;
-        if (args.every((a) => typeof a === "string"))
-          return text((args as string[]).join(""));
+        if (args.every((a) => typeof a === "string")) return joinText(args);
         if (args.every((a) => Array.isArray(a))) {
           const lists = args as unknown[][];
           if (lists.reduce((n, a) => n + a.length, 0) > MAX_LIST)
@@ -311,12 +398,12 @@ class Evaluator {
         return false;
       }
       case "concat":
-        return text(args.map(fmt).join(""));
+        return joinText(args);
       case "lower":
       case "upper": {
         arity(1);
-        const s = fmt(args[0]);
-        return op === "lower" ? s.toLowerCase() : s.toUpperCase();
+        const s = text(fmtCapped(args[0], MAX_TEXT));
+        return text(op === "lower" ? s.toLowerCase() : s.toUpperCase());
       }
       case "randint": {
         arity(2);

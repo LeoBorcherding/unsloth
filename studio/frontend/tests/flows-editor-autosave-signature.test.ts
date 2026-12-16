@@ -112,18 +112,21 @@ test("switching flows while a save is in flight still saves the last edit", { ti
   });
   const first = doc([node("x", "input.text", [0, 0], { value: "one" })]);
   first.id = "a";
-  useDocStore.getState().load(first);
-  A.beginSaveSession("a", 1, documentSignature(first));
-  useDocStore.getState().load(withValue("two"));
-  const flushing = A.flushSave();
-  await firstPut.promise;
-  useDocStore.getState().load(withValue("three"));
-  A.endSaveSession();
-  A.beginSaveSession("b", 1, "other");
-  firstSave.resolve();
-  await flushing;
-  await secondSaved.promise;
-  api.setFlowsTransport(null);
+  try {
+    useDocStore.getState().load(first);
+    A.beginSaveSession("a", 1, documentSignature(first));
+    useDocStore.getState().load(withValue("two"));
+    const flushing = A.flushSave();
+    await firstPut.promise;
+    useDocStore.getState().load(withValue("three"));
+    A.endSaveSession();
+    A.beginSaveSession("b", 1, "other");
+    firstSave.resolve();
+    await flushing;
+    await secondSaved.promise;
+  } finally {
+    api.setFlowsTransport(null);
+  }
   assert.deepEqual(saved.map((d) => d.nodes[0]?.params.value), ["two", "three"]);
 });
 

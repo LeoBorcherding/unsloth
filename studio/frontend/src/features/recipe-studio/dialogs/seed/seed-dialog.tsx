@@ -934,7 +934,13 @@ export function SeedDialog({
     const added = now.some((id) => !before.includes(id));
     if (!removed || added) return;
     if (now.length === 0) {
-      onUpdate({ hf_path: "", resolved_paths: [], seed_preview_rows: [] });
+      onUpdate({
+        hf_path: "",
+        resolved_paths: [],
+        seed_columns: [],
+        seed_drop_columns: [],
+        seed_preview_rows: [],
+      });
       return;
     }
     void loadSeedMetadata({ silent: true });

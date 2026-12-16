@@ -21,6 +21,7 @@ import base64
 import hashlib
 import json
 import logging
+import math
 import os
 import time
 import uuid
@@ -32,7 +33,15 @@ from core.flows import model_settings
 from core.flows import caller as flow_caller
 from core.flows.cache import cache_key
 from core.flows import loop as loop_rounds
-from core.flows.compiler import FOR_EACH, LOOP, RECIPE_PARAM, CompileError, Plan, compile_flow
+from core.flows.compiler import (
+    FOR_EACH,
+    LOOP,
+    RECIPE_PARAM,
+    CompileError,
+    Plan,
+    compile_flow,
+    output_name,
+)
 from core.flows.gpu_lease import GpuLease, NeedsExclusiveGpu, chat_model_key, chat_slots
 from core.flows.registry import CACHE_HOOKS, FlowCancelled, FlowNodeError, load_handlers
 from core.flows.run_state import PROGRESS_MIN_INTERVAL_S, Env, RunState
@@ -43,7 +52,7 @@ from utils.account_context import AccountContext, arun_as, current_account
 logger = logging.getLogger(__name__)
 
 CPU_CONCURRENCY = 4
-SPARE_KEY_IDLE_S = 600.0
+SPARE_KEY_IDLE_S = flow_caller.SPARE_KEY_IDLE_S
 INVOKE_FLUSH_S = 0.05
 CANCEL_GRACE_S = 10.0
 LEASE_RETRY_S = 2.0
@@ -51,6 +60,7 @@ MAX_CALL_DEPTH = 3
 FINISHED_RUNS_KEPT = 64
 CACHE_PRUNE_EVERY = 64
 PLANS_KEPT = 32
+FINGERPRINT_MAX_FILES = 20000
 
 MODEL_SLOT = {
     "chat": "llm",
@@ -115,11 +125,18 @@ async def _run_cancel_hook(fn: Callable[[], Awaitable[None]]) -> None:
 
 def _clamp(spec_param: dict, value: Any) -> Any:
     """Numbers stay inside the catalog's min/max: documents come from imports and the API, not only the editor."""
-    if (
-        spec_param.get("kind") not in ("number", "int")
-        or isinstance(value, bool)
-        or not isinstance(value, (int, float))
-    ):
+    if spec_param.get("kind") not in ("number", "int") or isinstance(value, bool):
+        return value
+    if isinstance(value, str):
+        # Handlers int() a numeric string unchecked, so "1000000000" must meet the max too.
+        try:
+            number = float(value)
+        except ValueError:
+            return value
+        if not math.isfinite(number):
+            return value
+        value = number
+    if not isinstance(value, (int, float)):
         return value
     low, high = spec_param.get("min"), spec_param.get("max")
     if low is not None and value < low:
@@ -1725,7 +1742,7 @@ class FlowEngine:
         rs._pending_partial = {k: v for k, v in rs._pending_partial.items() if k[0] != nid}
         state.partial = None
         if spec["type"] == "output.result":
-            name = str((rs.plan.nodes[nid].get("params") or {}).get("name") or nid)
+            name = output_name(rs.plan.nodes[nid])
             if "value" in outputs:
                 rs.outputs[name] = outputs["value"]
         data: dict[str, Any] = {"outputs": outputs, "cached": status == "cached"}
@@ -2074,7 +2091,9 @@ class FlowEngine:
                 key = (*(iteration or ()), r)
                 child = Env(env)
                 child.values[nid] = {}
-                rows = loop_rounds.seed_rows(
+                # The near-duplicate pass is CPU work: off the event loop.
+                rows = await asyncio.to_thread(
+                    loop_rounds.seed_rows,
                     failures if feed else [],
                     seed_rows,
                     failure_percent,
@@ -2360,13 +2379,28 @@ def without_stale_baked(doc: dict, saved: dict, plan: Plan) -> dict:
     baked = doc.get("baked") or {}
     if not baked:
         return doc
-    before = {
-        str(n.get("id")): (n.get("type"), n.get("params") or {}) for n in saved.get("nodes") or []
+    before = {str(n.get("id")): n for n in saved.get("nodes") or []}
+
+    def same(nid: str, n: dict) -> bool:
+        old = before.get(nid)
+        # The compiler adds RECIPE_PARAM to a recipe's step; its columns are compared instead.
+        params = {k: v for k, v in (n.get("params") or {}).items() if k != RECIPE_PARAM}
+        return old is not None and (old.get("type"), old.get("params") or {}) == (
+            n.get("type"),
+            params,
+        )
+
+    changed = {nid for nid, n in plan.nodes.items() if not same(nid, n)}
+    # A recipe step's output follows every node of its group, a deleted column included.
+    groups = {
+        n.get("group")
+        for nid, n in [*plan.nodes.items(), *before.items()]
+        if n.get("group") and (nid in changed or nid not in plan.nodes)
     }
-    changed = {
+    changed |= {
         nid
         for nid, n in plan.nodes.items()
-        if before.get(nid) != (n.get("type"), n.get("params") or {})
+        if RECIPE_PARAM in (n.get("params") or {}) and n.get("group") in groups
     }
     if not changed:
         return doc
@@ -2469,17 +2503,32 @@ def _adapters_restart() -> bool:
 
 
 def _local_fingerprint(path: str) -> Optional[list]:
+    from hub.services.models.account_access import model_visible
+
+    if not model_visible(path):
+        # Never walked: this account's load refuses it, and no cached output may match it.
+        return [["unlisted", uuid.uuid4().hex]]
     try:
         if os.path.isdir(path):
             # Every file under it by relative path: a model's modules can live in subfolders
             # (a sentence-transformers `2_Dense`), and they load with it.
             digest = hashlib.sha256()
+            seen = 0
             for root, dirs, files in os.walk(path):
                 dirs.sort()
+                seen += 1 + len(files)
+                if seen > FINGERPRINT_MAX_FILES:
+                    # Far bigger than any model folder: never reused rather than walked to the end.
+                    return [["unbounded", uuid.uuid4().hex]]
                 for name in sorted(files):
                     full = os.path.join(root, name)
-                    st = os.stat(full)
                     rel = os.path.relpath(full, path).replace(os.sep, "/")
+                    try:
+                        st = os.stat(full)
+                    except OSError:
+                        # A dangling link still names the file; it must not void the whole key.
+                        digest.update(f"{rel}\0?\n".encode())
+                        continue
                     digest.update(f"{rel}\0{st.st_size}\0{st.st_mtime_ns}\n".encode())
             return [[os.path.basename(path.rstrip(os.sep)), digest.hexdigest()]]
         st = os.stat(path)

@@ -487,7 +487,7 @@ def compile_flow(doc: dict) -> Plan:
                     )
                 )
                 continue
-            name = str((nodes[nid].get("params") or {}).get("name") or "result")
+            name = output_name(nodes[nid])
             if name in output_names:
                 errors.append(
                     issue(f"Another Flow Output is already named {name!r}; rename one", node_id = nid)
@@ -786,6 +786,11 @@ def validate(raw: Any) -> dict:
     return {"ok": True, "errors": [], "warnings": plan.warnings}
 
 
+def output_name(node: dict) -> str:
+    """The key a Flow Output's value is returned under."""
+    return str((node.get("params") or {}).get("name") or "result")
+
+
 def model_needs(plan: Plan, among: Optional[Iterable[str]] = None) -> list[dict]:
     """The models GPU nodes name, deduplicated, plus the document's declared requirements."""
     seen: dict[tuple, dict] = {}
@@ -808,11 +813,11 @@ def model_needs(plan: Plan, among: Optional[Iterable[str]] = None) -> list[dict]
         if not spec.get("model_kind"):
             continue
         choice = (plan.nodes[nid].get("params") or {}).get("model")
-        if not isinstance(choice, dict) or not choice.get("repo"):
+        repo = choice.get("repo") if isinstance(choice, dict) else None
+        if not isinstance(repo, str) or not repo:
             continue
-        key = (spec["model_kind"], choice["repo"].lower(), (choice.get("variant") or "").lower())
-        seen.setdefault(
-            key,
-            {"kind": spec["model_kind"], "repo": choice["repo"], "variant": choice.get("variant")},
-        )
+        # Documents come from imports and the API: a non-string variant is no variant.
+        variant = choice.get("variant") if isinstance(choice.get("variant"), str) else None
+        key = (spec["model_kind"], repo.lower(), (variant or "").lower())
+        seen.setdefault(key, {"kind": spec["model_kind"], "repo": repo, "variant": variant})
     return list(seen.values())

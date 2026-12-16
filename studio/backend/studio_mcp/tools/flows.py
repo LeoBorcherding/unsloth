@@ -173,6 +173,8 @@ async def run_flow(
             caller = caller,
             json_body = {"params": params or {}},
             hints = {400: "Fix the flow: the error lists each node or connection that is wrong."},
+            # The run's model downloads use the caller's Hugging Face token.
+            hub_header = True,
         )
     )
     run_id = opt_text(started.get("run_id"))

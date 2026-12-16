@@ -17,6 +17,7 @@ import { buildRecipePayload } from "@/features/recipe-studio/utils/payload/build
 import { buildToolProfilePayload } from "@/features/recipe-studio/utils/payload/builders-llm";
 import {
   buildExpressionColumn,
+  buildImageColumn,
   buildLlmColumn,
   buildSamplerColumn,
   buildValidatorColumn,
@@ -32,7 +33,7 @@ import {
   pendingToolProfiles,
 } from "./recipe-columns";
 
-const COLUMN_KINDS = new Set(["sampler", "llm", "expression", "validator"]);
+const COLUMN_KINDS = new Set(["sampler", "llm", "image", "expression", "validator"]);
 // Canvas layout from Recipe Studio; a group lays its columns out itself.
 const LAYOUT_UI = new Set([
   "nodes",
@@ -151,6 +152,7 @@ export function buildColumn(
     const column = buildLlmColumn(config, errors);
     return JSON.parse(JSON.stringify(column)) as RecipeColumn;
   }
+  if (config.kind === "image") return buildImageColumn(config);
   if (config.kind === "expression")
     return buildExpressionColumn(config, errors);
   if (config.kind === "validator") {

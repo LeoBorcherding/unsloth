@@ -187,8 +187,15 @@ function byId<T extends { id: string }>(
   const record: Record<string, T> = {};
   const order: string[] = [];
   for (const item of items) {
-    if (record[item.id]) continue;
-    record[item.id] = item;
+    // Ids like "constructor" are valid: only an own key is a duplicate.
+    if (Object.hasOwn(record, item.id)) continue;
+    // Not `record[id] = item`: for "__proto__" that sets the prototype instead of a key.
+    Object.defineProperty(record, item.id, {
+      value: item,
+      enumerable: true,
+      writable: true,
+      configurable: true,
+    });
     order.push(item.id);
   }
   return [record, order];
@@ -197,7 +204,9 @@ function byId<T extends { id: string }>(
 export function graphFromDocument(doc: FlowDocument): DocGraph {
   const [nodes, nodeOrder] = byId(doc.nodes ?? []);
   const [edges, edgeOrder] = byId(
-    (doc.edges ?? []).filter((e) => nodes[e.source] && nodes[e.target]),
+    (doc.edges ?? []).filter(
+      (e) => Object.hasOwn(nodes, e.source) && Object.hasOwn(nodes, e.target),
+    ),
   );
   const [groups, groupOrder] = byId(doc.groups ?? []);
   const [notes, noteOrder] = byId(doc.notes ?? []);

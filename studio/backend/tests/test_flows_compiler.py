@@ -74,6 +74,20 @@ def test_json_ports_accept_text_and_lists_but_media_needs_media():
         )
     )
     assert plan.order == ["l", "g"]
+    plan = _compile(
+        doc(
+            [node("t", "input.text", value = "{}"), node("g", "json.get", path = "0")],
+            [edge("t", "text", "g", "json")],
+        )
+    )
+    assert plan.order == ["t", "g"]
+    issues = _issues(
+        doc(
+            [node("i", "input.image"), node("g", "json.get", path = "0")],
+            [edge("i", "image", "g", "json")],
+        )
+    )
+    assert "cannot connect" in issues[0]["message"]
 
 
 def test_cycle_is_refused():

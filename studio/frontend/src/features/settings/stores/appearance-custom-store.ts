@@ -228,6 +228,11 @@ const SHIPPED_SIDEBAR_NAV_DEFAULTS: SidebarNavItemPref[][] = [
     { id: "recipes", pinned: false },
     { id: "export", pinned: false },
     { id: "api", pinned: false },
+    { id: "tasks", pinned: false },
+    { id: "translate", pinned: false },
+    { id: "characters", pinned: false },
+    { id: "monitor", pinned: false },
+    { id: "assistants", pinned: false },
   ],
 ];
 
@@ -633,7 +638,7 @@ export const useAppearanceCustomStore = create<AppearanceCustomState>()(
     }),
     {
       name: "unsloth_appearance_customization",
-      version: 9,
+      version: 10,
       storage: createJSONStorage(() => guardedLocalStorage),
       partialize: (state) => ({ customization: state.customization }),
       migrate: (persisted, version) => {
@@ -642,7 +647,8 @@ export const useAppearanceCustomStore = create<AppearanceCustomState>()(
           migrateShippedSidebarNavDefault(
             sanitizeCustomization(state.customization),
             version,
-            8,
+            // 10: a version-9 default gets Flows after Recipes, not appended after Assistants.
+            10,
           ),
           version,
           9,

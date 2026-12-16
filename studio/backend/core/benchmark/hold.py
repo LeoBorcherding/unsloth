@@ -82,7 +82,8 @@ def check_resident(expected: Optional[str]) -> None:
 
 
 class ScoringLoadGuardMiddleware:
-    """Pure ASGI: refuses model loads and unloads while a scoring runs, whichever route they use."""
+    """Pure ASGI: refuses Chat's load and unload routes (``LOAD_PATHS``) while a scoring runs;
+    other residency changes meet the GPU lease instead."""
 
     def __init__(self, app):
         self.app = app

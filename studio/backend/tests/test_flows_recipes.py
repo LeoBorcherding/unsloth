@@ -13,8 +13,6 @@ from core.flows.registry import FlowNodeError
 
 from ._flows_recipe_helpers import LEARNING, RecipeCtx, saved_recipe_routes
 
-# Old names, still imported by test_flows_loop.py.
-
 RECIPES = sorted(LEARNING.glob("*.json"))
 
 

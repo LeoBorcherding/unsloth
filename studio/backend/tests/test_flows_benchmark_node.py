@@ -3,6 +3,7 @@
 
 import asyncio
 import json
+import types
 
 import httpx
 import pytest
@@ -373,7 +374,11 @@ def test_a_reused_chat_model_is_scored_as_itself(monkeypatch, tmp_path):
     ctx.inputs = {"dataset": ctx.inputs["dataset"]}
     ctx.chat_model = None
 
-    async def ensure(kind, choice):
+    async def ensure(
+        kind,
+        choice,
+        primary = False,
+    ):
         pass
 
     ctx.ensure_model = ensure
@@ -443,10 +448,7 @@ def test_alpaca_rows_are_asked_with_their_input_and_the_trained_system_prompt(mo
     sent = []
     ctx = _Ctx(_routes(sent))
     ctx.inputs["checkpoint"] = {"kind": "checkpoint", "name": "run-1", "system_prompt": "Be terse."}
-    try:
-        asyncio.run(benchmark.benchmark(ctx))
-    except Exception:
-        pass
+    asyncio.run(benchmark.benchmark(ctx))
     spec = sent[0]["recipe"]
     asked = [r[spec["prompt_column"]] for r in spec["rows"]]
     assert asked == ["Translate to French\n\ncat", "Say hi"]
@@ -468,10 +470,7 @@ def test_an_input_column_trained_as_the_system_message_stays_the_system_message(
     ctx = _Ctx(_routes(sent))
     # Fine-tune mapped {"instruction": "user", "input": "system", "output": "assistant"}.
     ctx.inputs["checkpoint"] = {"kind": "checkpoint", "name": "run-1", "system_column": "input"}
-    try:
-        asyncio.run(benchmark.benchmark(ctx))
-    except Exception:
-        pass
+    asyncio.run(benchmark.benchmark(ctx))
     spec = sent[0]["recipe"]
     assert spec["prompt_column"] == "instruction" and spec["system_column"] == "input"
     assert [r["instruction"] for r in spec["rows"]] == ["Which word?"]
@@ -627,7 +626,9 @@ def test_an_expired_reservation_does_not_hold_the_slot(monkeypatch):
     slot = orchestrator.BenchmarkOrchestrator()
     assert slot.reserve(None, "node-a", ttl = 5)
     now = orchestrator.time.monotonic()
-    monkeypatch.setattr(orchestrator.time, "monotonic", lambda: now + 10)
+    # Swap the module's own `time` name: patching time.monotonic itself would reach the whole process.
+    clock = types.SimpleNamespace(monotonic = lambda: now + 10, time = orchestrator.time.time)
+    monkeypatch.setattr(orchestrator, "time", clock)
     assert not slot.is_active()
     assert slot.try_begin(None, "other") is not None
 
@@ -828,10 +829,7 @@ def test_the_hold_out_is_asked_with_each_rows_system_message_unless_overridden(m
         ctx = _Ctx(_routes(sent))
         ctx.params.update(params or {})
         ctx.inputs["checkpoint"] = {"kind": "checkpoint", "name": "run-1", **(checkpoint or {})}
-        try:
-            asyncio.run(benchmark.benchmark(ctx))
-        except Exception:
-            pass
+        asyncio.run(benchmark.benchmark(ctx))
         return sent[0]["recipe"]
 
     assert spec(checkpoint = {"system_column": "rule"})["system_column"] == "rule"
@@ -862,10 +860,7 @@ def test_the_hold_out_is_scored_against_the_label_names_training_used(monkeypatc
         "name": "run-1",
         "label_mapping": {"answer": {"0": "negative", "1": "positive"}},
     }
-    try:
-        asyncio.run(benchmark.benchmark(ctx))
-    except Exception:
-        pass
+    asyncio.run(benchmark.benchmark(ctx))
     assert [r["answer"] for r in sent[0]["recipe"]["rows"]] == ["positive", "negative"]
 
 
@@ -892,10 +887,7 @@ def test_the_eval_is_told_which_model_the_node_loaded(monkeypatch):
     monkeypatch.setattr(benchmark, "_loaded_identity", identity)
     sent = []
     ctx = _Ctx(_routes(sent))
-    try:
-        asyncio.run(benchmark.benchmark(ctx))
-    except Exception:
-        pass
+    asyncio.run(benchmark.benchmark(ctx))
     # Read once, right after the load, before the rows are read.
     assert sent[0]["expected_model"] == "/out/run-1" and reads == [0]
 
@@ -938,7 +930,11 @@ def test_a_picked_model_is_held_to_what_was_picked(monkeypatch):
     ctx.inputs = {"dataset": ctx.inputs["dataset"]}
     ctx.chat_model = None
 
-    async def ensure(kind, choice):
+    async def ensure(
+        kind,
+        choice,
+        primary = False,
+    ):
         pass
 
     ctx.ensure_model = ensure

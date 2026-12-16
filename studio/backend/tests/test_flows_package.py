@@ -97,9 +97,9 @@ def test_symlink_entry_is_refused():
 def test_duplicate_entries_are_refused():
     import warnings
 
-    warnings.simplefilter("ignore", UserWarning)
     out = io.BytesIO()
-    with zipfile.ZipFile(out, "w") as zf:
+    with warnings.catch_warnings(), zipfile.ZipFile(out, "w") as zf:
+        warnings.simplefilter("ignore", UserWarning)
         zf.writestr("flow.json", _flow())
         zf.writestr("README.md", b"a")
         zf.writestr("README.md", b"b")

@@ -44,9 +44,12 @@ OPTIONAL_INTS = (
     "dataset_slice_end",
 )
 HOLDOUT_MAX_ROWS = 200_000
+# The trainer scores every eval row, so a bigger split is refused rather than cut (server memory).
+EVAL_MAX_ROWS = 1_000_000
 HISTORY_POINTS = 80
 LOADERS = {".parquet": "parquet", ".csv": "csv", ".json": "json", ".jsonl": "json"}
 EXPORT_QUANTS = {"q4_k_m": "Q4_K_M", "q5_k_m": "Q5_K_M", "q8_0": "Q8_0", "f16": "F16"}
+EXPORT_FORMATS = ("gguf", "merged", "lora")
 
 
 async def checkpoint_source(ctx: NodeContext, checkpoint: dict) -> tuple[str, bool]:
@@ -191,7 +194,7 @@ async def finetune(ctx: NodeContext) -> dict:
         started = await ctx.call("POST", "/api/train/start", json = config)
         if not isinstance(started, dict) or started.get("status") != "error":
             break
-        # A refused start answers 200 with the running job's id (never poll it as ours); a just-finished run stays busy briefly.
+        # A refused start returns 200 and another job's id; a just-finished run stays busy briefly.
         if "already active" not in str(started.get("error") or "") or waited >= BUSY_WAIT_S:
             raise FlowNodeError(
                 str(started.get("message") or started.get("error") or "Training did not start")
@@ -559,22 +562,27 @@ def _names_media_value(value: Any) -> bool:
 
 def _names_media(file: str) -> bool:
     if file.lower().endswith(".parquet"):
-        # Compressed pages hide the text: read the string columns.
-        import pyarrow as pa
+        # Compressed pages hide the text: read only string leaves, never an Image struct's bytes.
         import pyarrow.parquet as pq
 
         try:
-            table = pq.read_table(file)
-        except Exception:
-            table = None
-        if table is not None:
-            # An Image or Audio column keeps its file under a struct ({"bytes", "path"}), or a list of them.
+            parquet = pq.ParquetFile(file)
+            schema = parquet.schema
+            strings = [
+                schema.column(i).path
+                for i in range(len(schema))
+                if schema.column(i).logical_type.type in ("STRING", "JSON", "ENUM")
+            ]
+            if not strings:
+                return False
             return any(
                 _names_media_value(v)
-                for column in table.columns
-                if not pa.types.is_binary(column.type)
+                for batch in parquet.iter_batches(columns = strings)
+                for column in batch.columns
                 for v in column.to_pylist()
             )
+        except Exception:
+            pass
     with open(file, "rb") as fh:
         # The overlap keeps a name split across two reads.
         tail = b""
@@ -1203,6 +1211,11 @@ def _eval_rows(dataset: dict, token: Any, split: str) -> list[dict]:
     loaded = load_dataset(
         str(dataset["ref"]), dataset.get("subset") or None, split = split, token = token
     )
+    if len(loaded) > EVAL_MAX_ROWS:
+        raise FlowNodeError(
+            f"The evaluation split {split!r} has {len(loaded)} rows, more than {EVAL_MAX_ROWS}; "
+            f"name a slice of it instead, like {split}[:10000]"
+        )
     return _jsonable(loaded.to_list())
 
 
@@ -1269,6 +1282,10 @@ async def export(ctx: NodeContext) -> dict:
     name = checkpoint.get("name") if isinstance(checkpoint, dict) else None
     if not name:
         raise FlowNodeError("Export needs a checkpoint")
+    # The format is a URL path segment: anything else could reach another route.
+    fmt = str(ctx.params.get("format") or "gguf")
+    if fmt not in EXPORT_FORMATS:
+        raise FlowNodeError(f"Export format must be one of {', '.join(EXPORT_FORMATS)}")
     status = await ctx.call("GET", "/api/export/status")
     if isinstance(status, dict) and status.get("is_export_active"):
         raise FlowNodeError("Another export is running; try again when it ends", status = 409)
@@ -1276,7 +1293,6 @@ async def export(ctx: NodeContext) -> dict:
         found = await checkpoints.resolve(ctx.caller, name)
     except Exception as exc:
         raise FlowNodeError(str(exc)) from None
-    fmt = str(ctx.params.get("format") or "gguf")
     save_directory = f"flows-{name.replace('/', '-')}-{fmt}-{int(time.time())}"
     op = f"flow-{secrets.token_hex(6)}"
 

@@ -259,8 +259,14 @@ def test_invoke_entrypoint_errors(flows_client):
     assert refused.status_code == 422 and "entry point" in refused.json()["detail"]
 
 
-def test_asset_ids_are_content_hashes():
-    assert hashlib.sha256(PNG).hexdigest() == PNG_SHA
+def test_asset_ids_are_content_hashes(flows_client):
+    other = PNG[:-12] + b"\x00" * 12
+    refs = [
+        flows_client.post("/api/flows/assets", content = blob).json()["media"]["ref"]
+        for blob in (PNG, other, PNG)
+    ]
+    assert refs[0] == refs[2] == f"sha256:{hashlib.sha256(PNG).hexdigest()}"
+    assert refs[1] == f"sha256:{hashlib.sha256(other).hexdigest()}" != refs[0]
 
 
 def test_event_replay_pages_past_one_stored_page(flows_client, monkeypatch):
@@ -389,10 +395,19 @@ def test_mp4_handler_scan_stops_early_on_a_crafted_file():
 
     from core.flows import assets as asset_store
 
-    crafted = b"\x00\x00\x00\x20ftypisom" + b"hdlrxxxxxxxxsoun" * 2_000_000
+    class Counted(bytes):
+        finds = 0
+
+        def find(self, *args):
+            Counted.finds += 1
+            return super().find(*args)
+
+    crafted = Counted(b"\x00\x00\x00\x20ftypisom" + b"hdlrxxxxxxxxsoun" * 2_000_000)
     started = _time.perf_counter()
-    asset_store.sniff_mime(crafted)
-    assert _time.perf_counter() - started < 0.5
+    assert asset_store.sniff_mime(crafted) == "audio/mp4"
+    # Bounded by handler count, not file size; the clock only catches a gross regression.
+    assert Counted.finds <= 33
+    assert _time.perf_counter() - started < 5
 
 
 def _webm(video):

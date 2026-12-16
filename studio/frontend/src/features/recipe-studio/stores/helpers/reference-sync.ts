@@ -119,9 +119,9 @@ export function applyRenameToConfig(
   }
   if (config.kind === "llm" && config.image_context?.column_name === from) {
     const base = next as LlmConfig;
-    // biome-ignore lint/style/useNamingConvention: api schema
     next = {
       ...base,
+      // biome-ignore lint/style/useNamingConvention: api schema
       image_context: { ...config.image_context, column_name: to },
     };
   }

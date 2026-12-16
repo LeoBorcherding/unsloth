@@ -31,15 +31,18 @@ const flow = () =>
 test("rewiring a card's input drops the output it showed; a card mid-run keeps its own", () => {
   useDocStore.getState().load(flow());
   const stop = watchRewiredOutputs();
-  useRuntimeStore.getState().seedOutputs({ p: { status: "done", outputs: { value: "old" } }, a: { status: "done" } });
-  useDocStore.getState().removeElements({ edges: ["e1"] });
-  useDocStore.getState().connect(edge("e2", "b", "text", "p", "value"), true);
-  assert.equal(useRuntimeStore.getState().nodes.p, undefined, "p no longer shows the old run");
-  assert.ok(useRuntimeStore.getState().nodes.a, "a was not rewired");
-  useRuntimeStore.getState().seedOutputs({ p: { status: "running" } });
-  useDocStore.getState().removeElements({ edges: ["e2"] });
-  assert.equal(useRuntimeStore.getState().nodes.p?.status, "running");
-  stop();
+  try {
+    useRuntimeStore.getState().seedOutputs({ p: { status: "done", outputs: { value: "old" } }, a: { status: "done" } });
+    useDocStore.getState().removeElements({ edges: ["e1"] });
+    useDocStore.getState().connect(edge("e2", "b", "text", "p", "value"), true);
+    assert.equal(useRuntimeStore.getState().nodes.p, undefined, "p no longer shows the old run");
+    assert.ok(useRuntimeStore.getState().nodes.a, "a was not rewired");
+    useRuntimeStore.getState().seedOutputs({ p: { status: "running" } });
+    useDocStore.getState().removeElements({ edges: ["e2"] });
+    assert.equal(useRuntimeStore.getState().nodes.p?.status, "running");
+  } finally {
+    stop();
+  }
 });
 
 test("only cards whose incoming wires changed count as rewired", () => {

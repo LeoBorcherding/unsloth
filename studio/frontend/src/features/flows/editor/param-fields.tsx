@@ -33,6 +33,8 @@ export interface FieldProps {
   onChange: (value: unknown) => void;
   /** Sets this param with others in one edit (Fine-tune's base model and its picked copy). */
   onPatch?: (patch: Record<string, unknown>) => void;
+  /** The node's other params, for fields that depend on them. */
+  params?: Record<string, unknown>;
 }
 
 function JsonField({
@@ -342,7 +344,44 @@ function LoraListField({ spec, value, onChange }: FieldProps) {
   );
 }
 
-function ParamFieldImpl({ spec, value, onChange, onPatch }: FieldProps) {
+function NumberField({ spec, value, onChange }: FieldProps) {
+  // The typed text while editing, so the box can be emptied and retyped.
+  const [draft, setDraft] = useState<string | null>(null);
+  return (
+    <Input
+      type="number"
+      // Unset shows the default the run will use; null stays empty only where the default is null.
+      value={
+        draft ??
+        String(
+          (value === undefined || value === null ? spec.default : value) ?? "",
+        )
+      }
+      min={spec.min}
+      max={spec.max}
+      step={spec.step ?? (spec.kind === "int" ? 1 : "any")}
+      placeholder={spec.default === null ? "default" : undefined}
+      onChange={(e) => {
+        setDraft(e.target.value);
+        if (e.target.value === "") return;
+        const n =
+          spec.kind === "int"
+            ? Math.round(Number(e.target.value))
+            : Number(e.target.value);
+        if (Number.isFinite(n)) onChange(n);
+      }}
+      onBlur={() => {
+        // Left empty: the default (null stays null), or the minimum when there is none.
+        if (draft === "")
+          onChange(spec.default === null ? null : (spec.default ?? spec.min ?? null));
+        setDraft(null);
+      }}
+      className={FIELD}
+    />
+  );
+}
+
+function ParamFieldImpl({ spec, value, onChange, onPatch, params }: FieldProps) {
   if (spec.options_from && (spec.kind === "text" || spec.kind === "select"))
     return <RemoteOptionsField spec={spec} value={value} onChange={onChange} />;
   switch (spec.kind) {
@@ -352,6 +391,7 @@ function ParamFieldImpl({ spec, value, onChange, onPatch }: FieldProps) {
         return (
           <FlowTrainModelPicker
             value={String(value ?? "")}
+            params={params}
             onChange={(model, cache) =>
               onPatch
                 ? onPatch({ base_model: model, base_model_cache: cache })
@@ -385,29 +425,7 @@ function ParamFieldImpl({ spec, value, onChange, onPatch }: FieldProps) {
       );
     case "number":
     case "int":
-      return (
-        <Input
-          type="number"
-          // Unset shows the default the run will use; null stays empty only where the default is null.
-          value={String(
-            (value === undefined || value === null ? spec.default : value) ?? "",
-          )}
-          min={spec.min}
-          max={spec.max}
-          step={spec.step ?? (spec.kind === "int" ? 1 : "any")}
-          placeholder={spec.default === null ? "default" : undefined}
-          onChange={(e) => {
-            if (e.target.value === "")
-              return onChange(spec.default === null ? null : 0);
-            const n =
-              spec.kind === "int"
-                ? Math.round(Number(e.target.value))
-                : Number(e.target.value);
-            if (Number.isFinite(n)) onChange(n);
-          }}
-          className={FIELD}
-        />
-      );
+      return <NumberField spec={spec} value={value} onChange={onChange} />;
     case "bool":
       return (
         <Switch

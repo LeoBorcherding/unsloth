@@ -49,6 +49,9 @@ type ExtraNode = { id: string; type: string; position: { x: number; y: number };
 /** Runs the canvas's Tidy up against a stand-in layout worker and returns the request it was sent. */
 async function autoLayoutRequest(): Promise<LayoutRequest> {
   const scope = globalThis as Record<string, unknown>;
+  const saved = (["document", "CSS", "Worker"] as const).map(
+    (key) => [key, Object.getOwnPropertyDescriptor(scope, key)] as const,
+  );
   scope.document ??= { querySelector: () => null };
   scope.CSS ??= { escape: (s: string) => s };
   let sent: LayoutRequest | undefined;
@@ -59,7 +62,14 @@ async function autoLayoutRequest(): Promise<LayoutRequest> {
       queueMicrotask(() => this.onmessage?.({ data: { id: message.id, result: {} } }));
     }
   };
-  await autoLayout(() => undefined);
+  try {
+    await autoLayout(() => undefined);
+  } finally {
+    for (const [key, descriptor] of saved) {
+      if (descriptor) Object.defineProperty(scope, key, descriptor);
+      else delete scope[key];
+    }
+  }
   assert.ok(sent, "Tidy up sent a layout request");
   return sent;
 }

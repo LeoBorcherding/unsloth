@@ -43,8 +43,7 @@ def _media_items(values: Any) -> list[dict]:
     return found
 
 
-async def _folder_id(ctx: NodeContext, name: str) -> str:
-    listing = await ctx.call("GET", "/api/library")
+async def _folder_id(ctx: NodeContext, listing: Any, name: str) -> str:
     for folder in (listing.get("folders") if isinstance(listing, dict) else None) or []:
         if isinstance(folder, dict) and folder.get("name") == name and not folder.get("parentId"):
             return str(folder["id"])
@@ -59,14 +58,25 @@ async def library(ctx: NodeContext) -> dict:
     items = _media_items(ctx.inputs.get("value"))
     if not items:
         raise FlowNodeError("Nothing to save: connect images, audio or video")
-    folder = await _folder_id(ctx, str(ctx.params.get("folder") or "Flows").strip() or "Flows")
+    listing = await ctx.call("GET", "/api/library")
+    name = str(ctx.params.get("folder") or "Flows").strip() or "Flows"
+    folder = await _folder_id(ctx, listing, name)
+    filed = {
+        i.get("id"): i.get("folderId")
+        for i in (listing.get("items") if isinstance(listing, dict) else None) or []
+        if isinstance(i, dict)
+    }
     saved: list[str] = []
     for item in items:
         kind, _, media_id = str(item["ref"]).partition(":")
         if kind in ("image", "audio", "video") and media_id:
-            await ctx.call(
-                "PATCH", "/api/library/items", json = {"id": f"{kind}:{media_id}", "folderId": folder}
-            )
+            # Fresh generations are unfiled; media already in a folder (a Library pick) stays put.
+            if not filed.get(f"{kind}:{media_id}"):
+                await ctx.call(
+                    "PATCH",
+                    "/api/library/items",
+                    json = {"id": f"{kind}:{media_id}", "folderId": folder},
+                )
             saved.append(f"{kind}:{media_id}")
             continue
         data, mime = await media_bytes(ctx, item)

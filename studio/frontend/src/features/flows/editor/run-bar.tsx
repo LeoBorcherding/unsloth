@@ -37,7 +37,6 @@ import { flushSave } from "./use-autosave";
 // Clears the run drawer (h-65) under the canvas column.
 const DRAWER_CLEARANCE = "calc(16.25rem + 0.75rem)";
 
-/** Floats bottom centre so the window corners stay clear. */
 // Status colour of the latest run: the dot and the one-off outline pulse when it ends.
 const STATUS_INK: Partial<Record<RunStatus, string>> = {
   completed: "var(--color-emerald-500)",
@@ -99,10 +98,12 @@ function RunsButton({
   );
 }
 
+/** Floats bottom centre so the window corners stay clear. */
 function RunBarImpl({
   onPlay,
   onApp,
-}: { onPlay: () => void; onApp?: () => void }) {
+  readOnly = false,
+}: { onPlay: () => void; onApp?: () => void; readOnly?: boolean }) {
   const kind = useDocStore((s) => s.meta.kind);
   const playsChat = useDocStore((s) =>
     s.graph.nodeOrder.some((id) => {
@@ -147,14 +148,15 @@ function RunBarImpl({
             onClick={() =>
               collectFlowParams().length ? setDialog("run") : void runFlow()
             }
-            title="Run (Ctrl+Enter)"
+            disabled={readOnly}
+            title={readOnly ? "This flow is read-only" : "Run (Ctrl+Enter)"}
             data-testid="flows-run"
           >
             <HugeiconsIcon icon={PlayIcon} className="size-4" />
             Run
           </Button>
         )}
-        {(kind === "story" || playsChat) && (
+        {!readOnly && (kind === "story" || playsChat) && (
           <Button
             type="button"
             variant="outline"
@@ -166,7 +168,7 @@ function RunBarImpl({
             Play
           </Button>
         )}
-        {onApp && kind === "pipeline" && (
+        {onApp && !readOnly && kind === "pipeline" && (
           <Button
             type="button"
             variant="outline"

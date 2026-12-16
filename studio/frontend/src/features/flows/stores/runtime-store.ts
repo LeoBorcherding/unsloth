@@ -87,7 +87,7 @@ function partialFields(
   return { partial, partialStep };
 }
 
-const TERMINAL_RUN: Record<string, RunStatus> = {
+const RUN_STATUS_EVENTS: Record<string, RunStatus> = {
   "run.completed": "completed",
   "run.failed": "failed",
   "run.cancelled": "cancelled",
@@ -158,8 +158,8 @@ export function reduceEvents(
       touched = null;
       continue;
     }
-    if (event.type in TERMINAL_RUN) {
-      runStatus = TERMINAL_RUN[event.type];
+    if (event.type in RUN_STATUS_EVENTS) {
+      runStatus = RUN_STATUS_EVENTS[event.type];
       if (event.type === "run.failed")
         runError = (data.error as string) ?? (data.message as string) ?? null;
       continue;
@@ -278,6 +278,9 @@ export const useRuntimeStore = create<RuntimeState>((set, get) => ({
             text: "",
             partial: null,
             partialStep: null,
+            // The engine sends no "queued" node.status, so the last run's times would stick.
+            startedAt: null,
+            finishedAt: null,
           },
         ]),
       ),

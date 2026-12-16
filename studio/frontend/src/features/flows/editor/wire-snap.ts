@@ -17,6 +17,8 @@ function nearestLength(
   at: (distance: number) => Point,
   p: Point,
 ): number {
+  // A zero-length path makes the fine step 0, so the walk below would never advance.
+  if (!(length > 0)) return 0;
   const dist = (q: Point) => (q.x - p.x) ** 2 + (q.y - p.y) ** 2;
   const coarse = Math.max(8, Math.ceil(length / 8));
   let best = 0;

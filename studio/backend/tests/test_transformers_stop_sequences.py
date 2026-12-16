@@ -457,10 +457,10 @@ def test_a_plain_text_request_reaches_the_adapter_reset():
     applied = []
     backend._apply_adapter_state = applied.append
 
-    list(backend.generate_stream("PROMPT", max_new_tokens = 8))
     list(backend.generate_stream("PROMPT", max_new_tokens = 8, _adapter_state = False))
+    list(backend.generate_stream("PROMPT", max_new_tokens = 8))
 
-    assert applied == [None, False]
+    assert applied == [False, None]
 
 
 def _registered_stop_tokenizer():

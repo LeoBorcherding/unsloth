@@ -179,8 +179,14 @@ def test_origin_matrix(origin, ok):
         "http://169.254.169.254/latest",
     ],
 )
-def test_http_refuses_private_hosts(url):
-    with pytest.raises(FlowNodeError):
+def test_http_refuses_private_hosts(url, monkeypatch):
+    import urllib.request
+
+    def no_network(*args, **kwargs):
+        raise AssertionError("the guard let a private host through to the network")
+
+    monkeypatch.setattr(urllib.request, "build_opener", no_network)
+    with pytest.raises(FlowNodeError, match = "Blocked"):
         automation.guarded_request("GET", url, {}, None, 5)
 
 

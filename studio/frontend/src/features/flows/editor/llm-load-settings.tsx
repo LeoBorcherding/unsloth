@@ -12,7 +12,7 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
-// eslint-disable-next-line no-restricted-imports -- constants only, not exported by the barrel.
+// eslint-disable-next-line no-restricted-imports -- helpers only, not exported by the barrel.
 import {
   formatExtraArgs,
   parseExtraArgs,

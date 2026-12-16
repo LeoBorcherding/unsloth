@@ -563,7 +563,7 @@ def _sync_from_view() -> None:
 
 def _drop_resident(owner: str) -> None:
     """Remove ``owner`` and recompute ``_owner`` from the residents left. Caller holds ``_lock``."""
-    global _owner, _owner_epoch, _owner_account, _prior_account, _loads
+    global _owner, _owner_epoch, _owner_account, _prior_account
     _sync_from_view()
     if owner not in _residents:
         return
@@ -648,8 +648,8 @@ class GpuLeaseHeldError(GpuBusyForAnotherAccountError):
         return max(1, min(int(self.remaining_s), 300))
 
     def __str__(self) -> str:
-        minutes = max(1, round(self.remaining_s / 60))
-        return f"{self.label} is using the GPU (at most about {minutes} min left). Try again when it finishes."
+        # remaining_s is the lease's safety TTL (hours for a long eval), not an estimate of when the run ends.
+        return f"{self.label} is using the GPU. Try again when it finishes."
 
     def as_http_exception(self, path: Optional[str] = None):
         from fastapi import HTTPException

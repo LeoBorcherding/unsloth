@@ -171,6 +171,31 @@ def save_flow(doc: dict, base_updated_at: Optional[int] = None) -> dict:
         raise FlowConflict(doc["id"])
 
 
+def insert_flow(doc: dict) -> Optional[dict]:
+    """Insert ``doc`` as a new flow; None if its id is taken or was deleted, so two creates never overwrite."""
+    now = now_ms()
+    with _db() as conn:
+        cur = conn.execute(
+            """
+            INSERT INTO flows (id, name, kind, doc_json, created_at, updated_at)
+            SELECT ?, ?, ?, ?, ?, ?
+            WHERE NOT EXISTS (SELECT 1 FROM flow_tombstones WHERE id = ?1)
+            ON CONFLICT(id) DO NOTHING
+            """,
+            (
+                doc["id"],
+                doc.get("name") or "Untitled flow",
+                doc.get("kind") or "pipeline",
+                json.dumps(doc),
+                now,
+                now,
+            ),
+        )
+        row = conn.execute("SELECT * FROM flows WHERE id = ?", (doc["id"],)).fetchone()
+        conn.commit()
+        return _flow_from_row(row) if cur.rowcount else None
+
+
 def delete_flow(flow_id: str) -> None:
     with _db() as conn:
         conn.execute("DELETE FROM flows WHERE id = ?", (flow_id,))
@@ -390,7 +415,7 @@ def node_output_history(
 ) -> list[dict]:
     """A node's last ``limit`` distinct successful outputs across the flow's runs, newest first.
 
-    Outputs hold media refs, never bytes, so the history costs no storage of its own."""
+    Outputs hold media refs, never bytes; the rows behind it are the ones ``prune_runs`` keeps."""
     seen: set[str] = set()
     entries: list[dict] = []
     with _db() as conn:
@@ -499,6 +524,9 @@ def cache_put(key: str, node_type: str, outputs: dict) -> None:
 
 
 RUNS_KEPT_PER_FLOW = 50
+# A schedule every minute adds 1440 runs a day, so even the rows themselves are capped.
+RUN_ROWS_KEPT = 500
+RECIPE_RUNS_KEPT = 200
 CACHE_MAX_ROWS = 5000
 CACHE_MAX_BYTES = 256 * 1024 * 1024
 
@@ -509,7 +537,8 @@ _OLD_RUNS_SQL = """
 
 
 def prune_runs(flow_id: str, keep: Optional[int] = None) -> None:
-    """Drop the events and node results of the flow's runs older than the newest ``keep``.
+    """Drop the events and node results of the flow's runs older than the newest ``keep``, then the run rows past
+    the newest ``RUN_ROWS_KEPT`` that no node result needs, and finished recipe runs past ``RECIPE_RUNS_KEPT`` a node.
 
     Each node keeps the rows behind its last ``HISTORY_KEPT`` distinct outputs, wherever they are: the editor
     restores the newest and lists the rest as the node's history."""
@@ -536,6 +565,26 @@ def prune_runs(flow_id: str, keep: Optional[int] = None) -> None:
             )
             """,
             (flow_id, keep, HISTORY_KEPT),
+        )
+        conn.execute(
+            f"""
+            DELETE FROM flow_runs WHERE id IN ({_OLD_RUNS_SQL})
+            AND NOT EXISTS (SELECT 1 FROM flow_node_results r WHERE r.run_id = flow_runs.id)
+            """,
+            (flow_id, max(keep, RUN_ROWS_KEPT)),
+        )
+        conn.execute(
+            """
+            DELETE FROM flow_recipe_runs WHERE id IN (
+                SELECT id FROM (
+                    SELECT id, record_json, ROW_NUMBER() OVER (
+                        PARTITION BY node_id ORDER BY created_at DESC, rowid DESC
+                    ) AS n
+                    FROM flow_recipe_runs WHERE flow_id = ?1
+                ) WHERE n > ?2 AND json_extract(record_json, '$.status') IN ('completed', 'error', 'cancelled')
+            )
+            """,
+            (flow_id, RECIPE_RUNS_KEPT),
         )
         conn.commit()
 

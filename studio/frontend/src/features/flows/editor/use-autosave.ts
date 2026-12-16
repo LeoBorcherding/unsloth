@@ -81,7 +81,11 @@ async function saveClosing(
   }
 }
 
-async function performSave(force = false, keepalive = false): Promise<boolean> {
+async function performSave(
+  force = false,
+  keepalive = false,
+  unconditional = false,
+): Promise<boolean> {
   const current = session;
   if (!current) return true;
   const state = useDocStore.getState();
@@ -99,7 +103,7 @@ async function performSave(force = false, keepalive = false): Promise<boolean> {
     const record = await saveFlow(
       current.flowId,
       doc,
-      current.baseUpdatedAt,
+      unconditional ? null : current.baseUpdatedAt,
       keepalive,
     );
     current.saving = false;
@@ -130,11 +134,24 @@ async function performSave(force = false, keepalive = false): Promise<boolean> {
           label: "Keep mine",
           onClick: () => {
             if (session !== current) return;
-            void getFlow(current.flowId).then((record) => {
-              if (session !== current) return;
-              current.baseUpdatedAt = record.updatedAt;
-              void performSave(true);
-            });
+            // Behind `inflight`, so an autosave can't send a second PUT on the same base meanwhile.
+            current.inflight = (current.inflight ?? Promise.resolve()).then(
+              async () => {
+                try {
+                  const record = await getFlow(current.flowId);
+                  if (session !== current) return;
+                  current.baseUpdatedAt = record.updatedAt;
+                } catch (error) {
+                  toast.error(
+                    error instanceof Error
+                      ? error.message
+                      : "Could not save the flow",
+                  );
+                  return;
+                }
+                await performSave(true);
+              },
+            );
           },
         },
         cancel: {
@@ -200,16 +217,13 @@ export function saveOnUnload(): void {
   if (state.flowId !== current.flowId) return;
   if (documentSignature(documentFromState(state)) === current.savedSignature)
     return;
-  if (current.saving) {
-    void flushSave();
-    return;
-  }
   if (current.timer) {
     clearTimeout(current.timer);
     current.timer = null;
   }
-  // Started synchronously, not behind `inflight`: a chained save never runs once the page unloads.
-  const saved = performSave(true, true);
+  // Started now, not behind `inflight`: a chained save never runs once the page unloads.
+  // A PUT already on the wire moves updatedAt past any base held here, so this one goes unconditional.
+  const saved = performSave(true, true, current.saving);
   current.inflight = (current.inflight ?? Promise.resolve()).then(() =>
     saved.then(() => undefined),
   );

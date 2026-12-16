@@ -52,6 +52,7 @@ import {
   Lanes,
   MAX_WRITE_AHEAD_DEPTH,
   WriteAhead,
+  artStillWanted,
   historyText,
   nextSceneRequest,
   planWriteAhead,
@@ -394,6 +395,10 @@ export function StoryPlayer({
   }, []);
 
   const lanes = useRef(new Lanes());
+  useEffect(() => {
+    const open = lanes.current;
+    return () => open.abort();
+  }, []);
   const requested = useRef<Set<string>>(new Set());
   const heldLines = useRef<Map<string, NonNullable<StoryScene["lines"]>>>(
     new Map(),
@@ -434,9 +439,12 @@ export function StoryPlayer({
         .filter(Boolean)
         .join(", ");
       if (!prompt) return;
+      // Skipping past a scene drops its queued art, so skips do not pile up one image job per scene.
       const job = () =>
-        lanes.current.run("art", () =>
-          api.invoke(flowId, artEntry, { prompt }, { rev }),
+        lanes.current.run("art", (signal) =>
+          artStillWanted(manifest, stateRef.current, target.id, rev)
+            ? api.invoke(flowId, artEntry, { prompt }, { rev, signal })
+            : Promise.reject(new DOMException("skipped", "AbortError")),
         );
       const req = requestOnce(
         requested.current,
@@ -460,7 +468,7 @@ export function StoryPlayer({
           }),
         );
     },
-    [api, artEntry, flowId, manifest.style, writeAhead],
+    [api, artEntry, flowId, manifest, writeAhead],
   );
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: only on a new playthrough
@@ -545,7 +553,7 @@ export function StoryPlayer({
           .join(" / ");
         writeAhead
           .hold(() =>
-            lanes.current.run("text", () =>
+            lanes.current.run("text", (signal) =>
               api.invoke(
                 flowId,
                 nextEntry,
@@ -558,7 +566,7 @@ export function StoryPlayer({
                     choice: `(Write the dialogue for this scene: ${brief})`,
                   },
                 },
-                { rev },
+                { rev, signal },
               ),
             ),
           )
@@ -775,6 +783,7 @@ export function StoryPlayer({
         return;
       }
       quietCue.current = true;
+      lanes.current.abort();
       dispatch({ type: "load", state: rec.state as StoryState });
       setStarted(true);
       setPanel(null);
@@ -785,6 +794,7 @@ export function StoryPlayer({
   };
 
   const restart = () => {
+    lanes.current.abort();
     requested.current.clear();
     heldLines.current.clear();
     dispatch({ type: "start", seed: state.seed });
@@ -953,7 +963,7 @@ export function StoryPlayer({
             ) : null}
           </div>
           <p className="text-sm text-white/60">
-            Click, Space or Enter to continue · 1-4 to choose · A auto · S skip
+            Click, Space or Enter to continue · 1-9 to choose · A auto · S skip
           </p>
         </div>
       )}

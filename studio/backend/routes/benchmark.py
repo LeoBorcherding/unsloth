@@ -194,7 +194,6 @@ async def run_benchmark(
         logger.info(f"checkpoint_path: {request.checkpoint_path}")
         logger.info(f"model_source:    {request.model_source}")
         logger.info(f"hf_token:        {'<provided>' if request.hf_token else '<not provided>'}")
-        logger.info(f"hf_token length: {len(request.hf_token) if request.hf_token else 0}")
         logger.info(f"request model_dump: {request.model_dump(exclude = {'hf_token'})}")
         logger.info("===================================================")
 
@@ -220,21 +219,6 @@ async def run_benchmark(
         kwargs_json = json.dumps(log_kwargs, indent = 2, default = str)
         logger.info(f"lm_eval.simple_evaluate kwargs:\n{kwargs_json}")
         model_lines.append(f"lm_eval kwargs: {kwargs_json}")
-
-        if lm_eval_kwargs is None:
-            error_lines = [l for l in model_lines if l.startswith("ERROR:")]
-            detail = (
-                "; ".join(error_lines)
-                if error_lines
-                else (
-                    "Could not resolve model path for benchmarking. "
-                    "Ensure the model is downloaded and accessible."
-                )
-            )
-            raise HTTPException(
-                status_code = 400,
-                detail = detail,
-            )
 
         if lm_eval_kwargs.get("model") == "unsloth-studio-gguf":
             from datetime import datetime, timedelta, timezone

@@ -135,6 +135,10 @@ def _save(doc: dict, base: Optional[int]) -> dict:
             status_code = 409,
             detail = "This flow was changed in another window. Reload it to keep editing.",
         )
+    return _saved(record)
+
+
+def _saved(record: dict) -> dict:
     if current_account().via_api_key:
         approved = flows_db.get_capabilities(record["id"])
         if approved.get("triggers"):
@@ -454,25 +458,26 @@ def _recipe_notes(
 def export_recipe(body: RecipeExportBody) -> dict:
     """One Recipe group of ``doc`` as recipe JSON Recipe Studio imports (`{recipe, run, ui}`), without
     credentials, local tool servers or this machine's upload paths."""
+    doc = _doc_or_400(body.doc)
     # A seed wired into the group's Recipe Dataset step supplies columns, as the flow compiler counts it.
     steps = {
         n.get("id")
-        for n in body.doc.get("nodes") or []
+        for n in doc.get("nodes") or []
         if n.get("type") == GENERATE_TYPE
         and n.get("group") == body.group_id
         and not n.get("disabled")
     }
     wired = any(
         e.get("target") in steps and e.get("target_port") == "seed"
-        for e in body.doc.get("edges") or []
+        for e in doc.get("edges") or []
     )
     try:
-        graph = recipe_graph(body.doc, body.group_id, wired)
+        graph = recipe_graph(doc, body.group_id, wired)
         compiled = compile_recipe(graph)
     except RecipeCompileError as exc:
         raise HTTPException(status_code = 400, detail = str(exc))
     recipe, ui = share_recipe(compiled["recipe"], graph["group"].get("ui"))
-    notes = _recipe_notes(body.doc, graph["group"], _block_names(recipe))
+    notes = _recipe_notes(doc, graph["group"], _block_names(recipe))
     if notes:
         ui["nodes"] = [*(ui.get("nodes") or []), *notes]
     run = compiled["run"]
@@ -710,9 +715,12 @@ def list_flows() -> dict:
 @router.post("/", include_in_schema = False)
 def create_flow(body: FlowBody) -> dict:
     doc = _doc_or_400(body.doc)
-    if flows_db.get_flow(doc["id"]) is not None or flows_db.flow_deleted(doc["id"]):
+    # Insert-or-fail: a check then a save let two same-id creates overwrite each other.
+    record = flows_db.insert_flow(doc)
+    if record is None:
         doc["id"] = uuid.uuid4().hex
-    return _save(doc, None)
+        record = flows_db.insert_flow(doc)
+    return _saved(record)
 
 
 @router.get("/{flow_id}")

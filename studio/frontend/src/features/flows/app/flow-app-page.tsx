@@ -118,9 +118,7 @@ function FieldInput({
           rows={4}
           placeholder="One item per line"
           value={Array.isArray(value) ? value.join("\n") : String(value ?? "")}
-          onChange={(e) =>
-            onChange(e.target.value.split("\n").filter((l) => l.trim()))
-          }
+          onChange={(e) => onChange(e.target.value)}
         />
       );
     case "image":

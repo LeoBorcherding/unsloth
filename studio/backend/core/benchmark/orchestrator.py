@@ -31,8 +31,8 @@ _LOG_BUFFER_MAXLEN = 4000
 
 # ── Progress reporting ────────────────────────────────
 #
-# lm_eval reports all progress through tqdm. Rather than the fragile global
-# __init__/update monkey-patch we had before, we mutate the *existing*
+# lm_eval reports all progress through tqdm. Rather than patching tqdm's
+# __init__ globally, we mutate the *existing*
 # ``tqdm.tqdm`` class's ``update`` method so the change is visible to every
 # ``from tqdm import tqdm`` binding lm_eval already captured at import time.
 # ``update`` returns True only when a display actually happened, and

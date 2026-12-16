@@ -38,7 +38,7 @@ export function settingsFromRun(run: Run | null | undefined): RecipeRunSettings 
   });
 }
 
-/** The group's `run` with these settings; other saved keys (rows, output formats) are kept. */
+/** The group's `run` with these settings: other top-level keys (rows, output formats) are kept, `run_config` is rebuilt. */
 export function runWithSettings(
   run: Run | null | undefined,
   settings: RecipeRunSettings,

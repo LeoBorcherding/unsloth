@@ -13,6 +13,7 @@ from core.flows.registry import FlowNodeError, NodeContext, handler
 from core.flows.schema import StoryManifest
 from core.flows.story import (
     StoryCompileError,
+    dict_list,
     finalize,
     repair_generated,
     repair_live_scene,
@@ -360,9 +361,9 @@ async def story_next_scene(ctx: NodeContext) -> dict:
         state = {}
     story = state.get("story") if isinstance(state.get("story"), dict) else {}
     choices = int(ctx.params.get("choices") or 3)
+    characters = dict_list(story.get("characters"))
     chars = ", ".join(
-        f"{c.get('name')} (id {c.get('id')}): {c.get('look') or ''}"
-        for c in story.get("characters") or []
+        f"{c.get('name')} (id {c.get('id')}): {c.get('look') or ''}" for c in characters
     )
     history = [str(h)[:300] for h in (state.get("history") or [])][-12:]
     prompt = (
@@ -378,7 +379,14 @@ async def story_next_scene(ctx: NodeContext) -> dict:
         prompt = prompt,
         schema = scene_schema(
             choices,
-            sorted({e for c in story.get("characters") or [] for e in c.get("expressions") or {}}),
+            sorted(
+                {
+                    e
+                    for c in characters
+                    if isinstance(c.get("expressions"), dict)
+                    for e in c["expressions"]
+                }
+            ),
         ),
         temperature = 0.9,
         max_tokens = 1500,

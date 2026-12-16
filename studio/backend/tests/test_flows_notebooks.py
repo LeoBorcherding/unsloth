@@ -289,7 +289,8 @@ def test_epochs_win_when_max_steps_is_zero_and_fractions_are_reported():
     assert data["repo"] == "imdb"
 
 
-def test_streaming_and_full_fine_tunes_carry_over():
+def test_streaming_and_full_fine_tunes_carry_over(monkeypatch):
+    monkeypatch.setattr(notebook_import, "_on_mlx", lambda: False)
     doc, _ = notebook_import.read_notebook(
         _plain(
             "dataset = load_dataset('a/b', split = 'train', streaming = True)",
@@ -493,6 +494,7 @@ def test_streaming_is_dropped_on_apple_silicon(monkeypatch):
         "dataset = load_dataset('a/b', split = 'train', streaming = True)",
         "args = SFTConfig(max_steps = 30)",
     )
+    monkeypatch.setattr(notebook_import, "_on_mlx", lambda: False)
     doc, _ = notebook_import.read_notebook(nb, "x.ipynb")
     assert _tune(doc)["dataset_streaming"] is True
     monkeypatch.setattr(notebook_import, "_on_mlx", lambda: True)

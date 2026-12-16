@@ -289,10 +289,13 @@ export function TrainModelSelector({
   requiredModelType,
   value,
   onValueChange,
+  trainingMethod: controlledMethod,
 }: {
   requiredModelType?: ModelType;
   /** Controlled mode (Flows): show `value` and report picks instead of using the Train page's store. */
   value?: string | null;
+  /** Controlled mode: the method the VRAM fit badges assume; Fine-tune's default (4-bit LoRA) when unset. */
+  trainingMethod?: TrainingMethod;
   /** `cache` names the On device copy picked, so training uses those weights as the Train page does. */
   onValueChange?: (model: string, cache: TrainModelCachePick | null) => void;
 }) {
@@ -313,7 +316,9 @@ export function TrainModelSelector({
   const modelKnownCached = controlled ? false : store.modelKnownCached;
   const modelLocalPath = controlled ? null : store.modelLocalPath;
   const selectedModelFormat = controlled ? null : store.modelFormat;
-  const { trainingMethod } = store;
+  const trainingMethod = controlled
+    ? (controlledMethod ?? "qlora")
+    : store.trainingMethod;
   const selectTrainingModel: typeof store.selectTrainingModel = controlled
     ? (model, _type, options) =>
         model &&

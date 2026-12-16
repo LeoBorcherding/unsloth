@@ -1884,6 +1884,11 @@ def no_gpu_lease(monkeypatch):
     """The GPU arbiter starts with no lease, no owner and no residents (requested by the flows lease tests)."""
     from core.inference import gpu_arbiter
 
+    # A real acquire_for moves the epoch, load counts and account maps too; restore all of it.
+    for name in ("_owner_epoch", "_loads", "_owner_account", "_prior_account", "_handovers"):
+        monkeypatch.setattr(gpu_arbiter, name, getattr(gpu_arbiter, name))
+    for name in ("_owner_loads", "_accounts", "_media_needs", "_media_need_rollback"):
+        monkeypatch.setattr(gpu_arbiter, name, dict(getattr(gpu_arbiter, name)))
     monkeypatch.setattr(gpu_arbiter, "_lease", None)
     monkeypatch.setattr(gpu_arbiter, "_owner", None)
     monkeypatch.setattr(gpu_arbiter, "_residents", {})

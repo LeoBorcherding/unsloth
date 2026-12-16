@@ -128,7 +128,7 @@ def concat_wav(clips: list[bytes], gap_ms: int) -> bytes:
                 if total > MAX_OUTPUT_BYTES:
                     raise FlowNodeError(TOO_LONG)
                 frames.append(wav.readframes(wav.getnframes()))
-        except wave.Error:
+        except (wave.Error, EOFError):
             raise FlowNodeError(
                 f"Clip {i + 1} is not a WAV file; Join Audio takes WAV clips"
             ) from None

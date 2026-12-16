@@ -4,8 +4,9 @@
 """The Flow document, the values that travel along edges, and the story manifest.
 
 This module is the contract shared with the frontend (`studio/frontend/src/features/flows/types.ts`).
-A Flow document is pure data: it names node types from the built-in registry and never carries code,
-host paths, URLs to fetch, credentials or MCP server configs."""
+A Flow document is data that names node types from the built-in registry. Some params hold code, URLs, request
+headers or tool server configs (code.python, http.request, recipe groups): those blocks run only with the owner's
+per-flow approval (core/flows/capabilities.py), and an export scrubs credentials (core/flows/package.py)."""
 
 from __future__ import annotations
 
@@ -321,6 +322,7 @@ EventType = Literal[
     "node.output",  # data: {outputs: {port: value}, cached: bool}
     "node.log",  # data: {level, message}
     "node.text_delta",  # data: {port, delta}
+    "node.partial",  # data: {port, value, iteration?}; stored without value
     "snapshot",  # data: full run state, sent first on (re)connect
     "heartbeat",
 ]

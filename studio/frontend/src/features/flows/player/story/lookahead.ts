@@ -6,6 +6,7 @@ import type { StoryCharacter, StoryManifest, StoryScene } from "../../types";
 import {
   CHOICE_SPEAKER,
   type StoryState,
+  nextSceneIds,
   reduce,
   sceneOf,
   visibleChoices,
@@ -324,15 +325,44 @@ export function requestOnce<T>(
   return req;
 }
 
+/** Art for `sceneId` is still worth painting: it is the scene on screen or one step from it, this playthrough. */
+export function artStillWanted(
+  m: StoryManifest,
+  s: StoryState,
+  sceneId: string,
+  rev: number,
+): boolean {
+  return (
+    s.rev === rev &&
+    (s.sceneId === sceneId || nextSceneIds(m, s, s.sceneId).includes(sceneId))
+  );
+}
+
 export class Lanes {
   private tails: Record<"text" | "art", Promise<unknown>> = {
     text: Promise.resolve(),
     art: Promise.resolve(),
   };
+  private ctl = new AbortController();
 
-  run<T>(lane: "text" | "art", job: () => Promise<T>): Promise<T> {
-    const next = this.tails[lane].then(job, job);
+  run<T>(
+    lane: "text" | "art",
+    job: (signal: AbortSignal) => Promise<T>,
+  ): Promise<T> {
+    const { signal } = this.ctl;
+    const start = () =>
+      signal.aborted
+        ? Promise.reject(new DOMException("aborted", "AbortError"))
+        : job(signal);
+    const next = this.tails[lane].then(start, start);
     this.tails[lane] = next.catch(() => undefined);
     return next;
+  }
+
+  /** Cancels every call running or queued; later calls start at once, not behind the cancelled ones. */
+  abort(): void {
+    this.ctl.abort();
+    this.ctl = new AbortController();
+    this.tails = { text: Promise.resolve(), art: Promise.resolve() };
   }
 }

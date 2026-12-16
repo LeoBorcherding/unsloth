@@ -93,17 +93,27 @@ def _depths(columns: list[dict], names: set[str]) -> list[int]:
     """Each column's longest reference chain, so a group reads left to right (a loop stays at 0)."""
     reads = {c.get("name"): column_references(c, names) for c in columns}
     memo: dict[str, int] = {}
-
-    def depth(name: str, path: tuple[str, ...]) -> int:
-        if name in memo:
-            return memo[name]
-        if name in path:
-            return 0
-        found = max((depth(r, path + (name,)) + 1 for r in reads.get(name) or ()), default = 0)
-        memo[name] = found
-        return found
-
-    return [depth(c.get("name"), ()) for c in columns]
+    # An explicit stack: a reference chain can be longer than Python's recursion limit.
+    for root in reads:
+        if root in memo:
+            continue
+        path, stack = [root], [[iter(reads[root]), 0]]
+        while stack:
+            frame = stack[-1]
+            ref = next(frame[0], None)
+            if ref is None:
+                memo[path.pop()] = frame[1]
+                stack.pop()
+                if stack:
+                    stack[-1][1] = max(stack[-1][1], frame[1] + 1)
+            elif ref in memo:
+                frame[1] = max(frame[1], memo[ref] + 1)
+            elif ref in path:
+                frame[1] = max(frame[1], 1)
+            else:
+                path.append(ref)
+                stack.append([iter(reads.get(ref) or ()), 0])
+    return [memo[c.get("name")] for c in columns]
 
 
 def import_recipe(payload: Any, *, group_id: str = "recipe") -> dict:

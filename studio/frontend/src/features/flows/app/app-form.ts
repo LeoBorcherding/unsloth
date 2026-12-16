@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-import type { FlowDocument, FlowNode, RunEvent } from "../types";
+import type { FlowDocument, FlowEdge, FlowNode, RunEvent } from "../types";
 
 export type AppFieldKind =
   | "text"
@@ -52,27 +52,37 @@ function byCanvas(a: FlowNode, b: FlowNode): number {
   return a.pos[1] - b.pos[1] || a.pos[0] - b.pos[0];
 }
 
-/** Mirrors _members in core/flows/compiler.py (a plain frame is not a loop). */
-export function loopMembers(nodes: FlowNode[]): Set<string> {
-  const loops = new Set<string>();
+const REPEATS = new Set(["logic.for_each", "logic.loop"]);
+
+/** Every node a For Each or Loop repeats: the union of _members in core/flows/compiler.py. */
+export function loopMembers(
+  nodes: FlowNode[],
+  edges: Pick<FlowEdge, "kind" | "source" | "target">[] = [],
+): Set<string> {
+  const byId = new Map(nodes.map((n) => [n.id, n]));
+  const inGroup = (group: string) =>
+    nodes.filter((n) => n.group === group).map((n) => n.id);
+  const found = new Map<string, Set<string>>();
   for (const node of nodes) {
-    if (node.type !== "logic.for_each") continue;
-    loops.add(node.id);
-    if (node.group) loops.add(node.group);
+    if (!REPEATS.has(node.type)) continue;
+    const own = new Set(inGroup(node.id));
+    if (node.group)
+      for (const id of inGroup(node.group)) if (id !== node.id) own.add(id);
+    found.set(node.id, own);
+  }
+  // A Loop also repeats the recipe group its feedback edge feeds, wherever that frame sits.
+  for (const edge of edges) {
+    const target = byId.get(edge.target);
+    if (edge.kind !== "feedback" || !target) continue;
+    for (const [fid, own] of found) {
+      if (byId.get(fid)?.type !== "logic.loop" || !own.has(edge.source)) continue;
+      own.add(edge.target);
+      if (target.group) for (const id of inGroup(target.group)) own.add(id);
+      own.delete(fid);
+    }
   }
   const members = new Set<string>();
-  for (const node of nodes) {
-    if (!node.group || !loops.has(node.group)) continue;
-    const ownFrame =
-      node.type === "logic.for_each" &&
-      !nodes.some(
-        (n) =>
-          n.id !== node.id &&
-          n.type === "logic.for_each" &&
-          (n.id === node.group || n.group === node.group),
-      );
-    if (!ownFrame) members.add(node.id);
-  }
+  for (const own of found.values()) for (const id of own) members.add(id);
   return members;
 }
 
@@ -89,7 +99,7 @@ export function appFields(doc: FlowDocument): AppField[] {
       initial: param.default ?? "",
     });
   }
-  const inLoop = loopMembers(doc.nodes);
+  const inLoop = loopMembers(doc.nodes, doc.edges ?? []);
   const nodes = doc.nodes
     .filter((n) => !n.disabled && !inLoop.has(n.id))
     .sort(byCanvas);
@@ -143,6 +153,9 @@ export function applyAppValues(
         value = JSON.parse(value);
       } catch {}
     }
+    // The list box keeps its raw text while typed so Enter can start a new line.
+    if (field.kind === "list" && typeof value === "string")
+      value = value.split("\n").filter((line) => line.trim());
     if (field.target === "param") params[field.key] = value;
     else nodeValues.set(field.key, value);
   }
@@ -162,7 +175,7 @@ export function applyAppValues(
 }
 
 export function appOutputs(doc: FlowDocument): FlowNode[] {
-  const inLoop = loopMembers(doc.nodes);
+  const inLoop = loopMembers(doc.nodes, doc.edges ?? []);
   return doc.nodes
     .filter(
       (n) =>

@@ -127,9 +127,10 @@ def test_the_viewer_reads_no_further_than_its_window(client, monkeypatch):
     assert max(sizes) == dr.VIEW_ROWS
 
 
-def test_a_rows_to_dataset_output_still_opens_after_a_restart(client):
+def test_a_rows_to_dataset_output_still_opens_after_a_restart(client, monkeypatch):
     """Its value is cached and saved with the flow, so it must not lean on this process's path table."""
     import asyncio
+    from collections import OrderedDict
 
     from core.flows.nodes import data
     from hub.utils import host_paths
@@ -150,8 +151,8 @@ def test_a_rows_to_dataset_output_still_opens_after_a_restart(client):
 
     value = asyncio.run(data.upload_rows(Ctx(), ROWS[:6], "bench rows"))
     assert not value["ref"].startswith("ref:")
-    with host_paths._reference_lock:
-        host_paths._reference_paths.clear()  # a restarted server starts with an empty table
+    # A restarted server starts with an empty table; the real one comes back after the test.
+    monkeypatch.setattr(host_paths, "_reference_paths", OrderedDict())
     response = _rows(client, value, limit = 4)
     assert response.status_code == 200, response.text
     assert response.json()["rows"] == ROWS[:4]

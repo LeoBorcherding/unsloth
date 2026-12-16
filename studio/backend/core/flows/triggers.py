@@ -62,20 +62,25 @@ def _cron_field(text: str, low: int, high: int) -> set[int]:
     return found
 
 
+class _CronSets(list):
+    day_star = weekday_star = True
+
+
 def parse_cron(expr: str) -> list[set[int]]:
     fields = expr.split()
     if len(fields) != 5:
         raise ValueError("a cron schedule has five fields: minute hour day month weekday")
-    sets = [_cron_field(f, lo, hi) for f, (lo, hi) in zip(fields, _CRON_RANGES)]
+    sets = _CronSets(_cron_field(f, lo, hi) for f, (lo, hi) in zip(fields, _CRON_RANGES))
     sets[4] = {0 if d == 7 else d for d in sets[4]}
+    sets.day_star, sets.weekday_star = fields[2].startswith("*"), fields[4].startswith("*")
     return sets
 
 
 def cron_matches(sets: list[set[int]], when: datetime) -> bool:
     weekday = (when.weekday() + 1) % 7
     day_ok, weekday_ok = when.day in sets[2], weekday in sets[4]
-    # As in cron: with both day fields restricted, either one matching is enough.
-    if len(sets[2]) < 31 and len(sets[4]) < 7:
+    # As in vixie cron: either day field may match only when neither starts with "*" ("*/2" counts as "*").
+    if not getattr(sets, "day_star", True) and not getattr(sets, "weekday_star", True):
         days = day_ok or weekday_ok
     else:
         days = day_ok and weekday_ok

@@ -310,8 +310,7 @@ export function insertStarterRecipe(
     COLUMN_SIZE[1] + 60,
   ]);
   const { group, nodes, generate } = starterRecipeGraph(pos, generateParams);
-  useDocStore.getState().patchGraph({ groups: [group], nodes });
-  commitRecipe(group.id, [], null);
+  commitRecipe(group.id, nodes, group);
   return generate;
 }
 

@@ -459,10 +459,17 @@ def test_orphaned_runs_are_interrupted():
 
 
 def test_progress_is_coalesced(monkeypatch):
+    import time
+    from types import SimpleNamespace
+
+    from core.flows import run_state
     from core.flows.engine import RunState
 
-    times = iter([0.0, 0.05, 0.1, 0.3])
-    monkeypatch.setattr(engine_mod.time, "monotonic", lambda: next(times))
+    times = [0.0, 0.05, 0.1, 0.3]
+    # run_state's own name only: patching time.monotonic itself moves every clock in the process.
+    tick = lambda: times.pop(0) if len(times) > 1 else times[0]  # noqa: E731
+    clock = SimpleNamespace(monotonic = tick, time = time.time)
+    monkeypatch.setattr(run_state, "time", clock)
     rs = RunState(id = "r", flow_id = "f", account = None, doc = {}, plan = None, options = {}, persist = False)
     for i in range(3):
         rs.progress("n", {"fraction": i / 10})
