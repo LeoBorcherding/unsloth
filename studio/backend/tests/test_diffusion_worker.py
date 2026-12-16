@@ -708,6 +708,50 @@ def test_a_result_from_a_dead_worker_is_never_cached_as_the_new_ones(backend):
     assert backend._outgoing(token, []) == (_TOKEN, None)
 
 
+def test_a_lock_held_when_the_worker_died_starts_no_worker_to_release(backend):
+    lock = backend._lock
+    assert lock.acquire(blocking = False) is True
+    with pytest.raises(DiffusionWorkerCrashed):
+        backend.crash()
+    lock.release()
+    assert backend._client.pid is None
+
+
+def test_reclaimable_vram_is_read_in_the_worker(backend):
+    # This box has no CUDA or XPU device, so the worker's own allocator reports nothing; the call still
+    # runs there rather than in the server.
+    assert backend.reclaimable_gpu_memory_gb([0]) is None
+
+
+def test_the_audio_handoff_credits_the_workers_image_model(monkeypatch):
+    import core.inference.diffusion_engine_router as router
+    import core.inference.gpu_arbiter as arbiter
+    from routes import inference as inf
+
+    class WorkerLike:
+        _loading = None
+        _pending_server = None
+        _stopping_servers = 0
+        _state = object()
+
+        def __init__(self):
+            self._generate_lock = threading.Lock()
+            self._lock = threading.Lock()
+
+        def reclaimable_gpu_memory_gb(self, visible):
+            assert visible == [0]
+            return {0: 9.0}
+
+    snapshot = (arbiter.DIFFUSION, 1)
+    monkeypatch.setattr(arbiter, "owner_snapshot", lambda: snapshot)
+    monkeypatch.setattr(router, "get_active_diffusion_engine", WorkerLike)
+    monkeypatch.setattr(inf, "_visible_gpu_memory_gb", lambda: {0: (4.0, 16.0)})
+    availability = inf._native_audio_post_handoff_free_gb(arbiter.DIFFUSION)
+    assert availability is not None
+    assert availability.reclaimable_gpu_gb == {0: 9.0}
+    assert availability.effective_free_gb == {0: 13.0}
+
+
 def test_get_diffusion_backend_returns_the_worker_proxy(monkeypatch):
     import core.inference.diffusion as diffusion
     import core.inference.diffusion_worker as worker

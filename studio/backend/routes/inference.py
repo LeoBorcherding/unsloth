@@ -18417,6 +18417,10 @@ def _native_audio_post_handoff_free_gb(
                     )
                     if not _merge_report(reported):
                         return None
+                elif callable(getattr(type(media_backend), "reclaimable_gpu_memory_gb", None)):
+                    # The image worker's pipeline lives in another process, which reads its own allocator.
+                    if not _merge_report(media_backend.reclaimable_gpu_memory_gb(sorted(live))):
+                        return None
                 else:
                     import torch
 

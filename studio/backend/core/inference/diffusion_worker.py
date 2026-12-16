@@ -51,6 +51,8 @@ _SLOT_CONTEXT = "_unsloth_worker_slot_context"
 # A threading.Lock attribute (_lock, _generate_lock): acquired and released in the worker.
 _LOCK = "__diffusion_worker_lock__"
 _LOCK_TYPE = type(threading.Lock())
+# A call to one of this module's worker-side helpers rather than to the backend.
+_WORKER_FN = "@"
 
 
 class DiffusionWorkerError(RuntimeError):
@@ -375,6 +377,10 @@ class DiffusionWorkerClient:
             raise DiffusionWorkerCrashed("The image worker is unreachable.") from exc
         return call_id, pending
 
+    def is_current(self, generation: int) -> bool:
+        session = self._session
+        return session is not None and session.dead is None and session.generation == generation
+
     def cancel(self, call_id: int) -> None:
         session = self._session
         if session is None or session.dead is not None:
@@ -482,8 +488,9 @@ class _RemoteLock:
 
     def release(self) -> None:
         held, self._held = self._held, None
-        # Taken in a worker that has since died: the lock died with it, and the new one's is free.
-        if held is not None and held != self._client.generation:
+        # Taken in a worker that has since died (respawned or not yet): the lock died with it, so
+        # nothing is released and no worker is started just to release a lock it never took.
+        if held is not None and not self._client.is_current(held):
             return
         try:
             self._client.call(f"{self._name}.release")
@@ -638,6 +645,12 @@ class DiffusionWorkerBackend:
         if turn is None and not follow_up:
             return None
         return (self._outgoing(turn, sent), follow_up)
+
+    def reclaimable_gpu_memory_gb(self, visible: list[int]) -> Optional[dict[int, float]]:
+        """VRAM the worker's torch allocator holds per physical GPU, which unloading would free; read in
+        the worker, since the server's allocator does not see it. ``visible`` maps ordinals when the
+        parent visibility list is unknown."""
+        return self._client.call(_WORKER_FN + "reclaimable_gpu_memory_gb", visible)
 
     def generation_in_flight(self) -> bool:
         return self._in_flight > 0
@@ -924,6 +937,36 @@ def _error_frame(call_id: int, exc: BaseException) -> tuple:
     return ("error", call_id, payload, type(exc).__name__, str(exc), traceback.format_exc())
 
 
+def _child_reclaimable_gpu_memory_gb(visible: list[int]) -> Optional[dict[int, float]]:
+    import torch
+
+    import utils.hardware as hardware
+
+    device_type = hardware.get_device()
+    if device_type == hardware.DeviceType.CUDA:
+        device_module = torch.cuda
+    elif device_type == hardware.DeviceType.XPU:
+        device_module = torch.xpu
+    else:
+        return None
+    memory_reserved = getattr(device_module, "memory_reserved", None)
+    device_count = int(device_module.device_count())
+    if not callable(memory_reserved) or device_count <= 0:
+        return None
+    physical_ids = hardware.get_parent_visible_gpu_ids()
+    if not physical_ids:
+        physical_ids = sorted(visible) if len(visible) == device_count else None
+    if not physical_ids or len(physical_ids) < device_count:
+        return None
+    return {
+        int(physical_ids[ordinal]): max(int(memory_reserved(ordinal)) / float(1024**3), 0.0)
+        for ordinal in range(device_count)
+    }
+
+
+_WORKER_FNS = {"reclaimable_gpu_memory_gb": _child_reclaimable_gpu_memory_gb}
+
+
 @contextmanager
 def _slot_context(context: Optional[tuple], incoming: Callable[[Any], Any]):
     if context is None:
@@ -1025,6 +1068,8 @@ def serve(target: Any, stdin, stdout) -> None:
                 method, args, kwargs = payload
                 if method == _HANDLE:
                     fn, args = handles[args[0]], args[1:]
+                elif method.startswith(_WORKER_FN):
+                    fn = _WORKER_FNS[method[len(_WORKER_FN) :]]
                 else:
                     fn = target
                     for part in method.split("."):
