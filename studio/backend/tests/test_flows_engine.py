@@ -176,6 +176,87 @@ async def test_for_each_runs_body_per_item_and_collects():
     assert iterations == [[0], [1], [2]]
 
 
+def _loop_after_llm() -> dict:
+    return doc(
+        [
+            node("a", "input.text", value = "p"),
+            node("g", "llm.generate"),
+            node("fe", "logic.for_each"),
+            node("inner", "logic.for_each", group = "fe"),
+            node("t", "text.template", group = "inner"),
+            node("o", "output.result", name = "all"),
+        ],
+        [
+            edge("a", "text", "g", "prompt"),
+            edge("g", "text", "fe", "items"),
+            edge("fe", "item", "inner", "items"),
+            edge("inner", "item", "t", "values"),
+            edge("t", "text", "inner", "collect"),
+            edge("inner", "results", "fe", "collect"),
+            edge("fe", "results", "o", "value"),
+        ],
+    )
+
+
+@run_async
+async def test_cancel_before_a_loop_ends_its_body_and_stores_it():
+    started, resume = asyncio.Event(), asyncio.Event()
+
+    async def slow(ctx):
+        started.set()
+        await resume.wait()
+        ctx.check_cancelled()
+        return {"text": "late"}
+
+    eng = make_engine({**BASE_HANDLERS, "llm.generate": slow})
+    parsed, _ = parse_document(_loop_after_llm())
+    rs = await eng.start_run(app = None, flow_id = "f1", doc = parsed, options = {})
+    await asyncio.wait_for(started.wait(), 60)
+    await eng.cancel(rs.id)
+    resume.set()
+    await asyncio.wait_for(rs.task, 60)
+    assert rs.status == "cancelled"
+    stored = flows_db.node_results(rs.id)
+    for nid in ("g", "fe", "inner", "t", "o"):
+        assert node_status(rs, nid) == "cancelled", nid
+        assert stored[nid]["status"] == "cancelled", nid
+
+
+@run_async
+async def test_a_failure_before_a_loop_skips_its_body():
+    async def bad(ctx):
+        raise RuntimeError("nope")
+
+    rs = await run_doc(make_engine({**BASE_HANDLERS, "llm.generate": bad}), _loop_after_llm())
+    assert rs.status == "failed"
+    for nid in ("fe", "inner", "t", "o"):
+        assert node_status(rs, nid) == "skipped", nid
+    assert rs.nodes["t"].message == rs.nodes["fe"].message
+
+
+@run_async
+async def test_an_empty_list_skips_the_loop_body():
+    eng = make_engine({**BASE_HANDLERS, "input.list": lambda ctx: ret({"items": []})})
+    d = doc(
+        [
+            node("l", "input.list"),
+            node("fe", "logic.for_each"),
+            node("t", "text.template", group = "fe"),
+        ],
+        [
+            edge("l", "items", "fe", "items"),
+            edge("fe", "item", "t", "values"),
+            edge("t", "text", "fe", "collect"),
+        ],
+    )
+    rs = await run_doc(eng, d)
+    assert rs.status == "completed", rs.error
+    assert node_status(rs, "fe") == "done"
+    assert node_status(rs, "t") == "skipped"
+    assert rs.nodes["t"].message == "The list was empty"
+    assert flows_db.node_results(rs.id)["t"]["status"] == "skipped"
+
+
 @run_async
 async def test_for_each_waits_for_outside_inputs_of_its_body():
     ref_started, release_ref = asyncio.Event(), asyncio.Event()

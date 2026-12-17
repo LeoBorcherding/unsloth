@@ -1068,7 +1068,7 @@ class FlowEngine:
         while pending or running:
             if rs.cancelled:
                 for nid in pending:
-                    rs.set_status(nid, "cancelled")
+                    self._stop(rs, nid, env, iteration, "cancelled")
                 pending = []
             ready = [n for n in pending if self._resolved(rs, n, env)]
             launch: list[str] = [n for n in ready if plan.specs[n]["lane"] != "gpu"][
@@ -1094,8 +1094,7 @@ class FlowEngine:
             if not running:
                 if pending:
                     for nid in pending:
-                        env.values[nid] = SKIPPED
-                        rs.set_status(nid, "skipped", "Its inputs never arrived")
+                        self._stop(rs, nid, env, iteration, "skipped", "Its inputs never arrived")
                     pending = []
                 break
             done, _ = await asyncio.wait(running.keys(), return_when = asyncio.FIRST_COMPLETED)
@@ -1107,8 +1106,7 @@ class FlowEngine:
                 else:
                     cpu_running -= 1
                 if task.cancelled() and nid not in env.values:
-                    env.values[nid] = SKIPPED
-                    rs.set_status(nid, "cancelled")
+                    self._stop(rs, nid, env, iteration, "cancelled")
                 elif task.exception() is not None:
                     env.values[nid] = SKIPPED
                     logger.error("flows: node %s crashed", nid, exc_info = task.exception())
@@ -1771,6 +1769,18 @@ class FlowEngine:
             rs.node(nid).error = error
         rs.set_status(nid, status, message)
         self._record(rs, nid, status, None, error, iteration)
+        self._end_body(rs, nid, status, "Its loop failed" if status == "failed" else message)
+
+    def _end_body(self, rs: RunState, owner: str, status: str, message: Optional[str]) -> None:
+        """Body steps a loop never reached end with it instead of reading as idle."""
+        status = "cancelled" if status == "cancelled" else "skipped"
+        stack = list(rs.plan.bodies.get(owner, ()))
+        while stack:
+            member = stack.pop()
+            stack.extend(rs.plan.bodies.get(member, ()))
+            if rs.node(member).status == "idle":
+                rs.set_status(member, status, message)
+                self._record(rs, member, status, None, None, None)
 
     def _record(
         self,
@@ -1921,8 +1931,7 @@ class FlowEngine:
                 gathered.append(await one(i, item))
         results = [] if collect is None else [r for r in gathered if r is not SKIPPED]
         if rs.cancelled:
-            env.values[nid] = SKIPPED
-            rs.set_status(nid, "cancelled")
+            self._stop(rs, nid, env, iteration, "cancelled")
             return
         failed_body = [b for b in body if b in rs.ever_failed]
         last = items[-1] if items else None
@@ -1936,6 +1945,8 @@ class FlowEngine:
             iteration,
             message = f"{len(failed_body)} step(s) failed" if failed_body else None,
         )
+        if not items:
+            self._end_body(rs, nid, "skipped", "The list was empty")
 
     async def _dataset_rows(self, ctx: NodeContextImpl, value: Any) -> list[dict]:
         if isinstance(value, list):
