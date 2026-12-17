@@ -689,18 +689,21 @@ def install_kernel(
     torch_desc = f"torch {env.get('torch_version')}" if env else "this environment"
     # Only a 404 proves nothing is published; an unreachable check falls through to the install.
     if url is None or exists(url) is False:
-        source_built = (
+        linux_rocm_mamba = (
             name == "mamba_ssm"
             and env
             and env.get("hip_version")
             and str(env.get("platform_tag") or "").startswith("linux")
-            and pinned_source_build_supported(env)
         )
-        if source_built:
+        if linux_rocm_mamba:
+            how = (
+                "a source build with hipcc from the ROCm HIP SDK, else its Triton-only wheel"
+                if pinned_source_build_supported(env)
+                else "its Triton-only wheel"
+            )
             return skip(
                 f"Unsloth: no prebuilt mamba_ssm for {torch_desc}. Nemotron-H, Falcon-H1 and "
-                "Granite-4.0-H get it on first load (a source build with hipcc from the ROCm HIP "
-                "SDK, else its Triton-only wheel); other models use the torch fallback."
+                f"Granite-4.0-H get it on first load ({how}); other models use the torch fallback."
             )
         return skip(f"Unsloth: no prebuilt {name} for {torch_desc}; using the torch fallback.")
     # mamba_ssm imports triton at load; on Windows that is triton-windows, which its metadata cannot name.

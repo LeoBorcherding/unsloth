@@ -199,6 +199,14 @@ def test_rocm_mamba_ssm_names_the_source_build_not_a_torch_fallback(capsys):
     assert "; using the torch fallback" not in out
 
 
+def test_rocm_mamba_ssm_past_the_pinned_build_names_the_triton_wheel(capsys):
+    env = {**_env("2.13.0+rocm7.13.0", ""), "hip_version": "7.13"}
+    kernel_install.install_kernel("mamba_ssm", env, run = _Runner([]), exists = lambda url: False)
+    out = capsys.readouterr().out
+    assert "Nemotron-H" in out and "Triton-only wheel" in out
+    assert "hipcc" not in out and "; using the torch fallback" not in out
+
+
 def test_rocm_causal_conv1d_keeps_the_torch_fallback_line(capsys):
     kernel_install.install_kernel("causal_conv1d", _ROCM, run = _Runner([]), exists = lambda url: False)
     out = capsys.readouterr().out
