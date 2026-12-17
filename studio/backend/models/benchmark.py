@@ -18,6 +18,7 @@ class BenchmarkTaskInfo(BaseModel):
     task_type: Optional[str] = Field(
         None, description = "Task type: 'log_likelihood' or 'generation'"
     )
+    curated: bool = Field(False, description = "On the shortlist the picker lists first")
 
 
 class BenchmarkTasksResponse(BaseModel):

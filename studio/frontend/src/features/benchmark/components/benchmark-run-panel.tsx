@@ -88,7 +88,8 @@ export function BenchmarkRunPanel({
           ? `${t("benchmark.runPanel.title")} · ${task}`
           : t("benchmark.runPanel.title")
       }
-      description={stage || t(phaseLabel)}
+      // The backend's status lines are English: once the run ends, the translated phase reads instead.
+      description={(isActive && stage) || t(phaseLabel)}
       className="shadow-border border border-border/60 bg-card/90 ring-0"
       headerAction={
         isActive ? (

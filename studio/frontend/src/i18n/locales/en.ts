@@ -1051,6 +1051,10 @@ export const en = {
       left: "{time} left",
       hideLog: "Hide log",
       showLog: "Show log ({count} lines)",
+      sweepRunning: "A Config sweep is running. Stop it or let it finish first.",
+      lostConnection: "Lost connection to the benchmark server.",
+      neverStarted: "The benchmark request failed before the server started the run.",
+      timedOut: "Timed out waiting for the benchmark to finish.",
     },
     scoreboard: {
       bestScore: "Best score",

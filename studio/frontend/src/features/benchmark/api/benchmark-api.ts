@@ -49,6 +49,8 @@ export interface BenchmarkTaskInfo {
   name: string;
   description?: string;
   task_type?: string;
+  /** On the backend's shortlist, which the picker lists first. */
+  curated?: boolean;
 }
 
 export interface BenchmarkTasksResponse {
@@ -204,15 +206,13 @@ export async function generateBenchmarkGraph(params: BenchmarkGraphParams): Prom
   return response.blob();
 }
 
-export type BenchmarkLogEventName = "log" | "heartbeat" | "error";
+export type BenchmarkLogEventName = "log" | "error";
 
 export interface BenchmarkLogEvent {
   event: BenchmarkLogEventName;
   id: number | null;
   entry?: BenchmarkLogEntry;
   error?: string;
-  /** The backend's run-active flag, on `heartbeat` events. */
-  active?: boolean;
 }
 
 export async function streamBenchmarkLogs(options: {
@@ -290,15 +290,6 @@ export async function streamBenchmarkLogs(options: {
                 ts: payload.ts ?? null,
               },
             });
-          } else if (parsed.event === "heartbeat") {
-            let active: boolean | undefined;
-            try {
-              const payload = JSON.parse(parsed.data) as { active?: boolean };
-              if (typeof payload.active === "boolean") active = payload.active;
-            } catch {
-              // no active flag
-            }
-            options.onEvent({ event: "heartbeat", id: parsed.id, active });
           } else if (parsed.event === "progress") {
             // Unsequenced; the store reads it as a "progress" entry and keeps it out of the log.
             options.onEvent({

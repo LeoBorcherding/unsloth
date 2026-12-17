@@ -1302,3 +1302,15 @@ def test_a_model_run_twice_on_a_task_keeps_both_series():
     assert legend == ["m (0-shot)", "m (5-shot, run 1)", "m (5-shot, run 2)"]
     heights = sorted(round(b.get_height(), 1) for c in ax.containers for b in c)
     assert heights == [50.0, 60.0, 61.0]
+
+
+def test_the_shortlist_is_flagged_by_the_backend_only(monkeypatch):
+    monkeypatch.setattr(benchmark_routes, "_lm_eval_available", True)
+    monkeypatch.setattr(
+        benchmark_routes,
+        "_get_task_manager",
+        lambda: SimpleNamespace(all_tasks = ["mmlu", "mmlu_anatomy", "arc_easy"]),
+    )
+    tasks = {t.id: t for t in benchmark_routes._build_task_cache()}
+    assert tasks["mmlu"].curated and not tasks["mmlu_anatomy"].curated
+    assert not tasks["arc_easy"].curated and tasks["gsm8k"].curated

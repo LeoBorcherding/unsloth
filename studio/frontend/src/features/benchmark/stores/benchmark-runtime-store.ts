@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import { translate } from "@/i18n";
 import { create } from "zustand";
 import {
   cancelBenchmark,
@@ -51,7 +52,7 @@ async function recoverViaStatus(
         Date.now() - start > RECOVERY_GRACE_MS &&
         statusFails >= RECOVERY_MAX_STATUS_FAILS
       ) {
-        throw new Error("Lost connection to the benchmark server.");
+        throw new Error(translate("benchmark.runPanel.lostConnection"));
       }
       continue;
     }
@@ -66,16 +67,14 @@ async function recoverViaStatus(
     if (isOurs) {
       if (st.last_op_status === "success") return;
       if (st.last_op_status === "cancelled") throw new BenchmarkCanceledError();
-      throw new Error(st.last_op_error || "Benchmark failed");
+      throw new Error(st.last_op_error || translate("benchmark.runPanel.failed"));
     }
 
     if (Date.now() - start > RECOVERY_GRACE_MS) {
-      throw new Error(
-        "The benchmark request failed before the server started the operation.",
-      );
+      throw new Error(translate("benchmark.runPanel.neverStarted"));
     }
   }
-  throw new Error("Timed out waiting for benchmark to finish.");
+  throw new Error(translate("benchmark.runPanel.timedOut"));
 }
 
 export type BenchmarkPhase =
@@ -174,7 +173,7 @@ export const useBenchmarkRuntimeStore = create<BenchmarkRuntimeStore>()((set, ge
             ...base,
             isRunning: false,
             phase: "error" as const,
-            error: status.last_op_error ?? "Benchmark failed",
+            error: status.last_op_error ?? translate("benchmark.runPanel.failed"),
           };
         }
         if (status.last_op_status === "cancelled") {
@@ -221,7 +220,7 @@ export const useBenchmarkRuntimeStore = create<BenchmarkRuntimeStore>()((set, ge
     if (useBenchmarksStore.getState().live) {
       set({
         phase: "error",
-        error: "A Config sweep is running. Stop it or let it finish first.",
+        error: translate("benchmark.runPanel.sweepRunning"),
       });
       return;
     }
@@ -273,7 +272,7 @@ export const useBenchmarkRuntimeStore = create<BenchmarkRuntimeStore>()((set, ge
       // A run stopped mid-way answers 200 with success=false.
       if (res.success === false) {
         if (res.details?.cancelled) throw new BenchmarkCanceledError();
-        throw new Error(res.message || "Benchmark failed");
+        throw new Error(res.message || translate("benchmark.runPanel.failed"));
       }
     };
 
@@ -312,7 +311,7 @@ export const useBenchmarkRuntimeStore = create<BenchmarkRuntimeStore>()((set, ge
           isRunning: false,
           ownsRun: false,
           reconnecting: false,
-          error: err instanceof Error ? err.message : "Benchmark failed",
+          error: err instanceof Error ? err.message : translate("benchmark.runPanel.failed"),
         });
       }
     }

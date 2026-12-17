@@ -113,17 +113,11 @@ export function BenchmarkPage({ evals }: { evals: EvalsModel }) {
 
   // Pre-compute lowercased lookup and curated/non-curated split (stable across searches)
   const taskIndex = useMemo(() => {
-    const curated = new Set([
-      "mmlu", "mmlu_pro", "gpqa_main_cot_zeroshot", "hellaswag",
-      "arc_challenge", "winogrande", "gsm8k", "hendrycks_math",
-      "ifeval", "truthfulqa_mc1", "truthfulqa_mc2", "longbench",
-      "bbh", "bbh_fewshot", "bbh_zeroshot",
-    ]);
     const curatedIds: string[] = [];
     const rest: Array<{ id: string; lowerId: string; lowerName: string }> = [];
     for (const t of tasks) {
       const entry = { id: t.id, lowerId: t.id.toLowerCase(), lowerName: t.name.toLowerCase() };
-      if (curated.has(t.id)) {
+      if (t.curated) {
         curatedIds.push(t.id);
       } else {
         rest.push(entry);
