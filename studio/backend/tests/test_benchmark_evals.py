@@ -1050,3 +1050,113 @@ def test_a_task_path_cannot_write_results_outside_the_evals_folder(monkeypatch, 
     path = Path(saved.removeprefix("Results saved to ")).resolve()
     evals = (outputs_root() / "evals").resolve()
     assert path.parent.parent == evals and path.name == "results.json"
+
+
+def test_the_warmup_thread_and_a_request_build_the_task_index_once(monkeypatch):
+    builds = []
+    gate = threading.Event()
+
+    def build():
+        builds.append(1)
+        gate.wait(2)
+        return []
+
+    # A fresh lock: the module's own warmup may still hold the real one while it indexes lm_eval.
+    monkeypatch.setattr(benchmark_routes, "_task_lock", threading.RLock())
+    monkeypatch.setattr(benchmark_routes, "_task_cache", None)
+    monkeypatch.setattr(benchmark_routes, "_build_task_cache", build)
+    threads = [threading.Thread(target = benchmark_routes._get_task_cache) for _ in range(3)]
+    for t in threads:
+        t.start()
+    time.sleep(0.2)
+    gate.set()
+    for t in threads:
+        t.join(5)
+    assert builds == [1]
+
+
+class _FakeLmEval:
+    """lm_eval stand-in that records which thread imports lm_eval.tasks, or fails like a broken install."""
+
+    def __init__(self, error = None):
+        self.error = error
+        self.on_main_thread: list[bool] = []
+
+    def find_spec(self, name, path = None, target = None):
+        import importlib.util
+
+        if name in ("lm_eval", "lm_eval.tasks"):
+            return importlib.util.spec_from_loader(name, self, is_package = True)
+        return None
+
+    def create_module(self, spec):
+        return None
+
+    def exec_module(self, module):
+        if module.__name__ != "lm_eval.tasks":
+            return
+        self.on_main_thread.append(threading.current_thread() is threading.main_thread())
+        if self.error is not None:
+            raise self.error
+        module.TaskManager = lambda: SimpleNamespace(all_tasks = ["arc_easy"], task_index = {})
+
+
+def _load_routes_with(monkeypatch, fake):
+    import importlib.util
+    import sys
+
+    for name in [m for m in sys.modules if m == "lm_eval" or m.startswith("lm_eval.")]:
+        monkeypatch.delitem(sys.modules, name)
+    monkeypatch.setattr(sys, "meta_path", [fake, *sys.meta_path])
+    spec = importlib.util.spec_from_file_location("_benchmark_routes_probe", benchmark_routes.__file__)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_lm_eval_is_imported_on_the_main_thread_before_the_warmup_starts(monkeypatch):
+    # Importing it lazily on the warmup thread raced the Mac hardware probe's mlx_vlm import:
+    # both import datasets, and importlib's deadlock detection left it half initialized.
+    fake = _FakeLmEval()
+    module = _load_routes_with(monkeypatch, fake)
+    assert module._lm_eval_available
+    assert fake.on_main_thread == [True]
+
+
+def test_a_broken_lm_eval_install_does_not_stop_startup(monkeypatch):
+    module = _load_routes_with(monkeypatch, _FakeLmEval(RuntimeError("half initialized")))
+    assert module._lm_eval_available is False
+    assert "Restart Unsloth Studio" in module._lm_eval_missing_detail()
+
+
+def test_lm_eval_installed_after_startup_says_restart(monkeypatch):
+    import asyncio
+    import importlib.util
+
+    backend = _orchestrator(monkeypatch, lambda params: {"results": {}})
+    monkeypatch.setattr(benchmark_routes, "get_benchmark_backend", lambda: backend)
+    monkeypatch.setattr(benchmark_routes, "_lm_eval_available", False)
+    req = benchmark_routes.BenchmarkRunRequest(checkpoint_path = "m.gguf", task = "arc_easy")
+    http = SimpleNamespace(app = SimpleNamespace(state = SimpleNamespace(server_port = 1)))
+
+    real_find_spec = importlib.util.find_spec
+    monkeypatch.setattr(
+        importlib.util,
+        "find_spec",
+        lambda name, *a: None if name == "lm_eval" else real_find_spec(name, *a),
+    )
+    with pytest.raises(benchmark_routes.HTTPException) as missing:
+        asyncio.run(benchmark_routes.run_benchmark(req, http, current_subject = "u"))
+    assert missing.value.status_code == 400
+    assert "pip install" in missing.value.detail and "restart Unsloth Studio" in missing.value.detail
+
+    monkeypatch.setattr(
+        importlib.util,
+        "find_spec",
+        lambda name, *a: SimpleNamespace() if name == "lm_eval" else real_find_spec(name, *a),
+    )
+    with pytest.raises(benchmark_routes.HTTPException) as installed:
+        asyncio.run(benchmark_routes.run_benchmark(req, http, current_subject = "u"))
+    assert installed.value.status_code == 400
+    assert "Restart Unsloth Studio" in installed.value.detail
+    assert not backend.is_active()

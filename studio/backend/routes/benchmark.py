@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import asyncio
+import importlib.util
 import json
 import os
 import re
@@ -202,15 +203,22 @@ def _build_task_cache() -> list[BenchmarkTaskInfo]:
     return [curated_map[n] for n in all_names]
 
 
+# The warmup thread, an early /tasks and a task config read share one index: building it takes seconds.
+_task_lock = threading.RLock()
+
+
 def _get_task_cache() -> list[BenchmarkTaskInfo]:
     global _task_cache
-    if _task_cache is None:
-        try:
-            _task_cache = _build_task_cache()
-            logger.debug("Task cache built: %d tasks", len(_task_cache))
-        except Exception as e:
-            logger.error(f"Task cache build failed: {e}", exc_info = True)
-            _task_cache = [t for t in _CURATED_TASKS]
+    if _task_cache is not None:
+        return _task_cache
+    with _task_lock:
+        if _task_cache is None:
+            try:
+                _task_cache = _build_task_cache()
+                logger.debug("Task cache built: %d tasks", len(_task_cache))
+            except Exception as e:
+                logger.error(f"Task cache build failed: {e}", exc_info = True)
+                _task_cache = [t for t in _CURATED_TASKS]
     return _task_cache
 
 
@@ -219,19 +227,25 @@ _task_mgr_cache = None
 
 def _get_task_manager():
     global _task_mgr_cache
-    if _task_mgr_cache is None:
-        _task_mgr_cache = _lm_eval_tasks.TaskManager()
-    return _task_mgr_cache
+    with _task_lock:
+        if _task_mgr_cache is None:
+            _task_mgr_cache = _lm_eval_tasks.TaskManager()
+        return _task_mgr_cache
 
-
-try:
-    import lm_eval.tasks as _lm_eval_tasks
-    _lm_eval_available = True
-except ImportError:
-    _lm_eval_available = False
 
 router = APIRouter()
 logger = get_logger(__name__)
+
+# Imported here on the main thread, not lazily on the warmup thread: on a Mac the hardware probe
+# imports mlx_vlm, which imports datasets too, and two threads importing datasets at once deadlock.
+# Any error, not only ImportError: a broken install must not stop Unsloth Studio from starting.
+try:
+    import lm_eval.tasks as _lm_eval_tasks
+    _lm_eval_available = True
+except Exception as _lm_eval_error:
+    if importlib.util.find_spec("lm_eval") is not None:
+        logger.warning(f"lm_eval is installed but failed to import: {_lm_eval_error}")
+    _lm_eval_available = False
 
 # Building the lm_eval task index is slow; warm it so the first /tasks doesn't wait.
 threading.Thread(target = _get_task_cache, daemon = True).start()
@@ -290,8 +304,19 @@ async def get_task_config(task_id: str, current_subject: str = Depends(get_curre
 _LM_EVAL_INSTALL_HINT = (
     "lm_eval is not installed. Install it into Unsloth Studio's Python environment with: "
     "pip install 'lm_eval[hf,api] @ git+https://github.com/EleutherAI/lm-evaluation-harness.git"
-    "@ad8737ae7fad24cf64e50fc7fc31397bff586b9e'"
+    "@ad8737ae7fad24cf64e50fc7fc31397bff586b9e', then restart Unsloth Studio."
 )
+_LM_EVAL_RESTART_HINT = (
+    "lm_eval was installed after Unsloth Studio started, or failed to import at startup. "
+    "Restart Unsloth Studio to use it."
+)
+
+
+def _lm_eval_missing_detail() -> str:
+    # Availability is read once at startup, so a pip install since then still needs a restart.
+    if not _lm_eval_available and importlib.util.find_spec("lm_eval") is not None:
+        return _LM_EVAL_RESTART_HINT
+    return _LM_EVAL_INSTALL_HINT
 
 
 def _without_api_keys(value: Any) -> Any:
@@ -434,7 +459,7 @@ async def run_benchmark(
         if not _lm_eval_available or not _gguf_backend_supported():
             raise HTTPException(
                 status_code = 400,
-                detail = _LM_EVAL_INSTALL_HINT,
+                detail = _lm_eval_missing_detail(),
             )
         if not _gguf_model_loaded():
             raise HTTPException(
