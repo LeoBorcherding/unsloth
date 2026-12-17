@@ -792,6 +792,21 @@ def test_reclaimable_vram_is_read_in_the_worker(backend):
     assert backend.reclaimable_gpu_memory_gb([0]) is None
 
 
+def test_the_workers_device_cache_is_released_only_while_it_runs(backend, monkeypatch):
+    from core.inference import diffusion_worker
+
+    monkeypatch.setattr(diffusion_worker, "_worker_backend", backend)
+    backend.status()
+    pid = backend._client.pid
+    assert diffusion_worker.release_worker_device_cache() is True
+    assert backend._client.pid == pid
+    with pytest.raises(DiffusionWorkerCrashed):
+        backend.crash()
+    # Dead and not respawned: nothing to release, and no worker started just to release it.
+    assert diffusion_worker.release_worker_device_cache() is False
+    assert backend._client.pid is None or backend._client._session.dead is not None
+
+
 def test_the_audio_handoff_credits_the_workers_image_model(monkeypatch):
     import core.inference.diffusion_engine_router as router
     import core.inference.gpu_arbiter as arbiter

@@ -835,6 +835,23 @@ def shutdown_diffusion_worker() -> None:
         backend.shutdown()
 
 
+def release_worker_device_cache() -> bool:
+    """Hand the running image worker's cached device blocks back to the driver, so this process can use them.
+    In process the allocator shares that cache; across the boundary it can't. False when no worker is running."""
+    backend = _worker_backend
+    if backend is None:
+        return False
+    client = backend._client
+    session = client._session
+    if session is None or not client.is_live(session.generation):
+        return False
+    try:
+        client.call_from(_WORKER_FN + "empty_device_cache", only_generation = session.generation)
+    except DiffusionWorkerError:
+        return False
+    return True
+
+
 def generation_in_flight() -> bool:
     backend = _worker_backend
     return backend is not None and backend.generation_in_flight()
@@ -1058,7 +1075,23 @@ def _child_reclaimable_gpu_memory_gb(visible: list[int]) -> Optional[dict[int, f
     }
 
 
-_WORKER_FNS = {"reclaimable_gpu_memory_gb": _child_reclaimable_gpu_memory_gb}
+def _child_empty_device_cache() -> None:
+    import gc
+
+    import torch
+
+    gc.collect()
+    if torch.cuda.is_available():
+        torch.cuda.empty_cache()
+    xpu = getattr(torch, "xpu", None)
+    if xpu is not None and xpu.is_available():
+        xpu.empty_cache()
+
+
+_WORKER_FNS = {
+    "reclaimable_gpu_memory_gb": _child_reclaimable_gpu_memory_gb,
+    "empty_device_cache": _child_empty_device_cache,
+}
 
 
 @contextmanager
