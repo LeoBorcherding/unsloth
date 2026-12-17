@@ -87,11 +87,7 @@ def warmup_completion(solution: str, answer: str) -> Optional[str]:
     return f"<think>{thinking}</think><answer>{answer}</answer>"
 
 
-def warmup_messages(
-    problem: str,
-    completion: str,
-    system_prompt: Optional[str],
-) -> list[dict]:
+def warmup_messages(problem: str, completion: str, system_prompt: Optional[str]) -> list[dict]:
     messages = [
         {"role": "user", "content": problem},
         {"role": "assistant", "content": completion},
@@ -107,7 +103,6 @@ def _token_count(tokenizer, text: str) -> int:
 
 def load_warmup_source():
     from datasets import load_dataset
-
     return load_dataset(WARMUP_DATASET, split = WARMUP_SPLIT)
 
 
@@ -163,7 +158,6 @@ def warmup_callback(
     on_step: Optional[Callable[[int, int], None]] = None,
 ):
     from transformers import TrainerCallback
-
     class _WarmupProgress(TrainerCallback):
         def on_step_end(self, _args, state, control, **_kw):
             if on_step is not None:

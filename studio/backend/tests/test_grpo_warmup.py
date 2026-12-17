@@ -44,7 +44,6 @@ class ChatMLTokenizer:
         add_generation_prompt = False,
     ):
         import jinja2
-
         return jinja2.Template(self.chat_template).render(
             messages = messages, add_generation_prompt = add_generation_prompt
         )
@@ -101,7 +100,12 @@ def test_rows_are_capped_and_answers_fit_the_completion_cap():
     assert len(gw.build_warmup_dataset(tok, 2048, rows = 1, system_prompt = None, dataset = ROWS)) == 1
     long_row = {"problem": "q", "generated_solution": "step " * 60, "expected_answer": "5"}
     kept = gw.build_warmup_dataset(
-        tok, 2048, rows = 10, system_prompt = None, dataset = [ROWS[0], long_row], max_completion_length = 20
+        tok,
+        2048,
+        rows = 10,
+        system_prompt = None,
+        dataset = [ROWS[0], long_row],
+        max_completion_length = 20,
     )
     assert len(kept) == 1 and "step step" not in kept["text"][0]
 
@@ -143,7 +147,9 @@ def test_status_matches_the_counted_progress_shape():
     import re
 
     # preparation-progress.ts COUNTED_PREPARATION_RE
-    shape = re.compile(r"^(?P<label>.+?)\s+(?P<percent>\d{1,3})%\s+\((?P<current>[\d,]+)\s*/\s*(?P<total>[\d,]+)\)$")
+    shape = re.compile(
+        r"^(?P<label>.+?)\s+(?P<percent>\d{1,3})%\s+\((?P<current>[\d,]+)\s*/\s*(?P<total>[\d,]+)\)$"
+    )
     match = shape.match(gw.warmup_status(42, 100))
     assert match and match["label"] == "Format warm-up" and match["percent"] == "42"
     assert gw.warmup_status(0, 0) == "Format warm-up 0% (0/0)"
@@ -152,7 +158,9 @@ def test_status_matches_the_counted_progress_shape():
 def test_callback_reports_steps_and_stops_on_cancel():
     pytest.importorskip("transformers")
     seen, stop = [], [False]
-    callback = gw.warmup_callback(20, lambda: stop[0], lambda step, steps: seen.append((step, steps)))
+    callback = gw.warmup_callback(
+        20, lambda: stop[0], lambda step, steps: seen.append((step, steps))
+    )
     control = SimpleNamespace(should_training_stop = False)
     callback.on_step_end(None, SimpleNamespace(global_step = 7), control)
     assert seen == [(7, 20)] and not control.should_training_stop

@@ -2466,7 +2466,6 @@ def _validate_grpo_request(request: TrainingStartRequest) -> None:
         )
     if settings.format_warmup:
         from core.training.grpo_warmup import warmup_completion_length
-
         try:
             settings.max_completion_length = warmup_completion_length(
                 request.max_seq_length, settings.max_completion_length, settings.max_prompt_length
