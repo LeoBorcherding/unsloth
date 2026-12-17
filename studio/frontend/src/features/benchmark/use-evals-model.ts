@@ -9,7 +9,9 @@ import type {
   ModelOption,
   ModelSelectorChangeMeta,
 } from "@/features/model-picker/components/model-selector/types";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { toast } from "@/lib/toast";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { followResidentGgufVariant, pickNeedsLoad } from "./lib/evals-model";
 
 export interface EvalsModel {
   /** On-device GGUFs: evals score through llama-server. */
@@ -40,20 +42,21 @@ export function useEvalsModel(active = true): EvalsModel {
   const activeGgufVariant = useChatRuntimeStore((s) => s.activeGgufVariant);
   const chatModels = useChatRuntimeStore((s) => s.models);
 
-  // Follow chat's runtime: a model loaded elsewhere (chat, Hub) becomes the pick, and
-  // an unloaded runtime clears it.
+  // Follow chat's runtime: a model loaded elsewhere (chat, Hub) becomes the pick, a reload of the
+  // same repo moves a mirrored quant along, and an unloaded runtime clears it. Keyed on the
+  // runtime only: a pick still loading must not be reset to the old model.
+  const residentModel = inferenceParams.checkpoint ?? null;
+  const prevRef = useRef({ model: residentModel, quant: activeGgufVariant });
   useEffect(() => {
-    if (
-      inferenceParams.checkpoint &&
-      inferenceParams.checkpoint !== selectedModel
-    ) {
-      setSelectedModel(inferenceParams.checkpoint);
-      setSelectedGgufVariant(activeGgufVariant);
-    } else if (!inferenceParams.checkpoint && selectedModel) {
-      setSelectedModel(null);
-      setSelectedGgufVariant(null);
-    }
-  }, [inferenceParams.checkpoint, activeGgufVariant, selectedModel]);
+    const prev = prevRef.current;
+    prevRef.current = { model: residentModel, quant: activeGgufVariant };
+    setSelectedModel(residentModel);
+    setSelectedGgufVariant((selected) =>
+      residentModel === prev.model
+        ? followResidentGgufVariant(selected, prev.quant, activeGgufVariant)
+        : activeGgufVariant,
+    );
+  }, [residentModel, activeGgufVariant]);
 
   useEffect(() => {
     if (active) void refresh();
@@ -76,21 +79,26 @@ export function useEvalsModel(active = true): EvalsModel {
     (value: string, meta: ModelSelectorChangeMeta) => {
       setSelectedModel(value);
       setSelectedGgufVariant(meta.ggufVariant ?? null);
-      if (value && value !== (inferenceParams.checkpoint ?? undefined)) {
-        void selectModel({
-          id: value,
-          source: meta.source,
-          isLora: meta.isLora,
-          ggufVariant: meta.ggufVariant,
-          isDownloaded: meta.isDownloaded,
-          expectedBytes: meta.expectedBytes,
-          isGguf: meta.isGguf,
-          forceReload: true,
-          throwOnError: true,
-        });
-      }
+      // Another quant of the loaded repo is a load too, not just another model.
+      if (!pickNeedsLoad(value, meta.ggufVariant, residentModel, activeGgufVariant)) return;
+      selectModel({
+        id: value,
+        source: meta.source,
+        isLora: meta.isLora,
+        ggufVariant: meta.ggufVariant,
+        isDownloaded: meta.isDownloaded,
+        expectedBytes: meta.expectedBytes,
+        isGguf: meta.isGguf,
+        forceReload: true,
+        throwOnError: true,
+      }).catch((err: unknown) => {
+        // Back to what is loaded, so Run never names a model that isn't.
+        setSelectedModel(residentModel);
+        setSelectedGgufVariant(activeGgufVariant);
+        toast.error(err instanceof Error ? err.message : String(err));
+      });
     },
-    [inferenceParams.checkpoint, selectModel],
+    [residentModel, activeGgufVariant, selectModel],
   );
 
   return {
@@ -98,7 +106,7 @@ export function useEvalsModel(active = true): EvalsModel {
     selectedModel,
     selectedGgufVariant,
     loadingModel,
-    residentModel: inferenceParams.checkpoint ?? null,
+    residentModel,
     activeGgufVariant,
     pick,
   };

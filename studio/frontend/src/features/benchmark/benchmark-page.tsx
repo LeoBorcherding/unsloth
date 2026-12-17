@@ -27,6 +27,7 @@ import type { EvalsModel } from "./use-evals-model";
 import { BenchmarkRunPanel } from "./components/benchmark-run-panel";
 import { BenchmarkHistoryPanel } from "./components/benchmark-history-panel";
 import { EvalScoreboard } from "./components/eval-scoreboard";
+import { evalsCheckpoint } from "./lib/evals-model";
 import {
   isBenchmarkPanelActive,
   useBenchmarkRuntimeStore,
@@ -170,12 +171,12 @@ export function BenchmarkPage({ evals }: { evals: EvalsModel }) {
       resetBenchmarkRun();
     }
     setPanelOpen(true);
-    void runBenchmark(model, selectedTask, {
+    void runBenchmark(evalsCheckpoint(model, evals.selectedGgufVariant), selectedTask, {
       batch_size: batchSize > 0 ? String(batchSize) : "auto",
       num_fewshot: fewshotParam(numFewshot, fewshotSupported),
       max_tokens: maxTokens,
     });
-  }, [evals.selectedModel, selectedTask, runBenchmark, isRunning, resetBenchmarkRun, batchSize, numFewshot, fewshotSupported, maxTokens]);
+  }, [evals.selectedModel, evals.selectedGgufVariant, selectedTask, runBenchmark, isRunning, resetBenchmarkRun, batchSize, numFewshot, fewshotSupported, maxTokens]);
 
   const handleClosePanel = useCallback(() => {
     resetBenchmarkRun();
