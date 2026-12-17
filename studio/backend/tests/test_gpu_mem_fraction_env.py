@@ -557,15 +557,12 @@ def test_an_unset_variable_leaves_xpu_alone():
 
 def test_cuda_still_wins_when_both_report_available():
     cuda, xpu = _FakeCuda(), _FakeXpu()
-    _run_section_1h(
-        is_rocm = False, environ = {_GPU_MEM_FRACTION_ENV: "0.5"}, cuda = cuda, xpu = xpu
-    )
+    _run_section_1h(is_rocm = False, environ = {_GPU_MEM_FRACTION_ENV: "0.5"}, cuda = cuda, xpu = xpu)
     assert cuda.fractions == {0: pytest.approx(0.5)} and xpu.fractions == {}
 
 
 def test_mlx_keeps_its_default_cap_without_an_override():
     from core.training.worker import _mlx_memory_cap_bytes
-
     for raw in (None, "", "abc", "0", "1.5", "nan"):
         assert _mlx_memory_cap_bytes(24 * GIB, raw) == int(24 * GIB * 0.85)
 
@@ -573,7 +570,6 @@ def test_mlx_keeps_its_default_cap_without_an_override():
 @pytest.mark.parametrize("raw, fraction", [("0.5", 0.5), ("1.0", 1.0), (" 0.25 ", 0.25)])
 def test_mlx_takes_the_override_against_the_recommended_working_set(raw, fraction):
     from core.training.worker import _mlx_memory_cap_bytes
-
     assert _mlx_memory_cap_bytes(24 * GIB, raw) == int(24 * GIB * fraction)
 
 

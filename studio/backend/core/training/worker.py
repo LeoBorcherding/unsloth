@@ -5274,6 +5274,7 @@ def run_training_process(*, event_queue: Any, stop_queue: Any, config: dict) -> 
         elif _cap_fraction is not None:
             try:
                 import torch as _torch_cap
+
                 _cap_backend, _cap_accel = _torch_accelerator(_torch_cap)
                 _cap_set = getattr(_cap_accel, "set_per_process_memory_fraction", None)
                 if _cap_accel is None:

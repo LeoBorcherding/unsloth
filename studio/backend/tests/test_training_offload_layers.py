@@ -188,7 +188,11 @@ class _FakeXpu(_FakeCuda):
         raise AssertionError("XPU caps against props.total_memory, not mem_get_info")
 
 
-def _fake_xpu_torch(totals, current = None, version = "2.11.0+xpu"):
+def _fake_xpu_torch(
+    totals,
+    current = None,
+    version = "2.11.0+xpu",
+):
     no_cuda = SimpleNamespace(is_available = lambda: False)
     return SimpleNamespace(__version__ = version, cuda = no_cuda, xpu = _FakeXpu(totals, current))
 
