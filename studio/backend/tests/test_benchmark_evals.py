@@ -1082,9 +1082,13 @@ class _FakeLmEval:
         self.error = error
         self.on_main_thread: list[bool] = []
 
-    def find_spec(self, name, path = None, target = None):
+    def find_spec(
+        self,
+        name,
+        path = None,
+        target = None,
+    ):
         import importlib.util
-
         if name in ("lm_eval", "lm_eval.tasks"):
             return importlib.util.spec_from_loader(name, self, is_package = True)
         return None
@@ -1108,7 +1112,9 @@ def _load_routes_with(monkeypatch, fake):
     for name in [m for m in sys.modules if m == "lm_eval" or m.startswith("lm_eval.")]:
         monkeypatch.delitem(sys.modules, name)
     monkeypatch.setattr(sys, "meta_path", [fake, *sys.meta_path])
-    spec = importlib.util.spec_from_file_location("_benchmark_routes_probe", benchmark_routes.__file__)
+    spec = importlib.util.spec_from_file_location(
+        "_benchmark_routes_probe", benchmark_routes.__file__
+    )
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
@@ -1148,7 +1154,9 @@ def test_lm_eval_installed_after_startup_says_restart(monkeypatch):
     with pytest.raises(benchmark_routes.HTTPException) as missing:
         asyncio.run(benchmark_routes.run_benchmark(req, http, current_subject = "u"))
     assert missing.value.status_code == 400
-    assert "pip install" in missing.value.detail and "restart Unsloth Studio" in missing.value.detail
+    assert (
+        "pip install" in missing.value.detail and "restart Unsloth Studio" in missing.value.detail
+    )
 
     monkeypatch.setattr(
         importlib.util,
