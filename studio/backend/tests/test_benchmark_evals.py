@@ -903,6 +903,23 @@ def test_progress_ignores_tqdm_bars_on_other_threads():
         orch.clear_progress()
 
 
+def test_progress_ends_at_its_total_even_inside_tqdms_redraw_interval():
+    from tqdm import tqdm
+
+    orch.clear_progress()
+    orch._install_tqdm_progress_patch()
+    try:
+        bar = tqdm(total = 9501, mininterval = 3600, disable = False)
+        for _ in range(9501):
+            bar.update(1)
+        bar.close()
+        assert orch.get_latest_progress()["current"] == 9501
+        assert orch.get_latest_progress()["pct"] == 100.0
+    finally:
+        orch._uninstall_tqdm_progress_patch()
+        orch.clear_progress()
+
+
 def test_chart_titles_name_the_headline_metric():
     from core.benchmark.graph import _metric_title
 
@@ -954,6 +971,9 @@ def test_the_completion_log_scores_each_task_by_its_headline_metric():
         == "  mmlu_pro: exact_match,custom-extract=0.3"
     )
     assert line("odd", {"alias": "odd"}) == "  odd: no score"
+    # Rounded like the history table, not lm_eval's full float.
+    long = {"acc_norm,none": 0.5429292929292929, "acc_norm_stderr,none": 0.01022189756425604}
+    assert line("arc_easy", long) == "  arc_easy: acc_norm,none=0.5429 ± 0.0102"
 
 
 def test_eval_log_lines_lose_host_paths_for_api_key_callers(monkeypatch):

@@ -65,8 +65,10 @@ def _results_line(task_name: str, metrics: dict) -> str:
         return f"  {task_name}: no score"
     base, sep, filt = name.partition(",")
     stderr = metrics.get(f"{base}_stderr{sep}{filt}")
-    return f"  {task_name}: {name}={metrics[name]}" + (
-        f" ± {stderr}" if isinstance(stderr, (int, float)) else ""
+    score = metrics[name]
+    score = round(score, 4) if isinstance(score, float) else score
+    return f"  {task_name}: {name}={score}" + (
+        f" ± {round(stderr, 4)}" if isinstance(stderr, (int, float)) else ""
     )
 
 

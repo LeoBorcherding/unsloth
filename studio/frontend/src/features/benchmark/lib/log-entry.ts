@@ -22,6 +22,16 @@ export interface LogState {
   progressDetail: BenchmarkProgress | null;
 }
 
+/** A finished run's bar, full: the stream can stop on a tick just short of the total. */
+export function completedProgress(
+  detail: BenchmarkProgress | null,
+): Pick<LogState, "progressPercent" | "progressDetail"> {
+  return {
+    progressPercent: 100,
+    progressDetail: detail ? { ...detail, pct: 100, current: detail.total, eta: null } : null,
+  };
+}
+
 function parseProgress(line: string): { pct: number; detail: BenchmarkProgress | null } {
   try {
     const parsed = JSON.parse(line);

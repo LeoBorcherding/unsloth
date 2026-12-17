@@ -11,7 +11,7 @@ import {
   type BenchmarkOperationResponse,
   type BenchmarkStatus,
 } from "../api/benchmark-api";
-import { applyLogEntry, type BenchmarkProgress } from "../lib/log-entry";
+import { applyLogEntry, completedProgress, type BenchmarkProgress } from "../lib/log-entry";
 
 export type { BenchmarkProgress };
 
@@ -181,7 +181,12 @@ export const useBenchmarkRuntimeStore = create<BenchmarkRuntimeStore>()((set, ge
           return { ...base, isRunning: false, phase: "canceled" as const };
         }
         if (status.last_op_status === "success") {
-          return { ...base, isRunning: false, phase: "success" as const };
+          return {
+            ...base,
+            ...completedProgress(state.progressDetail),
+            isRunning: false,
+            phase: "success" as const,
+          };
         }
         return { ...base, isRunning: false, phase: "idle" as const };
       }
@@ -283,13 +288,14 @@ export const useBenchmarkRuntimeStore = create<BenchmarkRuntimeStore>()((set, ge
       await runRecoverableOp(() => runBenchmark(apiParams));
       if (!isCurrent()) return;
 
-      set({
+      set((state) => ({
+        ...completedProgress(state.progressDetail),
         phase: "success",
         isRunning: false,
         ownsRun: false,
         reconnecting: false,
         result: "Benchmark completed",
-      });
+      }));
     } catch (err) {
       if (!isCurrent()) return;
       if (get().cancelRequested || err instanceof BenchmarkCanceledError) {

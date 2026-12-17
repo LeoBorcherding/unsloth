@@ -77,7 +77,9 @@ def _install_tqdm_progress_patch() -> None:
 
     def _patched_update(self, n = 1):
         displayed = _ORIG_TQDM_UPDATE(self, n)
-        if displayed and threading.get_ident() == _PROGRESS_THREAD:
+        # tqdm skips redraws inside mininterval, often the last one: report the end regardless.
+        finished = bool(self.total) and self.n >= self.total
+        if (displayed or finished) and threading.get_ident() == _PROGRESS_THREAD:
             fmt = self.format_dict
             n_seen, total_seen, rate = fmt.get("n"), fmt.get("total"), fmt.get("rate")
             remaining = (total_seen - n_seen) / rate if (rate and total_seen) else None

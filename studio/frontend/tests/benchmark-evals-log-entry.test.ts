@@ -4,7 +4,11 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { applyLogEntry, type LogState } from "../src/features/benchmark/lib/log-entry.ts";
+import {
+  applyLogEntry,
+  completedProgress,
+  type LogState,
+} from "../src/features/benchmark/lib/log-entry.ts";
 import { deleteEach } from "../src/features/benchmark/lib/delete-runs.ts";
 
 const empty: LogState = {
@@ -21,6 +25,16 @@ test("progress events move the bar and leave the log alone", () => {
   assert.equal(next.progressPercent, 40);
   assert.equal(next.progressDetail?.current, 4);
   assert.equal("logLines" in next, false);
+});
+
+test("a finished run's bar reads its total, even if the stream stopped just short", () => {
+  const line = JSON.stringify({ pct: 99.96, current: 9497, total: 9501, elapsed: "11:47", eta: "00:00" });
+  const last = { ...empty, ...applyLogEntry(empty, { stream: "progress", line, ts: null }) };
+  const done = completedProgress(last.progressDetail);
+  assert.equal(done.progressPercent, 100);
+  assert.equal(done.progressDetail?.current, 9501);
+  assert.equal(done.progressDetail?.eta, null);
+  assert.deepEqual(completedProgress(null), { progressPercent: 100, progressDetail: null });
 });
 
 test("log lines append, carry the seq and skip replays", () => {
