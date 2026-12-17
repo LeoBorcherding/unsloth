@@ -49,6 +49,7 @@ import sys
 import tempfile
 import threading
 import time
+import types
 import uuid
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -24162,7 +24163,7 @@ class LlamaCppBackend:
 
     def _rocm_moe_pin_ignores_share(self, gpus: Iterable[Any] = ()) -> bool:
         if not (
-            sys.platform.startswith("linux")
+            (sys.platform.startswith("linux") or sys.platform == "win32")
             and (getattr(self, "_n_experts", None) or 0) > 1
             and _moe_switch(_ROCM_MOE_PIN_ENV) != "off"
         ):
@@ -24174,11 +24175,44 @@ class LlamaCppBackend:
                 return False
             if not LlamaCppBackend._llama_server_runs_on_rocm():
                 return False
+            if sys.platform == "win32" and not LlamaCppBackend._rocm_torch_sees_gpus():
+                # No ROCm torch to name an APU: lift the cap only if the registry rules one out.
+                return not LlamaCppBackend._windows_amd_apu_possible()
             ids = {row[0] for row in gpus or ()}
             # APU VRAM is host RAM already: its loads keep the share cap.
             return not (ids and ids & set(LlamaCppBackend._rocm_unified_memory_gpu_ids()))
         except Exception:  # noqa: BLE001
             return False
+
+    @staticmethod
+    def _rocm_torch_sees_gpus() -> bool:
+        """Whether _rocm_unified_memory_gpu_ids can classify anything (ROCm torch with a device)."""
+        try:
+            import torch
+            return LlamaCppBackend._torch_is_rocm(torch) and bool(torch.cuda.is_available())
+        except Exception:  # noqa: BLE001
+            return False
+
+    @staticmethod
+    def _windows_amd_apu_possible() -> bool:
+        """An AMD adapter in the DirectX registry is, or may be, an APU; True when unreadable."""
+        try:
+            from utils.hardware.hardware import (
+                _rocm_props_unified_status,
+                _windows_amd_adapter_records_by_luid,
+            )
+
+            records = _windows_amd_adapter_records_by_luid(distinguish_failure = True)
+            if records is None:
+                return True
+            for record in records.values():
+                gfx = record.get("gfx") or ""
+                props = types.SimpleNamespace(gcnArchName = gfx, name = record.get("name") or "")
+                if not gfx or _rocm_props_unified_status(props) is not False:
+                    return True
+            return False
+        except Exception:  # noqa: BLE001
+            return True
 
     def _moe_pin_ignores_share(self, gpus: Iterable[Any] = ()) -> bool:
         return LlamaCppBackend._win_moe_pin_ignores_share(
@@ -41751,7 +41785,13 @@ class LlamaCppBackend:
                             _moe_cache_ram_ok
                             and _cache_mmap_left
                             and _pin_refused
-                            and _moe_pin_for_cache
+                            and (
+                                _moe_pin_for_cache
+                                or (
+                                    _moe_map_for_cache
+                                    and LlamaCppBackend._rocm_moe_pin_ignores_share(self, gpus)
+                                )
+                            )
                             and self._pinned_load_mode_keeps(
                                 _pin_for_cache_kwargs := {
                                     **_fit_load_mode_kwargs,
@@ -41988,7 +42028,14 @@ class LlamaCppBackend:
                             "Load mode: keeping mmap; on ROCm the spilled experts are pinned past "
                             "%d%% of RAM only together with the expert cache, which this load "
                             "does not get.",
-                            int(_PINNED_HOST_SAFE_FRAC * 100),
+                            int(
+                                (
+                                    _PINNED_HOST_SAFE_FRAC_WINDOWS
+                                    if sys.platform == "win32"
+                                    else _PINNED_HOST_SAFE_FRAC
+                                )
+                                * 100
+                            ),
                         )
                     if _raise_rides_cache and not (_moe_cache_candidate and _moe_cache_ram_ok):
                         # The cache the full raise counted on is not added: residency decides again, except

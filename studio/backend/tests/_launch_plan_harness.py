@@ -775,6 +775,9 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
         B._run_vulkan_probe = staticmethod(lambda *x, **k: [dict(r) for r in rows])
     else:
         B._run_vulkan_probe = staticmethod(lambda *x, **k: [])
+    # The DirectX registry the Windows ROCm APU check reads does not exist on the runner.
+    _apu = bool(PROFILES[cell["profile"]].get("igpu"))
+    B._windows_amd_apu_possible = staticmethod(lambda: _apu)
 
     real_run = sp.run
 
