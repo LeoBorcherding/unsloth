@@ -429,9 +429,14 @@ def _windows_build(
     *,
     torch_rocm = False,
     unified = (),
+    apu_possible = False,
 ):
     _linux_build(monkeypatch, tmp_path, libs, torch_rocm = torch_rocm, unified = unified)
     monkeypatch.setattr(lc, "sys", types.SimpleNamespace(platform = "win32"))
+    monkeypatch.setattr(LlamaCppBackend, "_rocm_torch_sees_gpus", staticmethod(lambda: torch_rocm))
+    monkeypatch.setattr(
+        LlamaCppBackend, "_windows_amd_apu_possible", staticmethod(lambda: apu_possible)
+    )
     monkeypatch.setattr(LlamaCppBackend, "_binary_revision", staticmethod(lambda b: None))
     monkeypatch.setattr(LlamaCppBackend, "_SYSMEM_FALLBACK_RISK", {})
 
@@ -464,7 +469,7 @@ def test_windows_rocm_the_build_decides(
 
 
 def test_windows_rocm_apu_dense_and_switch_keep_the_share_cap(monkeypatch, tmp_path):
-    _windows_build(monkeypatch, tmp_path, _WIN_ROCM, unified = {0})
+    _windows_build(monkeypatch, tmp_path, _WIN_ROCM, torch_rocm = True, unified = {0})
     b = LlamaCppBackend.__new__(LlamaCppBackend)
     b._n_experts = 512
     assert not b._moe_pin_ignores_share([(0, 16304)])
@@ -509,3 +514,37 @@ def test_windows_rocm_48gb_load_mode_and_cache_cap(
         None if env == "off" else avail_mib - keep_free - 21504 - lc._LLAMA_SERVER_HOST_MIB
     )
     assert got_cap == expected_cap
+
+
+@pytest.mark.parametrize("apu_possible, pins", [(True, False), (False, True)])
+def test_windows_rocm_without_rocm_torch_asks_the_registry(
+    monkeypatch, tmp_path, apu_possible, pins
+):
+    # No ROCm torch: the torch APU set is empty, so an APU must not read as a discrete card.
+    _windows_build(monkeypatch, tmp_path, _WIN_ROCM, apu_possible = apu_possible)
+    b = LlamaCppBackend.__new__(LlamaCppBackend)
+    b._n_experts = 512
+    assert b._rocm_moe_pin_ignores_share([(0, 16304)]) is pins
+
+
+@pytest.mark.parametrize(
+    "records, possible",
+    [
+        (None, True),
+        ({}, False),
+        ({1: {"name": "AMD Radeon RX 7900 GRE", "gfx": "gfx1100"}}, False),
+        ({1: {"name": "AMD Radeon(TM) 8060S Graphics", "gfx": "gfx1151"}}, True),
+        (
+            {
+                1: {"name": "AMD Radeon RX 7900 XTX", "gfx": "gfx1100"},
+                2: {"name": "AMD Radeon(TM) Graphics", "gfx": "gfx1036"},
+            },
+            True,
+        ),
+        ({1: {"name": "AMD Radeon RX 7900 GRE"}}, True),
+    ],
+)
+def test_windows_amd_apu_possible_reads_the_registry(monkeypatch, records, possible):
+    from utils.hardware import hardware as hw
+    monkeypatch.setattr(hw, "_windows_amd_adapter_records_by_luid", lambda *a, **k: records)
+    assert LlamaCppBackend._windows_amd_apu_possible() is possible
