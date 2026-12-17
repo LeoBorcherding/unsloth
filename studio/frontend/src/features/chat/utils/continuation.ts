@@ -9,7 +9,13 @@ import {
   parseGeminiContinuationReplayTurns,
   parseGeminiThoughtReplayParts,
 } from "../gemini-thought-replay.ts";
+import {
+  markLiteralThinkTags,
+  unmarkLiteralThinkTags,
+} from "./parse-assistant-content.ts";
+import type { TranslationKey } from "@/i18n";
 import type { ProviderCompactionContentPart } from "../types/api";
+import { type PriorPassTiming, readPriorPassTiming } from "./continued-timing.ts";
 import { providerCompactionPart } from "./provider-compaction.ts";
 
 /** Resuming a response that stopped early (`length`, `cancelled`, `interrupted`): the conversation is re-sent
@@ -137,15 +143,29 @@ export function incompleteLabel(reason: IncompleteReason): string {
   return INCOMPLETE_LABELS[reason];
 }
 
-const INCOMPLETE_REMEDIES: Partial<Record<IncompleteReason, string>> = {
-  context_window: "Start a new chat, or shorten this one, to keep going",
-  empty: "Try again, or pick a different model",
-  quote_cut:
-    "The model may have emitted a special token while quoting it. Write special tokens with a space inside, like < |im_end|> or < end_of_turn>, ask the model to do the same, and try again",
+const INCOMPLETE_NOTICE_KEYS: Record<IncompleteReason, TranslationKey> = {
+  length: "chatExtras.continuation.notice.length",
+  cancelled: "chatExtras.continuation.notice.cancelled",
+  interrupted: "chatExtras.continuation.notice.interrupted",
+  context_window: "chatExtras.continuation.notice.contextWindow",
+  empty: "chatExtras.continuation.notice.empty",
+  quote_cut: "chatExtras.continuation.notice.quoteCut",
 };
 
-export function incompleteRemedy(reason: IncompleteReason): string | null {
-  return INCOMPLETE_REMEDIES[reason] ?? null;
+export function incompleteNoticeKey(reason: IncompleteReason): TranslationKey {
+  return INCOMPLETE_NOTICE_KEYS[reason];
+}
+
+const INCOMPLETE_REMEDY_KEYS: Partial<Record<IncompleteReason, TranslationKey>> = {
+  context_window: "chatExtras.continuation.remedy.contextWindow",
+  empty: "chatExtras.continuation.remedy.empty",
+  quote_cut: "chatExtras.continuation.remedy.quoteCut",
+};
+
+export function incompleteRemedyKey(
+  reason: IncompleteReason,
+): TranslationKey | null {
+  return INCOMPLETE_REMEDY_KEYS[reason] ?? null;
 }
 
 /** Providers ignoring assistant prefill can restate the last words; trim that leading overlap. */
@@ -156,9 +176,12 @@ export function stripContinuationOverlap(
   if (partial.length === 0 || continuation.length === 0) {
     return continuation;
   }
+  // The seed may carry literal-tag marks the replayed text lacks; marking keeps lengths, so cut the original.
+  const seed = unmarkLiteralThinkTags(partial);
+  const replay = unmarkLiteralThinkTags(continuation);
   const limit = Math.min(partial.length, continuation.length, MAX_OVERLAP);
   for (let size = limit; size >= MIN_OVERLAP; size -= 1) {
-    if (continuation.startsWith(partial.slice(partial.length - size))) {
+    if (replay.startsWith(seed.slice(seed.length - size))) {
       return continuation.slice(size);
     }
   }
@@ -166,11 +189,11 @@ export function stripContinuationOverlap(
 }
 
 export function isRestart(partial: string, continuation: string): boolean {
-  const head = partial.trimStart().slice(0, RESTART_PROBE);
+  const head = unmarkLiteralThinkTags(partial).trimStart().slice(0, RESTART_PROBE);
   if (head.length < RESTART_PROBE) {
     return false;
   }
-  return continuation.trimStart().startsWith(head);
+  return unmarkLiteralThinkTags(continuation).trimStart().startsWith(head);
 }
 
 export function joinContinuation(
@@ -288,10 +311,20 @@ export function carriedThought(
     : "";
 }
 
-export function continuationSeed(partial: string, thought: string): string {
+/** Both come from saved parts, so their tags are literal; the seed's trailing fragment may still
+ * open an inline tag unless the turn's reasoning arrived split out. */
+export function continuationSeed(
+  partial: string,
+  thought: string,
+  splitReasoningSeen = false,
+): string {
+  partial = markLiteralThinkTags(partial, { pending: splitReasoningSeen });
   if (!thought) {
     return partial;
   }
+  thought = markLiteralThinkTags(thought, {
+    pending: Boolean(partial) || splitReasoningSeen,
+  });
   return partial ? `<think>${thought}</think>${partial}` : `<think>${thought}`;
 }
 
@@ -316,8 +349,12 @@ export function readTextThoughtSignature(
   return undefined;
 }
 
-/** Anthropic, Gemini and Mistral reject a trailing assistant turn; send an instruction instead. */
-const PREFILL_REJECTING_PROVIDERS = new Set(["anthropic", "gemini", "mistral"]);
+const PREFILL_REJECTING_PROVIDERS = new Set([
+  "anthropic",
+  "gemini",
+  "mistral",
+  "github_copilot",
+]);
 
 export function rejectsAssistantPrefill(
   providerType: string | undefined,
@@ -325,8 +362,7 @@ export function rejectsAssistantPrefill(
   return providerType != null && PREFILL_REJECTING_PROVIDERS.has(providerType);
 }
 
-/** Mirrors `_CONTINUATION_FLAG_PROVIDERS` in external_provider.py; these resume token-exactly. */
-const EXACT_RESUME_PROVIDERS = new Set(["vllm", "llama_cpp"]);
+const EXACT_RESUME_PROVIDERS = new Set(["vllm", "llama_cpp", "unsloth_studio"]);
 
 export function resumesExactly(providerType: string | undefined): boolean {
   return providerType != null && EXACT_RESUME_PROVIDERS.has(providerType);
@@ -353,6 +389,8 @@ export type ContinuationRequest = {
   partial: string;
   reasoning?: string;
   reasoningDuration?: number;
+  /** The resumed reply's reasoning arrived split out, so tags in its continuation are literal. */
+  splitReasoningSeen?: boolean;
   /** The sibling run drops the original message, so replaying this keeps history signed. */
   thoughtSignature?: string;
   /** Signed Gemini thought-summary parts from the turn being resumed. */
@@ -366,6 +404,7 @@ export type ContinuationRequest = {
   providerCompactionProviderType?: string;
   providerCompactionModelId?: string;
   providerCompactionConnectionKey?: string;
+  priorTiming?: PriorPassTiming;
 };
 
 type ProviderCompactionContinuationFields = Pick<
@@ -434,6 +473,7 @@ export function readContinuationRequest(
         partial?: unknown;
         reasoning?: unknown;
         reasoningDuration?: unknown;
+        splitReasoningSeen?: unknown;
         thoughtSignature?: unknown;
         thoughtParts?: unknown;
         answerParts?: unknown;
@@ -443,6 +483,7 @@ export function readContinuationRequest(
         providerCompactionProviderType?: unknown;
         providerCompactionModelId?: unknown;
         providerCompactionConnectionKey?: unknown;
+        priorTiming?: unknown;
       }
     | undefined;
   const partial = typeof request?.partial === "string" ? request.partial : "";
@@ -466,6 +507,7 @@ export function readContinuationRequest(
     return null;
   }
   const duration = request?.reasoningDuration;
+  const priorTiming = readPriorPassTiming(request?.priorTiming);
   return {
     partial,
     ...(reasoning ? { reasoning } : {}),
@@ -475,6 +517,7 @@ export function readContinuationRequest(
     duration >= 0
       ? { reasoningDuration: duration }
       : {}),
+    ...(request?.splitReasoningSeen === true ? { splitReasoningSeen: true } : {}),
     ...(typeof signature === "string" && signature
       ? { thoughtSignature: signature }
       : {}),
@@ -482,6 +525,7 @@ export function readContinuationRequest(
     ...(answerParts.length > 0 ? { answerParts } : {}),
     ...(geminiReplayTurns.length > 0 ? { geminiReplayTurns } : {}),
     ...providerCompactionFields(request),
+    ...(priorTiming ? { priorTiming } : {}),
   };
 }
 

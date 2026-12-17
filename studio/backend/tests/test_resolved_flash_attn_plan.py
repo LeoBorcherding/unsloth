@@ -134,7 +134,11 @@ def _flash_attn_in(cmd) -> bool:
 
 
 class TestTheTensorPlanPricesTheLaunch:
-    """A pool too small at f16-priced V and large enough once V is priced as launched."""
+    """The tensor plan only sizes the launch when it caps the context rather than keeping an explicit one."""
+
+    @pytest.fixture(autouse = True)
+    def _tensor_plan_caps_the_context(self, monkeypatch):
+        monkeypatch.setenv("UNSLOTH_TP_KEEP_EXPLICIT_CTX", "0")
 
     def test_the_planned_context_matches_the_emitted_flash_attention(self, tmp_path):
         backend, gguf = _tensor_backend(tmp_path, free_mib = 12000)
@@ -142,6 +146,7 @@ class TestTheTensorPlanPricesTheLaunch:
             backend, gguf, n_ctx = NATIVE, cache_type_kv = "q8_0", tensor_parallel = True
         )
         cmd = captured["cmd"]
+        assert "tensor" in cmd, "the load left tensor parallelism"
         assert _flash_attn_in(cmd), "the launch emits flash attention"
         planned = _ctx_of(cmd)
 
@@ -174,6 +179,7 @@ class TestTheTensorPlanPricesTheLaunch:
         captured = _placement._launch(
             backend, gguf, n_ctx = NATIVE, cache_type_kv = "q8_0", tensor_parallel = True
         )
+        assert "tensor" in captured["cmd"], "the load left tensor parallelism"
         assert backend.max_context_length == _ctx_of(captured["cmd"])
 
     def test_an_unquantized_cache_is_unaffected(self, tmp_path):
@@ -182,10 +188,23 @@ class TestTheTensorPlanPricesTheLaunch:
         captured = _placement._launch(
             backend, gguf, n_ctx = NATIVE, cache_type_kv = "f16", tensor_parallel = True
         )
+        assert "tensor" in captured["cmd"], "the load left tensor parallelism"
         planned = _ctx_of(captured["cmd"])
         assert backend._estimate_kv_cache_bytes(
             planned, "f16", flash_attn = True
         ) == backend._estimate_kv_cache_bytes(planned, "f16", flash_attn = False)
+
+
+def test_a_kept_explicit_context_publishes_the_fit_as_its_warning_threshold(tmp_path, monkeypatch):
+    monkeypatch.delenv("UNSLOTH_TP_KEEP_EXPLICIT_CTX", raising = False)
+    backend, gguf = _tensor_backend(tmp_path, free_mib = 12000)
+    captured = _placement._launch(
+        backend, gguf, n_ctx = NATIVE, cache_type_kv = "q8_0", tensor_parallel = True
+    )
+    cmd = captured["cmd"]
+    assert "tensor" not in cmd
+    assert _ctx_of(cmd) == NATIVE
+    assert 0 < backend.max_context_length < NATIVE
 
 
 class TestTheSizingCallsSeeTheResolvedState:
@@ -207,7 +226,11 @@ class TestTheSizingCallsSeeTheResolvedState:
         assert seen, "no KV estimate was taken during the load"
         return seen
 
-    def test_a_quantized_cache_is_priced_with_flash_attention_on(self, tmp_path):
+    @pytest.mark.parametrize("keep_explicit_ctx", ["0", "1"])
+    def test_a_quantized_cache_is_priced_with_flash_attention_on(
+        self, tmp_path, monkeypatch, keep_explicit_ctx
+    ):
+        monkeypatch.setenv("UNSLOTH_TP_KEEP_EXPLICIT_CTX", keep_explicit_ctx)
         seen = self._seen_flash_attn(
             tmp_path, n_ctx = NATIVE, cache_type_kv = "q8_0", tensor_parallel = True
         )
@@ -269,8 +292,7 @@ class TestAutoIsNotAnAnswer:
         )
 
     def test_tensor_split_decides_auto_rather_than_leaving_it_open(self):
-        """llama.cpp upgrades AUTO to ENABLED under SPLIT_MODE_TENSOR, so pricing the
-        padded V there charges a cache the child never allocates."""
+        """Tensor split turns AUTO into ENABLED, so pricing the padded V there overcharges."""
         assert _planned_flash_attn_state(["-fa", "auto"], tensor_parallel = True) is True
         assert _planned_flash_attn_state(["-fa", "auto", "--split-mode", "tensor"], env = {}) is True
         assert (
@@ -392,8 +414,7 @@ class TestTheDowngradesRePlanTheAttention:
         assert getattr(call.args[0], "id", None) == "extra_args"
 
     def test_no_sizing_closure_freezes_the_plan_in_a_default_argument(self):
-        """A default argument freezes the plan when written, so the MTP draft reserve misses later
-        downgrades."""
+        """A default argument freezes the plan, so the MTP draft reserve misses later downgrades."""
         import ast
 
         func = self._load_model_body()
@@ -421,8 +442,7 @@ class TestTheDowngradesRePlanTheAttention:
 
 
 class TestTheReserveWhenTheFitterIsOff:
-    """The reserve has to survive the respawn too, and a user's own `--fit off` is what
-    takes the re-placement away."""
+    """The reserve must survive the respawn; a user's `--fit off` skips the re-placement."""
 
     def test_a_user_fit_off_keeps_the_conservative_reserve(self):
         from core.inference.llama_cpp import _reserved_flash_attn_state
@@ -438,8 +458,7 @@ class TestTheReserveWhenTheFitterIsOff:
         )
 
     def test_tensor_mode_keeps_its_answer(self):
-        """No no-flash respawn to reserve for under SPLIT_MODE_TENSOR, and pricing the
-        padded layout would refuse loads that fit."""
+        """SPLIT_MODE_TENSOR needs no reserve, and padded pricing would refuse loads that fit."""
         from core.inference.llama_cpp import _reserved_flash_attn_state
 
         assert (

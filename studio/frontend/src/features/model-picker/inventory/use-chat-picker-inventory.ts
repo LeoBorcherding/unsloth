@@ -16,6 +16,7 @@ import {
   useHubInventory,
 } from "@/features/hub";
 import { useMemo } from "react";
+import { pickerLocalCacheSnapshots } from "./local-cache-snapshot";
 import {
   allowedHiddenModelIdMatches,
   umbrellaFolderRowAllowed,
@@ -75,6 +76,7 @@ function toCachedModelRepo(row: CachedInventoryRow, opaqueKind?: FamilyOverrideA
     library_name: row.libraryName,
     // Single-file checkpoints fail as pipelines; undefined would read as "full pipeline".
     single_file: row.singleFile ?? false,
+    capabilities: { requires_variant: row.capabilities.requiresVariant },
   };
 }
 
@@ -154,12 +156,22 @@ export function useChatPickerInventory(
         .map((row) => toCachedModelRepo(row, options.opaqueKind)),
     [inventory.cachedRows, options.allowedHiddenModelIds, options.opaqueKind],
   );
+  const cacheSnapshots = useMemo(
+    () =>
+      pickerLocalCacheSnapshots(
+        inventory.localRows,
+        inventory.cachedRows,
+        inventory.hfCacheGgufLoadIds,
+      ),
+    [inventory.localRows, inventory.cachedRows, inventory.hfCacheGgufLoadIds],
+  );
   const localModels = useMemo(
     () =>
       inventory.localRows
         .filter(
           (row) =>
-            PICKER_LOCAL_SOURCES.has(row.source) &&
+            !(row.modelFormat === "gguf" && row.partial) &&
+            (PICKER_LOCAL_SOURCES.has(row.source) || cacheSnapshots.has(row)) &&
             // Skip non-chat rows (a weightless path), except generation-task rows the diffusion pickers can load.
             // toLocalModelInfo drops capabilities, so this is the only place for the guard.
             (row.capabilities.canChat ||
@@ -173,7 +185,7 @@ export function useChatPickerInventory(
               )),
         )
         .map((row) => toLocalModelInfo(row, options.opaqueKind)),
-    [inventory.localRows, options.allowedHiddenModelIds, options.opaqueKind],
+    [inventory.localRows, cacheSnapshots, options.allowedHiddenModelIds, options.opaqueKind],
   );
 
   return {
