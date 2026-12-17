@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import "@/i18n/en/surfaces";
 import type { ReactNode } from "react";
 import {
   AlertDialog,
@@ -18,10 +19,11 @@ import {
   TooltipContent,
   TooltipTrigger,
 } from "@/components/ui/tooltip";
+import { useT } from "@/i18n";
 import { cn } from "@/lib/utils";
+import { TrashIcon } from "@/lib/hugeicons-derived";
 import {
   Refresh01Icon,
-  Delete02Icon,
   Download01Icon,
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
@@ -39,7 +41,7 @@ import {
   downloadActionAriaLabel,
   downloadActionLabel,
 } from "./use-download-card-state";
-import { PlayIcon } from "lucide-react";
+import { PlayIcon } from "@/lib/play-icon";
 
 export function DownloadCard({
   job,
@@ -143,7 +145,7 @@ export function CardDeleteButton({
           className="inline-flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-full text-muted-foreground opacity-0 transition-[opacity,background-color,color] duration-150 hover:bg-rose-500/10 hover:text-rose-600 focus-visible:opacity-100 group-hover/dl:opacity-100 dark:hover:bg-rose-500/15 dark:hover:text-rose-400"
         >
           <HugeiconsIcon
-            icon={Delete02Icon}
+            icon={TrashIcon}
             strokeWidth={1.75}
             className="size-4"
           />
@@ -300,6 +302,7 @@ export function DeleteConfirmDialog({
   blocked?: boolean;
   onConfirm: () => void;
 }) {
+  const t = useT();
   return (
     <AlertDialog open={open} onOpenChange={onOpenChange}>
       <AlertDialogContent size="sm">
@@ -308,7 +311,9 @@ export function DeleteConfirmDialog({
           <AlertDialogDescription>{description}</AlertDialogDescription>
         </AlertDialogHeader>
         <AlertDialogFooter>
-          <AlertDialogCancel disabled={deleting}>Cancel</AlertDialogCancel>
+          <AlertDialogCancel disabled={deleting}>
+            {t("common.cancel")}
+          </AlertDialogCancel>
           <AlertDialogAction
             variant="destructive"
             disabled={deleting || blocked}
@@ -317,7 +322,7 @@ export function DeleteConfirmDialog({
               onConfirm();
             }}
           >
-            {deleting ? "Deleting…" : "Delete"}
+            {deleting ? t("composerModelPicker.hubDialogs.deleting") : t("common.delete")}
           </AlertDialogAction>
         </AlertDialogFooter>
       </AlertDialogContent>
@@ -340,6 +345,7 @@ export function UpdateConfirmDialog({
   updating: boolean;
   onConfirm: () => void;
 }) {
+  const t = useT();
   return (
     <AlertDialog open={open} onOpenChange={onOpenChange}>
       <AlertDialogContent size="sm">
@@ -348,7 +354,9 @@ export function UpdateConfirmDialog({
           <AlertDialogDescription>{description}</AlertDialogDescription>
         </AlertDialogHeader>
         <AlertDialogFooter>
-          <AlertDialogCancel disabled={updating}>Cancel</AlertDialogCancel>
+          <AlertDialogCancel disabled={updating}>
+            {t("common.cancel")}
+          </AlertDialogCancel>
           <AlertDialogAction
             variant="default"
             disabled={updating}
@@ -357,7 +365,7 @@ export function UpdateConfirmDialog({
               onConfirm();
             }}
           >
-            {updating ? "Updating…" : "Update"}
+            {updating ? t("composerModelPicker.hubDialogs.updating") : t("composerModelPicker.rowMenu.update")}
           </AlertDialogAction>
         </AlertDialogFooter>
       </AlertDialogContent>

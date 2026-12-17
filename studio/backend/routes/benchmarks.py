@@ -7,13 +7,13 @@ the run here as it goes, so a run survives a reload and shows up on every device
 import asyncio
 import threading
 import time
-from typing import Any, Literal, Optional
+from typing import Any, Callable, Literal, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, ConfigDict, Field
 
 from auth.authentication import authenticated_via_api_key, get_current_subject
-from hub.utils.host_paths import host_paths_visible, redact_host_paths
+from hub.utils.host_paths import host_paths_visible, redact_host_paths, redact_paths_in_text
 from routes.llama_bench import router as llama_bench_router
 from storage.benchmark_runs_db import delete_run, get_run, list_runs, upsert_run
 
@@ -34,7 +34,9 @@ _loads_in_flight: dict[Optional[str], int] = {}
 
 def _redact_run(run: dict[str, Any], *, via_api_key: bool) -> dict[str, Any]:
     """Hide the local GGUF path in `model` and `config.tuneModel` from API-key callers, as inference
-    status does. The redactor keys on field names it knows, so map them through those and back."""
+    status does, and any path in chat's saved settings (`--model-draft /...` in the extra args) or
+    in a row's failure reason.
+    The redactor keys on field names it knows, so map them through those and back."""
     if host_paths_visible(via_api_key):
         return run
     config = run.get("config")
@@ -45,6 +47,23 @@ def _redact_run(run: dict[str, Any], *, via_api_key: bool) -> dict[str, Any]:
     )
     out = dict(run)
     out["model"] = ids["active_model"]
+    if isinstance(run.get("base"), list):
+        out["base"] = [
+            # Whole value: from a path on it is removed, since the joined args lost their
+            # boundaries and any token after it could still be part of the path.
+            {**b, "value": redact_paths_in_text(b["value"])}
+            if isinstance(b, dict) and isinstance(b.get("value"), str)
+            else b
+            for b in run["base"]
+        ]
+    if isinstance(run.get("outcomes"), list):
+        # A failed load's reason is the server's error, which can name the GGUF path.
+        out["outcomes"] = [
+            {**o, "reason": redact_paths_in_text(o["reason"])}
+            if isinstance(o, dict) and isinstance(o.get("reason"), str)
+            else o
+            for o in run["outcomes"]
+        ]
     if isinstance(config, dict) and "tuneModel" in config:
         out["config"] = {**config, "tuneModel": ids["model_name"]}
     return out
@@ -68,6 +87,11 @@ class BenchmarkResult(BaseModel):
     draftAccepted: Optional[int] = None
     loadMs: Optional[float] = None
     at: int
+    streams: Optional[int] = Field(default = None, ge = 1)
+    stream: Optional[int] = Field(default = None, ge = 0)
+    turn: Optional[int] = Field(default = None, ge = 0)
+    tools: Optional[str] = Field(default = None, max_length = 2000)
+    cachedTokens: Optional[int] = None
 
 
 class BenchmarkRun(BaseModel):
@@ -199,6 +223,62 @@ def release_lease(
     drop_lease(holder)
 
 
+def _drafter_offered(backend, kind: str) -> Optional[bool]:
+    """Whether the loaded model has a DSpark or DFlash sidecar, from its snapshot or the Hub listing,
+    without fetching it. None when that can't be told (a loose local file, an unanswered listing)."""
+    from core.inference import llama_cpp as lc
+
+    pick = lc._is_dspark_drafter_path if kind == "dspark" else lc._is_root_dflash_drafter_path
+    path = getattr(backend, "_gguf_path", None)
+    if path:
+        snap = lc._snapshot_dir_of(path)
+        if snap is not None and any(pick(n) for n in lc._gguf_snapshot_files(snap)):
+            return True
+    repo = getattr(backend, "_hf_repo", None)
+    if not repo:
+        return None
+    try:
+        return any(pick(n) for n in lc._companion_repo_files(repo, None))
+    except Exception:
+        return None
+
+
+@router.get("/capabilities")
+def capabilities(
+    drafters: bool = Query(default = False), current_subject: str = Depends(get_current_subject)
+):
+    """What the installed llama-server takes that a load's status can't show. The draft KV dtype
+    is dropped silently on builds without its flags, so a draft-cache row would chart the default.
+    With `drafters`, whether DSpark and DFlash can run on the loaded model, so a row that can't
+    is skipped without loading a server first."""
+    from core.inference.llama_cpp import LlamaCppBackend
+
+    try:
+        caps = LlamaCppBackend.probe_server_capabilities() or {}
+    except Exception:
+        caps = {}
+    # Unknown (no binary, probe failed) stays None so the runner doesn't skip rows on a guess.
+    draft_cache = (
+        bool(caps.get("spec_draft_cache_k_flag") and caps.get("spec_draft_cache_v_flag"))
+        if caps.get("found")
+        else None
+    )
+    out: dict[str, Any] = {"draft_cache_type": draft_cache}
+    if drafters:
+        from routes.inference import get_llama_cpp_backend
+
+        backend = get_llama_cpp_backend()
+        offered: dict[str, Any] = {}
+        for kind in ("dspark", "dflash"):
+            if caps.get("found") and not caps.get(f"supports_{kind}"):
+                offered[kind] = {"available": False, "reason": "binary"}
+                continue
+            has = _drafter_offered(backend, kind) if backend.is_loaded else None
+            offered[kind] = {"available": has, "reason": "sidecar" if has is False else None}
+        out["drafters"] = offered
+    return out
+
+
 LEASE_HEADER = b"x-unsloth-bench-lease"
 # Compared without a trailing slash. main.py mounts the inference router under /v1 too, and
 # /models/* are the llama-server-compatible root routes.
@@ -212,6 +292,8 @@ LOAD_PATHS = (
 )
 # Matched by _is_inference_path but never generate on the server.
 _NOT_GENERATIONS = ("/count_tokens", "/embeddings")
+# Chat's durable turn (a thread is open): generates on the same server, outside _is_inference_path.
+CHAT_RUN_PATH = "/api/inference/chat-runs"
 
 
 def _lease_holds_against(holder: Optional[str]) -> bool:
@@ -271,19 +353,21 @@ def _busy_detail() -> str:
     return GPU_BUSY_DETAIL if lease and lease["kind"] == "llama-bench" else SWEEP_BUSY_DETAIL
 
 
-def refuse_if_sweep_holds(request) -> None:
-    """409 a model swap that bypasses LOAD_PATHS (auto-switch, preview) under another holder's
-    lease, of any kind: like a /load, it would reload the server mid-sweep or take the GPU back
-    from llama-bench."""
-    if _lease is None:
-        return
+def admit_swap(request) -> Optional[Callable[[], None]]:
+    """A model swap that skips LOAD_PATHS (auto-switch, preview), admitted like a load: 409 while
+    another holder's lease (a sweep or llama-bench) holds the server, else counted in flight until
+    the returned release runs."""
+    if request is None:
+        return None
     headers = getattr(request, "headers", None)
     holder = headers.get(LEASE_HEADER.decode()) if headers is not None else None
-    with _lease_lock:
-        busy = _lease_holds_against(holder)
-    if busy:
+    admitted = _admit_load(holder)
+    if admitted is False:
         from fastapi import HTTPException
         raise HTTPException(status_code = 409, detail = _busy_detail())
+    if admitted is None:
+        return None
+    return lambda: _load_done(holder)
 
 
 def note_inference_request(holder: Optional[str]) -> None:
@@ -353,10 +437,9 @@ class BenchmarkTrafficMiddleware:
                     detached_work_hold.reset(token)
                     release()
                 return
-            if (
-                _lease is not None
-                and _is_inference_path(path)
-                and not path.endswith(_NOT_GENERATIONS)
+            if _lease is not None and (
+                (_is_inference_path(path) and not path.endswith(_NOT_GENERATIONS))
+                or path.rstrip("/") == CHAT_RUN_PATH
             ):
                 note_inference_request(holder)
         await self.app(scope, receive, send)

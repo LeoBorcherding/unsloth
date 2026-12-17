@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Runs a sweep against this Unsloth server: per variant, reload the loaded GGUF with the
+// Runs a sweep against this backend: per variant, reload the loaded GGUF with the
 // variant's overrides, then stream timed completions and keep llama-server's own
 // timings. Everything goes through the public load / status / chat routes.
 
+import type { ThreadMessage } from "@assistant-ui/react";
 import { authFetch } from "@/features/auth";
 import {
   type InferenceStatusResponse,
@@ -16,6 +17,13 @@ import { gpuMemoryDisplay } from "@/hooks/gpu-memory-display";
 import { resolveGpuVramUsedGb } from "@/hooks/gpu-vram";
 import type { SystemInfoResponse } from "@/hooks/use-system";
 import {
+  assistantMessage,
+  chatSessionFields,
+  type SessionToolCall,
+  userMessage,
+} from "./chat-session";
+import { holdChatSettings } from "../lib/chat-hold";
+import {
   type ChatSampling,
   chatBaseLoad,
   chatSampling,
@@ -26,11 +34,25 @@ import {
   type BenchRun,
   type RunMeta,
   type RunResult,
+  type VariantLoad,
   type VariantOutcome,
+  generationStop,
+  lanePromptIndex,
+  looksOutOfMemory,
   offloadDemand,
+  canonicalSpec,
+  completionTokens,
+  repRate,
+  spilled,
+  heldFromChat,
+  pinFromServed,
   promptsFor,
+  SESSION_PROMPT_ID,
+  SESSION_THREADS,
+  SESSION_TURNS,
   servedMismatch,
   variantLoad,
+  withPin,
 } from "../lib/bench-math";
 
 export interface RunnerEvents {
@@ -49,6 +71,18 @@ export interface RunnerEvents {
 
 export class BenchSetupError extends Error {}
 
+function drafterKind(spec: string | null | undefined): "dspark" | "dflash" | null {
+  const mode = canonicalSpec(spec ?? null);
+  return mode === "dspark" || mode === "dflash" ? mode : null;
+}
+
+function drafterSkipReason(kind: string, reason: string | null): string {
+  const name = kind === "dspark" ? "DSpark" : "DFlash";
+  return reason === "binary"
+    ? `this llama.cpp build has no ${name} support`
+    : `this model ships no ${name} drafter`;
+}
+
 /** While a sweep holds the server, the backend only takes loads that carry its lease. */
 function leaseHeaders(holder?: string): Record<string, string> {
   return holder ? { "X-Unsloth-Bench-Lease": holder } : {};
@@ -58,9 +92,12 @@ function servedSubset(st: InferenceStatusResponse): Record<string, unknown> {
   const keys = [
     "speculative_type",
     "spec_draft_n_max",
+    "speculative_type_served",
+    "spec_draft_n_max_served",
     "spec_drafter_kind",
     "spec_fallback_reason",
     "cache_type_kv",
+    "cache_type_kv_served",
     "context_length",
     "parallel_slots",
     "gguf_variant",
@@ -122,9 +159,30 @@ async function readMeta(signal: AbortSignal): Promise<RunMeta> {
 interface Completion {
   ttftMs: number | null;
   wallMs: number;
-  clientTokens: number;
+  /** The terminal usage chunk's completion_tokens; null when the server sent none. */
+  usageTokens: number | null;
   timings: Record<string, unknown>;
+  /** The reply, which a chat session sends back as history the way chat replays it. */
+  text: string;
+  reasoning: string;
+  toolCalls: ToolCall[];
+  /** Tools the server ran inside this turn (chat's own tool loop). */
+  serverTools: SessionToolCall[];
 }
+
+type ToolCall = { id: string; type: "function"; function: { name: string; arguments: string } };
+type ChatMessage = {
+  role: string;
+  content: string;
+  // biome-ignore lint/style/useNamingConvention: API schema
+  reasoning_content?: string;
+  // biome-ignore lint/style/useNamingConvention: API schema
+  tool_calls?: ToolCall[];
+  // biome-ignore lint/style/useNamingConvention: API schema
+  tool_call_id?: string;
+};
+
+type Turn = { c: Completion; promptIndex: number; turn: number | null };
 
 /** A load or a generation past its limit, or a row too slow to be anything but out of memory. */
 class RowLimitError extends Error {}
@@ -133,9 +191,6 @@ class RowLimitError extends Error {}
 // Windows that spill takes the desktop with it. These limits turn that into a skipped row.
 const LOAD_LIMIT_MS = 8 * 60_000;
 const MIN_GEN_LIMIT_MS = 90_000;
-/** Below this, or below a fifth of the fastest row so far, a row is spilling, not running. */
-const FLOOR_TPS = 2;
-const FLOOR_FRACTION = 0.2;
 
 async function readVramUsedGb(signal: AbortSignal): Promise<number | null> {
   try {
@@ -161,6 +216,9 @@ async function withLimit<T>(
   what: string,
   fn: (s: AbortSignal) => Promise<T>,
 ): Promise<T> {
+  // An abort that fired before this call (a Stop, or a sibling lane failing while a session turn
+  // was still being built) is not replayed to a late listener, so the turn must not start.
+  if (signal.aborted) throw signal.reason ?? abortError();
   const ctl = new AbortController();
   const onAbort = () => ctl.abort(signal.reason);
   signal.addEventListener("abort", onAbort, { once: true });
@@ -183,37 +241,37 @@ async function withLimit<T>(
   }
 }
 
-function looksOutOfMemory(message: string): boolean {
-  return /out of memory|OOM|failed to allocate|cudaMalloc|hipMalloc|ErrorOutOfDeviceMemory|not enough (video )?memory/i.test(
-    message,
-  );
-}
-
 async function streamOnce(
   model: string,
-  prompt: string,
+  messages: ChatMessage[] | null,
   config: BenchConfig,
   sampling: ChatSampling,
   signal: AbortSignal,
   leaseHolder?: string,
+  /** A chat-session turn: chat's own request fields, sent on chat's event channel. */
+  chatFields?: Record<string, unknown>,
 ): Promise<Completion> {
   const started = performance.now();
   const res = await authFetch("/v1/chat/completions", {
     method: "POST",
     headers: {
       "Content-Type": "application/json",
+      ...(chatFields ? { "X-Unsloth-Events": "1" } : {}),
       ...leaseHeaders(leaseHolder),
     },
     body: JSON.stringify({
+      ...chatFields,
       model,
-      messages: [{ role: "user", content: prompt }],
+      ...(messages ? { messages } : {}),
       stream: true,
       // biome-ignore lint/style/useNamingConvention: API schema
       stream_options: { include_usage: true },
       // biome-ignore lint/style/useNamingConvention: API schema
       max_tokens: config.maxTokens,
       ...sampling,
-      seed: config.seed,
+      // A chat-session turn sends chat's seed or none, as chat does: a fixed seed turns llama-server's
+      // prompt cache off, and every turn would re-prefill the whole history.
+      ...(chatFields ? (chatFields.seed == null ? {} : { seed: chatFields.seed }) : { seed: config.seed }),
     }),
     signal,
   });
@@ -227,11 +285,13 @@ async function streamOnce(
   const decoder = new TextDecoder();
   let buffer = "";
   let ttftMs: number | null = null;
-  let clientTokens = 0;
-  // The exact server-side count from the terminal include_usage chunk; a delta counter
-  // undercounts because one SSE chunk can carry more than one token.
+  // Only the server's counts are tokens: one SSE delta can carry several.
   let usageTokens: number | null = null;
   let timings: Record<string, unknown> = {};
+  let text = "";
+  let reasoning = "";
+  const calls: ToolCall[] = [];
+  const serverTools: SessionToolCall[] = [];
   // A stream cut before [DONE] or a finish_reason measured only a prefix.
   let finished = false;
   for (;;) {
@@ -258,6 +318,29 @@ async function streamOnce(
       }
       const err = chunk.error as { message?: string } | undefined;
       if (err) throw new Error(err.message ?? "Stream error");
+      if (chunk.type === "tool_start") {
+        if (chunk.awaiting_confirmation === true)
+          throw new Error(
+            "A tool call is waiting for approval because chat's tool permission is Ask. Set it to Auto or Full access, or turn the tools off, then run again",
+          );
+        const args =
+          chunk.arguments && typeof chunk.arguments === "object"
+            ? (chunk.arguments as Record<string, unknown>)
+            : {};
+        serverTools.push({
+          id: String(chunk.tool_call_id ?? `tool-${serverTools.length}`),
+          name: String(chunk.tool_name ?? ""),
+          args,
+          argsText: typeof chunk.arguments_text === "string" ? chunk.arguments_text : JSON.stringify(args),
+          provenance: chunk.provenance,
+        });
+        continue;
+      }
+      if (chunk.type === "tool_end") {
+        const call = serverTools.find((t) => t.id === chunk.tool_call_id);
+        if (call) call.result = typeof chunk.result === "string" ? chunk.result : "";
+        continue;
+      }
       if (chunk.timings && typeof chunk.timings === "object")
         timings = chunk.timings as Record<string, unknown>;
       const usage = chunk.usage as { completion_tokens?: unknown } | undefined;
@@ -274,10 +357,22 @@ async function streamOnce(
           delta.reasoning_content,
           delta.reasoning,
         ].find((x) => typeof x === "string" && x.length > 0);
-        if (piece) {
-          clientTokens += 1;
-          if (ttftMs === null) ttftMs = performance.now() - started;
+        if (typeof delta.content === "string") text += delta.content;
+        const think = delta.reasoning_content ?? delta.reasoning;
+        if (typeof think === "string") reasoning += think;
+        const callDeltas = Array.isArray(delta.tool_calls)
+          ? (delta.tool_calls as Record<string, unknown>[])
+          : [];
+        for (const d of callDeltas) {
+          const i = typeof d.index === "number" ? d.index : calls.length;
+          const fn = (d.function ?? {}) as Record<string, unknown>;
+          calls[i] ??= { id: "", type: "function", function: { name: "", arguments: "" } };
+          if (typeof d.id === "string") calls[i].id = d.id;
+          if (typeof fn.name === "string") calls[i].function.name += fn.name;
+          if (typeof fn.arguments === "string") calls[i].function.arguments += fn.arguments;
         }
+        if (callDeltas.length && ttftMs === null) ttftMs = performance.now() - started;
+        if (piece && ttftMs === null) ttftMs = performance.now() - started;
       }
     }
   }
@@ -285,10 +380,16 @@ async function streamOnce(
   return {
     ttftMs,
     wallMs: performance.now() - started,
-    clientTokens: usageTokens ?? clientTokens,
+    usageTokens,
     timings,
+    text,
+    reasoning,
+    toolCalls: calls.filter(Boolean),
+    serverTools,
   };
 }
+
+const HOLD_AFTER_RESTORE_MS = 15_000;
 
 function num(v: unknown): number | null {
   return typeof v === "number" && Number.isFinite(v) ? v : null;
@@ -319,6 +420,8 @@ export async function runBenchmark(
   // it at restore time would put the original model back with the last variant's KV/context/etc.
   const originalLoad = chatBaseLoad(original);
   const prompts = promptsFor(config.promptSet, config.customPrompt);
+  // A chat session sends what chat would, turn by turn, over a history that grows.
+  const session = config.promptSet === SESSION_PROMPT_ID;
   if (prompts.length === 0)
     throw new BenchSetupError("The custom prompt is empty.");
 
@@ -341,6 +444,9 @@ export async function runBenchmark(
   const relativeFloor = config.sweep !== "offload";
   // Only a context sweep can rule out larger contexts; offload rows all share one context.
   const contextSweep = config.sweep === "context";
+  // Chat adopts every load the sweep makes and can switch its tool pills off on a mid-reload status;
+  // the user's chat settings stay as they were until the restore has settled.
+  const chatHold = holdChatSettings(useChatRuntimeStore);
   try {
     // A run can name a model of its own; it loads with chat's settings so the base is the same.
     if (
@@ -393,6 +499,26 @@ export async function runBenchmark(
       results: [],
     };
     events.onStart(run);
+    const wantsDrafter = config.variants.some((v) => drafterKind(v.load.speculative_type) !== null);
+    const caps =
+      config.variants.some((v) => v.load.spec_draft_cache_type) || wantsDrafter
+        ? await getJson(`/api/benchmarks/capabilities${wantsDrafter ? "?drafters=true" : ""}`, signal)
+        : null;
+    const draftCacheType = caps?.draft_cache_type ?? null;
+    // A drafter the build or the model can't offer is skipped before its row loads a server.
+    const noDrafter = new Map<string, string>();
+    const offered = (caps?.drafters ?? {}) as Record<string, { available?: boolean | null; reason?: string | null }>;
+    for (const [kind, o] of Object.entries(offered))
+      if (o?.available === false) noDrafter.set(kind, drafterSkipReason(kind, o.reason ?? null));
+    // Slots and KV come from what chat served before the sweep when the sweep measures chat's own
+    // model; the rest (and everything, for another model) from the first row that loads.
+    const sameModel =
+      Boolean(original.active_model) &&
+      original.active_model === status.active_model &&
+      (original.gguf_variant ?? null) === (status.gguf_variant ?? null);
+    const chatHeld = sameModel ? heldFromChat(config.sweep, base, servedSubset(original)) : {};
+    let pin: VariantLoad | null = Object.keys(chatHeld).length ? { ...chatHeld } : null;
+    let pinnedFromRow = false;
     for (const variant of config.variants) {
       if (signal.aborted) throw abortError();
       const ctx = variant.load.max_seq_length;
@@ -413,13 +539,18 @@ export async function runBenchmark(
         });
         continue;
       }
+      const kind = drafterKind(variant.load.speculative_type);
+      if (kind && noDrafter.has(kind)) {
+        setOutcome({ label: variant.label, state: "skipped", reason: noDrafter.get(kind) ?? "" });
+        continue;
+      }
       setOutcome({ label: variant.label, state: "loading" });
       events.onProgress(`Loading ${variant.label}`);
       const loadStarted = performance.now();
       let modelId: string;
       try {
         const loaded = await withLimit(LOAD_LIMIT_MS, signal, "Loading", (s) =>
-          loadModel(variantLoad(base, variant), {
+          loadModel(variantLoad(base, withPin(variant, pin)), {
             signal: s,
             runtime: "chat",
             headers: leaseHeaders(events.leaseHolder),
@@ -443,8 +574,15 @@ export async function runBenchmark(
       }
       const loadMs = performance.now() - loadStarted;
       const served = await getInferenceStatus(signal);
-      const mismatch = servedMismatch(variant, served);
+      // Checked against the pinned row: a held KV or slot count the server couldn't keep skips it.
+      const mismatch = servedMismatch(withPin(variant, pin), {
+        ...served,
+        draft_cache_type: typeof draftCacheType === "boolean" ? draftCacheType : null,
+      });
       if (mismatch) {
+        // Found missing at load time: the mode's later rows skip without loading.
+        if (kind && served.spec_fallback_reason === "drafter_not_found")
+          noDrafter.set(kind, mismatch);
         setOutcome({
           label: variant.label,
           state: "skipped",
@@ -464,12 +602,20 @@ export async function runBenchmark(
         state: "running",
         served: servedInfo,
       });
+      if (!pinnedFromRow) {
+        pinnedFromRow = true;
+        pin = { ...pinFromServed(config.sweep, base, servedInfo), ...chatHeld };
+      }
       const total = config.warmup + config.repetitions;
+      // Slots only matter with requests in flight at once, so a parallel row sends one stream per
+      // slot; the other sweeps stay one user, which is what chat is and keeps their rows comparable.
+      const streams =
+        config.sweep === "parallel" ? Math.max(1, variant.load.n_parallel ?? 1) : 1;
       let rowFailure: string | null = null;
       // Only a genuine memory/limit/floor failure should skip the hungrier rows after it.
       let rowFailureLimited = false;
-      // A soft speed-floor stop, not a real OOM: an offload row with experts in RAM runs
-      // slow by design, so it must not skip the hungrier placements that would fit and run fast.
+      // A slow row (under the speed floor or past the generation limit), not a real OOM: an offload
+      // row with experts in RAM runs slow by design, so it must not skip the hungrier placements.
       let rowFloorStop = false;
       for (let rep = 0; rep < total; rep++) {
         if (signal.aborted) throw abortError();
@@ -481,70 +627,122 @@ export async function runBenchmark(
         );
         // Rotate within a variant, but start every variant on the same prompt so a
         // throughput gap reflects the setting, not a different prompt subset.
-        const promptIndex = config.rotatePrompts ? rep % prompts.length : 0;
-        let c: Completion;
-        try {
-          c = await withLimit(
-            genLimitMs(config.maxTokens),
-            signal,
-            "A generation",
-            (s) =>
-              streamOnce(
-                modelId,
-                prompts[promptIndex],
-                config,
-                sampling,
-                s,
-                events.leaseHolder,
-              ),
-          );
-        } catch (err) {
-          if (signal.aborted) throw abortError();
-          rowFailure = err instanceof Error ? err.message : String(err);
-          rowFailureLimited =
-            err instanceof RowLimitError || looksOutOfMemory(rowFailure);
-          break;
-        }
-        const t = c.timings;
-        const genTokens = num(t.predicted_n);
-        const decodeMs = c.ttftMs === null ? null : c.wallMs - c.ttftMs;
-        const result: RunResult = {
-          variant: variant.label,
-          rep,
-          warmup,
-          promptIndex,
-          tps: num(t.predicted_per_second),
-          promptTps: num(t.prompt_per_second),
-          promptTokens: num(t.prompt_n),
-          genTokens,
-          ttftMs: c.ttftMs,
-          wallMs: c.wallMs,
-          clientTps:
-            decodeMs && decodeMs > 0
-              ? ((genTokens ?? c.clientTokens) / decodeMs) * 1000
-              : null,
-          draftN: num(t.draft_n),
-          draftAccepted: num(t.draft_n_accepted),
-          loadMs: rep === 0 ? loadMs : null,
-          at: Date.now(),
+        // One lane failing stops its siblings, and the row waits for them, so no stray generation
+        // is still on the server when the next row loads.
+        const lanes = new AbortController();
+        const stopLanes = () => lanes.abort(signal.reason);
+        signal.addEventListener("abort", stopLanes, { once: true });
+        const limit = (what: string, fn: (s: AbortSignal) => Promise<Completion>) =>
+          withLimit(genLimitMs(config.maxTokens), lanes.signal, what, fn);
+        // One lane is one user: a single prompt, or a whole chat session turn by turn.
+        const lane = async (k: number): Promise<Turn[]> => {
+          const first = lanePromptIndex(config.rotatePrompts, rep, k, prompts.length);
+          if (!session)
+            return [
+              {
+                c: await limit("A generation", (s) =>
+                  streamOnce(
+                    modelId,
+                    [{ role: "user", content: prompts[first] }],
+                    config,
+                    sampling,
+                    s,
+                    events.leaseHolder,
+                  ),
+                ),
+                promptIndex: first,
+                turn: null,
+              },
+            ];
+          // Each lane and run starts a conversation; its turns go in order, as a person's would.
+          const thread = SESSION_THREADS[first % SESSION_THREADS.length];
+          const turns: Turn[] = [];
+          const history: ThreadMessage[] = [];
+          for (let t = 0; t < Math.min(SESSION_TURNS, thread.length); t++) {
+            history.push(userMessage(`bench-u${k}-${t}`, thread[t]));
+            const { fields, features } = await chatSessionFields(history);
+            if (run && !run.meta.chat) run.meta.chat = features;
+            const c = await limit("A session turn", (s) =>
+              streamOnce(modelId, null, config, sampling, s, events.leaseHolder, fields),
+            );
+            turns.push({ c, promptIndex: first % SESSION_THREADS.length, turn: t });
+            history.push(
+              assistantMessage(`bench-a${k}-${t}`, c.text, c.reasoning, c.serverTools),
+            );
+          }
+          return turns;
         };
-        run.results.push(result);
-        events.onResult(result);
-        const rate = result.tps ?? result.clientTps ?? 0;
-        if (
-          rate > 0 &&
-          (rate < FLOOR_TPS ||
-            (!warmup &&
-              relativeFloor &&
-              fastest > 0 &&
-              rate < fastest * FLOOR_FRACTION))
-        ) {
-          rowFailure = `ran at ${rate.toFixed(1)} tok/s, far below the other rows, which means it spilled out of VRAM. Stopped to keep the machine responsive`;
-          rowFailureLimited = true;
-          rowFloorStop = true;
+        let batch: Turn[][];
+        const settled = await Promise.allSettled(
+          Array.from({ length: streams }, (_, k) =>
+            lane(k).catch((err) => {
+              lanes.abort(err);
+              throw err;
+            }),
+          ),
+        );
+        signal.removeEventListener("abort", stopLanes);
+        const failed = settled.find((x): x is PromiseRejectedResult => x.status === "rejected");
+        if (failed) {
+          if (signal.aborted) throw abortError();
+          const err: unknown = lanes.signal.reason ?? failed.reason;
+          rowFailure = err instanceof Error ? err.message : String(err);
+          const stop = generationStop(err instanceof RowLimitError, rowFailure);
+          rowFailureLimited = stop.limited;
+          rowFloorStop = stop.slow;
           break;
         }
-        if (!warmup) fastest = Math.max(fastest, rate);
+        batch = settled.map((x) => (x as PromiseFulfilledResult<Turn[]>).value);
+        const repResults: RunResult[] = [];
+        for (const [k, turns] of batch.entries()) {
+          for (const { c, promptIndex: pi, turn } of turns) {
+            const t = c.timings;
+            const genTokens = completionTokens(t, c.usageTokens);
+            const decodeMs = c.ttftMs === null ? null : c.wallMs - c.ttftMs;
+            const result: RunResult = {
+              variant: variant.label,
+              rep,
+              warmup,
+              promptIndex: pi,
+              tps: num(t.predicted_per_second),
+              promptTps: num(t.prompt_per_second),
+              promptTokens: num(t.prompt_n),
+              genTokens,
+              ttftMs: c.ttftMs,
+              wallMs: c.wallMs,
+              clientTps:
+                genTokens !== null && decodeMs && decodeMs > 0
+                  ? (genTokens / decodeMs) * 1000
+                  : null,
+              draftN: num(t.draft_n),
+              draftAccepted: num(t.draft_n_accepted),
+              loadMs: rep === 0 && k === 0 && !turn ? loadMs : null,
+              at: Date.now(),
+              streams,
+              stream: streams > 1 ? k : null,
+              turn,
+              tools: c.serverTools.length ? c.serverTools.map((x) => x.name).join(",") : null,
+              cachedTokens: num(t.cache_n),
+            };
+            run.results.push(result);
+            events.onResult(result);
+            repResults.push(result);
+          }
+        }
+        // A concurrent row is judged on its throughput across streams: one lane runs slower by design.
+        const rates =
+          streams > 1
+            ? [repRate(repResults, true) ?? 0]
+            : repResults.map((r) => r.tps ?? r.clientTps ?? 0);
+        for (const rate of rates) {
+          if (!rowFailure && spilled(rate, warmup, relativeFloor ? fastest : 0)) {
+            rowFailure = `ran at ${rate.toFixed(1)} tok/s, far below the other rows, which means it spilled out of VRAM. Stopped to keep the machine responsive`;
+            rowFailureLimited = true;
+            rowFloorStop = true;
+          }
+          if (!warmup) fastest = Math.max(fastest, rate);
+        }
+        if (rowFloorStop) break;
       }
       if (rowFailure) {
         if (rowFailureLimited) {
@@ -597,6 +795,8 @@ export async function runBenchmark(
         ),
       );
     }
+    // Chat's status poll can still adopt the restore a few seconds later.
+    window.setTimeout(chatHold.release, HOLD_AFTER_RESTORE_MS);
   }
   // A Stop during setup, before any row: reject as a cancel, the restore above already ran.
   if (!run) throw abortError();

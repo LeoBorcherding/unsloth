@@ -3,6 +3,7 @@
 
 import {
   DropdownMenu,
+  DropdownMenuCheckboxItem,
   DropdownMenuContent,
   DropdownMenuItem,
   DropdownMenuLabel,
@@ -22,13 +23,12 @@ import {
   Pdf01Icon,
   Presentation01Icon,
   Search01Icon,
-  Settings02Icon,
   Upload01Icon,
 } from "@hugeicons/core-free-icons";
 import { FolderClosedIcon } from "@/lib/folder-icons";
 import { type TranslationKey, useT } from "@/i18n";
 import { ChevronDownStandardIcon } from "@/lib/chevron-icons";
-import { AiSpeechIcon, SheetIcon, TestTubeOutlineIcon } from "@/lib/hugeicons-derived";
+import { AiSpeechIcon, Settings01Icon, SheetIcon, TestTubeOutlineIcon } from "@/lib/hugeicons-derived";
 import { cn } from "@/lib/utils";
 import { HugeiconsIcon, type IconSvgElement } from "@hugeicons/react";
 import { SortIcon } from "@/lib/sort-icon";
@@ -150,11 +150,20 @@ function FilterMenu({
             data-active={filtersActive(filters)}
             className={ROUND_BUTTON}
           >
-            <HugeiconsIcon icon={FilterMailIcon} strokeWidth={1.75} className="size-5" />
+            <HugeiconsIcon icon={FilterMailIcon} strokeWidth={1.75} className="size-5 -translate-y-[0.5px]" />
           </button>
         </DropdownMenuTrigger>
       </ToolbarTip>
       <DropdownMenuContent align="end" sideOffset={4} className="library-menu w-max min-w-36">
+        <DropdownMenuCheckboxItem
+          checked={filters.unfiledOnly}
+          onCheckedChange={(checked) => onChange({ ...filters, unfiledOnly: checked === true })}
+          onSelect={(event) => event.preventDefault()}
+        >
+          <HugeiconsIcon icon={FolderClosedIcon} strokeWidth={1.75} className={ICON} />
+          {t("library.toolbar.unfiledOnly")}
+        </DropdownMenuCheckboxItem>
+        <DropdownMenuSeparator className="mx-3" />
         {showTypes && (
           <>
             <DropdownMenuLabel className="px-3 pb-1 pt-2 text-muted-foreground font-normal">
@@ -413,7 +422,7 @@ export function LibraryToolbar({
             onClick={onSettings}
             className={cn(ROUND_BUTTON, "text-muted-foreground hover:text-foreground dark:text-foreground")}
           >
-            <HugeiconsIcon icon={Settings02Icon} strokeWidth={1.75} className="size-5" />
+            <HugeiconsIcon icon={Settings01Icon} strokeWidth={1.75} className="size-5" />
           </button>
         </ToolbarTip>
       </div>

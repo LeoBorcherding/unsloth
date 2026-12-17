@@ -25,7 +25,7 @@ from storage import research_runs_db as db
 from core.inference.providers import answers_decisions_only, provider_runs_local_tools
 from models.providers import MAX_JSON_SAFE_INTEGER
 from state import run_subscribers, unattended_runs
-from state.tool_policy import get_tool_policy
+from state.tool_policy import get_tool_policy, tools_off_message
 from hub.services.models import account_access
 from storage import mcp_servers_db, providers_db
 from storage.studio_db import get_chat_message, get_chat_thread, upsert_chat_message
@@ -131,6 +131,7 @@ class RetryResearchRun(BaseModel):
     # Extra fields are ignored, not refused: a newer client must never lose Retry on an older server.
     budgets: dict[str, int] | None = None
     websitePolicy: dict[str, list[str]] | None = None
+    inferenceRequest: dict[str, Any] | None = None
 
     @field_validator("budgets", mode = "before")
     @classmethod
@@ -151,7 +152,7 @@ def _require_tools_enabled() -> None:
     """A run searches the web and the knowledge base from the supervisor's task, outside this
     request, so the caller's server-side tool policy is applied before a run is set going."""
     if get_tool_policy() is False:
-        raise HTTPException(status_code = 403, detail = "Tools are disabled on this server")
+        raise HTTPException(status_code = 403, detail = tools_off_message())
 
 
 def _sync_assistant(run: dict, text: str | None = None) -> None:
@@ -220,11 +221,7 @@ def _watch_if_unattended_stop(
     *,
     replace: bool = False,
 ) -> None:
-    """Cancel ``run`` the way the cancel route does once no tab is following it, if its owner asked.
-
-    ``replace`` for a new attempt under the run's id: a rebind or retry starts its own grace, and a
-    rebound attempt that keeps running drops the watch the previous attempt left behind.
-    """
+    """Cancel run like the cancel route once unattended; replace drops the watch a previous attempt left."""
     run_id = run["id"]
     if not (run.get("config") or {}).get("stopWhenUnattended"):
         if replace:
@@ -272,11 +269,7 @@ def _watch_if_unattended_stop(
 
 
 def rearm_unattended_research_runs(app: Any) -> None:
-    """Watch every unsettled run that asked to stop with its tab, after a restart emptied the watches.
-
-    The supervisor resumes these runs on its own, so waiting for a follower to reattach would let a
-    run whose tab never comes back finish despite the setting. Its grace starts now.
-    """
+    """Re-watch unsettled stop-when-unattended runs; waiting for a tab to reattach would let them finish."""
     from core.training.account_jobs import job_accounts
     for account in job_accounts():
         for run in run_as(account, db.list_all_active):
@@ -290,8 +283,7 @@ def _is_sensitive_key(key: object) -> bool:
 
 
 def _contains_sensitive_key(value: object) -> bool:
-    """Recursively test whether any (possibly nested) mapping key looks sensitive,
-    so credentials cannot be smuggled into a durable run via a nested dict."""
+    """Recursively checks nested keys for sensitive names, so credentials cannot be stored in a run."""
     if isinstance(value, dict):
         return any(
             _is_sensitive_key(key) or _contains_sensitive_key(item) for key, item in value.items()
@@ -301,12 +293,8 @@ def _contains_sensitive_key(value: object) -> bool:
     return False
 
 
-def _sanitize_config(
-    payload: CreateResearchRun,
-    thread: dict,
-    http_request: Request = None,
-) -> dict:
-    request = dict(payload.inferenceRequest)
+def _sanitize_inference_request(raw: dict[str, Any], thread: dict) -> dict:
+    request = dict(raw)
     if _contains_sensitive_key(request):
         raise HTTPException(status_code = 400, detail = "Inference credentials cannot be persisted")
     if any(key in request for key in ("baseUrl", "endpoint", "provider", "tools", "enabledTools")):
@@ -430,6 +418,16 @@ def _sanitize_config(
                 raise ValueError
     except (TypeError, ValueError) as exc:
         raise HTTPException(status_code = 400, detail = "Invalid inferenceRequest value") from exc
+    return request
+
+
+def _sanitize_config(
+    payload: CreateResearchRun,
+    thread: dict,
+    http_request: Request = None,
+) -> dict:
+    request = _sanitize_inference_request(payload.inferenceRequest, thread)
+    model = request["model"]
     rag_scope = payload.ragScope
     if rag_scope is not None:
         allowed_rag = {
@@ -647,9 +645,10 @@ def retry_research_run(
     payload: RetryResearchRun | None = None,
 ):
     _require_tools_enabled()
-    _require_run(run_id)
+    run = _require_run(run_id)
     model_timeout = None
     website_policy = None
+    inference_request = None
     if payload is not None:
         if payload.budgets and "modelTimeoutSeconds" in payload.budgets:
             model_timeout = int(payload.budgets["modelTimeoutSeconds"])
@@ -668,8 +667,17 @@ def retry_research_run(
                 website_policy = normalize_website_policy(payload.websitePolicy)
             except ValueError as exc:
                 raise HTTPException(status_code = 400, detail = str(exc)) from exc
+        if payload.inferenceRequest is not None:
+            inference_request = _sanitize_inference_request(
+                payload.inferenceRequest, get_chat_thread(run["threadId"]) or {}
+            )
     try:
-        db.retry(run_id, model_timeout_seconds = model_timeout, website_policy = website_policy)
+        db.retry(
+            run_id,
+            model_timeout_seconds = model_timeout,
+            website_policy = website_policy,
+            inference_request = inference_request,
+        )
     except (db.ResearchConflictError, KeyError) as exc:
         raise HTTPException(status_code = 409, detail = str(exc)) from exc
     supervisor = getattr(request.app.state, "research_supervisor", None)

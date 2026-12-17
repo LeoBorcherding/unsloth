@@ -8,8 +8,13 @@ from __future__ import annotations
 import os
 from typing import Any, Optional
 
+from hub.utils.hf_tokens import normalize_token
+
 HOSTED_VAE_ENV = "UNSLOTH_DIFFUSION_HOSTED_VAE"
 HOSTED_VAE_COMPONENT = "vae"
+
+_QWEN21_VAE_BYTES = 675_508_656
+_QWEN21_VAE_LAYOUT = "bf9e57b6204af36147d13d124b10a5e7960a79dfc43cc957efade181b45981ae"
 
 
 def hosted_vae_enabled() -> bool:
@@ -39,10 +44,34 @@ def hosted_vae_source(fam: Any, base: Optional[str]) -> Optional[tuple[str, str]
 def hosted_vae_wanted(
     fam: Any, base: Optional[str], *, kind: Optional[str], dtype: Any
 ) -> Optional[tuple[str, str]]:
-    """The hosted VAE this load would read, or None: switch on, full pipeline, bf16 load dtype, a row for the base."""
-    if not hosted_vae_enabled() or kind != "pipeline" or not _is_bf16(dtype):
+    if not hosted_vae_enabled() or not _is_bf16(dtype):
+        return None
+    if kind != "pipeline" and not (
+        kind == "gguf" and getattr(fam, "name", None) == "qwen-image-2.1"
+    ):
         return None
     return hosted_vae_source(fam, base)
+
+
+def _cached_gguf_vae(repo_id: str, filename: str, cache_dir: Optional[str]) -> Optional[str]:
+    from huggingface_hub import try_to_load_from_cache
+
+    from .diffusion_dense_twins import tensor_digest
+    from .diffusion_te_prequant import te_prequant_mirror_path
+
+    mirror = te_prequant_mirror_path(repo_id, filename)
+    for root in dict.fromkeys((cache_dir, None)):
+        try:
+            path = mirror or try_to_load_from_cache(repo_id, filename, cache_dir = root)
+            if (
+                isinstance(path, str)
+                and os.path.getsize(path) == _QWEN21_VAE_BYTES
+                and tensor_digest([path]) == _QWEN21_VAE_LAYOUT
+            ):
+                return path
+        except Exception:  # noqa: BLE001 -- unreadable or malformed cache entry: keep the base VAE
+            continue
+    return None
 
 
 def hosted_vae_plan_files(
@@ -53,18 +82,23 @@ def hosted_vae_plan_files(
     dtype: Any,
     hf_token: Optional[str] = None,
     local_files_only: bool = False,
+    cache_dir: Optional[str] = None,
     logger: Any = None,
 ) -> dict[str, tuple[str, list[tuple[str, int]]]]:
     """``{"vae": (repo_id, [(filename, size)])}`` when the plan may drop the base's dense ``vae/`` weights, else {}.
 
-    Only a Hub-listed file earns the drop; offline, nothing is dropped. Never raises."""
+    Only a Hub-listed pipeline file or a verified cached GGUF companion earns the drop."""
     src = hosted_vae_wanted(fam, base, kind = kind, dtype = dtype)
     if src is None or local_files_only:
         return {}
     repo_id, filename = src
+    if kind == "gguf":
+        if _cached_gguf_vae(repo_id, filename, cache_dir) is None:
+            return {}
+        return {HOSTED_VAE_COMPONENT: (repo_id, [(filename, _QWEN21_VAE_BYTES)])}
     try:
         from huggingface_hub import HfApi
-        infos = HfApi(token = hf_token or None).get_paths_info(repo_id, [filename])
+        infos = HfApi(token = normalize_token(hf_token)).get_paths_info(repo_id, [filename])
         size = next((int(getattr(i, "size", 0) or 0) for i in infos if i.path == filename), 0)
     except Exception as exc:  # noqa: BLE001 -- unresolvable: keep the dense VAE
         if logger is not None:
@@ -88,7 +122,7 @@ def _vae_config(
             source,
             "vae/config.json",
             cache_dir = cache_dir,
-            token = hf_token or None,
+            token = normalize_token(hf_token),
             local_files_only = local_files_only,
         )
     with open(local, encoding = "utf-8") as fh:
@@ -138,36 +172,59 @@ def hosted_vae_pipe_kwargs(
     ``dense_staged`` False: the plan dropped ``vae/``, so a failure must load the base VAE itself, never return {}."""
     src = hosted_vae_wanted(fam, base, kind = kind, dtype = dtype)
     source = config_source or str(base)
-    if src is None:
-        # Planned at bf16, loading at another dtype: the dropped vae/ must still be loaded.
+    path = None
+    if src is not None and kind == "gguf":
+        path = _cached_gguf_vae(*src, cache_dir)
+        if path is None:
+            src = None
+
+    def fallback() -> dict[str, Any]:
         if dense_staged:
             return {}
-        if logger is not None:
-            logger.info(
-                "diffusion.hosted_vae: %s load does not take the bf16 VAE; loading the base vae/",
-                str(dtype).replace("torch.", ""),
+        # A cached GGUF decoder may vanish after planning; the base VAE fallback stays local-only.
+        try:
+            return _dense_vae_kwargs(
+                base,
+                source,
+                dtype,
+                hf_token = hf_token,
+                local_files_only = local_files_only or kind == "gguf",
+                cache_dir = cache_dir,
             )
-        return _dense_vae_kwargs(
-            base,
-            source,
-            dtype,
-            hf_token = hf_token,
-            local_files_only = local_files_only,
-            cache_dir = cache_dir,
-        )
+        except OSError as exc:
+            if kind != "gguf":
+                raise
+            raise RuntimeError(
+                "The cached Qwen-Image-2.1 decoder is unavailable. Retry the load to include "
+                "the base decoder in the download plan."
+            ) from exc
+
+    if src is None:
+        return fallback()
     repo_id, filename = src
     try:
         from .diffusion_te_prequant import te_prequant_mirror_path
 
         # The plan leaves a mirrored file out of staging, so read it in place.
-        path = te_prequant_mirror_path(repo_id, filename)
-        if path is None:
+        path = path or te_prequant_mirror_path(repo_id, filename)
+        if path is None and local_files_only and cache_dir is not None:
+            # Like the base prefetch, keep an offline pipeline usable after a cache-folder change.
+            from utils.hf_xet_fallback import hf_hub_download_with_xet_fallback
+            path = hf_hub_download_with_xet_fallback(
+                repo_id,
+                filename,
+                normalize_token(hf_token),
+                cache_dir = cache_dir,
+                reuse_other_cache_root = True,
+                local_files_only = True,
+            )
+        elif path is None:
             from huggingface_hub import hf_hub_download
             path = hf_hub_download(
                 repo_id,
                 filename,
                 cache_dir = cache_dir,
-                token = hf_token or None,
+                token = normalize_token(hf_token),
                 local_files_only = local_files_only,
             )
         config = _vae_config(
@@ -190,16 +247,7 @@ def hosted_vae_pipe_kwargs(
                 filename,
                 exc,
             )
-    if dense_staged:
-        return {}
-    return _dense_vae_kwargs(
-        base,
-        source,
-        dtype,
-        hf_token = hf_token,
-        local_files_only = local_files_only,
-        cache_dir = cache_dir,
-    )
+    return fallback()
 
 
 def _dense_vae_kwargs(
@@ -225,6 +273,8 @@ def _dense_vae_kwargs(
     }
     if cache_dir:
         kwargs["cache_dir"] = cache_dir
-    if hf_token:
-        kwargs["token"] = hf_token
+    hub_token = normalize_token(hf_token)
+    # False is kept: it means anonymous, while an omitted token falls back to the cached login.
+    if hub_token is not None:
+        kwargs["token"] = hub_token
     return {HOSTED_VAE_COMPONENT: vae_cls.from_pretrained(str(base), **kwargs)}
