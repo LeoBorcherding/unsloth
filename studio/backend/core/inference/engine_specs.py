@@ -55,8 +55,11 @@ class ServerEngine:
     fingerprint: tuple = ()
     # Request fields a strict server rejects.
     body_omit: tuple = ()
+    prompt_progress = False
     # The engine sets its own CUDA/HIP_VISIBLE_DEVICES from card numbers, so Studio sets no mask.
     sets_device_mask = False
+    # gfx targets the engine ships AMD builds for; empty: no per-card check on ROCm.
+    rocm_gfx: tuple = ()
     picks_context = False
 
     def digest(self) -> str:
