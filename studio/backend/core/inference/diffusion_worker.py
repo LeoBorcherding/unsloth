@@ -459,8 +459,12 @@ class DiffusionWorkerClient:
     def getattr(self, name: str) -> Any:
         return self.getattr_from(name)[0]
 
-    def getattr_from(self, name: str) -> tuple[Any, int]:
-        _, pending = self.submit("getattr", name)
+    def getattr_from(
+        self,
+        name: str,
+        only_generation: Optional[int] = None,
+    ) -> tuple[Any, int]:
+        _, pending = self.submit("getattr", name, only_generation = only_generation)
         return self.result(pending), pending.generation
 
     def shutdown(self, timeout: float = _SHUTDOWN_TIMEOUT_SECONDS) -> None:
@@ -713,6 +717,34 @@ class DiffusionWorkerBackend:
         the worker, since the server's allocator does not see it. ``visible`` maps ordinals when the
         parent visibility list is unknown."""
         return self._client.call(_WORKER_FN + "reclaimable_gpu_memory_gb", visible)
+
+    # Idle checks (account retirement, a Stop) read these: with no worker running there is nothing to report,
+    # and asking would start one.
+    _replica_backends = None
+
+    def _live_generation(self) -> Optional[int]:
+        session = self._client._session
+        return session.generation if session and self._client.is_live(session.generation) else None
+
+    @property
+    def _active_generate_account(self) -> Any:
+        # Pinned to the running worker, so a check never starts one.
+        generation = self._live_generation()
+        if generation is None:
+            return None
+        try:
+            return self._client.getattr_from("_active_generate_account", generation)[0]
+        except DiffusionWorkerCrashed:
+            return None
+
+    def loading_repo_ids(self) -> Any:
+        generation = self._live_generation()
+        if generation is None:
+            return []
+        try:
+            return self._client.call_from("loading_repo_ids", only_generation = generation)[0]
+        except DiffusionWorkerCrashed:
+            return []
 
     def generation_in_flight(self) -> bool:
         return self._in_flight > 0

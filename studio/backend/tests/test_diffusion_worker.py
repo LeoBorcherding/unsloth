@@ -91,6 +91,9 @@ _FAKE = textwrap.dedent(
             sys.stderr.flush()
             os._exit(3)
 
+        def loading_repo_ids(self):
+            return ["repo-a"]
+
         def swap_state(self):
             self._state = Holder()
 
@@ -805,6 +808,22 @@ def test_the_workers_device_cache_is_released_only_while_it_runs(backend, monkey
     # Dead and not respawned: nothing to release, and no worker started just to release it.
     assert diffusion_worker.release_worker_device_cache() is False
     assert backend._client.pid is None or backend._client._session.dead is not None
+
+
+def test_idle_account_checks_never_start_a_worker(backend, monkeypatch):
+    from core.inference import diffusion_engine_router, diffusion_worker
+
+    monkeypatch.setattr(diffusion_worker, "_worker_backend", backend)
+    assert diffusion_engine_router.cancel_generation_for_account("acct-1") is False
+    assert backend.loading_repo_ids() == []
+    assert backend._client._session is None
+    backend.status()
+    assert backend.loading_repo_ids() == ["repo-a"]
+    with pytest.raises(DiffusionWorkerCrashed):
+        backend.crash()
+    assert diffusion_engine_router.cancel_generation_for_account("acct-1") is False
+    assert backend.loading_repo_ids() == []
+    assert backend._client._session.dead is not None
 
 
 def test_the_audio_handoff_credits_the_workers_image_model(monkeypatch):
