@@ -8411,6 +8411,7 @@ export const ja = {
       },
       setup: {
         ready: "これらのモデルは GPU ではなく AMD NPU で実行されます。",
+        gpuFaster: "この PC の GPU は同じモデルを数倍速く実行できます。NPU も引き続き使用できます。",
         driverSetup: "NPU ドライバーのセットアップ",
         startRuntime: "NPU ランタイムを起動",
         enable: "NPU を有効にする",

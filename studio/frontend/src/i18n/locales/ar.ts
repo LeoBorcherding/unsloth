@@ -8497,6 +8497,7 @@ export const ar = {
       },
       setup: {
         ready: "تعمل هذه النماذج على AMD NPU، وليس على GPU.",
+        gpuFaster: "تشغّل GPU في هذا الكمبيوتر النماذج نفسها أسرع بعدة مرات. لا يزال NPU متاحًا.",
         driverSetup: "إعداد برنامج تشغيل NPU",
         startRuntime: "بدء بيئة تشغيل NPU",
         enable: "تفعيل NPU",

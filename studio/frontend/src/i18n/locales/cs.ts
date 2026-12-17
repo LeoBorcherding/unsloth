@@ -8930,6 +8930,7 @@ export const cs = {
       },
       setup: {
         ready: "Tyto modely běží na AMD NPU, ne na GPU.",
+        gpuFaster: "GPU v tomto počítači spouští stejné modely několikanásobně rychleji. NPU je stále k dispozici.",
         driverSetup: "Nastavení ovladače NPU",
         startRuntime: "Spustit běhové prostředí NPU",
         enable: "Zapnout NPU",

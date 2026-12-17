@@ -8544,6 +8544,7 @@ export const ptBR = {
       },
       setup: {
         ready: "Estes modelos rodam na NPU da AMD, não na GPU.",
+        gpuFaster: "A GPU deste PC roda os mesmos modelos várias vezes mais rápido. A NPU continua disponível.",
         driverSetup: "Configuração do driver da NPU",
         startRuntime: "Iniciar o runtime da NPU",
         enable: "Ativar NPU",

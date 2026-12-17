@@ -8913,6 +8913,7 @@ export const vi = {
       },
       setup: {
         ready: "Các mô hình này chạy trên NPU của AMD, không phải trên GPU.",
+        gpuFaster: "GPU trong PC này chạy cùng các mô hình nhanh hơn nhiều lần. NPU vẫn có thể sử dụng.",
         driverSetup: "Thiết lập trình điều khiển NPU",
         startRuntime: "Khởi động runtime NPU",
         enable: "Bật NPU",

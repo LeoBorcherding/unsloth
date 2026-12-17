@@ -1306,6 +1306,49 @@ def _rocm_supported_gfx_from_gpu_name(name: str) -> Optional[str]:
     return None
 
 
+def strix_halo_gpu_present() -> Optional[bool]:
+    """Whether an AMD GPU on this host is Strix Halo (gfx1151), from the physical inventory; None when the AMD probes could not say or have not run yet. Never waits on a probe: it feeds an advisory hint on a request path, so a cold cache answers None and refreshes in the background. Not gated on a ROCm wheel: it describes the part, not the install."""
+    inventory = get_physical_gpu_inventory(block = False)
+    name_pattern = next(pattern for pattern, arch in _GPU_NAME_GFX_TABLE if arch == "gfx1151")
+    unclassified = 0
+    for device in inventory.get("devices") or []:
+        if device.get("vendor") != "amd":
+            continue
+        archs = [
+            str(arch).lower()
+            for arch in (device.get("gfx"), *(device.get("gfx_candidates") or []))
+            if arch
+        ]
+        if "gfx1151" in archs or re.search(name_pattern, device.get("name") or "", re.IGNORECASE):
+            return True
+        # Known not to be Strix Halo only when an arch or a mapped name says which chip it is.
+        named = any(
+            re.search(p, device.get("name") or "", re.IGNORECASE)
+            for p, _arch in _GPU_NAME_GFX_TABLE
+        )
+        unclassified += not (archs or named)
+    if platform.system() == "Linux":
+        # sysfs carries no name and rocminfo may not exist; amdkfd names the arch regardless.
+        from . import amd
+
+        targets = amd.amd_kfd_gpu_gfx_targets()
+        if targets is not None and "gfx1151" in targets:
+            return True
+        # A blank target (no gfx_target_version) is unclassified, not a different chip.
+        if targets and "" in targets:
+            return None
+        if unclassified and len(targets or []) >= unclassified:
+            return False
+    if unclassified:
+        # An AMD GPU nothing could identify is unknown, not "no": the caller caches False.
+        return None
+    unanswered = inventory.get("unanswered") or []
+    # Unknown with no vendor named is the cold cache, which has asked nobody yet.
+    if "amd" in unanswered or (inventory.get("unknown") and not unanswered):
+        return None
+    return False
+
+
 def _amd_device_can_establish_a_mismatch(device: Dict[str, Any]) -> bool:
     """Whether this AMD adapter is one the installers would have given a ROCm wheel: a stack that deliberately declines a card cannot then call the CPU wheel beside it a fault. The arch is consulted only when something can name it, so a host with no ROCm userspace reports no candidates and stays counted, which is the conservative direction."""
     candidates = [
