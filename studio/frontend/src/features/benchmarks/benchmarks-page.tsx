@@ -3,7 +3,7 @@
 
 // Benchmarks: sweep load settings on the loaded GGUF and chart what each one does to
 // throughput, draft acceptance and load time on this machine. Setup, results and a
-// Train-style run preview on one tab; saved runs on History.
+// Train-style run preview on one tab; saved sweeps on Sweep history (Evals keep their own).
 
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import {
@@ -250,7 +250,7 @@ function BenchSubNav({
       value: "history",
       label: (
         <>
-          History
+          Sweep history
           {runCount > 0 && (
             <span className="ml-1.5 font-normal tabular-nums text-muted-foreground">
               {runCount}

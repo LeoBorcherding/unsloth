@@ -157,7 +157,8 @@ export function HistoryGrid({
   if (runs.length === 0) {
     return (
       <p className="py-16 text-center text-sm text-muted-foreground">
-        No saved runs yet. Every benchmark is kept here as it runs.
+        No saved sweeps yet. Every Config sweep is kept here as it runs; Evals keep
+        their own history on the Evals tab.
       </p>
     );
   }
