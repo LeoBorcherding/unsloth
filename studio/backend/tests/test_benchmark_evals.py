@@ -18,6 +18,13 @@ from routes import benchmark as benchmark_routes
 from utils.account_context import AccountContext, run_as
 
 
+
+@pytest.fixture(autouse = True)
+def _known_tasks(monkeypatch):
+    # The real index needs lm_eval and takes seconds; runs here only need their task listed.
+    known = [benchmark_routes.BenchmarkTaskInfo(id = i, name = i) for i in ("arc_easy", "mmlu")]
+    monkeypatch.setattr(benchmark_routes, "_task_cache", known)
+
 # Shapes as lm_eval 0.4.x writes them: "<metric>,<filter>" plus "<metric>_stderr,<filter>".
 ARC_RESULTS = {
     "results": {
@@ -130,6 +137,10 @@ def test_run_targets_the_bound_studio_address():
     assert benchmark_routes._studio_base_url(req) == "http://[::1]:18921"
     req.app.state.server_port = None
     assert benchmark_routes._studio_base_url(req) is None
+    # Native TLS: server_port speaks HTTPS, so lm_eval dials the plain loopback listener.
+    req.app.state.server_port = 18921
+    req.app.state.loopback_http_port = 18922
+    assert benchmark_routes._studio_base_url(req) == "http://127.0.0.1:18922"
 
 
 def _orchestrator(monkeypatch, task):
@@ -1039,22 +1050,17 @@ def test_radar_export_with_too_few_tasks_is_a_400_that_says_why(monkeypatch):
 
 
 @pytest.mark.parametrize("task", ["../../../../escaped", "/tmp/evil/task.yaml", "..\\..\\win"])
-def test_a_task_path_cannot_write_results_outside_the_evals_folder(monkeypatch, task):
+def test_a_task_outside_the_index_never_runs_or_writes(monkeypatch, task):
+    # lm_eval would load a YAML path and import the Python beside it.
     import asyncio
 
     import routes.inference as inference_routes
-    from utils.paths.storage_roots import outputs_root
 
-    backend = _orchestrator(monkeypatch, lambda params: {"results": {"t": {"acc,none": 1.0}}})
+    ran = []
+    backend = _orchestrator(monkeypatch, lambda params: ran.append(params) or {"results": {}})
     monkeypatch.setattr(benchmark_routes, "get_benchmark_backend", lambda: backend)
     monkeypatch.setattr(benchmark_routes, "_lm_eval_available", True)
     monkeypatch.setattr(benchmark_routes, "_gguf_backend_supported", lambda: True)
-    monkeypatch.setattr(
-        benchmark_routes,
-        "resolve_model_details",
-        lambda *a, **k: {"model": "stub", "model_args": {}, "tasks": [task]},
-    )
-    monkeypatch.setattr(benchmark_routes, "parse_run_summary", lambda *a, **k: None)
     monkeypatch.setattr(
         inference_routes,
         "get_llama_cpp_backend",
@@ -1062,14 +1068,16 @@ def test_a_task_path_cannot_write_results_outside_the_evals_folder(monkeypatch, 
     )
     req = benchmark_routes.BenchmarkRunRequest(checkpoint_path = "m.gguf", task = task)
     http = SimpleNamespace(app = SimpleNamespace(state = SimpleNamespace(server_port = 1)))
-    asyncio.run(benchmark_routes.run_benchmark(req, http, current_subject = "u"))
+    with pytest.raises(benchmark_routes.HTTPException) as refused:
+        asyncio.run(benchmark_routes.run_benchmark(req, http, current_subject = "u"))
+    assert refused.value.status_code == 400 and "Unknown benchmark task" in refused.value.detail
+    assert ran == [] and not backend.is_active()
 
-    saved = next(
-        e["line"] for e in backend.get_logs_since(0)[0] if e["line"].startswith("Results saved to ")
-    )
-    path = Path(saved.removeprefix("Results saved to ")).resolve()
-    evals = (outputs_root() / "evals").resolve()
-    assert path.parent.parent == evals and path.name == "results.json"
+    # The folder name keeps only safe characters, whatever the task id holds.
+    from utils.paths.storage_roots import outputs_root
+
+    out = Path(benchmark_routes._eval_output_dir(task, "20261216_120000")).resolve()
+    assert out.parent == (outputs_root() / "evals").resolve()
 
 
 def test_the_warmup_thread_and_a_request_build_the_task_index_once(monkeypatch):
@@ -1095,21 +1103,19 @@ def test_the_warmup_thread_and_a_request_build_the_task_index_once(monkeypatch):
     assert builds == [1]
 
 
-class _FakeLmEval:
-    """lm_eval stand-in that records which thread imports lm_eval.tasks, or fails like a broken install."""
+class _FakeImports:
+    """Stand-ins for datasets and lm_eval that record which thread imports them, or fail."""
 
-    def __init__(self, error = None):
-        self.error = error
-        self.on_main_thread: list[bool] = []
+    NAMES = ("datasets", "lm_eval", "lm_eval.tasks")
 
-    def find_spec(
-        self,
-        name,
-        path = None,
-        target = None,
-    ):
+    def __init__(self, fail = ()):
+        self.fail = dict(fail)
+        self.on_main_thread: dict[str, bool] = {}
+
+    def find_spec(self, name, path = None, target = None):
         import importlib.util
-        if name in ("lm_eval", "lm_eval.tasks"):
+
+        if name in self.NAMES:
             return importlib.util.spec_from_loader(name, self, is_package = True)
         return None
 
@@ -1117,40 +1123,45 @@ class _FakeLmEval:
         return None
 
     def exec_module(self, module):
-        if module.__name__ != "lm_eval.tasks":
-            return
-        self.on_main_thread.append(threading.current_thread() is threading.main_thread())
-        if self.error is not None:
-            raise self.error
-        module.TaskManager = lambda: SimpleNamespace(all_tasks = ["arc_easy"], task_index = {})
+        name = module.__name__
+        self.on_main_thread[name] = threading.current_thread() is threading.main_thread()
+        if name in self.fail:
+            raise self.fail[name]
+        if name == "lm_eval.tasks":
+            module.TaskManager = lambda: SimpleNamespace(all_tasks = ["arc_easy"], task_index = {})
 
 
 def _load_routes_with(monkeypatch, fake):
     import importlib.util
     import sys
 
-    for name in [m for m in sys.modules if m == "lm_eval" or m.startswith("lm_eval.")]:
+    for name in [m for m in sys.modules if m.split(".")[0] in ("lm_eval", "datasets")]:
         monkeypatch.delitem(sys.modules, name)
     monkeypatch.setattr(sys, "meta_path", [fake, *sys.meta_path])
-    spec = importlib.util.spec_from_file_location(
-        "_benchmark_routes_probe", benchmark_routes.__file__
-    )
+    spec = importlib.util.spec_from_file_location("_benchmark_routes_probe", benchmark_routes.__file__)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
+    module._warmup.join(10)
     return module
 
 
-def test_lm_eval_is_imported_on_the_main_thread_before_the_warmup_starts(monkeypatch):
-    # Importing it lazily on the warmup thread raced the Mac hardware probe's mlx_vlm import:
-    # both import datasets, and importlib's deadlock detection left it half initialized.
-    fake = _FakeLmEval()
+def test_datasets_is_imported_on_the_main_thread_and_lm_eval_on_the_warmup(monkeypatch):
+    # Both on the warmup thread raced the Mac hardware probe's mlx_vlm import of datasets:
+    # importlib's deadlock detection left datasets half initialized and every eval failed.
+    fake = _FakeImports()
     module = _load_routes_with(monkeypatch, fake)
     assert module._lm_eval_available
-    assert fake.on_main_thread == [True]
+    assert fake.on_main_thread == {"datasets": True, "lm_eval": False, "lm_eval.tasks": False}
+    assert [t.id for t in module._get_task_cache()][0] == "arc_easy"
 
 
 def test_a_broken_lm_eval_install_does_not_stop_startup(monkeypatch):
-    module = _load_routes_with(monkeypatch, _FakeLmEval(RuntimeError("half initialized")))
+    module = _load_routes_with(
+        monkeypatch, _FakeImports({"lm_eval.tasks": RuntimeError("half initialized")})
+    )
+    assert "mmlu" in [t.id for t in module._get_task_cache()]
+
+    module = _load_routes_with(monkeypatch, _FakeImports({"datasets": ImportError("CastError")}))
     assert module._lm_eval_available is False
     assert "Restart Unsloth Studio" in module._lm_eval_missing_detail()
 
@@ -1188,3 +1199,106 @@ def test_lm_eval_installed_after_startup_says_restart(monkeypatch):
     assert installed.value.status_code == 400
     assert "Restart Unsloth Studio" in installed.value.detail
     assert not backend.is_active()
+
+
+def test_task_config_reads_num_fewshot_through_includes(monkeypatch, tmp_path):
+    import asyncio
+
+    pytest.importorskip("lm_eval.tasks._yaml_loader")
+    (tmp_path / "base.yaml").write_text("num_fewshot: 0\nprocess_docs: !function utils.p\n")
+    (tmp_path / "child.yaml").write_text("include: base.yaml\ntask: child\n")
+    (tmp_path / "own.yaml").write_text("include: base.yaml\nnum_fewshot: 5\n")
+    index = {
+        "child": {"yaml_path": str(tmp_path / "child.yaml")},
+        "own": {"yaml_path": str(tmp_path / "own.yaml")},
+    }
+    monkeypatch.setattr(benchmark_routes, "_lm_eval_available", True)
+    monkeypatch.setattr(
+        benchmark_routes, "_get_task_manager", lambda: SimpleNamespace(task_index = index)
+    )
+
+    def config(task_id):
+        return asyncio.run(benchmark_routes.get_task_config(task_id, current_subject = "u"))
+
+    assert config("child").num_fewshot == 0
+    assert config("own").num_fewshot == 5
+    assert config("missing").num_fewshot is None
+
+
+def test_task_list_and_config_reads_stay_off_the_event_loop(monkeypatch):
+    import asyncio
+
+    seen = []
+
+    def build():
+        seen.append(threading.get_ident())
+        return [benchmark_routes.BenchmarkTaskInfo(id = "arc_easy", name = "arc_easy")]
+
+    monkeypatch.setattr(benchmark_routes, "_task_lock", threading.RLock())
+    monkeypatch.setattr(benchmark_routes, "_task_cache", None)
+    monkeypatch.setattr(benchmark_routes, "_build_task_cache", build)
+    monkeypatch.setattr(benchmark_routes, "_lm_eval_available", True)
+    monkeypatch.setattr(
+        benchmark_routes,
+        "_get_task_manager",
+        lambda: seen.append(threading.get_ident()) or SimpleNamespace(task_index = {}),
+    )
+
+    async def calls():
+        loop = threading.get_ident()
+        await benchmark_routes.list_benchmark_tasks(current_subject = "u")
+        await benchmark_routes.get_task_config("arc_easy", current_subject = "u")
+        return loop
+
+    loop = asyncio.run(calls())
+    assert len(seen) == 2 and loop not in seen
+
+
+def _chart(fn, runs, metric):
+    import matplotlib.pyplot as plt
+
+    fig, ax = fn(runs, metric, 6, 4, "dark")
+    texts = [t.get_text() for t in ax.texts]
+    out = (ax, texts, ax.get_ylabel(), ax.get_legend_handles_labels()[1])
+    plt.close(fig)
+    return out
+
+
+def _run(model, task, metrics, shots = 0):
+    return {"model": model, "task": task, "num_fewshot": shots, "created_at": "2026-12-16", "metrics": metrics}
+
+
+def test_a_run_without_the_metric_is_drawn_as_missing_not_zero():
+    from core.benchmark import graph
+
+    runs = [
+        _run("m", "arc_easy", [{"name": "acc,none", "score": 0.6}]),
+        _run("m", "gsm8k", [{"name": "exact_match,strict-match", "score": 0.3}]),
+    ]
+    ax, texts, ylabel, _ = _chart(graph._bar_chart_inner, runs, "acc,none")
+    assert texts == ["60.0%", "n/a"] and ylabel == "Score (%)"
+
+
+def test_non_ratio_metrics_keep_their_own_units():
+    from core.benchmark import graph
+
+    runs = [
+        _run("m", "wikitext", [{"name": "bits_per_byte,none", "score": 0.7}]),
+        _run("n", "wikitext", [{"name": "bits_per_byte,none", "score": 0.65}]),
+    ]
+    _, texts, ylabel, _ = _chart(graph._bar_chart_inner, runs, "bits_per_byte,none")
+    assert texts == ["0.7000", "0.6500"] and ylabel == "Score"
+
+
+def test_a_model_run_twice_on_a_task_keeps_both_series():
+    from core.benchmark import graph
+
+    runs = [
+        _run("org/m", "arc_easy", [{"name": "acc,none", "score": 0.5}], shots = 0),
+        _run("org/m", "arc_easy", [{"name": "acc,none", "score": 0.6}], shots = 5),
+        _run("org/m", "arc_easy", [{"name": "acc,none", "score": 0.61}], shots = 5),
+    ]
+    ax, _, _, legend = _chart(graph._grouped_bar_chart_inner, runs, "acc,none")
+    assert legend == ["m (0-shot)", "m (5-shot, run 1)", "m (5-shot, run 2)"]
+    heights = sorted(round(b.get_height(), 1) for c in ax.containers for b in c)
+    assert heights == [50.0, 60.0, 61.0]

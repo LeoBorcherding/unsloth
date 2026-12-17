@@ -17,8 +17,6 @@ import time
 from pathlib import Path
 from typing import Any, AsyncGenerator, Optional
 
-import yaml
-
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import StreamingResponse
 from loggers import get_logger
@@ -33,6 +31,7 @@ from hub.utils.host_paths import host_paths_visible, redact_host_paths, redact_p
 from core.training.account_jobs import _has_managed_accounts
 from utils.account_context import AccountContext, current_account
 from utils.host_policy import LOOPBACK_FALLBACK_HOST, dial_host
+from utils.studio_tls import loopback_http_port
 from utils.paths.storage_roots import outputs_root
 
 from models.benchmark import (
@@ -231,33 +230,39 @@ def _get_task_manager():
     global _task_mgr_cache
     with _task_lock:
         if _task_mgr_cache is None:
-            _task_mgr_cache = _lm_eval_tasks.TaskManager()
+            # Here, not at module load: importing lm_eval costs every Studio start seconds.
+            import lm_eval.tasks as lm_eval_tasks
+
+            _task_mgr_cache = lm_eval_tasks.TaskManager()
         return _task_mgr_cache
 
 
 router = APIRouter()
 logger = get_logger(__name__)
 
-# Imported here on the main thread, not lazily on the warmup thread: on a Mac the hardware probe
-# imports mlx_vlm, which imports datasets too, and two threads importing datasets at once deadlock.
-# Any error, not only ImportError: a broken install must not stop Unsloth Studio from starting.
-try:
-    import lm_eval.tasks as _lm_eval_tasks
-    _lm_eval_available = True
-except Exception as _lm_eval_error:
-    if importlib.util.find_spec("lm_eval") is not None:
-        logger.warning(f"lm_eval is installed but failed to import: {_lm_eval_error}")
-    _lm_eval_available = False
+# Only whether it is installed; lm_eval itself is imported on the warmup thread.
+_lm_eval_available = importlib.util.find_spec("lm_eval") is not None
+if _lm_eval_available:
+    # datasets (and the torch it pulls in) on the main thread first: on a Mac the hardware probe
+    # imports mlx_vlm, which imports datasets too, and two threads importing it at once deadlock
+    # in importlib and leave it half initialized. Any error leaves Evals off, never Studio down.
+    try:
+        import datasets  # noqa: F401
+    except Exception as e:
+        logger.warning(f"lm_eval is installed but its datasets dependency failed to import: {e}")
+        _lm_eval_available = False
 
 # Building the lm_eval task index is slow; warm it so the first /tasks doesn't wait.
-threading.Thread(target = _get_task_cache, daemon = True).start()
+_warmup = threading.Thread(target = _get_task_cache, daemon = True, name = "evals-task-index")
+_warmup.start()
 
 
 @router.get("/tasks", response_model = BenchmarkTasksResponse)
 async def list_benchmark_tasks(current_subject: str = Depends(get_current_subject)):
     """The curated shortlist merged with every lm_eval task."""
     try:
-        tasks = _get_task_cache()
+        # Off the event loop: the first call waits for the warmup thread's index build.
+        tasks = await asyncio.to_thread(_get_task_cache)
         return BenchmarkTasksResponse(tasks = tasks)
     except Exception as e:
         logger.error(f"Error listing benchmark tasks: {e}", exc_info = True)
@@ -269,37 +274,31 @@ async def list_benchmark_tasks(current_subject: str = Depends(get_current_subjec
 
 @router.get("/task/{task_id}/config", response_model = BenchmarkTaskConfigResponse)
 async def get_task_config(task_id: str, current_subject: str = Depends(get_current_subject)):
-    """Load a single task's YAML config and return its metadata (num_fewshot, etc.)."""
+    """A task's default num_fewshot, with the templates its YAML includes applied."""
     if not _lm_eval_available:
         return BenchmarkTaskConfigResponse(task_id = task_id, num_fewshot = None)
+    num_fewshot = await asyncio.to_thread(_task_num_fewshot, task_id)
+    return BenchmarkTaskConfigResponse(task_id = task_id, num_fewshot = num_fewshot)
 
+
+def _task_num_fewshot(task_id: str) -> Optional[int]:
+    """None: no default, the user can set one. 0: few-shot is disabled."""
     try:
-        task_mgr = _get_task_manager()
-        idx = task_mgr.task_index.get(task_id)
+        idx = _get_task_manager().task_index.get(task_id)
         if idx is None:
-            return BenchmarkTaskConfigResponse(task_id = task_id, num_fewshot = None)
-
+            return None
         # task_index entries are dicts or Entry objects depending on the lm_eval version.
         yaml_path = idx.get("yaml_path") if hasattr(idx, "get") else getattr(idx, "yaml_path", None)
         if not yaml_path or yaml_path == -1:
-            return BenchmarkTaskConfigResponse(task_id = task_id, num_fewshot = None)
+            return None
+        from lm_eval.tasks._yaml_loader import load_yaml
 
-        # lm_eval YAMLs use !function tags; register a no-op constructor for them.
-        yaml.add_constructor("!function", lambda loader, node: None, Loader = yaml.FullLoader)
-        with open(yaml_path, encoding = "utf-8") as f:
-            cfg = yaml.full_load(f)
-        if not isinstance(cfg, dict):
-            return BenchmarkTaskConfigResponse(task_id = task_id, num_fewshot = None)
-        nf = cfg.get("num_fewshot")
-        # null: no default, the user can set one. 0: few-shot is disabled.
-        if nf is None:
-            num_fewshot: int | None = None
-        else:
-            num_fewshot = int(nf)
-        return BenchmarkTaskConfigResponse(task_id = task_id, num_fewshot = num_fewshot)
+        # Many tasks inherit num_fewshot through `include:`; !function tags stay unresolved.
+        nf = load_yaml(yaml_path, resolve_func = False, recursive = True).get("num_fewshot")
+        return None if nf is None else int(nf)
     except Exception as e:
         logger.warning(f"Failed to load config for task '{task_id}': {e}")
-        return BenchmarkTaskConfigResponse(task_id = task_id, num_fewshot = None)
+        return None
 
 
 # lm_eval with the gguf backend is not on PyPI yet (EleutherAI/lm-evaluation-harness#4012).
@@ -433,6 +432,10 @@ def _run_model_label(model: str) -> str:
 def _studio_base_url(http_request: Request) -> Optional[str]:
     """The address this server listens on, for lm_eval's requests back to it."""
     state = http_request.app.state
+    # Under native TLS server_port speaks HTTPS; lm_eval calls the plain loopback listener.
+    loopback = loopback_http_port(state)
+    if loopback is not None:
+        return f"http://127.0.0.1:{loopback}"
     port = getattr(state, "server_port", None)
     if not isinstance(port, int) or port <= 0:
         return None
@@ -467,6 +470,13 @@ async def run_benchmark(
             raise HTTPException(
                 status_code = 400,
                 detail = "Evals score GGUF models only. Load a GGUF model and try again.",
+            )
+        # A YAML path would load that file and import the Python beside it: only indexed tasks run.
+        known = await asyncio.to_thread(_get_task_cache)
+        if request.task not in {t.id for t in known}:
+            raise HTTPException(
+                status_code = 400,
+                detail = "Unknown benchmark task. Pick one from the task list.",
             )
         if not _requested_model_resident(request.checkpoint_path):
             raise HTTPException(

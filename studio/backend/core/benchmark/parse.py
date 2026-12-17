@@ -39,6 +39,22 @@ _DEFAULT_METRIC_PRIORITY = (
 )
 
 
+# A score is a 0-1 ratio (drawn as %) only when its name reads like one: bits_per_byte 0.7 is not 70%.
+# The frontend's lib/metric-units.ts applies the same two patterns.
+_RATIO_NAME_RE = re.compile(r"acc|exact|match|strict|flexible|f1|score|(^|[^a-z])em([^a-z]|$)", re.I)
+_LOWER_IS_BETTER_RE = re.compile(r"perplexity|bits_per_byte|loss|(^|[^a-z])ter([^a-z]|$)", re.I)
+
+
+def is_ratio_metric(name: str, score) -> bool:
+    return (
+        isinstance(score, (int, float))
+        and not isinstance(score, bool)
+        and bool(_RATIO_NAME_RE.search(name or ""))
+        and not _LOWER_IS_BETTER_RE.search(name or "")
+        and 0.0 <= score <= 1.0
+    )
+
+
 def pick_default_metric(metrics: list) -> str:
     """The headline metric name from a parsed metrics list, or "" if none is known."""
     names = [m.get("name") for m in metrics if isinstance(m, dict) and m.get("name")]

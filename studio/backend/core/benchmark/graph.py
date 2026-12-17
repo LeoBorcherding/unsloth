@@ -4,7 +4,8 @@
 """Generate benchmark comparison charts using matplotlib."""
 
 import io
-from typing import Any
+import threading
+from typing import Any, Optional
 
 import matplotlib
 
@@ -12,6 +13,8 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import matplotlib.ticker as mticker
 import numpy as np
+
+from core.benchmark.parse import is_ratio_metric
 
 
 # Themes for plt.style.context.
@@ -114,40 +117,34 @@ def _make_label(run: dict[str, Any]) -> str:
     return f"{task}\n{short_model}\n{date_str}"
 
 
-def _get_metric_score(metrics: list[dict], metric_name: str) -> float:
-    """Find the score for a given metric name.
+# A chart point: (value, is_percent). None when the run lacks the metric: drawing it as 0 reads as measured.
+_Point = tuple[Optional[float], bool]
 
-    Returns the score as a value suitable for display on a percentage axis.
-    If the raw score is in ratio form (0 to 1), it is scaled to 0 to 100.
-    If it is already in percentage form (>1), it is returned as-is.
-    """
-    raw = None
+
+def _point(name: str, raw: Any) -> _Point:
+    if not isinstance(raw, (int, float)) or isinstance(raw, bool):
+        return None, False
+    if is_ratio_metric(name, raw):
+        return raw * 100.0, True
+    return float(raw), False
+
+
+def _get_metric_point(metrics: list[dict], metric_name: str) -> _Point:
+    """The run's score for a metric name (exact, else substring match), in its own unit."""
     lower = metric_name.lower()
-    for m in metrics:
-        if m.get("name") == metric_name:
-            raw = m.get("score", 0.0)
-            break
-    if raw is None:
-        for m in metrics:
-            if lower in m.get("name", "").lower():
-                raw = m.get("score", 0.0)
-                break
-    if raw is None:
-        return 0.0
-    if 0.0 <= raw <= 1.0:
-        return raw * 100.0
-    return raw
+    match = next((m for m in metrics if m.get("name") == metric_name), None) or next(
+        (m for m in metrics if lower in m.get("name", "").lower()), None
+    )
+    return (None, False) if match is None else _point(match.get("name", ""), match.get("score"))
 
 
-def _resolve_accuracy(run: dict[str, Any]) -> float:
-    """Return the primary metric score for a run (0 to 100)."""
-    default = run.get("default_metric", "")
-    if default:
-        for m in run.get("metrics", []):
-            if m.get("name") == default:
-                raw = m.get("score", 0.0)
-                return raw * 100.0 if 0.0 <= raw <= 1.0 else raw
-    return 0.0
+def _get_point_for_metric(run: dict[str, Any], metric_name: str) -> _Point:
+    """``__accuracy__`` is the run's headline metric."""
+    if metric_name == "__accuracy__":
+        default = run.get("default_metric") or ""
+        m = next((m for m in run.get("metrics", []) if m.get("name") == default), None)
+        return (None, False) if m is None else _point(default, m.get("score"))
+    return _get_metric_point(run.get("metrics", []), metric_name)
 
 
 def _metric_title(runs: list[dict[str, Any]], metric_name: str) -> str:
@@ -158,11 +155,30 @@ def _metric_title(runs: list[dict[str, Any]], metric_name: str) -> str:
     return names.pop() if len(names) == 1 and "" not in names else "Score"
 
 
-def _get_score_for_metric(run: dict[str, Any], metric_name: str) -> float:
-    """Score for a run; ``__accuracy__`` is its headline metric."""
-    if metric_name == "__accuracy__":
-        return _resolve_accuracy(run)
-    return _get_metric_score(run.get("metrics", []), metric_name)
+def _format_point(value: Optional[float], percent: bool) -> str:
+    if value is None:
+        return "n/a"
+    if percent:
+        return f"{value:.1f}%"
+    if float(value).is_integer():
+        return str(int(value))
+    return f"{value:.4f}" if abs(value) < 1 else f"{value:.1f}"
+
+
+def _score_axis(ax, points: list[_Point], polar: bool = False) -> tuple[bool, list[float]]:
+    """A % axis only when every measured value is a ratio; other units keep their own scale."""
+    measured = [v for v, _ in points if v is not None]
+    percent = all(pct for v, pct in points if v is not None)
+    if not polar:
+        ax.set_ylabel("Score (%)" if percent else "Score", fontsize = 10)
+    if percent:
+        ax.yaxis.set_major_formatter(mticker.PercentFormatter())
+    return percent, measured
+
+
+def _upper_limit(measured: list[float], percent: bool) -> float:
+    top = max(measured) * 1.15 if measured else 0
+    return max(top, 10) if percent else (top if top > 0 else 1)
 
 
 def _resolve_theme_context(theme: str):
@@ -175,19 +191,29 @@ def _resolve_theme_context(theme: str):
     return [theme]
 
 
+# pyplot and plt.style.context are process-global; /graph renders on worker threads.
+_render_lock = threading.Lock()
+
+
 def _render_chart(
     fn, runs: list[dict[str, Any]], metric_name: str, width: float, height: float, theme: str
 ) -> bytes:
     """Apply a theme and render a chart to PNG bytes."""
-    ctx = _resolve_theme_context(theme)
-    with plt.style.context(ctx):
-        fig, result = fn(runs, metric_name, width, height, theme)
+    with _render_lock:
+        fig = None
+        try:
+            with plt.style.context(_resolve_theme_context(theme)):
+                fig, _ = fn(runs, metric_name, width, height, theme)
+            buf = io.BytesIO()
+            fig.savefig(buf, format = "png", dpi = 150, bbox_inches = "tight")
+            return buf.getvalue()
+        finally:
+            if fig is not None:
+                plt.close(fig)
 
-    buf = io.BytesIO()
-    fig.savefig(buf, format = "png", dpi = 150, bbox_inches = "tight")
-    plt.close(fig)
-    buf.seek(0)
-    return buf.read()
+
+def _nan_gaps(values: list[Optional[float]]) -> list[float]:
+    return [np.nan if v is None else v for v in values]
 
 
 def _bar_chart_inner(
@@ -196,17 +222,20 @@ def _bar_chart_inner(
     fig, ax = plt.subplots(figsize = (width, height))
 
     labels = [_make_label(r) for r in runs]
-    scores = [_get_score_for_metric(r, metric_name) for r in runs]
+    points = [_get_point_for_metric(r, metric_name) for r in runs]
     colors = _resolve_palette(theme, len(runs))
+    percent, measured = _score_axis(ax, points)
+    top = _upper_limit(measured, percent)
 
     x = np.arange(len(labels))
-    bars = ax.bar(x, scores, color = colors, width = 0.6, edgecolor = "none", zorder = 3)
-
-    for bar, score in zip(bars, scores):
+    bars = ax.bar(
+        x, _nan_gaps([v for v, _ in points]), color = colors, width = 0.6, edgecolor = "none", zorder = 3
+    )
+    for bar, (value, _) in zip(bars, points):
         ax.text(
             bar.get_x() + bar.get_width() / 2,
-            bar.get_height() + 0.5,
-            f"{score:.1f}%",
+            (value or 0) + top * 0.005,
+            _format_point(value, percent),
             ha = "center",
             va = "bottom",
             fontsize = 9,
@@ -215,11 +244,9 @@ def _bar_chart_inner(
 
     ax.set_xticks(x)
     ax.set_xticklabels(labels, fontsize = 8, ha = "center")
-    ax.set_ylabel("Score (%)", fontsize = 10)
     title = _metric_title(runs, metric_name)
     ax.set_title(f"Benchmark Comparison: {title}", fontsize = 12, fontweight = "bold", pad = 12)
-    ax.set_ylim(0, max(max(scores) * 1.15, 10) if scores else 10)
-    ax.yaxis.set_major_formatter(mticker.PercentFormatter())
+    ax.set_ylim(0, top)
     fig.tight_layout()
     return fig, ax
 
@@ -237,16 +264,26 @@ def _line_chart_inner(
     fig, ax = plt.subplots(figsize = (width, height))
 
     labels = [_make_label(r) for r in runs]
-    scores = [_get_score_for_metric(r, metric_name) for r in runs]
+    points = [_get_point_for_metric(r, metric_name) for r in runs]
     colors = _resolve_palette(theme, len(runs))
+    percent, measured = _score_axis(ax, points)
 
     x = np.arange(len(labels))
-    ax.plot(x, scores, marker = "o", color = colors[0], linewidth = 2, markersize = 8, zorder = 3)
-
-    for i, score in enumerate(scores):
+    ax.plot(
+        x,
+        _nan_gaps([v for v, _ in points]),
+        marker = "o",
+        color = colors[0],
+        linewidth = 2,
+        markersize = 8,
+        zorder = 3,
+    )
+    for i, (value, _) in enumerate(points):
+        if value is None:
+            continue
         ax.annotate(
-            f"{score:.1f}%",
-            (x[i], score),
+            _format_point(value, percent),
+            (x[i], value),
             textcoords = "offset points",
             xytext = (0, 10),
             ha = "center",
@@ -256,13 +293,9 @@ def _line_chart_inner(
 
     ax.set_xticks(x)
     ax.set_xticklabels(labels, fontsize = 8, ha = "center")
-    ax.set_ylabel("Score (%)", fontsize = 10)
     title = _metric_title(runs, metric_name)
     ax.set_title(f"Benchmark Trend: {title}", fontsize = 12, fontweight = "bold", pad = 12)
-    ax.set_ylim(
-        min(min(scores) * 0.9, 0) if scores else 0, max(max(scores) * 1.15, 10) if scores else 10
-    )
-    ax.yaxis.set_major_formatter(mticker.PercentFormatter())
+    ax.set_ylim(min(min(measured) * 0.9, 0) if measured else 0, _upper_limit(measured, percent))
     fig.tight_layout()
     return fig, ax
 
@@ -297,48 +330,70 @@ def _legend_labels(models: list[str]) -> dict[str, str]:
     return labels
 
 
+_Series = tuple[str, Any, int]  # (model, num_fewshot, nth run of that pair on a task)
+
+
+def _task_series(
+    runs: list[dict[str, Any]], metric_name: str
+) -> tuple[list[str], list[_Series], dict[_Series, str], dict[str, dict[_Series, Optional[float]]], list[_Point]]:
+    """Tasks, series and each task's value per series. A model that ran a task twice (another
+    few-shot count, or a rerun) gets a second series instead of overwriting the first."""
+    by_task: dict[str, dict[_Series, Optional[float]]] = {}
+    points: list[_Point] = []
+    count: dict[tuple, int] = {}
+    for r in runs:
+        task = r.get("task", "???")
+        model, shots = str(r.get("model", "???")), r.get("num_fewshot")
+        nth = count.get((model, shots, task), 0)
+        count[(model, shots, task)] = nth + 1
+        point = _get_point_for_metric(r, metric_name)
+        points.append(point)
+        by_task.setdefault(task, {})[(model, shots, nth)] = point[0]
+
+    tasks = list(by_task)
+    series = list(dict.fromkeys(k for d in by_task.values() for k in d))
+    base = _legend_labels(list(dict.fromkeys(m for m, _, _ in series)))
+    legend: dict[_Series, str] = {}
+    for key in series:
+        model, shots, nth = key
+        mine = [k for k in series if k[0] == model]
+        parts = []
+        if len({k[1] for k in mine}) > 1:
+            parts.append(f"{shots}-shot" if shots is not None else "default shots")
+        if any(k[2] > 0 for k in mine if k[1] == shots):
+            parts.append(f"run {nth + 1}")
+        legend[key] = f"{base[model]} ({', '.join(parts)})" if parts else base[model]
+    return tasks, series, legend, by_task, points
+
+
 def _grouped_bar_chart_inner(
     runs: list[dict[str, Any]], metric_name: str, width: float, height: float, theme: str
 ) -> tuple[Any, Any]:
-    """Grouped bar: tasks on x-axis, models as grouped bars within each task."""
+    """Grouped bar: tasks on x-axis, one bar per series within each task."""
     fig, ax = plt.subplots(figsize = (width, height))
 
-    # Build task → model → score mapping
-    task_model: dict[str, dict[str, float]] = {}
-    for r in runs:
-        task = r.get("task", "???")
-        model = str(r.get("model", "???"))
-        score = _get_score_for_metric(r, metric_name)
-        task_model.setdefault(task, {})[model] = score
+    tasks, series, legend, by_task, points = _task_series(runs, metric_name)
+    colors = _resolve_palette(theme, len(series))
+    percent, measured = _score_axis(ax, points)
 
-    tasks = list(task_model.keys())
-    models = list(dict.fromkeys(m for d in task_model.values() for m in d))
-    legend = _legend_labels(models)
-    colors = _resolve_palette(theme, len(models))
-
-    n_tasks = len(tasks)
-    n_models = len(models)
-    bar_width = 0.8 / max(n_models, 1)
-    x = np.arange(n_tasks)
-
-    for j, model in enumerate(models):
-        scores = [task_model[t].get(model, 0.0) for t in tasks]
-        offset = (j - n_models / 2 + 0.5) * bar_width
+    bar_width = 0.8 / max(len(series), 1)
+    x = np.arange(len(tasks))
+    for j, key in enumerate(series):
+        offset = (j - len(series) / 2 + 0.5) * bar_width
         ax.bar(
             x + offset,
-            scores,
+            _nan_gaps([by_task[t].get(key) for t in tasks]),
             width = bar_width,
             color = colors[j],
-            label = legend[model],
+            label = legend[key],
             edgecolor = "none",
             zorder = 3,
         )
 
     ax.set_xticks(x)
     ax.set_xticklabels(tasks, fontsize = 8, ha = "center")
-    ax.set_ylabel("Score (%)", fontsize = 10)
     ax.set_title("Benchmark Comparison: All Metrics", fontsize = 12, fontweight = "bold", pad = 12)
-    ax.yaxis.set_major_formatter(mticker.PercentFormatter())
+    ax.set_ylim(0, _upper_limit(measured, percent))
     ax.legend(fontsize = 7, loc = "upper right", framealpha = 0.8)
     fig.tight_layout()
     return fig, ax
@@ -354,18 +409,8 @@ def generate_grouped_bar_chart(
 def _radar_chart_inner(
     runs: list[dict[str, Any]], metric_name: str, width: float, height: float, theme: str
 ) -> tuple[Any, Any]:
-    """Radar: tasks as axes, each model as its own ring."""
-    # Build task → model → score mapping
-    task_model: dict[str, dict[str, float]] = {}
-    for r in runs:
-        task = r.get("task", "???")
-        model = str(r.get("model", "???"))
-        score = _get_score_for_metric(r, metric_name)
-        task_model.setdefault(task, {})[model] = score
-
-    tasks = list(task_model.keys())
-    models = list(dict.fromkeys(m for d in task_model.values() for m in d))
-    legend = _legend_labels(models)
+    """Radar: tasks as axes, each series as its own ring."""
+    tasks, series, legend, by_task, points = _task_series(runs, metric_name)
 
     if len(tasks) < 3:
         raise ValueError(
@@ -375,22 +420,21 @@ def _radar_chart_inner(
 
     fig, ax = plt.subplots(figsize = (width, height), subplot_kw = {"polar": True})
 
-    n = len(tasks)
-    angles = np.linspace(0, 2 * np.pi, n, endpoint = False).tolist()
+    angles = np.linspace(0, 2 * np.pi, len(tasks), endpoint = False).tolist()
     angles += angles[:1]
 
-    colors = _resolve_palette(theme, len(models))
-    for i, model in enumerate(models):
-        scores = [task_model[t].get(model, 0.0) for t in tasks]
-        scores += scores[:1]
+    colors = _resolve_palette(theme, len(series))
+    for i, key in enumerate(series):
+        values = _nan_gaps([by_task[t].get(key) for t in tasks])
+        values += values[:1]
         color = colors[i % len(colors)]
-        ax.plot(angles, scores, marker = "o", linewidth = 2, label = legend[model], color = color)
-        ax.fill(angles, scores, alpha = 0.1, color = color)
+        ax.plot(angles, values, marker = "o", linewidth = 2, label = legend[key], color = color)
+        ax.fill(angles, values, alpha = 0.1, color = color)
 
+    _score_axis(ax, points, polar = True)
     ax.set_xticks(angles[:-1])
     ax.set_xticklabels(tasks, fontsize = 7)
     ax.set_title("Benchmark Radar Comparison", fontsize = 12, fontweight = "bold", pad = 20)
-    ax.yaxis.set_major_formatter(mticker.PercentFormatter())
     ax.legend(fontsize = 7, loc = "upper right", bbox_to_anchor = (1.3, 1.1), framealpha = 0.8)
     fig.tight_layout()
     return fig, ax
