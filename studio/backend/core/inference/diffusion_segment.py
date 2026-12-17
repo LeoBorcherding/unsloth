@@ -1041,6 +1041,16 @@ def _free_device_cache(device: Optional[str]) -> None:
             torch.mps.empty_cache()
 
 
+def _released_image_worker_cache(device: Optional[str]) -> bool:
+    if not (device or "").startswith(("cuda", "xpu")):
+        return False
+    try:
+        from core.inference.diffusion_worker import release_worker_device_cache
+    except Exception:  # noqa: BLE001
+        return False
+    return release_worker_device_cache()
+
+
 class _HostWeights:
     """Parked weights as one host buffer and one device storage every weight views (via ``Tensor.set_``), so
     park/unpark is one copy instead of ~1,500 allocations, which on a busy host is slower than rereading the file."""
@@ -1696,6 +1706,21 @@ class MaskSegmenter:
                 self._after_call()
                 raise
             oom = True
+        if oom and _released_image_worker_cache(device):
+            # The image worker's allocator kept blocks this process can't reuse; with them back, try the card again.
+            logger.warning(
+                "images.segment: out of memory on %s, retrying after the image worker freed its cache",
+                device,
+            )
+            self._unload_locked("out of memory")
+            _free_device_cache(device)
+            try:
+                result = self._segment_on(image, concepts, threshold, path, device, dtype, **extra)
+                oom = False
+            except Exception as exc:
+                if not _is_oom(exc):
+                    self._after_call()
+                    raise
         if oom:
             # Out of the except block: the OOM's traceback (and the frames pinning the failed attempt's tensors) is
             # gone, so the unload and the cache release below actually free the card before the call reads CPU-only.

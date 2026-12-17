@@ -649,6 +649,10 @@ def lend_from_loaded_engine(
     try:
         module = sys.modules.get("core.inference.diffusion")
         engine = getattr(module, "_diffusion_backend", None) if module is not None else None
+        if engine is None:
+            # The image worker's model lives in its own process; its proxy lends without starting one.
+            worker = sys.modules.get("core.inference.diffusion_worker")
+            engine = getattr(worker, "_worker_backend", None) if worker is not None else None
         lend_vram = getattr(engine, "lend_text_encoder_vram", None)
         if not callable(lend_vram):
             return 0

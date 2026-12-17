@@ -222,24 +222,34 @@ def _in_flight_unlocked(engine: Any) -> bool:
 def _still_named(record: Optional[_Record], published: Any, engine: Any) -> Callable[[], bool]:
     """Recheck under the load worker's lock: the named load is still in flight or resident."""
     if record is not None:
-
-        def guard() -> bool:
-            if getattr(engine, "_load_token", None) != record.epoch:
-                return False
-            if _in_flight_unlocked(engine):
-                return True
-            state = getattr(engine, "_state", None)
-            return state is not None and state is not record.prior()
-
+        guard = named_guard(engine, record.epoch, record.prior)
+        # What it checks, for an engine in another process that has to rerun it there.
+        guard.recheck = ("named", record.epoch, record.prior)
         return guard
     # The weak reference, so this recheck does not keep alive the model the unload tears down.
-    resident = published[2]
+    guard = resident_guard(engine, published[2])
+    guard.recheck = ("resident", published[2])
+    return guard
 
-    def guard_resident() -> bool:
+
+def named_guard(engine: Any, epoch: Any, prior: Callable[[], Any]) -> Callable[[], bool]:
+    def guard() -> bool:
+        if getattr(engine, "_load_token", None) != epoch:
+            return False
+        if _in_flight_unlocked(engine):
+            return True
+        state = getattr(engine, "_state", None)
+        return state is not None and state is not prior()
+
+    return guard
+
+
+def resident_guard(engine: Any, resident: Callable[[], Any]) -> Callable[[], bool]:
+    def guard() -> bool:
         state = getattr(engine, "_state", None)
         return state is not None and state is resident() and not _in_flight_unlocked(engine)
 
-    return guard_resident
+    return guard
 
 
 def unload_if_current(

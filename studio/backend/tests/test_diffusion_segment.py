@@ -994,6 +994,40 @@ def test_oom_on_the_gpu_retries_on_the_cpu(tiny_sam3, monkeypatch):
     assert devices == ["cuda:0", "cpu"] and result.device == "cpu"
 
 
+def test_oom_retries_on_the_gpu_once_the_image_worker_frees_its_cache(tiny_sam3, monkeypatch):
+    import torch
+    from PIL import Image
+
+    from core.inference import diffusion_worker
+
+    segmenter = seg.MaskSegmenter(keep_alive_seconds = 0)
+    monkeypatch.setattr(seg, "choose_device", lambda allow_gpu: ("cuda:0", torch.bfloat16))
+    released = []
+    monkeypatch.setattr(
+        diffusion_worker, "release_worker_device_cache", lambda: released.append(1) or True
+    )
+    real = segmenter._segment_on
+    devices = []
+
+    def _oom_until_released(image, concepts, threshold, path, device, dtype):
+        devices.append(device)
+        if device != "cpu" and not released:
+            raise torch.OutOfMemoryError("CUDA out of memory")
+        return real(image, concepts, threshold, path, "cpu", torch.float32)
+
+    monkeypatch.setattr(segmenter, "_segment_on", _oom_until_released)
+    segmenter.segment(Image.new("RGB", (16, 16)), "cat", path = tiny_sam3)
+    assert devices == ["cuda:0", "cuda:0"] and released == [1]
+
+
+def test_oom_with_no_image_worker_goes_straight_to_the_cpu(monkeypatch):
+    from core.inference import diffusion_worker
+
+    monkeypatch.setattr(diffusion_worker, "_worker_backend", None)
+    assert seg._released_image_worker_cache("cuda:0") is False
+    assert seg._released_image_worker_cache("cpu") is False
+
+
 def test_oom_retry_frees_the_failed_attempt_before_reading_cpu_only(monkeypatch):
     import weakref
 
