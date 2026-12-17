@@ -704,3 +704,44 @@ def test_a_results_table_from_before_the_stream_columns_gets_them_added():
     db.ensure_schema(conn)
     have = {row[1] for row in conn.execute("PRAGMA table_info(benchmark_results)")}
     assert {"streams", "stream", "turn", "tools", "cached_tokens"} <= have
+
+
+def test_the_lease_fence_matches_routes_under_a_root_path(monkeypatch):
+    # Under `--root-path /studio` uvicorn keeps the prefix in scope["path"].
+    import asyncio
+    import time
+
+    monkeypatch.setattr(
+        benchmarks_routes,
+        "_lease",
+        {
+            "holder": "tab-aaaaaaaa",
+            "kind": "sweep",
+            "expires": time.monotonic() + 60,
+            "outside": 0,
+        },
+    )
+    monkeypatch.setattr(benchmarks_routes, "_loads_in_flight", {})
+    reached, sent = [], []
+
+    async def endpoint(scope, receive, send):
+        reached.append(scope["path"])
+
+    async def send(message):
+        sent.append(message)
+
+    async def call(path):
+        scope = {
+            "type": "http",
+            "method": "POST",
+            "path": f"/studio{path}",
+            "root_path": "/studio",
+            "headers": [(b"authorization", b"Bearer t")],
+        }
+        await benchmarks_routes.BenchmarkTrafficMiddleware(endpoint)(scope, None, send)
+
+    asyncio.run(call("/api/inference/load"))
+    assert reached == [] and sent[0]["status"] == 409
+    asyncio.run(call("/v1/chat/completions"))
+    assert reached == ["/studio/v1/chat/completions"]
+    assert benchmarks_routes._lease["outside"] == 1
