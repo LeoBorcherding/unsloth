@@ -487,7 +487,7 @@ function SavedRuns(): ReactElement | null {
               type="button"
               aria-label="Delete run"
               onClick={() => void remove(r.id)}
-              className="shrink-0 text-muted-foreground opacity-0 transition-opacity hover:text-destructive group-hover:opacity-100"
+              className="shrink-0 text-muted-foreground opacity-0 transition-opacity hover:text-destructive group-hover:opacity-100 focus-visible:opacity-100"
             >
               <HugeiconsIcon icon={Delete02Icon} className="size-3.5" />
             </button>

@@ -21,7 +21,11 @@ const JOB = {
   error: null,
 };
 
-function world(readJob: () => Promise<unknown>, readStatus?: () => unknown) {
+function world(
+  readJob: () => Promise<unknown>,
+  readStatus?: () => unknown,
+  deleteRun: (id: string) => Promise<void> = async () => undefined,
+) {
   const calls = { restore: [] as unknown[], release: [] as string[] };
   let unloaded = false;
   const { useLlamaBenchStore } = loadWithStubs<{
@@ -29,6 +33,7 @@ function world(readJob: () => Promise<unknown>, readStatus?: () => unknown) {
       getState: () => {
         start: (model: string | null, variant: string | null) => Promise<void>;
         refresh: () => Promise<void>;
+        remove: (id: string) => Promise<void>;
         phase: string;
         error: string | null;
         pendingRestore: { jobId: string | null } | null;
@@ -70,7 +75,7 @@ function world(readJob: () => Promise<unknown>, readStatus?: () => unknown) {
         getLlamaBenchStatus: async () => readStatus?.() ?? null,
         listLlamaBenchRuns: async () => [],
         cancelLlamaBench: async () => undefined,
-        deleteLlamaBenchRun: async () => undefined,
+        deleteLlamaBenchRun: deleteRun,
       },
       "./llama-bench-restore": restoreRules,
     },
@@ -126,4 +131,30 @@ test("the restore a lost run still owes is paid by the next refresh that reads i
   assert.equal((calls.restore[0] as unknown[])[2], JOB.id);
   assert.deepEqual(calls.release, [JOB.id]);
   assert.equal(store.getState().pendingRestore, null);
+});
+
+test("a tab following another tab's run leaves that run's lease and restore to it", async () => {
+  const finished = { ...JOB, status: "done" };
+  const { store, calls } = world(
+    async () => finished,
+    () => ({ available: true, job: JOB }),
+  );
+  await store.getState().refresh();
+  // The starting tab restores chat's model under this lease; dropping it here would let a
+  // sweep take the lease first and refuse that restore.
+  assert.deepEqual(calls.restore, []);
+  assert.deepEqual(calls.release, []);
+  assert.equal(store.getState().phase, "idle");
+});
+
+test("a run that fails to delete says so instead of rejecting into the click handler", async () => {
+  const { store } = world(
+    async () => JOB,
+    undefined,
+    async () => {
+      throw new Error("Deleting the run failed (500)");
+    },
+  );
+  await store.getState().remove("llama-bench-0123456789ab");
+  assert.equal(store.getState().error, "Deleting the run failed (500)");
 });

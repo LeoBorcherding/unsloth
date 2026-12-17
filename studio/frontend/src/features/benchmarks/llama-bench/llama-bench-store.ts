@@ -26,7 +26,7 @@ import {
   listLlamaBenchRuns,
   startLlamaBench,
 } from "./llama-bench-api";
-import { ownsRestore, shouldPutBack } from "./llama-bench-restore";
+import { newClientRef, ownsRestore, shouldPutBack } from "./llama-bench-restore";
 
 const DEFAULT_LLAMA_BENCH: LlamaBenchConfig = {
   prompt_tokens: [512],
@@ -147,7 +147,8 @@ export const useLlamaBenchStore = create<LlamaBenchState>()(
         ]);
         set({ available: status?.available ?? null, runs });
         if (!status || get().phase !== "idle") return;
-        // A run started in another tab or before a reload: follow it, then put chat's model back.
+        // A run started in another tab or before a reload: follow it, and put chat's model back
+        // when the run is this tab's.
         if (status.job) set({ job: status.job });
         const running = status.job?.status === "running";
         const pendingRestore = get().pendingRestore;
@@ -162,7 +163,8 @@ export const useLlamaBenchStore = create<LlamaBenchState>()(
         set({ phase: "running" });
         try {
           if (running) await pollUntilDone(set);
-          await putChatBack(set, get);
+          // Another tab's run: that tab restores under the run's lease, so leave both to it.
+          if (owned) await putChatBack(set, get);
         } finally {
           set({ phase: "idle", runs: await listLlamaBenchRuns().catch(() => get().runs) });
         }
@@ -181,7 +183,7 @@ export const useLlamaBenchStore = create<LlamaBenchState>()(
         }
         const original = status;
         const originalLoad = chatBaseLoad(original);
-        const clientRef = crypto.randomUUID();
+        const clientRef = newClientRef();
         const pending = (jobId: string | null): PendingRestore => ({
           original,
           originalLoad,
@@ -264,7 +266,12 @@ export const useLlamaBenchStore = create<LlamaBenchState>()(
       },
       show: (id) => set({ shownId: id }),
       remove: async (id) => {
-        await deleteLlamaBenchRun(id);
+        try {
+          await deleteLlamaBenchRun(id);
+        } catch (err) {
+          set({ error: err instanceof Error ? err.message : String(err) });
+          return;
+        }
         set({
           runs: get().runs.filter((r) => r.id !== id),
           shownId: get().shownId === id ? null : get().shownId,

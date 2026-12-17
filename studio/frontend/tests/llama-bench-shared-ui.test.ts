@@ -23,3 +23,7 @@ test("Past runs shows from the first saved run, so a lone run can be deleted", (
   assert.match(tab, /if \(runs\.length === 0\) return null;/);
   assert.doesNotMatch(tab, /runs\.length < 2/);
 });
+
+test("a past run's delete button shows when it has keyboard focus, not only on hover", () => {
+  assert.match(tab, /aria-label="Delete run"[\s\S]{0,200}?focus-visible:opacity-100/);
+});

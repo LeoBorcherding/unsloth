@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
+  newClientRef,
   ownsRestore,
   shouldPutBack,
 } from "../src/features/benchmarks/llama-bench/llama-bench-restore.ts";
@@ -42,4 +43,18 @@ test("chat's model goes back only over an empty slot or the benched model", () =
     shouldPutBack({ model: "other", variant: null }, chat, picked),
     false,
   );
+});
+
+test("a start tag is made without crypto.randomUUID, which plain-HTTP LAN pages lack", () => {
+  const crypto = globalThis.crypto;
+  const randomUUID = crypto.randomUUID;
+  try {
+    Object.defineProperty(crypto, "randomUUID", { value: undefined, configurable: true });
+    const a = newClientRef();
+    const b = newClientRef();
+    assert.match(a, /^[0-9a-f]{32}$/);
+    assert.notEqual(a, b);
+  } finally {
+    Object.defineProperty(crypto, "randomUUID", { value: randomUUID, configurable: true });
+  }
 });

@@ -10,6 +10,13 @@ const same = (a: LoadedModel, b: LoadedModel) =>
   (a.model ?? null) === (b.model ?? null) &&
   (a.variant ?? null) === (b.variant ?? null);
 
+/** The start's tag. crypto.randomUUID is missing on plain-HTTP pages (a LAN IP);
+ * getRandomValues is not. */
+export function newClientRef(): string {
+  const bytes = globalThis.crypto.getRandomValues(new Uint8Array(16));
+  return Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+}
+
 export interface RestoreTag {
   jobId: string | null | undefined;
   clientRef?: string | null;
