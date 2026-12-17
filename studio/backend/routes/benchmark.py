@@ -8,6 +8,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import re
 import secrets
 import sys
 import threading
@@ -377,6 +378,12 @@ def _requested_model_resident(model: str) -> bool:
     return False
 
 
+def _eval_output_dir(task: str, ts: str) -> str:
+    """A run's folder under outputs/evals. A task can be a YAML path, so only its safe characters name it."""
+    slug = re.sub(r"[^A-Za-z0-9._-]+", "_", task).strip("._")[:80] or "task"
+    return str(outputs_root() / "evals" / f"benchmark_{slug}_{ts}")
+
+
 def _run_model_label(model: str) -> str:
     """A Hub repo holds every quant, so name the loaded one: two quants of a repo stay apart."""
     try:
@@ -467,7 +474,7 @@ async def run_benchmark(
         _run_start = time.monotonic()
 
         ts = time.strftime("%Y%m%d_%H%M%S")
-        output_path = str(outputs_root() / "evals" / f"benchmark_{request.task}_{ts}")
+        output_path = _eval_output_dir(request.task, ts)
 
         lm_eval_kwargs = resolve_model_details(
             request.checkpoint_path,

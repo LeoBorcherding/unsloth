@@ -5,6 +5,7 @@ import json
 import sqlite3
 import threading
 import time
+from pathlib import Path
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from types import SimpleNamespace
 
@@ -1015,3 +1016,37 @@ def test_radar_export_with_too_few_tasks_is_a_400_that_says_why(monkeypatch):
         asyncio.run(benchmark_routes.generate_benchmark_graph(request, current_subject = "u"))
     assert refused.value.status_code == 400
     assert "at least 3" in refused.value.detail
+
+
+@pytest.mark.parametrize("task", ["../../../../escaped", "/tmp/evil/task.yaml", "..\\..\\win"])
+def test_a_task_path_cannot_write_results_outside_the_evals_folder(monkeypatch, task):
+    import asyncio
+
+    import routes.inference as inference_routes
+    from utils.paths.storage_roots import outputs_root
+
+    backend = _orchestrator(monkeypatch, lambda params: {"results": {"t": {"acc,none": 1.0}}})
+    monkeypatch.setattr(benchmark_routes, "get_benchmark_backend", lambda: backend)
+    monkeypatch.setattr(benchmark_routes, "_lm_eval_available", True)
+    monkeypatch.setattr(benchmark_routes, "_gguf_backend_supported", lambda: True)
+    monkeypatch.setattr(
+        benchmark_routes,
+        "resolve_model_details",
+        lambda *a, **k: {"model": "stub", "model_args": {}, "tasks": [task]},
+    )
+    monkeypatch.setattr(benchmark_routes, "parse_run_summary", lambda *a, **k: None)
+    monkeypatch.setattr(
+        inference_routes,
+        "get_llama_cpp_backend",
+        lambda: SimpleNamespace(is_loaded = True, model_identifier = "m.gguf"),
+    )
+    req = benchmark_routes.BenchmarkRunRequest(checkpoint_path = "m.gguf", task = task)
+    http = SimpleNamespace(app = SimpleNamespace(state = SimpleNamespace(server_port = 1)))
+    asyncio.run(benchmark_routes.run_benchmark(req, http, current_subject = "u"))
+
+    saved = next(
+        e["line"] for e in backend.get_logs_since(0)[0] if e["line"].startswith("Results saved to ")
+    )
+    path = Path(saved.removeprefix("Results saved to ")).resolve()
+    evals = (outputs_root() / "evals").resolve()
+    assert path.parent.parent == evals and path.name == "results.json"
