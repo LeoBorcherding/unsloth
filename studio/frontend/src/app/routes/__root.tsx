@@ -34,9 +34,11 @@ import {
 import { startLlamaCppAutoReload } from "@/features/chat/llama-cpp-auto-reload";
 import { StopRunningChatsDialog } from "@/features/chat/components/stop-running-chats-dialog";
 import { useChatRuntimeStore } from "@/features/chat/stores/chat-runtime-store";
+import { useSidebarSectionsSync } from "@/features/chat/hooks/use-sidebar-sections-sync";
 import { usePinnedChatsSync } from "@/features/chat/hooks/use-pinned-chats-sync";
 import { useExportRuntimeLifecycle } from "@/features/export";
 import { FIND_SCOPE_ATTRIBUTE, FindInPage } from "@/features/find-in-page";
+import { OnboardingMount } from "@/features/onboarding";
 import { HfTokenWarningDialog } from "@/features/hf-auth";
 import { InterfaceZoom, zoomInterfaceFromMenu } from "@/features/interface-zoom";
 import {
@@ -66,11 +68,11 @@ import { useHubSourceNotice } from "@/features/settings/hooks/use-hub-source-not
 import { useVoiceSettingsStore } from "@/features/settings/stores/voice-settings-store";
 import { reconcileSttDevicePreference } from "@/features/settings/api/stt-device";
 import { useLowDiskNotice } from "@/features/settings/hooks/use-low-disk-notice";
+import { useTrainingTaskbarProgress } from "@/features/training/hooks/use-training-taskbar-progress";
 import { useTrainingUnloadGuard } from "@/features/training/hooks/use-training-unload-guard";
 import { TransformersUpgradeDialog } from "@/features/transformers-upgrade";
 import { LlmCompressorConsentDialog } from "@/features/export/components/llm-compressor-consent-dialog";
 import { useNativePathLeasesSupported } from "@/features/native-intents";
-import { useRagAvailabilityStore } from "@/features/rag/api/rag-availability";
 import { useIsMobileShell } from "@/hooks/use-mobile";
 import { useSidebarPin } from "@/hooks/use-sidebar-pin";
 import { useTypeToActivate } from "@/hooks/use-type-to-activate";
@@ -88,7 +90,7 @@ import { AnimatePresence, motion } from "motion/react";
 import {
   type ComponentType,
   lazy,
-
+  memo,
   type ReactNode,
   Suspense,
   useCallback,
@@ -102,6 +104,7 @@ import {
 import { FIND_SCOPE_SURFACE, useSurfaceRef } from "@/lib/surface-registry";
 import { AppProvider } from "../provider";
 import { useDesktopShellReady } from "../desktop-shell-ready";
+import { BlockedOriginPrompt } from "@/features/settings/components/blocked-origin-prompt";
 import { type HelpAction, helpActionAvailable, runHelpAction } from "@/components/help-actions";
 import type { SettingsMenuAction } from "../app-menu-chords";
 import { hasAppMenus, useAppMenuActions } from "../use-app-menu-actions";
@@ -228,6 +231,30 @@ function ChatPage(props: ChatPageProps) {
   );
 }
 
+// The layout re-renders on its own state (the Settings flag gating every route shortcut, a route
+// change): without these, each of those re-rendered the sidebar, the navbar and the whole chat
+// page with it. A component that takes no props is one element, made once: React skips a subtree
+// whose element is the one it rendered last. Neither form adds a fiber level, so the useId paths
+// the reload snapshot relies on are unchanged.
+const appSidebar = <AppSidebar />;
+const navbar = <Navbar />;
+const commandPalette = <CommandPalette />;
+const hfTokenWarningDialog = <HfTokenWarningDialog />;
+const remoteCodeConsentDialog = <RemoteCodeConsentDialog />;
+const downloadApprovalDialog = <DownloadApprovalDialog />;
+const transformersUpgradeDialog = <TransformersUpgradeDialog />;
+const managedEngineOfferDialog = <ManagedEngineOfferDialog />;
+const llmCompressorConsentDialog = <LlmCompressorConsentDialog />;
+const stopRunningChatsDialog = <StopRunningChatsDialog />;
+const imageViewer = <ImageViewer />;
+const ChatPageSlot = memo(ChatPage);
+// Above the composers, which remount per thread: a staged download and its auto-load survive a switch.
+const CreateImageDownloads = lazy(() =>
+  import("@/features/chat/create-image-download-dialog").then((m) => ({
+    default: m.CreateImageDownloads,
+  })),
+);
+
 const ImagesPage = lazy(() =>
   import("@/features/images").then((m) => ({ default: m.ImagesPage })),
 );
@@ -280,6 +307,7 @@ function HubSourceNoticeMount() {
 
 function ChatSettingsHydrationMount() {
   usePinnedChatsSync();
+  useSidebarSectionsSync();
   const hydratePersistedSettings = useChatRuntimeStore(
     (state) => state.hydratePersistedSettings,
   );
@@ -355,12 +383,14 @@ const CHAT_ONLY_ALLOWED = new Set([
   "/projects",
   "/library",
   "/tasks",
+  "/translate",
   "/hub",
   "/login",
   "/signup",
   "/change-password",
   "/export",
   "/api-monitor",
+  "/monitor",
   // Inference only: a sweep reloads the chat model, which chat-only hosts run like any other.
   "/benchmarks",
 ]);
@@ -380,6 +410,9 @@ function isChatOnlyAllowed(pathname: string, trainAvailable: boolean): boolean {
     return true;
   if (pathname === "/data-recipes" || pathname.startsWith("/data-recipes/"))
     return true;
+  // Characters only need a chat model, which a chat-only host runs.
+  if (pathname === "/characters" || pathname.startsWith("/characters/")) return true;
+  if (pathname === "/assistants") return true;
   if (pathname === "/images" || pathname.startsWith("/images/")) return true;
   if (pathname === "/audio" || pathname.startsWith("/audio/")) return true;
   if (pathname === "/video" || pathname.startsWith("/video/")) return true;
@@ -457,14 +490,16 @@ function RootLayout() {
   const rawNew = typeof rawSearch?.new === "string" ? rawSearch.new : undefined;
   const rawProject =
     typeof rawSearch?.project === "string" ? rawSearch.project : undefined;
+  const rawLive = rawSearch?.live === true ? true : undefined;
   const liveChatSearch = useMemo<ChatSearch>(
     () => ({
       thread: rawThread,
       compare: rawCompare,
       new: rawNew,
       project: rawProject,
+      live: rawLive,
     }),
-    [rawThread, rawCompare, rawNew, rawProject],
+    [rawThread, rawCompare, rawNew, rawProject, rawLive],
   );
   // Seed search only on /chat; another route's ?project= must not create a phantom chat.
   const [frozenChatSearch, setFrozenChatSearch] = useState<ChatSearch>({});
@@ -506,6 +541,7 @@ function RootLayout() {
     : "pt-[calc(var(--studio-non-chat-content-top-inset,var(--studio-content-top-inset,0px))-var(--studio-non-chat-scroller-top,0px))] [--studio-titlebar-height:var(--studio-non-chat-content-top-inset,var(--studio-content-top-inset,0px))]";
 
   useTrainingUnloadGuard();
+  useTrainingTaskbarProgress();
   useTypeToActivate();
   useExportRuntimeLifecycle();
 
@@ -588,7 +624,6 @@ function RootLayout() {
   });
 
   const pathLeasesSupported = useNativePathLeasesSupported();
-  const ragUnavailable = useRagAvailabilityStore((s) => s.isUnavailable());
   const openingFolder = useOpeningFolder();
   const sidebarMounted = useShortcutAvailable("toggleSidebar", hasAppMenus);
   const findMounted = useShortcutAvailable("findInPage", hasAppMenus);
@@ -615,7 +650,7 @@ function RootLayout() {
       ? () => startNewChat({ incognito: true, standalone: true })
       : null,
     "open-folder":
-      routeShortcutEnabled && pathLeasesSupported && !ragUnavailable && !openingFolder
+      routeShortcutEnabled && pathLeasesSupported && !openingFolder
         ? () =>
             void openFolderAsProject().then((project) => {
               if (!project) return;
@@ -708,16 +743,17 @@ function RootLayout() {
       <ReloadSnapshotPrivacy />
       {!isAuthFlowRoute && <ChatSettingsHydrationMount />}
       {!isAuthFlowRoute && <LowDiskNoticeMount />}
+      {!isAuthFlowRoute && <OnboardingMount />}
       {!isAuthFlowRoute && <ApiMonitorOverlay />}
-      <HfTokenWarningDialog />
-      <RemoteCodeConsentDialog />
-      <DownloadApprovalDialog />
-      <TransformersUpgradeDialog />
-      <ManagedEngineOfferDialog />
-      <LlmCompressorConsentDialog />
-      <StopRunningChatsDialog />
-      <ImageViewer />
-      {!hideNavbar && <CommandPalette />}
+      {hfTokenWarningDialog}
+      {remoteCodeConsentDialog}
+      {downloadApprovalDialog}
+      {transformersUpgradeDialog}
+      {managedEngineOfferDialog}
+      {llmCompressorConsentDialog}
+      {stopRunningChatsDialog}
+      {imageViewer}
+      {!hideNavbar && commandPalette}
       {hideNavbar ? (
         <main className="h-dvh flex-1 overflow-y-auto pt-[var(--studio-hidden-route-top-inset,0px)] [--studio-titlebar-height:var(--studio-hidden-route-top-inset,0px)]">
           <RouteBoundary readyWhenCommitted={!routeOwnsReloadReadiness}>
@@ -736,7 +772,7 @@ function RootLayout() {
           className="relative !min-h-0 h-[calc(100dvh-var(--studio-titlebar-height,0px))] overflow-hidden"
         >
           <ChatBackground route={isChatRoute ? "chat" : "page"} backdrop />
-          <AppSidebar />
+          {appSidebar}
           <SidebarEdgeTrigger />
           {windowsWallpaperPage && (
             <div
@@ -756,7 +792,7 @@ function RootLayout() {
                   : "mt-[var(--studio-non-chat-scroller-top,0px)] overflow-y-auto"
             }
           >
-            <Navbar />
+            {navbar}
             <div
               ref={findScopeRef}
               {...{ [FIND_SCOPE_ATTRIBUTE]: "" }}
@@ -773,7 +809,7 @@ function RootLayout() {
                   }
                   inert={!isChatRoute || undefined}
                 >
-                  <ChatPage search={chatSearch} active={isChatRoute} />
+                  <ChatPageSlot search={chatSearch} active={isChatRoute} />
                 </div>
               )}
               {shouldMountImages && (
@@ -854,6 +890,12 @@ function RootLayout() {
       {/* These side-effect-only mounts stay last so they cannot shift existing React useId paths. */}
       {!isAuthFlowRoute && <HubSourceNoticeMount />}
       {!isAuthFlowRoute && <ScheduledTaskRunNotifier />}
+      {!isAuthFlowRoute && <BlockedOriginPrompt />}
+      {!isAuthFlowRoute && (
+        <Suspense fallback={null}>
+          <CreateImageDownloads />
+        </Suspense>
+      )}
     </>
   );
 

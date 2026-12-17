@@ -14,12 +14,15 @@ import {
   PencilEdit02Icon,
   ApiIcon,
   Clock01Icon,
+  AiTranslateIcon,
+  MaskTheater02Icon,
+  ActivityIcon,
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { ProjectIcon } from "@/lib/project-icon";
 import { Reorder, useDragControls } from "motion/react";
 import { Switch } from "@/components/ui/switch";
-import { AiSpeechIcon, TestTubeOutlineIcon } from "@/lib/hugeicons-derived";
+import { AiSpeechIcon, TestTubeOutlineIcon, AssistantIcon } from "@/lib/hugeicons-derived";
 import { useT } from "@/i18n";
 import type { TranslationKey } from "@/i18n";
 import type { IconSvgElement } from "@hugeicons/react";
@@ -47,6 +50,10 @@ const ITEM_META: Record<
   export: { icon: Download01Icon, labelKey: "shell.navigation.export" },
   api: { icon: ApiIcon, labelKey: "shell.navigation.api" },
   tasks: { icon: Clock01Icon, labelKey: "shell.navigation.tasks" },
+  translate: { icon: AiTranslateIcon, labelKey: "shell.navigation.translate" },
+  characters: { icon: MaskTheater02Icon, labelKey: "shell.navigation.characters" },
+  assistants: { icon: AssistantIcon, labelKey: "shell.navigation.assistants" },
+  monitor: { icon: ActivityIcon, labelKey: "shell.navigation.monitor" },
   benchmarks: {
     icon: DashboardSpeed01Icon,
     labelKey: "shell.navigation.benchmarks",
