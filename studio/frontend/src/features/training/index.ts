@@ -28,6 +28,7 @@ export {
   trainingTakesContextLength,
 } from "./lib/training-methods";
 export {
+  formatWarmupPatch,
   grpoAdvancedChanged,
   grpoRequestFrom,
   grpoValidationError,

@@ -199,3 +199,17 @@ export function grpoAdvancedChanged(config: GrpoConfig): boolean {
     config.formatWarmup !== d.formatWarmup
   );
 }
+
+/** Turning the warm-up on raises the completion cap to half the context in the form itself:
+ *  every kept warm-up example fits there, and the backend would raise it anyway. */
+export function formatWarmupPatch(
+  on: boolean,
+  config: GrpoConfig,
+  contextLength: number,
+): Partial<GrpoConfig> {
+  const floor = Math.floor(contextLength / 2);
+  if (!on || config.maxCompletionLength >= floor) {
+    return { formatWarmup: on };
+  }
+  return { formatWarmup: on, maxCompletionLength: floor };
+}

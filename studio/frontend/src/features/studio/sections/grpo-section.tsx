@@ -23,6 +23,7 @@ import {
   type GrpoRewardType,
 } from "@/config/training";
 import {
+  formatWarmupPatch,
   grpoAdvancedChanged,
   useTrainingConfigStore,
 } from "@/features/training";
@@ -68,11 +69,12 @@ function newReward(type: GrpoRewardType): GrpoReward {
 /** GRPO settings and the built-in reward picker; shown while the GRPO method is selected. */
 export function GrpoSection(): ReactElement | null {
   const t = useT();
-  const { isGrpo, grpo, setGrpo } = useTrainingConfigStore(
+  const { isGrpo, grpo, setGrpo, contextLength } = useTrainingConfigStore(
     useShallow((state) => ({
       isGrpo: state.trainingMethod === "grpo",
       grpo: state.grpo,
       setGrpo: state.setGrpo,
+      contextLength: state.contextLength,
     })),
   );
   const advancedChanged = grpoAdvancedChanged(grpo);
@@ -419,7 +421,9 @@ export function GrpoSection(): ReactElement | null {
             <Checkbox
               aria-label={t("studio.params.grpoFormatWarmup")}
               checked={grpo.formatWarmup}
-              onCheckedChange={(value) => setGrpo({ formatWarmup: !!value })}
+              onCheckedChange={(value) =>
+                setGrpo(formatWarmupPatch(!!value, grpo, contextLength))
+              }
               data-testid="grpo-format-warmup"
             />
           </ParamsRow>

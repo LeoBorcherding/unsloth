@@ -135,3 +135,17 @@ test("every locale translates the new GRPO strings", async () => {
     assert.equal(typeof catalog.studio.training.validation.grpoWarmupContext, "string", name);
   }
 });
+
+test("ticking the warm-up raises max completion tokens to half the context in the form", async () => {
+  const { formatWarmupPatch } = await import("../src/features/training/lib/grpo-config.ts");
+  const { DEFAULT_GRPO_CONFIG } = await import("../src/config/training.ts");
+  assert.deepEqual(formatWarmupPatch(true, DEFAULT_GRPO_CONFIG, 4096), {
+    formatWarmup: true,
+    maxCompletionLength: 2048,
+  });
+  assert.deepEqual(
+    formatWarmupPatch(true, { ...DEFAULT_GRPO_CONFIG, maxCompletionLength: 3000 }, 4096),
+    { formatWarmup: true },
+  );
+  assert.deepEqual(formatWarmupPatch(false, DEFAULT_GRPO_CONFIG, 4096), { formatWarmup: false });
+});
