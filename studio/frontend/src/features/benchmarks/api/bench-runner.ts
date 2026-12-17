@@ -28,6 +28,7 @@ import {
   chatBaseLoad,
   chatSampling,
   chatSettings,
+  residentLoad,
 } from "./chat-base";
 import {
   type BenchConfig,
@@ -409,16 +410,16 @@ export async function runBenchmark(
   signal: AbortSignal,
 ): Promise<BenchRun> {
   // Chat settings hydrate asynchronously at app mount; on a cold load of /benchmarks the model
-  // status can make Run ready first, so wait for them before the chatBaseLoad snapshot below,
-  // or the sweep and the restore would run on the store's pre-hydration defaults.
+  // status can make Run ready first, so wait for them before the snapshot below, or the sweep
+  // and the restore would run on the store's pre-hydration defaults.
   await useChatRuntimeStore.getState().hydratePersistedSettings();
   let status = await getInferenceStatus(signal);
   // Chat's model before the sweep; a run that names its own model still restores this one.
   const original = status;
-  // Snapshot the original load now: chatBaseLoad reads the live chat store, and if the user
-  // goes back to Chat mid-run its status polling adopts each variant's settings, so recomputing
+  // Snapshot what is resident now: the sheet may hold edits the user never applied, and if they
+  // go back to Chat mid-run its status polling adopts each variant's settings, so recomputing
   // it at restore time would put the original model back with the last variant's KV/context/etc.
-  const originalLoad = chatBaseLoad(original);
+  const originalLoad = residentLoad(original);
   const prompts = promptsFor(config.promptSet, config.customPrompt);
   // A chat session sends what chat would, turn by turn, over a history that grows.
   const session = config.promptSet === SESSION_PROMPT_ID;
@@ -806,7 +807,7 @@ export async function runBenchmark(
 /** Put the model back the way chat had it before the sweep. */
 async function restore(
   before: InferenceStatusResponse,
-  base: ReturnType<typeof chatBaseLoad>,
+  base: ReturnType<typeof residentLoad>,
   leaseHolder?: string,
 ): Promise<void> {
   await loadModel(
