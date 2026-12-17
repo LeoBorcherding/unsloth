@@ -8970,6 +8970,7 @@ export const pl = {
       },
       setup: {
         ready: "Te modele działają na NPU AMD, a nie na GPU.",
+        gpuFaster: "GPU w tym komputerze uruchamia te same modele kilka razy szybciej. NPU nadal jest dostępne.",
         driverSetup: "Konfiguracja sterownika NPU",
         startRuntime: "Uruchom środowisko NPU",
         enable: "Włącz NPU",

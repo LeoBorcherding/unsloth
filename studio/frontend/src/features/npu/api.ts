@@ -164,11 +164,9 @@ export function npuContextLabel(tokens: number | null): string | null {
     : `${tokens.toLocaleString("en-US")} context`;
 }
 
-/** The note for a PC whose GPU is the faster place for these models; the NPU stays usable. */
-export function npuGpuHint(status: NpuStatus | null): string | null {
-  return status?.gpu_recommended
-    ? "The GPU in this PC runs the same models several times faster. The NPU is still available."
-    : null;
+/** This PC's GPU is the faster place for these models (the NPU stays usable). */
+export function npuGpuFaster(status: NpuStatus | null): boolean {
+  return status?.gpu_recommended === true;
 }
 
 /** A status read before the backend's GPU scan finished: worth one more read for the hint. */

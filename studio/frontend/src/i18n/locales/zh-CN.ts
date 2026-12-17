@@ -8347,6 +8347,7 @@ export const zhCN = {
       },
       setup: {
         ready: "这些模型在 AMD NPU 上运行，而不是在 GPU 上。",
+        gpuFaster: "这台电脑的 GPU 运行同样的模型要快好几倍。NPU 仍可使用。",
         driverSetup: "NPU 驱动设置",
         startRuntime: "启动 NPU 运行时",
         enable: "启用 NPU",

@@ -8984,6 +8984,7 @@ export const nl = {
       },
       setup: {
         ready: "Deze modellen draaien op de AMD-NPU, niet op de GPU.",
+        gpuFaster: "De GPU in deze pc draait dezelfde modellen meerdere keren sneller. De NPU blijft beschikbaar.",
         driverSetup: "NPU-stuurprogramma instellen",
         startRuntime: "NPU-runtime starten",
         enable: "NPU inschakelen",

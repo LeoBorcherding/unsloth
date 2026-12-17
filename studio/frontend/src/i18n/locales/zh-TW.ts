@@ -8523,6 +8523,7 @@ export const zhTW = {
       },
       setup: {
         ready: "這些模型在 AMD NPU 上執行，而非 GPU。",
+        gpuFaster: "這台電腦的 GPU 執行相同模型快上好幾倍。NPU 仍可使用。",
         driverSetup: "NPU 驅動程式設定",
         startRuntime: "啟動 NPU 執行環境",
         enable: "啟用 NPU",
