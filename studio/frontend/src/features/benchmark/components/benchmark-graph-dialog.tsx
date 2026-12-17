@@ -48,38 +48,12 @@ import {
   fmtScore,
   modelsOf,
 } from "../lib/score-bars";
+import { formatMetricWithUnit, isDisplayMetric } from "../lib/metric-units";
 import { ChartSaveMenu } from "./chart-save-menu";
-
-function isDisplayMetric(m: { name: string }): boolean {
-  const lower = m.name.toLowerCase().trim();
-  const skip = new Set([
-    "sample_len",
-    "num_samples",
-    "n_samples",
-    "effective_samples",
-    "alias",
-    "name",
-    "bootstrap_iters",
-  ]);
-  if (skip.has(lower) || lower.startsWith("sample_len")) {
-    return false;
-  }
-  return true;
-}
 
 function getDefaultMetric(run: BenchmarkRunSummary): BenchmarkRunMetric | undefined {
   if (!run.default_metric) return undefined;
   return run.metrics.find((m) => m.name === run.default_metric);
-}
-
-function formatMetricValue(m: BenchmarkRunMetric): string {
-  if (m.score >= 0 && m.score <= 1) {
-    return (m.score * 100).toFixed(1);
-  }
-  if (Number.isInteger(m.score)) {
-    return String(m.score);
-  }
-  return m.score.toFixed(m.score < 1 ? 4 : 1);
 }
 
 const fmtRaw = (v: number) =>
@@ -280,13 +254,10 @@ export function GraphDialog({
                       {runLabel(run)}
                     </span>
                     <span className="shrink-0 tabular-nums text-muted-foreground">
-                      {formatMetricValue(
-                        getDefaultMetric(run) ?? { name: "", score: 0 },
-                      )}
-                      {(getDefaultMetric(run)?.score ?? 0) >= 0 &&
-                      (getDefaultMetric(run)?.score ?? 0) <= 1
-                        ? "%"
-                        : ""}
+                      {(() => {
+                        const m = getDefaultMetric(run);
+                        return m ? formatMetricWithUnit(m) : "—";
+                      })()}
                     </span>
                     <div className="flex shrink-0 flex-col">
                       <button

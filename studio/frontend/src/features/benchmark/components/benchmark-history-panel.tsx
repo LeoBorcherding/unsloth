@@ -56,51 +56,21 @@ import {
 } from "../api/benchmark-api";
 import { GraphDialog } from "./benchmark-graph-dialog";
 import { deleteEach } from "../lib/delete-runs";
+import {
+  formatMetricValue,
+  formatMetricWithUnit,
+  formatStderr,
+  isDisplayMetric,
+  isRatioScore,
+  metricGoodness,
+} from "../lib/metric-units";
 import { modelName } from "../lib/score-bars";
 import { useBenchmarkRuntimeStore } from "../stores/benchmark-runtime-store";
 
-const NON_METRIC_PATTERNS = new Set([
-  "sample_len",
-  "num_samples",
-  "n_samples",
-  "effective_samples",
-  "alias",
-  "name",
-  "bootstrap_iters",
-]);
-
-function isDisplayMetric(m: { name: string }): boolean {
-  const lower = m.name.toLowerCase().trim();
-  if (NON_METRIC_PATTERNS.has(lower)) {
-    return false;
-  }
-  if (lower.startsWith("sample_len")) {
-    return false;
-  }
-  return true;
-}
-
-function formatMetricValue(m: BenchmarkRunMetric): string {
-  if (m.score >= 0 && m.score <= 1) {
-    return (m.score * 100).toFixed(1);
-  }
-  if (Number.isInteger(m.score)) {
-    return String(m.score);
-  }
-  return m.score.toFixed(m.score < 1 ? 4 : 1);
-}
-
-// Same units as the score beside it: points on a 0-100 score, else 4 significant digits.
-function formatStderr(m: BenchmarkRunMetric): string | null {
-  const err = m.stderr != null ? Number.parseFloat(m.stderr) : Number.NaN;
-  if (!Number.isFinite(err)) return null;
-  return m.score >= 0 && m.score <= 1 ? (err * 100).toFixed(1) : String(Number(err.toPrecision(4)));
-}
-
-function getDefaultScore(run: BenchmarkRunSummary): number | null {
-  if (!run.default_metric) return null;
-  const m = run.metrics.find((x) => x.name === run.default_metric);
-  return m?.score ?? null;
+function defaultMetric(run: BenchmarkRunSummary): BenchmarkRunMetric | undefined {
+  return run.default_metric
+    ? run.metrics.find((x) => x.name === run.default_metric)
+    : undefined;
 }
 
 // f1 / mc2 give partial credit per sample, so counting full-credit samples is not
@@ -108,17 +78,22 @@ function getDefaultScore(run: BenchmarkRunSummary): number | null {
 function runHeadline(
   detail: BenchmarkRunDetail,
   accuracyLabel: string,
-): { label: string; pct: number | null; detail?: string } {
+): { label: string; value: string; pct: number | null; detail?: string } {
   if (detail.partial_credit) {
-    const score = getDefaultScore(detail);
+    const m = defaultMetric(detail);
     return {
       label: detail.default_metric,
-      pct: score == null ? null : score >= 0 && score <= 1 ? score * 100 : score,
+      value: m ? formatMetricWithUnit(m) : "—",
+      // The bar is a percent; a perplexity-style headline has no fixed scale to fill.
+      pct: m && isRatioScore(m) ? m.score * 100 : null,
     };
   }
+  const pct =
+    detail.total_count > 0 ? (detail.correct_count / detail.total_count) * 100 : null;
   return {
     label: accuracyLabel,
-    pct: detail.total_count > 0 ? (detail.correct_count / detail.total_count) * 100 : null,
+    value: pct != null ? `${pct.toFixed(1)}%` : "—",
+    pct,
     detail: `${detail.correct_count}/${detail.total_count}`,
   };
 }
@@ -143,6 +118,12 @@ type SortOption =
   | "task_asc"
   | "model_asc";
 
+// Best first means lowest first for perplexity-style metrics; runs without a score sort last.
+function goodness(run: BenchmarkRunSummary): number {
+  const m = defaultMetric(run);
+  return m ? metricGoodness(m) : Number.NEGATIVE_INFINITY;
+}
+
 function sortRuns(
   runs: BenchmarkRunSummary[],
   sort: SortOption,
@@ -160,17 +141,9 @@ function sortRuns(
           new Date(a.created_at).getTime() - new Date(b.created_at).getTime(),
       );
     case "score_desc":
-      return sorted.sort((a, b) => {
-        const sa = getDefaultScore(a) ?? -1;
-        const sb = getDefaultScore(b) ?? -1;
-        return sb - sa;
-      });
+      return sorted.sort((a, b) => goodness(b) - goodness(a));
     case "score_asc":
-      return sorted.sort((a, b) => {
-        const sa = getDefaultScore(a) ?? -1;
-        const sb = getDefaultScore(b) ?? -1;
-        return sa - sb;
-      });
+      return sorted.sort((a, b) => goodness(a) - goodness(b));
     case "task_asc":
       return sorted.sort((a, b) => a.task.localeCompare(b.task));
     case "model_asc":
@@ -208,8 +181,7 @@ function RunCard({
   onToggleSelect: () => void;
 }) {
   const t = useT();
-  const score = getDefaultScore(run);
-  const accuracy = score != null ? (score * 100).toFixed(1) : null;
+  const headline = defaultMetric(run);
 
   return (
     <div className="elevated-card group flex w-full items-center gap-4 bg-card px-4 py-3 transition-colors hover:bg-accent/30">
@@ -226,12 +198,12 @@ function RunCard({
         className="flex min-w-0 flex-1 items-center gap-4 text-left"
       >
         <div className="flex w-20 shrink-0 items-baseline justify-center">
-          {accuracy != null ? (
+          {headline ? (
             <span
               className="text-lg font-bold tabular-nums text-foreground"
             >
-              {accuracy}
-              <span className="text-xs font-medium">%</span>
+              {formatMetricValue(headline)}
+              {isRatioScore(headline) && <span className="text-xs font-medium">%</span>}
             </span>
           ) : (
             <span className="text-xs text-muted-foreground">--</span>
@@ -267,8 +239,7 @@ function RunCard({
                 variant="secondary"
                 className="text-ui-10 font-mono"
               >
-                {m.name}: {formatMetricValue(m)}
-                {m.score >= 0 && m.score <= 1 ? "%" : ""}
+                {m.name}: {formatMetricWithUnit(m)}
               </Badge>
             ))}
         </div>
@@ -393,7 +364,7 @@ function RunDetailView({
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
             <StatTile
               label={headline?.label ?? ""}
-              value={headline?.pct != null ? `${headline.pct.toFixed(1)}%` : "—"}
+              value={headline?.value ?? "—"}
               detail={headline?.detail}
             />
             <StatTile
@@ -418,8 +389,7 @@ function RunDetailView({
                 >
                   <span className="text-muted-foreground/70">{m.name}:</span>
                   <span className="font-medium text-foreground">
-                    {formatMetricValue(m)}
-                    {m.score >= 0 && m.score <= 1 ? "%" : ""}
+                    {formatMetricWithUnit(m)}
                   </span>
                   {formatStderr(m) && (
                     <span className="text-muted-foreground/50">
@@ -431,10 +401,12 @@ function RunDetailView({
             </div>
           )}
 
-          <Progress
-            value={headline?.pct ?? 0}
-            className="h-2 bg-[color-mix(in_oklab,var(--foreground)_calc(5%*var(--contrast-wash-gain,1)),transparent)]"
-          />
+          {headline?.pct != null && (
+            <Progress
+              value={headline.pct}
+              className="h-2 bg-[color-mix(in_oklab,var(--foreground)_calc(5%*var(--contrast-wash-gain,1)),transparent)]"
+            />
+          )}
 
           <div>
             <h3 className="mb-2 text-sm font-medium text-foreground/80">
@@ -469,7 +441,7 @@ function CompareColumn({ detail }: { detail: BenchmarkRunDetail }) {
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
         <StatTile
           label={headline.label}
-          value={headline.pct != null ? `${headline.pct.toFixed(1)}%` : "—"}
+          value={headline.value}
           detail={headline.detail}
         />
         <StatTile
@@ -494,8 +466,7 @@ function CompareColumn({ detail }: { detail: BenchmarkRunDetail }) {
             >
               <span className="text-muted-foreground/70">{m.name}:</span>
               <span className="font-medium text-foreground">
-                {formatMetricValue(m)}
-                {m.score >= 0 && m.score <= 1 ? "%" : ""}
+                {formatMetricWithUnit(m)}
               </span>
               {formatStderr(m) && (
                 <span className="text-muted-foreground/50">±{formatStderr(m)}</span>
@@ -505,10 +476,12 @@ function CompareColumn({ detail }: { detail: BenchmarkRunDetail }) {
         </div>
       )}
 
-      <Progress
-        value={headline.pct ?? 0}
-        className="h-2 bg-[color-mix(in_oklab,var(--foreground)_calc(5%*var(--contrast-wash-gain,1)),transparent)]"
-      />
+      {headline.pct != null && (
+        <Progress
+          value={headline.pct}
+          className="h-2 bg-[color-mix(in_oklab,var(--foreground)_calc(5%*var(--contrast-wash-gain,1)),transparent)]"
+        />
+      )}
 
       <div>
         <h3 className="mb-2 text-sm font-medium text-foreground/80">

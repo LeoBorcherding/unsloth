@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Eval runs as rows for the shared Benchmarks bar chart. Type imports only, so it runs in node.
+// Eval runs as rows for the shared Benchmarks bar chart. Relative .ts imports only, so it runs in node.
 
 import type { BarGroup } from "../../benchmarks/components/bar-chart";
 import type { BenchmarkRunSummary } from "../api/benchmark-api";
+import { isRatioScore } from "./metric-units.ts";
 
 export const ACCURACY = "__accuracy__";
 
@@ -46,7 +47,7 @@ export function runScore(
   run: BenchmarkRunSummary,
 ): { score: number; stderr: number | null } | null {
   const m = run.metrics.find((x) => x.name === run.default_metric);
-  if (!m || m.score < 0 || m.score > 1) return null;
+  if (!m || !isRatioScore(m)) return null;
   return { score: m.score, stderr: parseStderr(m.stderr) };
 }
 
@@ -151,7 +152,7 @@ export function metricValue(
           x.name.toLowerCase().includes(metric.toLowerCase()),
         ));
   if (!m) return null;
-  const ratio = m.score >= 0 && m.score <= 1;
+  const ratio = isRatioScore(m);
   const err = parseStderr(m.stderr);
   return {
     value: ratio ? m.score * 100 : m.score,
