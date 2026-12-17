@@ -247,7 +247,6 @@ def _get_task_manager():
         if _task_mgr_cache is None:
             # Here, not at module load: importing lm_eval costs every Studio start seconds.
             import lm_eval.tasks as lm_eval_tasks
-
             _task_mgr_cache = lm_eval_tasks.TaskManager()
         return _task_mgr_cache
 

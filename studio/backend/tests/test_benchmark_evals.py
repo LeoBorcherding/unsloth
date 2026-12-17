@@ -18,12 +18,12 @@ from routes import benchmark as benchmark_routes
 from utils.account_context import AccountContext, run_as
 
 
-
 @pytest.fixture(autouse = True)
 def _known_tasks(monkeypatch):
     # The real index needs lm_eval and takes seconds; runs here only need their task listed.
     known = [benchmark_routes.BenchmarkTaskInfo(id = i, name = i) for i in ("arc_easy", "mmlu")]
     monkeypatch.setattr(benchmark_routes, "_task_cache", known)
+
 
 # Shapes as lm_eval 0.4.x writes them: "<metric>,<filter>" plus "<metric>_stderr,<filter>".
 ARC_RESULTS = {
@@ -1112,9 +1112,13 @@ class _FakeImports:
         self.fail = dict(fail)
         self.on_main_thread: dict[str, bool] = {}
 
-    def find_spec(self, name, path = None, target = None):
+    def find_spec(
+        self,
+        name,
+        path = None,
+        target = None,
+    ):
         import importlib.util
-
         if name in self.NAMES:
             return importlib.util.spec_from_loader(name, self, is_package = True)
         return None
@@ -1138,7 +1142,9 @@ def _load_routes_with(monkeypatch, fake):
     for name in [m for m in sys.modules if m.split(".")[0] in ("lm_eval", "datasets")]:
         monkeypatch.delitem(sys.modules, name)
     monkeypatch.setattr(sys, "meta_path", [fake, *sys.meta_path])
-    spec = importlib.util.spec_from_file_location("_benchmark_routes_probe", benchmark_routes.__file__)
+    spec = importlib.util.spec_from_file_location(
+        "_benchmark_routes_probe", benchmark_routes.__file__
+    )
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     module._warmup.join(10)
@@ -1264,8 +1270,19 @@ def _chart(fn, runs, metric):
     return out
 
 
-def _run(model, task, metrics, shots = 0):
-    return {"model": model, "task": task, "num_fewshot": shots, "created_at": "2026-12-16", "metrics": metrics}
+def _run(
+    model,
+    task,
+    metrics,
+    shots = 0,
+):
+    return {
+        "model": model,
+        "task": task,
+        "num_fewshot": shots,
+        "created_at": "2026-12-16",
+        "metrics": metrics,
+    }
 
 
 def test_a_run_without_the_metric_is_drawn_as_missing_not_zero():

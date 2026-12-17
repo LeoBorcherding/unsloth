@@ -41,7 +41,9 @@ _DEFAULT_METRIC_PRIORITY = (
 
 # A score is a 0-1 ratio (drawn as %) only when its name reads like one: bits_per_byte 0.7 is not 70%.
 # The frontend's lib/metric-units.ts applies the same two patterns.
-_RATIO_NAME_RE = re.compile(r"acc|exact|match|strict|flexible|f1|score|(^|[^a-z])em([^a-z]|$)", re.I)
+_RATIO_NAME_RE = re.compile(
+    r"acc|exact|match|strict|flexible|f1|score|(^|[^a-z])em([^a-z]|$)", re.I
+)
 _LOWER_IS_BETTER_RE = re.compile(r"perplexity|bits_per_byte|loss|(^|[^a-z])ter([^a-z]|$)", re.I)
 
 

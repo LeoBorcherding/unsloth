@@ -165,7 +165,11 @@ def _format_point(value: Optional[float], percent: bool) -> str:
     return f"{value:.4f}" if abs(value) < 1 else f"{value:.1f}"
 
 
-def _score_axis(ax, points: list[_Point], polar: bool = False) -> tuple[bool, list[float]]:
+def _score_axis(
+    ax,
+    points: list[_Point],
+    polar: bool = False,
+) -> tuple[bool, list[float]]:
     """A % axis only when every measured value is a ratio; other units keep their own scale."""
     measured = [v for v, _ in points if v is not None]
     percent = all(pct for v, pct in points if v is not None)
@@ -335,7 +339,13 @@ _Series = tuple[str, Any, int]  # (model, num_fewshot, nth run of that pair on a
 
 def _task_series(
     runs: list[dict[str, Any]], metric_name: str
-) -> tuple[list[str], list[_Series], dict[_Series, str], dict[str, dict[_Series, Optional[float]]], list[_Point]]:
+) -> tuple[
+    list[str],
+    list[_Series],
+    dict[_Series, str],
+    dict[str, dict[_Series, Optional[float]]],
+    list[_Point],
+]:
     """Tasks, series and each task's value per series. A model that ran a task twice (another
     few-shot count, or a rerun) gets a second series instead of overwriting the first."""
     by_task: dict[str, dict[_Series, Optional[float]]] = {}
