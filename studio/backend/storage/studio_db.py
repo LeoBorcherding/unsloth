@@ -3569,13 +3569,11 @@ def build_chat_history_export(
 def _snapshot_chat_usage(conn: sqlite3.Connection, thread_ids):
     # Deferred: profile_stats_db imports this module.
     from storage.profile_stats_db import snapshot_chat_usage
-
     return snapshot_chat_usage(conn, thread_ids)
 
 
 def _retain_chat_usage(conn: sqlite3.Connection, snapshot) -> None:
     from storage.profile_stats_db import retain_chat_usage
-
     retain_chat_usage(conn, snapshot)
 
 

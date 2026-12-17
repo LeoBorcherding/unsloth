@@ -349,9 +349,7 @@ def _message_event(row, thread_id: str, conversation_id: str, created_at: int) -
     prompt_tokens = _as_int(usage.get("promptTokens")) or (
         _as_int(server.get("prompt_n")) + _as_int(server.get("cache_n"))
     )
-    completion_tokens = _as_int(usage.get("completionTokens")) or _as_int(
-        server.get("predicted_n")
-    )
+    completion_tokens = _as_int(usage.get("completionTokens")) or _as_int(server.get("predicted_n"))
     total_tokens = _as_int(usage.get("totalTokens"))
     if completion_tokens == 0:
         # Local engines occasionally omit the usage chunk; the adapter's
@@ -578,9 +576,7 @@ def retain_chat_usage(conn, snapshot: tuple) -> None:
     if not before:
         return
     remaining = Counter(
-        _event_identity(event)
-        for _, _, event in _scan_messages(conn, scope)
-        if event is not None
+        _event_identity(event) for _, _, event in _scan_messages(conn, scope) if event is not None
     )
     lost = []
     for event in before:
