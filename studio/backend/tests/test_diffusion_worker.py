@@ -91,6 +91,9 @@ _FAKE = textwrap.dedent(
             sys.stderr.flush()
             os._exit(3)
 
+        def lend_text_encoder_vram(self, reason, at_least_mib=0, need_mib=None):
+            return 512 if need_mib is None else need_mib
+
         def loading_repo_ids(self):
             return ["repo-a"]
 
@@ -824,6 +827,30 @@ def test_idle_account_checks_never_start_a_worker(backend, monkeypatch):
     assert diffusion_engine_router.cancel_generation_for_account("acct-1") is False
     assert backend.loading_repo_ids() == []
     assert backend._client._session.dead is not None
+
+
+def test_a_load_elsewhere_borrows_the_workers_text_encoders(backend, monkeypatch):
+    from core.inference import diffusion, diffusion_te_residency, diffusion_worker
+
+    monkeypatch.setattr(diffusion, "_diffusion_backend", None, raising = False)
+    monkeypatch.setattr(diffusion_worker, "_worker_backend", backend)
+    # No worker running: nothing to lend, and none is started to find out.
+    assert diffusion_te_residency.lend_from_loaded_engine("stt") == 0
+    assert backend._client._session is None
+    backend.status()
+    assert diffusion_te_residency.lend_from_loaded_engine("stt") == 512
+    assert diffusion_te_residency.lend_from_loaded_engine("stt", need_mib = 300) == 300
+
+
+def test_a_remover_whose_worker_is_going_still_returns(backend, monkeypatch):
+    remove = backend.add_slot_listener(lambda: None)
+
+    def closed(*_args, **_kwargs):
+        raise DiffusionWorkerCrashed("The image worker is unreachable.")
+
+    # The pipe closed before the reader marked the worker dead: still live by generation.
+    monkeypatch.setattr(backend._client, "submit", closed)
+    assert remove() is None
 
 
 def test_the_audio_handoff_credits_the_workers_image_model(monkeypatch):

@@ -686,8 +686,8 @@ class DiffusionWorkerBackend:
                         **kwargs,
                     )[0]
                 except DiffusionWorkerCrashed:
-                    if self._client.is_live(generation):
-                        raise
+                    # Its worker is gone or going (the pipe can close before the reader marks it dead):
+                    # nothing left to undo, and a cleanup must not mask the failure it runs after.
                     return None
 
             weakref.finalize(call_handle, self._client.forget, generation, _HANDLE, ident)
@@ -736,6 +736,28 @@ class DiffusionWorkerBackend:
             return self._client.getattr_from("_active_generate_account", generation)[0]
         except DiffusionWorkerCrashed:
             return None
+
+    def lend_text_encoder_vram(
+        self,
+        reason: str,
+        at_least_mib: int = 0,
+        need_mib: Optional[int] = None,
+    ) -> int:
+        """The resident worker model streams its text encoders from the host; 0 with no worker running."""
+        generation = self._live_generation()
+        if generation is None:
+            return 0
+        kwargs = {} if need_mib is None else {"need_mib": need_mib}
+        try:
+            return self._client.call_from(
+                "lend_text_encoder_vram",
+                reason,
+                at_least_mib,
+                only_generation = generation,
+                **kwargs,
+            )[0]
+        except DiffusionWorkerCrashed:
+            return 0
 
     def loading_repo_ids(self) -> Any:
         generation = self._live_generation()
