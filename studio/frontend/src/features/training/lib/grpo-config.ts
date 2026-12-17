@@ -32,7 +32,15 @@ function rewardRequest(reward: GrpoReward): GrpoRewardRequest {
   if (reward.type === "length_penalty" && reward.targetChars != null) {
     out.target_chars = reward.targetChars;
   }
+  if (reward.type === "python") {
+    out.code = reward.code ?? "";
+  }
   return out;
+}
+
+/** The rewards as /api/train/start sends them, for the Test rewards preview. */
+export function grpoRewardRequests(config: GrpoConfig): GrpoRewardRequest[] {
+  return config.rewards.map(rewardRequest);
 }
 
 /** The grpo section of /api/train/start; vLLM-only fields are dropped when vLLM is off. */
@@ -56,7 +64,7 @@ export function grpoRequestFrom(config: GrpoConfig): GrpoTrainingRequest {
     importance_sampling_correction: config.useVllm
       ? config.importanceSamplingCorrection
       : null,
-    rewards: config.rewards.map(rewardRequest),
+    rewards: grpoRewardRequests(config),
   };
 }
 
@@ -99,6 +107,7 @@ function rewardFrom(value: unknown): GrpoReward | null {
   if (!type) return null;
   const reward: GrpoReward = { type, weight: finite(v.weight) ?? 1 };
   if (type === "regex_match") reward.pattern = text(v.pattern);
+  if (type === "python") reward.code = text(v.code);
   const tolerance = finite(v.tolerance);
   if (type === "numeric_match" && tolerance != null) reward.tolerance = tolerance;
   const targetChars = finite(v.target_chars);
@@ -163,6 +172,13 @@ export function grpoValidationError(
     )
   ) {
     return "studio.training.validation.grpoPatternRequired";
+  }
+  if (
+    config.rewards.some(
+      (reward) => reward.type === "python" && !reward.code?.trim(),
+    )
+  ) {
+    return "studio.training.validation.grpoCodeRequired";
   }
   const group = batchSize * gradientAccumulation;
   if (

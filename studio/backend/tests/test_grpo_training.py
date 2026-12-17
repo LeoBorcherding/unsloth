@@ -852,6 +852,7 @@ def _grpo_trainer_harness(monkeypatch, tmp_path):
         "logger": SimpleNamespace(info = lambda *a, **k: None, error = lambda *a, **k: None),
         "get_training_chat_template": lambda tok, name, fmt: tok,
         "build_reward_functions": grpo.build_reward_functions,
+        "close_reward_functions": grpo.close_reward_functions,
         "grpo_config_kwargs": grpo.grpo_config_kwargs,
         "total_grpo_steps": grpo.total_grpo_steps,
         "drop_overlong_prompts": grpo.drop_overlong_prompts,

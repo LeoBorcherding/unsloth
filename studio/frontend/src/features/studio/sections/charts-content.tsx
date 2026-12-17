@@ -65,6 +65,7 @@ const REWARD_NAME_KEYS: Record<string, TranslationKey> = {
   regex_match: "studio.params.grpoRewardRegexMatch",
   length_penalty: "studio.params.grpoRewardLengthPenalty",
   xml_format: "studio.params.grpoRewardXmlFormat",
+  python: "studio.params.grpoRewardPython",
 };
 
 /** Chart rows for one GRPO metric family; per-reward keys get a CSS-safe prefix. */
