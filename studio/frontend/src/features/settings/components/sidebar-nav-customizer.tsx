@@ -4,6 +4,7 @@
 import {
   ChefHatIcon,
   DashboardCircleIcon,
+  DashboardSpeed01Icon,
   Download01Icon,
   DragDropVerticalIcon,
   FlimSlateIcon,
@@ -53,6 +54,10 @@ const ITEM_META: Record<
   characters: { icon: MaskTheater02Icon, labelKey: "shell.navigation.characters" },
   assistants: { icon: AssistantIcon, labelKey: "shell.navigation.assistants" },
   monitor: { icon: ActivityIcon, labelKey: "shell.navigation.monitor" },
+  benchmarks: {
+    icon: DashboardSpeed01Icon,
+    labelKey: "shell.navigation.benchmarks",
+  },
 };
 
 function FixedRow({ icon, label }: { icon: IconSvgElement; label: string }) {
