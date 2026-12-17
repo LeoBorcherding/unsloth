@@ -386,6 +386,10 @@ class BenchmarkTrafficMiddleware:
 
     async def __call__(self, scope, receive, send):
         path = scope.get("path") or ""
+        # Under `--root-path /x`, uvicorn keeps the prefix in `path`; match on the route path.
+        root_path = scope.get("root_path") or ""
+        if root_path and path.startswith(root_path):
+            path = path[len(root_path) :] or "/"
         if (
             scope.get("type") == "http"
             and scope.get("method") == "POST"
