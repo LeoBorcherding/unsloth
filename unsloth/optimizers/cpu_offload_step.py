@@ -451,6 +451,61 @@ def _load_moment(moment, key, state, shape):
             q8_quantize(value[start:end].float(), moment[0][start:end], moment[1][b0:b1], signed)
 
 
+class _Q8Ranges:
+    """float32 reads of a saved 8-bit moment, decoded per range: the 4-bit encoder never gets a whole float32 moment."""
+
+    __slots__ = ("codes", "absmax", "signed", "device")
+
+    def __init__(self, codes, absmax, signed):
+        self.codes, self.absmax = codes.detach().reshape(-1), absmax.detach().reshape(-1)
+        self.signed, self.device = signed, torch.device("cpu")
+
+    def numel(self):
+        return self.codes.numel()
+
+    def reshape(self, *shape):
+        return self
+
+    def detach(self):
+        return self
+
+    def to(self, *args, **kwargs):
+        return self
+
+    def __getitem__(self, index):
+        from .cpu_adamw_lowmem import BLOCK, _map
+
+        start, stop = index.start, index.stop
+        first = start // BLOCK  # a column-aligned range can start inside a 256 block
+        codes = _q8_codes(self.codes[first * BLOCK : stop])
+        absmax = _q8_absmax(self.absmax[first : -(-stop // BLOCK)])
+        out = _map(self.signed)[0].index_select(0, codes.int())
+        full = out.numel() // BLOCK * BLOCK
+        if full:
+            out[:full].view(-1, BLOCK).mul_(absmax[: full // BLOCK, None])
+        if out.numel() > full:
+            out[full:].mul_(absmax[full // BLOCK])
+        return out[start - first * BLOCK :]
+
+
+def _q8_ranges(state, n):
+    from .adamw_4bit import _CHUNK_ROWS_ELEMS
+    from .cpu_adamw_lowmem import BLOCK
+
+    # One encoder chunk: the dense decode is no larger and decodes v once, not twice.
+    if n <= _CHUNK_ROWS_ELEMS:
+        return None
+    out = []
+    for key in _MOMENTS:
+        codes, absmax = state.get(key), state.get(key + "_absmax")
+        if not (torch.is_tensor(codes) and torch.is_tensor(absmax)):
+            return None
+        if codes.numel() != n or absmax.numel() != -(-n // BLOCK):
+            return None
+        out.append(_Q8Ranges(codes, absmax, key == "exp_avg"))
+    return out
+
+
 def _load_q4(st, state, shape, eps):
     n = math.prod(shape)
     if _is_q4_entry(state) and state["m_codes"].numel() * 2 == n:
@@ -462,6 +517,8 @@ def _load_q4(st, state, shape, eps):
             return
     if _is_q4_entry(state):
         m, v = _q4_dense(state, n, eps)
+    elif (ranges := _q8_ranges(state, n)) is not None:
+        m, v = ranges
     else:
         dense = float_moments(state)
         m, v = dense.get("exp_avg"), dense.get("exp_avg_sq")
@@ -1428,8 +1485,10 @@ class CpuStepEngine:
     def _step_grad(self, s, grad, hp, c, native):
         scale = None
         if c is not None:
-            if c < 1.0 / torch.finfo(torch.float32).max:
-                grad.mul_(c)  # 1 / c overflows for a zero coefficient: scale directly
+            if not c >= 1.0 / torch.finfo(torch.float32).max:
+                # 1 / c overflows for a zero coefficient, and the 4-bit step ignores scale: a NaN one (a NaN
+                # gradient norm) is applied directly too, as torch's clip_grad_norm_ does.
+                grad.mul_(c)
             elif c != 1.0:
                 scale = torch.tensor(1.0 / c, dtype = torch.float32, device = "cpu")
         group = dict(
@@ -1855,7 +1914,8 @@ class CpuOptimizerStep:
             ratio = prev_total / max(self._acc_prev_seen, 1e-30)
             if math.isfinite(ratio):
                 estimate = max(seen, seen * ratio)
-        return min(1.0, limit / (math.sqrt(estimate) + 1e-6))
+        # min(x, 1.0) keeps a NaN x (a NaN gradient norm), as torch.clamp in _coef; min(1.0, x) would drop it.
+        return min(limit / (math.sqrt(estimate) + 1e-6), 1.0)
 
     def _flush_accumulated(self, limit, clip):
         engine = self.engine
@@ -1897,7 +1957,8 @@ class CpuOptimizerStep:
         total = self._acc_seen
         if small:
             total += float(torch.stack([n * n for n in _norms([p.grad for p in small])]).sum())
-        coef = min(1.0, limit / (math.sqrt(total) + 1e-6)) if clip else None
+        # min(x, 1.0) keeps a NaN norm's coefficient, as _acc_policy.
+        coef = min(limit / (math.sqrt(total) + 1e-6), 1.0) if clip else None
         for p in pending:
             engine.step_accumulated_async(p, hyperparameters(self.optimizer, self._group(p)), coef)
             self._dispatched.add(id(p))

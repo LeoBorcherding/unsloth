@@ -100,6 +100,8 @@ export const SIDEBAR_NAV_ITEM_IDS = [
   // Same: appended unpinned, so assistant-only users see no change.
   "characters",
   "monitor",
+  // Appended unpinned like the rows above, so saved layouts keep their order.
+  "assistants",
   "benchmarks",
 ] as const;
 
@@ -149,6 +151,7 @@ export const SIDEBAR_NAV_DEFAULT_PINNED: Record<SidebarNavItemId, boolean> = {
   translate: false,
   characters: false,
   monitor: false,
+  assistants: false,
   benchmarks: false,
 };
 
