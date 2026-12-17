@@ -1112,6 +1112,7 @@ export const ar = {
       settings: "الإعدادات",
       api: "API",
       apiMonitor: "مراقبة API",
+      benchmarks: "المقاييس",
       lightMode: "الوضع الفاتح",
       darkMode: "الوضع الداكن",
       guidedTour: "جولة إرشادية",
