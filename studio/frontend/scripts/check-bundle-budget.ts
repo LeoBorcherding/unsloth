@@ -11,8 +11,11 @@ const DIST = resolve(HERE, "..", "dist");
 
 export const BUDGET = {
   // Keep the prior headroom when measured startup imports move out of the entry graph.
-  transferBytes: 1_271_720,
-  rawBytes: 3_971_182,
+  // The llama-bench tab (#12522), the lazy Benchmarks route's longer preload list: +4 B raw /
+  // +60 B transfer over the Benchmarks page on main at eac0ccc0da (Node 26, one machine and
+  // build). Raised by that.
+  transferBytes: 1_271_780,
+  rawBytes: 3_971_186,
 };
 
 // Chunk count is not budgeted: splitting a page out raises it while lowering bytes.

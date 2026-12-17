@@ -1146,6 +1146,7 @@ export const de = {
       settings: "Einstellungen",
       api: "API",
       apiMonitor: "API-Monitor",
+      benchmarks: "Benchmarks",
       lightMode: "Heller Modus",
       darkMode: "Dunkler Modus",
       guidedTour: "Geführte Tour",
