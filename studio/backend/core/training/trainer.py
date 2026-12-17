@@ -133,8 +133,10 @@ from .grpo import (
     grpo_config_kwargs,
     merged_rl_metrics,
     GRPO_EVAL_MAX_PROMPTS,
+    reward_names,
     total_grpo_steps,
 )
+from .grpo_samples import record_samples
 from .preference import (
     PreferenceConfigError,
     build_preference_dataset,
@@ -6185,6 +6187,17 @@ class UnslothTrainer:
                     f"GRPO evaluation enabled: eval_steps={eval_steps}, {len(eval_dataset):,} eval prompts\n"
                 )
 
+            reward_funcs = record_samples(
+                reward_funcs,
+                reward_weights,
+                reward_names(grpo.get("rewards") or []),
+                (lambda sample: self._update_progress(rl_sample = sample))
+                if _parallel_launch.is_main_rank()
+                else None,
+                config_args["num_generations"],
+                active = lambda: self.trainer is not None
+                and bool(getattr(self.trainer.model, "training", False)),
+            )
             self.trainer = GRPOTrainer(
                 model = self.model,
                 processing_class = self.tokenizer,
