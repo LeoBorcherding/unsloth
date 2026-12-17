@@ -589,6 +589,53 @@ async def test_a_timed_out_run_stops_its_node_tasks_and_fires_hooks(monkeypatch)
 
 
 @run_async
+async def test_a_timed_out_run_ends_the_steps_it_never_reached(monkeypatch):
+    async def stuck(ctx):
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(engine_mod, "MAX_RUN_SECONDS", 0.5)
+    rs = await run_doc(make_engine({**BASE_HANDLERS, "llm.generate": stuck}), _loop_after_llm())
+    assert rs.status == "failed" and "time limit" in rs.error
+    stored = flows_db.node_results(rs.id)
+    for nid in ("g", "fe", "inner", "t", "o"):
+        assert node_status(rs, nid) == "cancelled", nid
+        assert stored[nid]["status"] == "cancelled", nid
+
+
+@run_async
+async def test_a_time_limit_inside_a_loop_ends_the_rest_of_its_body(monkeypatch):
+    async def stuck(ctx):
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(engine_mod, "MAX_RUN_SECONDS", 0.5)
+    eng = make_engine(
+        {**BASE_HANDLERS, "llm.generate": stuck, "input.list": lambda ctx: ret({"items": ["x"]})}
+    )
+    d = doc(
+        [
+            node("l", "input.list"),
+            node("fe", "logic.for_each"),
+            node("g", "llm.generate", group = "fe"),
+            node("t", "text.template", group = "fe"),
+            node("o", "output.result", name = "all"),
+        ],
+        [
+            edge("l", "items", "fe", "items"),
+            edge("fe", "item", "g", "prompt"),
+            edge("g", "text", "t", "values"),
+            edge("t", "text", "fe", "collect"),
+            edge("fe", "results", "o", "value"),
+        ],
+    )
+    rs = await run_doc(eng, d)
+    assert rs.status == "failed" and "time limit" in rs.error
+    stored = flows_db.node_results(rs.id)
+    for nid in ("fe", "g", "t", "o"):
+        assert node_status(rs, nid) == "cancelled", nid
+        assert stored[nid]["status"] == "cancelled", nid
+
+
+@run_async
 async def test_stop_reaches_every_parallel_iteration_still_running():
     hooked, first_done, second_up = [], asyncio.Event(), asyncio.Event()
 

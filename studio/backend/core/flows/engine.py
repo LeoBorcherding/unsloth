@@ -1052,6 +1052,10 @@ class FlowEngine:
             for task in running:
                 task.cancel()
             await asyncio.gather(*running, return_exceptions = True)
+            # A timed-out scope never reaches _scope_loop's sweep: end what it left running or waiting.
+            for nid in [*running.values(), *pending]:
+                if nid not in env.values:
+                    self._stop(rs, nid, env, iteration, "cancelled")
             raise
 
     async def _scope_loop(
