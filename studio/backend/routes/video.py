@@ -1321,8 +1321,12 @@ async def unload_video_model(
     current_subject: str = Depends(get_current_subject),
     via_api_key: bool = Depends(authenticated_via_api_key),
 ):
-    from core.inference.gpu_arbiter import VIDEO, release_if
+    from core.inference.gpu_arbiter import VIDEO, lease_refusal, release_if
     from core.inference.video import get_video_backend
+
+    leased = lease_refusal()
+    if leased is not None:
+        raise leased.as_http_exception()
 
     expected_load_id = request.expected_load_id if request is not None else None
     if not expected_load_id:

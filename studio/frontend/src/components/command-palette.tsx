@@ -37,6 +37,7 @@ import {
   ActivityIcon,
   Cancel01Icon,
   ChefHatIcon,
+  FlowConnectionIcon,
   DashboardCircleIcon,
   FlimSlateIcon,
   ImageIcon,
@@ -337,6 +338,13 @@ function PaletteContent() {
           >
             <HugeiconsIcon icon={LibrariesIcon} strokeWidth={1.75} />
             <span>{t("shell.navigation.library")}</span>
+          </PaletteItem>
+          <PaletteItem
+            onSelect={runAndClose(() => void navigate({ to: "/flows" }))}
+            keywords={["workflow", "nodes", "graph", "game", "story"]}
+          >
+            <HugeiconsIcon icon={FlowConnectionIcon} strokeWidth={1.75} />
+            <span>{t("shell.navigation.flows")}</span>
           </PaletteItem>
           <PaletteItem
             onSelect={runAndClose(() => void navigate({ to: "/tasks" }))}

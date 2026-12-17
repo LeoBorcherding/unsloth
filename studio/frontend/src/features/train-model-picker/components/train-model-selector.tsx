@@ -283,21 +283,25 @@ function resolveFreeformTrainingModelPick(
   };
 }
 
+export type TrainModelCachePick = { knownCached: true; localPath: string | null };
+
 export function TrainModelSelector({
   requiredModelType,
+  value,
+  onValueChange,
+  trainingMethod: controlledMethod,
 }: {
   requiredModelType?: ModelType;
+  /** Controlled mode (Flows): show `value` and report picks instead of using the Train page's store. */
+  value?: string | null;
+  /** Controlled mode: the method the VRAM fit badges assume; Fine-tune's default (4-bit LoRA) when unset. */
+  trainingMethod?: TrainingMethod;
+  /** `cache` names the On device copy picked, so training uses those weights as the Train page does. */
+  onValueChange?: (model: string, cache: TrainModelCachePick | null) => void;
 }) {
   const t = useT();
   const gpu = useGpuInfo();
-  const {
-    selectedModel,
-    modelKnownCached,
-    modelLocalPath,
-    modelFormat: selectedModelFormat,
-    selectTrainingModel,
-    trainingMethod,
-  } = useTrainingConfigStore(
+  const store = useTrainingConfigStore(
     useShallow((s) => ({
       selectedModel: s.selectedModel,
       modelKnownCached: s.modelKnownCached,
@@ -307,6 +311,24 @@ export function TrainModelSelector({
       trainingMethod: s.trainingMethod,
     })),
   );
+  const controlled = onValueChange !== undefined;
+  const selectedModel = controlled ? value || null : store.selectedModel;
+  const modelKnownCached = controlled ? false : store.modelKnownCached;
+  const modelLocalPath = controlled ? null : store.modelLocalPath;
+  const selectedModelFormat = controlled ? null : store.modelFormat;
+  const trainingMethod = controlled
+    ? (controlledMethod ?? "qlora")
+    : store.trainingMethod;
+  const selectTrainingModel: typeof store.selectTrainingModel = controlled
+    ? (model, _type, options) =>
+        model &&
+        onValueChange(
+          model,
+          options?.knownCached
+            ? { knownCached: true, localPath: options.localPath ?? null }
+            : null,
+        )
+    : store.selectTrainingModel;
   const [selectedDeviceKey, setSelectedDeviceKey] = useState<string | null>(
     null,
   );

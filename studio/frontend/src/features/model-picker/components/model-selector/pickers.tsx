@@ -4052,10 +4052,12 @@ export function HubModelPicker({
     const haystack = (m: (typeof loadedModels)[number]) =>
       compactSearchHaystack(m.id);
     const terms = modelSearchTermsFor(debouncedQuery, loadedModels, haystack);
-    return loadedModels.filter((m) =>
-      compactHaystackHasTerms(haystack(m), terms),
+    return loadedModels.filter(
+      (m) =>
+        compactHaystackHasTerms(haystack(m), terms) &&
+        (!rowFilter || rowFilter({ id: m.id })),
     );
-  }, [isChatPicker, section, debouncedQuery, loadedModels]);
+  }, [isChatPicker, section, debouncedQuery, loadedModels, rowFilter]);
   const loadedRowIds = useMemo(
     () => new Set(loadedRows.map((m) => m.id.toLowerCase())),
     [loadedRows],

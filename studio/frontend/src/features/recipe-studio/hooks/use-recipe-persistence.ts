@@ -57,7 +57,7 @@ type UseRecipePersistenceResult = {
   importOpen: boolean;
   setImportOpen: (open: boolean) => void;
   currentSignature: string;
-  persistRecipe: () => Promise<void>;
+  persistRecipe: () => Promise<boolean>;
   copyRecipe: () => Promise<void>;
   importRecipe: (value: string) => string | null;
 };
@@ -387,20 +387,17 @@ export function useRecipePersistence({
     [],
   );
 
-  const persistRecipe = useCallback(async (): Promise<void> => {
+  const persistRecipe = useCallback(async (): Promise<boolean> => {
     if (inFlight.current) {
-      return;
+      return false;
     }
     const nextName = normalizeNonEmptyName(workflowName, "Unnamed");
     if (nextName !== workflowName) {
       setWorkflowName(nextName);
     }
-    await runSave(
-      nextName,
-      currentPayload,
-      buildSignature(nextName, currentPayload),
-      false,
-    );
+    const signature = buildSignature(nextName, currentPayload);
+    await runSave(nextName, currentPayload, signature, false);
+    return savedRef.current.failed !== signature;
   }, [currentPayload, runSave, workflowName]);
 
   useEffect(() => {

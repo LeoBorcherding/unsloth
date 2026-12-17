@@ -1861,6 +1861,39 @@ def _isolated_kernel_install_locks(monkeypatch, _kernel_lock_dir):
     monkeypatch.setenv("UNSLOTH_KERNEL_LOCK_DIR", _kernel_lock_dir)
 
 
+@pytest.fixture
+def flows_client(monkeypatch):
+    """The Flows routes on a TestClient with a fresh engine (input.text + output.result handlers).
+
+    Requested by name only, so it costs nothing outside the flows tests; see tests/_flows_helpers.py.
+    """
+    from ._flows_helpers import flows_test_client
+    with flows_test_client(monkeypatch) as client:
+        yield client
+
+
+@pytest.fixture
+def fast_recipe_poll(monkeypatch):
+    """Flows recipe jobs are polled with no wait between status reads (requested by the recipe test modules)."""
+    from core.flows.nodes import data
+    monkeypatch.setattr(data, "POLL_S", 0)
+
+
+@pytest.fixture
+def no_gpu_lease(monkeypatch):
+    """The GPU arbiter starts with no lease, no owner and no residents (requested by the flows lease tests)."""
+    from core.inference import gpu_arbiter
+
+    # A real acquire_for moves the epoch, load counts and account maps too; restore all of it.
+    for name in ("_owner_epoch", "_loads", "_owner_account", "_prior_account", "_handovers"):
+        monkeypatch.setattr(gpu_arbiter, name, getattr(gpu_arbiter, name))
+    for name in ("_owner_loads", "_accounts", "_media_needs", "_media_need_rollback"):
+        monkeypatch.setattr(gpu_arbiter, name, dict(getattr(gpu_arbiter, name)))
+    monkeypatch.setattr(gpu_arbiter, "_lease", None)
+    monkeypatch.setattr(gpu_arbiter, "_owner", None)
+    monkeypatch.setattr(gpu_arbiter, "_residents", {})
+
+
 @pytest.fixture(autouse = True)
 def _fresh_remote_image_cache(monkeypatch):
     # Each test owns its fetch stub, so a URL another test fetched must not answer from cache.
