@@ -324,7 +324,10 @@ def main(watch_host = False):
     refused = {}
     if os.name == "nt" and limit and not capped:
         # Nothing else may cap this worker under MXC, so no reward code runs.
-        refused = {s["name"]: "could not apply the Sandbox memory limit to the reward worker" for s in specs}
+        refused = {
+            s["name"]: "could not apply the Sandbox memory limit to the reward worker"
+            for s in specs
+        }
         specs = []
     funcs, errors = _load(specs)
     errors.update(refused)

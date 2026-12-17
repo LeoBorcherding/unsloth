@@ -44,7 +44,9 @@ HEARTBEAT_SECONDS = 10.0
 _POLL_SECONDS = 0.002
 _WORKER_SOURCE = Path(__file__).with_name("reward_worker_main.py")
 # TRL passes these next to the dataset columns; none of them mean anything outside the trainer.
-_TRAINER_KWARGS = frozenset({"trainer_state", "completion_ids", "log_extra", "log_metric", "environments"})
+_TRAINER_KWARGS = frozenset(
+    {"trainer_state", "completion_ids", "log_extra", "log_metric", "environments"}
+)
 _HASH_ANSWER = re.compile(r"####[ \t]*([^\n]+?)\s*\Z")
 TEMPLATE_HINT = f"def {ENTRY}(prompts, completions, **kwargs)"
 
@@ -243,7 +245,6 @@ def _tree_rss(pid: int) -> int:
     # RLIMIT_AS is per process (and refused on macOS): the host sums the tree.
     try:
         import psutil
-
         procs = [psutil.Process(pid)]
         procs += procs[0].children(recursive = True)
     except Exception:  # noqa: BLE001 - a worker that just exited
@@ -438,7 +439,9 @@ class RewardWorker:
         if self.load_errors and self.strict:
             self.close()
             raise PythonRewardError(
-                "; ".join(f"{name}: {message}" for name, message in sorted(self.load_errors.items()))
+                "; ".join(
+                    f"{name}: {message}" for name, message in sorted(self.load_errors.items())
+                )
             )
         atexit.register(self.close)
         logger.info("Python reward worker started (%s)", self.backend)
@@ -466,7 +469,9 @@ class RewardWorker:
         elif proc is not None and _reward_as_bytes and _tree_rss(proc.pid) > _reward_as_bytes:
             self._over_quota = "memory"
         if self._over_quota:
-            logger.warning("Python rewards: the reward worker went over its %s quota.", self._over_quota)
+            logger.warning(
+                "Python rewards: the reward worker went over its %s quota.", self._over_quota
+            )
             if proc is not None:
                 job, self._job = self._job, None
                 _kill_tree(proc)
@@ -511,7 +516,9 @@ class RewardWorker:
                 os.remove(path)
             except OSError:
                 pass
-            raise PythonRewardError(f"The reward worker wrote an unreadable {filename}: {exc}") from None
+            raise PythonRewardError(
+                f"The reward worker wrote an unreadable {filename}: {exc}"
+            ) from None
 
     def log_tail(self, limit: int = 2000) -> str:
         try:
@@ -520,7 +527,9 @@ class RewardWorker:
             return ""
         return text[-limit:].strip()
 
-    def score(self, names: list[str], prompts: Any, completions: Any, kwargs: dict[str, Any]) -> dict:
+    def score(
+        self, names: list[str], prompts: Any, completions: Any, kwargs: dict[str, Any]
+    ) -> dict:
         scores, errors = self.score_each(names, prompts, completions, kwargs)
         if errors:
             raise PythonRewardError(
@@ -537,7 +546,9 @@ class RewardWorker:
             "prompts": _jsonable(prompts),
             "completions": _jsonable(completions),
             "kwargs": {
-                k: _jsonable(v) for k, v in _final_answers(kwargs).items() if k not in _TRAINER_KWARGS
+                k: _jsonable(v)
+                for k, v in _final_answers(kwargs).items()
+                if k not in _TRAINER_KWARGS
             },
         }
         with self._lock:
@@ -611,13 +622,21 @@ def make_reward_funcs(specs: list[dict], worker: RewardWorker) -> list[Callable]
     return [make(s["name"]) for s in specs]
 
 
-def score_sample(specs: list[dict], prompt: list, completion: str, kwargs: dict, timeout: float = 30.0):
+def score_sample(
+    specs: list[dict],
+    prompt: list,
+    completion: str,
+    kwargs: dict,
+    timeout: float = 30.0,
+):
     """Scores one sample with a fresh worker for the test endpoint: ({name: score}, {name: error})."""
     worker = RewardWorker(specs, batch_timeout = timeout, strict = False).start()
     try:
         names = [s["name"] for s in specs if s["name"] not in worker.load_errors]
         scores, errors = (
-            worker.score_each(names, [prompt], [[{"role": "assistant", "content": completion}]], kwargs)
+            worker.score_each(
+                names, [prompt], [[{"role": "assistant", "content": completion}]], kwargs
+            )
             if names
             else ({}, {})
         )
@@ -625,4 +644,3 @@ def score_sample(specs: list[dict], prompt: list, completion: str, kwargs: dict,
         worker.close()
     errors = {**worker.load_errors, **errors}
     return {name: values[0] for name, values in scores.items()}, errors
-

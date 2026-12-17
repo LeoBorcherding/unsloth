@@ -350,7 +350,9 @@ class GRPORewardTestResult(BaseModel):
     name: str
     type: str
     weight: float
-    score: Optional[float] = Field(None, description = "Unweighted score; null when the reward failed or skipped")
+    score: Optional[float] = Field(
+        None, description = "Unweighted score; null when the reward failed or skipped"
+    )
     detail: str = Field("", description = "One line on why it scored this, or why it could not")
 
 

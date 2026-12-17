@@ -2304,8 +2304,7 @@ _reward_tests_lock = threading.Lock()
 
 @router.post("/grpo/test-rewards", response_model = GRPORewardTestResponse)
 async def test_grpo_rewards(
-    request: GRPORewardTestRequest,
-    current_subject: str = Depends(get_current_subject),
+    request: GRPORewardTestRequest, current_subject: str = Depends(get_current_subject)
 ):
     """Score one sample with each reward and say why. Built-ins run here; Python rewards run in the OS sandbox."""
     from core.training import grpo as _grpo
@@ -2317,7 +2316,8 @@ async def test_grpo_rewards(
     with _reward_tests_lock:
         if key in _reward_tests_running:
             raise HTTPException(
-                status_code = 429, detail = "A reward test is still running; try again when it finishes."
+                status_code = 429,
+                detail = "A reward test is still running; try again when it finishes.",
             )
         _reward_tests_running.add(key)
     try:

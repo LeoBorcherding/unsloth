@@ -20,7 +20,14 @@ except ImportError:  # pragma: no cover - transformers always brings it
     import re as _re
     _HAS_TIMEOUT = False
 
-REWARD_TYPES = ("exact_match", "numeric_match", "regex_match", "length_penalty", "xml_format", "python")
+REWARD_TYPES = (
+    "exact_match",
+    "numeric_match",
+    "regex_match",
+    "length_penalty",
+    "xml_format",
+    "python",
+)
 # Rewards that compare a completion with the dataset's answer column.
 ANSWER_REWARDS = frozenset({"exact_match", "numeric_match"})
 EXTRACT_MODES = ("auto", "full", "xml_answer", "boxed", "hash", "last_line", "last_number")
@@ -414,7 +421,6 @@ def build_reward_functions(rewards: Iterable[dict]) -> tuple[list[Callable], lis
             RewardWorker,
             make_reward_funcs,
         )
-
         try:
             worker = RewardWorker(python).start()
         except PythonRewardError as exc:
@@ -431,7 +437,9 @@ def build_reward_functions(rewards: Iterable[dict]) -> tuple[list[Callable], lis
 
 
 def close_reward_functions(funcs: Iterable[Callable]) -> None:
-    for worker in {id(w): w for w in (getattr(f, "reward_worker", None) for f in funcs) if w}.values():
+    for worker in {
+        id(w): w for w in (getattr(f, "reward_worker", None) for f in funcs) if w
+    }.values():
         worker.close()
 
 

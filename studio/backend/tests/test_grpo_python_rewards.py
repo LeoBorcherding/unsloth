@@ -36,11 +36,16 @@ TEXTS = [
     "",
     "<reasoning>\néè unicode ✓\n</reasoning>\n<answer>\n72\n</answer>\n",
 ]
-LEN_REWARD = "def reward(completions, **kwargs):\n    return [len(c[0]['content']) for c in completions]\n"
+LEN_REWARD = (
+    "def reward(completions, **kwargs):\n    return [len(c[0]['content']) for c in completions]\n"
+)
 
 
 def _notebook(func: str) -> str:
-    return NOTEBOOK + f"\n\ndef reward(prompts, completions, **kwargs):\n    return {func}(prompts = prompts, completions = completions, **kwargs)\n"
+    return (
+        NOTEBOOK
+        + f"\n\ndef reward(prompts, completions, **kwargs):\n    return {func}(prompts = prompts, completions = completions, **kwargs)\n"
+    )
 
 
 def _spec(name: str, code: str) -> dict:
@@ -66,7 +71,9 @@ def worker_factory():
 def unsandboxed(monkeypatch):
     """Python rewards as Studio wires them, with the sandbox mode swapped for "full" on any runner."""
     monkeypatch.setattr(python_rewards, "sandbox_refusal", lambda: None)
-    monkeypatch.setattr(python_rewards, "RewardWorker", functools.partial(RewardWorker, mode = "full"))
+    monkeypatch.setattr(
+        python_rewards, "RewardWorker", functools.partial(RewardWorker, mode = "full")
+    )
 
 
 @pytest.fixture
@@ -121,7 +128,12 @@ def test_a_python_reward_is_a_grpo_reward_with_code_and_a_weight():
         model_name = "m",
         format_type = "auto",
         training_type = "GRPO",
-        grpo = {"rewards": [{"type": "python", "code": LEN_REWARD, "weight": 0.5}, {"type": "xml_format"}]},
+        grpo = {
+            "rewards": [
+                {"type": "python", "code": LEN_REWARD, "weight": 0.5},
+                {"type": "xml_format"},
+            ]
+        },
     )
     rewards = [r.model_dump() for r in request.grpo.rewards]
     assert rewards[0]["code"] == LEN_REWARD and rewards[0]["weight"] == 0.5
@@ -148,10 +160,16 @@ def test_notebook_rewards_score_the_same_in_the_worker(worker_factory):
 
 
 def test_a_gsm8k_answer_arrives_bare_with_the_raw_text_beside_it(worker_factory):
-    raw_reward = "def reward(completions, answer_raw, **kwargs):\n    return [float(len(answer_raw[0]))]\n"
+    raw_reward = (
+        "def reward(completions, answer_raw, **kwargs):\n    return [float(len(answer_raw[0]))]\n"
+    )
     strict = "def reward(prompts, completions, answer):\n    return [float(answer[0])]\n"
     worker = worker_factory(
-        [_spec("correct", _notebook("correctness_reward_func")), _spec("raw", raw_reward), _spec("strict", strict)]
+        [
+            _spec("correct", _notebook("correctness_reward_func")),
+            _spec("raw", raw_reward),
+            _spec("strict", strict),
+        ]
     )
     answer = "48 + 24 = <<48+24=72>>72 clips.\n#### 72"
     got = worker.score(
@@ -248,7 +266,10 @@ def test_python_rewards_sit_beside_built_ins_with_their_weights(unsandboxed):
         # TRL's conversational call: prompts and completions as messages, dataset columns as kwargs.
         call = dict(
             prompts = [[{"role": "user", "content": "q"}]] * 2,
-            completions = [[{"role": "assistant", "content": "ab"}], [{"role": "assistant", "content": "abcd"}]],
+            completions = [
+                [{"role": "assistant", "content": "ab"}],
+                [{"role": "assistant", "content": "abcd"}],
+            ],
             answer = ["ab", "x"],
             trainer_state = object(),
         )
@@ -348,7 +369,10 @@ def test_python_rewards_are_tested_beside_built_ins(client, unsandboxed):
         {"type": "python", "code": _notebook("correctness_reward_func")},
         {"type": "python", "code": "def reward(completions, **kw):\n    return [None]\n"},
         {"type": "python", "code": "def reward(completions, **kw):\n    return [1 / 0]\n"},
-        {"type": "python", "code": "import nope_xyz\ndef reward(completions, **kw):\n    return [1]\n"},
+        {
+            "type": "python",
+            "code": "import nope_xyz\ndef reward(completions, **kw):\n    return [1]\n",
+        },
         {"type": "xml_format", "think_tag": "reasoning"},
     ]
     response = _test(client, rewards, GOOD, answer = "x\n#### 72")
@@ -368,7 +392,9 @@ def test_python_rewards_are_tested_beside_built_ins(client, unsandboxed):
 
 
 def test_without_the_os_sandbox_python_rows_say_so_and_built_ins_still_score(client, no_os_sandbox):
-    rows = _test(client, [{"type": "python", "code": LEN_REWARD}, {"type": "xml_format"}], "x").json()["results"]
+    rows = _test(
+        client, [{"type": "python", "code": LEN_REWARD}, {"type": "xml_format"}], "x"
+    ).json()["results"]
     assert rows[0]["score"] is None
     assert rows[0]["detail"].startswith("Python rewards run only inside the OS sandbox")
     assert rows[1]["score"] == 0.0
@@ -386,7 +412,9 @@ def test_one_reward_test_at_a_time_per_account(client, monkeypatch):
     from routes import training as training_routes
     from utils.account_context import current_account_id
 
-    monkeypatch.setattr(training_routes, "_reward_tests_running", {current_account_id() or "test-user"})
+    monkeypatch.setattr(
+        training_routes, "_reward_tests_running", {current_account_id() or "test-user"}
+    )
     response = _test(client, [{"type": "xml_format"}], "x")
     assert response.status_code == 429
 
