@@ -94,6 +94,7 @@ test("a GRPO run posts training_type GRPO with its settings", () => {
     use_vllm: false,
     vllm_gpu_memory_utilization: null,
     importance_sampling_correction: null,
+    format_warmup: false,
     rewards: [
       { type: "numeric_match", weight: 2 },
       { type: "xml_format", weight: 0.5 },
