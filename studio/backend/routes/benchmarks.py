@@ -5,6 +5,7 @@
 the run here as it goes, so a run survives a reload and shows up on every device."""
 
 import asyncio
+import json
 import threading
 import time
 from typing import Any, Callable, Literal, Optional
@@ -347,6 +348,29 @@ def note_inference_request(holder: Optional[str]) -> None:
             _lease["outside"] += 1
 
 
+async def _scoped_cancel(receive) -> tuple[bool, Any]:
+    """Whether an unload only cancels one load attempt by its request id, and a receive that
+    replays the body read to tell. Such a cancel never touches the resident server, and the load
+    it stops is the one holding the gate, so it must not wait its turn behind that load."""
+    messages = []
+    while True:
+        message = await receive()
+        messages.append(message)
+        if message.get("type") != "http.request" or not message.get("more_body"):
+            break
+    body = b"".join(m.get("body", b"") for m in messages if m.get("type") == "http.request")
+    try:
+        payload = json.loads(body)
+    except ValueError:
+        payload = None
+    scoped = isinstance(payload, dict) and bool(payload.get("cancel_load_request_id"))
+
+    async def replay():
+        return messages.pop(0) if messages else await receive()
+
+    return scoped, replay
+
+
 class BenchmarkTrafficMiddleware:
     """Pure ASGI: a sweep shares the one llama-server. Other generations during it are counted and
     shown with the run; other loads, which would swap the server under its rows, are refused."""
@@ -376,6 +400,11 @@ class BenchmarkTrafficMiddleware:
             )
             # Uncredentialed calls go on to the route's own 401.
             if path.rstrip("/") in LOAD_PATHS and _carries_bearer_credentials(scope, path):
+                if path.rstrip("/").endswith("/unload") and receive is not None:
+                    scoped, receive = await _scoped_cancel(receive)
+                    if scoped:
+                        await self.app(scope, receive, send)
+                        return
                 if not await _admit_load_in_turn(holder):
                     from starlette.responses import JSONResponse
                     await JSONResponse({"detail": SWEEP_BUSY_DETAIL}, status_code = 409)(

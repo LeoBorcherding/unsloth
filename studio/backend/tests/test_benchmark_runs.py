@@ -463,6 +463,76 @@ def test_a_holders_restore_waits_for_the_load_it_abandoned(monkeypatch):
     assert benchmarks_routes._loads_in_flight == {}
 
 
+def test_cancelling_an_abandoned_load_does_not_wait_behind_it(monkeypatch):
+    # Stop and the load time limit cancel the variant load by its request id. That load is what
+    # holds the gate, so a cancel queued behind it would wait for the very load it stops.
+    import asyncio
+    import json
+
+    from routes import inference as inference_routes
+
+    monkeypatch.setattr(benchmarks_routes, "_lease", None)
+    monkeypatch.setattr(benchmarks_routes, "_loads_in_flight", {})
+    monkeypatch.setattr(inference_routes, "_TUNNEL_KEEPALIVE_AFTER_S", 0.01)
+    seen = []
+
+    async def main():
+        finish = asyncio.Event()
+
+        async def variant_load():
+            await finish.wait()
+            return {"ok": True}
+
+        async def endpoint(scope, receive, send):
+            if scope["path"] == "/api/inference/load":
+                await inference_routes._tunnel_safe_json(variant_load(), label = "Model load")
+                return
+            body = b""
+            while True:
+                message = await receive()
+                body += message.get("body", b"")
+                if not message.get("more_body"):
+                    break
+            seen.append(json.loads(body))
+            if seen[-1].get("cancel_load_request_id"):
+                finish.set()
+
+        def body_of(payload):
+            messages = [{"type": "http.request", "body": json.dumps(payload).encode()}]
+
+            async def receive():
+                return messages.pop(0) if messages else {"type": "http.disconnect"}
+
+            return receive
+
+        app = benchmarks_routes.BenchmarkTrafficMiddleware(endpoint)
+        headers = [(b"authorization", b"Bearer t"), (b"x-unsloth-bench-lease", b"tab-aaaaaaaa")]
+        scope = {"type": "http", "method": "POST", "headers": headers}
+        await app({**scope, "path": "/api/inference/load"}, None, None)
+        # A plain unload from the same holder still waits its turn behind that load.
+        plain = asyncio.ensure_future(
+            app(
+                {**scope, "path": "/api/inference/unload"},
+                body_of({"model_path": "org/model-GGUF"}),
+                None,
+            )
+        )
+        await asyncio.sleep(0.3)
+        assert seen == []
+        cancel = {"model_path": "org/model-GGUF", "cancel_load_request_id": "abc123"}
+        await asyncio.wait_for(
+            app({**scope, "path": "/api/inference/unload"}, body_of(cancel), None), 2
+        )
+        await asyncio.wait_for(plain, 2)
+
+    asyncio.run(main())
+    assert seen == [
+        {"model_path": "org/model-GGUF", "cancel_load_request_id": "abc123"},
+        {"model_path": "org/model-GGUF"},
+    ]
+    assert benchmarks_routes._loads_in_flight == {}
+
+
 def test_a_model_swap_outside_the_load_routes_is_fenced_like_a_load(monkeypatch):
     import time
     from pathlib import Path

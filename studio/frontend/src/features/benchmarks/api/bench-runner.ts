@@ -458,19 +458,27 @@ export async function runBenchmark(
       events.onProgress(`Loading ${config.tuneModel}`);
       // Set before the load: an aborted swap may already have switched the server, so restore covers it.
       swapped = true;
-      await loadModel(
-        {
-          ...chatBaseLoad({
-            ...status,
-            active_model: config.tuneModel,
-            gguf_variant: config.tuneVariant ?? null,
-          }),
-          // chatBaseLoad falls back to chat's quant, which belongs to another model here.
+      const swap = {
+        ...chatBaseLoad({
+          ...status,
+          active_model: config.tuneModel,
           gguf_variant: config.tuneVariant ?? null,
-          force_reload: true,
-        },
-        { signal, runtime: "chat", headers: leaseHeaders(events.leaseHolder) },
-      );
+        }),
+        // chatBaseLoad falls back to chat's quant, which belongs to another model here.
+        gguf_variant: config.tuneVariant ?? null,
+        force_reload: true,
+        load_request_id: loadRequestId(),
+      };
+      try {
+        await loadModel(swap, {
+          signal,
+          runtime: "chat",
+          headers: leaseHeaders(events.leaseHolder),
+        });
+      } catch (err) {
+        if (signal.aborted) await cancelLoad(swap, events.leaseHolder);
+        throw err;
+      }
       status = await getInferenceStatus(signal);
     }
     if (!status.active_model)
@@ -549,9 +557,13 @@ export async function runBenchmark(
       events.onProgress(`Loading ${variant.label}`);
       const loadStarted = performance.now();
       let modelId: string;
+      const payload = {
+        ...variantLoad(base, withPin(variant, pin)),
+        load_request_id: loadRequestId(),
+      };
       try {
         const loaded = await withLimit(LOAD_LIMIT_MS, signal, "Loading", (s) =>
-          loadModel(variantLoad(base, withPin(variant, pin)), {
+          loadModel(payload, {
             signal: s,
             runtime: "chat",
             headers: leaseHeaders(events.leaseHolder),
@@ -559,6 +571,10 @@ export async function runBenchmark(
         );
         modelId = loaded.model;
       } catch (err) {
+        // Aborting the request leaves the load running on the server, which would hold the next
+        // row or the restore behind it; a Stop or the time limit cancels that attempt too.
+        if (signal.aborted || err instanceof RowLimitError)
+          await cancelLoad(payload, events.leaseHolder);
         if (signal.aborted) throw abortError();
         const message = err instanceof Error ? err.message : String(err);
         const oom = err instanceof RowLimitError || looksOutOfMemory(message);
@@ -802,6 +818,31 @@ export async function runBenchmark(
   // A Stop during setup, before any row: reject as a cancel, the restore above already ran.
   if (!run) throw abortError();
   return run;
+}
+
+// Not crypto.randomUUID: Unsloth Studio served on a LAN address is not a secure context.
+function loadRequestId(): string {
+  return Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) =>
+    b.toString(16).padStart(2, "0"),
+  ).join("");
+}
+
+/** Cancel one load attempt by its id; the resident model is never touched. */
+async function cancelLoad(
+  payload: { model_path: string; load_request_id: string },
+  leaseHolder?: string,
+): Promise<void> {
+  if (!payload.model_path) return;
+  await authFetch("/api/inference/unload", {
+    method: "POST",
+    headers: { "Content-Type": "application/json", ...leaseHeaders(leaseHolder) },
+    // Bounded, so a wedged backend can't hold up the Stop or the restore after it.
+    signal: AbortSignal.timeout(30_000),
+    body: JSON.stringify({
+      model_path: payload.model_path,
+      cancel_load_request_id: payload.load_request_id,
+    }),
+  }).catch(() => undefined);
 }
 
 /** Put the model back the way chat had it before the sweep. */
