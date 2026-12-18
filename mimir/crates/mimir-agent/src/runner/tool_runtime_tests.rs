@@ -1694,10 +1694,15 @@ mod tests {
         assert_eq!(results.len(), 2);
         for completed in &results {
             assert!(completed.result.is_error);
-            assert_eq!(
-                completed.result.content,
-                format!("Unknown or suppressed tool: {}", completed.tool_name)
+            assert!(
+                completed.result.content.starts_with(&format!(
+                    "There is no tool named \"{}\"; nothing ran.",
+                    completed.tool_name
+                )),
+                "{}",
+                completed.result.content
             );
+            assert!(completed.result.content.contains("Available tools: "));
             assert!(matches!(
                 completed.result.retry_policy,
                 ToolRetryPolicy::ContractRejected

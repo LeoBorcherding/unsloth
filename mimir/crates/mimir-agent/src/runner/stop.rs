@@ -25,6 +25,7 @@ pub(super) enum StopDecision {
 pub(super) struct StopPolicy {
     max_tokens_retries: u32,
     doom_loop_warned: bool,
+    text_tool_call_nudged: bool,
 }
 
 impl StopPolicy {
@@ -52,6 +53,17 @@ impl StopPolicy {
 
         guidance.push_max_tokens_continuation();
         StopDecision::Continue
+    }
+
+    /// Whether a final answer that only writes a tool call as text, which a
+    /// local server's tool parser missed, gets one corrective nudge instead of
+    /// ending the run. Once per run, so a model that keeps doing it still ends.
+    pub(super) fn nudge_text_tool_call(&mut self, answer: &str, tool_names: &[String]) -> bool {
+        if self.text_tool_call_nudged || !is_text_tool_call(answer, tool_names) {
+            return false;
+        }
+        self.text_tool_call_nudged = true;
+        true
     }
 
     pub(super) fn detect_doom_loop(&mut self, tool_calls: &[FinishedTool]) -> bool {
@@ -83,6 +95,30 @@ impl StopPolicy {
 
         false
     }
+}
+
+/// An answer that is only a tool-call envelope: `<tool_call>…</tool_call>`,
+/// `<function=…>…</function>`, or a JSON object naming a known tool with its
+/// arguments, optionally in a code fence.
+fn is_text_tool_call(answer: &str, tool_names: &[String]) -> bool {
+    let mut text = answer.trim();
+    if let Some(fenced) = text.strip_prefix("```")
+        && let Some(body) = fenced.strip_suffix("```")
+    {
+        text = body.split_once('\n').map_or("", |(_, body)| body).trim();
+    }
+    let tags = text.to_ascii_lowercase();
+    if (tags.starts_with("<tool_call>") && tags.ends_with("</tool_call>"))
+        || (tags.starts_with("<function=") && tags.ends_with("</function>"))
+    {
+        return true;
+    }
+    serde_json::from_str::<serde_json::Value>(text).is_ok_and(|call| {
+        call.get("name")
+            .and_then(serde_json::Value::as_str)
+            .is_some_and(|name| tool_names.iter().any(|tool| tool == name))
+            && (call.get("arguments").is_some() || call.get("parameters").is_some())
+    })
 }
 
 fn failed_invocation_key(tool_call: &FinishedTool) -> Option<String> {
@@ -183,6 +219,33 @@ mod tests {
     use super::*;
     use crate::contract::RequestGuidance;
     use std::time::Duration;
+
+    #[test]
+    fn a_tool_call_written_as_text_is_nudged_once() {
+        let tools = vec!["shell".to_string(), "read_file".to_string()];
+        for answer in [
+            "<tool_call>\n{\"name\": \"shell\", \"arguments\": {\"command\": \"ls\"}}\n</tool_call>",
+            "<function=shell>\n<parameter=command>\nls\n</parameter>\n</function>",
+            "{\"name\": \"read_file\", \"arguments\": {\"paths\": [\"a.py\"]}}",
+            "```json\n{\"name\": \"shell\", \"parameters\": {\"command\": \"ls\"}}\n```",
+        ] {
+            let mut policy = StopPolicy::new();
+            assert!(policy.nudge_text_tool_call(answer, &tools), "{answer}");
+            assert!(!policy.nudge_text_tool_call(answer, &tools), "{answer}");
+        }
+        for answer in [
+            "Fixed the bug in `a.py`; the tests pass.",
+            "Use `<tool_call>` blocks like this: <tool_call>{}</tool_call> in your config.",
+            "{\"name\": \"unknown\", \"arguments\": {}}",
+            "{\"name\": \"shell\"}",
+        ] {
+            assert!(
+                !StopPolicy::new().nudge_text_tool_call(answer, &tools),
+                "{answer}"
+            );
+        }
+        assert_eq!(RequestGuidance::TextToolCall.trace_name(), "text_tool_call");
+    }
 
     fn tool_call(name: &str, input: serde_json::Value, is_error: bool) -> FinishedTool {
         tool_call_with_result(name, input, if is_error { "error" } else { "ok" }, is_error)

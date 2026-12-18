@@ -21,6 +21,10 @@ impl GuidanceQueue {
         self.push(RequestGuidance::MaxTokenContinuation);
     }
 
+    pub(super) fn push_text_tool_call(&mut self) {
+        self.push(RequestGuidance::TextToolCall);
+    }
+
     pub(super) fn push_status_reminder(&mut self) {
         self.push(RequestGuidance::StatusReminder);
     }

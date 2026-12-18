@@ -1115,6 +1115,13 @@ async fn handle_stop_reason_base(
     state.last_stop_reason = response.stop_reason.clone();
     match response.stop_reason {
         StopReason::EndTurn => {
+            if state.stop_policy.nudge_text_tool_call(
+                &answer_text(&response.message),
+                &state.tool_state.tool_snapshot.names(),
+            ) {
+                state.guidance.push_text_tool_call();
+                return Ok(TurnAction::ContinueImmediately);
+            }
             let Some(task) = agent
                 .runtime
                 .tool_extensions
@@ -1242,6 +1249,17 @@ fn record_tool_batch_status(state: &mut StreamingRunState, first_new_tool_call: 
     state
         .status_reminder
         .record_tool_batch(successful_status_update, successful_substantive_tool);
+}
+
+fn answer_text(message: &mimir_types::Message) -> String {
+    message
+        .content_blocks()
+        .into_iter()
+        .filter_map(|block| match block {
+            mimir_types::ContentBlock::Text { text, .. } => Some(text),
+            _ => None,
+        })
+        .collect()
 }
 
 fn handle_max_tokens_stop(state: &mut StreamingRunState) -> TurnAction {

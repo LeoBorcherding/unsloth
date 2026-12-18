@@ -148,6 +148,10 @@ fn batch_request(
         input_repairs: Vec::new(),
         presentation: tool_presentation(snapshot, tool_name, tool_input),
         tool: snapshot.get(tool_name).cloned(),
+        unknown_tool: snapshot
+            .get(tool_name)
+            .is_none()
+            .then(|| mimir_tools::tool_names::unknown_tool_message(tool_name, &snapshot.names())),
         tool_ctx,
         turn: metadata.turn,
         message_count: metadata.message_count,
@@ -317,6 +321,7 @@ impl ToolInvocationBroker {
             started: Arc::new(tokio::sync::OnceCell::new()),
             presentation: tool.tool().presentation(&input),
             tool: Some(tool),
+            unknown_tool: None,
             tool_id,
             tool_name: name,
             tool_input: input,
@@ -466,6 +471,8 @@ pub(super) struct ToolRunRequest {
     input_repairs: Vec<String>,
 
     tool: Option<mimir_tools::PinnedTool>,
+    /// The corrective result for a model call to a tool outside the snapshot.
+    unknown_tool: Option<String>,
     presentation: ToolPresentation,
     pub(super) tool_ctx: ToolContext,
     pub(super) turn: u32,
@@ -492,7 +499,10 @@ async fn run_single_tool(
     let mut executed_input = request.tool_input.clone();
 
     let Some(pinned) = request.tool.clone() else {
-        let reason = format!("Unknown or suppressed tool: {}", request.tool_name);
+        let reason = request
+            .unknown_tool
+            .take()
+            .unwrap_or_else(|| format!("Unknown or suppressed tool: {}", request.tool_name));
         return finish_tool_execution_observed(
             request,
             executed_input,
