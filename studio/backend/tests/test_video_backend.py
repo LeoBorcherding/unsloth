@@ -990,6 +990,12 @@ def test_validate_rejects_gguf_repo_as_pipeline():
         backend.validate_load_request("unsloth/Wan2.2-TI2V-5B-GGUF/")
 
 
+def test_validate_cosmos3_gguf_repo_says_gguf_cannot_load():
+    with pytest.raises(ValueError, match = "no single-file loader") as exc:
+        VideoBackend().validate_load_request("Hob-forge/Cosmos3-Nano-GGUF")
+    assert "pick one of its .gguf files" not in str(exc.value)
+
+
 def test_detect_load_family_filename_fallback():
     fam = _detect_load_family("Lightricks/LTX-2", None, None)
     assert fam is not None and fam.name == "ltx-2"
@@ -7233,7 +7239,17 @@ def _h3_native_backend(
     from core.inference import video_minimax_h3 as h3_mod
 
     monkeypatch.setattr(h3_mod, "inspect_video", lambda path: (1344, 768, 124, True))
-    monkeypatch.setattr(h3_mod, "transcode_video_to_mp4", lambda path, fps: b"MP4")
+
+    def transcode(
+        path,
+        fps,
+        *,
+        h3 = False,
+    ):
+        assert h3
+        return b"MP4"
+
+    monkeypatch.setattr(h3_mod, "transcode_video_to_mp4", transcode)
     return backend
 
 
@@ -7264,6 +7280,37 @@ def test_h3_native_generate_stages_both_keyframes_on_the_canvas(monkeypatch):
     assert calls[0]["init_size"] == (960, 544)
     assert calls[0]["end_size"] == (960, 544)
     assert result["conditioning"] == "fl2va"
+
+
+def test_h3_native_generate_sends_an_nfc_prompt(monkeypatch):
+    pytest.importorskip("PIL.Image")
+    monkeypatch.delenv("UNSLOTH_SD_CPP_QWEN_NFC", raising = False)
+    calls: list = []
+    backend = _h3_native_backend(monkeypatch, calls)
+    backend.generate(prompt = "Un cafe\u0301 a\u0300 Montre\u0301al", width = 960, height = 544)
+    assert calls[0]["params"].prompt == "Un caf\u00e9 \u00e0 Montr\u00e9al"
+
+
+def test_h3_native_generate_keeps_composed_prompts_and_the_kill_switch(monkeypatch):
+    pytest.importorskip("PIL.Image")
+    monkeypatch.delenv("UNSLOTH_SD_CPP_QWEN_NFC", raising = False)
+    calls: list = []
+    backend = _h3_native_backend(monkeypatch, calls)
+    backend.generate(prompt = "a fox runs through snow \u00e9", width = 960, height = 544)
+    assert calls[0]["params"].prompt == "a fox runs through snow \u00e9"
+    monkeypatch.setenv("UNSLOTH_SD_CPP_QWEN_NFC", "0")
+    backend.generate(prompt = "cafe\u0301", width = 960, height = 544)
+    assert calls[1]["params"].prompt == "cafe\u0301"
+
+
+def test_h3_native_nfc_skips_an_external_tokenizer():
+    from types import SimpleNamespace
+
+    from core.inference.video import _h3_native_nfc_prompt
+
+    assert _h3_native_nfc_prompt("cafe\u0301", SimpleNamespace(tokenizer = "/t.json")) == "cafe\u0301"
+    assert _h3_native_nfc_prompt("cafe\u0301", SimpleNamespace(tokenizer = None)) == "caf\u00e9"
+    assert _h3_native_nfc_prompt("", object()) == ""
 
 
 def test_h3_native_generate_records_the_build_it_ran_on(monkeypatch):
@@ -9280,6 +9327,61 @@ def test_h3_reference_audio_decodes_inside_the_trained_window():
     waveform, rate = decode_h3_reference_audio(blob)
     assert rate == 32_000
     assert waveform.shape == (64_000, 2)
+
+
+def _h3_m4a_tone(rate, count):
+    import io
+    from fractions import Fraction
+
+    av = pytest.importorskip("av")
+    np = pytest.importorskip("numpy")
+    buf = io.BytesIO()
+    with av.open(buf, "w", format = "mp4") as out:
+        stream = out.add_stream("aac", rate = rate)
+        stream.layout = "mono"
+        tone = 0.1 * np.sin(2 * np.pi * 440 * np.arange(count) / rate)
+        frame = av.AudioFrame.from_ndarray(
+            tone.astype("float32")[None, :], format = "fltp", layout = "mono"
+        )
+        frame.sample_rate = rate
+        frame.time_base = Fraction(1, rate)
+        frame.pts = 0
+        for packet in stream.encode(frame):
+            out.mux(packet)
+        for packet in stream.encode():
+            out.mux(packet)
+    return buf.getvalue()
+
+
+@pytest.mark.parametrize("rate,seconds", [(48000, 15), (44100, 2)])
+def test_h3_m4a_keeps_exact_samples_without_encoder_padding(rate, seconds, monkeypatch):
+    import io
+
+    av = pytest.importorskip("av")
+    np = pytest.importorskip("numpy")
+    from core.inference.video_minimax_h3 import decode_h3_reference_audio
+
+    monkeypatch.delenv("UNSLOTH_H3_AAC_TAIL", raising = False)
+    count = rate * seconds
+    blob = _h3_m4a_tone(rate, count)
+    with av.open(io.BytesIO(blob)) as container:
+        raw = np.concatenate([frame.to_ndarray()[0] for frame in container.decode(audio = 0)])
+    wave, sr = decode_h3_reference_audio(blob)
+    assert sr == rate and wave.shape == (count, 1)
+    np.testing.assert_array_equal(wave[:, 0], raw[:count])
+    monkeypatch.setenv("UNSLOTH_H3_AAC_TAIL", "0")
+    if len(raw) > 15 * rate:
+        with pytest.raises(ValueError, match = "up to 15 seconds"):
+            decode_h3_reference_audio(blob)
+    else:
+        np.testing.assert_array_equal(decode_h3_reference_audio(blob)[0][:, 0], raw)
+
+
+def test_h3_m4a_rejects_real_overrun_within_the_same_aac_frame(monkeypatch):
+    from core.inference.video_minimax_h3 import decode_h3_reference_audio
+    monkeypatch.delenv("UNSLOTH_H3_AAC_TAIL", raising = False)
+    with pytest.raises(ValueError, match = "up to 15 seconds"):
+        decode_h3_reference_audio(_h3_m4a_tone(48000, 15 * 48000 + 480))
 
 
 def test_h3_reference_audio_refuses_a_clip_past_the_window_while_decoding():
@@ -15037,3 +15139,103 @@ def test_a_reused_discrete_pageable_server_is_refitted_for_a_larger_clip(monkeyp
     assert state["released"] and state["alive"] is False
     state["alive"], state["released"] = True, []
     assert render(5 * gib, pageable = False) == list(running) and not state["released"]
+
+
+def _h3_pcm_with_pause(gap_samples, packet_samples = 3200):
+    """Ten packets of each polarity with a PTS gap, starting off zero on a millisecond clock."""
+    import io
+    from fractions import Fraction
+
+    np = pytest.importorskip("numpy")
+
+    av = pytest.importorskip("av")
+    buf = io.BytesIO()
+    with av.open(buf, "w", format = "matroska") as out:
+        stream = out.add_stream("pcm_s16le", rate = 32000)
+        stream.layout = "mono"
+        for i in range(20):
+            samples = np.full((1, packet_samples), 8192 if i < 10 else -8192, dtype = np.int16)
+            frame = av.AudioFrame.from_ndarray(samples, format = "s16", layout = "mono")
+            frame.sample_rate = 32000
+            frame.time_base = Fraction(1, 32000)
+            frame.pts = 32000 + i * packet_samples + (gap_samples if i >= 10 else 0)
+            for packet in stream.encode(frame):
+                out.mux(packet)
+        for packet in stream.encode():
+            out.mux(packet)
+    return buf.getvalue()
+
+
+def test_h3_reference_audio_keeps_packet_pause_through_route_and_render(monkeypatch):
+    import base64
+
+    np = pytest.importorskip("numpy")
+
+    from core.inference.video import VideoBackend
+    from core.inference.video_families import detect_video_family
+    from routes.video import _refuse_unreadable_audio
+
+    monkeypatch.delenv("UNSLOTH_H3_AUDIO_GAPS", raising = False)
+    audio = "data:audio/x-matroska;base64," + base64.b64encode(_h3_pcm_with_pause(32000)).decode()
+    checked = _refuse_unreadable_audio([audio])
+    for engine in ("diffusers", "sd_cpp"):
+        refs = VideoBackend._resolve_references(
+            detect_video_family("MiniMaxAI/MiniMax-H3", None),
+            "ref2va",
+            engine,
+            [_png_data_url()],
+            None,
+            [audio],
+            "match",
+            864,
+            480,
+            decoded_audios = checked,
+        )
+        wave, rate = refs.audios[0]
+        assert rate == 32000 and wave.shape == (96000, 2)
+        assert np.all(wave[:32000] == 0.25) and np.all(wave[64000:] == -0.25)
+        assert not wave[32000:64000].any()
+
+
+def test_h3_reference_audio_bounds_pauses_and_ignores_tick_rounding(monkeypatch):
+    from core.inference.video_minimax_h3 import decode_h3_reference_audio
+
+    monkeypatch.delenv("UNSLOTH_H3_AUDIO_GAPS", raising = False)
+    # Packet size not divisible by the Matroska tick.
+    continuous = _h3_pcm_with_pause(0, packet_samples = 3217)
+    assert decode_h3_reference_audio(continuous)[0].shape == (20 * 3217, 1)
+    assert decode_h3_reference_audio(_h3_pcm_with_pause(13 * 32000))[0].shape == (480000, 1)
+    with pytest.raises(ValueError, match = "up to 15 seconds"):
+        decode_h3_reference_audio(_h3_pcm_with_pause(14 * 32000))
+    monkeypatch.setenv("UNSLOTH_H3_AUDIO_GAPS", "0")
+    assert decode_h3_reference_audio(_h3_pcm_with_pause(32000))[0].shape == (64000, 1)
+
+
+def test_h3_replacement_audio_full_selection_agrees_with_no_trim(monkeypatch):
+    import base64
+
+    np = pytest.importorskip("numpy")
+    from core.inference.video import VideoBackend
+    from core.inference.video_families import detect_video_family
+
+    monkeypatch.delenv("UNSLOTH_H3_AUDIO_GAPS", raising = False)
+    audio = base64.b64encode(_h3_pcm_with_pause(32000)).decode()
+    video = _reference_video_data_url(seconds = 3.0, fps = 24, with_audio = False)
+
+    def resolve(**trim):
+        refs = VideoBackend._resolve_references(
+            detect_video_family("MiniMaxAI/MiniMax-H3", None),
+            "ref2va",
+            "diffusers",
+            None,
+            [{"video": video, "audio": audio, **trim}],
+            None,
+            "match",
+            864,
+            480,
+        )
+        return refs.videos[0][1]
+
+    full = resolve(trim_start_seconds = 0.0, trim_end_seconds = 3.0)
+    assert full.shape == (96000, 2)
+    assert np.array_equal(resolve(), full)

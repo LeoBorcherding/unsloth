@@ -22,7 +22,11 @@ from typing import Any, Callable, Optional
 from core.inference.sd_cpp_args import SdCppModelFiles
 from loggers import get_logger
 
+from .video_frames import default_video_track
+
 logger = get_logger(__name__)
+
+_DEFAULT_TRACK_ENV = "UNSLOTH_COSMOS3_DEFAULT_VIDEO_TRACK"
 
 MODEL_ID = "nvidia/Cosmos3-Nano-Sim-Transfer"
 WIDTH = 832
@@ -98,11 +102,21 @@ def fit_frame(
     image: Any,
     width: int = WIDTH,
     height: int = HEIGHT,
+    *,
+    upload: bool = False,
+    background: Any = None,
 ) -> Any:
     """Scale to cover ``width`` x ``height`` and centre-crop, so the clip is never stretched."""
     from PIL import Image
 
-    image = image.convert("RGB")
+    if upload and os.environ.get("UNSLOTH_RESTYLE_NORMALIZE_FRAMES", "1") != "0":
+        from .image_orientation import exif_upright
+        from .mcp_images import flattened_rgb
+
+        image.load()  # PNG can carry EXIF after the pixel data.
+        image = flattened_rgb(exif_upright(image), background)
+    else:
+        image = image.convert("RGB")
     if image.size == (width, height):
         return image
     # Resample only the centred source box: scaling the whole frame first can allocate far past the output.
@@ -123,6 +137,7 @@ def frames_from_video(
     import av
     from PIL import Image
 
+    from .video_cosmos3_timing import frame_interval
     from core.training.diffusion_h3_clips import apply_display_rotation, display_rotation_degrees
 
     out: list[Any] = []
@@ -130,10 +145,10 @@ def frames_from_video(
         with av.open(io.BytesIO(data), options = _NO_PROTOCOLS) as container:
             if not container.streams.video:
                 raise RestyleError("The file has no video track.")
-            stream = container.streams.video[0]
+            stream = container.streams.video[default_video_track(container, _DEFAULT_TRACK_ENV)]
             rate = float(stream.average_rate or stream.guessed_rate or fps)
             first: Optional[float] = None
-            last = 0.0
+            last_end = 0.0
             prev = None
             fitted = None
 
@@ -149,17 +164,17 @@ def frames_from_video(
                 t = frame.time if frame.time is not None else index / rate
                 if first is None:
                     first = t
-                t -= first
+                t, duration = frame_interval(frame, t - first, rate)
                 while prev is not None and len(out) < limit and t > len(out) / fps + 1e-6:
                     out.append(keep())
                 if len(out) >= limit:
                     break
-                prev, fitted, last = frame, None, t
+                prev, fitted, last_end = frame, None, t + duration
             # The final frame is held for its own interval too, so a slow source keeps its last scene.
             while (
                 prev is not None
                 and len(out) < limit
-                and (not out or last + 1 / rate > len(out) / fps + 1e-6)
+                and (not out or last_end > len(out) / fps + 1e-6)
             ):
                 out.append(keep())
     except RestyleError:
@@ -180,7 +195,7 @@ def video_seconds(data: bytes) -> Optional[float]:
         with av.open(io.BytesIO(data), options = _NO_PROTOCOLS) as container:
             if container.duration:
                 return container.duration / 1_000_000
-            stream = container.streams.video[0]
+            stream = container.streams.video[default_video_track(container, _DEFAULT_TRACK_ENV)]
             if stream.duration and stream.time_base:
                 return float(stream.duration * stream.time_base)
     except Exception:  # noqa: BLE001
@@ -192,17 +207,32 @@ def frames_from_images(items: list[tuple[str, bytes]], limit: int = MAX_FRAMES) 
     """A folder of frames, in file-name order like sd-cli's ``--control-video``."""
     from PIL import Image
 
+    from .mcp_images import flatten_background
+
     named = sorted(
         ((name, data) for name, data in items if name.lower().endswith(IMAGE_SUFFIXES)),
         key = lambda item: item[0],
     )
-    out = []
+    out, background, blank = [], None, []
+    normalize = os.environ.get("UNSLOTH_RESTYLE_NORMALIZE_FRAMES", "1") != "0"
     for name, data in named[:limit]:
         try:
             with Image.open(io.BytesIO(data)) as image:
-                out.append(fit_frame(image))
+                # One backdrop per clip: a per-frame pick flips white/black as the subject's tone drifts.
+                if background is None and normalize:
+                    picked = flatten_background(image)
+                    if (
+                        picked is False
+                    ):  # A fade-in's empty frame must not pick for the visible ones.
+                        blank.append(len(out))
+                    else:
+                        background = picked
+                out.append(fit_frame(image, upload = True, background = background))
         except Exception as exc:  # noqa: BLE001
             raise RestyleError(f"Could not read frame {Path(name).name}: {exc}") from exc
+    if background is not None:
+        for i in blank:
+            out[i] = Image.new("RGB", out[i].size, background)
     return out
 
 
@@ -344,6 +374,46 @@ def binary_supports_cosmos3(binary: str) -> bool:
     return _binary_has_marker(binary, _COSMOS3_MARKER)
 
 
+# The status route polls and each probe execs the server, so definite answers are cached.
+_ENGINE_PROBE_CACHE: dict[tuple, Optional[str]] = {}
+
+
+def engine_problem(binary: str) -> Optional[str]:
+    """Why a Cosmos3-capable sd-server cannot run Restyle here (does not start, or CPU-only), or None."""
+    from core.inference.sd_cpp_backend import (
+        _device_listing_identity,
+        _server_binary_runnable,
+        sd_cpp_accelerator_device_verdict,
+    )
+    from core.inference.sd_cpp_engine import sd_cpp_binary_identifies
+
+    ident = _device_listing_identity(binary)
+    key = (binary, ident) if ident[0] is not None else None
+    if key is not None and key in _ENGINE_PROBE_CACHE:
+        return _ENGINE_PROBE_CACHE[key]
+    problem: Optional[str] = None
+    # Not a clean-exit probe: old builds print their help and exit 1. Identification alone passes a loader error,
+    # which names the binary's path, and Studio installs under a "stable-diffusion.cpp" directory.
+    if not _server_binary_runnable(binary) or not sd_cpp_binary_identifies(binary):
+        # A timeout looks like a loader failure, so this answer is never cached.
+        decisive = False
+        problem = (
+            f"The stable-diffusion.cpp server at {binary} does not start on this machine (often a CUDA runtime "
+            "it was not built for). Set up Restyle again, or point SD_SERVER_PATH at a build that runs here."
+        )
+    else:
+        verdict = sd_cpp_accelerator_device_verdict(binary)
+        decisive = verdict is not None
+        if verdict is False:
+            problem = (
+                f"The stable-diffusion.cpp server at {binary} is a CPU-only build, and Restyle needs a GPU build. "
+                "Set up Restyle again, or point SD_SERVER_PATH at a GPU build."
+            )
+    if key is not None and decisive:
+        _ENGINE_PROBE_CACHE[key] = problem
+    return problem
+
+
 def server_args(binary: Optional[str], platform: Optional[str] = None) -> list[str]:
     """sd-server flags. Metal without IM2COL_3D runs Wan2.2 VAE conv3d on ggml-metal's naive kernel
     (~4.5x slower than Accelerate), so the VAE goes to CPU; paravirtual GPUs already do."""
@@ -384,6 +454,9 @@ def availability(env: Optional[dict[str, str]] = None) -> dict[str, Any]:
     if not binary or not binary_supports_cosmos3(binary):
         missing.append("engine")
         reason = reason or "No stable-diffusion.cpp server with Cosmos3 support is installed."
+    elif problem := engine_problem(binary):
+        missing.append("engine")
+        reason = reason or problem
     out: dict[str, Any] = {
         "available": not missing,
         "reason": reason,
