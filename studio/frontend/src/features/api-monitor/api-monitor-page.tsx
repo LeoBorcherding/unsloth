@@ -1072,6 +1072,7 @@ export function ApiMonitorPage(): ReactElement {
   const [unloadError, setUnloadError] = useState<string | null>(null);
   const [configRequest, setConfigRequest] =
     useState<ModelConfigHandoffRequest | null>(null);
+  const [pickerOpenRequest, setPickerOpenRequest] = useState(0);
   const canEditSettings =
     !modelLoading && !unloading && residentHasRunSettings(resident);
 
@@ -1555,6 +1556,7 @@ export function ApiMonitorPage(): ReactElement {
             onConfigRequestAdopted={() => setConfigRequest(null)}
             onEjectAll={() => void ejectAll()}
             onLastLoadChanged={reload.refreshLastLoad}
+            openRequest={pickerOpenRequest}
           />
         </div>
         <div
@@ -1720,11 +1722,24 @@ export function ApiMonitorPage(): ReactElement {
           </div>
           <div className={cn("border-t px-5 pt-3.5 pb-5", DIVIDER)}>
             {modelCount === 0 ? (
-              <p className="text-ui-12 text-muted-foreground">
-                {checkingTranscription
-                  ? SERVER_STATUS.checking.label
-                  : "No models loaded"}
-              </p>
+              checkingTranscription ? (
+                <p className="text-ui-12 text-muted-foreground">
+                  {SERVER_STATUS.checking.label}
+                </p>
+              ) : (
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <p className="text-ui-12 text-muted-foreground">No models loaded</p>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    onClick={() => setPickerOpenRequest((n) => n + 1)}
+                    className="rounded-full"
+                  >
+                    Configure a model
+                  </Button>
+                </div>
+              )
             ) : null}
             {served.length > 0 ? (
               <div className="@container/served flex flex-col gap-2">
