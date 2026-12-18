@@ -455,36 +455,34 @@ async fn fit_assembled_request(
         let required_chars = usize::try_from(required_tokens.saturating_mul(4))
             .unwrap_or(usize::MAX)
             .saturating_add(16);
-        match tool_output::project_largest_file_read_for_pressure(
+        // When no oversized file read is left, checkpointing could not get
+        // below the window: shorten the oldest tool outputs in this request
+        // instead of failing.
+        let compaction = match tool_output::project_largest_file_read_for_pressure(
             &mut request_bundle.request.messages,
             agent.runtime.tools.artifact_filesystem.as_ref(),
             required_chars,
         ) {
-            Ok(Some(compaction)) => {
-                emit_agent_event(
-                    agent,
-                    event_tx,
-                    SessionEvent::Tool(crate::events::ToolEvent::ResultCompacted(compaction)),
-                )
-                .await;
-                *analysis =
-                    super::context_events::request_context_analysis(&request_bundle.request);
-            }
-            Ok(None) => {
-                return Err(assembled_overflow_error(
-                    input_tokens,
-                    context_window,
-                    "no recoverable oversized file reads remain",
-                ));
-            }
-            Err(reason) => {
-                return Err(assembled_overflow_error(
-                    input_tokens,
-                    context_window,
-                    &reason,
-                ));
-            }
-        }
+            Ok(Some(compaction)) => Some(compaction),
+            Ok(None) | Err(_) => tool_output::clear_oldest_tool_output_for_pressure(
+                &mut request_bundle.request.messages,
+                required_chars,
+            ),
+        };
+        let Some(compaction) = compaction else {
+            return Err(assembled_overflow_error(
+                input_tokens,
+                context_window,
+                "no tool output is left to shorten",
+            ));
+        };
+        emit_agent_event(
+            agent,
+            event_tx,
+            SessionEvent::Tool(crate::events::ToolEvent::ResultCompacted(compaction)),
+        )
+        .await;
+        *analysis = super::context_events::request_context_analysis(&request_bundle.request);
     }
 }
 

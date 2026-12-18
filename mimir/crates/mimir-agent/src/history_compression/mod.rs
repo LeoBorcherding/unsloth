@@ -59,19 +59,40 @@ pub(crate) fn bounded_issue_updates(authored: impl IntoIterator<Item = String>) 
         .collect()
 }
 
+/// Output room a turn keeps before history is checkpointed: a quarter of the
+/// window up to this cap, and never less than a tenth of the usable window.
+const CHECKPOINT_OUTPUT_ROOM_CAP: u64 = 16_384;
+
 pub(crate) const fn checkpoint_input_pressure(input_tokens: u64, context_window: u64) -> bool {
     // Reserve admission's safety budget before applying the proactive margin.
     // Otherwise small windows can fail admission before checkpoint pressure.
     let usable = context_window.saturating_sub(crate::context_analyzer::CONTEXT_SAFETY_TOKENS);
-    context_window > 0 && input_tokens >= usable.saturating_sub(usable / 10)
+    // A reasoning turn needs several thousand output tokens; a fixed tenth
+    // left about 2.9k in a 32k window and turns ended at the output limit.
+    let quarter = context_window / 4;
+    let room = if quarter < CHECKPOINT_OUTPUT_ROOM_CAP {
+        quarter
+    } else {
+        CHECKPOINT_OUTPUT_ROOM_CAP
+    };
+    let room = if room > usable / 10 {
+        room
+    } else {
+        usable / 10
+    };
+    context_window > 0 && input_tokens >= usable.saturating_sub(room)
 }
 
 #[cfg(test)]
 mod tests {
     #[test]
-    fn checkpoint_pressure_starts_at_ninety_percent_without_overflow() {
-        assert!(!super::checkpoint_input_pressure(89_999, 104_096));
-        assert!(super::checkpoint_input_pressure(90_000, 104_096));
+    fn checkpoint_pressure_keeps_output_room() {
+        // 100k usable: 16k of output room.
+        assert!(!super::checkpoint_input_pressure(83_615, 104_096));
+        assert!(super::checkpoint_input_pressure(83_616, 104_096));
+        // Large windows keep a tenth of the usable window.
+        assert!(!super::checkpoint_input_pressure(899_999, 1_004_096));
+        assert!(super::checkpoint_input_pressure(900_000, 1_004_096));
         let usable = u64::MAX - crate::context_analyzer::CONTEXT_SAFETY_TOKENS;
         assert!(super::checkpoint_input_pressure(
             usable - usable / 10,
@@ -81,8 +102,9 @@ mod tests {
 
     #[test]
     fn checkpoint_pressure_respects_admission_reserve_in_small_windows() {
-        assert!(!super::checkpoint_input_pressure(25_804, 32_768));
-        assert!(super::checkpoint_input_pressure(25_805, 32_768));
+        // 28,672 usable minus a quarter of the window for output.
+        assert!(!super::checkpoint_input_pressure(20_479, 32_768));
+        assert!(super::checkpoint_input_pressure(20_480, 32_768));
         assert!(super::checkpoint_input_pressure(28_732, 32_768));
         assert!(!super::checkpoint_input_pressure(u64::MAX, 0));
         assert!(super::checkpoint_input_pressure(0, 4_096));

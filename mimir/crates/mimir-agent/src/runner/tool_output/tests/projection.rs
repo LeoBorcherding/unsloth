@@ -626,3 +626,30 @@ async fn retrieval_web_and_unknown_outputs_use_typed_lossy_provenance() {
     );
     assert!(unknown_projection.raw_artifact.is_some());
 }
+
+#[test]
+fn request_pressure_clears_the_oldest_tool_output_first() {
+    let old = (0..400)
+        .map(|line| format!("old line {line}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let mut messages = vec![
+        mimir_types::Message::user("task"),
+        mimir_types::Message::tool_result("shell-1", "shell", old.clone(), false),
+        mimir_types::Message::tool_result("shell-2", "shell", "newest output\n".repeat(200), false),
+    ];
+
+    let compaction = clear_oldest_tool_output_for_pressure(&mut messages, 1_000)
+        .expect("the oldest output can be shortened");
+    assert_eq!(compaction.tool_call_id.as_deref(), Some("shell-1"));
+    let shortened = messages[1].display_text();
+    assert!(shortened.starts_with("old line 0\n"));
+    assert!(shortened.ends_with(CLEARED_OUTPUT_NOTE));
+    assert!(old.len() - shortened.len() >= 1_000);
+    assert_eq!(messages[2].display_text(), "newest output\n".repeat(200));
+
+    // A larger need clears the old output entirely, then moves to the next one.
+    clear_oldest_tool_output_for_pressure(&mut messages, usize::MAX).expect("next output");
+    assert_eq!(messages[2].display_text(), CLEARED_OUTPUT_NOTE);
+    assert!(clear_oldest_tool_output_for_pressure(&mut messages, usize::MAX).is_none());
+}

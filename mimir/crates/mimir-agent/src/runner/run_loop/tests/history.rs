@@ -652,8 +652,13 @@ async fn active_checkpoint_stops_at_hard_deadline() {
             }
         }
     });
+    // Folded tool output needs no model call; the rolling summary of this
+    // long user turn is the call that hangs past the deadline.
     let messages = vec![
-        Message::user("checkpoint before deadline"),
+        Message::user(format!(
+            "checkpoint before deadline {}",
+            "with enough detail to summarize ".repeat(5)
+        )),
         checkpoint_tool_call("slow-summary", "custom_tool"),
         Message::tool_result_with_details(
             "slow-summary",

@@ -451,6 +451,57 @@ pub(in crate::runner) fn project_largest_file_read_for_pressure(
     )))
 }
 
+pub(super) const CLEARED_OUTPUT_NOTE: &str = "[Older output cleared to fit the context window. Rerun the command or read the file again if you still need it, with narrower output.]";
+
+/// Last resort when a request still exceeds the window after checkpointing:
+/// shortens the oldest text tool output to its first lines plus a note. Only
+/// this request changes; history keeps the full output.
+pub(in crate::runner) fn clear_oldest_tool_output_for_pressure(
+    messages: &mut [mimir_types::Message],
+    required_savings_bytes: usize,
+) -> Option<crate::events::ToolResultCompaction> {
+    for message in messages {
+        let mimir_types::Message::ToolResult(result) = message else {
+            continue;
+        };
+        let mimir_types::ToolResultContent::Text(text) = &mut result.content else {
+            continue;
+        };
+        if text.ends_with(CLEARED_OUTPUT_NOTE) || text.len() <= CLEARED_OUTPUT_NOTE.len() * 2 {
+            continue;
+        }
+        let keep = text
+            .len()
+            .saturating_sub(required_savings_bytes.saturating_add(CLEARED_OUTPUT_NOTE.len() + 1));
+        let head = text
+            .get(..text.floor_char_boundary(keep))
+            .and_then(|head| head.rfind('\n').map(|end| &head[..end]))
+            .unwrap_or_default();
+        let replacement = if head.is_empty() {
+            CLEARED_OUTPUT_NOTE.to_string()
+        } else {
+            format!("{head}\n{CLEARED_OUTPUT_NOTE}")
+        };
+        let reduction = OutputReduction::new(
+            OutputReductionKind::GenericExcerpt,
+            "request-pressure-clear",
+            "assembled request still exceeded context after checkpoint recovery",
+            text.len(),
+            replacement.len(),
+            true,
+        );
+        *text = replacement;
+        return Some(crate::events::ToolResultCompaction::from_reduction(
+            &result.tool_call_id,
+            &result.tool_name,
+            "tool_output",
+            &reduction,
+            None,
+        ));
+    }
+    None
+}
+
 #[cfg(test)]
 pub(in crate::runner) fn hydrate_artifact_recovery_paths(
     messages: &mut [mimir_types::Message],

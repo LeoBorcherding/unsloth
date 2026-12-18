@@ -73,6 +73,11 @@ pub(crate) const CHECKPOINT_ISSUE_UPDATES_KEY: &str = "checkpoint_issue_updates"
 const UNRESOLVED_FOOTER: &str = "\n## UNRESOLVED WORK\nPreserve explicit pending items, failures, constraints, and user decisions shown above. Verify current files before editing.\n";
 const ACTIVE_CHECKPOINT_FOOTER: &str = "Checkpoint code is abridged; copy edit_file strings only from rows still visible in tool output, and reread the affected path/range when they are gone.\n";
 const ACTIVE_RECENT_TOOL_ROUNDS: usize = 1;
+/// The newest tool round stays verbatim only while it takes at most this
+/// share of the context window; a larger one folds like older rounds.
+const ACTIVE_RECENT_ROUND_WINDOW_DIVISOR: u64 = 3;
+/// Section budgets are sized for this window; smaller windows divide them.
+const FULL_CHECKPOINT_WINDOW: u64 = 262_144;
 /// A screenshot this many tool rounds old or newer stays verbatim; older ones
 /// fold into the checkpoint, which keeps their path for another look.
 const ACTIVE_IMAGE_ROUNDS: usize = 4;
@@ -338,57 +343,101 @@ async fn prepare_active_checkpoint(
     context_window: u64,
 ) -> Result<Option<PreparedCheckpoint>> {
     let (mut facts, raw_entries) = recover_checkpoint(&snapshot.projected_entries);
+    facts.budget_divisor = checkpoint_budget_divisor(context_window);
     let raw_start = snapshot
         .projected_entries
         .len()
         .saturating_sub(raw_entries.len());
-    let checkpoint_follow_ups = retained_follow_ups(&snapshot.projected_entries[..raw_start]);
+    let carried = &snapshot.projected_entries[..raw_start];
+    let checkpoint_follow_ups = retained_follow_ups(carried);
     facts.merge_retained_follow_ups(&checkpoint_follow_ups);
     let started = Instant::now();
     let current_chars = message_chars(snapshot.model_messages.iter().cloned());
-    let clears_floor = |cut_index: usize| {
-        let dropped = &raw_entries[..=cut_index];
+
+    // Only the newest complete tool round may stay verbatim, and only while it
+    // fits its share of the window. Rounds the previous checkpoint kept fold
+    // now, so a run with one new round since then can still be compacted.
+    let carried_rounds = complete_tool_rounds(carried);
+    let raw_rounds = complete_tool_rounds(raw_entries);
+    let newest_round = raw_rounds
+        .last()
+        .map(|(start, end)| &raw_entries[*start..=*end])
+        .or_else(|| {
+            carried_rounds
+                .last()
+                .map(|(start, end)| &carried[*start..=*end])
+        });
+    let keep_newest = newest_round.is_some_and(|round| recent_round_fits(round, context_window));
+    let kept_carried_round = carried_rounds
+        .last()
+        .copied()
+        .filter(|_| raw_rounds.is_empty() && keep_newest);
+    let carried_folded = carried_rounds
+        .iter()
+        .filter(|round| Some(**round) != kept_carried_round)
+        .flat_map(|(start, end)| carried[*start..=*end].iter().cloned())
+        .collect::<Vec<_>>();
+    let folded = |cut: Option<usize>| {
+        carried_folded
+            .iter()
+            .chain(cut.map_or(&[][..], |cut| &raw_entries[..=cut]))
+            .cloned()
+            .collect::<Vec<_>>()
+    };
+    let clears_floor = |cut: Option<usize>| {
+        let dropped = folded(cut);
         checkpoint_reducing(
             current_chars.saturating_sub(message_chars(
                 dropped.iter().map(ProjectedSessionEntry::message),
             )),
             current_chars,
-            oversized_dropped_entry(dropped),
+            oversized_dropped_entry(&dropped),
             checkpoint_savings_floor(context_window),
         )
     };
+    let keep_rounds = if keep_newest {
+        ACTIVE_RECENT_TOOL_ROUNDS
+    } else {
+        0
+    };
     // The latest screenshot stays verbatim only while that still leaves a
     // worthwhile cut; otherwise it folds into the summary like any result.
-    let Some(cut_index) = active_tool_round_cut(raw_entries, true)
-        .filter(|cut| clears_floor(*cut))
-        .or_else(|| active_tool_round_cut(raw_entries, false))
-    else {
-        tracing::debug!(target: "mimir_agent", reason = "no_eligible_history", "active checkpoint preparation skipped");
-        return Ok(None);
+    let raw_cut = active_tool_round_cut(raw_entries, true, keep_rounds)
+        .filter(|cut| clears_floor(Some(*cut)))
+        .or_else(|| active_tool_round_cut(raw_entries, false, keep_rounds));
+    let source_boundary = match (raw_cut, &snapshot.latest_compaction) {
+        (Some(cut), _) => raw_entries[cut].entry_id().to_string(),
+        (None, Some(latest)) if !carried_folded.is_empty() => {
+            latest.compaction.source_boundary.clone()
+        }
+        _ => {
+            tracing::debug!(target: "mimir_agent", reason = "no_eligible_history", "active checkpoint preparation skipped");
+            return Ok(None);
+        }
     };
-    if savings_floor && !clears_floor(cut_index) {
+    if savings_floor && !clears_floor(raw_cut) {
         tracing::debug!(target: "mimir_agent", reason = "insufficient_possible_savings", "active checkpoint preparation skipped");
         return Ok(None);
     }
-    let (mut usage, summary_jobs) = facts
-        .ingest_messages(&raw_entries[..=cut_index], summary, cancellation)
-        .await?;
+    let dropped = folded(raw_cut);
+    // Folded tool output becomes deterministic facts; the one model call is
+    // the rolling conversation summary.
+    let (mut usage, summary_jobs) = facts.ingest_entries(&dropped, None, cancellation).await?;
     let (conversation_usage, final_summary) = facts
-        .roll_conversation_summary(&raw_entries[..=cut_index], summary, cancellation)
+        .roll_conversation_summary(&dropped, summary, cancellation)
         .await?;
     usage.merge(&conversation_usage);
 
     facts.ingest_subagents(&snapshot);
     facts.limit();
 
-    let mut observation_messages = preserved_active_observations(
-        &snapshot.projected_entries[..raw_start],
-        &checkpoint_follow_ups,
-    );
+    let mut observation_messages =
+        preserved_active_observations(carried, &checkpoint_follow_ups, kept_carried_round);
+    let raw_kept = raw_cut.map_or(0, |cut| cut.saturating_add(1));
     // The retained tail stays verbatim, including follow-ups the task has not
     // finished acting on; they fold into the current task at a later checkpoint.
     observation_messages.extend(
-        raw_entries[cut_index.saturating_add(1)..]
+        raw_entries[raw_kept..]
             .iter()
             .map(ProjectedSessionEntry::message),
     );
@@ -406,7 +455,7 @@ async fn prepare_active_checkpoint(
         checkpoint_reducing(
             candidate_chars,
             current_chars,
-            oversized_dropped_entry(&raw_entries[..=cut_index]),
+            oversized_dropped_entry(&dropped),
             checkpoint_savings_floor(context_window),
         )
     } else {
@@ -419,13 +468,13 @@ async fn prepare_active_checkpoint(
     cancellation.check()?;
     Ok(Some(PreparedCheckpoint {
         source_revision: snapshot.revision(),
-        source_boundary: raw_entries[cut_index].entry_id().to_string(),
+        source_boundary,
         observation_messages,
         facts,
         usage,
         kind: CheckpointKind::Active,
         status: mimir_tools::status_update::latest_status_from_messages(
-            &snapshot.projected_entries[..=raw_start + cut_index]
+            &snapshot.projected_entries[..raw_start + raw_kept]
                 .iter()
                 .map(ProjectedSessionEntry::message)
                 .collect::<Vec<_>>(),
@@ -440,16 +489,18 @@ async fn prepare_active_checkpoint(
     }))
 }
 
-/// Entry index ending the last tool round to fold. `keep_latest_image` moves
-/// the cut before a recent image round so the model still sees it.
+/// Entry index ending the last tool round to fold, keeping the newest
+/// `keep_rounds` complete rounds. `keep_latest_image` moves the cut before a
+/// recent image round so the model still sees it.
 fn active_tool_round_cut(
     entries: &[ProjectedSessionEntry],
     keep_latest_image: bool,
+    keep_rounds: usize,
 ) -> Option<usize> {
     let complete_rounds = complete_tool_rounds(entries);
     let default_cut = complete_rounds
         .len()
-        .checked_sub(ACTIVE_RECENT_TOOL_ROUNDS.saturating_add(1))?;
+        .checked_sub(keep_rounds.saturating_add(1))?;
     let cut_round = complete_rounds
         .iter()
         .rposition(|(start, end)| keep_latest_image && round_has_images(entries, *start, *end))
@@ -600,15 +651,13 @@ fn retained_follow_ups(entries: &[ProjectedSessionEntry]) -> Vec<RetainedFollowU
     retained
 }
 
+/// Messages the previous checkpoint carried that stay: its user messages and,
+/// when given, the one tool round still kept verbatim.
 fn preserved_active_observations(
     entries: &[ProjectedSessionEntry],
     retained_follow_ups: &[RetainedFollowUp],
+    kept_round: Option<(usize, usize)>,
 ) -> Vec<Message> {
-    let complete_rounds = complete_tool_rounds(entries);
-    let retained_rounds = complete_rounds
-        .len()
-        .saturating_sub(ACTIVE_RECENT_TOOL_ROUNDS);
-    let retained_rounds = &complete_rounds[retained_rounds..];
     entries
         .iter()
         .enumerate()
@@ -618,13 +667,36 @@ fn preserved_active_observations(
                 .any(|follow_up| follow_up.removable_indices.contains(index))
         })
         .filter_map(|(index, entry)| {
-            retained_rounds
-                .iter()
-                .any(|(start, end)| (*start..=*end).contains(&index))
+            kept_round
+                .is_some_and(|(start, end)| (start..=end).contains(&index))
                 .then(|| entry.message())
                 .or_else(|| preserved_active_user_message(entry))
         })
         .collect()
+}
+
+/// Whether a tool round is small enough to stay verbatim through a checkpoint.
+fn recent_round_fits(round: &[ProjectedSessionEntry], context_window: u64) -> bool {
+    if context_window == 0 {
+        return true;
+    }
+    let messages = round
+        .iter()
+        .map(ProjectedSessionEntry::message)
+        .collect::<Vec<_>>();
+    crate::context_analyzer::analyze_context(None, None, &messages).total_tokens
+        <= context_window / ACTIVE_RECENT_ROUND_WINDOW_DIVISOR
+}
+
+/// Divides the checkpoint section budgets for windows below
+/// `FULL_CHECKPOINT_WINDOW`: 1 from about 128k tokens up, 7 at 32k.
+fn checkpoint_budget_divisor(context_window: u64) -> usize {
+    if context_window == 0 {
+        return 1;
+    }
+    usize::try_from((FULL_CHECKPOINT_WINDOW / context_window).saturating_sub(1))
+        .unwrap_or(1)
+        .max(1)
 }
 
 fn preserved_active_user_message(entry: &ProjectedSessionEntry) -> Option<Message> {
@@ -1536,6 +1608,9 @@ struct CheckpointFacts {
     narrative_carried_forward: bool,
     /// Durable knowledge-transfer items extracted with the rolling summary.
     discoveries: Vec<String>,
+    /// Divides section and outcome budgets so a checkpoint fits a small
+    /// window; 0 and 1 keep the full budgets.
+    budget_divisor: usize,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -1970,6 +2045,18 @@ impl CheckpointFacts {
         summary: &SummaryRuntime,
         cancellation: &CompressionCancellation,
     ) -> Result<(Usage, SummaryJobTiming)> {
+        self.ingest_entries(entries, Some(summary), cancellation)
+            .await
+    }
+
+    /// Without a summary runtime, tool output folds into deterministic
+    /// outcomes and no model call is made.
+    async fn ingest_entries(
+        &mut self,
+        entries: &[ProjectedSessionEntry],
+        summary: Option<&SummaryRuntime>,
+        cancellation: &CompressionCancellation,
+    ) -> Result<(Usage, SummaryJobTiming)> {
         let events = entries
             .iter()
             .filter_map(CheckpointFactEvent::from_entry)
@@ -1984,9 +2071,19 @@ impl CheckpointFacts {
             })
             .collect::<Vec<_>>();
         let started = Instant::now();
-        let count = jobs.iter().filter(|(_, eligible)| *eligible).count();
-        let (summaries, slowest) =
-            summarize_jobs(summary, jobs, TOOL_SUMMARY_TIMEOUT, cancellation).await?;
+        let (count, (summaries, slowest)) = match summary {
+            Some(summary) => (
+                jobs.iter().filter(|(_, eligible)| *eligible).count(),
+                summarize_jobs(summary, jobs, TOOL_SUMMARY_TIMEOUT, cancellation).await?,
+            ),
+            None => (
+                0,
+                (
+                    jobs.iter().map(|_| (None, Usage::default())).collect(),
+                    Duration::ZERO,
+                ),
+            ),
+        };
         let timing = SummaryJobTiming {
             count,
             slowest,
@@ -2019,6 +2116,14 @@ impl CheckpointFacts {
         }
         cancellation.check()?;
         Ok((usage, timing))
+    }
+
+    fn budget(&self, chars: usize) -> usize {
+        chars / self.budget_divisor.max(1)
+    }
+
+    fn outcome(&self, response: &str) -> String {
+        bounded(&one_line(response), self.budget(TOOL_RESULT_CHARS))
     }
 
     fn merge_retained_follow_ups(&mut self, retained: &[RetainedFollowUp]) {
@@ -2102,8 +2207,7 @@ impl CheckpointFacts {
                     count: 1,
                     exit_code: shell.exit_code,
                     timed_out: shell.timed_out,
-                    outcome: summary
-                        .map_or_else(|| deterministic_response_summary(text), ToOwned::to_owned),
+                    outcome: summary.map_or_else(|| self.outcome(text), ToOwned::to_owned),
                     failures: retention
                         .failure
                         .critical_lines
@@ -2157,8 +2261,7 @@ impl CheckpointFacts {
             self.tool_outcomes.push(ToolOutcomeFact {
                 tool: bounded(name, COMMAND_CHARS),
                 failed: retention.failure.is_error,
-                outcome: summary
-                    .map_or_else(|| deterministic_response_summary(text), ToOwned::to_owned),
+                outcome: summary.map_or_else(|| self.outcome(text), ToOwned::to_owned),
             });
         }
     }
@@ -2331,26 +2434,27 @@ impl CheckpointFacts {
             None => (tasks.as_slice(), None),
         };
         let current = if current_task_last {
-            push_task_section(&mut output, older, None, TASK_SECTION_CHARS);
+            push_task_section(&mut output, older, None, self.budget(TASK_SECTION_CHARS));
             newest
         } else {
-            push_task_section(&mut output, older, newest, TASK_SECTION_CHARS);
+            push_task_section(&mut output, older, newest, self.budget(TASK_SECTION_CHARS));
             None
         };
         push_json_section(
             &mut output,
             "COMMANDS AND RESULTS",
             self.commands.iter(),
-            COMMAND_SECTION_CHARS,
+            self.budget(COMMAND_SECTION_CHARS),
         );
         let mut viewed = self.viewed_code.clone();
         let include_content = viewed.len() <= VIEWED_RANGES
-            && viewed.iter().map(|read| read.lines).sum::<u64>() <= VIEWED_LINES
+            && viewed.iter().map(|read| read.lines).sum::<u64>()
+                <= VIEWED_LINES / u64::try_from(self.budget_divisor.max(1)).unwrap_or(1)
             && viewed
                 .iter()
                 .map(|read| read.content.chars().count())
                 .sum::<usize>()
-                <= VIEWED_CHARS;
+                <= self.budget(VIEWED_CHARS);
         if !include_content {
             for read in &mut viewed {
                 read.content.clear();
@@ -2360,26 +2464,26 @@ impl CheckpointFacts {
             &mut output,
             "VIEWED CODE",
             viewed.iter(),
-            VIEWED_SECTION_CHARS,
+            self.budget(VIEWED_SECTION_CHARS),
         );
         push_json_section(
             &mut output,
             "CHANGES",
             self.changes.iter(),
-            CHANGE_SECTION_CHARS,
+            self.budget(CHANGE_SECTION_CHARS),
         );
         push_json_section(
             &mut output,
             "RAW ARTIFACTS",
             self.artifacts.iter(),
-            ARTIFACT_SECTION_CHARS,
+            self.budget(ARTIFACT_SECTION_CHARS),
         );
         push_subagent_section(&mut output, &self.subagents);
         push_json_section(
             &mut output,
             "TOOL RESULTS",
             self.tool_outcomes.iter(),
-            TOOL_SECTION_CHARS,
+            self.budget(TOOL_SECTION_CHARS),
         );
         if self.narrative_carried_forward {
             output.push_str("\nHistorical narrative carried forward; newest material is not incorporated. Newer explicit user decisions and deterministic facts take precedence.\n");
@@ -4795,6 +4899,7 @@ mod tests {
             })
             .collect();
         assert_eq!(conversation.len(), 1);
+        assert_eq!(requests.len(), 1, "folded tool output makes no model calls");
         let input = conversation[0].messages[0].model_text();
         assert!(input.contains("Summary of the conversation produced by an earlier compression:"));
         assert!(input.contains("Earlier narrative: the clipboard work started."));
@@ -6238,19 +6343,28 @@ mod tests {
                 Message::tool_result("tool-2", "shell", "recent result", false),
             ),
         ];
-        assert_eq!(active_tool_round_cut(&entries, true), Some(2));
+        assert_eq!(
+            active_tool_round_cut(&entries, true, ACTIVE_RECENT_TOOL_ROUNDS),
+            Some(2)
+        );
 
         entries.push(projected_message(
             "call-3",
             tool_call_message("tool-3", "read_file"),
         ));
-        assert_eq!(active_tool_round_cut(&entries, true), Some(2));
+        assert_eq!(
+            active_tool_round_cut(&entries, true, ACTIVE_RECENT_TOOL_ROUNDS),
+            Some(2)
+        );
 
         entries[2] = projected_message(
             "wrong-result",
             Message::tool_result("other-call", "read_file", "mismatched", false),
         );
-        assert_eq!(active_tool_round_cut(&entries, true), None);
+        assert_eq!(
+            active_tool_round_cut(&entries, true, ACTIVE_RECENT_TOOL_ROUNDS),
+            None
+        );
     }
     fn early_image_checkpoint_fixture() -> (Arc<SessionProjectionSnapshot>, crate::RawOutputArtifact)
     {
@@ -6434,11 +6548,14 @@ mod tests {
         };
 
         // Round 7 of 10 is recent: the cut stops before it (after round 6).
-        assert_eq!(active_tool_round_cut(&rounds(7), true), Some(14));
+        assert_eq!(
+            active_tool_round_cut(&rounds(7), true, ACTIVE_RECENT_TOOL_ROUNDS),
+            Some(14)
+        );
         // Round 2 is old: it folds like any result, keeping the default cut.
         assert_eq!(
-            active_tool_round_cut(&rounds(2), true),
-            active_tool_round_cut(&rounds(2), false)
+            active_tool_round_cut(&rounds(2), true, ACTIVE_RECENT_TOOL_ROUNDS),
+            active_tool_round_cut(&rounds(2), false, ACTIVE_RECENT_TOOL_ROUNDS)
         );
     }
 
@@ -6503,7 +6620,7 @@ mod tests {
     }
 
     #[test]
-    fn repeated_active_checkpoint_retains_only_previous_recent_tool_round() {
+    fn carried_observations_keep_user_messages_and_only_the_kept_round() {
         let summary = Message::user(
             CheckpointFacts::default()
                 .render_for(SessionCompactionTrigger::Automatic, CheckpointKind::Active),
@@ -6527,7 +6644,8 @@ mod tests {
             .collect::<Vec<_>>();
 
         let follow_ups = retained_follow_ups(&entries);
-        let retained = preserved_active_observations(&entries, &follow_ups);
+        let newest = complete_tool_rounds(&entries).last().copied();
+        let retained = preserved_active_observations(&entries, &follow_ups, newest);
         let retained_text = retained
             .iter()
             .map(Message::display_text)
@@ -6535,6 +6653,202 @@ mod tests {
 
         assert_eq!(retained_text, ["active task", "", "previous recent result"]);
         assert!(matches!(retained[1], Message::Assistant(_)));
+
+        let folded = preserved_active_observations(&entries, &follow_ups, None);
+        assert_eq!(
+            folded.iter().map(Message::display_text).collect::<Vec<_>>(),
+            ["active task"]
+        );
+    }
+
+    /// The 32k eval failure: the previous checkpoint kept a round and one new
+    /// round arrived. The carried round now folds instead of blocking the cut.
+    #[tokio::test]
+    async fn one_new_round_after_a_checkpoint_folds_the_carried_round() {
+        let carried = [
+            Message::user(
+                CheckpointFacts::default()
+                    .render_for(SessionCompactionTrigger::Automatic, CheckpointKind::Active),
+            ),
+            Message::user("active task"),
+            tool_call_message("tool-1", "shell"),
+            Message::tool_result(
+                "tool-1",
+                "shell",
+                format!("carried output {}", "x".repeat(12_000)),
+                false,
+            ),
+        ];
+        let mut entries = carried
+            .into_iter()
+            .map(|message| {
+                ProjectedSessionEntry::Compaction(mimir_memory::ProjectedMessage {
+                    entry_id: "checkpoint-1".to_string(),
+                    message,
+                })
+            })
+            .collect::<Vec<_>>();
+        append_large_tool_rounds(&mut entries, 2..3, "new output");
+        let mut snapshot =
+            Arc::try_unwrap(active_snapshot("carried-round", entries)).expect("fresh snapshot");
+        snapshot.latest_compaction = Some(mimir_memory::ProjectedCompaction {
+            entry_id: "checkpoint-1".to_string(),
+            compaction: SessionCompaction {
+                trigger: SessionCompactionTrigger::Automatic,
+                source_revision: snapshot.revision(),
+                source_boundary: "earlier-boundary".to_string(),
+                usage: Usage::default(),
+                messages: Vec::new(),
+            },
+        });
+        let (summary, _) = summary_capture(Duration::ZERO, "unused");
+
+        let prepared = prepare_active_checkpoint(
+            Arc::new(snapshot),
+            &summary,
+            &test_cancellation(),
+            None,
+            false,
+            32_768,
+        )
+        .await
+        .expect("active checkpoint preparation should succeed")
+        .expect("the carried round folds");
+
+        assert_eq!(prepared.source_boundary, "earlier-boundary");
+        let kept = prepared
+            .observation_messages
+            .iter()
+            .map(Message::display_text)
+            .collect::<Vec<_>>();
+        assert_eq!(kept.len(), 3);
+        assert_eq!(kept[0], "active task");
+        assert!(kept[2].starts_with("new output 2"));
+    }
+
+    #[tokio::test]
+    async fn a_newest_round_too_large_for_the_window_folds_too() {
+        let mut entries = vec![projected_message("task", Message::user("active task"))];
+        entries.push(projected_message(
+            "call-0",
+            tool_call_message("call-0", "shell"),
+        ));
+        entries.push(projected_message(
+            "result-0",
+            Message::tool_result("call-0", "shell", "y".repeat(60_000), false),
+        ));
+        let (summary, _) = summary_capture(Duration::ZERO, "unused");
+        let prepared = prepare_active_checkpoint(
+            active_snapshot("oversized-round", entries.clone()),
+            &summary,
+            &test_cancellation(),
+            None,
+            false,
+            32_768,
+        )
+        .await
+        .expect("active checkpoint preparation should succeed")
+        .expect("the one oversized round folds");
+        assert_eq!(prepared.source_boundary, "result-0");
+        assert!(prepared.observation_messages.is_empty());
+
+        // The same round fits a large window and stays verbatim.
+        let unchanged = prepare_active_checkpoint(
+            active_snapshot("oversized-round", entries),
+            &summary,
+            &test_cancellation(),
+            None,
+            false,
+            272_000,
+        )
+        .await
+        .expect("active checkpoint preparation should succeed");
+        assert!(unchanged.is_none());
+    }
+
+    #[tokio::test]
+    async fn small_windows_shrink_checkpoints_without_tool_summary_calls() {
+        assert_eq!(checkpoint_budget_divisor(0), 1);
+        assert_eq!(checkpoint_budget_divisor(131_072), 1);
+        assert_eq!(checkpoint_budget_divisor(65_536), 3);
+        assert_eq!(checkpoint_budget_divisor(32_768), 7);
+
+        let mut full = CheckpointFacts::default();
+        for index in 0..COMMANDS {
+            full.commands.push(CommandFact {
+                command: format!("pytest tests/case_{index}.py"),
+                count: 1,
+                exit_code: Some(1),
+                timed_out: false,
+                outcome: "o".repeat(TOOL_RESULT_CHARS),
+                failures: Vec::new(),
+            });
+        }
+        let small = CheckpointFacts {
+            budget_divisor: checkpoint_budget_divisor(32_768),
+            ..full.clone()
+        };
+        let render = |facts: &CheckpointFacts| {
+            facts
+                .render_for(SessionCompactionTrigger::Automatic, CheckpointKind::Active)
+                .chars()
+                .count()
+        };
+        assert!(render(&full) > COMMAND_SECTION_CHARS / 2);
+        assert!(render(&small) < COMMAND_SECTION_CHARS / 7 + 1_000);
+
+        let projection = ToolOutputProjection {
+            display: crate::ToolDisplayProjection {
+                text: String::new(),
+                availability: crate::ToolDisplayAvailability::CanonicalMessage,
+            },
+            model_text: "collected 300 items\n".repeat(400),
+            raw_artifact: None,
+            reductions: Vec::new(),
+            retention: crate::ToolRetentionFacts {
+                shell: Some(crate::RetainedShellFacts {
+                    command: "pytest".to_string(),
+                    exit_code: Some(0),
+                    timed_out: false,
+                    timeout_seconds: None,
+                    cwd: None,
+                    new_cwd: None,
+                    duration_ms: 0,
+                }),
+                source_reads: Vec::new(),
+                file_changes: Vec::new(),
+                retrieval: None,
+                failure: crate::ToolFailureFacts {
+                    is_error: false,
+                    retry_policy: "none".to_string(),
+                    critical_lines: Vec::new(),
+                },
+            },
+        };
+        let mut details = serde_json::Value::Null;
+        projection.write_to_details(&mut details);
+        let entry = projected_message(
+            "result",
+            Message::tool_result_with_details(
+                "call",
+                "shell",
+                mimir_types::ToolResultContent::Text(projection.model_text.clone()),
+                false,
+                details,
+            ),
+        );
+        let mut facts = CheckpointFacts {
+            budget_divisor: 7,
+            ..CheckpointFacts::default()
+        };
+        let (_, jobs) = facts
+            .ingest_entries(&[entry], None, &test_cancellation())
+            .await
+            .expect("tool output folds");
+        assert_eq!(jobs.count, 0);
+        assert_eq!(facts.commands.len(), 1);
+        assert!(facts.commands[0].outcome.starts_with("collected 300 items"));
+        assert!(facts.commands[0].outcome.chars().count() <= TOOL_RESULT_CHARS / 7);
     }
 
     fn ingest_read(facts: &mut CheckpointFacts, path: &str, lines: (u64, u64), rows: &str) {

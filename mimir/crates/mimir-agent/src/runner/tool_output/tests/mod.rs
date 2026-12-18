@@ -5,7 +5,7 @@ use super::artifacts::{
     ARTIFACT_ROOT, ARTIFACT_SESSION_MARKER, artifact_hint, read_verified_artifact,
     runtime_artifact_hint, sha256_hex, write_content_addressed_artifact, write_raw_output_artifact,
 };
-use super::projection::MAX_MODEL_TEXT_CHARS;
+use super::projection::{CLEARED_OUTPUT_NOTE, MAX_MODEL_TEXT_CHARS};
 use crate::Agent;
 use mimir_tools::ToolResult;
 
