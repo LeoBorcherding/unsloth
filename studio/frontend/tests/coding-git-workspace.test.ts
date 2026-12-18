@@ -132,3 +132,19 @@ test("an unrelated worktree result cannot navigate the active conversation", asy
     /confirm the worktree was created/,
   );
 });
+
+test("git is available under the short or the qualified command name", async () => {
+  for (const name of ["git-workspace", "dev.mimir.git-workspace:git-workspace"]) {
+    const client = createGitWorkspaceClient("source", {
+      async commands(id) {
+        return {
+          conversation_id: id,
+          commands: [
+            { name, aliases: [], description: "", argument: null, availability: "any" },
+          ],
+        };
+      },
+    });
+    assert.equal(await client.available(), true);
+  }
+});

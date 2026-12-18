@@ -140,7 +140,10 @@ export function createGitWorkspaceClient(
       const result = await api.commands!(id);
       return (
         result.conversation_id === id &&
-        result.commands.some((item) => item.name === COMMAND)
+        // Mimir lists the short name when no other plugin claims it.
+        result.commands.some(
+          (item) => item.name === COMMAND || item.name === "git-workspace",
+        )
       );
     },
     inspect: async () =>

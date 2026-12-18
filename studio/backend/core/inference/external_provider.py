@@ -2165,7 +2165,7 @@ class ExternalProviderClient:
             _append_provider_path(self.base_url, "/chat/completions"),
             body,
             headers = self._chat_headers(thread_id),
-            timeout = self._stream_timeout_for(read_timeout),
+            timeout = self._stream_bounds(read_timeout).timeout,
         )
 
     def _peer_reports_generation(self) -> bool:

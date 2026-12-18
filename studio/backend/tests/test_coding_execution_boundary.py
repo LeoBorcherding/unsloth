@@ -18,7 +18,7 @@ async def test_coding_refusal_cannot_fallback_to_general_chat_and_chat_does_not_
     app.include_router(inference.router, prefix = "/v1")
     general_requests = []
 
-    async def general(payload, request, subject, *, cancel_on_disconnect):
+    async def general(payload, request, subject, *, cancel_on_disconnect, stopped = None):
         general_requests.append(payload.messages[0].content)
         assert subject == "unsloth" and cancel_on_disconnect
         return JSONResponse({"choices": [{"message": {"content": "ordinary-chat-result"}}]})
