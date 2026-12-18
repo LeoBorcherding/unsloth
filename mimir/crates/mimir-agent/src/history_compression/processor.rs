@@ -62,10 +62,12 @@ const SUBAGENT_SECTION_CHARS: usize = 12_000;
 
 const TOOL_SECTION_CHARS: usize = 10_000;
 const CONVERSATION_SUMMARY_TURN_CHARS: usize = 20_000;
+/// A dropped tool call's arguments in the rolling summary input.
+const DROPPED_CALL_CHARS: usize = 400;
 const CONVERSATION_SUMMARY_CHARS: usize = 4_000;
 const DISCOVERIES: usize = 7;
 const DISCOVERY_CHARS: usize = 500;
-const CONVERSATION_SUMMARY_SYSTEM_PROMPT: &str = "You are a precise summarizer of a long-running conversation. You receive the summary produced by an earlier compression (possibly none) and the entries that are now dropping out of the verbatim history, oldest first. Produce a compact continuation of that summary: keep confirmed durable facts, replace superseded ones with the newest information, add what the new entries establish, and drop detail that no longer matters. Never invent, embellish, or editorialize; write plain prose without markdown headings. Then extract durable discoveries. Reply with exactly two sections and nothing else. First a line reading '## CONVERSATION SUMMARY' followed by the updated summary. Then a line reading '## DISCOVERIES FOR FUTURE STEPS' followed by three to seven one-line discoveries, each prefixed with '- ': non-obvious invariants, commands with their effective settings or timeouts, constraints, and pitfalls actually observed in the entries. If nothing concrete qualifies, omit the discoveries section.";
+const CONVERSATION_SUMMARY_SYSTEM_PROMPT: &str = "You are a precise summarizer of a long-running conversation. You receive the summary produced by an earlier compression (possibly none) and the entries that are now dropping out of the verbatim history, oldest first. Produce a compact continuation of that summary: keep confirmed durable facts, replace superseded ones with the newest information, add what the new entries establish, and drop detail that no longer matters. Entries include the tool calls made. Keep the task state current so no work is repeated: files changed and how, commands and tests run with their results, causes found or ruled out, and what remains to do. Never invent, embellish, or editorialize; write plain prose without markdown headings. Then extract durable discoveries. Reply with exactly two sections and nothing else. First a line reading '## CONVERSATION SUMMARY' followed by the updated summary. Then a line reading '## DISCOVERIES FOR FUTURE STEPS' followed by three to seven one-line discoveries, each prefixed with '- ': non-obvious invariants, commands with their effective settings or timeouts, constraints, and pitfalls actually observed in the entries. If nothing concrete qualifies, omit the discoveries section.";
 const TOOL_SUMMARY_SYSTEM_PROMPT: &str = "Compress only the observed tool response for later continuation. For tests or scripts, report success/failure and exact failing cases or reasons; for installations, report software and version or the failure reason; otherwise preserve the few facts useful later. Do not repeat or explain the tool call, speculate, or draw conclusions. Keep exact diagnostics, paths, artifact references, and unresolved actions when they matter. Return one compact line without labels such as command, response, or summary.";
 const TRUNCATION_MARKER: &str = "...[truncated]";
 
@@ -420,9 +422,13 @@ async fn prepare_active_checkpoint(
         return Ok(None);
     }
     let dropped = folded(raw_cut);
-    // Folded tool output becomes deterministic facts; the one model call is
-    // the rolling conversation summary.
-    let (mut usage, summary_jobs) = facts.ingest_entries(&dropped, None, cancellation).await?;
+    // Each eligible folded output gets its own short summary request, and the
+    // rolling conversation summary sees the tool calls. At 32k this solved
+    // more and evaluated fewer uncached prompt tokens than deterministic
+    // outcomes or one summary request over every dropped output.
+    let (mut usage, summary_jobs) = facts
+        .ingest_messages(&dropped, summary, cancellation)
+        .await?;
     let (conversation_usage, final_summary) = facts
         .roll_conversation_summary(&dropped, summary, cancellation)
         .await?;
@@ -441,6 +447,7 @@ async fn prepare_active_checkpoint(
             .iter()
             .map(ProjectedSessionEntry::message),
     );
+    fit_checkpoint_budget(&mut facts, &observation_messages, context_window);
     let candidate_chars = message_chars(
         std::iter::once(Message::user(facts.render_for(
             SessionCompactionTrigger::Automatic,
@@ -697,6 +704,42 @@ fn checkpoint_budget_divisor(context_window: u64) -> usize {
     usize::try_from((FULL_CHECKPOINT_WINDOW / context_window).saturating_sub(1))
         .unwrap_or(1)
         .max(1)
+}
+
+/// An active checkpoint and the round it keeps together take at most this
+/// share of the window, so a checkpoint leaves room for several new rounds
+/// before the next one instead of firing every few requests.
+const ACTIVE_CHECKPOINT_WINDOW_DIVISOR: u64 = 8;
+/// The most an active checkpoint's deterministic sections shrink to fit.
+const MAX_CHECKPOINT_SHRINK: usize = 16;
+
+/// Shrinks the deterministic sections (commands, viewed code, artifacts and
+/// tool results) until the rendered checkpoint and the messages it keeps fit
+/// `context_window / ACTIVE_CHECKPOINT_WINDOW_DIVISOR`. The task, changes,
+/// conversation summary and discoveries keep their budgets.
+fn fit_checkpoint_budget(
+    facts: &mut CheckpointFacts,
+    observation_messages: &[Message],
+    context_window: u64,
+) {
+    if context_window == 0 {
+        return;
+    }
+    let budget = context_window / ACTIVE_CHECKPOINT_WINDOW_DIVISOR;
+    let kept =
+        crate::context_analyzer::analyze_context(None, None, observation_messages).total_tokens;
+    while facts.shrink < MAX_CHECKPOINT_SHRINK {
+        let rendered = Message::user(
+            facts.render_for(SessionCompactionTrigger::Automatic, CheckpointKind::Active),
+        );
+        let checkpoint =
+            crate::context_analyzer::analyze_context(None, None, std::slice::from_ref(&rendered))
+                .total_tokens;
+        if checkpoint.saturating_add(kept) <= budget {
+            return;
+        }
+        facts.shrink = facts.shrink.max(1).saturating_mul(2);
+    }
 }
 
 fn preserved_active_user_message(entry: &ProjectedSessionEntry) -> Option<Message> {
@@ -1611,6 +1654,10 @@ struct CheckpointFacts {
     /// Divides section and outcome budgets so a checkpoint fits a small
     /// window; 0 and 1 keep the full budgets.
     budget_divisor: usize,
+    /// Further divides the commands, viewed code, artifacts and tool results
+    /// sections so an active checkpoint fits its share of the window; 0 and 1
+    /// keep them.
+    shrink: usize,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -2045,18 +2092,6 @@ impl CheckpointFacts {
         summary: &SummaryRuntime,
         cancellation: &CompressionCancellation,
     ) -> Result<(Usage, SummaryJobTiming)> {
-        self.ingest_entries(entries, Some(summary), cancellation)
-            .await
-    }
-
-    /// Without a summary runtime, tool output folds into deterministic
-    /// outcomes and no model call is made.
-    async fn ingest_entries(
-        &mut self,
-        entries: &[ProjectedSessionEntry],
-        summary: Option<&SummaryRuntime>,
-        cancellation: &CompressionCancellation,
-    ) -> Result<(Usage, SummaryJobTiming)> {
         let events = entries
             .iter()
             .filter_map(CheckpointFactEvent::from_entry)
@@ -2071,19 +2106,9 @@ impl CheckpointFacts {
             })
             .collect::<Vec<_>>();
         let started = Instant::now();
-        let (count, (summaries, slowest)) = match summary {
-            Some(summary) => (
-                jobs.iter().filter(|(_, eligible)| *eligible).count(),
-                summarize_jobs(summary, jobs, TOOL_SUMMARY_TIMEOUT, cancellation).await?,
-            ),
-            None => (
-                0,
-                (
-                    jobs.iter().map(|_| (None, Usage::default())).collect(),
-                    Duration::ZERO,
-                ),
-            ),
-        };
+        let count = jobs.iter().filter(|(_, eligible)| *eligible).count();
+        let (summaries, slowest) =
+            summarize_jobs(summary, jobs, TOOL_SUMMARY_TIMEOUT, cancellation).await?;
         let timing = SummaryJobTiming {
             count,
             slowest,
@@ -2120,6 +2145,10 @@ impl CheckpointFacts {
 
     fn budget(&self, chars: usize) -> usize {
         chars / self.budget_divisor.max(1)
+    }
+
+    fn shrunk(&self, chars: usize) -> usize {
+        self.budget(chars) / self.shrink.max(1)
     }
 
     fn outcome(&self, response: &str) -> String {
@@ -2444,17 +2473,23 @@ impl CheckpointFacts {
             &mut output,
             "COMMANDS AND RESULTS",
             self.commands.iter(),
-            self.budget(COMMAND_SECTION_CHARS),
+            self.shrunk(COMMAND_SECTION_CHARS),
         );
         let mut viewed = self.viewed_code.clone();
         let include_content = viewed.len() <= VIEWED_RANGES
             && viewed.iter().map(|read| read.lines).sum::<u64>()
-                <= VIEWED_LINES / u64::try_from(self.budget_divisor.max(1)).unwrap_or(1)
+                <= VIEWED_LINES
+                    / u64::try_from(
+                        self.budget_divisor
+                            .max(1)
+                            .saturating_mul(self.shrink.max(1)),
+                    )
+                    .unwrap_or(1)
             && viewed
                 .iter()
                 .map(|read| read.content.chars().count())
                 .sum::<usize>()
-                <= self.budget(VIEWED_CHARS);
+                <= self.shrunk(VIEWED_CHARS);
         if !include_content {
             for read in &mut viewed {
                 read.content.clear();
@@ -2464,7 +2499,7 @@ impl CheckpointFacts {
             &mut output,
             "VIEWED CODE",
             viewed.iter(),
-            self.budget(VIEWED_SECTION_CHARS),
+            self.shrunk(VIEWED_SECTION_CHARS),
         );
         push_json_section(
             &mut output,
@@ -2476,14 +2511,14 @@ impl CheckpointFacts {
             &mut output,
             "RAW ARTIFACTS",
             self.artifacts.iter(),
-            self.budget(ARTIFACT_SECTION_CHARS),
+            self.shrunk(ARTIFACT_SECTION_CHARS),
         );
         push_subagent_section(&mut output, &self.subagents);
         push_json_section(
             &mut output,
             "TOOL RESULTS",
             self.tool_outcomes.iter(),
-            self.budget(TOOL_SECTION_CHARS),
+            self.shrunk(TOOL_SECTION_CHARS),
         );
         if self.narrative_carried_forward {
             output.push_str("\nHistorical narrative carried forward; newest material is not incorporated. Newer explicit user decisions and deterministic facts take precedence.\n");
@@ -3081,8 +3116,9 @@ fn clip_summary_input(text: &str, max_chars: usize) -> String {
     )
 }
 
-/// One user or assistant turn dropping out of verbatim history, as the model
-/// saw it. Tool outputs are excluded: deterministic facts already cover them.
+/// One entry dropping out of verbatim history, as the model saw it: user
+/// text, and assistant text with the tool calls it made. Tool output is left
+/// to the deterministic facts; hidden reasoning is never included.
 fn dropped_turn_text(entry: &ProjectedSessionEntry) -> Option<String> {
     let message = match entry {
         ProjectedSessionEntry::Message(message)
@@ -3102,8 +3138,29 @@ fn dropped_turn_text(entry: &ProjectedSessionEntry) -> Option<String> {
             Some(text)
         }
         Message::Assistant(_) => {
-            let text = message.display_text();
-            (!text.trim().is_empty()).then_some(text)
+            let mut text = message.display_text().trim().to_string();
+            for block in message.get_tool_call_blocks() {
+                let mimir_types::ContentBlock::ToolCall {
+                    name,
+                    arguments,
+                    raw_arguments,
+                    ..
+                } = block
+                else {
+                    continue;
+                };
+                let arguments = raw_arguments
+                    .clone()
+                    .unwrap_or_else(|| arguments.to_string());
+                if !text.is_empty() {
+                    text.push('\n');
+                }
+                text.push_str(&format!(
+                    "Called {name}: {}",
+                    bounded(&one_line(&arguments), DROPPED_CALL_CHARS)
+                ));
+            }
+            (!text.is_empty()).then_some(text)
         }
         Message::ToolResult(_) | Message::System(_) => None,
     }
@@ -4899,7 +4956,6 @@ mod tests {
             })
             .collect();
         assert_eq!(conversation.len(), 1);
-        assert_eq!(requests.len(), 1, "folded tool output makes no model calls");
         let input = conversation[0].messages[0].model_text();
         assert!(input.contains("Summary of the conversation produced by an earlier compression:"));
         assert!(input.contains("Earlier narrative: the clipboard work started."));
@@ -6767,7 +6823,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn small_windows_shrink_checkpoints_without_tool_summary_calls() {
+    async fn small_windows_shrink_checkpoint_sections() {
         assert_eq!(checkpoint_budget_divisor(0), 1);
         assert_eq!(checkpoint_budget_divisor(131_072), 1);
         assert_eq!(checkpoint_budget_divisor(65_536), 3);
@@ -6841,14 +6897,14 @@ mod tests {
             budget_divisor: 7,
             ..CheckpointFacts::default()
         };
+        let (summary, _) = summary_capture(Duration::ZERO, "collected 300 items; all passed");
         let (_, jobs) = facts
-            .ingest_entries(&[entry], None, &test_cancellation())
+            .ingest_messages(&[entry], &summary, &test_cancellation())
             .await
             .expect("tool output folds");
-        assert_eq!(jobs.count, 0);
+        assert_eq!(jobs.count, 1);
         assert_eq!(facts.commands.len(), 1);
-        assert!(facts.commands[0].outcome.starts_with("collected 300 items"));
-        assert!(facts.commands[0].outcome.chars().count() <= TOOL_RESULT_CHARS / 7);
+        assert_eq!(facts.commands[0].outcome, "collected 300 items; all passed");
     }
 
     fn ingest_read(facts: &mut CheckpointFacts, path: &str, lines: (u64, u64), rows: &str) {
@@ -7037,5 +7093,171 @@ mod tests {
         assert!(!short_response(&"x".repeat(101)));
         assert!(short_response("a\nb\nc"));
         assert!(!short_response("a\nb\nc\nd"));
+    }
+
+    fn shell_call(id: &str, command: &str) -> Message {
+        Message::assistant_blocks(vec![ContentBlock::ToolCall {
+            raw_arguments: None,
+            invocation: None,
+            id: id.to_string(),
+            name: "shell".to_string(),
+            arguments: serde_json::json!({ "command": command }),
+            provider_data: serde_json::Value::Null,
+            provider_metadata: ProviderMetadata::default(),
+        }])
+    }
+
+    #[test]
+    fn dropped_turns_name_tool_calls_but_not_outputs() {
+        let call = projected_message("call", shell_call("c", "pytest -q tests/test_a.py"));
+        let result = projected_message(
+            "result",
+            Message::tool_result("c", "shell", "1 failed: test_a::test_zero", true),
+        );
+        assert_eq!(
+            dropped_turn_text(&call).as_deref(),
+            Some(r#"Called shell: {"command":"pytest -q tests/test_a.py"}"#)
+        );
+        assert_eq!(dropped_turn_text(&result), None);
+    }
+
+    /// The 32k eval loop: a model that only makes tool calls never wrote
+    /// text, so every checkpoint after the first skipped the rolling summary
+    /// and the narrative stayed at the first checkpoint's "no edits yet".
+    #[tokio::test]
+    async fn tool_only_rounds_still_roll_the_conversation_summary() {
+        let prior = CheckpointFacts {
+            conversation_summary: Some("No edits have been made yet.".to_string()),
+            ..CheckpointFacts::default()
+        };
+        let mut entries = vec![ProjectedSessionEntry::Compaction(
+            mimir_memory::ProjectedMessage {
+                entry_id: "checkpoint".to_string(),
+                message: Message::user(
+                    prior.render_for(SessionCompactionTrigger::Automatic, CheckpointKind::Active),
+                ),
+            },
+        )];
+        for index in 0..3 {
+            let id = format!("call-{index}");
+            entries.push(projected_message(
+                &id,
+                shell_call(
+                    &id,
+                    &format!("python -m pytest -q tests/test_case_{index}.py"),
+                ),
+            ));
+            entries.push(projected_message(
+                &format!("result-{index}"),
+                Message::tool_result(
+                    &id,
+                    "shell",
+                    format!("ok {index} {}", "x".repeat(12_000)),
+                    false,
+                ),
+            ));
+        }
+        let (summary, provider) = summary_capture(
+            Duration::ZERO,
+            "## CONVERSATION SUMMARY\nRan the first two test files; both pass.\n\n## DISCOVERIES FOR FUTURE STEPS\n- Tests run with python -m pytest -q.",
+        );
+        let prepared = prepare_active_checkpoint(
+            active_snapshot("tool-only", entries),
+            &summary,
+            &test_cancellation(),
+            None,
+            false,
+            32_768,
+        )
+        .await
+        .expect("active checkpoint preparation should succeed")
+        .expect("the older rounds fold");
+
+        assert_eq!(
+            prepared.facts.conversation_summary.as_deref(),
+            Some("Ran the first two test files; both pass.")
+        );
+        let requests = provider.requests.lock().expect("capture lock");
+        let conversation = requests
+            .iter()
+            .filter(|request| {
+                request.instructions.stable.as_deref() == Some(CONVERSATION_SUMMARY_SYSTEM_PROMPT)
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(conversation.len(), 1);
+        let input = conversation[0].messages[0].model_text();
+        assert!(input.contains("No edits have been made yet."));
+        assert!(
+            input.contains(
+                r#"Called shell: {"command":"python -m pytest -q tests/test_case_0.py"}"#
+            )
+        );
+        assert!(
+            !input.contains("ok 0 x"),
+            "outputs are not conversation turns"
+        );
+    }
+
+    #[test]
+    fn active_checkpoints_shrink_deterministic_sections_to_their_share_of_the_window() {
+        let mut facts = CheckpointFacts {
+            conversation_summary: Some(
+                "Fixed the zero-block product in blockmatrix.py.".to_string(),
+            ),
+            budget_divisor: checkpoint_budget_divisor(32_768),
+            ..CheckpointFacts::default()
+        };
+        facts.changes.push(ChangeFact {
+            path: "sympy/matrices/expressions/blockmatrix.py".to_string(),
+            status: "modified".to_string(),
+            additions: Some(3),
+            deletions: Some(1),
+        });
+        for index in 0..COMMANDS {
+            facts.commands.push(CommandFact {
+                command: format!("python - <<'PY' {index} {}", "y".repeat(COMMAND_CHARS)),
+                count: 1,
+                exit_code: Some(0),
+                timed_out: false,
+                outcome: "o".repeat(TOOL_RESULT_CHARS),
+                failures: Vec::new(),
+            });
+        }
+        let tokens = |facts: &CheckpointFacts| {
+            crate::context_analyzer::analyze_context(
+                None,
+                None,
+                &[Message::user(facts.render_for(
+                    SessionCompactionTrigger::Automatic,
+                    CheckpointKind::Active,
+                ))],
+            )
+            .total_tokens
+        };
+        let kept = [Message::tool_result(
+            "c",
+            "read_file",
+            "z".repeat(12_000),
+            false,
+        )];
+        let kept_tokens = crate::context_analyzer::analyze_context(None, None, &kept).total_tokens;
+        assert!(tokens(&facts) + kept_tokens > 32_768 / ACTIVE_CHECKPOINT_WINDOW_DIVISOR);
+
+        fit_checkpoint_budget(&mut facts, &kept, 32_768);
+
+        assert!(facts.shrink > 1);
+        assert!(tokens(&facts) + kept_tokens <= 32_768 / ACTIVE_CHECKPOINT_WINDOW_DIVISOR);
+        let rendered =
+            facts.render_for(SessionCompactionTrigger::Automatic, CheckpointKind::Active);
+        assert!(rendered.contains("Fixed the zero-block product in blockmatrix.py."));
+        assert!(rendered.contains("sympy/matrices/expressions/blockmatrix.py"));
+
+        // A large window keeps every section.
+        let mut large = CheckpointFacts {
+            commands: facts.commands.clone(),
+            ..CheckpointFacts::default()
+        };
+        fit_checkpoint_budget(&mut large, &kept, 272_000);
+        assert_eq!(large.shrink, 0);
     }
 }

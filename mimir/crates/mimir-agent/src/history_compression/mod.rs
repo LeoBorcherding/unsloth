@@ -59,19 +59,23 @@ pub(crate) fn bounded_issue_updates(authored: impl IntoIterator<Item = String>) 
         .collect()
 }
 
-/// Output room a turn keeps before history is checkpointed: a quarter of the
-/// window up to this cap, and never less than a tenth of the usable window.
+/// Output room a turn keeps before history is checkpointed: three sixteenths
+/// of the window up to this cap, and never less than a tenth of the usable
+/// window. Below the trigger a request still gets this room plus the
+/// admission safety budget as `max_tokens`.
 const CHECKPOINT_OUTPUT_ROOM_CAP: u64 = 16_384;
 
 pub(crate) const fn checkpoint_input_pressure(input_tokens: u64, context_window: u64) -> bool {
     // Reserve admission's safety budget before applying the proactive margin.
     // Otherwise small windows can fail admission before checkpoint pressure.
     let usable = context_window.saturating_sub(crate::context_analyzer::CONTEXT_SAFETY_TOKENS);
-    // A reasoning turn needs several thousand output tokens; a fixed tenth
-    // left about 2.9k in a 32k window and turns ended at the output limit.
-    let quarter = context_window / 4;
-    let room = if quarter < CHECKPOINT_OUTPUT_ROOM_CAP {
-        quarter
+    // A fixed tenth left about 2.9k of output in a 32k window and turns ended
+    // at the output limit; a quarter left a checkpoint only a quarter of the
+    // window of working room. DeepSeek's completions at 32k were 1.5k at the
+    // 95th and 2.8k at the 99th percentile, so 6k at 32k covers them.
+    let share = context_window / 16 * 3;
+    let room = if share < CHECKPOINT_OUTPUT_ROOM_CAP {
+        share
     } else {
         CHECKPOINT_OUTPUT_ROOM_CAP
     };
@@ -102,9 +106,9 @@ mod tests {
 
     #[test]
     fn checkpoint_pressure_respects_admission_reserve_in_small_windows() {
-        // 28,672 usable minus a quarter of the window for output.
-        assert!(!super::checkpoint_input_pressure(20_479, 32_768));
-        assert!(super::checkpoint_input_pressure(20_480, 32_768));
+        // 28,672 usable minus three sixteenths of the window for output.
+        assert!(!super::checkpoint_input_pressure(22_527, 32_768));
+        assert!(super::checkpoint_input_pressure(22_528, 32_768));
         assert!(super::checkpoint_input_pressure(28_732, 32_768));
         assert!(!super::checkpoint_input_pressure(u64::MAX, 0));
         assert!(super::checkpoint_input_pressure(0, 4_096));
