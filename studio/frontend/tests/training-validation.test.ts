@@ -160,13 +160,26 @@ test("training validation enforces the CPT embedding learning-rate range", () =>
     }),
     { ok: true, errorKey: null },
   );
+  // A LoRA run applies it only while it trains embed_tokens / lm_head, so only then is it checked.
+  assert.deepEqual(
+    validateTrainingConfig({
+      ...validConfig,
+      trainingMethod: "qlora",
+      targetModules: [...TARGET_MODULES],
+      embeddingLearningRate: 0,
+    }),
+    { ok: true, errorKey: null },
+  );
   assert.deepEqual(
     validateTrainingConfig({
       ...validConfig,
       trainingMethod: "qlora",
       embeddingLearningRate: 0,
     }),
-    { ok: true, errorKey: null },
+    {
+      ok: false,
+      errorKey: "studio.training.validation.embeddingLearningRateRange",
+    },
   );
 });
 
@@ -209,9 +222,10 @@ test("CPT does not start with only embed_tokens and lm_head selected", () => {
       { ok: true, errorKey: null },
     );
   }
+  // LoRA trains them beside adapters too, so a LoRA run needs a projection as well.
   assert.deepEqual(
     validateTrainingConfig({ ...validConfig, targetModules: ["lm_head"] }),
-    { ok: true, errorKey: null },
+    { ok: false, errorKey: "studio.training.validation.cptLoraTargetRequired" },
   );
   for (const embedding of [
     { isEmbeddingModel: true },
