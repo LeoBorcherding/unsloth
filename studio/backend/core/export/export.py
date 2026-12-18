@@ -142,14 +142,18 @@ def _checkpoint_dtype(model_id: str, folder, token) -> Optional[str]:
         return None
 
 
-def _default_weight_bytes(files, suffix: str, stem: str) -> int:
+def _default_weight_bytes(
+    files,
+    suffix: str,
+    stem: str,
+    strict: bool = True,
+) -> int:
     """Bytes of the weight set a load without `variant` reads (`model.safetensors` or
     `model-00001-of-00003.safetensors`); a repo can also ship variant sets such as
-    `model.fp16-*.safetensors`. Any `stem*` file with the suffix when no default name is there."""
+    `model.fp16-*.safetensors`. Not `strict`: any `stem*` file with the suffix."""
     default = re.compile(rf"{re.escape(stem)}(-\d+-of-\d+)?{re.escape(suffix)}")
-    chosen = [size for name, size in files if default.fullmatch(name)]
-    if chosen:
-        return sum(chosen)
+    if strict:
+        return sum(size for name, size in files if default.fullmatch(name))
     # By name only: training_args.bin and optimizer.safetensors are not weights.
     return sum(size for name, size in files if name.endswith(suffix) and name.startswith(stem))
 
@@ -159,8 +163,12 @@ def _checkpoint_weight_bytes(model_id: str, token, local_files_only: bool) -> Op
     with `dtype=None`, which is 16-bit, so an fp32 checkpoint takes half its size on disk."""
     try:
         files, folder = _checkpoint_files(model_id, token, local_files_only)
-        serialized = _default_weight_bytes(files, ".safetensors", "model") or _default_weight_bytes(
-            files, ".bin", "pytorch_model"
+        # Default names in either format first: the load reads `pytorch_model.bin` over a variant-only safetensors set.
+        serialized = (
+            _default_weight_bytes(files, ".safetensors", "model")
+            or _default_weight_bytes(files, ".bin", "pytorch_model")
+            or _default_weight_bytes(files, ".safetensors", "model", strict = False)
+            or _default_weight_bytes(files, ".bin", "pytorch_model", strict = False)
         )
         if not serialized:
             return None
@@ -185,13 +193,17 @@ def _checkpoint_block_swappable(model_id: str, token, local_files_only: bool) ->
 def _export_memory_budget() -> Optional[Tuple[int, int]]:
     """(free bytes on the card the load uses, available system RAM bytes), None when unknown."""
     try:
-        import psutil
+        from utils import host_memory
         from utils.hardware.hardware import trusted_mem_get_info
 
         if torch is None or not torch.cuda.is_available():
             return None
         free, _total = trusted_mem_get_info(torch.cuda.current_device())
-        return int(free), int(psutil.virtual_memory().available)
+        # Capped by an enforcing cgroup: a container's host-wide reading would approve a swap it can't hold.
+        ram_mib = host_memory.usable_host_ram_mib()
+        if ram_mib is None:
+            return None
+        return int(free), int(ram_mib) * 1024**2
     except Exception:
         return None
 

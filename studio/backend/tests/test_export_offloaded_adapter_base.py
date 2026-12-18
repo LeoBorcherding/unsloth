@@ -262,3 +262,31 @@ def test_an_optimizer_sidecar_is_not_counted_as_the_weights(monkeypatch, tmp_pat
     (base / "pytorch_model.bin").write_bytes(b"\0" * 500)
     (base / "optimizer.safetensors").write_bytes(b"\0" * 900)
     assert mod._checkpoint_weight_bytes(str(base), None, False) == 500
+
+
+def test_a_default_bin_set_is_sized_over_a_variant_only_safetensors_set(monkeypatch, tmp_path):
+    """No variant is passed to the load, so it reads `pytorch_model.bin`, not `model.fp16.safetensors`."""
+    _install_export_backend_stubs(monkeypatch)
+    mod = _load_module("test_core_export_offloaded_adapter", "core/export/export.py", monkeypatch)
+    base = tmp_path / "base"
+    base.mkdir()
+    (base / "model.fp16.safetensors").write_bytes(b"0" * 300)
+    (base / "pytorch_model.bin").write_bytes(b"0" * 600)
+    assert mod._checkpoint_weight_bytes(str(base), None, False) == 600
+
+
+def test_the_ram_budget_is_capped_by_the_cgroup(monkeypatch, tmp_path):
+    """psutil reports host-wide RAM inside a container; the swap may only count what the cgroup allows."""
+    _install_export_backend_stubs(monkeypatch)
+    mod = _load_module("test_core_export_offloaded_adapter", "core/export/export.py", monkeypatch)
+    from utils import host_memory
+    import utils.hardware.hardware as hardware
+
+    cuda = types.SimpleNamespace(is_available = lambda: True, current_device = lambda: 0)
+    monkeypatch.setattr(mod, "torch", types.SimpleNamespace(cuda = cuda))
+    monkeypatch.setattr(
+        hardware, "trusted_mem_get_info", lambda device: (23 * GB, 24 * GB), raising = False
+    )
+    monkeypatch.setattr(host_memory, "system_available_mib", lambda: 64 * 1024)
+    monkeypatch.setattr(host_memory, "cgroup_headroom_mib", lambda *a, **k: 8 * 1024)
+    assert mod._export_memory_budget() == (23 * GB, 8 * GB)
