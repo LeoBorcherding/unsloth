@@ -60,6 +60,11 @@ pub trait ShellLaunchPolicy: Send + Sync {
 }
 
 const MAX_TERMINAL_READ_BYTES: u64 = 64 * 1024;
+/// A finished command's unread output beyond `HEAD + TAIL` bytes keeps its
+/// start and its end, where test and build summaries are, and names the
+/// omitted lines with a hint to narrow the command.
+const FINISHED_OUTPUT_HEAD_BYTES: usize = 4 * 1024;
+const FINISHED_OUTPUT_TAIL_BYTES: usize = 12 * 1024;
 const MAX_TERMINAL_LOG_BYTES: u64 = 8 * 1024 * 1024;
 const TERMINAL_LOG_TRUNCATION_MARKER: &[u8] = b"\n...[terminal output truncated]...\n";
 const DEFAULT_TIMEOUT_SECONDS: u64 = 120;
@@ -211,6 +216,7 @@ impl Tool for ShellTool {
 
 pub(crate) fn shell_contract_usage() -> String {
     let mut usage = "Capability: runs commands through retained sessions. Every launch receives a non-interactive environment and disconnected stdin; commands that may prompt must still use non-interactive flags. A run that finishes within its effective 250-30000 ms yield window returns its final result; otherwise it returns a short numeric session_id. Inspect atomically drains only unread output and waits for its effective 5000-300000 ms window while collecting new output, returning early only when the process exits or the call is cancelled. Responses report requested and effective waits, and always distinguish wait expiry from terminal process state. Treat every response's terminal status as authoritative. The model never manages byte cursors. Terminate stops the retained process tree. timeout_seconds (default 120, max 86400) bounds the whole process lifetime, including after it yields; the process tree is stopped when it expires, when it is terminated, or when the session ends. For a dev server or watcher, set timeout_seconds to how long it is needed (for example 3600), keep its session_id, inspect it for logs, and terminate it when done. Do not detach it with nohup, setsid, or &; the session cannot inspect or reliably stop a detached process.".to_string();
+    usage.push_str(" Long output from a finished command keeps its start and end and says how many lines were left out.");
     usage.push_str(" For quiet or long-running commands, prefer a longer inspect wait (for example 30000-60000 ms) rather than repeated short empty polls. Do independent work between inspections when possible; inspect when new output or completion matters.");
     if cfg!(windows) {
         usage.push_str(" On Windows, prefer PowerShell cmdlets with -LiteralPath for user paths and verify absolute targets before recursive delete or move operations.");
@@ -1045,20 +1051,28 @@ fn drain_available_output(
         return Err(format!("Unknown retained session: {session_id}"));
     };
     let log_len = terminal_log_len(&initial);
-    let read_budget = MAX_TERMINAL_READ_BYTES.saturating_add(3);
-    let Some((window_terminal, start, read_len)) =
+    let Some((window_terminal, start, unread)) =
         ctx.tool_runtime
-            .terminal_output_window(original, log_len, read_budget)
+            .terminal_output_window(original, log_len, u64::MAX)
     else {
         return Err(format!("Unknown retained session: {session_id}"));
     };
-    let (output, consumed) = read_terminal_output(
-        &window_terminal.log_path,
-        start,
-        read_len,
-        window_terminal.status != RetainedTerminalStatus::Running,
-        MAX_TERMINAL_READ_BYTES,
-    )
+    let finished = window_terminal.status != RetainedTerminalStatus::Running;
+    let (output, consumed) = if finished
+        && unread
+            > u64::try_from(FINISHED_OUTPUT_HEAD_BYTES + FINISHED_OUTPUT_TAIL_BYTES)
+                .unwrap_or(u64::MAX)
+    {
+        read_terminal_head_and_tail(&window_terminal.log_path, start, unread)
+    } else {
+        read_terminal_output(
+            &window_terminal.log_path,
+            start,
+            unread.min(MAX_TERMINAL_READ_BYTES.saturating_add(3)),
+            finished,
+            MAX_TERMINAL_READ_BYTES,
+        )
+    }
     .map_err(|error| format!("Failed to read retained output: {error}"))?;
     if !ctx
         .tool_runtime
@@ -1109,6 +1123,47 @@ fn read_terminal_output(
     let consumed_bytes = &bytes[..consumed];
     let output = normalize_terminal_output(&String::from_utf8_lossy(consumed_bytes));
     Ok((output, u64::try_from(consumed).unwrap_or(u64::MAX)))
+}
+
+/// Reads all `len` unread bytes of a finished command and keeps the first and
+/// last lines within the head and tail budgets, consuming everything.
+fn read_terminal_head_and_tail(
+    path: &Path,
+    start: u64,
+    len: u64,
+) -> std::io::Result<(String, u64)> {
+    let mut file = OpenOptions::new().read(true).open(path)?;
+    file.seek(SeekFrom::Start(start))?;
+    let mut bytes = Vec::new();
+    file.take(len).read_to_end(&mut bytes)?;
+    let consumed = u64::try_from(bytes.len()).unwrap_or(u64::MAX);
+    if bytes.len() <= FINISHED_OUTPUT_HEAD_BYTES + FINISHED_OUTPUT_TAIL_BYTES {
+        let output = normalize_terminal_output(&String::from_utf8_lossy(&bytes));
+        return Ok((output, consumed));
+    }
+    // Cut at line ends so neither part starts or ends mid-line.
+    let head_end = bytes[..FINISHED_OUTPUT_HEAD_BYTES]
+        .iter()
+        .rposition(|byte| *byte == b'\n')
+        .map_or(FINISHED_OUTPUT_HEAD_BYTES, |index| index + 1);
+    let tail_window = bytes.len() - FINISHED_OUTPUT_TAIL_BYTES;
+    let tail_start = bytes[tail_window..]
+        .iter()
+        .position(|byte| *byte == b'\n')
+        .map_or(tail_window, |index| tail_window + index + 1);
+    let omitted = &bytes[head_end..tail_start];
+    let omitted_lines = omitted.split(|byte| *byte == b'\n').count() - 1;
+    let head = normalize_terminal_output(&String::from_utf8_lossy(&bytes[..head_end]));
+    let tail = normalize_terminal_output(&String::from_utf8_lossy(&bytes[tail_start..]));
+    let output = format!(
+        "{head}{}[... {omitted_lines} lines omitted. Narrow the command's output to what you need, for example with `2>&1 | grep -n PATTERN` or `2>&1 | tail -n 50`. ...]\n{tail}",
+        if head.ends_with('\n') || head.is_empty() {
+            ""
+        } else {
+            "\n"
+        },
+    );
+    Ok((output, consumed))
 }
 
 fn normalize_terminal_output(text: &str) -> String {
@@ -2527,41 +2582,65 @@ mod tests {
 
     #[cfg(unix)]
     #[tokio::test]
-    async fn completed_large_output_remains_inspectable_until_fully_drained() {
+    async fn completed_large_output_keeps_its_start_and_end() {
         let ctx = test_ctx("large-completed-output");
-        let started = ShellTool
+        let result = ShellTool
             .execute(
                 serde_json::json!({
-                    "command": "yes 1234567890 | head -n 7000",
+                    "command": "seq 1 20000",
                     "yield_time_ms": 30_000
                 }),
                 &ctx,
             )
             .await;
-        assert!(!started.is_error, "{}", started.content);
-        assert_eq!(started.metadata.as_ref().unwrap()["status"], "completed");
-        assert_eq!(started.metadata.as_ref().unwrap()["hasUnreadOutput"], true);
-        let session_id = u32::try_from(
-            started.metadata.as_ref().unwrap()["sessionId"]
-                .as_u64()
-                .expect("completed output session"),
-        )
-        .expect("value is within the supported range");
+        assert!(!result.is_error, "{}", result.content);
+        let metadata = result.metadata.as_ref().unwrap();
+        assert_eq!(metadata["status"], "completed");
+        assert_eq!(metadata["hasUnreadOutput"], false);
+        assert!(metadata["sessionId"].is_null());
+        assert!(ctx.tool_runtime.retained_terminals().is_empty());
+        let content = &result.content;
+        assert!(
+            content.starts_with("Process completed, exit code 0\n1\n2\n"),
+            "{content}"
+        );
+        assert!(content.ends_with("\n19999\n20000\n"), "{content}");
+        assert!(content.contains(" lines omitted. Narrow the command's output"));
+        let total = FINISHED_OUTPUT_HEAD_BYTES + FINISHED_OUTPUT_TAIL_BYTES;
+        assert!(content.len() < total + 512, "{}", content.len());
+    }
 
-        let mut output = started.content;
-        loop {
-            let result = ShellTool
-                .execute(
-                    serde_json::json!({"action": "inspect", "session_id": session_id}),
-                    &ctx,
-                )
-                .await;
-            output.push_str(&result.content);
-            if result.metadata.as_ref().unwrap()["hasUnreadOutput"] == false {
-                break;
-            }
-        }
-        assert!(output.len() > 70_000);
+    #[test]
+    fn head_and_tail_count_the_omitted_lines() {
+        let file = tempfile::NamedTempFile::new().expect("terminal log");
+        let text = (1..=5000)
+            .map(|line| line.to_string())
+            .collect::<Vec<_>>()
+            .join("\n")
+            + "\n";
+        std::fs::write(file.path(), &text).expect("write log");
+        let len = text.len() as u64;
+        let (output, consumed) =
+            read_terminal_head_and_tail(file.path(), 0, len).expect("head and tail");
+        assert_eq!(consumed, len);
+        let shown = output
+            .lines()
+            .filter(|line| line.parse::<u32>().is_ok())
+            .count();
+        let omitted = output
+            .split("[... ")
+            .nth(1)
+            .and_then(|rest| rest.split(' ').next())
+            .and_then(|count| count.parse::<usize>().ok())
+            .expect("omitted count");
+        assert_eq!(shown + omitted, 5000);
+        assert!(output.starts_with("1\n"));
+        assert!(output.ends_with("4999\n5000\n"));
+
+        let (short, consumed) =
+            read_terminal_head_and_tail(file.path(), 0, 100).expect("short read");
+        assert_eq!(consumed, 100);
+        assert!(!short.contains("omitted"));
     }
 
     #[cfg(unix)]
