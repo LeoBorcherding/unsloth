@@ -1092,6 +1092,10 @@ const CURRENT_ROW_BG =
 const DIM_CLASS =
   "opacity-55 transition-opacity group-hover/row:opacity-100 dark:opacity-50";
 
+// Run settings stays in view: hidden behind a hover, people never found it.
+const SETTINGS_REVEAL =
+  "opacity-60 transition-opacity group-hover/row:opacity-100 group-data-[active=true]/row:opacity-100 group-data-[current=true]/row:opacity-100 focus-visible:opacity-100 max-md:opacity-100";
+
 // FastFlowLM's NPU2 builds and Export page conversions are all Q4NX files.
 const NPU_QUANT = "Q4NX";
 
@@ -5089,7 +5093,7 @@ export function ComposerModelPicker({
                     tooltip="Load settings"
                     savedFor={savedTarget}
                     onConfigure={() => openSettings(row)}
-                    className={cn(ACTION_ROUND, actionClass, TOUCH_IN_MENU)}
+                    className={cn(ACTION_ROUND, SETTINGS_REVEAL, TOUCH_IN_MENU)}
                     iconClassName="composer-row-icon"
                   />
                 </>
@@ -5154,7 +5158,7 @@ export function ComposerModelPicker({
                     ariaLabel={`Settings for ${row.label}`}
                     tooltip="Model settings"
                     onConfigure={() => openConnectedSettings(row)}
-                    className={cn(ACTION_ROUND, actionClass, TOUCH_IN_MENU)}
+                    className={cn(ACTION_ROUND, SETTINGS_REVEAL, TOUCH_IN_MENU)}
                     iconClassName="composer-row-icon"
                   />
                 </>
@@ -5359,7 +5363,7 @@ export function ComposerModelPicker({
           tooltip="Load settings"
           savedFor={quantConfigTarget}
           onConfigure={() => openConfig(quantConfigTarget)}
-          className={cn(button, reveal, TOUCH_ACTION)}
+          className={cn(button, SETTINGS_REVEAL, TOUCH_ACTION)}
           iconClassName="composer-row-icon"
         />
         {onDisk ? (

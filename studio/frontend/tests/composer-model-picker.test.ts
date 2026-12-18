@@ -1804,7 +1804,7 @@ test("on a small screen the picker keeps the keyboard down and every action with
   );
   assert.match(
     picker,
-    /className=\{cn\(ACTION_ROUND, actionClass, TOUCH_IN_MENU\)\}/,
+    /className=\{cn\(ACTION_ROUND, SETTINGS_REVEAL, TOUCH_IN_MENU\)\}/,
   );
   assert.match(picker, /\[actionClass, npuOffer \? TOUCH_DOTS : TOUCH_IN_MENU\]/);
   const header = picker.slice(picker.indexOf("function SectionHeader("));

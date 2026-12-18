@@ -194,6 +194,7 @@ export function ApiModelLoadControls({
   onConfigRequestAdopted,
   onEjectAll,
   onLastLoadChanged,
+  openRequest = 0,
 }: {
   runtime: ReturnType<typeof useChatModelRuntime>;
   activeModel: string | null | undefined;
@@ -207,6 +208,8 @@ export function ApiModelLoadControls({
   onConfigRequestAdopted?: (requestId: string) => void;
   onEjectAll?: () => void;
   onLastLoadChanged?: () => void;
+  /** Bumped to open the picker from elsewhere on the page. */
+  openRequest?: number;
 }): ReactElement {
   const { selectModel, loadNpuModel, refresh, ejectModel } = runtime;
   const modelsFromStore = useChatRuntimeStore((s) => s.models);
@@ -234,6 +237,11 @@ export function ApiModelLoadControls({
   const [openedRequestId, setOpenedRequestId] = useState<string | null>(null);
   if (configRequest && configRequest.requestId !== openedRequestId) {
     setOpenedRequestId(configRequest.requestId);
+    setSelectorOpen(true);
+  }
+  const [seenOpenRequest, setSeenOpenRequest] = useState(openRequest);
+  if (openRequest !== seenOpenRequest) {
+    setSeenOpenRequest(openRequest);
     setSelectorOpen(true);
   }
 
