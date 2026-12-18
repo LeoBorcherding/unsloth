@@ -306,7 +306,6 @@ def _mlx_route(monkeypatch):
 )
 def test_mlx_refuses_lora_embedding_lr_and_rank_patterns(monkeypatch, overrides):
     from fastapi import HTTPException
-
     with pytest.raises(HTTPException) as exc_info:
         _mlx_route(monkeypatch)._validate_training_platform(_request(**overrides))
     assert exc_info.value.status_code == 400
