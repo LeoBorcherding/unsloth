@@ -9,6 +9,7 @@ import {
   normalizeSpeculativeType,
   type InferenceStatusResponse,
 } from "@/features/chat";
+import { isGgufEngine } from "@/lib/managed-engine";
 import { loadedContextFields } from "./per-model-config";
 import { selectResidentEstimateSettings } from "./resident-memory-request";
 
@@ -70,7 +71,8 @@ type ResidentEditorRuntime = Pick<
 >;
 
 function selectChatEditorRuntime(
-  state: ResidentEditorRuntime,
+  state: ResidentEditorRuntime &
+    Pick<ReturnType<typeof useChatRuntimeStore.getState>, "loadedEngine">,
 ): ResidentEditorRuntime {
   return {
     mlxKvQuantReason: state.mlxKvQuantReason,
@@ -92,7 +94,8 @@ function selectChatEditorRuntime(
     activeNativePathToken: state.activeNativePathToken,
     defaultChatTemplate: state.defaultChatTemplate,
     loadedNpuContextFit: state.loadedNpuContextFit,
-    maxContextLength: state.maxContextLength,
+    // Strata reports its loaded window here, not a memory estimate.
+    maxContextLength: isGgufEngine(state.loadedEngine) ? null : state.maxContextLength,
     loadedPlacement: state.loadedPlacement,
     activePresetSource: state.activePresetSource,
     loadedKvCacheDtype: state.loadedKvCacheDtype,
@@ -135,7 +138,7 @@ export function residentEditorRuntime({
     activeNativePathToken: null,
     defaultChatTemplate: source.chat_template ?? null,
     loadedNpuContextFit: source.npu_context_fit ?? null,
-    maxContextLength: source.max_context_length ?? null,
+    maxContextLength: isGgufEngine(source.engine) ? null : (source.max_context_length ?? null),
     loadedPlacement: status ? loadedPlacementFrom(status) : null,
     activePresetSource: "custom",
     loadedKvCacheDtype: source.cache_type_kv ?? null,

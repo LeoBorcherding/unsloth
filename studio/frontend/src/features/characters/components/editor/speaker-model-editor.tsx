@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import "@/i18n/en/surfaces";
 import {
   Select,
   SelectContent,
@@ -26,9 +27,11 @@ const CHAT = "__chat";
 export function SpeakerModelEditor({
   model,
   onChange,
+  showHint = true,
 }: {
   model: CharacterModel | null | undefined;
   onChange: (model: CharacterModel | null) => void;
+  showHint?: boolean;
 }) {
   const t = useT();
   const [serving, setServing] = useState<LoadedChatModelSlot[] | null>(null);
@@ -60,7 +63,7 @@ export function SpeakerModelEditor({
   const connections = options.filter((option) => option.group === "connection");
 
   return (
-    <EditorField label={t("characters.speakerModel.section")} hint={t("characters.speakerModel.hint")} hideLabel={true}>
+    <EditorField label={t("characters.speakerModel.section")} hint={showHint ? t("characters.speakerModel.hint") : undefined} hideLabel={true}>
       <Select
         value={current}
         onValueChange={(value) => onChange(value === CHAT ? null : (byKey.get(value) ?? model ?? null))}

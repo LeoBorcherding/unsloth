@@ -185,6 +185,8 @@ def _ensure_schema(conn: sqlite3.Connection) -> None:
         conn.execute("ALTER TABLE llm_providers ADD COLUMN max_output_tokens INTEGER")
     if "auto_compact_tokens" not in existing_cols:
         conn.execute("ALTER TABLE llm_providers ADD COLUMN auto_compact_tokens INTEGER")
+    if "first_token_timeout_minutes" not in existing_cols:
+        conn.execute("ALTER TABLE llm_providers ADD COLUMN first_token_timeout_minutes INTEGER")
     if "auto_compact_percent" not in existing_cols:
         conn.execute("ALTER TABLE llm_providers ADD COLUMN auto_compact_percent INTEGER")
     if "auto_compact_percent_by_model_json" not in existing_cols:
@@ -267,6 +269,7 @@ def create_provider(
     auto_compact_percent_by_model: Optional[dict] = None,
     manual_models: Optional[list[str]] = None,
     request_usage: bool = False,
+    first_token_timeout_minutes: Optional[int] = None,
     *,
     context_windows: dict[str, int] | None = None,
     connection: sqlite3.Connection | None = None,
@@ -284,9 +287,10 @@ def create_provider(
                 models_json, available_models_json, max_output_tokens, api_type,
                 reasoning_config_json, extra_headers_json, shared, auto_compact_tokens,
                 compaction_mode, auto_compact_percent, auto_compact_percent_by_model_json,
-                context_windows_json, manual_models_json, request_usage, created_at, updated_at
+                context_windows_json, manual_models_json, request_usage, first_token_timeout_minutes,
+                created_at, updated_at
             )
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 id,
@@ -307,6 +311,7 @@ def create_provider(
                 json.dumps(context_windows) if context_windows else None,
                 _encode_models_json(manual_models),
                 1 if request_usage else 0,
+                first_token_timeout_minutes,
                 now,
                 now,
             ),
@@ -339,6 +344,7 @@ def update_provider(
     context_windows: dict[str, int] | None = None,
     manual_models: Optional[list[str]] = None,
     request_usage: bool | None = None,
+    first_token_timeout_minutes: int | None | object = _UNSET,
 ) -> bool:
     """Update fields on an existing provider. Returns True if a row was updated."""
     updates = []
@@ -373,6 +379,9 @@ def update_provider(
     if auto_compact_tokens is not _UNSET:
         updates.append("auto_compact_tokens = ?")
         params.append(auto_compact_tokens)
+    if first_token_timeout_minutes is not _UNSET:
+        updates.append("first_token_timeout_minutes = ?")
+        params.append(first_token_timeout_minutes)
     if compaction_mode is not _UNSET:
         updates.append("compaction_mode = ?")
         params.append(compaction_mode)

@@ -23,7 +23,9 @@ export function loadedModelsFromStatus(
     const quant =
       status.serving_quants?.[index] ??
       (id === status.active_model ? (status.gguf_variant ?? null) : previous?.quant);
+    // An API request can rename a resident without reloading it.
     return previous &&
+      previous.id === id &&
       previous.quant === quant &&
       previous.checkpoint === checkpoint
       ? previous
