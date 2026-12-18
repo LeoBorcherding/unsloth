@@ -16,6 +16,48 @@ use std::path::Path;
 
 pub struct ReadFileTool;
 
+/// The largest page one `read_file` call returns, scaled to the model's context
+/// window and inserted into [`ToolContext`] extensions by the agent.
+///
+/// Files of a few hundred lines come back whole: partial reads of such files were
+/// followed by ranged re-reads, and the number of turns, not observation size,
+/// drives session cost. The character cap is about a quarter of the window
+/// (about 8k tokens at 32k, 16k at 64k and above), so a page still leaves room
+/// for the work at small windows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ReadPage {
+    lines: usize,
+    chars: usize,
+}
+
+impl ReadPage {
+    const MIN_CHARS: usize = 16 * 1024;
+    const MAX_CHARS: usize = 64 * 1024;
+
+    /// The page for a context window of `tokens`; zero means unknown.
+    #[must_use]
+    pub fn for_context_window(tokens: u64) -> Self {
+        if tokens == 0 {
+            return Self {
+                lines: 400,
+                chars: 32 * 1024,
+            };
+        }
+        let tokens = usize::try_from(tokens).unwrap_or(usize::MAX);
+        Self {
+            lines: if tokens >= 64_000 { 800 } else { 400 },
+            // About four characters per token: a quarter of the window.
+            chars: tokens.clamp(Self::MIN_CHARS, Self::MAX_CHARS),
+        }
+    }
+}
+
+impl Default for ReadPage {
+    fn default() -> Self {
+        Self::for_context_window(0)
+    }
+}
+
 #[async_trait]
 impl Tool for ReadFileTool {
     fn name(&self) -> &str {
@@ -64,7 +106,7 @@ impl Tool for ReadFileTool {
     fn contract(&self) -> crate::ToolContract {
         crate::compact_contract(
             self,
-            "Read regular text files as numbered rows, `N<TAB>line`; the number and tab are not file content. A line too long for one page (about 16,000 characters) shows only its start and length; view or change such lines with shell. Directory paths are invalid. If a path is uncertain, locate it with search_paths_by_glob first instead of guessing a filename from a symbol. Batch failures retain successful files and report failed paths; retry only failed or unattempted paths. Large results are returned in bounded pages; use start_line and end_line for the next page.",
+            "Read regular text files as numbered rows, `N<TAB>line`; the number and tab are not file content. A line too long for one page shows only its start and length; view or change such lines with shell. Directory paths are invalid. If a path is uncertain, locate it with search_paths_by_glob first instead of guessing a filename from a symbol. Batch failures retain successful files and report failed paths; retry only failed or unattempted paths. Large results are returned in bounded pages; use start_line and end_line for the next page.",
         )
     }
 
@@ -96,8 +138,12 @@ impl Tool for ReadFileTool {
         // Files are read after earlier calls of the batch finish, and no write
         // lands between a read and its rows.
         let _files = file_access::read_files(ctx).await;
+        let page = ctx
+            .extensions
+            .get::<ReadPage>()
+            .map_or_else(ReadPage::default, |page| *page);
         let mut sections = Vec::with_capacity(input.paths.len());
-        let mut remaining_chars = source_rows::MAX_PREVIEW_CHARS;
+        let mut remaining_chars = page.chars;
         let mut entries = Vec::with_capacity(input.paths.len());
         let mut failed_paths = Vec::new();
         for (index, requested_path) in input.paths.iter().enumerate() {
@@ -105,7 +151,7 @@ impl Tool for ReadFileTool {
                 sections.push(format!("Output budget reached: {} paths not attempted, starting at paths[{}]. Read those paths separately.", input.paths.len() - index, index));
                 break;
             }
-            match read_one_file(requested_path, &input, ctx, &mut remaining_chars).await {
+            match read_one_file(requested_path, &input, ctx, page, &mut remaining_chars).await {
                 Ok(read) => {
                     sections.push(read.section);
                     entries.push(read.entry);
@@ -184,6 +230,7 @@ async fn read_one_file(
     requested_path: &str,
     input: &ReadFileInput,
     ctx: &ToolContext,
+    page: ReadPage,
     remaining_chars: &mut usize,
 ) -> Result<ReadFileOutput, String> {
     let path = crate::tool_primitives::fs::resolve_path(requested_path, &ctx.working_dir);
@@ -209,12 +256,12 @@ async fn read_one_file(
         selected_bounds(total_lines, input.start_line, input.end_line);
     let body_budget = (*remaining_chars)
         .saturating_sub(source_rows::PREVIEW_METADATA_RESERVE)
-        .min(source_rows::MAX_PREVIEW_CHARS);
+        .min(page.chars);
     let preview = source_rows::bounded_source_preview(
         &split.lines,
         start_index,
         requested_end_index,
-        source_rows::MAX_PREVIEW_LINES,
+        page.lines,
         body_budget,
     );
     let lines_returned = preview.lines_returned;
@@ -229,7 +276,7 @@ async fn read_one_file(
         total_lines,
         &preview.text,
     );
-    preview.append_continuation(&mut section, &display_path, requested_end_index);
+    preview.append_continuation(&mut section, &display_path, requested_end_index, page.lines);
     *remaining_chars = remaining_chars.saturating_sub(section.len().saturating_add(2));
 
     ctx.tool_runtime
@@ -399,7 +446,7 @@ mod tests {
             "{}",
             result.content
         );
-        assert!(result.content.len() < source_rows::MAX_PREVIEW_CHARS + 1024);
+        assert!(result.content.len() < ReadPage::default().chars + 1024);
         assert!(!result.content.contains("must not be read"));
         assert!(ctx.tool_runtime.drain_file_context_records().is_empty());
     }
@@ -545,27 +592,27 @@ mod tests {
     #[tokio::test]
     async fn explicit_ranges_are_capped_and_paginated() {
         let temp = tempfile::tempdir().unwrap();
-        numbered_file(temp.path(), "range.txt", 500);
+        numbered_file(temp.path(), "range.txt", 1000);
         let ctx = crate::test_support::tool_context(temp.path().to_path_buf());
 
         let result = ReadFileTool
             .execute(
-                serde_json::json!({"paths":["range.txt"],"start_line":10,"end_line":400}),
+                serde_json::json!({"paths":["range.txt"],"start_line":10,"end_line":900}),
                 &ctx,
             )
             .await;
 
         assert!(!result.is_error, "{}", result.content);
-        assert!(result.content.contains("[Lines: 10-249 of 500]"));
+        assert!(result.content.contains("[Lines: 10-409 of 1000]"));
         assert!(result.content.contains(
-            r#"Next read: read_file({"paths":["range.txt"],"start_line":250,"end_line":400})"#
+            r#"Next read: read_file({"paths":["range.txt"],"start_line":410,"end_line":809})"#
         ));
     }
 
     #[tokio::test]
     async fn large_full_reads_paginate_with_exact_continuation() {
         let temp = tempfile::tempdir().unwrap();
-        numbered_file(temp.path(), "large.txt", 500);
+        numbered_file(temp.path(), "large.txt", 1000);
         let ctx = crate::test_support::tool_context(temp.path().to_path_buf());
 
         let result = ReadFileTool
@@ -573,11 +620,40 @@ mod tests {
             .await;
 
         assert!(!result.is_error, "{}", result.content);
-        assert!(result.content.contains("[Lines: 1-240 of 500]"));
+        assert!(result.content.contains("[Lines: 1-400 of 1000]"));
         assert!(result.content.contains(
-            r#"Next read: read_file({"paths":["large.txt"],"start_line":241,"end_line":480})"#
+            r#"Next read: read_file({"paths":["large.txt"],"start_line":401,"end_line":800})"#
         ));
-        assert!(!result.content.contains("241\tline 241"));
+        assert!(!result.content.contains("401\tline 401"));
+    }
+
+    #[test]
+    fn pages_scale_with_the_context_window() {
+        let page = |tokens| {
+            let page = ReadPage::for_context_window(tokens);
+            (page.lines, page.chars)
+        };
+        assert_eq!(page(0), (400, 32 * 1024));
+        assert_eq!(page(8_192), (400, 16 * 1024));
+        assert_eq!(page(32_768), (400, 32_768));
+        assert_eq!(page(65_536), (800, 64 * 1024));
+        assert_eq!(page(1_000_000), (800, 64 * 1024));
+    }
+
+    #[tokio::test]
+    async fn a_large_window_reads_a_few_hundred_lines_whole() {
+        let temp = tempfile::tempdir().unwrap();
+        numbered_file(temp.path(), "module.txt", 700);
+        let ctx = crate::test_support::tool_context(temp.path().to_path_buf());
+        ctx.extensions.insert(ReadPage::for_context_window(131_072));
+
+        let result = ReadFileTool
+            .execute(serde_json::json!({"paths":["module.txt"]}), &ctx)
+            .await;
+
+        assert!(!result.is_error, "{}", result.content);
+        assert!(result.content.contains("[Lines: 1-700 of 700]"));
+        assert!(!result.content.contains("Next read:"));
     }
 
     #[tokio::test]

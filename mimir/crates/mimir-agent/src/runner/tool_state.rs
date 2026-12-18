@@ -22,6 +22,9 @@ impl ToolExecutionState {
                 extensions.insert(mimir_tools::view_image::ImageInputSupport::new(
                     crate::images::model_accepts_images(agent),
                 ));
+                extensions.insert(mimir_tools::file_read::ReadPage::for_context_window(
+                    agent.model_context_window(agent.model.model.as_deref().unwrap_or_default()),
+                ));
 
                 extensions.insert(agent.prompt_context.snapshot());
                 agent.runtime.tools.context(cancel_token, extensions)

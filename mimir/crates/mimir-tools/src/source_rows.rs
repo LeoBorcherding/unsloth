@@ -120,6 +120,7 @@ impl SourcePreview {
         output: &mut String,
         path: &str,
         requested_end: usize,
+        page_lines: usize,
     ) {
         use std::fmt::Write as _;
 
@@ -127,10 +128,7 @@ impl SourcePreview {
             return;
         }
         let next_start = self.end_index.saturating_add(1);
-        let next_end = self
-            .end_index
-            .saturating_add(MAX_PREVIEW_LINES)
-            .min(requested_end);
+        let next_end = self.end_index.saturating_add(page_lines).min(requested_end);
         let paths = serde_json::json!([path]);
         let _ = writeln!(
             output,
