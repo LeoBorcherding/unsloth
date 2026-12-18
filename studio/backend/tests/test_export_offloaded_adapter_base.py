@@ -290,3 +290,30 @@ def test_the_ram_budget_is_capped_by_the_cgroup(monkeypatch, tmp_path):
     monkeypatch.setattr(host_memory, "system_available_mib", lambda: 64 * 1024)
     monkeypatch.setattr(host_memory, "cgroup_headroom_mib", lambda *a, **k: 8 * 1024)
     assert mod._export_memory_budget() == (23 * GB, 8 * GB)
+
+
+def test_an_fp32_load_sizes_a_16bit_base_at_twice_its_files(monkeypatch, tmp_path):
+    _install_export_backend_stubs(monkeypatch)
+    mod = _load_module("test_core_export_offloaded_adapter", "core/export/export.py", monkeypatch)
+    base = tmp_path / "base"
+    base.mkdir()
+    (base / "model.safetensors").write_bytes(b"\0" * 800)
+    (base / "config.json").write_text(json.dumps({"torch_dtype": "bfloat16"}))
+    assert mod._checkpoint_weight_bytes(str(base), None, False, load_fp32 = True) == 1600
+    (base / "config.json").write_text(json.dumps({"torch_dtype": "float32"}))
+    assert mod._checkpoint_weight_bytes(str(base), None, False, load_fp32 = True) == 800
+
+
+def test_a_bicodec_adapter_base_is_sized_as_its_fp32_load(monkeypatch, tmp_path):
+    """The BiCodec branch loads with dtype=float32, so the fit check must not price it as 16-bit."""
+    mod, backend = _backend(monkeypatch, 52 * GB, (23 * GB, 28 * GB))
+    asked = []
+    monkeypatch.setattr(
+        mod,
+        "_checkpoint_weight_bytes",
+        lambda *a, **k: asked.append(k.get("load_fp32", False)) or 52 * GB,
+    )
+    monkeypatch.setattr(mod, "detect_audio_type", lambda *a, **k: "bicodec")
+    ok, _message = backend.load_checkpoint(_adapter(tmp_path), load_in_4bit = False)
+    assert not ok
+    assert asked == [True]

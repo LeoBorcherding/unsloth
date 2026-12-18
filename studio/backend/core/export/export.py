@@ -158,9 +158,15 @@ def _default_weight_bytes(
     return sum(size for name, size in files if name.endswith(suffix) and name.startswith(stem))
 
 
-def _checkpoint_weight_bytes(model_id: str, token, local_files_only: bool) -> Optional[int]:
+def _checkpoint_weight_bytes(
+    model_id: str,
+    token,
+    local_files_only: bool,
+    load_fp32: bool = False,
+) -> Optional[int]:
     """Bytes a checkpoint's weights take once loaded for export, None when unknown. The export loads
-    with `dtype=None`, which is 16-bit, so an fp32 checkpoint takes half its size on disk."""
+    with `dtype=None`, which is 16-bit, so an fp32 checkpoint takes half its size on disk; a
+    `load_fp32` load (BiCodec) takes twice a 16-bit checkpoint's."""
     try:
         files, folder = _checkpoint_files(model_id, token, local_files_only)
         # Default names in either format first: the load reads `pytorch_model.bin` over a variant-only safetensors set.
@@ -172,7 +178,10 @@ def _checkpoint_weight_bytes(model_id: str, token, local_files_only: bool) -> Op
         )
         if not serialized:
             return None
-        if _checkpoint_dtype(model_id, folder, token) in ("float32", "float"):
+        fp32_on_disk = _checkpoint_dtype(model_id, folder, token) in ("float32", "float")
+        if load_fp32:
+            return serialized if fp32_on_disk else serialized * 2
+        if fp32_on_disk:
             return serialized // 2
         return serialized
     except Exception:
@@ -1632,7 +1641,12 @@ class ExportBackend:
                 and not _device_map_kw
                 and not self.diffusion_lm_profile
             ):
-                weight_bytes = _checkpoint_weight_bytes(base_model, token, local_files_only)
+                weight_bytes = _checkpoint_weight_bytes(
+                    base_model,
+                    token,
+                    local_files_only,
+                    load_fp32 = self._audio_type == "bicodec",
+                )
                 budget = _export_memory_budget() if weight_bytes else None
                 if budget:
                     _offload_kw, refusal = _adapter_base_fit(weight_bytes, *budget)
