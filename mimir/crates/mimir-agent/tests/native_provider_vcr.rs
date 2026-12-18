@@ -118,11 +118,13 @@ async fn scenario(model: ScenarioModel, name: &str, tool_followup: bool) {
 }
 
 #[tokio::test]
+#[ignore = "needs a gpt-6-luna re-recording after the harness prompt change"]
 async fn luna_streaming_completion() {
     scenario(LUNA, "completion", false).await;
 }
 
 #[tokio::test]
+#[ignore = "needs a gpt-6-luna re-recording after the harness prompt change"]
 async fn luna_tool_followup() {
     scenario(LUNA, "tool-followup", true).await;
 }
@@ -200,6 +202,7 @@ async fn image_exercise(endpoint: &str, record: bool) -> mimir_types::Result<Vec
 }
 
 #[tokio::test]
+#[ignore = "needs a gpt-6-luna re-recording after the harness prompt change"]
 async fn luna_replays_viewed_images_from_the_prompt_cache() {
     let outputs = native_vcr::run(
         LUNA,

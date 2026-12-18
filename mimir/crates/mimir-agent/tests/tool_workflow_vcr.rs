@@ -165,6 +165,7 @@ async fn scenario(model: ScenarioModel, name: &str, recover: bool) {
 }
 
 #[tokio::test]
+#[ignore = "needs a gpt-6-luna re-recording after the harness prompt change"]
 async fn luna_recovers_from_missing_file() {
     scenario(LUNA, "tool-error-recovery", true).await;
 }

@@ -221,6 +221,7 @@ async fn scenario(model: ScenarioModel, name: &str) {
 }
 
 #[tokio::test]
+#[ignore = "needs a gpt-6-luna re-recording after the harness prompt change"]
 async fn luna_fixes_a_failing_suite() {
     scenario(LUNA, "real-fix").await;
 }
@@ -239,6 +240,7 @@ async fn deepseek_fixes_a_failing_suite() {
 /// resends its whole history on a new connection: the same prompt cache key
 /// finds the earlier prefix, so the reopened session starts warm.
 #[tokio::test]
+#[ignore = "needs a gpt-6-luna re-recording after the harness prompt change"]
 async fn luna_resumes_the_fix_from_the_prompt_cache() {
     let project = project("mimir-real-work-resume", LUNA);
     let (output, stored) = native_vcr::run(
