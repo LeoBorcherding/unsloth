@@ -210,3 +210,44 @@ test("validation checks the embedding learning rate whenever a LoRA run trains e
     },
   );
 });
+
+test("a Mac refuses a LoRA embedding learning rate and per-module ranks, as MLX ignores both", () => {
+  const refused = {
+    ok: false,
+    errorKey: "studio.params.notSupportedAppleSilicon",
+  };
+  assert.deepEqual(
+    validateTrainingConfig(
+      { ...BASE, targetModules: WITH_EMBEDDINGS, embeddingLearningRate: 2e-5 },
+      "mac",
+    ),
+    refused,
+  );
+  assert.deepEqual(
+    validateTrainingConfig({ ...BASE, rankPattern: ROWS }, "mac"),
+    refused,
+  );
+  assert.equal(
+    validateTrainingConfig(
+      { ...BASE, targetModules: WITH_EMBEDDINGS, embeddingLearningRate: 2e-5 },
+      "cuda",
+    ).ok,
+    true,
+  );
+  assert.equal(
+    validateTrainingConfig(
+      {
+        ...BASE,
+        trainingMethod: "cpt",
+        targetModules: WITH_EMBEDDINGS,
+        embeddingLearningRate: 2e-5,
+      },
+      "mac",
+    ).ok,
+    true,
+  );
+  assert.equal(
+    validateTrainingConfig({ ...BASE, targetModules: WITH_EMBEDDINGS }, "mac").ok,
+    true,
+  );
+});

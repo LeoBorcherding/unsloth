@@ -1492,6 +1492,16 @@ def _validate_training_platform(request: TrainingStartRequest) -> None:
             detail = "Per-module LoRA ranks (rank_pattern / alpha_pattern) are not supported for MLX "
             "training yet.",
         )
+    # The MLX worker applies an embedding learning rate only in continued pretraining.
+    if (
+        request.embedding_learning_rate is not None
+        and request.training_type != "Continued Pretraining"
+    ):
+        raise HTTPException(
+            status_code = 400,
+            detail = "embedding_learning_rate outside continued pretraining is not supported for "
+            "MLX training yet.",
+        )
 
 
 def _validate_low_precision_platform(request: TrainingStartRequest, training_kwargs: dict) -> None:

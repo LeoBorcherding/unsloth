@@ -277,3 +277,47 @@ def test_continued_adapter_reports_ignored_patterns():
     notes = ignored({"default": Adapter()}, 16, 16, None, rank_pattern = {"down_proj": 32})
     assert notes == ["rank_pattern {'down_proj': 32} (adapter has {})"]
     assert ignored({"default": Adapter()}, 16, 16, None) == []
+
+
+# MLX refuses what its worker would drop
+
+
+def _mlx_route(monkeypatch):
+    import importlib.util
+
+    import utils.hardware.hardware as hw
+
+    monkeypatch.setattr(hw, "DEVICE", hw.DeviceType.MLX)
+    monkeypatch.setattr(hw, "chat_only_mac_install", lambda: False)
+    spec = importlib.util.spec_from_file_location(
+        "training_route_mlx_embedding_lr", _BACKEND / "routes" / "training.py"
+    )
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {"embedding_learning_rate": 2e-5, "target_modules": ["q_proj", "embed_tokens"]},
+        {"rank_pattern": {"down_proj": 32}},
+    ],
+)
+def test_mlx_refuses_lora_embedding_lr_and_rank_patterns(monkeypatch, overrides):
+    from fastapi import HTTPException
+
+    with pytest.raises(HTTPException) as exc_info:
+        _mlx_route(monkeypatch)._validate_training_platform(_request(**overrides))
+    assert exc_info.value.status_code == 400
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {"training_type": "Continued Pretraining", "embedding_learning_rate": 2e-5},
+        {"target_modules": ["q_proj", "embed_tokens"]},
+    ],
+)
+def test_mlx_keeps_cpt_embedding_lr_and_plain_lora(monkeypatch, overrides):
+    _mlx_route(monkeypatch)._validate_training_platform(_request(**overrides))

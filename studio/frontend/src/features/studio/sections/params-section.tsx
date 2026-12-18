@@ -62,6 +62,7 @@ export function ParamsSection({
 }): ReactElement {
   const t = useT();
   const isMlx = usePlatformStore((state) => state.appleSilicon);
+  const deviceType = usePlatformStore((state) => state.deviceType);
   // Simple mode hides the section, but a drafter turned on earlier still needs its capability.
   const drafterEnabled = useTrainingConfigStore((state) => state.drafterEnabled);
   useDrafterCapability(drafterEnabled);
@@ -78,7 +79,10 @@ export function ParamsSection({
       contextLength: state.contextLength,
       learningRate: state.learningRate,
       embeddingLearningRate: state.embeddingLearningRate,
-      loraTrainsEmbeddings: lorasTrainEmbeddings(state),
+      // MLX ignores it outside CPT, so a Mac shows the field only to clear a loaded value.
+      loraTrainsEmbeddings:
+        lorasTrainEmbeddings(state) &&
+        (deviceType !== "mac" || state.embeddingLearningRate != null),
       maxSteps: state.maxSteps,
       saveSteps: state.saveSteps,
       batchSize: state.batchSize,

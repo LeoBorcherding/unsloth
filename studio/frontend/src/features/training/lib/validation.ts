@@ -1,7 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-import { loraPatternRowError, lorasTrainEmbeddings } from "./lora-pattern";
+import {
+  loraPatternRowError,
+  loraPatternsFromRows,
+  lorasTrainEmbeddings,
+} from "./lora-pattern";
 import { validateHubResourceId } from "@/components/resource-picker/hub-resource-id";
 import { CPT_EMBEDDING_MODULES } from "@/config/training";
 import type { TranslationKey } from "@/i18n";
@@ -47,9 +51,17 @@ function isTrainingConfigSupportedOnDevice(
   }
   // MLX trains audio only as input to an audio-capable vision-language model (Gemma 3n/4).
   const audioVlm = config.isVisionModel && config.isAudioModel;
+  // MLX takes neither per-module ranks nor an embedding LR outside CPT.
+  const patterns =
+    isAdapterMethod(config.trainingMethod) && config.modelType !== "decision"
+      ? loraPatternsFromRows(config.rankPattern)
+      : { rank_pattern: null, alpha_pattern: null };
   return !(
     config.isEmbeddingModel ||
-    (hasChatAudioRows(config, deviceType) && !audioVlm)
+    (hasChatAudioRows(config, deviceType) && !audioVlm) ||
+    patterns.rank_pattern != null ||
+    patterns.alpha_pattern != null ||
+    (lorasTrainEmbeddings(config) && config.embeddingLearningRate != null)
   );
 }
 

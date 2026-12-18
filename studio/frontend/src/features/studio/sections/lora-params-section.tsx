@@ -289,7 +289,12 @@ export function LoraParamsSection(): ReactElement | null {
             </div>
           )}
 
-          {advancedLora && (
+          {(advancedLora ||
+            // A Mac shows the editor only to clear rows a loaded config brought in.
+            (deviceType === "mac" &&
+              !store.isDecision &&
+              !store.isEmbedding &&
+              (store.rankPattern?.length ?? 0) > 0)) && (
             <LoraRankPatternEditor
               rows={store.rankPattern ?? []}
               onChange={store.setRankPattern}
