@@ -208,6 +208,7 @@ impl Server {
         config.default_provider = Some("studio-local".into());
         config.default_model = Some("first".into());
         config.project_trusted = true;
+        config.subagents.enabled = true;
         let store = crate::config::ConfigStore::from_agent_dir(&config.agent_dir);
         let mut runtime = RuntimeHost::new(store, SessionFrontend::Headless);
         runtime.studio_local = Some(self.studio.clone());

@@ -2149,6 +2149,7 @@ fn subagent_settings_round_trip_in_global_settings() {
     let tempdir = tempfile::tempdir().expect("tempdir should be created");
     let store = ConfigStore::from_agent_dir(tempdir.path());
     let expected = SubagentSettings {
+        enabled: true,
         widget_mode: AgentWidgetMode::Background,
         max_concurrent: 6,
     };
@@ -2166,4 +2167,24 @@ fn subagent_settings_round_trip_in_global_settings() {
     )
     .expect("settings should be valid JSON");
     assert!(saved.pointer("/subagents/defaultTimeoutSeconds").is_none());
+}
+
+#[test]
+fn subagent_and_web_tools_are_off_until_enabled() {
+    let _lock = ENV_LOCK.lock().expect("env lock should not poison");
+    let tempdir = tempfile::tempdir().expect("tempdir should be created");
+    let store = ConfigStore::from_agent_dir(tempdir.path());
+    let (settings, _) = store.load_global_settings();
+    assert!(!settings.subagents.enabled);
+    assert!(!settings.web_tools);
+
+    fs::write(
+        store.settings_path(),
+        r#"{"subagents":{"enabled":true},"runtime":{"webTools":true}}"#,
+    )
+    .expect("settings should be written");
+    let (settings, warnings) = store.load_global_settings();
+    assert!(warnings.is_empty(), "unexpected warnings: {warnings:?}");
+    assert!(settings.subagents.enabled);
+    assert!(settings.web_tools);
 }

@@ -390,6 +390,7 @@ pub(super) fn attach_recording_agent_with_memory(
         false,
         false,
         false,
+        false,
         None,
         false,
     );

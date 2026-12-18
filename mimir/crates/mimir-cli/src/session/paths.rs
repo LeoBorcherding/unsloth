@@ -210,6 +210,7 @@ pub struct SessionConfig {
     pub(crate) model_catalog: SessionModelCatalog,
     pub default_project_trust: DefaultProjectTrust,
     pub web_search_provider: WebSearchProvider,
+    pub web_tools: bool,
     pub(crate) subagents: crate::config::SubagentSettings,
 
     pub theme_name: String,
@@ -322,6 +323,7 @@ impl SessionConfig {
             model_catalog: SessionModelCatalog::default(),
             default_project_trust: DefaultProjectTrust::default(),
             web_search_provider: WebSearchProvider::default(),
+            web_tools: false,
             subagents: crate::config::SubagentSettings::default(),
 
             theme_name: crate::ui::theme::DEFAULT_THEME_NAME.to_string(),
@@ -389,6 +391,7 @@ impl SessionConfig {
         self.custom_providers = settings.custom_providers;
         self.default_project_trust = settings.default_project_trust;
         self.web_search_provider = settings.web_search_provider;
+        self.web_tools = settings.web_tools;
         self.subagents = settings.subagents;
 
         self.theme_name = settings.theme_name;

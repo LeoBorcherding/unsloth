@@ -110,6 +110,7 @@ fn configure_catalog(
         interactive,
         parent_connection.model_supports_image_input(),
         true,
+        session.web_tools,
         None,
         true,
     );

@@ -108,6 +108,7 @@ fn tool_view_for_test(
         interactive,
         model_supports_images,
         has_subagents,
+        true,
         tool_policy,
         false,
     )
@@ -1008,7 +1009,16 @@ fn subagent_catalog_excludes_goal_tools() {
         |_| {},
     );
     let tools = session_tool_catalog(&session, runs, crate::mcp::McpRuntime::empty());
-    let child = tool_view_for_agent(&tools.catalog, false, false, false, false, None, false);
+    let child = tool_view_for_agent(
+        &tools.catalog,
+        false,
+        false,
+        false,
+        false,
+        true,
+        None,
+        false,
+    );
     let visible = catalog_available_tool_names(&child);
 
     assert!(visible.contains(&mimir_tools::tool_names::READ_FILE.to_string()));

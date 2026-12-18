@@ -81,6 +81,7 @@ pub(crate) fn session_tool_catalog(
 
 #[expect(
     clippy::fn_params_excessive_bools,
+    clippy::too_many_arguments,
     reason = "these flags represent independent capabilities or concurrent state, not mutually exclusive alternatives"
 )]
 pub(crate) fn tool_view_for_agent(
@@ -89,6 +90,7 @@ pub(crate) fn tool_view_for_agent(
     can_ask_user: bool,
     model_supports_images: bool,
     has_subagents: bool,
+    web_tools: bool,
     tool_policy: Option<&AgentToolFilter>,
     mcp_enabled: bool,
 ) -> mimir_tools::ToolCatalogView {
@@ -106,6 +108,11 @@ pub(crate) fn tool_view_for_agent(
                     ))
                 && (model_supports_images || name != mimir_tools::tool_names::VIEW_IMAGE)
                 && (mcp_enabled || name != crate::mcp::TOOL_NAME)
+                && (web_tools
+                    || !matches!(
+                        name,
+                        mimir_tools::tool_names::WEB_SEARCH | mimir_tools::tool_names::WEB_FETCH
+                    ))
                 && (has_subagents
                     || !matches!(
                         name,

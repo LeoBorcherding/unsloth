@@ -55,6 +55,12 @@ fn apply_settings_json(settings: &mut MimirSettings, value: &Value, warnings: &m
     if let Some(theme_name) = value.pointer("/ui/theme").and_then(non_empty_string) {
         settings.theme_name = theme_name;
     }
+    if let Some(enabled) = value.pointer("/subagents/enabled").and_then(Value::as_bool) {
+        settings.subagents.enabled = enabled;
+    }
+    if let Some(enabled) = value.pointer("/runtime/webTools").and_then(Value::as_bool) {
+        settings.web_tools = enabled;
+    }
     if let Some(widget) = value.pointer("/subagents/widget").and_then(Value::as_str) {
         if let Some(mode) = AgentWidgetMode::parse(widget) {
             settings.subagents.widget_mode = mode;

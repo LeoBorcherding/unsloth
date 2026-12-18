@@ -66,6 +66,10 @@ impl AgentWidgetMode {
 /// User-scoped subagent execution and display settings.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct SubagentSettings {
+    /// Whether the parent agent sees the subagent tools. Off by default: at
+    /// equal compute a single agent matches multi-agent setups on coding
+    /// tasks, and the four tools cost about 2.9k tokens of every request.
+    pub(crate) enabled: bool,
     pub(crate) widget_mode: AgentWidgetMode,
     pub(crate) max_concurrent: usize,
 }
@@ -73,6 +77,7 @@ pub(crate) struct SubagentSettings {
 impl Default for SubagentSettings {
     fn default() -> Self {
         Self {
+            enabled: false,
             widget_mode: AgentWidgetMode::Background,
             max_concurrent: crate::subagents::runs::DEFAULT_MAX_CONCURRENT,
         }
@@ -89,6 +94,8 @@ pub struct MimirSettings {
     pub custom_providers: HashMap<String, ProviderSpec>,
     pub default_project_trust: DefaultProjectTrust,
     pub web_search_provider: WebSearchProvider,
+    /// Whether agents see `web_search` and `fetch_url`; off by default.
+    pub web_tools: bool,
     pub(crate) subagents: SubagentSettings,
 
     pub theme_name: String,
@@ -105,6 +112,7 @@ impl Default for MimirSettings {
             custom_providers: HashMap::new(),
             default_project_trust: DefaultProjectTrust::default(),
             web_search_provider: WebSearchProvider::default(),
+            web_tools: false,
             subagents: SubagentSettings::default(),
 
             theme_name: crate::ui::theme::DEFAULT_THEME_NAME.to_string(),
@@ -299,6 +307,7 @@ impl ConfigStore {
     ) -> io::Result<()> {
         self.update_global_settings(|root| {
             let subagents = object_field(root, "subagents");
+            subagents.insert("enabled".to_string(), Value::Bool(settings.enabled));
             subagents.insert(
                 "widget".to_string(),
                 Value::String(settings.widget_mode.as_str().to_string()),

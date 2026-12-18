@@ -378,6 +378,7 @@ impl MimirAgentBuilder {
         );
 
         let capabilities = connection.capabilities();
+        let subagents = subagents.filter(|_| session.subagents.enabled);
         let has_subagents = subagents.is_some();
         let delegation = subagents.clone().map(|runs| {
             mimir_agent::DelegationCatalog::new(move || {
@@ -400,6 +401,7 @@ impl MimirAgentBuilder {
             can_ask_user,
             capabilities.vision,
             has_subagents,
+            session.web_tools,
             tool_policy,
             mcp_enabled,
         );

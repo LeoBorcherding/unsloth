@@ -49,6 +49,7 @@ async fn parent_observes_completion_before_next_request_without_ending_run() {
     std::fs::write(temp.path().join("fixture.txt"), "real file read").unwrap();
     let mut session = SessionConfig::with_id(temp.path(), "completion-boundary");
     session.dir = temp.path().join("sessions");
+    session.subagents.enabled = true;
     let runs = SubagentRuns::new(session.id.clone(), 2, |_| {});
     let mut snapshot = running_snapshot("agent-completion-boundary", true);
     snapshot.attempt = 2;
@@ -213,6 +214,7 @@ async fn wait_for_updates_returns_on_steering() {
     let temp = tempfile::tempdir().unwrap();
     let mut session = SessionConfig::with_id(temp.path(), "wait-for-steering");
     session.dir = temp.path().join("sessions");
+    session.subagents.enabled = true;
     let requests = Arc::new(Mutex::new(Vec::new()));
     let connection = test_connection();
     let extensions = mimir_tools::Extensions::default();
@@ -353,6 +355,7 @@ async fn running_session_receives_notice_at_next_boundary() {
     std::fs::write(temp.path().join("fixture.txt"), "real file read").unwrap();
     let mut session = SessionConfig::with_id(temp.path(), "notice-boundary");
     session.dir = temp.path().join("sessions");
+    session.subagents.enabled = true;
     let runs = SubagentRuns::new(session.id.clone(), 2, |_| {});
     runs.insert_snapshot_for_test(running_snapshot("agent-notice-boundary", true));
     let signal = mimir_tools::BoundarySignal::default();
