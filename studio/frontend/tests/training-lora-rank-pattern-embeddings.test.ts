@@ -34,6 +34,7 @@ const { mapBackendModelConfigToTrainingPatch } = await import(
 const { loraPatternRowError, lorasTrainEmbeddings } = await import(
   "../src/features/training/lib/lora-pattern.ts"
 );
+type LoraPatternRow = Parameters<typeof loraPatternRowError>[0];
 
 const BASE: TrainingConfigState = {
   ...initialTrainingConfigState,
@@ -156,12 +157,12 @@ test("a hand-written YAML with alpha only still makes a row", () => {
 });
 
 test("each bad row says why", () => {
-  const rows = [
+  const rows: LoraPatternRow[] = [
     { pattern: "down_proj", rank: 32, alpha: null },
     { pattern: "down_proj", rank: 8, alpha: null },
   ];
   assert.equal(loraPatternRowError(rows[0], rows), "duplicate");
-  const one = (row: (typeof rows)[number]) => loraPatternRowError(row, [row]);
+  const one = (row: LoraPatternRow) => loraPatternRowError(row, [row]);
   assert.equal(one({ pattern: "(q_proj", rank: 8, alpha: null }), "invalidRegex");
   assert.equal(one({ pattern: "q_proj", rank: null, alpha: null }), "noValue");
   assert.equal(one({ pattern: "q_proj", rank: 0, alpha: null }), "rankRange");
