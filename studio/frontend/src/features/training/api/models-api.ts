@@ -70,6 +70,8 @@ interface BackendLoraDefaults {
   use_dora?: boolean;
   use_pissa?: boolean;
   loraplus_lr_ratio?: number | null;
+  rank_pattern?: Record<string, number> | null;
+  alpha_pattern?: Record<string, number> | null;
   finetune_vision_layers?: boolean;
   finetune_language_layers?: boolean;
   finetune_attention_modules?: boolean;

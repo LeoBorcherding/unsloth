@@ -95,6 +95,8 @@ export interface TrainingStartRequest {
   use_dora: boolean;
   use_pissa: boolean;
   loraplus_lr_ratio: number | null;
+  rank_pattern: Record<string, number> | null;
+  alpha_pattern: Record<string, number> | null;
   train_on_completions: boolean;
   finetune_vision_layers: boolean;
   finetune_language_layers: boolean;

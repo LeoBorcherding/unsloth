@@ -5492,6 +5492,8 @@ export const fa = {
         "اندازهٔ گام برای به‌روزرسانی وزن‌ها. مقادیر کمتر آهسته‌تر اما پایدارتر آموزش می‌دهند.",
       learningRateDescription:
         "پیشنهادی: 2e-4 برای LoRA، 5e-5 برای CPT، 2e-5 برای تنظیم دقیق کامل",
+      embeddingLearningRateLoraTooltip:
+        "نرخ یادگیری embed_tokens و lm_head وقتی کامل آموزش می‌بینند. برای استفاده از نرخ یادگیری اصلی خالی بگذارید؛ معمولاً ۲ تا ۱۰ برابر کوچک‌تر انتخاب می‌شود.",
       embeddingLearningRate: "نرخ یادگیری embedding",
       embeddingLearningRateTooltip:
         "فقط زمانی استفاده می‌شود که CPT در حال آموزش embed_tokens باشد. embeddingها آسان‌تر از وزن‌های LoRA ناپایدار می‌شوند، بنابراین معمولاً به LR کوچک‌تری نیاز دارند. برای استفاده از lr/10 خالی بگذارید؛ بازهٔ معمول 2 تا 10 برابر کوچک‌تر از LR اصلی است. فقط در صورتی آن را افزایش دهید که تطبیق واژگان یا توکن‌های حوزه بیش از حد کند باشد.",
@@ -5512,6 +5514,23 @@ export const fa = {
       memoryEfficient: "LoRA با مقداردهی اولیهٔ SVD",
       pissaInit: "LoRA از بردارهای منفرد برتر",
       pissaNeeds16bit: "به LoRA (۱۶ بیتی) نیاز دارد",
+      fullWeightModules: "آموزش کامل",
+      fullWeightModulesTooltip:
+        "embed_tokens و lm_head را به‌صورت نسخه‌های کامل ۱۶ بیتی کنار آداپتورهای LoRA آموزش می‌دهد، برای توکن‌های جدید یا یک زبان جدید. خیلی بیشتر از LoRA حافظهٔ VRAM مصرف می‌کند.",
+      rankPattern: "رتبه برای هر ماژول",
+      rankPatternTooltip:
+        "رتبه یا alpha ماژول‌های LoRA منطبق را جایگزین می‌کند. الگو نام یک ماژول یا یک regex است که با انتهای مسیر ماژول تطبیق داده می‌شود، مثلاً down_proj یا layers\\.0\\..*q_proj. بقیهٔ ماژول‌ها همان رتبه و Alpha را نگه می‌دارند.",
+      rankPatternAdd: "افزودن",
+      rankPatternModule: "الگوی ماژول",
+      rankPatternRemove: "حذف",
+      rankPatternError: {
+        empty: "نام ماژول یا regex را وارد کنید.",
+        invalidRegex: "regex معتبر نیست.",
+        duplicate: "این الگو از قبل در فهرست هست.",
+        noValue: "رتبه، alpha یا هر دو را تنظیم کنید.",
+        rankRange: "رتبه باید عدد صحیحی از 1 تا 16384 باشد.",
+        alphaRange: "Alpha باید عدد صحیحی از 1 تا 32768 باشد.",
+      },
       loraPlusRatio: "نسبت LoRA+",
       loraPlusRatioTooltip:
         "ماتریس‌های LoRA B با نرخ یادگیری ضرب در این نسبت آموزش می‌بینند (LoRA+). عدد 16 انتخاب مقالهٔ LoRA+ است. برای خاموش کردن LoRA+ خالی بگذارید.",
@@ -5669,6 +5688,7 @@ export const fa = {
         preferencePromptLength: "حداکثر طول پرامپت باید از طول زمینه کوتاه‌تر باشد.",
         embeddingLearningRateRange:
           "نرخ یادگیری embedding را بزرگ‌تر از 0 و کوچک‌تر از 1 وارد کنید.",
+        rankPatternInvalid: "رتبه‌های هر ماژول را در تنظیمات LoRA اصلاح کنید.",
         cptLoraTargetRequired:
           "دست‌کم یک ماژول projection، مانند q_proj، را انتخاب کنید. embed_tokens و lm_head همراه با LoRA آموزش می‌بینند، نه به‌تنهایی.",
         decisionColumnsMissing:

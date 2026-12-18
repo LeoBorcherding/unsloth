@@ -5266,6 +5266,8 @@ export const he = {
         "גודל הצעד לעדכון המשקולות. ערכים נמוכים יותר מאמנים לאט יותר אך ביציבות רבה יותר.",
       learningRateDescription:
         "מומלץ: 2e-4 עבור LoRA, 5e-5 עבור CPT, 2e-5 עבור כוונון מלא",
+      embeddingLearningRateLoraTooltip:
+        "קצב הלמידה של embed_tokens ושל lm_head כשהם מאומנים במלואם. השאירו ריק כדי להשתמש בקצב הלמידה הראשי; בחירה נפוצה היא קטן פי 2 עד 10.",
       embeddingLearningRate: "קצב למידה לשיבוצים (Embedding LR)",
       embeddingLearningRateTooltip:
         "בשימוש רק כאשר CPT מאמן את embed_tokens. שיבוצים רגישים יותר לאי-יציבות ממשקולות LoRA, ולכן דורשים לרוב קצב למידה קטן יותר. השאר ריק כדי להשתמש ב-lr/10; הטווח האופייני הוא פי 2 עד פי 10 קטן יותר מקצב הלמידה הראשי. הגדל אותו רק אם התאמת אוצר המילים או טוקני התחום איטית מדי.",
@@ -5287,6 +5289,23 @@ export const he = {
       memoryEfficient: "LoRA עם אתחול SVD",
       pissaInit: "LoRA מהווקטורים הסינגולריים המובילים",
       pissaNeeds16bit: "דורש LoRA (16 ביט)",
+      fullWeightModules: "אימון מלא",
+      fullWeightModulesTooltip:
+        "מאמן את embed_tokens ואת lm_head כעותקים מלאים של 16 ביט לצד מתאמי LoRA, לטוקנים חדשים או לשפה חדשה. צורך הרבה יותר VRAM מ-LoRA.",
+      rankPattern: "דרגה לכל מודול",
+      rankPatternTooltip:
+        "דורס את הדרגה או את ה-alpha של מודולי LoRA תואמים. תבנית היא שם מודול או regex שמושווה לסוף נתיב המודול, למשל down_proj או layers\\.0\\..*q_proj. שאר המודולים שומרים על הדרגה ועל ה-Alpha.",
+      rankPatternAdd: "הוספה",
+      rankPatternModule: "תבנית מודול",
+      rankPatternRemove: "הסרה",
+      rankPatternError: {
+        empty: "הזינו שם מודול או regex.",
+        invalidRegex: "regex לא תקין.",
+        duplicate: "התבנית הזו כבר ברשימה.",
+        noValue: "הגדירו דרגה, alpha או את שניהם.",
+        rankRange: "הדרגה חייבת להיות מספר שלם בין 1 ל-16384.",
+        alphaRange: "ה-Alpha חייב להיות מספר שלם בין 1 ל-32768.",
+      },
       loraPlusRatio: "יחס LoRA+",
       loraPlusRatioTooltip:
         "מטריצות LoRA B מתאמנות בקצב הלמידה כפול היחס הזה (LoRA+). 16 הוא הבחירה של מאמר LoRA+. השאירו ריק כדי לכבות את LoRA+.",
@@ -5437,6 +5456,7 @@ export const he = {
         preferencePromptLength: "אורך ההנחיה המרבי חייב להיות קצר מאורך ההקשר.",
         embeddingLearningRateRange:
           "הזן קצב למידה לשיבוצים הגדול מ-0 וקטן מ-1.",
+        rankPatternInvalid: "תקנו את הדרגות לכל מודול בהגדרות LoRA.",
         cptLoraTargetRequired:
           "בחר לפחות מודול הטלה אחד, כמו q_proj. embed_tokens ו-lm_head מתאמנים לצד LoRA, לא לבד.",
         decisionColumnsMissing:

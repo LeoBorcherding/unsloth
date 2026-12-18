@@ -5394,6 +5394,8 @@ export const sv = {
         "Stegstorlek för viktuppdateringar. Lägre värden tränar långsammare men stabilare.",
       learningRateDescription:
         "Rekommenderat: 2e-4 för LoRA, 5e-5 för CPT, 2e-5 för fullständig finjustering",
+      embeddingLearningRateLoraTooltip:
+        "Inlärningstakt för embed_tokens och lm_head när de tränas fullt ut. Lämna tomt för att använda huvudinlärningstakten; 2–10 gånger mindre är vanligt.",
       embeddingLearningRate: "Inlärningshastighet för inbäddning",
       embeddingLearningRateTooltip:
         "Används endast när CPT tränar embed_tokens. Inbäddningar är lättare att göra instabila än LoRA-vikter och behöver därför vanligen lägre inlärningshastighet. Lämna tomt för att använda lr/10; ett typiskt fungerande intervall är 2–10 gånger lägre än huvudvärdet. Öka endast om anpassningen av ordförråd eller domäntoken går för långsamt.",
@@ -5417,6 +5419,23 @@ export const sv = {
       memoryEfficient: "SVD-initierad LoRA",
       pissaInit: "LoRA från de största singulärvektorerna",
       pissaNeeds16bit: "Kräver LoRA (16-bitars)",
+      fullWeightModules: "Träna fullt ut",
+      fullWeightModulesTooltip:
+        "Tränar embed_tokens och lm_head som fullständiga 16-bitarskopior bredvid LoRA-adaptrarna, för nya token eller ett nytt språk. Använder mycket mer VRAM än LoRA.",
+      rankPattern: "Rank per modul",
+      rankPatternTooltip:
+        "Ersätter rank eller alpha för matchande LoRA-moduler. Ett mönster är ett modulnamn eller en regex som matchas mot slutet av modulsökvägen, t.ex. down_proj eller layers\\.0\\..*q_proj. Andra moduler behåller Rank och Alpha.",
+      rankPatternAdd: "Lägg till",
+      rankPatternModule: "Modulmönster",
+      rankPatternRemove: "Ta bort",
+      rankPatternError: {
+        empty: "Ange ett modulnamn eller en regex.",
+        invalidRegex: "Ogiltig regex.",
+        duplicate: "Mönstret finns redan i listan.",
+        noValue: "Ange en rank, en alpha eller båda.",
+        rankRange: "Rank måste vara ett heltal från 1 till 16384.",
+        alphaRange: "Alpha måste vara ett heltal från 1 till 32768.",
+      },
       loraPlusRatio: "LoRA+-förhållande",
       loraPlusRatioTooltip:
         "LoRA B-matriser tränas med inlärningstakten gånger detta förhållande (LoRA+). 16 är LoRA+-artikelns val. Lämna tomt för att stänga av LoRA+.",
@@ -5570,6 +5589,7 @@ export const sv = {
         preferencePromptLength: "Den maximala promptlängden måste vara kortare än kontextlängden.",
         embeddingLearningRateRange:
           "Ange en inlärningshastighet för inbäddning som är större än 0 och mindre än 1.",
+        rankPatternInvalid: "Rätta rank-inställningarna per modul i LoRA-inställningarna.",
         cptLoraTargetRequired:
           "Välj minst en projektionsmodul, till exempel q_proj. embed_tokens och lm_head tränas tillsammans med LoRA, inte på egen hand.",
         decisionColumnsMissing:

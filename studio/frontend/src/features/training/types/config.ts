@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import type { LoraPatternRow } from "../lib/lora-pattern";
 import type { GrpoConfig, PreferenceConfig } from "@/config/training";
 import type { ModelInventoryFormat } from "@/features/hub";
 import type {
@@ -127,6 +128,7 @@ export interface TrainingConfigState {
   loraDropout: number;
   loraVariant: LoraVariant;
   loraPlusRatio: number | null;
+  rankPattern: LoraPatternRow[];
   batchSize: number;
   gradientAccumulation: number;
   weightDecay: number;
@@ -300,6 +302,7 @@ export interface TrainingConfigActions {
   setLoraDropout: (dropout: number) => void;
   setLoraVariant: (variant: LoraVariant) => void;
   setLoraPlusRatio: (ratio: number | null) => void;
+  setRankPattern: (rows: LoraPatternRow[]) => void;
   setBatchSize: (value: number) => void;
   setGradientAccumulation: (value: number) => void;
   setWeightDecay: (value: number) => void;

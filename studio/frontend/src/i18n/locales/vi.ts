@@ -5508,6 +5508,8 @@ export const vi = {
         "Kích thước bước khi cập nhật trọng số. Giá trị thấp hơn huấn luyện chậm hơn nhưng ổn định hơn.",
       learningRateDescription:
         "Đề xuất: 2e-4 cho LoRA, 5e-5 cho CPT, 2e-5 cho tinh chỉnh toàn bộ",
+      embeddingLearningRateLoraTooltip:
+        "Tốc độ học cho embed_tokens và lm_head khi chúng được huấn luyện toàn bộ. Để trống để dùng tốc độ học chính; nhỏ hơn 2-10 lần là lựa chọn phổ biến.",
       embeddingLearningRate: "Tốc độ học embedding",
       embeddingLearningRateTooltip:
         "Chỉ dùng khi CPT huấn luyện embed_tokens. Embedding dễ mất ổn định hơn trọng số LoRA, nên thường cần LR nhỏ hơn. Để trống để dùng lr/10; khoảng giá trị thường dùng nhỏ hơn LR chính từ 2 đến 10 lần. Chỉ tăng giá trị này nếu việc thích ứng từ vựng hoặc token chuyên ngành quá chậm.",
@@ -5530,6 +5532,23 @@ export const vi = {
       memoryEfficient: "LoRA khởi tạo bằng SVD",
       pissaInit: "LoRA từ các vectơ kỳ dị lớn nhất",
       pissaNeeds16bit: "Cần LoRA (16-bit)",
+      fullWeightModules: "Huấn luyện toàn bộ",
+      fullWeightModulesTooltip:
+        "Huấn luyện embed_tokens và lm_head dưới dạng bản sao đầy đủ 16-bit bên cạnh các adapter LoRA, cho token mới hoặc ngôn ngữ mới. Tốn nhiều VRAM hơn LoRA rất nhiều.",
+      rankPattern: "Rank theo module",
+      rankPatternTooltip:
+        "Ghi đè rank hoặc alpha cho các module LoRA khớp. Mẫu là tên module hoặc regex được so với phần cuối đường dẫn module, ví dụ down_proj hoặc layers\\.0\\..*q_proj. Các module khác giữ Rank và Alpha.",
+      rankPatternAdd: "Thêm",
+      rankPatternModule: "Mẫu module",
+      rankPatternRemove: "Xóa",
+      rankPatternError: {
+        empty: "Nhập tên module hoặc regex.",
+        invalidRegex: "Regex không hợp lệ.",
+        duplicate: "Mẫu này đã có trong danh sách.",
+        noValue: "Đặt rank, alpha hoặc cả hai.",
+        rankRange: "Rank phải là số nguyên từ 1 đến 16384.",
+        alphaRange: "Alpha phải là số nguyên từ 1 đến 32768.",
+      },
       loraPlusRatio: "Tỷ lệ LoRA+",
       loraPlusRatioTooltip:
         "Các ma trận LoRA B được huấn luyện với tốc độ học nhân với tỷ lệ này (LoRA+). 16 là lựa chọn của bài báo LoRA+. Để trống để tắt LoRA+.",
@@ -5686,6 +5705,7 @@ export const vi = {
         preferencePromptLength: "Độ dài prompt tối đa phải ngắn hơn độ dài ngữ cảnh.",
         embeddingLearningRateRange:
           "Hãy nhập tốc độ học embedding lớn hơn 0 và nhỏ hơn 1.",
+        rankPatternInvalid: "Sửa rank theo module trong cài đặt LoRA.",
         cptLoraTargetRequired:
           "Hãy chọn ít nhất một mô-đun chiếu, chẳng hạn q_proj. embed_tokens và lm_head được huấn luyện cùng LoRA, không thể tự huấn luyện riêng.",
         decisionColumnsMissing:

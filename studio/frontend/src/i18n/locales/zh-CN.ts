@@ -5098,6 +5098,8 @@ export const zhCN = {
       learningRateTooltip: "权重更新步长。较低的值训练更慢但更稳定。",
       learningRateDescription:
         "推荐值：LoRA 用 2e-4，CPT 用 5e-5，全量微调用 2e-5",
+      embeddingLearningRateLoraTooltip:
+        "embed_tokens 和 lm_head 完整训练时的学习率。留空则使用主学习率；通常取小 2 到 10 倍的值。",
       embeddingLearningRate: "Embedding 学习率",
       embeddingLearningRateTooltip:
         "仅在 CPT 训练 embed_tokens 时使用。Embedding 比 LoRA 权重更易失稳，通常需要更小的学习率。留空则使用 lr/10；常用区间是比主学习率小 2 至 10 倍。仅在词表或领域 token 适配过慢时才提高。",
@@ -5118,6 +5120,23 @@ export const zhCN = {
       memoryEfficient: "SVD 初始化的 LoRA",
       pissaInit: "由最大奇异向量初始化的 LoRA",
       pissaNeeds16bit: "需要 LoRA（16 位）",
+      fullWeightModules: "完整训练",
+      fullWeightModulesTooltip:
+        "将 embed_tokens 和 lm_head 作为完整的 16 位副本与 LoRA 适配器一起训练，适用于新 token 或新语言。比 LoRA 占用多得多的显存。",
+      rankPattern: "按模块设置 Rank",
+      rankPatternTooltip:
+        "为匹配的 LoRA 模块覆盖 Rank 或 Alpha。模式是模块名或 regex，与模块路径的末尾匹配，例如 down_proj 或 layers\\.0\\..*q_proj。其他模块保持 Rank 和 Alpha 不变。",
+      rankPatternAdd: "添加",
+      rankPatternModule: "模块模式",
+      rankPatternRemove: "移除",
+      rankPatternError: {
+        empty: "请输入模块名或 regex。",
+        invalidRegex: "不是有效的 regex。",
+        duplicate: "此模式已在列表中。",
+        noValue: "请设置 Rank、Alpha 或两者。",
+        rankRange: "Rank 必须是 1 到 16384 之间的整数。",
+        alphaRange: "Alpha 必须是 1 到 32768 之间的整数。",
+      },
       loraPlusRatio: "LoRA+ 比率",
       loraPlusRatioTooltip:
         "LoRA B 矩阵以学习率乘以此比率进行训练（LoRA+）。16 是 LoRA+ 论文的选择。留空即关闭 LoRA+。",
@@ -5287,6 +5306,7 @@ export const zhCN = {
         preferencePromptLength: "最大提示长度必须小于上下文长度。",
         embeddingLearningRateRange:
           "请输入大于 0 且小于 1 的 Embedding 学习率。",
+        rankPatternInvalid: "请修正 LoRA 设置中的按模块 Rank。",
         cptLoraTargetRequired:
           "请至少选择一个投影模块，例如 q_proj。embed_tokens 和 lm_head 需要与 LoRA 一起训练，不能单独训练。",
         decisionColumnsMissing:

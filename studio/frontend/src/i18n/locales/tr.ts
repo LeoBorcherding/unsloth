@@ -5510,6 +5510,8 @@ export const tr = {
         "Ağırlık güncellemeleri için adım boyutu. Düşük değerler daha yavaş ama daha kararlı eğitir.",
       learningRateDescription:
         "Önerilen: LoRA için 2e-4, CPT için 5e-5, tam ince ayar için 2e-5",
+      embeddingLearningRateLoraTooltip:
+        "embed_tokens ve lm_head tamamen eğitildiğinde kullanılan öğrenme oranı. Ana öğrenme oranını kullanmak için boş bırakın; 2-10 kat daha küçüğü yaygın bir seçimdir.",
       embeddingLearningRate: "Gömme Öğrenme Oranı",
       embeddingLearningRateTooltip:
         "Yalnızca CPT embed_tokens eğitirken kullanılır. Gömmeler LoRA ağırlıklarına göre daha kolay kararsızlaşır, bu nedenle genellikle daha küçük bir öğrenme oranı gerektirir. lr/10 kullanmak için boş bırakın; tipik çalışma aralığı ana öğrenme oranından 2x-10x daha küçüktür. Yalnızca sözcük dağarcığı veya alan tokenı uyarlaması çok yavaşsa artırın.",
@@ -5533,6 +5535,23 @@ export const tr = {
       memoryEfficient: "SVD ile başlatılan LoRA",
       pissaInit: "En büyük tekil vektörlerden LoRA",
       pissaNeeds16bit: "LoRA (16 bit) gerektirir",
+      fullWeightModules: "Tamamen eğit",
+      fullWeightModulesTooltip:
+        "embed_tokens ve lm_head'i LoRA adaptörlerinin yanında tam 16 bit kopyalar olarak eğitir; yeni token'lar veya yeni bir dil için. LoRA'dan çok daha fazla VRAM kullanır.",
+      rankPattern: "Modül başına rank",
+      rankPatternTooltip:
+        "Eşleşen LoRA modüllerinin rank veya alpha değerini değiştirir. Desen, modül yolunun sonuyla eşleştirilen bir modül adı veya regex'tir, ör. down_proj veya layers\\.0\\..*q_proj. Diğer modüller Rank ve Alpha değerlerini korur.",
+      rankPatternAdd: "Ekle",
+      rankPatternModule: "Modül deseni",
+      rankPatternRemove: "Kaldır",
+      rankPatternError: {
+        empty: "Bir modül adı veya regex girin.",
+        invalidRegex: "Geçerli bir regex değil.",
+        duplicate: "Bu desen zaten listede.",
+        noValue: "Bir rank, bir alpha veya ikisini birden ayarlayın.",
+        rankRange: "Rank 1 ile 16384 arasında bir tam sayı olmalı.",
+        alphaRange: "Alpha 1 ile 32768 arasında bir tam sayı olmalı.",
+      },
       loraPlusRatio: "LoRA+ Oranı",
       loraPlusRatioTooltip:
         "LoRA B matrisleri öğrenme oranının bu oranla çarpımıyla eğitilir (LoRA+). 16, LoRA+ makalesinin seçimidir. LoRA+'yı kapatmak için boş bırakın.",
@@ -5693,6 +5712,7 @@ export const tr = {
         preferencePromptLength: "En uzun prompt uzunluğu bağlam uzunluğundan kısa olmalıdır.",
         embeddingLearningRateRange:
           "0'dan büyük ve 1'den küçük bir gömme öğrenme oranı girin.",
+        rankPatternInvalid: "LoRA ayarlarındaki modül başına rank değerlerini düzeltin.",
         cptLoraTargetRequired:
           "q_proj gibi en az bir projeksiyon modülü seçin. embed_tokens ve lm_head tek başına değil, LoRA ile birlikte eğitilir.",
         decisionColumnsMissing:

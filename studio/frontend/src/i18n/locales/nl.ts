@@ -5559,6 +5559,8 @@ export const nl = {
         "Stapgrootte voor gewichtsupdates. Lagere waarden trainen langzamer maar stabieler.",
       learningRateDescription:
         "Aanbevolen: 2e-4 voor LoRA, 5e-5 voor CPT, 2e-5 voor volledige finetuning",
+      embeddingLearningRateLoraTooltip:
+        "Leersnelheid voor embed_tokens en lm_head wanneer ze volledig trainen. Laat leeg om de hoofdleersnelheid te gebruiken; 2 tot 10 keer kleiner is gebruikelijk.",
       embeddingLearningRate: "Leersnelheid voor embeddings",
       embeddingLearningRateTooltip:
         "Alleen gebruikt wanneer CPT embed_tokens traint. Embeddings raken makkelijker gedestabiliseerd dan LoRA-gewichten, dus ze hebben meestal een kleinere LR nodig. Laat leeg om lr/10 te gebruiken; het gebruikelijke werkbereik is 2x-10x kleiner dan de hoofd-LR. Verhoog deze alleen als de aanpassing van woordenschat of domeintokens te traag gaat.",
@@ -5581,6 +5583,23 @@ export const nl = {
       memoryEfficient: "Met SVD geïnitialiseerde LoRA",
       pissaInit: "LoRA uit de grootste singuliere vectoren",
       pissaNeeds16bit: "Vereist LoRA (16-bit)",
+      fullWeightModules: "Volledig trainen",
+      fullWeightModulesTooltip:
+        "Traint embed_tokens en lm_head als volledige 16-bitkopieën naast de LoRA-adapters, voor nieuwe tokens of een nieuwe taal. Gebruikt veel meer VRAM dan LoRA.",
+      rankPattern: "Rank per module",
+      rankPatternTooltip:
+        "Overschrijft rank of alpha voor overeenkomende LoRA-modules. Een patroon is een modulenaam of regex die wordt vergeleken met het einde van het modulepad, bijv. down_proj of layers\\.0\\..*q_proj. Andere modules houden Rank en Alpha.",
+      rankPatternAdd: "Toevoegen",
+      rankPatternModule: "Modulepatroon",
+      rankPatternRemove: "Verwijderen",
+      rankPatternError: {
+        empty: "Voer een modulenaam of regex in.",
+        invalidRegex: "Geen geldige regex.",
+        duplicate: "Dit patroon staat al in de lijst.",
+        noValue: "Stel een rank, een alpha of beide in.",
+        rankRange: "Rank moet een geheel getal van 1 tot 16384 zijn.",
+        alphaRange: "Alpha moet een geheel getal van 1 tot 32768 zijn.",
+      },
       loraPlusRatio: "LoRA+-verhouding",
       loraPlusRatioTooltip:
         "LoRA B-matrices trainen met de learning rate maal deze verhouding (LoRA+). 16 is de keuze van het LoRA+-paper. Laat leeg om LoRA+ uit te schakelen.",
@@ -5739,6 +5758,7 @@ export const nl = {
         preferencePromptLength: "De maximale promptlengte moet korter zijn dan de contextlengte.",
         embeddingLearningRateRange:
           "Voer een embedding-leersnelheid groter dan 0 en kleiner dan 1 in.",
+        rankPatternInvalid: "Corrigeer de rank-instellingen per module in de LoRA-instellingen.",
         cptLoraTargetRequired:
           "Selecteer minstens één projectiemodule, zoals q_proj. embed_tokens en lm_head trainen samen met LoRA, niet op zichzelf.",
         decisionColumnsMissing:

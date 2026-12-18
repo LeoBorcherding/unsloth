@@ -2,6 +2,10 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import {
+  lorasTrainEmbeddings,
+  loraPatternsFromRows,
+} from "../lib/lora-pattern";
+import {
   isRawTextDatasetFormat,
   toBackendTrainingType,
   trainingTakesContextLength,
@@ -454,7 +458,8 @@ export function buildTrainingStartPayload(
     num_epochs: config.epochs,
     learning_rate: String(config.learningRate),
     embedding_learning_rate:
-      isCpt && config.embeddingLearningRate != null
+      config.embeddingLearningRate != null &&
+      (isCpt || lorasTrainEmbeddings(config))
         ? config.embeddingLearningRate
         : null,
     batch_size: config.batchSize,
@@ -503,6 +508,9 @@ export function buildTrainingStartPayload(
     use_pissa: loraVariants && config.loraVariant === "pissa",
     loraplus_lr_ratio:
       loraVariants && !isEmbedding ? config.loraPlusRatio : null,
+    ...(loraVariants && !isEmbedding
+      ? loraPatternsFromRows(config.rankPattern)
+      : { rank_pattern: null, alpha_pattern: null }),
     // CPT always trains on full sequences (no chat format masking)
     train_on_completions:
       isEmbedding || isDecision || isCpt || isRawText || isGrpo

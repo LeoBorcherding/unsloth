@@ -5171,6 +5171,8 @@ export const ko = {
         "가중치 업데이트의 스텝 크기입니다. 값이 낮을수록 학습이 느리지만 더 안정적입니다.",
       learningRateDescription:
         "권장값: LoRA는 2e-4, CPT는 5e-5, 전체 파인튜닝은 2e-5",
+      embeddingLearningRateLoraTooltip:
+        "embed_tokens와 lm_head를 전체 학습할 때의 학습률입니다. 비워 두면 기본 학습률을 사용합니다. 보통 2~10배 작은 값을 씁니다.",
       embeddingLearningRate: "임베딩 학습률",
       embeddingLearningRateTooltip:
         "CPT가 embed_tokens를 학습할 때만 사용됩니다. 임베딩은 LoRA 가중치보다 불안정해지기 쉬우므로 보통 더 작은 학습률이 필요합니다. 비워 두면 lr/10을 사용하며, 일반적인 범위는 주 학습률의 1/10~1/2입니다. 어휘 또는 도메인 토큰 적응이 너무 느릴 때만 높이세요.",
@@ -5193,6 +5195,23 @@ export const ko = {
       memoryEfficient: "SVD 초기화 LoRA",
       pissaInit: "상위 특이 벡터로 초기화한 LoRA",
       pissaNeeds16bit: "LoRA(16비트) 필요",
+      fullWeightModules: "전체 학습",
+      fullWeightModulesTooltip:
+        "embed_tokens와 lm_head를 LoRA 어댑터 옆에 16비트 전체 사본으로 학습합니다. 새 토큰이나 새 언어에 씁니다. LoRA보다 VRAM을 훨씬 많이 사용합니다.",
+      rankPattern: "모듈별 랭크",
+      rankPatternTooltip:
+        "일치하는 LoRA 모듈의 랭크 또는 alpha를 덮어씁니다. 패턴은 모듈 경로의 끝과 비교되는 모듈 이름 또는 regex입니다(예: down_proj 또는 layers\\.0\\..*q_proj). 다른 모듈은 랭크와 alpha를 그대로 사용합니다.",
+      rankPatternAdd: "추가",
+      rankPatternModule: "모듈 패턴",
+      rankPatternRemove: "제거",
+      rankPatternError: {
+        empty: "모듈 이름이나 regex를 입력하세요.",
+        invalidRegex: "올바른 regex가 아닙니다.",
+        duplicate: "이 패턴은 이미 목록에 있습니다.",
+        noValue: "랭크, alpha 또는 둘 다 설정하세요.",
+        rankRange: "랭크는 1에서 16384 사이의 정수여야 합니다.",
+        alphaRange: "Alpha는 1에서 32768 사이의 정수여야 합니다.",
+      },
       loraPlusRatio: "LoRA+ 비율",
       loraPlusRatioTooltip:
         "LoRA B 행렬은 학습률에 이 비율을 곱한 값으로 학습합니다(LoRA+). 16은 LoRA+ 논문의 선택입니다. LoRA+를 끄려면 비워 두세요.",
@@ -5370,6 +5389,7 @@ export const ko = {
         preferencePromptLength: "최대 프롬프트 길이는 컨텍스트 길이보다 짧아야 합니다.",
         embeddingLearningRateRange:
           "0보다 크고 1보다 작은 임베딩 학습률을 입력하세요.",
+        rankPatternInvalid: "LoRA 설정에서 모듈별 랭크를 수정하세요.",
         cptLoraTargetRequired:
           "q_proj 같은 프로젝션 모듈을 하나 이상 선택하세요. embed_tokens와 lm_head는 LoRA와 함께 학습되며 단독으로는 학습되지 않습니다.",
         decisionColumnsMissing:

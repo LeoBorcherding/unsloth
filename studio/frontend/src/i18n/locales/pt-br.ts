@@ -5225,6 +5225,8 @@ export const ptBR = {
         "Tamanho do passo para atualizações de peso. Valores menores treinam mais lentamente, mas com mais estabilidade.",
       learningRateDescription:
         "Recomendado: 2e-4 para LoRA, 5e-5 para CPT, 2e-5 para fine-tune completo",
+      embeddingLearningRateLoraTooltip:
+        "Taxa de aprendizado de embed_tokens e lm_head quando treinados por completo. Deixe em branco para usar a taxa principal; de 2 a 10 vezes menor é comum.",
       embeddingLearningRate: "Taxa de Aprendizado do Embedding",
       embeddingLearningRateTooltip:
         "Usado apenas quando o CPT está treinando embed_tokens. Os embeddings são mais fáceis de desestabilizar do que os pesos LoRA, por isso geralmente precisam de um LR menor. Deixe em branco para usar lr/10; a faixa típica de funcionamento é de 2x a 10x menor que o LR principal. Aumente apenas se a adaptação de vocabulário ou de tokens de domínio estiver muito lenta.",
@@ -5247,6 +5249,23 @@ export const ptBR = {
       memoryEfficient: "LoRA inicializado com SVD",
       pissaInit: "LoRA a partir dos principais vetores singulares",
       pissaNeeds16bit: "Requer LoRA (16 bits)",
+      fullWeightModules: "Treinar por completo",
+      fullWeightModulesTooltip:
+        "Treina embed_tokens e lm_head como cópias completas em 16 bits ao lado dos adaptadores LoRA, para tokens novos ou um idioma novo. Usa muito mais VRAM que LoRA.",
+      rankPattern: "Rank por módulo",
+      rankPatternTooltip:
+        "Substitui o rank ou o alpha dos módulos LoRA correspondentes. Um padrão é um nome de módulo ou uma regex comparada com o fim do caminho do módulo, por exemplo down_proj ou layers\\.0\\..*q_proj. Os outros módulos mantêm Rank e Alpha.",
+      rankPatternAdd: "Adicionar",
+      rankPatternModule: "Padrão de módulo",
+      rankPatternRemove: "Remover",
+      rankPatternError: {
+        empty: "Digite um nome de módulo ou uma regex.",
+        invalidRegex: "Regex inválida.",
+        duplicate: "Este padrão já está na lista.",
+        noValue: "Defina um rank, um alpha ou ambos.",
+        rankRange: "O rank deve ser um número inteiro de 1 a 16384.",
+        alphaRange: "O alpha deve ser um número inteiro de 1 a 32768.",
+      },
       loraPlusRatio: "Proporção do LoRA+",
       loraPlusRatioTooltip:
         "As matrizes LoRA B treinam com a taxa de aprendizado multiplicada por esta proporção (LoRA+). 16 é a escolha do artigo do LoRA+. Deixe vazio para desativar o LoRA+.",
@@ -5415,6 +5434,7 @@ export const ptBR = {
         preferencePromptLength: "O comprimento máximo do prompt deve ser menor que o comprimento de contexto.",
         embeddingLearningRateRange:
           "Insira uma taxa de aprendizado do embedding maior que 0 e menor que 1.",
+        rankPatternInvalid: "Corrija os ranks por módulo nas configurações de LoRA.",
         cptLoraTargetRequired:
           "Selecione pelo menos um módulo de projeção, como q_proj. embed_tokens e lm_head treinam junto com o LoRA, não sozinhos.",
         decisionColumnsMissing:

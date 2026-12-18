@@ -5529,6 +5529,8 @@ export const cs = {
         "Velikost kroku pro aktualizace vah. Nižší hodnoty trénují pomaleji, ale stabilněji.",
       learningRateDescription:
         "Doporučeno: 2e-4 pro LoRA, 5e-5 pro CPT, 2e-5 pro úplné doladění",
+      embeddingLearningRateLoraTooltip:
+        "Rychlost učení pro embed_tokens a lm_head, když se trénují celé. Nechte prázdné pro hlavní rychlost učení; obvyklá volba je 2–10krát menší.",
       embeddingLearningRate: "Rychlost učení embeddingů",
       embeddingLearningRateTooltip:
         "Používá se jen tehdy, když CPT trénuje embed_tokens. Embeddingy se destabilizují snáz než váhy LoRA, proto obvykle potřebují menší LR. Ponecháte-li prázdné, použije se lr/10; typický funkční rozsah je 2× až 10× menší než hlavní LR. Zvyšte ho jen tehdy, je-li adaptace slovníku nebo doménových tokenů příliš pomalá.",
@@ -5550,6 +5552,23 @@ export const cs = {
       memoryEfficient: "LoRA inicializovaná pomocí SVD",
       pissaInit: "LoRA z největších singulárních vektorů",
       pissaNeeds16bit: "Vyžaduje LoRA (16bitové)",
+      fullWeightModules: "Trénovat celé",
+      fullWeightModulesTooltip:
+        "Trénuje embed_tokens a lm_head jako úplné 16bitové kopie vedle adaptérů LoRA, pro nové tokeny nebo nový jazyk. Spotřebuje mnohem víc VRAM než LoRA.",
+      rankPattern: "Rank pro modul",
+      rankPatternTooltip:
+        "Přepíše rank nebo alpha u odpovídajících modulů LoRA. Vzor je název modulu nebo regex porovnávaný s koncem cesty modulu, např. down_proj nebo layers\\.0\\..*q_proj. Ostatní moduly si ponechají Rank a Alpha.",
+      rankPatternAdd: "Přidat",
+      rankPatternModule: "Vzor modulu",
+      rankPatternRemove: "Odebrat",
+      rankPatternError: {
+        empty: "Zadejte název modulu nebo regex.",
+        invalidRegex: "Neplatný regex.",
+        duplicate: "Tento vzor už je v seznamu.",
+        noValue: "Nastavte rank, alpha nebo obojí.",
+        rankRange: "Rank musí být celé číslo od 1 do 16384.",
+        alphaRange: "Alpha musí být celé číslo od 1 do 32768.",
+      },
       loraPlusRatio: "Poměr LoRA+",
       loraPlusRatioTooltip:
         "Matice LoRA B se trénují s rychlostí učení vynásobenou tímto poměrem (LoRA+). 16 je volba článku LoRA+. Ponechte prázdné pro vypnutí LoRA+.",
@@ -5707,6 +5726,7 @@ export const cs = {
         preferencePromptLength: "Maximální délka promptu musí být kratší než délka kontextu.",
         embeddingLearningRateRange:
           "Zadejte rychlost učení embeddingů větší než 0 a menší než 1.",
+        rankPatternInvalid: "Opravte nastavení rank pro moduly v nastavení LoRA.",
         cptLoraTargetRequired:
           "Vyberte alespoň jeden projekční modul, například q_proj. embed_tokens a lm_head se trénují spolu s LoRA, ne samostatně.",
         decisionColumnsMissing:

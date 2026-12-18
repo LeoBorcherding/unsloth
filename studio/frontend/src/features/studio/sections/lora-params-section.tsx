@@ -10,6 +10,7 @@ import {
 import { Input } from "@/components/ui/input";
 import { usePlatformStore } from "@/config/env";
 import {
+  CPT_EMBEDDING_MODULES,
   getUiTargetModules,
   isCptTargetModuleActive,
   toggleCptTargetModule,
@@ -24,6 +25,7 @@ import { isAdapterMethod } from "@/types/training";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { type ReactElement, useState } from "react";
 import { useShallow } from "zustand/react/shallow";
+import { LoraRankPatternEditor } from "./lora-rank-pattern-editor";
 import { ParamsRow, ParamsSliderRow } from "./params-section-controls";
 import { selectableOptionStateClassName } from "./params-section-styles";
 
@@ -47,6 +49,8 @@ export function LoraParamsSection(): ReactElement | null {
       finetuneAttentionModules: state.finetuneAttentionModules,
       finetuneMLPModules: state.finetuneMLPModules,
       targetModules: state.targetModules,
+      rankPattern: state.rankPattern,
+      setRankPattern: state.setRankPattern,
       setLoraRank: state.setLoraRank,
       setLoraAlpha: state.setLoraAlpha,
       setLoraDropout: state.setLoraDropout,
@@ -66,6 +70,12 @@ export function LoraParamsSection(): ReactElement | null {
   // `isVisionModel` can go stale, so this blocks only a NEW selection.
   const doraNeedsVisionOff =
     deviceType === "mac" && showVisionLora && store.finetuneVisionLayers;
+  // MLX trains neither yet; CPT already lists embed_tokens / lm_head among its targets.
+  const advancedLora =
+    !store.isDecision && !store.isEmbedding && deviceType !== "mac";
+  const showFullModules =
+    advancedLora &&
+    (store.trainingMethod === "lora" || store.trainingMethod === "qlora");
 
   if (!isAdapterMethod(store.trainingMethod)) {
     return null;
@@ -245,6 +255,50 @@ export function LoraParamsSection(): ReactElement | null {
                 })}
               </div>
             </div>
+          )}
+
+          {showFullModules && (
+            <div className="flex flex-col gap-2 pt-1">
+              <ParamsRow
+                label={t("studio.params.fullWeightModules")}
+                tooltip={t("studio.params.fullWeightModulesTooltip")}
+              >
+                <div className="flex gap-1.5">
+                  {CPT_EMBEDDING_MODULES.map((module) => {
+                    const active = store.targetModules.includes(module);
+                    return (
+                      <button
+                        key={module}
+                        type="button"
+                        aria-pressed={active}
+                        onClick={() =>
+                          store.setTargetModules(
+                            toggleCptTargetModule(store.targetModules, module),
+                          )
+                        }
+                        className={`cursor-pointer rounded-full border px-2.5 py-0.5 text-ui-11 font-mono transition-colors ${selectableOptionStateClassName(active)} ${
+                          active ? "text-foreground" : "text-muted-foreground"
+                        }`}
+                      >
+                        {module}
+                      </button>
+                    );
+                  })}
+                </div>
+              </ParamsRow>
+            </div>
+          )}
+
+          {(advancedLora ||
+            // A Mac shows the editor only to clear rows a loaded config brought in.
+            (deviceType === "mac" &&
+              !store.isDecision &&
+              !store.isEmbedding &&
+              (store.rankPattern?.length ?? 0) > 0)) && (
+            <LoraRankPatternEditor
+              rows={store.rankPattern ?? []}
+              onChange={store.setRankPattern}
+            />
           )}
 
           {!store.isDecision && (

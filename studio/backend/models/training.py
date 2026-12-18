@@ -795,6 +795,32 @@ class TrainingStartRequest(BaseModel):
             raise ValueError(f"lora_alpha must be in [1, {_MAX_LORA_ALPHA}] (got {v!r})")
         return v
 
+    @field_validator("rank_pattern", "alpha_pattern")
+    @classmethod
+    def _check_lora_pattern(cls, v: Optional[Dict[str, int]], info) -> Optional[Dict[str, int]]:
+        if not v:
+            return None
+        ceiling = _MAX_LORA_R if info.field_name == "rank_pattern" else _MAX_LORA_ALPHA
+        checked = {}
+        for key, value in v.items():
+            pattern = str(key).strip()
+            if not pattern:
+                raise ValueError(f"{info.field_name} has an empty module pattern")
+            try:
+                re.compile(pattern)
+            except re.error as error:
+                raise ValueError(
+                    f"{info.field_name} pattern {pattern!r} is not a valid regex: {error}"
+                )
+            if isinstance(value, bool) or not isinstance(value, int) or not 1 <= value <= ceiling:
+                raise ValueError(
+                    f"{info.field_name}[{pattern!r}] must be a whole number in [1, {ceiling}] (got {value!r})"
+                )
+            if pattern in checked:
+                raise ValueError(f"{info.field_name} lists {pattern!r} twice")
+            checked[pattern] = value
+        return checked
+
     @field_validator("lora_dropout")
     @classmethod
     def _check_lora_dropout(cls, v: float) -> float:
@@ -892,8 +918,10 @@ class TrainingStartRequest(BaseModel):
         None,
         gt = 0,
         lt = 1.0,
-        description = "Separate learning rate for embedding matrices (CPT). "
-        "Must be in (0, 1). Should be 2-10x smaller than the main learning rate.",
+        description = "Separate learning rate for embed_tokens / lm_head when they train in full: "
+        "continued pretraining, or LoRA with either one in target_modules. Must be in (0, 1); "
+        "usually 2-10x smaller than the main learning rate. CPT defaults to learning_rate / 10, "
+        "LoRA to learning_rate.",
     )
 
     loraplus_lr_ratio: Optional[float] = Field(
@@ -910,6 +938,17 @@ class TrainingStartRequest(BaseModel):
     lora_alpha: int = Field(16, description = "LoRA alpha")
     lora_dropout: float = Field(0.0, description = "LoRA dropout")
     target_modules: List[str] = Field(default_factory = list, description = "Target modules for LoRA")
+    rank_pattern: Optional[Dict[str, int]] = Field(
+        None,
+        description = "Per-module LoRA rank overrides (PEFT rank_pattern). Each key is a module name or "
+        "regex matched against the end of a targeted module's path, e.g. "
+        '{"down_proj": 32, "layers\\.0\\.self_attn\\.q_proj": 8}. Unmatched modules keep lora_r.',
+    )
+    alpha_pattern: Optional[Dict[str, int]] = Field(
+        None,
+        description = "Per-module LoRA alpha overrides (PEFT alpha_pattern), keyed like rank_pattern. "
+        "Unmatched modules keep lora_alpha.",
+    )
     gradient_checkpointing: str = Field("", description = "Gradient checkpointing setting")
     offload_layers: Optional[Union[Literal["auto"], Annotated[int, Field(ge = 0, le = 1024)]]] = Field(
         None,
@@ -1259,6 +1298,9 @@ class TrainingStartRequest(BaseModel):
             )
         if getattr(self, "loraplus_lr_ratio", None) is not None:
             active.append("loraplus_lr_ratio")
+        for pattern_field in ("rank_pattern", "alpha_pattern"):
+            if getattr(self, pattern_field, None):
+                active.append(pattern_field)
         # getattr: model_construct() leaves required fields unset and this still runs.
         if getattr(self, "training_type", None) == "Full Finetuning" and active:
             raise ValueError(

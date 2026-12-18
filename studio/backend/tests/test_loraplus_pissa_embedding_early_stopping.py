@@ -263,7 +263,13 @@ def _prepare(monkeypatch, quantized, **call):
         for n in tree.body
         if (
             isinstance(n, ast.FunctionDef)
-            and n.name in ("normalize_gradient_checkpointing", "_loftq_peft_kwargs")
+            and n.name
+            in (
+                "normalize_gradient_checkpointing",
+                "_loftq_peft_kwargs",
+                "_lora_pattern_kwargs",
+                "_check_lora_patterns_matched",
+            )
         )
         or (
             isinstance(n, ast.Assign)

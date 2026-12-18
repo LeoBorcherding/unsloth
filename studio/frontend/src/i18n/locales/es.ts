@@ -5258,6 +5258,8 @@ export const es = {
         "Tamaño de paso para las actualizaciones de pesos. Valores más bajos entrenan más lento pero con mayor estabilidad.",
       learningRateDescription:
         "Recomendado: 2e-4 para LoRA, 5e-5 para CPT, 2e-5 para fine-tune completo",
+      embeddingLearningRateLoraTooltip:
+        "Tasa de aprendizaje de embed_tokens y lm_head cuando se entrenan completos. Déjalo vacío para usar la tasa principal; de 2 a 10 veces menor es lo habitual.",
       embeddingLearningRate: "Tasa de aprendizaje de embeddings",
       embeddingLearningRateTooltip:
         "Solo se usa cuando CPT entrena embed_tokens. Los embeddings son más fáciles de desestabilizar que los pesos de LoRA, por lo que suelen necesitar una LR más pequeña. Déjalo en blanco para usar lr/10; el rango de trabajo típico es de 2x a 10x más pequeño que la LR principal. Auméntalo solo si la adaptación de vocabulario o de tokens de dominio es demasiado lenta.",
@@ -5281,6 +5283,23 @@ export const es = {
       memoryEfficient: "LoRA inicializado con SVD",
       pissaInit: "LoRA a partir de los vectores singulares principales",
       pissaNeeds16bit: "Requiere LoRA (16 bits)",
+      fullWeightModules: "Entrenar completo",
+      fullWeightModulesTooltip:
+        "Entrena embed_tokens y lm_head como copias completas de 16 bits junto a los adaptadores LoRA, para tokens nuevos o un idioma nuevo. Usa mucha más VRAM que LoRA.",
+      rankPattern: "Rango por módulo",
+      rankPatternTooltip:
+        "Reemplaza el rango o el alpha de los módulos LoRA que coinciden. Un patrón es un nombre de módulo o una regex que se compara con el final de la ruta del módulo, p. ej. down_proj o layers\\.0\\..*q_proj. Los demás módulos conservan Rango y Alpha.",
+      rankPatternAdd: "Añadir",
+      rankPatternModule: "Patrón de módulo",
+      rankPatternRemove: "Quitar",
+      rankPatternError: {
+        empty: "Escribe un nombre de módulo o una regex.",
+        invalidRegex: "No es una regex válida.",
+        duplicate: "Este patrón ya está en la lista.",
+        noValue: "Indica un rango, un alpha o ambos.",
+        rankRange: "El rango debe ser un número entero de 1 a 16384.",
+        alphaRange: "El alpha debe ser un número entero de 1 a 32768.",
+      },
       loraPlusRatio: "Proporción de LoRA+",
       loraPlusRatioTooltip:
         "Las matrices LoRA B entrenan con la tasa de aprendizaje multiplicada por esta proporción (LoRA+). 16 es la elección del artículo de LoRA+. Déjalo vacío para desactivar LoRA+.",
@@ -5451,6 +5470,7 @@ export const es = {
         preferencePromptLength: "La longitud máxima del prompt debe ser menor que la longitud de contexto.",
         embeddingLearningRateRange:
           "Introduce una tasa de aprendizaje de embeddings mayor que 0 y menor que 1.",
+        rankPatternInvalid: "Corrige los rangos por módulo en los ajustes de LoRA.",
         cptLoraTargetRequired:
           "Selecciona al menos un módulo de proyección, como q_proj. embed_tokens y lm_head se entrenan junto con LoRA, no por sí solos.",
         decisionColumnsMissing:

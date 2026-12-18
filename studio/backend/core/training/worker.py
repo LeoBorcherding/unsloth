@@ -150,6 +150,15 @@ def _dataset_local_files_only(config: dict) -> bool:
     return bool(config.get("dataset_snapshot_path"))
 
 
+def _split_embedding_targets(target_modules):
+    """LoRA targets and the embed_tokens / lm_head entries, which train in full through modules_to_save."""
+    if not isinstance(target_modules, (list, tuple)):
+        return target_modules, []
+    leaf = lambda m: str(m).rsplit(".", 1)[-1]  # noqa: E731
+    full = [m for m in target_modules if leaf(m) in _CPT_TARGET_NAMES]
+    return [m for m in target_modules if leaf(m) not in _CPT_TARGET_NAMES], full
+
+
 def _adapter_trains_embeddings(model) -> bool:
     """Whether a loaded adapter already trains embed_tokens or lm_head in full (#13140)."""
     for adapter in (getattr(model, "peft_config", None) or {}).values():
@@ -5833,6 +5842,7 @@ def run_training_process(*, event_queue: Any, stop_queue: Any, config: dict) -> 
                 }
             )
 
+        lora_trains_embeddings = False
         if is_cpt:
             _send_status(event_queue, "Configuring LoRA for continued pretraining...")
             # LoRA on embed_tokens/lm_head never trains, so use modules_to_save.
@@ -5866,16 +5876,23 @@ def run_training_process(*, event_queue: Any, stop_queue: Any, config: dict) -> 
                 use_dora = config.get("use_dora", False),
                 use_pissa = config.get("use_pissa", False),
                 random_state = config.get("random_seed", 3407),
+                rank_pattern = config.get("rank_pattern"),
+                alpha_pattern = config.get("alpha_pattern"),
             )
         elif use_lora:
             _send_status(event_queue, "Configuring LoRA adapters...")
+            lora_target_modules, lora_full_modules = _split_embedding_targets(
+                config.get("target_modules")
+            )
+            lora_trains_embeddings = bool(lora_full_modules)
             success = trainer.prepare_model_for_training(
                 use_lora = True,
                 finetune_vision_layers = config.get("finetune_vision_layers", True),
                 finetune_language_layers = config.get("finetune_language_layers", True),
                 finetune_attention_modules = config.get("finetune_attention_modules", True),
                 finetune_mlp_modules = config.get("finetune_mlp_modules", True),
-                target_modules = config.get("target_modules"),
+                target_modules = lora_target_modules,
+                modules_to_save = lora_full_modules or None,
                 lora_r = config.get("lora_r", 16),
                 lora_alpha = config.get("lora_alpha", 16),
                 lora_dropout = config.get("lora_dropout", 0.0),
@@ -5885,6 +5902,8 @@ def run_training_process(*, event_queue: Any, stop_queue: Any, config: dict) -> 
                 use_dora = config.get("use_dora", False),
                 use_pissa = config.get("use_pissa", False),
                 random_state = config.get("random_seed", 3407),
+                rank_pattern = config.get("rank_pattern"),
+                alpha_pattern = config.get("alpha_pattern"),
             )
         else:
             _send_status(event_queue, "Preparing model for full finetuning...")
@@ -5912,6 +5931,8 @@ def run_training_process(*, event_queue: Any, stop_queue: Any, config: dict) -> 
         if is_cpt and not cpt_trains_embeddings:
             # A continued adapter keeps its own modules_to_save, so it may train them anyway.
             cpt_trains_embeddings = _adapter_trains_embeddings(getattr(trainer, "model", None))
+        elif not is_cpt and use_lora and not lora_trains_embeddings:
+            lora_trains_embeddings = _adapter_trains_embeddings(getattr(trainer, "model", None))
 
         lr_default = "5e-5" if is_cpt else "2e-4"
         try:
@@ -5944,6 +5965,13 @@ def run_training_process(*, event_queue: Any, stop_queue: Any, config: dict) -> 
                     "nor lm_head is being trained; ignoring the override.\n"
                 )
                 embedding_lr_value = None
+        elif embedding_lr_value is not None and not (use_lora and lora_trains_embeddings):
+            # Unset, the embeddings train at learning_rate, as they did before this field applied to LoRA.
+            logger.warning(
+                "embedding_learning_rate was provided but neither embed_tokens nor lm_head is "
+                "being trained; ignoring it. Add them to target_modules to train them in full.\n"
+            )
+            embedding_lr_value = None
 
         resume_from_checkpoint = config.get("resume_from_checkpoint")
         output_dir = config.get("output_dir") or _output_dir_from_resume_checkpoint(
