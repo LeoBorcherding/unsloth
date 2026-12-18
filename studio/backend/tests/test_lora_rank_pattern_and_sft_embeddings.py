@@ -35,7 +35,11 @@ def _function(tree, name):
     )
 
 
-def _module_functions(path, *names, namespace = None):
+def _module_functions(
+    path,
+    *names,
+    namespace = None,
+):
     tree = _tree(path)
     body = [n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name in names]
     body += [
@@ -138,7 +142,10 @@ def test_worker_passes_patterns_to_every_lora_preparation():
 
 def test_worker_keeps_embedding_lr_only_when_lora_trains_embeddings():
     text = ast.unparse(_function(_tree(_WORKER), "run_training_process"))
-    assert "elif embedding_lr_value is not None and (not (use_lora and lora_trains_embeddings)):" in text
+    assert (
+        "elif embedding_lr_value is not None and (not (use_lora and lora_trains_embeddings)):"
+        in text
+    )
     assert "lora_trains_embeddings = _adapter_trains_embeddings(" in text
 
 
@@ -147,7 +154,10 @@ def test_worker_keeps_embedding_lr_only_when_lora_trains_embeddings():
 
 def test_trainer_puts_lora_embedding_lr_on_the_trl_config():
     text = ast.unparse(_function(_tree(_TRAINER), "_train_worker"))
-    assert "config_args['embedding_learning_rate'] = float(training_args['embedding_learning_rate'])" in text
+    assert (
+        "config_args['embedding_learning_rate'] = float(training_args['embedding_learning_rate'])"
+        in text
+    )
     # CPT hands its own to UnslothTrainingArguments, which would see it twice.
     assert "not training_args.get('is_cpt', False)" in text
 
@@ -218,7 +228,9 @@ def test_patterns_that_match_pass():
 
 def test_a_pattern_that_matches_nothing_fails_with_the_module_names():
     check = _pattern_helpers()["_check_lora_patterns_matched"]
-    with pytest.raises(ValueError, match = r"\['gate_proj'\] match no LoRA module.*down_proj, q_proj"):
+    with pytest.raises(
+        ValueError, match = r"\['gate_proj'\] match no LoRA module.*down_proj, q_proj"
+    ):
         check(_Model(_NAMES), {"alpha_pattern": {"gate_proj": 32}})
 
 

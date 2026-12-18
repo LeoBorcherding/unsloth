@@ -809,7 +809,9 @@ class TrainingStartRequest(BaseModel):
             try:
                 re.compile(pattern)
             except re.error as error:
-                raise ValueError(f"{info.field_name} pattern {pattern!r} is not a valid regex: {error}")
+                raise ValueError(
+                    f"{info.field_name} pattern {pattern!r} is not a valid regex: {error}"
+                )
             if isinstance(value, bool) or not isinstance(value, int) or not 1 <= value <= ceiling:
                 raise ValueError(
                     f"{info.field_name}[{pattern!r}] must be a whole number in [1, {ceiling}] (got {value!r})"

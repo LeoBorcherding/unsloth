@@ -537,7 +537,10 @@ def _ignored_adapter_settings(
         ignored.append("LoftQ initialization")
     if use_pissa:
         ignored.append("PiSSA initialization")
-    for name, requested_pattern in (("rank_pattern", rank_pattern), ("alpha_pattern", alpha_pattern)):
+    for name, requested_pattern in (
+        ("rank_pattern", rank_pattern),
+        ("alpha_pattern", alpha_pattern),
+    ):
         saved_pattern = getattr(adapter, name, None) or {}
         if requested_pattern and dict(requested_pattern) != dict(saved_pattern):
             ignored.append(f"{name} {dict(requested_pattern)} (adapter has {dict(saved_pattern)})")
