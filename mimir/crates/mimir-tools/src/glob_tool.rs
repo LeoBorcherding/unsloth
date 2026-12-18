@@ -46,11 +46,11 @@ impl Tool for GlobTool {
             "type": "object",
             "additionalProperties": false,
             "properties": {
-                "pattern": { "type": "string", "description": "Glob matched against file paths relative to path or the workspace, or file names, for example **/*.rs, src/**/Test*, **/{README,AGENTS}.md, or *.md. Use {a,b} for alternatives, not regex a|b; | is literal." },
+                "pattern": { "type": "string", "description": "Glob such as **/*.py, src/**/test_*.py or **/{README,AGENTS}.md; use {a,b}, not a|b." },
                 "path": { "type": "string", "description": crate::path_guidance::DIRECTORY_PATH_DESCRIPTION },
-                "include_ignored": { "type": "boolean", "description": "Include files excluded by .gitignore, .ignore, and git excludes; .git is still skipped (default false).", "default": false },
-                "limit": { "type": "integer", "minimum": 1, "description": "Max paths to show (default 200)." },
-                "case_sensitive": { "type": "boolean", "description": "Whether glob matching is case-sensitive (default false).", "default": false }
+                "include_ignored": { "type": "boolean", "description": "Also list ignored files (default false).", "default": false },
+                "limit": { "type": "integer", "minimum": 1, "description": "Max paths (default 200)." },
+                "case_sensitive": { "type": "boolean", "description": "Default false.", "default": false }
             },
             "required": ["pattern"]
         })
@@ -59,7 +59,7 @@ impl Tool for GlobTool {
     fn contract(&self) -> crate::ToolContract {
         crate::compact_contract(
             self,
-            "Find sorted file paths by glob. Respects ignore files unless include_ignored is true, includes hidden files, and always skips .git.",
+            "Find file paths by glob, sorted. Skips ignored files and .git.",
         )
     }
 

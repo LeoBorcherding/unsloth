@@ -47,7 +47,7 @@ impl Tool for WriteFileTool {
             "additionalProperties": false,
             "properties": {
                 "path": { "type": "string", "description": crate::path_guidance::FILE_PATH_DESCRIPTION },
-                "content": { "type": "string", "description": "Complete file content, written exactly, including empty content and newline conventions." }
+                "content": { "type": "string", "description": "Complete file content, written exactly." }
             },
             "required": ["path", "content"]
         })
@@ -56,7 +56,7 @@ impl Tool for WriteFileTool {
     fn contract(&self) -> crate::ToolContract {
         crate::compact_contract(
             self,
-            "Write complete content to a new or existing regular text file, creating missing parent directories. Inspect existing content before deliberate full replacement; use edit_file for partial changes.",
+            "Create a file, or replace a whole file you have read, creating missing parent directories. Use edit_file for partial changes.",
         )
     }
 

@@ -84,18 +84,18 @@ impl Tool for ReadFileTool {
             "properties": {
                 "paths": {
                     "type": "array",
-                    "description": "Workspace-relative paths to regular text files preferred. Absolute paths are also accepted. Directory paths are not valid. A single string is accepted and normalized to a one-element array.",
+                    "description": "Files to read, workspace-relative or absolute. Not directories.",
                     "items": { "type": "string" },
                     "minItems": 1
                 },
                 "start_line": {
                     "type": "integer",
-                    "description": "Optional 1-based first line to read. Defaults to line 1.",
+                    "description": "1-based first line (default 1).",
                     "minimum": 1
                 },
                 "end_line": {
                     "type": "integer",
-                    "description": "Optional 1-based final line to read, inclusive. Defaults to the end of each file.",
+                    "description": "1-based last line, inclusive (default the end of each file).",
                     "minimum": 1
                 }
             },
@@ -106,7 +106,7 @@ impl Tool for ReadFileTool {
     fn contract(&self) -> crate::ToolContract {
         crate::compact_contract(
             self,
-            "Read regular text files as numbered rows, `N<TAB>line`; the number and tab are not file content. A line too long for one page shows only its start and length; view or change such lines with shell. Directory paths are invalid. If a path is uncertain, locate it with search_paths_by_glob first instead of guessing a filename from a symbol. Batch failures retain successful files and report failed paths; retry only failed or unattempted paths. Large results are returned in bounded pages; use start_line and end_line for the next page.",
+            "Read text files as numbered rows, `N<TAB>line`; the number and tab are not file content. Files of a few hundred lines come back whole and longer ones in pages; the result names the next range. Prefer one whole read over many small ranges, and read several files in one call. If a path is uncertain, find it with search_paths_by_glob instead of guessing. A line too long for a page shows only its start and length.",
         )
     }
 

@@ -160,25 +160,25 @@ impl Tool for ShellTool {
                 "action": {
                     "type": "string",
                     "enum": ["run", "inspect", "terminate"],
-                    "description": "Operation to perform (default run)."
+                    "description": "Default run."
                 },
                 "command": {
                     "type": "string",
-                    "description": "Command to execute for action=run."
+                    "description": "Command for action=run."
                 },
                 "timeout_seconds": {
                     "type": "integer",
-                    "description": "Total command lifetime in seconds, including time after the run yields a session_id (default 120, max 86400). The process tree is stopped when it expires."
+                    "description": "Lifetime of the whole command, including after it returns a session_id (default 120, max 86400). The process is stopped when it expires."
                 },
                 "session_id": {
                     "type": "integer",
-                    "description": "Numeric retained-session identifier for inspect or terminate."
+                    "description": "Session to inspect or terminate."
                 },
                 "yield_time_ms": {
                     "type": "integer",
                     "minimum": 0,
                     "maximum": 300_000,
-                    "description": "Wait before yielding. Run uses 250-30000 ms (default 10000); inspect uses 5000-300000 ms (default 10000), collects output for the full effective wait, and returns early when the process exits."
+                    "description": "How long to wait for output before returning: run 250-30000 (default 10000); inspect 5000-300000 (default 10000), returning early when the process exits."
                 }
             }
         })
@@ -188,16 +188,13 @@ impl Tool for ShellTool {
         let usage = shell_contract_usage();
         crate::explicit_contract(
             self,
-            "Execute standard non-interactive terminal commands and manage retained sessions.",
+            "Run a non-interactive shell command in the project and return its status and output.",
             usage,
             &[
-                r#"{"command":"pwd"}"#,
                 r#"{"command":"cargo test --workspace","timeout_seconds":600,"yield_time_ms":30000}"#,
-                r#"{"command":"npm run dev","timeout_seconds":3600,"yield_time_ms":5000}"#,
-                r#"{"action":"inspect","session_id":1234,"yield_time_ms":10000}"#,
-                r#"{"action":"terminate","session_id":1234}"#,
+                r#"{"action":"inspect","session_id":1234,"yield_time_ms":30000}"#,
             ],
-            "Keep the returned session_id. Inspect without a cursor to atomically drain only unread output. Inspection waits for its effective 5-300 second window while collecting output and returns early when the process exits; responses report requested and effective waits. Terminate sessions that are no longer needed. Session teardown cleans up retained process trees and logs.",
+            "",
         )
     }
 
@@ -215,9 +212,7 @@ impl Tool for ShellTool {
 }
 
 pub(crate) fn shell_contract_usage() -> String {
-    let mut usage = "Capability: runs commands through retained sessions. Every launch receives a non-interactive environment and disconnected stdin; commands that may prompt must still use non-interactive flags. A run that finishes within its effective 250-30000 ms yield window returns its final result; otherwise it returns a short numeric session_id. Inspect atomically drains only unread output and waits for its effective 5000-300000 ms window while collecting new output, returning early only when the process exits or the call is cancelled. Responses report requested and effective waits, and always distinguish wait expiry from terminal process state. Treat every response's terminal status as authoritative. The model never manages byte cursors. Terminate stops the retained process tree. timeout_seconds (default 120, max 86400) bounds the whole process lifetime, including after it yields; the process tree is stopped when it expires, when it is terminated, or when the session ends. For a dev server or watcher, set timeout_seconds to how long it is needed (for example 3600), keep its session_id, inspect it for logs, and terminate it when done. Do not detach it with nohup, setsid, or &; the session cannot inspect or reliably stop a detached process.".to_string();
-    usage.push_str(" Long output from a finished command keeps its start and end and says how many lines were left out.");
-    usage.push_str(" For quiet or long-running commands, prefer a longer inspect wait (for example 30000-60000 ms) rather than repeated short empty polls. Do independent work between inspections when possible; inspect when new output or completion matters.");
+    let mut usage = "Commands get no input; pass non-interactive flags such as --yes. cd and exported variables carry over to later commands. A command still running after yield_time_ms keeps running and returns a session_id: inspect it to wait for new output, preferring one long wait (30000-60000) over repeated short polls, and terminate it when it is no longer needed. Do not start the same command again while it runs. For a server or watcher, set timeout_seconds to how long you need it; do not detach it with nohup, setsid or &. The reported status and exit code are authoritative. Long output from a finished command keeps its start and end and says how many lines were left out.".to_string();
     if cfg!(windows) {
         usage.push_str(" On Windows, prefer PowerShell cmdlets with -LiteralPath for user paths and verify absolute targets before recursive delete or move operations.");
     }
@@ -1955,7 +1950,7 @@ mod tests {
         assert!(!schema.contains("terminal_id"));
         assert!(!schema.contains("cursor"));
         assert!(!schema.contains("background"));
-        assert!(contract.usage.contains("drains only unread output"));
+        assert!(contract.usage.contains("inspect it to wait for new output"));
         assert!(
             contract
                 .examples

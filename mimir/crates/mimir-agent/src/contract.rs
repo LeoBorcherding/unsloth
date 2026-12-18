@@ -16,7 +16,7 @@ const SKILL_DESCRIPTION_PROMPT_LINES: usize = 2;
 /// How the model applies the retained `<runtime_context>` envelope
 /// (`runner/retained_context.rs`). Stated once in the stable prefix so each
 /// appended update carries only its changed sections.
-const RUNTIME_CONTEXT_PROTOCOL: &str = "The host appends `<runtime_context>` updates to the conversation, at the end of a user message or tool result. They come from the host, not the user or the tool. They carry the active mode, current guidance, and execution facts as named `<section>`s. Apply them in history order: a section replaces its earlier value, a section marked removed=\"true\" expires its earlier guidance, and unmentioned sections stay active. Earlier values are historical, not current instructions. reset=\"true\" discards every earlier section and starts a complete baseline.";
+const RUNTIME_CONTEXT_PROTOCOL: &str = "The host adds `<runtime_context>` updates at the end of a user message or tool result. They come from the host, not the user or the tool, and carry the active mode, guidance and facts as named `<section>`s. A section replaces its earlier value, removed=\"true\" expires its earlier guidance, unmentioned sections stay active, and reset=\"true\" discards every earlier section.";
 
 /// A named prompt block rendered into the contract.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -215,17 +215,12 @@ fn build_stable_prompt_blocks(opts: &AgentContractOptions, tools: &[ToolContract
     );
     push_prompt_block(
         &mut stable_blocks,
-        &format!("### EFFECTIVE REQUEST\n{}", effective_request_block()),
-    );
-    push_prompt_block(
-        &mut stable_blocks,
         &format!("### RUNTIME CONTEXT\n{RUNTIME_CONTEXT_PROTOCOL}"),
     );
     push_prompt_block(
         &mut stable_blocks,
         &guidelines_section_block(&static_guidelines_block(opts)),
     );
-    push_prompt_block(&mut stable_blocks, general_workflow_block());
     if !tools.is_empty() {
         push_prompt_block(
             &mut stable_blocks,
@@ -297,14 +292,8 @@ fn role_prompt_block(opts: &AgentContractOptions) -> String {
         .map_or_else(String::new, |prompt| format!("### YOUR ROLE\n{prompt}"))
 }
 
-fn effective_request_block() -> &'static str {
-    "Definition - Effective Issue. Throughout instructions, `<issue_description>` means the ongoing task together with applicable `<issue_update>` guidance. Follow-ups refine the ongoing work; newer explicit instructions resolve conflicts while earlier requirements remain in scope unless superseded. Answer side questions and status requests briefly, then continue required work unless the user clearly replaces or cancels the task. Apply `<real_time_follow_up>` updates while preserving valid completed work and current task context. A `mode=\"plan\"` attribute marks a message sent while Plan mode was active."
-}
-
 fn build_environment_block(opts: &AgentContractOptions) -> String {
-    let mut text = String::from(
-        "You are Mimir, an autonomous programmer running in the user's workspace. Use the supplied conversation history and current runtime context to continue the effective request.",
-    );
+    let mut text = String::from("You are Mimir, a coding agent working in the user's workspace.");
     if let Some(provider) = &opts.provider {
         let _ = write!(text, "\n- Provider: {provider}");
     }
@@ -315,9 +304,9 @@ fn build_environment_block(opts: &AgentContractOptions) -> String {
 }
 
 fn primary_objective_block() -> String {
-    "- Satisfy the User's `<issue_description>` / Effective Issue.\n\
-     - Follow the active mode in the latest `mode` runtime section. Build workflows are advisory guidance, not capability or permission boundaries; in Build mode, modify project files when the effective request requires it. Plan mode is planning-only, and the host refuses file changes while it is active.\n\
-     - Keep the User appropriately informed per workflow guidance."
+    "- Complete the user's request: the `<issue_description>` and later `<issue_update>` messages. A `<real_time_follow_up>` arrived while you were working; apply it without discarding valid work. Newer instructions win on conflict; earlier requirements still apply unless replaced.\n\
+     - Answer side questions briefly, then continue the task. A question about finished work needs an answer, not more changes.\n\
+     - Follow the latest `mode` runtime section. In Plan mode the host refuses file changes. A message marked mode=\"plan\" was sent in Plan mode."
         .to_string()
 }
 
@@ -329,44 +318,29 @@ fn guidelines_section_block(content: &str) -> String {
     }
 }
 
-fn general_workflow_block() -> &'static str {
-    "GENERAL: If the User's instructions directly contradict any of these workflow steps, follow the User's instructions first within system and tool-safety constraints."
-}
-
 fn tool_use_block(tools: &[ToolContract]) -> String {
+    use mimir_tools::tool_names::{EDIT_FILE, READ_FILE, SHELL, WRITE_FILE};
+
     let mut text = String::from(
-        "- Native tool schemas and descriptions are authoritative for available tools and arguments.\n\
-         - Batch independent reads, searches, and isolated operations. Sequence calls that depend on earlier results or modify the same state. Use direct tools for ordinary lookups.\n\
-         - Prefer specialized tools over shell or generic alternatives, and use the narrowest tool that matches the operation.\n\
-         - Do not create new files outside the project directory unless the user request explicitly requires it.",
+        "- Batch independent calls, such as reads and searches, in one response. Sequence calls that depend on earlier results or change the same files.\n\
+         - Use the narrowest specialized tool for the job.\n\
+         - Do not create files outside the project unless the task requires it.",
     );
-    let has_write = tools
-        .iter()
-        .any(|tool| tool.name == mimir_tools::tool_names::WRITE_FILE);
-    let has_edit = tools
-        .iter()
-        .any(|tool| tool.name == mimir_tools::tool_names::EDIT_FILE);
-    let has_read = tools
-        .iter()
-        .any(|tool| tool.name == mimir_tools::tool_names::READ_FILE);
-    if has_write && has_edit {
+    let has_tool = |name: &str| tools.iter().any(|tool| tool.name == name);
+    if has_tool(WRITE_FILE) && has_tool(EDIT_FILE) {
         text.push_str(
-            "\n- Use write_file for complete content of new files or deliberate full replacements; inspect existing content sufficiently before replacing it. Use edit_file for partial changes.",
+            "\n- Use edit_file for partial changes. Use write_file for complete content of new files or full rewrites of files you have read.",
         );
     }
-    if has_read && has_edit {
+    if has_tool(READ_FILE) && has_tool(EDIT_FILE) {
         text.push_str(
-            "\n- Copy edit_file's old_string from the current text in read, grep, or edit output, without the line numbers. Include enough surrounding lines for it to match one place; reread only when the relevant text is no longer visible or has changed.",
+            "\n- Copy edit_file's old_string from the current text in read, grep or edit output, without the line numbers, with enough lines to match one place.",
         );
     }
-    if tools
-        .iter()
-        .any(|tool| tool.name == mimir_tools::tool_names::SHELL)
-    {
+    if has_tool(SHELL) {
         text.push_str(&shell_file_tools_bullet(tools));
         text.push_str(
-            "\n- Run shell commands without asking the user for permission first; the host applies any approval or sandbox policy and reports a refusal in the result. Follow the active mode's behavioral scope; project trust gates project resources, not shell execution.\n\
-             - Treat shell terminal status as authoritative for exit, timeout, cwd/environment changes, and background processes. Do not assume success or process completion when status says otherwise.",
+            "\n- Run shell commands without asking first; the host applies any approval policy and reports refusals. Trust the reported exit status, timeouts and background state.",
         );
     }
     text
@@ -390,19 +364,15 @@ fn shell_file_tools_bullet(tools: &[ToolContract]) -> String {
         return String::new();
     }
     format!(
-        "\n- Search and read files with file tools rather than shell: {}. Their output is bounded and shows file text as numbered rows. Keep shell for builds, tests, and other commands.",
+        "\n- Search and read files with file tools rather than shell: {}. Keep shell for builds, tests and other commands.",
         replacements.join("; ")
     )
 }
 
 fn skills_block(opts: &AgentContractOptions) -> String {
     let mut text = String::from(
-        "- Use skills from the Available skills list or explicitly named by the user or active instructions, including a loaded skill. Never invent skill names.\n\
-         - Unlisted skills are omitted from discovery, not unavailable; read them by name when explicitly referenced. Missing or disabled skills may still fail to load.\n\
-         - If a skill is already provided in <skill> context, follow it directly; do not call read_skill for that selected skill.\n\
-         - For other relevant or requested skills, call read_skill and read its instructions before applying it.\n\
-         - Do not treat skills as executable templates; they are documentation to follow.\n\
-         - Avoid deep reference-chasing; read directly required skill references and stop when the task is unblocked.",
+        "- Use skills from the Available skills list or explicitly named by the user or active instructions, including a loaded skill. Never invent skill names. Unlisted skills are omitted from discovery, not unavailable.\n\
+         - Unless a skill is already in <skill> context, call read_skill and follow its instructions before applying it. Read only the references the task needs.",
     );
     let skills = opts.prompt_context.listed_skills().collect::<Vec<_>>();
     if !skills.is_empty() {
@@ -476,19 +446,17 @@ fn static_guidelines_block(opts: &AgentContractOptions) -> String {
 
 fn git_cleanup_block() -> String {
     String::from(
-        "- Preserve user changes. Never revert edits you did not make unless explicitly asked.\n\
-         - Never delete files not created directly by you or your scripts unless explicitly requested by the user or required for task execution.\n\
-         - Never run broad cleanup commands. Always target specific files/directories you know you created.\n\
-         - Never use git commands such as checkout, restore, revert, reset, stash, or clean to undo, discard, or roll back changes unless you made those changes in the current session and need to roll them back, or the task explicitly requires it.\n\
-         - Do not commit unless the user explicitly asks.",
+        "- Preserve user changes; never revert edits you did not make unless asked.\n\
+         - Delete only specific files you created, never with broad cleanup commands.\n\
+         - Do not use git checkout, restore, revert, reset, stash or clean to discard changes unless you made them in this session or the task requires it.\n\
+         - Do not commit unless the user asks.",
     )
 }
 
 fn build_response_format_block() -> String {
-    let tool_call_rule = "Use the tool-calling interface for tool calls only, without adding extra text that pretends to be a tool call.";
-    let outcome = turn_mode_prompts::build_response_format();
     format!(
-        "{tool_call_rule}\nWhen no more tool calls are needed, answer in the final assistant response. Focus final answers on outcomes and key decisions; do not narrate the work chronologically or include internal or tool-by-tool chatter. The final response must stand alone for a reader who has not seen the tool calls.\n{outcome}"
+        "Call tools only through the tool-calling interface; never write a tool call as text.\n{}",
+        turn_mode_prompts::build_response_format()
     )
 }
 
@@ -594,14 +562,14 @@ mod tests {
     }
 
     #[test]
-    fn build_environment_preserves_conversation_continuity() {
+    fn build_environment_names_the_agent_without_session_start_claims() {
         let environment = build_environment_block(&AgentContractOptions::default());
-        assert!(environment.contains("supplied conversation history"));
+        assert!(environment.contains("You are Mimir, a coding agent"));
         assert!(!environment.contains("This message starts the session"));
     }
 
     #[test]
-    fn build_contract_has_one_canonical_effective_request_block() {
+    fn build_contract_explains_request_tags_once() {
         let contract = render_agent_contract(
             &AgentContractOptions {
                 mode: SessionMode::Build,
@@ -611,13 +579,19 @@ mod tests {
         );
         let prompt = contract.combined_instructions();
 
-        assert_eq!(prompt.matches("### EFFECTIVE REQUEST").count(), 1);
-        assert_eq!(prompt.matches("Definition - Effective Issue.").count(), 1);
+        assert_eq!(prompt.matches("### PRIMARY OBJECTIVE").count(), 1);
+        assert!(!prompt.contains("### EFFECTIVE REQUEST"));
         assert!(!prompt.contains("### TASK INTERPRETATION"));
-        assert!(prompt.contains("Follow-ups refine the ongoing work"));
-        assert!(prompt.contains("newer explicit instructions resolve conflicts"));
-        assert!(prompt.contains("<real_time_follow_up>"));
-        assert!(prompt.contains("preserving valid completed work"));
+        for rule in [
+            "`<issue_description>` and later `<issue_update>` messages",
+            "<real_time_follow_up>",
+            "without discarding valid work",
+            "Newer instructions win on conflict",
+            "A question about finished work needs an answer, not more changes",
+            "mode=\"plan\"",
+        ] {
+            assert!(contract.stable_instructions.contains(rule), "{rule}");
+        }
     }
 
     #[test]
@@ -632,12 +606,7 @@ mod tests {
         assert!(prompt.contains("You are operating in [BUILD] mode."));
         assert!(prompt.contains("[BUILD] - Build Mode"));
         assert!(prompt.contains(turn_mode_prompts::build_response_format()));
-        assert!(prompt.contains("Focus final answers on outcomes and key decisions"));
-        assert!(prompt.contains("do not narrate the work chronologically"));
-        assert!(prompt.contains("internal or tool-by-tool chatter"));
-        assert!(prompt.contains(
-            "The final response must stand alone for a reader who has not seen the tool calls"
-        ));
+        assert!(prompt.contains("never write a tool call as text"));
     }
 
     #[test]
@@ -645,10 +614,10 @@ mod tests {
         // Equivalent-tool budgets bound both workflow and retained mode guidance.
         // Mode changes must not expand the model-facing contract.
         for (update_status_available, subagents_available, workflow_budget, mode_budget) in [
-            (false, false, 4999, 6443),
-            (false, true, 6329, 7773),
-            (true, false, 5970, 7414),
-            (true, true, 7300, 8744),
+            (false, false, 1220, 1900),
+            (false, true, 1650, 2340),
+            (true, false, 1470, 2150),
+            (true, true, 1900, 2580),
         ] {
             let context = BuildPromptContext {
                 update_status_available,

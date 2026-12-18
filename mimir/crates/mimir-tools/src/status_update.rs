@@ -162,11 +162,11 @@ impl Tool for StatusUpdateTool {
             "properties": {
                 "analysis": {
                     "type": "string",
-                    "description": "Concise critical findings, decisions, blockers, or verified outcomes. Do not write a transcript."
+                    "description": "Key findings, decisions or blockers, briefly."
                 },
                 "items": {
                     "type": "array",
-                    "description": "Complete status snapshot of the user-visible workflow, not a subagent ledger. One in_progress item is normal for direct work; use multiple only for workstreams actually running concurrently. Pending means queued or blocked.",
+                    "description": "The complete list, in stable order. Normally one item is in_progress.",
                     "items": {
                         "type": "object",
                         "additionalProperties": false,
@@ -174,12 +174,12 @@ impl Tool for StatusUpdateTool {
                             "step": {
                                 "type": "string",
                                 "minLength": 1,
-                                "description": "Concrete task step in stable source order."
+                                "description": "The step."
                             },
                             "active_form": {
                                 "type": "string",
                                 "minLength": 1,
-                                "description": "Concise present-progress text shown while this task is active."
+                                "description": "Present-tense text shown while the step is active."
                             },
                             "status": {
                                 "type": "string",
@@ -198,7 +198,7 @@ impl Tool for StatusUpdateTool {
                 },
                 "next_step": {
                     "type": "string",
-                    "description": "Immediate next action in one short sentence, if useful."
+                    "description": "The next action in one short sentence, if useful."
                 }
             },
             "required": ["items"]
@@ -208,7 +208,7 @@ impl Tool for StatusUpdateTool {
     fn contract(&self) -> ToolContract {
         crate::compact_contract(
             self,
-            "Publish the complete status snapshot of the user-visible workflow for non-trivial work. Keep stable order and concise findings; one active item is normal, and multiple are only for actually concurrent workstreams. Pending items may use status indexes in blocked_by; do not mirror subagent handles or every tool call.",
+            "Publish the complete status snapshot of a multi-step task: its steps, in stable order, with one in progress. Update it when a step finishes or the plan changes, not after every tool call.",
         )
     }
 
@@ -478,28 +478,12 @@ mod tests {
         assert!(status_description.contains("failed for unsuccessful terminal work"));
         assert!(status_description.contains("use blocked_by for task dependencies"));
         assert!(!status_description.contains("failed for blocked"));
-        assert!(
-            contract
-                .summary
-                .contains("complete status snapshot of the user-visible workflow")
-        );
-        assert!(contract.summary.contains("one active item is normal"));
-        assert!(
-            contract
-                .summary
-                .contains("multiple are only for actually concurrent")
-        );
-        assert!(contract.summary.contains("status indexes in blocked_by"));
-        assert!(contract.summary.contains("do not mirror subagent handles"));
+        assert!(contract.summary.contains("complete status snapshot"));
+        assert!(contract.summary.contains("one in progress"));
+        assert!(contract.summary.contains("not after every tool call"));
         assert!(contract.usage.is_empty());
         assert!(contract.examples.is_empty());
         assert!(contract.recovery.is_empty());
-        assert!(
-            schema["properties"]["analysis"]["description"]
-                .as_str()
-                .expect("analysis description should be a string")
-                .contains("Do not write a transcript")
-        );
     }
 
     #[tokio::test]

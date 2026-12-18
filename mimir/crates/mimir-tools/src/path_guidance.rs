@@ -9,9 +9,11 @@ const MAX_LOCAL_ENTRIES: usize = 64;
 const MAX_NAME_SEARCH_FILES: usize = 20_000;
 const MAX_NAME_SUGGESTIONS: usize = 5;
 
-pub(crate) const FILE_PATH_DESCRIPTION: &str = "Workspace-relative file path preferred, for example crates/foo/src/lib.rs. Absolute paths are also accepted. If another tool returned the target, copy that exact path.";
-pub(crate) const SEARCH_PATH_DESCRIPTION: &str = "Literal workspace-relative file or directory path preferred; use glob for wildcard filters. Absolute paths are also accepted. If another tool returned the target, copy that exact path.";
-pub(crate) const DIRECTORY_PATH_DESCRIPTION: &str = "Literal workspace-relative directory path preferred; files are invalid and wildcard filters belong in pattern. Absolute paths are also accepted. If another tool returned the directory, copy that exact path.";
+pub(crate) const FILE_PATH_DESCRIPTION: &str =
+    "File path, workspace-relative or absolute. Copy paths exactly from earlier tool output.";
+pub(crate) const SEARCH_PATH_DESCRIPTION: &str = "File or directory to search (default the workspace), without wildcards; filter files with glob.";
+pub(crate) const DIRECTORY_PATH_DESCRIPTION: &str =
+    "Directory to search (default the workspace), without wildcards.";
 
 pub(crate) async fn missing_path_error(
     label: &str,

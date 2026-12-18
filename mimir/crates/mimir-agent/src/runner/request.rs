@@ -1482,8 +1482,7 @@ mod tests {
         let block_identities = [
             "## ENVIRONMENT",
             "### PRIMARY OBJECTIVE",
-            "### EFFECTIVE REQUEST",
-            "GENERAL: If the User's instructions directly contradict any of these workflow steps, follow the User's instructions first within system and tool-safety constraints.",
+            "### RUNTIME CONTEXT",
             "### TOOL USAGE RULES",
             "### GIT CLEANUP",
         ];
@@ -2338,7 +2337,7 @@ mod tests {
         assert!(has_tool(&request, mimir_tools::tool_names::EDIT_FILE));
         assert!(has_tool(&request, mimir_tools::tool_names::UPDATE_STATUS));
         let system = super::super::retained_context::text(&request);
-        assert!(system.contains("`update_status` tool"));
+        assert!(system.contains("publish a short plan with `update_status`"));
         assert!(system.contains("You are operating in [BUILD] mode"));
     }
 

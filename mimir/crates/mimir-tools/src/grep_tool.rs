@@ -55,17 +55,17 @@ impl Tool for GrepTool {
             "type": "object",
             "additionalProperties": false,
             "properties": {
-                "pattern": { "type": "string", "description": "Rust regex matched per line. A pattern that is not a valid regex is searched as literal text." },
+                "pattern": { "type": "string", "description": "Regex matched per line; an invalid regex is searched as literal text." },
                 "path": { "type": "string", "description": crate::path_guidance::SEARCH_PATH_DESCRIPTION },
-                "glob": { "type": "string", "description": "Optional file filter; empty or whitespace-only means no filter. Matched against paths relative to path or the workspace, or file names, for example *.rs, **/*.{ts,tsx}, or crates/*/src/**/*.rs. Use {a,b} for alternatives, not regex a|b." },
-                "include_ignored": { "type": "boolean", "description": "Include files excluded by .gitignore, .ignore, and git excludes; .git is still skipped (default false).", "default": false },
-                "limit": { "type": "integer", "minimum": 1, "description": "Max matches to show (default 100)." },
-                "case_sensitive": { "type": "boolean", "description": "Default: smart case, which ignores case unless the pattern has an uppercase letter." },
+                "glob": { "type": "string", "description": "File filter such as *.py or **/*.{ts,tsx}; use {a,b}, not a|b." },
+                "include_ignored": { "type": "boolean", "description": "Also search ignored files (default false).", "default": false },
+                "limit": { "type": "integer", "minimum": 1, "description": "Max matches (default 100)." },
+                "case_sensitive": { "type": "boolean", "description": "Default: case-insensitive unless the pattern has an uppercase letter." },
                 "context_lines": {
                     "type": "integer",
                     "minimum": 0,
                     "maximum": MAX_GREP_CONTEXT_LINES,
-                    "description": "Lines of context around each match; values above the maximum are clamped."
+                    "description": "Lines of context around each match."
                 }
             },
             "required": ["pattern"]
@@ -75,7 +75,7 @@ impl Tool for GrepTool {
     fn contract(&self) -> crate::ToolContract {
         crate::compact_contract(
             self,
-            "Search file contents with a regex. Matches return as N:line rows grouped by file, like grep -n (context rows use N-); the number and marker are not file content. A line longer than 2000 characters shows only its start and length; view or change such lines with shell. Respects ignore files unless include_ignored is true, includes hidden files, and always skips .git and binary files.",
+            "Search file contents with a regex, like grep -rn. Matches return as N:line rows grouped by file (context rows use N-); the number and marker are not file content. Skips ignored, binary and .git files. A line over 2000 characters shows only its start and length.",
         )
     }
 

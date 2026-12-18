@@ -250,16 +250,17 @@ mod tests {
     #[test]
     fn compact_and_detailed_contracts_render_distinctly() {
         let compact = ReadFileTool.contract().to_definition().description;
-        assert!(compact.starts_with("Read regular text files as numbered rows"));
+        assert!(compact.starts_with("Read text files as numbered rows"));
         for label in ["Description:", "Usage:", "Examples:", "Recovery:"] {
             assert!(!compact.contains(label));
         }
 
         let detailed = ShellTool.contract().to_definition().description;
-        assert!(detailed.starts_with("Description:\nExecute standard non-interactive"));
-        for label in ["Description:", "Usage:", "Examples:", "Recovery:"] {
+        assert!(detailed.starts_with("Description:\nRun a non-interactive shell command"));
+        for label in ["Description:", "Usage:", "Examples:"] {
             assert!(detailed.contains(label));
         }
+        assert!(!detailed.contains("Recovery:"));
 
         let edit = EditFileTool.contract().to_definition().description;
         assert!(edit.starts_with("Description:\nReplace text in an existing file."));
