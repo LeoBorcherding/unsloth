@@ -197,7 +197,7 @@ test("the pages reuse the Chat managers instead of their own forms", () => {
   // The Chat dialogs are the same managers in a dialog.
   assert.match(
     source("features/chat/components/chat-skills-dialog.tsx"),
-    /<SkillsManager active=\{open\} layout="dialog" closeGuardRef=\{closeGuardRef\} \/>/,
+    /<SkillsManager active=\{open\} startNew=\{startNew\} layout="dialog" closeGuardRef=\{closeGuardRef\} \/>/,
   );
   assert.match(
     source("features/chat/chat-mcp-servers-dialog.tsx"),

@@ -50,6 +50,7 @@ const {
       loadedPlacementFrom,
       normalizeSpeculativeType,
     },
+    "@/lib/managed-engine": { isGgufEngine: (engine: unknown) => engine === "strata" },
     "./per-model-config": { loadedContextFields },
     "./resident-memory-request": { selectResidentEstimateSettings },
   },

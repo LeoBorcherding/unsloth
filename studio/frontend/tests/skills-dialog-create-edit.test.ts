@@ -132,5 +132,5 @@ test("the dialog guards writes and drafts, and reopens on the library", () => {
     DIALOG,
     /if \(active !== seenActive\) \{\n\s*setSeenActive\(active\);\n\s*if \(active\) \{\n\s*setSearchQuery\(""\);\n\s*setView\(LIBRARY\);/,
   );
-  assert.match(DIALOG, /<SkillsManager active=\{open\} layout="dialog" closeGuardRef=\{closeGuardRef\} \/>/);
+  assert.match(DIALOG, /<SkillsManager active=\{open\} startNew=\{startNew\} layout="dialog" closeGuardRef=\{closeGuardRef\} \/>/);
 });

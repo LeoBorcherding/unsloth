@@ -66,6 +66,7 @@ type ResidentEditorRuntime = Pick<
   | "loadedGpuLayers"
   | "loadedSplitRatio"
   | "loadedNCpuMoe"
+  | "loadedLoadMode"
   | "specFallbackReason"
   | "mmprojFallbackReason"
 >;
@@ -118,6 +119,7 @@ function selectChatEditorRuntime(
     loadedGpuLayers: state.loadedGpuLayers,
     loadedSplitRatio: state.loadedSplitRatio,
     loadedNCpuMoe: state.loadedNCpuMoe,
+    loadedLoadMode: state.loadedLoadMode,
     specFallbackReason: state.specFallbackReason,
     mmprojFallbackReason: state.mmprojFallbackReason,
   };
@@ -148,6 +150,7 @@ export function residentEditorRuntime({
     loadedNParallel: source.requested_parallel_slots ?? null,
     loadedNBatch: source.requested_n_batch ?? null,
     loadedNUbatch: source.requested_n_ubatch ?? null,
+    loadedLoadMode: source.requested_load_mode ?? null,
     loadedCtxCheckpoints: source.requested_ctx_checkpoints ?? null,
     loadedSpeculativeType: status
       ? normalizeSpeculativeType(source.speculative_type)

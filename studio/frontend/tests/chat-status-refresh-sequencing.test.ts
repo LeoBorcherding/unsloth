@@ -10,6 +10,7 @@ import test from "node:test";
 import { readSrc } from "./helpers/kit.ts";
 
 const SOURCE = readSrc("features/chat/hooks/use-chat-model-runtime.ts");
+const LOADED_MODELS = readSrc("features/model-picker/loaded-models.ts");
 
 const SYNC = SOURCE.slice(
   SOURCE.indexOf("async function syncInferenceStatusToStore("),
@@ -171,5 +172,6 @@ test("eject checks running chats on the quant it unloads", () => {
 });
 
 test("a refresh renames a loaded row whose id the server changed", () => {
-  assert.match(SOURCE, /return prev && prev\.id === id && prev\.quant === quant/);
+  assert.match(SOURCE, /loadedModelsFromStatus\(/);
+  assert.match(LOADED_MODELS, /previous\.id === id &&\s*previous\.quant === quant/);
 });
