@@ -1656,6 +1656,48 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_command_batched_after_an_edit_runs_against_the_edit() {
+        let temp = tempfile::tempdir().expect("tempdir should be created");
+        let file = temp.path().join("lib.rs");
+        std::fs::write(&file, "fn a() {}\n").expect("fixture should be written");
+        let agent = Agent::builder()
+            .provider(mimir_test_support::NoopProvider::new())
+            .tool(mimir_tools::file_edit::EditFileTool)
+            .tool(mimir_tools::shell::ShellTool)
+            .working_dir(temp.path())
+            .session_id("edit-then-shell")
+            .build()
+            .expect("agent should build");
+        let state = tool_state(&agent);
+        // A large replacement keeps the edit busy while the command would start.
+        let body = "x".repeat(4 * 1024 * 1024);
+
+        let results = run_tools_parallel(
+            &agent,
+            &state.tool_ctx,
+            &[
+                (
+                    "edit-1".to_string(),
+                    mimir_tools::tool_names::EDIT_FILE.to_string(),
+                    json!({"path": "lib.rs", "old_string": "fn a() {}", "new_string": format!("fn b() {{}} // {body}")}),
+                ),
+                (
+                    "shell-1".to_string(),
+                    mimir_tools::tool_names::SHELL.to_string(),
+                    json!({"command": "head -c 9 lib.rs"}),
+                ),
+            ],
+            tool_batch_metadata(&state, ToolInvocationOrigin::Model),
+        )
+        .await;
+
+        assert!(!results[0].result.is_error, "{}", results[0].result.content);
+        let shell = &results[1].result.content;
+        assert!(shell.ends_with("\nfn b() {}"), "{shell}");
+    }
+
     #[tokio::test]
     async fn removed_edit_tool_names_are_rejected() {
         let temp = tempfile::tempdir().expect("tempdir should be created");

@@ -197,6 +197,13 @@ pub trait Tool: Send + Sync + std::any::Any {
         false
     }
 
+    /// Whether this tool starts only after the file calls before it in a
+    /// parallel batch finish, without making later calls wait for it. A
+    /// command batched after an edit then runs against the edited file.
+    fn follows_earlier_file_access(&self) -> bool {
+        false
+    }
+
     /// The one file this call writes, relative to `working_dir`. `None` for a
     /// tool that writes no file or several, and for a file outside it.
     fn written_file(&self, _input: &Value, _working_dir: &std::path::Path) -> Option<String> {

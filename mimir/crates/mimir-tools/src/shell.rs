@@ -153,6 +153,10 @@ impl Tool for ShellTool {
         PermissionLevel::Execute
     }
 
+    fn follows_earlier_file_access(&self) -> bool {
+        true
+    }
+
     fn input_schema(&self) -> Value {
         serde_json::json!({
             "type": "object",
@@ -469,6 +473,7 @@ async fn run_command(input: &ShellInput, ctx: &ToolContext) -> ToolResult {
     if input.command.trim().is_empty() {
         return ToolResult::error("action=run requires a non-empty command");
     }
+    crate::file_access::wait_for_call_turn(ctx).await;
     let requested_seconds = input.timeout_seconds.unwrap_or(DEFAULT_TIMEOUT_SECONDS);
     if requested_seconds > MAX_TIMEOUT_SECONDS {
         return ToolResult::error(format!(

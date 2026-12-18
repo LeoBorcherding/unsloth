@@ -157,7 +157,7 @@ impl FileWrites {
 
 /// Waits until every earlier call of this call's batch has finished, so file
 /// tools touch files in call order. Calls outside a batch proceed at once.
-async fn wait_for_call_turn(ctx: &crate::ToolContext) {
+pub(crate) async fn wait_for_call_turn(ctx: &crate::ToolContext) {
     if let Some(wait) = ctx.extensions.get::<CallOrderWait>() {
         wait.wait().await;
     }

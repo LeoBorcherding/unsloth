@@ -188,16 +188,19 @@ pub(super) async fn run_tools_parallel_pinned(
             let (request, nested_artifacts) =
                 batch_request(agent, tool_ctx, snapshot, &broker, block, &metadata);
             // File tools take file access in call order and hold their turn
-            // until they finish; other calls release theirs at once.
+            // until they finish; shell waits for earlier file calls too. Other
+            // calls, shell included, release their turn at once.
             let call_turn = call_order.turn(index);
-            let call_turn = request
-                .tool
-                .as_ref()
-                .is_some_and(|tool| tool.tool().orders_file_access())
-                .then(|| {
-                    request.tool_ctx.extensions.insert(call_turn.waiter());
-                    call_turn
-                });
+            let (orders, follows) = request.tool.as_ref().map_or((false, false), |tool| {
+                (
+                    tool.tool().orders_file_access(),
+                    tool.tool().follows_earlier_file_access(),
+                )
+            });
+            if orders || follows {
+                request.tool_ctx.extensions.insert(call_turn.waiter());
+            }
+            let call_turn = orders.then_some(call_turn);
             let tool_input = &block.2;
             async move {
                 let _call_turn = call_turn;

@@ -171,6 +171,8 @@ pub(crate) fn build_body_with_params(
         CHAT_COMPLETIONS_RESERVED_BODY_PARAMS,
     );
 
+    allow_parallel_tool_calls(&mut body, request);
+
     body
 }
 
@@ -197,6 +199,19 @@ fn apply_tools(body: &mut serde_json::Value, request: &CompletionRequest) {
         ToolChoice::Auto => {}
         ToolChoice::None => body["tool_choice"] = serde_json::json!("none"),
         ToolChoice::Required => body["tool_choice"] = serde_json::json!("required"),
+    }
+}
+
+/// llama-server allows one tool call per response unless asked, and batching
+/// independent reads and searches saves whole turns. Applied after provider
+/// body params so a provider that rejects the field can turn it off.
+fn allow_parallel_tool_calls(body: &mut serde_json::Value, request: &CompletionRequest) {
+    if request.tools.is_empty() || matches!(request.options.tool_choice, ToolChoice::None) {
+        return;
+    }
+    if let Some(body) = body.as_object_mut() {
+        body.entry("parallel_tool_calls")
+            .or_insert(serde_json::Value::Bool(true));
     }
 }
 
@@ -751,6 +766,32 @@ mod tests {
 
         assert_eq!(body["tool_choice"], "none");
         assert_eq!(body["tools"][0]["function"]["name"], "read_file");
+        assert!(body.get("parallel_tool_calls").is_none());
+    }
+
+    #[test]
+    fn tool_requests_allow_parallel_calls_unless_a_body_param_disables_them() {
+        let mut request = CompletionRequest::new("local");
+        assert!(
+            build_body(&request, "local", false, None, false)
+                .get("parallel_tool_calls")
+                .is_none()
+        );
+        request.tools.push(mimir_types::ToolDefinition {
+            name: "read_file".to_string(),
+            description: "Read a file".to_string(),
+            input_schema: serde_json::json!({"type": "object"}),
+        });
+        assert_eq!(
+            build_body(&request, "local", false, None, false)["parallel_tool_calls"],
+            true
+        );
+        let mut params = serde_json::Map::new();
+        params.insert("parallel_tool_calls".to_string(), serde_json::json!(false));
+        assert_eq!(
+            build_body_with_params(&request, "local", false, None, false, &params)["parallel_tool_calls"],
+            false
+        );
     }
 
     #[test]
