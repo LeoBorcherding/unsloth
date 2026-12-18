@@ -171,6 +171,17 @@ def _checkpoint_weight_bytes(model_id: str, token, local_files_only: bool) -> Op
         return None
 
 
+def _checkpoint_block_swappable(model_id: str, token, local_files_only: bool) -> bool:
+    """Whether `offload_layers` can stream this checkpoint's layers from host RAM: it reads only the
+    default `model.safetensors` set, so a `.bin`-only or variant-only base cannot be block-swapped."""
+    try:
+        files, _folder = _checkpoint_files(model_id, token, local_files_only)
+        default = re.compile(r"model(-\d+-of-\d+)?\.safetensors")
+        return any(default.fullmatch(name) for name, _size in files)
+    except Exception:
+        return False
+
+
 def _export_memory_budget() -> Optional[Tuple[int, int]]:
     """(free bytes on the card the load uses, available system RAM bytes), None when unknown."""
     try:
@@ -186,7 +197,10 @@ def _export_memory_budget() -> Optional[Tuple[int, int]]:
 
 
 def _adapter_base_fit(
-    weight_bytes: int, free_vram: int, free_ram: int
+    weight_bytes: int,
+    free_vram: int,
+    free_ram: int,
+    swappable: bool = True,
 ) -> Tuple[dict, Optional[str]]:
     """Placement for a 16-bit adapter base: (load kwargs, refusal). A spill past the GPU lands on the
     meta device, where the merge cannot read it, so a base the GPU cannot hold is block-swapped into
@@ -194,9 +208,16 @@ def _adapter_base_fit(
     reserve = _EXPORT_AUTO_OFFLOAD_KWARGS["device_map_planner_kwargs"]["reserve_bytes"]
     if weight_bytes <= free_vram - reserve:
         return {}, None
+    gb = 1024**3
+    if not swappable:
+        return {}, (
+            f"This base model needs about {weight_bytes / gb:.0f} GB to merge the LoRA, but this "
+            f"computer only has {free_vram / gb:.0f} GB of free GPU memory, and its weights are not "
+            f"in the safetensors format needed to hold the rest in system memory. Run the export on "
+            f"a machine with more GPU memory, or use a safetensors copy of the base model."
+        )
     if weight_bytes <= free_vram - reserve + free_ram - _EXPORT_RAM_HEADROOM_BYTES:
         return _EXPORT_AUTO_OFFLOAD_KWARGS, None
-    gb = 1024**3
     return {}, (
         f"This base model needs about {weight_bytes / gb:.0f} GB to merge the LoRA, but this "
         f"computer only has {free_vram / gb:.0f} GB of free GPU memory and {free_ram / gb:.0f} GB "
@@ -1603,6 +1624,12 @@ class ExportBackend:
                 budget = _export_memory_budget() if weight_bytes else None
                 if budget:
                     _offload_kw, refusal = _adapter_base_fit(weight_bytes, *budget)
+                    if _offload_kw and not _checkpoint_block_swappable(
+                        base_model, token, local_files_only
+                    ):
+                        _offload_kw, refusal = _adapter_base_fit(
+                            weight_bytes, *budget, swappable = False
+                        )
                     if refusal:
                         return False, refusal
 

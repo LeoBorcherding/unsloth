@@ -49,6 +49,7 @@ def _backend(
     weight_bytes,
     budget,
     device_map = None,
+    swappable = True,
 ):
     _install_export_backend_stubs(monkeypatch)
     mod = _load_module("test_core_export_offloaded_adapter", "core/export/export.py", monkeypatch)
@@ -68,6 +69,7 @@ def _backend(
         mod, "_checkpoint_weight_bytes", lambda *a, **k: weight_bytes, raising = False
     )
     monkeypatch.setattr(mod, "_export_memory_budget", lambda: budget, raising = False)
+    monkeypatch.setattr(mod, "_checkpoint_block_swappable", lambda *a, **k: swappable)
     backend = mod.ExportBackend.__new__(mod.ExportBackend)
     backend.cleanup_memory = lambda: None
     return mod, backend
@@ -96,6 +98,37 @@ def test_a_16bit_base_that_fits_with_host_ram_is_block_swapped(monkeypatch, tmp_
     assert len(_Loader.calls) == 1
     assert _Loader.calls[0]["offload_layers"] == "auto"
     assert _Loader.calls[0]["device_map_planner_kwargs"]["reserve_bytes"] == 1 << 30
+
+
+def test_a_bin_only_base_too_big_for_the_gpu_is_refused_instead_of_swapped(monkeypatch, tmp_path):
+    """offload_layers streams layers from `model*.safetensors` only, so a `.bin` base cannot swap."""
+    mod, backend = _backend(monkeypatch, 40 * GB, (23 * GB, 28 * GB), swappable = False)
+    ok, message = backend.load_checkpoint(_adapter(tmp_path), load_in_4bit = False)
+    assert not ok
+    assert _Loader.calls == []
+    assert "40 GB" in message and "23 GB" in message and "safetensors" in message
+
+
+def test_a_bin_only_base_that_fits_the_gpu_loads_as_before(monkeypatch, tmp_path):
+    mod, backend = _backend(monkeypatch, 16 * GB, (23 * GB, 28 * GB), swappable = False)
+    ok, message = backend.load_checkpoint(_adapter(tmp_path), load_in_4bit = False)
+    assert ok, message
+    assert "offload_layers" not in _Loader.calls[0]
+
+
+def test_only_the_default_safetensors_set_is_block_swappable(monkeypatch, tmp_path):
+    _install_export_backend_stubs(monkeypatch)
+    mod = _load_module("test_core_export_offloaded_adapter", "core/export/export.py", monkeypatch)
+    base = tmp_path / "base"
+    base.mkdir()
+    (base / "pytorch_model.bin").write_bytes(b"0" * 10)
+    (base / "optimizer.safetensors").write_bytes(b"0" * 10)
+    assert not mod._checkpoint_block_swappable(str(base), None, False)
+    (base / "model.fp16.safetensors").write_bytes(b"0" * 10)
+    assert not mod._checkpoint_block_swappable(str(base), None, False)
+    (base / "model-00001-of-00002.safetensors").write_bytes(b"0" * 10)
+    assert mod._checkpoint_block_swappable(str(base), None, False)
+    assert not mod._checkpoint_block_swappable("org/not-local", None, True)
 
 
 def test_a_16bit_base_that_fits_the_gpu_loads_as_before(monkeypatch, tmp_path):
