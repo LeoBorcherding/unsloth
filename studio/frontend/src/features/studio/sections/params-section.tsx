@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import { lorasTrainEmbeddings } from "@/features/training/lib/lora-pattern";
 import {
   Combobox,
   ComboboxContent,
@@ -77,6 +78,7 @@ export function ParamsSection({
       contextLength: state.contextLength,
       learningRate: state.learningRate,
       embeddingLearningRate: state.embeddingLearningRate,
+      loraTrainsEmbeddings: lorasTrainEmbeddings(state),
       maxSteps: state.maxSteps,
       saveSteps: state.saveSteps,
       batchSize: state.batchSize,
@@ -104,6 +106,7 @@ export function ParamsSection({
   useMlxTrainingConfigPolicy();
 
   const isCpt = store.trainingMethod === "cpt";
+  const showEmbeddingLearningRate = isCpt || store.loraTrainsEmbeddings;
   const showAdvanced = mode === "advanced";
   const [contextDraft, setContextDraft] = useState(() => ({
     contextLength: store.contextLength,
@@ -526,7 +529,7 @@ export function ParamsSection({
             />
           </div>
 
-          {isCpt && (
+          {showEmbeddingLearningRate && (
             <div className="flex flex-col gap-2">
               <span className="flex items-center gap-1.5 text-xs font-medium text-muted-foreground">
                 {t("studio.params.embeddingLearningRate")}
@@ -543,7 +546,9 @@ export function ParamsSection({
                     </button>
                   </TooltipTrigger>
                   <TooltipContent>
-                    {t("studio.params.embeddingLearningRateTooltip")}
+                    {isCpt
+                      ? t("studio.params.embeddingLearningRateTooltip")
+                      : t("studio.params.embeddingLearningRateLoraTooltip")}
                   </TooltipContent>
                 </Tooltip>
               </span>
@@ -552,7 +557,7 @@ export function ParamsSection({
                 step="0.00001"
                 min="0"
                 max="1"
-                placeholder={`auto (${(store.learningRate / 10).toExponential(1)})`}
+                placeholder={`auto (${(isCpt ? store.learningRate / 10 : store.learningRate).toExponential(1)})`}
                 value={embeddingLearningRateInput}
                 onChange={(event) => {
                   const raw = event.target.value;

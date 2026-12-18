@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import { loraPatternRowError, lorasTrainEmbeddings } from "./lora-pattern";
 import { validateHubResourceId } from "@/components/resource-picker/hub-resource-id";
 import { CPT_EMBEDDING_MODULES } from "@/config/training";
 import type { TranslationKey } from "@/i18n";
@@ -290,7 +291,7 @@ export function validateTrainingConfig(
     }
   }
   if (
-    config.trainingMethod === "cpt" &&
+    (config.trainingMethod === "cpt" || lorasTrainEmbeddings(config)) &&
     config.embeddingLearningRate != null &&
     (!Number.isFinite(config.embeddingLearningRate) ||
       config.embeddingLearningRate <= 0 ||
@@ -315,6 +316,32 @@ export function validateTrainingConfig(
     return {
       ok: false,
       errorKey: "studio.training.validation.cptLoraTargetRequired",
+    };
+  }
+  if (
+    lorasTrainEmbeddings(config) &&
+    config.modelFormat !== "adapter" &&
+    config.targetModules.every((module) =>
+      CPT_EMBEDDING_MODULES.some(
+        (embeddingModule) => embeddingModule === module.split(".").pop(),
+      ),
+    )
+  ) {
+    return {
+      ok: false,
+      errorKey: "studio.training.validation.cptLoraTargetRequired",
+    };
+  }
+  if (
+    config.trainingMethod !== "full" &&
+    config.modelType !== "decision" &&
+    (config.rankPattern ?? []).some(
+      (row) => loraPatternRowError(row, config.rankPattern) !== null,
+    )
+  ) {
+    return {
+      ok: false,
+      errorKey: "studio.training.validation.rankPatternInvalid",
     };
   }
 

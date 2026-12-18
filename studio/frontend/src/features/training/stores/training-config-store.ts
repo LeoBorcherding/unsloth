@@ -1715,6 +1715,7 @@ export const useTrainingConfigStore = create<TrainingConfigStore>()(
           setUserEdit({ loraVariant });
         },
         setLoraPlusRatio: (loraPlusRatio) => setUserEdit({ loraPlusRatio }),
+        setRankPattern: (rankPattern) => setUserEdit({ rankPattern }),
         setBatchSize: (batchSize) => setUserEdit({ batchSize }),
         setGradientAccumulation: (gradientAccumulation) =>
           setUserEdit({ gradientAccumulation }),

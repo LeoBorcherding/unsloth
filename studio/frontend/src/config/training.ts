@@ -9,6 +9,7 @@ import type {
   QatScheme,
 } from "@/types/training";
 import type { PipelineType } from "@huggingface/hub";
+import type { LoraPatternRow } from "@/features/training/lib/lora-pattern";
 export const CONTEXT_LENGTHS = [
   512, 1024, 2048, 4096, 8192, 16384, 32768, 65536, 131072, 262144,
 ];
@@ -275,7 +276,7 @@ export const DEFAULT_HYPERPARAMS = {
   contextLength: 2048,
   visionImageSize: null as number | null,
   learningRate: LR_DEFAULT_LORA,
-  // null = let backend auto-compute (lr/10 per Unsloth CPT recipe). Only used by CPT.
+  // null = backend default: lr/10 for CPT, learning_rate for a LoRA run training embed_tokens / lm_head.
   embeddingLearningRate: null as number | null,
   optimizerType: "adamw_8bit",
   lrSchedulerType: "linear",
@@ -284,6 +285,7 @@ export const DEFAULT_HYPERPARAMS = {
   loraDropout: 0,
   loraVariant: "lora" as const,
   loraPlusRatio: null as number | null,
+  rankPattern: [] as LoraPatternRow[],
   batchSize: 4,
   gradientAccumulation: 8,
   weightDecay: 0.001,

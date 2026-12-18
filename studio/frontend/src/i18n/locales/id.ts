@@ -5509,6 +5509,8 @@ export const id = {
         "Ukuran langkah untuk pembaruan bobot. Nilai yang lebih rendah melatih lebih lambat tetapi lebih stabil.",
       learningRateDescription:
         "Disarankan: 2e-4 untuk LoRA, 5e-5 untuk CPT, 2e-5 untuk fine-tune penuh",
+      embeddingLearningRateLoraTooltip:
+        "Learning rate untuk embed_tokens dan lm_head saat dilatih penuh. Kosongkan untuk memakai learning rate utama; 2-10x lebih kecil adalah pilihan umum.",
       embeddingLearningRate: "Laju Pembelajaran Embedding",
       embeddingLearningRateTooltip:
         "Hanya digunakan saat CPT melatih embed_tokens. Embedding lebih mudah menjadi tidak stabil dibandingkan bobot LoRA, sehingga biasanya memerlukan LR yang lebih kecil. Biarkan kosong untuk menggunakan lr/10; rentang yang umum berfungsi adalah 2x-10x lebih kecil dari LR utama. Naikkan hanya jika adaptasi kosakata atau token domain terlalu lambat.",
@@ -5531,6 +5533,23 @@ export const id = {
       memoryEfficient: "LoRA dengan inisialisasi SVD",
       pissaInit: "LoRA dari vektor singular teratas",
       pissaNeeds16bit: "Memerlukan LoRA (16-bit)",
+      fullWeightModules: "Latih penuh",
+      fullWeightModulesTooltip:
+        "Melatih embed_tokens dan lm_head sebagai salinan penuh 16-bit di samping adapter LoRA, untuk token baru atau bahasa baru. Memakai VRAM jauh lebih banyak daripada LoRA.",
+      rankPattern: "Rank per modul",
+      rankPatternTooltip:
+        "Mengganti rank atau alpha untuk modul LoRA yang cocok. Pola adalah nama modul atau regex yang dicocokkan dengan akhir jalur modul, mis. down_proj atau layers\\.0\\..*q_proj. Modul lain tetap memakai Rank dan Alpha.",
+      rankPatternAdd: "Tambah",
+      rankPatternModule: "Pola modul",
+      rankPatternRemove: "Hapus",
+      rankPatternError: {
+        empty: "Masukkan nama modul atau regex.",
+        invalidRegex: "Regex tidak valid.",
+        duplicate: "Pola ini sudah ada di daftar.",
+        noValue: "Atur rank, alpha, atau keduanya.",
+        rankRange: "Rank harus bilangan bulat dari 1 sampai 16384.",
+        alphaRange: "Alpha harus bilangan bulat dari 1 sampai 32768.",
+      },
       loraPlusRatio: "Rasio LoRA+",
       loraPlusRatioTooltip:
         "Matriks LoRA B dilatih dengan learning rate dikali rasio ini (LoRA+). 16 adalah pilihan makalah LoRA+. Biarkan kosong untuk mematikan LoRA+.",
@@ -5692,6 +5711,7 @@ export const id = {
         preferencePromptLength: "Panjang prompt maksimum harus lebih pendek dari panjang konteks.",
         embeddingLearningRateRange:
           "Masukkan laju pembelajaran embedding yang lebih besar dari 0 dan kurang dari 1.",
+        rankPatternInvalid: "Perbaiki rank per modul di pengaturan LoRA.",
         cptLoraTargetRequired:
           "Pilih setidaknya satu modul proyeksi, seperti q_proj. embed_tokens dan lm_head dilatih bersama LoRA, bukan sendiri.",
         decisionColumnsMissing:

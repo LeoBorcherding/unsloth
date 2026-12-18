@@ -5211,6 +5211,8 @@ export const hi = {
         "वेट अपडेट के लिए स्टेप साइज़। कम मान धीमी लेकिन अधिक स्थिर ट्रेनिंग करते हैं।",
       learningRateDescription:
         "अनुशंसित: LoRA के लिए 2e-4, CPT के लिए 5e-5, फुल फ़ाइन-ट्यून के लिए 2e-5",
+      embeddingLearningRateLoraTooltip:
+        "जब embed_tokens और lm_head पूरे ट्रेन होते हैं, तब उनकी लर्निंग रेट। मुख्य लर्निंग रेट इस्तेमाल करने के लिए खाली छोड़ें; आम तौर पर 2 से 10 गुना छोटी चुनी जाती है।",
       embeddingLearningRate: "एम्बेडिंग लर्निंग रेट",
       embeddingLearningRateTooltip:
         "केवल तब उपयोग किया जाता है जब CPT embed_tokens को ट्रेन कर रहा हो। एम्बेडिंग LoRA वेट्स की तुलना में अधिक आसानी से अस्थिर हो जाती हैं, इसलिए उन्हें आमतौर पर एक छोटी LR की आवश्यकता होती है। lr/10 उपयोग करने के लिए खाली छोड़ें; सामान्य कार्यशील सीमा मुख्य LR से 2x-10x छोटी है। इसे केवल तभी बढ़ाएं जब शब्दावली या डोमेन-टोकन अनुकूलन बहुत धीमा हो।",
@@ -5233,6 +5235,23 @@ export const hi = {
       memoryEfficient: "SVD से आरंभ किया गया LoRA",
       pissaInit: "शीर्ष सिंगुलर वेक्टरों से LoRA",
       pissaNeeds16bit: "LoRA (16-बिट) आवश्यक",
+      fullWeightModules: "पूरा ट्रेन करें",
+      fullWeightModulesTooltip:
+        "embed_tokens और lm_head को LoRA अडैप्टर के साथ पूरी 16-बिट कॉपी के रूप में ट्रेन करता है, नए टोकन या नई भाषा के लिए। LoRA से बहुत ज़्यादा VRAM लेता है।",
+      rankPattern: "हर मॉड्यूल की रैंक",
+      rankPatternTooltip:
+        "मेल खाने वाले LoRA मॉड्यूल की रैंक या alpha बदलता है। पैटर्न एक मॉड्यूल नाम या regex है जिसे मॉड्यूल पाथ के आख़िरी हिस्से से मिलाया जाता है, जैसे down_proj या layers\\.0\\..*q_proj। बाकी मॉड्यूल रैंक और Alpha वही रखते हैं।",
+      rankPatternAdd: "जोड़ें",
+      rankPatternModule: "मॉड्यूल पैटर्न",
+      rankPatternRemove: "हटाएँ",
+      rankPatternError: {
+        empty: "मॉड्यूल नाम या regex डालें।",
+        invalidRegex: "यह सही regex नहीं है।",
+        duplicate: "यह पैटर्न पहले से सूची में है।",
+        noValue: "रैंक, alpha या दोनों सेट करें।",
+        rankRange: "रैंक 1 से 16384 तक की पूर्ण संख्या होनी चाहिए।",
+        alphaRange: "Alpha 1 से 32768 तक की पूर्ण संख्या होनी चाहिए।",
+      },
       loraPlusRatio: "LoRA+ अनुपात",
       loraPlusRatioTooltip:
         "LoRA B मैट्रिक्स लर्निंग रेट को इस अनुपात से गुणा करके ट्रेन होते हैं (LoRA+)। 16 LoRA+ पेपर का चुनाव है। LoRA+ बंद करने के लिए खाली छोड़ें।",
@@ -5399,6 +5418,7 @@ export const hi = {
         preferencePromptLength: "अधिकतम प्रॉम्प्ट लंबाई कॉन्टेक्स्ट लंबाई से कम होनी चाहिए।",
         embeddingLearningRateRange:
           "0 से अधिक और 1 से कम एम्बेडिंग लर्निंग रेट दर्ज करें।",
+        rankPatternInvalid: "LoRA सेटिंग्स में हर मॉड्यूल की रैंक ठीक करें।",
         cptLoraTargetRequired:
           "कम से कम एक प्रोजेक्शन मॉड्यूल चुनें, जैसे q_proj। embed_tokens और lm_head LoRA के साथ ट्रेन होते हैं, अकेले नहीं।",
         decisionColumnsMissing:

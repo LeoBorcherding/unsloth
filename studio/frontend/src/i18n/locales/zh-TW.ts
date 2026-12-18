@@ -5256,6 +5256,8 @@ export const zhTW = {
       learningRateTooltip: "權重更新的步幅。值越低，訓練越慢但越穩定。",
       learningRateDescription:
         "建議值：LoRA 為 2e-4，CPT 為 5e-5，完整微調為 2e-5",
+      embeddingLearningRateLoraTooltip:
+        "embed_tokens 和 lm_head 完整訓練時的學習率。留空則使用主學習率；通常取小 2 到 10 倍的值。",
       embeddingLearningRate: "嵌入學習率",
       embeddingLearningRateTooltip:
         "僅在 CPT 訓練 embed_tokens 時使用。嵌入比 LoRA 權重更容易變得不穩定，因此通常需要較小的學習率。留空則使用 lr/10；常見的有效範圍是比主要學習率小 2 到 10 倍。只有在詞彙或領域 token 的適應速度太慢時才調高。",
@@ -5276,6 +5278,23 @@ export const zhTW = {
       memoryEfficient: "SVD 初始化 LoRA",
       pissaInit: "由最大奇異向量初始化的 LoRA",
       pissaNeeds16bit: "需要 LoRA（16 位元）",
+      fullWeightModules: "完整訓練",
+      fullWeightModulesTooltip:
+        "將 embed_tokens 和 lm_head 作為完整的 16 位元副本與 LoRA 轉接器一起訓練，適用於新 token 或新語言。比 LoRA 佔用多得多的 VRAM。",
+      rankPattern: "依模組設定 Rank",
+      rankPatternTooltip:
+        "為符合的 LoRA 模組覆寫 Rank 或 Alpha。模式是模組名稱或 regex，與模組路徑的結尾比對，例如 down_proj 或 layers\\.0\\..*q_proj。其他模組維持 Rank 和 Alpha。",
+      rankPatternAdd: "新增",
+      rankPatternModule: "模組模式",
+      rankPatternRemove: "移除",
+      rankPatternError: {
+        empty: "請輸入模組名稱或 regex。",
+        invalidRegex: "不是有效的 regex。",
+        duplicate: "此模式已在清單中。",
+        noValue: "請設定 Rank、Alpha 或兩者。",
+        rankRange: "Rank 必須是 1 到 16384 之間的整數。",
+        alphaRange: "Alpha 必須是 1 到 32768 之間的整數。",
+      },
       loraPlusRatio: "LoRA+ 比率",
       loraPlusRatioTooltip:
         "LoRA B 矩陣以學習率乘以此比率進行訓練（LoRA+）。16 是 LoRA+ 論文的選擇。留空即關閉 LoRA+。",
@@ -5424,6 +5443,7 @@ export const zhTW = {
         preferenceKtoBatchSize: "KTO 需要至少 2 的批次大小。",
         preferencePromptLength: "最大提示長度必須小於上下文長度。",
         embeddingLearningRateRange: "請輸入大於 0 且小於 1 的嵌入學習率。",
+        rankPatternInvalid: "請修正 LoRA 設定中的依模組 Rank。",
         cptLoraTargetRequired:
           "請至少選擇一個投影模組，例如 q_proj。embed_tokens 和 lm_head 需要與 LoRA 一起訓練，無法單獨訓練。",
         decisionColumnsMissing:

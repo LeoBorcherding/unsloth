@@ -5216,6 +5216,8 @@ export const en = {
         "Step size for weight updates. Lower values train slower but more stably.",
       learningRateDescription:
         "Recommended: 2e-4 for LoRA, 5e-5 for CPT, 2e-5 for full fine-tune",
+      embeddingLearningRateLoraTooltip:
+        "Learning rate for embed_tokens and lm_head when they train in full. Leave blank to use the main learning rate; 2x-10x smaller is a common choice.",
       embeddingLearningRate: "Embedding Learning Rate",
       embeddingLearningRateTooltip:
         "Only used when CPT is training embed_tokens. Embeddings are easier to destabilize than LoRA weights, so they usually need a smaller LR. Leave blank to use lr/10; typical working range is 2x-10x smaller than the main LR. Increase it only if vocabulary or domain-token adaptation is too slow.",
@@ -5238,6 +5240,23 @@ export const en = {
       memoryEfficient: "SVD-initialized LoRA",
       pissaInit: "LoRA from the top singular vectors",
       pissaNeeds16bit: "Needs LoRA (16-bit)",
+      fullWeightModules: "Train in full",
+      fullWeightModulesTooltip:
+        "Trains embed_tokens and lm_head as full 16-bit copies next to the LoRA adapters, for new tokens or a new language. Uses much more VRAM than LoRA.",
+      rankPattern: "Per-module rank",
+      rankPatternTooltip:
+        "Override rank or alpha for matching LoRA modules. A pattern is a module name or regex matched against the end of the module path, e.g. down_proj or layers\\.0\\..*q_proj. Other modules keep Rank and Alpha.",
+      rankPatternAdd: "Add",
+      rankPatternModule: "Module pattern",
+      rankPatternRemove: "Remove",
+      rankPatternError: {
+        empty: "Enter a module name or regex.",
+        invalidRegex: "Not a valid regex.",
+        duplicate: "This pattern is already listed.",
+        noValue: "Set a rank, an alpha, or both.",
+        rankRange: "Rank must be a whole number from 1 to 16384.",
+        alphaRange: "Alpha must be a whole number from 1 to 32768.",
+      },
       loraPlusRatio: "LoRA+ Ratio",
       loraPlusRatioTooltip:
         "LoRA B matrices train at the learning rate times this ratio (LoRA+). 16 is the LoRA+ paper's choice. Leave empty to turn LoRA+ off.",
@@ -5388,6 +5407,7 @@ export const en = {
         preferencePromptLength: "The max prompt length must be shorter than the context length.",
         embeddingLearningRateRange:
           "Enter an embedding learning rate greater than 0 and less than 1.",
+        rankPatternInvalid: "Fix the per-module rank overrides in LoRA settings.",
         cptLoraTargetRequired:
           "Select at least one projection module, such as q_proj. embed_tokens and lm_head train alongside LoRA, not on their own.",
         decisionColumnsMissing:

@@ -5306,6 +5306,8 @@ export const th = {
         "ขนาดก้าวของการอัปเดตน้ำหนัก ค่าที่ต่ำกว่าจะเทรนช้ากว่าแต่เสถียรกว่า",
       learningRateDescription:
         "แนะนำ: 2e-4 สำหรับ LoRA, 5e-5 สำหรับ CPT, 2e-5 สำหรับการปรับแต่งโมเดลทั้งหมด",
+      embeddingLearningRateLoraTooltip:
+        "อัตราการเรียนรู้ของ embed_tokens และ lm_head เมื่อฝึกทั้งหมด เว้นว่างไว้เพื่อใช้อัตราการเรียนรู้หลัก โดยทั่วไปมักเลือกค่าที่เล็กกว่า 2-10 เท่า",
       embeddingLearningRate: "อัตราการเรียนรู้ของ Embedding",
       embeddingLearningRateTooltip:
         "ใช้เฉพาะเมื่อ CPT เทรน embed_tokens เท่านั้น Embedding เสียเสถียรภาพได้ง่ายกว่าน้ำหนัก LoRA จึงมักต้องใช้ LR ที่น้อยกว่า เว้นว่างไว้เพื่อใช้ lr/10 ช่วงที่ใช้ได้ทั่วไปคือน้อยกว่า LR หลัก 2x-10x เพิ่มค่านี้เฉพาะเมื่อการปรับคำศัพท์หรือโทเค็นของโดเมนช้าเกินไป",
@@ -5327,6 +5329,23 @@ export const th = {
       memoryEfficient: "LoRA ที่เริ่มต้นด้วย SVD",
       pissaInit: "LoRA จากเวกเตอร์เอกฐานอันดับต้น",
       pissaNeeds16bit: "ต้องใช้ LoRA (16 บิต)",
+      fullWeightModules: "ฝึกทั้งหมด",
+      fullWeightModulesTooltip:
+        "ฝึก embed_tokens และ lm_head เป็นสำเนาเต็ม 16 บิตคู่กับอะแดปเตอร์ LoRA สำหรับโทเค็นใหม่หรือภาษาใหม่ ใช้ VRAM มากกว่า LoRA มาก",
+      rankPattern: "Rank ต่อโมดูล",
+      rankPatternTooltip:
+        "กำหนด rank หรือ alpha ใหม่ให้โมดูล LoRA ที่ตรงกัน รูปแบบคือชื่อโมดูลหรือ regex ที่จับคู่กับท้ายพาธของโมดูล เช่น down_proj หรือ layers\\.0\\..*q_proj โมดูลอื่นใช้ Rank และ Alpha เดิม",
+      rankPatternAdd: "เพิ่ม",
+      rankPatternModule: "รูปแบบโมดูล",
+      rankPatternRemove: "ลบ",
+      rankPatternError: {
+        empty: "ป้อนชื่อโมดูลหรือ regex",
+        invalidRegex: "regex ไม่ถูกต้อง",
+        duplicate: "รูปแบบนี้มีอยู่ในรายการแล้ว",
+        noValue: "ตั้งค่า rank, alpha หรือทั้งสองอย่าง",
+        rankRange: "Rank ต้องเป็นจำนวนเต็มตั้งแต่ 1 ถึง 16384",
+        alphaRange: "Alpha ต้องเป็นจำนวนเต็มตั้งแต่ 1 ถึง 32768",
+      },
       loraPlusRatio: "อัตราส่วน LoRA+",
       loraPlusRatioTooltip:
         "เมทริกซ์ LoRA B เทรนด้วยอัตราการเรียนรู้คูณอัตราส่วนนี้ (LoRA+) ค่า 16 เป็นค่าที่บทความ LoRA+ เลือก เว้นว่างไว้เพื่อปิด LoRA+",
@@ -5479,6 +5498,7 @@ export const th = {
         preferencePromptLength: "ความยาวพรอมต์สูงสุดต้องสั้นกว่าความยาวบริบท",
         embeddingLearningRateRange:
           "ป้อนอัตราการเรียนรู้ของ Embedding ที่มากกว่า 0 และน้อยกว่า 1",
+        rankPatternInvalid: "แก้ไข rank ต่อโมดูลในการตั้งค่า LoRA",
         cptLoraTargetRequired:
           "เลือกโมดูล projection อย่างน้อยหนึ่งรายการ เช่น q_proj โดย embed_tokens และ lm_head จะฝึกร่วมกับ LoRA ไม่สามารถฝึกเพียงลำพังได้",
         decisionColumnsMissing:

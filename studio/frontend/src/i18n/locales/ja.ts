@@ -5146,6 +5146,8 @@ export const ja = {
       learningRate: "学習率",
       learningRateTooltip: "重み更新のステップサイズ。低い値ほど学習は遅くなりますが安定します。",
       learningRateDescription: "推奨値: LoRAは2e-4、CPTは5e-5、フルファインチューニングは2e-5",
+      embeddingLearningRateLoraTooltip:
+        "embed_tokens と lm_head をフルで学習するときの学習率です。空欄にするとメインの学習率を使います。2〜10 倍小さい値がよく使われます。",
       embeddingLearningRate: "埋め込み学習率",
       embeddingLearningRateTooltip:
         "CPT が embed_tokens をトレーニングする場合にのみ使用されます。埋め込みは LoRA の重みよりも不安定になりやすいため、通常はより小さな学習率が必要です。空のままにすると lr/10 が使用されます。一般的にはメインの学習率の 1/2～1/10 が目安です。語彙やドメイン固有トークンの適応が遅すぎる場合にのみ増やしてください。",
@@ -5166,6 +5168,23 @@ export const ja = {
       memoryEfficient: "SVD 初期化 LoRA",
       pissaInit: "上位特異ベクトルから初期化する LoRA",
       pissaNeeds16bit: "LoRA（16 ビット）が必要",
+      fullWeightModules: "フルで学習",
+      fullWeightModulesTooltip:
+        "embed_tokens と lm_head を LoRA アダプターと並べて 16 ビットのフルコピーとして学習します。新しいトークンや新しい言語に使います。LoRA よりかなり多くの VRAM を使います。",
+      rankPattern: "モジュールごとの Rank",
+      rankPatternTooltip:
+        "一致する LoRA モジュールの Rank または Alpha を上書きします。パターンはモジュール名または regex で、モジュールパスの末尾と照合されます（例: down_proj、layers\\.0\\..*q_proj）。他のモジュールは Rank と Alpha のままです。",
+      rankPatternAdd: "追加",
+      rankPatternModule: "モジュールパターン",
+      rankPatternRemove: "削除",
+      rankPatternError: {
+        empty: "モジュール名または regex を入力してください。",
+        invalidRegex: "有効な regex ではありません。",
+        duplicate: "このパターンはすでにリストにあります。",
+        noValue: "Rank、Alpha、またはその両方を設定してください。",
+        rankRange: "Rank は 1 から 16384 の整数にしてください。",
+        alphaRange: "Alpha は 1 から 32768 の整数にしてください。",
+      },
       loraPlusRatio: "LoRA+ 比率",
       loraPlusRatioTooltip:
         "LoRA B 行列は学習率にこの比率を掛けた値で学習します（LoRA+）。16 は LoRA+ 論文の推奨値です。空欄にすると LoRA+ はオフになります。",
@@ -5336,6 +5355,7 @@ export const ja = {
         preferencePromptLength: "最大プロンプト長はコンテキスト長より短くしてください。",
         embeddingLearningRateRange:
           "0 より大きく 1 より小さい埋め込み学習率を入力してください。",
+        rankPatternInvalid: "LoRA 設定のモジュールごとの Rank を修正してください。",
         cptLoraTargetRequired:
           "q_proj などのプロジェクションモジュールを 1 つ以上選択してください。embed_tokens と lm_head は LoRA と一緒に学習され、単独では学習できません。",
         decisionColumnsMissing:

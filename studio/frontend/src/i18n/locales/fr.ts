@@ -5273,6 +5273,8 @@ export const fr = {
         "Taille du pas pour les mises à jour des poids. Des valeurs plus faibles entraînent plus lentement mais de manière plus stable.",
       learningRateDescription:
         "Recommandé : 2e-4 pour LoRA, 5e-5 pour CPT, 2e-5 pour le fine-tune complet",
+      embeddingLearningRateLoraTooltip:
+        "Taux d'apprentissage de embed_tokens et lm_head lorsqu'ils sont entraînés en entier. Laissez vide pour utiliser le taux principal ; 2 à 10 fois plus petit est un choix courant.",
       embeddingLearningRate: "Taux d'apprentissage des embeddings",
       embeddingLearningRateTooltip:
         "Utilisé uniquement lorsque CPT entraîne embed_tokens. Les embeddings sont plus faciles à déstabiliser que les poids LoRA, ils nécessitent donc généralement un taux plus faible. Laissez vide pour utiliser lr/10 ; la plage typique est 2x à 10x plus petite que le taux principal. Augmentez-le seulement si l'adaptation du vocabulaire ou des tokens de domaine est trop lente.",
@@ -5296,6 +5298,23 @@ export const fr = {
       memoryEfficient: "LoRA initialisé par SVD",
       pissaInit: "LoRA à partir des principaux vecteurs singuliers",
       pissaNeeds16bit: "Nécessite LoRA (16 bits)",
+      fullWeightModules: "Entraîner en entier",
+      fullWeightModulesTooltip:
+        "Entraîne embed_tokens et lm_head comme copies complètes en 16 bits à côté des adaptateurs LoRA, pour de nouveaux tokens ou une nouvelle langue. Utilise beaucoup plus de VRAM que LoRA.",
+      rankPattern: "Rang par module",
+      rankPatternTooltip:
+        "Remplace le rang ou l'alpha des modules LoRA correspondants. Un motif est un nom de module ou une regex comparée à la fin du chemin du module, par ex. down_proj ou layers\\.0\\..*q_proj. Les autres modules gardent Rang et Alpha.",
+      rankPatternAdd: "Ajouter",
+      rankPatternModule: "Motif de module",
+      rankPatternRemove: "Supprimer",
+      rankPatternError: {
+        empty: "Saisissez un nom de module ou une regex.",
+        invalidRegex: "Regex non valide.",
+        duplicate: "Ce motif est déjà dans la liste.",
+        noValue: "Définissez un rang, un alpha ou les deux.",
+        rankRange: "Le rang doit être un nombre entier de 1 à 16384.",
+        alphaRange: "L'alpha doit être un nombre entier de 1 à 32768.",
+      },
       loraPlusRatio: "Ratio LoRA+",
       loraPlusRatioTooltip:
         "Les matrices LoRA B s'entraînent au taux d'apprentissage multiplié par ce ratio (LoRA+). 16 est le choix de l'article LoRA+. Laissez vide pour désactiver LoRA+.",
@@ -5468,6 +5487,7 @@ export const fr = {
         preferencePromptLength: "La longueur maximale du prompt doit être inférieure à la longueur de contexte.",
         embeddingLearningRateRange:
           "Saisissez un taux d'apprentissage des embeddings supérieur à 0 et inférieur à 1.",
+        rankPatternInvalid: "Corrigez les remplacements de rang par module dans les paramètres LoRA.",
         cptLoraTargetRequired:
           "Sélectionnez au moins un module de projection, comme q_proj. embed_tokens et lm_head s'entraînent avec LoRA, pas seuls.",
         decisionColumnsMissing:

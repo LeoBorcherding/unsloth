@@ -5562,6 +5562,8 @@ export const pl = {
         "Wielkość kroku aktualizacji wag. Niższe wartości trenują wolniej, ale stabilniej.",
       learningRateDescription:
         "Zalecane: 2e-4 dla LoRA, 5e-5 dla CPT, 2e-5 dla pełnego dostrajania",
+      embeddingLearningRateLoraTooltip:
+        "Współczynnik uczenia dla embed_tokens i lm_head, gdy są trenowane w całości. Zostaw puste, aby użyć głównego współczynnika; zwykle wybiera się 2–10 razy mniejszy.",
       embeddingLearningRate: "Współczynnik uczenia osadzeń",
       embeddingLearningRateTooltip:
         "Używany tylko wtedy, gdy CPT trenuje embed_tokens. Osadzenia łatwiej zdestabilizować niż wagi LoRA, więc zwykle wymagają mniejszego LR. Pozostaw puste, aby użyć lr/10; typowy zakres to wartość 2–10 razy mniejsza niż główny LR. Zwiększ go tylko wtedy, gdy adaptacja słownika lub tokenów dziedzinowych przebiega zbyt wolno.",
@@ -5584,6 +5586,23 @@ export const pl = {
       memoryEfficient: "LoRA inicjalizowane SVD",
       pissaInit: "LoRA z największych wektorów osobliwych",
       pissaNeeds16bit: "Wymaga LoRA (16-bitowej)",
+      fullWeightModules: "Trenuj w całości",
+      fullWeightModulesTooltip:
+        "Trenuje embed_tokens i lm_head jako pełne 16-bitowe kopie obok adapterów LoRA, dla nowych tokenów lub nowego języka. Zużywa znacznie więcej VRAM niż LoRA.",
+      rankPattern: "Rank dla modułu",
+      rankPatternTooltip:
+        "Zastępuje rank lub alpha pasujących modułów LoRA. Wzorzec to nazwa modułu lub regex dopasowywany do końca ścieżki modułu, np. down_proj lub layers\\.0\\..*q_proj. Pozostałe moduły zachowują Rank i Alpha.",
+      rankPatternAdd: "Dodaj",
+      rankPatternModule: "Wzorzec modułu",
+      rankPatternRemove: "Usuń",
+      rankPatternError: {
+        empty: "Wpisz nazwę modułu lub regex.",
+        invalidRegex: "Nieprawidłowy regex.",
+        duplicate: "Ten wzorzec jest już na liście.",
+        noValue: "Ustaw rank, alpha lub oba.",
+        rankRange: "Rank musi być liczbą całkowitą od 1 do 16384.",
+        alphaRange: "Alpha musi być liczbą całkowitą od 1 do 32768.",
+      },
       loraPlusRatio: "Współczynnik LoRA+",
       loraPlusRatioTooltip:
         "Macierze LoRA B trenują z learning rate pomnożonym przez ten współczynnik (LoRA+). 16 to wybór z pracy o LoRA+. Zostaw puste, aby wyłączyć LoRA+.",
@@ -5740,6 +5759,7 @@ export const pl = {
         preferencePromptLength: "Maksymalna długość promptu musi być mniejsza niż długość kontekstu.",
         embeddingLearningRateRange:
           "Wpisz współczynnik uczenia osadzeń większy od 0 i mniejszy od 1.",
+        rankPatternInvalid: "Popraw ustawienia rank dla modułów w ustawieniach LoRA.",
         cptLoraTargetRequired:
           "Wybierz co najmniej jeden moduł projekcji, na przykład q_proj. embed_tokens i lm_head trenują razem z LoRA, a nie samodzielnie.",
         decisionColumnsMissing:

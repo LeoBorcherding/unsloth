@@ -1486,6 +1486,12 @@ def _validate_training_platform(request: TrainingStartRequest) -> None:
             status_code = 400,
             detail = "LoRA+ (loraplus_lr_ratio) is not supported for MLX training yet.",
         )
+    if request.rank_pattern or request.alpha_pattern:
+        raise HTTPException(
+            status_code = 400,
+            detail = "Per-module LoRA ranks (rank_pattern / alpha_pattern) are not supported for MLX "
+            "training yet.",
+        )
 
 
 def _validate_low_precision_platform(request: TrainingStartRequest, training_kwargs: dict) -> None:
@@ -1555,6 +1561,14 @@ def _validate_lora_init_and_loraplus(request: TrainingStartRequest, training_kwa
             status_code = 400,
             detail = "LoRA+ (loraplus_lr_ratio) applies to text, vision and audio LoRA training; "
             "embedding and decision models train without it. Leave loraplus_lr_ratio unset.",
+        )
+    if (request.rank_pattern or request.alpha_pattern) and (
+        request.is_embedding or request.is_decision or not request.use_lora
+    ):
+        raise HTTPException(
+            status_code = 400,
+            detail = "rank_pattern / alpha_pattern set per-module LoRA ranks, so they need LoRA training "
+            "of a text, vision or audio model. Leave them unset.",
         )
 
 
@@ -1745,6 +1759,8 @@ _RESUME_CHECKPOINT_STRUCTURE_FIELDS = (
     "use_dora",
     "use_pissa",
     "loraplus_lr_ratio",
+    "rank_pattern",
+    "alpha_pattern",
     "finetune_vision_layers",
     "finetune_language_layers",
     "finetune_attention_modules",
@@ -3002,6 +3018,8 @@ async def _admit_training_request(
         "use_dora": request.use_dora,
         "use_pissa": request.use_pissa,
         "loraplus_lr_ratio": request.loraplus_lr_ratio,
+        "rank_pattern": request.rank_pattern,
+        "alpha_pattern": request.alpha_pattern,
         "train_on_completions": request.train_on_completions,
         "finetune_vision_layers": request.finetune_vision_layers,
         "finetune_language_layers": request.finetune_language_layers,

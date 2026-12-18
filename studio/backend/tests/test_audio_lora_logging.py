@@ -22,7 +22,13 @@ def _module_level_dependencies(tree):
         for node in tree.body
         if (
             isinstance(node, ast.FunctionDef)
-            and node.name in ("normalize_gradient_checkpointing", "_loftq_peft_kwargs")
+            and node.name
+            in (
+                "normalize_gradient_checkpointing",
+                "_loftq_peft_kwargs",
+                "_lora_pattern_kwargs",
+                "_check_lora_patterns_matched",
+            )
         )
         or (
             isinstance(node, ast.Assign)

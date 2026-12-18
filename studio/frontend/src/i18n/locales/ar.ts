@@ -5202,6 +5202,8 @@ export const ar = {
         "حجم الخطوة المستخدمة لتحديث الأوزان. تؤدي القيم الأقل إلى تدريب أبطأ وأكثر استقرارًا.",
       learningRateDescription:
         "موصى به: 2e-4 لـ LoRA، 5e-5 لـ CPT، 2e-5 للضبط الدقيق الكامل",
+      embeddingLearningRateLoraTooltip:
+        "معدل التعلم لـ embed_tokens و lm_head عند تدريبهما بالكامل. اتركه فارغًا لاستخدام معدل التعلم الرئيسي؛ والاختيار الشائع أصغر بمقدار 2 إلى 10 مرات.",
       embeddingLearningRate: "معدل تعلم التضمين (Embedding)",
       embeddingLearningRateTooltip:
         "يُستخدم فقط عندما تُدرّب CPT على embed_tokens. التضمينات أسهل في زعزعة استقرارها من أوزان LoRA، لذا تحتاج عادةً إلى معدل تعلم أصغر. اتركه فارغًا لاستخدام lr/10؛ النطاق المعتاد أصغر بمقدار 2x إلى 10x من معدل التعلم الرئيسي. زِده فقط إذا كان تكييف المفردات أو توكنات المجال بطيئًا جدًا.",
@@ -5223,6 +5225,23 @@ export const ar = {
       memoryEfficient: "LoRA مُهيّأ بـ SVD",
       pissaInit: "LoRA من المتجهات المفردة العليا",
       pissaNeeds16bit: "يتطلب LoRA (16 بت)",
+      fullWeightModules: "تدريب كامل",
+      fullWeightModulesTooltip:
+        "يدرّب embed_tokens و lm_head كنسخ كاملة بدقة 16 بت بجانب محولات LoRA، للرموز الجديدة أو للغة جديدة. يستخدم ذاكرة VRAM أكثر بكثير من LoRA.",
+      rankPattern: "الرتبة لكل وحدة",
+      rankPatternTooltip:
+        "يستبدل الرتبة أو قيمة alpha لوحدات LoRA المطابقة. النمط هو اسم وحدة أو regex يُطابَق مع نهاية مسار الوحدة، مثل down_proj أو layers\\.0\\..*q_proj. تحتفظ الوحدات الأخرى بالرتبة وقيمة Alpha.",
+      rankPatternAdd: "إضافة",
+      rankPatternModule: "نمط الوحدة",
+      rankPatternRemove: "إزالة",
+      rankPatternError: {
+        empty: "أدخل اسم وحدة أو regex.",
+        invalidRegex: "regex غير صالح.",
+        duplicate: "هذا النمط موجود بالفعل في القائمة.",
+        noValue: "حدد رتبة أو قيمة alpha أو كليهما.",
+        rankRange: "يجب أن تكون الرتبة عددًا صحيحًا من 1 إلى 16384.",
+        alphaRange: "يجب أن تكون قيمة Alpha عددًا صحيحًا من 1 إلى 32768.",
+      },
       loraPlusRatio: "نسبة LoRA+",
       loraPlusRatioTooltip:
         "تتدرّب مصفوفات LoRA B بمعدل التعلّم مضروبًا في هذه النسبة (LoRA+). القيمة 16 هي اختيار ورقة LoRA+. اتركه فارغًا لإيقاف LoRA+.",
@@ -5390,6 +5409,7 @@ export const ar = {
         preferencePromptLength: "يجب أن يكون الطول الأقصى للموجّه أقصر من طول السياق.",
         embeddingLearningRateRange:
           "أدخل معدل تعلم تضمين أكبر من 0 وأقل من 1.",
+        rankPatternInvalid: "صحّح الرتب لكل وحدة في إعدادات LoRA.",
         cptLoraTargetRequired:
           "حدد وحدة إسقاط واحدة على الأقل، مثل q_proj. يتدرب embed_tokens وlm_head مع LoRA، وليس بمفردهما.",
         decisionColumnsMissing:

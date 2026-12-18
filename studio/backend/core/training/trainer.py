@@ -48,6 +48,7 @@ _ensure_real_packages("unsloth_zoo", "unsloth")
 from unsloth import FastLanguageModel, FastVisionModel, is_bfloat16_supported
 
 import json
+import re
 import threading
 import math
 from loggers import get_logger
@@ -506,6 +507,8 @@ def _ignored_adapter_settings(
     use_rslora = False,
     use_loftq = False,
     use_pissa = False,
+    rank_pattern = None,
+    alpha_pattern = None,
 ) -> list[str]:
     """Requested LoRA settings a continued adapter keeps from its own config instead."""
     adapter = next(iter(peft_config.values()), None) if isinstance(peft_config, dict) else None
@@ -534,6 +537,10 @@ def _ignored_adapter_settings(
         ignored.append("LoftQ initialization")
     if use_pissa:
         ignored.append("PiSSA initialization")
+    for name, requested_pattern in (("rank_pattern", rank_pattern), ("alpha_pattern", alpha_pattern)):
+        saved_pattern = getattr(adapter, name, None) or {}
+        if requested_pattern and dict(requested_pattern) != dict(saved_pattern):
+            ignored.append(f"{name} {dict(requested_pattern)} (adapter has {dict(saved_pattern)})")
     # A string target is a PEFT regex or "all-linear"; only explicit lists compare cleanly.
     saved_targets = getattr(adapter, "target_modules", None)
     requested_list = target_modules if isinstance(target_modules, (list, tuple)) else []
@@ -593,6 +600,41 @@ def _loftq_peft_kwargs(use_loftq, use_pissa = False) -> dict:
         # Recorded as init_lora_weights so a reload or merged export rebuilds the same residual base.
         return {"init_lora_weights": "pissa", "loftq_config": None}
     return {"loftq_config": None}
+
+
+def _lora_pattern_kwargs(rank_pattern, alpha_pattern) -> dict:
+    return {
+        name: dict(pattern)
+        for name, pattern in (("rank_pattern", rank_pattern), ("alpha_pattern", alpha_pattern))
+        if pattern
+    }
+
+
+def _pattern_matches(pattern: str, module_name: str) -> bool:
+    # PEFT's rule: the key matches the module's full name or a dot-separated tail of it.
+    return module_name == pattern or re.match(rf"(.*\.)?({pattern})$", module_name) is not None
+
+
+def _check_lora_patterns_matched(model, pattern_kwargs) -> None:
+    """A pattern that matches no LoRA module changes nothing, so fail instead of training at the wrong rank."""
+    if not pattern_kwargs:
+        return
+    lora_names = [name for name, module in model.named_modules() if hasattr(module, "lora_A")]
+    unmatched = sorted(
+        {
+            key
+            for pattern in pattern_kwargs.values()
+            for key in pattern
+            if not any(_pattern_matches(key, name) for name in lora_names)
+        }
+    )
+    if unmatched:
+        leaves = sorted({name.rsplit(".", 1)[-1] for name in lora_names})
+        raise ValueError(
+            f"rank_pattern / alpha_pattern key(s) {unmatched} match no LoRA module. Keys match the end of a "
+            f"module path, e.g. 'down_proj' or 'layers\\.0\\..*q_proj'. This run's LoRA modules: "
+            f"{', '.join(leaves) or 'none'}."
+        )
 
 
 PISSA_NEEDS_16BIT = (
@@ -2292,6 +2334,7 @@ class UnslothTrainer:
         use_dora,
         random_state = 3407,
         use_pissa = False,
+        pattern_kwargs = None,
     ) -> bool:
         """LoRA for a text-diffusion model through its profile. Studio's default target list names
         autoregressive projections (LLaDA has none of o/gate/down_proj, and the MoE families must keep their
@@ -2350,7 +2393,9 @@ class UnslothTrainer:
             peft_kwargs["modules_to_save"] = modules_to_save
         if use_rslora:
             peft_kwargs["use_rslora"] = True
+        peft_kwargs.update(pattern_kwargs or {})
         self.model = FastModel.get_peft_model(self.model, **peft_kwargs)
+        _check_lora_patterns_matched(self.model, pattern_kwargs)
         if self.should_stop:
             logger.info("Stopped during LoRA configuration\n")
             return False
@@ -2376,6 +2421,8 @@ class UnslothTrainer:
         modules_to_save: list = None,
         random_state: int = 3407,
         use_pissa: bool = False,
+        rank_pattern: Optional[dict] = None,
+        alpha_pattern: Optional[dict] = None,
     ) -> bool:
         try:
             if self.model is None:
@@ -2419,6 +2466,8 @@ class UnslothTrainer:
                     use_rslora = use_rslora,
                     use_loftq = use_loftq,
                     use_pissa = use_pissa,
+                    rank_pattern = rank_pattern,
+                    alpha_pattern = alpha_pattern,
                 )
                 status = "Continuing from existing LoRA adapters"
                 if ignored:
@@ -2454,8 +2503,10 @@ class UnslothTrainer:
                     use_dora = use_dora,
                     random_state = random_state,
                     use_pissa = use_pissa,
+                    pattern_kwargs = _lora_pattern_kwargs(rank_pattern, alpha_pattern),
                 )
 
+            pattern_kwargs = _lora_pattern_kwargs(rank_pattern, alpha_pattern)
             # LoRA/QLoRA. "all-linear" is a PEFT keyword targeting every linear layer.
             if isinstance(target_modules, list) and "all-linear" in target_modules:
                 if len(target_modules) == 1:
@@ -2519,6 +2570,7 @@ class UnslothTrainer:
                     use_rslora = use_rslora,
                     use_dora = use_dora,
                     **_loftq_peft_kwargs(use_loftq, use_pissa),
+                    **pattern_kwargs,
                     **self._offload_peft_kwargs(),
                 )
                 if self.is_audio_vlm:
@@ -2551,6 +2603,7 @@ class UnslothTrainer:
                     use_rslora = use_rslora,
                     use_dora = use_dora,
                     **_loftq_peft_kwargs(use_loftq, use_pissa),
+                    **pattern_kwargs,
                     task_type = None,
                 )
 
@@ -2571,6 +2624,7 @@ class UnslothTrainer:
                     use_rslora = use_rslora,
                     use_dora = use_dora,
                     **_loftq_peft_kwargs(use_loftq, use_pissa),
+                    **pattern_kwargs,
                 )
 
             elif self.is_vlm:
@@ -2596,6 +2650,7 @@ class UnslothTrainer:
                     use_rslora = use_rslora,
                     use_dora = use_dora,
                     **_loftq_peft_kwargs(use_loftq, use_pissa),
+                    **pattern_kwargs,
                     modules_to_save = modules_to_save,
                     **self._offload_peft_kwargs(),
                     **self._qat_peft_kwargs(),
@@ -2618,11 +2673,13 @@ class UnslothTrainer:
                     use_rslora = use_rslora,
                     use_dora = use_dora,
                     **_loftq_peft_kwargs(use_loftq, use_pissa),
+                    **pattern_kwargs,
                     modules_to_save = modules_to_save,
                     **self._offload_peft_kwargs(),
                     **self._qat_peft_kwargs(),
                 )
 
+            _check_lora_patterns_matched(self.model, pattern_kwargs)
             # fp8_lora and QAT convert the base inside get_peft_model, so count after it.
             self._report_low_precision()
 
@@ -5443,6 +5500,14 @@ class UnslothTrainer:
             }
             if training_args.get("loraplus_lr_ratio") is not None:
                 config_args["loraplus_lr_ratio"] = float(training_args["loraplus_lr_ratio"])
+            if (
+                not training_args.get("is_cpt", False)
+                and training_args.get("embedding_learning_rate") is not None
+            ):
+                # LoRA training embed_tokens / lm_head in full; CPT passes its own to UnslothTrainingArguments.
+                config_args["embedding_learning_rate"] = float(
+                    training_args["embedding_learning_rate"]
+                )
             if training_args.get("enable_tensorboard", False):
                 config_args["logging_dir"] = str(
                     resolve_tensorboard_dir(training_args.get("tensorboard_dir"))

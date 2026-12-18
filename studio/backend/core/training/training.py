@@ -414,6 +414,8 @@ def _build_training_worker_config(values: dict[str, Any]) -> dict[str, Any]:
         "use_dora": values.get("use_dora", False),
         "use_pissa": bool(values.get("use_pissa")),
         "loraplus_lr_ratio": values.get("loraplus_lr_ratio"),
+        "rank_pattern": values.get("rank_pattern"),
+        "alpha_pattern": values.get("alpha_pattern"),
         "train_on_completions": values.get(
             "train_on_completions",
             not (

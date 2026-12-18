@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import { loraPatternRowsFrom } from "./lora-pattern";
 import { usePlatformStore } from "@/config/env";
 import {
   FULL_FINETUNING_PRECISIONS,
@@ -288,6 +289,17 @@ export function mapBackendModelConfigToTrainingPatch(
       const loraPlusRatio = toNumber(raw);
       if (loraPlusRatio !== undefined) patch.loraPlusRatio = loraPlusRatio;
     }
+  }
+
+  // A file that names either pattern replaces the rows; one that names neither keeps them.
+  if (
+    Object.hasOwn(lora ?? {}, "rank_pattern") ||
+    Object.hasOwn(lora ?? {}, "alpha_pattern")
+  ) {
+    patch.rankPattern = loraPatternRowsFrom(
+      lora?.rank_pattern,
+      lora?.alpha_pattern,
+    );
   }
 
   const finetuneVisionLayers = toBoolean(lora?.finetune_vision_layers);

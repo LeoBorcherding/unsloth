@@ -6,6 +6,7 @@ import type { BackendModelConfig } from "../api/models-api";
 import type { TrainingConfigState } from "../types/config";
 import { drafterRequestFrom } from "./drafter-config";
 import { grpoRequestFrom } from "./grpo-config";
+import { loraPatternsFromRows } from "./lora-pattern";
 import { preferenceRequestFrom } from "./preference-config";
 
 const EXPECTED_TOP_KEYS = new Set(["training", "lora", "logging", "inference"]);
@@ -64,6 +65,7 @@ export function serializeConfigToYaml(
     use_dora: state.loraVariant === "dora",
     use_pissa: state.loraVariant === "pissa",
     loraplus_lr_ratio: state.loraPlusRatio,
+    ...loraPatternsFromRows(state.rankPattern),
   };
 
   if (includeVisionFields) {

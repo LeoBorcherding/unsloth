@@ -5552,6 +5552,8 @@ export const uk = {
         "Розмір кроку для оновлення ваг. Менші значення навчають повільніше, але стабільніше.",
       learningRateDescription:
         "Рекомендовано: 2e-4 для LoRA, 5e-5 для CPT, 2e-5 для повного донавчання",
+      embeddingLearningRateLoraTooltip:
+        "Швидкість навчання для embed_tokens і lm_head, коли вони навчаються повністю. Залиште порожнім, щоб використати основну швидкість; зазвичай беруть у 2–10 разів меншу.",
       embeddingLearningRate: "Швидкість навчання ембедингів",
       embeddingLearningRateTooltip:
         "Використовується, лише коли CPT навчає embed_tokens. Ембединги легше дестабілізувати, ніж ваги LoRA, тому зазвичай їм потрібна менша LR. Залиште порожнім, щоб використати lr/10; типовий робочий діапазон у 2–10 разів менший за основну LR. Збільшуйте її, лише якщо адаптація словника або токенів предметної галузі надто повільна.",
@@ -5574,6 +5576,23 @@ export const uk = {
       memoryEfficient: "LoRA з ініціалізацією SVD",
       pissaInit: "LoRA зі старших сингулярних векторів",
       pissaNeeds16bit: "Потрібна LoRA (16 біт)",
+      fullWeightModules: "Навчати повністю",
+      fullWeightModulesTooltip:
+        "Навчає embed_tokens і lm_head як повні 16-бітні копії поруч з адаптерами LoRA, для нових токенів або нової мови. Потребує набагато більше VRAM, ніж LoRA.",
+      rankPattern: "Ранг для модуля",
+      rankPatternTooltip:
+        "Перевизначає ранг або alpha для відповідних модулів LoRA. Шаблон — це назва модуля або regex, який порівнюється з кінцем шляху модуля, наприклад down_proj або layers\\.0\\..*q_proj. Інші модулі зберігають Ранг і Alpha.",
+      rankPatternAdd: "Додати",
+      rankPatternModule: "Шаблон модуля",
+      rankPatternRemove: "Видалити",
+      rankPatternError: {
+        empty: "Введіть назву модуля або regex.",
+        invalidRegex: "Недійсний regex.",
+        duplicate: "Цей шаблон уже є у списку.",
+        noValue: "Задайте ранг, alpha або обидва.",
+        rankRange: "Ранг має бути цілим числом від 1 до 16384.",
+        alphaRange: "Alpha має бути цілим числом від 1 до 32768.",
+      },
       loraPlusRatio: "Коефіцієнт LoRA+",
       loraPlusRatioTooltip:
         "Матриці LoRA B навчаються зі швидкістю навчання, помноженою на цей коефіцієнт (LoRA+). 16 — вибір статті про LoRA+. Залиште порожнім, щоб вимкнути LoRA+.",
@@ -5733,6 +5752,7 @@ export const uk = {
         preferencePromptLength: "Максимальна довжина промпту має бути меншою за довжину контексту.",
         embeddingLearningRateRange:
           "Введіть швидкість навчання ембедингів, більшу за 0 і меншу за 1.",
+        rankPatternInvalid: "Виправте ранги для модулів у налаштуваннях LoRA.",
         cptLoraTargetRequired:
           "Виберіть принаймні один проєкційний модуль, наприклад q_proj. embed_tokens і lm_head навчаються разом із LoRA, а не самостійно.",
         decisionColumnsMissing:

@@ -5227,6 +5227,8 @@ export const ru = {
         "Размер шага обновления весов. Меньшие значения обучают медленнее, но стабильнее.",
       learningRateDescription:
         "Рекомендуется: 2e-4 для LoRA, 5e-5 для CPT, 2e-5 для полного дообучения",
+      embeddingLearningRateLoraTooltip:
+        "Скорость обучения для embed_tokens и lm_head, когда они обучаются полностью. Оставьте пустым, чтобы использовать основную скорость; обычно берут в 2–10 раз меньше.",
       embeddingLearningRate: "Скорость обучения эмбеддингов",
       embeddingLearningRateTooltip:
         "Используется только когда CPT обучает embed_tokens. Эмбеддинги легче дестабилизировать, чем веса LoRA, поэтому им обычно нужна меньшая скорость обучения. Оставьте пустым, чтобы использовать lr/10; типичный рабочий диапазон в 2-10 раз меньше основной скорости обучения. Повышайте только если адаптация словаря или доменных токенов идёт слишком медленно.",
@@ -5249,6 +5251,23 @@ export const ru = {
       memoryEfficient: "LoRA с инициализацией SVD",
       pissaInit: "LoRA из старших сингулярных векторов",
       pissaNeeds16bit: "Требуется LoRA (16 бит)",
+      fullWeightModules: "Обучать полностью",
+      fullWeightModulesTooltip:
+        "Обучает embed_tokens и lm_head как полные 16-битные копии рядом с адаптерами LoRA, для новых токенов или нового языка. Требует намного больше VRAM, чем LoRA.",
+      rankPattern: "Ранг для модуля",
+      rankPatternTooltip:
+        "Переопределяет ранг или alpha для подходящих модулей LoRA. Шаблон — это имя модуля или regex, который сравнивается с концом пути модуля, например down_proj или layers\\.0\\..*q_proj. Остальные модули сохраняют Ранг и Alpha.",
+      rankPatternAdd: "Добавить",
+      rankPatternModule: "Шаблон модуля",
+      rankPatternRemove: "Удалить",
+      rankPatternError: {
+        empty: "Введите имя модуля или regex.",
+        invalidRegex: "Недопустимый regex.",
+        duplicate: "Этот шаблон уже есть в списке.",
+        noValue: "Задайте ранг, alpha или оба значения.",
+        rankRange: "Ранг должен быть целым числом от 1 до 16384.",
+        alphaRange: "Alpha должно быть целым числом от 1 до 32768.",
+      },
       loraPlusRatio: "Коэффициент LoRA+",
       loraPlusRatioTooltip:
         "Матрицы LoRA B обучаются со скоростью обучения, умноженной на этот коэффициент (LoRA+). 16 — выбор статьи о LoRA+. Оставьте пустым, чтобы отключить LoRA+.",
@@ -5427,6 +5446,7 @@ export const ru = {
         preferencePromptLength: "Максимальная длина промпта должна быть меньше длины контекста.",
         embeddingLearningRateRange:
           "Введите скорость обучения эмбеддингов больше 0 и меньше 1.",
+        rankPatternInvalid: "Исправьте ранги для модулей в настройках LoRA.",
         cptLoraTargetRequired:
           "Выберите хотя бы один проекционный модуль, например q_proj. embed_tokens и lm_head обучаются вместе с LoRA, а не сами по себе.",
         decisionColumnsMissing:
