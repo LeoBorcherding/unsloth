@@ -71,10 +71,7 @@ fn chat_messages(
                 }
                 messages.push(api_message);
             }
-            Message::System(_) => messages.push(serde_json::json!({
-                "role": "system",
-                "content": message.model_text(),
-            })),
+            Message::System(_) => append_host_update(&mut messages, &message.model_text()),
             Message::ToolResult(result) => {
                 messages.push(serde_json::json!({
                     "role": "tool",
@@ -103,12 +100,38 @@ fn chat_messages(
     }
     messages.append(&mut tool_image_messages);
     if let Some(context) = request.request_local_instructions() {
-        messages.push(serde_json::json!({
-            "role": "user",
-            "content": context,
-        }));
+        append_host_update(&mut messages, &context);
     }
     messages
+}
+
+/// Host updates never travel as mid-conversation `system` messages: Gemma and
+/// Mistral templates reject them, gpt-oss drops them, and DeepSeek templates
+/// hoist them into the prompt head, which invalidates the cached prefix. The
+/// update is appended to the user message or tool result it follows instead.
+/// It is not a separate user message after tool results, because Mistral-family
+/// templates reject a user turn between tool results and the assistant reply.
+fn append_host_update(messages: &mut Vec<serde_json::Value>, text: &str) {
+    if let Some(last) = messages.last_mut()
+        && matches!(last["role"].as_str(), Some("user" | "tool"))
+    {
+        match &mut last["content"] {
+            serde_json::Value::String(content) => {
+                content.push_str("\n\n");
+                content.push_str(text);
+                return;
+            }
+            serde_json::Value::Array(parts) => {
+                parts.push(serde_json::json!({ "type": "text", "text": text }));
+                return;
+            }
+            _ => {}
+        }
+    }
+    messages.push(serde_json::json!({
+        "role": "user",
+        "content": text,
+    }));
 }
 
 pub(crate) fn build_body_with_params(
@@ -546,14 +569,62 @@ mod tests {
 
         let body = build_body(&request, "gpt-5.5", false, None, false);
 
+        assert_eq!(body["messages"].as_array().unwrap().len(), 1);
         assert_eq!(body["messages"][0]["role"], "user");
-        assert_eq!(body["messages"][1]["role"], "user");
+        let content = body["messages"][0]["content"].as_str().unwrap();
+        assert!(content.starts_with("hello\n\n"), "{content}");
         assert!(
-            body["messages"][1]["content"]
-                .as_str()
-                .unwrap()
-                .contains("<execution_state>now</execution_state>")
+            content.ends_with("<execution_state>now</execution_state>"),
+            "{content}"
         );
+    }
+
+    #[test]
+    fn host_updates_join_the_message_they_follow_and_never_use_the_system_role() {
+        let mut request = CompletionRequest::new("local");
+        request.instructions.stable = Some("stable".to_string());
+        request.messages = vec![
+            Message::user("fix it"),
+            Message::system("<runtime_context reset=\"true\">mode</runtime_context>"),
+            Message::assistant_blocks(vec![ContentBlock::ToolCall {
+                raw_arguments: None,
+                id: "call-1".to_string(),
+                name: "read_file".to_string(),
+                arguments: serde_json::json!({}),
+                invocation: None,
+                provider_data: serde_json::Value::Null,
+                provider_metadata: ProviderMetadata::default(),
+            }]),
+            Message::tool_result("call-1", "read_file", "1|x", false),
+            Message::system("<runtime_context reset=\"false\">delta</runtime_context>"),
+            Message::assistant("done"),
+            Message::system("continue"),
+        ];
+
+        let first = build_body(&request, "local", false, None, false);
+        let messages = first["messages"].as_array().unwrap();
+        let roles = messages
+            .iter()
+            .map(|message| message["role"].as_str().unwrap())
+            .collect::<Vec<_>>();
+        assert_eq!(
+            roles,
+            ["system", "user", "assistant", "tool", "assistant", "user"]
+        );
+        assert_eq!(
+            messages[1]["content"],
+            "fix it\n\n<runtime_context reset=\"true\">mode</runtime_context>"
+        );
+        assert_eq!(
+            messages[3]["content"],
+            "1|x\n\n<runtime_context reset=\"false\">delta</runtime_context>"
+        );
+        assert_eq!(messages[5]["content"], "continue");
+
+        // Appending history only extends the previous wire messages.
+        request.messages.push(Message::user("next"));
+        let second = build_body(&request, "local", false, None, false);
+        assert!(second["messages"].as_array().unwrap().starts_with(messages));
     }
     #[test]
     fn ollama_flash_models_serialize_max_reasoning_effort() {

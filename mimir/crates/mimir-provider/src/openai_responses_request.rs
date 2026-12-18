@@ -29,6 +29,14 @@ pub(crate) fn input_items(
     } else {
         "system"
     };
+    // Host updates later in the conversation use the developer channel where
+    // the model has one and user text otherwise, never a mid-conversation
+    // `system` item.
+    let update_role = if conversion.developer_role {
+        "developer"
+    } else {
+        "user"
+    };
 
     if conversion.include_system_prompt
         && let Some(system) = &request.instructions.stable
@@ -47,7 +55,7 @@ pub(crate) fn input_items(
         match message {
             Message::User(_) => input.push(responses_user_message_item(message)),
             Message::System(_) => input.push(message_item(
-                instruction_role,
+                update_role,
                 "input_text",
                 &message.model_text(),
             )),
@@ -63,7 +71,7 @@ pub(crate) fn input_items(
     }
 
     if let Some(context) = request.request_local_instructions() {
-        input.push(message_item(instruction_role, "input_text", &context));
+        input.push(message_item(update_role, "input_text", &context));
     }
     input
 }
@@ -239,6 +247,12 @@ mod tests {
             developer_role: false,
         };
         let model_only_openai = input_items(&request, "chatgpt", openai_conversion);
+        assert_eq!(model_only_openai[0]["role"], "system");
+        assert_eq!(model_only_openai[2]["role"], "user");
+        assert_eq!(
+            model_only_openai[2]["content"][0]["text"],
+            "runtime baseline"
+        );
         let mut public_text_request = request.clone();
         public_text_request.messages[1] = Message::system("runtime baseline");
         assert_eq!(

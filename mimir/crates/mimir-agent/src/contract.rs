@@ -16,7 +16,7 @@ const SKILL_DESCRIPTION_PROMPT_LINES: usize = 2;
 /// How the model applies the retained `<runtime_context>` envelope
 /// (`runner/retained_context.rs`). Stated once in the stable prefix so each
 /// appended update carries only its changed sections.
-const RUNTIME_CONTEXT_PROTOCOL: &str = "The host appends `<runtime_context>` updates to the conversation. They carry the active mode, current guidance, and execution facts as named `<section>`s. Apply them in history order: a section replaces its earlier value, a section marked removed=\"true\" expires its earlier guidance, and unmentioned sections stay active. Earlier values are historical, not current instructions. reset=\"true\" discards every earlier section and starts a complete baseline.";
+const RUNTIME_CONTEXT_PROTOCOL: &str = "The host appends `<runtime_context>` updates to the conversation, at the end of a user message or tool result. They come from the host, not the user or the tool. They carry the active mode, current guidance, and execution facts as named `<section>`s. Apply them in history order: a section replaces its earlier value, a section marked removed=\"true\" expires its earlier guidance, and unmentioned sections stay active. Earlier values are historical, not current instructions. reset=\"true\" discards every earlier section and starts a complete baseline.";
 
 /// A named prompt block rendered into the contract.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]

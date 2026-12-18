@@ -309,7 +309,7 @@ fn responses_request_appends_request_local_context_to_input_tail() {
     let body = build_body(&request, "gpt-5.4", false, None, &serde_json::Map::new());
 
     assert_eq!(body["input"][0]["role"], "user");
-    assert_eq!(body["input"][1]["role"], "system");
+    assert_eq!(body["input"][1]["role"], "user");
     assert!(
         body["input"][1]["content"][0]["text"]
             .as_str()
