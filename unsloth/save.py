@@ -4699,8 +4699,9 @@ def _has_meta_parameters(model):
 
 
 def _offloaded_hub_snapshot(model, repo_id):
-    """The cached Hub snapshot an offloaded model was loaded from, else None. Accelerate leaves offloaded parameters on the meta device, where `save_pretrained` cannot read them, but the load read every shard into the cache, so the converter can read them there."""
-    if not _has_meta_parameters(model):
+    # Without the load's commit the lookup would fall back to whatever `main` caches.
+    revision = getattr(getattr(model, "config", None), "_commit_hash", None)
+    if not revision or not _has_meta_parameters(model):
         return None
     try:
         from huggingface_hub import hf_hub_download
@@ -4709,7 +4710,7 @@ def _offloaded_hub_snapshot(model, repo_id):
             str(repo_id),
             "config.json",
             subfolder = getattr(model, "_unsloth_hub_subfolder", None),
-            revision = getattr(getattr(model, "config", None), "_commit_hash", None),
+            revision = revision,
             cache_dir = getattr(model, "_unsloth_hub_cache_dir", None),
             local_files_only = True,
         )
@@ -4722,9 +4723,7 @@ def _offloaded_hub_snapshot(model, repo_id):
 
 
 def _selected_weight_files(snapshot, variant):
-    """The weight files a load with `variant` reads from a snapshot, with their index, else None when
-    any is missing. The staged copy keeps only these: the converter reads every `model*.safetensors`
-    (else every `pytorch_model*.bin`), so another variant's files left beside them would be mixed in."""
+    """Weight files (and index) a `variant` load reads from a snapshot, else None if any is missing."""
     # convert_hf_to_gguf reads either format, sharded or not.
     for single in ("model.safetensors", "pytorch_model.bin"):
         index_name = _weights_name_with_variant(single + ".index.json", variant)
@@ -4744,7 +4743,7 @@ def _selected_weight_files(snapshot, variant):
 
 
 def _hub_snapshot_weight_files(model):
-    """The weight set to stage when the reused checkpoint is a Hub snapshot, else None (a local folder is staged whole)."""
+    # The converter reads every `model*.safetensors` (else `pytorch_model*.bin`): stage only the loaded set.
     name_or_path = getattr(model, "_unsloth_modelscope_snapshot", None) or getattr(
         getattr(model, "config", None), "_name_or_path", None
     )
@@ -4757,7 +4756,6 @@ def _hub_snapshot_weight_files(model):
 
 
 def _weights_name_with_variant(name, variant):
-    """transformers' `_add_variant`: `model.safetensors` -> `model.fp16.safetensors`."""
     if not variant:
         return name
     stem, extension = name.rsplit(".", 1)
@@ -4765,14 +4763,13 @@ def _weights_name_with_variant(name, variant):
 
 
 def _is_weight_set_file(name):
-    """A `model*` / `pytorch_model*` weight or index file: the files a staged copy keeps only from the selected set."""
     return (name.startswith("model") and ".safetensors" in name) or (
         name.startswith("pytorch_model") and ".bin" in name
     )
 
 
 def _gguf_reused_checkpoint_dir(model, state_dict = None):
-    """The folder a non-PEFT GGUF export converts instead of saving the model, else None. Only when the weights to export are that folder's: full finetuning trains them in place, and a `state_dict` replaces them."""
+    """Folder to convert instead of saving, else None: not after full finetuning (trained in place) or when a `state_dict` replaces the weights."""
     if isinstance(model, (PeftModel, PeftModelForCausalLM)):
         return None
     if state_dict is not None or getattr(model, "_unsloth_full_finetuning", False):
@@ -4787,8 +4784,6 @@ def _gguf_reused_checkpoint_dir(model, state_dict = None):
     # The loaded folder holds the stock MTP head; a trained one needs a fresh checkpoint.
     if _attached_mtp_head(model) is not None:
         return None
-    # A packed GGUF folder is not a reusable checkpoint: the export writes its dequantized base (write_gguf_dense_base).
-    # A dense GGUF load keeps its weights only in memory: its folder has no safetensors.
     from unsloth.models.gguf_packed import is_gguf_dense_load, is_gguf_packed_model
 
     if is_gguf_packed_model(model) or is_gguf_dense_load(model):
@@ -4815,7 +4810,6 @@ def _gguf_reused_checkpoint_dir(model, state_dict = None):
 
 
 def _vocab_resized_since_load(model, folder):
-    """Whether the embedding rows differ from the folder's vocab_size: `resize_model_vocab` or added tokens changed tensors the folder doesn't hold, so converting it would drop them."""
     try:
         with open(os.path.join(folder, "config.json"), "r", encoding = "utf-8") as file:
             on_disk = json.load(file)
@@ -4827,7 +4821,6 @@ def _vocab_resized_since_load(model, folder):
 
 
 def _gguf_reuses_loaded_checkpoint(model, state_dict = None):
-    """Whether a non-PEFT GGUF export converts the folder the model was loaded from."""
     return _gguf_reused_checkpoint_dir(model, state_dict) is not None
 
 
@@ -4892,7 +4885,7 @@ def _staged_checkpoint_copy_bytes(
         try:
             for link in (os.link, os.symlink):
                 try:
-                    link(linked[0][0], os.path.join(scratch, link.__name__))
+                    link(os.path.realpath(linked[0][0]), os.path.join(scratch, link.__name__))
                     return 0
                 except OSError:
                     continue
@@ -4911,8 +4904,7 @@ def _stage_reused_checkpoint(
     """A throwaway copy of the user's checkpoint folder for the converter to read. Weights are
     linked; everything else is copied, subfolders included, because the tokenizer save (e.g.
     additional_chat_templates/) and fix_sentencepiece_gguf rewrite files there and a link would
-    carry the write back into the user's checkpoint. `weight_files`: the only top-level weight set
-    files to stage."""
+    carry the write back into the user's checkpoint. `weight_files`: the only weight files staged."""
     import tempfile
 
     # A relative source would make every symlink below resolve against the staging folder.
@@ -4938,9 +4930,11 @@ def _stage_reused_checkpoint(
                 os.mkdir(dst)
                 _stage(src, dst)
             elif _gguf_stage_links(name, os.path.getsize(src)):
+                # Linux os.link hard-links a symlink itself, and a Hub snapshot's relative one breaks once moved.
+                target = os.path.realpath(src)
                 for link in (os.link, os.symlink):
                     try:
-                        link(src, dst)
+                        link(target, dst)
                         break
                     except OSError:
                         continue
@@ -4980,7 +4974,7 @@ def _sync_rope_section(target, effective, baseline):
 
 
 def _sync_staged_rope_config(model, staged_directory):
-    """Write the loaded model's RoPE settings into the staged config.json. A `rope_scaling` override or the auto extension for a longer `max_seq_length` lives only on `model.config`, so the reused checkpoint's config.json would make the GGUF lose it. Compared against the file read back through the same config class, so transformers' own normalisation (v5 folds `rope_theta` into `rope_parameters`) is not mistaken for an override. Only RoPE keys: the rest of the effective config (a bitsandbytes `quantization_config`) is not what the files hold."""
+    """Copy only RoPE overrides (set on model.config alone) into the staged config.json; diff against a same-class read-back, so v5's rope_theta folding into rope_parameters is not an override."""
     path = os.path.join(staged_directory, "config.json")
     try:
         config = model.config

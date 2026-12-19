@@ -101,12 +101,10 @@ _EXPORT_AUTO_OFFLOAD_KWARGS = {
 }
 
 
-# Host RAM kept free beyond the swapped layers, for the merge and the rest of the process.
 _EXPORT_RAM_HEADROOM_BYTES = 4 << 30
 
 
 def _checkpoint_files(model_id: str, token, local_files_only: bool):
-    """([(name, size)], local folder or None) of a checkpoint: a folder, the cached Hub snapshot when offline, else the Hub listing."""
     if Path(model_id).is_dir():
         folder = Path(model_id)
     elif local_files_only:
@@ -115,7 +113,6 @@ def _checkpoint_files(model_id: str, token, local_files_only: bool):
     else:
         info = HfApi(token = token).model_info(model_id, files_metadata = True)
         return [(f.rfilename, f.size or 0) for f in info.siblings or []], None
-    # stat() follows the snapshot's symlinks to the blobs.
     return [(p.name, p.stat().st_size) for p in folder.iterdir() if p.is_file()], folder
 
 
@@ -148,13 +145,13 @@ def _default_weight_bytes(
     stem: str,
     strict: bool = True,
 ) -> int:
-    """Bytes of the weight set a load without `variant` reads (`model.safetensors` or
-    `model-00001-of-00003.safetensors`); a repo can also ship variant sets such as
-    `model.fp16-*.safetensors`. Not `strict`: any `stem*` file with the suffix."""
-    default = re.compile(rf"{re.escape(stem)}(-\d+-of-\d+)?{re.escape(suffix)}")
-    if strict:
-        return sum(size for name, size in files if default.fullmatch(name))
-    # By name only: training_args.bin and optimizer.safetensors are not weights.
+    single = [size for name, size in files if name == stem + suffix]
+    if single:
+        return single[0]
+    shards = re.compile(rf"{re.escape(stem)}-\d+-of-\d+{re.escape(suffix)}")
+    chosen = [size for name, size in files if shards.fullmatch(name)]
+    if chosen or strict:
+        return sum(chosen)
     return sum(size for name, size in files if name.endswith(suffix) and name.startswith(stem))
 
 
@@ -164,9 +161,7 @@ def _checkpoint_weight_bytes(
     local_files_only: bool,
     load_fp32: bool = False,
 ) -> Optional[int]:
-    """Bytes a checkpoint's weights take once loaded for export, None when unknown. The export loads
-    with `dtype=None`, which is 16-bit, so an fp32 checkpoint takes half its size on disk; a
-    `load_fp32` load (BiCodec) takes twice a 16-bit checkpoint's."""
+    """In-memory bytes of the export load (16-bit; fp32 for `load_fp32`), None when unknown."""
     try:
         files, folder = _checkpoint_files(model_id, token, local_files_only)
         # Default names in either format first: the load reads `pytorch_model.bin` over a variant-only safetensors set.
@@ -189,8 +184,7 @@ def _checkpoint_weight_bytes(
 
 
 def _checkpoint_block_swappable(model_id: str, token, local_files_only: bool) -> bool:
-    """Whether `offload_layers` can stream this checkpoint's layers from host RAM: it reads only the
-    default `model.safetensors` set, so a `.bin`-only or variant-only base cannot be block-swapped."""
+    """`offload_layers` streams swapped layers from the default `model*.safetensors` set only."""
     try:
         files, _folder = _checkpoint_files(model_id, token, local_files_only)
         default = re.compile(r"model(-\d+-of-\d+)?\.safetensors")
@@ -200,7 +194,6 @@ def _checkpoint_block_swappable(model_id: str, token, local_files_only: bool) ->
 
 
 def _export_memory_budget() -> Optional[Tuple[int, int]]:
-    """(free bytes on the card the load uses, available system RAM bytes), None when unknown."""
     try:
         from utils import host_memory
         from utils.hardware.hardware import trusted_mem_get_info
@@ -208,7 +201,7 @@ def _export_memory_budget() -> Optional[Tuple[int, int]]:
         if torch is None or not torch.cuda.is_available():
             return None
         free, _total = trusted_mem_get_info(torch.cuda.current_device())
-        # Capped by an enforcing cgroup: a container's host-wide reading would approve a swap it can't hold.
+        # cgroup-capped: psutil reports host-wide RAM inside a container.
         ram_mib = host_memory.usable_host_ram_mib()
         if ram_mib is None:
             return None
@@ -223,9 +216,7 @@ def _adapter_base_fit(
     free_ram: int,
     swappable: bool = True,
 ) -> Tuple[dict, Optional[str]]:
-    """Placement for a 16-bit adapter base: (load kwargs, refusal). A spill past the GPU lands on the
-    meta device, where the merge cannot read it, so a base the GPU cannot hold is block-swapped into
-    host RAM instead, and refused before the load when RAM cannot hold the rest either."""
+    """(load kwargs, refusal) for a 16-bit base: a GPU spill lands on meta, which the merge cannot read."""
     reserve = _EXPORT_AUTO_OFFLOAD_KWARGS["device_map_planner_kwargs"]["reserve_bytes"]
     if weight_bytes <= free_vram - reserve:
         return {}, None
@@ -235,7 +226,8 @@ def _adapter_base_fit(
             f"This base model needs about {weight_bytes / gb:.0f} GB to merge the LoRA, but this "
             f"computer only has {free_vram / gb:.0f} GB of free GPU memory, and its weights are not "
             f"in the safetensors format needed to hold the rest in system memory. Run the export on "
-            f"a machine with more GPU memory, or use a safetensors copy of the base model."
+            f"a machine with more GPU memory, use a safetensors copy of the base model, or export the "
+            f"LoRA adapter alone."
         )
     if weight_bytes <= free_vram - reserve + free_ram - _EXPORT_RAM_HEADROOM_BYTES:
         return _EXPORT_AUTO_OFFLOAD_KWARGS, None
@@ -243,7 +235,7 @@ def _adapter_base_fit(
         f"This base model needs about {weight_bytes / gb:.0f} GB to merge the LoRA, but this "
         f"computer only has {free_vram / gb:.0f} GB of free GPU memory and {free_ram / gb:.0f} GB "
         f"of free system memory, so the merged export would fail. Run the export on a machine "
-        f"with more GPU or system memory."
+        f"with more GPU or system memory, or export the LoRA adapter alone."
     )
 
 
@@ -1392,6 +1384,9 @@ class ExportBackend:
         # True from a load's start until cleanup_memory clears the GPU cache.
         self._gpu_cache_dirty = False
 
+    def _peft_merge_refusal(self) -> Optional[str]:
+        return getattr(self, "_merge_refusal", None) if getattr(self, "is_peft", False) else None
+
     def _diffusion_refusal(self, method: str) -> Optional[str]:
         profile = getattr(self, "diffusion_lm_profile", None)
         if not profile:
@@ -1529,6 +1524,7 @@ class ExportBackend:
             self.diffusion_lm_profile = None
             self._gguf_base = None
             self._qat_export_applied = False
+            self._merge_refusal = None
 
             # Before the base / audio / vision probes: a decision run never reaches the chat loaders.
             from core.export.decision import decision_kind
@@ -1649,15 +1645,13 @@ class ExportBackend:
                 )
                 budget = _export_memory_budget() if weight_bytes else None
                 if budget:
-                    _offload_kw, refusal = _adapter_base_fit(weight_bytes, *budget)
+                    _offload_kw, self._merge_refusal = _adapter_base_fit(weight_bytes, *budget)
                     if _offload_kw and not _checkpoint_block_swappable(
                         base_model, token, local_files_only
                     ):
-                        _offload_kw, refusal = _adapter_base_fit(
+                        _offload_kw, self._merge_refusal = _adapter_base_fit(
                             weight_bytes, *budget, swappable = False
                         )
-                    if refusal:
-                        return False, refusal
 
             if self._audio_type == "csm":
                 from unsloth import FastModel
@@ -1840,14 +1834,12 @@ class ExportBackend:
                 self.is_peft = adapter_config.exists()
             else:
                 self.is_peft = isinstance(model, (PeftModel, PeftModelForCausalLM))
-                # A single-GPU full-precision spill loads silently, and the merge cannot read the spilled weights.
+                # A single-GPU full-precision spill loads silently; the merge cannot read the spilled weights.
                 if self.is_peft and not _device_map_kw and _cpu_offloaded_modules(model):
-                    del model
-                    self.cleanup_memory()
-                    return False, (
+                    self._merge_refusal = self._merge_refusal or (
                         "The base model did not fit in GPU memory, so part of it was left in system "
                         "memory where the LoRA merge cannot read it. Run the export on a machine "
-                        "with more GPU memory."
+                        "with more GPU memory, or export the LoRA adapter alone."
                     )
                 _restore_use_cache(model)
 
@@ -2252,7 +2244,7 @@ class ExportBackend:
             return False, _export_runtime_message(), None
         if not self.current_model or not self.current_tokenizer:
             return False, "No model loaded. Please select a checkpoint first.", None
-        refusal = self._diffusion_refusal("merged")
+        refusal = self._diffusion_refusal("merged") or self._peft_merge_refusal()
         if refusal:
             return False, refusal, None
         if compressed_method == QAT_EXPORT_METHOD:
@@ -2818,7 +2810,7 @@ class ExportBackend:
             )
         if not self.current_model or not self.current_tokenizer:
             return False, "No model loaded. Please select a checkpoint first.", None
-        refusal = self._diffusion_refusal("gguf")
+        refusal = self._diffusion_refusal("gguf") or self._peft_merge_refusal()
         if refusal:
             return False, refusal, None
 
