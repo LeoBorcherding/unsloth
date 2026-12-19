@@ -7,6 +7,7 @@ offloaded parameters sit on the meta device, where save_pretrained cannot read t
 from __future__ import annotations
 
 import json
+import os
 import sys
 import types
 from pathlib import Path
@@ -220,7 +221,40 @@ def test_a_single_file_variant_load_converts_its_variant_snapshot(hub_cache):
     assert unsloth_save._gguf_reused_checkpoint_dir(model) == str(hub_cache)
 
 
-def test_a_snapshot_holding_another_variants_weights_is_not_converted(hub_cache):
+def _staged_weight_names(model, tmp_path):
+    staged = unsloth_save._stage_reused_checkpoint(
+        unsloth_save._gguf_reused_checkpoint_dir(model),
+        str(tmp_path / "gguf"),
+        unsloth_save._hub_snapshot_weight_files(model),
+    )
+    return {n for n in os.listdir(staged) if unsloth_save._is_weight_set_file(n)}
+
+
+def test_another_variants_weights_are_left_out_of_the_staged_copy(hub_cache, tmp_path):
     """convert_hf_to_gguf reads every model*.safetensors: both variants would land in one GGUF."""
     (hub_cache / "model.fp16-00001-of-00001.safetensors").write_bytes(b"\0" * 8)
-    assert unsloth_save._gguf_reused_checkpoint_dir(_offloaded_model()) is None
+    model = _offloaded_model()
+    assert unsloth_save._gguf_reused_checkpoint_dir(model) == str(hub_cache)
+    assert _staged_weight_names(model, tmp_path) == {*SHARDS, "model.safetensors.index.json"}
+
+
+def test_a_default_bin_beside_a_variant_only_safetensors_is_staged_alone(hub_cache, tmp_path):
+    """No-variant load of `pytorch_model.bin` + `model.fp16.safetensors` reads the .bin; the converter
+    would prefer the variant safetensors unless the staged copy leaves it out."""
+    for name in [*SHARDS, "model.safetensors.index.json"]:
+        (hub_cache / name).unlink()
+    (hub_cache / "pytorch_model.bin").write_bytes(b"\0" * 8)
+    (hub_cache / "model.fp16.safetensors").write_bytes(b"\0" * 8)
+    model = _offloaded_model()
+    assert unsloth_save._gguf_reused_checkpoint_dir(model) == str(hub_cache)
+    assert _staged_weight_names(model, tmp_path) == {"pytorch_model.bin"}
+
+
+def test_a_local_folder_is_staged_whole(tmp_path):
+    folder = tmp_path / "local"
+    folder.mkdir()
+    (folder / "model.safetensors").write_bytes(b"\0" * 8)
+    (folder / "model.fp16.safetensors").write_bytes(b"\0" * 8)
+    model = _offloaded_model()
+    model.config._name_or_path = str(folder)
+    assert unsloth_save._hub_snapshot_weight_files(model) is None

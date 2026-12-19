@@ -4714,26 +4714,46 @@ def _offloaded_hub_snapshot(model, repo_id):
             local_files_only = True,
         )
         snapshot = os.path.dirname(config)
-        variant = getattr(model, "_unsloth_hub_variant", None)
-        # convert_hf_to_gguf reads either format, sharded or not.
-        for single in ("model.safetensors", "pytorch_model.bin"):
-            index = os.path.join(
-                snapshot, _weights_name_with_variant(single + ".index.json", variant)
-            )
-            weights = {_weights_name_with_variant(single, variant)}
-            if os.path.isfile(index):
-                with open(index, "r", encoding = "utf-8") as file:
-                    weights = set(json.load(file).get("weight_map", {}).values())
-                if not weights or not all(
-                    os.path.isfile(os.path.join(snapshot, shard)) for shard in weights
-                ):
-                    return None
-            elif not os.path.isfile(os.path.join(snapshot, next(iter(weights)))):
-                continue
-            return snapshot if _converter_weight_files(snapshot) == weights else None
-        return None
+        if _selected_weight_files(snapshot, getattr(model, "_unsloth_hub_variant", None)) is None:
+            return None
+        return snapshot
     except Exception:
         return None
+
+
+def _selected_weight_files(snapshot, variant):
+    """The weight files a load with `variant` reads from a snapshot, with their index, else None when
+    any is missing. The staged copy keeps only these: the converter reads every `model*.safetensors`
+    (else every `pytorch_model*.bin`), so another variant's files left beside them would be mixed in."""
+    # convert_hf_to_gguf reads either format, sharded or not.
+    for single in ("model.safetensors", "pytorch_model.bin"):
+        index_name = _weights_name_with_variant(single + ".index.json", variant)
+        index = os.path.join(snapshot, index_name)
+        weights = {_weights_name_with_variant(single, variant)}
+        if os.path.isfile(index):
+            with open(index, "r", encoding = "utf-8") as file:
+                weights = set(json.load(file).get("weight_map", {}).values())
+            if not weights or not all(
+                os.path.isfile(os.path.join(snapshot, shard)) for shard in weights
+            ):
+                return None
+            return weights | {index_name}
+        if os.path.isfile(os.path.join(snapshot, next(iter(weights)))):
+            return weights
+    return None
+
+
+def _hub_snapshot_weight_files(model):
+    """The weight set to stage when the reused checkpoint is a Hub snapshot, else None (a local folder is staged whole)."""
+    name_or_path = getattr(model, "_unsloth_modelscope_snapshot", None) or getattr(
+        getattr(model, "config", None), "_name_or_path", None
+    )
+    if not name_or_path or os.path.isdir(str(name_or_path)):
+        return None
+    snapshot = _offloaded_hub_snapshot(model, name_or_path)
+    if snapshot is None:
+        return None
+    return _selected_weight_files(snapshot, getattr(model, "_unsloth_hub_variant", None))
 
 
 def _weights_name_with_variant(name, variant):
@@ -4744,11 +4764,11 @@ def _weights_name_with_variant(name, variant):
     return f"{stem}.{variant}.{extension}"
 
 
-def _converter_weight_files(folder):
-    """The weight files convert_hf_to_gguf reads from a folder: every `model*.safetensors`, else every `pytorch_model*.bin`. A snapshot also holding another variant's weights would mix both into one GGUF."""
-    names = os.listdir(folder)
-    safetensors = {n for n in names if n.startswith("model") and n.endswith(".safetensors")}
-    return safetensors or {n for n in names if n.startswith("pytorch_model") and n.endswith(".bin")}
+def _is_weight_set_file(name):
+    """A `model*` / `pytorch_model*` weight or index file: the files a staged copy keeps only from the selected set."""
+    return (name.startswith("model") and ".safetensors" in name) or (
+        name.startswith("pytorch_model") and ".bin" in name
+    )
 
 
 def _gguf_reused_checkpoint_dir(model, state_dict = None):
@@ -4883,11 +4903,16 @@ def _staged_checkpoint_copy_bytes(
         return 0
 
 
-def _stage_reused_checkpoint(source, gguf_directory):
+def _stage_reused_checkpoint(
+    source,
+    gguf_directory,
+    weight_files = None,
+):
     """A throwaway copy of the user's checkpoint folder for the converter to read. Weights are
     linked; everything else is copied, subfolders included, because the tokenizer save (e.g.
     additional_chat_templates/) and fix_sentencepiece_gguf rewrite files there and a link would
-    carry the write back into the user's checkpoint."""
+    carry the write back into the user's checkpoint. `weight_files`: the only top-level weight set
+    files to stage."""
     import tempfile
 
     # A relative source would make every symlink below resolve against the staging folder.
@@ -4900,6 +4925,13 @@ def _stage_reused_checkpoint(source, gguf_directory):
         for name in os.listdir(src_dir):
             src = os.path.join(src_dir, name)
             dst = os.path.join(dst_dir, name)
+            if (
+                weight_files is not None
+                and src_dir == source
+                and _is_weight_set_file(name)
+                and name not in weight_files
+            ):
+                continue
             if os.path.isdir(src):
                 if (staging_real + os.sep).startswith(os.path.realpath(src) + os.sep):
                     continue  # the GGUF output folder sits inside the checkpoint
@@ -5880,7 +5912,9 @@ def unsloth_save_pretrained_gguf(
                 )
                 # A staged copy, so the BOS-stripped tokenizer never lands in the user's checkpoint.
                 try:
-                    staged_directory = _stage_reused_checkpoint(original_path, gguf_directory)
+                    staged_directory = _stage_reused_checkpoint(
+                        original_path, gguf_directory, _hub_snapshot_weight_files(self)
+                    )
                     save_directory = staged_directory
                     _sync_staged_rope_config(self, staged_directory)
                     # Persist tokenizer fixes (BOS stripping) so the GGUF converter reads the corrected chat template.
