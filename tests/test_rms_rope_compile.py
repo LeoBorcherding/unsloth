@@ -207,11 +207,15 @@ def test_rope_compiled_matches_eager(shape, with_indices, dtype):
         assert _graph_breaks() == 0
 
 
+# _rope_kernel_launches profiles ProfilerActivity.CUDA and counts DeviceType.CUDA events only.
+counts_cuda_launches = pytest.mark.skipif(
+    not has_real_cuda(), reason = "counts launches through the CUDA profiler activity (CUDA / ROCm)"
+)
+
+
 def _rope_kernel_launches(fn, *args):
     from torch.profiler import ProfilerActivity, profile
 
-    if not has_real_cuda():
-        pytest.skip("counts launches through the CUDA profiler activity (CUDA / ROCm)")
     accel.synchronize()
     with profile(activities = [ProfilerActivity.CUDA]) as prof:
         out = fn(*args)
@@ -220,6 +224,7 @@ def _rope_kernel_launches(fn, *args):
     return out, sum("_rope_embedding_QK" in name for name in names)
 
 
+@counts_cuda_launches
 @pytest.mark.parametrize("one_launch", [True, False], ids = ["one_launch", "per_tensor"])
 def test_rope_compiled_positions_one_launch_each_way(monkeypatch, one_launch):
     """Compiled positions RoPE: one launch each way (per tensor with the flag off), eager's bytes."""
@@ -244,6 +249,7 @@ def test_rope_compiled_positions_one_launch_each_way(monkeypatch, one_launch):
     assert _graph_breaks() == 0
 
 
+@counts_cuda_launches
 @pytest.mark.parametrize("grad", ["q", "k"])
 def test_rope_compiled_positions_one_sided_grad_stays_per_tensor(grad):
     if not TRACEABLE:
