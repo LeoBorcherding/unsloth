@@ -663,8 +663,9 @@ def test_graph_break_is_not_mistaken_for_a_kernel_failure(nf4_kernels, monkeypat
 
 # Runs as a module-level script: only that shape reproduced the torch 2.10 stale reads.
 _STALE_MEMORY_SCRIPT = """
-import sys, torch
+import os, sys, torch
 sys.path.insert(0, sys.argv[1])
+sys.path.insert(0, os.path.join(sys.argv[1], "_shared"))  # the test module imports real_accelerator
 from unsloth.kernels import fast_lora
 import test_bnb_integration_compile as t
 DEVICE = t.DEVICE

@@ -4,6 +4,7 @@
 """The helpers in tests/_shared/real_accelerator.py agree with each other and with Unsloth."""
 
 import ast
+import re
 import textwrap
 from pathlib import Path
 
@@ -109,5 +110,33 @@ def test_no_subprocess_script_uses_accel():
                 and "accel." in node.value
             ):
                 if "import" in node.value and "\n" in node.value and not _defines_accel(node.value):
+                    found.append(f"{path.relative_to(tests)}:{node.lineno}")
+    assert not found, found
+
+
+def _imports_real_accelerator(path):
+    tree = ast.parse(path.read_text(encoding = "utf-8"))
+    return any(isinstance(n, ast.ImportFrom) and n.module == "real_accelerator" for n in tree.body)
+
+
+def test_child_scripts_put_shared_on_the_path_for_test_modules():
+    # Only tests/conftest.py adds tests/_shared; a child script that imports a test module needs it too,
+    # unless the parent hands its own sys.path down through PYTHONPATH.
+    tests = Path(__file__).resolve().parents[1]
+    found = []
+    for path in sorted(tests.rglob("*.py")):
+        try:
+            source = path.read_text(encoding = "utf-8")
+            tree = ast.parse(source)
+        except (SyntaxError, UnicodeDecodeError):
+            continue
+        if "PYTHONPATH" in source:
+            continue
+        for node in ast.walk(tree):
+            if not (isinstance(node, ast.Constant) and isinstance(node.value, str)):
+                continue
+            for name in re.findall(r"^import (test_\w+)", node.value, flags = re.M):
+                module = tests / f"{name}.py"
+                if module.is_file() and _imports_real_accelerator(module) and "_shared" not in node.value:
                     found.append(f"{path.relative_to(tests)}:{node.lineno}")
     assert not found, found
