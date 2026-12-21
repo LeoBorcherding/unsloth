@@ -144,6 +144,13 @@ export function isDecisionConnection(
   );
 }
 
+/** Speech, transcription and image pickers: Claude Agent answers chat only. */
+export function servesMediaRequests(
+  provider: Pick<ExternalProviderConfig, "providerType" | "decisionsOnly">,
+): boolean {
+  return !isDecisionConnection(provider) && provider.providerType !== "claude_agent";
+}
+
 export function connectionApiFields(
   apiType: ConnectionApiType | undefined,
 ): Pick<ExternalProviderConfig, "apiType" | "decisionsOnly"> {
@@ -156,12 +163,12 @@ export function connectionApiFields(
 const NON_VISION_PROVIDER_TYPES = new Set<string>([
   "github_copilot",
   "cohere",
-  "deepseek",
   "mistral",
 ]);
 const VISION_CAPABLE_PROVIDER_TYPES = new Set<string>([
   "openai",
   "anthropic",
+  "claude_agent",
   "gemini",
   "minimax",
   "openrouter",
@@ -267,9 +274,6 @@ export function pruneProviderModelCapabilities(knownProviderTypes: Iterable<stri
 }
 
 
-// The backend strips image parts for these, so do not allow attachments.
-const IMAGE_STRIPPING_PROVIDER_TYPES = new Set<string>(["deepseek"]);
-
 export function providerModelSupportsVision(
   providerType: string | null | undefined,
   modelId: string | null | undefined,
@@ -280,7 +284,6 @@ export function providerModelSupportsVision(
     const capability = registryCapabilitiesFor(providerType)?.[modelId];
     if (typeof capability?.vision === "boolean") return capability.vision;
   }
-  if (providerType != null && IMAGE_STRIPPING_PROVIDER_TYPES.has(providerType)) return false;
   const catalogVision = modelCatalogSupportsVision(providerType, modelId);
   if (catalogVision != null) return catalogVision;
   return providerTypeSupportsVision(providerType);
@@ -437,6 +440,7 @@ export const CUSTOM_BACKEND_PROVIDER_TYPE = "openai";
 export const LEGACY_CUSTOM_PROVIDER_TYPE = "custom";
 export const CUSTOM_PROVIDER_DISPLAY_NAME = "Custom";
 const OPENAI_CODEX_PROVIDER_TYPE = "openai_codex";
+export const CLAUDE_AGENT_PROVIDER_TYPE = "claude_agent";
 export const PROVIDER_MAX_OUTPUT_TOKENS_MIN = 64;
 export const FIRST_TOKEN_TIMEOUT_MAX_MINUTES = 10080;
 

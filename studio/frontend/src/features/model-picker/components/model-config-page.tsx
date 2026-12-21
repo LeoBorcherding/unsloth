@@ -271,6 +271,7 @@ import {
   subscribeAdvancedSettingsOpen,
   sameEngramPrecision,
 } from "../model-config/per-model-config";
+import { withSavedSizing } from "../model-config/loaded-config-sizing";
 import {
   DeleteConfirmDialog,
   type EngramTableDetail,
@@ -3292,7 +3293,14 @@ function ModelConfigEditor({
   const resolveInitial = () => {
     const resolved = resolveInitialConfig(configId, target.ggufVariant);
     if (loadedConfig) {
-      return { config: loadedConfig, remembered: resolved.remembered };
+      return {
+        config: withSavedSizing(
+          loadedConfig,
+          resolved.remembered ? resolved.config : null,
+          getRunSettingsLoadedOnce(configId, target.ggufVariant)?.sent ?? null,
+        ),
+        remembered: resolved.remembered,
+      };
     }
     if (initialConfig) {
       return {

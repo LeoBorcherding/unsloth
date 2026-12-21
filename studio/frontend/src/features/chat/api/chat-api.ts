@@ -2137,11 +2137,14 @@ export function createReasoningOnlyLengthCheck({
   cap,
   contextLength,
   kvCacheHint = false,
+  local = false,
 }: {
   cap: number | null;
   contextLength: number | null;
   kvCacheHint?: boolean;
+  local?: boolean;
 }) {
+  let checkpoint = false;
   let terminalFinishReason: string | null = null;
   let sawAssistantContent = false;
   let sawReasoningContent = false;
@@ -2155,11 +2158,13 @@ export function createReasoningOnlyLengthCheck({
     observe(chunk: unknown) {
       if (!chunk || typeof chunk !== "object") return;
       const {
+        reasoning_checkpoint,
         usage: parsedUsage,
         timings: parsedTimings,
         _toolEvent: parsedToolEvent,
         choices: parsedChoices,
       } = chunk as {
+        reasoning_checkpoint?: boolean;
         usage?: { prompt_tokens?: number };
         timings?: { predicted_n?: number };
         _toolEvent?: { type?: string };
@@ -2189,12 +2194,14 @@ export function createReasoningOnlyLengthCheck({
         }
         if (choice.finish_reason) {
           terminalFinishReason = choice.finish_reason;
+          checkpoint = local && reasoning_checkpoint === true;
         }
       }
     },
     throwIfReasoningOnlyLength() {
       if (
         terminalFinishReason === "length" &&
+        !checkpoint &&
         sawReasoningContent &&
         !sawAssistantContent
       ) {
@@ -2337,6 +2344,7 @@ export async function* streamChatCompletions(
   const lengthCheck = createReasoningOnlyLengthCheck({
     cap: payload.max_tokens ?? null,
     contextLength: loadedContextLength ?? null,
+    local: !payload.provider_id && !payload.external_model,
     kvCacheHint,
   });
 

@@ -2,6 +2,7 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import { loadedModelsFromStatus } from "@/features/model-picker/loaded-models";
+import { isDisplacedChatSelection } from "@/features/chat/lib/displaced-chat-model";
 import { modelErrorToast } from "@/lib/model-error-toast";
 import {
   engineDisplayName,
@@ -543,6 +544,7 @@ export function syncModelCapabilities(
     has_audio_input?: boolean;
     has_video_input?: boolean;
     speaks?: boolean;
+    chat_audio?: boolean;
   },
 ): void {
   const store = useChatRuntimeStore.getState();
@@ -558,6 +560,7 @@ export function syncModelCapabilities(
     hasVideoInput: Boolean(resp.has_video_input),
 
     speaks: Boolean(resp.speaks),
+    chatAudio: Boolean(resp.chat_audio),
   };
   const idx = models.findIndex((m) => m.id === modelId);
   if (idx === -1) {
@@ -793,6 +796,18 @@ export async function syncInferenceStatusToStore(options?: {
       !isSpeechOnlyStatus(statusRes) &&
       !isTranslationHeldSlot(statusRes.active_model, selectedCheckpoint) &&
       !(statusLoading && options?.externalChatSlotLoad);
+    // A character's load displaced the chat's model: keep the pick until it is loaded back.
+    if (
+      isDisplacedChatSelection(selectedCheckpoint, variantNow) &&
+      selectedCheckpoint &&
+      !isExternalSelectionActive &&
+      !selectionChanged &&
+      (resolveInferenceCheckpointId(statusRes) !== selectedCheckpoint ||
+        (statusRes.gguf_variant ?? null) !== (variantNow ?? null))
+    ) {
+      useChatRuntimeStore.setState({ residentCheckpoint: null });
+      return;
+    }
     if (
       chatActiveModel &&
       !isExternalSelectionActive &&
