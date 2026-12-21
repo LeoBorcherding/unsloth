@@ -482,3 +482,25 @@ def test_other_platforms_get_no_overlay_opt_outs(monkeypatch, tmp_path):
     monkeypatch.setattr(sys, "platform", "darwin")
     env = LlamaCppBackend._llama_server_env_for_binary(str(binary))
     assert not set(LlamaCppBackend._VULKAN_OVERLAY_LAYER_OPT_OUTS) & set(env)
+
+
+@pytest.mark.parametrize(
+    "healthy, returncode, cancelled, cleared",
+    [
+        (True, None, False, True),
+        (False, 1, False, True),  # KV write or another ordinary failure past startup
+        (False, None, False, True),  # still running when the wait gave up
+        (False, 0xC0000005, False, False),  # the retry crashed too
+        (False, -11, False, False),
+        (False, 1, True, False),  # cancelled: proves nothing
+    ],
+)
+def test_layer_retry_counts_any_failure_past_startup_as_cleared(healthy, returncode, cancelled, cleared):
+    assert LlamaCppBackend._layer_retry_cleared(healthy, returncode, cancelled) is cleared
+
+
+def test_layer_retry_precedes_the_kv_write_stepdown():
+    source = (Path(_BACKEND_DIR) / "core" / "inference" / "llama_cpp.py").read_text(
+        encoding = "utf-8"
+    )
+    assert source.index('label = "-nolayers"') < source.index('label = "-kvwrite"')

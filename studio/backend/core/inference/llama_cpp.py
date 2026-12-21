@@ -22204,6 +22204,13 @@ class LlamaCppBackend:
                 env[key] = value
 
     @classmethod
+    def _layer_retry_cleared(
+        cls, healthy: bool, returncode: Optional[int], cancelled: bool = False
+    ) -> bool:
+        # A retry that failed some other way (KV write, timeout) still got past the layer crash.
+        return healthy or (not cancelled and not cls._is_signal_crash(returncode))
+
+    @classmethod
     def _should_retry_without_vulkan_layers(
         cls,
         binary: Optional[str],
@@ -55270,11 +55277,18 @@ class LlamaCppBackend:
                         self._kill_process()
                         _layers_saved = self._disable_implicit_vulkan_layers(env)
                         healthy = _spawn_and_wait(cmd, label = "-nolayers")
-                        if healthy or not _load_cancelled():
-                            LlamaCppBackend._vulkan_layers_faulted = healthy
-                        if healthy:
+                        _proc_snap_layers = self._process
+                        _layers_cleared = self._layer_retry_cleared(
+                            healthy,
+                            _proc_snap_layers.poll() if _proc_snap_layers is not None else None,
+                            _load_cancelled(),
+                        )
+                        if _layers_cleared or not _load_cancelled():
+                            LlamaCppBackend._vulkan_layers_faulted = _layers_cleared
+                        if _layers_cleared:
+                            # Later rungs (KV write, FA, CPU) respawn with the layer-free env too.
                             logger.warning(
-                                "llama-server started with implicit Vulkan layers disabled; "
+                                "llama-server got past startup with implicit Vulkan layers disabled; "
                                 "an installed Vulkan layer caused the crash."
                             )
                         else:
