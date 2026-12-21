@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import { DisclosureSummary } from "@/components/context-summary";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -57,10 +58,10 @@ export function ProjectOverlapDialog({
             {overlap?.cwd}
           </p>
           <details className="min-w-0 rounded-lg border border-border/60 p-3">
-            <summary className="cursor-pointer rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
+            <DisclosureSummary>
               {overlap?.conversations.length ?? 0} other active coding
               conversation(s)
-            </summary>
+            </DisclosureSummary>
             <ul className="mt-2 max-h-24 space-y-1 overflow-y-auto break-all font-mono text-xs">
               {overlap?.conversations.map(({ id }) => (
                 <li key={id}>{id}</li>
