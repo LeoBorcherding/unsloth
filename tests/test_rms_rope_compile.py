@@ -11,6 +11,7 @@ import pytest
 import torch
 from real_accelerator import (
     accel,
+    has_real_cuda,
     has_real_unsloth_accelerator,
     unsloth_device_type,
 )  # tests/_shared, on sys.path via tests/conftest.py
@@ -209,6 +210,8 @@ def test_rope_compiled_matches_eager(shape, with_indices, dtype):
 def _rope_kernel_launches(fn, *args):
     from torch.profiler import ProfilerActivity, profile
 
+    if not has_real_cuda():
+        pytest.skip("counts launches through the CUDA profiler activity (CUDA / ROCm)")
     accel.synchronize()
     with profile(activities = [ProfilerActivity.CUDA]) as prof:
         out = fn(*args)

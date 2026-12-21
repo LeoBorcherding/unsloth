@@ -13,15 +13,16 @@ import torch
 from real_accelerator import (
     accel,
     device_module,
-    has_real_unsloth_accelerator,
+    has_real_cuda,
     unsloth_device_type,
 )  # tests/_shared, on sys.path via tests/conftest.py
 
 import unsloth.models._decode_graphs as G
 from unsloth.kernels import utils as kernel_utils
 
+# _decode_graphs captures with torch.cuda streams and CUDAGraph.
 cuda = pytest.mark.skipif(
-    not has_real_unsloth_accelerator(), reason = "needs a supported accelerator"
+    not has_real_cuda(), reason = "graph decode captures through the torch.cuda API (CUDA / ROCm)"
 )
 DEVICE = unsloth_device_type()
 

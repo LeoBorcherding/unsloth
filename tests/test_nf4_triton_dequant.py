@@ -11,14 +11,15 @@ import pytest
 import torch
 from real_accelerator import (
     accel,
-    has_real_unsloth_accelerator,
+    has_real_cuda,
     unsloth_device_type,
 )  # tests/_shared, on sys.path via tests/conftest.py
 
 DEVICE = unsloth_device_type()
 
-if not has_real_unsloth_accelerator():
-    pytest.skip("needs a supported accelerator", allow_module_level = True)
+# dequantize_nf4 reads torch.cuda.current_device() on every call.
+if not has_real_cuda():
+    pytest.skip("dequantize_nf4 uses the torch.cuda API (CUDA / ROCm)", allow_module_level = True)
 
 pytest.importorskip("triton")
 bnb_functional = pytest.importorskip("bitsandbytes.functional")
