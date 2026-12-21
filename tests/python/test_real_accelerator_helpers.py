@@ -137,6 +137,10 @@ def test_child_scripts_put_shared_on_the_path_for_test_modules():
                 continue
             for name in re.findall(r"^import (test_\w+)", node.value, flags = re.M):
                 module = tests / f"{name}.py"
-                if module.is_file() and _imports_real_accelerator(module) and "_shared" not in node.value:
+                if (
+                    module.is_file()
+                    and _imports_real_accelerator(module)
+                    and "_shared" not in node.value
+                ):
                     found.append(f"{path.relative_to(tests)}:{node.lineno}")
     assert not found, found
