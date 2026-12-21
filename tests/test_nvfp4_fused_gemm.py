@@ -7,7 +7,7 @@ from real_accelerator import (
     accel,
     has_native_bf16,
     has_real_cuda,
-    has_real_unsloth_accelerator,
+    has_real_nvidia,
     unsloth_device_type,
 )
 
@@ -17,8 +17,8 @@ DEVICE = unsloth_device_type()
 
 pytestmark = [
     pytest.mark.gpu,
-    pytest.mark.skipif(not has_real_unsloth_accelerator(), reason = "needs a supported accelerator"),
-    pytest.mark.skipif(torch.version.hip is not None, reason = "the fused path is CUDA only"),
+    # nvfp4._fused_ok refuses HIP and non-CUDA tensors.
+    pytest.mark.skipif(not has_real_nvidia(), reason = "the fused path is NVIDIA only"),
 ]
 
 
@@ -401,7 +401,7 @@ def test_offset_width_follows_the_strided_span(N):
 
 
 @pytest.mark.skipif(
-    not has_real_unsloth_accelerator() or accel.device_count() < 2, reason = "needs two GPUs"
+    accel.device_count() < 2, reason = "needs two GPUs"
 )
 def test_operands_on_another_device_stay_dense(N, monkeypatch):
     monkeypatch.setenv("UNSLOTH_NVFP4_FUSED_MAX_ROWS", "64")

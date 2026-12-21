@@ -22,13 +22,7 @@ import types
 import pytest
 import torch
 from llama_patch_isolation import restore_llama_patches  # noqa: F401
-from real_accelerator import (
-    accel,
-    has_native_bf16,
-    has_real_cuda,
-    has_real_unsloth_accelerator,
-    unsloth_device_type,
-)
+from real_accelerator import accel, has_native_bf16, has_real_cuda, unsloth_device_type
 
 import unsloth  # noqa: F401
 from unsloth.models.compressed_tensors_bnb import _transformers_supports_weight_converters
@@ -47,8 +41,9 @@ DEVICE = unsloth_device_type()
 
 HAS_CONVERTERS = _transformers_supports_weight_converters()
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+# int4_packed launches through torch.cuda.device / current_device / device properties.
 needs_gpu = pytest.mark.skipif(
-    not has_real_unsloth_accelerator(), reason = "needs a supported accelerator"
+    not has_real_cuda(), reason = "the int4 kernels use the torch.cuda API (CUDA / ROCm)"
 )
 needs_ct = pytest.mark.skipif(not HAS_CT, reason = "needs compressed-tensors")
 
@@ -156,7 +151,7 @@ def test_kernels_decode_bit_exact_and_multiply_like_dense(
 
 
 def _has_marlin():
-    if not has_real_unsloth_accelerator():
+    if not has_real_cuda():
         return False
     import unsloth.kernels.int4_packed as ip
     return bool(ip._marlin_api())

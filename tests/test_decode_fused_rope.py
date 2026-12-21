@@ -6,12 +6,13 @@ unfused decode op sequence they replace, both against an fp64 reference, plus th
 
 import pytest
 import torch
-from real_accelerator import accel, has_real_unsloth_accelerator, unsloth_device_type
+from real_accelerator import accel, has_real_cuda, unsloth_device_type
 
 DEVICE = unsloth_device_type()
 
-if not has_real_unsloth_accelerator():
-    pytest.skip("needs a supported accelerator", allow_module_level = True)
+# decode_rope_inplace and the fused QK-norm decode refuse non-"cuda" tensors.
+if not has_real_cuda():
+    pytest.skip("the decode RoPE kernels take torch.cuda tensors (CUDA / ROCm)", allow_module_level = True)
 
 pytest.importorskip("triton")
 
@@ -231,7 +232,7 @@ def test_decode_split_sync_and_mixed_devices(monkeypatch):
 
 
 @pytest.mark.skipif(
-    not has_real_unsloth_accelerator() or accel.device_count() < 2, reason = "needs two real GPUs"
+    accel.device_count() < 2, reason = "needs two real GPUs"
 )
 def test_decode_rope_on_another_device_orders_with_the_copy():
     # Rotate on GPU 1 with GPU 0 current, then copy to GPU 0: the copy must see rotated values.

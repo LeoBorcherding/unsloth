@@ -9,14 +9,12 @@ import pytest
 torch = pytest.importorskip("torch")
 pytest.importorskip("triton")
 
-from real_accelerator import accel, has_real_unsloth_accelerator, unsloth_device_type
+from real_accelerator import accel, has_real_nvidia, unsloth_device_type
 
 DEVICE = unsloth_device_type()
 
-pytestmark = pytest.mark.skipif(
-    not has_real_unsloth_accelerator() or torch.version.hip is not None,
-    reason = "needs a supported accelerator",
-)
+# fp8._scale_dequant_one_pass_ok takes CUDA tensors on non-ROCm torch only.
+pytestmark = pytest.mark.skipif(not has_real_nvidia(), reason = "the one-pass kernel is NVIDIA only")
 
 
 @pytest.fixture(scope = "module")

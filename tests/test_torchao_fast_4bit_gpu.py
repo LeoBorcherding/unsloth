@@ -8,17 +8,10 @@ import pytest
 torch = pytest.importorskip("torch")
 pytest.importorskip("torchao.optim")
 
-from real_accelerator import (
-    accel,
-    has_native_bf16,
-    has_real_unsloth_accelerator,
-    unsloth_device_type,
-)  # noqa: E402
+from real_accelerator import accel, has_native_bf16, has_real_nvidia, unsloth_device_type  # noqa: E402
 
-pytestmark = pytest.mark.skipif(
-    not has_real_unsloth_accelerator() or torch.version.hip is not None,
-    reason = "needs a supported accelerator (ROCm excluded)",
-)
+# The fast step and its plan are NVIDIA only (torchao_fast_4bit._kernels, torch.cuda.device in the plan).
+pytestmark = pytest.mark.skipif(not has_real_nvidia(), reason = "the fast 4-bit step is NVIDIA only")
 DEVICE = unsloth_device_type()
 
 SHAPES = [(256, 64), (128, 384), (1 << 16,), (1000,), (48, 128), (300,)]

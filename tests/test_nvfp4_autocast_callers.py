@@ -6,7 +6,7 @@ import os
 import types
 
 import pytest
-from real_accelerator import has_native_bf16, has_real_unsloth_accelerator, unsloth_device_type
+from real_accelerator import has_native_bf16, has_real_nvidia, unsloth_device_type
 
 torch = pytest.importorskip("torch")
 
@@ -14,8 +14,8 @@ DEVICE = unsloth_device_type()
 
 pytestmark = [
     pytest.mark.gpu,
-    pytest.mark.skipif(not has_real_unsloth_accelerator(), reason = "needs a supported accelerator"),
-    pytest.mark.skipif(torch.version.hip is not None, reason = "the fused path is CUDA only"),
+    # nvfp4._fused_ok refuses HIP and non-CUDA tensors.
+    pytest.mark.skipif(not has_real_nvidia(), reason = "the fused path is NVIDIA only"),
     pytest.mark.skipif(not has_native_bf16(), reason = "needs bf16"),
 ]
 
