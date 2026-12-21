@@ -47,10 +47,10 @@ test("the picker adopts a handoff's own target and load callback", () => {
 
 test("Tools and Retrieval sit above Preset and Sampling in the sidebar", () => {
   const sheet = readSrc("features/chat/chat-settings-sheet.tsx");
-  const tools = sheet.indexOf('label="Tools"');
-  const retrieval = sheet.indexOf('label="Retrieval"');
-  const preset = sheet.indexOf('label="Preset"');
-  const sampling = sheet.indexOf('label="Sampling"');
+  const tools = sheet.indexOf('stateKey="Tools"');
+  const retrieval = sheet.indexOf('stateKey="Retrieval"');
+  const preset = sheet.indexOf('stateKey="Preset"');
+  const sampling = sheet.indexOf('stateKey="Sampling"');
   assert.ok(tools > 0 && retrieval > tools);
   assert.ok(preset > retrieval && sampling > preset);
 });
