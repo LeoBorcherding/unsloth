@@ -18,7 +18,8 @@ from grouped_gemm.kernels.tuning import (
 )
 
 # tests/_shared is not importable here: the current accelerator, else "cuda" as before.
-_ACCELERATOR = torch.accelerator.current_accelerator() if torch.accelerator.is_available() else None
+_API = getattr(torch, "accelerator", None)  # torch < 2.6 has none
+_ACCELERATOR = _API.current_accelerator() if _API is not None and _API.is_available() else None
 DEVICE = _ACCELERATOR.type if _ACCELERATOR is not None else "cuda"
 
 

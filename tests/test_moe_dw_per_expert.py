@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from real_accelerator import has_real_unsloth_accelerator, unsloth_device_type
+from real_accelerator import has_real_cuda, unsloth_device_type
 
 DEVICE = unsloth_device_type()
 
@@ -20,8 +20,9 @@ import torch  # noqa: E402
 
 def _gg():
     pytest.importorskip("triton", reason = "the grouped GEMM is a Triton kernel")
-    if not has_real_unsloth_accelerator():
-        pytest.skip("needs a supported accelerator")
+    # The grouped GEMM asserts torch.cuda tensors, as in test_moe_dw_accumulate.
+    if not has_real_cuda():
+        pytest.skip("the grouped GEMM asserts torch.cuda tensors (CUDA / ROCm)")
     try:
         from unsloth.kernels.moe.grouped_gemm import interface as gg
     except Exception as exc:  # pragma: no cover - depends on the installed stack
