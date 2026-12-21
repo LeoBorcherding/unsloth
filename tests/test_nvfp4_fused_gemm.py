@@ -400,9 +400,7 @@ def test_offset_width_follows_the_strided_span(N):
     assert N._needs_int64(small.as_strided((2, 4), (2**31, 1)))
 
 
-@pytest.mark.skipif(
-    accel.device_count() < 2, reason = "needs two GPUs"
-)
+@pytest.mark.skipif(accel.device_count() < 2, reason = "needs two GPUs")
 def test_operands_on_another_device_stay_dense(N, monkeypatch):
     monkeypatch.setenv("UNSLOTH_NVFP4_FUSED_MAX_ROWS", "64")
     dtype = _dtypes()[0]

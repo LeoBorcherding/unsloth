@@ -100,7 +100,9 @@ def test_dequant_fallbacks(monkeypatch):
 
 
 # nvfp4_dequantize_fused returns None unless qdata.is_cuda.
-@pytest.mark.skipif(not has_real_cuda(), reason = "the fused dequant takes torch.cuda tensors (CUDA / ROCm)")
+@pytest.mark.skipif(
+    not has_real_cuda(), reason = "the fused dequant takes torch.cuda tensors (CUDA / ROCm)"
+)
 def test_fused_dequant_matches_torchao_on_cuda(monkeypatch):
     pytest.importorskip("torchao.prototype.mx_formats.nvfp4_tensor")
     from torchao.prototype.mx_formats.utils import to_blocked

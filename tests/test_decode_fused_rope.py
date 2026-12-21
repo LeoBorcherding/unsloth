@@ -12,7 +12,9 @@ DEVICE = unsloth_device_type()
 
 # decode_rope_inplace and the fused QK-norm decode refuse non-"cuda" tensors.
 if not has_real_cuda():
-    pytest.skip("the decode RoPE kernels take torch.cuda tensors (CUDA / ROCm)", allow_module_level = True)
+    pytest.skip(
+        "the decode RoPE kernels take torch.cuda tensors (CUDA / ROCm)", allow_module_level = True
+    )
 
 pytest.importorskip("triton")
 
@@ -231,9 +233,7 @@ def test_decode_split_sync_and_mixed_devices(monkeypatch):
     assert len(calls) == 0
 
 
-@pytest.mark.skipif(
-    accel.device_count() < 2, reason = "needs two real GPUs"
-)
+@pytest.mark.skipif(accel.device_count() < 2, reason = "needs two real GPUs")
 def test_decode_rope_on_another_device_orders_with_the_copy():
     # Rotate on GPU 1 with GPU 0 current, then copy to GPU 0: the copy must see rotated values.
     cos, sin = _table(4096, 128, torch.bfloat16)
