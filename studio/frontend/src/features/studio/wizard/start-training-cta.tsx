@@ -4,8 +4,6 @@
 import { Button } from "@/components/ui/button";
 import {
   type StartValidationResult,
-  isRlRole,
-  usePythonRewardRefusal,
   useTrainingActions,
   useTrainingConfigStore,
   useTrainingReadiness,
@@ -15,7 +13,7 @@ import { cn } from "@/lib/utils";
 import type { DatasetSource } from "@/types/training";
 import { Refresh01Icon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
-import { PlayIcon } from "lucide-react";
+import { PlayIcon } from "@/lib/play-icon";
 import { useShallow } from "zustand/react/shallow";
 import { resolveStartTrainingButtonLabelKey } from "./start-training-cta-state";
 
@@ -31,8 +29,6 @@ function resolveStartTrainingError(input: {
   hasDataset: boolean;
   datasetSource: DatasetSource;
   configValidation: StartValidationResult;
-  rlMissing: readonly string[];
-  pythonRewardRefusal: string | null;
 }): string | null {
   const {
     t,
@@ -46,8 +42,6 @@ function resolveStartTrainingError(input: {
     hasDataset,
     datasetSource,
     configValidation,
-    rlMissing,
-    pythonRewardRefusal,
   } = input;
   if (isIncompatible) {
     return !isAudioModel && isDatasetAudio === true
@@ -65,16 +59,6 @@ function resolveStartTrainingError(input: {
   }
   if (!configValidation.ok) {
     return t(configValidation.errorKey);
-  }
-  if (rlMissing.length > 0) {
-    return t("rl.dataset.missing", {
-      roles: rlMissing
-        .map((name) => (isRlRole(name) ? t(`rl.dataset.role.${name}`) : name))
-        .join(", "),
-    });
-  }
-  if (pythonRewardRefusal) {
-    return pythonRewardRefusal;
   }
   if (startError) {
     return startError;
@@ -110,13 +94,11 @@ export function StartTrainingCta() {
     hasModel,
     hasDataset,
     configValidation,
-    rlMissing,
   } = useTrainingReadiness();
   const { startError, startBlocked, stopRequested, startTrainingRun } =
     useTrainingActions();
-  const pythonRewardRefusal = usePythonRewardRefusal();
 
-  const disabled = startBlocked || !isReady || pythonRewardRefusal !== null;
+  const disabled = startBlocked || !isReady;
   const buttonLabel = t(
     resolveStartTrainingButtonLabelKey({
       stopRequested,
@@ -139,16 +121,9 @@ export function StartTrainingCta() {
     hasDataset,
     datasetSource,
     configValidation,
-    rlMissing,
-    pythonRewardRefusal,
   });
   const isWarning =
-    !(
-      startError ||
-      isIncompatible ||
-      !configValidation.ok ||
-      rlMissing.length > 0
-    ) &&
+    !(startError || isIncompatible || !configValidation.ok) &&
     !!(modelError || datasetUnverified);
   const showsModelWarning =
     !!modelError &&

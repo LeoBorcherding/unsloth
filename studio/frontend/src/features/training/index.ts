@@ -3,8 +3,6 @@
 
 export {
   hasSeparateStreamingEvalSplit,
-  loadYamlTrainingConfig,
-  sftLearningRate,
   useTrainingConfigStore,
 } from "./stores/training-config-store";
 export {
@@ -22,11 +20,20 @@ export {
 } from "./lib/run-display";
 export {
   getTrainingMethodLabel,
+  isGrpoSupported,
   isRawTextDatasetFormat,
   isTrainingLoraVariantSupportedOnDevice,
   isTrainingModelTypeSupportedOnDevice,
   parseBackendTrainingMethod,
+  trainingTakesContextLength,
 } from "./lib/training-methods";
+export { grpoRequestFrom, grpoValidationError } from "./lib/grpo-config";
+export { parseRlHistory } from "./lib/training-sse-stream";
+export {
+  preferenceLossTypes,
+  preferenceRequestFrom,
+  preferenceValidationError,
+} from "./lib/preference-config";
 export { useTrainingHistorySidebarItems } from "./hooks/use-training-history-sidebar";
 export { useTrainingRuntimeLifecycle } from "./hooks/use-training-runtime-lifecycle";
 export { useTrainingCompletionWatch } from "./hooks/use-training-completion-watch";
@@ -70,64 +77,13 @@ export type {
 } from "./api/models-api";
 export type {
   RlMetricPoint,
+  RlMetrics,
+  RlSample,
+  RlSampleItem,
   TrainingPhase,
   TrainingViewData,
   TrainingSeriesPoint,
 } from "./types/runtime";
-export {
-  deleteReward,
-  exportReward,
-  getRlSamples,
-  importReward,
-  importRewardZip,
-  listRewards,
-} from "./api/rewards-api";
-export type {
-  RewardExplanation,
-  RewardPreviewResponse,
-  RewardPreviewScore,
-  RewardRecord,
-} from "./api/rewards-api";
-export { useRewardPreview } from "./hooks/use-reward-preview";
-export type { RewardPreviewRequest } from "./hooks/use-reward-preview";
-export { usePythonRewardRefusal } from "./hooks/use-python-reward-refusal";
-export type { RlSampleGroup } from "./api/rewards-api";
-export {
-  configuredSystemPrompt,
-  effectiveSystemPrompt,
-} from "./lib/rl-system-prompt";
-export { previewCell, useRlWorkspaceStore } from "./stores/rl-workspace-store";
-export { rlChartKeys } from "./lib/rl-chart-keys";
-export {
-  RL_IGNORE,
-  RL_REQUIRED_ROLES,
-  RL_ROLES,
-  RL_ROLE_ALIASES,
-  effectiveTrainingObjective,
-  isRlRole,
-  missingRlRoles,
-  rlObjectiveSupported,
-  rlStartMissing,
-  rowWithReference,
-  tryItReferenceColumn,
-  withAddedRewards,
-  withSavedReward,
-  withoutDeletedReward,
-  streamingBlockersClearChoice,
-  resolveRlMapping,
-  syncRlMapping,
-} from "./lib/rl-roles";
-export type { RlObjective, RlRole } from "./lib/rl-roles";
-export {
-  RULE_TYPES,
-  canEditReward,
-  formatScore,
-  parseRewardWeight,
-  readRewardHead,
-  ruleTags,
-  summarizeRule,
-} from "./lib/reward-summary";
-export type { RewardSummary, RuleType } from "./lib/reward-summary";
 export type {
   TrainingRunSummary,
   TrainingRunListResponse,
@@ -152,7 +108,6 @@ export {
 } from "./events";
 // lib/yaml-config is imported directly: re-exporting it here would make js-yaml eager.
 export {
-  MAX_GRPO_REWARDS,
   type StartValidationResult,
   validateTrainingConfig,
 } from "./lib/validation";

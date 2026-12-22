@@ -1,11 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-import { parseBackendTrainingMethod } from "@/features/training/lib/training-methods";
+import { parseBackendTrainingMethod } from "@/features/training";
 
 export interface RunConfigOverride {
   trainingMethod?: string;
-  objective?: string;
   isDecision?: boolean;
   epochs?: number;
   batchSize?: number;
@@ -31,10 +30,9 @@ export function mapRunConfigToOverride(
     trainingMethod: parseBackendTrainingMethod(
       config.training_type,
       config.load_in_4bit,
+      config.rl_method,
     ),
     isDecision: config.is_decision === true,
-    objective:
-      typeof config.objective === "string" ? config.objective : undefined,
     epochs: config.num_epochs as number | undefined,
     batchSize: config.batch_size as number | undefined,
     learningRate: config.learning_rate as string | undefined,
@@ -51,6 +49,8 @@ export function mapRunConfigToOverride(
         ? "loftq"
         : config.use_dora
           ? "dora"
-          : "lora",
+          : config.use_pissa
+            ? "pissa"
+            : "lora",
   };
 }

@@ -9,9 +9,10 @@ import {
 import type { TrainingViewData } from "@/features/training";
 import { cn } from "@/lib/utils";
 import type { ReactElement } from "react";
-import { Suspense, lazy, useEffect, useState } from "react";
+import { useEffect, useState } from "react";
 import { useShallow } from "zustand/react/shallow";
 import { ChartsSection } from "./sections/charts-section";
+import { GrpoSamplesCard } from "./sections/charts/grpo-samples-card";
 import { OffloadPanel } from "./sections/offload-panel";
 import { ProgressSection } from "./sections/progress-section";
 import {
@@ -19,18 +20,6 @@ import {
   mapRunConfigToOverride,
 } from "./sections/run-config-override";
 import { TrainingStartOverlay } from "./training-start-overlay";
-
-const RlSamplesCard = lazy(() =>
-  import("./sections/charts/rl-samples").then((module) => ({
-    default: module.RlSamplesCard,
-  })),
-);
-
-const RlChartsGrid = lazy(() =>
-  import("./sections/charts/rl-charts").then((module) => ({
-    default: module.RlChartsGrid,
-  })),
-);
 
 /** A lookup issued as the run starts can briefly miss the row. */
 const RUN_CONFIG_FETCH_RETRIES = 5;
@@ -77,7 +66,8 @@ export function LiveTrainingView(): ReactElement {
       lrHistory: state.lrHistory,
       gradNormHistory: state.gradNormHistory,
       evalLossHistory: state.evalLossHistory,
-      rlMetricHistory: state.rlMetricHistory,
+      rlHistory: state.rlHistory,
+      rlSample: state.rlSample,
       firstStepReceived: state.firstStepReceived,
       isStarting: state.isStarting,
     })),
@@ -218,23 +208,14 @@ export function LiveTrainingView(): ReactElement {
           lrHistory={viewData.lrHistory}
           gradNormHistory={viewData.gradNormHistory}
           evalLossHistory={viewData.evalLossHistory}
+          rlHistory={runtime.rlHistory}
         />
-        {runtime.rlMetricHistory.length > 0 ? (
-          <Suspense fallback={null}>
-            <RlChartsGrid history={runtime.rlMetricHistory} />
-          </Suspense>
+        {runtime.rlSample ? (
+          <GrpoSamplesCard
+            key={runtime.jobId ?? "no-job"}
+            sample={runtime.rlSample}
+          />
         ) : null}
-        {/* From the run's saved config, so the card's loading and waiting states show before the
-            first reward log; GRPO logs "reward" once it has one. DPO/ORPO send no samples. */}
-        {(runConfigOverride?.objective === "grpo" ||
-          runtime.rlMetricHistory.some((p) => "reward" in p.values)) && (
-          <Suspense fallback={null}>
-            <RlSamplesCard
-              jobId={runtime.jobId}
-              isTraining={viewData.isTrainingRunning}
-            />
-          </Suspense>
-        )}
       </div>
       {showOverlay ? (
         <TrainingStartOverlay

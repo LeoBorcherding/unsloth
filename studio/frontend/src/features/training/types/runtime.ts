@@ -58,8 +58,53 @@ export interface TrainingStatusResponse {
     grad_norm_steps?: number[];
     eval_loss?: number[];
     eval_steps?: number[];
-    rl?: Array<{ step: number } & Record<string, number | null>>;
+    rl?: RlMetricPoint[];
   } | null;
+  /** GRPO: the latest sample group, so a reloaded page shows it again. */
+  rl_sample?: RlSample | null;
+}
+
+export interface RlMetrics {
+  reward?: number;
+  reward_std?: number;
+  kl?: number;
+  completion_length?: number;
+  clipped_ratio?: number;
+  rewards?: Record<string, number>;
+  /** Held-out evaluation (GRPO with eval_steps): the same numbers on the eval prompts. */
+  eval_reward?: number;
+  eval_reward_std?: number;
+  eval_kl?: number;
+  eval_completion_length?: number;
+  eval_rewards?: Record<string, number>;
+  /** DPO / ORPO / KTO: implicit rewards of the chosen and rejected responses. */
+  chosen_reward?: number;
+  rejected_reward?: number;
+  reward_margin?: number;
+  /** Share of pairs whose chosen reward beats the rejected one (DPO, ORPO). */
+  reward_accuracy?: number;
+  log_odds_ratio?: number;
+  nll_loss?: number;
+}
+
+export interface RlMetricPoint extends RlMetrics {
+  step: number;
+}
+
+/** One GRPO completion and the score each reward gave it (null: the reward returned nothing). */
+export interface RlSampleItem {
+  completion: string;
+  total: number;
+  rewards: Record<string, number | null>;
+}
+
+/** One prompt's group of GRPO completions, captured about every 15 s while training. */
+export interface RlSample {
+  seq: number;
+  step: number | null;
+  prompt: string;
+  answer: string | null;
+  items: RlSampleItem[];
 }
 
 export interface TrainingMetricsResponse {
@@ -88,19 +133,14 @@ export interface TrainingProgressPayload {
   grad_norm: number | null;
   num_tokens: number | null;
   eval_loss: number | null;
-  /** DPO/ORPO/GRPO log values keyed as TRL logs them (reward, kl, rewards/margins, ...). */
-  rl_metrics?: Record<string, number | null> | null;
+  rl_metrics?: RlMetrics | null;
+  /** Sent once per new sample group, absent otherwise. */
+  rl_sample?: RlSample | null;
 }
 
 export interface TrainingSeriesPoint {
   step: number;
   value: number;
-}
-
-export interface RlMetricPoint {
-  step: number;
-  // null: a reward that scored nothing that step, kept so its series shows the gap.
-  values: Record<string, number | null>;
 }
 
 export interface TrainingRuntimeState {
@@ -144,7 +184,8 @@ export interface TrainingRuntimeState {
   lrHistory: TrainingSeriesPoint[];
   gradNormHistory: TrainingSeriesPoint[];
   evalLossHistory: TrainingSeriesPoint[];
-  rlMetricHistory: RlMetricPoint[];
+  rlHistory: RlMetricPoint[];
+  rlSample: RlSample | null;
   resetGeneration: number;
   stopRequested: boolean;
   configureRequest: number;
