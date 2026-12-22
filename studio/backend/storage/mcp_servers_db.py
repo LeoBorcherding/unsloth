@@ -2,7 +2,9 @@
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import hashlib
+import hmac
 import json
+import secrets
 import sqlite3
 import threading
 from pathlib import Path
@@ -236,6 +238,15 @@ def list_servers() -> list[dict]:
 
 # Managed rows name their tools mcp__<builtin_id>__; other rows use their random hex id.
 MANAGED_MCP_IDS = frozenset({"blender", "unity", "unreal", "godot", "figma", "roblox"})
+
+
+# Per process: a tag from before a restart no longer matches, so that chat asks once more.
+_TAG_KEY = secrets.token_bytes(32)
+
+
+def approval_tag(identity: bytes) -> str:
+    """The browser's handle on a connection. Keyed, since the identity hashes saved headers and secrets."""
+    return hmac.new(_TAG_KEY, identity, hashlib.sha256).hexdigest()[:32] if identity else ""
 
 
 def approval_identity(row: dict) -> bytes:

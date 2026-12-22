@@ -1793,7 +1793,7 @@ async def call_mcp_ui_tool(
         mode != "auto"
         or is_potentially_unsafe_tool_call(f"{MCP_TOOL_PREFIX}{server_id}__{tool_name}", arguments)
     )
-    connection = mcp_servers_db.approval_identity(server).hex()
+    connection = mcp_servers_db.approval_tag(mcp_servers_db.approval_identity(server))
     approved = payload.approved and payload.connection in (None, connection)
     if needs_approval and not approved:
         raise HTTPException(status_code = 409, detail = UI_TOOL_APPROVAL_REQUIRED)

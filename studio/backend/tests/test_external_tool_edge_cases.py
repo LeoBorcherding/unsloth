@@ -1295,7 +1295,10 @@ def test_an_app_approval_names_the_connection_it_asks_for(executed, monkeypatch)
         lambda slot, name: b"\x0a\x0b" if name.startswith("mcp__") else None,
     )
 
-    for name, expected in (("python", None), ("mcp__srv__whoami", "0a0b")):
+    for name, expected in (
+        ("python", None),
+        ("mcp__srv__whoami", loop_mod.mcp_connection_tag(b"\x0a\x0b")),
+    ):
         lines = _run(
             FakeTransport([_call_turn(name = name, arguments = '{"query":"1"}'), _answer_turn()]),
             tools = [_tool(name)],
