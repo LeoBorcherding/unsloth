@@ -509,6 +509,7 @@ from .diffusion_te_prequant import (
     _is_fp8_te_name,
     cached_te_pick_scope,
     fp16_te_pick_scope,
+    keeps_online_dense_te_fallback,
     reuse_hosted_encoder_files,
     supplied_component_pipe_kwargs,
     te_prequant_pipe_kwargs,
@@ -14615,7 +14616,9 @@ class DiffusionBackend:
                                     hf_token = hf_token,
                                     logger = logger,
                                     local_files_only = local_files_only,
-                                    dense_source = fetch_base if local_files_only else None,
+                                    dense_source = None
+                                    if keeps_online_dense_te_fallback(fam) and not local_files_only
+                                    else fetch_base,
                                 )
                                 with _custom_pipeline_pread(dtype, None, _load_device(target)):
                                     pipe = load_krea2_pipeline(

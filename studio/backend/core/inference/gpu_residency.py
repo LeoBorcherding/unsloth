@@ -689,7 +689,10 @@ def _image_need(request: Any, gpu_ordinal: Optional[int]) -> Optional[tuple[int,
                         resolve_te_quant_request,
                         te_bf16_auto_can_fetch,
                     )
-                    from core.inference.diffusion_te_prequant import te_dense_sibling_gb
+                    from core.inference.diffusion_te_prequant import (
+                        keeps_online_dense_te_fallback,
+                        te_dense_sibling_gb,
+                    )
 
                     _planned, _auto = resolve_te_quant_request(
                         _te_quant_request(request),
@@ -704,6 +707,12 @@ def _image_need(request: Any, gpu_ordinal: Optional[int]) -> Optional[tuple[int,
                         and not dense_cached
                         and te_bf16_auto_can_fetch(getattr(request, "local_files_only", False))
                         and _auto_te_may_keep_bf16(fam, request, gpu_ordinal)
+                    ) or (
+                        # An explicit pick that fails to build falls back to fetching the dense encoder here.
+                        not _auto
+                        and not dense_cached
+                        and te_bf16_auto_can_fetch(getattr(request, "local_files_only", False))
+                        and keeps_online_dense_te_fallback(fam)
                     )
                 except Exception as exc:  # noqa: BLE001 - conservative fallback on resolver error
                     logger.warning(
