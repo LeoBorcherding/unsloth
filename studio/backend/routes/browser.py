@@ -55,6 +55,8 @@ router = APIRouter()
 
 BROWSER_FRAME_PATH = "/api/browser/frame"
 BROWSER_PRINT_PATH = "/api/browser/print"
+# Query string of a page loaded at its own path (see PageDocumentMiddleware).
+BROWSER_PAGE_QUERY = "__unsloth_page"
 KIND_HEADER = "X-Unsloth-Browser-Kind"
 URL_HEADER = "X-Unsloth-Browser-Url"
 NAME_HEADER = "X-Unsloth-Browser-Filename"
@@ -210,6 +212,10 @@ _FRAME_CSP = (
     # The shell is served from loopback; don't let that exempt pages from local network checks.
     "treat-as-public-address"
 )
+
+# The shell also frames its page's loader, served by Studio at the page's path ('self' is the URL's origin).
+_SHELL_CSP = _FRAME_CSP.replace("frame-src https:", "frame-src 'self' https:", 1)
+assert _SHELL_CSP != _FRAME_CSP
 
 # Opaque origins throw on storage and cookies: these keep a site's data in the panel (page-storage.ts) for the session.
 _PAGE_STORAGE_JS = r"""
@@ -477,14 +483,14 @@ _FRAME_HTML = r"""<!doctype html>
           const a = new URL(url), b = new URL(pageUrl);
           return a.origin === b.origin && a.pathname === b.pathname && a.search === b.search;
         };
-        // Best effort: give routers the page's path. Chromium refuses this for opaque origins.
+        // Give routers the page's path: works at the page's own path, refused in about:srcdoc.
         const originalReplace = history.replaceState;
         const shellPath = (url) => {
           if (!cfg.url) return undefined;
           try {
             const target = new URL(url);
             if (target.origin !== new URL(cfg.url).origin) return undefined;
-            return target.pathname + target.search + target.hash;
+            return new URL(target.pathname + target.search + target.hash, location.href).href;
           } catch { return undefined; }
         };
         try { originalReplace.call(history, history.state, "", shellPath(pageUrl)); } catch {}
@@ -553,7 +559,7 @@ _FRAME_HTML = r"""<!doctype html>
           document.addEventListener(type, () => { if (!document.fullscreenEnabled) tellRefused(); }, true);
         }
         /* BROWSER_NETWORK_JS */
-        const shellPathname = location.pathname;
+        const shellPathname = cfg.url && location.pathname === new URL(cfg.url).pathname ? null : location.pathname;
         // Throttle to 200 ms: some sites replaceState per scroll.
         let reportedUrl = pageUrl;
         let urlTimer = 0;
@@ -569,7 +575,7 @@ _FRAME_HTML = r"""<!doctype html>
         const setRoute = (state, title, next) => {
           try { originalReplace.call(history, state, title, next ? shellPath(next) : undefined); }
           catch {
-            // An opaque frame keeps its URL; carry the fragment, which hash routers read.
+            // about:srcdoc keeps its URL; carry the fragment, which hash routers read.
             try { originalReplace.call(history, state, title, location.href.split("#")[0] + new URL(next).hash); }
             catch { originalReplace.call(history, state, title); }
           }
@@ -1155,6 +1161,19 @@ _FRAME_HTML = r"""<!doctype html>
       };
       const FOLLOW_CLICK_MS = 3000;
       const sameOrigin = (a, b) => { try { return new URL(a).origin === new URL(b).origin; } catch { return false; } };
+      // In about:srcdoc location.pathname is "srcdoc" and history can't change it, so path
+      // routers find no route. Load the page from Studio at its own path instead (the loader
+      // writes it in, same sandbox and policy).
+      const ownPath = (url) => {
+        try {
+          const target = new URL(url), here = new URL(location.href);
+          if (!/^https?:$/.test(target.protocol) || !/^https?:$/.test(here.protocol)) return null;
+          // Behind a path prefix the page's path isn't Studio's.
+          if (here.pathname !== "BROWSER_FRAME_PATH") return null;
+          return here.origin + target.pathname + "?BROWSER_PAGE_QUERY";
+        } catch { return null; }
+      };
+      let pendingDoc = null;
       let page = null;
       let inputPort = null;
       let lastInput = -Infinity;
@@ -1162,6 +1181,11 @@ _FRAME_HTML = r"""<!doctype html>
       window.addEventListener("message", (event) => {
         // Relay the page's messages; the panel only trusts this window.
         if (page && event.source === page.contentWindow) {
+          if (pendingDoc !== null && event.data?.source === "unsloth-browser-loader") {
+            page.contentWindow.postMessage({ type: "unsloth:browser-doc", html: pendingDoc }, "*");
+            pendingDoc = null;
+            return;
+          }
           if (event.data?.source === "unsloth-browser-input" && !inputPort && event.ports.length === 1) {
             inputPort = event.ports[0];
             inputPort.onmessage = ({ data }) => {
@@ -1192,7 +1216,10 @@ _FRAME_HTML = r"""<!doctype html>
         page.setAttribute("sandbox", "allow-scripts allow-forms");
         page.setAttribute("allow", "clipboard-write");
         page.setAttribute("allowfullscreen", "");
-        page.srcdoc = inject(data.html, base + script);
+        const doc = inject(data.html, base + script);
+        const at = ownPath(cfg.url);
+        if (at) { pendingDoc = doc; page.src = at; }
+        else page.srcdoc = doc;
         document.body.appendChild(page);
         // A script navigation the page's hooks missed (no Navigation API) hits the lock below; the
         // report only names the origin, so the panel can say what happened but not follow it.
@@ -1220,6 +1247,80 @@ _FRAME_HTML = r"""<!doctype html>
 
 _FRAME_HTML = _FRAME_HTML.replace("/* BROWSER_NETWORK_JS */", BROWSER_NETWORK_JS.strip(), 1)
 _FRAME_HTML = _FRAME_HTML.replace("/* PAGE_STORAGE_JS */", _PAGE_STORAGE_JS.strip(), 1)
+_FRAME_HTML = _FRAME_HTML.replace('"BROWSER_FRAME_PATH"', json.dumps(BROWSER_FRAME_PATH), 1)
+_FRAME_HTML = _FRAME_HTML.replace('?BROWSER_PAGE_QUERY"', "?" + BROWSER_PAGE_QUERY + '"', 1)
+
+
+def _ancestor_pattern(sources: str) -> str:
+    """frame-ancestors host sources (not 'self') as one regex alternation."""
+    hosts = (s for s in sources.split() if not s.startswith("'"))
+    return "|".join(re.escape(s).replace(r":\*", r"(?::\d+)?") for s in hosts)
+
+
+# Its parent is the opaque shell, which frame-ancestors can't name: the loader checks the
+# embedders itself (opaque ones pass, as the shell is one).
+_PAGE_LOADER_CSP = re.sub(r"frame-ancestors [^;]*; ", "", _FRAME_CSP)
+assert "frame-ancestors" not in _PAGE_LOADER_CSP
+
+# Served at a page's own path; writes in the document its parent (the shell) hands it, once.
+# Scoped in a function: top-level bindings would outlive document.open() and clash with the page's.
+_PAGE_LOADER_HTML = r"""<!doctype html>
+<script>
+  (() => {
+    const embedders = new RegExp("^(?:null|" + "ORIGINS" + ")$");
+    const ancestors = [...(location.ancestorOrigins || [])];
+    if (!ancestors.every((origin) => origin === location.origin || embedders.test(origin))) return;
+    addEventListener("message", (event) => {
+      if (event.source !== parent || event.data?.type !== "unsloth:browser-doc" || typeof event.data.html !== "string") return;
+      document.open();
+      document.write(event.data.html);
+      document.close();
+    });
+    parent.postMessage({ source: "unsloth-browser-loader" }, "*");
+  })();
+</script>"""
+_PAGE_LOADER_HTML = _PAGE_LOADER_HTML.replace(
+    '"ORIGINS"', json.dumps(_ancestor_pattern(_FRAME_ANCESTORS)), 1
+)
+
+
+class PageDocumentMiddleware:
+    """Answer ``<any path>?__unsloth_page`` with the static page loader, before Studio's own routes.
+
+    Same sandbox and policy as the shell, so the page stays in an opaque origin; only its URL's path
+    is the page's, which path-based routers read. Added outside SecurityHeadersMiddleware, whose
+    X-Frame-Options and CSP would refuse the framing."""
+
+    _QUERY = BROWSER_PAGE_QUERY.encode()
+
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if (
+            scope["type"] != "http"
+            or scope.get("method") not in ("GET", "HEAD")
+            or scope.get("query_string") != self._QUERY
+        ):
+            await self.app(scope, receive, send)
+            return
+        body = b"" if scope["method"] == "HEAD" else _PAGE_LOADER_HTML.encode()
+        await send(
+            {
+                "type": "http.response.start",
+                "status": 200,
+                "headers": [
+                    (b"content-type", b"text/html; charset=utf-8"),
+                    (b"content-length", str(len(_PAGE_LOADER_HTML.encode())).encode()),
+                    (b"cache-control", b"no-store"),
+                    (b"content-security-policy", _PAGE_LOADER_CSP.encode()),
+                    (b"referrer-policy", b"no-referrer"),
+                    (b"x-content-type-options", b"nosniff"),
+                ],
+            }
+        )
+        await send({"type": "http.response.body", "body": body})
+
 
 # Annotate, the body of a function of `post` that the page shell's `install` runs on the panel's
 # request: while it is on, pointer input is the panel's, and the page only reports the block under
@@ -2652,7 +2753,7 @@ async def browser_frame():
         media_type = "text/html; charset=utf-8",
         headers = {
             "Cache-Control": "no-store",
-            "Content-Security-Policy": _FRAME_CSP,
+            "Content-Security-Policy": _SHELL_CSP,
             "Referrer-Policy": "no-referrer",
             "X-Content-Type-Options": "nosniff",
         },

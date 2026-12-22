@@ -847,6 +847,7 @@ def test_health_response_reports_desktop_capability_fields(monkeypatch):
     browser_module.BROWSER_FRAME_PATH = "/api/browser/frame"
     browser_module.BROWSER_PRINT_PATH = "/api/browser/print"
     browser_module.EXPOSED_HEADERS = ()
+    browser_module.PageDocumentMiddleware = lambda app: app
 
     # Derived from main.py's import block: hand-listed stubs went stale and broke this file.
     for name in _routers_main_imports():

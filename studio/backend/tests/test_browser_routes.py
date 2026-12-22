@@ -35,6 +35,75 @@ def test_the_shell_is_isolated():
     assert "X-Unsloth-Browser-Kind" in browser_mod.EXPOSED_HEADERS
 
 
+def _loader_app():
+    from starlette.applications import Starlette
+    from starlette.responses import PlainTextResponse
+    from starlette.routing import Route
+
+    async def studio(request):
+        return PlainTextResponse("studio", headers = {"X-Frame-Options": "DENY"})
+
+    inner = Starlette(routes = [Route("/{path:path}", studio, methods = ["GET", "POST"])])
+    return browser_mod.PageDocumentMiddleware(inner)
+
+
+def test_a_page_loads_at_its_own_path_so_path_routers_can_route():
+    # about:srcdoc gives a page location.pathname "srcdoc" (floridaucc.com rendered blank).
+    from fastapi.testclient import TestClient
+
+    client = TestClient(_loader_app())
+    for path in ("/download", "/api/browser/fetch", "/"):
+        response = client.get(path + "?" + browser_mod.BROWSER_PAGE_QUERY)
+        assert response.status_code == 200, path
+        assert response.text == browser_mod._PAGE_LOADER_HTML
+        assert "x-frame-options" not in response.headers
+        csp = response.headers["content-security-policy"]
+        assert "sandbox allow-scripts allow-forms;" in csp and "allow-same-origin" not in csp
+        assert csp.rstrip().endswith("treat-as-public-address")
+        # The shell is opaque, which frame-ancestors can't match; the loader checks embedders itself.
+        assert "frame-ancestors" not in csp
+    # Anything else is Studio's.
+    for url in ("/download", "/download?__unsloth_page&x=1", "/download?x=1"):
+        assert client.get(url).text == "studio", url
+    assert client.post("/download?" + browser_mod.BROWSER_PAGE_QUERY).text == "studio"
+
+
+def test_the_page_loader_takes_its_document_only_from_its_parent_and_known_embedders():
+    loader = browser_mod._PAGE_LOADER_HTML
+    assert "event.source !== parent" in loader and "location.ancestorOrigins" in loader
+    pattern = browser_mod._ancestor_pattern(browser_mod._FRAME_ANCESTORS)
+    import re
+
+    embedders = re.compile("^(?:null|" + pattern + ")$")
+    for origin in ("null", "http://127.0.0.1:8888", "http://localhost", "tauri://localhost"):
+        assert embedders.match(origin), origin
+    for origin in (
+        "https://evil.example",
+        "http://127.0.0.1.evil.example",
+        "http://localhost.evil:1",
+    ):
+        assert not embedders.match(origin), origin
+    # Bindings at the top level would survive document.open() and clash with the page's own.
+    assert "<script>\n  (() => {" in loader
+
+
+def test_the_shell_loads_a_page_from_its_own_path_and_frames_only_studio_for_it():
+    import main
+
+    shell = browser_mod._FRAME_HTML
+    assert "page.src = at;" in shell and "page.srcdoc = doc;" in shell
+    assert f'here.pathname !== "{browser_mod.BROWSER_FRAME_PATH}"' in shell
+    assert f'"?{browser_mod.BROWSER_PAGE_QUERY}"' in shell
+    csp = asyncio.run(browser_mod.browser_frame()).headers["content-security-policy"]
+    assert "frame-src 'self' https: data: blob:;" in csp
+    assert "frame-src https: data: blob:;" in browser_mod._PAGE_LOADER_CSP
+    # Outside the security headers, or X-Frame-Options: DENY refuses the loader.
+    order = [m.cls for m in main.app.user_middleware]
+    assert order.index(browser_mod.PageDocumentMiddleware) < order.index(
+        main.SecurityHeadersMiddleware
+    )
+
+
 def test_the_shells_page_may_go_fullscreen_without_leaving_its_sandbox():
     shell = browser_mod._FRAME_HTML
     assert 'page.setAttribute("sandbox", "allow-scripts allow-forms");' in shell
@@ -79,7 +148,7 @@ def test_the_shell_guards():
         "if (event.source !== parent) return;",
         "event.source === page.contentWindow",
         'if (data && data.type === "unsloth:browser-command") page.contentWindow.postMessage(data, "*");',
-        "page.srcdoc = inject(data.html, base + script)",
+        "const doc = inject(data.html, base + script);",
         'if (raw.startsWith("#"))',
         "navigator.userActivation?.isActive !== false",
         "if (title === lastTitle) return;",

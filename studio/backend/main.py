@@ -1634,6 +1634,8 @@ class SecurityHeadersMiddleware:
 
 
 app.add_middleware(SecurityHeadersMiddleware)
+# Outside the header policy above: a page's loader keeps the shell's own sandbox policy.
+app.add_middleware(_browser_routes.PageDocumentMiddleware)
 
 
 # Docs served from this origin: CDN scripts could read tokens in localStorage.
