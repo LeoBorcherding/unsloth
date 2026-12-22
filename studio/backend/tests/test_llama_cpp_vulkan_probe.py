@@ -495,7 +495,9 @@ def test_other_platforms_get_no_overlay_opt_outs(monkeypatch, tmp_path):
         (False, 1, True, False),  # cancelled: proves nothing
     ],
 )
-def test_layer_retry_counts_any_failure_past_startup_as_cleared(healthy, returncode, cancelled, cleared):
+def test_layer_retry_counts_any_failure_past_startup_as_cleared(
+    healthy, returncode, cancelled, cleared
+):
     assert LlamaCppBackend._layer_retry_cleared(healthy, returncode, cancelled) is cleared
 
 

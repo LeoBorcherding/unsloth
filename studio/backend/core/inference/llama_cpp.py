@@ -22205,7 +22205,10 @@ class LlamaCppBackend:
 
     @classmethod
     def _layer_retry_cleared(
-        cls, healthy: bool, returncode: Optional[int], cancelled: bool = False
+        cls,
+        healthy: bool,
+        returncode: Optional[int],
+        cancelled: bool = False,
     ) -> bool:
         # A retry that failed some other way (KV write, timeout) still got past the layer crash.
         return healthy or (not cancelled and not cls._is_signal_crash(returncode))
