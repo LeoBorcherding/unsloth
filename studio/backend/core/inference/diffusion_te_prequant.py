@@ -283,6 +283,12 @@ def te_request_is_auto() -> bool:
     return _AUTO_TE_REQUEST.get()
 
 
+def keeps_online_dense_te_fallback(fam: Any) -> bool:
+    """Whether this family's assembly loads the dense encoder online when an explicit pre-cast one fails to build."""
+    from .diffusion_krea2 import KREA2_FAMILY_NAME
+    return getattr(fam, "name", None) == KREA2_FAMILY_NAME
+
+
 def _picked_automatically(mode: Any) -> bool:
     from .diffusion_precision import te_quant_picked_automatically
     return te_quant_picked_automatically(mode)

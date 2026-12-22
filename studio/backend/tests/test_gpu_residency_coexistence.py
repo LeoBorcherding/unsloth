@@ -1081,6 +1081,48 @@ class TestPipelineNeed(_GpuCacheResetMixin, unittest.TestCase):
         # 16.3 GB covers both encoders, 763 MiB of it already on disk.
         self.assertEqual(need.weights_mib, 6000 + 100 + int(16.3e9 / 2**20))
 
+    def _explicit_int8_root_only_need(self, name, **kw):
+        fam = self._flux3_snapshot(text_encoder_weights = False)
+        fam.name, fam.te_quant_auto = name, "int8"
+        hosted = {
+            "text_encoder": SimpleNamespace(
+                filename = "flux-3-image-klein-text_encoder-INT8-ConvRot.safetensors",
+                fallback_filenames = (),
+            )
+        }
+        with (
+            patch("core.inference.diffusion_families.detect_family_for_pick", return_value = fam),
+            patch.object(
+                gr, "_pipeline_complete", side_effect = lambda *a, **k: "root_text_encoder_files" in k
+            ),
+            patch("core.inference.diffusion_prequant.hub_offline", return_value = False),
+            patch(
+                "core.inference.diffusion_auto_policy.family_bf16_components_gb",
+                return_value = (20.0, 9.0, 0.5),
+            ),
+            patch(
+                "core.inference.diffusion_te_prequant.te_prequant_sources_for_base",
+                return_value = hosted,
+            ),
+        ):
+            return self._need(text_encoder_quant = "int8", **kw)
+
+    def test_an_explicit_pick_budgets_the_dense_encoder_where_the_loader_falls_back_online(self):
+        from core.inference.diffusion_krea2 import KREA2_FAMILY_NAME
+
+        # Krea 2 loads the dense encoder online when the pre-cast one fails to build.
+        need = self._explicit_int8_root_only_need(KREA2_FAMILY_NAME)
+        self.assertEqual(need.weights_mib, 6000 + 100 + int(9.0e9 / 2**20))
+
+    def test_an_explicit_pick_prices_the_root_encoder_where_the_loader_refuses(self):
+        need = self._explicit_int8_root_only_need("flux.3-klein")
+        self.assertLess(need.weights_mib, 6000 + 100 + int(9.0e9 / 2**20))
+
+    def test_a_cache_only_explicit_pick_prices_the_root_encoder_where_the_loader_refuses(self):
+        from core.inference.diffusion_krea2 import KREA2_FAMILY_NAME
+        need = self._explicit_int8_root_only_need(KREA2_FAMILY_NAME, local_files_only = True)
+        self.assertLess(need.weights_mib, 6000 + 100 + int(9.0e9 / 2**20))
+
     def test_speed_off_is_never_priced_below_the_bf16_denoiser_the_loader_reads(self):
         import json
 
