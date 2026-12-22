@@ -121,7 +121,7 @@ const IMPORT_REGISTRY: [ImportEntry; 29] = [
         "agent_runtime",
     ),
     entry(
-        "mimir:agent/agent-interception@7.0.0",
+        "mimir:agent/agent-interception@8.0.0",
         HostImport::AgentInterception,
         "agent_interceptor",
     ),
@@ -187,12 +187,12 @@ const IMPORT_REGISTRY: [ImportEntry; 29] = [
         "prompt_context",
     ),
     entry(
-        "mimir:agent/agent-handlers@7.0.0",
+        "mimir:agent/agent-handlers@8.0.0",
         HostImport::AgentHandlers,
         "agent_interceptor",
     ),
     ImportEntry {
-        interface: "mimir:agent/agent-types@7.0.0",
+        interface: "mimir:agent/agent-types@8.0.0",
         service: None,
         fixture: "agent_interceptor",
     },

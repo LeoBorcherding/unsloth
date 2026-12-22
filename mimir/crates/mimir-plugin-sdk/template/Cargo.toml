@@ -8,7 +8,7 @@ publish = false
 crate-type = ["cdylib"]
 
 [dependencies]
-mimir-plugin-sdk = "=0.17.0"
+mimir-plugin-sdk = "=0.18.0"
 schemars = "1.2"
 serde = { version = "1", features = ["derive"] }
 

@@ -2,7 +2,7 @@
 /// configuration, registration, and raw response bodies never cross this boundary.
 interface model-runtime {
     use mimir:plugin-core/plugin-runtime@3.0.0.{call-context};
-    use mimir:agent/agent-types@7.0.0.{model-request, model-stream-event, provider-failure, stop-reason, usage};
+    use mimir:agent/agent-types@8.0.0.{model-request, model-stream-event, provider-failure, stop-reason, usage};
 
     record capabilities {
         streaming: bool,

@@ -6,7 +6,7 @@
 /// saved conversation data.
 interface session-control {
     use mimir:plugin-core/plugin-runtime@3.0.0.{call-context};
-    use mimir:agent/agent-types@7.0.0.{message, usage};
+    use mimir:agent/agent-types@8.0.0.{message, usage};
     use mimir:presentation/types@4.0.0.{subagent-run-status, subagent-run-presentation};
     use mimir:observations/session-observation@10.0.0.{observation, question-option, question, user-request, plan-section, goal-completion};
     use mimir:input/types@2.0.0.{input, delivery, reference-kind};

@@ -7,8 +7,8 @@ wit_bindgen::generate!({
     inline: r#"package mimir:fixture;
         world fixture {
             include mimir:plugin/component@6.0.0;
-            export mimir:agent/turn-input-handler@7.0.0;
-            export mimir:agent/tool-execution-handler@7.0.0;
+            export mimir:agent/turn-input-handler@8.0.0;
+            export mimir:agent/tool-execution-handler@8.0.0;
         }
     "#,
     world: "fixture",
