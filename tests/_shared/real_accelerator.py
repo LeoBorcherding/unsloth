@@ -38,8 +38,6 @@ def _record() -> None:
     _REAL_ACCELERATOR = (
         _REAL_CUDA
         or _REAL_XPU
-        # torch_npu on torch < 2.6 has no torch.accelerator
-        or _ask(lambda: hasattr(torch, "npu") and torch.npu.is_available())
         or _ask(lambda: hasattr(torch, "accelerator") and torch.accelerator.is_available())
     )
 
@@ -96,8 +94,6 @@ def real_accelerator_type() -> str:
                 _REAL_TYPE = "xpu"
             elif current is not None:
                 _REAL_TYPE = current.type
-            elif _ask(lambda: hasattr(torch, "npu") and torch.npu.is_available()):
-                _REAL_TYPE = "npu"
     return _REAL_TYPE
 
 
