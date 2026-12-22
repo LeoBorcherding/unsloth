@@ -9,13 +9,15 @@ import {
   TooltipContent,
   TooltipTrigger,
 } from "@/components/ui/tooltip";
+import { isTouchClick } from "@/components/ui/touch-click";
 import { usePlatformStore } from "@/config/env";
 import { useInferenceGpuDevices, useInferenceGpuInfo } from "@/hooks/use-gpu-info";
 import { useT } from "@/i18n";
-import { copyToClipboard } from "@/lib/copy-to-clipboard";
+import { copyToClipboardFrom } from "@/lib/copy-to-clipboard";
 import { toast } from "@/lib/toast";
 import { cn } from "@/lib/utils";
 import { isExternalModelId } from "../external-providers";
+import { syncInferenceStatusToStore } from "../hooks/use-chat-model-runtime";
 import {
   placementChip,
   placementPool,
@@ -46,8 +48,21 @@ export function LoadedPlacementChip() {
   const chip = placementChip(placement, t, pool);
   if (chip === null) return null;
   const title = t("generationStats.placement.title");
+  // Nothing polls /status: re-read it first, so a model another client unloaded is not copied (the chip then hides).
+  const freshSummary = async (): Promise<string> => {
+    await syncInferenceStatusToStore({ includeLoras: false, preserveIdleUnloaded: true, quiet: true });
+    const s = useChatRuntimeStore.getState();
+    const fresh =
+      s.loadedPlacement !== null &&
+      !s.modelLoading &&
+      placementResident(s.loadedModels, s.params.checkpoint, s.activeGgufVariant)
+        ? placementChip(s.loadedPlacement, t, pool)
+        : null;
+    if (fresh === null) throw new Error("placement no longer loaded");
+    return fresh.summary;
+  };
   const copy = async () => {
-    if (await copyToClipboard(chip.summary)) {
+    if (await copyToClipboardFrom(freshSummary)) {
       toast.success(t("generationStats.placement.copied"));
     }
   };
@@ -59,7 +74,10 @@ export function LoadedPlacementChip() {
           data-slot="loaded-placement-chip"
           data-tone={chip.tone}
           aria-label={`${title}: ${chip.summary}`}
-          onClick={() => void copy()}
+          // A tap opens the breakdown (the trigger's touch toggle); tapping the card copies it.
+          onClick={(event) => {
+            if (!isTouchClick(event)) void copy();
+          }}
           className={cn(
             "flex h-9 shrink-0 items-center gap-1 rounded-full px-2 text-ui-12 tabular-nums transition-colors hover:bg-accent",
             chip.tone === "warn"
@@ -76,7 +94,11 @@ export function LoadedPlacementChip() {
           {chip.label !== null && <span>{chip.label}</span>}
         </button>
       </TooltipTrigger>
-      <TooltipContent side="top" className="flex max-w-80 flex-col gap-0.5">
+      <TooltipContent
+        side="top"
+        className="flex max-w-80 flex-col gap-0.5"
+        onClick={() => void copy()}
+      >
         <span className="font-medium">{title}</span>
         {chip.layers !== null && <span>{chip.layers}</span>}
         {chip.memory !== null && (

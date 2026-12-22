@@ -11,7 +11,7 @@ import type * as GpuHooks from "../src/hooks/use-gpu-info.ts";
 import { normalizeDenseQuantSchemes } from "../src/lib/dense-quant-schemes.ts";
 import { normalizeReportedOffloadFitTiers } from "../src/lib/offload-fit-tiers.ts";
 import { readSrc, registerBundlerResolver } from "./helpers/kit.ts";
-import { loadWithStubs } from "./helpers/module-stubs.ts";
+import { loadWithStubs, stubJsxRuntime, type StubElement } from "./helpers/module-stubs.ts";
 
 registerBundlerResolver();
 register("./thread-sampling-resolver.mjs", import.meta.url);
@@ -158,7 +158,7 @@ test("the chip sits beside the composer's model picker and hides for API models,
   assert.match(chip, /if \(placement === null \|\| loading \|\| isExternalModelId\(checkpoint\)\) return null;/);
   assert.match(chip, /if \(!placementResident\(loadedModels, checkpoint, variant\)\) return null;/);
   assert.match(chip, /if \(!gpu\.available && !appleSilicon\) return null;/);
-  assert.match(chip, /copyToClipboard\(chip\.summary\)/);
+  assert.match(chip, /copyToClipboardFrom\(freshSummary\)/);
 });
 
 test("the chip shows only while the selected model is still loaded", () => {
@@ -255,4 +255,126 @@ test("the chip reads llama.cpp's device inventory", () => {
   const chip = readSrc("features/chat/components/loaded-placement-chip.tsx");
   assert.match(chip, /const devices = useInferenceGpuDevices\(\);/);
   assert.doesNotMatch(chip, /useGpuDevices\(/);
+});
+
+// Drives the shipped component with its imports stubbed: a click re-reads /status before it copies, a tap only opens.
+async function chipHarness() {
+  const path = "/models/unsloth/Qwen3-0.6B-GGUF/Qwen3-0.6B-Q4_K_M.gguf";
+  const state = {
+    loadedPlacement: loadedPlacementFrom({
+      is_gguf: true,
+      offloaded_layers: 29,
+      offload_total_layers: 29,
+      gpu_weights_mib: 400,
+      host_weights_mib: 6,
+      host_mapped_weights_mib: 6,
+    }),
+    params: { checkpoint: path },
+    activeGgufVariant: null,
+    loadedModels: [{ id: path, quant: null, checkpoint: path }] as { id: string; quant: null; checkpoint: string }[],
+    modelLoading: false,
+    loadedGpuIds: null,
+    loadedGpuIndexKind: null,
+  };
+  const store = Object.assign((select: (s: typeof state) => unknown) => select(state), { getState: () => state });
+  const calls = { syncs: 0, copied: [] as string[], toasts: 0 };
+  let serverUnloaded = false;
+  const passthrough = ({ children }: { children?: unknown }) => children;
+  const { LoadedPlacementChip } = loadWithStubs<{ LoadedPlacementChip: () => StubElement | null }>(
+    new URL("../src/features/chat/components/loaded-placement-chip.tsx", import.meta.url),
+    {
+      "react/jsx-runtime": stubJsxRuntime(),
+      "@hugeicons/core-free-icons": { GpuIcon: [] },
+      "@hugeicons/react": { HugeiconsIcon: () => null },
+      "@/components/ui/tooltip": { Tooltip: passthrough, TooltipContent: passthrough, TooltipTrigger: passthrough },
+      "@/components/ui/touch-click": {
+        isTouchClick: (e: { pointerType?: string }) => e.pointerType === "touch",
+      },
+      "@/config/env": { usePlatformStore: (select: (s: object) => unknown) => select({ appleSilicon: false }) },
+      "@/hooks/use-gpu-info": {
+        useInferenceGpuDevices: () => [],
+        useInferenceGpuInfo: () => ({ available: true }),
+      },
+      "@/i18n": { useT: () => t },
+      "@/lib/copy-to-clipboard": {
+        copyToClipboardFrom: async (load: () => Promise<string>) => {
+          try {
+            calls.copied.push(await load());
+            return true;
+          } catch {
+            return false;
+          }
+        },
+      },
+      "@/lib/toast": { toast: { success: () => calls.toasts++ } },
+      "@/lib/utils": { cn: (...parts: unknown[]) => parts.filter(Boolean).join(" ") },
+      "../external-providers": { isExternalModelId: () => false },
+      "../hooks/use-chat-model-runtime": {
+        syncInferenceStatusToStore: async () => {
+          calls.syncs++;
+          if (serverUnloaded) state.loadedModels = [];
+        },
+      },
+      "../lib/partial-offload": { placementChip, placementPool, placementResident },
+      "../stores/chat-runtime-store": { useChatRuntimeStore: store },
+    },
+  );
+  const find = (node: unknown, slot: string): StubElement | null => {
+    if (node === null || typeof node !== "object") return null;
+    if (Array.isArray(node)) {
+      for (const child of node) {
+        const hit = find(child, slot);
+        if (hit) return hit;
+      }
+      return null;
+    }
+    const el = node as StubElement;
+    if (el.props?.["data-slot"] === slot) return el;
+    if (slot === "content" && el.props?.side === "top") return el;
+    return find(el.props?.children, slot);
+  };
+  const render = () => LoadedPlacementChip();
+  return {
+    calls,
+    unloadOnServer: () => {
+      serverUnloaded = true;
+    },
+    click: async (pointerType: string) => {
+      const button = find(render(), "loaded-placement-chip");
+      assert.ok(button, "the chip renders");
+      (button.props.onClick as (e: object) => void)({ pointerType });
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    },
+    tapCard: async () => {
+      const card = find(render(), "content");
+      assert.ok(card, "the breakdown card renders");
+      (card.props.onClick as () => void)();
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    },
+    rendered: () => render() !== null,
+  };
+}
+
+test("a click re-reads /status first and copies nothing once another client unloaded the model", async () => {
+  const chip = await chipHarness();
+  await chip.click("mouse");
+  assert.equal(chip.calls.syncs, 1);
+  assert.deepEqual(chip.calls.copied, ["All 29 layers on the GPU · 0.4 GiB in VRAM · 6 MiB memory-mapped from disk"]);
+  assert.equal(chip.calls.toasts, 1);
+  // POST /api/inference/unload from another client: nothing polls, so the snapshot is still on screen.
+  chip.unloadOnServer();
+  await chip.click("mouse");
+  assert.equal(chip.calls.syncs, 2);
+  assert.equal(chip.calls.copied.length, 1, "the stale placement must not reach the clipboard");
+  assert.equal(chip.calls.toasts, 1);
+  assert.equal(chip.rendered(), false, "the re-read hides the chip");
+});
+
+test("a tap opens the breakdown instead of copying, and tapping the card copies it", async () => {
+  const chip = await chipHarness();
+  await chip.click("touch");
+  assert.equal(chip.calls.syncs, 0);
+  assert.deepEqual(chip.calls.copied, []);
+  await chip.tapCard();
+  assert.equal(chip.calls.copied.length, 1);
 });
