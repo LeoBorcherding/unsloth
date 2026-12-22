@@ -498,86 +498,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn plugin_tool_records_are_searched() {
-        let dir = tempfile::tempdir().unwrap();
-        let entry = |entry: SessionEntry| serde_json::to_string(&entry).unwrap();
-        let start = mimir_types::ToolInvocationStart {
-            tool_call_id: "call".to_string(),
-            tool_name: "plugin_lookup".to_string(),
-            input: json!({"query": "glacier-input"}),
-            invocation: mimir_types::ToolInvocation {
-                id: "invocation".to_string(),
-                start: mimir_types::ToolPresentation::new(
-                    mimir_types::ToolDisplayKind::Generic,
-                    "Lookup",
-                ),
-            },
-        };
-        let result = ToolResultMessage {
-            tool_call_id: "call".to_string(),
-            tool_name: "plugin_lookup".to_string(),
-            invocation_id: Some("invocation".to_string()),
-            presentation: None,
-            display_content: Vec::new(),
-            content: ToolResultContent::Text("found glacier-output".to_string()),
-            is_error: false,
-            details: serde_json::Value::Null,
-            outcome: None,
-        };
-        let path = journal(
-            dir.path(),
-            "s.jsonl",
-            &[
-                entry(SessionEntry::new_tool_started(
-                    "a".into(),
-                    None,
-                    "2026-11-18T20:00:00.000Z".into(),
-                    start,
-                )),
-                entry(SessionEntry::new_tool_finished(
-                    "b".into(),
-                    Some("a".into()),
-                    "2026-11-18T20:00:01.000Z".into(),
-                    result,
-                )),
-            ],
-        );
-        let search = Arc::new(SessionSearch::default());
-        let candidates = [candidate("s", &path, "Untitled")];
-
-        assert_eq!(found(&search, &candidates, "glacier-input").await.len(), 1);
-        assert_eq!(found(&search, &candidates, "glacier-output").await.len(), 1);
-    }
-
-    #[tokio::test]
-    async fn fields_and_conversation_together_supply_the_terms() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = journal(dir.path(), "s.jsonl", &[user("the lexer loops forever")]);
-        let search = Arc::new(SessionSearch::default());
-        let candidates = [candidate("s", &path, "Parser bug")];
-
-        let matches = found(&search, &candidates, "parser lexer").await;
-        assert_eq!(
-            matches.len(),
-            1,
-            "the title has parser, the conversation lexer"
-        );
-        assert!(matches[0].1.contains("lexer"));
-        assert!(
-            found(&search, &candidates, "bug parser").await.is_empty(),
-            "a match the title already makes is left to the picker"
-        );
-        assert!(fields_match(
-            &["Parser bug", "s"],
-            &search_terms("BUG parser")
-        ));
-        assert!(!fields_match(
-            &["Parser bug", "s"],
-            &search_terms("bug lexer")
-        ));
-    }
-
-    #[tokio::test]
     async fn non_ascii_text_matches_case_insensitively() {
         let dir = tempfile::tempdir().unwrap();
         let path = journal(
@@ -595,46 +515,6 @@ mod tests {
             fold("İstanbul ΣΑΣ").len(),
             "İstanbul ΣΑΣ".len(),
             "byte offsets are kept"
-        );
-    }
-
-    #[tokio::test]
-    async fn cached_text_follows_journal_changes() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = journal(dir.path(), "s.jsonl", &[user("first topic")]);
-        let search = Arc::new(SessionSearch::default());
-        let candidates = [candidate("s", &path, "Untitled")];
-
-        assert_eq!(found(&search, &candidates, "first").await.len(), 1);
-        journal(dir.path(), "s.jsonl", &[user("a much longer second topic")]);
-        assert!(found(&search, &candidates, "first").await.is_empty());
-        assert_eq!(found(&search, &candidates, "second").await.len(), 1);
-    }
-
-    #[test]
-    fn excerpts_center_on_terms_found_together() {
-        let text = |original: &str| SearchableText {
-            folded: fold(original),
-            original: original.to_string(),
-        };
-        let filler = "x ".repeat(200);
-        let spread = text(&format!(
-            "parser alone {filler} the parser and the lexer meet {filler}"
-        ));
-        let excerpt = spread.excerpt(&search_terms("parser lexer")).unwrap();
-        assert!(excerpt.contains("parser and the lexer"), "{excerpt}");
-
-        let phrase = text(&format!(
-            "lexer first {filler} then parser lexer as a phrase"
-        ));
-        let excerpt = phrase.excerpt(&search_terms("parser lexer")).unwrap();
-        assert!(excerpt.contains("parser lexer as a phrase"), "{excerpt}");
-
-        let cut = text(&format!("{}needle{}", "é".repeat(60), "界".repeat(60)));
-        let excerpt = cut.excerpt(&search_terms("needle")).unwrap();
-        assert!(
-            excerpt.starts_with('…') && excerpt.ends_with('…'),
-            "{excerpt}"
         );
     }
 

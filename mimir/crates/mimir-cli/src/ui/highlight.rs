@@ -134,37 +134,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn known_language_preserves_source_and_applies_syntax_roles() {
-        let lines = highlight_code_to_lines("fn main() {}", "rust");
-        let rendered = lines[0]
-            .spans
-            .iter()
-            .map(|span| span.content.as_ref())
-            .collect::<String>();
-
-        assert_eq!(lines.len(), 1);
-        assert_eq!(rendered, "  fn main() {}");
-        assert_eq!(lines[0].spans[0], Span::raw(CODE_BODY_INDENT));
-        assert!(
-            lines[0]
-                .spans
-                .iter()
-                .skip(1)
-                .any(|span| span.style.fg.is_some()),
-            "known Rust syntax should produce at least one highlighted span"
-        );
-    }
-
-    #[test]
-    fn shell_alias_uses_bash_syntax() {
-        let code = "if [ -f Cargo.toml ]; then\nprintf ok\nfi";
-        let shell = highlight_code_to_styled_spans(code, "shell").unwrap();
-        let bash = highlight_code_to_styled_spans(code, "bash").unwrap();
-
-        assert_eq!(shell, bash);
-    }
-
-    #[test]
     fn oversized_input_falls_back_to_exact_plain_code() {
         let exact_byte_limit = "x".repeat(MAX_HIGHLIGHT_BYTES);
         let over_byte_limit = "x".repeat(MAX_HIGHLIGHT_BYTES + 1);

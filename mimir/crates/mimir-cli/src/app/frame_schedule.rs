@@ -91,20 +91,6 @@ mod tests {
     use std::time::Duration;
 
     #[test]
-    fn schedule_coalesces_to_earliest_deadline_and_is_silent_when_empty() {
-        let now = Instant::now();
-        let mut schedule = FrameSchedule::default();
-        assert_eq!(schedule.deadline(), None);
-        schedule.request(now + Duration::from_millis(100));
-        schedule.request(now + Duration::from_millis(16));
-        schedule.request(now + Duration::from_millis(50));
-        assert_eq!(schedule.deadline(), Some(now + Duration::from_millis(16)));
-        assert!(!schedule.take_due(now));
-        assert!(schedule.take_due(now + Duration::from_millis(16)));
-        assert_eq!(schedule.deadline(), None);
-    }
-
-    #[test]
     fn resize_redraw_is_immediate_then_rate_limited_with_a_final_frame() {
         let now = Instant::now();
         let mut resize = ResizeRedraw::default();

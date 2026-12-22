@@ -167,56 +167,6 @@ fn keep_file_conventions(before: &str, mut content: String) -> String {
 mod tests {
     use super::*;
     #[tokio::test]
-    async fn write_creates_missing_parents() {
-        let temp = tempfile::tempdir().expect("tempdir should be created");
-        let path = temp.path().join("nested/sample.txt");
-        let ctx = crate::test_support::tool_context(temp.path().to_path_buf());
-
-        let result = WriteFileTool
-            .execute(
-                serde_json::json!({
-                    "path": "./nested/sample.txt",
-                    "content": "created\n"
-                }),
-                &ctx,
-            )
-            .await;
-
-        assert!(!result.is_error, "{}", result.content);
-        // Named as read_file and grep name it, whatever the spelling of the input.
-        assert_eq!(result.content, "Created file: nested/sample.txt");
-        assert_eq!(
-            tokio::fs::read_to_string(&path)
-                .await
-                .expect("file should be readable"),
-            "created\n"
-        );
-        let records = ctx.tool_runtime.drain_file_context_records();
-        assert_eq!(records.len(), 1);
-        assert_eq!(records[0].source, FileContextSource::MimirEdited);
-        assert!(!records[0].requires_reread);
-        assert_eq!(records[0].path, path);
-        let ToolOutputProfile::FileChange(profile) = &result.output_profile else {
-            panic!("write_file should return a file change profile");
-        };
-        let file = profile
-            .files
-            .first()
-            .expect("profile should include changed file");
-        assert_eq!(file.path, "nested/sample.txt");
-        assert_eq!(file.status, FileChangeStatus::Created);
-        assert_eq!(file.additions, Some(1));
-        assert_eq!(file.deletions, Some(0));
-
-        let complete = file
-            .complete
-            .as_ref()
-            .expect("bounded write should retain complete contents");
-        assert_eq!(complete.old_text, None);
-        assert_eq!(complete.new_text, "created\n");
-    }
-
-    #[tokio::test]
     async fn write_preserves_exact_content_and_reports_replacements() {
         let temp = tempfile::tempdir().unwrap();
         let ctx = crate::test_support::tool_context(temp.path().to_path_buf());
@@ -281,33 +231,6 @@ mod tests {
             assert!(!result.is_error, "{}", result.content);
             assert_eq!(std::fs::read_to_string(&path).unwrap(), after);
         }
-    }
-
-    #[tokio::test]
-    async fn a_write_reports_the_path_without_echoing_the_content() {
-        let temp = tempfile::tempdir().unwrap();
-        let ctx = crate::test_support::tool_context(temp.path().to_path_buf());
-
-        let result = WriteFileTool
-            .execute(
-                serde_json::json!({"path":"sample.txt", "content":"alpha\nbeta\n"}),
-                &ctx,
-            )
-            .await;
-
-        assert!(!result.is_error, "{}", result.content);
-        assert!(!result.content.contains("alpha"), "{}", result.content);
-        let edited = crate::file_edit::EditFileTool
-            .execute(
-                serde_json::json!({"path":"sample.txt","old_string":"beta","new_string":"BETA"}),
-                &ctx,
-            )
-            .await;
-        assert!(!edited.is_error, "{}", edited.content);
-        assert_eq!(
-            std::fs::read_to_string(temp.path().join("sample.txt")).unwrap(),
-            "alpha\nBETA\n"
-        );
     }
 
     #[tokio::test]

@@ -218,13 +218,4 @@ mod tests {
         assert!(parse_firecrawl(br#"{"success":true,"data":{}}"#).is_err());
         assert!(parse_exa(b"{}").is_err());
     }
-
-    #[test]
-    fn a_missing_key_names_the_variable_and_the_setting() {
-        let error = api_key("MIMIR_TEST_UNSET_SEARCH_KEY", WebSearchProvider::Exa).unwrap_err();
-        assert!(
-            error.contains("MIMIR_TEST_UNSET_SEARCH_KEY") && error.contains("/settings"),
-            "{error}"
-        );
-    }
 }

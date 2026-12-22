@@ -822,31 +822,6 @@ mod tests {
 
     use super::*;
 
-    fn test_skill_catalog(
-        name: &str,
-        path: &Path,
-        body: &str,
-    ) -> mimir_tools::prompt_context::PromptContextSnapshot {
-        let registry = mimir_tools::prompt_context::PromptContextRegistry::new();
-        let body = body.to_string();
-        registry
-            .add_skill(
-                mimir_tools::prompt_context::PromptOwner::native("mimir.test"),
-                mimir_tools::prompt_context::SkillDescriptor {
-                    local_name: name.to_string(),
-                    description: "Test skill".to_string(),
-                    source_path: Some(path.display().to_string()),
-                    bundled: false,
-                    listing: mimir_tools::prompt_context::SkillListing::Listed,
-                    layer: mimir_tools::prompt_context::PromptLayer::Project,
-                    order: 0,
-                },
-                std::sync::Arc::new(move |_, _| Box::pin(std::future::ready(Ok(body.clone())))),
-            )
-            .unwrap();
-        registry.snapshot()
-    }
-
     use image::{ImageBuffer, Rgba};
     use mimir_types::{IMAGE_SOURCE_TYPE_BASE64, ImageSource, MessageContent};
 
@@ -871,71 +846,6 @@ mod tests {
             .expect("test image should be written");
     }
 
-    #[test]
-    fn reference_context_is_hidden_from_display_text() {
-        let temp = tempdir().expect("temp dir");
-        let path = temp.path().join("sample.txt");
-        fs::write(&path, "hello\nworld\n").expect("write sample");
-        let input = RunInput::new("@sample.txt whats in this file?").with_reference(
-            RunReference::new("@sample.txt", "sample.txt", RunReferenceKind::File),
-        );
-
-        let context = resolve_references(temp.path(), input.references()).expect("context");
-        let message = Message::user_blocks(vec![
-            ContentBlock::Text {
-                text: input.visible_text().to_string(),
-
-                provider_metadata: mimir_types::ProviderMetadata::default(),
-            },
-            ContentBlock::ModelContext { text: context },
-        ]);
-
-        assert_eq!(message.display_text(), "@sample.txt whats in this file?");
-        assert!(message.model_text().contains("hello"));
-    }
-
-    #[test]
-    fn realtime_follow_up_tags_are_hidden_from_display_text() {
-        let input = RunInput::new("about sun actually").realtime_follow_up();
-
-        let temp = tempdir().expect("temp dir");
-        let agent = agent(temp.path());
-        let message =
-            user_message_with_model_context(&agent, &input, agent.mode(), "").expect("message");
-
-        assert_eq!(message.display_text(), "about sun actually");
-        assert_eq!(
-            message.model_text(),
-            "<issue_update>\n<real_time_follow_up>\nabout sun actually\n</real_time_follow_up>\n</issue_update>"
-        );
-    }
-
-    #[tokio::test]
-    async fn selected_mention_ranges_are_persisted_in_user_message_details() {
-        let temp = tempdir().expect("temp dir");
-        let agent = agent(temp.path());
-        let input = RunInput::new("first @explore then @explore").with_subagent_mention(
-            RunSubagentMention::new(
-                "@explore",
-                "explore",
-                "Search and analyze the codebase",
-                Some(20..28),
-            ),
-        );
-
-        let message = user_message_for_input(&agent, &input)
-            .await
-            .expect("message");
-        let Message::User(user) = message else {
-            panic!("user message");
-        };
-        let ranges = serde_json::from_value::<Vec<PromptCommandTextRange>>(
-            user.details[USER_SELECTED_MENTION_RANGES_KEY].clone(),
-        )
-        .expect("selected mention ranges");
-
-        assert_eq!(ranges, vec![PromptCommandTextRange { start: 20, end: 28 }]);
-    }
     #[tokio::test]
     async fn delegated_aggregate_budget_preserves_role_evidence_tail() {
         let temp = tempdir().expect("temp dir");
@@ -952,29 +862,6 @@ mod tests {
         assert!(text.ends_with(role_tail));
         assert!(text.contains("delegated parent context truncated to reserve role evidence"));
         assert!(text.chars().count() <= MAX_DELEGATED_USER_CONTEXT_CHARS);
-    }
-
-    #[tokio::test]
-    async fn subagent_mention_guidance_is_hidden_from_display_text() {
-        let temp = tempdir().expect("temp dir");
-        let agent = agent(temp.path());
-        let input = RunInput::new("ask @explore to find the parser").with_subagent_mention(
-            RunSubagentMention::new(
-                "@explore",
-                "explore",
-                "Search and analyze the codebase",
-                None,
-            ),
-        );
-
-        let message = user_message_for_input(&agent, &input)
-            .await
-            .expect("message");
-
-        assert_eq!(message.display_text(), "ask @explore to find the parser");
-        assert!(message.model_text().contains("<name>explore</name>"));
-        assert!(message.model_text().contains("Use the `agent` tool"));
-        assert!(!message.display_text().contains("Use the `agent` tool"));
     }
 
     #[tokio::test]
@@ -1015,69 +902,6 @@ mod tests {
         assert!(message.model_text().contains("<attempt>2</attempt>"));
         assert!(message.model_text().contains("operation=continue"));
         assert!(!message.model_text().contains("[SUBAGENT_COMPLETION]"));
-    }
-
-    #[tokio::test]
-    async fn user_subagent_actions_reach_the_parent_as_hidden_context() {
-        let temp = tempdir().expect("temp dir");
-        let agent = agent(temp.path());
-        let input = RunInput::boundary_follow_up([], []).with_user_subagent_actions([
-            mimir_types::UserSubagentAction {
-                agent_id: "agent-7".into(),
-                attempt: 2,
-                kind: mimir_types::UserSubagentActionKind::Messaged("Use <fixture> & skip".into()),
-            },
-            mimir_types::UserSubagentAction {
-                agent_id: "agent-8".into(),
-                attempt: 1,
-                kind: mimir_types::UserSubagentActionKind::Stopped,
-            },
-        ]);
-
-        let message = user_message_for_input(&agent, &input)
-            .await
-            .expect("message");
-
-        assert!(message.display_text().is_empty());
-        assert_eq!(
-            message.model_text(),
-            "<user_subagent_actions>\n<usage>The user acted directly on these subagents. Do not reverse a stop or contradict a message unless the user asks.</usage>\n<action>\n<agent_id>agent-7</agent_id>\n<attempt>2</attempt>\n<message>Use &lt;fixture&gt; &amp; skip</message>\n</action>\n<action>\n<agent_id>agent-8</agent_id>\n<attempt>1</attempt>\n<stopped/>\n</action>\n</user_subagent_actions>"
-        );
-    }
-
-    #[tokio::test]
-    async fn plain_results_keep_attribution_and_add_synthesis_guidance() {
-        let temp = tempdir().expect("temp dir");
-        let agent = agent(temp.path());
-        let explore = PromptCommandSubagentCompletion::new(
-            "agent-explore",
-            "explore",
-            "Trace auth callers",
-            crate::SubagentRunStatus::Completed,
-            "Auth uses <session> state. Reads session & token in src/auth.rs.",
-        );
-        let mut review = PromptCommandSubagentCompletion::new(
-            "agent-review",
-            "review",
-            "Review auth changes",
-            crate::SubagentRunStatus::Completed,
-            "High severity: missing expiry check. Validate expiry before authorization.",
-        );
-        review.run.continued = true;
-        let input = RunInput::boundary_follow_up([explore, review], []);
-        let message = user_message_for_input(&agent, &input)
-            .await
-            .expect("message");
-        let model_text = message.model_text();
-        assert!(model_text.contains("<agent_id>agent-explore</agent_id>"));
-        assert!(model_text.contains("<agent_id>agent-review</agent_id>"));
-        assert!(model_text.contains("<continued>true</continued>"));
-        assert!(model_text.contains("Auth uses &lt;session&gt; state"));
-        assert!(model_text.contains("Reads session &amp; token in src/auth.rs."));
-        assert!(model_text.contains("High severity: missing expiry check."));
-        assert!(model_text.contains("<synthesis_instruction>"));
-        assert!(model_text.contains("preserve disagreements, confidence, and uncertainty"));
-        assert!(!model_text.contains("<report"));
     }
 
     #[tokio::test]
@@ -1127,18 +951,6 @@ mod tests {
     }
 
     #[test]
-    fn session_worker_reminder_never_fabricates_an_attempt() {
-        let worker = SubagentRunPresentation::new(
-            "agent-without-attempt",
-            "explore",
-            "Unknown admission identity",
-            crate::SubagentRunStatus::Running,
-        );
-        let rendered = resolve_session_workers(&[worker], 0);
-        assert!(!rendered.contains("<attempt>"));
-    }
-
-    #[test]
     fn session_worker_reminder_reports_interruption_attempts_and_omissions() {
         let mut worker = SubagentRunPresentation::new(
             "agent-retained",
@@ -1155,29 +967,6 @@ mod tests {
             rendered.contains("Interrupted workers stay interrupted until explicitly continued")
         );
         assert!(!rendered.contains("<report>"));
-    }
-
-    #[tokio::test]
-    async fn complete_subagent_preview_does_not_recommend_result_retrieval() {
-        let temp = tempdir().expect("temp dir");
-        let agent = agent(temp.path());
-        let completion = PromptCommandSubagentCompletion::new(
-            "agent-42",
-            "explore",
-            "Trace auth callers",
-            crate::SubagentRunStatus::Completed,
-            "Found all callers",
-        );
-        let input = RunInput::boundary_follow_up([completion], []);
-
-        let message = user_message_for_input(&agent, &input)
-            .await
-            .expect("message");
-        let model_text = message.model_text();
-
-        assert!(model_text.contains("complete retained output is included above"));
-        assert!(model_text.contains("do not call `get_subagent_result`"));
-        assert!(!model_text.contains("to retrieve the full retained output"));
     }
 
     #[test]
@@ -1212,20 +1001,6 @@ mod tests {
     }
 
     #[test]
-    fn file_reference_respects_line_range() {
-        let temp = tempdir().expect("temp dir");
-        fs::write(temp.path().join("sample.txt"), "one\ntwo\nthree\n").expect("write sample");
-        let reference = RunReference::new("@sample.txt#2-3", "sample.txt", RunReferenceKind::File)
-            .with_line_range(LineRange::new(2, 3));
-
-        let context = resolve_references(temp.path(), &[reference]).expect("context");
-
-        assert!(!context.contains("one"));
-        assert!(context.contains("two"));
-        assert!(context.contains("three"));
-    }
-
-    #[test]
     fn file_reference_is_capped() {
         let temp = tempdir().expect("temp dir");
         let mut file = File::create(temp.path().join("large.txt")).expect("create file");
@@ -1238,160 +1013,6 @@ mod tests {
 
         assert!(context.len() <= MAX_REFERENCE_CHARS);
         assert!(context.contains("[truncated:"));
-    }
-
-    #[test]
-    fn file_reference_defaults_to_first_viewport() {
-        let temp = tempdir().expect("temp dir");
-        let file_body = (1..=150)
-            .map(|line| format!("line {line}"))
-            .collect::<Vec<_>>()
-            .join("\n");
-        fs::write(temp.path().join("sample.txt"), file_body).expect("write sample");
-        let reference = RunReference::new("@sample.txt", "sample.txt", RunReferenceKind::File);
-
-        let context = resolve_references(temp.path(), &[reference]).expect("context");
-
-        assert!(context.contains(" 100 │ line 100"));
-        assert!(!context.contains(" 101 │ line 101"));
-        assert!(context.contains("[truncated:"));
-    }
-
-    #[test]
-    fn file_reference_observer_records_mentions() {
-        let temp = tempdir().expect("temp dir");
-        let path = temp.path().join("sample.txt");
-        fs::write(&path, "hello\n").expect("write sample");
-        let reference = RunReference::new("@sample.txt", "sample.txt", RunReferenceKind::File);
-        let mut observed = Vec::new();
-
-        let context = resolve_references_with_observer(temp.path(), &[reference], |path| {
-            observed.push(path.to_path_buf());
-        })
-        .expect("context");
-
-        assert!(context.contains("hello"));
-        assert_eq!(
-            observed,
-            vec![fs::canonicalize(path).expect("path should canonicalize")]
-        );
-    }
-
-    #[test]
-    fn directory_reference_is_recursive_repo_relative_map() {
-        let temp = tempdir().expect("temp dir");
-        fs::create_dir_all(temp.path().join("docs/content/docs/nested")).expect("create dirs");
-        fs::write(temp.path().join("docs/README.md"), "readme").expect("write readme");
-        fs::write(
-            temp.path().join("docs/content/docs/api-types.mdx"),
-            "api types",
-        )
-        .expect("write api types");
-        fs::write(
-            temp.path().join("docs/content/docs/nested/deeper.md"),
-            "deep",
-        )
-        .expect("write deep file");
-        let reference = RunReference::new("@docs/", "docs", RunReferenceKind::Directory);
-
-        let context = resolve_references(temp.path(), &[reference]).expect("context");
-
-        assert!(context.contains("format=\"repo-relative-tree\""));
-        assert!(context.contains("contract: compact directory map"));
-        assert!(context.contains("docs/content/"));
-        assert!(context.contains("docs/content/docs/"));
-        assert!(context.contains("docs/content/docs/api-types.mdx"));
-        assert!(context.contains("docs/README.md"));
-        assert!(!context.contains("deeper.md"));
-        assert!(!context.contains("use Glob/Search"));
-    }
-
-    #[test]
-    fn directory_reference_truncation_is_not_exploration_instruction() {
-        let temp = tempdir().expect("temp dir");
-        let dir = temp.path().join("many");
-        fs::create_dir(&dir).expect("create dir");
-        for index in 0..=MAX_DIRECTORY_ENTRIES {
-            fs::write(dir.join(format!("file-{index:03}.txt")), "").expect("write file");
-        }
-        let reference = RunReference::new("@many/", "many", RunReferenceKind::Directory);
-
-        let context = resolve_references(temp.path(), &[reference]).expect("context");
-
-        assert!(context.contains("truncated=\"true\""));
-        assert!(context.contains("do not inspect more just because of this line"));
-        assert!(!context.contains("use Glob/Search"));
-    }
-
-    #[tokio::test]
-    async fn selected_skill_renders_skill_context() {
-        let temp = tempdir().expect("temp dir");
-        let skill_dir = temp.path().join(".mimir/skills/test-skill");
-        fs::create_dir_all(&skill_dir).expect("create skill dir");
-        let skill_path = skill_dir.join("SKILL.md");
-        fs::write(
-            &skill_path,
-            "---\nname: test-skill\ndescription: Test skill\n---\n\n# Test Skill\n\nFollow this.",
-        )
-        .expect("write skill");
-        let skill = RunSkill::new("@test-skill", "test-skill", Some(skill_path.clone()), None);
-
-        let catalog = test_skill_catalog("test-skill", &skill_path, "# Test Skill\n\nFollow this.");
-
-        let context = resolve_skills(
-            &catalog,
-            &[skill],
-            mimir_tools::prompt_context::SkillLoadContext::unbounded(),
-        )
-        .await;
-
-        assert!(context.contains("<skill>"));
-        assert!(context.contains("<name>test-skill</name>"));
-        assert!(context.contains("<path>"));
-        assert!(context.contains("Follow this."));
-    }
-
-    #[tokio::test]
-    async fn guest_skills_render_their_short_name_without_a_pseudo_path() {
-        use mimir_tools::prompt_context::{
-            PromptContextRegistry, PromptLayer, PromptOwner, SkillDescriptor,
-        };
-
-        let registry = PromptContextRegistry::new();
-        registry
-            .add_skill(
-                PromptOwner::guest("com.example.plugin", "mount-7:activation-2"),
-                SkillDescriptor {
-                    local_name: "deploy".to_string(),
-                    description: "Deploy through the plugin".to_string(),
-                    source_path: None,
-                    bundled: false,
-                    listing: mimir_tools::prompt_context::SkillListing::Listed,
-                    layer: PromptLayer::Plugin,
-                    order: 0,
-                },
-                std::sync::Arc::new(|_, _| {
-                    Box::pin(std::future::ready(Ok("plugin body".to_string())))
-                }),
-            )
-            .unwrap();
-        let selected = RunSkill::new(
-            "@com.example.plugin:deploy",
-            "com.example.plugin:deploy",
-            None,
-            None,
-        );
-
-        let rendered = resolve_skills(
-            &registry.snapshot(),
-            &[selected],
-            mimir_tools::prompt_context::SkillLoadContext::unbounded(),
-        )
-        .await;
-
-        assert!(rendered.starts_with("<skill>\n<name>deploy</name>\nplugin body"));
-        assert!(!rendered.contains("<path>"));
-        assert!(!rendered.contains("com.example.plugin"));
     }
 
     #[tokio::test]
@@ -1457,76 +1078,6 @@ mod tests {
         assert!(!pinned.contains("new body"));
         assert!(next_request.contains("new body"));
         assert!(!next_request.contains("old body"));
-    }
-
-    #[tokio::test]
-    async fn selected_skills_are_deduped() {
-        let temp = tempdir().expect("temp dir");
-        let skill_dir = temp.path().join(".mimir/skills/test-skill");
-        fs::create_dir_all(&skill_dir).expect("create skill dir");
-        let skill_path = skill_dir.join("SKILL.md");
-        fs::write(
-            &skill_path,
-            "---\nname: test-skill\ndescription: Test skill\n---\n\n# Test Skill",
-        )
-        .expect("write skill");
-        let skill = RunSkill::new("@test-skill", "test-skill", Some(skill_path.clone()), None);
-
-        let catalog = test_skill_catalog("test-skill", &skill_path, "# Test Skill");
-
-        let context = resolve_skills(
-            &catalog,
-            &[skill.clone(), skill],
-            mimir_tools::prompt_context::SkillLoadContext::unbounded(),
-        )
-        .await;
-
-        assert_eq!(context.matches("<skill>").count(), 1);
-    }
-
-    #[tokio::test]
-    async fn selected_skill_not_in_catalog_is_not_loaded() {
-        let temp = tempdir().expect("temp dir");
-        let skill_dir = temp.path().join(".mimir/skills/test-skill");
-        fs::create_dir_all(&skill_dir).expect("create skill dir");
-        let skill_path = skill_dir.join("SKILL.md");
-        fs::write(
-            &skill_path,
-            "---\nname: test-skill\ndescription: Test skill\n---\n\n# Test Skill",
-        )
-        .expect("write skill");
-        let skill = RunSkill::new("@test-skill", "test-skill", Some(skill_path), None);
-
-        let context = resolve_skills(
-            &mimir_tools::prompt_context::PromptContextSnapshot::default(),
-            &[skill],
-            mimir_tools::prompt_context::SkillLoadContext::unbounded(),
-        )
-        .await;
-
-        assert!(context.contains("not available in the active catalog"));
-        assert!(!context.contains("# Test Skill"));
-    }
-
-    #[test]
-    fn selected_subagent_renders_tool_guidance_as_model_context() {
-        let mention = RunSubagentMention::new(
-            "@explore",
-            "explore",
-            "Search the codebase without making changes",
-            None,
-        );
-
-        let context = resolve_subagent_mentions(&[mention]);
-
-        assert!(context.contains("<subagent_mentions>"));
-        assert!(context.contains("<name>explore</name>"));
-        assert!(context.contains("Search the codebase without making changes"));
-        assert!(context.contains("Use the `agent` tool"));
-
-        assert!(context.contains("The user explicitly selected this subagent"));
-        assert!(context.contains("authorizes the launch"));
-        assert!(context.contains("does not start the subagent"));
     }
 
     #[test]

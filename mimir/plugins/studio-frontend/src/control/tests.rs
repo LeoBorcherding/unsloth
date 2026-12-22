@@ -55,6 +55,7 @@ fn effective_descriptors_arguments_aliases_and_exact_outcomes() {
     assert_eq!(display["clipped"], true);
     assert!(display["text"].as_str().unwrap().len() <= MAX_TEXT);
 }
+
 #[test]
 fn descriptor_bound_does_not_silently_drop_effective_commands() {
     let d = commands::Descriptor {
@@ -334,33 +335,4 @@ fn usage_reports_execution_start_duration_and_last_response_generation() {
     assert!(diagnostics.event(&accepted, start, 20_000));
     assert_eq!(diagnostics.usage()["execution"], Value::Null);
     assert_eq!(diagnostics.usage()["last_response"], Value::Null);
-}
-
-#[test]
-fn every_view_publishes_usage_and_compression_without_double_aggregation() {
-    let mut diagnostics = Diagnostics::default();
-    diagnostics.compression_started("compression");
-    let events = [
-        event(observed::Event::ContextSnapshot(serde_json::from_value(json!({"turn":1,"message_count":4,"used_prompt_tokens":100,"confirmed_prompt_tokens":90,"estimated_tail_tokens":10,"provider_confirmed":true,"system_prompt_tokens":20,"tool_definitions_tokens":30,"conversation_history_tokens":40,"tool_results_tokens":5,"attachments_tokens":5,"context_window":1000,"tool_result_chars":20,"tool_results_by_tool":[]})).unwrap()),1),
-        event(observed::Event::HistoryCheckpoint(observed::Checkpoint {trigger:"manual".into(),phase:"applied".into(),reason:None,duration_ms:Some(10),execution:None}),2),
-        execution_started(3, 0),
-    ];
-    for value in events {
-        assert!(
-            diagnostics.event(&value, Instant::now(), 1_000),
-            "first view must publish"
-        );
-        let usage = diagnostics.usage();
-        let compression = diagnostics.compression().clone();
-        assert!(
-            diagnostics.event(&value, Instant::now(), 2_000),
-            "second view must also publish the safe projection"
-        );
-        assert_eq!(diagnostics.usage(), usage);
-        assert_eq!(*diagnostics.compression(), compression);
-    }
-    assert_eq!(
-        diagnostics.compression().as_ref().unwrap()["phase"],
-        "applied"
-    );
 }

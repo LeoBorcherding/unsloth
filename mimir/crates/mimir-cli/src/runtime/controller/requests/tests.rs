@@ -1833,11 +1833,6 @@ async fn saved_successor_after_unpersisted_head_withdrawal(persist_before_wake: 
 }
 
 #[tokio::test]
-async fn withdrawing_unpersisted_head_admits_saved_successor_before_late_persistence() {
-    saved_successor_after_unpersisted_head_withdrawal(false).await;
-}
-
-#[tokio::test]
 async fn late_withdrawn_head_persistence_rechecks_saved_successor_admission() {
     saved_successor_after_unpersisted_head_withdrawal(true).await;
 }

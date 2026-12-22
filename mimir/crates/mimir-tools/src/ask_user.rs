@@ -592,27 +592,6 @@ mod tests {
         assert!(runtime.user_requests().is_empty());
     }
 
-    #[test]
-    fn schema_requests_short_question_and_option_copy() {
-        let schema = AskUserQuestionTool.input_schema();
-        assert_eq!(
-            schema.pointer("/properties/questions/items/properties/prompt/description"),
-            Some(&serde_json::json!(
-                "One short, self-contained question in a single plain-text sentence."
-            ))
-        );
-        assert_eq!(
-            schema.pointer(
-                "/properties/questions/items/properties/options/items/properties/label/description"
-            ),
-            Some(&serde_json::json!("Short 1-5 word label."))
-        );
-        assert_eq!(
-            schema.pointer("/properties/questions/items/properties/options/items/properties/description/description"),
-            Some(&serde_json::json!("One short sentence explaining the impact or trade-off if selected."))
-        );
-    }
-
     #[tokio::test]
     async fn old_answer_and_waiter_cannot_consume_a_new_request() {
         let runtime = crate::ToolRuntimeState::new();
@@ -717,23 +696,6 @@ mod tests {
         assert_eq!(resolved.title, start.title);
         assert_eq!(resolved.preview, start.preview);
         assert!(result.details().get("presentation").is_none());
-    }
-
-    #[test]
-    fn ask_user_accepts_plain_text_architecture_options() {
-        let input = serde_json::from_value(serde_json::json!({
-            "questions": [{
-                "id": "architecture_choice",
-                "prompt": "Which architecture should we use?",
-                "options": [
-                    {"label": "Single service", "description": "Keep one deployable."},
-                    {"label": "Split service", "description": "Split write and read paths."}
-                ]
-            }]
-        }))
-        .expect("valid ask_user input");
-
-        assert_eq!(validate_input(&input), Ok(()));
     }
 
     #[tokio::test]

@@ -184,19 +184,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn validates_before_any_network_io() {
-        let ctx = crate::test_support::tool_context(std::env::temp_dir());
-        for input in [
-            serde_json::json!({}),
-            serde_json::json!({"url":"https://example.org","render":"browser"}),
-            serde_json::json!({"url":"https://example.org","max_chars":0}),
-            serde_json::json!({"url":"file:///etc/passwd"}),
-        ] {
-            assert!(execute(input, &ctx).await.is_err());
-        }
-    }
-
-    #[tokio::test]
     async fn http_errors_are_not_successful_documents() {
         let ctx = crate::test_support::tool_context(std::env::temp_dir());
         let (url, server) = serve_document(

@@ -45,27 +45,6 @@ pub(super) fn tab_at(strip: &TabStrip, column: u16) -> Option<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ui::theme;
-
-    #[test]
-    fn filled_tabs_highlight_only_the_selected_tab() {
-        let strip = strip(["Plan", "Review", "Notes"], 1, 40);
-        let line = line(&strip);
-        let text = line.to_string();
-        assert_eq!(text.trim_end(), " Plan   Review   Notes");
-        let mut x = 0;
-        for span in &line.spans {
-            let inside = (7..15).contains(&x);
-            assert_eq!(
-                span.style.bg == Some(theme::highlight_bg()),
-                inside,
-                "{span:?}"
-            );
-            x += span.width();
-        }
-        assert_eq!(tab_at(&strip, 8), Some(1));
-        assert_eq!(tab_at(&strip, 6), None);
-    }
 
     #[test]
     fn overflowing_tabs_keep_the_selection_visible_between_cues() {

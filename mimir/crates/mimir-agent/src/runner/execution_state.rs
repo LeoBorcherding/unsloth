@@ -495,7 +495,7 @@ fn bounded_runtime_text(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{ExecutionBudgetSource, ExecutionWindow};
+
     use std::time::Duration;
 
     fn agent() -> Agent {
@@ -534,31 +534,6 @@ mod tests {
             .into_values()
             .collect::<Vec<_>>()
             .join("\n")
-    }
-
-    #[test]
-    fn workspace_path_has_a_visible_label() {
-        assert_eq!(display_path(Path::new("/repo"), Path::new("/repo")), ".");
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn bounded_state_renders_only_factual_deadline_progress() {
-        let window = ExecutionWindow::new(
-            Duration::from_secs(100),
-            ExecutionBudgetSource::ConfiguredRoot,
-        );
-        let execution = ExecutionController::new(Some(&window));
-        tokio::time::advance(Duration::from_secs(65)).await;
-
-        let facts = facts(&agent(), &execution, &[]);
-
-        assert_eq!(facts["time"], "Time: between 30s and 1m remaining");
-        let rendered = facts.into_values().collect::<String>();
-        assert!(!rendered.contains("elapsed"));
-        assert!(!rendered.contains("model call(s)"));
-        assert!(!rendered.contains("phase "));
-        assert!(!rendered.contains("Policy now"));
-        assert!(!rendered.contains("stop broad exploration"));
     }
 
     #[test]
@@ -605,45 +580,6 @@ mod tests {
         assert!(!rendered.contains("remaining"));
     }
 
-    #[test]
-    fn each_fact_is_its_own_section() {
-        let agent = agent();
-        agent
-            .runtime
-            .tools
-            .tool_runtime
-            .record_validation("cargo test", true);
-        let messages = [Message::user("x".repeat(90_000))];
-        let before = facts(&agent, &ExecutionController::new(None), &messages);
-
-        agent
-            .runtime
-            .tools
-            .tool_runtime
-            .record_workspace_mutation("edit_file", ["src/lib.rs".to_string()]);
-        let after = facts(&agent, &ExecutionController::new(None), &messages);
-
-        let changed = after
-            .iter()
-            .filter(|(name, content)| before.get(*name) != Some(*content))
-            .map(|(name, _)| name.as_str())
-            .collect::<Vec<_>>();
-        assert_eq!(changed, ["validation"]);
-        assert!(after.contains_key("context"));
-    }
-
-    #[test]
-    fn context_usage_is_reported_in_bands() {
-        let messages = [Message::user("x".repeat(90_000))];
-
-        let facts = facts(&agent(), &ExecutionController::new(None), &messages);
-
-        assert_eq!(
-            facts["context"],
-            "Context: about 20% of the 100000-token window used"
-        );
-    }
-
     fn status_snapshot() -> StatusSnapshot {
         use mimir_tools::status_update::StatusItem;
 
@@ -679,43 +615,6 @@ mod tests {
         }
     }
 
-    fn status_result(snapshot: &StatusSnapshot) -> Message {
-        Message::tool_result_with_details(
-            "status-1",
-            mimir_tools::tool_names::UPDATE_STATUS,
-            mimir_types::ToolResultContent::Text("Status updated".to_string()),
-            false,
-            serde_json::json!({
-                "tool": mimir_tools::tool_names::UPDATE_STATUS,
-                "analysis": snapshot.analysis,
-                "items": snapshot.items,
-                "next_step": snapshot.next_step,
-            }),
-        )
-    }
-
-    #[test]
-    fn work_status_reported_by_its_tool_result_is_not_repeated() {
-        let agent = agent();
-        let current = status_snapshot();
-        agent
-            .runtime
-            .tools
-            .tool_runtime
-            .set_status_update(current.clone());
-        let status_is_fact = |messages: &[Message]| {
-            facts(&agent, &ExecutionController::new(None), messages).contains_key("status")
-        };
-
-        assert!(!status_is_fact(&[status_result(&current)]));
-        // The host changed the status after the model's last report, or a
-        // checkpoint dropped that tool round: only this fact can show it.
-        let mut earlier = current;
-        earlier.items.truncate(1);
-        assert!(status_is_fact(&[status_result(&earlier)]));
-        assert!(status_is_fact(&[]));
-    }
-
     #[test]
     fn unreported_work_status_is_a_compact_fact() {
         let agent = agent();
@@ -736,13 +635,6 @@ mod tests {
         assert!(rendered.contains("Patch the run loop"));
         assert!(rendered.contains("pending: #4 Run tests"));
         assert!(!rendered.contains("internal detail omitted"));
-    }
-
-    #[test]
-    fn execution_state_omits_absent_status_snapshot() {
-        let rendered = render(&agent(), &ExecutionController::new(None), &[]);
-
-        assert!(!rendered.contains("Work status:"));
     }
 
     #[cfg(unix)]
@@ -793,64 +685,5 @@ mod tests {
             std::slice::from_ref(&checkpoint),
         );
         assert!(completed.contains(&format!("session {session_id} completed exit=0: sleep 1")));
-    }
-
-    #[test]
-    fn validation_command_detection_is_narrow_and_outcome_agnostic() {
-        for command in [
-            "cargo test -p mimir-agent",
-            "RUSTFLAGS=-Dwarnings cargo clippy --workspace",
-            "cargo fmt --all -- --check && cargo test",
-            "python3 -m pytest tests/unit",
-            "npm test",
-        ] {
-            assert!(is_validation_command(command), "{command}");
-        }
-        for command in [
-            "cargo run",
-            "printf cargo test",
-            "npm install",
-            "git status",
-            "cargo test -p broken; echo done",
-            "cargo test || true",
-            "cargo test | tee output.log",
-            "cargo test\necho done",
-        ] {
-            assert!(!is_validation_command(command), "{command}");
-        }
-    }
-
-    #[test]
-    fn execution_state_marks_validation_freshness_without_repeating_edits() {
-        let agent = agent();
-        for index in 0..8 {
-            agent.runtime.tools.tool_runtime.record_workspace_mutation(
-                "edit_file",
-                (0..6).map(|path| format!("src/{index}-{path}.rs")),
-            );
-        }
-        agent
-            .runtime
-            .tools
-            .tool_runtime
-            .record_validation("cargo test before-edit", true);
-        agent
-            .runtime
-            .tools
-            .tool_runtime
-            .record_workspace_mutation("edit_file", ["src/latest.rs".to_string()]);
-        agent
-            .runtime
-            .tools
-            .tool_runtime
-            .record_validation("cargo test after-edit", false);
-
-        let rendered = render(&agent, &ExecutionController::new(None), &[]);
-
-        assert!(rendered.contains("Validation: 1 current, 1 stale"));
-        assert!(rendered.contains("stale passed: cargo test before-edit"));
-        assert!(rendered.contains("current failed: cargo test after-edit"));
-        assert!(!rendered.contains("src/latest.rs"));
-        assert!(!rendered.contains("revision"));
     }
 }

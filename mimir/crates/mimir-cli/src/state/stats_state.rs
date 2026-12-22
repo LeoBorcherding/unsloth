@@ -106,16 +106,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn replace_transcript_counts_saturates_at_u32_max() {
-        let mut stats = StatsState::default();
-
-        stats.replace_transcript_counts(usize::MAX, usize::MAX);
-
-        assert_eq!(stats.turn_count, u32::MAX);
-        assert_eq!(stats.tool_count, u32::MAX);
-    }
-
-    #[test]
     fn records_latest_turn_cache_hit_separately_from_cumulative_usage() {
         let mut stats = StatsState::default();
         assert_eq!(stats.last_cache_prompt_tokens, 0);

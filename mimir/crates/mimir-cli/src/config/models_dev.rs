@@ -148,20 +148,8 @@ impl ModelsDevOptions {
     }
 
     #[cfg(test)]
-    pub(super) const fn with_disable_fetch(mut self, disable_fetch: bool) -> Self {
-        self.disable_fetch = disable_fetch;
-        self
-    }
-
-    #[cfg(test)]
     pub(super) const fn with_ttl(mut self, ttl: Duration) -> Self {
         self.ttl = ttl;
-        self
-    }
-
-    #[cfg(test)]
-    pub(super) const fn with_timeout(mut self, timeout: Duration) -> Self {
-        self.timeout = timeout;
         self
     }
 }

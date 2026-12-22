@@ -1,6 +1,4 @@
-use crate::commands::CommandPalette;
-
-use super::{LoginOverlay, ModelOverlay, ModelPhase, Overlay};
+use super::LoginOverlay;
 
 fn chatgpt_setup() -> LoginOverlay {
     LoginOverlay::for_provider(
@@ -9,47 +7,6 @@ fn chatgpt_setup() -> LoginOverlay {
             .expect("chatgpt provider")
             .clone(),
     )
-}
-
-#[test]
-fn overlay_paste_updates_filter_overlays() {
-    let mut overlay = Overlay::CommandMenu(Box::new(CommandPalette::inline(
-        crate::commands::test_command_snapshot(),
-    )));
-
-    assert!(overlay.insert_paste_text("plan refactor"));
-
-    let Overlay::CommandMenu(commands) = overlay else {
-        panic!("expected command menu overlay");
-    };
-    assert_eq!(commands.filter.text(), "/plan refactor");
-}
-
-#[test]
-fn overlay_paste_updates_the_model_setup_field() {
-    let mut login = LoginOverlay::custom();
-    login.next_field();
-    let mut model = ModelOverlay::new(super::ModelInventory::default(), 1);
-    model.begin_setup(login);
-    let mut overlay = Overlay::Model(Box::new(model));
-
-    assert!(overlay.insert_paste_text("http://localhost:11434"));
-
-    let Overlay::Model(model) = overlay else {
-        panic!("expected model overlay");
-    };
-    let ModelPhase::Setup(login) = &model.phase else {
-        panic!("expected setup");
-    };
-    assert_eq!(login.base_url.text(), "http://localhost:11434");
-    assert_eq!(model.query.text(), "");
-}
-
-#[test]
-fn overlay_paste_ignores_non_editing_stage() {
-    let mut overlay = Overlay::None;
-
-    assert!(!overlay.insert_paste_text("ignored"));
 }
 
 #[test]

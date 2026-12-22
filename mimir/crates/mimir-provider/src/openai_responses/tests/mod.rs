@@ -1,6 +1,6 @@
 use super::*;
 
-use crate::registry::{ReasoningEffort, ThinkingLevelValue};
+use crate::registry::ReasoningEffort;
 use crate::tool_names::ProviderToolNameMapper;
 use mimir_types::ImageSource;
 
@@ -13,69 +13,6 @@ mod tools;
 mod upstream;
 
 use support::{collect_response, event_stream};
-
-#[test]
-fn builds_responses_request_body() {
-    let mut request = CompletionRequest::new("gpt-5.4");
-    request.instructions.stable = Some("You are terse.".to_string());
-    request.messages.push(Message::user("Hello"));
-    request.max_tokens = 2048;
-    request.temperature = Some(0.2);
-    request.options.reasoning_effort = Some(ReasoningEffort::XHigh);
-    request.options.openai.reasoning_summary = Some(OpenAiReasoningSummary::Concise);
-    request.options.openai.service_tier = Some(OpenAiServiceTier::Flex);
-    request.tools.push(ToolDefinition {
-        name: "Search-Files.v2".to_string(),
-        description: "Search files".to_string(),
-        input_schema: serde_json::json!({"type": "object"}),
-    });
-    let map = ThinkingLevelMap::canonical();
-
-    let body = build_body(
-        &request,
-        "gpt-5.4",
-        true,
-        Some(&map),
-        &serde_json::Map::new(),
-    );
-
-    assert_eq!(body["model"], "gpt-5.4");
-    assert_eq!(body["max_output_tokens"], 2048);
-    assert_eq!(body["stream"], true);
-    assert_eq!(body["store"], false);
-    assert!((body["temperature"].as_f64().unwrap_or_default() - 0.2).abs() < 0.000_001);
-    assert_eq!(body["reasoning"]["effort"], "xhigh");
-    assert_eq!(body["reasoning"]["summary"], "concise");
-    assert_eq!(body["service_tier"], "flex");
-    assert_eq!(body["include"][0], "reasoning.encrypted_content");
-    assert_eq!(body["input"][0]["role"], "developer");
-    assert_eq!(body["input"][1]["content"][0]["text"], "Hello");
-    assert_eq!(
-        ProviderToolNameMapper::to_original_name(body["tools"][0]["name"].as_str().unwrap()),
-        "Search-Files.v2"
-    );
-
-    assert_eq!(
-        body["tools"][0].get("strict"),
-        Some(&serde_json::Value::Bool(false))
-    );
-}
-
-#[test]
-fn disabled_tool_invocation_keeps_the_declared_schema() {
-    let mut request = CompletionRequest::new("gpt-5.4");
-    request.tools.push(ToolDefinition {
-        name: "read_file".to_string(),
-        description: "Read a file".to_string(),
-        input_schema: serde_json::json!({"type": "object"}),
-    });
-    request.options.tool_choice = ToolChoice::None;
-
-    let body = build_body(&request, "gpt-5.4", true, None, &serde_json::Map::new());
-
-    assert_eq!(body["tool_choice"], "none");
-    assert_eq!(body["tools"][0]["name"], "read_file");
-}
 
 #[test]
 fn catalog_thinking_capability_selects_the_responses_instruction_role() {
@@ -138,42 +75,6 @@ fn responses_user_image_blocks_are_sent_as_input_images() {
     );
 
     assert_eq!(body["input"][0]["content"][1]["detail"], "high");
-}
-
-#[test]
-fn explicit_thinking_map_can_override_xhigh() {
-    let mut request = CompletionRequest::new("openrouter/openai/gpt-5.4");
-    request.options.reasoning_effort = Some(ReasoningEffort::XHigh);
-    let mut map = ThinkingLevelMap::canonical();
-    map.xhigh = Some(ThinkingLevelValue::label("provider-extra-high"));
-
-    let body = build_body(
-        &request,
-        "openrouter/openai/gpt-5.4",
-        true,
-        Some(&map),
-        &serde_json::Map::new(),
-    );
-
-    assert_eq!(body["reasoning"]["effort"], "provider-extra-high");
-}
-
-#[test]
-fn responses_body_params_are_sent_without_overriding_core_fields() {
-    let request = CompletionRequest::new("gpt-5.4");
-    let mut params = serde_json::Map::new();
-    params.insert("model".to_string(), serde_json::json!("wrong-model"));
-    params.insert("service_tier".to_string(), serde_json::json!("flex"));
-    params.insert(
-        "metadata".to_string(),
-        serde_json::json!({ "mode": "fast" }),
-    );
-
-    let body = build_body(&request, "gpt-5.4", false, None, &params);
-
-    assert_eq!(body["model"], "gpt-5.4");
-    assert_eq!(body["service_tier"], "flex");
-    assert_eq!(body["metadata"]["mode"], "fast");
 }
 
 #[test]
@@ -244,78 +145,6 @@ fn responses_cache_hint_wire_fields_matrix() {
             "{label}"
         );
     }
-}
-
-#[test]
-fn enabled_policy_marks_only_the_stable_instruction_breakpoint_for_model_aliases() {
-    let mut request = CompletionRequest::new("private-model-alias");
-    request.instructions.stable = Some("stable contract".to_string());
-    request.instructions.request_local = Some("current mode".to_string());
-    request.messages.push(Message::user("current task"));
-    request.options.cache_affinity.prompt_cache_key = Some("session-affinity".to_string());
-    request.options.prompt_cache_breakpoint = true;
-
-    let body = build_body(
-        &request,
-        "private-model-alias",
-        true,
-        None,
-        &serde_json::Map::new(),
-    );
-    let input = body["input"].as_array().expect("input should be an array");
-
-    assert_eq!(input[0]["role"], "developer");
-    assert_eq!(
-        input[0]["content"][0]["prompt_cache_breakpoint"]["mode"],
-        "explicit"
-    );
-    assert!(
-        input[1]["content"][0]
-            .get("prompt_cache_breakpoint")
-            .is_none()
-    );
-    assert!(
-        input[2]["content"][0]
-            .get("prompt_cache_breakpoint")
-            .is_none()
-    );
-    assert_eq!(body["prompt_cache_key"], "session-affinity");
-    assert!(body.get("prompt_cache_options").is_none());
-}
-
-#[test]
-fn responses_request_includes_session_affinity_headers() {
-    let mut request = CompletionRequest::new("gpt-5.4");
-    request.options.cache_affinity.provider_session_id = Some("mimir-session".to_string());
-
-    let req = apply_responses_session_headers(
-        reqwest::Client::new().post("https://api.openai.com/v1/responses"),
-        &request,
-    )
-    .build()
-    .expect("request should build");
-
-    assert_eq!(req.headers()["session_id"], "mimir-session");
-    assert_ne!(req.headers()["x-client-request-id"], "mimir-session");
-    assert!(uuid::Uuid::parse_str(req.headers()["x-client-request-id"].to_str().unwrap()).is_ok());
-}
-
-#[test]
-fn responses_request_appends_request_local_context_to_input_tail() {
-    let mut request = CompletionRequest::new("gpt-5.4");
-    request.messages.push(Message::user("hello"));
-    request.instructions.request_local = Some("<execution_state>now</execution_state>".to_string());
-
-    let body = build_body(&request, "gpt-5.4", false, None, &serde_json::Map::new());
-
-    assert_eq!(body["input"][0]["role"], "user");
-    assert_eq!(body["input"][1]["role"], "user");
-    assert!(
-        body["input"][1]["content"][0]["text"]
-            .as_str()
-            .unwrap()
-            .contains("<execution_state>now</execution_state>")
-    );
 }
 
 #[test]

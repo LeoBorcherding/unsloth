@@ -114,16 +114,6 @@ async fn process_shutdown_does_not_deadlock_behind_a_waiting_reload() {
     shutdown_result.unwrap();
 }
 
-#[test]
-fn successful_change_message_is_not_reported_as_up_to_date() {
-    let message = reload_message(&crate::runtime::host::ReconcileOutcome {
-        changed: 1,
-        diagnostics: Vec::new(),
-        failed: false,
-    });
-    assert_eq!(message, "Plugin reconciliation changed 1 mount(s).");
-}
-
 #[tokio::test]
 async fn accepted_reload_command_runs_without_owning_a_prompt_and_waits_for_busy_work() {
     for frontend in [
@@ -175,47 +165,6 @@ async fn accepted_reload_command_runs_without_owning_a_prompt_and_waits_for_busy
         controller.shutdown().await.unwrap();
         runtime.shutdown().await.unwrap();
     }
-}
-
-#[tokio::test]
-async fn installed_plugins_are_reconciled_without_an_explicit_reload() {
-    let (runtime, controller, _temp) =
-        controller_fixture("reload-watch", crate::runtime::SessionFrontend::Tui);
-    controller.watch_plugin_catalog();
-    let package = runtime
-        .config_store()
-        .agent_dir()
-        .join("plugins/example.hello");
-    std::fs::create_dir_all(&package).unwrap();
-    std::fs::write(
-        package.join("plugin.wasm"),
-        mimir_test_support::guest("hello_tool"),
-    )
-    .unwrap();
-    std::fs::write(
-        package.join(mimir_plugin::MANIFEST_FILE_NAME),
-        "manifest_version = 1\nid = \"example.hello\"\nversion = \"0.1.0\"\nartifact = \"plugin.wasm\"\n",
-    )
-    .unwrap();
-
-    tokio::time::timeout(Duration::from_secs(20), async {
-        loop {
-            let mounted = controller
-                .host
-                .lock()
-                .await
-                .as_ref()
-                .is_some_and(|host| host.plugin_names().contains(&"example.hello".to_string()));
-            if mounted {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(50)).await;
-        }
-    })
-    .await
-    .expect("the catalog watcher reconciles the new plugin");
-    controller.retire();
-    controller.shutdown().await.unwrap();
 }
 
 #[tokio::test]

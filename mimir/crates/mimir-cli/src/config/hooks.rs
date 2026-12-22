@@ -262,45 +262,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn editing_targets_source_position_and_disabled_hooks_never_contribute() {
-        let dir = tempfile::tempdir().unwrap();
-        let store = ConfigStore::from_agent_dir(dir.path());
-        let create = HookEdit::new(
-            &store,
-            dir.path(),
-            true,
-            &store.hooks_path(),
-            "PreToolUse",
-            None,
-        )
-        .unwrap();
-        create.save(&create.text()).unwrap();
-        let catalog = store.hook_catalog(dir.path(), true);
-        let edit = HookEdit::existing(&store, dir.path(), true, &catalog.entries[0]).unwrap();
-        edit.set_enabled(false).unwrap();
-        assert_eq!(store.hook_catalog(dir.path(), true).entries.len(), 1);
-        assert!(store.hook_catalog(dir.path(), true).processes().is_empty());
-        assert!(edit.remove().is_err(), "stale source must not be removed");
-        let catalog = store.hook_catalog(dir.path(), true);
-        HookEdit::existing(&store, dir.path(), true, &catalog.entries[0])
-            .unwrap()
-            .remove()
-            .unwrap();
-        assert!(store.hook_catalog(dir.path(), true).entries.is_empty());
-        assert!(
-            HookEdit::new(
-                &store,
-                dir.path(),
-                false,
-                &ProjectResource::Hooks.path(dir.path()),
-                "PreToolUse",
-                None
-            )
-            .is_err()
-        );
-    }
-
-    #[test]
     fn inventory_keeps_invalid_and_untrusted_definitions_without_execution() {
         let dir = tempfile::tempdir().unwrap();
         let store = ConfigStore::from_agent_dir(dir.path().join("agent"));

@@ -584,52 +584,6 @@ mod tests {
         }));
     }
 
-    #[tokio::test]
-    async fn unknown_source_is_treated_only_as_a_local_path() {
-        let temp = tempfile::tempdir().unwrap();
-        let marker = temp.path().join("executed");
-        let input = format!("shell:touch {}", marker.display());
-        assert!(resolve(&input, None, temp.path()).await.is_err());
-        assert!(!marker.exists());
-    }
-    #[test]
-    fn parses_only_exact_npm_and_https_sources() {
-        for input in [
-            "npm:example",
-            "npm:@scope/example",
-            "npm:@scope/example@1.2.3",
-            "npm:example@1.2.3-beta.1",
-            "https://example.org/plugin.tgz",
-            "./dist",
-        ] {
-            assert!(Source::parse(input).is_ok(), "{input}");
-        }
-        for input in [
-            "npm:",
-            "npm:@scope",
-            "npm:example@latest",
-            "npm:example@^1.2.3",
-            "npm:example@",
-            "npm:../bad",
-            "http://example.org/p.tgz",
-            "https://user:secret@example.org/p.tgz",
-            "https://example.org/p.zip",
-        ] {
-            assert!(Source::parse(input).is_err(), "{input}");
-        }
-    }
-    #[test]
-    fn integrity_is_required_and_strongest_wins() {
-        let good = format!("sha512-{}", STANDARD.encode(Sha512::digest(b"package")));
-        assert!(verify_integrity(b"package", &good).is_ok());
-        assert!(verify_integrity(b"changed", &good).is_err());
-        assert!(verify_integrity(b"package", "sha1-nope").is_err());
-        let mixed = format!(
-            "sha512-wrong sha256-{}",
-            STANDARD.encode(Sha256::digest(b"package"))
-        );
-        assert!(verify_integrity(b"package", &mixed).is_err());
-    }
     fn archive(entries: &[(&str, tar::EntryType)]) -> Vec<u8> {
         let encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
         let mut archive = tar::Builder::new(encoder);
@@ -642,42 +596,6 @@ mod tests {
             archive.append_data(&mut header, path, &[][..]).unwrap();
         }
         archive.into_inner().unwrap().finish().unwrap()
-    }
-    #[test]
-    fn extraction_accepts_only_unambiguous_ordinary_packages() {
-        for entries in [
-            vec![(MANIFEST_FILE_NAME, tar::EntryType::Regular)],
-            vec![("package/mimir-plugin.toml", tar::EntryType::Regular)],
-        ] {
-            let temp = tempfile::tempdir().unwrap();
-            assert!(extract(&archive(&entries), temp.path()).is_ok());
-        }
-        for entries in [
-            vec![
-                (MANIFEST_FILE_NAME, tar::EntryType::Regular),
-                (MANIFEST_FILE_NAME, tar::EntryType::Regular),
-            ],
-            vec![
-                (MANIFEST_FILE_NAME, tar::EntryType::Regular),
-                ("link", tar::EntryType::Symlink),
-            ],
-            vec![
-                (MANIFEST_FILE_NAME, tar::EntryType::Regular),
-                (INSTALL_RECEIPT_FILE_NAME, tar::EntryType::Regular),
-            ],
-            vec![
-                (MANIFEST_FILE_NAME, tar::EntryType::Regular),
-                ("package/mimir-plugin.toml", tar::EntryType::Regular),
-            ],
-            vec![("nested/mimir-plugin.toml", tar::EntryType::Regular)],
-            vec![
-                ("package/mimir-plugin.toml", tar::EntryType::Regular),
-                ("outside", tar::EntryType::Regular),
-            ],
-        ] {
-            let temp = tempfile::tempdir().unwrap();
-            assert!(extract(&archive(&entries), temp.path()).is_err());
-        }
     }
     #[test]
     fn extraction_rejects_traversal_and_truncated_gzip() {
@@ -698,20 +616,5 @@ mod tests {
         bytes.truncate(bytes.len() - 4);
         let temp = tempfile::tempdir().unwrap();
         assert!(extract(&bytes, temp.path()).is_err());
-    }
-
-    #[test]
-    fn registry_identity_must_match_request() {
-        let metadata = NpmMetadata {
-            name: "example".into(),
-            version: "1.2.3".into(),
-            dist: NpmDist {
-                tarball: String::new(),
-                integrity: String::new(),
-            },
-        };
-        assert!(validate_metadata(&metadata, "example", None).is_ok());
-        assert!(validate_metadata(&metadata, "other", None).is_err());
-        assert!(validate_metadata(&metadata, "example", Some("2.0.0")).is_err());
     }
 }

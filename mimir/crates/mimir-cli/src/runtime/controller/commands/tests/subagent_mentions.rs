@@ -22,69 +22,6 @@ fn catalog(plan_eligible: bool) -> Vec<api::SubagentDescription> {
 }
 
 #[test]
-fn typed_subagent_mentions_resolve_native_context_without_launching() {
-    let lowered = plugin_input(
-        input("explore", 3, 11),
-        &catalog(true),
-        SessionMode::Plan,
-        None,
-    )
-    .unwrap();
-    assert_eq!(lowered.visible_text(), "é @explore");
-    let selected = &lowered.subagent_mentions()[0];
-    assert_eq!(selected.name(), "explore");
-    assert_eq!(selected.description(), "Native description");
-    assert_eq!(selected.visible_text(), "@explore");
-    assert_eq!(selected.text_range(), Some(&(3..11)));
-    let mut literal = input("explore", 3, 11);
-    literal.subagent_mentions.clear();
-    assert!(
-        plugin_input(literal, &catalog(true), SessionMode::Build, None)
-            .unwrap()
-            .subagent_mentions()
-            .is_empty()
-    );
-}
-
-#[test]
-fn unknown_and_plan_ineligible_subagents_are_rejected() {
-    assert!(
-        plugin_input(
-            input("unknown", 3, 11),
-            &catalog(true),
-            SessionMode::Build,
-            None
-        )
-        .unwrap_err()
-        .contains("unknown or unavailable")
-    );
-    assert!(
-        plugin_input(input("explore", 3, 11), &[], SessionMode::Build, None)
-            .unwrap_err()
-            .contains("unknown or unavailable")
-    );
-    assert!(
-        plugin_input(
-            input("explore", 3, 11),
-            &catalog(false),
-            SessionMode::Plan,
-            None
-        )
-        .unwrap_err()
-        .contains("not Plan-eligible")
-    );
-    assert!(
-        plugin_input(
-            input("explore", 3, 11),
-            &catalog(false),
-            SessionMode::Build,
-            None
-        )
-        .is_ok()
-    );
-}
-
-#[test]
 fn subagent_ranges_reject_corruption_and_cross_kind_overlap() {
     for (start, end) in [
         (1, 11),

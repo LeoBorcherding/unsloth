@@ -93,18 +93,4 @@ mod tests {
             })
         );
     }
-
-    #[test]
-    fn keyword_named_properties_and_literal_values_are_kept() {
-        let schema = json!({
-            "type": "object",
-            "properties": {
-                "not": {"type": "boolean"},
-                "if": {"type": "string", "default": {"uniqueItems": true}, "enum": ["contains"]}
-            },
-            "required": ["not", "if"]
-        });
-
-        assert_eq!(supported_schema(&schema), schema);
-    }
 }

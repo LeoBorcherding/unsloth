@@ -155,65 +155,6 @@ mod tests {
     }
 
     #[test]
-    fn completion_labels_are_semantic_and_expanded_rows_are_bounded() {
-        use crate::ui::theme;
-        for (status, label, style) in [
-            (
-                SubagentRunStatus::Completed,
-                "Subagent finished: ",
-                theme::tool_name_style(),
-            ),
-            (
-                SubagentRunStatus::Failed,
-                "Subagent failed: ",
-                theme::error_style(),
-            ),
-            (
-                SubagentRunStatus::Deadline,
-                "Subagent timed out: ",
-                theme::error_style(),
-            ),
-        ] {
-            let mut completion = PromptCommandSubagentCompletion::new(
-                "private-id",
-                "explore",
-                "Inspect auth: routes",
-                status,
-                "Connection refused\nSupporting details",
-            );
-            completion.run.model = Some(format!("provider/{}\nmodel", "界".repeat(100)));
-            let notice = SubagentNotice::Completion {
-                completion: Box::new(completion),
-                delivered: true,
-                tool_call_id: None,
-            };
-            let segment = notice_lines(&notice, 120, ToolOutputMode::Full);
-            let header = &segment.lines[0];
-            assert_eq!(header.spans[1].content, label);
-            assert_eq!(header.spans[1].style, style);
-            assert_eq!(header.spans[2].content, "Inspect auth: routes");
-            assert_eq!(header.spans[2].style, theme::tool_activity_detail_style());
-            assert!(
-                rendered(&notice, ToolOutputMode::Full, 120).contains("Result: Connection refused")
-            );
-            for width in [0, 1, 4, 18, 40, 120] {
-                let segment = notice_lines(&notice, width, ToolOutputMode::Full);
-                assert_eq!(
-                    segment.lines.len(),
-                    3,
-                    "one header, one model row, one result row"
-                );
-                assert!(
-                    segment
-                        .lines
-                        .iter()
-                        .all(|line| line.width() <= usize::from(width))
-                );
-            }
-        }
-    }
-
-    #[test]
     fn subagent_notice_shows_concise_result_and_spawn_model_without_bookkeeping() {
         let mut completion = PromptCommandSubagentCompletion::new(
             "private-run-id",

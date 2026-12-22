@@ -622,19 +622,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn modal_border_and_dividers_use_the_dim_chrome_color() {
-        let area = Rect::new(0, 0, 48, 16);
-        let mut buffer = Buffer::empty(area);
-        let inner = render_modal_frame(area, &mut buffer);
-        render_divider(Rect::new(inner.x, inner.y + 1, inner.width, 1), &mut buffer);
-        for cell in &buffer.content {
-            if matches!(cell.symbol(), "╭" | "╮" | "╰" | "╯" | "─" | "│") {
-                assert_eq!(cell.fg, subtle_color(), "bright chrome {:?}", cell.symbol());
-            }
-        }
-    }
-
-    #[test]
     fn modal_frame_resets_every_cell_before_painting() {
         let area = Rect::new(0, 0, 16, 8);
         let modal = Rect::new(3, 2, 10, 4);

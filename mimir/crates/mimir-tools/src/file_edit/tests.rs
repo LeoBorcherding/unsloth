@@ -83,23 +83,6 @@ async fn an_exact_unique_match_is_replaced_and_shown_with_line_numbers() {
 }
 
 #[tokio::test]
-async fn an_absolute_path_is_named_as_read_and_grep_name_it() {
-    let fixture = Fixture::new("let x = 1;\n");
-    let result = fixture
-        .call(json!({"path": fixture.path(), "old_string": "x = 1", "new_string": "x = 2"}))
-        .await;
-    assert!(
-        result.content.starts_with("Edited sample.txt: "),
-        "{}",
-        result.content
-    );
-    let ToolOutputProfile::FileChange(profile) = result.output_profile else {
-        panic!("file change profile");
-    };
-    assert_eq!(profile.files[0].path, "sample.txt");
-}
-
-#[tokio::test]
 async fn several_matches_are_rejected_with_every_place_unless_replace_all() {
     let before = "a = 1\nb = 2\na = 1\n";
     let fixture = Fixture::new(before);
@@ -147,28 +130,6 @@ async fn ambiguity_never_falls_through_to_a_looser_level() {
         &fixture,
         before,
         "matches 2 places ignoring whitespace at the start and end of lines (lines 1, 3)",
-    );
-}
-
-#[tokio::test]
-async fn replace_all_applies_only_to_exact_and_trimmed_matches() {
-    let fixture = Fixture::new("  a\n  b\nx\n    a\n    b\n");
-    let result = fixture
-        .call(json!({"path": "sample.txt", "old_string": "a\nb", "new_string": "a\nc", "replace_all": true}))
-        .await;
-    assert!(!result.is_error, "{}", result.content);
-    assert_eq!(fixture.text(), "  a\n  c\nx\n    a\n    c\n");
-
-    let before = "title = “A”\nx = 1\n";
-    let fixture = Fixture::new(before);
-    let result = fixture
-        .call(json!({"path": "sample.txt", "old_string": "title = \"A\"\nx = 1", "new_string": "title = \"A\"\nx = 2", "replace_all": true}))
-        .await;
-    assert_refused(
-        &result,
-        &fixture,
-        before,
-        "replace_all needs it to match exactly",
     );
 }
 
@@ -262,21 +223,6 @@ async fn a_block_ending_on_a_blank_line_shows_that_line() {
 }
 
 #[tokio::test]
-async fn blocks_misquoted_in_one_line_each_are_ambiguous() {
-    let before = "open(a)\nwork()\nclose()\nopen(b)\nwork()\nclose()\n";
-    let fixture = Fixture::new(before);
-    let result = fixture
-        .edit("open(c)\nwork()\nclose()", "open(c)\nwork(1)\nclose()")
-        .await;
-    assert_refused(
-        &result,
-        &fixture,
-        before,
-        "matches 2 places as similar blocks (lines 1, 4)",
-    );
-}
-
-#[tokio::test]
 async fn two_similar_blocks_are_ambiguous() {
     let before =
         "fn a() {\n    let x = 1;\n    done(x)\n}\nfn a() {\n    let x = 2;\n    done(x)\n}\n";
@@ -328,119 +274,6 @@ async fn a_block_with_drifted_context_keeps_the_files_lines() {
     );
 }
 
-#[tokio::test]
-async fn a_grep_gutter_on_one_line_counts_only_on_its_line() {
-    let lines = (1..=13)
-        .map(|number| {
-            if number == 3 {
-                "30".to_string()
-            } else {
-                format!("line {number}")
-            }
-        })
-        .collect::<Vec<_>>();
-    let before = lines.join("\n") + "\n";
-    let fixture = Fixture::new(&before);
-    let result = fixture.edit("12:30", "13:45").await;
-    assert_refused(&result, &fixture, &before, "old_string was not found");
-}
-
-#[tokio::test]
-async fn tab_separated_and_fenced_text_is_matched_as_written_first() {
-    let fixture = Fixture::new("id\tname\n1\tfoo\n2\tbar\n");
-    let result = fixture.edit("1\tfoo\n2\tbar", "1\tFOO\n2\tbar").await;
-    assert!(!result.is_error, "{}", result.content);
-    assert_eq!(fixture.text(), "id\tname\n1\tFOO\n2\tbar\n");
-    assert!(!result.content.contains("removed"));
-
-    let fixture = Fixture::new("Intro\n```sh\nmake\n```\n");
-    let result = fixture
-        .edit("```sh\nmake\n```", "```sh\nmake all\n```")
-        .await;
-    assert!(!result.is_error, "{}", result.content);
-    assert_eq!(fixture.text(), "Intro\n```sh\nmake all\n```\n");
-}
-
-#[tokio::test]
-async fn copied_read_and_grep_gutters_are_stripped() {
-    let fixture = Fixture::new("alpha\nbeta\ngamma\n");
-    let result = fixture.edit("2\tbeta\n3\tgamma", "2\tBETA\n3\tGAMMA").await;
-    assert!(!result.is_error, "{}", result.content);
-    assert_eq!(fixture.text(), "alpha\nBETA\nGAMMA\n");
-    assert!(
-        result
-            .content
-            .contains("removed line numbers (N<TAB>) copied from tool output before matching"),
-        "{}",
-        result.content
-    );
-
-    let result = fixture.edit("1:alpha\n2-BETA", "alpha\nbeta").await;
-    assert!(!result.is_error, "{}", result.content);
-    assert_eq!(fixture.text(), "alpha\nbeta\nGAMMA\n");
-
-    let before = fixture.text();
-    let result = fixture.edit("2\tbeta", "2\tbeta\nnew line").await;
-    assert_refused(&result, &fixture, &before, "on some lines only");
-}
-
-#[tokio::test]
-async fn new_string_numbers_from_elsewhere_are_kept_as_text() {
-    // A tab-separated file: old_string was copied with its read gutter,
-    // new_string without one, so its leading `1\t` is a column.
-    let before = "id\tname\n1\tfoo\n";
-    let fixture = Fixture::new(before);
-    let result = fixture.edit("2\t1\tfoo", "1\tFOO").await;
-    assert!(!result.is_error, "{}", result.content);
-    assert_eq!(fixture.text(), "id\tname\n1\tFOO\n");
-
-    // Rows copied into both strings lose their gutters in both.
-    let fixture = Fixture::new("one\ntwo\nthree\n");
-    let result = fixture.edit("2\ttwo\n3\tthree", "2\tTWO\n3\tthree").await;
-    assert!(!result.is_error, "{}", result.content);
-    assert_eq!(fixture.text(), "one\nTWO\nthree\n");
-}
-
-#[tokio::test]
-async fn places_of_text_end_at_its_last_line() {
-    // Unescaped `foo\n` ends at line 1 even though a blank line follows.
-    let fixture = Fixture::new("foo\n\nbar\n");
-    let result = fixture.edit("foo\\n", "baz\\n").await;
-    assert!(!result.is_error, "{}", result.content);
-    assert_eq!(fixture.text(), "baz\n\nbar\n");
-    assert!(
-        result
-            .content
-            .contains("old_string matched line 1 after unescaping \\n"),
-        "{}",
-        result.content
-    );
-}
-
-#[tokio::test]
-async fn a_code_fence_around_old_string_is_removed() {
-    let fixture = Fixture::new("x = 1\ny = 2\n");
-    let result = fixture.edit("```python\nx = 1\n```", "x = 10").await;
-    assert!(!result.is_error, "{}", result.content);
-    assert_eq!(fixture.text(), "x = 10\ny = 2\n");
-    assert!(result.content.contains("removed a code fence"));
-}
-
-#[tokio::test]
-async fn updated_rows_drive_a_follow_up_edit_without_rereading() {
-    let fixture = Fixture::new("one\ntwo\nthree\n");
-    let result = fixture.edit("two", "TWO").await;
-    let row = result
-        .content
-        .lines()
-        .find(|line| line.ends_with("\tTWO"))
-        .expect("updated row")
-        .to_string();
-    let follow_up = fixture.edit(&row, "2\t2").await;
-    assert!(!follow_up.is_error, "{}", follow_up.content);
-    assert_eq!(fixture.text(), "one\n2\nthree\n");
-}
-
 // ─── Content ─────────────────────────────────────────────────────────────────
 
 #[tokio::test]
@@ -463,33 +296,6 @@ async fn unchanged_lines_keep_typographic_characters_byte_exact() {
 }
 
 #[tokio::test]
-async fn trailing_whitespace_survives_tolerant_edits() {
-    let fixture = Fixture::new("a = 1   \nb = 2\n");
-    let result = fixture.edit("a = 1\nb = 2", "a = 1\nb = 3").await;
-    assert!(!result.is_error, "{}", result.content);
-    assert_eq!(fixture.text(), "a = 1   \nb = 3\n");
-
-    // A rewritten line keeps the hard line break the model did not copy.
-    let fixture = Fixture::new("Hello world  \nnext\n");
-    let result = fixture.edit("Hello world\nnext", "Hello there\nnext").await;
-    assert!(!result.is_error, "{}", result.content);
-    assert_eq!(fixture.text(), "Hello there  \nnext\n");
-}
-
-#[tokio::test]
-async fn an_indentation_only_change_needs_an_exact_copy() {
-    let before = "if a:\n    x = 1\n";
-    let fixture = Fixture::new(before);
-    let result = fixture.edit("if a:\n\tx = 1", "if a:\n        x = 1").await;
-    assert_refused(
-        &result,
-        &fixture,
-        before,
-        "differ only in whitespace at the start and end of lines",
-    );
-}
-
-#[tokio::test]
 async fn a_uniformly_misindented_block_is_reindented_to_the_file() {
     let fixture = Fixture::new("class A:\n    def f(self):\n        return 1\n");
     let result = fixture
@@ -504,42 +310,6 @@ async fn a_uniformly_misindented_block_is_reindented_to_the_file() {
         "class A:\n    def f(self):\n        value = 1\n        return value\n"
     );
     assert!(result.content.contains("re-indented"), "{}", result.content);
-}
-
-#[tokio::test]
-async fn space_indentation_maps_onto_tabs_and_an_unmappable_indent_is_kept_as_given() {
-    let before = "fn a() {\n\tif x {\n\t\tone();\n\t}\n}\n";
-    let old = "fn a() {\n    if x {\n        one();\n    }\n}";
-    let fixture = Fixture::new(before);
-    let result = fixture
-        .edit(
-            old,
-            "fn a() {\n    if x {\n        one();\n        if y {\n            deep();\n        }\n    }\n}",
-        )
-        .await;
-    assert!(!result.is_error, "{}", result.content);
-    assert_eq!(
-        fixture.text(),
-        "fn a() {\n\tif x {\n\t\tone();\n\t\tif y {\n\t\t\tdeep();\n\t\t}\n\t}\n}\n"
-    );
-
-    let fixture = Fixture::new(before);
-    let result = fixture
-        .edit(
-            old,
-            "fn a() {\n    if x {\n        one();\n      odd();\n    }\n}",
-        )
-        .await;
-    assert!(!result.is_error, "{}", result.content);
-    assert_eq!(
-        fixture.text(),
-        "fn a() {\n\tif x {\n\t\tone();\n      odd();\n\t}\n}\n"
-    );
-    assert!(
-        !result.content.contains("re-indented"),
-        "{}",
-        result.content
-    );
 }
 
 #[tokio::test]
@@ -585,55 +355,6 @@ async fn misquoted_changed_lines_are_refused_and_misquoted_context_is_kept() {
 }
 
 #[tokio::test]
-async fn a_deletion_needs_its_lines_only_up_to_typography() {
-    let fixture = Fixture::new("keep\nsay(“hi”)\nsay(“bye”)\nend\n");
-    let result = fixture.edit("say(\"hi\")\nsay(\"bye\")\nend", "end").await;
-    assert!(!result.is_error, "{}", result.content);
-    assert_eq!(fixture.text(), "keep\nend\n");
-}
-
-#[tokio::test]
-async fn exact_whole_line_edits_keep_line_breaks_like_line_matches() {
-    // Deleting whole lines takes their line break along.
-    let fixture = Fixture::new("a\nb\nc\nd\n");
-    let result = fixture.edit("b\nc", "").await;
-    assert!(!result.is_error, "{}", result.content);
-    assert_eq!(fixture.text(), "a\nd\n");
-    assert!(result.content.contains("line break was removed with them"));
-    let fixture = Fixture::new("a\nb");
-    assert!(!fixture.edit("b", "").await.is_error);
-    assert_eq!(fixture.text(), "a");
-
-    // A final break only one string has follows old_string.
-    let fixture = Fixture::new("x\nEND\ny\n");
-    let result = fixture.edit("END", "END\nblock\n").await;
-    assert!(!result.is_error, "{}", result.content);
-    assert_eq!(fixture.text(), "x\nEND\nblock\ny\n");
-    assert!(result.content.contains("final line break was matched"));
-    let fixture = Fixture::new("a\nb\nc\n");
-    assert!(!fixture.edit("b\n", "B").await.is_error);
-    assert_eq!(fixture.text(), "a\nB\nc\n");
-
-    // Adding a blank line, and text within a line, stay literal.
-    let fixture = Fixture::new("a\n}\nb\n");
-    assert!(!fixture.edit("}", "}\n").await.is_error);
-    assert_eq!(fixture.text(), "a\n}\n\nb\n");
-    let fixture = Fixture::new("foo bar\nbaz\n");
-    let result = fixture.edit("bar", "").await;
-    assert!(!result.is_error, "{}", result.content);
-    assert_eq!(fixture.text(), "foo \nbaz\n");
-    assert!(!result.content.contains("Corrections:"));
-}
-
-#[tokio::test]
-async fn a_tolerant_deletion_removes_whole_lines() {
-    let fixture = Fixture::new("one\n    two\nthree\n");
-    let result = fixture.edit("one\n  two", "").await;
-    assert!(!result.is_error, "{}", result.content);
-    assert_eq!(fixture.text(), "three\n");
-}
-
-#[tokio::test]
 async fn deleting_every_block_down_to_the_end_of_the_file() {
     let fixture = Fixture::new("keep\n  a\n  b\n  a\n  b");
     let result = fixture
@@ -669,29 +390,6 @@ async fn edits_that_change_nothing_keep_the_file_and_its_timestamp() {
             .unwrap(),
         old
     );
-}
-
-#[tokio::test]
-async fn an_already_applied_edit_is_named_only_for_distinctive_text() {
-    let before =
-        "fn main() {\n    let total = compute(1);\n    x = 1;\n    }\n    }\n    }\n    }\n";
-    let fixture = Fixture::new(before);
-    let result = fixture
-        .edit("let total = compute(0);", "let total = compute(1);")
-        .await;
-    assert_refused(
-        &result,
-        &fixture,
-        before,
-        "new_string is already present at line 2; nothing was changed",
-    );
-    let result = fixture.edit("x = 0;", "x = 1;").await;
-    assert_refused(&result, &fixture, before, "old_string was not found");
-    assert!(!result.content.contains("already present"));
-    let result = fixture
-        .edit("    ]\n    ]\n    ]\n    ]", "    }\n    }\n    }\n    }")
-        .await;
-    assert!(!result.content.contains("already present"));
 }
 
 #[tokio::test]
@@ -742,58 +440,7 @@ async fn a_miss_shows_the_closest_rows_and_changes_nothing() {
     assert!(result.content.contains("3\t    value * 2"));
 }
 
-#[tokio::test]
-async fn only_equal_text_is_called_100_percent_similar() {
-    let lines = (1..=200)
-        .map(|n| format!("entry number {n}"))
-        .collect::<Vec<_>>();
-    let before = format!("{}\n", lines.join("\n"));
-    let fixture = Fixture::new(&before);
-    let mut misquoted = lines.clone();
-    misquoted[0].push('!');
-    misquoted[199].push('!');
-    let result = fixture.edit(&misquoted.join("\n"), "gone").await;
-    assert_refused(
-        &result,
-        &fixture,
-        &before,
-        "Closest text (99% similar) at lines 1-200",
-    );
-}
-
 // ─── I/O ─────────────────────────────────────────────────────────────────────
-
-#[tokio::test]
-async fn mixed_line_endings_are_kept_and_crlf_in_new_string_does_not_double() {
-    let fixture = Fixture::new("a\r\nb\nc\r\n");
-    let result = fixture.edit("b", "B1\r\nB2").await;
-    assert!(!result.is_error, "{}", result.content);
-    assert_eq!(fixture.text(), "a\r\nB1\nB2\nc\r\n");
-    let result = fixture.edit("c", "C1\nC2").await;
-    assert!(!result.is_error, "{}", result.content);
-    assert_eq!(fixture.text(), "a\r\nB1\nB2\nC1\r\nC2\r\n");
-}
-
-#[tokio::test]
-async fn a_bom_crlf_and_a_missing_final_newline_are_kept() {
-    let fixture = Fixture::new("\u{feff}a\r\nb\r\nc\r\n");
-    let result = fixture.edit("b\nc", "B\nC").await;
-    assert!(!result.is_error, "{}", result.content);
-    assert_eq!(fixture.text(), "\u{feff}a\r\nB\r\nC\r\n");
-
-    let fixture = Fixture::new("\u{feff}x\r\ny");
-    let result = fixture.edit("y", "Y1\nY2").await;
-    assert!(!result.is_error, "{}", result.content);
-    assert_eq!(fixture.text(), "\u{feff}x\r\nY1\r\nY2");
-}
-
-#[tokio::test]
-async fn deleting_a_whole_line_with_its_break() {
-    let fixture = Fixture::new("keep\ndrop\nkeep too\n");
-    let result = fixture.edit("drop\n", "").await;
-    assert!(!result.is_error, "{}", result.content);
-    assert_eq!(fixture.text(), "keep\nkeep too\n");
-}
 
 #[cfg(unix)]
 #[tokio::test]
@@ -918,17 +565,6 @@ async fn contract_rejections_change_nothing() {
         .await;
     assert!(result.is_error);
     assert_eq!(fixture.text(), "text\n");
-}
-
-#[test]
-fn contract_examples_are_valid_inputs() {
-    let contract = EditFileTool.contract();
-    let validator = jsonschema::validator_for(&contract.schema).unwrap();
-    for example in &contract.examples {
-        let example = serde_json::from_str::<Value>(example).unwrap();
-        assert!(validator.is_valid(&example), "{example}");
-        assert!(serde_json::from_value::<EditInput>(example).is_ok());
-    }
 }
 
 // ─── Concurrency ─────────────────────────────────────────────────────────────

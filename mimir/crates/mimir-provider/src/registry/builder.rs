@@ -3,8 +3,8 @@ use std::sync::OnceLock;
 use super::spec::{ApiFormat, ResolvedModel};
 use crate::{
     CompletionRequest, CompletionStream, Provider, ProviderCacheHintPolicy, ProviderCapabilities,
-    anthropic::AnthropicMessages, gemini::GoogleGenerativeAi, openai::OpenAiChatCompletions,
-    chatgpt_responses::ChatGptResponses, openai_responses::OpenAiResponses,
+    anthropic::AnthropicMessages, chatgpt_responses::ChatGptResponses, gemini::GoogleGenerativeAi,
+    openai::OpenAiChatCompletions, openai_responses::OpenAiResponses,
 };
 
 pub(super) fn build_provider(resolved: &ResolvedModel) -> ResolvedProvider {

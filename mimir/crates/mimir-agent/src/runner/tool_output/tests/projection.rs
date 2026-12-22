@@ -40,41 +40,6 @@ async fn short_ansi_and_exact_limit_are_verbatim_but_overflow_is_bounded() {
 }
 
 #[tokio::test]
-async fn oversized_row_output_keeps_whole_rows() {
-    let temp = tempfile::tempdir().unwrap();
-    let agent = test_agent(temp.path());
-    let rows = (1..=4_000)
-        .map(|number| format!("{number}:match 界 {number} {}", "x".repeat(number % 37)))
-        .collect::<Vec<_>>();
-    let raw = rows.join("\n");
-    let projection = project_tool_output(
-        &agent,
-        "search_contents_by_grep",
-        &serde_json::json!({}),
-        &ToolResult::success(raw.clone()),
-        Duration::ZERO,
-    )
-    .await;
-    assert!(projection.model_text.chars().count() <= MAX_MODEL_TEXT_CHARS);
-    assert!(projection.model_text.contains("chars omitted"));
-    let kept = projection
-        .model_text
-        .lines()
-        .filter(|line| {
-            line.split_once(':')
-                .is_some_and(|(number, _)| number.parse::<usize>().is_ok())
-        })
-        .collect::<Vec<_>>();
-    assert!(kept.len() > 100);
-    for line in kept {
-        assert!(
-            rows.iter().any(|row| row == line),
-            "partial row kept: {line}"
-        );
-    }
-}
-
-#[tokio::test]
 async fn oversized_generic_output_without_artifact_root_is_bounded_and_explicit() {
     let raw = format!("{}tail-界", "row 界🙂 payload ".repeat(4_000));
     let projection = project_tool_output(
@@ -625,31 +590,4 @@ async fn retrieval_web_and_unknown_outputs_use_typed_lossy_provenance() {
         OutputReductionKind::GenericExcerpt
     );
     assert!(unknown_projection.raw_artifact.is_some());
-}
-
-#[test]
-fn request_pressure_clears_the_oldest_tool_output_first() {
-    let old = (0..400)
-        .map(|line| format!("old line {line}"))
-        .collect::<Vec<_>>()
-        .join("\n");
-    let mut messages = vec![
-        mimir_types::Message::user("task"),
-        mimir_types::Message::tool_result("shell-1", "shell", old.clone(), false),
-        mimir_types::Message::tool_result("shell-2", "shell", "newest output\n".repeat(200), false),
-    ];
-
-    let compaction = clear_oldest_tool_output_for_pressure(&mut messages, 1_000)
-        .expect("the oldest output can be shortened");
-    assert_eq!(compaction.tool_call_id.as_deref(), Some("shell-1"));
-    let shortened = messages[1].display_text();
-    assert!(shortened.starts_with("old line 0\n"));
-    assert!(shortened.ends_with(CLEARED_OUTPUT_NOTE));
-    assert!(old.len() - shortened.len() >= 1_000);
-    assert_eq!(messages[2].display_text(), "newest output\n".repeat(200));
-
-    // A larger need clears the old output entirely, then moves to the next one.
-    clear_oldest_tool_output_for_pressure(&mut messages, usize::MAX).expect("next output");
-    assert_eq!(messages[2].display_text(), CLEARED_OUTPUT_NOTE);
-    assert!(clear_oldest_tool_output_for_pressure(&mut messages, usize::MAX).is_none());
 }

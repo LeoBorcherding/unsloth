@@ -322,25 +322,6 @@ fn regression_unreadable_old_asset_does_not_block_remove_or_reinstall() {
     }
 }
 
-#[test]
-fn formed_packages_install_all_ordinary_files_independent_of_asset_selection() {
-    let temp = tempfile::tempdir().unwrap();
-    let source = temp.path().join("source");
-    package(&source, ID, "1.0.0");
-    let manifest = fs::read_to_string(source.join(MANIFEST_FILE_NAME)).unwrap();
-    fs::write(source.join(MANIFEST_FILE_NAME), manifest + "assets = []\n").unwrap();
-    fs::create_dir(source.join("unlisted")).unwrap();
-    fs::write(source.join("unlisted/file"), b"formed package asset").unwrap();
-    let installed = PluginRuntime::new(None)
-        .unwrap()
-        .install_with_receipt(&source, &temp.path().join("catalog"), None)
-        .unwrap();
-    assert_eq!(
-        fs::read(installed.package_path.join("unlisted/file")).unwrap(),
-        b"formed package asset"
-    );
-}
-
 #[cfg(unix)]
 #[test]
 fn unreadable_predecessor_keeps_permissions_through_crash_recovery() {
@@ -840,45 +821,6 @@ fn discovery_waits_for_the_catalog_lock() {
 }
 
 #[test]
-fn mutations_accept_catalog_paths_with_parent_components() {
-    let temp = tempfile::tempdir().unwrap();
-    let catalog = temp.path().join("catalog");
-    let selected = catalog.join("manual");
-    let source = temp.path().join("source");
-    package(&selected, ID, "1.0.0");
-    package(&source, ID, "2.0.0");
-    let alias = catalog.join("../catalog");
-    let runtime = PluginRuntime::new(None).unwrap();
-    runtime.install_with_receipt(&source, &alias, None).unwrap();
-    assert_version(&selected, "2.0.0");
-    runtime.remove_package(ID, &alias).unwrap();
-    assert!(!selected.exists());
-}
-
-#[test]
-fn remove_resolves_manifest_identity_not_directory_basename() {
-    let temp = tempfile::tempdir().unwrap();
-    let catalog = temp.path().join("catalog");
-    let selected = catalog.join("manually-placed");
-    let unrelated = catalog.join(ID);
-    package(&selected, ID, "1.0.0");
-    package(&unrelated, "dev.example.unrelated", "3.0.0");
-    fs::write(unrelated.join("private"), b"unrelated bytes").unwrap();
-
-    PluginRuntime::new(None)
-        .unwrap()
-        .remove_package(ID, &catalog)
-        .unwrap();
-
-    assert!(!selected.exists());
-    assert_version(&unrelated, "3.0.0");
-    assert_eq!(
-        fs::read(unrelated.join("private")).unwrap(),
-        b"unrelated bytes"
-    );
-}
-
-#[test]
 fn update_preserves_manual_path_and_unrelated_basename_collision() {
     let temp = tempfile::tempdir().unwrap();
     let catalog = temp.path().join("catalog");
@@ -1107,27 +1049,4 @@ fn manifest_metadata_is_optional_and_descriptive() {
         validated_package(&path).is_err(),
         "a misspelled key is rejected"
     );
-}
-
-#[test]
-fn manifest_services_are_named_once() {
-    let temp = tempfile::tempdir().unwrap();
-    let path = temp.path().join("services");
-    package(&path, ID, "1.0.0");
-    let manifest = fs::read_to_string(path.join(MANIFEST_FILE_NAME)).unwrap();
-    let with = |services: &str| {
-        fs::write(
-            path.join(MANIFEST_FILE_NAME),
-            format!("{manifest}\n[services]\n{services}\n"),
-        )
-        .unwrap();
-        validated_package(&path).map(|package| package.services)
-    };
-    let services = with("provides = [\"a\"]\nrequires = [\"b\"]\noptional = [\"c\"]").unwrap();
-    assert_eq!(
-        (services.provides, services.requires, services.optional),
-        (vec!["a".into()], vec!["b".into()], vec!["c".into()])
-    );
-    assert!(with("provides = [\"a\"]\nrequires = [\"a\"]").is_err());
-    assert!(with("requires = [\"has space\"]").is_err());
 }

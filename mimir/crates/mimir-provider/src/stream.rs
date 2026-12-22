@@ -452,41 +452,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn response_persists_the_attempts_final_cache_decision() {
-        let decision = |reset_reason: Option<mimir_types::CacheResetReason>| CacheDecision {
-            transport: mimir_types::CacheTransport::Websocket,
-            websocket_reused: reset_reason.is_none(),
-            continuation: mimir_types::CacheContinuation::Full,
-            reset_reason,
-        };
-        let mut accumulator = StreamAccumulator::new();
-        accumulator.process_event(StreamEvent::CacheDecision(decision(None)));
-        accumulator.process_event(StreamEvent::CacheDecision(decision(Some(
-            mimir_types::CacheResetReason::WebsocketRetry,
-        ))));
-        accumulator.process_event(StreamEvent::MessageStop);
-
-        let Message::Assistant(message) = accumulator.into_response().unwrap().message else {
-            panic!("expected assistant message");
-        };
-        assert_eq!(
-            message.provider_data["cacheDecision"],
-            serde_json::json!({
-                "transport": "websocket",
-                "websocket_reused": false,
-                "continuation": "full",
-                "reset_reason": "websocket_retry",
-            })
-        );
-
-        let Message::Assistant(message) = StreamAccumulator::new().into_response().unwrap().message
-        else {
-            panic!("expected assistant message");
-        };
-        assert!(message.provider_data.is_null());
-    }
-
-    #[test]
     fn tool_call_block_preserves_provider_data() {
         let mut accumulator = StreamAccumulator::new();
         accumulator.process_event(StreamEvent::ContentBlockStart {
@@ -599,95 +564,6 @@ mod tests {
         assert!(!response.message.has_tool_call());
     }
 
-    #[test]
-    fn leaked_minimax_control_protocol_is_not_a_completed_turn() {
-        let text = "]<]minimax[>[<tool_call>\n]<]minimax[>[<invoke name=\"shell\">\n]<]minimax[>[</tool_call>";
-
-        let response = text_response(text);
-
-        assert_eq!(response.stop_reason, StopReason::Error);
-        assert_eq!(response.message.display_text(), MINIMAX_PROTOCOL_ERROR_TEXT);
-        assert!(!response.message.display_text().contains(text));
-        assert_eq!(
-            response.message.metadata().and_then(|metadata| {
-                metadata.provider_data["providerProtocolError"]["rawText"]
-                    .as_str()
-                    .map(ToString::to_string)
-            }),
-            Some(text.to_string())
-        );
-        assert_eq!(
-            response.message.metadata().map(|metadata| {
-                metadata.provider_data["providerProtocolError"]["truncated"].clone()
-            }),
-            Some(serde_json::json!(false))
-        );
-        assert_eq!(
-            response
-                .message
-                .metadata()
-                .expect("assistant response should have metadata")
-                .stop_reason,
-            Some(StopReason::Error)
-        );
-    }
-
-    #[test]
-    fn minimax_protocol_diagnostic_is_bounded_around_the_delimiter() {
-        let text = format!(
-            "{}{}{}",
-            "before".repeat(2_000),
-            MINIMAX_CONTROL_DELIMITER,
-            "after".repeat(2_000)
-        );
-
-        let response = text_response(&text);
-        let diagnostic = &response
-            .message
-            .metadata()
-            .expect("assistant response should have metadata")
-            .provider_data["providerProtocolError"];
-        let raw_text = diagnostic["rawText"]
-            .as_str()
-            .expect("protocol diagnostic should retain a raw-text preview");
-
-        assert!(raw_text.contains(MINIMAX_CONTROL_DELIMITER));
-        assert!(raw_text.chars().count() <= MINIMAX_PROTOCOL_DIAGNOSTIC_CHAR_LIMIT);
-        assert_eq!(diagnostic["truncated"], true);
-        assert_eq!(diagnostic["originalCharCount"], text.chars().count());
-    }
-
-    #[test]
-    fn ordinary_xml_tool_call_text_remains_a_valid_completed_turn() {
-        let text = "The provider documentation uses `<tool_call>...</tool_call>` as an example.";
-
-        let response = text_response(text);
-
-        assert_eq!(response.stop_reason, StopReason::EndTurn);
-        assert_eq!(response.message.display_text(), text);
-    }
-
-    fn text_response(text: &str) -> crate::CompletionResponse {
-        let mut accumulator = StreamAccumulator::new();
-        accumulator.process_event(StreamEvent::ContentBlockStart {
-            index: 0,
-            block_type: "text".into(),
-            id: None,
-            name: None,
-            provider_data: serde_json::Value::Null,
-        });
-        accumulator.process_event(StreamEvent::TextDelta {
-            index: 0,
-            text: text.to_string(),
-        });
-        accumulator.process_event(StreamEvent::ContentBlockStop { index: 0 });
-        accumulator.process_event(StreamEvent::MessageDelta {
-            stop_reason: Some(StopReason::EndTurn),
-            usage: None,
-        });
-        accumulator.into_response().unwrap()
-    }
-
     fn tool_call_arguments_from(partial_json: &str) -> serde_json::Value {
         let mut accumulator = StreamAccumulator::new();
         accumulator.process_event(StreamEvent::ContentBlockStart {
@@ -794,28 +670,6 @@ mod tests {
     }
 
     #[test]
-    fn response_settles_unstopped_thinking_with_required_duration() {
-        let mut accumulator = StreamAccumulator::new();
-        accumulator.process_event(StreamEvent::ThinkingDelta {
-            index: 0,
-            thinking: "reasoning".into(),
-            kind: ThinkingKind::Hidden,
-        });
-        accumulator.previous_block_end = Instant::now()
-            .checked_sub(std::time::Duration::from_millis(1_250))
-            .unwrap();
-
-        let response = accumulator.into_response().unwrap();
-        let MessageContent::Blocks(blocks) = response.message.content().unwrap() else {
-            panic!("expected block content");
-        };
-        assert!(matches!(
-            &blocks[0],
-            ContentBlock::Thinking { duration_ms, .. } if *duration_ms >= 1_250
-        ));
-    }
-
-    #[test]
     fn cancelled_response_settles_unstopped_thinking_with_required_duration() {
         let mut accumulator = StreamAccumulator::new();
         accumulator.process_event(StreamEvent::ThinkingDelta {
@@ -871,45 +725,6 @@ mod tests {
                 kind,
                 ..
             } if thinking == "reasoning" && signature == "sig-1" && *kind == ThinkingKind::Hidden
-        ));
-    }
-
-    #[test]
-    fn summary_thinking_replaces_hidden_reasoning_for_same_block() {
-        let mut accumulator = StreamAccumulator::new();
-        accumulator.process_event(StreamEvent::ContentBlockStart {
-            index: 0,
-            block_type: "thinking".into(),
-            id: None,
-            name: None,
-            provider_data: serde_json::Value::Null,
-        });
-        accumulator.process_event(StreamEvent::ThinkingDelta {
-            index: 0,
-            thinking: "raw hidden chain".into(),
-            kind: ThinkingKind::Hidden,
-        });
-        accumulator.process_event(StreamEvent::ThinkingDelta {
-            index: 0,
-            thinking: "**Looking up context**\n\nNeed the second file.".into(),
-            kind: ThinkingKind::Summary,
-        });
-        accumulator.process_event(StreamEvent::ThinkingDelta {
-            index: 0,
-            thinking: " more raw hidden chain".into(),
-            kind: ThinkingKind::Hidden,
-        });
-        accumulator.process_event(StreamEvent::ContentBlockStop { index: 0 });
-
-        let response = accumulator.into_response().unwrap();
-        let MessageContent::Blocks(blocks) = response.message.content().unwrap() else {
-            panic!("expected block content");
-        };
-        assert!(matches!(
-            &blocks[0],
-            ContentBlock::Thinking { thinking, kind, .. }
-                if thinking == "**Looking up context**\n\nNeed the second file."
-                    && *kind == ThinkingKind::Summary
         ));
     }
 

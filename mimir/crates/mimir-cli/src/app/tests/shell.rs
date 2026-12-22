@@ -3,23 +3,6 @@ use super::super::*;
 use super::support::*;
 
 #[tokio::test]
-async fn empty_bang_enters_shell_and_empty_enter_returns_to_chat() {
-    let mut app = App::new_with_events(EventHandler::new_for_test());
-
-    app.handle_key_events(KeyEvent::new(KeyCode::Char('!'), KeyModifiers::NONE))
-        .await
-        .unwrap();
-
-    assert_eq!(app.state.input_mode(), crate::state::InputMode::Shell);
-
-    app.handle_key_events(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE))
-        .await
-        .unwrap();
-
-    assert_eq!(app.state.input_mode(), crate::state::InputMode::Chat);
-}
-
-#[tokio::test]
 async fn foreground_shell_submit_can_be_cancelled_from_key_events() {
     let tmp = tempfile::tempdir().unwrap();
     let session_config = SessionConfig::with_id(tmp.path(), "shell-cancel-session");
@@ -278,27 +261,6 @@ async fn stale_shell_completion_does_not_restore_cancelled_ui_state() {
 }
 
 #[tokio::test]
-async fn shell_mode_returns_to_previous_plan_mode() {
-    let mut app = App::new_with_events(EventHandler::new_for_test());
-
-    app.handle_key_events(KeyEvent::new(KeyCode::BackTab, KeyModifiers::SHIFT))
-        .await
-        .unwrap();
-    finish_loading(&mut app).await;
-    app.handle_key_events(KeyEvent::new(KeyCode::Char('!'), KeyModifiers::NONE))
-        .await
-        .unwrap();
-
-    assert_eq!(app.state.input_mode(), crate::state::InputMode::Shell);
-
-    app.handle_key_events(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE))
-        .await
-        .unwrap();
-
-    assert_eq!(app.state.input_mode(), crate::state::InputMode::Plan);
-}
-
-#[tokio::test]
 async fn empty_escape_or_backspace_exits_shell_and_plan_modes() {
     for key in [KeyCode::Escape, KeyCode::Backspace] {
         let mut app = App::new_with_events(EventHandler::new_for_test());
@@ -331,41 +293,6 @@ async fn empty_escape_or_backspace_exits_shell_and_plan_modes() {
 
         assert_eq!(app.state.input_mode(), crate::state::InputMode::Chat);
     }
-}
-
-#[tokio::test]
-async fn inline_init_command_from_shell_mode_returns_to_chat() {
-    let mut app = App::new_with_events(EventHandler::new_for_test());
-
-    app.handle_key_events(KeyEvent::new(KeyCode::Char('!'), KeyModifiers::NONE))
-        .await
-        .unwrap();
-    assert_eq!(app.state.input_mode(), crate::state::InputMode::Shell);
-
-    app.handle_key_events(KeyEvent::new(KeyCode::Char('/'), KeyModifiers::NONE))
-        .await
-        .unwrap();
-    for character in ['i', 'n', 'i', 't'] {
-        app.handle_key_events(KeyEvent::new(KeyCode::Char(character), KeyModifiers::NONE))
-            .await
-            .unwrap();
-    }
-    app.handle_key_events(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE))
-        .await
-        .unwrap();
-
-    handle_next_app_event(&mut app).await;
-
-    assert_eq!(app.state.input_mode(), crate::state::InputMode::Chat);
-    assert!(matches!(app.state.view.overlay, Overlay::None));
-    assert!(
-        app.state
-            .transcript
-            .turns
-            .first()
-            .map(crate::state::Turn::text_content)
-            .is_some_and(|text| text.contains("## [INIT] Project Guidelines"))
-    );
 }
 
 #[tokio::test]

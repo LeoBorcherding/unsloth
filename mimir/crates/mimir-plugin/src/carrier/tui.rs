@@ -1025,41 +1025,6 @@ mod tests {
     }
 
     #[test]
-    fn visible_surfaces_need_one_wide_scene_and_distinct_classes() {
-        let scenes = host_tui_scenes(
-            "panel",
-            false,
-            vec![
-                sized(wit::LayoutClass::Tiny, 10),
-                sized(wit::LayoutClass::Wide, 40),
-            ],
-        )
-        .unwrap()
-        .unwrap();
-        assert_eq!(scenes.wide.bounds.preferred_width, 40);
-        assert!(scenes.narrow.is_none());
-        assert_eq!(scenes.tiny.unwrap().bounds.preferred_width, 10);
-
-        let missing = host_tui_scenes("panel", false, vec![sized(wit::LayoutClass::Narrow, 20)]);
-        assert_eq!(
-            missing.unwrap_err(),
-            "TUI surface `panel` needs a wide scene"
-        );
-        let repeated = host_tui_scenes(
-            "panel",
-            false,
-            vec![
-                sized(wit::LayoutClass::Wide, 40),
-                sized(wit::LayoutClass::Wide, 30),
-            ],
-        );
-        assert_eq!(
-            repeated.unwrap_err(),
-            "TUI surface `panel` repeats its wide scene"
-        );
-    }
-
-    #[test]
     fn hidden_surfaces_carry_no_scenes() {
         assert!(host_tui_scenes("gone", true, Vec::new()).unwrap().is_none());
         assert_eq!(

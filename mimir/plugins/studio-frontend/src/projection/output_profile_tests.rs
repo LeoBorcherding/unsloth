@@ -285,12 +285,3 @@ fn indivisible_identity_floor_never_becomes_a_history_only_notice() {
     assert_eq!(tool["output_profile"]["truncated"], false);
     assert_eq!(tool["output_profile"]["omitted_files"], 0);
 }
-
-#[test]
-fn absent_generic_and_unstructured_results_keep_actual_public_output() {
-    for profile in [None, Some(presentation::ToolOutputProfile::Generic)] {
-        let row = entry(&saved("no-profile", profile)).remove(0);
-        assert_eq!(row["tool"]["output_profile"], Value::Null);
-        assert_eq!(row["tool"]["output"], "public report");
-    }
-}

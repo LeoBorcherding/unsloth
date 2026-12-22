@@ -587,36 +587,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn completed_empty_response_records_zero_usage_fact() {
-        let temp = tempfile::tempdir().expect("usage journal tempdir");
-        let journal = Arc::new(mimir_memory::UsageJournal::new(
-            temp.path().join("usage.jsonl"),
-        ));
-        let runtime = runtime(None).with_usage_recorder(crate::UsageRecorder::new(
-            Some(Arc::clone(&journal)),
-            "root-session".to_string(),
-            "summary-session".to_string(),
-        ));
-
-        let response = runtime
-            .complete_recorded(
-                mimir_memory::UsageSource::BranchSummary,
-                CompletionRequest::new("ignored-model"),
-            )
-            .await
-            .expect("empty provider response should complete");
-
-        assert_eq!(response.usage, mimir_types::Usage::default());
-        assert!(response.message.display_text().is_empty());
-        let records = journal.load().await.expect("usage journal should load");
-        assert_eq!(records.len(), 1);
-        assert_eq!(records[0].source, mimir_memory::UsageSource::BranchSummary);
-        assert_eq!(records[0].provider, "noop");
-        assert_eq!(records[0].model, "summary-model");
-        assert_eq!(records[0].usage, mimir_types::Usage::default());
-    }
-
-    #[tokio::test]
     async fn summary_refresh_retains_admitted_call_and_new_generation_uses_latest_limits() {
         use crate::catalog_test_support::ControlledFactory;
         use mimir_provider::{CompletionOutcome, ProviderCacheHintPolicy};

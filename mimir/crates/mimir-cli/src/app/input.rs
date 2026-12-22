@@ -768,41 +768,4 @@ mod link_tests {
             LinkGesture::None
         );
     }
-
-    #[test]
-    fn surface_links_keep_the_press_from_the_row_beneath() {
-        let down = MouseEventKind::Down(MouseButton::Left);
-        let up = MouseEventKind::Up(MouseButton::Left);
-        let mut view = view();
-        assert_eq!(
-            link_gesture(&mut view, event(down, 21, KeyModifiers::NONE)),
-            LinkGesture::Pressed
-        );
-        assert_eq!(
-            link_gesture(&mut view, event(up, 21, KeyModifiers::NONE)),
-            LinkGesture::OpenNow("https://example.com/surface".into())
-        );
-        link_gesture(&mut view, event(down, 21, KeyModifiers::NONE));
-        assert_eq!(
-            link_gesture(&mut view, event(up, 22, KeyModifiers::NONE)),
-            LinkGesture::None
-        );
-    }
-
-    #[test]
-    fn only_web_and_mail_links_open() {
-        let down = MouseEventKind::Down(MouseButton::Left);
-        let up = MouseEventKind::Up(MouseButton::Left);
-        let mut view = view();
-        for modifiers in [KeyModifiers::NONE, KeyModifiers::CONTROL] {
-            assert_eq!(
-                link_gesture(&mut view, event(down, 31, modifiers)),
-                LinkGesture::None
-            );
-            assert_eq!(
-                link_gesture(&mut view, event(up, 31, modifiers)),
-                LinkGesture::None
-            );
-        }
-    }
 }

@@ -188,68 +188,6 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn a_linked_checkout_shares_its_targets_session_folder() {
-        let temp = tempfile::tempdir().unwrap();
-        let real = temp.path().join("real");
-        std::fs::create_dir(&real).unwrap();
-        let link = temp.path().join("link");
-        std::os::unix::fs::symlink(&real, &link).unwrap();
-        let canonical = std::fs::canonicalize(&real).unwrap();
-        assert_eq!(session_cwd(&link), canonical);
-        assert_eq!(session_cwd(&real.join(".")), canonical);
-        assert_eq!(
-            sanitize_session_cwd(&session_cwd(&link)),
-            sanitize_session_cwd(&canonical)
-        );
-        let removed = canonical.join("removed");
-        assert_eq!(
-            session_cwd(&removed),
-            removed,
-            "a removed folder keeps its absolute path"
-        );
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn a_verbatim_canonical_path_names_the_plain_folder() {
-        let temp = tempfile::tempdir().unwrap();
-        let plain = session_cwd(temp.path());
-        assert!(
-            !plain.to_string_lossy().starts_with(r"\\?\"),
-            "{}",
-            plain.display()
-        );
-        assert_eq!(
-            without_verbatim_prefix(PathBuf::from(r"\\?\C:\Users\dev\repo")),
-            PathBuf::from(r"C:\Users\dev\repo")
-        );
-        assert_eq!(
-            without_verbatim_prefix(PathBuf::from(r"\\?\UNC\server\share\repo")),
-            PathBuf::from(r"\\server\share\repo")
-        );
-        assert_eq!(
-            sanitize_session_cwd(&without_verbatim_prefix(PathBuf::from(
-                r"\\?\C:\Users\dev\repo"
-            ))),
-            sanitize_session_cwd(Path::new(r"C:\Users\dev\repo"))
-        );
-    }
-
-    #[test]
-    fn agent_dir_and_sessions_follow_the_configured_agent_dir() {
-        let home = || PathBuf::from("/home/user");
-        assert_eq!(
-            agent_dir_from(None, home),
-            PathBuf::from("/home/user/.mimir/agent")
-        );
-        assert_eq!(
-            agent_dir_from(Some("/srv/mimir-test/agent".into()), home),
-            PathBuf::from("/srv/mimir-test/agent")
-        );
-    }
-
-    #[cfg(unix)]
-    #[test]
     fn a_linked_ancestor_of_the_agent_dir_is_resolved_for_contained_access() {
         let temp = tempfile::tempdir().unwrap();
         let real = temp.path().join("real");

@@ -261,11 +261,6 @@ impl MentionPicker {
         self.mention_rows().get(self.selected).cloned()
     }
 
-    #[cfg(test)]
-    pub(crate) fn selected_match(&self) -> Option<&FileReferenceMatch> {
-        self.snapshot.matches.get(self.selected)
-    }
-
     pub(crate) const fn active_token(&self) -> Option<&ReferenceToken> {
         self.active_token.as_ref()
     }

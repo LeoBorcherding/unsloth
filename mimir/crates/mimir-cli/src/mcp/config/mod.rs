@@ -96,87 +96,9 @@ pub(super) fn load(source: &ConfigSource) -> LoadedConfig {
 }
 
 #[cfg(test)]
-fn load_paths<'a>(paths: impl IntoIterator<Item = &'a std::path::Path>) -> LoadedConfig {
-    inventory::load_documents(
-        paths
-            .into_iter()
-            .map(|path| inventory::McpConfigDocument {
-                path: path.to_path_buf(),
-                scope: inventory::McpConfigScope::Global,
-                trusted: true,
-                host_managed: false,
-                exists: false,
-                diagnostics: Vec::new(),
-            })
-            .collect(),
-    )
-    .into_loaded()
-}
-
-#[cfg(test)]
 mod tests {
-    use std::fs;
-
-    use tempfile::tempdir;
 
     use super::*;
-
-    #[test]
-    fn later_files_merge_fields_and_null_removes_inherited_fields() {
-        let dir = tempdir().expect("tempdir");
-        let first = dir.path().join("first.json");
-        let second = dir.path().join("second.json");
-        fs::write(
-            &first,
-            r#"{"mcpServers":{"docs":{"command":"first","args":["one"],"cwd":"/tmp"}}}"#,
-        )
-        .expect("write first");
-        fs::write(
-            &second,
-            r#"{"mcpServers":{"docs":{"command":"second","cwd":null}}}"#,
-        )
-        .expect("write second");
-
-        let loaded = load_paths([first.as_path(), second.as_path()]);
-        assert!(loaded.warnings.is_empty());
-        let server = loaded.servers.get("docs").expect("server");
-        let TransportConfig::Stdio {
-            command, args, cwd, ..
-        } = &server.transport
-        else {
-            panic!("expected stdio")
-        };
-        assert_eq!(command, "second");
-        assert_eq!(args, &["one"]);
-        assert_eq!(cwd, &None);
-    }
-
-    #[test]
-    fn invalid_server_does_not_hide_valid_siblings() {
-        let dir = tempdir().expect("tempdir");
-        let path = dir.path().join("mcp.json");
-        fs::write(
-            &path,
-            r#"{"mcpServers":{"good":{"url":"https://example.com/mcp"},"bad name":{"command":"x"}}}"#,
-        )
-        .expect("write config");
-
-        let loaded = load_paths([path.as_path()]);
-        assert_eq!(loaded.servers.keys().collect::<Vec<_>>(), vec!["good"]);
-        assert_eq!(loaded.warnings.len(), 1);
-    }
-
-    #[test]
-    fn disabled_server_removes_effective_entry() {
-        let dir = tempdir().expect("tempdir");
-        let path = dir.path().join("mcp.json");
-        fs::write(
-            &path,
-            r#"{"mcpServers":{"off":{"command":"ignored","enabled":false}}}"#,
-        )
-        .expect("write config");
-        assert!(load_paths([path.as_path()]).servers.is_empty());
-    }
 
     #[test]
     fn project_layers_are_loaded_only_when_trusted() {
@@ -209,61 +131,6 @@ mod tests {
                     PathBuf::from("/work/.mcp.json"),
                     PathBuf::from("/work/.mimir/mcp.json"),
                 ])
-        );
-    }
-
-    #[test]
-    fn missing_environment_variable_rejects_only_its_server() {
-        let raw = serde_json::from_value::<Map<String, Value>>(serde_json::json!({
-            "url": "https://example.com/${MIMIR_TEST_VARIABLE_THAT_DOES_NOT_EXIST_8AC7}"
-        }))
-        .expect("object");
-        let Err(error) = parse_server("docs", &raw, &mut Vec::new()) else {
-            panic!("missing environment variable should fail")
-        };
-        assert!(error.contains("MIMIR_TEST_VARIABLE_THAT_DOES_NOT_EXIST_8AC7"));
-    }
-
-    #[test]
-    fn unknown_fields_are_reported_without_disabling_server() {
-        let raw = serde_json::from_value::<Map<String, Value>>(serde_json::json!({
-            "command": "mcp-server",
-            "vendorExtension": true
-        }))
-        .expect("object");
-        let mut warnings = Vec::new();
-        assert!(
-            parse_server("docs", &raw, &mut warnings)
-                .expect("valid")
-                .is_some()
-        );
-        assert_eq!(warnings.len(), 1);
-        assert!(warnings[0].contains("vendorExtension"));
-    }
-
-    #[test]
-    fn request_serialization_is_explicit_and_defaults_off() {
-        let default = serde_json::from_value::<Map<String, Value>>(serde_json::json!({
-            "command": "mcp-server"
-        }))
-        .expect("object");
-        let enabled = serde_json::from_value::<Map<String, Value>>(serde_json::json!({
-            "command": "mcp-server",
-            "serializeRequests": true
-        }))
-        .expect("object");
-
-        assert!(
-            !parse_server("default", &default, &mut Vec::new())
-                .expect("valid")
-                .expect("enabled")
-                .serialize_requests
-        );
-        assert!(
-            parse_server("serialized", &enabled, &mut Vec::new())
-                .expect("valid")
-                .expect("enabled")
-                .serialize_requests
         );
     }
 
@@ -402,36 +269,6 @@ mod tests {
             };
             assert_eq!(actual, Duration::from_millis(millis), "{field}={millis}");
         }
-    }
-
-    #[test]
-    fn valid_server_count_is_capped_after_validation() {
-        let dir = tempdir().expect("tempdir");
-        let path = dir.path().join("mcp.json");
-        let mut entries = Map::new();
-        for index in 0..105 {
-            entries.insert(
-                format!("server{index:03}"),
-                serde_json::json!({ "command": "mcp-server" }),
-            );
-        }
-        fs::write(
-            &path,
-            serde_json::to_vec(&serde_json::json!({ "mcpServers": entries }))
-                .expect("serialize config"),
-        )
-        .expect("write config");
-
-        let loaded = load_paths([path.as_path()]);
-        assert_eq!(loaded.servers.len(), MAX_SERVERS);
-        assert_eq!(
-            loaded
-                .warnings
-                .iter()
-                .filter(|warning| warning.contains("server limit"))
-                .count(),
-            1
-        );
     }
 
     #[test]

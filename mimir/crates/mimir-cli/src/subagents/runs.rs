@@ -2170,33 +2170,6 @@ impl SubagentRuns {
     }
 
     #[cfg(test)]
-    pub(crate) fn age_terminal_snapshots_for_test(&self, age: Duration) {
-        let now = Instant::now();
-        let finished_at = now.checked_sub(age).unwrap_or(now);
-        let mut state = self
-            .inner
-            .state
-            .lock()
-            .expect("subagent state lock poisoned");
-        let terminal = state
-            .records
-            .keys()
-            .filter(|run_id| {
-                state
-                    .assignments
-                    .current_attempt(run_id)
-                    .is_some_and(|attempt| attempt.status.is_terminal())
-            })
-            .cloned()
-            .collect::<Vec<_>>();
-        for run_id in terminal {
-            if let Some(record) = state.records.get_mut(&run_id) {
-                record.snapshot.finished_at = Some(finished_at);
-            }
-        }
-    }
-
-    #[cfg(test)]
     pub(crate) fn complete_snapshot_for_test(&self, snapshot: SubagentSnapshot) {
         let run_id = snapshot.id.clone();
         self.insert_snapshot_for_test(snapshot);

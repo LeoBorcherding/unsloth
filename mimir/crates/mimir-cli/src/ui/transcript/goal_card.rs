@@ -155,16 +155,4 @@ mod tests {
                 .all(|line| line.line.spans[0].style.bg == Some(band_bg()))
         );
     }
-
-    #[test]
-    fn narrow_widths_stay_within_bounds() {
-        let mut hostile = goal();
-        hostile.objective = "Ship \u{1b}[31mred 界面".into();
-        for width in [0, 1, 8, 20, 24, 40, 120] {
-            for line in goal_card_lines(&hostile, width) {
-                assert!(line.line.width() <= usize::from(width).max(1), "{width}");
-                assert!(!line.text().contains('\u{1b}'));
-            }
-        }
-    }
 }

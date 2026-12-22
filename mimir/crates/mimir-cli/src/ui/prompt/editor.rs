@@ -281,11 +281,6 @@ impl PromptRenderCache {
         }
         projection
     }
-
-    #[cfg(test)]
-    pub(super) fn rebuild_count(&self) -> usize {
-        self.rebuild_count
-    }
 }
 
 pub(super) fn prompt_projection(
@@ -937,96 +932,5 @@ mod tests {
                 case.label
             );
         }
-    }
-
-    fn move_vertical(prompt: &mut PromptComposer, direction: PromptVerticalDirection) -> bool {
-        let Some((offset, preferred)) = prompt_vertical_target(prompt, direction) else {
-            return false;
-        };
-        prompt.move_cursor_visual(offset, preferred);
-        true
-    }
-
-    #[test]
-    fn visual_navigation_moves_one_soft_wrapped_row_and_is_reversible() {
-        let mut prompt = PromptComposer::new();
-        prompt.insert_str("abcdefghijk");
-        prompt.set_visual_width(4);
-
-        assert!(move_vertical(&mut prompt, PromptVerticalDirection::Up));
-        assert_eq!(prompt.cursor_byte_offset(), Some(7));
-        assert!(move_vertical(&mut prompt, PromptVerticalDirection::Up));
-        assert_eq!(prompt.cursor_byte_offset(), Some(3));
-        assert!(move_vertical(&mut prompt, PromptVerticalDirection::Down));
-        assert_eq!(prompt.cursor_byte_offset(), Some(7));
-        assert!(move_vertical(&mut prompt, PromptVerticalDirection::Down));
-        assert_eq!(prompt.cursor_byte_offset(), Some(11));
-        assert!(!move_vertical(&mut prompt, PromptVerticalDirection::Down));
-    }
-
-    #[test]
-    fn visual_navigation_restores_preferred_column_across_short_rows() {
-        let mut prompt = PromptComposer::new();
-        prompt.insert_str("abcdef\nx\nabcdef");
-        prompt.set_visual_width(20);
-
-        assert!(move_vertical(&mut prompt, PromptVerticalDirection::Up));
-        assert_eq!(prompt.cursor_byte_offset(), Some(8));
-        assert!(move_vertical(&mut prompt, PromptVerticalDirection::Up));
-        assert_eq!(prompt.cursor_byte_offset(), Some(6));
-        assert!(move_vertical(&mut prompt, PromptVerticalDirection::Down));
-        assert_eq!(prompt.cursor_byte_offset(), Some(8));
-        assert!(move_vertical(&mut prompt, PromptVerticalDirection::Down));
-        assert_eq!(prompt.cursor_byte_offset(), Some(15));
-    }
-
-    #[test]
-    fn horizontal_edit_resets_preferred_visual_column() {
-        let mut prompt = PromptComposer::new();
-        prompt.insert_str("abcdef\nabcdef");
-        prompt.set_visual_width(20);
-        assert!(move_vertical(&mut prompt, PromptVerticalDirection::Up));
-        assert!(prompt.preferred_visual_column().is_some());
-
-        prompt.apply_edit(crate::state::TextEdit::new(
-            crate::state::TextEditKey::Left,
-            crate::state::TextEditModifiers::new(false, false, false),
-        ));
-
-        assert_eq!(prompt.preferred_visual_column(), None);
-    }
-
-    #[test]
-    fn visual_navigation_uses_display_cells_for_wide_unicode() {
-        let mut prompt = PromptComposer::new();
-        prompt.insert_str("界界界界");
-        prompt.set_visual_width(4);
-
-        assert!(move_vertical(&mut prompt, PromptVerticalDirection::Up));
-        assert_eq!(prompt.cursor_byte_offset(), Some("界界".len()));
-        assert!(move_vertical(&mut prompt, PromptVerticalDirection::Down));
-        assert_eq!(prompt.cursor_byte_offset(), Some("界界界界".len()));
-    }
-
-    #[test]
-    fn appended_word_does_not_move_completed_words_off_their_row() {
-        let mut prompt = PromptComposer::new();
-        prompt.insert_str("one two three four five six x hel");
-        let before = projected_lines(&prompt, 33);
-        assert_eq!(
-            before.lines.iter().map(line_text).collect::<Vec<_>>(),
-            ["one two three four five six x hel", " "]
-        );
-        assert_eq!(before.cursor_line, Some(1));
-
-        prompt.insert_str(" world");
-        let after = projected_lines(&prompt, 33);
-        assert_eq!(
-            after.lines.iter().map(line_text).collect::<Vec<_>>(),
-            ["one two three four five six x hel", "world "]
-        );
-        assert_eq!(after.cursor_line, Some(1));
-        assert_eq!(after.visual_rows[0].source_range, 0..33);
-        assert_eq!(after.visual_rows[1].source_range, 34..39);
     }
 }

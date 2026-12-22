@@ -57,11 +57,6 @@ impl ActiveRequest {
         &self.tool.id
     }
 
-    #[cfg(test)]
-    pub fn tool(&self) -> &ToolCall {
-        &self.tool
-    }
-
     pub fn title(&self) -> String {
         let questions = &self.tool.input.ask_questions;
         match questions.as_slice() {

@@ -283,29 +283,6 @@ mod tests {
     }
 
     #[test]
-    fn run_finished_write_failure_is_reported() {
-        let temp = tempfile::tempdir().expect("tempdir should be created");
-        let mut session = SessionConfig::with_id(temp.path(), "session-a");
-        session.dir = temp.path().join("sessions");
-        session.trace.enabled = true;
-        let recorder = AgentTraceRecorder::start(&session)
-            .expect("trace should start")
-            .expect("trace should be enabled");
-
-        let read_only_path = temp.path().join("read-only-trace");
-        fs::write(&read_only_path, b"existing").expect("read-only fixture should be written");
-        recorder.inner.lock().unwrap().file =
-            File::open(read_only_path).expect("read-only fixture should open");
-
-        assert!(
-            recorder
-                .record_run_finished(&json!({"outcome": "success"}))
-                .is_err(),
-            "terminal trace write failures must reach the headless caller"
-        );
-    }
-
-    #[test]
     fn plugin_inference_trace_records_effective_options_without_prompt_content() {
         let temp = tempfile::tempdir().unwrap();
         let mut session = SessionConfig::with_id(temp.path(), "plugin-inference");

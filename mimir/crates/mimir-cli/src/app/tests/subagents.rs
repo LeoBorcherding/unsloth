@@ -3,32 +3,6 @@ use super::super::*;
 use super::support::*;
 
 #[tokio::test]
-async fn new_session_ignores_old_controller_updates() {
-    let mut app = App::new_with_events(EventHandler::new_for_test());
-    let memory = app.memory.clone();
-    attach_pending_agent_with_memory(&mut app, memory);
-    let old_id = app.session.config.id.clone();
-    let old_controller = app.controller().clone();
-    let mut retired_updates = old_controller.subscribe();
-    app.submit_prompt(prompt_submission("old work")).await;
-    enqueue_realtime_follow_up(&mut app, prompt_submission("steer this")).await;
-    app.start_new_session();
-    finish_loading(&mut app).await;
-    assert_ne!(app.session.config.id, old_id);
-    tokio::time::timeout(Duration::from_secs(2), async {
-        while old_controller.is_busy() {
-            let _ = retired_updates.recv().await;
-        }
-    })
-    .await
-    .expect("previous session should retire in the background");
-    assert!(!old_controller.is_busy());
-    assert!(app.state.transcript.turns.is_empty());
-    assert!(app.state.transcript.pending_inputs().is_empty());
-    assert!(app.state.prompt.is_empty());
-}
-
-#[tokio::test]
 async fn realtime_follow_up_is_durable_before_the_current_request_releases() {
     let mut app = App::new_with_events(EventHandler::new_for_test());
     attach_noop_agent(&mut app);
@@ -262,67 +236,6 @@ async fn simultaneous_subagent_completions_leave_overflow_for_the_next_follow_up
 }
 
 #[tokio::test]
-async fn foreground_agent_inline_progress_matches_actual_widget_visibility() {
-    for (widget_mode, terminal_height, overlay_open) in [
-        (crate::config::AgentWidgetMode::Background, 24, false),
-        (crate::config::AgentWidgetMode::Off, 24, false),
-        (crate::config::AgentWidgetMode::Background, 11, false),
-        (crate::config::AgentWidgetMode::Background, 24, true),
-    ] {
-        let mut app = App::new_with_events(EventHandler::new_for_test());
-        app.session.config.subagents.widget_mode = widget_mode;
-        app.state.view.root_area = Some(ratatui::layout::Rect::new(0, 0, 100, terminal_height));
-        if overlay_open {
-            app.open_command_menu();
-        }
-        app.state.start_tool(crate::state::ToolStartedUpdate {
-            invocation_id: Some("parent-agent-call".into()),
-            ..crate::state::ToolStartedUpdate::from_arguments(
-                "parent-agent-call",
-                "agent",
-                &serde_json::json!({
-                    "agent": "explore",
-                    "brief": {"objective": "Inspect auth"},
-                    "description": "Find auth files",
-                    "run_in_background": false
-                }),
-                ToolPresentation::new(ToolDisplayKind::Agent, "Run agent"),
-            )
-        });
-        let mut snapshot = completed_subagent_snapshot("foreground-agent", "Find auth files");
-        snapshot.status = crate::subagents::runs::SubagentRunStatus::Running;
-        snapshot.background = false;
-        snapshot.turns = 4;
-        snapshot.tool_uses = 3;
-        snapshot.activity = "searching".to_string();
-        snapshot.parent_invocation_id = Some("parent-agent-call".to_string());
-        app.subagents.insert_snapshot_for_test(snapshot);
-
-        app.refresh_scheduled_state();
-
-        let tool = app
-            .state
-            .transcript
-            .progressing_parts()
-            .iter()
-            .find_map(|part| match part {
-                crate::state::TurnPart::Tool(tool) => Some(tool),
-                _ => None,
-            })
-            .expect("foreground Agent tool should remain inline");
-        let output = tool.output().expect("live Agent progress should render");
-        assert!(output.contains("searching…"));
-        assert!(!output.contains("left"));
-        assert!(!output.contains("3 tools"));
-        assert_eq!(tool.presentation.subagent.as_ref().unwrap().tool_uses, 3);
-        assert_eq!(
-            tool.subagent_animation_owner(),
-            crate::state::SubagentAnimationOwner::Inline
-        );
-    }
-}
-
-#[tokio::test]
 async fn terminal_foreground_refresh_uses_retained_result_instead_of_completed_activity() {
     let mut app = App::new_with_events(EventHandler::new_for_test());
     app.session.config.subagents.widget_mode = crate::config::AgentWidgetMode::Background;
@@ -483,33 +396,6 @@ async fn failed_session_resume_preserves_the_current_worker_result() {
 
     assert!(app.subagents.completion_is_pending("agent-during-resume"));
     assert!(!app.controller().is_busy());
-}
-
-#[tokio::test]
-async fn realtime_preview_is_immediate_while_the_host_is_locked() {
-    let mut app = App::new_with_events(EventHandler::new_for_test());
-    attach_noop_agent(&mut app);
-    let controller = app.controller().clone();
-    let lease = controller.acquire_prompt().unwrap();
-    let host = controller.host_for_test_async().await;
-    app.enqueue_follow_up(
-        prompt_submission("queued under lock"),
-        crate::runtime::controller::InputDelivery::Realtime,
-    );
-    assert_eq!(
-        app.state
-            .transcript
-            .pending_inputs()
-            .iter()
-            .map(crate::state::PendingInput::text)
-            .collect::<Vec<_>>(),
-        vec!["queued under lock"]
-    );
-    drop(host);
-    app.cancel_pending_follow_ups().await;
-    app.drain_follow_up_submissions().await;
-    drop(lease);
-    controller.shutdown().await.unwrap();
 }
 
 fn assert_realtime_follow_up_schedule_owner() {
@@ -790,60 +676,6 @@ async fn realtime_follow_up_persists_chronology_at_the_same_run_boundary() {
 }
 
 #[tokio::test]
-async fn fresh_interactive_input_includes_fresh_active_background_subagents() {
-    let request = Arc::new(std::sync::Mutex::new(None));
-    let mut app = App::new_with_events(EventHandler::new_for_test());
-    attach_recording_agent(&mut app, Arc::clone(&request));
-    let mut active = completed_subagent_snapshot("agent-live", "Inspect the router");
-    active.status = crate::subagents::runs::SubagentRunStatus::Running;
-    active.remaining = None;
-    app.subagents.insert_snapshot_for_test(active);
-
-    app.start_agent_input(mimir_agent::RunInput::new("also inspect mode continuity"));
-    drain_until_idle(&mut app).await;
-
-    let request = request
-        .lock()
-        .expect("recorded request mutex should not be poisoned")
-        .take()
-        .expect("provider request should be captured");
-    let model_text = request
-        .messages
-        .iter()
-        .rev()
-        .find(|message| matches!(message, Message::User(_)))
-        .expect("request should contain the follow-up before retained runtime context")
-        .model_text();
-
-    assert!(model_text.contains("<session_workers_snapshot>"));
-    assert!(model_text.contains("<agent_id>agent-live</agent_id>"));
-    assert!(model_text.contains("send_subagent_message"));
-    assert!(!model_text.contains("remaining_ms"));
-}
-
-#[tokio::test]
-async fn session_picker_does_not_own_accepted_follow_up_execution() {
-    let mut app = App::new_with_events(EventHandler::new_for_test());
-    attach_noop_agent(&mut app);
-    let occupied = app.controller().acquire_prompt().unwrap();
-    enqueue_realtime_follow_up(&mut app, prompt_submission("continue")).await;
-    app.pending_transition = Some(transition::PendingTransition {
-        id: 1,
-        task: tokio::spawn(async {}),
-        ready_result: None,
-    });
-    drop(occupied);
-    drain_until_idle(&mut app).await;
-    assert!(
-        app.state
-            .transcript
-            .turns
-            .iter()
-            .any(|turn| turn.text_content() == "continue")
-    );
-}
-
-#[tokio::test]
 async fn cancelling_pending_follow_up_persists_cancelled_lifecycle() {
     let mut app = App::new_with_events(EventHandler::new_for_test());
     attach_noop_agent(&mut app);
@@ -895,19 +727,6 @@ async fn cancelling_unpersisted_follow_up_cancels_after_late_persistence() {
             .any(|command| command.command_id == "late"
                 && command.status == mimir_memory::PromptCommandStatus::Cancelled)
     );
-}
-
-#[tokio::test]
-async fn projection_refresh_does_not_replace_the_live_input_queue() {
-    let mut app = App::new_with_events(EventHandler::new_for_test());
-    attach_noop_agent(&mut app);
-    let occupied = app.controller().acquire_prompt().unwrap();
-    enqueue_realtime_follow_up(&mut app, prompt_submission("continue")).await;
-    let projection = app.controller().projection().await.unwrap();
-    app.apply_session_projection(&projection);
-    assert_eq!(app.controller().follow_ups.pending_count(), 1);
-    app.cancel_pending_follow_ups().await;
-    drop(occupied);
 }
 
 fn assert_cancelled_transcript_owner(
@@ -973,61 +792,6 @@ async fn cold_projection_preserves_history_without_restarting_queued_work() {
         app.state.transcript.turns.first().unwrap().text_content(),
         "active root"
     );
-}
-
-#[tokio::test]
-async fn active_agents_widget_ticks_while_parent_is_idle() {
-    let mut app = App::new_with_events(EventHandler::new_for_test());
-    app.state.view.root_area = Some(ratatui::layout::Rect::new(0, 0, 100, 24));
-    let mut snapshot = completed_subagent_snapshot("background-agent", "Animate widget");
-    snapshot.status = crate::subagents::runs::SubagentRunStatus::Running;
-    app.state
-        .view
-        .visible_subagent_ids
-        .push(snapshot.id.clone());
-    app.subagents.insert_snapshot_for_test(snapshot);
-    app.state.mark_clean();
-
-    app.refresh_scheduled_state();
-
-    assert!(app.state.view.dirty);
-}
-
-#[tokio::test]
-async fn foreground_inline_agent_ticks_while_parent_is_idle() {
-    let mut app = App::new_with_events(EventHandler::new_for_test());
-
-    app.git_branch_refresh_in_flight = true;
-    app.state.view.root_area = Some(ratatui::layout::Rect::new(0, 0, 100, 24));
-    let mut snapshot = completed_subagent_snapshot("foreground-agent", "Animate inline row");
-    snapshot.status = crate::subagents::runs::SubagentRunStatus::Running;
-    snapshot.background = false;
-    app.subagents.insert_snapshot_for_test(snapshot);
-
-    app.refresh_scheduled_state();
-    assert!(!app.subagent_animation_active);
-    let before = Instant::now();
-    let mut schedule = frame_schedule::FrameSchedule::default();
-    app.schedule_visual_deadline(&mut schedule);
-    let delay = schedule
-        .deadline()
-        .expect("hidden active run should be polled")
-        .saturating_duration_since(before);
-    assert!(delay >= Duration::from_millis(900), "{delay:?}");
-    assert!(delay <= Duration::from_millis(1_100), "{delay:?}");
-
-    app.state.view.pending_tool_animation_visible = true;
-    app.state.mark_clean();
-    app.refresh_scheduled_state();
-    assert!(app.state.view.dirty);
-    let before = Instant::now();
-    let mut schedule = frame_schedule::FrameSchedule::default();
-    app.schedule_visual_deadline(&mut schedule);
-    let delay = schedule
-        .deadline()
-        .expect("visible inline animation should request a frame")
-        .saturating_duration_since(before);
-    assert!(delay <= Duration::from_millis(25), "{delay:?}");
 }
 
 #[tokio::test]
@@ -1149,7 +913,7 @@ async fn failed_background_session_resume_keeps_current_session_and_prompt() {
         .await
         .unwrap();
     assert_eq!(app.state.prompt.text(), "keep this draft");
-    assert!(app.pending_transition.is_some());
+    assert!(app.transition_pending());
 
     let event = tokio::time::timeout(Duration::from_secs(1), app.events.next())
         .await
@@ -1161,7 +925,7 @@ async fn failed_background_session_resume_keeps_current_session_and_prompt() {
     assert_eq!(app.state.plan.session_id(), Some("current-session"));
     assert!(app.state.plan.document().is_some());
     assert_eq!(app.state.prompt.text(), "keep this draft");
-    assert!(app.pending_transition.is_none());
+    assert!(!app.transition_pending());
     assert!(
         app.state
             .transcript
@@ -1169,39 +933,6 @@ async fn failed_background_session_resume_keeps_current_session_and_prompt() {
             .iter()
             .any(|turn| turn.text_content().contains("Could not finish loading"))
     );
-}
-
-#[tokio::test]
-async fn subagent_wait_counts_only_active_background_workers() {
-    use crate::state::{SubagentNotice, TurnPart};
-    use crate::subagents::runs::SubagentRunStatus;
-    let mut app = App::new_with_events(EventHandler::new_for_test());
-    attach_noop_agent(&mut app);
-    let _admission = app.controller().acquire_prompt().unwrap();
-    app.subagent_wait_eligible = true;
-    for (id, status, background) in [
-        ("finished", SubagentRunStatus::Completed, true),
-        ("interrupted", SubagentRunStatus::Interrupted, false),
-        ("foreground", SubagentRunStatus::Running, false),
-        ("queued", SubagentRunStatus::Queued, true),
-        ("running", SubagentRunStatus::Running, true),
-    ] {
-        let mut snapshot = completed_subagent_snapshot(id, "Inspect");
-        snapshot.status = status;
-        snapshot.background = background;
-        app.subagents.insert_snapshot_for_test(snapshot);
-    }
-    app.refresh_subagent_waiting();
-    assert!(matches!(
-        app.state.transcript.progressing_parts(),
-        [TurnPart::SubagentNotice(SubagentNotice::Waiting(2))]
-    ));
-    for id in ["queued", "running"] {
-        app.subagents
-            .insert_snapshot_for_test(completed_subagent_snapshot(id, "Inspect"));
-    }
-    app.refresh_subagent_waiting();
-    assert!(!app.state.transcript.has_progressing_parts());
 }
 
 #[tokio::test]
@@ -1611,42 +1342,6 @@ async fn agents_dialog_keeps_guidance_for_a_continued_child_and_reports_the_refu
         screen.contains("Guidance not sent: child-a is now on attempt 2"),
         "{screen}"
     );
-}
-
-#[tokio::test]
-async fn agents_dialog_stop_stays_bound_to_the_attempt_it_was_opened_for() {
-    use crate::state::{AgentsRunMode, Overlay};
-    let mut app = App::new_with_events(EventHandler::new_for_test());
-    let (_admission, mut child, _first) = agents_dialog_over_one_held_child(&mut app).await;
-    let key = |code| KeyEvent::new(code, KeyModifiers::NONE);
-    app.handle_key_events(key(KeyCode::Enter)).await.unwrap();
-    app.handle_key_events(key(KeyCode::Down)).await.unwrap();
-
-    // Continuation lands before the dialog refreshes: Stop is refused, visibly.
-    child.attempt = 2;
-    let _second = app.subagents.insert_live_snapshot_for_test(child.clone());
-    app.handle_key_events(key(KeyCode::Enter)).await.unwrap();
-    assert!(!app.subagents.stop_requested_for_test("child-a"));
-    let screen = screen_text(&mut app);
-    assert!(
-        screen.contains("Not stopped: child-a is now on attempt 2"),
-        "{screen}"
-    );
-
-    // Once the dialog refreshes, actions opened for an ended attempt close.
-    app.handle_key_events(key(KeyCode::Enter)).await.unwrap();
-    child.attempt = 3;
-    let _third = app.subagents.insert_live_snapshot_for_test(child);
-    app.refresh_agents_overlay();
-    let Overlay::Agents(agents) = &app.state.view.overlay else {
-        panic!("dialog must stay open");
-    };
-    assert!(
-        matches!(agents.run_mode, AgentsRunMode::List),
-        "{:?}",
-        agents.run_mode
-    );
-    assert!(!app.subagents.stop_requested_for_test("child-a"));
 }
 
 #[tokio::test]

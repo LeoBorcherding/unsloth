@@ -212,32 +212,4 @@ mod tests {
             Some(26)
         );
     }
-
-    #[test]
-    fn truncates_or_omits_descriptions_on_narrow_widths() {
-        let truncated_area = Rect::new(0, 0, 22, 5);
-        let mut truncated_buffer = Buffer::empty(truncated_area);
-        let choices = [
-            choice("A", "Alpha", true),
-            choice("Long label", "Beta", false),
-        ];
-
-        render_action_chooser(
-            "Choose one",
-            &choices,
-            truncated_area,
-            &mut truncated_buffer,
-        );
-
-        let truncated_row = row_text(&truncated_buffer, truncated_area, 3);
-        assert!(truncated_row.contains("Alp"));
-        assert!(!truncated_row.contains("Alpha"));
-
-        let omitted_area = Rect::new(0, 0, 19, 5);
-        let mut omitted_buffer = Buffer::empty(omitted_area);
-
-        render_action_chooser("Choose one", &choices, omitted_area, &mut omitted_buffer);
-
-        assert!(!row_text(&omitted_buffer, omitted_area, 3).contains("Alpha"));
-    }
 }

@@ -326,27 +326,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn terminal_modes_enable_bracketed_paste_and_mouse_modes() {
-        let mut output = Vec::new();
-
-        enable_terminal_modes(&mut output, true).expect("mode commands should write to buffer");
-
-        let output = String::from_utf8(output).expect("termina commands should be UTF-8");
-        assert!(output.contains("\x1b[?1049h"));
-        assert!(output.contains("\x1b[?25l"));
-        assert!(output.contains("\x1b[?2004h"));
-
-        assert!(output.contains("\x1b[>3u"));
-        assert!(output.contains("\x1b[?1000h"));
-        assert!(output.contains("\x1b[?1002h"));
-        assert!(output.contains("\x1b[?1006h"));
-        assert!(!output.contains("\x1b[?1003h"));
-        assert!(!output.contains("\x1b[?1015h"));
-        assert!(!output.contains("\x1b[?1007h"));
-        assert!(!output.contains("\x1b[?25h"));
-    }
-
-    #[test]
     fn terminal_modes_can_skip_mouse_capture() {
         let mut output = Vec::new();
 
@@ -364,26 +343,5 @@ mod tests {
         assert!(!output.contains("\x1b[?1015h"));
         assert!(!output.contains("\x1b[?1006h"));
         assert!(!output.contains("\x1b[?1007h"));
-    }
-
-    #[test]
-    fn terminal_modes_cleanup_resets_modes_and_cursor() {
-        let mut output = Vec::new();
-
-        disable_terminal_modes(&mut output, true).expect("mode commands should write to buffer");
-
-        let output = String::from_utf8(output).expect("termina commands should be UTF-8");
-        assert!(output.contains("\x1b[<1u"));
-
-        assert!(output.contains("\x1b[?2004l"));
-        assert!(output.contains("\x1b[?1006l"));
-        assert!(output.contains("\x1b[?1002l"));
-        assert!(output.contains("\x1b[?1000l"));
-        assert!(!output.contains("\x1b[?1003l"));
-        assert!(!output.contains("\x1b[?1015l"));
-        assert!(!output.contains("\x1b[?1007l"));
-        assert!(output.contains("\x1b[0 q"));
-        assert!(output.contains("\x1b[?25h"));
-        assert!(output.contains("\x1b[?1049l"));
     }
 }

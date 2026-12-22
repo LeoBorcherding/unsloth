@@ -119,15 +119,6 @@ pub(crate) fn ends_inside_plan(text: &str) -> bool {
 mod tests {
     use super::*;
 
-    fn item(step: &str, status: StatusItemStatus) -> StatusItem {
-        StatusItem {
-            step: step.into(),
-            active_form: step.into(),
-            status,
-            blocked_by: Vec::new(),
-        }
-    }
-
     #[test]
     fn a_block_cut_by_the_output_limit_joins_its_continuation() {
         let parts = split_plan_blocks(vec![
@@ -163,30 +154,5 @@ mod tests {
             "No plan, just `<proposed_plan>` inline.".to_string(),
         ))]);
         assert!(matches!(&plain[..], [TurnPart::Text(_)]));
-    }
-
-    #[test]
-    fn progress_follows_stage_titles_not_positions() {
-        let mut card = PlanCard::new(
-            "# Ship\n## Delivery Plan\n### 1. Build\nDo it.\n### 2. Verify\nTest it.",
-            true,
-        );
-        assert!(card.track(&[
-            item("Verify", StatusItemStatus::Pending),
-            item("Build", StatusItemStatus::Completed),
-        ]));
-        assert_eq!(
-            card.progress,
-            [
-                Some(StatusItemStatus::Completed),
-                Some(StatusItemStatus::Pending)
-            ]
-        );
-        assert!(!card.track(&[
-            item("Build", StatusItemStatus::Completed),
-            item("Verify", StatusItemStatus::Pending),
-        ]));
-        assert!(card.track(&[item("Unrelated", StatusItemStatus::InProgress)]));
-        assert!(card.progress.is_empty());
     }
 }

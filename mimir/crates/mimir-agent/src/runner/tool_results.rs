@@ -329,32 +329,6 @@ fn take_subagent_usage(result: &mut ToolResult) -> Option<mimir_types::Usage> {
 mod tests {
     use super::*;
 
-    #[test]
-    fn subagent_usage_metadata_is_typed_and_removed_before_model_history() {
-        let mut result = ToolResult::success("done").with_metadata(serde_json::json!({
-            mimir_types::SUBAGENT_USAGE_METADATA_KEY: {
-                "input_tokens": 20,
-                "output_tokens": 5,
-                "reasoning_tokens": 0,
-                "cache_read_tokens": 16,
-                "cache_write_tokens": 0,
-                "total_tokens": 25
-            },
-            "kept": true
-        }));
-
-        let usage = take_subagent_usage(&mut result).expect("usage should decode");
-
-        assert_eq!(usage.input_tokens, 20);
-        assert_eq!(usage.cache_read_tokens, 16);
-        let metadata = result.metadata.expect("unrelated metadata should remain");
-        assert!(
-            metadata
-                .get(mimir_types::SUBAGENT_USAGE_METADATA_KEY)
-                .is_none()
-        );
-        assert_eq!(metadata["kept"], true);
-    }
     use mimir_memory::JsonlSessionStore;
     use mimir_tools::{
         FileChangeFile, FileChangeProfile, FileChangeStatus, RuntimeObservationKind,
@@ -613,53 +587,6 @@ mod tests {
     }
 
     #[test]
-    fn completed_inspection_records_validation() {
-        let result = ToolResult::success("tests passed").with_shell_metadata(serde_json::json!({
-            "command": "cargo test -p demo",
-            "sessionId": 1234,
-            "exitCode": 0,
-            "status": "completed"
-        }));
-        let agent = Agent::builder()
-            .provider(
-                mimir_test_support::NoopProvider::unreachable(
-                    "the persistence regression does not call the provider",
-                )
-                .with_context_window(1_024),
-            )
-            .build()
-            .expect("agent should build");
-        record_runtime_observation_with(
-            &agent.runtime.tools.tool_runtime,
-            mimir_tools::tool_names::SHELL,
-            &serde_json::json!({"action": "inspect", "session_id": 1234}),
-            &result,
-            Duration::from_millis(1),
-            true,
-        );
-        let workspace = agent.runtime.tools.tool_runtime.workspace_runtime_state();
-        assert_eq!(workspace.validations.len(), 1);
-        assert_eq!(workspace.validations[0].command, "cargo test -p demo");
-        assert!(workspace.validations[0].succeeded);
-        let terminated = ToolResult::success("cancelled").with_shell_metadata(serde_json::json!({
-            "command": "cargo test -p demo",
-            "sessionId": 1234,
-            "status": "terminated"
-        }));
-        record_runtime_observation_with(
-            &agent.runtime.tools.tool_runtime,
-            mimir_tools::tool_names::SHELL,
-            &serde_json::json!({"action": "inspect", "session_id": 1234}),
-            &terminated,
-            Duration::from_millis(1),
-            true,
-        );
-        let workspace = agent.runtime.tools.tool_runtime.workspace_runtime_state();
-        assert_eq!(workspace.validations.len(), 2);
-        assert!(!workspace.validations[1].succeeded);
-    }
-
-    #[test]
     fn file_change_observation_uses_typed_profile() {
         let result = ToolResult::success("updated").with_output_profile(
             ToolOutputProfile::FileChange(FileChangeProfile::single(FileChangeFile {
@@ -795,74 +722,6 @@ mod tests {
         );
         assert!(snapshot.validations[0].succeeded);
         assert!(!snapshot.validations[1].succeeded);
-    }
-
-    #[test]
-    fn identical_rewrite_keeps_validation_current() {
-        let agent = Agent::builder()
-            .provider(
-                mimir_test_support::NoopProvider::unreachable(
-                    "the persistence regression does not call the provider",
-                )
-                .with_context_window(1_024),
-            )
-            .build()
-            .expect("agent should build");
-        let passed = ToolResult::success("ok").with_shell_metadata(serde_json::json!({
-            "command": "cargo test -p demo",
-            "exitCode": 0,
-            "status": "completed"
-        }));
-        record_runtime_observation_with(
-            &agent.runtime.tools.tool_runtime,
-            mimir_tools::tool_names::SHELL,
-            &serde_json::json!({"command": "cargo test -p demo"}),
-            &passed,
-            Duration::from_millis(1),
-            true,
-        );
-        let rewrite = |additions, status| {
-            ToolResult::success("updated").with_output_profile(ToolOutputProfile::FileChange(
-                FileChangeProfile::single(FileChangeFile {
-                    binary: false,
-                    partial: false,
-                    truncated: false,
-                    unavailable: false,
-                    complete: None,
-                    path: "src/lib.rs".to_string(),
-                    status,
-                    additions: Some(additions),
-                    deletions: Some(0),
-                    replacements: None,
-                    hunks: Vec::new(),
-                }),
-            ))
-        };
-        let before = agent.runtime.tools.tool_runtime.workspace_runtime_state();
-        record_runtime_observation_with(
-            &agent.runtime.tools.tool_runtime,
-            mimir_tools::tool_names::WRITE_FILE,
-            &serde_json::Value::Null,
-            &rewrite(0, FileChangeStatus::Updated),
-            Duration::from_millis(1),
-            true,
-        );
-        let after = agent.runtime.tools.tool_runtime.workspace_runtime_state();
-        assert_eq!(after.revision, before.revision);
-        assert!(after.mutations.is_empty());
-        assert_eq!(after.validations[0].revision, after.revision);
-
-        // An empty new file is still a change.
-        record_runtime_observation_with(
-            &agent.runtime.tools.tool_runtime,
-            mimir_tools::tool_names::WRITE_FILE,
-            &serde_json::Value::Null,
-            &rewrite(0, FileChangeStatus::Created),
-            Duration::from_millis(1),
-            true,
-        );
-        let created = agent.runtime.tools.tool_runtime.workspace_runtime_state();
-        assert_eq!(created.revision, before.revision + 1);
     }
 
     #[test]

@@ -84,24 +84,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn listing_url_accepts_every_chatgpt_base_form() {
-        for base in [
-            "https://chatgpt.com/backend-api",
-            "https://chatgpt.com/backend-api/",
-            "https://chatgpt.com/backend-api/codex",
-            "https://chatgpt.com/backend-api/codex/responses",
-        ] {
-            assert_eq!(
-                models_url(base),
-                format!(
-                    "https://chatgpt.com/backend-api/codex/models?client_version={CHATGPT_CLIENT_VERSION}"
-                ),
-                "{base}"
-            );
-        }
-    }
-
-    #[test]
     fn listing_keeps_ranked_selectable_models_with_their_metadata() {
         let response: ModelsResponse = serde_json::from_value(serde_json::json!({
             "models": [

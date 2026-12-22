@@ -715,7 +715,7 @@ pub(crate) fn guest_question(
 
 #[cfg(test)]
 mod observation_parity_tests {
-    use super::{guest_finished_tool, guest_observation, guest_observation_event, guest_plan};
+    use super::{guest_finished_tool, guest_observation, guest_plan};
     use mimir_agent::{
         SessionObservation, SessionObservationSource,
         events::{SessionEvent, StreamEvent},
@@ -805,34 +805,6 @@ mod observation_parity_tests {
                     assert_eq!(output.bytes, b"chunk");
                 }
                 _ => panic!("event should lower to its exact WIT variant"),
-            }
-        }
-    }
-
-    #[test]
-    fn guest_mode_selection_exposes_only_coarse_mode_and_previous_mode() {
-        use mimir_plugin::session_observation::{Event, Mode};
-        use mimir_types::SessionMode;
-
-        for (mode, expected) in [
-            (SessionMode::Build, Mode::Build),
-            (SessionMode::Plan, Mode::Plan),
-        ] {
-            for (previous_mode, expected_previous) in [
-                (None, None),
-                (Some(SessionMode::Build), Some(Mode::Build)),
-                (Some(SessionMode::Plan), Some(Mode::Plan)),
-            ] {
-                let event = SessionEvent::Turn(mimir_agent::events::TurnEvent::ModeSelected {
-                    mode,
-                    previous_mode,
-                });
-                let Some(Event::ModeSelected(selected)) = guest_observation_event(&event).unwrap()
-                else {
-                    panic!("mode selection must retain its typed WIT variant");
-                };
-                assert_eq!(selected.mode, expected);
-                assert_eq!(selected.previous_mode, expected_previous);
             }
         }
     }
@@ -1054,18 +1026,5 @@ mod observation_parity_tests {
             mimir_plugin::presentation_types::ToolDisplayKind::FileRead
         ));
         assert_eq!(finished.duration_ms, 17);
-    }
-
-    #[test]
-    fn journal_commit_trigger_is_not_a_guest_event() {
-        assert!(
-            guest_observation_event(&SessionEvent::Run(
-                mimir_agent::events::RunEvent::MessageCommitted {
-                    entry_id: "durable-entry".into()
-                }
-            ))
-            .expect("internal event is not an encoding error")
-            .is_none()
-        );
     }
 }

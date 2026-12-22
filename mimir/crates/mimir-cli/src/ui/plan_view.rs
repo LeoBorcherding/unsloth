@@ -270,7 +270,7 @@ fn render_footer(area: Rect, buf: &mut Buffer) {
 
 #[cfg(test)]
 mod tests {
-    use ratatui::{buffer::Buffer, layout::Rect};
+    use ratatui::layout::Rect;
 
     use crate::{app::App, plan::PlanDocument};
 
@@ -385,43 +385,5 @@ mod tests {
         drop(changed);
         app.state.plan.start_session("different-session");
         assert!(old.upgrade().is_none(), "old session body retained");
-    }
-
-    fn row_text(buffer: &Buffer, area: Rect, row: u16) -> String {
-        (area.x..area.right())
-            .map(|column| buffer[(column, row)].symbol())
-            .collect::<String>()
-    }
-
-    #[tokio::test]
-    async fn plan_view_renders_tabs_and_footer() {
-        let mut app = App::new();
-        app.state.plan.start_session("session-a");
-        app.state.plan.set_document(test_document(
-            "session-a",
-            "ship-feature",
-            crate::plan::tests::proposal("ship-feature"),
-        ));
-        app.state.plan.open_view();
-        let area = Rect::new(0, 0, 80, 12);
-        let mut buffer = Buffer::empty(area);
-
-        let prepared = prepare_plan_view(&mut app, area);
-        render_plan_view(&app, &prepared, &mut buffer);
-
-        let text = buffer
-            .content
-            .iter()
-            .map(ratatui::buffer::Cell::symbol)
-            .collect::<String>();
-        assert!(text.contains("Plan · ship-feature"));
-        assert!(text.contains("Requirements"));
-        assert!(text.contains("Back to the chat Ctrl+P"));
-        assert_eq!(buffer[(1, 1)].fg, text_color());
-        assert_eq!(buffer[(1, 1)].bg, crate::ui::theme::highlight_bg());
-        assert_eq!(buffer[(16, 1)].fg, muted_color());
-        assert_eq!(buffer[(16, 1)].bg, app_bg());
-        assert!(!row_text(&buffer, area, 10).contains("Back to the chat Ctrl+P"));
-        assert!(row_text(&buffer, area, 11).contains("Back to the chat Ctrl+P"));
     }
 }

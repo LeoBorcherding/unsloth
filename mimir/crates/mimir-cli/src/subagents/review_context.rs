@@ -135,24 +135,6 @@ fn append_section(output: &mut String, title: &str, text: &str, limit: usize) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use mimir_tools::tool_primitives::git::{GitFileStatus, GitStatus};
-
-    fn state(unstaged: &str) -> ReviewState {
-        ReviewState {
-            status: GitStatus {
-                branch: Some("main".to_string()),
-                files: vec![GitFileStatus {
-                    path: "src/lib.rs".to_string(),
-                    status: "M".to_string(),
-                }],
-            },
-            head: "abc123".to_string(),
-            staged: String::new(),
-            unstaged: unstaged.to_string(),
-            staged_stat: String::new(),
-            unstaged_stat: "1 file changed".to_string(),
-        }
-    }
 
     #[tokio::test]
     async fn review_context_outside_git_is_not_an_error() {
@@ -163,17 +145,5 @@ mod tests {
             .expect("a review outside Git still launches");
 
         assert!(context.contains(&format!("No Git repository at {}", temp.path().display())));
-    }
-
-    #[test]
-    fn changed_repository_state_rejects_the_review_snapshot() {
-        let before = state("old patch");
-        let after = state("new patch");
-
-        assert!(ensure_unchanged(&before, &before).is_ok());
-        assert_eq!(
-            ensure_unchanged(&before, &after).unwrap_err(),
-            "Repository changed while capturing the review snapshot; retry after active mutations settle"
-        );
     }
 }

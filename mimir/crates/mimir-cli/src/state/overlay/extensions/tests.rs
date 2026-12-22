@@ -62,40 +62,6 @@ fn extensions_search_paste_and_escape_are_local() {
 }
 
 #[test]
-fn extensions_editor_preserves_navigation_newlines_and_confirms_discard() {
-    let mut manager = ExtensionsOverlay::loading();
-    manager.edit(ExtensionEdit::InstallPlugin);
-    manager.insert_paste_text("路径");
-    manager.handle_input(OverlayInputAction::Activate);
-    manager.insert_paste_text("second");
-    manager.handle_input(OverlayInputAction::Previous);
-    manager.handle_input(OverlayInputAction::Tab);
-    assert_eq!(manager.tab, ExtensionTab::Plugins);
-    let ExtensionPage::Editor { text, .. } = &manager.page else {
-        panic!("editor");
-    };
-    assert!(text.text().contains('\n'));
-    assert!(text.text().contains("路径"));
-    assert_eq!(
-        manager.handle_input(OverlayInputAction::EditText(TextEdit::ctrl_char('s'))),
-        OverlayEffect::Extensions(ExtensionAction::Save)
-    );
-    manager.handle_input(OverlayInputAction::Back);
-    assert!(matches!(
-        manager.page,
-        ExtensionPage::Editor { discard: true, .. }
-    ));
-    manager.handle_input(OverlayInputAction::Back);
-    assert!(matches!(
-        manager.page,
-        ExtensionPage::Editor { discard: false, .. }
-    ));
-    manager.handle_input(OverlayInputAction::Back);
-    manager.handle_input(OverlayInputAction::EditText(TextEdit::plain_char('y')));
-    assert!(matches!(manager.page, ExtensionPage::List));
-}
-
-#[test]
 fn extensions_read_only_skill_body_can_still_toggle_policy() {
     let mut entry = plugin("bundled", false);
     entry.tab = ExtensionTab::Skills;

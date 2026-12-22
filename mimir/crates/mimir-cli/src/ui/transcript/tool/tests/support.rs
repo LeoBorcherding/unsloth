@@ -1,25 +1,16 @@
-pub(super) use mimir_agent::{
-    OutputReduction, OutputReductionKind, RawOutputArtifact, RestoredToolDisplaySource,
-    ToolDisplayAvailability, ToolDisplayProjection, ToolFailureFacts, ToolOutputProjection,
-    ToolRetentionFacts,
-    events::{ToolResultCompaction, ToolResultCompactionStage},
-};
 pub(super) use mimir_tools::{
-    FileChangeFile, FileChangeProfile, FileChangeStatus, FileReadEntry, FileReadProfile,
-    RetrievalAnchor, RetrievalProfile, Tool, ToolDisplayKind, ToolOutputProfile,
-    ToolPresentation as RuntimeToolPresentation, ToolPreviewPolicy,
+    FileChangeFile, FileChangeProfile, FileChangeStatus, FileReadEntry, FileReadProfile, Tool,
+    ToolDisplayKind, ToolOutputProfile, ToolPresentation as RuntimeToolPresentation,
+    ToolPreviewPolicy,
     ask_user::{AskUserAnswer, AskUserResponse},
 };
-pub(super) use mimir_types::{SubagentRunPresentation, SubagentRunStatus};
 pub(super) use ratatui::text::Line;
 pub(super) use serde_json::json;
 
-pub(super) use crate::state::{
-    ToolCall, ToolContextVisibility, ToolContextVisibilityState, ToolStatus,
-};
+pub(super) use crate::state::{ToolCall, ToolStatus};
 
-pub(super) use super::super::super::super::{highlight, theme};
-pub(super) use super::super::output::{FULL_MAX_CHARS, PREVIEW_MAX_CHARS};
+pub(super) use super::super::super::super::theme;
+pub(super) use super::super::output::FULL_MAX_CHARS;
 pub(super) use super::super::{ToolOutputMode, grouped_exploration_lines, tool_lines};
 
 pub(super) fn line_text(line: &Line<'_>) -> String {
@@ -48,25 +39,6 @@ pub(super) fn span_fg(line: &Line<'_>, text: &str) -> Option<ratatui::style::Col
         .iter()
         .find(|span| span.content.as_ref() == text)
         .and_then(|span| span.style.fg)
-}
-
-pub(super) fn highlighted_span_fg(
-    code: &str,
-    lang: &str,
-    text: &str,
-) -> Option<ratatui::style::Color> {
-    highlight::highlight_code_to_styled_spans(code, lang)
-        .and_then(|lines| lines.into_iter().next())
-        .and_then(|spans| {
-            spans
-                .into_iter()
-                .find(|span| span.content.as_ref() == text)
-                .and_then(|span| span.style.fg)
-        })
-}
-
-pub(super) fn is_tool_body_row(line: &str) -> bool {
-    line.starts_with("  └ ") || line.starts_with("    ")
 }
 
 pub(super) fn tool_with_kind(
@@ -134,43 +106,6 @@ pub(super) fn no_match_tool(mut tool: ToolCall, title: &str) -> ToolCall {
     tool
 }
 
-pub(super) fn edit_tool_with_file_change_profile(
-    path: &str,
-    old: &str,
-    new: &str,
-    replacements: u64,
-) -> ToolCall {
-    let mut tool = tool_with_input_kind(
-        "edit_file",
-        ToolDisplayKind::FileChange,
-        json!({ "path": path }),
-        Some("Edited file."),
-    );
-    tool.output_profile = Some(ToolOutputProfile::FileChange(FileChangeProfile::single(
-        FileChangeFile::from_text_diff(
-            path,
-            FileChangeStatus::Updated,
-            old,
-            new,
-            Some(replacements),
-            3,
-        ),
-    )));
-    tool
-}
-
-pub(super) fn file_read_profile(
-    path: &str,
-    start_line: u64,
-    end_line: u64,
-    total_lines: u64,
-) -> ToolOutputProfile {
-    ToolOutputProfile::FileRead(FileReadProfile {
-        files: vec![file_read_entry(path, start_line, end_line, total_lines)],
-        content_fingerprint: "result-fingerprint".to_string(),
-    })
-}
-
 pub(super) fn multi_file_read_profile(files: Vec<FileReadEntry>) -> ToolOutputProfile {
     ToolOutputProfile::FileRead(FileReadProfile {
         files,
@@ -194,22 +129,6 @@ pub(super) fn file_read_entry(
         requested_end_line: Some(end_line),
         content_fingerprint: "file-fingerprint".to_string(),
     }
-}
-
-/// A failed completion for `tool-1` with its final presentation.
-pub(super) fn failed_tool(
-    output: &str,
-    presentation: RuntimeToolPresentation,
-) -> mimir_agent::FinishedTool {
-    crate::state::finished_tool_for_test(
-        "tool-1",
-        "external",
-        output,
-        true,
-        ToolOutputProfile::default(),
-        presentation,
-        None,
-    )
 }
 
 /// Rows of `parts` rendered as one assistant turn, where quiet calls apply.

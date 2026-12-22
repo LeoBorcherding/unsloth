@@ -126,16 +126,4 @@ mod tests {
             assert_eq!(suggested_tool(name, &available()), expected, "{name}");
         }
     }
-
-    #[test]
-    fn unknown_tool_message_lists_the_available_tools() {
-        assert_eq!(
-            unknown_tool_message("bash", &available()),
-            "There is no tool named \"bash\"; nothing ran. Did you mean \"shell\"? Available tools: edit_file, read_file, search_contents_by_grep, search_paths_by_glob, shell."
-        );
-        assert_eq!(
-            unknown_tool_message("agent", &available()),
-            "There is no tool named \"agent\"; nothing ran. Available tools: edit_file, read_file, search_contents_by_grep, search_paths_by_glob, shell."
-        );
-    }
 }

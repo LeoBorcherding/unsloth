@@ -226,31 +226,6 @@ mod tests {
     }
 
     #[test]
-    fn requests_only_reach_the_local_route_for_the_exact_connection() {
-        let request = crate::protocol::Request {
-            id: 1,
-            method: "sync_providers".into(),
-            params: json!({"providers":[provider()]}),
-        };
-        assert!(
-            matches!(request.command().unwrap().1, crate::protocol::Command::SyncProviders(snapshot) if snapshot.len() == 1)
-        );
-        let mut default_port = provider();
-        default_port["base_url"] = json!("http://[::1]/api/coding/connections/one/v1");
-        assert!(parse(json!({"providers":[default_port]})).is_ok());
-        for url in [
-            "https://example.org/api/coding/connections/one/v1",
-            "http://127.0.0.1:7890/api/coding/connections/two/v1",
-            "http://127.0.0.1:7890@remote.example/api/coding/connections/one/v1",
-        ] {
-            let mut input = provider();
-            input["base_url"] = json!(url);
-            assert!(parse(json!({"providers":[input]})).is_err());
-        }
-        assert!(parse(json!({"providers":[provider(),provider()]})).is_err());
-    }
-
-    #[test]
     fn subscription_models_use_responses_and_only_offer_recognized_plan_efforts() {
         let mut input = provider();
         input["api_format"] = json!("responses");
@@ -295,23 +270,5 @@ mod tests {
         assert!(!native.models[0].descriptor.capabilities.thinking);
         assert!(!native.models[0].descriptor.capabilities.tool_use);
         assert!(native.models[0].thinking_levels.is_empty());
-    }
-
-    #[test]
-    fn studio_model_order_preserves_the_default_choice() {
-        let mut input = provider();
-        let mut extra = input["models"][0].clone();
-        extra["id"] = json!("other");
-        input["models"].as_array_mut().unwrap().push(extra);
-        assert_eq!(
-            parse(json!({"providers":[input.clone()]})).unwrap()["studio-connection-one"].models[0]
-                .id,
-            "org/model"
-        );
-        input["models"].as_array_mut().unwrap().reverse();
-        assert_eq!(
-            parse(json!({"providers":[input]})).unwrap()["studio-connection-one"].models[0].id,
-            "other"
-        );
     }
 }

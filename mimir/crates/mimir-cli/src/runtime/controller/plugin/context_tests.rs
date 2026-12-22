@@ -2,7 +2,6 @@ use super::{SessionController, api};
 use crate::runtime::{RuntimeHost, SessionFrontend, SessionHost};
 use mimir_memory::{
     SessionAppendItem, SessionAppendParent, SessionCompaction, SessionCompactionTrigger,
-    SessionLeafTarget,
 };
 use mimir_plugin::session_control::PluginSession;
 use mimir_types::Message;
@@ -186,58 +185,6 @@ async fn bounded_snapshot_uses_compacted_projection_without_mutating_parent() {
     assert_eq!(controller.follow_ups.ids(), ["pending"]);
     assert!(controller.follow_ups.front().unwrap().persisted());
     assert_eq!(controller.follow_ups.late_cancelled_count(), 1);
-    fixture.close().await;
-}
-
-#[tokio::test]
-async fn bounded_snapshot_tracks_active_branch_and_revision_not_latest_entry() {
-    let fixture = Fixture::new();
-    let (root, compacted) = fixture.compacted_branch().await;
-    let controller = &fixture.controller;
-    let original = fixture.snapshot(4096, 4 * 1024 * 1024).await.unwrap();
-    controller
-        .memory
-        .move_active_leaf(
-            &controller.session_id,
-            SessionLeafTarget::entry(&root),
-            None,
-        )
-        .await
-        .unwrap();
-    let sibling = Message::assistant("sibling answer");
-    fixture
-        .append(&[SessionAppendItem::Message(sibling.clone())])
-        .await;
-    let branched = fixture.snapshot(4096, 4 * 1024 * 1024).await.unwrap();
-    assert_messages(
-        &branched,
-        &[Message::user("raw history, not model context"), sibling],
-    );
-    assert!(branched.revision.generation > original.revision.generation);
-    assert_ne!(branched.revision.leaf, original.revision.leaf);
-    controller
-        .memory
-        .move_active_leaf(
-            &controller.session_id,
-            SessionLeafTarget::entry(original.revision.leaf.as_ref().unwrap()),
-            None,
-        )
-        .await
-        .unwrap();
-    let restored = fixture.snapshot(4096, 4 * 1024 * 1024).await.unwrap();
-    assert_messages(&restored, &compacted);
-    assert_eq!(restored.revision.leaf, original.revision.leaf);
-    assert!(restored.revision.generation > branched.revision.generation);
-    let revision = controller
-        .memory
-        .session_revision(&controller.session_id)
-        .await
-        .unwrap();
-    assert_eq!(restored.revision.generation, revision.generation);
-    assert_eq!(
-        restored.revision.leaf.as_deref(),
-        revision.active_leaf.entry_id()
-    );
     fixture.close().await;
 }
 

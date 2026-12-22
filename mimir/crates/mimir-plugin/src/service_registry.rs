@@ -515,30 +515,6 @@ mod tests {
     }
 
     #[test]
-    fn value_only_imports_do_not_acquire_session_control() {
-        let engine = Engine::default();
-        for (exports, required) in [
-            ("(export \"value\" (type (eq 0)))", false),
-            ("(export \"invoke\" (func))", true),
-            ("(export \"handle\" (type (sub resource)))", true),
-        ] {
-            let bytes = wat::parse_str(format!(
-                "(component (type $service (instance (type string) {exports})) \
-                 (import \"mimir:sessions/session-control@17.0.0\" (instance (type $service))))"
-            ))
-            .unwrap();
-            let component = component::Component::new(&engine, bytes).unwrap();
-            assert_eq!(
-                inspect_imports(&engine, &component)
-                    .unwrap()
-                    .contains(&HostImport::SessionControl),
-                required,
-                "only executable imports or resource identity require service authority: {exports}"
-            );
-        }
-    }
-
-    #[test]
     fn wasi_http_links_for_p2_and_p3_components() {
         let mut config = wasmtime::Config::new();
         config

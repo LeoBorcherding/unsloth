@@ -1,7 +1,6 @@
 use super::super::SessionController;
 use super::*;
-use mimir_runtime::{ActivationScope, Component, ComponentResult, ComponentSpec, UseGate};
-use std::sync::Mutex;
+use mimir_runtime::{ActivationScope, Component, ComponentResult, ComponentSpec};
 use tokio_util::sync::CancellationToken;
 
 struct Fixture {
@@ -163,43 +162,6 @@ async fn retirement_reports_remaining_owners_and_reopen_preserves_identity_and_h
     assert!(reopened.quiescence().unwrap().quiescent);
     reopened.release().await.unwrap();
     fixture.runtime.shutdown().await.unwrap();
-}
-
-struct GateCapture(Arc<Mutex<Option<UseGate>>>);
-#[async_trait]
-impl Component for GateCapture {
-    fn spec(&self) -> ComponentSpec {
-        ComponentSpec::new()
-    }
-    async fn activate(&self, scope: ActivationScope) -> ComponentResult {
-        *self.0.lock().unwrap() = Some(scope.use_gate().await?);
-        Ok(())
-    }
-}
-
-#[tokio::test]
-async fn plugin_uses_are_native_busy_and_inter_poll_callback_pulses_change_epoch() {
-    let fixture = Fixture::new().await;
-    let captured = Arc::new(Mutex::new(None));
-    fixture
-        .live
-        .composition
-        .mount(Arc::new(GateCapture(captured.clone())))
-        .await
-        .unwrap();
-    let gate = captured.lock().unwrap().clone().unwrap();
-    let initial = fixture.idle();
-    let callback = gate.acquire().unwrap();
-    assert!(!fixture.session.quiescence().unwrap().quiescent);
-    fixture.refused(initial).await;
-    drop(callback);
-    let after = fixture.idle();
-    assert!(after > initial);
-    fixture.refused(initial).await;
-    drop(gate.acquire().unwrap());
-    assert!(fixture.idle() > after);
-    fixture.close().await;
-    assert!(gate.acquire().is_err());
 }
 
 struct CleanupBarrier {

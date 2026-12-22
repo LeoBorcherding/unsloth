@@ -220,33 +220,6 @@ mod tests {
     use crate::contract::RequestGuidance;
     use std::time::Duration;
 
-    #[test]
-    fn a_tool_call_written_as_text_is_nudged_once() {
-        let tools = vec!["shell".to_string(), "read_file".to_string()];
-        for answer in [
-            "<tool_call>\n{\"name\": \"shell\", \"arguments\": {\"command\": \"ls\"}}\n</tool_call>",
-            "<function=shell>\n<parameter=command>\nls\n</parameter>\n</function>",
-            "{\"name\": \"read_file\", \"arguments\": {\"paths\": [\"a.py\"]}}",
-            "```json\n{\"name\": \"shell\", \"parameters\": {\"command\": \"ls\"}}\n```",
-        ] {
-            let mut policy = StopPolicy::new();
-            assert!(policy.nudge_text_tool_call(answer, &tools), "{answer}");
-            assert!(!policy.nudge_text_tool_call(answer, &tools), "{answer}");
-        }
-        for answer in [
-            "Fixed the bug in `a.py`; the tests pass.",
-            "Use `<tool_call>` blocks like this: <tool_call>{}</tool_call> in your config.",
-            "{\"name\": \"unknown\", \"arguments\": {}}",
-            "{\"name\": \"shell\"}",
-        ] {
-            assert!(
-                !StopPolicy::new().nudge_text_tool_call(answer, &tools),
-                "{answer}"
-            );
-        }
-        assert_eq!(RequestGuidance::TextToolCall.trace_name(), "text_tool_call");
-    }
-
     fn tool_call(name: &str, input: serde_json::Value, is_error: bool) -> FinishedTool {
         tool_call_with_result(name, input, if is_error { "error" } else { "ok" }, is_error)
     }

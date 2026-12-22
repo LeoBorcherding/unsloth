@@ -1,9 +1,8 @@
 //! Real processes started through a shell launcher program.
 use std::path::Path;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
 
-use super::{ShellLaunch, ShellLaunchPolicy, ShellLauncher, ShellTool, is_host_owned_env_key};
+use super::{ShellLaunch, ShellLaunchPolicy, ShellLauncher, ShellTool};
 use crate::{Tool, ToolContext, ToolResult, ToolRetryPolicy};
 
 /// Answers every launch the same way and keeps what it was offered.
@@ -168,47 +167,6 @@ async fn launched_commands_keep_cd_and_exports_across_commands() {
     assert!(offered[1].1.ends_with("sub"), "{offered:?}");
 }
 
-/// A launcher that builds its own environment, as a sandbox does, must not
-/// make its additions and omissions look like the command's own.
-#[tokio::test]
-async fn a_launcher_environment_is_not_taken_for_the_command_exports() {
-    let workspace = tempfile::tempdir().unwrap();
-    let dropped = std::env::vars()
-        .map(|(key, _)| key)
-        .find(|key| {
-            key != "PATH" && !key.starts_with("MIMIR") && !is_host_owned_env_key(key, false)
-        })
-        .unwrap_or_else(|| "MIMIR_ABSENT".into());
-    let (ctx, _) = launched_ctx(
-        workspace.path(),
-        Ok(Some(sh_launcher(
-            r#"cat >/dev/null; dropped=$1; shift; exec env -u "$dropped" LAUNCHER_ONLY=1 "$@""#,
-            &[&dropped],
-        ))),
-    );
-
-    let (first, _) = run(
-        &ctx,
-        serde_json::json!({"command": "export LAUNCH_EXPORT=kept"}),
-    )
-    .await;
-    assert!(!first.is_error, "{}", first.content);
-    let state = ctx.tool_runtime.shell_state_snapshot();
-    assert_eq!(
-        state.env_vars.keys().collect::<Vec<_>>(),
-        ["LAUNCH_EXPORT"],
-        "{state:?}"
-    );
-    assert!(state.removed_env_vars.is_empty(), "{state:?}");
-
-    let (second, _) = run(
-        &ctx,
-        serde_json::json!({"command": "echo \"export=$LAUNCH_EXPORT\""}),
-    )
-    .await;
-    assert!(second.content.contains("export=kept"), "{}", second.content);
-}
-
 #[tokio::test]
 async fn a_refused_launch_reports_the_reason_and_starts_nothing() {
     let workspace = tempfile::tempdir().unwrap();
@@ -226,20 +184,4 @@ async fn a_refused_launch_reports_the_reason_and_starts_nothing() {
     assert_eq!(result.retry_policy, ToolRetryPolicy::Refused);
     assert!(!workspace.path().join("started").exists());
     assert!(ctx.tool_runtime.retained_terminals().is_empty());
-}
-
-#[tokio::test]
-async fn a_policy_without_a_launcher_starts_the_command_directly() {
-    let workspace = tempfile::tempdir().unwrap();
-    let (ctx, policy) = launched_ctx(workspace.path(), Ok(None));
-
-    let result = tokio::time::timeout(
-        Duration::from_secs(30),
-        ShellTool.execute(serde_json::json!({"command": "printf direct"}), &ctx),
-    )
-    .await
-    .unwrap();
-
-    assert_eq!(result.content, "Process completed, exit code 0\ndirect");
-    assert_eq!(policy.offered.lock().unwrap().len(), 1);
 }

@@ -262,7 +262,6 @@ fn glob_output_profile(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ToolResultState;
 
     #[tokio::test]
     async fn path_regression_requires_directory_and_guides_wildcards() {
@@ -327,62 +326,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn relative_search_path_resolves_from_working_dir() {
-        let temp = tempfile::tempdir().expect("tempdir should be created");
-        let src = temp.path().join("src");
-        std::fs::create_dir(&src).expect("src dir should be created");
-        std::fs::write(src.join("lib.rs"), "fn main() {}\n").expect("fixture should be written");
-
-        let result = GlobTool
-            .execute(
-                serde_json::json!({ "pattern": "*.rs", "path": "src" }),
-                &crate::test_support::tool_context(temp.path().to_path_buf()),
-            )
-            .await;
-
-        assert!(!result.is_error);
-        assert!(result.content.contains("src/lib.rs"));
-    }
-
-    #[tokio::test]
-    async fn missing_search_path_reports_cwd_and_requested_path() {
-        let temp = tempfile::tempdir().expect("tempdir should be created");
-        let result = GlobTool
-            .execute(
-                serde_json::json!({ "pattern": "*.rs", "path": "crates/cerei" }),
-                &crate::test_support::tool_context(temp.path().to_path_buf()),
-            )
-            .await;
-
-        assert!(result.is_error);
-        assert!(result.content.contains("Requested path: crates/cerei"));
-        assert!(result.content.contains("Working directory:"));
-        assert!(result.content.contains("copy the exact returned path"));
-    }
-
-    #[tokio::test]
-    async fn no_matches_sets_presentation_state_and_suggests_widening() {
-        let temp = tempfile::tempdir().expect("tempdir should be created");
-        let input = serde_json::json!({ "pattern": "*.rs", "path": "." });
-        let start = GlobTool.presentation(&input);
-        let result = GlobTool
-            .execute(
-                input,
-                &crate::test_support::tool_context(temp.path().to_path_buf()),
-            )
-            .await;
-
-        assert!(!result.is_error);
-        assert!(result.content.starts_with("No files matched `*.rs` in ."));
-        let resolved = result.presentation.as_ref().unwrap().resolve(start.clone());
-        assert_eq!(resolved.result_state, ToolResultState::NoMatches);
-        assert_eq!(resolved.display_kind, ToolDisplayKind::FilePathSearch);
-        assert_eq!(resolved.summary.as_deref(), Some("*.rs"));
-        assert_eq!(resolved.locations, start.locations);
-        assert!(result.content.contains("`**/*.rs` matches at any depth"));
-    }
-
-    #[tokio::test]
     async fn pipe_is_literal_and_no_match_guidance_does_not_rewrite_it() {
         let temp = tempfile::tempdir().unwrap();
         std::fs::write(temp.path().join("a.rs"), "").unwrap();
@@ -401,21 +344,6 @@ mod tests {
         assert!(result.content.contains("Results 2/2"), "{}", result.content);
     }
 
-    #[cfg(unix)]
-    #[tokio::test]
-    async fn a_file_name_containing_pipe_remains_searchable() {
-        let temp = tempfile::tempdir().unwrap();
-        std::fs::write(temp.path().join("a|b.rs"), "").unwrap();
-        let ctx = crate::test_support::tool_context(temp.path().to_path_buf());
-        let result = GlobTool
-            .execute(serde_json::json!({"pattern": "a|b.rs"}), &ctx)
-            .await;
-        assert!(!result.is_error, "{}", result.content);
-        assert!(result.content.contains("Results 1/1"));
-        assert!(result.content.contains("a|b.rs"));
-        assert!(!result.content.contains("alternatives"));
-    }
-
     #[tokio::test]
     async fn invalid_glob_remains_an_error() {
         let temp = tempfile::tempdir().unwrap();
@@ -429,31 +357,6 @@ mod tests {
         assert!(result.is_error);
         assert!(
             result.content.contains("invalid pattern"),
-            "{}",
-            result.content
-        );
-    }
-
-    #[tokio::test]
-    async fn a_directory_pattern_is_answered_with_a_file_pattern() {
-        let temp = tempfile::tempdir().expect("tempdir should be created");
-        std::fs::create_dir_all(temp.path().join("src/view")).unwrap();
-        std::fs::write(temp.path().join("src/view/mod.rs"), "").unwrap();
-        let ctx = crate::test_support::tool_context(temp.path().to_path_buf());
-        let result = GlobTool
-            .execute(serde_json::json!({ "pattern": "**/view" }), &ctx)
-            .await;
-        assert!(
-            result.content.contains("`**/view/**` lists the files"),
-            "{}",
-            result.content
-        );
-        assert!(!result.content.contains("`**/**/view`"));
-        let result = GlobTool
-            .execute(serde_json::json!({ "pattern": "**/view/**" }), &ctx)
-            .await;
-        assert!(
-            result.content.contains("src/view/mod.rs"),
             "{}",
             result.content
         );

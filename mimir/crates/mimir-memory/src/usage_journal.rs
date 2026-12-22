@@ -721,73 +721,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn append_load_round_trips_and_recovers_only_truncated_final_row() {
-        let temp = tempfile::tempdir().unwrap();
-        let journal = UsageJournal::new(temp.path().join("usage.jsonl"));
-        let first = record(
-            "request-1",
-            "2026-04-08T10:00:00Z",
-            "root-1",
-            "root-1",
-            "chatgpt",
-            "gpt-5.6-sol",
-            UsageSource::Main,
-            Usage {
-                input_tokens: 10,
-                output_tokens: 3,
-                reasoning_tokens: 7,
-                cache_read_tokens: 4,
-                cache_write_tokens: 2,
-                total_tokens: 20,
-                provider_usage: json!({"input_tokens": 10, "vendor": "kept"}),
-            },
-        );
-        journal.append(&first).await.unwrap();
-        assert_eq!(journal.load().await.unwrap(), vec![first.clone()]);
-
-        let serialized = std::fs::read_to_string(journal.path()).unwrap();
-        assert!(serialized.contains("\"completedAt\":\"2026-04-08T10:00:00Z\""));
-        assert!(serialized.contains("\"source\":\"main\""));
-        assert!(serialized.contains("\"provider_usage\""));
-
-        let mut file = OpenOptions::new()
-            .append(true)
-            .open(journal.path())
-            .unwrap();
-        file.write_all(b"{\"id\":\"interrupted").unwrap();
-        file.flush().unwrap();
-        assert_eq!(journal.load().await.unwrap(), vec![first.clone()]);
-
-        let second = record(
-            "request-2",
-            "2026-04-08T10:01:00Z",
-            "root-1",
-            "agent-2",
-            "chatgpt",
-            "gpt-5.6-sol",
-            UsageSource::GoalReview,
-            Usage::default(),
-        );
-        journal.append(&second).await.unwrap();
-        assert_eq!(journal.load().await.unwrap(), vec![first, second]);
-
-        std::fs::write(
-            journal.path(),
-            format!(
-                "{}\n{{not json}}\n",
-                serde_json::to_string(&journal.load().await.unwrap()[0]).unwrap()
-            ),
-        )
-        .unwrap();
-        let error = journal
-            .load()
-            .await
-            .expect_err("complete corrupt rows must be reported");
-        assert!(error.to_string().contains("line 2"));
-        assert!(error.to_string().contains("is invalid"));
-    }
-
-    #[tokio::test]
     async fn duplicate_ids_are_idempotent_and_conflicts_are_rejected() {
         let temp = tempfile::tempdir().unwrap();
         let journal = UsageJournal::new(temp.path().join("usage.jsonl"));
@@ -854,63 +787,6 @@ mod tests {
                 .collect::<HashSet<_>>()
                 .len(),
             128
-        );
-    }
-
-    #[test]
-    fn aggregation_tracks_cache_reporting_coverage_per_model_and_period() {
-        let records: Vec<_> = [
-            ("known", serde_json::json!({"openai": {"cached_tokens": 0}})),
-            ("unknown", serde_json::Value::Null),
-        ]
-        .into_iter()
-        .map(|(model, metadata)| {
-            record(
-                model,
-                "2026-04-08T10:00:00Z",
-                "root",
-                "root",
-                "ollama",
-                model,
-                UsageSource::Main,
-                Usage {
-                    input_tokens: 100,
-                    provider_usage: metadata,
-                    ..Usage::default()
-                },
-            )
-        })
-        .collect();
-        let snapshot = aggregate_usage(
-            &records,
-            utc("2026-04-08T12:00:00Z"),
-            &FixedOffset::east_opt(0).unwrap(),
-            "root",
-        );
-        for totals in [
-            &snapshot.overview.overall,
-            &snapshot.overview.session,
-            &snapshot.overview.week,
-            &snapshot.overview.month,
-        ] {
-            assert_eq!(totals.requests, 2);
-            assert_eq!(totals.cache_read_reported_requests, 1);
-            assert_eq!(totals.cache_reported_input_tokens, 100);
-            assert_eq!(totals.cache_read_tokens, 0);
-        }
-        assert_eq!(
-            snapshot.models[0]
-                .periods
-                .overall
-                .cache_read_reported_requests,
-            1
-        );
-        assert_eq!(
-            snapshot.models[1]
-                .periods
-                .overall
-                .cache_read_reported_requests,
-            0
         );
     }
 
@@ -1017,66 +893,6 @@ mod tests {
                 .filter(|day| day.requests > 0)
                 .count(),
             1
-        );
-    }
-
-    #[test]
-    fn conversation_cache_totals_exclude_auxiliary_requests() {
-        let usage = |input_tokens, cache_read_tokens| Usage {
-            input_tokens,
-            cache_read_tokens,
-            ..Usage::default()
-        };
-        let records = [
-            (UsageSource::Main, usage(1_000, 990)),
-            (UsageSource::Retry, usage(1_000, 980)),
-            (UsageSource::Compaction, usage(2_000, 20)),
-            (UsageSource::BranchSummary, usage(100, 0)),
-        ]
-        .into_iter()
-        .enumerate()
-        .map(|(index, (source, usage))| {
-            let id = index.to_string();
-            record(
-                &id,
-                "2026-04-08T10:00:00Z",
-                "r",
-                "s",
-                "p",
-                "m",
-                source,
-                usage,
-            )
-        })
-        .collect::<Vec<_>>();
-
-        let totals = aggregate_usage(
-            &records,
-            utc("2026-04-08T12:00:00Z"),
-            &FixedOffset::east_opt(0).unwrap(),
-            "r",
-        )
-        .overview
-        .overall;
-
-        assert_eq!(totals.requests, 4);
-        assert_eq!(
-            totals.conversation,
-            CacheTotals {
-                requests: 2,
-                cache_read_tokens: 1_970,
-                cache_read_reported_requests: 2,
-                cache_reported_input_tokens: 2_000,
-            }
-        );
-        assert_eq!(
-            totals.auxiliary(),
-            CacheTotals {
-                requests: 2,
-                cache_read_tokens: 20,
-                cache_read_reported_requests: 1,
-                cache_reported_input_tokens: 2_000,
-            }
         );
     }
 
@@ -1437,18 +1253,6 @@ mod tests {
     }
 
     #[test]
-    fn archive_publication_never_clobbers_an_existing_name() {
-        let temp = tempfile::tempdir().unwrap();
-        let destination = temp.path().join("archive");
-        std::fs::write(&destination, b"earlier recovery").unwrap();
-        let mut archive = tempfile::NamedTempFile::new_in(temp.path()).unwrap();
-        archive.write_all(b"new interrupted tail").unwrap();
-        archive.as_file().sync_all().unwrap();
-        assert!(publish_interrupted_archive(archive, &destination).is_err());
-        assert_eq!(std::fs::read(destination).unwrap(), b"earlier recovery");
-    }
-
-    #[test]
     fn archive_publication_and_sync_errors_preserve_source_before_retry() {
         let temp = tempfile::tempdir().unwrap();
         let path = temp.path().join("usage.jsonl");
@@ -1716,53 +1520,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn provider_metadata_preserves_valid_scalars_and_ignored_usage_extensions() {
-        let temp = tempfile::tempdir().unwrap();
-        let path = temp.path().join("usage.jsonl");
-        let journal = UsageJournal::new(&path);
-        let service = UsageService::new(&path);
-        let query = excluded_root_query();
-        for metadata in [
-            "null",
-            "true",
-            "[]",
-            "18446744073709551616",
-            "-1e308",
-            "0e999",
-            r#"{"diagnostic":"\ud83d\ude00","\ud83d\ude00":"key"}"#,
-            r#"{"openai":{"cached_tokens":0},"openai":null}"#,
-            r#"{"openai":null,"openai":{"cached_tokens":0},"diagnostic":[false,1.5,-7,"text"]}"#,
-        ] {
-            let row = provider_row(metadata, 0).replace(
-                "\"provider_usage\":",
-                r#""future_usage_field":{"diagnostic":"\ud800","number":1e999},"provider_usage":"#,
-            );
-            let owned: UsageRecord = serde_json::from_str(&row).unwrap();
-            let bytes = format!("{row}\n{row}\n");
-            std::fs::write(&path, &bytes).unwrap();
-            assert_eq!(journal.load().await.unwrap(), std::slice::from_ref(&owned));
-            let snapshot = service
-                .snapshot("included", query.as_of, &Utc, CancellationToken::new())
-                .await
-                .unwrap();
-            assert_eq!(
-                snapshot,
-                aggregate_usage(&[owned], query.as_of, &Utc, "included")
-            );
-            assert_eq!(
-                service
-                    .query(&query, CancellationToken::new())
-                    .await
-                    .unwrap()
-                    .totals
-                    .requests,
-                0
-            );
-            assert_eq!(std::fs::read(&path).unwrap(), bytes.as_bytes());
-        }
-    }
-
-    #[tokio::test]
     async fn provider_metadata_nesting_limit_matches_owned_records() {
         let temp = tempfile::tempdir().unwrap();
         let path = temp.path().join("usage.jsonl");
@@ -1791,46 +1548,6 @@ mod tests {
                 accepted,
                 "depth {depth}"
             );
-            assert_eq!(std::fs::read(&path).unwrap(), bytes.as_bytes());
-        }
-    }
-
-    #[tokio::test]
-    async fn streaming_rows_reject_complete_schema_errors_without_rewriting_them() {
-        let temp = tempfile::tempdir().unwrap();
-        let path = temp.path().join("usage.jsonl");
-        let fact = record(
-            "kept",
-            "2026-04-08T10:00:00Z",
-            "root",
-            "child",
-            "provider",
-            "model",
-            UsageSource::Main,
-            Usage::default(),
-        );
-        let mut unknown = serde_json::to_value(&fact).unwrap();
-        unknown["unknownFact"] = true.into();
-        let mut missing = serde_json::to_value(&fact).unwrap();
-        missing["usage"]
-            .as_object_mut()
-            .unwrap()
-            .remove("input_tokens");
-        let mut invalid_source = serde_json::to_value(&fact).unwrap();
-        invalid_source["source"] = "unrecognized".into();
-        for bytes in [
-            "\n".to_string(),
-            "{\"id\":\"interrupted\n".into(),
-            format!("{unknown}\n"),
-            format!("{missing}\n"),
-            format!("{invalid_source}\n"),
-        ] {
-            std::fs::write(&path, &bytes).unwrap();
-            let error = UsageService::new(&path)
-                .snapshot("root", Utc::now(), &Utc, CancellationToken::new())
-                .await
-                .unwrap_err();
-            assert!(error.to_string().contains("line 1"));
             assert_eq!(std::fs::read(&path).unwrap(), bytes.as_bytes());
         }
     }

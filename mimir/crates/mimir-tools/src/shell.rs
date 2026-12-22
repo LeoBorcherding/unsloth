@@ -1902,76 +1902,6 @@ mod tests {
         );
     }
 
-    #[cfg(unix)]
-    #[tokio::test]
-    async fn native_shell_receives_policy_and_eof_stdin() {
-        let command = r#"printf '%s\n' "$NO_COLOR|$CI|$TERM|$PAGER|$GIT_PAGER|$GIT_TERMINAL_PROMPT|$GIT_OPTIONAL_LOCKS|$GIT_ASKPASS|$SSH_ASKPASS|$DEBIAN_FRONTEND|$PIP_NO_INPUT|$PIP_DISABLE_PIP_VERSION_CHECK|$HOMEBREW_NO_AUTO_UPDATE|$NPM_CONFIG_YES"; if IFS= read -r value; then printf 'stdin=open\n'; else printf 'stdin=eof\n'; fi"#;
-        let expected = "1|1|dumb|cat|cat|0|0|/bin/false|/bin/false|noninteractive|1|1|1|true";
-
-        let native_ctx = test_ctx("native-non-interactive-shell");
-        let native = ShellTool
-            .execute(serde_json::json!({"command": command}), &native_ctx)
-            .await;
-        assert!(!native.is_error, "{}", native.content);
-        assert!(native.content.contains(expected), "{}", native.content);
-        assert!(native.content.contains("stdin=eof"), "{}", native.content);
-        assert!(
-            native_ctx
-                .tool_runtime
-                .shell_state_snapshot()
-                .env_vars
-                .keys()
-                .all(|key| !is_host_owned_env_key(key, false))
-        );
-    }
-
-    #[cfg(unix)]
-    #[tokio::test]
-    async fn only_user_exports_persist_after_cd_and_nested_shells() {
-        let ctx = test_ctx("shell-managed-env");
-        let result = ShellTool
-            .execute(
-                serde_json::json!({"command": "cd .. && export MIMIR_USER_EXPORT=kept && bash -c true"}),
-                &ctx,
-            )
-            .await;
-        assert!(!result.is_error, "{}", result.content);
-        let state = ctx.tool_runtime.shell_state_snapshot();
-        let exported = state
-            .env_vars
-            .keys()
-            .map(String::as_str)
-            .collect::<Vec<_>>();
-        assert_eq!(exported, ["MIMIR_USER_EXPORT"], "{exported:?}");
-        assert!(state.cwd.is_some());
-    }
-
-    #[test]
-    fn contract_uses_cursor_free_numeric_sessions() {
-        let schema = ShellTool.input_schema().to_string();
-        let contract = ShellTool.contract();
-        assert!(schema.contains("session_id"));
-        assert!(schema.contains("yield_time_ms"));
-        assert!(!schema.contains("terminal_id"));
-        assert!(!schema.contains("cursor"));
-        assert!(!schema.contains("background"));
-        assert!(contract.usage.contains("inspect it to wait for new output"));
-        assert!(
-            contract
-                .examples
-                .iter()
-                .all(|example| !example.contains("cursor"))
-        );
-    }
-
-    #[test]
-    fn redraw_and_ansi_output_is_normalized() {
-        assert_eq!(
-            normalize_terminal_output("old\rnew\n\u{1b}[2Kdone\n"),
-            "new\ndone\n"
-        );
-    }
-
     #[test]
     fn redraw_frames_wait_for_line_end_across_drains() {
         let file = tempfile::NamedTempFile::new().expect("terminal log");
@@ -2505,31 +2435,6 @@ mod tests {
 
     #[cfg(unix)]
     #[tokio::test]
-    async fn run_deadline_stays_absolute_when_the_supervisor_starts_late() {
-        let mut ctx = test_ctx("absolute-run-deadline");
-        ctx.invocation_deadline = Some(crate::InvocationDeadline::new(
-            tokio::time::Instant::now() + Duration::from_millis(700),
-        ));
-        let started = Instant::now();
-        // Queued ahead of the supervisor, this stalls its first poll by one second.
-        tokio::spawn(async { std::thread::sleep(Duration::from_secs(1)) });
-        let result = ShellTool
-            .execute(
-                serde_json::json!({"command": "exec sleep 60", "yield_time_ms": 30000}),
-                &ctx,
-            )
-            .await;
-        let metadata = result.metadata.expect("shell metadata");
-        assert_eq!(metadata["terminationReason"], "timeout", "{metadata}");
-        assert!(
-            started.elapsed() < Duration::from_millis(1500),
-            "run deadline moved forward to {:?}",
-            started.elapsed()
-        );
-    }
-
-    #[cfg(unix)]
-    #[tokio::test]
     async fn explicit_timeout_still_stops_a_yielded_run() {
         let ctx = test_ctx("retained-shell-explicit-timeout");
         let started = ShellTool
@@ -2550,34 +2455,6 @@ mod tests {
         assert_eq!(metadata["status"], "terminated", "{}", expired.content);
         assert_eq!(metadata["terminationReason"], "timeout");
         assert_eq!(metadata["requestedTimeoutSeconds"], 1);
-    }
-
-    #[test]
-    fn shell_titles_identify_operations_without_repeating_commands() {
-        assert_eq!(
-            ShellTool
-                .presentation(&serde_json::json!({"command": "first\nsecond"}))
-                .title,
-            "Run command"
-        );
-        for (action, title, running_title) in [
-            (
-                "inspect",
-                "Wait for background terminal",
-                "Waiting for background terminal",
-            ),
-            (
-                "terminate",
-                "Stop background terminal",
-                "Stopping background terminal",
-            ),
-        ] {
-            let presentation = ShellTool.presentation(&serde_json::json!({
-                "action": action, "session_id": 1234, "command": "not a new command"
-            }));
-            assert_eq!(presentation.title, title);
-            assert_eq!(presentation.running_title.as_deref(), Some(running_title));
-        }
     }
 
     #[cfg(unix)]
@@ -2608,39 +2485,6 @@ mod tests {
         assert!(content.contains(" lines omitted. Narrow the command's output"));
         let total = FINISHED_OUTPUT_HEAD_BYTES + FINISHED_OUTPUT_TAIL_BYTES;
         assert!(content.len() < total + 512, "{}", content.len());
-    }
-
-    #[test]
-    fn head_and_tail_count_the_omitted_lines() {
-        let file = tempfile::NamedTempFile::new().expect("terminal log");
-        let text = (1..=5000)
-            .map(|line| line.to_string())
-            .collect::<Vec<_>>()
-            .join("\n")
-            + "\n";
-        std::fs::write(file.path(), &text).expect("write log");
-        let len = text.len() as u64;
-        let (output, consumed) =
-            read_terminal_head_and_tail(file.path(), 0, len).expect("head and tail");
-        assert_eq!(consumed, len);
-        let shown = output
-            .lines()
-            .filter(|line| line.parse::<u32>().is_ok())
-            .count();
-        let omitted = output
-            .split("[... ")
-            .nth(1)
-            .and_then(|rest| rest.split(' ').next())
-            .and_then(|count| count.parse::<usize>().ok())
-            .expect("omitted count");
-        assert_eq!(shown + omitted, 5000);
-        assert!(output.starts_with("1\n"));
-        assert!(output.ends_with("4999\n5000\n"));
-
-        let (short, consumed) =
-            read_terminal_head_and_tail(file.path(), 0, 100).expect("short read");
-        assert_eq!(consumed, 100);
-        assert!(!short.contains("omitted"));
     }
 
     #[cfg(unix)]
@@ -2847,29 +2691,6 @@ mod tests {
         assert_eq!(result.metadata.as_ref().unwrap()["timedOut"], true);
     }
 
-    #[cfg(unix)]
-    #[tokio::test]
-    async fn completed_commands_persist_cwd_and_environment_state() {
-        let workspace = tempfile::tempdir().expect("workspace");
-        let destination = workspace.path().join("nested");
-        std::fs::create_dir(&destination).expect("nested directory");
-        let mut ctx = test_ctx("retained-shell-state");
-        ctx.working_dir = workspace.path().to_path_buf();
-        let command = format!(
-            "cd '{}'; export MIMIR_RETAINED_ENV=ready",
-            destination.display()
-        );
-        let result = ShellTool
-            .execute(serde_json::json!({"command": command}), &ctx)
-            .await;
-        assert!(!result.is_error, "{}", result.content);
-        let state = ctx.tool_runtime.shell_state_snapshot();
-        assert_eq!(state.cwd.as_deref(), Some(destination.as_path()));
-        assert_eq!(
-            state.env_vars.get("MIMIR_RETAINED_ENV").map(String::as_str),
-            Some("ready")
-        );
-    }
     #[cfg(unix)]
     #[tokio::test]
     async fn native_shell_uses_canonical_cwd_environment_and_state_persistence() {

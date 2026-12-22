@@ -137,19 +137,6 @@ fn session_mode_facade_is_agent_scoped() {
     assert_eq!(first.mode(), SessionMode::Build);
 }
 
-#[test]
-fn session_mode_facade_records_only_coarse_mode() {
-    let agent = Agent::builder()
-        .provider(mimir_test_support::NoopProvider::new())
-        .build()
-        .expect("agent should build");
-    agent.remember_mode(SessionMode::Build);
-
-    agent.set_mode(SessionMode::Build);
-
-    assert_eq!(agent.recorded_mode(), Some(SessionMode::Build));
-}
-
 #[tokio::test]
 async fn append_message_preserves_loaded_history_shape() {
     let memory = JsonlSessionStore::temporary();

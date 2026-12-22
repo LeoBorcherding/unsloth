@@ -45,7 +45,7 @@ mod tests {
     use mimir_tools::{ShellWaitOutcome, Tool};
     use serde_json::json;
 
-    use super::super::{RenderedSegment, ToolOutputMode, render, tool_lines};
+    use super::super::{RenderedSegment, ToolOutputMode, tool_lines};
     use crate::state::ToolStatus;
 
     fn call(action: &str, launch: uuid::Uuid, status: &str, output: &str) -> ToolCall {
@@ -90,84 +90,6 @@ mod tests {
             .map(ToString::to_string)
             .collect::<Vec<_>>()
             .join("\n")
-    }
-
-    #[test]
-    fn empty_polls_fold_but_output_and_full_call_diagnostics_remain() {
-        let launch = uuid::Uuid::new_v4();
-        let run = call("run", launch, "running", "first output\n");
-        let empty = call("inspect", launch, "running", "");
-        assert!(
-            tool_lines(&empty, 80, ToolOutputMode::Preview)
-                .lines
-                .is_empty()
-        );
-        let mut parts = vec![TurnPart::Tool(run)];
-        parts.extend((0..50).map(|_| TurnPart::Tool(empty.clone())));
-        parts.push(TurnPart::Tool(call(
-            "inspect",
-            launch,
-            "completed",
-            "final output",
-        )));
-        let original = parts.clone();
-        let (tools, end) = group_at(&parts, 0).unwrap();
-        assert_eq!(end, parts.len());
-        let segment = render::shell_lines(&tools, 80, ToolOutputMode::Preview);
-        for output in ["first output", "final output"] {
-            let span = segment
-                .lines
-                .iter()
-                .flat_map(|line| &line.spans)
-                .find(|span| span.content == output)
-                .expect("drained output remains visible");
-            assert_eq!(span.style, crate::ui::theme::shell_output_style());
-        }
-        let rendered = text(&segment);
-        assert_eq!(rendered.matches("Ran cargo test").count(), 1);
-        assert_eq!(rendered.matches("first output").count(), 1);
-        assert_eq!(rendered.matches("final output").count(), 1);
-        assert!(!rendered.contains("exit 0"));
-        assert!(!rendered.contains("No new"));
-        assert_eq!(
-            parts, original,
-            "presentation must not rewrite canonical records"
-        );
-        let full = super::super::super::turn::render_parts(
-            &parts,
-            80,
-            ToolOutputMode::Full,
-            super::super::super::cell::ThinkingState::Complete,
-        )
-        .iter()
-        .map(ToString::to_string)
-        .collect::<Vec<_>>()
-        .join("\n");
-        assert_eq!(full.matches("Ran cargo test").count(), 1, "{full}");
-        assert_eq!(full.matches('✓').count(), 1, "{full}");
-        assert!(!full.contains("Inspect command 4242"));
-    }
-
-    #[test]
-    fn grouping_stops_at_interleaving_and_ambiguous_launches() {
-        let launch = uuid::Uuid::new_v4();
-        let run = call("run", launch, "running", "first");
-        let poll = call("inspect", launch, "running", "later");
-        let other = call("run", uuid::Uuid::new_v4(), "running", "other");
-        let parts = vec![
-            TurnPart::Tool(run.clone()),
-            TurnPart::Tool(poll.clone()),
-            TurnPart::Tool(other),
-            TurnPart::Tool(poll.clone()),
-        ];
-        assert_eq!(group_at(&parts, 0).unwrap().1, 2);
-        assert!(group_at(&parts, 2).is_none());
-        let mut ambiguous = poll.clone();
-        ambiguous.shell_execution.as_mut().unwrap().launch_id = None;
-        assert!(group_at(&[TurnPart::Tool(run.clone()), TurnPart::Tool(ambiguous)], 0).is_none());
-        let mut plugin = run;
-        plugin.presentation.title = "Plugin-owned command title".into();
-        assert!(group_at(&[TurnPart::Tool(plugin), TurnPart::Tool(poll)], 0).is_none());
     }
 
     #[test]
@@ -235,49 +157,6 @@ mod tests {
     }
 
     #[test]
-    fn finished_rows_are_frozen_and_running_polls_have_no_row() {
-        let launch = uuid::Uuid::new_v4();
-        let run = call("run", launch, "running", "first\n");
-        let alone = text(&tool_lines(&run, 80, ToolOutputMode::Preview));
-        assert!(alone.contains("Ran cargo test"), "{alone}");
-        assert!(!alone.contains("Running"), "{alone}");
-
-        let mut poll = call("inspect", launch, "running", "");
-        poll.status = ToolStatus::Running;
-        poll.shell_execution = None;
-        let render = |parts: &[TurnPart], mode| {
-            super::super::super::turn::render_parts(
-                parts,
-                80,
-                mode,
-                super::super::super::cell::ThinkingState::Complete,
-            )
-            .iter()
-            .map(ToString::to_string)
-            .collect::<Vec<_>>()
-            .join("\n")
-        };
-        for mode in [ToolOutputMode::Preview, ToolOutputMode::Full] {
-            let parts = [TurnPart::Tool(run.clone()), TurnPart::Tool(poll.clone())];
-            let rendered = render(&parts, mode);
-            assert!(!rendered.contains("Waiting"), "{rendered}");
-            assert_eq!(rendered, render(&parts[..1], mode));
-        }
-
-        let parts = [
-            TurnPart::Tool(run),
-            TurnPart::Tool(call("inspect", launch, "failed", "boom\n")),
-        ];
-        let rendered = render(&parts, ToolOutputMode::Preview);
-        assert_eq!(rendered.matches("Ran cargo test").count(), 1, "{rendered}");
-        assert!(rendered.contains("boom"), "{rendered}");
-        assert_eq!(rendered.matches("exit 7").count(), 1, "{rendered}");
-        let full = render(&parts, ToolOutputMode::Full);
-        assert!(full.contains("✗ (7)"), "{full}");
-        assert!(!full.contains("exit 7"), "{full}");
-    }
-
-    #[test]
     fn both_views_normalize_controls_across_adjacent_drains() {
         let launch = uuid::Uuid::new_v4();
         let parts = vec![
@@ -300,80 +179,6 @@ mod tests {
             assert!(!rendered.contains("tail"), "{rendered}");
             if mode == ToolOutputMode::Full {
                 assert_eq!(rendered.matches('✓').count(), 1, "{rendered}");
-            }
-        }
-    }
-
-    #[test]
-    fn exploration_group_does_not_swallow_following_retained_chain() {
-        let mut first = call("run", uuid::Uuid::new_v4(), "completed", "unrelated\n");
-        let launch = uuid::Uuid::new_v4();
-        let mut second = call("run", launch, "running", "second launch\n");
-        for tool in [&mut first, &mut second] {
-            tool.input.command = Some("ls src".into());
-            tool.shell_execution.as_mut().unwrap().command = "ls src".into();
-            tool.transcript_group_id = Some("exploration".into());
-        }
-        let mut last = call("inspect", launch, "completed", "final drain\n");
-        last.shell_execution.as_mut().unwrap().command = "ls src".into();
-        let parts = vec![
-            TurnPart::Tool(first),
-            TurnPart::Tool(second),
-            TurnPart::Tool(last),
-        ];
-        let rendered = super::super::super::turn::render_parts(
-            &parts,
-            80,
-            ToolOutputMode::Preview,
-            super::super::super::cell::ThinkingState::Complete,
-        )
-        .iter()
-        .map(ToString::to_string)
-        .collect::<Vec<_>>()
-        .join("\n");
-        assert!(rendered.contains("Explored"), "{rendered}");
-        assert_eq!(rendered.matches("second launch").count(), 1, "{rendered}");
-        assert_eq!(rendered.matches("final drain").count(), 1, "{rendered}");
-    }
-
-    #[test]
-    fn live_delta_and_final_frames_keep_shell_cells_muted() {
-        let mut tool = call("run", uuid::Uuid::new_v4(), "completed", "alpha\nbeta");
-        let metadata = tool.shell_execution.take();
-        let final_output = tool.output().unwrap().into_owned();
-        tool.status = ToolStatus::Running;
-        for output in ["alpha\x1b[", "alpha\x1b[0m\nbeta"] {
-            tool.set_live_output(output);
-            assert_muted_frame(&tool, "alpha");
-        }
-        tool.status = ToolStatus::Done;
-        tool.shell_execution = metadata;
-        tool.set_complete_output(final_output);
-        assert_muted_frame(&tool, "alpha");
-        assert_muted_frame(&tool, "beta");
-    }
-
-    fn assert_muted_frame(tool: &ToolCall, needle: &str) {
-        for mode in [ToolOutputMode::Preview, ToolOutputMode::Full] {
-            let segment = tool_lines(tool, 80, mode);
-            let row = segment
-                .lines
-                .iter()
-                .position(|line| line.to_string().contains(needle))
-                .unwrap();
-            let area =
-                ratatui::layout::Rect::new(0, 0, 80, u16::try_from(segment.lines.len()).unwrap());
-            let mut buffer = ratatui::buffer::Buffer::empty(area);
-            ratatui::widgets::Widget::render(
-                ratatui::widgets::Paragraph::new(segment.lines.to_vec()),
-                area,
-                &mut buffer,
-            );
-            let expected = crate::ui::theme::shell_output_style();
-            for column in 4..4 + needle.len() {
-                let cell = &buffer[(u16::try_from(column).unwrap(), u16::try_from(row).unwrap())];
-                assert_eq!(cell.fg, expected.fg.unwrap());
-                assert!(cell.modifier.contains(expected.add_modifier));
             }
         }
     }

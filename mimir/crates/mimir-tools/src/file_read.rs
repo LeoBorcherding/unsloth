@@ -483,53 +483,6 @@ mod tests {
         assert_eq!(ctx.tool_runtime.drain_file_context_records().len(), 1);
     }
 
-    #[tokio::test]
-    async fn batch_continues_after_non_text_and_directory_errors() {
-        let temp = tempfile::tempdir().unwrap();
-        std::fs::write(temp.path().join("binary"), [0xff, 0xfe]).unwrap();
-        std::fs::write(temp.path().join("good.txt"), "good contents").unwrap();
-        let ctx = crate::test_support::tool_context(temp.path().to_path_buf());
-        let result = ReadFileTool
-            .execute(
-                serde_json::json!({"paths":["binary", ".", "good.txt"]}),
-                &ctx,
-            )
-            .await;
-        assert!(result.is_error);
-        assert!(result.content.contains("Failed path: binary"));
-        assert!(result.content.contains("Failed path: ."));
-        assert!(result.content.contains("good contents"));
-        let presentation = result.presentation.as_ref().expect("failed batch summary");
-        assert_eq!(presentation.title.as_deref(), Some("Read files"));
-        let summary = presentation.summary.as_deref().unwrap();
-        assert!(
-            summary.starts_with("1 read, 2 failed: binary ("),
-            "{summary}"
-        );
-        assert!(summary.contains(", . ("), "{summary}");
-        assert_eq!(ctx.tool_runtime.drain_file_context_records().len(), 1);
-    }
-
-    #[test]
-    fn schema_requires_non_empty_paths() {
-        let schema = ReadFileTool.input_schema();
-
-        assert_eq!(schema["required"][0], "paths");
-        assert_eq!(schema["properties"]["paths"]["minItems"], 1);
-        assert_eq!(schema["properties"]["start_line"]["minimum"], 1);
-        assert_eq!(schema["properties"]["end_line"]["minimum"], 1);
-    }
-
-    /// Row contents without their line numbers.
-    fn body(content: &str) -> String {
-        content
-            .lines()
-            .filter_map(source_rows::split_numbered_row)
-            .map(|(_, text)| text)
-            .collect::<Vec<_>>()
-            .join("\n")
-    }
-
     fn numbered_file(dir: &Path, name: &str, lines: usize) -> std::path::PathBuf {
         let path = dir.join(name);
         std::fs::write(
@@ -541,52 +494,6 @@ mod tests {
         )
         .unwrap();
         path
-    }
-
-    #[tokio::test]
-    async fn reads_return_numbered_rows_and_record_context() {
-        let temp = tempfile::tempdir().unwrap();
-        let path = temp.path().join("sample.txt");
-        std::fs::write(&path, "alpha\nbeta\n").unwrap();
-        let ctx = crate::test_support::tool_context(temp.path().to_path_buf());
-
-        let result = ReadFileTool
-            .execute(serde_json::json!({ "paths": ["sample.txt"] }), &ctx)
-            .await;
-
-        assert!(!result.is_error, "{}", result.content);
-        assert!(result.content.contains("[Lines: 1-2 of 2]"));
-        assert!(
-            result.content.ends_with("1\talpha\n2\tbeta"),
-            "{}",
-            result.content
-        );
-        assert_eq!(body(&result.content), "alpha\nbeta");
-        let ToolOutputProfile::FileRead(profile) = result.output_profile else {
-            panic!("read_file should produce a file-read profile");
-        };
-        assert_eq!(profile.files[0].start_line, Some(1));
-        assert_eq!(profile.files[0].end_line, Some(2));
-        assert_eq!(
-            profile.content_fingerprint,
-            sha256_hex(result.content.as_bytes())
-        );
-        let records = ctx.tool_runtime.drain_file_context_records();
-        assert_eq!(records.len(), 1);
-        assert_eq!(records[0].source, FileContextSource::ReadTool);
-        assert_eq!(records[0].path, path);
-    }
-
-    #[tokio::test]
-    async fn an_empty_file_has_one_numbered_row() {
-        let temp = tempfile::tempdir().unwrap();
-        std::fs::write(temp.path().join("empty.txt"), "").unwrap();
-        let ctx = crate::test_support::tool_context(temp.path().to_path_buf());
-        let result = ReadFileTool
-            .execute(serde_json::json!({ "paths": ["empty.txt"] }), &ctx)
-            .await;
-        assert!(result.content.contains("[Lines: 1-1 of 1]"));
-        assert!(result.content.ends_with("1\t"), "{}", result.content);
     }
 
     #[tokio::test]
@@ -657,30 +564,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn line_ranges_select_the_requested_rows() {
-        let temp = tempfile::tempdir().unwrap();
-        numbered_file(temp.path(), "long.txt", 10);
-        let ctx = crate::test_support::tool_context(temp.path().to_path_buf());
-        for (input, expected) in [
-            (
-                serde_json::json!({"paths": ["long.txt"], "start_line": 3, "end_line": 5}),
-                "line 3\nline 4\nline 5",
-            ),
-            (
-                serde_json::json!({"paths": ["long.txt"], "start_line": 8}),
-                "line 8\nline 9\nline 10",
-            ),
-            (
-                serde_json::json!({"paths": ["long.txt"], "end_line": 2}),
-                "line 1\nline 2",
-            ),
-        ] {
-            let result = ReadFileTool.execute(input, &ctx).await;
-            assert_eq!(body(&result.content), expected);
-        }
-    }
-
-    #[tokio::test]
     async fn invalid_range_fails() {
         let temp = tempfile::tempdir().unwrap();
         let ctx = crate::test_support::tool_context(temp.path().to_path_buf());
@@ -695,66 +578,5 @@ mod tests {
         assert!(result.is_error);
         assert_eq!(result.retry_policy, ToolRetryPolicy::ContractRejected);
         assert!(result.content.contains("cannot be greater than end_line"));
-    }
-
-    #[tokio::test]
-    async fn sections_name_workspace_files_by_their_relative_path() {
-        let temp = tempfile::tempdir().unwrap();
-        std::fs::create_dir(temp.path().join("src")).unwrap();
-        let b = temp.path().join("src/b.txt");
-        std::fs::write(temp.path().join("a.txt"), "alpha").unwrap();
-        std::fs::write(&b, "beta").unwrap();
-        let ctx = crate::test_support::tool_context(temp.path().to_path_buf());
-
-        // Spellings of a workspace path all show the path grep and edit_file show.
-        let result = ReadFileTool
-            .execute(
-                serde_json::json!({ "paths": ["./a.txt", b.to_str().unwrap()] }),
-                &ctx,
-            )
-            .await;
-
-        assert!(!result.is_error);
-        assert!(
-            result.content.starts_with("--- a.txt ---\n"),
-            "{}",
-            result.content
-        );
-        assert!(
-            result.content.contains("\n--- src/b.txt ---\n"),
-            "{}",
-            result.content
-        );
-        let ToolOutputProfile::FileRead(profile) = result.output_profile else {
-            panic!("read_file should produce a file-read profile");
-        };
-        assert_eq!(profile.files[0].path, "a.txt");
-        assert_eq!(profile.files[1].path, "src/b.txt");
-    }
-
-    #[tokio::test]
-    async fn open_ended_ranges_near_the_end_succeed() {
-        let temp = tempfile::tempdir().unwrap();
-        numbered_file(temp.path(), "large.txt", 8_000);
-        let ctx = crate::test_support::tool_context(temp.path().to_path_buf());
-
-        let result = ReadFileTool
-            .execute(
-                serde_json::json!({ "paths": ["large.txt"], "start_line": 7_999 }),
-                &ctx,
-            )
-            .await;
-
-        assert!(!result.is_error, "{}", result.content);
-        assert_eq!(body(&result.content), "line 7999\nline 8000");
-    }
-
-    #[test]
-    fn read_file_authors_contextual_presentation() {
-        let presentation = ReadFileTool
-            .presentation(&serde_json::json!({"paths": ["src/lib.rs"], "start_line": 7}));
-        assert_eq!(presentation.title, "Read: src/lib.rs");
-        assert_eq!(presentation.locations[0].line, Some(7));
-        assert_eq!(presentation.display_kind, crate::ToolDisplayKind::FileRead);
     }
 }

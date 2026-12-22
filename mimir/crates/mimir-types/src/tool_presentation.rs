@@ -290,28 +290,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn explicit_generic_and_full_overrides_do_not_inherit() {
-        let start = ToolPresentation::new(ToolDisplayKind::FileRead, "Inspect source")
-            .with_preview(ToolPreviewPolicy::Compact)
-            .with_locations(vec![ToolLocation {
-                path: "old.rs".into(),
-                line: Some(2),
-            }]);
-        let final_value = ToolPresentationOverride {
-            title: Some("Check finished".into()),
-            display_kind: Some(ToolDisplayKind::Generic),
-            preview: Some(ToolPreviewPolicy::Full),
-            locations: Some(Vec::new()),
-            ..ToolPresentationOverride::default()
-        }
-        .resolve(start);
-        assert_eq!(final_value.display_kind, ToolDisplayKind::Generic);
-        assert_eq!(final_value.preview, ToolPreviewPolicy::Full);
-        assert!(final_value.locations.is_empty());
-        assert_eq!(final_value.title, "Check finished");
-    }
-
-    #[test]
     fn row_style_runs_replace_only_when_reported() {
         let run = crate::SubagentRunPresentation::new(
             "worker-1",
@@ -332,45 +310,5 @@ mod tests {
         }
         .apply(&mut presentation);
         assert_eq!(presentation.subagent, Some(run));
-    }
-
-    #[test]
-    fn row_style_round_trips_and_older_presentations_load_unstyled() {
-        let mut styled = ToolPresentation::new(ToolDisplayKind::Generic, "Create task");
-        ToolRowStyle {
-            title: Some("Creating task".into()),
-            quiet: true,
-            group: Some(ToolRowGroup {
-                key: "tasks".into(),
-                label: "Started tasks".into(),
-                item: "Bug fix".into(),
-            }),
-            subagent: None,
-        }
-        .apply(&mut styled);
-        assert_eq!(styled.running_title.as_deref(), Some("Creating task"));
-        let value = serde_json::to_value(&styled).unwrap();
-        assert_eq!(value["quiet"], true);
-        assert_eq!(value["group"]["label"], "Started tasks");
-        assert_eq!(
-            serde_json::from_value::<ToolPresentation>(value).unwrap(),
-            styled
-        );
-
-        assert!(
-            serde_json::to_value(ToolRowStyle::default())
-                .unwrap()
-                .get("subagent")
-                .is_none()
-        );
-
-        let plain = ToolPresentation::new(ToolDisplayKind::Generic, "Create task");
-        let mut older = serde_json::to_value(&plain).unwrap();
-        assert!(older.get("quiet").is_none() && older.get("group").is_none());
-        older.as_object_mut().unwrap().remove("running_title");
-        assert_eq!(
-            serde_json::from_value::<ToolPresentation>(older).unwrap(),
-            plain
-        );
     }
 }

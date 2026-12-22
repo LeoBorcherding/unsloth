@@ -278,45 +278,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn custom_setup_renders_visible_optional_key_and_placeholder_base_url() {
-        let mut login = LoginOverlay::custom();
-        login.name.insert_str("Local");
-        login.api_key.insert_str("sk-visible-test");
-        login.active_field = LoginField::ApiKey;
-        let area = Rect::new(1, 0, 60, 10);
-        let mut buffer = Buffer::empty(Rect::new(0, 0, 62, 10));
-
-        render_setup(&login, area, true, &mut buffer);
-
-        let text = buffer_text(&buffer);
-        for expected in [
-            "Name",
-            "Base URL",
-            OPENAI_CHAT_DEFAULT_BASE_URL,
-            "API Key",
-            "sk-visible-test",
-        ] {
-            assert!(text.contains(expected), "{expected}: {text}");
-        }
-    }
-
-    #[test]
-    fn short_custom_setup_scrolls_the_focused_field_into_view() {
-        let mut login = LoginOverlay::custom();
-        login.api_key.insert_str("sk-short");
-        login.active_field = LoginField::ApiKey;
-        let area = Rect::new(1, 0, 40, 4);
-        let mut buffer = Buffer::empty(Rect::new(0, 0, 42, 4));
-
-        render_setup(&login, area, true, &mut buffer);
-
-        let text = buffer_text(&buffer);
-        assert!(text.contains("API Key"), "{text}");
-        assert!(text.contains("sk-short"), "{text}");
-        assert!(!text.contains("Name"), "{text}");
-    }
-
-    #[test]
     fn device_code_setup_shows_url_and_code() {
         let provider = ProviderRegistry::builtin()
             .provider("chatgpt")

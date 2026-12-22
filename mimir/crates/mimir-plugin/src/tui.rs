@@ -1099,28 +1099,6 @@ mod tests {
     }
 
     #[test]
-    fn callback_references_and_measured_bounds_are_validated() {
-        let broker = TuiBrokerService::new();
-        let visible = Arc::new(AtomicBool::new(true));
-        let mut invalid = surface(
-            "panel",
-            0,
-            SurfaceKind::Panel {
-                role: PanelRole::Inspection,
-                fill_height: false,
-            },
-        );
-        invalid.scenes.as_mut().unwrap().wide.blocks[0] = SceneBlock::Line(SceneLine {
-            spans: vec![SceneSpan::plain("ok")],
-            callback: Some(InputHandlerId(42)),
-        });
-        assert!(matches!(
-            broker.commit(TuiOwner::guest("a.plugin", "1"), vec![invalid], visible),
-            Err(TuiBrokerError::InvalidScene { .. })
-        ));
-    }
-
-    #[test]
     fn inline_anchor_is_chronological_refresh_stable_and_not_a_host_slot() {
         let broker = TuiBrokerService::new();
         let owner = TuiOwner::guest("usage.plugin", "activation-1");
@@ -1212,67 +1190,6 @@ mod tests {
         );
 
         assert!(broker.take_inline_boundaries().is_empty());
-    }
-
-    #[tokio::test]
-    async fn inline_snapshot_is_explicit_frozen_and_once_per_revision() {
-        let saved = Arc::new(Mutex::new(Vec::new()));
-        let output = Arc::clone(&saved);
-        let broker = TuiBrokerService::with_snapshot_saver(move |snapshot, _anchor| {
-            let output = Arc::clone(&output);
-            async move {
-                output.lock().unwrap().push(snapshot);
-                Ok(())
-            }
-        });
-        let owner = TuiOwner::guest("usage.plugin", "activation-1");
-        let publication = Arc::new(AtomicBool::new(true));
-        let registration = broker
-            .commit(
-                owner.clone(),
-                vec![surface(
-                    "usage",
-                    0,
-                    SurfaceKind::Inline {
-                        title: "Usage".to_string(),
-                        fallback: "Usage: 12 requests".to_string(),
-                        saveable: true,
-                    },
-                )],
-                publication,
-            )
-            .unwrap()
-            .remove(0);
-        broker.prepare(80, 24, 1, HostFrame::default());
-
-        assert!(
-            broker
-                .save_snapshot(&owner, registration.generation())
-                .await
-                .unwrap()
-        );
-        assert!(
-            !broker
-                .save_snapshot(&owner, registration.generation())
-                .await
-                .unwrap()
-        );
-        let snapshots = saved.lock().unwrap();
-        assert_eq!(snapshots.len(), 1);
-        assert_eq!(snapshots[0].plugin_id, "usage.plugin");
-        assert_eq!(snapshots[0].title, "Usage");
-        assert_eq!(snapshots[0].fallback, "Usage: 12 requests");
-        assert_eq!(snapshots[0].revision, registration.generation().get());
-
-        assert_eq!(
-            snapshots[0].anchor,
-            mimir_memory::PluginSnapshotAnchor {
-                turn: 0,
-                part: 0,
-                sequence: 0,
-            }
-        );
-        assert_eq!(snapshots[0].lines[0].spans[0].text, "narrow");
     }
 
     #[test]

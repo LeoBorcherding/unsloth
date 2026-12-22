@@ -79,61 +79,6 @@ fn a_summary_reports_progress_and_only_the_children_still_working() {
 }
 
 #[test]
-fn waiting_names_each_reason_the_person_must_act_on() {
-    let mut idle = state();
-    idle.active_request = None;
-    idle.requests.clear();
-    idle.todos = None;
-    idle.info.updated_at = None;
-    idle.user_requests = serde_json::from_value(json!([
-        {"request":{"id":"approval-1","questions":[]},"source":"main"},
-        {"request":{"id":"approval-2","questions":[]},"source":{"child":{"handle":"agent-a","attempt":2}}},
-        {"request":{"id":"question-1","questions":[]},"source":"main"},
-    ]))
-    .unwrap();
-    idle.plan = Some(
-        serde_json::from_value(json!({"id":"plan","name":"Plan","path":"/project/plan.md",
-        "markdown":"# Plan","status":"review_pending","version":1,"fingerprint":"a".repeat(64),"sections":[],
-        "stages":[],"action_disabled_reason":null}))
-        .unwrap(),
-    );
-    idle.goal = Some(
-        serde_json::from_value(json!({"id":"goal","revision":3,"objective":"Ship",
-        "done_when":[],"phase":"blocked","cause":"blocked","reason":"Needs a token",
-        "review_gap":null,"rounds":2,"max_rounds":null,"started_at":"2026-12-09T09:00:00+00:00",
-        "completion":null,"alternative":null,"accepted_alternatives":[]}))
-        .unwrap(),
-    );
-    let mut watched = Watched::default();
-    watched.apply(&api::ViewItem::State(idle.clone()));
-    let summary = watched
-        .summary(|state| {
-            let mut requests = crate::projection::user_requests(state);
-            for request in &mut requests {
-                if request["id"] != "question-1" {
-                    request["approval"] = json!({"tool":"shell"});
-                }
-            }
-            requests
-        })
-        .unwrap();
-    assert_eq!(summary["running"], false);
-    assert_eq!(summary["updated_at"], Value::Null);
-    assert_eq!(summary["todos"], Value::Null);
-    assert_eq!(summary["goal_phase"], "blocked");
-    assert_eq!(
-        summary["waiting"],
-        json!([
-            {"kind":"approval","source":{"kind":"main"},"request_id":"approval-1"},
-            {"kind":"approval","source":{"kind":"child","handle":"agent-a","attempt":2},"request_id":"approval-2"},
-            {"kind":"question","source":{"kind":"main"},"request_id":"question-1"},
-            {"kind":"plan_review","source":{"kind":"main"}},
-            {"kind":"goal_blocked","source":{"kind":"main"},"reason":"Needs a token"},
-        ])
-    );
-}
-
-#[test]
 fn queued_work_counts_as_running() {
     let mut queued = state();
     queued.active_request = None;

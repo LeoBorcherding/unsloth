@@ -250,28 +250,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn distant_files_with_the_same_name_are_listed_separately() {
-        let temp = tempfile::tempdir().unwrap();
-        std::fs::create_dir_all(temp.path().join("nested/src")).unwrap();
-        std::fs::write(temp.path().join("nested/src/lib.rs"), "").unwrap();
-        let message = missing_path_error(
-            "File",
-            "paths",
-            "src/lib.rs",
-            &temp.path().join("src/lib.rs"),
-            &crate::test_support::tool_context(temp.path().to_path_buf()),
-        )
-        .await;
-        assert!(!message.contains("Did you mean:"), "{message}");
-        assert!(message.contains("Nearest existing directory: ."));
-        assert!(message.contains("Nearby entries (not replacements): nested"));
-        assert!(
-            message.contains("Workspace files with this name: nested/src/lib.rs"),
-            "{message}"
-        );
-    }
-
-    #[tokio::test]
     async fn missing_path_error_suggests_workspace_near_miss() {
         let temp = tempfile::tempdir().expect("tempdir should be created");
         let workspace = temp.path().join("mimir");

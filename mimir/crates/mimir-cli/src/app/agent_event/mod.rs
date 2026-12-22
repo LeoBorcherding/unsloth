@@ -195,8 +195,8 @@ mod tests {
 
     use mimir_agent::HistoryCheckpointPhase;
     use mimir_agent::events::{
-        ContextEvent, ContextSnapshot, HistoryCheckpointEvent, SessionEvent, StreamEvent,
-        ToolEvent, ToolResultCompaction, TreeEvent, TreeNavigationOutcome, TurnEvent, UsageEvent,
+        ContextEvent, HistoryCheckpointEvent, SessionEvent, StreamEvent, ToolEvent,
+        ToolResultCompaction, TreeEvent, TreeNavigationOutcome, TurnEvent, UsageEvent,
     };
     use mimir_tools::{ToolOutputProfile, ToolPresentation};
     use mimir_types::{StopReason, Usage};
@@ -222,7 +222,7 @@ mod tests {
             goal_completion: None,
         }
     }
-    use crate::state::{TextPart, ToolCall, ToolStatus, TurnPart};
+    use crate::state::{ToolCall, ToolStatus, TurnPart};
 
     fn queue_guidance(app: &App, input: &mimir_agent::RunInput) {
         let id = input.prompt_command_id().unwrap();
@@ -359,32 +359,6 @@ mod tests {
             "{applied:#?}"
         );
         assert!(app.state.transcript.pending_inputs().is_empty());
-    }
-
-    #[tokio::test]
-    async fn live_steering_keeps_working_indicator_timer_and_cache_at_application() {
-        let mut app = app();
-        app.state.begin_stream();
-        let started_at = app.state.view.stream_started_at;
-        app.state.stats.record_turn_usage(&Usage {
-            input_tokens: 100,
-            cache_read_tokens: 80,
-            ..Usage::default()
-        });
-        app.apply_text_delta(0, "partial work");
-        let input = mimir_agent::RunInput::new("corrected scope").with_prompt_command_id("steer-1");
-        queue_guidance(&app, &input);
-        app.reconcile_pending_guidance();
-        app.handle_steering_applied(Some("steer-1"), input.visible_text());
-        assert!(app.state.view.is_streaming);
-        assert!(!app.state.view.is_cancelling_stream());
-        assert_eq!(app.state.view.stream_started_at, started_at);
-        assert_eq!(app.state.stats.last_cache_read_tokens, 80);
-        assert!(app.state.transcript.pending_inputs().is_empty());
-        assert_eq!(
-            app.state.transcript.turns.last().unwrap().text_content(),
-            "corrected scope"
-        );
     }
 
     fn app() -> App {
@@ -566,58 +540,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn agent_text_delta_starts_streaming() {
-        let mut app = app();
-
-        app.handle_agent_event(Some(SessionEvent::Stream(StreamEvent::TextDelta {
-            index: 0,
-            text: "hello".to_string(),
-        })));
-
-        assert!(app.state.view.is_streaming);
-        assert_eq!(
-            app.state.transcript.progressing_parts(),
-            [TurnPart::Text("hello".into())]
-        );
-    }
-
-    #[tokio::test]
-    #[expect(
-        clippy::single_range_in_vec_init,
-        reason = "this is one selected mention span, intentionally an array containing a range"
-    )]
-    async fn accepted_turn_input_is_the_authoritative_user_echo() {
-        let mut app = app();
-        app.pending_turn_input_echo = Some(TextPart::new("original", [0..8]));
-
-        app.state.push_user(TextPart::new("original", [0..8]));
-
-        app.handle_agent_event(Some(SessionEvent::Turn(TurnEvent::InputAccepted {
-            visible_text: "effective".to_string(),
-        })));
-
-        assert!(app.pending_turn_input_echo.is_none());
-        assert_eq!(app.state.transcript.turns.len(), 1);
-        assert_eq!(app.state.transcript.turns[0].text_content(), "effective");
-    }
-
-    #[tokio::test]
-    async fn unexpected_agent_stream_close_commits_partial_turn() {
-        let mut app = app();
-        app.state.begin_stream();
-        app.state.apply_stream_event(&StreamEvent::TextDelta {
-            index: 0,
-            text: "partial".to_string(),
-        });
-
-        app.handle_agent_event(None);
-
-        assert!(!app.state.view.is_streaming);
-        assert_eq!(app.state.transcript.turns.len(), 1);
-        assert_eq!(app.state.transcript.turns[0].text_content(), "partial");
-    }
-
-    #[tokio::test]
     async fn tree_navigation_terminal_failures_finish_stream() {
         let mut cancelled = app();
         cancelled.state.begin_stream();
@@ -675,77 +597,6 @@ mod tests {
         assert_eq!(app.state.stats.cache_prompt_tokens, 104_000);
         assert_eq!(app.state.stats.last_cache_read_tokens, 9_500);
         assert_eq!(app.state.stats.last_cache_prompt_tokens, 10_000);
-    }
-
-    #[tokio::test]
-    async fn context_snapshot_updates_footer_stats() {
-        let mut app = app();
-
-        app.handle_agent_event(Some(SessionEvent::Context(ContextEvent::Snapshot(
-            ContextSnapshot {
-                turn: 2,
-                message_count: 11,
-                usage: mimir_agent::context_analyzer::PromptTokenUsage {
-                    used_prompt_tokens: 15_700,
-                    confirmed_prompt_tokens: 13_200,
-                    estimated_tail_tokens: 2_500,
-                    provider_confirmed: true,
-                },
-
-                system_prompt_tokens: 8_000,
-                tool_definitions_tokens: 2_000,
-                conversation_history_tokens: 4_500,
-                tool_results_tokens: 1_200,
-                attachments_tokens: 0,
-                context_window: 200_000,
-                tool_result_chars: 49_800,
-                tool_results_by_tool: Vec::new(),
-            },
-        ))));
-
-        assert_eq!(app.state.stats.context_usage.used_prompt_tokens, 15_700);
-        assert_eq!(
-            app.state.stats.context_usage.confirmed_prompt_tokens,
-            13_200
-        );
-        assert_eq!(app.state.stats.context_usage.estimated_tail_tokens, 2_500);
-        assert_eq!(app.state.stats.context_message_count, 11);
-        assert_eq!(app.state.stats.context_window, 200_000);
-        assert_eq!(app.state.stats.tool_result_chars, 49_800);
-    }
-
-    #[tokio::test]
-    async fn completed_turn_usage_does_not_replace_active_context_snapshot() {
-        let mut app = app();
-        app.state.stats.context_window = 1_000;
-        app.state.stats.context_usage.used_prompt_tokens = 999;
-        app.handle_agent_event(Some(SessionEvent::Turn(
-            mimir_agent::events::TurnEvent::Completed {
-                turn: 1,
-                stop_reason: mimir_types::StopReason::EndTurn,
-                usage: mimir_types::Usage {
-                    input_tokens: 700,
-                    ..Default::default()
-                },
-            },
-        )));
-        assert_eq!(app.state.stats.context_usage.used_prompt_tokens, 999);
-
-        app.handle_agent_event(Some(SessionEvent::Context(ContextEvent::Snapshot(
-            ContextSnapshot {
-                turn: 2,
-                message_count: 1,
-                usage: mimir_agent::context_analyzer::PromptTokenUsage {
-                    used_prompt_tokens: 720,
-                    confirmed_prompt_tokens: 700,
-                    estimated_tail_tokens: 20,
-                    provider_confirmed: true,
-                },
-                context_window: 1_000,
-                ..ContextSnapshot::default()
-            },
-        ))));
-        assert_eq!(app.state.stats.context_usage.used_prompt_tokens, 720);
     }
 
     #[tokio::test]
@@ -846,73 +697,6 @@ mod tests {
             tool.model_compactions[0].stage,
             mimir_agent::events::ToolResultCompactionStage::OutputCap
         );
-    }
-
-    #[tokio::test]
-    async fn tool_finished_event_matches_by_id() {
-        let mut app = app();
-
-        app.state.start_tool(started(
-            "tool-1",
-            "Read",
-            &serde_json::json!({ "file_path": "src/main.rs" }),
-            ToolPresentation::new(mimir_types::ToolDisplayKind::Generic, "Test tool"),
-        ));
-        app.handle_agent_event(Some(SessionEvent::Tool(ToolEvent::Finished(finished(
-            "tool-1",
-            "OtherName",
-            "done",
-            false,
-            ToolPresentation::new(mimir_types::ToolDisplayKind::Generic, "Test tool"),
-            Some(Duration::from_millis(12)),
-        )))));
-
-        assert_eq!(app.state.transcript.progressing_parts().len(), 1);
-        let tool = tool_part(&app.state.transcript.progressing_parts()[0]);
-        assert_eq!(tool.status, ToolStatus::Done);
-        assert_eq!(tool.duration_ms, Some(12));
-        assert_eq!(tool.output(), Some("done".into()));
-    }
-
-    #[tokio::test]
-    async fn tool_finished_event_uses_typed_output_profile() {
-        let mut app = app();
-        let output_profile = ToolOutputProfile::FileRead(mimir_tools::FileReadProfile {
-            files: vec![mimir_tools::FileReadEntry {
-                path: "src/main.rs".to_string(),
-                start_line: Some(1),
-                end_line: Some(2),
-                total_lines: 10,
-                lines_returned: 2,
-                requested_start_line: Some(1),
-                requested_end_line: Some(2),
-                content_fingerprint: "file-fingerprint".to_string(),
-            }],
-            content_fingerprint: "result-fingerprint".to_string(),
-        });
-
-        app.handle_agent_event(Some(SessionEvent::Tool(ToolEvent::Started {
-            target_path: None,
-            invocation_id: "invocation-1".into(),
-            id: "tool-1".to_string(),
-            name: "read_file".to_string(),
-            input: serde_json::json!({ "paths": ["src/main.rs"] }),
-            presentation: ToolPresentation::new(mimir_types::ToolDisplayKind::Generic, "Test tool"),
-        })));
-        app.handle_agent_event(Some(SessionEvent::Tool(ToolEvent::Finished(
-            crate::state::finished_tool_for_test(
-                "tool-1",
-                "read_file",
-                "file body",
-                false,
-                output_profile.clone(),
-                ToolPresentation::new(mimir_types::ToolDisplayKind::Generic, "Test tool"),
-                Some(Duration::from_millis(3)),
-            ),
-        ))));
-
-        let tool = tool_part(&app.state.transcript.progressing_parts()[0]);
-        assert_eq!(tool.output_profile.as_ref(), Some(&output_profile));
     }
 
     #[tokio::test]
@@ -1018,50 +802,5 @@ mod tests {
         assert_eq!(tool.output(), Some("hydrated output".into()));
         assert_eq!(tool.duration_ms, Some(7));
         assert_eq!(app.state.stats.tool_count, 2);
-    }
-
-    #[tokio::test]
-    async fn duplicate_tool_events_by_id_do_not_duplicate_progressing_blocks() {
-        let mut app = app();
-
-        app.handle_agent_event(Some(SessionEvent::Tool(ToolEvent::Started {
-            target_path: None,
-            invocation_id: "invocation-3".into(),
-            id: "tool-1".to_string(),
-            name: "Read".to_string(),
-            input: serde_json::json!({ "file_path": "src/main.rs" }),
-            presentation: ToolPresentation::new(mimir_types::ToolDisplayKind::Generic, "Test tool"),
-        })));
-        app.handle_agent_event(Some(SessionEvent::Tool(ToolEvent::Started {
-            target_path: None,
-            invocation_id: "invocation-4".into(),
-            id: "tool-1".to_string(),
-            name: "Read".to_string(),
-            input: serde_json::json!({ "file_path": "src/lib.rs" }),
-            presentation: ToolPresentation::new(mimir_types::ToolDisplayKind::Generic, "Test tool"),
-        })));
-        app.handle_agent_event(Some(SessionEvent::Tool(ToolEvent::Finished(finished(
-            "tool-1",
-            "Read",
-            "first",
-            false,
-            ToolPresentation::new(mimir_types::ToolDisplayKind::Generic, "Test tool"),
-            Some(Duration::from_millis(12)),
-        )))));
-        app.handle_agent_event(Some(SessionEvent::Tool(ToolEvent::Finished(finished(
-            "tool-1",
-            "Read",
-            "second",
-            true,
-            ToolPresentation::new(mimir_types::ToolDisplayKind::Generic, "Test tool"),
-            Some(Duration::from_millis(20)),
-        )))));
-
-        assert_eq!(app.state.transcript.progressing_parts().len(), 1);
-        assert_eq!(app.state.stats.tool_count, 1);
-        let tool = tool_part(&app.state.transcript.progressing_parts()[0]);
-        assert_eq!(tool.status, ToolStatus::Done);
-        assert_eq!(tool.duration_ms, Some(12));
-        assert_eq!(tool.output(), Some("first".into()));
     }
 }

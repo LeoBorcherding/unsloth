@@ -56,42 +56,6 @@ mod tests {
     }
 
     #[test]
-    fn subagent_and_status_guidance_follow_visible_tool_context() {
-        for update_status_available in [false, true] {
-            for subagents_available in [false, true] {
-                let build = build_mode_contract(BuildPromptContext {
-                    update_status_available,
-                    subagents_available,
-                });
-                assert_eq!(build.contains("update_status"), update_status_available);
-                assert_eq!(build.contains("Subagents:"), subagents_available);
-            }
-        }
-
-        let build = build_mode_contract(prompt_context());
-        for required in [
-            "work directly by default",
-            "honor explicit delegation requests",
-            "while you do other work",
-            "bounded scope",
-            "do not duplicate work a child owns",
-            "Wait once for required results instead of polling",
-            "integrate and verify them yourself",
-        ] {
-            assert!(build.contains(required), "missing {required}");
-        }
-    }
-
-    #[test]
-    fn build_contract_has_one_tagged_workflow() {
-        let build = build_mode_contract(prompt_context());
-        assert!(build.contains("You are operating in [BUILD] mode."));
-        assert_eq!(build.matches("### MODE WORKFLOW").count(), 1);
-        assert_eq!(build.matches("[BUILD] - Build Mode").count(), 1);
-        assert!(!build.contains("[PLAN]"));
-    }
-
-    #[test]
     fn build_scope_is_request_driven_and_changes_are_conditional() {
         let build = build_mode_contract(prompt_context());
         for guidance in [

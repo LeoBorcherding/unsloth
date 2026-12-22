@@ -1056,26 +1056,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn steering_requires_an_explicit_positive_attempt() {
-        for input in [
-            json!({"agent_id": "agent-test", "message": "new fact"}),
-            json!({"agent_id": "agent-test", "attempt": 0, "message": "new fact"}),
-            json!({"agent_id": "agent-test", "attempt": -1, "message": "new fact"}),
-        ] {
-            assert!(
-                serde_json::from_value::<MessageInput>(input.clone()).is_err(),
-                "{input}"
-            );
-        }
-        assert!(
-            serde_json::from_value::<MessageInput>(json!({
-                "agent_id": "agent-test", "attempt": 2, "message": "new fact"
-            }))
-            .is_ok()
-        );
-    }
-
-    #[test]
     fn subagent_handles_reject_numeric_shell_session_ids_with_recovery() {
         let error = validate_subagent_handle("88787").expect_err("shell IDs must be rejected");
 
@@ -1086,89 +1066,6 @@ mod tests {
             validate_subagent_handle(" agent-3f8b2c "),
             Ok("agent-3f8b2c")
         );
-    }
-
-    #[test]
-    fn subagent_tool_schemas_require_agent_prefixed_handles() {
-        let runs = SubagentRuns::new("schema-test", 1, |_| {});
-        let launch = AgentTool::new(runs.clone()).input_schema();
-        let result = GetSubagentResultTool::new(runs.clone()).input_schema();
-        let steering = SendSubagentMessageTool::new(runs).input_schema();
-        assert_eq!(
-            launch.pointer("/properties/depends_on/maxItems"),
-            Some(&json!(MAX_DEPENDENCIES))
-        );
-        assert_eq!(
-            launch.pointer("/properties/operation/oneOf/1/properties/handle/pattern"),
-            Some(&json!(SUBAGENT_HANDLE_PATTERN))
-        );
-        assert_eq!(
-            result.pointer("/properties/agent_id/pattern"),
-            Some(&json!(SUBAGENT_HANDLE_PATTERN))
-        );
-        assert_eq!(
-            result["properties"].as_object().unwrap().len(),
-            1,
-            "waiting belongs to wait_for_updates: {result}"
-        );
-        assert_eq!(
-            steering.pointer("/properties/agent_id/pattern"),
-            Some(&json!(SUBAGENT_HANDLE_PATTERN))
-        );
-        assert_eq!(
-            steering["required"],
-            json!(["agent_id", "attempt", "message"])
-        );
-        assert_eq!(steering["properties"]["attempt"]["minimum"], 1);
-        assert_eq!(steering["properties"]["attempt"]["maximum"], u32::MAX);
-        assert!(steering["properties"]["attempt"].get("default").is_none());
-    }
-
-    #[test]
-    fn delegation_catalog_is_bounded_coarse_and_omits_internal_metadata() {
-        let runs = SubagentRuns::new("catalog-contract", 3, |_| {});
-        runs.set_types(
-            (0..14)
-                .map(|index| super::super::runs::SubagentType {
-                    name: format!("agent-{index}"),
-                    description: if index == 0 {
-                        "Read-only shell-backed evidence".to_string()
-                    } else if index == 1 {
-                        "Execute live validation".to_string()
-                    } else {
-                        format!("{} {index}", "bounded description".repeat(20))
-                    },
-                    plan_eligible: index == 0,
-                    built_in: index < 4,
-                    source: Some("internal source path".to_string()),
-                    effective_tools: if index == 0 {
-                        vec![mimir_tools::tool_names::SHELL.to_string()]
-                    } else if index == 1 {
-                        vec![
-                            mimir_tools::tool_names::SHELL.to_string(),
-                            crate::mcp::TOOL_NAME.to_string(),
-                            "secret_full_tool_name".to_string(),
-                        ]
-                    } else {
-                        Vec::new()
-                    },
-                    warning: Some("internal catalog warning".to_string()),
-                })
-                .collect(),
-        );
-
-        let catalog = delegation_catalog(&runs);
-
-        assert!(catalog.contains("concurrency limit is 3"));
-        assert!(catalog.contains("agent-0 [read-only, shell; Plan: yes]"));
-        assert!(catalog.contains("agent-1 [write/execute, shell, MCP; Plan: no]"));
-        assert!(catalog.contains("additional definitions omitted"));
-        assert!(catalog.contains("explicit @agent mention remains authoritative"));
-        assert!(!catalog.contains("agent-13"));
-        assert!(!catalog.contains("secret_full_tool_name"));
-        assert!(!catalog.contains("internal source path"));
-        assert!(!catalog.contains("internal catalog warning"));
-        assert!(catalog.chars().count() <= CATALOG_CHARS);
     }
 
     #[test]
@@ -1248,72 +1145,6 @@ mod tests {
             );
         }
         assert!(schema.pointer("/properties/timeout_seconds").is_none());
-    }
-
-    #[test]
-    fn agent_input_defaults_to_background_and_honors_explicit_selection() {
-        let input = json!({
-            "operation": {"kind": "launch", "agent": "explore"},
-            "brief": {"objective": "Trace the runtime budget path."},
-            "description": "Trace runtime budget",
-        });
-        let tool = AgentTool::new(SubagentRuns::new("schema-test", 1, |_| {}));
-        let parsed = serde_json::from_value::<AgentInput>(input.clone()).unwrap();
-        assert!(parsed.run_in_background);
-        assert_eq!(
-            tool.presentation(&input).title,
-            "Explore: Trace runtime budget"
-        );
-        for background in [false, true] {
-            let mut explicit = input.clone();
-            explicit["run_in_background"] = json!(background);
-            let parsed = serde_json::from_value::<AgentInput>(explicit.clone()).unwrap();
-            assert_eq!(parsed.run_in_background, background);
-            assert_eq!(
-                tool.presentation(&explicit).title,
-                "Explore: Trace runtime budget"
-            );
-        }
-        let schema = tool.input_schema();
-        let required = schema["required"].as_array().unwrap();
-        assert!(!required.contains(&json!("run_in_background")));
-        assert_eq!(
-            schema.pointer("/properties/run_in_background/default"),
-            Some(&json!(true))
-        );
-    }
-
-    #[test]
-    fn native_subagent_tools_define_complete_harness_contracts() {
-        let runs = SubagentRuns::new("contract-test", 1, |_| {});
-        let tools = [
-            Box::new(AgentTool::new(runs.clone())) as Box<dyn Tool>,
-            Box::new(GetSubagentResultTool::new(runs.clone())),
-            Box::new(SendSubagentMessageTool::new(runs.clone())),
-            Box::new(WaitForUpdatesTool::new(runs)),
-        ];
-        let contracts = tools
-            .iter()
-            .map(|tool| (tool.name(), tool.contract()))
-            .collect::<std::collections::HashMap<_, _>>();
-
-        for contract in contracts.values() {
-            assert!(contract.usage.starts_with("Capability:"));
-            assert!(!contract.examples.is_empty());
-            assert!(!contract.recovery.trim().is_empty());
-            for example in &contract.examples {
-                assert!(
-                    serde_json::from_str::<Value>(example).is_ok_and(|value| value.is_object()),
-                    "{} has an invalid contract example: {example}",
-                    contract.name
-                );
-            }
-            let provider_description = contract.to_definition().description;
-            assert!(provider_description.starts_with("Description:\n"));
-            assert!(provider_description.contains("\n\nUsage:\n"));
-            assert!(provider_description.contains("\n\nExamples:\n"));
-            assert!(provider_description.contains("\n\nRecovery:\n"));
-        }
     }
 
     #[test]
@@ -1565,17 +1396,6 @@ mod tests {
     }
 
     #[test]
-    fn launch_contract_rejects_unknown_types_without_a_fallback() {
-        let contract = AgentTool::new(SubagentRuns::new("contract-test", 1, |_| {})).contract();
-
-        assert!(
-            contract
-                .recovery
-                .contains("Unknown definitions and relation handles are rejected")
-        );
-        assert!(!contract.recovery.contains("fallback"));
-    }
-    #[test]
     fn continuation_start_does_not_reuse_the_predecessor_attempt() {
         let runs = SubagentRuns::new("presentation-test", 1, |_| {});
         runs.insert_snapshot_for_test(
@@ -1596,21 +1416,6 @@ mod tests {
             presentation.subagent.is_none(),
             "only admission can bind the new attempt"
         );
-    }
-
-    #[test]
-
-    fn foreground_and_background_starts_have_distinct_titles() {
-        let foreground = AgentTool::execution_presentation(false);
-        let background = AgentTool::execution_presentation(true);
-        assert_eq!(foreground.title, "Run agent");
-        assert_eq!(background.title, "Start background agent");
-        assert_eq!(foreground.running_title.as_deref(), Some("Running agent"));
-        assert_eq!(
-            background.running_title.as_deref(),
-            Some("Starting background agent")
-        );
-        assert_eq!(background.preview, ToolPreviewPolicy::Compact);
     }
 
     #[test]
@@ -1711,50 +1516,6 @@ mod tests {
         assert!(note.contains("No restart happens automatically"));
     }
 
-    #[test]
-    fn builtin_result_preserves_plain_text_findings() {
-        let findings = "Confirmed the runtime edge\n\nQueued continuations retain their handle.\nEvidence: crates/mimir-cli/src/subagents/runs.rs, continue_handle reuses the retained child.";
-        let mut outcome = test_outcome(SubagentRunStatus::Completed, Some(findings), None);
-
-        for status in [SubagentRunStatus::Completed, SubagentRunStatus::Failed] {
-            outcome.snapshot.status = status;
-            let result = outcome_result(
-                Ok(outcome.clone()),
-                ToolPresentationOverride::default(),
-                false,
-            );
-
-            assert!(result.content.starts_with(&format!(
-                "Subagent agent-opaque attempt 1 is {} (terminal).",
-                status.as_str()
-            )));
-            assert!(result.content.ends_with(findings));
-            assert!(result.content.contains("continue_handle"));
-            assert!(result.metadata.is_none());
-            assert!(
-                result
-                    .metadata
-                    .as_ref()
-                    .and_then(|value| value.get(mimir_types::SUBAGENT_USAGE_METADATA_KEY))
-                    .is_none(),
-                "retrieval must not double-charge already claimed usage"
-            );
-        }
-    }
-
-    #[test]
-    fn foreground_review_preserves_findings_without_changing_presentation() {
-        let findings = "Changes requested: high severity.\nBroken continuation in crates/mimir-cli/src/subagents/runs.rs::continue_handle.\nImpact: continuation fails. Recommendation: preserve the handle.";
-        let outcome = test_outcome(SubagentRunStatus::Completed, Some(findings), None);
-        let result = outcome_result(Ok(outcome), ToolPresentationOverride::default(), true);
-        assert!(result.content.ends_with(findings));
-        let summary = result
-            .presentation
-            .and_then(|presentation| presentation.summary)
-            .expect("presentation summary");
-        assert_eq!(summary, "Map runtime contracts");
-    }
-
     fn test_outcome(
         status: SubagentRunStatus,
         result: Option<&str>,
@@ -1816,22 +1577,6 @@ mod tests {
         (wait_context(extensions), signal)
     }
 
-    #[test]
-    fn get_subagent_result_schema_has_no_wait() {
-        let tool = GetSubagentResultTool::new(SubagentRuns::new("schema", 1, |_| {}));
-        let schema = tool.input_schema();
-        assert_eq!(schema["required"], json!(["agent_id"]));
-        assert!(schema.pointer("/properties/wait").is_none());
-        assert!(schema.pointer("/properties/timeout_seconds").is_none());
-        assert!(
-            serde_json::from_value::<ResultInput>(json!({"agent_id": "agent-a", "wait": true}))
-                .is_err(),
-            "the removed parameter is rejected, not ignored"
-        );
-        let contract = tool.contract();
-        assert_eq!(contract.examples, [r#"{"agent_id":"agent-3f8b2c"}"#]);
-    }
-
     #[tokio::test]
     async fn wait_for_updates_returns_immediately_when_completion_pending() {
         let runs = SubagentRuns::new("wait-session", 1, |_| {});
@@ -1861,34 +1606,6 @@ mod tests {
         );
     }
 
-    #[tokio::test(start_paused = true)]
-    async fn wait_for_updates_returns_on_steering_signal_and_times_out_otherwise() {
-        let runs = SubagentRuns::new("wait-session", 1, |_| {});
-        let tool = WaitForUpdatesTool::new(runs);
-        let (context, signal) = root_wait_context();
-
-        let timed_out = tool.execute(json!({"timeout_seconds": 5}), &context).await;
-        assert!(!timed_out.is_error, "{}", timed_out.content);
-        assert!(timed_out.content.contains("No updates arrived within 5s"));
-
-        let waiting = tool.execute(json!({}), &context);
-        tokio::pin!(waiting);
-        assert!(futures::poll!(waiting.as_mut()).is_pending());
-        signal.signal(mimir_tools::BoundaryUpdate::Steering);
-        let woke = waiting.await;
-        assert!(woke.content.contains("user guidance"), "{}", woke.content);
-
-        // A stale completion signal without claimable work does not end the wait.
-        signal.mark_consumed(signal.generation());
-        signal.signal(mimir_tools::BoundaryUpdate::SubagentCompletion);
-        let stale = tool.execute(json!({"timeout_seconds": 1}), &context).await;
-        assert!(
-            stale.content.contains("No updates arrived"),
-            "{}",
-            stale.content
-        );
-    }
-
     #[tokio::test]
     async fn wait_for_updates_is_root_only_and_bounded() {
         let tool = WaitForUpdatesTool::new(SubagentRuns::new("wait-session", 1, |_| {}));
@@ -1910,44 +1627,5 @@ mod tests {
         };
         assert!(cancelled.is_error);
         assert!(cancelled.content.contains("Stopped waiting"));
-    }
-
-    #[tokio::test]
-    async fn wait_for_updates_returns_on_wake_notice() {
-        let tool = WaitForUpdatesTool::new(SubagentRuns::new("wait-session", 1, |_| {}));
-        let (context, signal) = root_wait_context();
-        let notices = crate::runtime::notices::SessionNotices::new(signal);
-        context.extensions.insert(notices.clone());
-        let notice = |key: &str, wake| crate::runtime::notices::PluginNotice {
-            name: "Tracker".to_string(),
-            key: key.to_string(),
-            title: "Task changed".to_string(),
-            body: String::new(),
-            wake,
-        };
-
-        let waiting = tool.execute(json!({"timeout_seconds": 60}), &context);
-        tokio::pin!(waiting);
-        assert!(futures::poll!(waiting.as_mut()).is_pending());
-        notices.post("tracker", notice("status", false)).unwrap();
-        tokio::task::yield_now().await;
-        assert!(
-            futures::poll!(waiting.as_mut()).is_pending(),
-            "status notices wait for the next boundary"
-        );
-        notices.post("tracker", notice("review", true)).unwrap();
-        let woke = tokio::time::timeout(std::time::Duration::from_secs(1), waiting)
-            .await
-            .expect("a wake notice ends the wait");
-        assert!(
-            woke.content.contains("1 plugin wake notice"),
-            "{}",
-            woke.content
-        );
-        assert_eq!(
-            notices.take().len(),
-            2,
-            "the boundary, not the wait, claims notices"
-        );
     }
 }

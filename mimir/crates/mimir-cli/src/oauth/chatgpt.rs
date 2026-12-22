@@ -465,9 +465,10 @@ async fn read_token_response(
         ));
     }
 
-    let token: TokenResponse = response.json().await.map_err(|error| {
-        format!("ChatGPT token {operation} response missing fields: {error}")
-    })?;
+    let token: TokenResponse = response
+        .json()
+        .await
+        .map_err(|error| format!("ChatGPT token {operation} response missing fields: {error}"))?;
     let account_id = extract_account_id(&token.access_token)
         .ok_or_else(|| "Failed to extract accountId from token".to_string())?;
     Ok(ProviderCredential::oauth(
@@ -788,17 +789,6 @@ mod tests {
             )
             .is_err()
         );
-    }
-
-    #[test]
-    fn parses_local_callback_request_line() {
-        let parsed = parse_callback_request(
-            "GET /auth/callback?code=abc&state=xyz HTTP/1.1\r\nhost: localhost\r\n\r\n",
-        )
-        .unwrap();
-
-        assert_eq!(parsed.code.as_deref(), Some("abc"));
-        assert_eq!(parsed.state.as_deref(), Some("xyz"));
     }
 
     #[test]

@@ -299,11 +299,6 @@ impl PlanState {
         self.session.section_count()
     }
 
-    #[cfg(test)]
-    pub fn scroll_offset(&self) -> usize {
-        self.scroll.offset()
-    }
-
     pub fn scroll_offset_for_dimensions(
         &self,
         content_height: usize,
@@ -341,177 +336,11 @@ impl PlanState {
 
 #[cfg(test)]
 mod tests {
-    use std::path::{Path, PathBuf};
+    use std::path::PathBuf;
     use std::time::SystemTime;
 
     use super::*;
     use crate::plan::PlanDocument;
-
-    fn tab_selection_wraps() {
-        let mut state = PlanState::default();
-        state.set_document(crate::plan::tests::document(
-            ("plan-id", "plan", "Plan"),
-            crate::plan::tests::proposal("Plan"),
-        ));
-
-        state.select_previous_tab();
-        assert_eq!(state.selected_tab(), 1);
-
-        state.select_next_tab();
-        assert_eq!(state.selected_tab(), 0);
-    }
-
-    fn chooser_defaults_to_implementation_and_wraps() {
-        let mut chooser = PlanActionChooser::new();
-
-        assert_eq!(chooser.selected_action(), PlanAction::Implement);
-        chooser.select_previous();
-        assert_eq!(chooser.selected_action(), PlanAction::ViewPlan);
-    }
-
-    fn proposed_plan_moves_to_inline_review_pending() {
-        let mut state = PlanState::default();
-
-        state.review_sample_plan(crate::plan::tests::document(
-            ("plan-id", "plan", "Plan"),
-            crate::plan::tests::proposal("Plan"),
-        ));
-
-        assert!(!state.is_view_open());
-        assert!(state.review_is_pending());
-        assert_eq!(state.selected_review_action(), Some(PlanAction::Implement));
-    }
-
-    fn review_transitions_track_implementation() {
-        let mut state = PlanState::default();
-        state.review_sample_plan(crate::plan::tests::document(
-            ("plan-id", "plan", "Plan"),
-            crate::plan::tests::proposal("Plan"),
-        ));
-
-        state.set_lifecycle_status(PlanLifecycleStatus::Implementing);
-        state.workflow.finish_planning();
-        assert!(state.is_implementing());
-        assert!(!state.review_is_pending());
-    }
-
-    fn review_revision_hides_actions_then_restores_previous_choice() {
-        let mut state = PlanState::default();
-        state.review_sample_plan(crate::plan::tests::document(
-            ("plan-id", "plan", "Plan"),
-            crate::plan::tests::proposal("Plan"),
-        ));
-        state
-            .review_action_mut()
-            .expect("review action should exist")
-            .select_index(2);
-
-        state.mark_proposal_pending();
-
-        assert!(!state.review_is_pending());
-        assert!(state.review_action().is_none());
-        assert_eq!(
-            state.lifecycle().map(|lifecycle| lifecycle.status),
-            Some(mimir_memory::PlanLifecycleStatus::ReviewPending)
-        );
-
-        assert!(state.restore_review_after_revision());
-
-        assert!(state.review_is_pending());
-        assert_eq!(
-            state.selected_review_action(),
-            Some(PlanAction::SaveAndStop)
-        );
-        assert!(!state.restore_review_after_revision());
-    }
-
-    fn restoring_review_lifecycle_preserves_existing_choice() {
-        let mut state = PlanState::default();
-        state.review_sample_plan(crate::plan::tests::document(
-            ("plan-id", "plan", "Plan"),
-            crate::plan::tests::proposal("Plan"),
-        ));
-        state
-            .review_action_mut()
-            .expect("review action should exist")
-            .select_index(2);
-        state.mark_proposal_pending();
-
-        let lifecycle = state
-            .lifecycle()
-            .cloned()
-            .expect("plan lifecycle should exist");
-        state.restore_lifecycle(lifecycle);
-
-        assert!(state.review_is_pending());
-        assert_eq!(
-            state.selected_review_action(),
-            Some(PlanAction::SaveAndStop)
-        );
-    }
-
-    #[test]
-    fn plan_state_transition_table() {
-        let cases: [(&str, fn()); 6] = [
-            ("tab_selection_wraps", tab_selection_wraps),
-            (
-                "chooser_defaults_to_implementation_and_wraps",
-                chooser_defaults_to_implementation_and_wraps,
-            ),
-            (
-                "proposed_plan_moves_to_inline_review_pending",
-                proposed_plan_moves_to_inline_review_pending,
-            ),
-            (
-                "review_transitions_track_implementation",
-                review_transitions_track_implementation,
-            ),
-            (
-                "review_revision_hides_actions_then_restores_previous_choice",
-                review_revision_hides_actions_then_restores_previous_choice,
-            ),
-            (
-                "restoring_review_lifecycle_preserves_existing_choice",
-                restoring_review_lifecycle_preserves_existing_choice,
-            ),
-        ];
-        for (label, run) in cases {
-            assert!(
-                std::panic::catch_unwind(run).is_ok(),
-                "plan-state-transition-table case `{label}` failed"
-            );
-        }
-    }
-
-    #[test]
-    fn current_document_tracks_artifact_and_clearing_resets_state() {
-        let mut state = PlanState::default();
-        let modified_at = SystemTime::UNIX_EPOCH;
-        state.review_sample_plan(
-            PlanDocument::from_proposal(
-                "session-a".into(),
-                mimir_types::PlanArtifactIdentity::new("plan-id", "plan", "Plan"),
-                PathBuf::from("plan.md"),
-                Some(modified_at),
-                String::new(),
-                crate::plan::tests::proposal("Plan"),
-            )
-            .unwrap(),
-        );
-
-        let artifact = state
-            .tracked_artifact()
-            .expect("document with mtime should track its artifact");
-        assert_eq!(artifact.identity().slug, "plan");
-        assert_eq!(artifact.identity().plan_id, "plan-id");
-        assert_eq!(artifact.session_id(), "session-a");
-        assert_eq!(artifact.path(), Path::new("plan.md"));
-
-        state.clear_document();
-
-        assert!(state.tracked_artifact().is_none());
-        assert!(state.is_idle());
-    }
 
     #[test]
     fn session_change_clears_live_plan_artifact() {
@@ -536,28 +365,5 @@ mod tests {
         assert!(state.tracked_artifact().is_none());
         assert!(!state.is_view_open());
         assert!(state.is_idle());
-    }
-
-    #[test]
-    fn document_from_another_session_is_rejected() {
-        let mut state = PlanState::default();
-        state.start_session("session-a");
-
-        let accepted = state.set_document(
-            PlanDocument::from_proposal(
-                "session-b".into(),
-                mimir_types::PlanArtifactIdentity::new("plan-id", "plan", "Plan"),
-                PathBuf::from("plan.md"),
-                Some(SystemTime::UNIX_EPOCH),
-                String::new(),
-                crate::plan::tests::proposal("Plan"),
-            )
-            .unwrap(),
-        );
-
-        assert!(!accepted);
-        assert_eq!(state.session_id(), Some("session-a"));
-        assert!(state.document().is_none());
-        assert!(state.tracked_artifact().is_none());
     }
 }

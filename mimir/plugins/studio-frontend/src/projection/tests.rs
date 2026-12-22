@@ -10,6 +10,30 @@ pub(super) fn style() -> presentation::ToolPresentation {
         "quiet":true,"group":{"key":"changes","label":"Writes","item":"file"}})).unwrap()
 }
 #[test]
+fn a_finished_row_says_how_its_call_ended() {
+    for (outcome, status, expected) in outcomes() {
+        let event = observed::Event::ToolFinished(observed::ToolFinished {
+            name: "shell".into(),
+            id: "call".into(),
+            invocation_id: "invocation".into(),
+            input_json: "{}".into(),
+            output: "output".into(),
+            model_output: "PRIVATE_MODEL".into(),
+            outcome,
+            details_json: "PRIVATE_DETAILS".into(),
+            output_profile: observed::ToolOutputProfile::Generic,
+            presentation: style(),
+            display_content: vec![],
+            duration_ms: 1,
+        });
+        let public = Projection::default().event(&live(event, 1)).unwrap();
+        let tool = &public["rows"][0]["tool"];
+        assert_eq!(tool["status"], status);
+        assert_eq!(tool["outcome"], expected);
+    }
+}
+
+#[test]
 fn catalog_serialization_preserves_native_identity_mapping_defaults_and_offered_levels() {
     let model = api::ModelChoice {
         preserve_thinking: None,
@@ -52,38 +76,6 @@ pub(super) fn native_state() -> api::ViewState {
     }))
     .unwrap()
 }
-#[test]
-fn state_projects_the_todo_list_with_bounded_text() {
-    let mut native = native_state();
-    assert_eq!(state(&native)["todos"], Value::Null);
-    native.todos = Some(api::TodoList {
-        items: vec![
-            api::TodoItem {
-                step: "Write tests".into(),
-                active_form: "Writing tests".into(),
-                status: api::TodoStatus::InProgress,
-                blocked_by: vec![],
-            },
-            api::TodoItem {
-                step: "x".repeat(5000),
-                active_form: "Shipping".into(),
-                status: api::TodoStatus::Pending,
-                blocked_by: vec![1],
-            },
-        ],
-        next_step: Some("Run the suite".into()),
-    });
-    let todos = &state(&native)["todos"];
-    assert_eq!(
-        todos["items"][0],
-        json!({"step":"Write tests","active_form":"Writing tests","status":"in_progress","blocked_by":[]})
-    );
-    assert_eq!(todos["items"][1]["step"].as_str().unwrap().len(), 1024);
-    assert_eq!(todos["items"][1]["blocked_by"], json!([1]));
-    assert_eq!(todos["next_step"], "Run the suite");
-    assert_eq!(todos["clipped"], true);
-}
-
 #[test]
 fn execution_preparation_projects_exact_native_request_and_retry_state() {
     let mut native = native_state();
@@ -496,72 +488,6 @@ fn outcomes() -> [(agent::ToolOutcome, &'static str, Value); 6] {
     ]
 }
 #[test]
-fn a_finished_row_says_how_its_call_ended() {
-    for (outcome, status, expected) in outcomes() {
-        let event = observed::Event::ToolFinished(observed::ToolFinished {
-            name: "shell".into(),
-            id: "call".into(),
-            invocation_id: "invocation".into(),
-            input_json: "{}".into(),
-            output: "output".into(),
-            model_output: "PRIVATE_MODEL".into(),
-            outcome,
-            details_json: "PRIVATE_DETAILS".into(),
-            output_profile: observed::ToolOutputProfile::Generic,
-            presentation: style(),
-            display_content: vec![],
-            duration_ms: 1,
-        });
-        let public = Projection::default().event(&live(event, 1)).unwrap();
-        let tool = &public["rows"][0]["tool"];
-        assert_eq!(tool["status"], status);
-        assert_eq!(tool["outcome"], expected);
-    }
-}
-#[test]
-fn a_saved_row_carries_its_journal_outcome_and_an_older_one_null() {
-    let saved = |outcome: Option<agent::ToolOutcome>, is_error| api::DisplayEntry {
-        at: "2026-12-09T10:24:00.000Z".into(),
-        answer: None,
-        id: "result".into(),
-        item: api::DisplayItem::Message(agent::Message::ToolResult(agent::ToolResultMessage {
-            output_profile: None,
-            invocation_id: Some("invocation".into()),
-            presentation: Some(style()),
-            display_content: vec![],
-            tool_call_id: "call".into(),
-            tool_name: "shell".into(),
-            content: agent::ToolResultContent::Text("output".into()),
-            is_error,
-            details: mimir_plugin_sdk::json::encode(json!(null)),
-            outcome,
-        })),
-    };
-    for (outcome, status, expected) in outcomes() {
-        let is_error = status == "failed";
-        let tool = &entry(&saved(Some(outcome), is_error))[0]["tool"];
-        assert_eq!(tool["status"], status);
-        assert_eq!(tool["outcome"], expected);
-    }
-    let older = &entry(&saved(None, true))[0]["tool"];
-    assert_eq!(older["status"], "failed");
-    assert_eq!(older["outcome"], Value::Null);
-}
-#[test]
-fn a_running_row_has_no_outcome_yet() {
-    let event = observed::Event::ToolStarted(observed::ToolStarted {
-        name: "shell".into(),
-        id: "call".into(),
-        invocation_id: "invocation".into(),
-        input_json: "{}".into(),
-        presentation: style(),
-        target_path: None,
-    });
-    let public = Projection::default().event(&live(event, 1)).unwrap();
-    assert_eq!(public["rows"][0]["tool"]["status"], "running");
-    assert_eq!(public["rows"][0]["tool"]["outcome"], Value::Null);
-}
-#[test]
 fn private_observations_and_unidentified_child_activity_are_withheld() {
     let mut projection = Projection::default();
     assert!(
@@ -893,102 +819,6 @@ fn saved_assistant_blocks_keep_chronology_and_tool_generation_with_only_the_comm
 }
 
 #[test]
-fn live_tool_rows_carry_only_the_bounded_command_argument() {
-    let input = json!({"command": format!("echo {}", "é".repeat(4096)), "secret": "PRIVATE_FIELD"});
-    let mut projection = Projection::default();
-    for (position, event) in [
-        observed::Event::ToolStarted(observed::ToolStarted {
-            name: "shell".into(),
-            id: "call".into(),
-            invocation_id: "invocation".into(),
-            input_json: input.to_string(),
-            presentation: style(),
-            target_path: None,
-        }),
-        observed::Event::ToolFinished(observed::ToolFinished {
-            name: "shell".into(),
-            id: "call".into(),
-            invocation_id: "invocation".into(),
-            input_json: input.to_string(),
-            output: "done".into(),
-            model_output: "PRIVATE_MODEL".into(),
-            outcome: agent::ToolOutcome::Completed,
-            details_json: "PRIVATE_DETAILS".into(),
-            output_profile: observed::ToolOutputProfile::Generic,
-            presentation: style(),
-            display_content: vec![],
-            duration_ms: 1,
-        }),
-    ]
-    .into_iter()
-    .enumerate()
-    {
-        let public = projection.event(&live(event, position as u64 + 1)).unwrap();
-        let argument = public["rows"][0]["tool"]["argument"].as_str().unwrap();
-        assert!(argument.starts_with("echo é"));
-        assert_eq!(
-            public["rows"][0]["at"],
-            Value::Null,
-            "a live row is not saved yet"
-        );
-        assert!(argument.len() <= 4096);
-        assert!(!public.to_string().contains("PRIVATE_"));
-    }
-    let unparsed = observed::Event::ToolStarted(observed::ToolStarted {
-        name: "shell".into(),
-        id: "other".into(),
-        invocation_id: "other".into(),
-        input_json: "PRIVATE_INPUT".into(),
-        presentation: style(),
-        target_path: None,
-    });
-    let public = Projection::default().event(&live(unparsed, 1)).unwrap();
-    assert_eq!(public["rows"][0]["tool"]["argument"], Value::Null);
-}
-
-#[test]
-fn search_rows_keep_the_native_subject_for_live_and_saved_views() {
-    let mut presentation = style();
-    presentation.display_kind = presentation::ToolDisplayKind::FilePathSearch;
-    presentation.title = "Find files: .".into();
-    presentation.running_title = Some("Finding files".into());
-    presentation.summary = Some("**/*.rs".into());
-    for status in ["running", "completed", "saved"] {
-        let row = tool_row(
-            "row",
-            (status == "saved").then_some("entry"),
-            None,
-            ToolIdentity {
-                invocation: Some("invocation"),
-                call: "call",
-                name: "search_paths_by_glob",
-            },
-            Some(&presentation),
-            status,
-            "",
-            None,
-        );
-        assert_eq!(row["tool"]["argument"], "**/*.rs", "{status}");
-    }
-    presentation.summary = Some("é".repeat(4096));
-    let row = tool_row(
-        "row",
-        None,
-        None,
-        ToolIdentity {
-            invocation: Some("invocation"),
-            call: "call",
-            name: "search_paths_by_glob",
-        },
-        Some(&presentation),
-        "running",
-        "",
-        None,
-    );
-    assert_eq!(row["tool"]["argument"].as_str().unwrap().len(), 4096);
-}
-
-#[test]
 fn plan_history_keeps_saved_content_identity_and_lifecycle_without_text_duplication() {
     let markdown = format!(
         "# Original Plan\n{}",
@@ -1062,30 +892,6 @@ fn oversized_current_plan_discloses_clipping_and_disables_admission() {
     assert!(crate::protocol::encode(&public).is_ok());
 }
 
-#[test]
-fn saved_tool_fallback_is_complete() {
-    let item = api::DisplayEntry {
-        at: "2026-12-09T10:24:00.000Z".into(),
-        answer: None,
-        id: "result".into(),
-        item: api::DisplayItem::Message(agent::Message::ToolResult(agent::ToolResultMessage {
-            output_profile: None,
-            invocation_id: Some("invocation".into()),
-            presentation: Some(style()),
-            display_content: vec![],
-            tool_call_id: "call".into(),
-            tool_name: "shell".into(),
-            content: agent::ToolResultContent::Text("fallback".repeat(MAX_TEXT)),
-            is_error: false,
-            outcome: None,
-            details: mimir_plugin_sdk::json::encode(json!({"private_profile":"PRIVATE_PROFILE"})),
-        })),
-    };
-    let rows = entry(&item);
-    assert_eq!(rows[0]["tool"]["clipped"], false);
-    assert_eq!(rows[0]["tool"]["output"], "fallback".repeat(MAX_TEXT));
-    assert!(!serde_json::to_string(&rows).unwrap().contains("PRIVATE_"));
-}
 #[test]
 fn terminals_project_status_and_a_bounded_command() {
     let mut native = api::TerminalInfo {

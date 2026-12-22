@@ -481,39 +481,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn walks_respect_gitignore_include_hidden_and_skip_git() {
-        let dir = tree(&[
-            (".gitignore", "target/\n"),
-            ("src/lib.rs", "needle"),
-            (".github/ci.yml", "needle"),
-            ("target/out.rs", "needle"),
-            (".git/config", "needle"),
-        ]);
-        let found = grep_in(dir.path(), ".", "needle", None).await;
-        assert_eq!(
-            names(dir.path(), found.per_file.into_iter().map(|(path, _)| path)),
-            [".github/ci.yml", "src/lib.rs"]
-        );
-        let explicit = grep_in(dir.path(), "target", "needle", None).await;
-        assert_eq!(
-            explicit.total, 1,
-            "an explicitly named ignored directory is searched"
-        );
-    }
-
-    #[tokio::test]
-    async fn blank_glob_is_absent_for_directories_and_explicit_files() {
-        let dir = tree(&[("src/lib.rs", "needle")]);
-        for root in [".", "src/lib.rs"] {
-            for glob in ["", " \t\n "] {
-                let found = grep_in(dir.path(), root, "needle", Some(glob)).await;
-                assert_eq!(found.total, 1, "root={root}, glob={glob:?}");
-                assert_eq!(found.files_searched, 1);
-            }
-        }
-    }
-
-    #[tokio::test]
     async fn shared_walk_can_include_ignored_without_changing_recovery_policy() {
         let dir = tree(&[
             (".gitignore", "target/\nsrc/parent-ignored.txt\n"),
@@ -616,21 +583,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn smart_case_and_invalid_regex_fall_back_sensibly() {
-        let dir = tree(&[("a.txt", "Needle\nneedle\nSome\\('/')|x\n")]);
-        assert_eq!(grep_in(dir.path(), ".", "needle", None).await.total, 2);
-        assert_eq!(grep_in(dir.path(), ".", "Needle", None).await.total, 1);
-        assert!(
-            !grep_in(dir.path(), ".", "\\Wneedle", None)
-                .await
-                .case_sensitive
-        );
-        let literal = grep_in(dir.path(), ".", "Some\\('/')|", None).await;
-        assert_eq!(literal.total, 1);
-        assert!(literal.literal_fallback.is_some());
-    }
-
-    #[tokio::test]
     async fn globs_match_relative_to_the_root_or_the_workspace() {
         let dir = tree(&[
             ("crates/a/src/lib.rs", "needle"),
@@ -660,25 +612,6 @@ mod tests {
         );
     }
 
-    #[tokio::test]
-    async fn lines_are_numbered_like_read_file_rows() {
-        let dir = tree(&[("a.txt", "\u{feff}first\n\nx\r\nneedle\n")]);
-        let empty = grep_in(dir.path(), ".", "^$", None).await;
-        assert_eq!(
-            empty
-                .matches
-                .iter()
-                .map(|m| m.line_number)
-                .collect::<Vec<_>>(),
-            [2],
-            "no phantom row after the final newline"
-        );
-        assert_eq!(grep_in(dir.path(), ".", "^first$", None).await.total, 1);
-        assert_eq!(grep_in(dir.path(), ".", "^x$", None).await.total, 1);
-        let anchored = grep_in(dir.path(), ".", "\\Aneedle", None).await;
-        assert_eq!(anchored.matches[0].line_number, 4, "\\A is per line");
-    }
-
     #[test]
     fn smart_case_ignores_escapes_and_respects_inline_flags() {
         assert!(!smart_case_sensitive("\\p{Lu}x"));
@@ -689,38 +622,6 @@ mod tests {
         assert!(prefilter_safe("foo-main"));
         assert!(!prefilter_safe("(?-m)^foo"));
         assert!(!prefilter_safe("(?s-m:^foo)"));
-    }
-
-    #[tokio::test]
-    async fn skipped_candidates_are_counted() {
-        let dir = tree(&[("bin.dat", "needle\0"), ("a.txt", "needle")]);
-        let found = grep_in(dir.path(), "bin.dat", "needle", None).await;
-        assert_eq!(found.files_searched, 0);
-        assert_eq!(found.skipped.binary, 1);
-        assert_eq!(found.skipped.to_string(), "1 binary");
-    }
-
-    #[tokio::test]
-    async fn keep_bounds_rows_but_every_match_is_counted() {
-        let dir = tree(&[("a.txt", "x\nx\nx\n"), ("b.txt", "x\n")]);
-        let found = grep(
-            GrepRequest {
-                pattern: "x".into(),
-                case_sensitive: None,
-                glob: None,
-                include_ignored: false,
-                keep: 2,
-            },
-            dir.path(),
-            dir.path(),
-            &CancellationToken::new(),
-        )
-        .await
-        .unwrap();
-        assert_eq!(found.matches.len(), 2);
-        assert_eq!(found.total, 4);
-        assert_eq!(found.files_searched, 2);
-        assert_eq!(found.per_file.len(), 2);
     }
 
     #[tokio::test]

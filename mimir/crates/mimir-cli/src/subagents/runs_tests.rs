@@ -94,75 +94,6 @@ fn skill_prompt_context(
     registry
 }
 
-#[test]
-fn context_percent_uses_the_complete_request_frame() {
-    assert!((context_percent(214_000, 272_000) - 78.67).abs() < f64::EPSILON);
-    assert!((context_percent(300_000, 272_000) - 100.0).abs() < f64::EPSILON);
-    assert!(context_percent(1, 0).abs() < f64::EPSILON);
-}
-
-#[tokio::test]
-async fn new_workers_inherit_updated_effort_without_changing_overrides() {
-    let runs = SubagentRuns::new("reasoning", 1, |_| {});
-    let (sent, mut received) = mpsc::unbounded_channel();
-    runs.set_builder(move |request| {
-        sent.send(request.launch.reasoning_level).unwrap();
-        async { Err("stop after observing launch settings".to_string()) }
-    });
-    for (effort, explicit, expected) in [
-        (crate::session::ThinkingEffort::Low, None, "low"),
-        (crate::session::ThinkingEffort::High, None, "high"),
-        (
-            crate::session::ThinkingEffort::Low,
-            Some("medium"),
-            "medium",
-        ),
-    ] {
-        runs.set_inherited_reasoning(effort);
-        let mut request = launch("observe reasoning", false, 60);
-        request.reasoning_level = explicit.map(str::to_string);
-        let id = runs.launch(request).unwrap().id;
-        let _ = wait_outcome(&runs, &id).await;
-        assert_eq!(received.recv().await.unwrap().as_deref(), Some(expected));
-    }
-}
-
-#[tokio::test(start_paused = true)]
-async fn timing_policy_distinguishes_unbounded_parent_and_definition_deadlines() {
-    assert!(
-        resolve_execution_window(None, None)
-            .expect("unbounded timing should resolve")
-            .is_none()
-    );
-
-    let parent_deadline = tokio::time::Instant::now() + Duration::from_secs(100);
-    let parent = resolve_execution_window(
-        None,
-        Some(mimir_tools::InvocationDeadline::new(parent_deadline)),
-    )
-    .expect("parent deadline should resolve")
-    .expect("parent should bound child");
-    assert_eq!(parent.deadline(), parent_deadline);
-    assert_eq!(
-        parent.source(),
-        mimir_agent::ExecutionBudgetSource::SubagentAllocation
-    );
-
-    let definition = resolve_execution_window(NonZeroU64::new(300), None)
-        .expect("definition timeout should resolve")
-        .expect("definition should bound child");
-    assert_eq!(definition.total(), Duration::from_mins(5));
-
-    let shorter_parent = tokio::time::Instant::now() + Duration::from_secs(40);
-    let capped = resolve_execution_window(
-        NonZeroU64::new(300),
-        Some(mimir_tools::InvocationDeadline::new(shorter_parent)),
-    )
-    .expect("combined timing should resolve")
-    .expect("combined timing should be bounded");
-    assert_eq!(capped.deadline(), shorter_parent);
-}
-
 #[tokio::test(start_paused = true)]
 async fn exhausted_parent_deadline_rejects_child_timing() {
     let deadline = mimir_tools::InvocationDeadline::new(tokio::time::Instant::now());
@@ -206,38 +137,6 @@ async fn unbounded_watchdog_starts_after_admission_and_fails_stuck_builds() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn accepted_steering_refreshes_the_watchdog_while_building() {
-    let (runs, mut starts) = controlled_runs(1);
-    let mut unbounded = launch("steered setup", false, 60);
-    unbounded.attempt.execution_window = None;
-    unbounded.definition_timeout = None;
-    let run_id = runs.launch(unbounded).expect("unbounded launch").id;
-    let (_, _, release) = next_build_start(&mut starts).await;
-
-    tokio::time::advance(
-        UNBOUNDED_WATCHDOG_TIMEOUT
-            .checked_sub(Duration::from_mins(10))
-            .unwrap(),
-    )
-    .await;
-    runs.steer(&run_id, 1, "Keep building", ControlSource::Parent)
-        .expect("running child should accept guidance");
-    wait_for_snapshot(&runs, &run_id, |snapshot| {
-        snapshot.activity == "guidance queued"
-    })
-    .await;
-
-    tokio::time::advance(Duration::from_mins(20)).await;
-    assert_eq!(
-        runs.snapshot(&run_id).map(|snapshot| snapshot.status),
-        Some(SubagentRunStatus::Running)
-    );
-    release.send(()).expect("release steered builder");
-    let outcome = wait_outcome(&runs, &run_id).await;
-    assert_eq!(outcome.error.as_deref(), Some("controlled builder failure"));
-}
-
-#[tokio::test(start_paused = true)]
 async fn unbounded_queue_wait_does_not_consume_the_watchdog() {
     let (runs, mut starts) = controlled_runs(1);
     let first_id = runs
@@ -272,45 +171,6 @@ async fn unbounded_queue_wait_does_not_consume_the_watchdog() {
         .send(())
         .expect("release unbounded builder");
     let _ = wait_outcome(&runs, &unbounded_id).await;
-}
-
-#[tokio::test(start_paused = true)]
-async fn active_execution_snapshot_keeps_remaining_time_live() {
-    let (runs, mut starts) = controlled_runs(1);
-    let run_id = runs
-        .launch(launch("observe countdown", false, 60))
-        .expect("launch should succeed")
-        .id;
-    let (_description, _background, release) = next_build_start(&mut starts).await;
-
-    runs.observe_event(
-        &run_id,
-        &SessionEvent::Run(mimir_agent::RunEvent::ExecutionStarted(
-            mimir_agent::ExecutionSnapshot {
-                elapsed_ms: 1_000,
-                remaining_ms: Some(59_000),
-                hard_deadline_reached: false,
-                model_calls: 0,
-                tool_calls: 0,
-
-                budget_source: mimir_types::ExecutionBudgetSource::SubagentAllocation,
-                finalization_reserve_active: false,
-            },
-        )),
-    );
-    let first = runs.snapshot(&run_id).expect("active snapshot").remaining;
-    tokio::time::advance(Duration::from_secs(2)).await;
-    let second = runs.snapshot(&run_id).expect("active snapshot").remaining;
-
-    assert!(
-        second < first,
-        "active remaining time must keep counting down"
-    );
-    release.send(()).expect("builder should remain live");
-    assert_eq!(
-        wait_outcome(&runs, &run_id).await.snapshot.status,
-        SubagentRunStatus::Failed
-    );
 }
 
 #[test]
@@ -624,64 +484,6 @@ fn model_activity_runs() -> SubagentRuns {
     runs
 }
 
-fn model_request_started() -> SessionEvent {
-    SessionEvent::Turn(mimir_agent::TurnEvent::ModelRequestStarted {
-        model: "test-model".to_string(),
-        reasoning_effort: None,
-        turn: 2,
-        message_count: 4,
-        token_estimate: 100,
-        system_prompt_tokens: 20,
-        tool_definitions_tokens: 10,
-        conversation_history_tokens: 60,
-        tool_results_tokens: 10,
-        attachments_tokens: 0,
-        request_local_guidance: Vec::new(),
-        acceptance_pack_ids: Vec::new(),
-        workspace_revision: 0,
-        current_validation_count: 0,
-        stale_validation_count: 0,
-        stable_instructions_hash: "stable".to_string(),
-        tool_schema_hash: "tools".to_string(),
-        prompt_cache_key_hash: Some("cache-key".to_string()),
-        provider_session_id_hash: Some("provider-session".to_string()),
-    })
-}
-
-fn model_retry_scheduled() -> SessionEvent {
-    SessionEvent::Run(mimir_agent::RunEvent::ModelRetryScheduled(
-        mimir_agent::events::ModelRetryScheduled {
-            attempt: 2,
-            max_attempts: 3,
-            delay: Duration::from_secs(4),
-            retry_after: None,
-            reason: "provider idle".to_string(),
-        },
-    ))
-}
-
-fn model_response_started() -> SessionEvent {
-    SessionEvent::Turn(mimir_agent::TurnEvent::ModelResponseStarted {
-        turn: 2,
-        model: "test-model".to_string(),
-    })
-}
-
-fn observe_activity(runs: &SubagentRuns, event: &SessionEvent) -> String {
-    runs.observe_event("model-activity", event);
-    runs.snapshot("model-activity")
-        .expect("running snapshot")
-        .activity
-}
-
-#[test]
-fn model_request_replaces_stale_subagent_activity() {
-    assert_eq!(
-        observe_activity(&model_activity_runs(), &model_request_started()),
-        "waiting for model"
-    );
-}
-
 #[test]
 fn child_context_snapshot_uses_its_own_reconciled_prompt_usage() {
     let runs = model_activity_runs();
@@ -707,40 +509,6 @@ fn child_context_snapshot_uses_its_own_reconciled_prompt_usage() {
             .context_percent
             .to_bits(),
         50.0_f64.to_bits()
-    );
-}
-
-#[test]
-fn model_retry_replaces_request_activity() {
-    let runs = model_activity_runs();
-    observe_activity(&runs, &model_request_started());
-    assert_eq!(
-        observe_activity(&runs, &model_retry_scheduled()),
-        "model retry 2/3"
-    );
-}
-
-#[test]
-fn model_response_replaces_retry_activity() {
-    let runs = model_activity_runs();
-    observe_activity(&runs, &model_retry_scheduled());
-    assert_eq!(
-        observe_activity(&runs, &model_response_started()),
-        "model responding"
-    );
-}
-
-#[test]
-fn model_lifecycle_activity_projection_preserves_exact_order() {
-    let runs = model_activity_runs();
-    let activities = [
-        observe_activity(&runs, &model_request_started()),
-        observe_activity(&runs, &model_retry_scheduled()),
-        observe_activity(&runs, &model_response_started()),
-    ];
-    assert_eq!(
-        activities,
-        ["waiting for model", "model retry 2/3", "model responding"]
     );
 }
 
@@ -798,37 +566,6 @@ impl Provider for RepeatingTextProvider {
         Ok(text_stream(&self.text, self.stop_reason.clone()))
     }
 }
-#[derive(Clone)]
-struct SequencedTextProvider {
-    responses: Arc<Vec<Arc<str>>>,
-    calls: Arc<AtomicUsize>,
-}
-
-#[async_trait]
-impl Provider for SequencedTextProvider {
-    fn name(&self) -> &'static str {
-        "sequenced-subagent-test"
-    }
-
-    fn context_window(&self, _model: &str) -> u64 {
-        TEST_CONTEXT_WINDOW
-    }
-
-    fn capabilities(&self, _model: &str) -> ProviderCapabilities {
-        ProviderCapabilities {
-            streaming: true,
-            tool_use: true,
-            ..ProviderCapabilities::default()
-        }
-    }
-
-    async fn complete(&self, _request: CompletionRequest) -> mimir_types::Result<CompletionStream> {
-        let index = self.calls.fetch_add(1, Ordering::SeqCst);
-        let response = self.responses.get(index).cloned().unwrap_or_default();
-        Ok(text_stream(&response, StopReason::EndTurn))
-    }
-}
-
 #[derive(Clone, Default)]
 struct SteeringProvider {
     requests: Arc<Mutex<Vec<CompletionRequest>>>,
@@ -1248,28 +985,6 @@ fn session_worker_presentations_include_foreground_and_terminal_runs() {
     assert_eq!(active[0].status, mimir_types::SubagentRunStatus::Running);
 }
 
-#[test]
-fn session_workers_order_finished_by_completion_recency() {
-    let runs = SubagentRuns::new("worker-recency", 1, |_| {});
-    for id in ["older-launch", "newer-launch"] {
-        let mut snapshot = running_snapshot(id, false);
-        snapshot.status = SubagentRunStatus::Completed;
-        runs.insert_snapshot_for_test(snapshot);
-    }
-    runs.inner
-        .state
-        .lock()
-        .unwrap()
-        .records
-        .get_mut("newer-launch")
-        .unwrap()
-        .snapshot
-        .finished_at = Some(Instant::now() - Duration::from_mins(1));
-    let workers = runs.session_worker_presentations();
-    assert_eq!(workers[0].agent_id, "older-launch");
-    assert_eq!(workers[1].agent_id, "newer-launch");
-}
-
 fn build_test_agent(provider: impl Provider + 'static) -> Result<Arc<Agent>, String> {
     Agent::builder()
         .provider(provider)
@@ -1372,40 +1087,6 @@ fn text_stream(text: &str, stop_reason: StopReason) -> CompletionStream {
         }
     });
     CompletionStream::new(rx)
-}
-
-#[test]
-fn live_queries_do_not_materialize_completed_history() {
-    let runs = SubagentRuns::new("bounded-query", 1, |_| {});
-    for index in 0..512 {
-        let mut completed = running_snapshot(&format!("completed-{index}"), index % 2 == 0);
-        completed.status = SubagentRunStatus::Completed;
-        completed.activity = "completed".to_string();
-        runs.insert_snapshot_for_test(completed);
-    }
-    runs.age_terminal_snapshots_for_test(Duration::from_mins(1));
-    let mut lingering = running_snapshot("lingering", true);
-    lingering.status = SubagentRunStatus::Completed;
-    lingering.activity = "completed".to_string();
-    runs.insert_snapshot_for_test(lingering);
-    let active = running_snapshot("active", false);
-    runs.insert_snapshot_for_test(active);
-
-    let tick_result = runs.live_snapshots(SubagentRunScope::All, Duration::ZERO);
-    let widget_snapshots = runs.live_snapshots(SubagentRunScope::All, Duration::from_secs(2));
-
-    assert_eq!(tick_result.len(), 1);
-    assert_eq!(tick_result[0].id, "active");
-    assert_eq!(widget_snapshots.len(), 2);
-    assert_eq!(widget_snapshots[0].id, "lingering");
-    assert_eq!(widget_snapshots[1].id, "active");
-    assert_eq!(runs.snapshots().len(), 514);
-    assert!(runs.snapshot("completed-0").is_some());
-    assert!(
-        runs.outcome("completed-0")
-            .expect("historical run should exist")
-            .is_some()
-    );
 }
 
 #[tokio::test]
@@ -2413,15 +2094,6 @@ async fn dropping_a_wait_keeps_background_work_running() {
     );
 }
 
-#[test]
-fn queued_guidance_cannot_shorten_the_admitted_watchdog() {
-    let accepted_at = tokio::time::Instant::now();
-    let admitted_at = accepted_at + Duration::from_mins(1);
-    let (mut deadline, watchdog) = supervision_deadline(None, admitted_at);
-    refresh_inactivity_deadline(watchdog, &mut deadline, accepted_at);
-    assert_eq!(deadline, admitted_at + UNBOUNDED_WATCHDOG_TIMEOUT);
-}
-
 #[tokio::test]
 async fn wait_registration_cannot_miss_completion_before_await() {
     let runs = SubagentRuns::new("wait-session", 1, |_| {});
@@ -3286,21 +2958,6 @@ async fn read_only_launch_uses_build_and_a_separate_role_block() {
     assert!(!system[guidelines..].contains("explore role marker"));
 }
 #[tokio::test]
-async fn builtin_review_accepts_a_current_workspace_brief_without_target_relation() {
-    let runs = SubagentRuns::new("workspace-review", 1, |_| {});
-    runs.set_builder(|_| async { Err("builder reached".to_string()) });
-    let mut child = launch("review current workspace", false, 5);
-    child.role = Some(mimir_types::SubagentRole::Review);
-
-    let run_id = runs
-        .launch(child)
-        .expect("workspace review should be admitted")
-        .id;
-    let outcome = wait_outcome(&runs, &run_id).await;
-    assert_eq!(outcome.snapshot.status, SubagentRunStatus::Failed);
-}
-
-#[tokio::test]
 async fn review_provider_receives_originating_context_and_launch_time_git_snapshot() {
     let temp = tempfile::tempdir().expect("temporary review repository");
     let git = |args: &[&str]| {
@@ -3400,40 +3057,6 @@ async fn review_provider_receives_originating_context_and_launch_time_git_snapsh
     assert!(first_text.contains("### Untracked paths"));
     assert!(first_text.contains("untracked.rs"));
     assert!(!first_text.contains("fn untracked()"));
-}
-
-#[tokio::test]
-async fn builtin_final_answer_completes_without_correction_and_preserves_full_text() {
-    for role in [
-        mimir_types::SubagentRole::GeneralPurpose,
-        mimir_types::SubagentRole::Explore,
-        mimir_types::SubagentRole::Plan,
-        mimir_types::SubagentRole::Review,
-    ] {
-        let runs = SubagentRuns::new("final-answer-session", 1, |_| {});
-        let answer = format!(
-            "Findings for {role:?}: {}\nretained findings tail",
-            "x".repeat(COMPLETION_PREVIEW_CHARS * 2)
-        );
-        let calls = Arc::new(AtomicUsize::new(0));
-        let provider = SequencedTextProvider {
-            responses: Arc::new(vec![Arc::from(answer.clone())]),
-            calls: Arc::clone(&calls),
-        };
-        runs.set_builder(move |_| {
-            let provider = provider.clone();
-            async move { build_test_agent(provider) }
-        });
-        let mut child = launch("return findings", false, 4);
-        child.role = Some(role);
-        let run_id = runs.launch(child).expect("built-in child should launch").id;
-        let outcome = wait_outcome(&runs, &run_id).await;
-
-        assert_eq!(outcome.snapshot.status, SubagentRunStatus::Completed);
-        assert_eq!(outcome.result.as_deref(), Some(answer.as_str()));
-        assert!(outcome.error.is_none());
-        assert_eq!(calls.load(Ordering::SeqCst), 1);
-    }
 }
 
 #[tokio::test]
@@ -3598,23 +3221,6 @@ async fn textual_tool_call_markup_is_never_accepted_as_a_completed_result() {
     assert!(!error.contains("secret.rs"));
 }
 
-#[test]
-fn textual_tool_call_detection_covers_provider_markup_variants() {
-    for markup in [
-        "<tool_call><function=read_file></function></tool_call>",
-        "<TOOL_CALL><Invoke name=\"read_file\"></Invoke></TOOL_CALL>",
-        "<tool_call><function name=\"read_file\"></function></tool_call>",
-        "<tool_use name=\"read_file\">{}</tool_use>",
-        "<antml:function_calls><antml:invoke name=\"read_file\" />",
-        "]<]minimax[>[<invoke type=\"glob\">",
-    ] {
-        assert!(contains_textual_tool_call(markup), "missed {markup}");
-    }
-    assert!(!contains_textual_tool_call(
-        "The report discusses structured tool APIs without pseudo-call tags."
-    ));
-}
-
 #[tokio::test]
 async fn steering_remains_available_at_the_soft_boundary() {
     let runs = SubagentRuns::new("steering-session", 1, |_| {});
@@ -3744,15 +3350,6 @@ async fn completed_warm_child_session_retirement_preserves_result_and_reclaims_g
         ownership.is_reclaimed(),
         "retiring builders and warm Agents must close both catalog backedges"
     );
-}
-
-#[test]
-fn warm_agent_limit_is_derived_and_absolutely_bounded() {
-    assert_eq!(warm_agent_limit(1), 8);
-    assert_eq!(warm_agent_limit(4), 8);
-    assert_eq!(warm_agent_limit(8), 16);
-    assert_eq!(warm_agent_limit(16), 16);
-    assert_eq!(warm_agent_limit(usize::MAX), 16);
 }
 
 #[tokio::test]

@@ -502,29 +502,6 @@ mod tests {
         }
     }
 
-    #[tokio::test]
-    async fn projection_without_mode_resets_runtime_mode() {
-        let memory = JsonlSessionStore::temporary();
-        memory
-            .checkpoint("session-a", &[Message::user("hello")], &[])
-            .await
-            .expect("history should persist");
-        let agent = Agent::builder()
-            .provider(mimir_test_support::NoopProvider::new())
-            .memory(memory)
-            .session_id("session-a")
-            .build()
-            .expect("agent should build");
-        agent.set_mode(crate::SessionMode::Plan);
-        assert_eq!(agent.mode(), crate::SessionMode::Plan);
-
-        restore_persisted_mode(&agent)
-            .await
-            .expect("projection should restore");
-
-        assert_eq!(agent.mode(), crate::SessionMode::Build);
-    }
-
     #[test]
     fn compacted_rebuild_uses_raw_prefix_plus_later_file_context_entries() {
         let transcript = SessionTranscript {

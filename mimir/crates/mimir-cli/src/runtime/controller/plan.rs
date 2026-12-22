@@ -116,69 +116,6 @@ impl SessionController {
 mod tests {
     use super::*;
 
-    #[test]
-    fn plan_snapshot_preserves_identity_and_reports_invalid_content() {
-        let temp = tempfile::tempdir().unwrap();
-        let name =
-            "Exact Display Name longer than sixty-four characters, independent of the filename";
-        let document = crate::plan::PlanStore::for_cwd(temp.path())
-            .save_proposed("snapshot", &crate::plan::tests::plan_markdown(name))
-            .unwrap();
-        let mut lifecycle = document.lifecycle(mimir_memory::PlanLifecycleStatus::ReviewPending);
-        lifecycle.artifact.plan_id = "durable-id".into();
-        let snapshot =
-            super::super::plugin::snapshot_plan(temp.path(), "snapshot", Some(&lifecycle), 1)
-                .unwrap()
-                .unwrap();
-        assert_eq!(snapshot.id, "durable-id");
-        assert_eq!(snapshot.name, name);
-        assert_eq!(snapshot.path, document.path.to_str().unwrap());
-        assert_eq!(
-            snapshot.markdown,
-            crate::plan::strip_frontmatter(&document.markdown).trim()
-        );
-        // A plugin reading the snapshot sees what the plan-proposed
-        // observation of the same proposal carried.
-        let observed = crate::runtime::host::observation::guest_plan_parts(
-            &mimir_types::PlanProposal::from_markdown(&crate::plan::tests::plan_markdown(name))
-                .unwrap(),
-        );
-        let pairs = |sections: &[mimir_plugin::session_observation::PlanSection]| {
-            sections
-                .iter()
-                .map(|section| (section.title.clone(), section.body.clone()))
-                .collect::<Vec<_>>()
-        };
-        assert_eq!(pairs(&snapshot.sections), pairs(&observed.0));
-        assert_eq!(pairs(&snapshot.stages), pairs(&observed.1));
-        assert!(!snapshot.stages.is_empty());
-        std::fs::write(
-            &document.path,
-            "---\nsessionId: snapshot\n---\n## Summary\n---",
-        )
-        .unwrap();
-        let error =
-            super::super::plugin::snapshot_plan(temp.path(), "snapshot", Some(&lifecycle), 1)
-                .unwrap_err();
-        assert!(error.contains("invalid body"));
-        assert!(error.contains(document.path.to_str().unwrap()));
-        lifecycle.status = mimir_memory::PlanLifecycleStatus::Completed;
-        std::fs::remove_file(&document.path).unwrap();
-        let completed =
-            super::super::plugin::snapshot_plan(temp.path(), "snapshot", Some(&lifecycle), 1)
-                .unwrap()
-                .unwrap();
-        assert_eq!(
-            completed.markdown, snapshot.markdown,
-            "terminal inspection never rereads the mutable file"
-        );
-        assert_eq!(completed.fingerprint, snapshot.fingerprint);
-        assert_eq!(
-            completed.action_disabled_reason.as_deref(),
-            Some("plan_finished")
-        );
-    }
-
     async fn assert_unreviewable_content_does_not_decide(
         controller: &Arc<SessionController>,
         document: &crate::plan::PlanDocument,

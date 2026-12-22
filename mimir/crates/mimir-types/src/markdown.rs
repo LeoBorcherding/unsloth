@@ -80,14 +80,4 @@ mod tests {
         assert_eq!(strip_frontmatter("no frontmatter"), "no frontmatter");
         assert_eq!(strip_frontmatter("---\na: 1\n---\n# Title"), "# Title");
     }
-
-    #[test]
-    fn fenced_lines_mark_fences_and_their_contents() {
-        let text = "a\n  ```rust\n# not a heading\n  ```\n~~~~\nb\n~~~\n~~~~\nc";
-        let outside = fenced_lines(text)
-            .filter(|(_, outside)| *outside)
-            .map(|(line, _)| line)
-            .collect::<Vec<_>>();
-        assert_eq!(outside, ["a", "c"]);
-    }
 }

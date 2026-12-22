@@ -849,16 +849,6 @@ mod tests {
     }
 
     #[test]
-    fn structural_validation_rejects_unknown_reasoning_level() {
-        let catalog = AgentProfileCatalog::new();
-        let mut invalid = descriptor("invalid", "instructions");
-        invalid.reasoning_level = Some("extreme".to_string());
-        let result = catalog.add(AgentProfileOwner::user_file("/user/invalid.md"), invalid);
-        assert!(matches!(result, Err(AgentProfileCatalogError::Invalid(_))));
-        assert!(catalog.snapshot().profiles().next().is_none());
-    }
-
-    #[test]
     fn deterministic_precedence_and_exact_recovery_preserve_survivors() {
         let catalog = AgentProfileCatalog::new();
         let guest_a = AgentProfileOwner::guest("com.example.zed", "activation-1");

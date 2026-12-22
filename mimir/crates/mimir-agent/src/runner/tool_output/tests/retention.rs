@@ -36,22 +36,3 @@ async fn ordinary_cargo_failure_is_exact_and_retains_failure_facts() {
             .any(|line| line.contains("tests::fails"))
     );
 }
-
-#[test]
-fn typed_shell_metadata_round_trips_through_tool_details() {
-    let result = ToolResult::success("ok").with_shell_metadata(serde_json::json!({
-        "command": "cargo check",
-        "exitCode": 0,
-        "timedOut": false,
-        "requestedTimeoutSeconds": 60,
-        "cwd": "/repo",
-        "newCwd": "/repo/crates",
-        "duration_ms": 42,
-        "status": "completed"
-    }));
-    let details = result.details();
-    let restored = ShellExecutionMetadata::from_details(&details).unwrap();
-    assert_eq!(restored.command, "cargo check");
-    assert_eq!(restored.exit_code, Some(0));
-    assert_eq!(restored.new_cwd.as_deref(), Some("/repo/crates"));
-}

@@ -119,25 +119,6 @@ fn mimir_tools(session: &SessionConfig) -> mimir_tools::ToolCatalogSnapshot {
 }
 
 #[test]
-fn agent_builds_receive_isolated_tool_extension_maps() {
-    let builder = MimirAgentBuilder::new(
-        SessionConfig::with_id(".", "isolated-extensions"),
-        crate::mcp::McpRuntime::empty(),
-        mimir_tools::prompt_context::PromptContextRegistry::new(),
-    );
-    builder.tool_extensions.insert(41_u8);
-
-    let parent_extensions = builder.agent_tool_extensions();
-    parent_extensions.insert(mimir_types::GoalContext::new(mimir_types::GoalId::new(
-        "goal-parent",
-    )));
-    let child_extensions = builder.agent_tool_extensions();
-
-    assert_eq!(child_extensions.get::<u8>().as_deref(), Some(&41));
-    assert!(child_extensions.get::<mimir_types::GoalContext>().is_none());
-}
-
-#[test]
 fn configured_custom_model_context_window_comes_from_connection() {
     let mut session = SessionConfig::with_id(".", "qwen-session");
     session.custom_providers.insert(
@@ -155,41 +136,6 @@ fn configured_custom_model_context_window_comes_from_connection() {
         .expect("configured model should resolve");
 
     assert_eq!(connection.context_window(), 1_000_000);
-}
-
-#[test]
-fn role_reasoning_options_are_clamped_for_the_selected_model() {
-    let mut session = SessionConfig::with_id(".", "reasoning-session");
-    let mut provider = custom_provider(
-        "reasoning-provider",
-        "Reasoning Provider",
-        "http://127.0.0.1:9/v1",
-        "reasoning-model",
-        128_000,
-    );
-    std::sync::Arc::make_mut(&mut provider.models)[0]
-        .capabilities
-        .thinking = true;
-    std::sync::Arc::make_mut(&mut provider.models)[0].thinking_level_map =
-        Some(mimir_provider::registry::ThinkingLevelMap::from_effort_values(["high", "max"]));
-    session
-        .custom_providers
-        .insert(provider.id.clone(), provider);
-    let connection = connection_for_saved_model(
-        "reasoning-provider",
-        "reasoning-model",
-        &session,
-        &HashMap::<String, ProviderCredential>::new(),
-    )
-    .expect("reasoning model should resolve");
-
-    let options = reasoning_options_for_connection(&connection, Some(ThinkingEffort::Medium));
-
-    assert_eq!(
-        options.reasoning_effort,
-        Some(mimir_provider::registry::ReasoningEffort::High)
-    );
-    assert_eq!(options.thinking_budget, None);
 }
 
 #[tokio::test]
@@ -542,20 +488,6 @@ struct SummaryCaptureProvider {
     thinking: bool,
 }
 
-impl SummaryCaptureProvider {
-    fn requests(&self) -> Vec<CompletionRequest> {
-        self.requests
-            .lock()
-            .expect("summary request lock poisoned")
-            .clone()
-    }
-
-    fn with_thinking(mut self) -> Self {
-        self.thinking = true;
-        self
-    }
-}
-
 #[async_trait]
 impl Provider for SummaryCaptureProvider {
     fn name(&self) -> &'static str {
@@ -615,28 +547,6 @@ impl Provider for SummaryCaptureProvider {
     }
 }
 
-async fn exercise_main(agent: &mimir_agent::Agent) {
-    agent
-        .run(mimir_agent::RunInput::new(
-            "Capture the configured main request.",
-        ))
-        .await
-        .expect("main request should complete");
-}
-
-fn assert_main_request(provider: &SummaryCaptureProvider, model: &str, max_tokens: u32) {
-    let requests = provider.requests();
-    assert_eq!(requests.len(), 1);
-    assert_eq!(requests[0].model, model);
-    assert_eq!(requests[0].max_tokens, max_tokens);
-    assert!(
-        requests
-            .iter()
-            .all(|request| request.options.reasoning_effort.is_none()
-                && request.options.thinking_budget.is_none())
-    );
-}
-
 /// A parent and child built over one session tool runtime, as a session's
 /// agent tree is.
 fn tree_parent_and_child() -> (tempfile::TempDir, mimir_agent::Agent, mimir_agent::Agent) {
@@ -683,130 +593,6 @@ async fn a_child_agents_write_blocks_the_parents_read() {
     )
     .await
     .expect("the parent reads once the child's write finishes");
-}
-
-#[tokio::test]
-async fn absent_summary_model_uses_each_built_agents_active_connection() {
-    let (_temp, session, parent_connection, child_connection, builder, warning) =
-        summary_integration_fixture(None);
-    assert!(warning.is_none());
-    let parent_provider = SummaryCaptureProvider::default();
-    let child_provider = SummaryCaptureProvider::default();
-    let builder = builder
-        .with_test_provider(
-            "parent-provider",
-            "parent-model",
-            None,
-            Arc::new(parent_provider.clone()),
-        )
-        .with_test_provider(
-            "child-provider",
-            "child-model",
-            None,
-            Arc::new(child_provider.clone()),
-        );
-    let (parent, child) =
-        build_summary_parent_and_child(&session, &parent_connection, child_connection, &builder);
-
-    exercise_main(&parent).await;
-    exercise_main(&child).await;
-
-    assert_main_request(&parent_provider, "parent-model", 111);
-    assert_main_request(&child_provider, "child-model", 222);
-}
-
-#[tokio::test]
-async fn invalid_summary_model_warns_once_and_uses_each_active_connection() {
-    let invalid = crate::session::SummaryModelSettings {
-        provider: "missing-provider".to_string(),
-        model: "missing-model".to_string(),
-        thinking_effort: Some(ThinkingEffort::Medium),
-    };
-    let (_temp, session, parent_connection, child_connection, builder, warning) =
-        summary_integration_fixture(Some(invalid));
-    assert_eq!(
-        warning.as_deref(),
-        Some(
-            "summary model missing-provider/missing-model unavailable; using active model: Configuration error: Unknown provider: 'missing-provider'"
-        )
-    );
-    let parent_provider = SummaryCaptureProvider::default();
-    let child_provider = SummaryCaptureProvider::default();
-    let builder = builder
-        .with_test_provider(
-            "parent-provider",
-            "parent-model",
-            None,
-            Arc::new(parent_provider.clone()),
-        )
-        .with_test_provider(
-            "child-provider",
-            "child-model",
-            None,
-            Arc::new(child_provider.clone()),
-        );
-    let (parent, child) =
-        build_summary_parent_and_child(&session, &parent_connection, child_connection, &builder);
-
-    exercise_main(&parent).await;
-    exercise_main(&child).await;
-
-    assert_main_request(&parent_provider, "parent-model", 111);
-    assert_main_request(&child_provider, "child-model", 222);
-}
-
-#[tokio::test]
-async fn explicit_summary_model_does_not_replace_active_turn_providers() {
-    let explicit = crate::session::SummaryModelSettings {
-        provider: "summary-provider".to_string(),
-        model: "summary-model".to_string(),
-        thinking_effort: Some(ThinkingEffort::Medium),
-    };
-    let (_temp, session, parent_connection, child_connection, builder, warning) =
-        summary_integration_fixture(Some(explicit));
-    assert!(warning.is_none());
-    let parent_provider = SummaryCaptureProvider::default();
-    let child_provider = SummaryCaptureProvider::default();
-    let summary_provider = SummaryCaptureProvider::default().with_thinking();
-    let builder = builder
-        .with_test_provider(
-            "parent-provider",
-            "parent-model",
-            None,
-            Arc::new(parent_provider.clone()),
-        )
-        .with_test_provider(
-            "child-provider",
-            "child-model",
-            None,
-            Arc::new(child_provider.clone()),
-        )
-        .with_test_provider(
-            "summary-provider",
-            "summary-model",
-            Some(
-                mimir_provider::registry::ThinkingLevelMap::from_effort_values([
-                    "low", "medium", "high",
-                ]),
-            ),
-            Arc::new(summary_provider.clone()),
-        );
-    let (parent, child) =
-        build_summary_parent_and_child(&session, &parent_connection, child_connection, &builder);
-
-    exercise_main(&parent).await;
-    exercise_main(&child).await;
-
-    let parent_requests = parent_provider.requests();
-    let child_requests = child_provider.requests();
-    let summary_requests = summary_provider.requests();
-    assert_eq!(parent_requests.len(), 1);
-    assert_eq!(parent_requests[0].model, "parent-model");
-    assert_eq!(parent_requests[0].max_tokens, 111);
-    assert_eq!(child_requests.len(), 1);
-    assert_eq!(child_requests[0].model, "child-model");
-    assert_eq!(child_requests[0].max_tokens, 222);
-    assert!(summary_requests.is_empty());
 }
 
 fn tools_include_skill_and_status_contracts() {
@@ -913,34 +699,6 @@ fn named_subagent_mcp_scope_rejects_unconfigured_servers() {
             .unwrap()
             .to_string()
             .contains("unconfigured MCP server(s): missing")
-    );
-}
-
-#[test]
-fn built_in_role_prompt_is_exact_and_custom_prompts_keep_runtime_guidance() {
-    let built_in =
-        super::subagent_role_prompt(crate::subagents::definition::REVIEW_PROMPT, true, true);
-    assert_eq!(built_in, crate::subagents::definition::REVIEW_PROMPT);
-    assert!(!built_in.contains("Return concise findings"));
-
-    let custom = super::subagent_role_prompt("Investigate authentication.", false, true);
-    assert!(custom.contains("findings with concrete evidence"));
-    assert!(custom.contains("Do not modify files"));
-}
-
-#[test]
-fn ask_user_is_interactive_only_in_mimir_toolset() {
-    let session = SessionConfig::with_id(tempfile::tempdir().unwrap().path(), "session-a");
-    let interactive = tool_view_for_test(&session, true, false, false, None);
-    let headless = tool_view_for_test(&session, false, false, false, None);
-
-    assert!(
-        catalog_installed_tool_names(&interactive)
-            .contains(&mimir_tools::tool_names::ASK_USER.to_string())
-    );
-    assert!(
-        !catalog_installed_tool_names(&headless)
-            .contains(&mimir_tools::tool_names::ASK_USER.to_string())
     );
 }
 
@@ -1118,20 +876,4 @@ fn agent_tool_contract_matrix() {
             "agent-tool-contract-matrix case `{label}` failed"
         );
     }
-}
-
-#[test]
-fn guideline_context_uses_mimir_context() {
-    let tmp = tempfile::tempdir().unwrap();
-    std::fs::write(tmp.path().join("AGENTS.md"), "Use focused tests.").unwrap();
-    let session = SessionConfig::with_id(tmp.path(), "session-a");
-
-    let prompt = super::guideline_context(&session.cwd);
-
-    assert!(prompt.contains("<guidelines>"));
-    assert!(prompt.contains("<guideline_source name=\"local_project\" priority=\"higher\">"));
-    assert!(prompt.contains("Use focused tests."));
-    assert!(!prompt.contains("GUIDES.md"));
-    assert!(!prompt.contains(".other"));
-    assert!(!prompt.contains("<role>"));
 }

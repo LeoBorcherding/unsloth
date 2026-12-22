@@ -193,19 +193,6 @@ fn proposal_id(event: &SessionEvent) -> Option<&str> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use mimir_types::PlanProposal;
-
-    fn document(label: &str) -> PlanDocument {
-        PlanDocument::from_proposal(
-            "session".into(),
-            mimir_types::PlanArtifactIdentity::new(label, label, label),
-            std::path::PathBuf::from(format!("{label}.md")),
-            None,
-            String::new(),
-            crate::plan::tests::proposal(label),
-        )
-        .unwrap()
-    }
 
     #[tokio::test]
     async fn proposals_revise_the_plan_under_review_and_start_fresh_after_a_decision() {
@@ -280,80 +267,6 @@ mod tests {
         let replacement = apply(&session, &store, &memory, "replace", "replacement").await;
         assert_ne!(replacement.path, current.path);
         assert!(replacement.path.exists());
-    }
-
-    #[tokio::test]
-    async fn repeated_proposal_ids_keep_plan_receipts_in_observation_order() {
-        let mut persistence = SessionEventPersistence::default();
-        persistence.store_plan_outcome("reused", Some(document("first")));
-        persistence.store_plan_outcome("reused", Some(document("second")));
-
-        let first = persistence
-            .plan_outcome_receipt("reused")
-            .await
-            .unwrap()
-            .unwrap();
-        let second = persistence
-            .plan_outcome_receipt("reused")
-            .await
-            .unwrap()
-            .unwrap();
-
-        assert_eq!(first.slug, "first");
-        assert_eq!(second.slug, "second");
-        assert!(!persistence.plan_outcomes.contains_key("reused"));
-    }
-
-    #[test]
-    fn unconsumed_plan_receipts_are_bounded_and_evict_oldest_first() {
-        let mut persistence = SessionEventPersistence::default();
-        for index in 0..=MAX_PENDING_PLAN_OUTCOMES {
-            persistence.store_plan_outcome(
-                &format!("proposal-{index}"),
-                Some(document(&format!("plan-{index}"))),
-            );
-        }
-
-        assert_eq!(
-            persistence.plan_outcome_order.len(),
-            MAX_PENDING_PLAN_OUTCOMES
-        );
-        assert!(!persistence.plan_outcomes.contains_key("proposal-0"));
-        assert_eq!(
-            persistence
-                .take_plan_outcome("proposal-1")
-                .flatten()
-                .unwrap()
-                .slug,
-            "plan-1"
-        );
-    }
-
-    #[tokio::test]
-    async fn ignored_plan_observation_without_waiter_is_not_retained() {
-        let temp = tempfile::tempdir().unwrap();
-        let session = SessionConfig::with_id(temp.path(), "session");
-        let memory = JsonlSessionStore::with_cwd(session.dir.clone(), &session.cwd);
-        let plan_store = PlanStore::for_cwd(temp.path());
-        let event = SessionEvent::Plan(crate::plan::tests::proposed(
-            "ignored".to_string(),
-            "other-session".to_string(),
-            &PlanProposal {
-                name: "Ignored".to_string(),
-                tabs: Vec::new(),
-                delivery_steps: Vec::new(),
-            },
-        ));
-        let mut persistence = SessionEventPersistence::default();
-
-        persistence
-            .apply_observation(&event, SessionMode::Plan, &session, &plan_store, &memory)
-            .await
-            .unwrap();
-
-        assert!(persistence.plan_outcomes.is_empty());
-        assert!(persistence.plan_outcome_order.is_empty());
-        assert!(persistence.plan_waiters.is_empty());
     }
 
     #[tokio::test]

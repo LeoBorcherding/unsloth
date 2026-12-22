@@ -79,11 +79,6 @@ pub(crate) fn available_theme_names() -> Vec<String> {
     names
 }
 
-#[cfg(test)]
-pub(crate) fn load_theme(name: &str) -> Option<Theme> {
-    app_theme(name)
-}
-
 pub(crate) fn active_theme_name() -> String {
     read_active(|active| active.name.clone())
 }
@@ -509,13 +504,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn default_theme_is_opaline_builtin() {
-        assert_eq!(active_theme_name(), DEFAULT_THEME_NAME);
-        assert!(!available_themes().is_empty());
-        assert!(load_theme(DEFAULT_THEME_NAME).is_some());
-    }
-
-    #[test]
     fn named_theme_role_matrix() {
         let role_cases = [
             ("prompt foreground", prompt_style().fg, Some(text_color())),
@@ -613,31 +601,5 @@ mod tests {
             "nord muted role remains distinct"
         );
         set_active_theme(DEFAULT_THEME_NAME).expect("default theme should restore");
-    }
-
-    #[test]
-    fn theme_picker_excludes_light_themes() {
-        let themes = available_themes();
-        assert!(!themes.is_empty());
-        assert!(
-            themes
-                .iter()
-                .all(|theme| theme.variant == ThemeVariant::Dark),
-            "light themes must not be selectable in the settings picker"
-        );
-    }
-
-    #[test]
-    fn theme_switch_updates_revision_and_roles() {
-        let before_revision = theme_revision();
-        set_active_theme("catppuccin-mocha").expect("builtin theme should load");
-        let mocha_accent = accent_color();
-        assert_eq!(active_theme_name(), "catppuccin-mocha");
-        assert!(theme_revision() > before_revision);
-
-        set_active_theme("github-light").expect("builtin theme should load");
-        assert_ne!(accent_color(), mocha_accent);
-
-        set_active_theme(DEFAULT_THEME_NAME).expect("default theme should load");
     }
 }

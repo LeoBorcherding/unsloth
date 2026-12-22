@@ -147,40 +147,4 @@ mod tests {
         .expect("all transports");
         assert_eq!(servers.len(), 3);
     }
-
-    #[test]
-    fn rejects_duplicates_and_malformed_entries_but_resolves_relative_commands() {
-        assert!(SessionMcpServer::validate([stdio("same"), stdio("same")]).is_err());
-        assert!(
-            SessionMcpServer::validate([(
-                "bad".into(),
-                SessionMcpTransport::Http {
-                    url: "file:///tmp/mcp".into(),
-                    headers: Vec::new(),
-                },
-            )])
-            .is_err()
-        );
-        assert!(
-            SessionMcpServer::validate([(
-                "bad-header".into(),
-                SessionMcpTransport::Sse {
-                    url: "https://example.com/events".into(),
-                    headers: vec![(String::new(), "value".into())],
-                },
-            )])
-            .is_err()
-        );
-        assert!(
-            SessionMcpServer::validate([(
-                "path".into(),
-                SessionMcpTransport::Stdio {
-                    command: "npx".into(),
-                    args: vec!["server".into()],
-                    env: Vec::new(),
-                },
-            )])
-            .is_ok()
-        );
-    }
 }

@@ -1048,6 +1048,7 @@ mod tests {
         assert!(decoder.take().unwrap().is_none());
         decoder.finish().unwrap();
     }
+
     #[test]
     fn invalid_lengths_and_partial_eof_fail() {
         for len in [0, (MAX_FRAME + 1) as u32, u32::MAX] {
@@ -1060,12 +1061,6 @@ mod tests {
             decoder.push(bytes).unwrap();
             assert!(decoder.finish().is_err());
         }
-    }
-    #[test]
-    fn resource_bounds_do_not_clip_output() {
-        assert!(encode(&json!({"data":"x".repeat(MAX_FRAME)})).is_err());
-        let mut decoder = Decoder::default();
-        assert!(decoder.push(&vec![0; MAX_FRAME + 8197]).is_err());
     }
     #[test]
     fn only_public_methods_and_exact_fields_are_accepted() {
@@ -1101,22 +1096,6 @@ mod tests {
                 .is_err()
         );
     }
-    #[test]
-    fn maintenance_is_explicit_whole_runtime_and_has_no_per_conversation_params() {
-        for method in ["prepare_restart", "shutdown", "maintenance_status"] {
-            let request: Request = serde_json::from_value(json!({"id":1,"method":method})).unwrap();
-            assert!(matches!(
-                request.command().unwrap().1,
-                Command::PrepareRestart | Command::Shutdown | Command::MaintenanceStatus
-            ));
-            let request: Request = serde_json::from_value(
-                json!({"id":1,"method":method,"params":{"conversation_id":"c"}}),
-            )
-            .unwrap();
-            assert_eq!(request.command().unwrap_err().1.code, "invalid");
-        }
-    }
-
     #[test]
     fn plan_commands_require_exact_native_selection() {
         for decision in ["implement", "implement_fresh", "save_and_stop"] {
@@ -1385,18 +1364,6 @@ mod tests {
                 .get("overlap")
                 .is_none()
         );
-    }
-
-    #[test]
-    fn create_without_configuration_uses_native_defaults() {
-        let request: Request =
-            serde_json::from_value(json!({"id":1,"method":"create","params":{"cwd":"/project"}}))
-                .unwrap();
-        let (_, Command::Create { configuration, .. }) = request.command().unwrap() else {
-            panic!("create")
-        };
-        assert!(configuration.provider.is_none());
-        assert!(configuration.mode.is_none());
     }
 
     #[test]

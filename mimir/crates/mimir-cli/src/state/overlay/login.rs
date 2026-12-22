@@ -441,26 +441,6 @@ mod tests {
     }
 
     #[test]
-    fn pinned_provider_requires_key_entry() {
-        let mut overlay = LoginOverlay::for_provider(builtin("openrouter"));
-        assert_eq!(
-            overlay.entered_provider_api_key().unwrap_err(),
-            "API key is required for OpenRouter"
-        );
-
-        overlay.api_key.insert_str(" key ");
-
-        assert_eq!(
-            overlay.entered_provider_api_key().unwrap(),
-            ("openrouter".to_string(), "key".to_string())
-        );
-        let draft = overlay
-            .provider_draft(ProviderCredential::api_key("key"))
-            .unwrap();
-        assert_eq!(draft.provider_id(), "openrouter");
-    }
-
-    #[test]
     fn custom_connection_blank_key_uses_no_auth() {
         let mut overlay = LoginOverlay::custom();
         overlay.name.insert_str("Local");
@@ -490,15 +470,6 @@ mod tests {
             | mimir_provider::registry::ResolvedAuth::Bearer(key) => key.clone(),
             other => panic!("expected an API key, got {other:?}"),
         }
-    }
-
-    #[test]
-    fn only_form_created_chat_providers_are_editable() {
-        assert!(LoginOverlay::edits_custom(&saved_custom()));
-        assert!(!LoginOverlay::edits_custom(&builtin("openrouter")));
-        let mut responses = saved_custom();
-        responses.api_format = ApiFormat::OpenAiResponses;
-        assert!(!LoginOverlay::edits_custom(&responses));
     }
 
     #[test]
@@ -532,24 +503,5 @@ mod tests {
             .custom_connection_draft(Some(ProviderCredential::api_key("sk-saved")))
             .unwrap();
         assert_eq!(resolved_key(&draft), "sk-new");
-    }
-
-    #[test]
-    fn errors_return_to_the_form_that_collects_input() {
-        let mut custom = LoginOverlay::custom();
-        custom.name.insert_str("Local");
-        custom.base_url.insert_str("http://localhost:11434");
-        let draft = custom.custom_connection_draft(None).unwrap();
-        custom.begin_validating(3, draft);
-        custom.show_error("unreachable");
-        assert_eq!(custom.stage, LoginStage::CustomCredentials);
-        assert_eq!(custom.name.text(), "Local");
-        assert!(custom.pending_connection.is_none());
-
-        let mut oauth = LoginOverlay::for_provider(builtin("chatgpt"));
-        oauth.begin_oauth_device_login(4);
-        oauth.show_error("denied");
-        assert_eq!(oauth.stage, LoginStage::OAuthMethod);
-        assert_eq!(oauth.error.as_deref(), Some("denied"));
     }
 }

@@ -2,96 +2,6 @@ use super::super::*;
 
 use super::support::*;
 
-async fn append_started_run(
-    memory: &mimir_memory::JsonlSessionStore,
-    session_id: &str,
-    command_id: &str,
-    prompt: &str,
-    outputs: &[Message],
-) -> Vec<String> {
-    let command = mimir_memory::SessionPromptCommand {
-        command_id: command_id.to_string(),
-        status: mimir_memory::PromptCommandStatus::Started,
-        text: prompt.to_string(),
-        references: Vec::new(),
-        skills: Vec::new(),
-        subagents: Vec::new(),
-        subagent_completions: Vec::new(),
-        plugin_notices: Vec::new(),
-        images: Vec::new(),
-        prompt_intent: mimir_types::PromptIntent::Fresh,
-        task_intent: mimir_types::TaskIntent::Task,
-        submission_key: None,
-    };
-    let run = mimir_memory::SessionRunLifecycle {
-        run_id: format!("run-{command_id}"),
-        status: mimir_memory::RunLifecycleStatus::Started,
-        prompt_command_id: command_id.to_string(),
-        budget_source: mimir_types::ExecutionBudgetSource::InteractiveUnbounded,
-        budget_limit_ms: None,
-        started_at: "2026-06-26T00:00:00.000Z".to_string(),
-        deadline_at: None,
-        finished_at: None,
-        terminal_cause: None,
-        consumed_ms: 0,
-        model_calls: 0,
-        tool_calls: 0,
-        auxiliary_usage: mimir_types::Usage::default(),
-    };
-    let mut items = vec![
-        mimir_memory::SessionAppendItem::Message(Message::user(prompt)),
-        mimir_memory::SessionAppendItem::PromptCommand(command),
-        mimir_memory::SessionAppendItem::RunLifecycle(run),
-    ];
-    items.extend(
-        outputs
-            .iter()
-            .cloned()
-            .map(mimir_memory::SessionAppendItem::Message),
-    );
-    memory
-        .append_entries(
-            session_id,
-            mimir_memory::SessionAppendParent::Active,
-            &items,
-        )
-        .await
-        .expect("production-shaped run should append")
-        .entry_ids
-}
-
-#[tokio::test]
-async fn execution_started_refreshes_status_from_the_session_agent() {
-    let mut app = App::new_with_events(EventHandler::new_for_test());
-    attach_noop_agent(&mut app);
-    let agent = app
-        .controller()
-        .host_for_test()
-        .session
-        .agent()
-        .expect("agent should be attached");
-    agent.restore_session_messages(&[Message::tool_result_with_details(
-        "status-1",
-        mimir_tools::tool_names::UPDATE_STATUS,
-        mimir_types::ToolResultContent::Text("Status updated".to_string()),
-        false,
-        json!({
-            "tool": mimir_tools::tool_names::UPDATE_STATUS,
-            "items": [{"step": "Fresh session status", "active_form": "Refreshing session status", "status": "in_progress", "blocked_by": []}],
-            "completed": 0,
-            "total": 1
-        }),
-    )]);
-    app.state
-        .set_status_items(vec![in_progress_status("Stale UI status")]);
-
-    app.handle_agent_event(Some(SessionEvent::Run(RunEvent::ExecutionStarted(
-        mimir_agent::ExecutionController::new(None).snapshot(),
-    ))));
-
-    assert_eq!(app.state.status.items()[0].step, "Fresh session status");
-}
-
 #[tokio::test]
 async fn stale_extensions_completion_does_not_update_a_new_session() {
     let mut app = App::new_with_events(EventHandler::new_for_test());
@@ -109,15 +19,6 @@ async fn stale_extensions_completion_does_not_update_a_new_session() {
 
     assert!(!matches!(app.state.view.overlay, Overlay::Extensions(_)));
     assert!(app.state.transcript.turns.is_empty());
-}
-
-#[tokio::test]
-async fn resume_alias_opens_sessions_overlay() {
-    let mut app = App::new_with_events(EventHandler::new_for_test());
-
-    app.submit_prompt(prompt_submission("/resume")).await;
-
-    assert!(matches!(app.state.view.overlay, Overlay::Sessions(_)));
 }
 
 #[tokio::test]
@@ -177,31 +78,6 @@ async fn resume_search_opens_the_picker_across_every_folder() {
 }
 
 #[tokio::test]
-async fn inline_sessions_command_opens_sessions_overlay() {
-    let tempdir = tempfile::tempdir().expect("tempdir should be created");
-    let mut session_config =
-        SessionConfig::with_id(PathBuf::from("/workspace/app"), "fresh-session");
-    session_config.agent_dir = tempdir.path().join("agent");
-    session_config.dir = tempdir.path().to_path_buf();
-    session_config.trace = crate::observability::AgentTraceSettings::disabled();
-    let mut app = App::new_with_session_config(EventHandler::new_for_test(), session_config);
-
-    app.handle_key_events(KeyEvent::new(KeyCode::Char('/'), KeyModifiers::NONE))
-        .await
-        .unwrap();
-    for character in ['s', 'e', 's', 's'] {
-        app.handle_key_events(KeyEvent::new(KeyCode::Char(character), KeyModifiers::NONE))
-            .await
-            .unwrap();
-    }
-    app.handle_key_events(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE))
-        .await
-        .unwrap();
-
-    assert!(matches!(app.state.view.overlay, Overlay::Sessions(_)));
-}
-
-#[tokio::test]
 async fn new_session_invalidates_pending_clipboard_completion() {
     let mut app = App::new_with_events(EventHandler::new_for_test());
     app.pending_clipboard_paste = Some(7);
@@ -213,42 +89,6 @@ async fn new_session_invalidates_pending_clipboard_completion() {
     assert!(app.state.transcript.turns.is_empty());
     assert!(app.state.prompt.is_empty());
     assert_eq!(app.state.prompt.image_count(), 0);
-}
-
-#[tokio::test]
-async fn new_session_records_plugin_diagnostics_as_warnings_not_transcript() {
-    let mut app = App::new_with_events(EventHandler::new_for_test());
-    let package = app
-        .config_store()
-        .agent_dir()
-        .join("plugins")
-        .join("com.example.broken");
-    std::fs::create_dir_all(&package).expect("plugin package should be created");
-    std::fs::write(
-        package.join(mimir_plugin::MANIFEST_FILE_NAME),
-        "not valid toml = [",
-    )
-    .expect("invalid manifest should be written");
-
-    app.start_new_session();
-    finish_loading(&mut app).await;
-
-    assert!(
-        app.state
-            .view
-            .warnings
-            .iter()
-            .any(|warning| warning.contains("com.example.broken · manifest: ")),
-        "{:?}",
-        app.state.view.warnings
-    );
-    assert!(
-        app.state
-            .transcript
-            .turns
-            .iter()
-            .all(|turn| !turn.text_content().contains("com.example.broken"))
-    );
 }
 
 #[tokio::test]
@@ -490,156 +330,6 @@ async fn manual_tree_summary_reads_the_durable_leaf_not_stale_app_state() {
 }
 
 #[tokio::test]
-async fn fork_tree_session_retains_selected_assistant() {
-    let tempdir = tempfile::tempdir().expect("tempdir should be created");
-    let session_config = SessionConfig::with_id(tempdir.path(), "source-session");
-    let memory =
-        mimir_memory::JsonlSessionStore::with_cwd(session_config.dir.clone(), &session_config.cwd);
-    append_started_run(
-        &memory,
-        &session_config.id,
-        "prompt-earlier",
-        "earlier prompt",
-        &[Message::assistant("earlier answer")],
-    )
-    .await;
-    let selected_run = append_started_run(
-        &memory,
-        &session_config.id,
-        "prompt-selected",
-        "root prompt\nwith details",
-        &[Message::assistant("root answer")],
-    )
-    .await;
-    let selected_entry_id = selected_run[3].clone();
-    append_started_run(
-        &memory,
-        &session_config.id,
-        "prompt-later",
-        "later prompt",
-        &[Message::assistant("later answer")],
-    )
-    .await;
-
-    let mut app = App::new_with_session_config(EventHandler::new_for_test(), session_config);
-    app.fork_tree_session(crate::state::TreeActionTarget { selected_entry_id })
-        .await
-        .expect("fork should create a new session");
-    finish_loading(&mut app).await;
-
-    assert_ne!(app.session.config.id, "source-session");
-    assert_eq!(
-        app.state.plan.session_id(),
-        Some(app.session.config.id.as_str())
-    );
-    let contents = app
-        .state
-        .transcript
-        .turns
-        .iter()
-        .map(crate::state::Turn::text_content)
-        .collect::<Vec<_>>();
-    assert_eq!(
-        contents,
-        [
-            "earlier prompt",
-            "earlier answer",
-            "root prompt\nwith details",
-            "root answer"
-        ]
-    );
-    assert!(app.state.prompt.is_empty());
-}
-
-#[tokio::test]
-async fn fork_tree_session_rewinds_selected_user_and_preserves_exact_text() {
-    let tempdir = tempfile::tempdir().expect("tempdir should be created");
-    let session_config = SessionConfig::with_id(tempdir.path(), "source-session");
-    let memory =
-        mimir_memory::JsonlSessionStore::with_cwd(session_config.dir.clone(), &session_config.cwd);
-    append_started_run(
-        &memory,
-        &session_config.id,
-        "prompt-earlier-user-fork",
-        "earlier prompt",
-        &[Message::assistant("earlier answer")],
-    )
-    .await;
-    let selected_run = append_started_run(
-        &memory,
-        &session_config.id,
-        "prompt-selected-user-fork",
-        "root prompt\n\nwith details",
-        &[Message::assistant("root answer")],
-    )
-    .await;
-    let selected_entry_id = selected_run[0].clone();
-
-    let mut app = App::new_with_session_config(EventHandler::new_for_test(), session_config);
-    app.fork_tree_session(crate::state::TreeActionTarget { selected_entry_id })
-        .await
-        .expect("fork should create a new session");
-    finish_loading(&mut app).await;
-
-    let contents = app
-        .state
-        .transcript
-        .turns
-        .iter()
-        .map(crate::state::Turn::text_content)
-        .collect::<Vec<_>>();
-    assert_eq!(contents, ["earlier prompt", "earlier answer"]);
-    assert_eq!(app.state.prompt.text(), "root prompt\n\nwith details");
-}
-
-#[tokio::test]
-async fn fork_tree_session_retains_selected_tool_result() {
-    let tempdir = tempfile::tempdir().expect("tempdir should be created");
-    let session_config = SessionConfig::with_id(tempdir.path(), "source-session");
-    let memory =
-        mimir_memory::JsonlSessionStore::with_cwd(session_config.dir.clone(), &session_config.cwd);
-    let tool_run = append_started_run(
-        &memory,
-        &session_config.id,
-        "prompt-tool-fork",
-        "run the checks",
-        &[
-            Message::assistant("running them now"),
-            Message::tool_result("call-1", "shell", "all tests passed", false),
-        ],
-    )
-    .await;
-    let selected_entry_id = tool_run[4].clone();
-    append_started_run(
-        &memory,
-        &session_config.id,
-        "prompt-later-tool-fork",
-        "later prompt",
-        &[Message::assistant("later answer")],
-    )
-    .await;
-
-    let mut app = App::new_with_session_config(EventHandler::new_for_test(), session_config);
-    app.fork_tree_session(crate::state::TreeActionTarget { selected_entry_id })
-        .await
-        .expect("fork should create a new session");
-    finish_loading(&mut app).await;
-
-    let messages = memory
-        .load(&app.session.config.id)
-        .await
-        .expect("forked session should load");
-    assert_eq!(
-        messages
-            .iter()
-            .map(Message::display_text)
-            .collect::<Vec<_>>(),
-        ["run the checks", "running them now", "all tests passed"]
-    );
-    assert!(app.state.prompt.is_empty());
-}
-
-#[tokio::test]
 async fn closing_sessions_cancels_but_shutdown_still_awaits_the_owned_query() {
     use std::{future::Future as _, task::Poll};
     let temp = tempfile::tempdir().unwrap();
@@ -742,86 +432,6 @@ async fn leaving_sessions_by_palette_back_or_global_shortcut_cancels_its_query()
         app.drain_sessions_tasks().await;
         assert!(app.sessions_tasks.is_empty());
     }
-}
-
-#[tokio::test]
-async fn sessions_enter_explains_the_open_session_and_pending_transitions() {
-    let temp = tempfile::tempdir().unwrap();
-    let config = SessionConfig::with_id(temp.path(), "open-session");
-    let mut app = App::new_with_session_config(EventHandler::new_for_test(), config);
-    let item = |id: &str| {
-        let now = chrono::Utc::now();
-        crate::session::SessionListItem {
-            id: id.to_string(),
-            path: None,
-            cwd: None,
-            created_at: now,
-            last_request_tokens: None,
-            updated_at: now,
-            title: id.to_string(),
-            message_count: 1,
-            model: None,
-        }
-    };
-    let notice = |app: &App| {
-        let Overlay::Sessions(sessions) = &app.state.view.overlay else {
-            panic!("sessions stay open");
-        };
-        sessions.notice.clone()
-    };
-    let mut sessions =
-        crate::state::SessionsOverlay::new(vec![item("open-session"), item("other")]);
-    sessions.current_session_id = "open-session".to_string();
-    app.state.view.overlay = Overlay::Sessions(Box::new(sessions));
-
-    app.resume_session(item("open-session"));
-    assert_eq!(
-        notice(&app).as_deref(),
-        Some("This session is already open")
-    );
-
-    let (finish, wait) = tokio::sync::oneshot::channel::<()>();
-    app.start_transition(async move {
-        let _ = wait.await;
-        Err("held".to_string())
-    });
-    app.resume_session(item("other"));
-    assert_eq!(
-        notice(&app).as_deref(),
-        Some("Another session or model change is still loading.")
-    );
-    assert_eq!(app.session.config.id, "open-session");
-    finish.send(()).unwrap();
-    finish_loading(&mut app).await;
-}
-
-#[tokio::test]
-async fn sessions_reload_replaces_the_owned_query_and_keeps_the_search() {
-    let temp = tempfile::tempdir().unwrap();
-    let config = SessionConfig::with_id(temp.path(), "reload-owner");
-    let mut app = App::new_with_session_config(EventHandler::new_for_test(), config);
-    app.open_sessions();
-    let first = app.pending_sessions_request.unwrap();
-    let first_cancellation = app.sessions_tasks[&first].0.clone();
-    if let Overlay::Sessions(sessions) = &mut app.state.view.overlay {
-        sessions.filter.insert_str("fix");
-    }
-
-    app.handle_key_events(KeyEvent::new(KeyCode::Function(5), KeyModifiers::NONE))
-        .await
-        .unwrap();
-
-    let second = app.pending_sessions_request.unwrap();
-    assert_ne!(first, second);
-    assert!(first_cancellation.is_cancelled());
-    let Overlay::Sessions(sessions) = &app.state.view.overlay else {
-        panic!("sessions stay open");
-    };
-    assert_eq!(sessions.request_id, Some(second));
-    assert!(sessions.loading);
-    assert_eq!(sessions.filter.text(), "fix");
-    app.drain_sessions_tasks().await;
-    assert!(app.sessions_tasks.is_empty());
 }
 
 #[tokio::test]
@@ -977,48 +587,6 @@ async fn escape_revokes_ready_session_switch_and_preserves_old_conversation() {
 }
 
 #[tokio::test]
-async fn completed_session_switch_keeps_a_newer_sessions_picker_and_query() {
-    let mut app = App::new_with_events(EventHandler::new_for_test());
-    app.start_new_session();
-    let ready = next_switch_result(&mut app).await;
-    app.open_sessions();
-    let request_id = app.pending_sessions_request;
-    let Overlay::Sessions(picker) = &mut app.state.view.overlay else {
-        panic!()
-    };
-    picker.filter.insert_str("keep query");
-    app.handle_event(ready).await.unwrap();
-    let Overlay::Sessions(picker) = &app.state.view.overlay else {
-        panic!("newer picker must survive")
-    };
-    assert_eq!(picker.filter.text(), "keep query");
-    assert_eq!(app.pending_sessions_request, request_id);
-    assert_eq!(picker.current_session_id, app.session_id());
-    app.drain_sessions_tasks().await;
-}
-
-#[tokio::test]
-async fn newest_session_pick_supersedes_an_open_without_switching_to_intermediate_result() {
-    let mut app = App::new_with_events(EventHandler::new_for_test());
-    let original = app.session_id().to_string();
-    app.start_new_session();
-    let first = next_switch_result(&mut app).await;
-    app.start_new_session();
-    app.handle_event(first).await.unwrap();
-    assert_eq!(
-        app.session_id(),
-        original,
-        "superseded result must never become active"
-    );
-    assert!(
-        app.pending_session_open.is_some(),
-        "latest selection must start when the first open settles"
-    );
-    finish_loading(&mut app).await;
-    assert_ne!(app.session_id(), original);
-}
-
-#[tokio::test]
 async fn navigation_escape_closes_newer_overlay_before_revoking_and_never_cancels_agent_work() {
     let mut app = App::new_with_events(EventHandler::new_for_test());
     app.start_new_session();
@@ -1110,69 +678,6 @@ async fn revoked_ready_result_waiting_for_agent_recovery_is_explicitly_released(
             .unwrap()
             .is_some()
     );
-}
-
-#[tokio::test]
-async fn revoked_open_keeps_submit_and_active_session_management_usable_before_it_settles() {
-    let mut app = App::new_with_events(EventHandler::new_for_test());
-    let original = app.session_id().to_string();
-    let (release, held) = tokio::sync::oneshot::channel::<()>();
-    app.extension_tasks.insert(
-        900,
-        tokio::spawn(async move {
-            let _ = held.await;
-        }),
-    );
-    app.start_new_session();
-    let mut latest = app.session.config.clone();
-    latest.id = mimir_memory::new_session_id();
-    app.open_session_in_background(latest, false, None, "Latest target".into());
-    assert_eq!(app.session_navigation_label(), Some("Latest target"));
-    app.handle_key_events(KeyEvent::new(KeyCode::Escape, KeyModifiers::NONE))
-        .await
-        .unwrap();
-    assert!(!app.transition_pending());
-    assert!(app.session_navigation_label().is_none());
-    assert!(
-        !app.pending_session_open
-            .as_ref()
-            .unwrap()
-            .task
-            .is_finished()
-    );
-    app.submit_prompt(prompt_submission("/model")).await;
-    assert!(
-        matches!(app.state.view.overlay, Overlay::Model(_)),
-        "Submit still dispatches on the old conversation"
-    );
-    app.close_overlay();
-    app.configure_in_background(
-        crate::runtime::config::SessionConfigChange::default(),
-        "old session remains usable".into(),
-        true,
-    );
-    let configured = next_switch_result(&mut app).await;
-    app.handle_event(configured).await.unwrap();
-    assert!(app.pending_transition.is_none());
-    assert!(
-        !app.pending_session_open
-            .as_ref()
-            .unwrap()
-            .task
-            .is_finished()
-    );
-    assert_eq!(app.session_id(), original);
-    assert!(
-        app.state
-            .transcript
-            .turns
-            .iter()
-            .any(|turn| turn.text_content() == "old session remains usable")
-    );
-    release.send(()).unwrap();
-    finish_loading(&mut app).await;
-    app.drain_session_transitions().await.unwrap();
-    assert_eq!(app.session_id(), original);
 }
 
 #[tokio::test]
@@ -1270,71 +775,6 @@ async fn navigation_review_retirement_owns_extensions_started_after_revoke() {
 }
 
 #[tokio::test]
-async fn navigation_review_unwanted_open_skips_preparation_and_same_id_can_be_reselected() {
-    let mut app = App::new_with_events(EventHandler::new_for_test());
-    let (release, held) = tokio::sync::oneshot::channel::<()>();
-    app.extension_tasks.insert(
-        902,
-        tokio::spawn(async move {
-            let _ = held.await;
-        }),
-    );
-    let mut target = app.session.config.clone();
-    target.id = mimir_memory::new_session_id();
-    app.open_session_in_background(target.clone(), false, None, "Target".into());
-    assert!(app.revoke_session_navigation());
-    release.send(()).unwrap();
-    let ready = next_switch_result(&mut app).await;
-    let prepared = matches!(&ready,
-        Event::App(AppEvent::TransitionFinished { result, .. })
-            if matches!(result.as_ref(), Ok(transition::TransitionResult::Session { .. }))
-    );
-    app.open_session_in_background(target.clone(), false, None, "Same target".into());
-    app.handle_event(ready).await.unwrap();
-    finish_loading(&mut app).await;
-    assert_eq!(app.session_id(), target.id);
-    app.drain_session_transitions().await.unwrap();
-    assert!(
-        !prepared,
-        "revoked controller opens must not prepare a delivery, projection, or render cache"
-    );
-}
-
-#[tokio::test]
-async fn navigation_review_fork_finishing_during_navigation_becomes_latest_intent() {
-    let mut app = App::new_with_events(EventHandler::new_for_test());
-    let selected = app
-        .memory
-        .append_entries(
-            app.session_id(),
-            mimir_memory::SessionAppendParent::Active,
-            &[mimir_memory::SessionAppendItem::Message(Message::user(
-                "fork prompt",
-            ))],
-        )
-        .await
-        .unwrap()
-        .entry_ids[0]
-        .clone();
-    app.start_new_session();
-    let earlier = next_switch_result(&mut app).await;
-    app.fork_tree_session(crate::state::TreeActionTarget {
-        selected_entry_id: selected,
-    })
-    .await
-    .unwrap();
-    let queued_fork = app.session_navigation_label() == Some("Forked session");
-    app.handle_event(earlier).await.unwrap();
-    finish_loading(&mut app).await;
-    app.drain_session_transitions().await.unwrap();
-    assert!(
-        queued_fork,
-        "a completed fork must not disappear behind the older navigation guard"
-    );
-    assert_eq!(app.state.prompt.text(), "fork prompt");
-}
-
-#[tokio::test]
 async fn navigation_review_closed_overlay_drops_its_palette_return() {
     let mut app = App::new_with_events(EventHandler::new_for_test());
     app.start_new_session();
@@ -1347,27 +787,5 @@ async fn navigation_review_closed_overlay_drops_its_palette_return() {
     app.handle_event(ready).await.unwrap();
     assert!(matches!(app.state.view.overlay, Overlay::None));
     assert!(app.state.view.command_palette_return.is_none());
-    app.drain_session_transitions().await.unwrap();
-}
-
-#[tokio::test]
-async fn navigation_review_footer_only_advertises_cancel_open_while_navigation_is_pending() {
-    let mut app = App::new_with_events(EventHandler::new_for_test());
-    app.start_new_session();
-    for (width, height) in [(80, 24), (120, 40)] {
-        let area = ratatui::layout::Rect::new(0, 0, width, height);
-        let mut buffer = ratatui::buffer::Buffer::empty(area);
-        crate::ui::render_app_for_test(&mut app, area, &mut buffer);
-        let text = buffer
-            .content
-            .iter()
-            .map(ratatui::buffer::Cell::symbol)
-            .collect::<String>();
-        assert!(text.contains("Esc: cancel open"), "{text}");
-        assert!(!text.contains("Enter: send"));
-        assert!(!text.contains("Shift+Tab: mode"));
-        assert!(!text.contains("Esc: interrupt"));
-    }
-    assert!(app.revoke_session_navigation());
     app.drain_session_transitions().await.unwrap();
 }

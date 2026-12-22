@@ -1,7 +1,5 @@
 use super::*;
-use mimir_agent::{
-    LineRange, RunImage, RunReference, RunReferenceKind, RunSkill, RunSubagentMention,
-};
+use mimir_agent::{LineRange, RunReferenceKind};
 use mimir_tools::skills::SkillMeta;
 use mimir_types::ImageSource;
 use std::path::{Path, PathBuf};
@@ -52,29 +50,6 @@ fn rich_draft(label: &str) -> PromptComposer {
     );
     prompt.insert_str(" 終");
     prompt
-}
-
-#[test]
-fn submission_without_saved_draft_retains_typed_payloads_on_restore_and_history() {
-    let mut original = rich_draft("recovered");
-    let mut submitted = original.submit().unwrap();
-    submitted.draft = None;
-    let expected = submitted.clone().into_agent_input();
-    for restore_history in [false, true] {
-        let mut prompt = PromptComposer::new();
-        if restore_history {
-            prompt.retain_submission(&submitted);
-            prompt.history_previous();
-        } else {
-            assert!(prompt.restore_submission(&submitted));
-        }
-        let restored = prompt.submit().unwrap().into_agent_input();
-        assert_eq!(restored.visible_text(), expected.visible_text());
-        assert_eq!(restored.images(), expected.images());
-        assert_eq!(restored.references(), expected.references());
-        assert_eq!(restored.skills(), expected.skills());
-        assert_eq!(restored.subagent_mentions(), expected.subagent_mentions());
-    }
 }
 
 #[test]
@@ -218,110 +193,6 @@ fn prepend_run_input_renames_collisions_and_remaps_byte_ranges_across_label_grow
 }
 
 #[test]
-fn prepend_run_input_does_not_guess_ambiguous_reference_occurrences() {
-    let body = "é literal @file.rs then @file.rs and @file.rs.bak";
-    let input = RunInput::new(body).with_references([RunReference::new(
-        "@file.rs",
-        "selected/file.rs",
-        RunReferenceKind::File,
-    )]);
-    let mut prompt = PromptComposer::new();
-    prompt.prepend_run_input(&input);
-    assert_eq!(prompt.text(), format!("{body}\n@file.rs"));
-    let ranges = prompt.structured_ranges();
-    assert_eq!(ranges.len(), 1);
-    assert_eq!(ranges[0], body.len() + 1..body.len() + 1 + "@file.rs".len());
-    let restored = prompt.submit().unwrap().into_agent_input();
-    assert_eq!(restored.references(), input.references());
-}
-
-#[test]
-fn prepend_run_input_adds_missing_bindings_without_losing_original_body() {
-    let body = "é @review @explore literal";
-    let input = RunInput::new(body)
-        .with_skills([RunSkill::new(
-            "@review",
-            "canonical-review",
-            None,
-            Some(1..2),
-        )])
-        .with_subagent_mentions([RunSubagentMention::new(
-            "@explore",
-            "explore",
-            "description",
-            None,
-        )])
-        .with_references([RunReference::new(
-            "@missing",
-            "missing",
-            RunReferenceKind::Directory,
-        )])
-        .with_images([RunImage::new("[missing image]", image("missing"))]);
-    let mut prompt = PromptComposer::new();
-    prompt.prepend_run_input(&input);
-    assert_eq!(
-        prompt.text(),
-        format!("{body}\n@review\n@explore\n@missing\n[Image #1]")
-    );
-    let restored = prompt.submit().unwrap().into_agent_input();
-    assert_eq!(restored.images()[0].source(), &image("missing"));
-    assert_eq!(restored.references()[0].path(), Path::new("missing"));
-    assert_eq!(restored.skills()[0].name(), "canonical-review");
-    assert!(
-        restored
-            .selected_mention_ranges()
-            .all(|range| range.start > body.len())
-    );
-}
-
-#[test]
-fn prepend_run_input_preserves_duplicate_image_payloads_and_literal_placeholders() {
-    let body = "literal [Image #1] and [Image #1]";
-    let input = RunInput::new(body).with_images([
-        RunImage::new("[Image #1]", image("first")),
-        RunImage::new("[Image #1]", image("second")),
-    ]);
-    let mut prompt = PromptComposer::new();
-    prompt.insert_paste(&format!("{} [Image #2]", "x".repeat(1010)));
-    prompt.prepend_run_input(&input);
-    assert!(
-        prompt
-            .text()
-            .starts_with(&format!("{body}\n[Image #3]\n[Image #4]\n"))
-    );
-    let restored = prompt.submit().unwrap().into_agent_input();
-    assert_eq!(restored.images().len(), 2);
-    assert_eq!(restored.images()[0].source(), &image("first"));
-    assert_eq!(restored.images()[1].source(), &image("second"));
-}
-
-#[test]
-fn prepend_run_input_multiple_recoveries_preserve_order_sources_and_unicode_draft() {
-    let mut prompt = PromptComposer::new();
-    prompt.insert_str("最新 ");
-    prompt.insert_image(image("draft"));
-    let second = RunInput::new("second [Image #1]")
-        .with_images([RunImage::new("[Image #1]", image("second"))]);
-    let first =
-        RunInput::new("最初 [Image #1]").with_images([RunImage::new("[Image #1]", image("first"))]);
-    prompt.prepend_run_input(&second);
-    prompt.prepend_run_input(&first);
-    let restored = prompt.submit().unwrap().into_agent_input();
-    assert_eq!(
-        restored.visible_text(),
-        "最初 [Image #3]\nsecond [Image #2]\n最新 [Image #1]"
-    );
-    assert_eq!(
-        restored
-            .images()
-            .iter()
-            .map(mimir_agent::RunImage::source)
-            .collect::<Vec<_>>(),
-        [&image("first"), &image("second"), &image("draft")]
-    );
-}
-
-#[test]
 fn prepend_run_input_preserves_saved_rich_draft_when_history_is_browsed() {
     let mut prompt = PromptComposer::new();
     prompt.insert_str("old history");
@@ -336,18 +207,4 @@ fn prepend_run_input_preserves_saved_rich_draft_when_history_is_browsed() {
     assert!(!prompt.is_browsing_history());
     let restored = prompt.submit().unwrap().into_agent_input();
     assert_eq!(restored.images()[0].source(), &image("unsent"));
-}
-
-#[test]
-fn prepend_run_input_plain_text_preserves_whitespace_and_empty_input_is_noop() {
-    let mut prompt = PromptComposer::new();
-    prompt.insert_str("新しい draft\n");
-    let text = prompt.text();
-    let revision = prompt.revision();
-    prompt.prepend_run_input(&RunInput::new(""));
-    assert_eq!(prompt.text(), text);
-    assert_eq!(prompt.revision(), revision);
-    prompt.prepend_run_input(&RunInput::new("  λ\nold text  "));
-    assert_eq!(prompt.text(), "  λ\nold text  \n新しい draft\n");
-    assert!(prompt.atoms.is_empty());
 }

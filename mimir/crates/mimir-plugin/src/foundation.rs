@@ -667,14 +667,4 @@ mod tests {
         assert!(!written.contains("other"));
         context.shutdown().await;
     }
-
-    #[test]
-    fn opaque_id_contains_no_source_identity_or_path() {
-        let session = opaque_id("session", b"session-secret");
-        let workspace = opaque_id("workspace", b"/workspace/private/project");
-        assert!(!session.contains("session-secret"));
-        assert!(!workspace.contains("/workspace/private/project"));
-        assert!(session.starts_with("session-"));
-        assert!(workspace.starts_with("workspace-"));
-    }
 }

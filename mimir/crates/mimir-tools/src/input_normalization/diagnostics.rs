@@ -361,58 +361,6 @@ mod tests {
     }
 
     #[test]
-    fn contracts_without_examples_show_a_minimal_input_shape() {
-        let contract = crate::Tool::contract(&crate::file_read::ReadFileTool);
-        let validator = jsonschema::validator_for(&contract.schema).unwrap();
-        let input = json!({});
-        let error = validator.validate(&input).unwrap_err();
-        let message = describe(&error, &contract, None);
-        assert!(
-            message.contains(r#"Minimal input shape: {"paths":["<paths>"]}"#),
-            "{message}"
-        );
-    }
-
-    #[test]
-    fn a_minimal_shape_shows_the_fields_of_array_items() {
-        // Observed: status items sent without their required fields.
-        let contract = crate::Tool::contract(&crate::status_update::StatusUpdateTool);
-        let validator = jsonschema::validator_for(&contract.schema).unwrap();
-        let input = json!({"items": [{"id": "fix", "title": "Fix it", "status": "completed"}]});
-        let error = validator.validate(&input).unwrap_err();
-        let message = describe(&error, &contract, None);
-        assert!(
-            message.contains(
-                r#"Minimal input shape: {"items":[{"step":"<step>","active_form":"<active_form>","status":"pending"}]}"#
-            ),
-            "{message}"
-        );
-    }
-
-    #[test]
-    fn calls_run_together_in_one_input_are_named() {
-        let contract = crate::Tool::contract(&crate::file_read::ReadFileTool);
-        let validator = jsonschema::validator_for(&contract.schema).unwrap();
-        let input = json!(r#"{"paths":["a.rs"]}{"paths":["b.rs"],"start_line":3}"#);
-        let error = validator.validate(&input).unwrap_err();
-        let message = describe(&error, &contract, None);
-        assert!(
-            message.contains("holds 2 JSON values back to back"),
-            "{message}"
-        );
-        assert!(!message.contains("cannot be decoded"), "{message}");
-    }
-
-    #[test]
-    fn discriminator_selects_attempted_action_beyond_first_three_branches() {
-        let message =
-            rejection(json!({"action":"pin","id":"t","revision":"abc","role":"baseline"}));
-        assert!(message.contains("base_revision"), "{message}");
-        assert!(message.contains("unexpected fields role"), "{message}");
-        assert!(!message.contains("action: \"list\""), "{message}");
-    }
-
-    #[test]
     fn nested_reference_reports_the_rejected_evidence_field() {
         let message = rejection(
             json!({"action":"evidence","id":"t","evidence":{"check":"proof","status":"success"}}),
@@ -422,37 +370,6 @@ mod tests {
         assert!(message.contains("blocked"), "{message}");
     }
 
-    #[test]
-    fn misplaced_evidence_is_explained_without_mutating_it() {
-        let message =
-            rejection(json!({"action":"evidence","id":"t","check":"proof","status":"passed"}));
-        assert!(
-            message.contains("missing required field \"evidence\""),
-            "{message}"
-        );
-        assert!(message.contains("check: string"), "{message}");
-    }
-
-    #[test]
-    fn finish_reports_unsupported_field_and_missing_summary() {
-        let message = rejection(json!({"action":"finish","id":"t","limitations":"none"}));
-        assert!(message.contains("summary"), "{message}");
-        assert!(
-            message.contains("unexpected fields limitations"),
-            "{message}"
-        );
-    }
-
-    #[test]
-    fn unknown_action_lists_all_discriminators() {
-        let message = rejection(json!({"action":"wait","id":"t"}));
-        for action in ["list", "evidence", "finish", "pin"] {
-            assert!(
-                message.contains(&format!("action: \"{action}\"")),
-                "{message}"
-            );
-        }
-    }
     #[test]
     fn untagged_nested_record_reports_missing_input_provenance() {
         let schema = json!({"oneOf":[

@@ -573,16 +573,6 @@ impl App {
         self.session.config.subagents.widget_mode
     }
 
-    #[cfg(test)]
-    pub(crate) fn set_footer_model_for_test(&mut self, connection: Connection) {
-        self.set_connected_provider(connection);
-    }
-
-    #[cfg(test)]
-    pub(crate) fn set_footer_git_branch_for_test(&mut self, branch: Option<String>) {
-        self.git_branch = branch;
-    }
-
     fn parent_request_is_active(&self) -> bool {
         self.controller().is_busy()
             && self.pending_shell_command.is_none()

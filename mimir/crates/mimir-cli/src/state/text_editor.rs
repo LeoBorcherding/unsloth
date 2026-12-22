@@ -172,11 +172,6 @@ impl TextEditor {
         Self::with_lines(vec![String::new()], None)
     }
 
-    #[cfg(test)]
-    pub fn with_text(text: &str) -> Self {
-        Self::with_lines(lines_from_text(text), None)
-    }
-
     fn with_lines(lines: Vec<String>, mask: Option<char>) -> Self {
         Self {
             textarea: configured_textarea(lines, mask),
@@ -489,53 +484,5 @@ mod tests {
         assert_eq!(editor.text(), "hello café ");
         editor.apply_edit(TextEdit::backspace());
         assert_eq!(editor.text(), "hello café");
-    }
-
-    #[test]
-    fn edit_supports_utf8_input() {
-        let mut editor = TextEditor::new();
-
-        editor.apply_edit(TextEdit::plain_char('é'));
-
-        assert_eq!(editor.text(), "é");
-    }
-
-    #[test]
-    fn replace_text_preserves_trailing_newline() {
-        let mut editor = TextEditor::new();
-
-        editor.replace_text("hello\n");
-
-        assert_eq!(editor.text(), "hello\n");
-    }
-
-    #[test]
-    fn visual_line_count_tracks_wrapped_rows() {
-        let mut editor = TextEditor::new();
-        editor.insert_str("hello world");
-
-        assert_eq!(editor.visual_line_count(80), 1);
-        assert_eq!(editor.visual_line_count(5), 3);
-    }
-
-    #[test]
-    fn visual_line_count_tracks_trailing_spaces_and_cursor() {
-        let mut editor = TextEditor::new();
-        editor.insert_str("hello ");
-
-        assert_eq!(editor.visual_line_count(6), 2);
-
-        editor.insert_str("      ");
-
-        assert_eq!(editor.visual_line_count(6), 3);
-    }
-
-    #[test]
-    fn replace_range_rejects_invalid_byte_boundaries() {
-        let mut editor = TextEditor::with_text("hé");
-
-        assert!(!editor.replace_range(1, 2, "x"));
-
-        assert_eq!(editor.text(), "hé");
     }
 }

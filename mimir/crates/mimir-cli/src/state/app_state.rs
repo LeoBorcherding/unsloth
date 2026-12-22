@@ -585,13 +585,6 @@ impl AppState {
         self.view.dirty = true;
     }
 
-    #[cfg(test)]
-    pub fn submit_input(&mut self) -> Option<SubmittedPrompt> {
-        let submitted = self.prepare_input_submission()?;
-        self.commit_input_submission(&submitted);
-        Some(submitted)
-    }
-
     pub fn history_previous(&mut self) {
         self.prompt.history_previous();
         self.mentions.close();

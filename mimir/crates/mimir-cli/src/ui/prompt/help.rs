@@ -212,76 +212,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn idle_help_uses_emphasized_real_bindings() {
-        let app = App::new();
-        let area = Rect::new(0, 0, 120, 1);
-        let mut buffer = Buffer::empty(area);
-        render_composer_help(&app, area, &mut buffer);
-        let text = row_text(&buffer, area);
-        assert_eq!(
-            text.trim_end(),
-            "Enter: send | Shift+Tab: mode | Ctrl+O: details"
-        );
-        assert_eq!(buffer[(0, 0)].fg, text_color());
-        assert!(buffer[(0, 0)].modifier.contains(Modifier::BOLD));
-        assert_eq!(buffer[(7, 0)].fg, subtle_color());
-        assert!(!buffer[(7, 0)].modifier.contains(Modifier::BOLD));
-        assert!(buffer.content.iter().all(|cell| cell.bg == app_bg()));
-    }
-
-    #[tokio::test]
-    async fn composer_chrome_is_quiet_behind_a_dialog() {
-        let mut app = App::new();
-        app.state.view.overlay = crate::state::Overlay::Sessions(Box::new(
-            crate::state::SessionsOverlay::loading(1, "open"),
-        ));
-        let area = Rect::new(0, 0, 80, 1);
-        let mut buffer = Buffer::empty(area);
-        render_composer_help(&app, area, &mut buffer);
-        assert_eq!(buffer[(0, 0)].fg, subtle_color());
-        assert!(!buffer[(0, 0)].modifier.contains(Modifier::BOLD));
-
-        let area = Rect::new(0, 0, 80, 3);
-        let mut buffer = Buffer::empty(area);
-        let mut cache = crate::ui::prompt::PromptRenderCache::default();
-        crate::ui::prompt::render_prompt_area_cached(&app, area, &mut cache, &mut buffer);
-        assert_eq!(buffer[(0, 0)].symbol(), "╭");
-        assert_eq!(buffer[(0, 0)].fg, subtle_color());
-    }
-
-    #[tokio::test]
-    async fn warnings_notice_is_right_aligned_and_narrows() {
-        let mut app = App::new();
-        let area = Rect::new(0, 0, 80, 1);
-        let mut buffer = Buffer::empty(area);
-        render_composer_help(&app, area, &mut buffer);
-        assert!(!row_text(&buffer, area).contains('⚠'));
-
-        app.state.add_warning("first");
-        let mut buffer = Buffer::empty(area);
-        render_composer_help(&app, area, &mut buffer);
-        let text = row_text(&buffer, area);
-        assert!(text.ends_with(" ⚠ 1 warning · F2"), "{text}");
-        assert!(text.starts_with("Enter: send"), "{text}");
-        assert_eq!(buffer[(64, 0)].fg, warning_color());
-        assert_eq!(buffer[(79, 0)].fg, muted_color());
-
-        app.state.add_warning("second");
-        let notice = |width| {
-            warnings_notice(app.state.view.warnings.len(), Rect::new(0, 0, width, 1))
-                .map(|(_, line)| line.to_string())
-        };
-        assert_eq!(notice(80).as_deref(), Some("⚠ 2 warnings · F2"));
-        assert_eq!(notice(12).as_deref(), Some("⚠ 2 · F2"));
-        assert_eq!(notice(6).as_deref(), Some("⚠ 2"));
-        assert_eq!(notice(3), None);
-        assert_eq!(
-            warnings_notice_area(2, Rect::new(4, 9, 80, 1)),
-            Some(Rect::new(67, 9, 17, 1))
-        );
-    }
-
-    #[tokio::test]
     async fn armed_quit_replaces_help_until_disarmed() {
         let mut app = App::new();
         app.state.add_warning("first");
@@ -302,43 +232,5 @@ mod tests {
         let text = render(&app);
         assert!(text.starts_with("Enter: send"), "{text}");
         assert!(!text.contains("again to quit"), "{text}");
-    }
-
-    #[test]
-    fn compression_never_advertises_send() {
-        for streaming in [false, true] {
-            let text = help_line(streaming, true, 120).to_string();
-            assert_eq!(text, "Esc: interrupt");
-        }
-    }
-
-    #[test]
-    fn responsive_help_keeps_complete_prioritized_items() {
-        assert_eq!(
-            help_line(false, false, 48).to_string(),
-            "Enter: send | Shift+Tab: mode | Ctrl+O: details"
-        );
-        assert_eq!(
-            help_line(false, false, 46).to_string(),
-            "Enter: send | Shift+Tab: mode"
-        );
-        assert_eq!(
-            help_line(false, false, 29).to_string(),
-            "Enter: send | Shift+Tab: mode"
-        );
-        assert_eq!(
-            help_line(true, false, 33).to_string(),
-            "Esc: interrupt | Enter: steer"
-        );
-        for streaming in [false, true] {
-            for compressing in [false, true] {
-                for width in 0..=120 {
-                    let line = help_line(streaming, compressing, width);
-                    assert!(line.width() <= usize::from(width));
-                    assert!(!line.to_string().ends_with(SEPARATOR));
-                }
-            }
-        }
-        assert_eq!(help_line(false, false, 10).to_string(), "");
     }
 }

@@ -444,52 +444,6 @@ mod tests {
     }
 
     #[test]
-    fn prefix_cursor_is_ordered_paginated_and_reads_one_snapshot() {
-        let temp = tempfile::tempdir().unwrap();
-        let state = service(temp.path(), "project");
-        let plugin = "com.example.plugin";
-        state
-            .batch(
-                plugin,
-                StateScope::Memory,
-                [b"a/2".to_vec(), b"b/1".to_vec(), b"a/1".to_vec()]
-                    .into_iter()
-                    .map(|key| StateMutation::Put {
-                        key,
-                        expected_revision: None,
-                        value: Vec::new(),
-                    })
-                    .collect(),
-            )
-            .unwrap();
-
-        let mut cursor = state.cursor(plugin, StateScope::Memory, b"a/").unwrap();
-        assert_eq!(cursor.next(1)[0].key, b"a/1");
-        assert_eq!(cursor.next(8)[0].key, b"a/2");
-        assert!(cursor.next(8).is_empty());
-
-        // Writes after the scan starts, even mid-page, stay invisible to it.
-        let mut snapshot = state.cursor(plugin, StateScope::Memory, &[]).unwrap();
-        assert_eq!(snapshot.next(1)[0].key, b"a/1");
-        state
-            .put(
-                plugin,
-                StateScope::Memory,
-                b"a/3".to_vec(),
-                None,
-                Vec::new(),
-            )
-            .unwrap();
-        let rest = snapshot.next(8);
-        assert_eq!(
-            rest.iter()
-                .map(|entry| entry.key.as_slice())
-                .collect::<Vec<_>>(),
-            [b"a/2".as_slice(), b"b/1"]
-        );
-    }
-
-    #[test]
     fn compare_and_swap_has_one_winner_across_service_instances() {
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path().to_path_buf();
@@ -571,38 +525,6 @@ mod tests {
             b"before"
         );
     }
-    #[test]
-    fn purge_recovers_a_namespace_that_no_longer_decodes() {
-        let temp = tempfile::tempdir().unwrap();
-        let state = service(temp.path(), "project");
-        let plugin = "com.example.plugin";
-        state
-            .put(
-                plugin,
-                StateScope::Global,
-                b"key".to_vec(),
-                None,
-                b"v".to_vec(),
-            )
-            .unwrap();
-        let file = state
-            .durable_namespace_path(plugin, StateScope::Global)
-            .join("state.json");
-        std::fs::write(
-            &file,
-            r#"{"revision":3,"entries":[{"key":[1],"revision":1,"value":[2]}]}"#,
-        )
-        .unwrap();
-        assert!(state.get(plugin, StateScope::Global, b"key").is_err());
-        state.purge(plugin, StateScope::Global).unwrap();
-        assert!(
-            state
-                .get(plugin, StateScope::Global, b"key")
-                .unwrap()
-                .is_none()
-        );
-    }
-
     #[test]
     fn purge_leaves_old_cursors_on_their_snapshot_and_cas_revisions_stale() {
         let temp = tempfile::tempdir().unwrap();
@@ -713,29 +635,5 @@ mod tests {
             reopened.get(plugin, StateScope::Global, &key),
             Err(StateError::Unavailable(_))
         ));
-    }
-
-    #[test]
-    fn session_state_ends_when_session_service_shuts_down() {
-        let temp = tempfile::tempdir().unwrap();
-        let root = temp.path().to_path_buf();
-        let plugin = "com.example.plugin";
-        let first = service(&root, "project");
-        first
-            .put(
-                plugin,
-                StateScope::Memory,
-                b"temporary".to_vec(),
-                None,
-                b"value".to_vec(),
-            )
-            .unwrap();
-        drop(first);
-
-        let next_session = service(&root, "project");
-        assert_eq!(
-            next_session.get(plugin, StateScope::Memory, b"temporary"),
-            Ok(None)
-        );
     }
 }

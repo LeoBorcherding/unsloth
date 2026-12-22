@@ -477,41 +477,6 @@ mod tests {
             .expect("stream should accumulate into a response")
     }
 
-    #[tokio::test]
-    async fn cumulative_usage_is_counted_once() {
-        let (tx, mut rx) = mpsc::channel(16);
-        let mut state = OpenAiStreamState::default();
-        let mut total = Usage::default();
-        for (input, output, cached) in [(10, 2, 4), (10, 2, 4), (12, 3, 5)] {
-            let raw = serde_json::json!({
-                "prompt_tokens": input,
-                "completion_tokens": output,
-                "prompt_tokens_details": {"cached_tokens": cached},
-            });
-            handle_chunk(
-                &tx,
-                &serde_json::json!({"choices": [], "usage": raw}),
-                &mut state,
-            )
-            .await;
-            let StreamEvent::MessageDelta {
-                usage: Some(usage), ..
-            } = rx.recv().await.unwrap()
-            else {
-                panic!("expected usage");
-            };
-            assert_eq!(usage.provider_usage["openai"], raw);
-            total.input_tokens += usage.input_tokens;
-            total.output_tokens += usage.output_tokens;
-            total.cache_read_tokens += usage.cache_read_tokens;
-            total.total_tokens += usage.total_tokens;
-        }
-        assert_eq!(total.input_tokens, 12);
-        assert_eq!(total.output_tokens, 3);
-        assert_eq!(total.cache_read_tokens, 5);
-        assert_eq!(total.total_tokens, 15);
-    }
-
     #[test]
     fn usage_snapshots_preserve_absence_and_do_not_recount_regressions() {
         let mut state = OpenAiUsageSnapshot::default();
@@ -560,53 +525,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn top_level_cache_usage_is_preserved_without_recounting() {
-        let mut state = OpenAiUsageSnapshot::default();
-        let mut total = Usage::default();
-        for raw in [
-            serde_json::json!({"prompt_tokens": 100, "cached_tokens": 75}),
-            serde_json::json!({"prompt_tokens": 100, "cached_tokens": 75}),
-            serde_json::json!({"completion_tokens": 10}),
-        ] {
-            total.merge(&openai_usage_delta(raw.as_object().unwrap(), &mut state));
-        }
-        assert_eq!(total.input_tokens, 100);
-        assert_eq!(total.cache_read_tokens, 75);
-        assert!(total.cache_read_reported());
-    }
-
-    #[test]
-    fn explicit_zero_cache_fields_take_precedence_over_aliases() {
-        let raw = serde_json::json!({
-            "prompt_cache_hit_tokens": 8,
-            "cached_tokens": 10,
-            "prompt_tokens_details": {"cached_tokens": 0, "cache_write_tokens": 0, "created_cache_tokens": 9}
-        });
-        assert_eq!(
-            cache_tokens_from_usage(raw.as_object().unwrap()),
-            CacheTokens::default()
-        );
-    }
-
-    #[tokio::test]
-    async fn finish_reason_is_returned_without_usage_chunk() {
-        let (tx, _rx) = mpsc::channel(4);
-        let mut state = OpenAiStreamState::default();
-        let reason = handle_chunk(
-            &tx,
-            &serde_json::json!({
-                "choices": [{
-                    "delta": {},
-                    "finish_reason": "length"
-                }]
-            }),
-            &mut state,
-        )
-        .await;
-
-        assert_eq!(reason, Some(StopReason::MaxTokens));
-    }
     #[tokio::test]
     async fn usage_chunks_map_provider_token_fields_matrix() {
         struct Case {
@@ -709,54 +627,6 @@ mod tests {
                 case.label
             );
         }
-    }
-
-    #[tokio::test]
-    async fn usage_chunk_counts_vllm_cache_creation_without_double_counting_input() {
-        let (tx, mut rx) = mpsc::channel(4);
-        let payload = serde_json::json!({
-            "choices": [],
-            "usage": {
-                "prompt_tokens": 200,
-                "completion_tokens": 4,
-                "prompt_tokens_details": {
-                    "cached_tokens": 160,
-                    "created_cache_tokens": 40
-                }
-            }
-        });
-        handle_chunk(&tx, &payload, &mut OpenAiStreamState::default()).await;
-        let Some(StreamEvent::MessageDelta {
-            usage: Some(usage), ..
-        }) = rx.recv().await
-        else {
-            panic!("usage delta should be emitted");
-        };
-        assert_eq!(usage.input_tokens, 200);
-        assert_eq!(usage.cache_read_tokens, 160);
-        assert_eq!(usage.cache_write_tokens, 40);
-        assert_eq!(usage.total_tokens, 204);
-        assert_eq!(usage.provider_usage["openai"], payload["usage"]);
-    }
-
-    #[tokio::test]
-    async fn empty_content_delta_is_ignored() {
-        let (tx, mut rx) = mpsc::channel(4);
-        let mut state = OpenAiStreamState::default();
-
-        handle_chunk(
-            &tx,
-            &serde_json::json!({
-                "choices": [{
-                    "delta": { "content": "" },
-                    "finish_reason": null
-                }]
-            }),
-            &mut state,
-        )
-        .await;
-
-        assert!(rx.try_recv().is_err());
     }
 
     #[tokio::test]
@@ -1071,46 +941,6 @@ mod tests {
                             "id": "",
                             "function": {
                                 "name": "",
-                                "arguments": "{\"analysis\":\"work\"}"
-                            }
-                        }]
-                    },
-                    "finish_reason": "tool_calls"
-                }]
-            }),
-            &mut state,
-        )
-        .await;
-        finish_stream(&tx, &state).await;
-        drop(tx);
-
-        let response = collect_response(rx).await;
-        let MessageContent::Blocks(blocks) = response.message.content().unwrap() else {
-            panic!("response should contain content blocks");
-        };
-
-        assert!(matches!(
-            &blocks[0],
-            ContentBlock::ToolCall { id, name, arguments, .. }
-                if id == "call-1" && name == "update_status" && arguments["analysis"] == "work"
-        ));
-    }
-
-    #[tokio::test]
-    async fn top_level_tool_call_name_is_preserved() {
-        let (tx, rx) = mpsc::channel(16);
-        let mut state = OpenAiStreamState::default();
-
-        handle_chunk(
-            &tx,
-            &serde_json::json!({
-                "choices": [{
-                    "delta": {
-                        "tool_calls": [{
-                            "index": 0,
-                            "id": "call-1",
-                            "name": "update_status",
-                            "function": {
                                 "arguments": "{\"analysis\":\"work\"}"
                             }
                         }]

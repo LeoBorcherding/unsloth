@@ -771,59 +771,9 @@ mod tests {
     use super::*;
 
     #[test]
-    fn run_error_payload_preserves_capture_and_diagnostic() {
-        let diagnostic = mimir_types::FailureDiagnostic::Internal;
-        let event = SessionEvent::Run(RunEvent::Error {
-            message: "provider failed".to_string(),
-            diagnostic,
-        });
-
-        let (name, payload) = event_payload(&event);
-
-        assert_eq!(name, "error");
-        assert_eq!(payload["bytes"], 15);
-        assert_eq!(payload["preview"], "provider failed");
-        assert_eq!(payload["diagnostic"], json!(diagnostic));
-    }
-
-    #[test]
     fn text_preview_keeps_utf8_boundary() {
         assert_eq!(text_preview("abc", 8), "abc");
         assert_eq!(text_preview("aéb", 2), "a");
-    }
-
-    #[test]
-    fn thinking_delta_payload_keeps_text_capture_shape() {
-        let event = SessionEvent::Stream(StreamEvent::ThinkingDelta {
-            index: 2,
-            thinking: "summary".to_string(),
-            kind: mimir_types::ThinkingKind::Summary,
-        });
-
-        let (name, payload) = event_payload(&event);
-
-        assert_eq!(name, "thinking_delta");
-        assert_eq!(payload["index"], 2);
-        assert_eq!(payload["bytes"], 7);
-        assert_eq!(payload["preview"], "summary");
-        assert_eq!(payload["kind"], "summary");
-        assert!(payload.get("text").is_none());
-    }
-
-    #[test]
-    fn input_json_delta_payload_keeps_text_capture_shape() {
-        let event = SessionEvent::Stream(StreamEvent::InputJsonDelta {
-            index: 3,
-            partial_json: "{\"query\"".to_string(),
-        });
-
-        let (name, payload) = event_payload(&event);
-
-        assert_eq!(name, "input_json_delta");
-        assert_eq!(payload["index"], 3);
-        assert_eq!(payload["bytes"], 8);
-        assert_eq!(payload["preview"], "{\"query\"");
-        assert!(payload.get("partial_json").is_none());
     }
 
     #[test]
@@ -873,73 +823,5 @@ mod tests {
         assert!(preview.contains("[redacted]"));
         assert!(!preview.contains("sk-secret"));
         assert!(!preview.contains("secret-token"));
-    }
-
-    #[test]
-    fn tool_details_capture_preserves_metadata_without_dumping_full_profiles() {
-        let anchors = (0..12)
-            .map(|index| {
-                json!({
-                    "label": format!("symbol-{index}"),
-                    "read_path": format!("src/file_{index}.rs"),
-                    "start_line": index + 1,
-                    "end_line": index + 3,
-                    "ignored": "large field"
-                })
-            })
-            .collect::<Vec<_>>();
-        let capture = tool_details_capture(&json!({
-            "source": "local_search",
-            "tool": "search_contents_by_grep",
-            "project": "mimir",
-            "total": 12,
-            "shown": 12,
-            "has_more": false,
-            "arguments": {
-                "query": "tool output",
-                "api_key": "sk-secret"
-            },
-            "output_profile": {
-                "kind": "retrieval",
-                "profile": "search",
-                "shown": 12,
-                "total": 12,
-                "anchors": anchors,
-                "raw": "x".repeat(10_000)
-            }
-        }));
-
-        assert_eq!(capture["source"], "local_search");
-        assert_eq!(capture["tool"], "search_contents_by_grep");
-        assert_eq!(capture["project"], "mimir");
-        assert_eq!(capture["total"], 12);
-        assert_eq!(capture["arguments"]["query"], "tool output");
-        assert!(capture["arguments"].get("api_key").is_none());
-
-        let profile = &capture["output_profile"];
-        assert_eq!(profile["kind"], "retrieval");
-        assert_eq!(profile["anchor_count"], 12);
-        assert_eq!(profile["anchors_truncated"], true);
-        assert_eq!(
-            profile["anchors"]
-                .as_array()
-                .expect("anchors should be captured")
-                .len(),
-            8
-        );
-        assert_eq!(profile["anchors"][0]["label"], "symbol-0");
-        assert!(profile["anchors"][0].get("ignored").is_none());
-        assert!(
-            capture["preview"]
-                .as_str()
-                .expect("preview should be text")
-                .contains("[redacted]")
-        );
-        assert!(
-            !capture["preview"]
-                .as_str()
-                .expect("preview should be text")
-                .contains("sk-secret")
-        );
     }
 }

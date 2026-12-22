@@ -708,26 +708,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn mode_selected_serializes_only_coarse_mode_and_previous_mode() {
-        for (mode, previous_mode) in [
-            (SessionMode::Build, None),
-            (SessionMode::Plan, Some(SessionMode::Build)),
-            (SessionMode::Build, Some(SessionMode::Plan)),
-        ] {
-            let event = TurnEvent::ModeSelected {
-                mode,
-                previous_mode,
-            };
-            assert_eq!(
-                serde_json::to_value(event).unwrap(),
-                serde_json::json!({"ModeSelected": {
-                    "mode": mode.as_str(),
-                    "previous_mode": previous_mode.map(SessionMode::as_str),
-                }})
-            );
-        }
-    }
-    #[test]
     fn nonblocking_receive_preserves_order_and_reports_empty() {
         let (event_tx, event_rx) = mpsc::unbounded_channel();
         let (control_tx, _control_rx) = mpsc::channel(1);

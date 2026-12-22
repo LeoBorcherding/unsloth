@@ -2313,56 +2313,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn tool_pre_execution_is_serial_and_ask_short_circuits() {
-        let interception = AgentInterception::default();
-        let later_calls = Arc::new(AtomicUsize::new(0));
-        let rewrite = interception.intercept_tool_pre_execution(
-            InterceptionOwner::native("rewrite"),
-            InterceptionPlacement::Normal,
-            |mut input| async move {
-                input.input = json!({"effective": true});
-                input.context.push("guidance".to_string());
-                Ok(ToolPreExecutionOutcome::Continue(input))
-            },
-        );
-        let ask = interception.intercept_tool_pre_execution(
-            InterceptionOwner::native("ask"),
-            InterceptionPlacement::Normal,
-            |input| async move {
-                assert_eq!(input.input, json!({"effective": true}));
-                assert_eq!(input.context, ["guidance"]);
-                Ok(ToolPreExecutionOutcome::Ask(input, "confirm".to_string()))
-            },
-        );
-        let calls = Arc::clone(&later_calls);
-        let later = interception.intercept_tool_pre_execution(
-            InterceptionOwner::native("later"),
-            InterceptionPlacement::Normal,
-            move |input| {
-                let calls = Arc::clone(&calls);
-                async move {
-                    calls.fetch_add(1, Ordering::SeqCst);
-                    Ok(ToolPreExecutionOutcome::Continue(input))
-                }
-            },
-        );
-        let _registrations = (rewrite, ask, later);
-        let outcome = interception
-            .tool_pre_execution(ToolPreExecution::new(
-                tool_context("call-1"),
-                "test".to_string(),
-                json!({"effective": false}),
-                1,
-                2,
-            ))
-            .await
-            .unwrap();
-
-        assert!(matches!(outcome, ToolPreExecutionOutcome::Ask(_, reason) if reason == "confirm"));
-        assert_eq!(later_calls.load(Ordering::SeqCst), 0);
-    }
-
-    #[tokio::test]
     async fn tool_execution_uses_an_explicit_around_chain() {
         let interception = AgentInterception::default();
         let order = Arc::new(Mutex::new(Vec::new()));

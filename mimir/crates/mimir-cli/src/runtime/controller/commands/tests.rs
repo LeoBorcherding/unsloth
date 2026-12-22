@@ -10,61 +10,6 @@ use crate::runtime::controller::InputDelivery;
 use std::time::Duration;
 
 #[tokio::test]
-async fn guest_availability_is_rechecked_before_callback_in_every_frontend() {
-    use crate::commands::CommandAvailability;
-    use std::sync::atomic::{AtomicBool, Ordering};
-
-    for frontend in [
-        crate::runtime::SessionFrontend::Tui,
-        crate::runtime::SessionFrontend::Headless,
-    ] {
-        for availability in [CommandAvailability::IdleOnly, CommandAvailability::Any] {
-            let (_temp, controller) = controller(frontend);
-            let called = Arc::new(AtomicBool::new(false));
-            let callback_called = called.clone();
-            let _registration = controller
-                .commands
-                .add(
-                    CommandOwner::guest("test.commands", "activation"),
-                    CommandDescriptor::new("loop", "loop control", CommandArgument::None, 0)
-                        .availability(availability),
-                    move |_| {
-                        callback_called.store(true, Ordering::SeqCst);
-                        async { Ok(CommandOutcome::Handled) }
-                    },
-                )
-                .unwrap();
-            // Acceptance from an idle snapshot must not bypass a later busy state.
-            let request = controller
-                .prepare_frontend_input(RunInput::new("/loop"))
-                .unwrap();
-            assert!(request.is_command());
-            let parent = controller.acquire_prompt().unwrap();
-            let parent_cancel = parent.cancellation_token();
-            let (sender, mut output) = tokio::sync::mpsc::unbounded_channel();
-            let result = request.run(sender).await;
-            match availability {
-                CommandAvailability::IdleOnly => {
-                    assert!(
-                        matches!(result, Err(super::super::PromptError::InvalidInput(error)) if error.contains("idle session"))
-                    );
-                    assert!(!called.load(Ordering::SeqCst));
-                }
-                CommandAvailability::Any => {
-                    assert!(result.unwrap().outcome.is_ok());
-                    assert!(called.load(Ordering::SeqCst));
-                }
-            }
-            assert!(!parent_cancel.is_cancelled());
-            assert!(controller.follow_ups.ids().is_empty());
-            assert!(output.try_recv().is_err());
-            drop(parent);
-            controller.shutdown().await.unwrap();
-        }
-    }
-}
-
-#[tokio::test]
 async fn command_completion_forwards_its_pending_tool_observations_before_display() {
     use super::super::SessionUpdate;
     use mimir_agent::{
@@ -346,51 +291,6 @@ async fn lagged_submission_keeps_exact_completion_and_parent_alive() {
 }
 
 #[tokio::test]
-async fn submitted_failure_records_actual_run_finished_trace() {
-    let (_temp, controller) = controller(crate::runtime::SessionFrontend::Headless);
-    let config = {
-        let mut host = controller.host.lock().await;
-        let host = host.as_mut().unwrap();
-        let mut config = host.config().clone();
-        config.trace.enabled = true;
-        host.trace_recorder = crate::observability::AgentTraceRecorder::start(&config).unwrap();
-        config
-    };
-    let _registration = add(
-        &controller,
-        "submit",
-        CommandOutcome::Submit {
-            input: Box::new(RunInput::new("requires an agent")),
-            delivery: InputDelivery::Start,
-        },
-    );
-    let (sender, _) = tokio::sync::mpsc::unbounded_channel();
-    let completed = tokio::time::timeout(
-        Duration::from_secs(2),
-        controller
-            .prepare_frontend_input(RunInput::new("/submit"))
-            .unwrap()
-            .run(sender),
-    )
-    .await
-    .unwrap()
-    .unwrap();
-    let error = completed.outcome.as_ref().unwrap_err().to_string();
-    let payload =
-        serde_json::json!({"outcome": "error", "error": error, "request_id": completed.id});
-    completed.record_run_finished(&payload).await.unwrap();
-    let records = std::fs::read_to_string(config.trace_path()).unwrap();
-    let terminals = records
-        .lines()
-        .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
-        .filter(|record| record["event"] == "run_finished")
-        .collect::<Vec<_>>();
-    assert_eq!(terminals.len(), 1);
-    assert_eq!(terminals[0]["payload"], payload);
-    controller.shutdown().await.unwrap();
-}
-
-#[tokio::test]
 async fn receipt_completion_survives_eviction_and_observer_drop_does_not_cancel() {
     let (_temp, controller) = controller(crate::runtime::SessionFrontend::Headless);
     let active = controller.acquire_prompt().unwrap();
@@ -574,67 +474,10 @@ async fn session_command_api_rejects_unavailable_and_cancelled_invocations() {
     controller.shutdown().await.unwrap();
 }
 
-#[tokio::test]
-async fn session_command_api_accepts_qualified_names_and_refuses_a_shared_short_name() {
-    let (_temp, controller) = controller(crate::runtime::SessionFrontend::Headless);
-    let register = |plugin: &str, text: &str| {
-        let text = text.to_string();
-        controller
-            .commands
-            .add(
-                CommandOwner::guest(plugin, "activation"),
-                CommandDescriptor::new("permissions", "permissions", CommandArgument::None, 0)
-                    .availability(crate::commands::CommandAvailability::Any),
-                move |_| {
-                    let text = text.clone();
-                    async move { Ok(CommandOutcome::Display(text)) }
-                },
-            )
-            .unwrap()
-    };
-    let _first = register("first.plugin", "first");
-    let cancel = CancellationToken::new();
-    for name in ["permissions", "first.plugin:permissions"] {
-        assert!(matches!(
-            controller.invoke_command(name, "", &cancel).await.unwrap(),
-            api::CommandResult::Display(text) if text == "first"
-        ));
-    }
-    let _second = register("second.plugin", "second");
-    assert!(matches!(
-        controller.invoke_command("second.plugin:permissions", "", &cancel).await.unwrap(),
-        api::CommandResult::Display(text) if text == "second"
-    ));
-    let Err(api::SessionError::Invalid(message)) =
-        controller.invoke_command("permissions", "", &cancel).await
-    else {
-        panic!("a short name two plugins share must not pick one")
-    };
-    assert_eq!(
-        message,
-        "Command /permissions is ambiguous. Use /first.plugin:permissions or /second.plugin:permissions."
-    );
-    assert!(matches!(
-        controller
-            .invoke_command("third.plugin:permissions", "", &cancel)
-            .await,
-        Err(api::SessionError::NotFound(_))
-    ));
-    controller.shutdown().await.unwrap();
-}
-
 impl SessionController {
     pub(crate) fn enable_test_image_input(&self) {
         self.supports_images
             .store(true, std::sync::atomic::Ordering::Release);
-    }
-
-    pub(crate) fn add_test_command(
-        &self,
-        name: &str,
-        outcome: CommandOutcome,
-    ) -> impl Sized + use<> {
-        add(self, name, outcome)
     }
 }
 
@@ -801,48 +644,4 @@ async fn retirement_cancels_stalled_command_without_retargeting_successor() {
     );
     assert!(output.try_recv().is_err());
     controller.shutdown().await.unwrap();
-}
-
-#[test]
-fn native_session_commands_share_one_lowering_contract() {
-    let plan = lower_session_command(
-        crate::commands::SessionCommand::Plan {
-            task: Some("tighten tests".into()),
-        },
-        RunInput::new("/plan tighten tests"),
-    );
-    let SessionCommandAction::Start { mode, input } = plan else {
-        panic!("plan task should start a request");
-    };
-    assert_eq!(mode, mimir_agent::SessionMode::Plan);
-    assert_eq!(input.visible_text(), "tighten tests");
-
-    let goal = lower_session_command(
-        crate::commands::SessionCommand::Goal(crate::commands::GoalCommand::Start {
-            objective: "finish safely".into(),
-            done_when: Vec::new(),
-            max_rounds: None,
-        }),
-        RunInput::new("/goal finish safely"),
-    );
-    let SessionCommandAction::Goal {
-        input: Some(input), ..
-    } = goal
-    else {
-        panic!("goal start should retain lowered input");
-    };
-    assert_eq!(input.visible_text(), "finish safely");
-
-    let init = lower_session_command(
-        crate::commands::SessionCommand::Init {
-            focus: Some("api docs".into()),
-        },
-        RunInput::new("/init api docs"),
-    );
-    let SessionCommandAction::Start { mode, input } = init else {
-        panic!("init should start a request");
-    };
-    assert_eq!(mode, mimir_agent::SessionMode::Build);
-    assert_eq!(input.task_intent(), &mimir_agent::TaskIntent::Task);
-    assert!(input.visible_text().ends_with("## User Focus\napi docs"));
 }

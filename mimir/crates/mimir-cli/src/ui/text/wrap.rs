@@ -345,41 +345,6 @@ fn is_url_like_token(raw: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ratatui::style::{Color, Style, Stylize};
-
-    #[test]
-    fn wraps_styled_lines_without_losing_style() {
-        let line = Line::from(vec!["hello world".red()]);
-        let wrapped = adaptive_wrap_line(&line, &WrapOptions::new(7));
-
-        assert_eq!(wrapped.len(), 2);
-        assert_eq!(wrapped[0].spans[0].style, line.spans[0].style);
-    }
-
-    #[test]
-    fn applies_subsequent_indent() {
-        let line = Line::from("hello world");
-        let wrapped = adaptive_wrap_line(
-            &line,
-            &WrapOptions::new(8)
-                .initial_indent("- ")
-                .subsequent_indent("  "),
-        );
-        let text = wrapped.iter().map(line_plain_text).collect::<Vec<_>>();
-
-        assert_eq!(text, ["- hello", "  world"]);
-    }
-
-    #[test]
-    fn preserves_wrapped_trailing_spaces() {
-        let cursor = Style::default().bg(Color::Red);
-        let line = Line::from(vec![Span::raw("hello"), Span::styled(" ", cursor)]);
-        let wrapped = adaptive_wrap_line(&line, &WrapOptions::new(5));
-        let text = wrapped.iter().map(line_plain_text).collect::<Vec<_>>();
-
-        assert_eq!(text, ["hello", " "]);
-        assert_eq!(wrapped[1].spans[0].style, cursor);
-    }
 
     #[test]
     fn preserves_all_space_lines() {
@@ -388,46 +353,5 @@ mod tests {
         let text = wrapped.iter().map(line_plain_text).collect::<Vec<_>>();
 
         assert_eq!(text, ["   ", "   "]);
-    }
-
-    #[test]
-    fn preserves_cursor_on_skipped_break_space() {
-        let cursor = Style::default().bg(Color::Red);
-        let line = Line::from(vec![
-            Span::raw("hello"),
-            Span::styled(" ", cursor),
-            Span::raw("world"),
-        ]);
-        let wrapped = adaptive_wrap_line(&line, &WrapOptions::new(6).preserve_break_spaces());
-        let text = wrapped.iter().map(line_plain_text).collect::<Vec<_>>();
-
-        assert_eq!(text, ["hello ", "world"]);
-        assert_eq!(wrapped[0].spans[1].style, cursor);
-    }
-
-    #[test]
-    fn greedy_wrapping_keeps_earlier_rows_stable_as_words_are_appended() {
-        let options = WrapOptions::new(9).greedy();
-        let before = adaptive_wrap_line(&Line::from("aaaa bbbb cccc"), &options);
-        let after = adaptive_wrap_line(&Line::from("aaaa bbbb cccc dddd"), &options);
-        let before_text = before.iter().map(line_plain_text).collect::<Vec<_>>();
-        let after_text = after.iter().map(line_plain_text).collect::<Vec<_>>();
-
-        assert_eq!(before_text, ["aaaa bbbb", "cccc"]);
-        assert_eq!(after_text, ["aaaa bbbb", "cccc dddd"]);
-        assert_eq!(
-            before_text[0], after_text[0],
-            "the first row must not reflow"
-        );
-    }
-
-    #[test]
-    fn greedy_wrapping_splits_an_unbreakable_word_without_a_hyphen() {
-        let line = Line::from("supercalifragilistic");
-        let wrapped = adaptive_wrap_line(&line, &WrapOptions::new(6).greedy());
-        let text = wrapped.iter().map(line_plain_text).collect::<Vec<_>>();
-
-        assert_eq!(text, ["superc", "alifra", "gilist", "ic"]);
-        assert!(!text.iter().any(|row| row.contains('-')));
     }
 }

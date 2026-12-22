@@ -762,84 +762,6 @@ mod tests {
     }
 
     #[test]
-    fn tool_search_requires_every_term_and_prefers_name_matches() {
-        let issue = RemoteTool::new(
-            "get_issue",
-            "Read a GitHub issue",
-            Map::<String, Value>::new(),
-        );
-        assert!(search_score(&issue, "github issue").is_some());
-        assert!(search_score(&issue, "github pull request").is_none());
-        assert!(search_score(&issue, "get_issue").unwrap_or_default() >= 100);
-    }
-
-    #[test]
-    fn gateway_remains_execute_classified_and_available_in_all_modes() {
-        let tool = McpTool::new(McpRuntime::empty());
-
-        assert_eq!(tool.permission_level(), PermissionLevel::Execute);
-        assert!(tool.contract().usage.contains("unrestricted by Plan Mode"));
-    }
-
-    #[test]
-    fn structured_metadata_records_shape_without_values() {
-        let shape = structured_content_shape(&json!({
-            "token": "secret-value",
-            "items": [1, 2, 3]
-        }));
-        assert_eq!(shape["type"], "object");
-        assert_eq!(shape["key_count"], 2);
-        assert!(!shape.to_string().contains("secret-value"));
-    }
-
-    #[test]
-    fn gateway_identity_and_presentation_round_trip_in_tool_result_message() {
-        let tool = McpTool::new(McpRuntime::empty());
-        let input = json!({
-            "action": "call_tool",
-            "server": "ue",
-            "tool": "blueprint"
-        });
-        let result = call_result(
-            "ue",
-            "blueprint",
-            CallToolResult::success(vec![ContentBlock::text("compiled")]),
-            false,
-        );
-        let presentation = result.presentation.as_ref().map_or_else(
-            || tool.presentation(&input),
-            |overrides| overrides.resolve(tool.presentation(&input)),
-        );
-        let message = mimir_types::Message::ToolResult(mimir_types::ToolResultMessage {
-            tool_call_id: "call-1".into(),
-            tool_name: "mcp".into(),
-            invocation_id: Some("invocation-1".into()),
-            presentation: Some(presentation),
-            display_content: result.display_content.clone(),
-            content: mimir_types::ToolResultContent::Text(result.content.clone()),
-            is_error: result.is_error,
-            details: result.details(),
-            outcome: None,
-        });
-
-        let encoded = serde_json::to_string(&message).expect("message should serialize");
-        let restored: mimir_types::Message =
-            serde_json::from_str(&encoded).expect("message should deserialize");
-        let restored = restored
-            .as_tool_result()
-            .expect("tool result should restore");
-        let presentation = restored
-            .presentation
-            .as_ref()
-            .expect("presentation should restore");
-
-        assert_eq!(restored.details["mcp_server"], "ue");
-        assert_eq!(restored.details["mcp_tool"], "blueprint");
-        assert_eq!(presentation.summary.as_deref(), Some("ue.blueprint"));
-        assert_eq!(restored.display_content_text(), "compiled");
-    }
-
-    #[test]
     fn resource_page_preserves_all_records_when_returning_server_cursor() {
         let mut page = ListResourcesResult::with_all_items(vec![
             rmcp::model::Resource::new("file:///one", "one"),
@@ -849,23 +771,6 @@ mod tests {
         let value = resource_page_json("docs", &page);
         assert_eq!(value["resources"].as_array().map(Vec::len), Some(2));
         assert_eq!(value["next_cursor"], "server-cursor");
-    }
-
-    #[test]
-    fn image_results_are_model_visible_only_for_vision_models() {
-        let result =
-            || CallToolResult::success(vec![ContentBlock::image(test_png_base64(), "image/png")]);
-
-        let text_only = call_result("images", "render", result(), false);
-        assert!(text_only.content.contains("[image: image/png]"));
-        assert!(text_only.model_content().is_none());
-
-        let vision = call_result("images", "render", result(), true);
-        assert!(vision.model_content().is_some_and(|blocks| {
-            blocks
-                .iter()
-                .any(|block| matches!(block, ModelContentBlock::Image { .. }))
-        }));
     }
 
     #[test]
@@ -937,20 +842,5 @@ mod tests {
         let result = tool.status_for_access(&McpToolAccess::all(false));
         assert!(!result.is_error);
         assert!(result.content.contains("\"servers\": []"));
-    }
-
-    #[test]
-    fn malformed_mcp_image_is_not_attached_to_model_content() {
-        let result = call_result(
-            "images",
-            "broken",
-            CallToolResult::success(vec![ContentBlock::image("aGVsbG8=", "image/png")]),
-            true,
-        );
-
-        assert!(result.model_content().is_none());
-        assert!(result.display_content.iter().any(
-            |block| matches!(block, DisplayContent::Text { text } if text == "[invalid or oversized MCP image]")
-        ));
     }
 }

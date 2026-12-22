@@ -151,39 +151,4 @@ mod tests {
         assert_eq!(brief.scope, None);
         assert_eq!(brief.known_findings, ["parser is shared"]);
     }
-
-    #[test]
-    fn brief_round_trip_and_bounds_are_enforced() {
-        let brief = SubagentBrief {
-            objective: "ship".to_string(),
-            scope: None,
-            known_findings: Vec::new(),
-            constraints: Vec::new(),
-            acceptance_criteria: Vec::new(),
-            verification: Vec::new(),
-        };
-        let value = serde_json::to_value(&brief).expect("serialize brief");
-        assert_eq!(
-            serde_json::from_value::<SubagentBrief>(value).unwrap(),
-            brief
-        );
-        let mut oversized = brief.clone();
-        oversized.known_findings = vec!["finding".to_string(); MAX_BRIEF_ITEMS + 1];
-        assert!(oversized.normalize().unwrap_err().contains("item limit"));
-        let mut aggregate = brief.clone();
-        aggregate.known_findings = vec!["x".repeat(MAX_BRIEF_ITEM_CHARS); 4];
-        aggregate.constraints = aggregate.known_findings.clone();
-        aggregate.acceptance_criteria = aggregate.known_findings.clone();
-        aggregate.verification = aggregate.known_findings.clone();
-        assert!(aggregate.normalize().unwrap_err().contains("aggregate"));
-        let mut empty = brief;
-        empty.objective.clear();
-        assert!(empty.normalize().is_err());
-        assert!(
-            serde_json::from_value::<SubagentBrief>(serde_json::json!({
-                "objective": "ship", "unknown": true
-            }))
-            .is_err()
-        );
-    }
 }

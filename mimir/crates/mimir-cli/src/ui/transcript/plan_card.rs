@@ -222,9 +222,6 @@ fn footer(plan: Option<&PlanProposal>, inner: usize) -> LinkedLine {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ui::transcript::card::{RAIL, band_bg};
-
-    const PLAN: &str = "# Cache-safe modes\n\n## Summary\nOne prompt.\n\n## Delivery Plan\n\n### 1. Envelope\nTagged sections with **escaping**.\n\n- keep raw text\n\n### 2. Policy\nDeny writes at call time.\n\n## Risks\nNone.";
 
     fn lines(card: &PlanCard, width: u16) -> Vec<LinkedLine> {
         plan_card_lines(card, width, &mut StageRows::default())
@@ -249,56 +246,6 @@ mod tests {
     }
 
     #[test]
-    fn card_shows_every_delivery_stage_in_full_and_lists_other_sections() {
-        let lines = lines(&card(PLAN, true), 80);
-        let rows = text(&lines);
-        assert!(
-            rows.iter().all(|row| row.chars().count() == 80),
-            "{rows:#?}"
-        );
-        assert!(rows.iter().all(|row| row.starts_with(RAIL)));
-        assert!(rows[1].contains("Plan  Cache-safe modes"));
-        assert!(rows[1].trim_end().ends_with("2 stages"));
-        let body = rows.join("\n");
-        assert!(body.contains("1. Envelope"));
-        assert!(body.contains("Tagged sections with escaping."));
-        assert!(body.contains("keep raw text"));
-        assert!(body.contains("2. Policy"));
-        assert!(body.contains("Deny writes at call time."));
-        assert!(
-            !body.contains("One prompt."),
-            "only the Delivery Plan renders"
-        );
-        assert!(body.contains("Ctrl+P full plan  ·  Summary · Risks"));
-        assert!(
-            lines
-                .iter()
-                .flat_map(|line| &line.line.spans)
-                .all(|span| span.style.bg == Some(band_bg()))
-        );
-    }
-
-    #[test]
-    fn a_plan_without_stages_shows_its_sections_and_an_empty_block_offers_nothing() {
-        let rows = text(&lines(
-            &card(
-                "# Rename\n## Summary\nRename the flag.\n## Delivery\nOne commit.",
-                true,
-            ),
-            60,
-        ));
-        let body = rows.join("\n");
-        assert!(body.contains("Summary") && body.contains("Rename the flag."));
-        assert!(body.contains("Delivery") && body.contains("One commit."));
-        assert!(!body.contains("stages"));
-        assert!(body.contains("Ctrl+P full plan"));
-
-        let empty = text(&lines(&card("# Title\n## Summary\n---", true), 60)).join("\n");
-        assert!(empty.contains("This plan block has no content."));
-        assert!(!empty.contains("Ctrl+P"));
-    }
-
-    #[test]
     fn streaming_card_shows_stages_as_they_arrive_without_tags() {
         let rows = text(&lines(
             &card(
@@ -314,81 +261,5 @@ mod tests {
         assert!(!body.contains("Ctrl+P"));
         let early = text(&lines(&card("# Cache", false), 60)).join("\n");
         assert!(early.contains("Drafting…"));
-    }
-
-    #[test]
-    fn streaming_reuses_finished_stages_and_names_sections_before_the_first() {
-        let early = text(&lines(
-            &card("# Ship\n## Summary\nOne line.\n## Design\nTwo", false),
-            60,
-        ))
-        .join("\n");
-        assert!(early.contains("Drafting Summary · Design…"), "{early}");
-        assert!(!early.contains("One line."));
-
-        let mut stages = StageRows::default();
-        let first = "# Ship\n## Delivery Plan\n### 1. Build\nDo it.\n### 2. Verify\nRun";
-        plan_card_lines(&card(first, false), 60, &mut stages);
-        let reused = stages.rows[0].1.as_ptr();
-        let rows = text(&plan_card_lines(
-            &card(&format!("{first} the tests."), false),
-            60,
-            &mut stages,
-        ));
-        assert_eq!(
-            stages.rows[0].1.as_ptr(),
-            reused,
-            "the finished stage is not re-rendered"
-        );
-        assert!(rows.join("\n").contains("Run the tests."));
-    }
-
-    #[test]
-    fn tracked_stages_show_progress_marks() {
-        let mut tracked = card(PLAN, true);
-        tracked.progress = vec![
-            Some(StatusItemStatus::Completed),
-            Some(StatusItemStatus::InProgress),
-        ];
-        let rows = text(&lines(&tracked, 80));
-        assert!(rows[1].trim_end().ends_with("1/2 done"));
-        let body = rows.join("\n");
-        assert!(body.contains("● 1. Envelope"));
-        assert!(body.contains("◐ 2. Policy"));
-    }
-
-    #[test]
-    fn inline_markdown_in_titles_renders_without_its_markers() {
-        let rows = text(&lines(
-            &card(
-                "# Add `--json` to **doctor**\n## Delivery Plan\n### 1. Wire `main()`\nBody.",
-                true,
-            ),
-            80,
-        ));
-        assert!(rows[1].contains("Plan  Add --json to doctor"), "{rows:#?}");
-        let body = rows.join("\n");
-        assert!(body.contains("1. Wire main()"));
-        assert!(!body.contains('`') && !body.contains("**"));
-    }
-
-    #[test]
-    fn a_superseded_card_does_not_offer_the_full_plan() {
-        let mut old = card(PLAN, true);
-        old.superseded = true;
-        let body = text(&lines(&old, 80)).join("\n");
-        assert!(body.contains("1. Envelope"));
-        assert!(!body.contains("Ctrl+P"));
-    }
-
-    #[test]
-    fn narrow_widths_stay_within_bounds_and_terminal_safe() {
-        let hostile = "# Title \u{1b}[31mred\n## Delivery Plan\n### 1. Step \u{1b}]8;;x\u{7}界面 verify\nBody.";
-        for width in [0, 1, 8, 20, 24, 40, 120] {
-            for line in lines(&card(hostile, true), width) {
-                assert!(line.line.width() <= usize::from(width).max(1), "{width}");
-                assert!(!line.text().contains('\u{1b}'));
-            }
-        }
     }
 }

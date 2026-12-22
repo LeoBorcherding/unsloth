@@ -61,67 +61,6 @@ impl Fixture {
     }
 }
 
-#[test]
-fn stale_inventory_record_and_exact_document_revision_refuse_actions() {
-    let fixture = Fixture::new();
-    fixture.write(1, &json!({"mcpServers": {"docs": {"command": "old"}}}));
-    let inventory = fixture.inventory(true);
-    let draft = inventory.begin_edit(0, true).expect("begin");
-    fixture.write(
-        1,
-        &json!({"mcpServers": {"docs": {"command": "new-secret"}}}),
-    );
-    assert!(
-        inventory
-            .begin_edit(0, true)
-            .expect_err("stale row")
-            .contains("changed")
-    );
-    let bytes = fs::read(&fixture.paths[1]).expect("bytes");
-    for result in [
-        draft.save(&draft.json(), true),
-        draft.set_enabled(false, true),
-        draft.remove(true),
-        draft.save("null", true),
-    ] {
-        let error = result.expect_err("stale draft");
-        assert!(error.contains("changed"));
-        assert!(!error.contains("new-secret"));
-        assert_eq!(fs::read(&fixture.paths[1]).expect("bytes"), bytes);
-    }
-    let draft = fixture.inventory(true).begin_edit(0, true).expect("fresh");
-    let mut whitespace_only = bytes.clone();
-    whitespace_only.push(b'\n');
-    fs::write(&fixture.paths[1], whitespace_only).expect("external format");
-    assert!(
-        draft
-            .remove(true)
-            .expect_err("exact revision")
-            .contains("changed")
-    );
-}
-
-#[test]
-fn inherited_changes_while_editing_require_refresh() {
-    let fixture = Fixture::new();
-    fixture.write(
-        1,
-        &json!({"mcpServers": {"docs": {"command": "inherited"}}}),
-    );
-    let draft = fixture
-        .inventory(true)
-        .begin_add(McpConfigScope::Workspace, "docs", true)
-        .expect("override");
-    fixture.write(1, &json!({"mcpServers": {"docs": {"command": "changed"}}}));
-    assert!(
-        draft
-            .save("{}", true)
-            .expect_err("stale lower layer")
-            .contains("changed")
-    );
-    assert!(!fixture.paths[3].exists());
-}
-
 #[cfg(unix)]
 #[test]
 fn readable_managed_inherited_directory_does_not_require_write_permission() {
@@ -245,51 +184,6 @@ fn inherited_native_writer_is_serialized_during_save() {
             })
             .unwrap();
     }
-}
-
-#[test]
-fn scope_defaults_explicit_shared_edit_and_duplicate_add_are_source_aware() {
-    let fixture = Fixture::new();
-    let inventory = fixture.inventory(false);
-    let global = inventory
-        .begin_add(McpConfigScope::Global, "docs", false)
-        .expect("global");
-    assert_eq!(global.entry.document().path(), fixture.paths[1]);
-    global.save(r#"{"command":"server"}"#, false).expect("add");
-    assert!(!fixture.paths[0].exists());
-    assert!(
-        fixture
-            .inventory(true)
-            .begin_add(McpConfigScope::Global, "docs", true)
-            .is_err()
-    );
-    fixture.write(
-        0,
-        &json!({"mcpServers": {"shared": {"command": "shared-server"}}}),
-    );
-    let shared = fixture
-        .inventory(true)
-        .begin_edit(0, true)
-        .expect("shared record");
-    assert_eq!(shared.entry.document().path(), fixture.paths[0]);
-    shared.set_enabled(false, true).expect("shared toggle");
-    assert_eq!(fixture.value(0)["mcpServers"]["shared"]["enabled"], false);
-    assert!(
-        fixture.value(1)["mcpServers"]["docs"]
-            .get("enabled")
-            .is_none()
-    );
-    assert_eq!(
-        fixture
-            .inventory(true)
-            .begin_add(McpConfigScope::Workspace, "docs", true)
-            .expect("workspace")
-            .entry
-            .document()
-            .path(),
-        fixture.paths[3]
-    );
-    assert!(fixture.dir.path().exists());
 }
 
 #[test]

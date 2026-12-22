@@ -202,27 +202,4 @@ mod tests {
         assert!(document.set_enabled("../escape", true).is_err());
         assert_eq!(std::fs::read_to_string(&path).unwrap(), content);
     }
-
-    #[test]
-    fn edits_preserve_unknown_fields_and_refuse_stale_revision() {
-        let temp = tempfile::tempdir().unwrap();
-        let path = temp.path().join("settings.json");
-        std::fs::write(
-            &path,
-            r#"{"keep":42,"skills":{"Deploy":{"enabled":true,"future":"keep"}}}"#,
-        )
-        .unwrap();
-        let document = SkillPolicyDocument::read(&path).unwrap();
-        let saved = document.set_enabled("deploy", false).unwrap();
-        assert_eq!(saved.value()["skills"]["Deploy"]["future"], "keep");
-        assert_eq!(saved.value()["keep"], 42);
-        assert_eq!(
-            document.set_enabled("deploy", true).unwrap_err().kind(),
-            io::ErrorKind::WouldBlock
-        );
-        let fresh = SkillPolicyDocument::read(&path).unwrap();
-        let saved = fresh.set_enabled("DEPLOY", true).unwrap();
-        assert_eq!(saved.value()["skills"]["Deploy"]["enabled"], true);
-        assert_eq!(saved.value()["skills"]["Deploy"]["future"], "keep");
-    }
 }

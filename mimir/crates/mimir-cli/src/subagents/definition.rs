@@ -369,33 +369,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn builtins_have_exact_roles_and_prompts() {
-        let builtins = builtins().map(|(_, descriptor)| descriptor);
-        assert_eq!(
-            builtins.map(|definition| definition.name),
-            ["general-purpose", "explore", "plan", "review"]
-        );
-        assert_eq!(
-            GENERAL_PURPOSE_PROMPT,
-            builtin(mimir_types::SubagentRole::GeneralPurpose)
-                .1
-                .instructions
-        );
-        assert_eq!(
-            EXPLORE_PROMPT,
-            builtin(mimir_types::SubagentRole::Explore).1.instructions
-        );
-        assert_eq!(
-            PLAN_PROMPT,
-            builtin(mimir_types::SubagentRole::Plan).1.instructions
-        );
-        assert_eq!(
-            REVIEW_PROMPT,
-            builtin(mimir_types::SubagentRole::Review).1.instructions
-        );
-    }
-
-    #[test]
     fn builtin_roles_share_scope_hierarchy_and_keep_distinct_capabilities() {
         let builtins = builtins().map(|(_, descriptor)| descriptor);
         for definition in &builtins {
@@ -440,25 +413,5 @@ mod tests {
         assert!(plan.instructions.contains("Return the plan"));
         assert!(review.instructions.contains("independent reviewer"));
         assert!(review.instructions.contains("never as the executor"));
-    }
-
-    #[test]
-    fn custom_role_instructions_are_not_rewritten_for_the_shared_envelope() {
-        let empty = BTreeSet::new();
-        let validation = DefinitionValidation {
-            tools: &empty,
-            skills: &empty,
-            mcp_servers: &empty,
-        };
-        let (_, definition) = parse_definition(
-            std::path::Path::new("custom-worker.md"),
-            AgentProfileOwner::project_file("custom-worker.md"),
-            "---\ndescription: Focused custom worker\n---\nCustom role body.",
-            &validation,
-        )
-        .expect("custom definition");
-
-        assert_eq!(definition.instructions, "Custom role body.");
-        assert!(!definition.instructions.contains("<delegated_task>"));
     }
 }

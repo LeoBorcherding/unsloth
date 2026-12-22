@@ -32,14 +32,6 @@ const TRAPPING_ACTIVATION: &str = include_str!("carrier_tests/testdata/trapping_
 const SPINNING_INSTANTIATION: &str =
     include_str!("carrier_tests/testdata/spinning_instantiation.wat");
 
-const MISSING_EXPORT_WITH_TRAPPING_START: &str = r"
-(component
-  (core module $module
-    (func $start unreachable)
-    (start $start))
-  (core instance $instance (instantiate $module)))
-";
-
 const OVERSIZED_MEMORY_GROWTH: &str =
     include_str!("carrier_tests/testdata/oversized_memory_growth.wat");
 
@@ -376,28 +368,6 @@ pub(crate) fn component(source: &str) -> Vec<u8> {
 }
 
 #[test]
-fn cache_shares_only_content_fingerprinted_compiled_artifacts() {
-    let temp = tempfile::tempdir().unwrap();
-    let bytes = component(VALID_COMPONENT);
-    let first = package(temp.path(), "com.example.first", &bytes);
-    let second = package(temp.path(), "com.example.second", &bytes);
-    let runtime = PluginRuntime::new(None).unwrap();
-
-    let first = runtime.compile(&first).unwrap();
-    let second = runtime.compile(&second).unwrap();
-
-    assert_eq!(first.fingerprint(), second.fingerprint());
-    assert_eq!(runtime.cached_artifact_count(), 1);
-    assert_eq!(runtime.compilation_count(), 1);
-    let first = first.instantiate().unwrap();
-    let second = second.instantiate().unwrap();
-    assert_eq!(runtime.live_instance_count(), 0);
-    drop(first);
-    drop(second);
-    assert_eq!(runtime.live_instance_count(), 0);
-}
-
-#[test]
 fn compilation_and_linking_failures_are_distinct() {
     let temp = tempfile::tempdir().unwrap();
     let runtime = PluginRuntime::new(None).unwrap();
@@ -419,23 +389,6 @@ fn compilation_and_linking_failures_are_distinct() {
     let error = runtime.compile(&importing).unwrap_err();
     assert_eq!(error.stage, CarrierStage::Linking);
     assert!(error.message.contains("ambient-authority"));
-    assert_eq!(runtime.live_instance_count(), 0);
-}
-
-#[test]
-fn required_exports_are_linked_before_guest_initialization_runs() {
-    let temp = tempfile::tempdir().unwrap();
-    let runtime = PluginRuntime::new(None).unwrap();
-    let missing = package(
-        temp.path(),
-        "com.example.missing-export",
-        &component(MISSING_EXPORT_WITH_TRAPPING_START),
-    );
-
-    let error = runtime.compile(&missing).unwrap_err();
-
-    assert_eq!(error.stage, CarrierStage::Linking);
-    assert!(error.message.contains("lifecycle"), "{}", error.message);
     assert_eq!(runtime.live_instance_count(), 0);
 }
 

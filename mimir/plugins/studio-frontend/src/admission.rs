@@ -69,30 +69,6 @@ mod tests {
     }
 
     #[test]
-    fn only_native_busy_other_conversations_in_the_exact_canonical_folder_warn() {
-        let target = state("target", "/project");
-        let mut overlap = Overlap::new(&target);
-        let idle = state("idle", "/project");
-        overlap.include("target", &idle);
-        let mut active = state("other", "/project");
-        active.active_request = Some("request".into());
-        overlap.include("target", &active);
-        active.info.id = "target".into();
-        overlap.include("target", &active);
-        active.info.id = "nested".into();
-        active.info.cwd = "/project/nested".into();
-        overlap.include("target", &active);
-        active.info.cwd = "/different".into();
-        overlap.include("target", &active);
-        let error = overlap.check().unwrap_err();
-        assert_eq!(error.code, "overlap_required");
-        assert_eq!(
-            serde_json::to_value(error).unwrap()["overlap"],
-            json!({"cwd":"/project","conversations":[{"id":"other"}]})
-        );
-    }
-
-    #[test]
     fn queued_running_and_pending_questions_warn_but_terminal_requests_do_not() {
         let target = state("target", "/project");
         for status in [

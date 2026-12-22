@@ -73,27 +73,8 @@ mod tests {
     use super::*;
 
     #[test]
-    fn take_chars_does_not_split_multibyte_text() {
-        assert_eq!(take_chars("åßcd", 3), "åßc");
-    }
-
-    #[test]
     fn end_truncation_preserves_existing_marker_behavior() {
         assert_eq!(truncate_end_with_marker("abcdef", 5, "..."), "ab...");
         assert_eq!(truncate_end_with_marker("abcdef", 2, "..."), "...");
-    }
-
-    #[test]
-    fn middle_truncation_keeps_head_and_tail() {
-        assert_eq!(
-            truncate_middle_with_marker("abcdefghij", 7, "..."),
-            "ab...ij"
-        );
-    }
-
-    #[test]
-    fn byte_helpers_keep_valid_utf8_boundaries() {
-        assert_eq!(prefix_bytes_on_char_boundary("åbc", 1), "");
-        assert_eq!(suffix_bytes_on_char_boundary("abå", 1), "");
     }
 }

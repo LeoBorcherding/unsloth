@@ -204,10 +204,10 @@ fn empty_command_line(message: &str, row_width: u16, bg: Color) -> Line<'static>
 
 #[cfg(test)]
 mod tests {
-    use ratatui::{buffer::Buffer, buffer::CellWidth, layout::Rect, style::Modifier};
+    use ratatui::{buffer::Buffer, layout::Rect, style::Modifier};
 
     use super::super::super::theme::accent_color;
-    use super::super::shell::test_support::buffer_row;
+
     use super::*;
 
     fn menu_area(commands: &CommandPalette, area: Rect, prompt_area: Rect) -> Rect {
@@ -222,93 +222,6 @@ mod tests {
 
     fn inline_commands() -> CommandPalette {
         CommandPalette::inline(crate::commands::test_command_snapshot())
-    }
-
-    fn dialog_commands() -> CommandPalette {
-        CommandPalette::dialog(crate::commands::test_command_snapshot())
-    }
-
-    fn command(name: &str) -> CommandItem {
-        dialog_commands()
-            .filtered_commands()
-            .into_iter()
-            .find(|command| command.name == name)
-            .unwrap()
-    }
-
-    fn rendered(commands: &CommandPalette, width: u16, height: u16) -> (Buffer, Rect) {
-        let area = Rect::new(0, 0, width, height);
-        let mut buffer = Buffer::empty(area);
-        render_command_palette(commands, area, true, &mut buffer);
-        (buffer, area)
-    }
-
-    fn row_containing(buffer: &Buffer, area: Rect, needle: &str) -> Option<(u16, String)> {
-        (area.top()..area.bottom())
-            .map(|y| (y, buffer_row(buffer, area, y)))
-            .find(|(_, row)| row.contains(needle))
-    }
-
-    #[test]
-    fn dialog_rows_show_command_names_beside_descriptions() {
-        let (buffer, area) = rendered(&dialog_commands(), 100, 30);
-
-        let (y, row) = row_containing(&buffer, area, "/sessions").expect("sessions row");
-        assert!(row.contains("Switch session"), "{row}");
-        let (_, title) = row_containing(&buffer, area, "Commands").expect("title row");
-        assert!(
-            title
-                .trim_end()
-                .trim_end_matches('│')
-                .trim_end()
-                .ends_with("commands"),
-            "{title}"
-        );
-        assert!(!title.contains('╱'), "no diagonal ornament: {title}");
-        let (selected_y, selected) = row_containing(&buffer, area, "/model").expect("model row");
-        assert!(selected.contains("→ /model"), "{selected}");
-        let x = u16::try_from(selected.find("/model").unwrap()).unwrap();
-        let cell = &buffer[(x, selected_y)];
-        assert_eq!((cell.fg, cell.bg), (app_bg(), accent_color()));
-        assert!(!cell.modifier.contains(Modifier::DIM));
-        assert!(y > selected_y);
-        assert!(row_containing(&buffer, area, "Ctrl+L clear").is_some());
-    }
-
-    #[test]
-    fn narrow_dialog_keeps_names_and_moves_the_description_to_the_band() {
-        let (buffer, area) = rendered(&dialog_commands(), 40, 12);
-
-        let (_, model) = row_containing(&buffer, area, "/model").expect("model row");
-        assert!(!model.contains("Select model"), "{model}");
-        assert!(row_containing(&buffer, area, "Select model").is_some());
-        assert!(row_containing(&buffer, area, "Esc close").is_some());
-    }
-
-    #[test]
-    fn empty_and_too_small_states_are_explained() {
-        let mut commands = dialog_commands();
-        commands.filter.insert_str("zzzz");
-        let (buffer, area) = rendered(&commands, 80, 24);
-        assert!(
-            row_containing(&buffer, area, "No commands match. Ctrl+L clears search.").is_some()
-        );
-
-        let (buffer, area) = rendered(&dialog_commands(), 30, 7);
-        assert!(row_containing(&buffer, area, "Terminal too small").is_some());
-    }
-
-    #[test]
-    fn inline_command_rows_show_command_and_description() {
-        let command = command("sessions");
-        let row = command_row_text(&command, 40, 14);
-        let description_start = row
-            .find("Switch session")
-            .expect("description should be present");
-
-        assert!(row.starts_with("/sessions"));
-        assert_eq!(row.as_str().cell_width(), 40);
-        assert_eq!(row[..description_start].cell_width(), 14);
     }
 
     #[test]

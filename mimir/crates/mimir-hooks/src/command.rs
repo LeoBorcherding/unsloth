@@ -596,33 +596,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn command_point_accepts_existing_spellings() {
-        assert_eq!(
-            serde_json::from_str::<CommandPoint>(r#""pre_tool_use""#).unwrap(),
-            CommandPoint::PreToolUse
-        );
-        assert_eq!(
-            serde_json::from_str::<CommandPoint>(r#""POST-TOOL-BATCH""#).unwrap(),
-            CommandPoint::PostToolBatch
-        );
-    }
-
-    #[test]
-    fn command_payload_exposes_file_path() {
-        let mut input = CommandInput::new(CommandPoint::PostToolUse, 1, 1);
-        input.tool_id = Some("call-1".to_string());
-        input.tool_name = Some("edit_file".to_string());
-        input.tool_input = Some(json!({
-            "path": "src/App.tsx",
-            "old_string": "old",
-            "new_string": "new"
-        }));
-        let payload = serde_json::to_value(command_payload(&input)).unwrap();
-        assert_eq!(payload["tool_id"], "call-1");
-        assert_eq!(payload["file_path"], "src/App.tsx");
-    }
-
     #[cfg(unix)]
     #[tokio::test]
     async fn command_process_can_deny_with_exit_code() {

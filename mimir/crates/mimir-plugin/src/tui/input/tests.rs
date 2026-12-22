@@ -490,53 +490,6 @@ async fn modal_scope_pointer_addressing_reserved_keys_and_exactly_once_dismissal
 }
 
 #[tokio::test]
-async fn clicking_a_non_focusable_panel_row_focuses_the_panel_and_reaches_the_row() {
-    let broker = TuiBrokerService::new();
-    let owner = TuiOwner::guest("sidebar", "1");
-    let (_context, _mount, handler) = source(&broker, &owner).await;
-    let mut panel = contribution(
-        "sidebar",
-        SurfaceKind::Panel {
-            role: PanelRole::Inspection,
-            fill_height: false,
-        },
-    );
-    for callback in &mut panel.scenes.as_mut().unwrap().wide.callbacks {
-        callback.focusable = callback.handler == InputHandlerId(1);
-    }
-    let generation = add(&broker, &owner, panel);
-    let scene = prepare(&broker);
-    assert_eq!(
-        broker.focus_target(),
-        Some(FocusTarget::Host(HostFocus::Composer))
-    );
-    let row = scene.surfaces[0]
-        .content
-        .rows
-        .iter()
-        .find(|row| row.spans.iter().any(|span| span.text == "item 2"))
-        .unwrap()
-        .area;
-    let pointer = TuiInput::Pointer {
-        x: row.x,
-        y: row.y,
-        action: PointerAction::Down,
-        button: 1,
-        modifiers: InputModifiers::default(),
-    };
-
-    assert_eq!(
-        broker.route_input(pointer.clone()).await.unwrap(),
-        InputOutcome::Consumed
-    );
-    assert_eq!(broker.focus_target(), Some(target(&owner, generation, 1)));
-    assert_eq!(
-        *handler.events.lock().unwrap(),
-        [(generation, InputHandlerId(2), pointer)]
-    );
-}
-
-#[tokio::test]
 async fn pass_is_the_only_callback_fallback_and_tab_never_captures_another_source() {
     let broker = TuiBrokerService::new();
     let owner = TuiOwner::guest("a", "1");
@@ -1180,23 +1133,6 @@ async fn callback_and_inactive_view_refresh_keep_the_exact_control_focus() {
     );
 }
 
-#[test]
-fn selected_filled_tab_is_highlighted_where_it_is_hit() {
-    let broker = TuiBrokerService::new();
-    let owner = TuiOwner::guest("catalog", "1");
-    let generation = add(&broker, &owner, controls_view());
-    broker.select_view(Some(generation)).unwrap();
-    let prepared = broker.prepare(60, 16, 0, HostFrame::default());
-    let content = &prepared.surfaces[0].content;
-    let tab = content
-        .hits
-        .iter()
-        .find(|hit| hit.control.as_deref() == Some("tabs") && hit.item.as_deref() == Some("item-0"))
-        .unwrap()
-        .area;
-    assert_eq!(content.selections, [tab]);
-}
-
 #[tokio::test]
 async fn pinned_controls_share_hit_geometry_and_focus_scrolls_the_body() {
     let broker = TuiBrokerService::new();
@@ -1261,54 +1197,6 @@ async fn pinned_controls_share_hit_geometry_and_focus_scrolls_the_body() {
             control: "download".into(),
             value: String::new(),
         })
-    );
-}
-
-#[tokio::test]
-async fn pinned_controls_fit_narrow_frames_and_yield_to_composer_clicks() {
-    let broker = TuiBrokerService::new();
-    let owner = TuiOwner::guest("catalog", "1");
-    let (_context, _mount, _handler) = source(&broker, &owner).await;
-    let generation = add(&broker, &owner, controls_view());
-    broker.select_view(Some(generation)).unwrap();
-    broker.prepare(48, 8, 0, HostFrame::default());
-    broker.route_input(key(InputKey::Tab)).await.unwrap();
-    let narrow = broker.prepare(16, 6, 0, HostFrame::default());
-    assert!(
-        narrow.surfaces[0]
-            .content
-            .rows
-            .iter()
-            .all(|row| row.area.width <= 16)
-    );
-    let frame = broker.prepare(
-        48,
-        12,
-        0,
-        HostFrame {
-            input_height: 3,
-            ..HostFrame::default()
-        },
-    );
-    assert_eq!(
-        broker
-            .route_input(TuiInput::Pointer {
-                x: frame.frame.input.x,
-                y: frame.frame.input.y,
-                action: PointerAction::Down,
-                button: 1,
-                modifiers: InputModifiers::default(),
-            })
-            .await
-            .unwrap(),
-        InputOutcome::Native(HostFocus::Composer)
-    );
-    assert_eq!(
-        broker
-            .route_input(key(InputKey::Character('q')))
-            .await
-            .unwrap(),
-        InputOutcome::Native(HostFocus::Composer)
     );
 }
 

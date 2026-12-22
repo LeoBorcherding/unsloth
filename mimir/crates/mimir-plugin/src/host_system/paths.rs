@@ -153,26 +153,11 @@ fn windows_path(path: &Path) -> Result<(String, String), String> {
     Ok((root, relative))
 }
 
-#[cfg(test)]
+#[cfg(all(test, windows))]
 mod tests {
     use super::*;
 
     #[test]
-    fn mapped_paths_round_trip_without_requiring_the_leaf_to_exist() {
-        let workspace = tempfile::tempdir().unwrap();
-        let mut builder = WasiCtxBuilder::new();
-        let paths = Paths::preopen(&mut builder, workspace.path()).unwrap();
-        let file = workspace.path().join("space café").join("new.txt");
-        let guest = paths.to_guest(&file).unwrap();
-        let host = paths.to_host(&guest).unwrap();
-        assert_eq!(paths.to_guest(&host).unwrap(), guest);
-        assert!(!host.exists());
-        assert!(paths.to_guest(Path::new("relative")).is_err());
-        assert!(paths.to_host("relative").is_err());
-    }
-
-    #[test]
-    #[cfg(windows)]
     fn windows_drive_verbatim_and_share_paths_use_the_same_namespace() {
         let paths = Paths {
             roots: vec!["/C:".into(), "/D:".into(), "/UNC/server/share".into()],

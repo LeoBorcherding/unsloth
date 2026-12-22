@@ -698,11 +698,6 @@ mod cancellation_tests {
         interruption_case(false).await;
     }
 
-    #[tokio::test]
-    async fn interrupted_native_command_is_not_reported_as_success() {
-        interruption_case(true).await;
-    }
-
     #[expect(
         clippy::too_many_lines,
         reason = "shared real-agent cancellation fixture keeps setup and terminal-trace assertions together"

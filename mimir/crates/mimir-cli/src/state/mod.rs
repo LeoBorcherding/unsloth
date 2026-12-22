@@ -51,8 +51,6 @@ pub use overlay::{
 };
 pub(crate) use overlay_input::{OverlayEffect, OverlayInputAction};
 pub use plan::{PlanAction, PlanActionChooser, PlanControlFocus, PlanState};
-#[cfg(test)]
-pub(crate) use prompt::LARGE_PASTE_CHAR_THRESHOLD;
 pub use prompt::PromptComposer;
 pub(crate) use prompt::{PromptAtomStyle, ReferenceToken, SubmittedPrompt};
 pub(crate) use selection::{

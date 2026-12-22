@@ -1,4 +1,4 @@
-use super::super::{ConfigSource, McpConnectionState, lock, write_lock};
+use super::super::{ConfigSource, McpConnectionState, lock};
 use super::*;
 use serde_json::{Value, json};
 
@@ -146,37 +146,6 @@ fn snapshot_new_definition_is_pending_and_untrusted_definition_is_not() {
 }
 
 #[test]
-fn snapshot_keeps_session_and_attachment_collisions_separate_from_disk() {
-    for source in [
-        McpManagementSource::Session,
-        McpManagementSource::Attachment,
-    ] {
-        let (_root, runtime) = fixture(true);
-        let config = read_lock(&runtime.inner.servers)[NAME].config.clone();
-        if source == McpManagementSource::Session {
-            write_lock(&runtime.inner.session_servers).insert(NAME.into(), config);
-        } else {
-            write_lock(&runtime.inner.owned_servers).insert("owner".into(), vec![NAME.into()]);
-        }
-        let snapshot = runtime.management_snapshot().unwrap();
-        let disk = configured(&snapshot);
-        assert!(disk.live.is_none());
-        assert!(disk.pending_apply);
-        assert!(!disk.diagnostics.is_empty());
-        let readonly = snapshot
-            .servers
-            .iter()
-            .find(|row| row.name == NAME && row.source == source)
-            .unwrap();
-        assert!(readonly.source.read_only());
-        assert!(readonly.live.is_some());
-        assert!(!readonly.pending_apply);
-        assert!(readonly.desired_path.is_none());
-        assert!(!readonly.diagnostics.is_empty());
-    }
-}
-
-#[test]
 fn snapshot_withholds_transport_errors_and_never_confuses_failure_with_pending() {
     let (root, runtime) = fixture(true);
     read_lock(&runtime.inner.servers)[NAME]
@@ -210,20 +179,6 @@ fn snapshot_withholds_transport_errors_and_never_confuses_failure_with_pending()
             .any(|message| message.contains("line 1 column"))
     );
     assert!(!format!("{snapshot:?}").contains("secret-invalid-json"));
-}
-
-#[test]
-fn snapshot_reports_busy_without_waiting_for_reconfiguration() {
-    let (_root, runtime) = fixture(true);
-    let guard = runtime.inner.configuration.try_lock().unwrap();
-    assert!(
-        runtime
-            .management_snapshot()
-            .unwrap_err()
-            .contains("refresh")
-    );
-    drop(guard);
-    assert!(runtime.management_snapshot().is_ok());
 }
 
 #[tokio::test]

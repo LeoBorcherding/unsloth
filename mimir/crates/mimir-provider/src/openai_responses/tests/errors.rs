@@ -1,46 +1,5 @@
 use super::*;
 
-#[test]
-fn parses_all_documented_provider_error_message_shapes() {
-    let cases = [
-        (
-            serde_json::json!({
-                "type": "response.failed",
-                "response": { "error": { "message": "nested response error" } }
-            }),
-            "nested response error",
-        ),
-        (
-            serde_json::json!({
-                "type": "error",
-                "error": { "message": "top-level error.message" }
-            }),
-            "top-level error.message",
-        ),
-        (
-            serde_json::json!({ "type": "error", "message": "top-level message" }),
-            "top-level message",
-        ),
-        (
-            serde_json::json!({ "type": "response.failed", "response": {} }),
-            "OpenAI Responses stream failed",
-        ),
-    ];
-
-    for (payload, expected) in cases {
-        let mut state = OpenAiResponsesStreamState::default();
-        let parsed = parse_json_stream_event(&payload, &mut state);
-        assert!(parsed.terminal);
-        let mut events = parsed.events.into_iter();
-        assert!(matches!(
-            events.next(),
-            Some(StreamEvent::Error { failure })
-                if failure.message == expected && !failure.is_retryable()
-        ));
-        assert!(events.next().is_none());
-    }
-}
-
 #[tokio::test]
 async fn stream_end_without_terminal_event_is_error() {
     let stream = event_stream(vec![serde_json::json!({

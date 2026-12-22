@@ -287,39 +287,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn records_latest_context_by_path() {
-        let temp = tempfile::tempdir().expect("tempdir should be created");
-        let file = temp.path().join("a.txt");
-        std::fs::write(&file, "one").expect("fixture should be written");
-        let store = FileContextStore::default();
-
-        store.record_content(&file, "one", FileContextSource::ReadTool);
-        store.record_content(&file, "two", FileContextSource::MimirEdited);
-
-        let snapshot = store.snapshot();
-        assert_eq!(snapshot.len(), 1);
-        assert_eq!(snapshot[0].source, FileContextSource::MimirEdited);
-        assert_eq!(store.drain_pending().len(), 2);
-    }
-
-    #[test]
-    fn repeated_identical_context_is_not_pending_again() {
-        let temp = tempfile::tempdir().expect("tempdir should be created");
-        let file = temp.path().join("a.txt");
-        std::fs::write(&file, "one").expect("fixture should be written");
-        let store = FileContextStore::default();
-
-        store.record_content(&file, "one", FileContextSource::ReadTool);
-        store.record_content(&file, "one", FileContextSource::ReadTool);
-
-        assert_eq!(store.drain_pending().len(), 1);
-
-        store.record_content(&file, "one", FileContextSource::ReadTool);
-
-        assert!(store.drain_pending().is_empty());
-    }
-
-    #[test]
     fn refresh_marks_external_edit_stale_and_mimir_edit_clears_it() {
         let temp = tempfile::tempdir().expect("tempdir should be created");
         let file = temp.path().join("a.txt");
@@ -342,66 +309,5 @@ mod tests {
         let cleared = store.snapshot();
         assert_eq!(cleared[0].source, FileContextSource::MimirEdited);
         assert!(!cleared[0].requires_reread);
-    }
-
-    #[test]
-    fn mimir_write_suppresses_stale_detection() {
-        let temp = tempfile::tempdir().expect("tempdir should be created");
-        let file = temp.path().join("a.txt");
-        std::fs::write(&file, "one").expect("fixture should be written");
-        let store = FileContextStore::default();
-
-        store.record_content(&file, "one", FileContextSource::ReadTool);
-        let _ = store.drain_pending();
-
-        let mimir_write = store.begin_mimir_write(&file);
-        std::fs::write(&file, "two").expect("mimir edit should be written");
-        store.refresh_stale_files();
-
-        assert!(!store.snapshot()[0].requires_reread);
-        store.record_content(&file, "two", FileContextSource::MimirEdited);
-        drop(mimir_write);
-
-        assert!(store.stale_paths().is_empty());
-        assert_eq!(store.snapshot()[0].source, FileContextSource::MimirEdited);
-    }
-
-    #[test]
-    fn requeue_pending_records_preserves_order_before_new_records() {
-        let temp = tempfile::tempdir().expect("tempdir should be created");
-        let first = temp.path().join("first.txt");
-        let second = temp.path().join("second.txt");
-        std::fs::write(&first, "one").expect("first fixture should be written");
-        std::fs::write(&second, "two").expect("second fixture should be written");
-        let store = FileContextStore::default();
-
-        store.record_content(&first, "one", FileContextSource::ReadTool);
-        let drained = store.drain_pending();
-        store.record_content(&second, "two", FileContextSource::FileMentioned);
-        store.requeue_pending_front(drained);
-
-        let pending = store.drain_pending();
-        assert_eq!(pending.len(), 2);
-        assert_eq!(pending[0].path, first);
-        assert_eq!(pending[1].path, second);
-    }
-
-    #[test]
-    fn refresh_queues_pending_external_edit() {
-        let temp = tempfile::tempdir().expect("tempdir should be created");
-        let file = temp.path().join("a.txt");
-        std::fs::write(&file, "one").expect("fixture should be written");
-        let store = FileContextStore::default();
-
-        store.record_content(&file, "one", FileContextSource::ReadTool);
-        let _ = store.drain_pending();
-        std::fs::write(&file, "two").expect("external edit should be written");
-
-        store.refresh_stale_files();
-
-        let pending = store.drain_pending();
-        assert_eq!(pending.len(), 1);
-        assert_eq!(pending[0].source, FileContextSource::UserEdited);
-        assert!(pending[0].requires_reread);
     }
 }

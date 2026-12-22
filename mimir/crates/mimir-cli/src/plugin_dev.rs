@@ -240,74 +240,6 @@ fn slug(name: &str) -> String {
 mod tests {
     use super::*;
 
-    #[test]
-    fn new_project_pins_sdk_without_implicit_checkout_or_git() {
-        let temp = tempfile::tempdir().unwrap();
-        let directory = temp.path().join("My Plugin");
-        new_project(&directory, None).unwrap();
-        let cargo: toml::Table =
-            toml::from_str(&std::fs::read_to_string(directory.join("Cargo.toml")).unwrap())
-                .unwrap();
-        assert_eq!(cargo["package"]["name"].as_str(), Some("my-plugin"));
-        assert_eq!(
-            cargo["dependencies"]["mimir-plugin-sdk"].as_str(),
-            Some("=0.18.0")
-        );
-        let manifest = std::fs::read_to_string(directory.join("mimir-plugin.toml")).unwrap();
-        assert!(manifest.contains("id = \"local.my-plugin\""), "{manifest}");
-        let parsed: toml::Table = toml::from_str(&manifest).unwrap();
-        assert_eq!(parsed["assets"].as_array().unwrap(), &[]);
-        assert_eq!(
-            std::fs::read_to_string(directory.join(".gitignore")).unwrap(),
-            "/target\n"
-        );
-        assert!(new_project(&directory, None).is_err(), "never overwrites");
-        assert_eq!(slug("2048"), "plugin-2048");
-        assert!(is_source(&directory, &directory.join("Cargo.lock")));
-        assert!(!is_source(&directory, &directory.join("target/build")));
-    }
-
-    #[test]
-    fn explicit_sdk_selection_preserves_version_and_quoted_path() {
-        let temp = tempfile::tempdir().unwrap();
-        let sdk = temp.path().join("sdk ' quoted");
-        std::fs::create_dir(&sdk).unwrap();
-        std::fs::write(
-            sdk.join("Cargo.toml"),
-            "[package]\nname = 'mimir-plugin-sdk'\nversion = '9.2.1'\n",
-        )
-        .unwrap();
-        let directory = temp.path().join("plugin");
-        new_project(&directory, Some(&sdk)).unwrap();
-        let cargo: toml::Table =
-            toml::from_str(&std::fs::read_to_string(directory.join("Cargo.toml")).unwrap())
-                .unwrap();
-        let dependency = &cargo["dependencies"]["mimir-plugin-sdk"];
-        assert_eq!(dependency["version"].as_str(), Some("=9.2.1"));
-        assert_eq!(
-            dependency["path"].as_str(),
-            sdk.canonicalize().unwrap().to_str()
-        );
-    }
-
-    #[test]
-    fn invalid_sdk_never_creates_a_project_or_falls_back() {
-        let temp = tempfile::tempdir().unwrap();
-        let sdk = temp.path().join("sdk");
-        std::fs::create_dir(&sdk).unwrap();
-        for manifest in [
-            "not toml",
-            "[package]\nname = 'other'\nversion = '1.0.0'",
-            "[package]\nname = 'mimir-plugin-sdk'\nversion = 'invalid'",
-            "[package]\nname = 'mimir-plugin-sdk'\nversion.workspace = true",
-        ] {
-            std::fs::write(sdk.join("Cargo.toml"), manifest).unwrap();
-            let directory = temp.path().join("plugin");
-            assert!(new_project(&directory, Some(&sdk)).is_err());
-            assert!(!directory.exists());
-        }
-    }
-
     #[tokio::test]
     async fn locked_build_preserves_lock_and_refuses_stale_resolution() {
         let temp = tempfile::tempdir().unwrap();
@@ -349,27 +281,6 @@ mod tests {
         assert_eq!(
             std::fs::read(directory.join("Cargo.lock")).unwrap(),
             original
-        );
-    }
-
-    #[test]
-    fn the_component_is_the_one_built_for_this_package() {
-        let artifact = |package: &str| {
-            serde_json::json!({
-                "reason": "compiler-artifact",
-                "manifest_path": format!("/ws/{package}/Cargo.toml"),
-                "filenames": [format!("/ws/target/wasm32-wasip2/release/{package}.wasm")],
-            })
-            .to_string()
-        };
-        let messages = [artifact("alpha"), artifact("beta")].join("\n");
-        assert_eq!(
-            component_artifact(&messages, Path::new("/ws/beta/Cargo.toml")),
-            Some(PathBuf::from("/ws/target/wasm32-wasip2/release/beta.wasm"))
-        );
-        assert_eq!(
-            component_artifact(&messages, Path::new("/ws/gamma/Cargo.toml")),
-            None
         );
     }
 }

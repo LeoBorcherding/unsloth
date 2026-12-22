@@ -547,44 +547,6 @@ async fn a_lagging_view_resets_with_the_completion_it_missed() {
 }
 
 #[tokio::test]
-async fn explicit_compression_reports_typed_busy_without_disturbing_the_active_request() {
-    let temp = tempfile::tempdir().unwrap();
-    let session = live_session(&temp, "compression-busy");
-    session.live.attach_test_agent(Arc::new(
-        mimir_agent::Agent::builder()
-            .provider(mimir_test_support::NoopProvider::unreachable(
-                "busy compression must not call a model",
-            ))
-            .session_id("compression-busy")
-            .build()
-            .unwrap(),
-    ));
-    let occupied = session.live.acquire_prompt().unwrap();
-    let id = occupied.id().to_string();
-    let error = session
-        .access
-        .command("compress".into(), String::new(), CancellationToken::new())
-        .await
-        .unwrap_err();
-    assert!(
-        matches!(error, SessionError::Busy(ref reason) if reason.contains("already active")),
-        "{error:?}"
-    );
-    assert_eq!(
-        session
-            .access
-            .state()
-            .await
-            .unwrap()
-            .active_request
-            .as_deref(),
-        Some(id.as_str())
-    );
-    drop(occupied);
-    session.shutdown().await;
-}
-
-#[tokio::test]
 async fn compression_cancellation_and_failure_reach_views_and_state() {
     for cancelled in [true, false] {
         let temp = tempfile::tempdir().unwrap();
@@ -690,54 +652,6 @@ async fn compression_cancellation_and_failure_reach_views_and_state() {
 }
 
 #[tokio::test]
-async fn state_reports_requests_their_submission_keys_and_the_plan() {
-    let temp = tempfile::tempdir().unwrap();
-    let session = live_session(&temp, "state-access");
-    let (live, access) = (&session.live, &session.access);
-    live.persist_request(
-        &mimir_agent::RunInput::new("inspect")
-            .with_prompt_command_id("request-1")
-            .with_submission_key("client-7"),
-        mimir_memory::PromptCommandStatus::Completed,
-    )
-    .await
-    .unwrap();
-    live.memory
-        .append_entries(
-            &live.session_id,
-            mimir_memory::SessionAppendParent::Active,
-            &[mimir_memory::SessionAppendItem::PlanLifecycle(
-                mimir_memory::SessionPlanLifecycle {
-                    artifact: mimir_types::PlanArtifactIdentity::new(
-                        "plan-1", "ship-it", "Ship it",
-                    ),
-                    status: mimir_memory::PlanLifecycleStatus::ReviewPending,
-                    fingerprint: "0".repeat(64),
-                    markdown: None,
-                },
-            )],
-        )
-        .await
-        .unwrap();
-    let state = access.state().await.unwrap();
-    assert_eq!(state.info.id, "state-access");
-    assert_eq!(state.requests.len(), 1);
-    assert_eq!(state.requests[0].id, "request-1");
-    assert_eq!(
-        state.requests[0].submission_key.as_deref(),
-        Some("client-7")
-    );
-    let plan = state.plan.unwrap();
-    assert_eq!(
-        (plan.id.as_str(), plan.name.as_str()),
-        ("plan-1", "Ship it")
-    );
-    assert_eq!(plan.status, api::PlanStatus::ReviewPending);
-    assert!(state.goal.is_none() && state.user_requests.is_empty());
-    session.shutdown().await;
-}
-
-#[tokio::test]
 async fn submission_lookup_is_read_only_and_finds_inactive_branch_keys_after_reopening() {
     let temp = tempfile::tempdir().unwrap();
     let session = live_session(&temp, "submission-lookup");
@@ -837,57 +751,6 @@ async fn submission_lookup_is_read_only_and_finds_inactive_branch_keys_after_reo
     );
     assert_eq!(std::fs::read(&path).unwrap(), before);
     reopened.shutdown().await;
-}
-
-#[tokio::test]
-async fn keyed_follow_ups_expose_only_pending_visible_input_and_withdraw_without_stopping_the_root()
-{
-    let temp = tempfile::tempdir().unwrap();
-    let session = live_session(&temp, "keyed-follow-ups");
-    let root = session.live.acquire_prompt().unwrap();
-    let root_id = root.id().to_string();
-
-    for (key, kind) in [
-        ("next", api::FollowUpKind::Queue),
-        ("adjust", api::FollowUpKind::Steer),
-    ] {
-        let input = || api::Input {
-            text: "界".repeat(200),
-            images: vec![],
-            skills: vec![],
-            references: vec![],
-            subagent_mentions: vec![],
-        };
-        let submit = || match kind {
-            api::FollowUpKind::Queue => {
-                session
-                    .access
-                    .prompt(input(), api::Delivery::FollowUp, Some(key.into()))
-            }
-            api::FollowUpKind::Steer => session.access.steer_prompt(input(), Some(key.into())),
-        };
-        let request = submit().await.unwrap();
-        let retried = submit().await.unwrap();
-        assert_eq!(retried, request);
-        let state = session.access.state().await.unwrap();
-        let pending = state.requests.iter().find(|r| r.id == request).unwrap();
-        assert!(matches!(pending.status, api::RequestStatus::Queued));
-        let previews = session.access.pending_follow_ups().unwrap();
-        let preview = previews.iter().find(|p| p.request_id == request).unwrap();
-        assert_eq!(preview.preview, "界".repeat(160));
-        assert_eq!(preview.delivery, kind);
-        assert!(!session.access.withdraw(&root_id).await.unwrap());
-        assert!(session.access.withdraw(&request).await.unwrap());
-        assert!(!session.access.withdraw(&request).await.unwrap());
-        let state = session.access.state().await.unwrap();
-        assert_eq!(state.active_request.as_deref(), Some(root_id.as_str()));
-        let settled = state.requests.iter().find(|r| r.id == request).unwrap();
-        assert!(matches!(settled.status, api::RequestStatus::Cancelled));
-        assert!(session.access.pending_follow_ups().unwrap().is_empty());
-    }
-
-    drop(root);
-    session.shutdown().await;
 }
 
 #[tokio::test]

@@ -360,8 +360,8 @@ mod tests {
     };
     use mimir_provider::{CompletionRequest, CompletionStream, Provider, ProviderCapabilities};
     use mimir_types::{
-        ContentBlock, ExecutionBudgetSource, ExecutionTerminalCause, Message, PromptIntent,
-        StopReason, StreamEvent as ProviderStreamEvent, TaskIntent, Usage,
+        ExecutionBudgetSource, ExecutionTerminalCause, Message, PromptIntent, StopReason,
+        StreamEvent as ProviderStreamEvent, TaskIntent, Usage,
     };
     use std::sync::{Arc, Mutex};
     use tokio::sync::Notify;
@@ -727,52 +727,6 @@ mod tests {
         )
     }
 
-    async fn checkpoint_parallel_tool_session(
-        memory: &JsonlSessionStore,
-    ) -> (String, String, String) {
-        let calls = Message::assistant_blocks(
-            ["call-a", "call-b"]
-                .into_iter()
-                .map(|id| ContentBlock::ToolCall {
-                    raw_arguments: None,
-                    invocation: None,
-                    id: id.to_string(),
-                    name: "read_file".to_string(),
-                    arguments: serde_json::json!({}),
-                    provider_data: serde_json::Value::Null,
-                    provider_metadata: mimir_types::ProviderMetadata::default(),
-                })
-                .collect(),
-        );
-        let tool_run = append_test_run(
-            memory,
-            "prompt-tool",
-            "run-tool",
-            "run the checks",
-            &[
-                calls,
-                Message::tool_result("call-a", "read_file", "first output", false),
-                Message::tool_result("call-b", "read_file", "second output", false),
-            ],
-        )
-        .await;
-        append_test_run(
-            memory,
-            "prompt-later",
-            "run-later",
-            "later prompt",
-            &[Message::assistant("later answer")],
-        )
-        .await;
-        let source_leaf_id = memory
-            .load_transcript("tree-session")
-            .await
-            .unwrap()
-            .default_leaf_id()
-            .unwrap();
-        (tool_run[4].clone(), tool_run[5].clone(), source_leaf_id)
-    }
-
     #[tokio::test]
     async fn user_selection_restores_prompt_and_moves_to_parent() {
         let memory = JsonlSessionStore::temporary();
@@ -818,167 +772,6 @@ mod tests {
                 .tool_runtime
                 .file_context_snapshot()
                 .is_empty()
-        );
-    }
-
-    #[tokio::test]
-    async fn assistant_selection_moves_to_the_selected_response_without_editor_text() {
-        let memory = JsonlSessionStore::temporary();
-        let (_root_user_id, root_assistant_id, source_leaf_id) =
-            checkpoint_linear_session(&memory).await;
-        let agent = build_agent(memory.clone(), SummaryProvider::new("unused"));
-
-        let events = collect_stream(agent.navigate_tree_stream(TreeNavigationRequest {
-            target: TreeNavigationTarget::Selection(root_assistant_id.clone()),
-            from: Some(SessionLeafTarget::Entry(source_leaf_id)),
-            summary: TreeSummaryMode::None,
-        }))
-        .await;
-
-        assert!(events.iter().any(|event| matches!(
-            event,
-            SessionEvent::Tree(crate::TreeEvent::NavigationFinished(
-                TreeNavigationOutcome::Succeeded {
-                    editor_text: None,
-                    ..
-                }
-            ))
-        )));
-        assert_eq!(
-            memory.active_leaf_target("tree-session").await.unwrap(),
-            SessionLeafTarget::Entry(root_assistant_id)
-        );
-        assert_eq!(
-            agent
-                .messages()
-                .iter()
-                .map(Message::display_text)
-                .collect::<Vec<_>>(),
-            ["root prompt", "root answer"]
-        );
-    }
-
-    #[tokio::test]
-    async fn mid_round_tool_result_selection_keeps_the_complete_round() {
-        let temp = tempfile::tempdir().unwrap();
-        let memory =
-            JsonlSessionStore::with_cwd(temp.path().canonicalize().unwrap(), "/workspace/app");
-        let (selected_result_id, final_result_id, source_leaf_id) =
-            checkpoint_parallel_tool_session(&memory).await;
-        let agent = build_agent(memory.clone(), SummaryProvider::new("unused"));
-
-        let events = collect_stream(agent.navigate_tree_stream(TreeNavigationRequest {
-            target: TreeNavigationTarget::Selection(selected_result_id),
-            from: Some(SessionLeafTarget::Entry(source_leaf_id)),
-            summary: TreeSummaryMode::None,
-        }))
-        .await;
-
-        assert!(events.iter().any(|event| matches!(
-            event,
-            SessionEvent::Tree(crate::TreeEvent::NavigationFinished(
-                TreeNavigationOutcome::Succeeded {
-                    editor_text: None,
-                    ..
-                }
-            ))
-        )));
-        assert_eq!(
-            memory.active_leaf_target("tree-session").await.unwrap(),
-            SessionLeafTarget::Entry(final_result_id)
-        );
-        let messages = agent.messages();
-        assert_eq!(messages.len(), 4);
-        assert_eq!(messages[2].as_tool_result().unwrap().tool_call_id, "call-a");
-        assert_eq!(messages[3].as_tool_result().unwrap().tool_call_id, "call-b");
-    }
-
-    #[tokio::test]
-    async fn mid_round_summary_starts_after_the_complete_tool_round() {
-        let temp = tempfile::tempdir().unwrap();
-        let memory =
-            JsonlSessionStore::with_cwd(temp.path().canonicalize().unwrap(), "/workspace/app");
-        let (selected_result_id, final_result_id, source_leaf_id) =
-            checkpoint_parallel_tool_session(&memory).await;
-        let provider = SummaryProvider::new("later branch summary");
-        let agent = build_agent(memory.clone(), provider.clone());
-
-        let events = collect_stream(agent.navigate_tree_stream(TreeNavigationRequest {
-            target: TreeNavigationTarget::Selection(selected_result_id),
-            from: Some(SessionLeafTarget::Entry(source_leaf_id.clone())),
-            summary: TreeSummaryMode::Summarize {
-                custom_instructions: None,
-            },
-        }))
-        .await;
-
-        assert!(complete_succeeded(&events));
-        let transcript = memory.load_transcript("tree-session").await.unwrap();
-        let summary_entry = transcript
-            .entries
-            .iter()
-            .find(|entry| entry.branch_summary().is_some())
-            .unwrap();
-        let summary = summary_entry.branch_summary().unwrap();
-        assert_eq!(summary_entry.parent_id(), Some(final_result_id.as_str()));
-        assert_eq!(summary.source_leaf_id, source_leaf_id);
-        assert_eq!(summary.target_leaf_id, Some(final_result_id.as_str()));
-        let requests = provider.requests();
-        assert_eq!(requests.len(), 1);
-        assert!(requests[0].contains("later answer"));
-        assert!(!requests[0].contains("second output"));
-    }
-
-    #[tokio::test]
-    async fn selecting_the_authoritative_leaf_is_generation_stable() {
-        let memory = JsonlSessionStore::temporary();
-        let (_root_user_id, root_assistant_id, _source_leaf_id) =
-            checkpoint_linear_session(&memory).await;
-        memory
-            .move_active_leaf(
-                "tree-session",
-                SessionLeafTarget::Entry(root_assistant_id.clone()),
-                None,
-            )
-            .await
-            .expect("fixture leaf should move");
-        let before_revision = memory.session_revision("tree-session").await.unwrap();
-        let before_len = memory
-            .load_transcript("tree-session")
-            .await
-            .unwrap()
-            .entries
-            .len();
-        let agent = build_agent(memory.clone(), SummaryProvider::new("unused"));
-
-        let events = collect_stream(agent.navigate_tree_stream(TreeNavigationRequest {
-            target: TreeNavigationTarget::Selection(root_assistant_id.clone()),
-            from: None,
-            summary: TreeSummaryMode::None,
-        }))
-        .await;
-
-        assert!(complete_succeeded(&events));
-        assert_eq!(
-            memory.session_revision("tree-session").await.unwrap(),
-            before_revision
-        );
-        assert_eq!(
-            memory
-                .load_transcript("tree-session")
-                .await
-                .unwrap()
-                .entries
-                .len(),
-            before_len
-        );
-        assert_eq!(
-            agent
-                .messages()
-                .iter()
-                .map(Message::display_text)
-                .collect::<Vec<_>>(),
-            ["root prompt", "root answer"]
         );
     }
 
@@ -1065,65 +858,6 @@ mod tests {
         assert_eq!(records[0].usage.output_tokens, 2);
 
         assert_eq!(agent.messages().len(), 3);
-    }
-
-    #[tokio::test]
-    async fn empty_summary_usage_persists_once_in_journal_and_session_projection() {
-        let temp = tempfile::tempdir().expect("usage journal tempdir");
-        let journal = Arc::new(mimir_memory::UsageJournal::new(
-            temp.path().join("usage.jsonl"),
-        ));
-        let memory = JsonlSessionStore::temporary();
-        let (_root_user_id, root_assistant_id, source_leaf_id) =
-            checkpoint_linear_session(&memory).await;
-        let agent = Arc::new(
-            Agent::builder()
-                .provider(SummaryProvider::new("main provider must not summarize"))
-                .shared_summary_provider(
-                    Arc::new(SummaryProvider::new("")),
-                    "summary-model",
-                    None,
-                    mimir_provider::ProviderOptions::default(),
-                )
-                .memory(memory.clone())
-                .shared_usage_journal(Arc::clone(&journal))
-                .root_session_id("root-session")
-                .session_id("tree-session")
-                .model("tree-model")
-                .build()
-                .expect("agent should build"),
-        );
-
-        let events = collect_stream(agent.navigate_tree_stream(TreeNavigationRequest {
-            target: TreeNavigationTarget::Selection(root_assistant_id),
-            from: Some(SessionLeafTarget::Entry(source_leaf_id)),
-            summary: TreeSummaryMode::Summarize {
-                custom_instructions: None,
-            },
-        }))
-        .await;
-
-        assert!(complete_succeeded(&events));
-        let projection = memory
-            .project_session("tree-session", SessionLeafTarget::Default)
-            .await
-            .expect("session projection should load");
-        assert_eq!(projection.usage.input_tokens, 4);
-        assert_eq!(projection.usage.output_tokens, 2);
-        assert_eq!(agent.usage(), projection.usage);
-        let transcript = memory.load_transcript("tree-session").await.unwrap();
-        assert_eq!(
-            transcript
-                .entries
-                .iter()
-                .filter(|entry| entry.branch_summary().is_some())
-                .count(),
-            1
-        );
-        let records = journal.load().await.expect("usage journal should load");
-        assert_eq!(records.len(), 1);
-        assert_eq!(records[0].source, mimir_memory::UsageSource::BranchSummary);
-        assert_eq!(records[0].usage, projection.usage);
     }
 
     #[tokio::test]

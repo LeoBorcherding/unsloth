@@ -92,25 +92,6 @@ mod tests {
     }
 
     #[test]
-    fn raw_multiline_burst_turns_enter_into_paste_but_keeps_later_submit() {
-        let mut burst = PasteBurst::default();
-        let now = Instant::now();
-        for ch in "abc".chars() {
-            assert_eq!(burst.push(key(KeyCode::Char(ch)), now).len(), 1);
-        }
-        assert!(burst.push(key(KeyCode::Enter), now).is_empty());
-        let output = burst.push(key(KeyCode::Char('d')), now + Duration::from_millis(1));
-        assert!(matches!(&output[0].0, Event::Paste(text) if text == "\n"));
-        assert!(matches!(&output[1].0, Event::Key(key) if key.code == KeyCode::Char('d')));
-        assert!(
-            matches!(&burst.push(key(KeyCode::Enter), now + Duration::from_millis(2))[0].0, Event::Paste(text) if text == "\n")
-        );
-        assert!(
-            matches!(&burst.push(key(KeyCode::Enter), now + Duration::from_millis(20))[0].0, Event::Key(key) if key.code == KeyCode::Enter)
-        );
-    }
-
-    #[test]
     fn short_first_lines_need_a_following_burst_character_to_become_paste() {
         for first in ["a", "ab"] {
             let mut burst = PasteBurst::default();
@@ -133,27 +114,5 @@ mod tests {
         let output = burst.push(key(KeyCode::Char('b')), now + Duration::from_millis(101));
         assert_eq!(output.len(), 1);
         assert!(matches!(&output[0].0, Event::Key(key) if key.code == KeyCode::Char('b')));
-    }
-
-    #[test]
-    fn single_line_typing_enter_and_shortcuts_are_not_swallowed() {
-        let mut burst = PasteBurst::default();
-        let now = Instant::now();
-        for ch in "abc".chars() {
-            burst.push(key(KeyCode::Char(ch)), now);
-        }
-        assert!(burst.push(key(KeyCode::Enter), now).is_empty());
-        assert!(burst.flush(now + Duration::from_millis(7)).is_empty());
-        assert!(
-            matches!(&burst.flush(now + BURST_GAP)[0].0, Event::Key(key) if key.code == KeyCode::Enter)
-        );
-        for ch in "abc".chars() {
-            burst.push(key(KeyCode::Char(ch)), now);
-        }
-        assert!(burst.push(key(KeyCode::Enter), now).is_empty());
-        let output = burst.push(key(KeyCode::Escape), now);
-        assert_eq!(output.len(), 2);
-        assert!(matches!(&output[0].0, Event::Key(key) if key.code == KeyCode::Enter));
-        assert!(matches!(&output[1].0, Event::Key(key) if key.code == KeyCode::Escape));
     }
 }

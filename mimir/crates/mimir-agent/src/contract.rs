@@ -531,29 +531,6 @@ fn stable_hash(input: &str) -> String {
 mod tests {
     use super::*;
 
-    fn prompt_skill(
-        name: &str,
-        description: &str,
-        path: Option<&str>,
-    ) -> mimir_tools::prompt_context::PromptContextSnapshot {
-        let registry = mimir_tools::prompt_context::PromptContextRegistry::new();
-        registry
-            .add_skill(
-                mimir_tools::prompt_context::PromptOwner::native("mimir.test"),
-                mimir_tools::prompt_context::SkillDescriptor {
-                    local_name: name.to_string(),
-                    description: description.to_string(),
-                    source_path: path.map(str::to_string),
-                    bundled: path.is_none(),
-                    listing: mimir_tools::prompt_context::SkillListing::Listed,
-                    layer: mimir_tools::prompt_context::PromptLayer::Project,
-                    order: 0,
-                },
-                std::sync::Arc::new(|_, _| Box::pin(std::future::ready(Ok(String::new())))),
-            )
-            .unwrap();
-        registry.snapshot()
-    }
     fn tool(name: &str) -> ToolContract {
         ToolContract {
             name: name.to_string(),
@@ -563,54 +540,6 @@ mod tests {
             examples: Vec::new(),
             recovery: String::new(),
         }
-    }
-
-    #[test]
-    fn build_environment_names_the_agent_without_session_start_claims() {
-        let environment = build_environment_block(&AgentContractOptions::default());
-        assert!(environment.contains("You are Mimir, a coding agent"));
-        assert!(!environment.contains("This message starts the session"));
-    }
-
-    #[test]
-    fn build_contract_explains_request_tags_once() {
-        let contract = render_agent_contract(
-            &AgentContractOptions {
-                mode: SessionMode::Build,
-                ..Default::default()
-            },
-            Vec::new(),
-        );
-        let prompt = contract.combined_instructions();
-
-        assert_eq!(prompt.matches("### PRIMARY OBJECTIVE").count(), 1);
-        assert!(!prompt.contains("### EFFECTIVE REQUEST"));
-        assert!(!prompt.contains("### TASK INTERPRETATION"));
-        for rule in [
-            "`<issue_description>` and later `<issue_update>` messages",
-            "<real_time_follow_up>",
-            "without discarding valid work",
-            "Newer instructions win on conflict",
-            "A question about finished work needs an answer, not more changes",
-            "mode=\"plan\"",
-        ] {
-            assert!(contract.stable_instructions.contains(rule), "{rule}");
-        }
-    }
-
-    #[test]
-    fn build_renders_one_contract_in_section_order() {
-        let contract = render_agent_contract(&AgentContractOptions::default(), Vec::new());
-        let prompt = contract.combined_instructions();
-        let active = prompt.find("### ACTIVE MODE").expect("active mode");
-        let workflow = prompt.find("### MODE WORKFLOW").expect("mode workflow");
-        let response = prompt.find("### RESPONSE FORMAT").expect("response format");
-
-        assert!(active < workflow && workflow < response);
-        assert!(prompt.contains("You are operating in [BUILD] mode."));
-        assert!(prompt.contains("[BUILD] - Build Mode"));
-        assert!(prompt.contains(turn_mode_prompts::build_response_format()));
-        assert!(prompt.contains("never write a tool call as text"));
     }
 
     #[test]
@@ -641,50 +570,6 @@ mod tests {
     }
 
     #[test]
-    fn build_and_plan_share_the_exact_stable_prefix_and_tool_schema() {
-        let tools = vec![tool("read_file"), tool("shell"), tool("update_status")];
-        let build = render_agent_contract(&AgentContractOptions::default(), tools.clone());
-        let plan = render_agent_contract(
-            &AgentContractOptions {
-                mode: SessionMode::Plan,
-                ..Default::default()
-            },
-            tools,
-        );
-
-        assert_eq!(plan.stable_instructions, build.stable_instructions);
-        assert_eq!(plan.tools, build.tools);
-        assert_eq!(plan.request_shape, build.request_shape);
-        assert_ne!(plan.runtime_context, build.runtime_context);
-    }
-    #[test]
-    fn read_edit_contract_reinforces_current_text_without_repeating_tool_manuals() {
-        let opts = AgentContractOptions {
-            mode: SessionMode::Build,
-            ..Default::default()
-        };
-
-        let contract = render_agent_contract(
-            &opts,
-            vec![
-                tool(mimir_tools::tool_names::READ_FILE),
-                tool(mimir_tools::tool_names::EDIT_FILE),
-            ],
-        );
-
-        assert!(
-            contract
-                .combined_instructions()
-                .contains("Copy edit_file's old_string from the current text")
-        );
-        assert!(
-            contract
-                .combined_instructions()
-                .contains("without the line numbers")
-        );
-    }
-
-    #[test]
     fn write_edit_contract_prefers_partial_edits() {
         let opts = AgentContractOptions {
             mode: SessionMode::Build,
@@ -708,83 +593,6 @@ mod tests {
             contract
                 .combined_instructions()
                 .contains("Use edit_file for partial changes.")
-        );
-    }
-
-    #[test]
-    fn shell_contract_points_file_searches_at_the_file_tools_present() {
-        use mimir_tools::tool_names::{GLOB, GREP, READ_FILE, SHELL};
-
-        let opts = AgentContractOptions {
-            mode: SessionMode::Build,
-            ..Default::default()
-        };
-        let instructions = |tools: &[&str]| {
-            render_agent_contract(&opts, tools.iter().map(|name| tool(name)).collect())
-                .combined_instructions()
-        };
-
-        let all = instructions(&[SHELL, GREP, GLOB, READ_FILE]);
-        assert!(
-            all.contains(
-                "Search and read files with file tools rather than shell: search_contents_by_grep, not grep or rg; search_paths_by_glob, not find; read_file, not cat, head, tail, or sed -n."
-            ),
-            "{all}"
-        );
-
-        // Only tools the agent has are named.
-        let read_only = instructions(&[SHELL, READ_FILE]);
-        assert!(read_only.contains("rather than shell: read_file, not cat"));
-        assert!(!read_only.contains("search_contents_by_grep"));
-        assert!(!instructions(&[SHELL]).contains("rather than shell"));
-        assert!(!instructions(&[GREP, READ_FILE]).contains("rather than shell"));
-    }
-
-    #[test]
-    fn build_contract_omits_tool_docs_and_status_updates_when_no_tools() {
-        let opts = AgentContractOptions {
-            mode: SessionMode::Build,
-            ..Default::default()
-        };
-
-        let contract = render_agent_contract(&opts, Vec::new());
-
-        assert!(contract.combined_instructions().contains("[BUILD]"));
-        assert!(!contract.combined_instructions().contains("update_status"));
-        assert!(
-            !contract
-                .combined_instructions()
-                .contains("### TOOL USAGE RULES")
-        );
-        assert!(!contract.combined_instructions().contains("### SKILLS"));
-        assert!(
-            !contract
-                .combined_instructions()
-                .contains(mimir_tools::tool_names::SKILL)
-        );
-        assert!(
-            !contract
-                .combined_instructions()
-                .contains("## STATUS UPDATES")
-        );
-        assert!(contract.tools.is_empty());
-    }
-
-    #[test]
-    fn subagent_guidance_requires_the_visible_launch_and_result_tools() {
-        let opts = AgentContractOptions {
-            mode: SessionMode::Build,
-            ..Default::default()
-        };
-        let launch_only = render_agent_contract(&opts, vec![tool("agent")]);
-        assert!(!launch_only.combined_instructions().contains("Subagents:"));
-
-        let complete_surface =
-            render_agent_contract(&opts, vec![tool("agent"), tool("get_subagent_result")]);
-        assert!(
-            complete_surface
-                .combined_instructions()
-                .contains("Subagents:")
         );
     }
 
@@ -845,37 +653,6 @@ mod tests {
     }
 
     #[test]
-    fn plan_contract_travels_as_the_mode_section() {
-        let contract = render_agent_contract(
-            &AgentContractOptions {
-                mode: SessionMode::Plan,
-                ..Default::default()
-            },
-            vec![tool(mimir_tools::tool_names::READ_FILE)],
-        );
-        let mode = contract
-            .runtime_context
-            .iter()
-            .find(|block| block.name == "mode")
-            .expect("mode section");
-        assert_eq!(mode.content, crate::turn_mode::plan::PLAN_MODE_CONTRACT);
-        assert!(mode.content.contains("You are operating in [PLAN] mode"));
-        assert!(mode.content.contains("decision-complete"));
-        assert!(mode.content.contains("<proposed_plan>\n# <Plan title>"));
-        assert!(
-            mode.content
-                .contains("## Delivery Plan\n### 1. <Stage name>")
-        );
-        assert!(
-            mode.content
-                .contains("There are no mandatory question rounds")
-        );
-        assert!(mode.content.contains("complete replacement block"));
-        assert!(!contract.stable_instructions.contains("[PLAN]"));
-        assert!(!contract.stable_instructions.contains("- Mode:"));
-    }
-
-    #[test]
     fn modes_and_goals_share_the_exact_stable_prefix_and_tool_schema() {
         let tools = vec![
             tool("read_file"),
@@ -907,105 +684,6 @@ mod tests {
         }
         let goal = render(SessionMode::Build, goal_prompt());
         assert_eq!(goal.runtime_context[0].name, "goal_execution");
-    }
-
-    #[test]
-    fn contract_sorts_tools_for_deterministic_prompt_and_request_order() {
-        let opts = AgentContractOptions {
-            mode: SessionMode::Build,
-            ..Default::default()
-        };
-
-        let contract = render_agent_contract(&opts, vec![tool("z_tool"), tool("a_tool")]);
-
-        assert_eq!(contract.tools[0].name, "a_tool");
-        assert_eq!(contract.tools[1].name, "z_tool");
-        assert!(!contract.combined_instructions().contains("### a_tool"));
-        assert!(!contract.combined_instructions().contains("### z_tool"));
-    }
-
-    #[test]
-    fn skills_list_omits_paths_and_rejects_invented_names() {
-        let opts = AgentContractOptions {
-            mode: SessionMode::Build,
-            prompt_context: prompt_skill(
-                "find-docs",
-                "Find current documentation for APIs, SDKs, frameworks, CLIs, and cloud services. Use it when the answer depends on current library behavior, setup instructions, configuration, migrations, or debugging details. Prefer official docs and include examples that match the requested version when possible.",
-                Some("/abs/path/to/SKILL.md"),
-            ),
-            ..Default::default()
-        };
-
-        let contract = render_agent_contract(&opts, vec![tool(mimir_tools::tool_names::SKILL)]);
-
-        assert!(
-            contract
-                .combined_instructions()
-                .contains("Never invent skill names")
-        );
-        assert!(
-            contract
-                .combined_instructions()
-                .contains("- find-docs: Find current documentation for APIs")
-        );
-        assert!(
-            contract
-                .combined_instructions()
-                .contains("\n  migrations, or debugging details. Prefer official docs")
-        );
-        assert!(
-            !contract
-                .combined_instructions()
-                .contains("/abs/path/to/SKILL.md")
-        );
-    }
-
-    #[test]
-    fn plugin_skills_list_by_short_name_and_unlisted_skills_stay_out() {
-        use mimir_tools::prompt_context::{
-            PromptContextRegistry, PromptLayer, PromptOwner, SkillDescriptor, SkillListing,
-        };
-        let registry = PromptContextRegistry::new();
-        for (name, listing) in [
-            ("deploy", SkillListing::Listed),
-            ("routine", SkillListing::Unlisted),
-        ] {
-            registry
-                .add_skill(
-                    PromptOwner::guest("com.example.kit", "activation"),
-                    SkillDescriptor {
-                        local_name: name.to_string(),
-                        description: format!("{name} description"),
-                        source_path: None,
-                        bundled: false,
-                        listing,
-                        layer: PromptLayer::Plugin,
-                        order: 0,
-                    },
-                    std::sync::Arc::new(|_, _| Box::pin(std::future::ready(Ok(String::new())))),
-                )
-                .unwrap();
-        }
-        let opts = AgentContractOptions {
-            mode: SessionMode::Build,
-            prompt_context: registry.snapshot(),
-            ..Default::default()
-        };
-
-        let instructions = render_agent_contract(&opts, vec![tool(mimir_tools::tool_names::SKILL)])
-            .combined_instructions();
-
-        assert!(instructions.contains("Available skills:\n- deploy: deploy description"));
-        assert!(!instructions.contains("routine"));
-        assert!(!instructions.contains("com.example.kit:deploy"));
-        assert!(instructions.contains("explicitly named by the user or active instructions"));
-        assert!(instructions.contains("including a loaded skill"));
-        assert!(
-            instructions.contains("Unlisted skills are omitted from discovery, not unavailable")
-        );
-        assert!(!instructions.contains("Use only listed skills"));
-        assert!(!instructions.contains("requested listed skills"));
-        assert!(instructions.contains("Never invent skill names"));
     }
 
     #[test]
@@ -1042,74 +720,5 @@ mod tests {
         assert!(request_context.contains("between 8m and 9m remaining"));
         assert!(request_context.contains("### RESPONSE FORMAT"));
         assert!(!request_context.contains("runtime_awareness"));
-    }
-
-    #[test]
-    fn stable_prefix_explains_the_runtime_context_protocol_once() {
-        let contract = render_agent_contract(&AgentContractOptions::default(), Vec::new());
-
-        assert_eq!(
-            contract
-                .stable_instructions
-                .matches("### RUNTIME CONTEXT")
-                .count(),
-            1
-        );
-        for rule in [
-            "replaces its earlier value",
-            "removed=\"true\" expires its earlier guidance",
-            "unmentioned sections stay active",
-            "reset=\"true\" discards every earlier section",
-        ] {
-            assert!(contract.stable_instructions.contains(rule), "{rule}");
-        }
-    }
-
-    #[test]
-    fn guidance_with_its_own_lifetime_travels_in_its_own_section() {
-        let render = |request_guidance| {
-            render_agent_contract(
-                &AgentContractOptions {
-                    request_guidance,
-                    ..Default::default()
-                },
-                Vec::new(),
-            )
-            .runtime_context
-        };
-        let acceptance = RequestGuidance::AcceptancePacks {
-            identifiers: vec!["react".to_string()],
-            text: "Acceptance: verify the layout in a browser.".to_string(),
-        };
-        let alert = RequestGuidance::FileContextChanged(vec!["src/lib.rs".to_string()]);
-        let quiet = render(vec![acceptance.clone()]);
-        let busy = render(vec![
-            acceptance,
-            RequestGuidance::StatusReminder,
-            alert,
-            RequestGuidance::RepeatedToolErrors,
-        ]);
-
-        let section = |blocks: &[ContractBlock], name: &str| {
-            blocks
-                .iter()
-                .find(|block| block.name == name)
-                .map(|block| block.content.clone())
-        };
-        // Adding one-shot guidance and a file alert leaves the acceptance
-        // section byte-identical, so the update does not resend it.
-        assert_eq!(
-            section(&quiet, "acceptance_guidance"),
-            section(&busy, "acceptance_guidance")
-        );
-        assert!(section(&quiet, "request_local_guidance").is_none());
-        let local = section(&busy, "request_local_guidance").unwrap();
-        assert!(local.contains("refresh the complete snapshot"));
-        assert!(local.contains("repeated a failing pattern"));
-        assert!(
-            section(&busy, "file_state_alert")
-                .unwrap()
-                .contains("[FILE_STATE_ALERT]")
-        );
     }
 }

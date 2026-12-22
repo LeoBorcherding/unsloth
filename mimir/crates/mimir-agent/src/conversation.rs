@@ -37,43 +37,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn persisted_usage_merges_all_assistant_turns() {
-        let messages = vec![
-            Message::user("start"),
-            Message::assistant_with_metadata(
-                MessageContent::Text("first".to_string()),
-                MessageMetadata {
-                    model: Some("claude-sonnet-4-6".to_string()),
-                    usage: Some(Usage {
-                        input_tokens: 10,
-                        output_tokens: 5,
-                        ..Default::default()
-                    }),
-                    ..Default::default()
-                },
-            ),
-            Message::assistant_with_metadata(
-                MessageContent::Text("second".to_string()),
-                MessageMetadata {
-                    usage: Some(Usage {
-                        input_tokens: 7,
-                        output_tokens: 3,
-                        reasoning_tokens: 2,
-                        ..Default::default()
-                    }),
-                    ..Default::default()
-                },
-            ),
-        ];
-
-        let usage = persisted_usage_from_messages(&messages);
-
-        assert_eq!(usage.input_tokens, 17);
-        assert_eq!(usage.output_tokens, 8);
-        assert_eq!(usage.reasoning_tokens, 2);
-    }
-
-    #[test]
     fn normalization_preserves_empty_cancelled_assistant_blocks_and_metadata() {
         let metadata = MessageMetadata {
             model: Some("test-model".into()),

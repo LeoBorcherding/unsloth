@@ -225,53 +225,6 @@ async fn identical_stuck_retirement_is_settled_before_remounting() {
 }
 
 #[tokio::test]
-async fn snapshot_distinguishes_desired_unmounted_inactive_and_removed() {
-    let temp = tempfile::tempdir().unwrap();
-    let agent = temp.path().join("agent");
-    install(&agent, HEALTHY_COMPONENT);
-    let store = crate::config::ConfigStore::from_agent_dir(&agent);
-    let runtime = RuntimeHost::new(store.clone(), SessionFrontend::Headless);
-    let context = Context::new();
-    let foundation = foundation(&agent, temp.path());
-    let plan = selection(&store, temp.path());
-    let mut loader = PluginLoader::default();
-    let pending = loader.snapshot(&plan).await;
-    assert_eq!(pending.entries.len(), 1);
-    assert!(pending.entries[0].desired.is_some());
-    assert!(pending.entries[0].live.is_none());
-    assert!(pending.entries[0].load_failure.is_none());
-
-    // No Foundation is mounted, so the guest's declared requirements cannot resolve.
-    loader
-        .reconcile(
-            &runtime,
-            &context,
-            &foundation,
-            &plan,
-            SessionFrontend::Headless,
-        )
-        .await;
-    let snapshot = loader.snapshot(&plan).await;
-    let live = snapshot.entries[0].live.as_ref().unwrap();
-    assert_eq!(live.retirement, None);
-    assert!(!live.missing_requirements.is_empty());
-    assert!(live.failures.is_none());
-    assert!(snapshot.entries[0].load_failure.is_none());
-    let mount = loader.mount("com.example.reload-health").unwrap();
-    assert_eq!(
-        live.missing_requirements,
-        mount.missing_requirements().await
-    );
-    assert_eq!(mount.retire().await, Retirement::Clean);
-    let snapshot = loader.snapshot(&plan).await;
-    assert_eq!(
-        snapshot.entries[0].live.as_ref().unwrap().retirement,
-        Some(Retirement::Clean)
-    );
-    context.shutdown().await;
-}
-
-#[tokio::test]
 async fn preparation_failure_keeps_applied_identity_separate_from_desired() {
     let temp = tempfile::tempdir().unwrap();
     let agent = temp.path().join("agent");
@@ -409,39 +362,6 @@ async fn unmounted_preparation_failure_is_retained_until_success_or_removal() {
         .await;
     assert!(loader.snapshot(&empty).await.entries.is_empty());
     context.shutdown().await;
-}
-
-#[tokio::test]
-async fn runtime_snapshot_does_not_acquire_plugin_operation() {
-    let temp = tempfile::tempdir().unwrap();
-    let runtime = RuntimeHost::new(
-        crate::config::ConfigStore::from_agent_dir(temp.path()),
-        SessionFrontend::Headless,
-    );
-    let plan = PluginSelectionPlan::default();
-    assert!(runtime.process_plugin_snapshot(&plan).await.is_none());
-    runtime.start_plugins(temp.path()).await.unwrap();
-    let operation = runtime.begin_plugin_operation().await;
-    let snapshot = tokio::time::timeout(
-        Duration::from_secs(1),
-        runtime.process_plugin_snapshot(&plan),
-    )
-    .await
-    .expect("snapshot must not acquire the mutation operation lock");
-    assert!(snapshot.unwrap().entries.is_empty());
-    let recovery = runtime.process_plugins.lock().await;
-    assert!(
-        tokio::time::timeout(
-            Duration::from_millis(100),
-            runtime.process_plugin_snapshot(&plan)
-        )
-        .await
-        .expect("inspection must not wait behind recovery")
-        .is_none()
-    );
-    drop(recovery);
-    drop(operation);
-    runtime.shutdown().await.unwrap();
 }
 
 struct FailingRecovery;

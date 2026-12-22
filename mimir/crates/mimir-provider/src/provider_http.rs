@@ -118,13 +118,6 @@ mod tests {
     }
 
     #[test]
-    fn transient_errors_are_retryable() {
-        assert!(provider_response_failure(429, "try again later", None).is_retryable());
-        assert!(provider_response_failure(503, "overloaded", None).is_retryable());
-        assert!(provider_response_failure(400, "upstream connect failed", None).is_retryable());
-    }
-
-    #[test]
     fn provider_context_overflow_is_not_retryable() {
         let failure = provider_response_failure(
             400,

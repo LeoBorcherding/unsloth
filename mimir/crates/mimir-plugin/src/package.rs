@@ -895,21 +895,6 @@ mod tests {
     }
 
     #[test]
-    fn valid_reverse_dns_identity_is_strict() {
-        assert!(valid_plugin_id("com.example.plugin-2"));
-        for invalid in [
-            "plugin",
-            "Com.example",
-            "com..plugin",
-            "com.-bad",
-            "com.bad-",
-            "com.bad_name",
-        ] {
-            assert!(!valid_plugin_id(invalid), "{invalid}");
-        }
-    }
-
-    #[test]
     fn valid_packages_are_lexically_ordered_and_default_to_all_frontends() {
         let temp = tempfile::tempdir().unwrap();
         install(

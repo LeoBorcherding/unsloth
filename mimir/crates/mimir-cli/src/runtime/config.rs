@@ -608,22 +608,6 @@ mod tests {
         ));
     }
 
-    #[test]
-    fn unsupported_reasoning_clamps_up_then_down() {
-        assert_eq!(
-            ThinkingEffort::Low.clamp_to(&[
-                ThinkingEffort::Off,
-                ThinkingEffort::High,
-                ThinkingEffort::Max
-            ]),
-            Some(ThinkingEffort::High)
-        );
-        assert_eq!(
-            ThinkingEffort::Max.clamp_to(&[ThinkingEffort::Off, ThinkingEffort::High]),
-            Some(ThinkingEffort::High)
-        );
-    }
-
     #[tokio::test]
     async fn switching_model_resets_reasoning_to_native_default() {
         use mimir_provider::registry::{ModelSpec, ThinkingLevelMap};

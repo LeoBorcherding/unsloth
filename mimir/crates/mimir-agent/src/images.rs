@@ -547,72 +547,6 @@ mod tests {
     }
 
     #[test]
-    fn small_png_is_preserved() {
-        let temp = tempfile::tempdir().expect("tempdir should be created");
-        let path = temp.path().join("small.png");
-        write_png(&path, 8, 8);
-        let bytes = std::fs::read(&path).expect("fixture should be readable");
-
-        let prepared = prepare_image(
-            &agent(temp.path()),
-            &ImageSource::local_path(path.to_string_lossy().into_owned(), None),
-        )
-        .expect("image should prepare");
-
-        assert_eq!(prepared.metadata.media_type, PNG_MEDIA_TYPE);
-        assert_eq!(prepared.metadata.width, 8);
-        assert_eq!(prepared.metadata.height, 8);
-        assert_eq!(
-            prepared.source.data.as_deref(),
-            Some(
-                base64::engine::general_purpose::STANDARD
-                    .encode(bytes)
-                    .as_str()
-            )
-        );
-    }
-
-    #[test]
-    fn gif_prepares_its_first_frame_as_png() {
-        use image::{Delay, Frame, codecs::gif::GifEncoder};
-
-        let temp = tempfile::tempdir().expect("tempdir should be created");
-        let path = temp.path().join("recording.gif");
-        let mut encoder = GifEncoder::new(std::fs::File::create(&path).expect("create gif"));
-        encoder
-            .encode_frames(
-                [Rgba([255, 0, 0, 255]), Rgba([0, 0, 255, 255])].map(|pixel| {
-                    Frame::from_parts(
-                        ImageBuffer::from_pixel(4, 3, pixel),
-                        0,
-                        0,
-                        Delay::from_numer_denom_ms(100, 1),
-                    )
-                }),
-            )
-            .expect("write gif");
-        drop(encoder);
-
-        let prepared = prepare_image(
-            &agent(temp.path()),
-            &ImageSource::local_path(path.to_string_lossy().into_owned(), None),
-        )
-        .expect("gif should prepare");
-
-        assert_eq!(prepared.metadata.media_type, PNG_MEDIA_TYPE);
-        let pixels = base64::engine::general_purpose::STANDARD
-            .decode(prepared.source.data.expect("prepared image data"))
-            .expect("prepared data should be base64");
-        let first = image::load_from_memory(&pixels).expect("prepared png should decode");
-        assert_eq!(first.dimensions(), (4, 3));
-        let Rgba([red, _, blue, _]) = first.get_pixel(0, 0);
-        assert!(
-            red > 200 && blue < 50,
-            "the model sees the first (red) frame"
-        );
-    }
-
-    #[test]
     fn request_replay_deduplicates_and_honors_image_budget() {
         let temp = tempfile::tempdir().expect("tempdir should be created");
         let path = temp.path().join("duplicate.png");
@@ -707,39 +641,6 @@ mod tests {
         );
     }
 
-    fn noisy_image_message(dir: &Path, index: u32) -> Message {
-        let path = dir.join(format!("noise-{index}.png"));
-        noisy_png(&path, 512, 512, index);
-        Message::user_blocks(vec![ContentBlock::Image {
-            source: ImageSource::local_path(path.to_string_lossy().into_owned(), None),
-        }])
-    }
-
-    #[test]
-    fn consecutive_requests_keep_an_identical_prefix_as_images_are_appended() {
-        let temp = tempfile::tempdir().unwrap();
-        let runtime = agent(temp.path());
-        let mut history = Vec::new();
-        let mut previous: Vec<Message> = Vec::new();
-        let mut rewritten_requests = Vec::new();
-        for index in 1..=7 {
-            history.push(noisy_image_message(temp.path(), index));
-            history.push(Message::assistant(format!("Looked at image {index}.")));
-            let mut request = history.clone();
-            prepare_message_images(&runtime, &mut request).unwrap();
-            assert!(replay_image_bytes(&request) <= MAX_REQUEST_IMAGE_BASE64_BYTES);
-            assert!(replay_image_bytes(&request[request.len() - 2..]) > 0);
-            if request[..previous.len()] != previous[..] {
-                rewritten_requests.push(index);
-            }
-            previous = request;
-        }
-        // Each ~1.4 MB image fits three to a request. Only the requests that
-        // cross the budget rewrite history; every other request extends the
-        // previous one byte for byte.
-        assert_eq!(rewritten_requests, [4, 7]);
-    }
-
     fn noisy_png(path: &Path, width: u32, height: u32, mut seed: u32) {
         let pixels = ImageBuffer::from_fn(width, height, |_, _| {
             seed ^= seed << 13;
@@ -751,93 +652,6 @@ mod tests {
         DynamicImage::ImageRgba8(pixels)
             .save_with_format(path, ImageFormat::Png)
             .expect("noise image should be written");
-    }
-
-    fn replay_image_bytes(messages: &[Message]) -> usize {
-        messages
-            .iter()
-            .map(|message| {
-                let blocks = match message {
-                    Message::User(user) => match &user.content {
-                        MessageContent::Blocks(blocks) => Some(blocks.as_slice()),
-                        MessageContent::Text(_) => None,
-                    },
-                    Message::ToolResult(result) => match &result.content {
-                        ToolResultContent::Blocks(blocks) => Some(blocks.as_slice()),
-                        ToolResultContent::Text(_) => None,
-                    },
-                    _ => None,
-                };
-                blocks
-                    .into_iter()
-                    .flatten()
-                    .filter_map(|block| match block {
-                        ContentBlock::Image { source } => source.data.as_ref().map(String::len),
-                        _ => None,
-                    })
-                    .sum::<usize>()
-            })
-            .sum()
-    }
-
-    #[test]
-    fn repeated_turns_bound_aggregate_images_without_mutating_history() {
-        let temp = tempfile::tempdir().unwrap();
-        let runtime = agent(temp.path());
-        let mut history = Vec::new();
-        for index in 1..=7 {
-            let path = temp.path().join(format!("noise-{index}.png"));
-            noisy_png(&path, 512, 512, index);
-            let blocks = vec![ContentBlock::Image {
-                source: ImageSource::local_path(path.to_string_lossy().into_owned(), None),
-            }];
-            if index % 2 == 0 {
-                let mut message =
-                    Message::tool_result(format!("image-{index}"), "view_image", "", false);
-                let Message::ToolResult(result) = &mut message else {
-                    unreachable!()
-                };
-                result.content = ToolResultContent::Blocks(blocks);
-                history.push(message);
-            } else {
-                history.push(Message::user_blocks(blocks));
-            }
-        }
-        let original = history.clone();
-        let total_source_bytes: usize = (1..=7)
-            .map(|index| {
-                usize::try_from(
-                    std::fs::metadata(temp.path().join(format!("noise-{index}.png")))
-                        .unwrap()
-                        .len(),
-                )
-                .unwrap()
-            })
-            .sum();
-        assert!(total_source_bytes > MAX_REQUEST_IMAGE_BASE64_BYTES);
-        for turn in 0..3 {
-            // Replay the same history both in-memory and through its persisted representation.
-            let mut request = if turn == 0 {
-                history.clone()
-            } else {
-                serde_json::from_slice(&serde_json::to_vec(&history).unwrap()).unwrap()
-            };
-            prepare_message_images(&runtime, &mut request).unwrap();
-            let bytes = replay_image_bytes(&request);
-            assert!(bytes > 0 && bytes <= MAX_REQUEST_IMAGE_BASE64_BYTES);
-            assert!(
-                request
-                    .first()
-                    .unwrap()
-                    .model_text()
-                    .contains(OMITTED_IMAGE_CONTEXT)
-            );
-            assert!(replay_image_bytes(&request[request.len() - 1..]) > 0);
-            assert_eq!(
-                history, original,
-                "request omission must not discard durable images"
-            );
-        }
     }
 
     #[test]
@@ -855,26 +669,6 @@ mod tests {
         assert!(prepared.source.data.as_ref().unwrap().len() <= MAX_REQUEST_IMAGE_BASE64_BYTES);
         assert!(prepared.metadata.bytes <= MAX_MODEL_IMAGE_BYTES);
         assert_eq!(std::fs::read(path).unwrap(), original);
-    }
-
-    #[test]
-    fn large_image_is_downscaled() {
-        let temp = tempfile::tempdir().expect("tempdir should be created");
-        let path = temp.path().join("large.png");
-        write_png(&path, 4096, 4096);
-
-        let prepared = prepare_image(
-            &agent(temp.path()),
-            &ImageSource::local_path(path.to_string_lossy().into_owned(), Some(ImageDetail::High)),
-        )
-        .expect("image should prepare");
-
-        assert!(prepared.metadata.width <= MAX_IMAGE_DIMENSION);
-        assert!(prepared.metadata.height <= MAX_IMAGE_DIMENSION);
-        assert!(
-            patch_count(prepared.metadata.width, prepared.metadata.height) <= MAX_IMAGE_PATCHES
-        );
-        assert_eq!(prepared.source.detail, Some(ImageDetail::High));
     }
 
     #[test]

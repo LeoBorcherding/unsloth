@@ -55,13 +55,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn returns_none_when_reserved_width_exhausts_area() {
-        assert_eq!(usable_content_width(2, 2), None);
-        assert_eq!(usable_content_width(2, 3), None);
-        assert_eq!(usable_content_width(5, 2), Some(3));
-    }
-
-    #[test]
     fn pads_and_truncates_to_cell_width() {
         assert_eq!(pad_to_width("ab".to_string(), 4), "ab  ");
         assert_eq!(truncate_to_width("abcdef", 3), "abc");

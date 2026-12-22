@@ -513,11 +513,6 @@ pub fn project_overrides_hidden_models(cwd: &Path) -> bool {
 }
 
 #[cfg(test)]
-fn project_settings_path(cwd: &Path) -> PathBuf {
-    ProjectResource::Settings.path(cwd)
-}
-
-#[cfg(test)]
 mod model_metadata_tests;
 
 #[cfg(test)]

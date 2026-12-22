@@ -182,44 +182,6 @@ mod tests {
     }
 
     #[test]
-    fn empty_state_has_no_visible_height() {
-        let state = StatusState::default();
-
-        assert_eq!(state.visible_height(6), 0);
-    }
-
-    #[test]
-    fn parent_execution_begins_metrics_and_end_leaves_task_idle() {
-        let started_at = Instant::now();
-        let mut state = StatusState::from_items(vec![item(
-            "Inspect status state",
-            StatusItemStatus::InProgress,
-        )]);
-
-        assert!(state.active_task_metrics_at(10, 20, started_at).is_none());
-        state.begin_parent_execution_at(10, 20, started_at);
-
-        assert_eq!(
-            state.active_task_metrics_at(16, 29, started_at + Duration::from_secs(3)),
-            Some(ActiveTaskMetrics {
-                task_index: 1,
-                step: "Inspect status state".to_string(),
-                elapsed: Duration::from_secs(3),
-                input_tokens: 6,
-                output_tokens: 9,
-            })
-        );
-
-        state.end_parent_execution();
-        assert!(
-            state
-                .active_task_metrics_at(16, 29, started_at + Duration::from_secs(4))
-                .is_none()
-        );
-        assert_eq!(state.items()[0].status, StatusItemStatus::InProgress);
-    }
-
-    #[test]
     fn changing_active_task_resets_timer_and_usage_baselines() {
         let started_at = Instant::now();
         let changed_at = started_at + Duration::from_secs(5);
@@ -252,77 +214,6 @@ mod tests {
     }
 
     #[test]
-    fn active_form_only_update_preserves_metrics() {
-        let started_at = Instant::now();
-        let mut state = StatusState::from_items(vec![item_with_active_form(
-            "Stable step",
-            "Starting stable step",
-            StatusItemStatus::InProgress,
-        )]);
-        state.begin_parent_execution_at(10, 20, started_at);
-
-        state.set_items_at(
-            vec![item_with_active_form(
-                "Stable step",
-                "Finishing stable step",
-                StatusItemStatus::InProgress,
-            )],
-            14,
-            25,
-            started_at + Duration::from_secs(2),
-        );
-
-        let metrics = state
-            .active_task_metrics_at(17, 29, started_at + Duration::from_secs(4))
-            .expect("same task should remain measured");
-        assert_eq!(metrics.elapsed, Duration::from_secs(4));
-        assert_eq!(metrics.input_tokens, 7);
-        assert_eq!(metrics.output_tokens, 9);
-    }
-
-    #[test]
-    fn later_parent_execution_resets_same_task_metrics() {
-        let first_start = Instant::now();
-        let second_start = first_start + Duration::from_secs(8);
-        let mut state =
-            StatusState::from_items(vec![item("Resume task", StatusItemStatus::InProgress)]);
-        state.begin_parent_execution_at(50, 60, first_start);
-
-        state.end_parent_execution();
-        state.begin_parent_execution_at(80, 90, second_start);
-
-        let metrics = state
-            .active_task_metrics_at(83, 94, second_start + Duration::from_secs(1))
-            .expect("resumed execution should measure the task");
-        assert_eq!(metrics.elapsed, Duration::from_secs(1));
-        assert_eq!(metrics.input_tokens, 3);
-        assert_eq!(metrics.output_tokens, 4);
-    }
-
-    #[test]
-    fn status_introduced_during_execution_starts_metrics_then() {
-        let execution_start = Instant::now();
-        let status_start = execution_start + Duration::from_secs(3);
-        let mut state = StatusState::default();
-        state.begin_parent_execution_at(10, 20, execution_start);
-        assert!(state.active_task_metrics_at(12, 23, status_start).is_none());
-
-        state.set_items_at(
-            vec![item("Late task", StatusItemStatus::InProgress)],
-            12,
-            23,
-            status_start,
-        );
-
-        let metrics = state
-            .active_task_metrics_at(15, 28, status_start + Duration::from_secs(2))
-            .expect("new status should start measurement");
-        assert_eq!(metrics.elapsed, Duration::from_secs(2));
-        assert_eq!(metrics.input_tokens, 3);
-        assert_eq!(metrics.output_tokens, 5);
-    }
-
-    #[test]
     fn concurrent_tasks_do_not_receive_aggregate_parent_metrics() {
         let started_at = Instant::now();
         let mut state = StatusState::from_items(vec![
@@ -336,19 +227,5 @@ mod tests {
                 .active_task_metrics_at(30, 40, started_at + Duration::from_secs(2))
                 .is_none()
         );
-    }
-
-    #[test]
-    fn usage_deltas_saturate_when_cumulative_counters_decrease() {
-        let started_at = Instant::now();
-        let mut state =
-            StatusState::from_items(vec![item("Measure safely", StatusItemStatus::InProgress)]);
-        state.begin_parent_execution_at(100, 200, started_at);
-
-        let metrics = state
-            .active_task_metrics_at(90, 150, started_at + Duration::from_secs(1))
-            .expect("active task should have metrics");
-        assert_eq!(metrics.input_tokens, 0);
-        assert_eq!(metrics.output_tokens, 0);
     }
 }

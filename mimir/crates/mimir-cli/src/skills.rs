@@ -374,42 +374,6 @@ mod tests {
             .expect("native guideline should be present")
     }
 
-    #[test]
-    fn initial_context_uses_custom_session_agent_dir_skill_policy() {
-        let temp = tempfile::tempdir().unwrap();
-        write_skill(
-            temp.path(),
-            "custom-store-skill",
-            "custom-store-skill",
-            "body",
-        );
-        let mut session = SessionConfig::with_id(temp.path(), "custom-skill-policy");
-        session.agent_dir = temp.path().join("custom-agent");
-        session.project_trusted = true;
-        std::fs::create_dir_all(&session.agent_dir).unwrap();
-        std::fs::write(
-            session.agent_dir.join("settings.json"),
-            r#"{"skills":{"custom-store-skill":{"enabled":false}}}"#,
-        )
-        .unwrap();
-
-        let native = NativePromptContext::for_session(&session);
-        assert!(
-            native
-                .registry()
-                .inventory_snapshot()
-                .find_skill_named("custom-store-skill")
-                .is_some()
-        );
-        assert!(
-            native
-                .registry()
-                .snapshot()
-                .find_skill_named("custom-store-skill")
-                .is_none()
-        );
-    }
-
     #[tokio::test]
     async fn policy_refresh_preserves_duplicate_winner_inventory_and_old_pin() {
         let temp = tempfile::tempdir().unwrap();

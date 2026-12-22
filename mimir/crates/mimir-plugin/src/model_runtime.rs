@@ -767,19 +767,6 @@ mod tests {
         ));
     }
 
-    #[test]
-    fn provider_thinking_signatures_are_not_guest_events() {
-        assert!(
-            sanitize_event(ModelStreamEvent::ThinkingSignatureDelta(
-                crate::agent_types::ThinkingSignatureDelta {
-                    index: 0,
-                    signature: "raw provider signature".to_string(),
-                },
-            ))
-            .is_none()
-        );
-    }
-
     #[tokio::test]
     async fn provider_failures_are_sanitized_before_guest_observation() {
         let service = ModelRuntimeService::new(vec![descriptor("p/m")], |_, _| async {

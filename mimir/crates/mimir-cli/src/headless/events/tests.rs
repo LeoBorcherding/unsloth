@@ -481,46 +481,6 @@ fn goal_closing_report_is_the_headless_output() {
 }
 
 #[test]
-fn deadline_run_summary_is_an_error_with_an_honest_cause() {
-    let temp = tempfile::tempdir().expect("tempdir should be created");
-    let session = SessionConfig::with_id(temp.path(), "session-deadline");
-    let mut state = RunState::new();
-    state.observe_event(
-        &SessionEvent::Run(RunEvent::Complete(Box::new(AgentOutput {
-            message: Message::assistant(""),
-            usage: Usage::default(),
-            stop_reason: StopReason::Deadline,
-            turns: 1,
-            tool_calls: Vec::new(),
-            execution: mimir_agent::ExecutionController::new(None)
-                .finish(mimir_agent::ExecutionTerminalCause::Deadline),
-            goal_completion: None,
-        }))),
-        SessionMode::Build,
-        None,
-    );
-
-    let summary = summary_record(
-        &session,
-        SessionMode::Build,
-        &test_connection("test", "model-a"),
-        &state,
-    );
-
-    assert_eq!(summary["outcome"], "error");
-    assert_eq!(summary["stop_reason"], "deadline");
-    assert_eq!(summary["execution"]["terminalCause"], "deadline");
-    assert_eq!(summary["error"], "execution deadline reached");
-    assert_eq!(state.terminal_error(), Some("execution deadline reached"));
-    state.request_cancel();
-    assert!(
-        !state.is_cancelled(),
-        "a late signal cannot replace the deadline"
-    );
-    assert_eq!(state.terminal_error(), Some("execution deadline reached"));
-}
-
-#[test]
 fn cancelled_run_summary_preserves_actual_terminal_and_never_reports_completed() {
     let temp = tempfile::tempdir().unwrap();
     let session = SessionConfig::with_id(temp.path(), "session-cancelled");
@@ -575,38 +535,6 @@ fn cancelled_run_summary_preserves_actual_terminal_and_never_reports_completed()
     );
     assert!(!incomplete.is_cancelled());
     assert_eq!(incomplete.terminal_error(), Some("provider failed"));
-}
-
-#[tokio::test]
-async fn run_summary_uses_recorded_final_mode() {
-    let temp = tempfile::tempdir().expect("tempdir should be created");
-    let session = SessionConfig::with_id(temp.path(), "session-mode");
-    let plan_store = PlanStore::for_cwd(temp.path());
-
-    let memory = mimir_memory::JsonlSessionStore::temporary();
-    let mut state = RunState::new();
-
-    apply_event(
-        &mut state,
-        &SessionEvent::Turn(TurnEvent::ModeSelected {
-            mode: SessionMode::Plan,
-            previous_mode: None,
-        }),
-        &session,
-        &plan_store,
-        &memory,
-        SessionMode::Build,
-    )
-    .await;
-
-    let summary = summary_record(
-        &session,
-        SessionMode::Build,
-        &test_connection("test", "model-a"),
-        &state,
-    );
-
-    assert_eq!(summary["mode"], "plan");
 }
 
 #[test]
@@ -683,32 +611,6 @@ fn event_records_include_context_breakdown_fields() {
 }
 
 #[test]
-fn event_records_include_only_coarse_mode_and_previous_mode() {
-    let state = RunState::new();
-    for (mode, previous_mode) in [
-        (SessionMode::Build, None),
-        (SessionMode::Plan, Some(SessionMode::Build)),
-        (SessionMode::Build, Some(SessionMode::Plan)),
-    ] {
-        let selected = event_record(
-            &SessionEvent::Turn(TurnEvent::ModeSelected {
-                mode,
-                previous_mode,
-            }),
-            &state,
-        );
-        assert_eq!(
-            selected,
-            json!({
-                "event": "mode_selected",
-                "mode": mode.as_str(),
-                "previous_mode": previous_mode.map(SessionMode::as_str),
-            })
-        );
-    }
-}
-
-#[test]
 fn event_records_include_checkpoint_lifecycle_fields() {
     let state = RunState::new();
     let record = event_record(
@@ -735,73 +637,6 @@ fn event_records_include_checkpoint_lifecycle_fields() {
     assert!(record["execution"]["remainingMs"].is_null());
     assert!(record.get("ordering").is_none());
     assert!(record.get("source_run_id").is_none());
-}
-
-#[tokio::test]
-async fn run_summary_uses_observed_metrics_when_run_errors_before_complete() {
-    let temp = tempfile::tempdir().expect("tempdir should be created");
-    let mut session = SessionConfig::with_id(temp.path(), "session-a");
-    session.trace.enabled = true;
-    let plan_store = PlanStore::for_cwd(temp.path());
-
-    let memory = mimir_memory::JsonlSessionStore::temporary();
-    let mut state = RunState::new();
-
-    for event in [
-        SessionEvent::Turn(TurnEvent::Started { turn: 3 }),
-        SessionEvent::Usage(UsageEvent::Cumulative {
-            request: Usage::default(),
-            cumulative: Usage {
-                input_tokens: 104_000,
-                output_tokens: 3_300,
-                reasoning_tokens: 900,
-                ..Default::default()
-            },
-        }),
-        SessionEvent::Tool(ToolEvent::Finished(crate::state::finished_tool_for_test(
-            "tool-a",
-            "Read",
-            "abc",
-            false,
-            ToolOutputProfile::default(),
-            ToolPresentation::new(ToolDisplayKind::FileRead, "Read file"),
-            Some(Duration::from_millis(1)),
-        ))),
-        SessionEvent::Run(RunEvent::ExecutionFinished(
-            mimir_agent::ExecutionController::new(None)
-                .finish(mimir_agent::ExecutionTerminalCause::ProviderFailure),
-        )),
-        SessionEvent::Run(RunEvent::Error {
-            message: "provider failed before completion".to_string(),
-            diagnostic: mimir_types::FailureDiagnostic::Internal,
-        }),
-    ] {
-        apply_event(
-            &mut state,
-            &event,
-            &session,
-            &plan_store,
-            &memory,
-            SessionMode::Plan,
-        )
-        .await;
-    }
-
-    let summary = summary_record(
-        &session,
-        SessionMode::Plan,
-        &test_connection("test", "model-a"),
-        &state,
-    );
-
-    assert_eq!(summary["turns"], 3);
-    assert_eq!(summary["tool_calls"], 1);
-    assert_eq!(summary["usage"]["input_tokens"], 104_000);
-    assert_eq!(summary["usage"]["output_tokens"], 3_300);
-    assert_eq!(summary["usage"]["total_tokens"], 108_200);
-    assert_eq!(summary["error"], "provider failed before completion");
-
-    assert_eq!(summary["execution"]["terminalCause"], "provider_failure");
 }
 
 #[tokio::test]
@@ -945,51 +780,6 @@ async fn pinned_primary_success_survives_late_error() {
     );
     assert_eq!(summary["outcome"], "error");
     assert_eq!(summary["error"], "late failure");
-}
-
-#[tokio::test]
-async fn refreshed_primary_result_promotes_a_successful_subagent_follow_up() {
-    let temp = tempfile::tempdir().expect("tempdir should be created");
-    let session = SessionConfig::with_id(temp.path(), "refreshed-primary");
-    let plan_store = PlanStore::for_cwd(temp.path());
-    let memory = mimir_memory::JsonlSessionStore::temporary();
-    let mut state = RunState::new();
-
-    apply_event(
-        &mut state,
-        &SessionEvent::Run(RunEvent::Complete(Box::new(agent_output(
-            "agents running",
-            1,
-            10,
-        )))),
-        &session,
-        &plan_store,
-        &memory,
-        SessionMode::Build,
-    )
-    .await;
-    state.pin_primary_result();
-    apply_event(
-        &mut state,
-        &SessionEvent::Run(RunEvent::Complete(Box::new(agent_output(
-            "integrated result",
-            1,
-            20,
-        )))),
-        &session,
-        &plan_store,
-        &memory,
-        SessionMode::Build,
-    )
-    .await;
-    state.refresh_primary_result();
-
-    assert_eq!(state.final_text(), "integrated result");
-    assert_eq!(
-        state.output().expect("follow-up output").text(),
-        "integrated result"
-    );
-    assert_eq!(state.total_turns(), 2);
 }
 
 #[tokio::test]

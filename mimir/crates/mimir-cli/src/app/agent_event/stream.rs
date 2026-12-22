@@ -148,9 +148,4 @@ impl App {
         }
         self.handle_assistant_completion();
     }
-
-    #[cfg(test)]
-    pub(crate) fn finish_agent_turn_for_test(&mut self) {
-        self.finish_agent_turn();
-    }
 }

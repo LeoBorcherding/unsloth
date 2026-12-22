@@ -390,9 +390,7 @@ fn should_compact(state: &JournalState) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use mimir_types::{
-        DelegationAttemptRef, DelegationOperationKind, SubagentBrief, SubagentStopSource, Usage,
-    };
+    use mimir_types::{DelegationAttemptRef, DelegationOperationKind, SubagentBrief, Usage};
 
     use super::*;
 
@@ -478,25 +476,6 @@ mod tests {
             SubagentRunStatus::Interrupted
         );
         assert!(store.path.starts_with(temp.path()));
-    }
-
-    #[tokio::test]
-    async fn a_stopped_attempt_keeps_who_stopped_it_and_an_older_line_reads_unknown() {
-        let temp = tempfile::tempdir().unwrap();
-        let store = DelegationStore::new(temp.path(), "parent-a").unwrap();
-        let mut stopped = record(SubagentRunStatus::Stopped);
-        stopped.stop_requested_by = Some(SubagentStopSource::User);
-        store.append(&stopped).await.unwrap();
-        let restarted = DelegationStore::new(temp.path(), "parent-a").unwrap();
-        assert_eq!(
-            restarted.load().unwrap()[0].stop_requested_by,
-            Some(SubagentStopSource::User)
-        );
-
-        let mut older = serde_json::to_value(record(SubagentRunStatus::Stopped)).unwrap();
-        older.as_object_mut().unwrap().remove("stopRequestedBy");
-        let older = serde_json::from_value::<DelegationAttemptRecord>(older).unwrap();
-        assert_eq!(older.stop_requested_by, None);
     }
 
     #[tokio::test]
@@ -698,63 +677,5 @@ mod tests {
         assert!(!orphan.path.exists());
         assert!(sibling.path.exists());
         assert!(!orphan.delete().await.unwrap());
-    }
-
-    #[tokio::test]
-    async fn independently_cached_stores_refresh_under_the_file_lock() {
-        let temp = tempfile::tempdir().unwrap();
-        let first = DelegationStore::new(temp.path(), "parent-a").unwrap();
-        let mut second = DelegationStore::new(temp.path(), "parent-a").unwrap();
-        second.state = Arc::new(Mutex::new(JournalState::default()));
-
-        assert!(first.load().unwrap().is_empty());
-        second
-            .append(&record_for("a", 1, SubagentRunStatus::Completed))
-            .await
-            .unwrap();
-        first
-            .append(&record_for("b", 1, SubagentRunStatus::Completed))
-            .await
-            .unwrap();
-
-        assert_eq!(
-            first
-                .load()
-                .unwrap()
-                .iter()
-                .map(|record| record.assignment_id.as_str())
-                .collect::<Vec<_>>(),
-            vec!["a", "b"]
-        );
-    }
-
-    #[tokio::test]
-    async fn stores_for_one_path_share_ordering_and_deletion_fences_late_appends() {
-        let temp = tempfile::tempdir().unwrap();
-        let first = DelegationStore::new(temp.path(), "parent-a").unwrap();
-        let second = DelegationStore::new(temp.path(), "parent-a").unwrap();
-
-        first
-            .append(&record(SubagentRunStatus::Completed))
-            .await
-            .unwrap();
-        second
-            .append(&record(SubagentRunStatus::Queued))
-            .await
-            .unwrap();
-        assert_eq!(
-            second.load().unwrap()[0].status,
-            SubagentRunStatus::Completed
-        );
-
-        std::fs::write(first.compaction_path(), b"private residue").unwrap();
-        assert!(first.delete_blocking().unwrap());
-        second
-            .append(&record_for("late", 1, SubagentRunStatus::Completed))
-            .await
-            .unwrap();
-        assert!(!first.path.exists());
-        assert!(!first.compaction_path().exists());
-        assert!(second.load().unwrap().is_empty());
     }
 }

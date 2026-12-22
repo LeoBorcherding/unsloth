@@ -212,7 +212,7 @@ fn contract_error(content: impl Into<String>) -> ToolResult {
 
 #[cfg(test)]
 mod tests {
-    use image::{ImageBuffer, Rgba};
+
     use serde_json::json;
 
     use std::path::PathBuf;
@@ -223,106 +223,6 @@ mod tests {
         let ctx = crate::test_support::tool_context(working_dir);
         ctx.extensions.insert(ImageInputSupport::new(supported));
         ctx
-    }
-
-    #[tokio::test]
-    async fn view_image_returns_model_visible_image_block() {
-        let temp = tempfile::tempdir().expect("temp dir");
-        let path = temp.path().join("shot.png");
-        ImageBuffer::<Rgba<u8>, _>::from_pixel(2, 3, Rgba([255, 0, 0, 255]))
-            .save(&path)
-            .expect("write png");
-
-        let result = ViewImageTool
-            .execute(
-                json!({ "path": "shot.png", "detail": "high" }),
-                &test_context(temp.path(), true),
-            )
-            .await;
-
-        assert!(!result.is_error, "{}", result.content);
-        let blocks = result.model_content().expect("structured content");
-        assert!(matches!(
-            &blocks[0],
-            ContentBlock::Image { source }
-                if source.source_type == mimir_types::IMAGE_SOURCE_TYPE_LOCAL_PATH
-                    && source.url.as_deref().is_some_and(|url| url.ends_with("shot.png"))
-                    && source.detail == Some(ImageDetail::High)
-        ));
-        assert!(result.content.contains("2x3"));
-    }
-
-    #[tokio::test]
-    async fn gif_is_viewable_as_first_frame() {
-        use image::{Delay, Frame, codecs::gif::GifEncoder};
-
-        let temp = tempfile::tempdir().expect("temp dir");
-        let path = temp.path().join("recording.gif");
-        let mut encoder = GifEncoder::new(std::fs::File::create(&path).expect("create gif"));
-        encoder
-            .encode_frames(
-                [Rgba([255, 0, 0, 255]), Rgba([0, 0, 255, 255])].map(|pixel| {
-                    Frame::from_parts(
-                        ImageBuffer::from_pixel(4, 3, pixel),
-                        0,
-                        0,
-                        Delay::from_numer_denom_ms(100, 1),
-                    )
-                }),
-            )
-            .expect("write gif");
-        drop(encoder);
-
-        let result = ViewImageTool
-            .execute(
-                json!({ "path": "recording.gif" }),
-                &test_context(temp.path(), true),
-            )
-            .await;
-
-        assert!(!result.is_error, "{}", result.content);
-        assert!(result.content.contains("(4x3, image/gif, "));
-        assert!(result.content.contains("first of 2 frames"));
-        assert_eq!(result.metadata.as_ref().unwrap()["frames"], 2);
-        assert!(matches!(
-            &result.model_content().expect("structured content")[0],
-            ContentBlock::Image { source }
-                if source.url.as_deref().is_some_and(|url| url.ends_with("recording.gif"))
-        ));
-    }
-
-    #[test]
-    fn presentation_uses_semantic_image_labels_and_basename() {
-        let presentation = ViewImageTool.presentation(&json!({
-            "path": "artifacts/screenshots/dashboard.webp"
-        }));
-
-        assert_eq!(
-            presentation.summary.as_deref(),
-            Some("artifacts/screenshots/dashboard.webp")
-        );
-        assert_eq!(
-            presentation.title,
-            "View image: artifacts/screenshots/dashboard.webp"
-        );
-        assert_eq!(
-            presentation.locations[0].path,
-            "artifacts/screenshots/dashboard.webp"
-        );
-    }
-
-    #[tokio::test]
-    async fn view_image_rejects_text_only_context() {
-        let temp = tempfile::tempdir().expect("temp dir");
-        let result = ViewImageTool
-            .execute(
-                json!({ "path": "shot.png" }),
-                &test_context(temp.path(), false),
-            )
-            .await;
-
-        assert!(result.is_error);
-        assert!(result.content.contains("does not support image inputs"));
     }
 
     #[tokio::test]

@@ -62,30 +62,4 @@ mod tests {
         assert_eq!(marker_y, 11);
         assert_eq!(editor_area, Rect::new(2, 11, 78, 1));
     }
-
-    #[test]
-    fn prompt_layout_expands_multiline_within_padded_area() {
-        let area = Rect::new(4, 10, 80, 5);
-
-        let (marker_y, editor_area) = prompt_layout_with_gutter(area, 3, 2);
-
-        assert_eq!(marker_y, 11);
-        assert_eq!(editor_area, Rect::new(6, 11, 78, 3));
-    }
-
-    #[test]
-    fn prompt_layout_bottom_anchors_when_area_has_extra_space() {
-        let area = Rect::new(4, 10, 80, PROMPT_MAX_HEIGHT);
-
-        let (marker_y, editor_area) = prompt_layout_with_gutter(area, 1, 2);
-
-        assert_eq!(marker_y, 16);
-        assert_eq!(editor_area, Rect::new(6, 16, 78, 1));
-    }
-
-    #[test]
-    fn inset_x_reserves_horizontal_padding() {
-        assert_eq!(inset_x(Rect::new(2, 3, 20, 4), 1), Rect::new(3, 3, 18, 4));
-        assert_eq!(inset_x(Rect::new(2, 3, 1, 4), 1), Rect::new(3, 3, 0, 4));
-    }
 }

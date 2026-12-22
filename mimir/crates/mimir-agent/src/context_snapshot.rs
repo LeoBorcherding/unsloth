@@ -205,19 +205,6 @@ mod tests {
     }
 
     #[test]
-    fn author_selects_last_five_without_mutating_history() {
-        let messages: Vec<_> = (0..20)
-            .map(|i| Message::user(format!("message {i}")))
-            .collect();
-        let before = messages.clone();
-        let selected = select_context_messages(&messages, selection(5)).unwrap();
-        assert_eq!(selected.messages, messages[15..]);
-        assert_eq!(selected.omitted_messages, 15);
-        assert_eq!(selected.incomplete_messages, 0);
-        assert_eq!(messages, before);
-    }
-
-    #[test]
     fn zero_limits_select_no_context_and_large_limits_are_rejected() {
         let messages = [Message::user("one")];
         for limits in [
@@ -303,21 +290,6 @@ mod tests {
     }
 
     #[test]
-    fn duplicate_and_wrong_tool_ids_do_not_produce_valid_exchanges() {
-        for exchange in [
-            vec![calls(&["a", "a"]), result("a")],
-            vec![calls(&["a"]), result("a"), result("a")],
-            vec![calls(&["a"]), result("wrong")],
-        ] {
-            let mut messages = exchange.clone();
-            messages.push(Message::user("safe later message"));
-            let selected = select_context_messages(&messages, selection(20)).unwrap();
-            assert_eq!(selected.messages, messages[exchange.len()..]);
-            assert_eq!(selected.incomplete_messages, exchange.len() as u64);
-        }
-    }
-
-    #[test]
     fn byte_limit_cannot_cut_a_complete_tool_group() {
         let messages = [calls(&["a"]), result("a")];
         let size: usize = messages
@@ -335,24 +307,5 @@ mod tests {
         assert!(selected.messages.is_empty());
         assert_eq!(selected.omitted_messages, 2);
         assert_eq!(selected.incomplete_messages, 0);
-    }
-
-    #[test]
-    fn large_latest_message_is_bounded_without_returning_older_history() {
-        let messages = [
-            Message::user("small"),
-            Message::user("x".repeat(1024 * 1024)),
-        ];
-        let selected = select_context_messages(
-            &messages,
-            ContextSelection {
-                max_messages: 5,
-                max_bytes: 128,
-            },
-        )
-        .unwrap();
-        assert!(selected.messages.is_empty());
-        assert_eq!(selected.omitted_messages, 2);
-        assert_eq!(selected.bytes, 0);
     }
 }

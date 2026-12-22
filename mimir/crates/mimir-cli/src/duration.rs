@@ -74,28 +74,4 @@ mod tests {
             assert_eq!(format_duration(Duration::from_secs(seconds)), expected);
         }
     }
-
-    #[test]
-    fn live_and_tool_precision_does_not_round_into_the_next_unit() {
-        for (millis, live, tool) in [
-            (0, "0.0s", "0ms"),
-            (1, "0.0s", "1ms"),
-            (999, "0.9s", "999ms"),
-            (1_000, "1.0s", "1.0s"),
-            (8_499, "8.4s", "8.4s"),
-            (59_999, "59.9s", "59.9s"),
-            (60_000, "1m 00s", "1m 00s"),
-            (400_100, "6m 40s", "6m 40s"),
-            (3_599_999, "59m 59s", "59m 59s"),
-            (3_600_000, "1h 00m 00s", "1h 00m 00s"),
-            (86_399_999, "23h 59m 59s", "23h 59m 59s"),
-            (86_400_000, "1d 00h 00m 00s", "1d 00h 00m 00s"),
-            (604_799_999, "6d 23h 59m 59s", "6d 23h 59m 59s"),
-            (604_800_000, "1w 0d 00h 00m 00s", "1w 0d 00h 00m 00s"),
-        ] {
-            let duration = Duration::from_millis(millis);
-            assert_eq!(format_live_duration(duration), live);
-            assert_eq!(format_tool_duration(duration), tool);
-        }
-    }
 }

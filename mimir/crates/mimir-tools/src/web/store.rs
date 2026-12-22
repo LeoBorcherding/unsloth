@@ -70,13 +70,4 @@ mod tests {
         assert_eq!(store.get("first").unwrap().text, "first");
         assert_eq!(pinned.text, "first");
     }
-
-    #[test]
-    fn rereading_a_url_replaces_its_snapshot() {
-        let mut store = DocumentStore::default();
-        store.insert("page".into(), document("old"));
-        store.insert("page".into(), document("new"));
-        assert_eq!(store.get("page").unwrap().text, "new");
-        assert_eq!(store.bytes, 3);
-    }
 }

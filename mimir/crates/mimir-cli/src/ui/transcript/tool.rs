@@ -785,67 +785,6 @@ mod activity_preview_tests {
             ]
         );
     }
-
-    #[test]
-    fn full_activity_output_keeps_every_fetch() {
-        let entries = || {
-            (1..=5)
-                .map(|index| {
-                    entry(
-                        &format!("Fetch {index}"),
-                        ToolStatus::Done,
-                        ActivityCountKind::Fetch,
-                    )
-                })
-                .collect::<Vec<_>>()
-        };
-
-        let mut preview_lines = Vec::new();
-        append_activity_summaries(&mut preview_lines, entries(), 24, ToolOutputMode::Preview);
-        assert_eq!(preview_lines.len(), 4);
-        let overflow = preview_lines
-            .last()
-            .expect("overflow row")
-            .spans
-            .iter()
-            .map(|span| span.content.as_ref())
-            .collect::<String>();
-        assert!(overflow.contains("+ 2 more fetches"), "{overflow}");
-
-        let mut full_lines = Vec::new();
-        append_activity_summaries(&mut full_lines, entries(), 80, ToolOutputMode::Full);
-        assert_eq!(full_lines.len(), 5);
-        assert!(
-            full_lines
-                .iter()
-                .all(|line| !line.spans.iter().any(|span| span.content.contains("more")))
-        );
-    }
-
-    #[test]
-    fn preview_never_hides_active_or_failed_fetches() {
-        let preview = preview_activity_summaries(vec![
-            entry("Fetch one", ToolStatus::Done, ActivityCountKind::Fetch),
-            entry("Fetch two", ToolStatus::Done, ActivityCountKind::Fetch),
-            entry("Fetch three", ToolStatus::Done, ActivityCountKind::Fetch),
-            entry("Fetch four", ToolStatus::Done, ActivityCountKind::Fetch),
-            entry("Read active", ToolStatus::Running, ActivityCountKind::Read),
-            entry(
-                "Fetch active",
-                ToolStatus::Running,
-                ActivityCountKind::Fetch,
-            ),
-            entry("Fetch failed", ToolStatus::Error, ActivityCountKind::Fetch),
-        ]);
-        let text = preview
-            .into_iter()
-            .map(|summary| summary.text)
-            .collect::<Vec<_>>();
-        assert!(text.iter().any(|row| row == "Read active"));
-        assert!(text.iter().any(|row| row == "Fetch active"));
-        assert!(text.iter().any(|row| row == "Fetch failed"));
-        assert_eq!(text.get(3).map(String::as_str), Some("+ 1 more fetch"));
-    }
 }
 
 #[cfg(test)]

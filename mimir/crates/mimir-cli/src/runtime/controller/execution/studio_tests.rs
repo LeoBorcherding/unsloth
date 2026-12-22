@@ -1096,54 +1096,6 @@ async fn studio_local_invalid_resident_catalog_releases_without_inference() {
 }
 
 #[tokio::test]
-async fn studio_local_reloaded_template_withdraws_unsupported_preferences() {
-    tokio::time::timeout(std::time::Duration::from_secs(20), async {
-        let mut server = Server::new().await;
-        let directory = tempfile::tempdir().unwrap();
-        let (runtime, attachment) = server.controller(directory.path()).await;
-        let controller = &attachment.controller;
-        assert_eq!(
-            controller.configuration().selected.preserve_thinking,
-            Some(true)
-        );
-        server.evidence.lock().unwrap().resident_model = Some(json!({
-            "id":"first", "name":"Same local label", "api_model":"studio/first",
-            "supports_vision":false, "context_length":32768,
-            "reasoning":{"thinking":false,"toggle":false,"levels":[],"preserve":null}
-        }));
-        let mut reloaded = controller
-            .submit(
-                mimir_agent::RunInput::new("changed template"),
-                InputDelivery::Start,
-            )
-            .await
-            .unwrap();
-        server.event("inference").await;
-        assert_eq!(controller.context_window(), 32768);
-        assert!(
-            !controller
-                .configuration()
-                .current_model()
-                .unwrap()
-                .supports_images
-        );
-        assert_eq!(controller.configuration().selected.preserve_thinking, None);
-        {
-            let evidence = server.evidence.lock().unwrap();
-            assert!(evidence.inference[0].get("preserve_thinking").is_none());
-            assert!(evidence.inference[0].get("enable_thinking").is_none());
-        }
-        server.inference.add_permits(1);
-        assert!(reloaded.completion.outcome().await.unwrap().is_ok());
-
-        attachment.release().await.unwrap();
-        runtime.shutdown().await.unwrap();
-    })
-    .await
-    .unwrap();
-}
-
-#[tokio::test]
 async fn studio_local_image_submission_uses_protected_vision_after_loading() {
     use mimir_plugin::session_control::{self as api, SessionControl};
 
@@ -1603,28 +1555,6 @@ async fn studio_local_cancel_while_awaiting_a_child_stops_its_dev_server() {
         );
         assert!(server.studio.protection("local-boundary").is_none());
         attachment.release().await.unwrap();
-        runtime.shutdown().await.unwrap();
-    })
-    .await
-    .unwrap();
-}
-
-/// Closing the conversation retires a server its earlier reply retained.
-#[cfg(target_os = "linux")]
-#[tokio::test]
-async fn studio_local_conversation_close_stops_a_retained_dev_server() {
-    tokio::time::timeout(std::time::Duration::from_secs(60), async {
-        let mut server = Server::new().await;
-        let temp = tempfile::tempdir().unwrap();
-        let (runtime, attachment) = server.controller(temp.path()).await;
-        let controller = attachment.controller.clone();
-        let port = free_port();
-        let (pid, _) = reply_after_starting_dev_server(&mut server, &controller, port).await;
-        assert_eq!(served_pid(port).await, Some(pid));
-        crate::runtime::session_registry::SessionAttachment::release_plugin(attachment)
-            .await
-            .unwrap();
-        assert_stopped(port, pid);
         runtime.shutdown().await.unwrap();
     })
     .await

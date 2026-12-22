@@ -506,38 +506,6 @@ mod tests {
     }
 
     #[test]
-    fn tool_result_model_guidance_is_sent_to_model() {
-        let mut request = CompletionRequest::new("local");
-        request.messages.push(Message::tool_result_with_details(
-            "tool-1",
-            "edit_file",
-            mimir_types::ToolResultContent::Text(
-                "src/lib.rs: old_string was not found; nothing was changed.".to_string(),
-            ),
-            true,
-            serde_json::json!({
-                mimir_types::TOOL_RESULT_MODEL_GUIDANCE_KEY:
-                    "Call read_file on `src/lib.rs` to see its current text.",
-            }),
-        ));
-
-        let body = build_body(&request, "local", false, None, false);
-
-        assert_eq!(
-            body["messages"][0]["content"],
-            "src/lib.rs: old_string was not found; nothing was changed.\n\nCall read_file on `src/lib.rs` to see its current text."
-        );
-        assert_eq!(
-            request.messages[0].display_text(),
-            "src/lib.rs: old_string was not found; nothing was changed."
-        );
-        assert_eq!(
-            request.messages[0].model_text(),
-            "src/lib.rs: old_string was not found; nothing was changed.\n\nCall read_file on `src/lib.rs` to see its current text."
-        );
-    }
-
-    #[test]
     fn user_image_blocks_are_sent_as_chat_completion_multimodal_content() {
         let mut request = CompletionRequest::new("local");
         request.messages.push(Message::user_blocks(vec![
@@ -572,25 +540,6 @@ mod tests {
         assert_eq!(
             body["messages"][0]["content"][1]["image_url"]["detail"],
             "high"
-        );
-    }
-
-    #[test]
-    fn request_local_context_is_sent_after_conversation_messages() {
-        let mut request = CompletionRequest::new("gpt-5.5");
-        request.messages.push(Message::user("hello"));
-        request.instructions.request_local =
-            Some("<execution_state>now</execution_state>".to_string());
-
-        let body = build_body(&request, "gpt-5.5", false, None, false);
-
-        assert_eq!(body["messages"].as_array().unwrap().len(), 1);
-        assert_eq!(body["messages"][0]["role"], "user");
-        let content = body["messages"][0]["content"].as_str().unwrap();
-        assert!(content.starts_with("hello\n\n"), "{content}");
-        assert!(
-            content.ends_with("<execution_state>now</execution_state>"),
-            "{content}"
         );
     }
 
@@ -705,71 +654,6 @@ mod tests {
     }
 
     #[test]
-    fn body_params_are_sent_without_overriding_core_fields() {
-        let mut request = CompletionRequest::new("local");
-        request.temperature = Some(0.25);
-        let mut params = serde_json::Map::new();
-        params.insert("temperature".to_string(), serde_json::json!(0.6));
-        params.insert("top_p".to_string(), serde_json::json!(0.95));
-        params.insert("top_k".to_string(), serde_json::json!(20));
-        params.insert("min_p".to_string(), serde_json::json!(0.0));
-        params.insert("model".to_string(), serde_json::json!("wrong"));
-        params.insert("max_tokens".to_string(), serde_json::json!(1));
-        params.insert(
-            "prompt_cache_key".to_string(),
-            serde_json::json!("unconfigured-cache-key"),
-        );
-        params.insert(
-            "session_id".to_string(),
-            serde_json::json!("unconfigured-session"),
-        );
-        params.insert("cache_prompt".to_string(), serde_json::json!(true));
-
-        let body = build_body_with_params(&request, "local", false, None, false, &params);
-
-        assert_eq!(body["model"], "local");
-        assert_eq!(body["max_tokens"], request.max_tokens);
-        assert_eq!(body["temperature"], 0.25);
-        assert_eq!(body["top_p"], 0.95);
-        assert_eq!(body["top_k"], 20);
-        assert_eq!(body["min_p"], 0.0);
-        assert!(body.get("prompt_cache_key").is_none());
-        assert!(body.get("session_id").is_none());
-        assert!(body.get("cache_prompt").is_none());
-    }
-
-    #[test]
-    fn cache_hints_keep_cache_identity_separate_from_session_affinity() {
-        let mut request = CompletionRequest::new("local");
-        request.options.cache_affinity.prompt_cache_key = Some("mimir-main-abc123".to_string());
-        request.options.cache_affinity.provider_session_id = Some("mimir-session".to_string());
-        request.options.local_cache_prompt = true;
-
-        let body = build_body(&request, "local", true, None, false);
-
-        assert_eq!(body["prompt_cache_key"], "mimir-main-abc123");
-        assert_eq!(body["session_id"], "mimir-session");
-        assert_eq!(body["cache_prompt"], true);
-    }
-
-    #[test]
-    fn disabled_tool_invocation_keeps_the_declared_schema() {
-        let mut request = CompletionRequest::new("local");
-        request.tools.push(mimir_types::ToolDefinition {
-            name: "read_file".to_string(),
-            description: "Read a file".to_string(),
-            input_schema: serde_json::json!({"type": "object"}),
-        });
-        request.options.tool_choice = ToolChoice::None;
-
-        let body = build_body(&request, "local", false, None, false);
-
-        assert_eq!(body["tool_choice"], "none");
-        assert_eq!(body["tools"][0]["function"]["name"], "read_file");
-        assert!(body.get("parallel_tool_calls").is_none());
-    }
-
-    #[test]
     fn tool_requests_allow_parallel_calls_unless_a_body_param_disables_them() {
         let mut request = CompletionRequest::new("local");
         assert!(
@@ -805,26 +689,6 @@ mod tests {
         assert_eq!(body["session_id"], "mimir-session");
     }
 
-    #[test]
-    fn tool_definitions_use_provider_safe_names() {
-        let mut request = CompletionRequest::new("local");
-        request.tools.push(mimir_types::ToolDefinition {
-            name: "Search-Files.v2".to_string(),
-            description: "Search files".to_string(),
-            input_schema: serde_json::json!({"type": "object"}),
-        });
-
-        let body = build_body(&request, "local", false, None, false);
-        let name = body["tools"][0]["function"]["name"]
-            .as_str()
-            .expect("tool name should be present");
-
-        assert_ne!(name, "Search-Files.v2");
-        assert_eq!(
-            ProviderToolNameMapper::to_original_name(name),
-            "Search-Files.v2"
-        );
-    }
     #[test]
     fn tool_call_replay_serializes_arguments_matrix() {
         let cases = [

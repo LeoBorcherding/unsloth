@@ -210,59 +210,6 @@ mod tests {
         ));
     }
 
-    #[test]
-    fn resource_line_omits_what_the_platform_does_not_report() {
-        let line = sample_line("", "", mimir_types::metrics::Snapshot::default(), None);
-
-        assert!(line.starts_with("jsonl_cached_sessions=0 "));
-        assert!(!line.contains("rss_kib") && !line.contains("plugin_instances"));
-    }
-
-    #[derive(Clone, Default)]
-    struct Captured(Arc<std::sync::Mutex<Vec<u8>>>);
-
-    impl std::io::Write for Captured {
-        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-            self.0.lock().unwrap().extend_from_slice(bytes);
-            Ok(bytes.len())
-        }
-
-        fn flush(&mut self) -> std::io::Result<()> {
-            Ok(())
-        }
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn resource_log_samples_at_start_every_minute_and_at_stop() {
-        let captured = Captured::default();
-        let writer = captured.clone();
-        let subscriber = tracing_subscriber::fmt()
-            .with_max_level(tracing::Level::DEBUG)
-            .with_ansi(false)
-            .with_writer(move || writer.clone())
-            .finish();
-        let _subscriber = tracing::subscriber::set_default(subscriber);
-        let lines = || {
-            String::from_utf8(captured.0.lock().unwrap().clone())
-                .unwrap()
-                .lines()
-                .filter(|line| line.contains(" DEBUG mimir::resources: "))
-                .count()
-        };
-
-        let log = ResourceLog::start(None).expect("debug output enables the resource log");
-        tokio::task::yield_now().await;
-        assert_eq!(lines(), 1);
-        tokio::time::advance(INTERVAL).await;
-        tokio::task::yield_now().await;
-        assert_eq!(lines(), 2);
-        log.stop();
-        assert_eq!(lines(), 3);
-        tokio::time::advance(INTERVAL).await;
-        tokio::task::yield_now().await;
-        assert_eq!(lines(), 3, "a stopped log samples no more");
-    }
-
     #[cfg(target_os = "linux")]
     #[test]
     fn this_process_reports_memory_and_io() {

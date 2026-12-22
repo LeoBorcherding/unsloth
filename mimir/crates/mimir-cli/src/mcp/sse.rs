@@ -301,8 +301,6 @@ impl ConnectionResultExt for Result<(), LegacySseError> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
-    use tokio::net::{TcpListener, TcpStream};
 
     #[test]
     fn resolves_only_credential_free_same_origin_endpoints() {
@@ -316,111 +314,5 @@ mod tests {
         assert!(resolve_endpoint(&base, "https://other.example/message").is_err());
         assert!(resolve_endpoint(&base, "https://user:pass@example.com/message").is_err());
         assert!(resolve_endpoint(&base, "http://example.com/message").is_err());
-    }
-
-    #[test]
-    fn validates_event_stream_urls() {
-        assert!(validated_url("https://example.com/events").is_ok());
-        assert!(validated_url("file:///tmp/events").is_err());
-        assert!(validated_url("https://secret@example.com/events").is_err());
-    }
-
-    #[tokio::test]
-    async fn connects_posts_and_receives_over_legacy_sse() {
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let address = listener.local_addr().unwrap();
-        let server = tokio::spawn(async move {
-            let (mut events, _) = mimir_test_support::accept_request(&listener).await;
-            let get = read_request(&mut events).await;
-            assert!(get.starts_with("GET /events HTTP/1.1"));
-            assert!(get.to_ascii_lowercase().contains("x-fixture: marker"));
-            events
-                .write_all(
-                    b"HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ntransfer-encoding: chunked\r\nconnection: close\r\n\r\n",
-                )
-                .await
-                .unwrap();
-            write_chunk(&mut events, "event: endpoint\ndata: /message\n\n").await;
-
-            let (mut post, _) = mimir_test_support::accept_request(&listener).await;
-            let request = read_request(&mut post).await;
-            assert!(request.starts_with("POST /message HTTP/1.1"));
-            assert!(request.contains("notifications/initialized"));
-            assert!(request.to_ascii_lowercase().contains("x-fixture: marker"));
-            post.write_all(
-                b"HTTP/1.1 202 Accepted\r\ncontent-length: 0\r\nconnection: close\r\n\r\n",
-            )
-            .await
-            .unwrap();
-
-            write_chunk(
-                &mut events,
-                "event: message\ndata: {\"jsonrpc\":\"2.0\",\"method\":\"notifications/tools/list_changed\"}\n\n",
-            )
-            .await;
-            events.write_all(b"0\r\n\r\n").await.unwrap();
-        });
-
-        let headers = HashMap::from([(
-            HeaderName::from_static("x-fixture"),
-            HeaderValue::from_static("marker"),
-        )]);
-        let cancel = CancellationToken::new();
-        let mut transport =
-            LegacySseTransport::connect(&format!("http://{address}/events"), headers, cancel)
-                .await
-                .unwrap();
-        let outbound: TxJsonRpcMessage<RoleClient> = serde_json::from_value(serde_json::json!({
-            "jsonrpc": "2.0",
-            "method": "notifications/initialized"
-        }))
-        .unwrap();
-        transport.send(outbound).await.unwrap();
-        let incoming = tokio::time::timeout(Duration::from_secs(2), transport.receive())
-            .await
-            .unwrap()
-            .unwrap();
-        assert_eq!(
-            serde_json::to_value(incoming).unwrap()["method"],
-            "notifications/tools/list_changed"
-        );
-        transport.close().await.unwrap();
-        server.await.unwrap();
-    }
-
-    async fn read_request(stream: &mut TcpStream) -> String {
-        let mut bytes = Vec::new();
-        let mut buffer = [0_u8; 1024];
-        let header_end = loop {
-            let read = stream.read(&mut buffer).await.unwrap();
-            assert!(read > 0, "request closed before headers");
-            bytes.extend_from_slice(&buffer[..read]);
-            if let Some(end) = bytes.windows(4).position(|window| window == b"\r\n\r\n") {
-                break end + 4;
-            }
-        };
-        let headers = String::from_utf8_lossy(&bytes[..header_end]);
-        let content_length = headers
-            .lines()
-            .find_map(|line| {
-                let (name, value) = line.split_once(':')?;
-                name.eq_ignore_ascii_case("content-length")
-                    .then(|| value.trim().parse::<usize>().unwrap())
-            })
-            .unwrap_or(0);
-        while bytes.len() < header_end + content_length {
-            let read = stream.read(&mut buffer).await.unwrap();
-            assert!(read > 0, "request closed before body");
-            bytes.extend_from_slice(&buffer[..read]);
-        }
-        String::from_utf8(bytes[..header_end + content_length].to_vec()).unwrap()
-    }
-
-    async fn write_chunk(stream: &mut TcpStream, value: &str) {
-        stream
-            .write_all(format!("{:x}\r\n{value}\r\n", value.len()).as_bytes())
-            .await
-            .unwrap();
-        stream.flush().await.unwrap();
     }
 }

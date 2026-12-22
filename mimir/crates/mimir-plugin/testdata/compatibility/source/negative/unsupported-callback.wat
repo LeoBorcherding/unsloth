@@ -7,5 +7,5 @@
   (func $activate (param "context" (borrow $context)) (canon lift (core func $instance "activate")))
   (instance $lifecycle (export "activate" (func $activate)))
   (instance $callback)
-  (export "mimir:commands/human-command-handler@4.0.0" (instance $callback))
+  (export "mimir:commands/human-command-handler@5.0.0" (instance $callback))
   (export "mimir:plugin-core/lifecycle@3.0.1" (instance $lifecycle)))

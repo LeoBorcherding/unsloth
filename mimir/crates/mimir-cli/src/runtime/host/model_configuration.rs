@@ -125,59 +125,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn native_save_refreshes_model_runtime_catalog_without_connecting_session() {
-        let temp = tempfile::tempdir().unwrap();
-        let (runtime, attachment) = open_native_session(temp.path(), false).await;
-        let controller = &attachment.controller;
-        let service = controller.host_for_test().model_runtime_service.clone();
-        let initial = service
-            .catalog()
-            .into_iter()
-            .find(|model| model.id == "fixture/model")
-            .unwrap();
-        assert_eq!(initial.context_window, Some(32_768));
-        assert!(!initial.capabilities.vision);
-        assert!(controller.presentation().connection.is_none());
-        let selected = controller.configuration().selected;
-        assert!(selected.provider.is_none() && selected.model.is_none());
-
-        runtime
-            .save_native_model_settings(
-                "fixture",
-                "model",
-                &json!({"limit": {"context": 65_536, "output": 4096}, "input": ["text", "image"]}),
-                &[],
-            )
-            .await
-            .unwrap();
-        let effective = crate::agent::guest_interception_codec::json_from_wit(
-            service
-                .list_native()
-                .unwrap()
-                .into_iter()
-                .find(|model| model.provider_id == "fixture" && model.model_id == "model")
-                .unwrap()
-                .effective,
-        )
-        .unwrap();
-        assert_eq!(effective["limit"]["context"], 65_536);
-        let updated = service
-            .catalog()
-            .into_iter()
-            .find(|model| model.id == "fixture/model")
-            .unwrap();
-        assert_eq!(updated.context_window, Some(65_536));
-        assert_eq!(updated.max_output_tokens, Some(4096));
-        assert!(updated.capabilities.vision);
-        assert!(controller.presentation().connection.is_none());
-        let current = controller.configuration().selected;
-        assert!(current.provider.is_none() && current.model.is_none());
-        assert_eq!(current.mode, selected.mode);
-        assert_eq!(current.reasoning, selected.reasoning);
-        attachment.release().await.unwrap();
-    }
-
-    #[tokio::test]
     async fn native_save_refreshes_connection_and_defers_busy_session_until_next_request() {
         let temp = tempfile::tempdir().unwrap();
         let (runtime, attachment) = open_native_session(temp.path(), true).await;

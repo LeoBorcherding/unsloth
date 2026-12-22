@@ -775,11 +775,6 @@ impl<Accepts: Fn(Option<&str>) -> bool> UpdateForwarder<'_, Accepts> {
 }
 
 impl FrontendRequest {
-    #[cfg(test)]
-    pub(crate) fn is_command(&self) -> bool {
-        self.command.is_some()
-    }
-
     pub(crate) fn cancellation_token(&self) -> CancellationToken {
         self.token.clone()
     }

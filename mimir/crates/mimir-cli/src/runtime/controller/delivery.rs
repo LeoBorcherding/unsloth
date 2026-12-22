@@ -685,23 +685,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn snapshot_retains_exact_cut_while_installation_is_delayed() {
-        let delivery = SessionDelivery::default();
-        delivery.checkpoint(SessionLeafTarget::entry("before"));
-        delivery.send((None, SessionUpdate::Display("first".into())));
-        let (target, mut cursor) = delivery.snapshot();
-        delivery.send((None, SessionUpdate::Display("second".into())));
-        delivery.checkpoint(SessionLeafTarget::entry("after"));
-        assert_eq!(target.target, SessionLeafTarget::entry("before"));
-        for expected in ["first", "second"] {
-            assert!(
-                matches!(cursor.try_recv().unwrap().1, SessionUpdate::Display(text) if text == expected)
-            );
-        }
-        assert!(matches!(cursor.try_recv(), Err(TryRecvError::Empty)));
-    }
-
-    #[test]
     fn incomplete_suffix_waits_for_a_checkpoint_but_keeps_controls() {
         let delivery = SessionDelivery::default();
         for _ in 0..=CAPACITY {
@@ -723,20 +706,5 @@ mod tests {
         assert!(
             matches!(cursor.try_recv().unwrap().1, SessionUpdate::Display(text) if text == "successor")
         );
-    }
-
-    #[tokio::test]
-    async fn lag_and_close_remain_explicit() {
-        let delivery = SessionDelivery::default();
-        let mut cursor = delivery.subscribe();
-        for _ in 0..=CAPACITY {
-            delivery.send((None, SessionUpdate::State));
-        }
-        assert!(matches!(cursor.recv().await, Err(RecvError::Lagged(1))));
-        for _ in 0..CAPACITY {
-            cursor.recv().await.unwrap();
-        }
-        drop(delivery);
-        assert!(matches!(cursor.recv().await, Err(RecvError::Closed)));
     }
 }

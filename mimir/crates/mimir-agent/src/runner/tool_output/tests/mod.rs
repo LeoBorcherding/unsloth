@@ -2,16 +2,15 @@ use std::{collections::HashSet, io::ErrorKind, path::Path, time::Duration};
 
 use super::artifacts::{
     ARTIFACT_FAULT_PUBLICATION_LOCK, ARTIFACT_FAULT_PUBLICATION_OPEN, ARTIFACT_FAULT_REMOVE,
-    ARTIFACT_ROOT, ARTIFACT_SESSION_MARKER, artifact_hint, read_verified_artifact,
-    runtime_artifact_hint, sha256_hex, write_content_addressed_artifact, write_raw_output_artifact,
+    ARTIFACT_ROOT, ARTIFACT_SESSION_MARKER, read_verified_artifact, runtime_artifact_hint,
+    sha256_hex, write_content_addressed_artifact, write_raw_output_artifact,
 };
-use super::projection::{CLEARED_OUTPUT_NOTE, MAX_MODEL_TEXT_CHARS};
+use super::projection::MAX_MODEL_TEXT_CHARS;
 use crate::Agent;
 use mimir_tools::ToolResult;
 
 use mimir_tools::{
-    FileReadEntry, FileReadProfile, RetrievalProfile, ShellExecutionMetadata, ToolOutputProfile,
-    ToolRetryPolicy,
+    FileReadEntry, FileReadProfile, RetrievalProfile, ToolOutputProfile, ToolRetryPolicy,
 };
 
 use mimir_memory::{

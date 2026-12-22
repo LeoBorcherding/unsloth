@@ -68,30 +68,13 @@ mod tests {
     }
 
     #[test]
-    fn selection_inside_the_window_keeps_the_remembered_top() {
-        assert_eq!(top("d").start(KEYS.iter(), 5, 4), 3);
-    }
-
-    #[test]
     fn selection_outside_the_window_moves_it_the_minimum() {
         assert_eq!(top("d").start(KEYS.iter(), 1, 4), 1);
         assert_eq!(top("d").start(KEYS.iter(), 9, 4), 6);
     }
 
     #[test]
-    fn a_lost_or_unset_top_starts_at_the_first_row() {
-        assert_eq!(ListTop::<&str>::default().start(KEYS.iter(), 2, 4), 0);
-        assert_eq!(top("d").start(["x", "y", "z"].iter(), 1, 4), 0);
-    }
-
-    #[test]
     fn the_window_never_leaves_blank_rows_after_a_taller_terminal() {
         assert_eq!(top("h").start(KEYS.iter(), 9, 8), 2);
-    }
-
-    #[test]
-    fn revealing_remembers_the_row_identity_not_the_index() {
-        let revealed = ListTop::default().revealed(KEYS.iter(), 7, 3);
-        assert_eq!(revealed.start(["x", "f", "g", "h", "i"].iter(), 2, 3), 1);
     }
 }

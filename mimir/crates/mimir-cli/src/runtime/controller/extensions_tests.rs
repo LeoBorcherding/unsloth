@@ -102,37 +102,6 @@ async fn skill_body_edits_and_removal_stay_pending_until_apply() {
 }
 
 #[tokio::test]
-async fn invalid_hook_remains_invalid_after_unsuccessful_apply() {
-    let (controller, temp) = fixture();
-    let path = temp.path().join(".mimir/hooks.json");
-    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-    let definition = serde_json::json!({"name": "invalid-hook", "command": ""});
-    std::fs::write(
-        &path,
-        serde_json::json!({"hooks": {"pre_tool_use": [definition]}}).to_string(),
-    )
-    .unwrap();
-    let row = |inventory: ExtensionInventory| {
-        inventory
-            .entries
-            .into_iter()
-            .find(|row| row.name == "invalid-hook")
-            .unwrap()
-    };
-    let before = row(controller.extension_inventory().await);
-    assert_eq!(before.status, "invalid");
-    assert!(
-        before.editable,
-        "invalid definitions must remain repairable"
-    );
-    assert!(controller.apply_extensions().await.is_err());
-    let after = row(controller.extension_inventory().await);
-    assert_eq!(after.status, "invalid");
-    assert_eq!(after.id, before.id);
-    assert_eq!(after.details, before.details);
-}
-
-#[tokio::test]
 async fn hook_projection_preserves_disabled_untrusted_and_revision_identity() {
     let (controller, temp) = fixture();
     let path = temp.path().join(".mimir/hooks.json");

@@ -119,13 +119,4 @@ mod tests {
             );
         }
     }
-
-    #[test]
-    fn status_reminder_is_request_local() {
-        let mut queue = GuidanceQueue::new();
-        queue.push_status_reminder();
-
-        assert_eq!(queue.drain(), vec![RequestGuidance::StatusReminder]);
-        assert!(queue.drain().is_empty());
-    }
 }

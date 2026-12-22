@@ -2,22 +2,16 @@ use super::super::*;
 pub(super) use crate::plan::PlanDocument;
 pub(super) use crate::session::{ActiveStreamKind, QueuedFollowUp};
 
-pub(super) use crate::state::{PlanActionChooser, TurnPart};
-pub(super) use mimir_agent::events::{
-    PlanEvent, RunEvent, SessionEvent, StreamEvent, ToolEvent, UsageEvent,
-};
+pub(super) use crate::state::TurnPart;
+pub(super) use mimir_agent::events::{PlanEvent, RunEvent, SessionEvent, StreamEvent, ToolEvent};
 pub(super) use mimir_tools::{ToolDisplayKind, ToolOutputProfile, ToolPresentation};
 pub(super) use mimir_types::{
     ImageSource, Message, PlanDeliveryStage, PlanProposal, PlanTab, StopReason, Usage,
 };
 pub(super) use ratatui::termina::{
     Event as TerminalEvent, WindowSize,
-    event::{
-        KeyCode, KeyEvent, KeyEventKind, Modifiers as KeyModifiers, MouseButton, MouseEvent,
-        MouseEventKind,
-    },
+    event::{KeyCode, KeyEvent, Modifiers as KeyModifiers},
 };
-pub(super) use ratatui_textarea::DataCursor;
 pub(super) use serde_json::json;
 pub(super) use std::path::PathBuf;
 pub(super) use std::sync::Arc;
@@ -42,18 +36,6 @@ pub(super) fn seed_openrouter_catalog(store: &crate::config::ConfigStore, model:
 
 pub(super) fn test_image_source(data: &str) -> ImageSource {
     ImageSource::base64("image/png", data, None)
-}
-
-pub(super) fn instruction_file(
-    path: PathBuf,
-    scope: InstructionScope,
-) -> mimir_memory::instructions::InstructionFileInfo {
-    mimir_memory::instructions::InstructionFileInfo {
-        path,
-        scope,
-        content: "rules".to_string(),
-        mtime: 0,
-    }
 }
 
 #[derive(Debug, Default)]
@@ -260,34 +242,6 @@ pub(super) fn text_only_connection() -> crate::llm::connection::Connection {
     .expect("text-only test connection should resolve")
 }
 
-pub(super) fn reasoning_connection(
-    thinking_level_map: Option<mimir_provider::registry::ThinkingLevelMap>,
-) -> crate::llm::connection::Connection {
-    let mut model = mimir_provider::registry::ModelSpec::new("reasoning-model");
-    model.capabilities.thinking = true;
-    model.thinking_level_map = thinking_level_map;
-    let provider = mimir_provider::registry::ProviderSpec {
-        id: "reasoning".to_string(),
-        name: "Reasoning".to_string(),
-        base_url: "http://localhost".to_string(),
-        api_format: mimir_provider::registry::ApiFormat::OpenAiChatCompletions,
-        credential_kind: mimir_provider::registry::CredentialKind::ApiKey,
-        auth: mimir_provider::registry::AuthRequirement::None,
-        env_keys: Vec::new(),
-        headers: Vec::new(),
-        cache_hints: mimir_provider::ProviderCacheHintPolicy::disabled(),
-        cache_hints_configured: false,
-        default_model: "reasoning-model".to_string(),
-        models: vec![model].into(),
-    };
-    crate::llm::connection::ConnectionDraft::new(
-        provider,
-        mimir_provider::registry::AuthStore::no_credentials(),
-    )
-    .with_model("reasoning-model")
-    .expect("reasoning test connection should resolve")
-}
-
 pub(super) fn empty_agent_output() -> mimir_agent::AgentOutput {
     mimir_agent::AgentOutput {
         message: Message::assistant(""),
@@ -326,11 +280,6 @@ pub(super) async fn handle_observed_agent_event(app: &mut App, event: SessionEve
         _ => None,
     };
     app.handle_agent_event_for_stream(Some(ActiveStreamKind::AgentTurn), Some(event), plan);
-}
-
-pub(super) async fn handle_next_app_event(app: &mut App) {
-    let event = app.events.next().await.unwrap();
-    app.handle_event(event).await.unwrap();
 }
 
 pub(super) async fn open_sessions_and_wait(app: &mut App) {

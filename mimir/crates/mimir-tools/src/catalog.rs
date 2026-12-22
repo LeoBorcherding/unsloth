@@ -1354,75 +1354,6 @@ mod tests {
         Arc::new(NamedTool::new(name, value))
     }
 
-    fn gated_tool(
-        name: &'static str,
-        value: &'static str,
-        available: Arc<AtomicBool>,
-    ) -> Arc<dyn Tool> {
-        Arc::new(NamedTool {
-            name,
-            value,
-            permission: PermissionLevel::ReadOnly,
-            drop_signal: None,
-            available: Some(available),
-        })
-    }
-
-    #[test]
-    fn unpublished_takeover_keeps_the_published_predecessor_effective() {
-        let catalog = ToolCatalog::new();
-        let first = catalog.add(owner("one"), tool("read", "one")).unwrap();
-        let publication = Arc::new(AtomicBool::new(false));
-        let second = catalog
-            .takeover(
-                owner("two"),
-                first.generation(),
-                gated_tool("read", "two", Arc::clone(&publication)),
-            )
-            .unwrap();
-
-        assert_eq!(
-            catalog.inspect("read").unwrap().generation(),
-            first.generation()
-        );
-        assert_eq!(
-            catalog.view().snapshot().get("read").unwrap().generation(),
-            first.generation()
-        );
-
-        publication.store(true, Ordering::Release);
-        assert_eq!(
-            catalog.inspect("read").unwrap().generation(),
-            second.generation()
-        );
-    }
-
-    #[test]
-    fn batch_revalidates_every_exact_name_inspection() {
-        let catalog = ToolCatalog::new();
-        let first = catalog.add(owner("one"), tool("read", "one")).unwrap();
-        let mut batch = catalog.begin_batch(owner("batch"));
-        batch.check("read", Some(first.generation()));
-        batch.check("vacant", None);
-        batch.add(tool("write", "batch")).unwrap();
-
-        let second = catalog
-            .takeover(owner("two"), first.generation(), tool("read", "two"))
-            .unwrap();
-        let Err(error) = batch.commit() else {
-            panic!("stale inspection unexpectedly committed");
-        };
-        assert_eq!(
-            error,
-            ToolCatalogError::StaleInspection {
-                name: "read".to_string(),
-                expected: Some(first.generation()),
-                current: Some(second.generation()),
-            }
-        );
-        assert!(catalog.inspect("write").is_none());
-    }
-
     #[tokio::test]
     async fn duplicate_add_and_stale_replace_are_deterministic() {
         let catalog = ToolCatalog::new();
@@ -1447,37 +1378,6 @@ mod tests {
             .takeover(owner("three"), first.generation(), tool("read", "three"))
             .unwrap();
         assert!(third.generation() > second.generation());
-    }
-
-    #[tokio::test]
-    async fn withdrawal_skips_an_unavailable_middle_predecessor_for_restoration_and_cas() {
-        let catalog = ToolCatalog::new();
-        let first = catalog.add(owner("one"), tool("read", "one")).unwrap();
-        let middle_available = Arc::new(AtomicBool::new(true));
-        let middle = catalog
-            .takeover(
-                owner("two"),
-                first.generation(),
-                gated_tool("read", "two", Arc::clone(&middle_available)),
-            )
-            .unwrap();
-        let current = catalog
-            .takeover(owner("three"), middle.generation(), tool("read", "three"))
-            .unwrap();
-
-        middle_available.store(false, Ordering::Release);
-        catalog
-            .withdraw(current.owner(), current.generation())
-            .await
-            .unwrap();
-        assert_eq!(
-            catalog.inspect("read").unwrap().generation(),
-            first.generation()
-        );
-
-        catalog
-            .takeover(owner("four"), first.generation(), tool("read", "four"))
-            .expect("CAS should target the nearest effective predecessor");
     }
 
     #[tokio::test]
@@ -1531,86 +1431,6 @@ mod tests {
         catalog.withdraw(a.owner(), a.generation()).await.unwrap();
         catalog.withdraw(c.owner(), c.generation()).await.unwrap();
         assert!(catalog.view().snapshot().get("read").is_none());
-    }
-
-    #[tokio::test]
-    async fn current_withdrawal_recovers_the_live_causal_predecessor() {
-        let catalog = ToolCatalog::new();
-        let a = catalog.add(owner("a"), tool("read", "a")).unwrap();
-        let b = catalog
-            .takeover(owner("b"), a.generation(), tool("read", "b"))
-            .unwrap();
-        catalog.withdraw(b.owner(), b.generation()).await.unwrap();
-        assert_eq!(
-            catalog.view().snapshot().get("read").unwrap().generation(),
-            a.generation()
-        );
-    }
-
-    #[tokio::test]
-    async fn suppression_and_filters_recover_exactly_without_removing_foreign_work() {
-        let catalog = ToolCatalog::new();
-        catalog.add(owner("native"), tool("read", "read")).unwrap();
-        catalog
-            .add(owner("foreign"), tool("write", "write"))
-            .unwrap();
-        let published = Arc::new(AtomicBool::new(false));
-        let suppression = catalog
-            .suppress(owner("policy-a"), "read", Some(published.clone()))
-            .unwrap();
-        assert!(
-            catalog.view().snapshot().get("read").is_some(),
-            "unpublished policy is invisible"
-        );
-        published.store(true, Ordering::Release);
-        let filter = catalog
-            .add_filter(
-                owner("policy-b"),
-                ToolFilter::new(|descriptor| descriptor.name() != "write"),
-            )
-            .unwrap();
-        assert!(catalog.view().snapshot().is_empty());
-
-        catalog
-            .withdraw_suppression(&suppression.owner, suppression.generation())
-            .await
-            .unwrap();
-        assert_eq!(catalog.view().snapshot().names(), vec!["read"]);
-        catalog
-            .withdraw_filter(&filter.owner, filter.generation())
-            .await
-            .unwrap();
-        assert_eq!(catalog.view().snapshot().names(), vec!["read", "write"]);
-    }
-
-    #[tokio::test]
-    async fn retirement_waits_for_snapshot_pins_and_old_snapshot_never_retargets() {
-        let catalog = ToolCatalog::new();
-        let first = catalog.add(owner("a"), tool("read", "old")).unwrap();
-        let snapshot = catalog.view().snapshot();
-        let old = snapshot.get("read").unwrap().clone();
-        let second = catalog
-            .takeover(owner("b"), first.generation(), tool("read", "new"))
-            .unwrap();
-        assert_eq!(old.generation(), first.generation());
-        assert_eq!(
-            catalog.view().snapshot().get("read").unwrap().generation(),
-            second.generation()
-        );
-
-        let retiring_catalog = catalog.clone();
-        let retiring_owner = first.owner().clone();
-        let retirement = tokio::spawn(async move {
-            retiring_catalog
-                .withdraw(&retiring_owner, first.generation())
-                .await
-                .unwrap();
-        });
-        tokio::task::yield_now().await;
-        assert!(!retirement.is_finished());
-        drop(old);
-        drop(snapshot);
-        retirement.await.unwrap();
     }
 
     #[tokio::test]

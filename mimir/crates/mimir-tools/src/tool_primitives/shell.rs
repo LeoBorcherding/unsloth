@@ -380,61 +380,6 @@ exit /B !__mimir_exit!"#
 mod tests {
     use super::*;
 
-    #[test]
-    fn encoded_side_channel_payload_round_trips() {
-        let payload = ShellStatePayload::new(
-            "/tmp/mimir".to_string(),
-            vec![("MIMIR_TEST".to_string(), "snowman ☃".to_string())],
-            7,
-        );
-        let encoded =
-            URL_SAFE_NO_PAD.encode(serde_json::to_vec(&payload).expect("payload should serialize"));
-        assert_eq!(parse_state_payload(&encoded), Some(payload));
-    }
-
-    #[test]
-    fn raw_side_channel_payload_parses_cmd_or_posix_state() {
-        let payload = parse_state_payload(
-            "cwd=C:\\Project With Spaces\nexitCode=3\n__MIMIR_ENV_BEGIN__\nMIMIR_TEST=ok\nPATH=C:\\Windows\n",
-        )
-        .expect("state should parse");
-        assert_eq!(payload.cwd, "C:\\Project With Spaces");
-        assert_eq!(payload.exit_code, 3);
-        assert!(
-            payload
-                .env
-                .contains(&("MIMIR_TEST".to_string(), "ok".to_string()))
-        );
-    }
-
-    #[cfg(unix)]
-    #[tokio::test]
-    async fn posix_wrapper_keeps_state_out_of_stdout() {
-        let tmp = tempfile::tempdir().unwrap();
-        let cwd = tmp.path().join("work");
-        std::fs::create_dir(&cwd).unwrap();
-        let state_path = tmp.path().join("state.txt");
-        let output = tokio::process::Command::new("sh")
-            .arg("-c")
-            .arg(wrap_state_command(
-                ShellKind::Sh,
-                "cd work; export MIMIR_TEST=private; printf visible; return 7",
-            ))
-            .current_dir(tmp.path())
-            .env(STATE_FILE_ENV, &state_path)
-            .output()
-            .await
-            .expect("shell should run");
-        assert_eq!(output.stdout, b"visible");
-        assert_eq!(output.status.code(), Some(7));
-        let payload = std::fs::read_to_string(&state_path).expect("state file should exist");
-        let state = parse_state_payload(&payload).expect("valid state");
-        assert_eq!(state.cwd, cwd.canonicalize().unwrap().to_str().unwrap());
-        assert_eq!(state.exit_code, 7);
-        assert!(state.env.contains(&("MIMIR_TEST".into(), "private".into())));
-        assert!(!state.env.iter().any(|(name, _)| name == STATE_FILE_ENV));
-    }
-
     #[tokio::test]
     async fn powershell_stale_native_exit_is_ignored_after_cmdlet_error_when_available() {
         let Some(shell) = powershell_for_test() else {

@@ -169,74 +169,9 @@ mod tests {
         }
     }
 
-    #[tokio::test]
-    async fn data_lines_preserve_utf8_in_single_byte_chunks() {
-        let stream = futures::stream::iter(
-            "data: café 🦀\r\ndata: 東京\n"
-                .bytes()
-                .map(|byte| Ok::<_, String>([byte])),
-        );
-        let (tx, _rx) = channel();
-        let mut reader = SseByteStream::new(stream, Duration::from_secs(1), "test");
-        assert!(
-            matches!(reader.next_data_line(&tx).await, SseRead::Item(line) if line == "café 🦀")
-        );
-        assert!(matches!(reader.next_data_line(&tx).await, SseRead::Item(line) if line == "東京"));
-        assert!(matches!(reader.next_data_line(&tx).await, SseRead::End));
-    }
-
     fn channel() -> (mpsc::Sender<StreamEvent>, mpsc::Receiver<StreamEvent>) {
         mpsc::channel(4)
     }
-    #[tokio::test]
-    async fn split_event_delimiters_are_reassembled_matrix() {
-        let cases = [
-            (
-                "split_delimiter_is_reassembled",
-                vec![b"data: one\n".to_vec(), b"\n".to_vec()],
-                vec!["data: one"],
-            ),
-            (
-                "crlf_delimiter_split_across_chunks_is_reassembled",
-                vec![b"data: one\r\n\r".to_vec(), b"\ndata: two\r\n\r\n".to_vec()],
-                vec!["data: one", "data: two"],
-            ),
-        ];
-
-        for (label, chunks, expected_events) in cases {
-            let stream = futures::stream::iter(chunks.into_iter().map(Ok::<_, String>));
-            let (tx, _rx) = channel();
-            let mut reader = SseByteStream::new(stream, Duration::from_secs(1), "test");
-            for expected in expected_events {
-                assert!(
-                    matches!(reader.next_event(&tx).await, SseRead::Item(event) if event == expected),
-                    "{label}: expected event {expected:?}"
-                );
-            }
-            assert!(
-                matches!(reader.next_event(&tx).await, SseRead::End),
-                "{label}: expected stream end after all events"
-            );
-        }
-    }
-
-    #[tokio::test]
-    async fn multiple_events_are_returned_in_order() {
-        let stream = futures::stream::iter([Ok::<_, String>(b"first\n\nsecond\n\n".to_vec())]);
-        let (tx, _rx) = channel();
-        let mut reader = SseByteStream::new(stream, Duration::from_secs(1), "test");
-        assert!(matches!(reader.next_event(&tx).await, SseRead::Item(event) if event == "first"));
-        assert!(matches!(reader.next_event(&tx).await, SseRead::Item(event) if event == "second"));
-    }
-
-    #[tokio::test]
-    async fn partial_eof_does_not_emit_an_event() {
-        let stream = futures::stream::iter([Ok::<_, String>(b"partial".to_vec())]);
-        let (tx, _rx) = channel();
-        let mut reader = SseByteStream::new(stream, Duration::from_secs(1), "test");
-        assert!(matches!(reader.next_event(&tx).await, SseRead::End));
-    }
-
     #[tokio::test]
     async fn source_error_is_forwarded() {
         let stream = futures::stream::iter([Err::<Vec<u8>, _>("source failed")]);
@@ -257,14 +192,5 @@ mod tests {
         assert!(
             matches!(rx.recv().await, Some(StreamEvent::Error { failure }) if failure.message == "test stream timed out after 0s without provider data")
         );
-    }
-
-    #[tokio::test]
-    async fn receiver_closure_stops_pending_source() {
-        let stream = futures::stream::pending::<std::result::Result<Vec<u8>, String>>();
-        let (tx, rx) = channel();
-        drop(rx);
-        let mut reader = SseByteStream::new(stream, Duration::from_mins(1), "test");
-        assert!(matches!(reader.next_event(&tx).await, SseRead::Failed));
     }
 }

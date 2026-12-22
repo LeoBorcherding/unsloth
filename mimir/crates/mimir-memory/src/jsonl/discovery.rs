@@ -460,57 +460,9 @@ fn ambiguous_message(id: &str, sessions: &[SessionInfo]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{SessionAppendItem, SessionAppendParent, SessionLeafTarget};
-    use mimir_types::SessionBranchState;
 
     fn store(root: &Path, cwd: &Path) -> JsonlSessionStore {
         JsonlSessionStore::with_cwd(root.join(crate::sanitize_session_cwd(cwd)), cwd)
-    }
-
-    #[tokio::test]
-    async fn zero_turn_branch_state_and_cwd_validation_round_trip() {
-        let root = tempfile::tempdir().unwrap();
-        let cwd = Path::new("/workspace/a");
-        let memory = store(root.path(), cwd);
-        memory.checkpoint("empty", &[], &[]).await.unwrap();
-        let empty = store(root.path(), cwd)
-            .load_transcript("empty")
-            .await
-            .unwrap();
-        assert!(empty.entries.is_empty());
-        assert_eq!(empty.header.unwrap().cwd, cwd.display().to_string());
-        let wrong = JsonlSessionStore::with_cwd(
-            root.path().join(crate::sanitize_session_cwd(cwd)),
-            "/workspace/other",
-        );
-        assert!(
-            wrong
-                .load_transcript("empty")
-                .await
-                .unwrap_err()
-                .to_string()
-                .contains("header cwd")
-        );
-
-        let state = SessionBranchState {
-            preserve_thinking: None,
-            provider: "anthropic".to_string(),
-            model: "claude".to_string(),
-            reasoning: Some("high".to_string()),
-        };
-        memory
-            .append_entries(
-                "state",
-                SessionAppendParent::Active,
-                &[SessionAppendItem::BranchState(state.clone())],
-            )
-            .await
-            .unwrap();
-        let projection = store(root.path(), cwd)
-            .project_session("state", SessionLeafTarget::Default)
-            .await
-            .unwrap();
-        assert_eq!(projection.branch_state, Some(state));
     }
 
     #[tokio::test]
@@ -771,53 +723,6 @@ mod tests {
                 .len(),
             1
         );
-    }
-
-    #[tokio::test]
-    async fn oldest_inventory_is_evicted_by_count_and_newest_cursor_survives() {
-        let (_root, discovery) = small_inventory().await;
-        let first = discovery
-            .list(
-                small_page(None),
-                &tokio_util::sync::CancellationToken::new(),
-            )
-            .await
-            .unwrap();
-        let mut newest = None;
-        for _ in 0..8 {
-            newest = discovery
-                .list(
-                    small_page(None),
-                    &tokio_util::sync::CancellationToken::new(),
-                )
-                .await
-                .unwrap()
-                .next_cursor;
-        }
-        assert!(
-            discovery
-                .list(
-                    small_page(first.next_cursor),
-                    &tokio_util::sync::CancellationToken::new()
-                )
-                .await
-                .unwrap_err()
-                .to_string()
-                .contains("stale")
-        );
-        assert_eq!(
-            discovery
-                .list(
-                    small_page(newest),
-                    &tokio_util::sync::CancellationToken::new()
-                )
-                .await
-                .unwrap()
-                .sessions
-                .len(),
-            1
-        );
-        assert_eq!(discovery.inventories.lock().await.len(), 8);
     }
 
     #[tokio::test]

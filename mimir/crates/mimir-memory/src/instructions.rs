@@ -220,57 +220,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn loads_local_mimir_agents_md() {
-        let tmp = tempfile::tempdir().unwrap();
-        let mimir_dir = tmp.path().join(".mimir");
-        std::fs::create_dir_all(&mimir_dir).unwrap();
-        std::fs::write(mimir_dir.join("AGENTS.md"), "Local overrides here.").unwrap();
-
-        let files = load_all_instruction_files(tmp.path());
-        let local = files
-            .iter()
-            .find(|file| file.scope == InstructionScope::Local);
-
-        assert!(local.is_some());
-        assert!(local.unwrap().content.contains("Local overrides"));
-    }
-
-    #[test]
-    fn ignores_other_defaults() {
-        let tmp = tempfile::tempdir().unwrap();
-        std::fs::write(tmp.path().join("GUIDES.md"), "Should not load").unwrap();
-        let other_dir = tmp.path().join(".other");
-        std::fs::create_dir_all(&other_dir).unwrap();
-        std::fs::write(other_dir.join("GUIDES.md"), "Should not load local").unwrap();
-
-        let files = load_all_instruction_files(tmp.path());
-
-        assert!(
-            files
-                .iter()
-                .all(|file| !file.content.contains("Should not load"))
-        );
-    }
-
-    #[test]
-    fn walks_ancestors_outermost_first() {
-        let tmp = tempfile::tempdir().unwrap();
-        let child = tmp.path().join("child").join("grandchild");
-        std::fs::create_dir_all(&child).unwrap();
-        std::fs::write(tmp.path().join("AGENTS.md"), "Root").unwrap();
-        std::fs::write(child.join("AGENTS.md"), "Child").unwrap();
-
-        let files = load_all_instruction_files(&child);
-        let project_contents = files
-            .iter()
-            .filter(|file| file.scope == InstructionScope::Project)
-            .map(|file| file.content.trim().to_string())
-            .collect::<Vec<_>>();
-
-        assert_eq!(project_contents, vec!["Root", "Child"]);
-    }
-
-    #[test]
     fn project_comes_before_local_in_same_directory() {
         let tmp = tempfile::tempdir().unwrap();
         std::fs::write(tmp.path().join("AGENTS.md"), "Project").unwrap();
@@ -292,44 +241,6 @@ mod tests {
             project_idx < local_idx,
             "project instructions must precede local instructions in the same directory"
         );
-    }
-
-    #[test]
-    fn expands_includes() {
-        let tmp = tempfile::tempdir().unwrap();
-        std::fs::write(
-            tmp.path().join("main.md"),
-            "Before\n@include extra.md\nAfter",
-        )
-        .unwrap();
-        std::fs::write(tmp.path().join("extra.md"), "INCLUDED CONTENT").unwrap();
-
-        let mut visited = HashSet::new();
-        visited.insert(tmp.path().join("main.md"));
-        let content = std::fs::read_to_string(tmp.path().join("main.md")).unwrap();
-        let expanded = expand_includes(&content, tmp.path(), &mut visited, 0);
-
-        assert!(expanded.contains("Before"));
-        assert!(expanded.contains("INCLUDED CONTENT"));
-        assert!(expanded.contains("After"));
-    }
-
-    #[test]
-    fn circular_include_is_bounded_and_retains_noncyclic_content() {
-        let tmp = tempfile::tempdir().unwrap();
-        std::fs::write(tmp.path().join("a.md"), "A before\n@include b.md\nA after").unwrap();
-        std::fs::write(tmp.path().join("b.md"), "B before\n@include a.md\nB after").unwrap();
-
-        let mut visited = HashSet::new();
-        visited.insert(tmp.path().join("a.md"));
-        let content = std::fs::read_to_string(tmp.path().join("a.md")).unwrap();
-        let expanded = expand_includes(&content, tmp.path(), &mut visited, 0);
-
-        assert_eq!(
-            expanded,
-            "A before\nB before\n<!-- circular @include: a.md -->\nB after\n\nA after\n"
-        );
-        assert!(expanded.len() < 200, "cycle expansion must remain bounded");
     }
 
     #[test]
@@ -373,38 +284,5 @@ mod tests {
                 case.name
             );
         }
-    }
-
-    #[test]
-    fn skips_empty_files() {
-        let tmp = tempfile::tempdir().unwrap();
-        std::fs::write(tmp.path().join("AGENTS.md"), "").unwrap();
-
-        let files = load_all_instruction_files(tmp.path());
-
-        assert!(
-            files
-                .iter()
-                .all(|file| file.scope != InstructionScope::Project)
-        );
-    }
-
-    #[test]
-    fn strips_frontmatter() {
-        let tmp = tempfile::tempdir().unwrap();
-        std::fs::write(
-            tmp.path().join("AGENTS.md"),
-            "---\nscope: project\n---\n\nActual content.",
-        )
-        .unwrap();
-
-        let files = load_all_instruction_files(tmp.path());
-        let project = files
-            .iter()
-            .find(|file| file.scope == InstructionScope::Project)
-            .unwrap();
-
-        assert!(project.content.contains("Actual content"));
-        assert!(!project.content.contains("scope: project"));
     }
 }

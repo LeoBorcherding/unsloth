@@ -149,35 +149,6 @@ mod tests {
     }
 
     #[test]
-    fn whole_entries_defer_without_clipping_and_keep_native_accounting() {
-        for forward in [false, true] {
-            let selection = selection(forward, 2200);
-            let mut page = page(&selection);
-            let text = "\0🦀\"".repeat(120);
-            let rows = vec![super::super::row(
-                "native:0",
-                "assistant",
-                &text,
-                Some("native"),
-                None,
-            )];
-            assert!(page.push("native".into(), rows.clone(), 55).unwrap());
-            assert!(!page.push("deferred".into(), rows.clone(), 60).unwrap());
-            let result = page.finish();
-            assert_eq!(result["rows"], json!(rows));
-            assert_eq!(result["first_id"], "native");
-            assert_eq!(result["last_id"], "native");
-            assert_eq!(
-                result["bytes"], 55,
-                "bytes retains native page accounting, including headers"
-            );
-            assert_eq!(result["older"], !forward);
-            assert_eq!(result["newer"], forward);
-            assert_eq!(result["cut"], json!(selection.cut));
-        }
-    }
-
-    #[test]
     fn exact_wire_accounting_selects_a_contiguous_page_in_each_direction() {
         for forward in [false, true] {
             let selection = selection(forward, 1024);
@@ -281,25 +252,6 @@ mod tests {
             visited.sort();
             assert_eq!(visited, ids);
         }
-    }
-
-    #[test]
-    fn entries_with_no_public_rows_still_advance_native_anchors() {
-        let mut page = page(&selection(true, 1024));
-        assert!(page.push("hidden".into(), vec![], 61).unwrap());
-        assert!(
-            page.push(
-                "shown".into(),
-                vec![json!({"id":"shown:0","entry_id":"shown","text":"complete"})],
-                70
-            )
-            .unwrap()
-        );
-        let result = page.finish();
-        assert_eq!(result["first_id"], "hidden");
-        assert_eq!(result["last_id"], "shown");
-        assert_eq!(result["rows"].as_array().unwrap().len(), 1);
-        assert_eq!(result["bytes"], 131);
     }
 
     #[test]

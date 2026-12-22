@@ -2,29 +2,6 @@ use super::*;
 use serde_json::json;
 
 #[test]
-fn public_api_keeps_explicit_twelve_hour_cache_policy_opt_in() {
-    let request = CompletionRequest::new("gpt-6.1-sol");
-    let options = json!({"prompt_cache_options": {"ttl": "12h"}});
-    let body = build_body(
-        &request,
-        &request.model,
-        true,
-        None,
-        options.as_object().unwrap(),
-    );
-    assert_eq!(body["prompt_cache_options"], json!({"ttl": "12h"}));
-    assert!(body.get("prompt_cache_retention").is_none());
-    let default = build_body(
-        &request,
-        &request.model,
-        true,
-        None,
-        &serde_json::Map::new(),
-    );
-    assert!(default.get("prompt_cache_options").is_none());
-}
-
-#[test]
 fn responses_cache_keys_obey_the_unicode_scalar_limit() {
     let mut request = CompletionRequest::new("gpt-6.1-sol");
     request.options.cache_affinity.prompt_cache_key = Some("🦀".repeat(80));
@@ -36,24 +13,6 @@ fn responses_cache_keys_obey_the_unicode_scalar_limit() {
         &serde_json::Map::new(),
     );
     assert_eq!(body["prompt_cache_key"], "🦀".repeat(64));
-}
-
-#[test]
-fn whitespace_tool_output_is_not_sent_as_an_empty_response() {
-    for output in ["", "\r\n\t "] {
-        let mut request = CompletionRequest::new("gpt-6.1-sol");
-        request
-            .messages
-            .push(Message::tool_result("call", "shell", output, false));
-        let body = build_body(
-            &request,
-            &request.model,
-            true,
-            None,
-            &serde_json::Map::new(),
-        );
-        assert_eq!(body["input"][0]["output"], "(no output)");
-    }
 }
 
 #[test]
@@ -146,4 +105,27 @@ async fn terminal_response_backfills_encrypted_reasoning() {
         matches!(&blocks[0], ContentBlock::Thinking { thinking, signature, .. } if thinking == "Checking" && signature.contains("terminal-secret")),
         "{blocks:?}"
     );
+}
+
+#[test]
+fn public_api_keeps_explicit_twelve_hour_cache_policy_opt_in() {
+    let request = CompletionRequest::new("gpt-6.1-sol");
+    let options = json!({"prompt_cache_options": {"ttl": "12h"}});
+    let body = build_body(
+        &request,
+        &request.model,
+        true,
+        None,
+        options.as_object().unwrap(),
+    );
+    assert_eq!(body["prompt_cache_options"], json!({"ttl": "12h"}));
+    assert!(body.get("prompt_cache_retention").is_none());
+    let default = build_body(
+        &request,
+        &request.model,
+        true,
+        None,
+        &serde_json::Map::new(),
+    );
+    assert!(default.get("prompt_cache_options").is_none());
 }

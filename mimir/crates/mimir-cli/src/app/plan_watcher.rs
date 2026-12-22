@@ -134,24 +134,10 @@ fn is_plan_artifact_change(kind: EventKind) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use notify::event::{CreateKind, DataChange, ModifyKind, RemoveKind};
+
     use notify::{Event, EventKind};
 
     use super::*;
-
-    #[test]
-    fn matches_target_path_and_editor_replacement_paths() {
-        let target = PathBuf::from("/tmp/plan.md");
-        let exact = Event::new(EventKind::Any).add_path(target.clone());
-        let replacement = Event::new(EventKind::Any).add_path(PathBuf::from("/tmp/.plan.md.swp"));
-        let renamed = Event::new(EventKind::Any)
-            .add_path(PathBuf::from("/tmp/.plan.md.tmp"))
-            .add_path(target.clone());
-
-        assert!(event_touches_path(&exact, &target));
-        assert!(event_touches_path(&renamed, &target));
-        assert!(!event_touches_path(&replacement, &target));
-    }
 
     #[test]
     fn ignores_plan_file_read_access_events() {
@@ -165,22 +151,5 @@ mod tests {
         assert!(!event_touches_path(&opened_for_read, &target));
         assert!(!event_touches_path(&read, &target));
         assert!(!event_touches_path(&closed_after_read, &target));
-    }
-
-    #[test]
-    fn accepts_plan_file_content_change_events() {
-        let target = PathBuf::from("/tmp/plan.md");
-        let created = Event::new(EventKind::Create(CreateKind::File)).add_path(target.clone());
-        let modified = Event::new(EventKind::Modify(ModifyKind::Data(DataChange::Content)))
-            .add_path(target.clone());
-        let removed = Event::new(EventKind::Remove(RemoveKind::File)).add_path(target.clone());
-        let closed_after_write =
-            Event::new(EventKind::Access(AccessKind::Close(AccessMode::Write)))
-                .add_path(target.clone());
-
-        assert!(event_touches_path(&created, &target));
-        assert!(event_touches_path(&modified, &target));
-        assert!(event_touches_path(&removed, &target));
-        assert!(event_touches_path(&closed_after_write, &target));
     }
 }

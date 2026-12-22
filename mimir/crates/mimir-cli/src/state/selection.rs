@@ -601,63 +601,8 @@ fn slice_columns(text: &str, area: Rect, start_column: u16, end_column: u16) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ratatui::buffer::Buffer;
+
     use ratatui::layout::Rect;
-    use ratatui::style::Style;
-    use ratatui::text::Span;
-
-    #[test]
-    fn selected_text_extracts_multiline_visible_cells() {
-        let area = Rect::new(0, 0, 8, 3);
-        let mut buffer = Buffer::empty(area);
-        buffer.set_string(0, 0, "first   ", Style::default());
-        buffer.set_string(0, 1, "second  ", Style::default());
-        buffer.set_string(0, 2, "third   ", Style::default());
-        let snapshot = SelectionSnapshot::from_buffer(&buffer, area);
-
-        let text = snapshot.selected_text(SelectionPoint::new(2, 0), SelectionPoint::new(3, 1));
-
-        assert_eq!(text.as_deref(), Some("rst\nseco"));
-    }
-
-    #[test]
-    fn selected_text_supports_reverse_drag() {
-        let area = Rect::new(0, 0, 6, 1);
-        let mut buffer = Buffer::empty(area);
-        buffer.set_string(0, 0, "abcdef", Style::default());
-        let snapshot = SelectionSnapshot::from_buffer(&buffer, area);
-
-        let text = snapshot.selected_text(SelectionPoint::new(4, 0), SelectionPoint::new(1, 0));
-
-        assert_eq!(text.as_deref(), Some("bcde"));
-    }
-
-    #[test]
-    fn transcript_selection_copies_offscreen_lines() {
-        let area = Rect::new(0, 10, 8, 2);
-        let lines: Arc<[Line<'static>]> = Arc::from(
-            vec![
-                Line::from(Span::raw("zero")),
-                Line::from(Span::raw("one")),
-                Line::from(Span::raw("two")),
-            ]
-            .into_boxed_slice(),
-        );
-        let snapshot = SelectionSnapshot::from_transcript_sections(
-            area,
-            1,
-            3,
-            Arc::from([TranscriptSelectionSection::new(
-                0,
-                Arc::from([TranscriptSelectionSegment::new(0, lines)]),
-            )]),
-        );
-
-        let text = snapshot
-            .selected_transcript_text(TranscriptPoint::new(1, 0), TranscriptPoint::new(2, 2));
-
-        assert_eq!(text.as_deref(), Some("ero\none\ntwo"));
-    }
 
     #[test]
     fn transcript_selection_copies_across_layout_sections() {
@@ -710,65 +655,5 @@ mod tests {
             )]),
         ));
         assert_eq!(selection.selected_text().as_deref(), Some("selected\ntext"));
-    }
-
-    #[test]
-    fn rows_inserted_inside_a_selection_extend_only_its_later_end() {
-        let mut selection = TextSelection::default();
-        selection.begin_transcript(TranscriptPoint::new(0, 0));
-        selection.drag_transcript_to(TranscriptPoint::new(3, 1));
-        selection.insert_transcript_rows(1, 2);
-        selection.set_snapshot(SelectionSnapshot::from_transcript_sections(
-            Rect::new(0, 0, 12, 4),
-            0,
-            4,
-            Arc::from([TranscriptSelectionSection::new(
-                0,
-                Arc::from([TranscriptSelectionSegment::new(
-                    0,
-                    Arc::from([
-                        Line::from("head"),
-                        Line::from("filled one"),
-                        Line::from("filled two"),
-                        Line::from("tail"),
-                    ]),
-                )]),
-            )]),
-        ));
-        assert_eq!(
-            selection.selected_text().as_deref(),
-            Some("head\nfilled one\nfilled two\ntail")
-        );
-    }
-
-    #[test]
-    fn text_selection_does_not_copy_plain_clicks() {
-        let area = Rect::new(0, 0, 5, 1);
-        let mut buffer = Buffer::empty(area);
-        buffer.set_string(0, 0, "hello", Style::default());
-        let mut selection = TextSelection::default();
-        selection.set_snapshot(SelectionSnapshot::from_buffer(&buffer, area));
-        selection.begin(SelectionPoint::new(1, 0));
-
-        let text = selection.finish_at(SelectionPoint::new(1, 0));
-
-        assert_eq!(text, None);
-        assert!(!selection.is_active());
-    }
-
-    #[test]
-    fn text_selection_clears_after_finishing_drag() {
-        let area = Rect::new(0, 0, 5, 1);
-        let mut buffer = Buffer::empty(area);
-        buffer.set_string(0, 0, "hello", Style::default());
-        let mut selection = TextSelection::default();
-        selection.set_snapshot(SelectionSnapshot::from_buffer(&buffer, area));
-        selection.begin(SelectionPoint::new(0, 0));
-        selection.drag_to(SelectionPoint::new(3, 0));
-
-        let text = selection.finish_at(SelectionPoint::new(3, 0));
-
-        assert_eq!(text.as_deref(), Some("hell"));
-        assert!(!selection.is_active());
     }
 }

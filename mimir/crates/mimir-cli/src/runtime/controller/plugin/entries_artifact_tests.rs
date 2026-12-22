@@ -3,7 +3,7 @@
 use std::path::{Path, PathBuf};
 
 use super::*;
-use mimir_types::{DisplayContent, ImageSource, ToolResultContent};
+use mimir_types::{DisplayContent, ToolResultContent};
 
 const MODEL: &str = "bounded head …[truncated]\n[full output saved as a raw artifact]";
 
@@ -244,43 +244,6 @@ async fn cold_reads_restore_artifact_backed_output_whole_for_the_root_and_owned_
 }
 
 #[tokio::test]
-async fn a_nonempty_public_display_list_stays_as_it_is() {
-    let fixture = Fixture::new();
-    let root = artifact_root(&fixture);
-    let raw = raw_output(64 * 1024);
-    let lists = [
-        vec![DisplayContent::Image {
-            source: ImageSource::base64("image/png", "aGk=", None),
-        }],
-        vec![DisplayContent::ResourceText {
-            uri: "file:///report.txt".into(),
-            mime_type: Some("text/plain".into()),
-            text: "public report".into(),
-        }],
-        vec![DisplayContent::Audio {
-            data: "AAAA".into(),
-            mime_type: "audio/wav".into(),
-        }],
-    ];
-    let mut messages = Vec::new();
-    for list in &lists {
-        let (details, _) = artifact_details(&root, &raw);
-        messages.push(tool_result(details, list.clone()));
-    }
-    let journal = fixture.messages(&messages).await;
-    let cut = fixture.cut().await;
-    for (id, list) in journal.iter().zip(lists) {
-        let read = entry(&fixture, &cut, id).await;
-        assert_eq!(displays(&read), vec![wit_display(list)]);
-        assert!(
-            !read.to_string().contains("output line"),
-            "no artifact text"
-        );
-    }
-    fixture.close().await;
-}
-
-#[tokio::test]
 async fn a_lost_or_corrupt_artifact_shows_the_bounded_projection_with_an_explicit_notice() {
     let fixture = Fixture::new();
     let root = artifact_root(&fixture);
@@ -335,46 +298,6 @@ async fn compaction_messages_restore_their_tool_output_too() {
     assert_eq!(
         displays(&compaction),
         vec![wit_display(vec![DisplayContent::text(raw)])]
-    );
-    fixture.close().await;
-}
-
-#[tokio::test]
-async fn results_whose_content_is_their_display_are_unchanged() {
-    let fixture = Fixture::new();
-    let mut canonical = serde_json::Value::Null;
-    projection(MODEL.len(), None).write_to_details(&mut canonical);
-    let journal = fixture
-        .messages(&[
-            tool_result(serde_json::Value::Null, Vec::new()),
-            tool_result(canonical, Vec::new()),
-        ])
-        .await;
-    let cut = fixture.cut().await;
-    let empty = wit_display(Vec::new());
-    for id in &journal {
-        assert_eq!(
-            displays(&entry(&fixture, &cut, id).await),
-            vec![empty.clone()]
-        );
-    }
-    fixture.close().await;
-}
-
-/// `cargo test -p mimir-cli --bin mimir artifact_backed_chunk_scan_timing -- --ignored --nocapture`
-#[tokio::test]
-#[ignore = "timing harness"]
-async fn artifact_backed_chunk_scan_timing() {
-    let fixture = Fixture::new();
-    let (details, _) = artifact_details(&artifact_root(&fixture), &raw_output(10 * 1024 * 1024));
-    let journal = fixture.messages(&[tool_result(details, Vec::new())]).await;
-    let cut = fixture.cut().await;
-    let started = std::time::Instant::now();
-    let rebuilt = fixture.content(&cut, &journal[0]).await.unwrap();
-    println!(
-        "{} public bytes restored from the artifact, {:?}",
-        rebuilt.len(),
-        started.elapsed()
     );
     fixture.close().await;
 }

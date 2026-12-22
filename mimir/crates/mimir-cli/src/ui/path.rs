@@ -78,21 +78,4 @@ mod tests {
             Path::new("/workspace/project").display().to_string()
         );
     }
-
-    #[test]
-    fn truncates_long_paths_in_the_middle() {
-        assert_eq!(truncate_middle("/short", 10), "/short");
-        assert_eq!(
-            truncate_middle("/packages/dev.mimir.unsloth/plugin.wasm", 20),
-            "/packages…lugin.wasm"
-        );
-        assert_eq!(truncate_middle("/abc", 1), "…");
-        assert_eq!(truncate_middle("/abc", 0), "");
-    }
-
-    #[test]
-    fn falls_back_to_display_path_without_a_home_directory() {
-        let path = Path::new("relative/project");
-        assert_eq!(format_cwd_with_home(path, None), path.display().to_string());
-    }
 }

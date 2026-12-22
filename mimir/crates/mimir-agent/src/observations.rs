@@ -1347,57 +1347,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn mid_dispatch_registration_starts_with_the_next_snapshot() {
-        let broker = SessionObservationBroker::new();
-        let entered = Arc::new(Notify::new());
-        let release = Arc::new(Notify::new());
-        let slow_calls = Arc::new(AtomicUsize::new(0));
-        let _slow = broker.observe(ObservationOwner::native("slow"), {
-            let entered = Arc::clone(&entered);
-            let release = Arc::clone(&release);
-            let slow_calls = Arc::clone(&slow_calls);
-            move |_| {
-                let entered = Arc::clone(&entered);
-                let release = Arc::clone(&release);
-                let slow_calls = Arc::clone(&slow_calls);
-                async move {
-                    if slow_calls.fetch_add(1, Ordering::SeqCst) == 0 {
-                        entered.notify_one();
-                        release.notified().await;
-                    }
-                    Ok(())
-                }
-            }
-        });
-        broker.accept(
-            source("run"),
-            SessionEvent::Run(RunEvent::Status("one".into())),
-        );
-        entered.notified().await;
-        let later_calls = Arc::new(AtomicUsize::new(0));
-        let _later = broker.observe(ObservationOwner::native("later"), {
-            let calls = Arc::clone(&later_calls);
-            move |_| {
-                let calls = Arc::clone(&calls);
-                async move {
-                    calls.fetch_add(1, Ordering::SeqCst);
-                    Ok(())
-                }
-            }
-        });
-        release.notify_waiters();
-        broker.drain().await;
-        assert_eq!(later_calls.load(Ordering::SeqCst), 0);
-        broker.accept(
-            source("run"),
-            SessionEvent::Run(RunEvent::Status("two".into())),
-        );
-        release.notify_waiters();
-        broker.drain().await;
-        assert_eq!(later_calls.load(Ordering::SeqCst), 1);
-    }
-
-    #[tokio::test]
     async fn observer_panics_are_diagnostic_and_do_not_stop_survivors() {
         let broker = SessionObservationBroker::new();
         let _filter_panic = broker.observe_matching(

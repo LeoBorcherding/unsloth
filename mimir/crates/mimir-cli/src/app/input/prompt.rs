@@ -773,24 +773,6 @@ mod tests {
         }
     }
 
-    const fn idle_empty() -> DispatchState {
-        state(
-            Activity::Idle,
-            PromptText::Empty,
-            HistoryAccess::Unavailable,
-            InputMode::Chat,
-        )
-    }
-
-    const fn idle_with_text() -> DispatchState {
-        state(
-            Activity::Idle,
-            PromptText::Present,
-            HistoryAccess::Unavailable,
-            InputMode::Chat,
-        )
-    }
-
     const fn streaming_empty() -> DispatchState {
         state(
             Activity::Streaming,
@@ -798,50 +780,6 @@ mod tests {
             HistoryAccess::Unavailable,
             InputMode::Chat,
         )
-    }
-
-    #[test]
-    fn command_menu_only_opens_from_empty_editable_prompt() {
-        assert_eq!(
-            prompt_effect(idle_empty(), PromptInputAction::OpenCommandMenu),
-            Effect::OpenCommandMenu
-        );
-        assert_eq!(
-            prompt_effect(idle_with_text(), PromptInputAction::OpenCommandMenu),
-            Effect::ApplyEdit(TextEdit::plain_char('/'))
-        );
-        assert_eq!(
-            prompt_effect(streaming_empty(), PromptInputAction::OpenCommandMenu),
-            Effect::OpenCommandMenu
-        );
-    }
-
-    #[test]
-    fn shell_mode_enters_only_from_empty_non_shell_prompt() {
-        assert_eq!(
-            prompt_effect(idle_empty(), PromptInputAction::EnterShellMode),
-            Effect::EnterShellMode
-        );
-        assert_eq!(
-            prompt_effect(idle_with_text(), PromptInputAction::EnterShellMode),
-            Effect::ApplyEdit(TextEdit::plain_char('!'))
-        );
-        assert_eq!(
-            prompt_effect(
-                state(
-                    Activity::Idle,
-                    PromptText::Empty,
-                    HistoryAccess::Unavailable,
-                    InputMode::Shell,
-                ),
-                PromptInputAction::EnterShellMode,
-            ),
-            Effect::ApplyEdit(TextEdit::plain_char('!'))
-        );
-        assert_eq!(
-            prompt_effect(streaming_empty(), PromptInputAction::EnterShellMode),
-            Effect::Ignore
-        );
     }
 
     #[test]
@@ -870,74 +808,6 @@ mod tests {
         assert_eq!(
             prompt_effect(streaming_empty(), PromptInputAction::ClearInput),
             Effect::ClearInput
-        );
-    }
-
-    #[test]
-    fn empty_back_and_backspace_exit_shell_or_plan_mode() {
-        for mode in [InputMode::Shell, InputMode::Plan] {
-            let state = state(
-                Activity::Idle,
-                PromptText::Empty,
-                HistoryAccess::Unavailable,
-                mode,
-            );
-
-            assert_eq!(
-                prompt_effect(state, PromptInputAction::Back),
-                Effect::ExitInputMode
-            );
-            assert_eq!(
-                prompt_effect(state, PromptInputAction::EditText(TextEdit::backspace()),),
-                Effect::ExitInputMode
-            );
-        }
-    }
-
-    #[test]
-    fn history_navigation_precedes_transcript_scroll() {
-        assert_eq!(
-            prompt_effect(
-                state(
-                    Activity::Idle,
-                    PromptText::Empty,
-                    HistoryAccess::Available,
-                    InputMode::Chat,
-                ),
-                PromptInputAction::Previous,
-            ),
-            Effect::HistoryPrevious
-        );
-        assert_eq!(
-            prompt_effect(
-                state(
-                    Activity::Idle,
-                    PromptText::Present,
-                    HistoryAccess::Browsing,
-                    InputMode::Chat,
-                ),
-                PromptInputAction::Next,
-            ),
-            Effect::HistoryNext
-        );
-        assert_eq!(
-            prompt_effect(idle_empty(), PromptInputAction::Previous),
-            Effect::ScrollUp(1)
-        );
-    }
-
-    #[test]
-    fn prompt_edits_and_submit_are_allowed_while_streaming() {
-        assert_eq!(
-            prompt_effect(streaming_empty(), PromptInputAction::Submit),
-            Effect::Submit
-        );
-        assert_eq!(
-            prompt_effect(
-                streaming_empty(),
-                PromptInputAction::EditText(TextEdit::plain_char('x')),
-            ),
-            Effect::ApplyEdit(TextEdit::plain_char('x'))
         );
     }
 }

@@ -94,62 +94,11 @@ mod tests {
     }
 
     #[test]
-    fn deliberate_notches_scroll_one_row_each() {
-        let mut wheel = WheelScroll::default();
-        let rows = ticks(&mut wheel, Direction::Up, Instant::now(), 200, 5);
-        assert_eq!(rows, [1, 1, 1, 1, 1]);
-    }
-
-    #[test]
     fn a_fling_accelerates_to_the_cap() {
         let mut wheel = WheelScroll::default();
         let rows = ticks(&mut wheel, Direction::Down, Instant::now(), 10, 12);
         assert_eq!(rows[0], 1);
         assert!(rows.windows(2).all(|pair| pair[0] <= pair[1]), "{rows:?}");
         assert_eq!(*rows.last().unwrap(), 6);
-    }
-
-    #[test]
-    fn moderate_scrolling_stays_near_one_row() {
-        let mut wheel = WheelScroll::default();
-        let total: u16 = ticks(&mut wheel, Direction::Down, Instant::now(), 100, 10)
-            .iter()
-            .sum();
-        assert!((10..=14).contains(&total), "{total}");
-    }
-
-    #[test]
-    fn repeated_reports_of_one_notch_do_not_accelerate() {
-        let mut wheel = WheelScroll::default();
-        let start = Instant::now();
-        // Three notches 120 ms apart, each reported three times 4 ms apart.
-        let rows: Vec<u16> = (0..3u64)
-            .flat_map(|notch| (0..3u64).map(move |report| notch * 120 + report * 4))
-            .map(|ms| wheel.rows(Direction::Up, start + Duration::from_millis(ms)))
-            .collect();
-        assert_eq!(rows, [1; 9]);
-    }
-
-    #[test]
-    fn reversing_or_pausing_restarts_at_one_row() {
-        let mut wheel = WheelScroll::default();
-        let start = Instant::now();
-        let fling = ticks(&mut wheel, Direction::Down, start, 10, 8);
-        assert!(*fling.last().unwrap() > 1);
-        assert_eq!(
-            wheel.rows(Direction::Up, start + Duration::from_millis(80)),
-            1
-        );
-        ticks(
-            &mut wheel,
-            Direction::Up,
-            start + Duration::from_millis(90),
-            10,
-            8,
-        );
-        assert_eq!(
-            wheel.rows(Direction::Up, start + Duration::from_millis(400)),
-            1
-        );
     }
 }

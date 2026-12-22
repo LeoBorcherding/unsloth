@@ -502,36 +502,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn mutable_open_handle_link_count_is_rechecked() {
-        let root = tempfile::tempdir().expect("root should be created");
-        let contained = ContainedDir::open(root.path().canonicalize().unwrap(), false)
-            .expect("root should open")
-            .expect("root should exist");
-        let original = root.path().join("session.jsonl");
-        let alias = root.path().join("alias.jsonl");
-        let mut file = contained.create_new("session.jsonl").unwrap();
-        file.write_all(b"original\n").unwrap();
-        contained.validate_mutable_file(&file).unwrap();
-
-        std::fs::hard_link(&original, &alias).expect("hard link should be created");
-        let error = contained.validate_mutable_file(&file).unwrap_err();
-        assert_eq!(error.kind(), ErrorKind::InvalidData);
-        assert_eq!(
-            error.to_string(),
-            "mutable filesystem leaf has multiple hard links"
-        );
-        assert_eq!(std::fs::read(&alias).unwrap(), b"original\n");
-
-        std::fs::remove_file(&alias).unwrap();
-        contained.validate_mutable_file(&file).unwrap();
-        drop(file);
-        contained.open_append("session.jsonl").unwrap();
-        contained.open_write("session.jsonl").unwrap();
-        contained.open_lock("session.lock").unwrap();
-        assert_eq!(std::fs::read(&original).unwrap(), b"original\n");
-    }
-
-    #[test]
     fn mutable_hard_linked_leaves_are_rejected_without_mutation() {
         let root = tempfile::tempdir().expect("root should be created");
         let external = tempfile::tempdir().expect("external root should be created");

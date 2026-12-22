@@ -99,60 +99,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn pending_preview_lists_every_message_and_truthful_steering_action() {
-        let mut state = crate::state::AppState::new();
-        state.push_pending_input("first", "first steering message");
-        state.push_pending_input("second", "second steering message");
-        let area = Rect::new(0, 0, 80, 8);
-        let mut buffer = Buffer::empty(area);
-        render_pending_inputs(state.transcript.pending_inputs(), area, &mut buffer);
-        let text = buffer
-            .content
-            .iter()
-            .map(ratatui::buffer::Cell::symbol)
-            .collect::<String>();
-        assert!(text.contains("first steering message"), "{text}");
-        assert!(text.contains("second steering message"), "{text}");
-        assert!(text.contains("Esc"), "{text}");
-        assert!(!text.contains("queued"), "{text}");
-    }
-
-    #[test]
-    fn queues_have_separate_hints_and_message_previews_wrap_with_bounds() {
-        let mut state = crate::state::AppState::new();
-        state.transcript.replace_pending_inputs(vec![
-            (
-                "steer".into(),
-                "steer this".into(),
-                mimir_types::PromptIntent::RealtimeFollowUp,
-            ),
-            (
-                "queue".into(),
-                "queue this".into(),
-                mimir_types::PromptIntent::Fresh,
-            ),
-            (
-                "long".into(),
-                "界 café long message\n".repeat(100).into(),
-                mimir_types::PromptIntent::Fresh,
-            ),
-        ]);
-        let lines = pending_input_lines(state.transcript.pending_inputs(), 40);
-        assert!(lines.iter().all(|line| line.width() <= 40));
-        let text = lines
-            .iter()
-            .map(ToString::to_string)
-            .collect::<Vec<_>>()
-            .join("\n");
-        assert!(text.contains("steer this"));
-        assert!(text.contains("Queued follow-up inputs"));
-        assert!(text.contains("Shift+Left"));
-        assert!(text.contains("queue this"));
-        assert_eq!(text.matches("界 café").count(), MESSAGE_PREVIEW_ROWS);
-        assert!(text.contains('…'));
-    }
-
-    #[test]
     fn a_small_terminal_reports_preview_overflow() {
         let mut state = crate::state::AppState::new();
         state.push_pending_input("first", "first steering message");

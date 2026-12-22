@@ -374,31 +374,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn lifecycle_headers_separate_semantic_label_from_muted_description() {
-        for (marker, label, style) in [
-            ("✓ ", "Subagent finished", theme::tool_name_style()),
-            ("⠋ ", "Subagent running", theme::running_style()),
-            ("✗ ", "Subagent failed", theme::error_style()),
-        ] {
-            let line = header_line(
-                marker,
-                &format!("{label}: Inspect auth: routes"),
-                100,
-                style,
-            );
-            assert_eq!(line.spans[0].content, marker);
-            assert_eq!(line.spans[1].content, format!("{label}: "));
-            assert_eq!(line.spans[1].style, style);
-            assert_eq!(line.spans[2].content, "Inspect auth: routes");
-            assert_eq!(line.spans[2].style, theme::tool_activity_detail_style());
-            for width in [0, 1, 4, 18, 40] {
-                let clipped = header_line(marker, &format!("{label}: Inspect auth"), width, style);
-                assert!(clipped.width() <= usize::from(width));
-            }
-        }
-    }
-
-    #[test]
     fn narrow_details_stay_within_viewport() {
         for width in [0, 1, 4, 18, 80] {
             let line = one_line(

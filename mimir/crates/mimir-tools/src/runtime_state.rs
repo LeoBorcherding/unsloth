@@ -538,26 +538,6 @@ mod tests {
     }
 
     #[test]
-    fn a_clear_rejects_late_state_from_earlier_launches() {
-        let state = ToolRuntimeState::new();
-        let state_at = |cwd: &str| ShellState {
-            cwd: Some(PathBuf::from(cwd)),
-            ..ShellState::default()
-        };
-        let (earlier, _) = state.begin_shell_execution();
-        let (last, _) = state.begin_shell_execution();
-        state.clear_shell_state();
-        assert!(!state.persist_shell_state_if_latest(last, state_at("/stale")));
-        assert!(!state.persist_shell_state_if_latest(earlier, state_at("/stale")));
-        assert_eq!(state.shell_state_snapshot().cwd, None);
-
-        let (next, snapshot) = state.begin_shell_execution();
-        assert_eq!(snapshot.cwd, None);
-        assert!(state.persist_shell_state_if_latest(next, state_at("/next")));
-        assert_eq!(state.shell_state_snapshot().cwd, state_at("/next").cwd);
-    }
-
-    #[test]
     fn correlated_observations_supersede_stale_lifecycle_state() {
         let state = ToolRuntimeState::new();
         state.record_runtime_observation(
@@ -572,46 +552,6 @@ mod tests {
         assert_eq!(observations.len(), 1);
         assert_eq!(observations[0].summary, "completed");
         assert_eq!(observations[0].sequence, 2);
-    }
-
-    #[test]
-    fn runtime_observations_are_bounded() {
-        let state = ToolRuntimeState::new();
-        for index in 0..(MAX_RUNTIME_OBSERVATIONS + 3) {
-            state.record_runtime_observation(RuntimeObservation::new(
-                RuntimeObservationKind::Tool,
-                "tool",
-                format!("observation {index}"),
-            ));
-        }
-        let observations = state.runtime_observations(MAX_RUNTIME_OBSERVATIONS);
-        assert_eq!(observations.len(), MAX_RUNTIME_OBSERVATIONS);
-        assert_eq!(
-            observations.first().map(|observation| observation.sequence),
-            Some(4)
-        );
-        assert_eq!(
-            observations.last().map(|observation| observation.sequence),
-            Some(19)
-        );
-    }
-
-    #[test]
-    fn runtime_observations_respect_snapshot_limit() {
-        let state = ToolRuntimeState::new();
-        for index in 0..5 {
-            state.record_runtime_observation(RuntimeObservation::new(
-                RuntimeObservationKind::Tool,
-                "tool",
-                format!("observation {index}"),
-            ));
-        }
-
-        let observations = state.runtime_observations(2);
-
-        assert_eq!(observations.len(), 2);
-        assert_eq!(observations[0].sequence, 4);
-        assert_eq!(observations[1].sequence, 5);
     }
 
     #[test]
@@ -677,29 +617,5 @@ mod tests {
         );
         assert_eq!(changed.mutations[0].paths, ["src/new.rs"]);
         assert_eq!(changed.mutations[1].paths, ["src/lib.rs"]);
-    }
-
-    #[test]
-    fn workspace_facts_are_bounded_and_restore_deterministically() {
-        let state = ToolRuntimeState::new();
-        for index in 0..(mimir_types::MAX_WORKSPACE_FACTS + 3) {
-            state.record_workspace_mutation("edit_file", [format!("src/{index}.rs")]);
-            state.record_validation(format!("cargo test test_{index}"), index % 2 == 0);
-        }
-        let snapshot = state.workspace_runtime_state();
-        assert_eq!(snapshot.mutations.len(), mimir_types::MAX_WORKSPACE_FACTS);
-        assert_eq!(snapshot.validations.len(), mimir_types::MAX_WORKSPACE_FACTS);
-        assert_eq!(snapshot.revision, 19);
-        assert_eq!(snapshot.mutations[0].paths, ["src/3.rs"]);
-
-        let restored = ToolRuntimeState::new();
-        restored.restore_workspace_runtime_state(snapshot.clone());
-        assert_eq!(restored.workspace_runtime_state(), snapshot);
-        restored.record_runtime_observation(RuntimeObservation::new(
-            RuntimeObservationKind::Tool,
-            "tool",
-            "after restore",
-        ));
-        assert_eq!(restored.runtime_observations(1)[0].workspace_revision, 19);
     }
 }

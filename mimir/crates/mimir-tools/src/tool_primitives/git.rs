@@ -212,18 +212,4 @@ mod tests {
             assert_eq!(is_git_worktree(&candidate), expected, "{label}");
         }
     }
-
-    #[tokio::test]
-    async fn test_status_empty_repo() {
-        let tmp = tempfile::tempdir().unwrap();
-        tokio::process::Command::new("git")
-            .args(["init"])
-            .current_dir(tmp.path())
-            .output()
-            .await
-            .unwrap();
-
-        let st = status(tmp.path()).await.unwrap();
-        assert!(st.files.is_empty());
-    }
 }

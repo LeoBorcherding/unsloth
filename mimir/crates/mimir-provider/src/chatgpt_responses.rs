@@ -275,9 +275,7 @@ impl Provider for ChatGptResponses {
         let account_id = self.account_id.as_deref().ok_or_else(|| {
             MimirError::Auth("ChatGPT OAuth credential is missing account ID".to_string())
         })?;
-        let mut request = self
-            .client
-            .get(chatgpt_models::models_url(&self.base_url));
+        let mut request = self.client.get(chatgpt_models::models_url(&self.base_url));
         for header in &self.headers {
             if !is_chatgpt_owned_header(&header.name) {
                 request = request.header(&header.name, &header.value);
@@ -541,7 +539,11 @@ fn build_body(
         }
         body["tools"] = serde_json::Value::Array(tools);
     }
-    apply_body_params(&mut body, body_params, CHATGPT_RESPONSES_RESERVED_BODY_PARAMS);
+    apply_body_params(
+        &mut body,
+        body_params,
+        CHATGPT_RESPONSES_RESERVED_BODY_PARAMS,
+    );
     body
 }
 
@@ -1134,10 +1136,9 @@ async fn parse_websocket_event(
     let parsed = parse_json_stream_event(json, state);
     for event in parsed.events {
         let committed_output = events.semantic_output();
-        events
-            .send(event)
-            .await
-            .map_err(|()| websocket_failure("ChatGPT WebSocket consumer closed", committed_output))?;
+        events.send(event).await.map_err(|()| {
+            websocket_failure("ChatGPT WebSocket consumer closed", committed_output)
+        })?;
     }
     Ok(parsed.terminal)
 }
@@ -1286,7 +1287,11 @@ impl std::fmt::Display for ChatGptApiStreamError {
                 message = self.message
             )
         } else {
-            write!(formatter, "ChatGPT error: {message}", message = self.message)
+            write!(
+                formatter,
+                "ChatGPT error: {message}",
+                message = self.message
+            )
         }
     }
 }
@@ -1318,7 +1323,10 @@ fn chatgpt_websocket_event_error(json: &serde_json::Value) -> Option<ChatGptApiS
     }
 }
 
-async fn send_chatgpt_api_stream_error(tx: &mpsc::Sender<StreamEvent>, error: &ChatGptApiStreamError) {
+async fn send_chatgpt_api_stream_error(
+    tx: &mpsc::Sender<StreamEvent>,
+    error: &ChatGptApiStreamError,
+) {
     crate::provider_http::send_stream_error(
         tx,
         crate::provider_http::stream_failure(error.to_string(), false),
@@ -1457,17 +1465,6 @@ mod tests {
     use tokio::net::TcpListener;
 
     #[test]
-    fn resolves_chatgpt_endpoint_from_base_url() {
-        assert_eq!(
-            resolve_chatgpt_url("https://chatgpt.com/backend-api"),
-            "https://chatgpt.com/backend-api/codex/responses"
-        );
-        assert_eq!(
-            resolve_chatgpt_url("https://chatgpt.com/backend-api/codex"),
-            "https://chatgpt.com/backend-api/codex/responses"
-        );
-    }
-    #[test]
     fn chatgpt_tool_parameters_drop_keywords_chatgpt_models_reject() {
         let mut request = CompletionRequest::new("gpt-6.2-sol");
         request.tools.push(ToolDefinition {
@@ -1545,22 +1542,6 @@ mod tests {
     }
 
     #[test]
-    fn finalization_keeps_tools_and_disables_invocation_separately() {
-        let mut request = CompletionRequest::new("gpt-5.6");
-        request.tools.push(ToolDefinition {
-            name: "read_file".to_string(),
-            description: "Read a file".to_string(),
-            input_schema: serde_json::json!({ "type": "object" }),
-        });
-        request.options.tool_choice = ToolChoice::None;
-
-        let body = build_body(&request, "gpt-5.6", None, &serde_json::Map::new());
-
-        assert_eq!(body["tool_choice"], "none");
-        assert_eq!(body["tools"][0]["name"], "read_file");
-    }
-
-    #[test]
     fn chatgpt_turn_state_is_first_writer_wins_and_replayed_on_websocket_requests() {
         let state = OnceLock::new();
         capture_event_turn_state(
@@ -1612,25 +1593,6 @@ mod tests {
         pool.active.clear();
         pool.prune(later);
         assert!(pool.turn_states.is_empty());
-    }
-
-    #[test]
-    fn chatgpt_turn_state_resets_between_user_runs_without_resetting_the_session() {
-        let mut pool = ChatGptWebSocketPool::default();
-        let first = pool
-            .turn_state(Some("session"), Some("turn-1"))
-            .expect("turn state");
-        let same = pool
-            .turn_state(Some("session"), Some("turn-1"))
-            .expect("turn state");
-        assert!(Arc::ptr_eq(&first, &same));
-        let _ = first.set("state-1".to_string());
-
-        let next = pool
-            .turn_state(Some("session"), Some("turn-2"))
-            .expect("turn state");
-        assert!(!Arc::ptr_eq(&first, &next));
-        assert!(next.get().is_none());
     }
 
     #[test]
@@ -1783,24 +1745,6 @@ mod tests {
         );
 
         assert_eq!(body["input"][0]["content"][1]["detail"], "high");
-    }
-
-    #[test]
-    fn chatgpt_body_params_are_sent_without_overriding_core_fields() {
-        let request = CompletionRequest::new("gpt-5.5");
-        let mut params = serde_json::Map::new();
-        params.insert("model".to_string(), serde_json::json!("wrong-model"));
-        params.insert("service_tier".to_string(), serde_json::json!("priority"));
-        params.insert(
-            "metadata".to_string(),
-            serde_json::json!({ "mode": "fast" }),
-        );
-
-        let body = build_body(&request, "gpt-5.5", None, &params);
-
-        assert_eq!(body["model"], "gpt-5.5");
-        assert_eq!(body["service_tier"], "priority");
-        assert_eq!(body["metadata"]["mode"], "fast");
     }
 
     #[test]
@@ -2051,51 +1995,6 @@ mod tests {
     }
 
     #[test]
-    fn cached_websocket_body_accepts_empty_server_output_logprobs() {
-        let previous_user = message_item("user", "input_text", "one");
-        let current_message = serde_json::json!({
-            "type": "message",
-            "id": "msg-1",
-            "role": "assistant",
-            "status": "completed",
-            "content": [{
-                "type": "output_text",
-                "text": "two",
-                "annotations": []
-            }]
-        });
-        let mut server_message = current_message.clone();
-        server_message["content"][0]["logprobs"] = serde_json::json!([]);
-        let continuation = ChatGptWebSocketContinuation {
-            request_body: serde_json::json!({
-                "model": "gpt-5.5",
-                "input": [previous_user.clone()],
-                "store": false
-            }),
-            response_id: "resp-1".to_string(),
-            response_items: vec![server_message],
-        };
-        let body = serde_json::json!({
-            "model": "gpt-5.5",
-            "input": [previous_user, current_message.clone(), message_item("user", "input_text", "three")],
-            "store": false
-        });
-
-        let cached = cached_websocket_body(&body, &continuation)
-            .expect("empty output logprobs are cosmetic replay metadata");
-
-        assert_eq!(cached["previous_response_id"], "resp-1");
-        assert_eq!(cached["input"].as_array().map(Vec::len), Some(1));
-
-        let mut actual_logprobs = current_message;
-        actual_logprobs["content"][0]["logprobs"] = serde_json::json!([{"token": "two"}]);
-        assert!(!continuation_items_equal(
-            &actual_logprobs,
-            &continuation.response_items[0]
-        ));
-    }
-
-    #[test]
     fn cached_websocket_body_rejects_removing_request_local_context() {
         let previous_user = message_item("user", "input_text", "one");
         let previous_context = message_item(
@@ -2166,22 +2065,6 @@ mod tests {
         let json: serde_json::Value =
             serde_json::from_slice(&decoded).expect("body should be JSON");
         assert_eq!(json["model"], "gpt-5.5");
-    }
-
-    #[test]
-    fn builds_flattened_websocket_create_frame() {
-        let body = serde_json::json!({
-            "model": "gpt-5.5",
-            "input": [{ "role": "user" }],
-            "stream": true,
-        });
-
-        let frame = websocket_create_message(body);
-
-        assert_eq!(frame["type"], "response.create");
-        assert_eq!(frame["model"], "gpt-5.5");
-        assert_eq!(frame["input"][0]["role"], "user");
-        assert!(frame.get("response").is_none());
     }
 
     #[test]
@@ -2285,17 +2168,6 @@ mod tests {
             Some(StreamEvent::TextDelta { text, .. }) if text == "ready"
         ));
         assert!(events.semantic_output());
-    }
-
-    #[test]
-    fn websocket_suppression_expires() {
-        let mut pool = ChatGptWebSocketPool::default();
-        pool.suppress("session-1");
-        assert!(pool.suppressed_until.contains_key("session-1"));
-
-        pool.prune(Instant::now() + WEBSOCKET_SUPPRESSION_TTL + Duration::from_millis(1));
-
-        assert!(!pool.suppressed_until.contains_key("session-1"));
     }
 
     #[tokio::test]

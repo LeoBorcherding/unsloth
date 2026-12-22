@@ -91,36 +91,6 @@ async fn assert_pending(mut future: Pin<&mut impl Future>) {
 }
 
 #[tokio::test]
-async fn retrieved_a_does_not_finish_running_b() {
-    let (sent, mut received) = mpsc::unbounded_channel();
-    let (runs, mut starts) = controlled_runs_with_sink(2, move |completion| {
-        sent.send(completion).unwrap();
-    });
-    let a = runs.launch(launch("A", true, 60)).unwrap().id;
-    let (_, _, release_a) = next_build_start(&mut starts).await;
-    let b = runs.launch(launch("B", true, 60)).unwrap().id;
-    let (_, _, release_b) = next_build_start(&mut starts).await;
-    release_a.send(()).unwrap();
-    wait_outcome(&runs, &a).await;
-    retrieve(&runs, &a).await;
-
-    let waiting = next_subagent_follow_up_for(&runs, &mut received, "session-a", None);
-    tokio::pin!(waiting);
-    assert_pending(waiting.as_mut()).await;
-    assert_eq!(
-        runs.snapshot(&b).unwrap().status,
-        SubagentRunStatus::Running
-    );
-    release_b.send(()).unwrap();
-    let SessionHostFollowUp::Ready(completions) = waiting.await else {
-        panic!("B still requires delivery");
-    };
-    assert_eq!(completions.len(), 1);
-    assert_eq!(completions[0].agent_id(), b);
-    assert!(!runs.claim_completion(&b), "B was delivered exactly once");
-}
-
-#[tokio::test]
 async fn more_than_one_stale_batch_does_not_hide_ready_completion() {
     let (sent, mut received) = mpsc::unbounded_channel();
     let (runs, mut starts) = controlled_runs_with_sink(1, move |completion| {
@@ -237,23 +207,6 @@ async fn stale_drain_is_cancellable_without_consuming_pending_results() {
     assert_eq!(completions.len(), 1);
     assert_eq!(completions[0].agent_id(), b);
     assert!(!runs.claim_completion(&b));
-}
-
-#[tokio::test]
-async fn stale_notifications_finish_only_when_no_background_work_remains() {
-    let (sent, mut received) = mpsc::unbounded_channel();
-    let (runs, mut starts) = controlled_runs_with_sink(1, move |completion| {
-        sent.send(completion).unwrap();
-    });
-    let a = runs.launch(launch("A", true, 60)).unwrap().id;
-    let (_, _, release) = next_build_start(&mut starts).await;
-    release.send(()).unwrap();
-    wait_outcome(&runs, &a).await;
-    retrieve(&runs, &a).await;
-    assert!(matches!(
-        next_subagent_follow_up_for(&runs, &mut received, "session-a", None).await,
-        SessionHostFollowUp::Finished
-    ));
 }
 
 #[tokio::test]

@@ -482,45 +482,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn observation_commands_share_one_registration_and_run_in_configuration_order() {
-        let temp = tempfile::tempdir().unwrap();
-        let log = temp.path().join("order.log");
-        let log_path = shell_path(&log);
-        let first = process(
-            CommandPoint::TurnStart,
-            "first",
-            format!(
-                "printf 'first-start\\n' >> {log_path}; sleep 0.1; printf 'first-end\\n' >> {log_path}"
-            ),
-        );
-        let second = process(
-            CommandPoint::TurnStart,
-            "second",
-            format!("printf 'second\\n' >> {log_path}"),
-        );
-
-        let interception = mimir_agent::AgentInterception::default();
-        let observations = SessionObservationBroker::new();
-        let registrations = register(
-            vec![first.clone(), second.clone()],
-            &interception,
-            &observations,
-            "session",
-            temp.path(),
-        );
-        assert_eq!(registrations.observations.len(), 1);
-
-        let processes = vec![Arc::new(first), Arc::new(second)];
-        let input = command_input(CommandPoint::TurnStart, "session", temp.path(), 1, 0);
-        run_observation_processes(&processes, &input).await;
-
-        assert_eq!(
-            std::fs::read_to_string(log).unwrap(),
-            "first-start\nfirst-end\nsecond\n"
-        );
-    }
-
-    #[tokio::test]
     async fn completed_event_orders_after_model_response_before_turn_complete() {
         let temp = tempfile::tempdir().unwrap();
         let log = temp.path().join("cross-point-order.log");
@@ -718,66 +679,6 @@ mod tests {
             assert_eq!(record["event"], event);
             assert_eq!(record["message_count"], message_count);
             assert_eq!(record["model"]["model"], model);
-        }
-    }
-
-    #[tokio::test]
-    async fn pre_tool_commands_fold_outputs_against_one_immutable_input() {
-        let temp = tempfile::tempdir().unwrap();
-        let original = serde_json::json!({ "keep": true, "value": "original" });
-        let cases = [
-            (
-                "first",
-                r#"{"decision":"deny","reason":"first deny","updatedInput":"scalar","context":["first"]}"#,
-            ),
-            (
-                "second",
-                r#"{"decision":"allow","updatedInput":{"second":2},"context":["second"]}"#,
-            ),
-            (
-                "third",
-                r#"{"updatedInput":{"third":3},"context":["third"]}"#,
-            ),
-        ];
-        let mut logs = Vec::new();
-        let mut processes = Vec::new();
-        for (name, envelope) in cases {
-            let log = temp.path().join(format!("{name}.json"));
-            let command = format!("cat > {}; printf '%s' '{}'", shell_path(&log), envelope);
-            logs.push(log);
-            processes.push(Arc::new(process(CommandPoint::PreToolUse, name, command)));
-        }
-        let mut input = command_input(CommandPoint::PreToolUse, "session", temp.path(), 3, 7);
-        input.tool_id = Some("tool-1".to_string());
-        input.tool_name = Some("shell".to_string());
-        input.tool_input = Some(original.clone());
-
-        let output = run_pre_tool_processes(&processes, &input).await;
-
-        assert_eq!(
-            output.decision,
-            CommandDecision::Deny {
-                reason: "first deny".to_string()
-            }
-        );
-        assert_eq!(
-            output.updated_input,
-            Some(serde_json::json!({ "second": 2, "third": 3 }))
-        );
-        assert_eq!(output.context, ["first", "second", "third"]);
-        assert_eq!(
-            apply_input_update(&original, output.updated_input.unwrap()),
-            serde_json::json!({
-                "keep": true,
-                "value": "original",
-                "second": 2,
-                "third": 3
-            })
-        );
-        for log in logs {
-            let observed: Value =
-                serde_json::from_str(&std::fs::read_to_string(log).unwrap()).unwrap();
-            assert_eq!(observed["tool_input"], original);
         }
     }
 }

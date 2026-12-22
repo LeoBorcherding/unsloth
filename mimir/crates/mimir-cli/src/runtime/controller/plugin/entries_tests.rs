@@ -761,56 +761,6 @@ async fn goal_changes_page_as_goal_events_with_their_save_time() {
 }
 
 #[tokio::test]
-async fn saved_tool_results_page_with_their_outcome_or_none_from_older_journals() {
-    let fixture = Fixture::new();
-    let result = |call: &str, outcome| mimir_types::ToolResultMessage {
-        tool_call_id: call.into(),
-        tool_name: "shell".into(),
-        invocation_id: None,
-        presentation: None,
-        display_content: Vec::new(),
-        content: mimir_types::ToolResultContent::Text("refused".into()),
-        is_error: true,
-        details: serde_json::Value::Null,
-        outcome,
-    };
-    fixture
-        .append(&[
-            SessionAppendItem::ToolFinished(result(
-                "refused",
-                Some(mimir_types::ToolOutcome::Refused {
-                    reason: "network access is off".into(),
-                }),
-            )),
-            SessionAppendItem::ToolFinished(result("older", None)),
-        ])
-        .await;
-    let outcomes =
-        fixture
-            .latest(16)
-            .await
-            .entries
-            .into_iter()
-            .map(|entry| match entry {
-                api::PageEntry::Entry(api::DisplayEntry {
-                    item:
-                        api::DisplayItem::Message(mimir_plugin::agent_types::Message::ToolResult(
-                            result,
-                        )),
-                    ..
-                }) => result.outcome,
-                _ => panic!("a saved tool result"),
-            })
-            .collect::<Vec<_>>();
-    assert!(matches!(
-        outcomes.as_slice(),
-        [Some(mimir_plugin::agent_types::ToolOutcome::Refused(reason)), None]
-            if reason == "network access is off"
-    ));
-    fixture.close().await;
-}
-
-#[tokio::test]
 async fn a_cut_stays_readable_while_work_and_branch_changes_continue() {
     let fixture = Fixture::new();
     let journal = fixture

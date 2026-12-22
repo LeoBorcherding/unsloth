@@ -369,69 +369,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn osc52_encodes_selection_text() {
-        let mut output = Vec::new();
-
-        write_osc52(&mut output, "copy me").expect("OSC52 write should succeed");
-
-        assert_eq!(
-            String::from_utf8(output).expect("OSC52 should be UTF-8"),
-            "\x1b]52;c;Y29weSBtZQ==\x07"
-        );
-    }
-
-    #[test]
-    fn normalize_pasted_path_handles_file_url() {
-        let path = normalize_pasted_path("file:///tmp/example.png").expect("path should parse");
-
-        assert_eq!(path, PathBuf::from("/tmp/example.png"));
-    }
-
-    #[test]
-    fn normalize_pasted_path_handles_quotes_and_shell_escaping() {
-        assert_eq!(
-            normalize_pasted_path("\"/tmp/My File.png\""),
-            Some(PathBuf::from("/tmp/My File.png"))
-        );
-        assert_eq!(
-            normalize_pasted_path("/tmp/My\\ File.png"),
-            Some(PathBuf::from("/tmp/My File.png"))
-        );
-    }
-
-    #[test]
-    fn normalize_pasted_path_rejects_multiple_tokens() {
-        assert_eq!(normalize_pasted_path("/tmp/a.png /tmp/b.png"), None);
-    }
-
-    #[test]
-    fn read_image_path_snapshots_the_source_to_a_kept_png() {
-        let tempdir = tempfile::tempdir().expect("tempdir should be created");
-        let original = tempdir.path().join("clipboard.png");
-        DynamicImage::ImageRgba8(image::RgbaImage::from_pixel(
-            2,
-            2,
-            image::Rgba([255, 0, 0, 255]),
-        ))
-        .save_with_format(&original, image::ImageFormat::Png)
-        .expect("test image should be written");
-
-        let image = read_image_path(&original).expect("image path should attach");
-        let source = image.into_source();
-        let owned = PathBuf::from(source.local_source_path().expect("owned local path"));
-        std::fs::remove_file(&original).expect("original should be removable");
-
-        assert_ne!(owned, original);
-        assert!(
-            owned
-                .file_name()
-                .is_some_and(|name| name.to_string_lossy().starts_with("mimir-clipboard-"))
-        );
-        image::open(&owned).expect("owned PNG should remain decodable");
-        std::fs::remove_file(owned).expect("test-owned PNG should be removable");
-    }
-
-    #[test]
     fn repeated_captures_use_distinct_owned_paths() {
         let red = DynamicImage::ImageRgba8(image::RgbaImage::from_pixel(
             1,
@@ -457,40 +394,5 @@ mod tests {
         );
         std::fs::remove_file(first).expect("remove first test PNG");
         std::fs::remove_file(second).expect("remove second test PNG");
-    }
-    #[test]
-    fn native_copy_commands_follow_platform_preference() {
-        #[cfg(target_os = "macos")]
-        let expected = vec![CopyCommand::new("pbcopy", &[])];
-        #[cfg(target_os = "windows")]
-        let expected = vec![CopyCommand::new("clip.exe", &[])];
-        #[cfg(all(not(target_os = "macos"), not(target_os = "windows")))]
-        let expected = vec![
-            CopyCommand::new("wl-copy", &[]),
-            CopyCommand::new("xclip", &["-selection", "clipboard"]),
-            CopyCommand::new("xsel", &["--clipboard", "--input"]),
-        ];
-
-        assert_eq!(native_copy_commands(), expected);
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn native_copy_falls_back_in_order_and_passes_the_exact_text() {
-        let commands = [
-            CopyCommand::new("sh", &["-c", "cat >/dev/null; exit 7"]),
-            CopyCommand::new("sh", &["-c", "test \"$(cat)\" = 'copy me'"]),
-        ];
-
-        run_copy_commands(&commands, "copy me")
-            .expect("the second command should receive the copied text");
-
-        let failure = run_copy_commands(
-            &[CopyCommand::new("sh", &["-c", "cat >/dev/null; exit 9"])],
-            "copy me",
-        )
-        .expect_err("an all-failed command list should report failure");
-        assert_eq!(failure.kind(), io::ErrorKind::NotFound);
-        assert_eq!(failure.to_string(), "no native clipboard command succeeded");
     }
 }

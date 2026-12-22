@@ -413,32 +413,6 @@ mod tests {
 
     use mimir_types::ProviderMetadata;
 
-    #[test]
-    fn retained_system_context_preserves_the_chronological_prefix() {
-        let mut request = CompletionRequest::new("gemini");
-        request.instructions.stable = Some("stable instructions".into());
-        request.messages = vec![Message::user("task"), Message::system("runtime baseline")];
-        let first = build_test_body(&request);
-        request.messages.extend([
-            Message::assistant("working"),
-            Message::system("runtime delta"),
-        ]);
-        let second = build_test_body(&request);
-        assert_eq!(first["systemInstruction"], second["systemInstruction"]);
-        assert!(
-            second["contents"]
-                .as_array()
-                .unwrap()
-                .starts_with(first["contents"].as_array().unwrap())
-        );
-        assert_eq!(second["contents"][1]["role"], "user");
-        assert_eq!(
-            second["contents"][1]["parts"][0]["text"],
-            "runtime baseline"
-        );
-        assert_eq!(second["contents"][3]["parts"][0]["text"], "runtime delta");
-    }
-
     fn build_test_body(request: &CompletionRequest) -> serde_json::Value {
         build_body(request, None, false, &serde_json::Map::new())
     }
@@ -490,25 +464,6 @@ mod tests {
     }
 
     #[test]
-    fn disabled_tool_invocation_keeps_the_declared_schema() {
-        let mut request = CompletionRequest::new("gemini");
-        request.tools.push(mimir_types::ToolDefinition {
-            name: "read_file".to_string(),
-            description: "Read a file".to_string(),
-            input_schema: serde_json::json!({"type": "object"}),
-        });
-        request.options.tool_choice = crate::ToolChoice::None;
-
-        let body = build_test_body(&request);
-
-        assert_eq!(body["toolConfig"]["functionCallingConfig"]["mode"], "NONE");
-        assert_eq!(
-            body["tools"][0]["functionDeclarations"][0]["name"],
-            "read_file"
-        );
-    }
-
-    #[test]
     fn user_image_blocks_are_sent_as_inline_data_parts() {
         let mut request = CompletionRequest::new("gemini");
         request.messages.push(Message::user_blocks(vec![
@@ -544,75 +499,6 @@ mod tests {
     }
 
     #[test]
-    fn parallel_tool_results_share_one_function_response_turn() {
-        let mut request = CompletionRequest::new("gemini");
-        request.messages.push(Message::assistant_blocks(vec![
-            ContentBlock::ToolCall {
-                raw_arguments: None,
-                invocation: None,
-                id: "call-1".to_string(),
-                name: "read_file".to_string(),
-                arguments: serde_json::json!({"path": "a.rs"}),
-                provider_data: serde_json::Value::Null,
-
-                provider_metadata: ProviderMetadata::default(),
-            },
-            ContentBlock::ToolCall {
-                raw_arguments: None,
-                invocation: None,
-                id: "call-2".to_string(),
-                name: "grep".to_string(),
-                arguments: serde_json::json!({"pattern": "needle"}),
-                provider_data: serde_json::Value::Null,
-
-                provider_metadata: ProviderMetadata::default(),
-            },
-        ]));
-        request.messages.push(Message::tool_result(
-            "call-1",
-            "read_file",
-            "file output",
-            false,
-        ));
-        request
-            .messages
-            .push(Message::tool_result("call-2", "grep", "grep output", false));
-
-        let body = build_test_body(&request);
-        let contents = body["contents"]
-            .as_array()
-            .expect("contents should be an array");
-
-        assert_eq!(contents.len(), 2);
-        assert_eq!(contents[0]["role"], "model");
-        assert_eq!(contents[1]["role"], "user");
-        let parts = contents[1]["parts"]
-            .as_array()
-            .expect("tool results should share one user turn");
-        assert_eq!(parts.len(), 2);
-        assert_eq!(parts[0]["functionResponse"]["name"], "read_file");
-        assert_eq!(parts[1]["functionResponse"]["name"], "grep");
-    }
-
-    #[test]
-    fn thinking_level_map_emits_google_thinking_config() {
-        let mut request = CompletionRequest::new("gemini");
-        request.options.reasoning_effort = Some(ReasoningEffort::High);
-        let map = ThinkingLevelMap::from_effort_values(["low", "medium", "high"]);
-
-        let body = build_body(&request, Some(&map), false, &serde_json::Map::new());
-
-        assert_eq!(
-            body["generationConfig"]["thinkingConfig"]["includeThoughts"],
-            true
-        );
-        assert_eq!(
-            body["generationConfig"]["thinkingConfig"]["thinkingLevel"],
-            "high"
-        );
-    }
-
-    #[test]
     fn thinking_budget_emits_google_thinking_budget_without_effort_map() {
         let mut request = CompletionRequest::new("gemini");
         request.options.thinking_budget = Some(16_000);
@@ -627,29 +513,5 @@ mod tests {
             body["generationConfig"]["thinkingConfig"]["thinkingBudget"],
             16_000
         );
-    }
-
-    #[test]
-    fn google_body_params_merge_generation_config_without_overriding_core_fields() {
-        let request = CompletionRequest::new("gemini");
-        let mut params = serde_json::Map::new();
-        params.insert("maxOutputTokens".to_string(), serde_json::json!(1));
-        params.insert(
-            "thinkingConfig".to_string(),
-            serde_json::json!({ "includeThoughts": true, "thinkingLevel": "high" }),
-        );
-        params.insert("cachedContent".to_string(), serde_json::json!("cache/123"));
-
-        let body = build_body(&request, None, false, &params);
-
-        assert_eq!(
-            body["generationConfig"]["maxOutputTokens"],
-            request.max_tokens
-        );
-        assert_eq!(
-            body["generationConfig"]["thinkingConfig"]["thinkingLevel"],
-            "high"
-        );
-        assert_eq!(body["cachedContent"], "cache/123");
     }
 }

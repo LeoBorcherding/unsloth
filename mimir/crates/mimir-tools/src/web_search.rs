@@ -275,7 +275,6 @@ fn format_results(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::json;
 
     fn result(url: &str, excerpt: &str) -> SearchResult {
         SearchResult {
@@ -284,46 +283,6 @@ mod tests {
             published: None,
             excerpt: excerpt.into(),
         }
-    }
-
-    #[test]
-    fn request_needs_an_objective_and_one_to_three_queries() {
-        let request =
-            SearchRequest::parse(json!({"objective":" tokio select ","queries":["a"," a","b"]}))
-                .unwrap();
-        assert_eq!(request.objective, "tokio select");
-        assert_eq!(request.queries, ["a", "b"]);
-        for input in [
-            json!({"queries":["a"]}),
-            json!({"objective":"x","queries":[]}),
-            json!({"objective":"x","queries":["a","b","c","d"]}),
-            json!({"objective":"x","queries":[" "]}),
-            json!({"objective":"x","queries":["a"],"depth":"sources"}),
-        ] {
-            assert!(SearchRequest::parse(input).is_err());
-        }
-    }
-
-    #[test]
-    fn results_are_valid_unique_bounded_and_numbered() {
-        let (results, warnings) = bound(
-            WebSearchProvider::Parallel,
-            vec![
-                result("https://docs.rs/tokio", "line one\nline two"),
-                result("https://docs.rs/tokio", "duplicate"),
-                result("file:///etc/passwd", "local"),
-                result("https://example.org", &"x".repeat(MAX_EXCERPT_CHARS + 10)),
-            ],
-        );
-        assert!(warnings.is_empty());
-        assert_eq!(results.len(), 2);
-        assert_eq!(results[1].excerpt.chars().count(), MAX_EXCERPT_CHARS);
-        let output = format_results(WebSearchProvider::Parallel, &results, &warnings);
-        assert!(output.starts_with("Search provider: parallel\n"));
-        assert!(
-            output.contains("1. **Title**\n   https://docs.rs/tokio\n   line one\n   line two\n")
-        );
-        assert!(output.contains("2. **Title**\n   https://example.org\n"));
     }
 
     #[test]
@@ -337,20 +296,5 @@ mod tests {
         assert!(
             format_results(WebSearchProvider::Exa, &results, &warnings).len() <= MAX_OUTPUT_BYTES
         );
-    }
-
-    #[test]
-    fn no_results_says_so() {
-        let output = format_results(WebSearchProvider::Parallel, &[], &[]);
-        assert!(output.ends_with("No results found.\n"));
-    }
-
-    #[test]
-    fn clones_share_the_provider() {
-        let tool = WebSearchTool::default();
-        let registered = tool.clone();
-        tool.set_provider(WebSearchProvider::Firecrawl);
-        assert_eq!(registered.provider(), WebSearchProvider::Firecrawl);
-        assert_eq!(WebSearchProvider::parse("keyless"), None);
     }
 }

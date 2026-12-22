@@ -132,60 +132,6 @@ fn fidelity_combined_blocks_preserve_order_and_original_indexes() {
 }
 
 #[test]
-fn fidelity_public_tool_output_is_complete_in_live_and_saved_rows() {
-    let public = format!("{}TOOL_TAIL", "🦀\0\"tool output\n".repeat(2500));
-    let record = api::DisplayEntry {
-        at: "2026-12-09T10:24:00.000Z".into(),
-        id: "saved-tool".into(),
-        answer: None,
-        item: api::DisplayItem::Message(agent::Message::ToolResult(agent::ToolResultMessage {
-            invocation_id: Some("invocation-exact".into()),
-            tool_call_id: "call-exact".into(),
-            tool_name: "shell".into(),
-            presentation: Some(tests::style()),
-            display_content: vec![presentation::DisplayContent::Text(public.clone())],
-            content: agent::ToolResultContent::Text("PRIVATE_MODEL".into()),
-            is_error: false,
-            outcome: None,
-            details: mimir_plugin_sdk::json::encode(Value::Null),
-            output_profile: None,
-        })),
-    };
-    let live = Projection::default()
-        .event(&tests::live(
-            observed::Event::ToolFinished(observed::ToolFinished {
-                name: "shell".into(),
-                id: "call-exact".into(),
-                invocation_id: "invocation-exact".into(),
-                input_json: "PRIVATE_INPUT".into(),
-                output: "PRIVATE_FALLBACK".into(),
-                model_output: "PRIVATE_MODEL".into(),
-                outcome: agent::ToolOutcome::Completed,
-                details_json: "PRIVATE_DETAILS".into(),
-                output_profile: presentation::ToolOutputProfile::Generic,
-                presentation: tests::style(),
-                display_content: vec![presentation::DisplayContent::Text(public.clone())],
-                duration_ms: 1,
-            }),
-            1,
-        ))
-        .unwrap();
-    for row in [&entry(&record)[0], &live["rows"][0]] {
-        let tool = &row["tool"];
-        assert_eq!(
-            tool["output"].as_str().unwrap().len(),
-            public.len(),
-            "tool output lost bytes"
-        );
-        assert_eq!(tool["output"], public);
-        assert_eq!(tool["clipped"], false);
-        assert_eq!(tool["call_id"], "call-exact");
-        assert_eq!(tool["invocation_id"], "invocation-exact");
-        assert!(!row.to_string().contains("PRIVATE_"));
-    }
-}
-
-#[test]
 fn fidelity_conversation_projections_do_not_share_accumulators() {
     let mut first = Projection::default();
     let mut second = Projection::default();

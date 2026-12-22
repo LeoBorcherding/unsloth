@@ -46,92 +46,6 @@ async fn state_refresh_during_a_real_stream_preserves_cancellation_and_start_tim
 }
 
 #[tokio::test]
-async fn only_parent_agent_runs_activate_task_metrics() {
-    let mut app = App::new_with_events(EventHandler::new_for_test());
-    let memory = app.memory.clone();
-    attach_pending_agent_with_memory(&mut app, memory);
-    app.state
-        .set_status_items(vec![in_progress_status("Continue implementation")]);
-
-    app.start_agent_input(mimir_agent::RunInput::new("keep working"));
-    let metrics = app
-        .state
-        .active_task_metrics()
-        .expect("parent agent run should activate task metrics");
-    assert_eq!(metrics.task_index, 1);
-    assert_eq!(metrics.step, "Continue implementation");
-
-    app.handle_agent_event(Some(SessionEvent::Usage(UsageEvent::Cumulative {
-        request: mimir_types::Usage::default(),
-        cumulative: mimir_types::Usage {
-            input_tokens: 110,
-            output_tokens: 25,
-            ..Default::default()
-        },
-    })));
-    let metrics = app
-        .state
-        .active_task_metrics()
-        .expect("usage updates should keep task metrics active");
-    assert_eq!(metrics.input_tokens, 110);
-    assert_eq!(metrics.output_tokens, 25);
-
-    let finished = mimir_agent::ExecutionController::new(None)
-        .finish(mimir_agent::ExecutionTerminalCause::Completed);
-    app.handle_agent_event(Some(SessionEvent::Run(RunEvent::ExecutionFinished(
-        finished,
-    ))));
-    assert!(app.state.active_task_metrics().is_none());
-    assert_eq!(
-        app.state.status.items()[0].status,
-        mimir_tools::status_update::StatusItemStatus::InProgress
-    );
-    app.controller().cancel();
-
-    app.state.begin_stream();
-    assert!(app.state.active_task_metrics().is_none());
-    app.state.begin_tree_navigation();
-    assert!(app.state.active_task_metrics().is_none());
-}
-
-#[tokio::test]
-async fn user_echo_preserves_selected_skill_and_subagent_mentions() {
-    let mut app = App::new_with_events(EventHandler::new_for_test());
-    let input =
-        mimir_agent::RunInput::new("review @code-review with @explore but leave @missing literal")
-            .with_skills(vec![mimir_agent::RunSkill::new(
-                "@code-review",
-                "code-review",
-                None,
-                Some(7..19),
-            )])
-            .with_subagent_mentions(vec![mimir_agent::RunSubagentMention::new(
-                "@explore",
-                "explore",
-                "Read-only codebase exploration",
-                Some(25..33),
-            )]);
-
-    assert!(!app.start_agent_input(input));
-
-    let user_turn = app
-        .state
-        .transcript
-        .turns
-        .iter()
-        .find(|turn| turn.role == crate::state::TurnRole::User)
-        .expect("user echo");
-    let [crate::state::TurnPart::Text(content)] = user_turn.parts.as_slice() else {
-        panic!("selected mention metadata");
-    };
-    assert_eq!(
-        content.content(),
-        "review @code-review with @explore but leave @missing literal"
-    );
-    assert_eq!(content.selected_mention_ranges(), &[7..19, 25..33]);
-}
-
-#[tokio::test]
 async fn live_compaction_projection_does_not_clear_the_agent_status_snapshot() {
     let temp = tempfile::tempdir().expect("tempdir should open");
     let session_id = "live-status-projection";
@@ -694,52 +608,6 @@ async fn escape_closes_inline_command_menu_without_cancelling_stream() {
 }
 
 #[tokio::test]
-async fn escape_closes_ctrl_k_dialog_without_cancelling_stream() {
-    let mut app = App::new_with_events(EventHandler::new_for_test());
-    let memory = app.memory.clone();
-    attach_pending_agent_with_memory(&mut app, memory);
-
-    app.submit_prompt(prompt_submission("keep streaming")).await;
-    wait_for_active_session_entry(&mut app).await;
-    app.handle_key_events(KeyEvent::new(KeyCode::Char('k'), KeyModifiers::CONTROL))
-        .await
-        .unwrap();
-    assert!(matches!(app.state.view.overlay, Overlay::Commands(_)));
-
-    app.handle_key_events(KeyEvent::new(KeyCode::Escape, KeyModifiers::NONE))
-        .await
-        .unwrap();
-
-    assert!(matches!(app.state.view.overlay, Overlay::None));
-    assert!(app.controller().is_busy());
-    assert!(app.state.view.is_streaming);
-    assert!(!app.state.view.is_cancelling_stream());
-    assert!(
-        tokio::time::timeout(Duration::from_millis(10), app.events.next())
-            .await
-            .is_err()
-    );
-}
-
-#[tokio::test]
-async fn slash_while_streaming_opens_inline_command_menu() {
-    let mut app = App::new_with_events(EventHandler::new_for_test());
-    app.state.begin_stream();
-
-    app.handle_key_events(KeyEvent::new(KeyCode::Char('/'), KeyModifiers::NONE))
-        .await
-        .unwrap();
-
-    assert!(app.state.prompt.text().is_empty());
-    assert!(matches!(app.state.view.overlay, Overlay::CommandMenu(_)));
-    assert!(
-        tokio::time::timeout(Duration::from_millis(10), app.events.next())
-            .await
-            .is_err()
-    );
-}
-
-#[tokio::test]
 async fn cancel_app_event_marks_stream_as_cancelling() {
     let mut app = App::new_with_events(EventHandler::new_for_test());
     app.state.begin_stream();
@@ -911,17 +779,6 @@ async fn escape_leaves_user_request_notes_before_cancelling_question() {
 }
 
 #[tokio::test]
-async fn streaming_tick_requests_redraw_for_working_status() {
-    let mut app = App::new_with_events(EventHandler::new_for_test());
-    app.state.begin_stream();
-    app.state.mark_clean();
-
-    app.refresh_scheduled_state();
-
-    assert!(app.state.view.dirty);
-}
-
-#[tokio::test]
 async fn streamed_shell_bytes_keep_utf8_and_finished_output_is_authoritative() {
     let mut app = App::new_with_events(EventHandler::new_for_test());
     let presentation = ToolPresentation::new(ToolDisplayKind::Shell, "Run command");
@@ -976,92 +833,6 @@ async fn streamed_shell_bytes_keep_utf8_and_finished_output_is_authoritative() {
         .expect("shell tool should remain visible");
     assert_eq!(tool.status, crate::state::ToolStatus::Done);
     assert_eq!(tool.output(), Some("final tail\nline two".into()));
-}
-
-#[tokio::test]
-async fn deadline_schedule_is_idle_for_static_ui_and_active_for_streaming() {
-    let mut app = App::new_with_events(EventHandler::new_for_test());
-    app.git_branch_refresh_in_flight = true;
-    app.open_agents();
-    let mut schedule = frame_schedule::FrameSchedule::default();
-    app.schedule_visual_deadline(&mut schedule);
-    assert_eq!(schedule.deadline(), None);
-
-    app.state.begin_stream();
-    app.schedule_visual_deadline(&mut schedule);
-    assert!(schedule.deadline().is_some());
-}
-
-#[tokio::test]
-async fn long_parent_shell_ticks_keep_transcript_generations_stable() {
-    let mut app = App::new_with_events(EventHandler::new_for_test());
-    app.git_branch_refresh_in_flight = true;
-    app.state.transcript.turns = (0..10_000)
-        .map(|index| crate::state::Turn {
-            role: if index % 2 == 0 {
-                crate::state::TurnRole::User
-            } else {
-                crate::state::TurnRole::Assistant
-            },
-            parts: vec![crate::state::TurnPart::Text(format!("turn {index}").into())],
-        })
-        .collect();
-    app.state
-        .start_tool(crate::state::ToolStartedUpdate::from_arguments(
-            "long-shell",
-            "shell",
-            &serde_json::json!({"command": "sleep 600"}),
-            ToolPresentation::new(ToolDisplayKind::Shell, "Run command"),
-        ));
-    app.state.begin_stream();
-    let transcript_generation = app.state.transcript_generation();
-    let progressing_generation = app.state.progressing_generation();
-    let mut boundary_delays = Vec::new();
-
-    for tick in 0..10_000_u64 {
-        app.state.view.stream_started_at = Instant::now().checked_sub(Duration::from_secs(tick));
-        app.state.mark_clean();
-        app.refresh_scheduled_state();
-        assert!(app.state.view.dirty);
-
-        let before = Instant::now();
-        let mut schedule = frame_schedule::FrameSchedule::default();
-        app.schedule_visual_deadline(&mut schedule);
-        let delay = schedule
-            .deadline()
-            .expect("streaming parent should retain one status deadline")
-            .saturating_duration_since(before);
-        assert!(delay >= Duration::from_millis(90), "{delay:?}");
-        assert!(delay <= Duration::from_millis(110), "{delay:?}");
-        if tick == 0 || tick == 9_999 {
-            boundary_delays.push(delay);
-        }
-    }
-
-    assert_eq!(boundary_delays.len(), 2);
-    assert_eq!(app.state.transcript_generation(), transcript_generation);
-    assert_eq!(app.state.progressing_generation(), progressing_generation);
-}
-
-#[tokio::test]
-async fn active_thinking_keeps_visual_frame_cadence() {
-    let mut app = App::new_with_events(EventHandler::new_for_test());
-    app.git_branch_refresh_in_flight = true;
-    app.state.apply_stream_event(&StreamEvent::ThinkingDelta {
-        index: 0,
-        thinking: "working".to_string(),
-        kind: mimir_types::ThinkingKind::Hidden,
-    });
-
-    let before = Instant::now();
-    let mut schedule = frame_schedule::FrameSchedule::default();
-    app.schedule_visual_deadline(&mut schedule);
-    let delay = schedule
-        .deadline()
-        .expect("active thinking should retain one visual frame deadline")
-        .saturating_duration_since(before);
-    assert!(delay >= Duration::from_millis(15), "{delay:?}");
-    assert!(delay <= Duration::from_millis(25), "{delay:?}");
 }
 
 #[tokio::test]

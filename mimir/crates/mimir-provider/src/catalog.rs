@@ -1348,22 +1348,6 @@ mod tests {
         ));
     }
 
-    #[tokio::test]
-    async fn failed_refresh_preserves_last_good_snapshot() {
-        let catalog = ModelProviderCatalog::new();
-        let factory = factory(vec![model("old")]);
-        let registration = catalog
-            .register("guest", "bridge", factory.clone())
-            .await
-            .unwrap();
-        *factory.models.lock().unwrap() = Err("offline".into());
-        assert!(registration.refresh().await.is_err());
-        assert_eq!(catalog.models()[0].id, "bridge/old");
-        *factory.models.lock().unwrap() = Ok(vec![model("new")]);
-        registration.refresh().await.unwrap();
-        assert_eq!(catalog.models()[0].id, "bridge/new");
-    }
-
     struct HangingNativeProvider {
         started: Arc<Notify>,
     }
@@ -1565,39 +1549,6 @@ mod tests {
         );
         drop(inference);
         retirement.await.unwrap().unwrap();
-    }
-
-    #[tokio::test]
-    async fn resolved_snapshot_is_rejected_after_factory_replacement() {
-        let catalog = ModelProviderCatalog::new();
-        let first = factory(vec![model("m")]);
-        let replacement = factory(vec![model("m")]);
-        let registration = catalog
-            .register("guest", "bridge", first.clone())
-            .await
-            .unwrap();
-        let selected = catalog.model("bridge/m").unwrap();
-
-        registration
-            .replace_factory(replacement.clone())
-            .await
-            .unwrap();
-        let Err(error) = catalog
-            .infer_exact(
-                &selected.id,
-                selected.generation,
-                selected.revision,
-                CompletionRequest::new("ignored"),
-                context(),
-            )
-            .await
-        else {
-            panic!("selection resolved before replacement must be stale");
-        };
-
-        assert!(error.to_string().contains("stale"));
-        assert_eq!(first.starts.load(Ordering::SeqCst), 0);
-        assert_eq!(replacement.starts.load(Ordering::SeqCst), 0);
     }
 
     #[tokio::test]

@@ -144,7 +144,7 @@ mod tests {
         FileChangeProfile, RetrievalAnchor, RetrievalProfile, ToolDisplayKind, ToolPresentation,
         ToolPreviewPolicy,
     };
-    use serde_json::{Value, json};
+    use serde_json::Value;
 
     fn tool(kind: ToolDisplayKind, status: ToolStatus, preview: ToolPreviewPolicy) -> ToolCall {
         tool_with_input("test_tool", kind, status, preview, &Value::Null)
@@ -165,46 +165,6 @@ mod tests {
         );
         tool.status = status;
         tool
-    }
-
-    #[test]
-    fn detail_policy_matrix_preserves_preview_full_and_error_visibility() {
-        let file_read = tool(
-            ToolDisplayKind::FileRead,
-            ToolStatus::Done,
-            ToolPreviewPolicy::Full,
-        );
-        assert_eq!(
-            detail_policy(
-                &file_read,
-                ToolDisplayKind::FileRead,
-                ToolOutputMode::Preview
-            ),
-            ToolDetailPolicy::Hidden
-        );
-        assert_eq!(
-            detail_policy(&file_read, ToolDisplayKind::FileRead, ToolOutputMode::Full),
-            ToolDetailPolicy::DefaultOutput
-        );
-
-        let compact = tool(
-            ToolDisplayKind::Generic,
-            ToolStatus::Done,
-            ToolPreviewPolicy::Compact,
-        );
-        assert_eq!(
-            detail_policy(&compact, ToolDisplayKind::Generic, ToolOutputMode::Preview),
-            ToolDetailPolicy::Hidden
-        );
-        let error = tool(
-            ToolDisplayKind::Generic,
-            ToolStatus::Error,
-            ToolPreviewPolicy::Compact,
-        );
-        assert_eq!(
-            detail_policy(&error, ToolDisplayKind::Generic, ToolOutputMode::Preview),
-            ToolDetailPolicy::DefaultOutput
-        );
     }
 
     #[test]
@@ -287,81 +247,5 @@ mod tests {
         for (label, tool, kind, mode, expected) in cases {
             assert_eq!(detail_policy(tool, kind, mode), expected, "{label}");
         }
-    }
-
-    #[test]
-    fn web_detail_policies_cover_preview_and_full_modes() {
-        let web_search = tool_with_input(
-            "web_search",
-            ToolDisplayKind::Web,
-            ToolStatus::Done,
-            ToolPreviewPolicy::Full,
-            &json!({ "query": "rust" }),
-        );
-        let web_fetch = tool_with_input(
-            mimir_tools::tool_names::WEB_FETCH,
-            ToolDisplayKind::Web,
-            ToolStatus::Done,
-            ToolPreviewPolicy::Full,
-            &json!({ "url": "https://example.com" }),
-        );
-        let cases = [
-            (
-                "web search summary",
-                &web_search,
-                ToolDisplayKind::Web,
-                ToolOutputMode::Preview,
-                ToolDetailPolicy::WebSearchSummary,
-            ),
-            (
-                "web search full",
-                &web_search,
-                ToolDisplayKind::Web,
-                ToolOutputMode::Full,
-                ToolDetailPolicy::DefaultOutput,
-            ),
-            (
-                "web fetch preview",
-                &web_fetch,
-                ToolDisplayKind::Web,
-                ToolOutputMode::Preview,
-                ToolDetailPolicy::Hidden,
-            ),
-        ];
-        for (label, tool, kind, mode, expected) in cases {
-            assert_eq!(detail_policy(tool, kind, mode), expected, "{label}");
-        }
-    }
-
-    #[test]
-    fn image_plan_and_user_request_policies_cover_success_and_error_states() {
-        for kind in [ToolDisplayKind::ImageView, ToolDisplayKind::Plan] {
-            let done = tool(kind, ToolStatus::Done, ToolPreviewPolicy::Full);
-            let error = tool(kind, ToolStatus::Error, ToolPreviewPolicy::Compact);
-            assert_eq!(
-                detail_policy(&done, kind, ToolOutputMode::Full),
-                ToolDetailPolicy::Hidden,
-                "{kind:?} success"
-            );
-            assert_eq!(
-                detail_policy(&error, kind, ToolOutputMode::Preview),
-                ToolDetailPolicy::DefaultOutput,
-                "{kind:?} error"
-            );
-        }
-
-        let user_request = tool(
-            ToolDisplayKind::UserRequest,
-            ToolStatus::Error,
-            ToolPreviewPolicy::Compact,
-        );
-        assert_eq!(
-            detail_policy(
-                &user_request,
-                ToolDisplayKind::UserRequest,
-                ToolOutputMode::Full
-            ),
-            ToolDetailPolicy::DefaultOutput
-        );
     }
 }

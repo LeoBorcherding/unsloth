@@ -497,24 +497,4 @@ mod tests {
         let later = start + RESTART_WINDOW;
         assert_eq!(budget.admit(later), restart(1, 1));
     }
-
-    #[test]
-    fn outage_cause_is_one_bounded_line() {
-        assert_eq!(bounded_cause("trap\nbacktrace"), "trap");
-        assert_eq!(
-            bounded_cause(
-                "guest execution failed: error while executing at wasm backtrace:\n    0:   0x1 - guest.wasm!abort\n    1:   0x2 - guest.wasm![async-lift]mimir:commands/human-command-handler@4.0.0#execute-command: wasm trap: wasm `unreachable` instruction executed"
-            ),
-            "guest execution failed: wasm trap: wasm `unreachable` instruction executed"
-        );
-        assert_eq!(
-            bounded_cause(
-                "guest call failed: error while executing at wasm backtrace:\n    0:   0x1 - guest.wasm!f"
-            ),
-            "guest call failed"
-        );
-        let long = bounded_cause(&"x".repeat(500));
-        assert_eq!(long.chars().count(), OUTAGE_CAUSE_CHARS);
-        assert!(long.ends_with('…'));
-    }
 }

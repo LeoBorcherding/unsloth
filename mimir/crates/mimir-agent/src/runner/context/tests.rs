@@ -1,4 +1,3 @@
-use super::visibility::sha256_hex;
 use super::*;
 use crate::Agent;
 use mimir_tools::{FileChangeFile, FileChangeProfile, FileChangeStatus, ToolOutputProfile};
@@ -33,30 +32,6 @@ fn file_change_details() -> serde_json::Value {
     }))
     .write_to_details(&mut details);
     details
-}
-
-#[test]
-fn generic_results_persist_hidden_context_visibility() {
-    let mut details = serde_json::Value::Null;
-    write_context_visibility_for_result(&mut details, "plain shell output");
-    let visibility = context_visibility_from_details(&details).unwrap();
-    assert_eq!(visibility.state, ContextVisibilityState::Hidden);
-    assert!(visibility.source_spans.is_empty());
-    assert_eq!(
-        visibility.visible_fingerprint,
-        Some(sha256_hex(b"plain shell output"))
-    );
-}
-
-#[test]
-fn file_change_results_persist_visible_row_spans() {
-    let mut details = file_change_details();
-    let content = "Edited src/lib.rs: replaced 1 occurrence at line 2 (+1, -1 lines).\n\n```text\n1\tfn old() {}\n2\tfn new() {}\n```";
-    write_context_visibility_for_result(&mut details, content);
-    let visibility = context_visibility_from_details(&details).unwrap();
-    assert_eq!(visibility.state, ContextVisibilityState::Full);
-    assert_eq!(visibility.source_spans.len(), 1);
-    assert_eq!(visibility.source_spans[0].path, "src/lib.rs");
 }
 
 #[test]

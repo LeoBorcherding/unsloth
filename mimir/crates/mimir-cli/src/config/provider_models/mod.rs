@@ -173,19 +173,6 @@ pub(super) fn convert_models_dev_providers(
     converted
 }
 
-#[cfg(test)]
-pub(super) fn apply_models_dev_provider_fixture(
-    value: &Value,
-    label: &str,
-    settings: &mut MimirSettings,
-    warnings: &mut Vec<String>,
-) {
-    let providers = value
-        .as_object()
-        .expect("models.dev provider fixture must be an object");
-    convert_models_dev_providers(providers, &Map::new()).apply(label, settings, warnings);
-}
-
 pub(super) fn validate_model_patch(
     provider: &ProviderSpec,
     model: &mimir_provider::registry::ModelSpec,

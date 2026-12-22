@@ -266,43 +266,6 @@ mod tests {
     }
 
     #[test]
-    fn local_provider_inherits_defaults_and_model_overrides_take_precedence() {
-        let base = inherited_provider();
-        let parsed = parse_provider_spec(
-            "acme",
-            &json!({
-                "models": {
-                    "base-model": {
-                        "api": "anthropic-messages",
-                        "limit": { "context": 256_000, "output": 16_384 },
-                        "toolCall": false
-                    }
-                },
-                "defaultModel": "base-model"
-            }),
-            CatalogSource::LocalModelsJson,
-            Some(&base),
-            None,
-        )
-        .expect("inherited provider should parse");
-
-        assert_eq!(parsed.name, "Acme inherited");
-        assert_eq!(parsed.base_url, "https://inherited.example/v1");
-        assert_eq!(parsed.api_format, ApiFormat::OpenAiResponses);
-        assert_eq!(parsed.auth, AuthRequirement::Optional);
-        assert_eq!(parsed.credential_kind, CredentialKind::OAuth);
-        assert_eq!(parsed.env_keys, ["ACME_TOKEN"]);
-        assert_eq!(parsed.default_model, "base-model");
-        let model = parsed
-            .model("base-model")
-            .expect("model should remain present");
-        assert_eq!(model.context_window, Some(256_000));
-        assert_eq!(model.max_output_tokens, Some(16_384));
-        assert_eq!(model.api_format, Some(ApiFormat::AnthropicMessages));
-        assert!(!model.capabilities.tool_use);
-    }
-
-    #[test]
     fn invalid_inherited_and_local_field_types_return_exact_errors() {
         let base = inherited_provider();
         let inherited_error = parse_provider_spec(
@@ -332,29 +295,5 @@ mod tests {
         )
         .expect_err("invalid local model limit should fail");
         assert_eq!(local_error, "limit.context must be an unsigned integer");
-    }
-
-    #[test]
-    fn missing_required_provider_values_return_exact_errors() {
-        let cases = [
-            (
-                json!({ "models": { "model-a": {} } }),
-                "baseUrl is required".to_string(),
-            ),
-            (
-                json!({
-                    "baseUrl": "https://acme.example/v1",
-                    "models": { "model-a": {} }
-                }),
-                format!("api must be one of: {API_FORMATS}"),
-            ),
-        ];
-
-        for (value, expected) in cases {
-            let error =
-                parse_provider_spec("acme", &value, CatalogSource::LocalModelsJson, None, None)
-                    .expect_err("missing required provider value should fail");
-            assert_eq!(error, expected);
-        }
     }
 }

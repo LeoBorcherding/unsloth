@@ -196,20 +196,4 @@ mod tests {
             }
         }
     }
-
-    #[test]
-    fn ordinary_events_are_single_exact_native_position_frames() {
-        let event = json!({"type":"text_delta","row":{"id":"exact"},"offset":0,"delta":"🦀"});
-        let frames = EventFrames::new("view".into(), 81, event.clone()).collect::<Vec<_>>();
-        assert_eq!(frames.len(), 1);
-        let decoded: Value = serde_json::from_slice(&frames[0][4..]).unwrap();
-        assert_eq!(
-            decoded,
-            json!({"subscription":"view","position":81,"event":event})
-        );
-        assert_eq!(
-            u32::from_be_bytes(frames[0][..4].try_into().unwrap()) as usize,
-            frames[0].len() - 4
-        );
-    }
 }

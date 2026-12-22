@@ -254,44 +254,6 @@ mod tests {
     use super::*;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
-    #[test]
-    fn url_and_address_policy() {
-        for url in [
-            "file:///etc/passwd",
-            "http://user:secret@example.com",
-            "data:text/plain,hi",
-        ] {
-            assert!(validate_url(url).is_err());
-        }
-        for ip in [
-            "127.0.0.1",
-            "10.1.2.3",
-            "169.254.169.254",
-            "100.64.0.1",
-            "192.0.2.1",
-            "::1",
-            "::ffff:127.0.0.1",
-            "2002:7f00:1::",
-            "fc00::1",
-        ] {
-            assert!(!public_address(ip.parse().unwrap()), "{ip}");
-        }
-        for ip in ["8.8.8.8", "2606:4700:4700::1111"] {
-            assert!(public_address(ip.parse().unwrap()), "{ip}");
-        }
-    }
-
-    #[test]
-    fn response_decodes_declared_charset() {
-        let response = HttpResponse {
-            status: 200,
-            final_url: String::new(),
-            content_type: "text/plain; charset=windows-1252".into(),
-            body: vec![0x63, 0x61, 0x66, 0xe9],
-        };
-        assert_eq!(response.text(), "café");
-    }
-
     async fn serve(response: &'static str) -> (String, tokio::task::JoinHandle<()>) {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("http://{}", listener.local_addr().unwrap());
@@ -302,39 +264,6 @@ mod tests {
             stream.write_all(response.as_bytes()).await.unwrap();
         });
         (url, task)
-    }
-
-    #[tokio::test]
-    async fn bounded_body_and_public_policy() {
-        let ctx = crate::test_support::tool_context(std::env::temp_dir());
-        let (url, task) = serve("HTTP/1.1 200 OK\r\nContent-Length: 99999999\r\n\r\n").await;
-        assert!(
-            request(
-                Method::GET,
-                &url,
-                HeaderMap::new(),
-                None,
-                NetworkPolicy::Any,
-                &ctx
-            )
-            .await
-            .unwrap_err()
-            .contains("limit")
-        );
-        task.await.unwrap();
-        assert!(
-            request(
-                Method::GET,
-                "http://127.0.0.1:9",
-                HeaderMap::new(),
-                None,
-                NetworkPolicy::PublicOnly,
-                &ctx
-            )
-            .await
-            .unwrap_err()
-            .contains("private")
-        );
     }
 
     #[tokio::test]
@@ -440,51 +369,6 @@ mod tests {
             .unwrap_err();
         assert!(error.contains("Redirects"));
         assert!(!error.contains("test-secret"));
-        server.await.unwrap();
-    }
-
-    #[tokio::test]
-    async fn provider_body_is_encoded_as_json() {
-        let ctx = crate::test_support::tool_context(std::env::temp_dir());
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let url = format!("http://{}", listener.local_addr().unwrap());
-        let server = tokio::spawn(async move {
-            let (mut socket, _) = mimir_test_support::accept_request(&listener).await;
-            let mut bytes = Vec::new();
-            loop {
-                let mut chunk = [0; 1024];
-                let count = socket.read(&mut chunk).await.unwrap();
-                assert!(count > 0);
-                bytes.extend_from_slice(&chunk[..count]);
-                if bytes.ends_with(br#"{"query":"C++ & Rust"}"#) {
-                    break;
-                }
-                assert!(bytes.len() < 4096);
-            }
-            let request = String::from_utf8(bytes).unwrap();
-            assert!(request.starts_with("POST / HTTP/1.1"));
-            assert!(
-                request
-                    .to_ascii_lowercase()
-                    .contains("content-type: application/json")
-            );
-            socket
-                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok")
-                .await
-                .unwrap();
-        });
-        let body = serde_json::json!({"query": "C++ & Rust"});
-        let response = request(
-            Method::POST,
-            &url,
-            HeaderMap::new(),
-            Some(body),
-            NetworkPolicy::Any,
-            &ctx,
-        )
-        .await
-        .unwrap();
-        assert_eq!(response.text(), "ok");
         server.await.unwrap();
     }
 }

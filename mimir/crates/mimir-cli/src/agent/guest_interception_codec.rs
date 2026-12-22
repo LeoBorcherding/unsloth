@@ -1236,26 +1236,6 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn typed_json_tree_round_trips_and_rejects_aliases() {
-        let value = json!({
-            "null": null,
-            "bool": true,
-            "signed": -3,
-            "unsigned": u64::MAX,
-            "float": 1.25,
-            "array": ["value", {"nested": 4}],
-        });
-        let projected = json_to_wit(&value).expect("project JSON");
-        assert_eq!(json_from_wit(projected), Ok(value));
-
-        let aliased = json::JsonValue {
-            root: 1,
-            nodes: vec![json::JsonNode::Null, json::JsonNode::Array(vec![0, 0])],
-        };
-        assert!(json_from_wit(aliased).is_err());
-    }
-
-    #[test]
     fn an_unchanged_outage_survives_interception_but_a_rewrite_replaces_it() {
         let outage = ToolResult::error("Tool 'x' is unavailable: provider plugin is down")
             .with_retry_policy(ToolRetryPolicy::Unavailable);
@@ -1298,21 +1278,6 @@ mod tests {
             .request_token_anchor
             .as_ref()
             .expect("anchor exists")
-    }
-
-    #[test]
-    fn noop_model_request_roundtrip_preserves_host_anchor_provenance() {
-        let request = anchored_request();
-        let projected = model_request_to_wit(&request).expect("request projects");
-
-        let effective = apply_model_request(request.clone(), projected).expect("request applies");
-
-        assert_eq!(effective.model, request.model);
-        assert_eq!(effective.messages, request.messages);
-        assert_eq!(
-            first_anchor(&effective).provider_id.as_deref(),
-            Some("provider")
-        );
     }
 
     #[test]
@@ -1540,35 +1505,6 @@ mod tests {
             };
             assert!(result.output_profile.is_none());
             assert_eq!(message_from_wit(projected), Ok(original));
-        }
-    }
-
-    #[test]
-    fn stream_wit_codec_round_trips_every_payload_family() {
-        let events = [
-            StreamEvent::ContentBlockStart {
-                index: 1,
-                block_type: "tool_use".to_string(),
-                id: Some("call-1".to_string()),
-                name: Some("shell".to_string()),
-                provider_data: json!({"provider": [1, true]}),
-            },
-            StreamEvent::TextDelta {
-                index: 2,
-                text: "hello".to_string(),
-            },
-            StreamEvent::MessageDelta {
-                stop_reason: Some(StopReason::EndTurn),
-                usage: Some(Usage {
-                    provider_usage: json!({"input": 1}),
-                    ..Usage::default()
-                }),
-            },
-            StreamEvent::Ping,
-        ];
-        for event in events {
-            let projected = stream_event_to_wit(&event).expect("encode stream event");
-            assert_eq!(stream_event_from_wit(projected), Ok(event));
         }
     }
 

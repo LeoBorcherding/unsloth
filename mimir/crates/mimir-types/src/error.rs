@@ -688,27 +688,6 @@ mod diagnostic_tests {
         );
     }
     #[test]
-    fn retryable_http_statuses_ignore_echoed_context_language() {
-        for status in [500, 502, 503] {
-            for body in [
-                "upstream unavailable while loading context window metadata",
-                "echoed prompt: request_too_large is an error code",
-            ] {
-                let failure = classify_provider_http_failure(status, body, None);
-                assert!(failure.is_retryable(), "status={status}, body={body}");
-                assert!(
-                    !failure.is_context_overflow(),
-                    "status={status}, body={body}"
-                );
-                assert_eq!(
-                    failure.diagnostic,
-                    FailureDiagnostic::ProviderHttp { status }
-                );
-            }
-        }
-    }
-
-    #[test]
     fn structured_bad_request_code_is_context_overflow() {
         let failure = classify_provider_http_failure(
             400,

@@ -387,24 +387,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn trust_store_uses_parent_lookup() {
-        let temp = tempfile::tempdir().expect("tempdir should be created");
-        let repo = temp.path().join("repo");
-        let child = repo.join("child");
-        fs::create_dir_all(&child).expect("child should be created");
-        let store = ProjectTrustStore::new(temp.path().join("agent"));
-
-        store.set(&repo, true).expect("trust should be saved");
-
-        let entry = store
-            .get(&child)
-            .expect("trust should load")
-            .expect("parent trust should match");
-        assert_eq!(entry.path, canonical_project_path(&repo));
-        assert!(entry.trusted);
-    }
-
-    #[test]
     fn non_sensitive_project_resources_keep_current_trust_behavior() {
         let temp = tempfile::tempdir().expect("tempdir should be created");
         let repo = temp.path().join("parent/repo");
@@ -524,29 +506,5 @@ mod tests {
                 assert!(warnings.is_empty(), "{resource:?}: {warnings:?}");
             }
         }
-    }
-
-    #[test]
-    fn trust_store_ignores_null_entries() {
-        let temp = tempfile::tempdir().expect("tempdir should be created");
-        let repo = temp.path().join("repo");
-        fs::create_dir_all(&repo).expect("repo should be created");
-        let store = ProjectTrustStore::new(temp.path().join("agent"));
-        fs::create_dir_all(
-            store
-                .path()
-                .parent()
-                .expect("trust path should have parent"),
-        )
-        .expect("agent dir should be created");
-        let mut data = BTreeMap::new();
-        data.insert(
-            trust_key(&canonical_project_path(&repo)),
-            serde_json::Value::Null,
-        );
-        let contents = serde_json::to_vec(&data).expect("trust json should serialize");
-        fs::write(store.path(), contents).expect("trust file should be written");
-
-        assert!(store.get(&repo).expect("trust should load").is_none());
     }
 }

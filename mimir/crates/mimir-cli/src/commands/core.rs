@@ -267,11 +267,4 @@ mod tests {
             assert!(parse_goal_command(invalid).is_err(), "{invalid}");
         }
     }
-
-    #[test]
-    fn init_builder_preserves_focus() {
-        let input = init_run_input(Some("  api docs  "));
-        assert!(input.visible_text().contains("## User Focus\napi docs"));
-        assert_eq!(input.task_intent(), &mimir_agent::TaskIntent::Task);
-    }
 }

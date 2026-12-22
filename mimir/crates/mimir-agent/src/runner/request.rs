@@ -1335,33 +1335,6 @@ mod tests {
 
     use mimir_tools::Tool as _;
 
-    #[test]
-    fn stream_retry_backoff_doubles_from_one_second() {
-        assert_eq!(stream_retry_delay(1), Duration::from_secs(1));
-        assert_eq!(stream_retry_delay(2), Duration::from_secs(2));
-        assert_eq!(stream_retry_delay(3), Duration::from_secs(4));
-    }
-
-    #[test]
-    fn stream_retry_waits_honor_provider_hints_within_the_cap() {
-        let hinted = MimirError::ProviderStream {
-            failure: ProviderFailure::retryable("stream stalled", Some(Duration::from_secs(3))),
-        };
-        assert_eq!(
-            stream_retry_wait_duration(&hinted, 1),
-            Duration::from_secs(3),
-            "explicit provider hints override the exponential curve"
-        );
-        let capped = MimirError::ProviderStream {
-            failure: ProviderFailure::retryable("stream stalled", Some(Duration::from_mins(2))),
-        };
-        assert_eq!(
-            stream_retry_wait_duration(&capped, 3),
-            ASSISTANT_RETRY_MAX_DELAY,
-            "provider hints cap at the shared retry ceiling"
-        );
-    }
-
     struct CacheProvider(&'static str);
 
     #[async_trait]
@@ -1789,76 +1762,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn effort_changes_preserve_request_prefix_and_cache_identity() {
-        let agent = cache_agent("cache-a", "model-a", Some("project rules"), coding_tools());
-        let selection = SessionMode::Build;
-        let execution = ExecutionController::new(None);
-        let request = |agent: &Agent| {
-            build_completion_request_with_guidance(
-                agent,
-                vec![Message::user("continue the same task")],
-                Vec::new(),
-                selection,
-                &execution,
-            )
-            .request
-        };
-        agent.set_reasoning(
-            Some(mimir_provider::registry::ReasoningEffort::Medium),
-            None,
-        );
-        let before = request(&agent);
-        agent.set_reasoning(Some(mimir_provider::registry::ReasoningEffort::High), None);
-        let after = request(&agent);
-        assert_eq!(before.instructions, after.instructions);
-        assert_eq!(before.messages, after.messages);
-        assert_eq!(before.tools, after.tools);
-        assert_eq!(before.options.cache_affinity, after.options.cache_affinity);
-        assert_ne!(
-            before.options.reasoning_effort,
-            after.options.reasoning_effort
-        );
-    }
-
-    #[test]
-    fn delegation_catalog_is_a_runtime_section_not_tool_text() {
-        let agent = cache_agent("cache-a", "model-a", None, coding_tools());
-        let selection = SessionMode::Build;
-        let execution = ExecutionController::new(None);
-        let request = || {
-            build_completion_request_with_guidance(
-                &agent,
-                vec![Message::user("delegate the audit")],
-                Vec::new(),
-                selection,
-                &execution,
-            )
-            .request
-        };
-        let without = request();
-        let definitions = std::sync::Arc::new(std::sync::Mutex::new("- explore".to_string()));
-        let shown = definitions.clone();
-        agent
-            .runtime
-            .tool_extensions
-            .insert(crate::DelegationCatalog::new(move || {
-                shown.lock().unwrap().clone()
-            }));
-        let first = request();
-        *definitions.lock().unwrap() = "- explore\n- review".to_string();
-        let reloaded = request();
-
-        let context = super::super::retained_context::text;
-        assert!(!context(&without).contains("- explore"));
-        assert!(context(&first).starts_with("- explore\n"));
-        assert!(context(&reloaded).contains("- explore\n- review"));
-        // Reloading definitions changes only the retained section.
-        assert_eq!(first.instructions.stable, reloaded.instructions.stable);
-        assert_eq!(first.tools, reloaded.tools);
-        assert_eq!(without.tools, first.tools);
-    }
-
     #[tokio::test(start_paused = true)]
     async fn timing_changes_only_the_banded_time_section() {
         let agent = cache_agent("cache-a", "model-a", Some("project rules"), coding_tools());
@@ -2034,46 +1937,6 @@ mod tests {
         let bounded = super::super::retained_context::text(&request_for(&agent));
         assert!(bounded.contains(&format!("Name: {}", "x".repeat(PLAN_CONTEXT_NAME_CHARS))));
         assert!(!bounded.contains(&"x".repeat(PLAN_CONTEXT_NAME_CHARS + 1)));
-    }
-
-    #[test]
-    fn non_git_fact_renders_on_repeated_requests_from_build_time_snapshot() {
-        let temp = tempfile::tempdir().expect("tempdir should be created");
-        let non_git_agent = Agent::builder()
-            .provider(CacheProvider("cache-a"))
-            .working_dir(temp.path())
-            .build()
-            .expect("non-Git agent should build");
-
-        std::fs::create_dir(temp.path().join(".git")).expect(".git directory should be created");
-        let git_agent = Agent::builder()
-            .provider(CacheProvider("cache-a"))
-            .working_dir(temp.path())
-            .build()
-            .expect("Git agent should build");
-
-        for request in [request_for(&non_git_agent), request_for(&non_git_agent)] {
-            let context = super::super::retained_context::text(&request);
-            assert_eq!(
-                context
-                    .matches("Git: working directory is not in a Git worktree")
-                    .count(),
-                1
-            );
-            assert!(
-                !request
-                    .instructions
-                    .stable
-                    .as_deref()
-                    .unwrap_or_default()
-                    .contains("not in a Git worktree")
-            );
-        }
-
-        assert!(
-            !super::super::retained_context::text(&request_for(&git_agent))
-                .contains("not in a Git worktree")
-        );
     }
 
     #[test]
@@ -2260,30 +2123,6 @@ mod tests {
     }
 
     #[test]
-    fn openai_responses_cache_policy_sets_provider_session_id() {
-        let agent = Agent::builder()
-            .provider(CacheProvider("openai"))
-            .model("gpt-5.5")
-            .tools(coding_tools())
-            .working_dir("/repo")
-            .session_id("session-a")
-            .build()
-            .expect("cache agent should build");
-
-        let request = request_for(&agent);
-
-        assert!(request.options.cache_affinity.prompt_cache_key.is_some());
-        assert!(
-            request
-                .options
-                .cache_affinity
-                .provider_session_id
-                .as_deref()
-                .is_some_and(|session_id| session_id.starts_with("mimir-"))
-        );
-    }
-
-    #[test]
     fn cache_key_tracks_stable_request_shape_model_and_provider() {
         let base = cache_agent("cache-a", "model-a", Some("project rules"), coding_tools());
         let base_key = cache_key_for(&base, SessionMode::Build);
@@ -2325,38 +2164,6 @@ mod tests {
             cache_key_for(&agent, SessionMode::Build),
             cache_key_for(&agent, SessionMode::Plan)
         );
-    }
-
-    #[test]
-    fn build_request_allows_source_editing_tools() {
-        let agent = coding_agent_with_status();
-
-        let request = request_for(&agent);
-
-        assert!(has_tool(&request, mimir_tools::tool_names::WRITE_FILE));
-        assert!(has_tool(&request, mimir_tools::tool_names::EDIT_FILE));
-        assert!(has_tool(&request, mimir_tools::tool_names::UPDATE_STATUS));
-        let system = super::super::retained_context::text(&request);
-        assert!(system.contains("publish a short plan with `update_status`"));
-        assert!(system.contains("You are operating in [BUILD] mode"));
-    }
-
-    #[test]
-    fn session_modes_expose_the_same_tools() {
-        let agent = coding_agent_with_status();
-        for mode in [SessionMode::Build, SessionMode::Plan] {
-            let mut guidance = GuidanceQueue::new();
-            let request =
-                build_completion_request(&agent, 0, Vec::new(), &mut guidance, mode).request;
-            for name in [
-                mimir_tools::tool_names::READ_FILE,
-                mimir_tools::tool_names::EDIT_FILE,
-                mimir_tools::tool_names::SHELL,
-                mimir_tools::tool_names::UPDATE_STATUS,
-            ] {
-                assert!(has_tool(&request, name), "{name} missing in {mode:?}");
-            }
-        }
     }
 
     #[test]

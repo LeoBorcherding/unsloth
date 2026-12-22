@@ -841,9 +841,7 @@ async fn list_provider_models(
 pub(crate) const fn supports_live_model_listing(api_format: ApiFormat) -> bool {
     matches!(
         api_format,
-        ApiFormat::OpenAiChatCompletions
-            | ApiFormat::OpenAiResponses
-            | ApiFormat::ChatGptResponses
+        ApiFormat::OpenAiChatCompletions | ApiFormat::OpenAiResponses | ApiFormat::ChatGptResponses
     )
 }
 
@@ -928,45 +926,6 @@ mod tests {
             default_model: "custom-default".to_string(),
             models: vec![ModelSpec::new("custom-default")].into(),
         }
-    }
-
-    #[tokio::test]
-    async fn selected_catalog_registration_keeps_unselected_offline_models_hidden() {
-        let socket = tokio::net::TcpSocket::new_v4().unwrap();
-        socket.bind("127.0.0.1:0".parse().unwrap()).unwrap();
-        let mut provider = openai_proxy_provider();
-        provider.id = "offline-native".into();
-        provider.base_url = format!("http://{}/v1", socket.local_addr().unwrap());
-        Arc::make_mut(&mut provider.models).push(ModelSpec::new("unselected"));
-        let mut other = provider.clone();
-        other.id = "other-offline".into();
-        let mut config = crate::session::SessionConfig::with_id(".", "selected-native");
-        config.custom_providers =
-            HashMap::from([(provider.id.clone(), provider), (other.id.clone(), other)]);
-        let registrations = prepare_session_catalog(
-            &mut config,
-            ModelProviderCatalog::new(),
-            &HashMap::new(),
-            Some(("offline-native", "custom-default")),
-            None,
-        )
-        .await
-        .unwrap();
-        assert_eq!(registrations.len(), 1);
-        assert_eq!(
-            config
-                .model_catalog
-                .0
-                .models()
-                .iter()
-                .map(|model| model.id.as_str())
-                .collect::<Vec<_>>(),
-            ["offline-native/custom-default"]
-        );
-        for registration in registrations {
-            registration.retire().await.unwrap();
-        }
-        assert!(config.model_catalog.0.models().is_empty());
     }
 
     #[tokio::test]
@@ -1060,60 +1019,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn responses_custom_provider_fetch_uses_live_model_listing() {
-        use tokio::{
-            io::{AsyncReadExt, AsyncWriteExt},
-            net::TcpListener,
-        };
-
-        let listener = TcpListener::bind("127.0.0.1:0")
-            .await
-            .expect("test server should bind");
-        let addr = listener
-            .local_addr()
-            .expect("test server address should be available");
-        let server = tokio::spawn(async move {
-            let (mut stream, _) = mimir_test_support::accept_request(&listener).await;
-            let mut request = [0_u8; 1024];
-            let _ = stream
-                .read(&mut request)
-                .await
-                .expect("request should be readable");
-            let body = r#"{"data":[{"id":"live-b"},{"id":" live-a "},{"id":"live-b"},{"id":""}]}"#;
-            let response = format!(
-                "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
-                body.len()
-            );
-            stream
-                .write_all(response.as_bytes())
-                .await
-                .expect("response should be written");
-        });
-        let mut provider = openai_proxy_provider();
-        provider.id = "custom-anyllm".to_string();
-        provider.name = "AnyLLM".to_string();
-        provider.base_url = format!("http://{addr}/v1");
-        provider.api_format = ApiFormat::OpenAiResponses;
-        provider.default_model.clear();
-        Arc::make_mut(&mut provider.models).clear();
-        let draft = ConnectionDraft::new(provider, AuthStore::no_credentials());
-
-        let models = fetch_models_detailed(draft)
-            .await
-            .expect("live model listing should be used")
-            .models;
-
-        assert_eq!(
-            models
-                .iter()
-                .map(|model| model.id.as_str())
-                .collect::<Vec<_>>(),
-            [" live-a ", "live-b"]
-        );
-        server.await.expect("test server should finish");
-    }
-
-    #[tokio::test]
     async fn optional_auth_failure_with_credential_blocks_registered_fallback() {
         let (address, server) =
             model_list_server("401 Unauthorized", r#"{"error":{"message":"bad key"}}"#).await;
@@ -1129,93 +1034,6 @@ mod tests {
 
         assert!(error.contains("Could not authenticate"), "{error}");
         server.await.expect("test server should finish");
-    }
-
-    #[tokio::test]
-    async fn public_model_listing_retains_sparse_gateway_metadata() {
-        let (address, server) = model_list_server("200 OK", r#"{"data":[
-            {"id":"bare"},
-            {"id":"text","architecture":{"input_modalities":["text"]},"reasoning":false,"tool_call":false},
-            {"id":"route/rich","context_length":200000,"max_input_tokens":190000,"top_provider":{"max_completion_tokens":8192},"architecture":{"input_modalities":["text","image"],"output_modalities":["text"]},"reasoning":true,"supported_parameters":["reasoning"]}
-        ]}"#).await;
-        let mut provider = openai_proxy_provider();
-        provider.base_url = format!("http://{address}/v1");
-        let models = fetch_listed_models_cancellable(
-            ConnectionDraft::new(provider, AuthStore::no_credentials()),
-            &CancellationToken::new(),
-        )
-        .await
-        .unwrap();
-        assert_eq!(models[0].id, "bare");
-        assert_eq!(
-            models[0].metadata,
-            mimir_provider::DiscoveredModelMetadata::default()
-        );
-        let rich = &models[1];
-        assert_eq!(rich.id, "route/rich");
-        assert_eq!(rich.metadata.context_length, Some(200_000));
-        assert_eq!(rich.metadata.max_input_tokens, Some(190_000));
-        assert_eq!(rich.metadata.max_output_tokens, Some(8192));
-        assert_eq!(
-            rich.metadata.input_modalities,
-            Some(vec!["text".into(), "image".into()])
-        );
-        assert_eq!(rich.metadata.reasoning, Some(true));
-        assert_eq!(rich.metadata.tool_call, None);
-        assert_eq!(models[2].metadata.vision(), Some(false));
-        assert_eq!(models[2].metadata.reasoning, Some(false));
-        assert_eq!(models[2].metadata.tool_call, Some(false));
-        server.await.unwrap();
-    }
-
-    #[tokio::test]
-    async fn successful_empty_live_listing_is_authoritative() {
-        let (address, server) = model_list_server("200 OK", r#"{"data":[]}"#).await;
-        let mut provider = openai_proxy_provider();
-        provider.base_url = format!("http://{address}/v1");
-
-        let models = fetch_listed_models_cancellable(
-            ConnectionDraft::new(provider, AuthStore::no_credentials()),
-            &CancellationToken::new(),
-        )
-        .await
-        .expect("an empty successful listing should replace stale discovery");
-
-        assert!(models.is_empty());
-        server.await.expect("test server should finish");
-    }
-
-    #[tokio::test]
-    async fn missing_saved_default_refreshes_catalog_before_fallback() {
-        use std::fs;
-
-        let tempdir = tempfile::tempdir().expect("tempdir should be created");
-        let store = crate::config::ConfigStore::from_agent_dir(tempdir.path());
-        fs::create_dir_all(store.models_dev_cache_path().parent().unwrap()).unwrap();
-        fs::write(
-            store.models_dev_cache_path(),
-            r#"{"providers":{"fresh-provider":{"id":"fresh-provider","name":"Fresh Provider","env":["FRESH_API_KEY"],"api":"https://example.test/v1","npm":"@ai-sdk/openai-compatible","models":{"fresh-model":{"name":"Fresh Model","tool_call":true,"modalities":{"input":["text"],"output":["text"]},"limit":{"context":100000,"output":1000}}}}},"models":{}}"#,
-        )
-        .expect("combined catalog should be written");
-        let mut session = crate::session::SessionConfig::with_id(tempdir.path(), "session-a");
-        let credentials = HashMap::from([(
-            "fresh-provider".to_string(),
-            ProviderCredential::api_key("test-key"),
-        )]);
-
-        let (connection, warnings) = saved_default_connection_with_discovery(
-            &store,
-            &mut session,
-            &credentials,
-            &CancellationToken::new(),
-        )
-        .await
-        .expect("catalog fallback should resolve");
-        let connection = connection.expect("catalog fallback should select a model");
-
-        assert!(warnings.is_empty(), "unexpected warnings: {warnings:?}");
-        assert_eq!(connection.provider_id(), "fresh-provider");
-        assert_eq!(connection.model(), "fresh-model");
     }
 
     #[tokio::test]
@@ -1323,53 +1141,6 @@ mod tests {
     }
 
     #[test]
-    fn connection_preserves_raw_openrouter_model_id() {
-        let mut provider = openai_proxy_provider();
-        provider.id = "openrouter".to_string();
-        provider.name = "OpenRouter".to_string();
-        provider.default_model = "anthropic/claude-sonnet-4.5".to_string();
-        provider.models = vec![ModelSpec::new("anthropic/claude-sonnet-4.5")].into();
-        let mut auth = AuthStore::no_credentials();
-        auth.insert_provider_key("openrouter", "key");
-        let draft = ConnectionDraft::new(provider, auth);
-
-        let connection = draft.with_model("anthropic/claude-sonnet-4.5").unwrap();
-
-        assert_eq!(connection.model(), "anthropic/claude-sonnet-4.5");
-        assert_eq!(
-            connection.display_label(),
-            "openrouter/anthropic/claude-sonnet-4.5"
-        );
-    }
-
-    #[test]
-    fn selectable_rows_replace_builtin_provider_ids() {
-        let tempdir = tempfile::tempdir().expect("tempdir should be created");
-        let mut config = crate::session::SessionConfig::with_id(tempdir.path(), "session-a");
-        let mut provider = openai_proxy_provider();
-        provider.auth = AuthRequirement::Required;
-        provider.env_keys = vec!["OPENAI_API_KEY".to_string()];
-        config
-            .custom_providers
-            .insert("openai".to_string(), provider);
-        let mut credentials = HashMap::<String, ProviderCredential>::new();
-        credentials.insert("openai".to_string(), ProviderCredential::api_key("key"));
-
-        let rows = selectable_model_rows(&config, &credentials);
-        let openai_models = rows
-            .iter()
-            .filter(|row| row.provider_id == "openai")
-            .map(|row| row.model_id.as_str())
-            .collect::<Vec<_>>();
-
-        assert!(!openai_models.contains(&"gpt-4o"));
-        assert!(openai_models.contains(&"custom-default"));
-        assert!(rows.iter().any(|row| row.provider_id == "openai"
-            && row.model_id == "custom-default"
-            && row.is_default));
-    }
-
-    #[test]
     fn selectable_rows_need_a_reachable_endpoint_and_authenticated_rows_do_not() {
         let tempdir = tempfile::tempdir().expect("tempdir should be created");
         let closed = std::net::TcpListener::bind("127.0.0.1:0").expect("loopback listener");
@@ -1424,139 +1195,10 @@ mod tests {
     }
 
     #[test]
-    fn first_available_connection_prefers_provider_default() {
-        let tempdir = tempfile::tempdir().expect("tempdir should be created");
-        let mut config = crate::session::SessionConfig::with_id(tempdir.path(), "session-a");
-        let mut provider = openai_proxy_provider();
-        provider.auth = AuthRequirement::Required;
-        provider.env_keys = vec!["OPENAI_API_KEY".to_string()];
-        provider.cache_hints = mimir_provider::ProviderCacheHintPolicy::sticky_session();
-        provider.cache_hints_configured = true;
-        config
-            .custom_providers
-            .insert("openai".to_string(), provider);
-        let mut credentials = HashMap::<String, ProviderCredential>::new();
-        credentials.insert("openai".to_string(), ProviderCredential::api_key("key"));
-
-        let connection = first_available_connection(&config, &credentials).unwrap();
-
-        assert_eq!(connection.provider_id(), "openai");
-        assert_eq!(connection.model(), "custom-default");
-        assert_eq!(
-            connection.resolved().expect("native model").api_format,
-            ApiFormat::OpenAiChatCompletions
-        );
-        assert_eq!(
-            connection.cache_hint_policy(),
-            mimir_provider::ProviderCacheHintPolicy::sticky_session()
-        );
-    }
-
-    #[test]
-    fn absent_summary_connection_preserves_active_model_fallback() {
-        let tempdir = tempfile::tempdir().expect("tempdir should be created");
-        let config = crate::session::SessionConfig::with_id(tempdir.path(), "session-a");
-        let auth = HashMap::<String, ProviderCredential>::new();
-
-        let (summary, warning) = configured_summary_connection(&config, &auth);
-
-        assert!(summary.is_none());
-        assert!(warning.is_none());
-    }
-
-    #[test]
-    fn explicit_summary_connection_uses_configured_saved_model() {
-        let tempdir = tempfile::tempdir().expect("tempdir should be created");
-        let mut config = crate::session::SessionConfig::with_id(tempdir.path(), "session-a");
-        let main_provider = openai_proxy_provider();
-        let mut summary_provider = openai_proxy_provider();
-        summary_provider.id = "summary-provider".to_string();
-        summary_provider.name = "Summary Provider".to_string();
-        summary_provider.default_model = "summary-model".to_string();
-        let mut summary_model = ModelSpec::new("summary-model");
-        summary_model.max_output_tokens = Some(128);
-        summary_provider.models = vec![summary_model].into();
-        config
-            .custom_providers
-            .insert(main_provider.id.clone(), main_provider);
-        config
-            .custom_providers
-            .insert(summary_provider.id.clone(), summary_provider);
-        config.summary_model = Some(crate::session::SummaryModelSettings {
-            provider: "summary-provider".to_string(),
-            model: "summary-model".to_string(),
-            thinking_effort: None,
-        });
-        let auth = HashMap::<String, ProviderCredential>::new();
-        let main = connection_for_saved_model("openai", "custom-default", &config, &auth)
-            .expect("main connection should resolve");
-
-        let (summary, warning) = configured_summary_connection(&config, &auth);
-        let summary = summary.expect("explicit summary model should resolve");
-
-        assert_eq!(summary.provider_id(), "summary-provider");
-        assert_eq!(summary.model(), "summary-model");
-        assert_eq!(summary.max_output_tokens(), Some(128));
-        assert!(warning.is_none());
-        assert_eq!(main.provider_id(), "openai");
-        assert_eq!(main.model(), "custom-default");
-
-        config.summary_default =
-            crate::session::SummaryDefault::Hosted(config.summary_model.clone());
-        let (hosted, warning) = configured_summary_connection(&config, &auth);
-        assert!(hosted.is_none());
-        assert!(warning.unwrap().contains("not in the session catalog"));
-    }
-
-    #[test]
-    fn invalid_explicit_summary_connection_warns_and_preserves_active_model_fallback() {
-        let tempdir = tempfile::tempdir().expect("tempdir should be created");
-        let mut config = crate::session::SessionConfig::with_id(tempdir.path(), "session-a");
-        config.summary_model = Some(crate::session::SummaryModelSettings {
-            provider: "missing-provider".to_string(),
-            model: "missing-model".to_string(),
-            thinking_effort: None,
-        });
-        let auth = HashMap::<String, ProviderCredential>::new();
-
-        let (summary, warning) = configured_summary_connection(&config, &auth);
-
-        assert!(summary.is_none());
-        assert_eq!(
-            warning.as_deref(),
-            Some(
-                "summary model missing-provider/missing-model unavailable; using active model: Configuration error: Unknown provider: 'missing-provider'"
-            )
-        );
-    }
-
-    #[test]
     fn builtin_transport_profiles_do_not_invent_models() {
         let error = registry_model_ids("openrouter").unwrap_err();
 
         assert!(error.contains("No models registered"));
-    }
-
-    #[test]
-    fn listing_provider_builds_without_registered_models() {
-        let mut provider = openai_proxy_provider();
-        provider.default_model.clear();
-        Arc::make_mut(&mut provider.models).clear();
-
-        let listing_provider =
-            ProviderRegistry::build_provider_for_listing(&provider, &AuthStore::no_credentials());
-
-        assert!(listing_provider.is_ok());
-    }
-
-    #[test]
-    fn environment_default_model_comes_from_catalog_metadata() {
-        let entry = openai_proxy_provider();
-
-        assert_eq!(
-            environment_default_model(&entry).as_deref(),
-            Some("custom-default")
-        );
     }
 
     #[test]

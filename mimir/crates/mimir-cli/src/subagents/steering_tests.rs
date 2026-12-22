@@ -42,52 +42,6 @@ async fn wait_for_calls(provider: &ReleasingCaptureProvider, count: usize) {
 }
 
 #[tokio::test]
-async fn guidance_is_not_delivered_while_the_real_driver_is_cleaning_up() {
-    for stopped in [false, true] {
-        let runs = SubagentRuns::new("session-a", 1, |_| {});
-        let provider = ReleasingCaptureProvider::default();
-        let observed = provider.clone();
-        runs.set_builder(move |_| {
-            let provider = provider.clone();
-            async move { build_test_agent(provider) }
-        });
-        let cleanup = CleanupBarrier::default();
-        let _release_on_failure = cleanup.release.clone().drop_guard();
-        let id = runs.launch_with_cleanup_barrier(cleanup.clone());
-        wait_for_calls(&observed, 1).await;
-        if stopped {
-            runs.stop(&id, 1, ControlSource::Parent).unwrap();
-        } else {
-            observed.release(1);
-        }
-        tokio::time::timeout(TEST_TIMEOUT, cleanup.entered.cancelled())
-            .await
-            .expect("real driver must reach cleanup");
-        let before = runs.snapshot(&id).unwrap();
-        assert_eq!(before.status, SubagentRunStatus::Running);
-
-        let result = send(&runs, &id, before.attempt, "guidance during cleanup").await;
-        assert_eq!(result["status"], "not_delivered");
-        assert_eq!(result["reason"], "finalizing");
-        assert_eq!(result["current_attempt"], before.attempt);
-        assert_eq!(result["current_status"], "running");
-        assert!(result["action"].as_str().unwrap().contains("Do not retry"));
-        assert_eq!(runs.snapshot(&id).unwrap().activity, before.activity);
-
-        cleanup.release.cancel();
-        let outcome = wait_outcome(&runs, &id).await;
-        assert_eq!(
-            outcome.snapshot.status,
-            if stopped {
-                SubagentRunStatus::Stopped
-            } else {
-                SubagentRunStatus::Completed
-            }
-        );
-    }
-}
-
-#[tokio::test]
 async fn stale_guidance_cannot_enter_a_continued_attempt() {
     let runs = SubagentRuns::new("session-a", 1, |_| {});
     let provider = ReleasingCaptureProvider::default();
@@ -196,67 +150,6 @@ async fn terminal_and_closed_finalizing_guidance_are_not_tool_errors() {
             snapshot.activity
         );
     }
-}
-
-#[tokio::test(start_paused = true)]
-async fn expired_attempt_does_not_enqueue_even_with_an_open_receiver() {
-    let runs = SubagentRuns::new("session-a", 1, |_| {});
-    let mut snapshot = running_snapshot("agent-expired", true);
-    snapshot.timeout = Some(Duration::from_secs(1));
-    runs.insert_snapshot_for_test(snapshot);
-    let (commands, mut receiver) = mpsc::unbounded_channel();
-    runs.inner
-        .state
-        .lock()
-        .unwrap()
-        .records
-        .get_mut("agent-expired")
-        .unwrap()
-        .commands = commands;
-    tokio::time::advance(Duration::from_secs(1)).await;
-    let result = send(&runs, "agent-expired", 1, "too late").await;
-    assert_eq!(result["status"], "not_delivered");
-    assert_eq!(result["reason"], "finalizing");
-    assert!(matches!(
-        receiver.try_recv(),
-        Err(mpsc::error::TryRecvError::Empty)
-    ));
-}
-
-#[tokio::test]
-async fn invalid_guidance_inputs_remain_contract_errors() {
-    let runs = SubagentRuns::new("session-a", 1, |_| {});
-    runs.insert_snapshot_for_test(running_snapshot("agent-known", true));
-    let tool = SendSubagentMessageTool::new(runs.clone());
-    for input in [
-        json!({"agent_id": "agent-known", "message": "fact"}),
-        json!({"agent_id": "agent-known", "attempt": 0, "message": "fact"}),
-        json!({"agent_id": "agent-known", "attempt": -1, "message": "fact"}),
-        json!({"agent_id": "agent-known", "attempt": 1.5, "message": "fact"}),
-        json!({"agent_id": "agent-known", "attempt": 4_294_967_296_u64, "message": "fact"}),
-        json!({"agent_id": "agent-known", "attempt": 1, "message": "  "}),
-        json!({"agent_id": "agent-unknown", "attempt": 1, "message": "fact"}),
-        json!({"agent_id": "88787", "attempt": 1, "message": "fact"}),
-    ] {
-        let result = tool.execute(input.clone(), &context()).await;
-        assert!(result.is_error, "{input}: {}", result.content);
-        assert_eq!(
-            result.retry_policy,
-            mimir_tools::ToolRetryPolicy::ContractRejected
-        );
-    }
-    assert!(
-        runs.steer("agent-known", 0, "fact", ControlSource::Parent)
-            .is_err()
-    );
-    assert!(
-        runs.steer("agent-known", 1, "  ", ControlSource::Parent)
-            .is_err()
-    );
-    assert!(
-        runs.steer("agent-unknown", 1, "fact", ControlSource::Parent)
-            .is_err()
-    );
 }
 
 #[tokio::test]

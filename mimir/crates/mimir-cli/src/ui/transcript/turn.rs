@@ -19,26 +19,6 @@ use super::{
     },
 };
 
-#[cfg(test)]
-thread_local! {
-    static TEXT_RENDER_COUNT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-}
-
-#[cfg(test)]
-pub(super) fn text_render_count() -> usize {
-    TEXT_RENDER_COUNT.get()
-}
-
-#[cfg(test)]
-thread_local! {
-    static MODE_BLOCK_RENDER_COUNT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-}
-
-#[cfg(test)]
-pub(super) fn mode_block_render_count() -> usize {
-    MODE_BLOCK_RENDER_COUNT.get()
-}
-
 // Only these parts change presentation between preview and expanded transcript.
 fn parts_output_mode(parts: &[TurnPart], mode: ToolOutputMode) -> Option<ToolOutputMode> {
     parts
@@ -112,10 +92,6 @@ impl PartsRenderCache {
 
     fn insert(&mut self, index: usize, source: &[TurnPart], segments: &[RenderedSegment]) {
         let key = self.key(index, source);
-        #[cfg(test)]
-        if key.1.is_some() {
-            MODE_BLOCK_RENDER_COUNT.set(MODE_BLOCK_RENDER_COUNT.get() + 1);
-        }
         self.blocks.insert(
             key,
             CachedBlock {
@@ -123,14 +99,6 @@ impl PartsRenderCache {
                 segments: segments.to_vec(),
             },
         );
-    }
-
-    #[cfg(test)]
-    pub(super) fn mode_block_count(&self, mode: ToolOutputMode) -> usize {
-        self.blocks
-            .keys()
-            .filter(|(_, cached)| *cached == Some(mode))
-            .count()
     }
 }
 
@@ -467,10 +435,6 @@ fn render_part_segments(
         let mut part_segments = if let Some(cached) = cached {
             cached
         } else {
-            #[cfg(test)]
-            if matches!(part, TurnPart::Text(_)) && !render_active_text {
-                TEXT_RENDER_COUNT.set(TEXT_RENDER_COUNT.get() + 1);
-            }
             let part_segments = match part {
                 TurnPart::Text(content) if render_active_text => {
                     let content = proposed_plan::without_partial_tag(content.content());

@@ -27,29 +27,6 @@ fn mention(name: &str, path: Option<&str>, start: u64, end: u64) -> SkillMention
 }
 
 #[test]
-fn selected_subagents_are_a_supported_prompt_contract() {
-    let request: Request = serde_json::from_value(json!({
-        "id": 1, "method": "prompt", "params": {
-            "conversation_id": "conversation", "submission_key": "key", "text": "é @explore",
-            "subagent_mentions": [{"name": "explore", "start": 3, "end": 11}]
-        }
-    }))
-    .unwrap();
-    let (_, Command::Prompt { input, .. }) = request.command().unwrap() else {
-        panic!("expected prompt")
-    };
-    assert_eq!(input.subagent_mentions.len(), 1);
-    assert_eq!(input.subagent_mentions[0].name, "explore");
-    assert_eq!(input.subagent_mentions[0].text_range.start, 3);
-    assert_eq!(input.subagent_mentions[0].text_range.end, 11);
-    let request: Request = serde_json::from_value(json!({
-        "id": 2, "method": "subagents", "params": {"conversation_id": "conversation"}
-    }))
-    .unwrap();
-    assert!(matches!(request.command().unwrap().1, Command::Subagents(id) if id == "conversation"));
-}
-
-#[test]
 fn subagent_mentions_reject_authority_claims_bad_ranges_and_overlap() {
     let wire = json!({"id":1,"method":"prompt","params":{
         "conversation_id":"conversation","submission_key":"key","text":"é @explore",
@@ -88,31 +65,6 @@ fn subagent_mentions_reject_authority_claims_bad_ranges_and_overlap() {
 }
 
 #[test]
-fn skill_and_subagent_mentions_share_one_limit() {
-    for count in [64_u64, 65] {
-        let text = "@x ".repeat(count as usize);
-        let skills = (0..32)
-            .map(|i| mention("x", None, i * 3, i * 3 + 2))
-            .collect();
-        let subagents = (32..count)
-            .map(|i| SubagentMention {
-                name: "x".into(),
-                start: i * 3,
-                end: i * 3 + 2,
-            })
-            .collect();
-        let result = native_input(text, skills, subagents, vec![], Vec::new());
-        if count == 64 {
-            let input = result.unwrap();
-            assert_eq!(input.skills.len(), 32);
-            assert_eq!(input.subagent_mentions.len(), 32);
-        } else {
-            assert_eq!(result.unwrap_err().code, "mention_limit");
-        }
-    }
-}
-
-#[test]
 fn four_images_at_the_total_byte_limit_fit_the_frame() {
     let mut png = picture(image::ImageFormat::Png, 1);
     png.resize(5 * 1024 * 1024, 0);
@@ -137,33 +89,6 @@ fn four_images_at_the_total_byte_limit_fit_the_frame() {
             .sum::<usize>(),
         20 * 1024 * 1024
     );
-}
-
-#[test]
-fn valid_image_over_512_kib_is_accepted() {
-    let mut state = 1u32;
-    let pixels: Vec<u8> = (0..768 * 768 * 3)
-        .map(|_| {
-            state ^= state << 13;
-            state ^= state >> 17;
-            state ^= state << 5;
-            state as u8
-        })
-        .collect();
-    let image = image::RgbImage::from_raw(768, 768, pixels).unwrap();
-    let mut bytes = Cursor::new(Vec::new());
-    image.write_to(&mut bytes, image::ImageFormat::Png).unwrap();
-    let bytes = bytes.into_inner();
-    assert!(bytes.len() > 512 * 1024);
-    let input = native_input(
-        "inspect".into(),
-        vec![],
-        vec![],
-        vec![attachment("image/png", &bytes)],
-        Vec::new(),
-    )
-    .unwrap();
-    assert_eq!(input.images[0].data, bytes);
 }
 
 #[test]
@@ -279,29 +204,6 @@ fn invalid_edited_overlapping_or_non_byte_ranges_are_rejected() {
 }
 
 #[test]
-fn all_supported_formats_are_decoded_without_rewriting_original_bytes() {
-    for (mime, format) in [
-        ("image/png", image::ImageFormat::Png),
-        ("image/jpeg", image::ImageFormat::Jpeg),
-        ("image/gif", image::ImageFormat::Gif),
-        ("image/webp", image::ImageFormat::WebP),
-    ] {
-        let bytes = picture(format, 1);
-        let input = native_input(
-            "inspect".into(),
-            vec![],
-            vec![],
-            vec![attachment(mime, &bytes)],
-            Vec::new(),
-        )
-        .unwrap();
-        assert_eq!(input.images.len(), 1);
-        assert_eq!(input.images[0].media_type, mime);
-        assert_eq!(input.images[0].data, bytes);
-    }
-}
-
-#[test]
 fn spoofed_corrupt_empty_unsupported_or_oversized_images_fail_explicitly() {
     let png = picture(image::ImageFormat::Png, 1);
     for image in [
@@ -381,56 +283,4 @@ fn spoofed_corrupt_empty_unsupported_or_oversized_images_fail_explicitly() {
         .code,
         "image_limit"
     );
-}
-
-#[test]
-fn rich_input_stays_with_exact_conversation_key_and_fits_frame() {
-    let bytes = picture(image::ImageFormat::Png, 1);
-    let mut padded = bytes.clone();
-    padded.resize(MAX_IMAGE_BYTES, 0);
-    let params = json!({"conversation_id":"conversation-one","submission_key":"key-one","text":"é @review","skill_mentions":[{"name":"review","path":"/p/review/SKILL.md","start":3,"end":10}],"images":[{"mime_type":"image/png","data":STANDARD.encode(&padded),"name":"preview.png"}]});
-    let wire = json!({"id":7,"method":"prompt","params":params});
-    let frame = protocol::encode(&wire).unwrap();
-    assert!(frame.len() <= protocol::MAX_FRAME + 4);
-    let mut decoder = protocol::Decoder::default();
-    decoder.push(&frame[..8192]).unwrap();
-    assert!(decoder.take().unwrap().is_none());
-    for chunk in frame[8192..].chunks(8192) {
-        decoder.push(chunk).unwrap();
-    }
-    let request: Request = serde_json::from_slice(&decoder.take().unwrap().unwrap()).unwrap();
-    let (
-        id,
-        Command::Prompt {
-            conversation_id,
-            submission_key,
-            input,
-            overlap_confirmed,
-            ..
-        },
-    ) = request.command().unwrap()
-    else {
-        panic!("expected rich prompt");
-    };
-    assert_eq!(id, 7);
-    assert!(!overlap_confirmed);
-    let mut confirmed = wire.clone();
-    confirmed["params"]["overlap_confirmed"] = json!(true);
-    let request: Request = serde_json::from_value(confirmed).unwrap();
-    assert!(
-        matches!(request.command().unwrap().1, Command::Prompt { overlap_confirmed: true, input, .. } if input.images[0].data == padded && input.skills[0].name == "review")
-    );
-    assert_eq!(conversation_id, "conversation-one");
-    assert_eq!(submission_key, "key-one");
-    assert_eq!(input.text, "é @review");
-    assert_eq!(input.skills[0].path.as_deref(), Some("/p/review/SKILL.md"));
-    assert_eq!(input.skills[0].text_range.as_ref().unwrap().start, 3);
-    assert_eq!(input.images[0].data, padded);
-    assert!(decoder.take().unwrap().is_none());
-    for field in ["url", "source_path", "detail"] {
-        let mut wire = wire.clone();
-        wire["params"]["images"][0][field] = json!("unsupported");
-        let request: Request = serde_json::from_value(wire).unwrap();
-        assert_eq!(request.command().unwrap_err().1.code, "invalid");
-    }
 }

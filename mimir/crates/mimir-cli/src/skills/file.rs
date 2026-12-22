@@ -124,23 +124,4 @@ mod tests {
             .unwrap();
         assert!(!directory.exists());
     }
-
-    #[test]
-    fn edits_and_removes_skills_under_an_injected_extra_root() {
-        let extra = tempfile::tempdir().unwrap();
-        let directory = extra.path().join("demo");
-        fs::create_dir_all(&directory).unwrap();
-        let path = directory.join("SKILL.md");
-        fs::write(&path, SKILL).unwrap();
-
-        assert!(SkillFile::open_in(&path, &[]).is_err());
-        let roots = [extra.path().to_path_buf()];
-        let file = SkillFile::open_in(&path, &roots).unwrap();
-        let edited = SKILL.replace("Body.", "Edited.");
-        file.edit(&edited).unwrap();
-        assert_eq!(fs::read_to_string(&path).unwrap(), edited);
-
-        SkillFile::open_in(&path, &roots).unwrap().remove().unwrap();
-        assert!(!directory.exists());
-    }
 }

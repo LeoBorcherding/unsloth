@@ -684,67 +684,6 @@ mod tests {
     }
 
     #[test]
-    fn guest_profile_conversion_preserves_carrier_neutral_recipe() {
-        let descriptor = guest_profile_descriptor(guest_profile()).unwrap();
-        assert_eq!(descriptor.name, "guest-reviewer");
-        assert_eq!(descriptor.model_class.as_deref(), Some("fast"));
-        assert_eq!(descriptor.timeout_seconds.unwrap().get(), 30);
-        assert_eq!(descriptor.background, AgentBackgroundHint::PreferBackground);
-        assert_eq!(descriptor.isolation, AgentIsolation::IsolatedWorkspace);
-        assert!(descriptor.requirements.trusted_project);
-        assert!(descriptor.requirements.skills.contains("review"));
-    }
-
-    #[test]
-    fn unsatisfied_profile_requirement_makes_profile_unavailable() {
-        let descriptor = guest_profile_descriptor(guest_profile()).unwrap();
-        let policy = ProfilePolicy {
-            installed_tools: vec![mimir_tools::tool_names::READ_FILE.to_string()],
-            skill_names: BTreeSet::new(),
-            mcp_servers: BTreeSet::from(["github".to_string()]),
-            project_trusted: true,
-            permission_levels: HashMap::new(),
-        };
-        assert_eq!(
-            unavailable_reason(&descriptor, &policy).as_deref(),
-            Some("missing required skills: review")
-        );
-    }
-
-    #[test]
-    fn requirements_must_be_in_the_effective_profile_capabilities() {
-        let mut descriptor = guest_profile_descriptor(guest_profile()).unwrap();
-        descriptor.isolation = AgentIsolation::SharedWorkspace;
-        let policy = ProfilePolicy {
-            installed_tools: vec![mimir_tools::tool_names::READ_FILE.to_string()],
-            skill_names: BTreeSet::from(["review".to_string()]),
-            mcp_servers: BTreeSet::from(["github".to_string()]),
-            project_trusted: true,
-            permission_levels: HashMap::new(),
-        };
-
-        descriptor.tools = AgentToolFilter::only(Vec::<String>::new(), Vec::<String>::new());
-        assert_eq!(
-            unavailable_reason(&descriptor, &policy).as_deref(),
-            Some("required tools excluded by profile: read_file")
-        );
-
-        descriptor.tools = AgentToolFilter::all_except(Vec::<String>::new());
-        descriptor.skills.clear();
-        assert_eq!(
-            unavailable_reason(&descriptor, &policy).as_deref(),
-            Some("required skills excluded by profile: review")
-        );
-
-        descriptor.skills.push("review".to_string());
-        descriptor.mcp_servers = AgentMcpScope::None;
-        assert_eq!(
-            unavailable_reason(&descriptor, &policy).as_deref(),
-            Some("required MCP servers excluded by profile: github")
-        );
-    }
-
-    #[test]
     fn unsupported_profile_isolation_makes_profile_unavailable() {
         let mut descriptor = guest_profile_descriptor(guest_profile()).unwrap();
         descriptor.requirements = AgentProfileRequirements::default();

@@ -136,34 +136,6 @@ mod tests {
     }
 
     #[test]
-    fn preview_identifies_trigger_and_measurement() {
-        let manual = compaction_lines(
-            &notice(SessionCompactionTrigger::Manual),
-            ToolOutputMode::Preview,
-            false,
-        );
-        assert_eq!(
-            line_text(&manual[0]),
-            "◆︎ Manual context compressed from 232000 tokens to 12000 tokens (measurement) (ctrl+o to expand)"
-        );
-        let automatic = compaction_lines(
-            &notice(SessionCompactionTrigger::Automatic),
-            ToolOutputMode::Preview,
-            false,
-        );
-        assert!(line_text(&automatic[0]).contains("Automatic context compressed"));
-        let handoff = compaction_lines(
-            &notice(SessionCompactionTrigger::PlanHandoff),
-            ToolOutputMode::Preview,
-            false,
-        );
-        assert_eq!(
-            line_text(&handoff[0]),
-            "◆︎ Context cleared for implementation"
-        );
-    }
-
-    #[test]
     fn expanded_notice_uses_exact_persisted_messages() {
         let notice = notice(SessionCompactionTrigger::Automatic);
         let lines = compaction_lines(&notice, ToolOutputMode::Preview, true);

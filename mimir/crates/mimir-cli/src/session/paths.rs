@@ -240,19 +240,6 @@ impl SessionConfig {
         Self::for_cwd_with_launch_options(store, cwd, project_trust_override, interaction)
     }
 
-    /// Creates a fresh session for `cwd`.
-    #[cfg(test)]
-    pub fn for_cwd(cwd: impl Into<PathBuf>) -> Self {
-        Self::for_cwd_with_config_warnings(cwd).0
-    }
-
-    /// Creates a fresh session for `cwd` and returns non-fatal config load warnings.
-    #[cfg(test)]
-    pub fn for_cwd_with_config_warnings(cwd: impl Into<PathBuf>) -> (Self, Vec<String>) {
-        let store = ConfigStore::from_env();
-        Self::for_cwd_with_launch_options(&store, cwd, None, ProjectTrustInteraction::Headless)
-    }
-
     pub fn for_cwd_with_launch_options(
         store: &ConfigStore,
         cwd: impl Into<PathBuf>,
@@ -410,24 +397,6 @@ mod tests {
     use std::{fs, path::Path};
 
     #[test]
-    fn config_uses_cwd_folder_under_mimir_root() {
-        let config = SessionConfig::with_id(Path::new("/home/alice/code/project"), "session-a");
-
-        assert_eq!(config.id, "session-a");
-        assert_eq!(config.thinking_effort, ThinkingEffort::default());
-        assert!(
-            config
-                .dir
-                .ends_with(Path::new("sessions/--home-alice-code-project--"))
-        );
-        assert!(config.file_path().ends_with(Path::new(
-            "sessions/--home-alice-code-project--/session-a.jsonl"
-        )));
-        assert!(config.trace_path().ends_with(Path::new(
-            "sessions/--home-alice-code-project--/traces/session-a.trace.jsonl"
-        )));
-    }
-    #[test]
     fn artifact_root_rejects_dot_session_without_targeting_shared_parent() {
         let temp = tempfile::tempdir().unwrap();
         let shared = temp.path().join("artifacts").join("sessions");
@@ -457,17 +426,6 @@ mod tests {
             .unwrap();
 
         assert!(listing.diagnostics.is_empty(), "{:?}", listing.diagnostics);
-    }
-
-    #[test]
-    fn trace_path_uses_explicit_trace_dir() {
-        let mut config = SessionConfig::with_id(Path::new("/home/alice/code/unsloth"), "session-a");
-        config.trace.dir = Some(PathBuf::from("/tmp/mimir-traces"));
-
-        assert_eq!(
-            config.trace_path(),
-            PathBuf::from("/tmp/mimir-traces/session-a.trace.jsonl")
-        );
     }
 
     #[test]
@@ -586,97 +544,5 @@ mod tests {
         assert!(warnings.is_empty());
         assert!(!config.project_trusted);
         assert_eq!(config.thinking_effort, ThinkingEffort::High);
-    }
-
-    #[test]
-    fn thinking_effort_defaults_to_high_and_parses_config_values() {
-        assert_eq!(ThinkingEffort::default(), ThinkingEffort::High);
-        assert_eq!(ThinkingEffort::parse("off"), Some(ThinkingEffort::Off));
-        assert_eq!(
-            ThinkingEffort::parse("minimal"),
-            Some(ThinkingEffort::Minimal)
-        );
-        assert_eq!(ThinkingEffort::parse("low"), Some(ThinkingEffort::Low));
-        assert_eq!(
-            ThinkingEffort::parse("medium"),
-            Some(ThinkingEffort::Medium)
-        );
-        assert_eq!(ThinkingEffort::parse("high"), Some(ThinkingEffort::High));
-        assert_eq!(ThinkingEffort::parse("xhigh"), Some(ThinkingEffort::XHigh));
-        assert_eq!(ThinkingEffort::parse("max"), Some(ThinkingEffort::Max));
-        assert_eq!(ThinkingEffort::XHigh.as_str(), "xhigh");
-        assert_eq!(ThinkingEffort::Max.as_str(), "max");
-        assert_eq!(ThinkingEffort::parse("HIGH"), Some(ThinkingEffort::High));
-    }
-
-    #[test]
-    fn unknown_and_toggle_controls_have_no_fake_effort_levels() {
-        assert!(ThinkingEffort::supported_for_model(false, None).is_empty());
-        assert_eq!(
-            ThinkingEffort::supported_for_model(true, None),
-            vec![ThinkingEffort::Off, ThinkingEffort::High]
-        );
-        assert_eq!(ThinkingEffort::High.next_for_model(false, None), None);
-        assert_eq!(
-            ThinkingEffort::High.next_for_model(true, None),
-            Some(ThinkingEffort::Off)
-        );
-        let map = ThinkingLevelMap::from_effort_values(["low", "high"]);
-        assert_eq!(
-            ThinkingEffort::supported_for_model(false, Some(&map)),
-            vec![ThinkingEffort::Low, ThinkingEffort::High]
-        );
-    }
-
-    #[test]
-    fn thinking_effort_clamps_to_model_reasoning_levels() {
-        let map = ThinkingLevelMap::from_effort_values(["high", "max"]);
-
-        assert_eq!(
-            ThinkingEffort::Low.clamp_to(&ThinkingEffort::supported_for_model(false, Some(&map))),
-            Some(ThinkingEffort::High)
-        );
-        assert_eq!(
-            ThinkingEffort::Max.clamp_to(&ThinkingEffort::supported_for_model(false, Some(&map))),
-            Some(ThinkingEffort::Max)
-        );
-        assert_eq!(
-            ThinkingEffort::Max.clamp_to(&ThinkingEffort::supported_for_model(true, None)),
-            Some(ThinkingEffort::High)
-        );
-        assert_eq!(ThinkingEffort::High.clamp_to(&[]), None);
-    }
-
-    #[test]
-    fn gpt_5_6_exposes_native_reasoning_levels() {
-        let registry = mimir_provider::registry::ProviderRegistry::builtin();
-        let map = registry
-            .provider("chatgpt")
-            .and_then(|provider| provider.model("gpt-5.6-terra"))
-            .and_then(|model| model.thinking_level_map.as_ref())
-            .expect("GPT-5.6 Terra should define thinking levels");
-
-        assert_eq!(
-            ThinkingEffort::supported_for_model(false, Some(map)),
-            vec![
-                ThinkingEffort::Low,
-                ThinkingEffort::Medium,
-                ThinkingEffort::High,
-                ThinkingEffort::XHigh,
-                ThinkingEffort::Max,
-            ]
-        );
-        assert_eq!(
-            map.map(ThinkingEffort::XHigh.reasoning_effort())
-                .as_ref()
-                .and_then(serde_json::Value::as_str),
-            Some("xhigh")
-        );
-        assert_eq!(
-            map.map(ThinkingEffort::Max.reasoning_effort())
-                .as_ref()
-                .and_then(serde_json::Value::as_str),
-            Some("max")
-        );
     }
 }

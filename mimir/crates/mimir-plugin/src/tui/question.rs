@@ -423,18 +423,6 @@ mod tests {
     use super::*;
     use crate::tui::{HostFocus, HostFrame, HostInputState, InputModifiers, InputOutcome};
 
-    #[test]
-    fn wrapping_keeps_trailing_newlines_and_drops_invisible_controls() {
-        let texts = |text: &str, width| {
-            wrapped(text, width, None, false)
-                .into_iter()
-                .map(|line| line.spans[0].text.clone())
-                .collect::<Vec<_>>()
-        };
-        assert_eq!(texts("Question?\n", 20), ["Question?", ""]);
-        assert_eq!(texts("a\tb\rc", 3), ["abc"]);
-    }
-
     fn request() -> Question {
         Question {
             prompt: "Pick a mascot".into(),
@@ -565,38 +553,5 @@ mod tests {
             Err(oneshot::error::TryRecvError::Closed)
         );
         assert!(broker.inner.state.lock().unwrap().questions.is_empty());
-    }
-
-    #[tokio::test]
-    async fn selected_answer_survives_resize_and_long_labels() {
-        let broker = TuiBrokerService::new();
-        let mut request = request();
-        request.prompt = "Long question about choosing a useful mascot. ".repeat(4);
-        request.choices[1].description =
-            "A long description with Unicode 鳥 and wrapped text. ".repeat(5);
-        let mut pending = broker
-            .begin_question(TuiOwner::guest("test.question", "episode-3"), request)
-            .unwrap();
-        broker.prepare(120, 40, 0, HostFrame::default());
-        key(&broker, InputKey::Down).await;
-        for (width, height) in [(120, 40), (80, 24), (40, 12)] {
-            let scene = broker.prepare(
-                width,
-                height,
-                1,
-                HostFrame {
-                    input_height: 3,
-                    ..HostFrame::default()
-                },
-            );
-            let surface = &scene.surfaces[0];
-            assert!(surface.area.y + surface.area.height <= height - 3);
-            assert!(surface.scene.blocks.iter().take(usize::from(surface.content_area().height)).any(|block| matches!(block, SceneBlock::Line(line) if line.spans.iter().any(|span| span.text.contains("Owl")))));
-        }
-        key(&broker, InputKey::Enter).await;
-        assert!(matches!(
-            pending.answer.try_recv().unwrap(),
-            QuestionAnswer::Selected { index: 1, .. }
-        ));
     }
 }

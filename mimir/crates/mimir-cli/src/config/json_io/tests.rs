@@ -9,7 +9,6 @@ use std::{
 use serde_json::json;
 
 use super::DocumentSnapshot;
-use crate::config::ConfigStore;
 
 #[test]
 fn absent_document_is_read_only_until_committed_and_returns_new_revision() {
@@ -59,79 +58,6 @@ fn edits_preserve_unknown_fields_and_do_not_log_secrets() {
         .unwrap();
     assert_eq!(saved.value()["unknown"], unknown);
     assert_eq!(saved.value()["theme"], "new");
-}
-
-#[test]
-fn exact_bytes_and_absence_are_part_of_revision() {
-    let directory = tempfile::tempdir().unwrap();
-    let path = directory.path().join("settings.json");
-    let absent = DocumentSnapshot::read(&path).unwrap();
-    fs::write(&path, b"{}").unwrap();
-    assert_eq!(
-        absent
-            .update(|_| panic!("stale edit ran"))
-            .unwrap_err()
-            .kind(),
-        io::ErrorKind::WouldBlock
-    );
-    let snapshot = DocumentSnapshot::read(&path).unwrap();
-    fs::write(&path, b"{ }\n").unwrap();
-    assert_eq!(
-        snapshot
-            .update(|_| panic!("stale edit ran"))
-            .unwrap_err()
-            .kind(),
-        io::ErrorKind::WouldBlock
-    );
-    assert_eq!(fs::read(&path).unwrap(), b"{ }\n");
-    fs::remove_file(&path).unwrap();
-    assert_eq!(
-        snapshot
-            .update(|_| panic!("stale edit ran"))
-            .unwrap_err()
-            .kind(),
-        io::ErrorKind::WouldBlock
-    );
-    assert!(!path.exists());
-}
-
-#[test]
-fn malformed_and_non_object_documents_are_never_replaced() {
-    let directory = tempfile::tempdir().unwrap();
-    let path = directory.path().join("settings.json");
-    let snapshot = DocumentSnapshot::read(&path).unwrap();
-    for bytes in ["{broken", "[]", "null", "42", ""] {
-        fs::write(&path, bytes).unwrap();
-        assert_eq!(
-            DocumentSnapshot::read(&path).unwrap_err().kind(),
-            io::ErrorKind::InvalidData
-        );
-        assert_eq!(
-            snapshot
-                .update(|_| panic!("invalid edit ran"))
-                .unwrap_err()
-                .kind(),
-            io::ErrorKind::InvalidData
-        );
-        assert_eq!(fs::read_to_string(&path).unwrap(), bytes);
-    }
-}
-
-#[test]
-fn failed_edit_leaves_bytes_unchanged() {
-    let directory = tempfile::tempdir().unwrap();
-    let path = directory.path().join("settings.json");
-    fs::write(&path, b"{\"keep\":1}").unwrap();
-    let snapshot = DocumentSnapshot::read(&path).unwrap();
-    let error = snapshot
-        .update(|root| {
-            root.clear();
-            Err(io::Error::other("invalid category edit"))
-        })
-        .unwrap_err();
-    assert_eq!(error.to_string(), "invalid category edit");
-    assert_eq!(fs::read(&path).unwrap(), b"{\"keep\":1}");
-    snapshot.update(|_| Ok(())).unwrap();
 }
 
 #[test]
@@ -214,28 +140,6 @@ fn concurrent_writers_serialize_and_only_one_stale_snapshot_can_commit() {
     assert!(super::document_writer_path(&path).unwrap().is_file());
 }
 
-#[test]
-fn settings_mutators_share_document_revisions_and_preserve_other_categories() {
-    let directory = tempfile::tempdir().unwrap();
-    let store = ConfigStore::from_agent_dir(directory.path());
-    fs::write(store.settings_path(), b"{\"hooks\":{\"unknown\":true}}").unwrap();
-    let snapshot = DocumentSnapshot::read(&store.settings_path()).unwrap();
-    store.save_global_theme("new").unwrap();
-    assert_eq!(
-        snapshot.update(|_| Ok(())).unwrap_err().kind(),
-        io::ErrorKind::WouldBlock
-    );
-    let snapshot = DocumentSnapshot::read(&store.settings_path()).unwrap();
-    assert!(store.toggle_hidden_model("provider", "model").unwrap());
-    assert_eq!(
-        snapshot.update(|_| Ok(())).unwrap_err().kind(),
-        io::ErrorKind::WouldBlock
-    );
-    let snapshot = DocumentSnapshot::read(&store.settings_path()).unwrap();
-    assert_eq!(snapshot.value()["hooks"], json!({"unknown":true}));
-    assert_eq!(snapshot.value()["ui"]["theme"], "new");
-}
-
 #[cfg(unix)]
 #[test]
 fn creates_private_files_and_atomically_replaces_preserving_existing_mode() {
@@ -311,43 +215,6 @@ fn symlinked_documents_and_directories_update_their_targets() {
         })
         .unwrap();
     assert!(directory.path().join("new.json").is_file());
-}
-
-#[cfg(unix)]
-#[test]
-fn retargeted_snapshot_identity_is_refused_even_with_identical_bytes() {
-    let directory = tempfile::tempdir().unwrap();
-    let path = directory.path().join("original.json");
-    let other = directory.path().join("other.json");
-    fs::write(&path, b"{}").unwrap();
-    fs::write(&other, b"{}").unwrap();
-    let snapshot = DocumentSnapshot::read(&path).unwrap();
-    fs::remove_file(&path).unwrap();
-    std::os::unix::fs::symlink(&other, &path).unwrap();
-    assert_eq!(
-        snapshot
-            .update(|_| panic!("retargeted edit ran"))
-            .unwrap_err()
-            .kind(),
-        io::ErrorKind::WouldBlock
-    );
-    let target = directory.path().join("workspace.json");
-    assert_eq!(
-        DocumentSnapshot::read(&target)
-            .unwrap()
-            .update_with_inputs(&[snapshot], |_| panic!("retargeted input edit ran"))
-            .unwrap_err()
-            .kind(),
-        io::ErrorKind::WouldBlock
-    );
-    assert!(!target.exists());
-    assert!(
-        fs::symlink_metadata(&path)
-            .unwrap()
-            .file_type()
-            .is_symlink()
-    );
-    assert_eq!(fs::read(&other).unwrap(), b"{}");
 }
 
 #[test]

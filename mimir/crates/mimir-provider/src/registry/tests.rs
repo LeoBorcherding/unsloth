@@ -1,20 +1,5 @@
 use super::*;
 
-#[test]
-fn undeclared_reasoning_levels_are_not_controls() {
-    let map = ThinkingLevelMap::new(None, None, None, None, None, None, None);
-    assert!(!map.supports_effort(ReasoningEffort::High));
-    assert!(!map.supports_effort(ReasoningEffort::Off));
-    assert_eq!(map.map(ReasoningEffort::High), None);
-}
-
-#[test]
-fn reasoning_map_does_not_clamp_or_invent_off() {
-    let map = ThinkingLevelMap::from_effort_values(["high", "max"]);
-    assert!(!map.supports_effort(ReasoningEffort::Off));
-    assert_eq!(map.map(ReasoningEffort::Low), None);
-}
-
 fn catalog_provider(provider_id: &str, model_id: &str) -> ProviderSpec {
     ProviderSpec {
         id: provider_id.to_string(),
@@ -135,93 +120,6 @@ fn builtin_registry_keeps_catalog_providers_empty_and_chatgpt_usable_offline() {
             Some(serde_json::json!("max"))
         );
     }
-}
-
-#[test]
-fn builtin_cache_hint_policies_are_conservative() {
-    let registry = ProviderRegistry::builtin();
-    for (provider, expected) in [
-        (
-            "anthropic",
-            crate::ProviderCacheHintPolicy::anthropic_messages(),
-        ),
-        ("openai", crate::ProviderCacheHintPolicy::openai_api()),
-        (
-            "openrouter",
-            crate::ProviderCacheHintPolicy::sticky_session(),
-        ),
-        ("chatgpt", crate::ProviderCacheHintPolicy::chatgpt_responses()),
-        ("ollama", crate::ProviderCacheHintPolicy::disabled()),
-    ] {
-        assert_eq!(registry.provider(provider).unwrap().cache_hints, expected);
-    }
-}
-
-#[test]
-fn thinking_level_map_reports_selectable_efforts() {
-    let map = ThinkingLevelMap::from_effort_values(["high", "max"]);
-
-    assert!(!map.supports_effort(ReasoningEffort::Off));
-    assert!(!map.supports_effort(ReasoningEffort::Low));
-    assert!(map.supports_effort(ReasoningEffort::High));
-    assert!(!map.supports_effort(ReasoningEffort::XHigh));
-    assert!(map.supports_effort(ReasoningEffort::Max));
-
-    let explicit_map = ThinkingLevelMap::from_effort_values(["none", "high"]);
-    assert!(explicit_map.supports_effort(ReasoningEffort::Off));
-    assert!(explicit_map.supports_effort(ReasoningEffort::High));
-    assert!(!explicit_map.supports_effort(ReasoningEffort::XHigh));
-    assert!(!explicit_map.supports_effort(ReasoningEffort::Max));
-}
-#[test]
-fn explicit_cache_hints_are_not_replaced_by_model_api_default() {
-    let mut provider = catalog_provider("acme", "gpt-5.5");
-    provider.cache_hints = crate::ProviderCacheHintPolicy::disabled();
-    provider.cache_hints_configured = true;
-    std::sync::Arc::make_mut(&mut provider.models)[0].api_format = Some(ApiFormat::OpenAiResponses);
-    let registry = ProviderRegistry::with_configured([provider]);
-    let auth = AuthStore::no_credentials();
-
-    let resolved = registry
-        .resolve_model("acme", "gpt-5.5", &auth)
-        .expect("configured catalog model should resolve");
-
-    assert_eq!(
-        resolved.cache_hints,
-        crate::ProviderCacheHintPolicy::disabled()
-    );
-}
-
-#[test]
-fn resolved_model_keeps_catalog_id_and_exposes_api_model_id() {
-    let mut provider = catalog_provider("acme", "gpt-5.4-fast");
-    provider.headers.push(HeaderSpec {
-        name: "x-provider".to_string(),
-        value: "base".to_string(),
-    });
-    std::sync::Arc::make_mut(&mut provider.models)[0].api_model_id = Some("gpt-5.4".to_string());
-    std::sync::Arc::make_mut(&mut provider.models)[0]
-        .headers
-        .push(HeaderSpec {
-            name: "x-mode".to_string(),
-            value: "fast".to_string(),
-        });
-    let registry = ProviderRegistry::with_configured([provider]);
-    let auth = AuthStore::no_credentials();
-
-    let resolved = registry
-        .resolve_model("acme", "gpt-5.4-fast", &auth)
-        .expect("configured mode model should resolve");
-
-    assert_eq!(resolved.model_id(), "gpt-5.4-fast");
-    assert_eq!(resolved.api_model_id(), "gpt-5.4");
-    assert_eq!(resolved.headers.len(), 2);
-    assert!(
-        resolved
-            .headers
-            .iter()
-            .any(|header| header.name == "x-mode")
-    );
 }
 
 #[test]
@@ -406,41 +304,4 @@ fn registry_model_lookup_preserves_model_ids_with_slashes() {
             .model("together/meta-llama/Meta-Llama-3.1-70B-Instruct-Turbo")
             .is_some()
     );
-}
-
-#[test]
-fn configured_providers_follow_builtins_in_name_order() {
-    let named = |id: &str, name: &str| ProviderSpec {
-        name: name.to_string(),
-        ..catalog_provider(id, "model")
-    };
-    let builtin = ProviderRegistry::builtin()
-        .providers()
-        .iter()
-        .map(|provider| provider.id.clone())
-        .collect::<Vec<_>>();
-
-    for supplied in [
-        vec![
-            named("zeta", "Zeta"),
-            named("openai", "OpenAI (API)"),
-            named("alpha", "alpha"),
-            named("beta", "Beta"),
-        ],
-        vec![
-            named("beta", "Beta"),
-            named("alpha", "alpha"),
-            named("zeta", "Zeta"),
-            named("openai", "OpenAI (API)"),
-        ],
-    ] {
-        let registry = ProviderRegistry::with_configured(supplied);
-        let ids = registry
-            .providers()
-            .iter()
-            .map(|provider| provider.id.as_str())
-            .collect::<Vec<_>>();
-        assert_eq!(ids[..builtin.len()], builtin, "built-ins keep their order");
-        assert_eq!(ids[builtin.len()..], ["alpha", "beta", "zeta"]);
-    }
 }

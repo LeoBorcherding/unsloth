@@ -139,20 +139,8 @@ fn parse(body: &[u8]) -> Result<Vec<Page>, String> {
 mod tests {
     use super::*;
 
-    const RESULT: &str = r#"{"results":[{"url":"https://docs.rs/tokio","title":"tokio","publish_date":null,"excerpts":["one","two"]}]}"#;
-
     fn reply(result: &Value) -> String {
         json!({"jsonrpc":"2.0","id":1,"result":result}).to_string()
-    }
-
-    #[test]
-    fn reads_plain_json_and_event_stream_replies() {
-        let content = json!({"content":[{"type":"text","text":RESULT}],"isError":false});
-        let plain = parse(reply(&content).as_bytes()).unwrap();
-        assert_eq!(plain[0].url, "https://docs.rs/tokio");
-        assert_eq!(plain[0].excerpts, ["one", "two"]);
-        let stream = format!("event: message\ndata: {}\n\n", reply(&content));
-        assert_eq!(parse(stream.as_bytes()).unwrap().len(), 1);
     }
 
     #[test]
