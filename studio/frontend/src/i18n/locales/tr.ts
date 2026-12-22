@@ -7933,6 +7933,9 @@ export const tr = {
       inSharedMemory: "{amount} paylaşılan bellekte",
       inVram: "{amount} VRAM'de",
       inRam: "{amount} RAM'de",
+      inMapped: "{amount} diskten belleğe eşlenmiş",
+      clickToCopy: "Kopyalamak için tıklayın",
+      copied: "Ağırlık yerleşimi kopyalandı",
     },
   },
   onboarding: {

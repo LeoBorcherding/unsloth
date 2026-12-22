@@ -7907,6 +7907,9 @@ export const fa = {
       inSharedMemory: "{amount} در حافظهٔ مشترک",
       inVram: "{amount} در VRAM",
       inRam: "{amount} در RAM",
+      inMapped: "{amount} نگاشت‌شده در حافظه از دیسک",
+      clickToCopy: "برای کپی کلیک کنید",
+      copied: "محل قرارگیری وزن‌ها کپی شد",
     },
   },
   onboarding: {

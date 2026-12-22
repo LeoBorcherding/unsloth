@@ -7993,6 +7993,9 @@ export const nl = {
       inSharedMemory: "{amount} in gedeeld geheugen",
       inVram: "{amount} in VRAM",
       inRam: "{amount} in RAM",
+      inMapped: "{amount} via mmap van schijf",
+      clickToCopy: "Klik om te kopiëren",
+      copied: "Plaatsing van gewichten gekopieerd",
     },
   },
   onboarding: {
