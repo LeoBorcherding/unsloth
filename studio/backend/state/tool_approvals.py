@@ -195,6 +195,11 @@ def bind_mcp_approval(slot, tool_name: str) -> Optional[bytes]:
     return identity
 
 
+def mcp_connection_tag(identity: Optional[bytes]) -> str:
+    from storage.mcp_servers_db import approval_tag
+    return approval_tag(identity or b"")
+
+
 def _connection_changed(slot) -> bool:
     if not isinstance(slot, dict) or "mcp_connection" not in slot:
         return False

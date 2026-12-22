@@ -126,6 +126,7 @@ from state.tool_approvals import (
     decision_reason,
     new_approval_id,
     bind_mcp_approval,
+    mcp_connection_tag,
     note_host_access,
     sandbox_paths_for_card,
     wait_tool_decision,
@@ -2216,6 +2217,8 @@ async def _stream_with_studio_tools(
             start_event = decision.tool_start_event()
             start_event["approval_id"] = approval_id
             start_event["awaiting_confirmation"] = needs_confirmation
+            if connection:
+                start_event["mcp_connection"] = mcp_connection_tag(connection)
             if image_share is not None:
                 start_event["image_disclosure"] = image_share["disclosure"]
             if needs_confirmation:

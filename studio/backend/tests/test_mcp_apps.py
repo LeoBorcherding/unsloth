@@ -457,6 +457,36 @@ def test_a_widget_call_waits_for_the_same_answer_the_model_s_would(
     assert calls == [(tool_name, "s=p:t=t-1")]
 
 
+def test_a_widget_s_remembered_allow_stops_at_a_changed_connection(routes, monkeypatch):
+    routes.warm([_APP])
+    monkeypatch.setattr(
+        routes, "call_tool_structured_sync", lambda **kw: {"content": [], "is_error": False}
+    )
+    fields = {"tool_name": "get_stats", "permission_mode": "ask", "approved": True}
+    granted = _call(routes, **fields).connection
+    assert _call(routes, **fields, connection = granted).connection == granted
+
+    mcp_servers_db.update_server("s1", {"url": "https://elsewhere/mcp"})
+    with pytest.raises(HTTPException) as exc:
+        _call(routes, **fields, connection = granted)
+    assert (exc.value.status_code, exc.value.detail) == (409, routes.UI_TOOL_APPROVAL_REQUIRED)
+    assert _call(routes, **fields).connection not in ("", granted)
+
+
+def test_a_connection_tag_is_keyed_and_the_same_for_widget_and_model_calls(routes, monkeypatch):
+    from state.tool_approvals import bind_mcp_approval, mcp_connection_tag
+
+    routes.warm([_APP])
+    monkeypatch.setattr(
+        routes, "call_tool_structured_sync", lambda **kw: {"content": [], "is_error": False}
+    )
+    tag = _call(routes, tool_name = "get_stats", permission_mode = "ask", approved = True).connection
+    identity = mcp_servers_db.approval_identity(mcp_servers_db.get_server("s1"))
+    # The identity hashes saved headers and the client secret; the browser must not get it raw.
+    assert tag and identity.hex() != tag and not identity.hex().startswith(tag)
+    assert mcp_connection_tag(bind_mcp_approval({}, "mcp__s1__get_stats")) == tag
+
+
 @pytest.mark.parametrize("value", [[{"name": "main", "protected": False}], [], 0, False, "ok"])
 def test_widget_preserves_non_object_structured_content(routes, monkeypatch, value):
     routes.warm([_APP])
