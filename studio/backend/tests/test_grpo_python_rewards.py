@@ -516,7 +516,9 @@ def test_a_reward_that_leaves_its_session_does_not_outlive_close():
         assert worker.backend == "macos-seatbelt"
         assert worker.score(["escape"], [], [[{"content": ""}]], {}) == {"escape": [1.0]}
         pid = int(Path(worker._workdir, "escaped.pid").read_text())
-        assert not _gone_within(pid, 0.5), "the escaped process should still be running before close"
+        assert not _gone_within(
+            pid, 0.5
+        ), "the escaped process should still be running before close"
     finally:
         worker.close()
     assert _gone_within(pid), f"pid {pid} outlived close()"

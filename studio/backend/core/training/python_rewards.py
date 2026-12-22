@@ -558,7 +558,11 @@ class RewardWorker:
             live += _seatbelt_members(self._workdir)
         return list(dict.fromkeys(live))
 
-    def _kill_all(self, proc, job = None) -> None:
+    def _kill_all(
+        self,
+        proc,
+        job = None,
+    ) -> None:
         _kill_tree(proc)
         _kill_group(proc, job)
         if os.name == "nt" or proc is None:
