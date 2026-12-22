@@ -2,10 +2,7 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import { validateHubResourceId } from "@/components/resource-picker/hub-resource-id";
-import {
-  CPT_EMBEDDING_MODULES,
-  GRPO_FORMAT_WARMUP_MIN_CONTEXT,
-} from "@/config/training";
+import { CPT_EMBEDDING_MODULES } from "@/config/training";
 import type { TranslationKey } from "@/i18n";
 import { isAdapterMethod } from "@/types/training";
 import type { TrainingConfigState } from "../types/config";
@@ -16,30 +13,17 @@ import {
 } from "./manual-dataset-options";
 import { isLocalTrainingModelSelection } from "./model-selection";
 import { isUntrainableModelFormat } from "./model-support";
+import { grpoValidationError } from "./grpo-config";
+import { preferenceValidationError } from "./preference-config";
 import {
+  isGrpoSupported,
   isTrainingLoraVariantSupportedOnDevice,
   isTrainingModelTypeSupportedOnDevice,
 } from "./training-methods";
-import {
-  effectiveTrainingObjective,
-  isPreferenceObjective,
-} from "./rl-roles";
-
-function trainsRl(config: TrainingConfigState): boolean {
-  const objective = effectiveTrainingObjective(config);
-  return (
-    config.trainingMethod !== "cpt" &&
-    (objective === "grpo" || isPreferenceObjective(objective))
-  );
-}
 
 export type StartValidationResult =
   | { ok: true; errorKey: null }
   | { ok: false; errorKey: TranslationKey };
-
-export const RL_SYSTEM_PROMPT_MAX_CHARS = 8000;
-/** The backend's `grpo_rewards` max_length. */
-export const MAX_GRPO_REWARDS = 16;
 
 function isTrainingConfigSupportedOnDevice(
   config: TrainingConfigState,
@@ -176,10 +160,6 @@ function validateDatasetSelection(
       };
     }
   } else if (config.datasetSource === "s3") {
-    // The backend can't read RL column roles from S3 data yet.
-    if (trainsRl(config)) {
-      return { ok: false, errorKey: "rl.dataset.s3Unsupported" };
-    }
     return validateS3Source(config);
   } else {
     return {
@@ -257,43 +237,56 @@ export function validateTrainingConfig(
       errorKey: "studio.training.validation.learningRatePositive",
     };
   }
-  if (deviceType === "mac" && trainsRl(config)) {
-    return { ok: false, errorKey: "rl.objective.macLocked" };
+  if (config.loraVariant === "pissa" && config.trainingMethod === "qlora") {
+    return { ok: false, errorKey: "studio.params.pissaNeeds16bit" };
   }
   if (
-    effectiveTrainingObjective(config) === "grpo" &&
-    config.trainingMethod !== "cpt"
+    config.trainingMethod !== "full" &&
+    config.loraPlusRatio != null &&
+    (!Number.isFinite(config.loraPlusRatio) ||
+      config.loraPlusRatio <= 0 ||
+      config.loraPlusRatio > 1024)
   ) {
-    // The backend refuses both: GRPO needs a reward with a learning signal.
-    if (config.grpoRewards.length === 0) {
-      return { ok: false, errorKey: "rl.rewards.empty" };
-    }
-    if (config.grpoRewards.every((r) => !r.weight)) {
-      return { ok: false, errorKey: "rl.rewards.allZeroWeights" };
-    }
-    // An imported YAML can list more than the picker allows.
-    if (config.grpoRewards.length > MAX_GRPO_REWARDS) {
-      return { ok: false, errorKey: "rl.rewards.tooMany" };
-    }
-    // Matches the backend's max_length on rl_system_prompt.
-    if (config.grpoSystemPrompt.length > RL_SYSTEM_PROMPT_MAX_CHARS) {
-      return { ok: false, errorKey: "rl.prompt.systemPromptTooLong" };
-    }
-    // The backend refuses a warm-up whose long examples don't fit the context.
+    return {
+      ok: false,
+      errorKey: "studio.training.validation.loraPlusRatioRange",
+    };
+  }
+  if (config.trainingMethod === "grpo") {
     if (
-      config.grpoReasoningFormat &&
-      config.grpoFormatWarmupSteps > 0 &&
-      config.contextLength < GRPO_FORMAT_WARMUP_MIN_CONTEXT
+      !isGrpoSupported(config.modelType, deviceType, config) ||
+      config.isDatasetImage === true ||
+      config.isDatasetAudio ||
+      config.datasetStreaming
     ) {
-      return { ok: false, errorKey: "rl.prompt.warmupContextStart" };
+      return { ok: false, errorKey: "studio.training.validation.grpoTextOnly" };
     }
-    // The backend keeps half the context for the warm-up's answers, so the prompt gets the rest.
-    if (config.grpoReasoningFormat && config.grpoFormatWarmupSteps > 0) {
-      const answers = Math.floor(Math.max(config.contextLength || 2048, 64) / 2);
-      const prompt = config.rlMaxPromptLength || Math.floor(config.contextLength / 4);
-      if (prompt + answers > config.contextLength) {
-        return { ok: false, errorKey: "rl.prompt.warmupPromptStart" };
-      }
+    const grpoError = grpoValidationError(
+      config.grpo,
+      config.batchSize,
+      config.gradientAccumulation,
+      config.contextLength,
+    );
+    if (grpoError) {
+      return { ok: false, errorKey: grpoError };
+    }
+  }
+  if (config.trainingMethod === "preference") {
+    if (
+      !isGrpoSupported(config.modelType, deviceType, config) ||
+      config.isDatasetImage === true ||
+      config.isDatasetAudio ||
+      config.datasetStreaming
+    ) {
+      return { ok: false, errorKey: "studio.training.validation.preferenceTextOnly" };
+    }
+    const preferenceError = preferenceValidationError(
+      config.preference,
+      config.batchSize,
+      config.contextLength,
+    );
+    if (preferenceError) {
+      return { ok: false, errorKey: preferenceError };
     }
   }
   if (
