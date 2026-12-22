@@ -6,7 +6,9 @@ reads when one replaces the table a quant ships with.
 
 unsloth/Qwen3.8-Flash-Next-GGUF and unsloth/DeepSeek-V4.1-Flash-1017-GGUF keep every quant's
 ``per_layer_token_embd.weight`` in its own split shard and publish the same table at other
-precisions as ``engram/<model>-engram-<PRECISION>.gguf_file``. llama.cpp b12233+ loads one with
+precisions as ``engram/<model>-engram-<PRECISION>.gguf_file``; other repos use
+``ngram/<model>-ngram-<PRECISION>.gguf`` and may publish no table shard at all
+(ISTA-DASLab/Qwen4-35B-A3B-GSQ-RCO-GGUF). llama.cpp b12233+ loads one with
 ``--ple`` (ggml-org/llama.cpp#31185): it replaces the quant's table, and the quant's table shard
 may then be absent, so the swap needs no renaming or ``split.no`` stamping.
 """
@@ -20,16 +22,13 @@ import struct
 import threading
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Iterable, Optional, Sequence
+from typing import Iterable, Mapping, Optional, Sequence
+
+from utils.gguf_names import ENGRAM_TABLE_FOLDERS, ENGRAM_TABLE_RE
 
 ENGRAM_FOLDER = "engram"
 
 _SHARD_RE = re.compile(r"^.+-\d{5}-of-\d{5}\.gguf$", re.IGNORECASE)
-
-_TABLE_RE = re.compile(
-    r"^(?:.*/)?engram/[^/]+-engram-(?P<precision>[A-Za-z0-9][A-Za-z0-9_]*)\.gguf(?:_file)?$",
-    re.IGNORECASE,
-)
 
 
 @dataclass(frozen = True)
@@ -41,7 +40,7 @@ class EngramTable:
 
 def engram_table_precision(filename: str) -> Optional[str]:
     """The precision label of a standalone Engram table file, or None for any other file."""
-    match = _TABLE_RE.match(str(filename).replace("\\", "/"))
+    match = ENGRAM_TABLE_RE.match(str(filename).replace("\\", "/"))
     return match.group("precision") if match else None
 
 
@@ -80,9 +79,13 @@ def _read_listings() -> dict:
 
 
 def remember_listing(
-    repo_id: str, tables: Sequence[EngramTable], own_by_quant: dict[str, Optional[str]]
+    repo_id: str,
+    tables: Sequence[EngramTable],
+    own_by_quant: dict[str, Optional[str]],
+    external: Optional[Iterable[str]] = None,
 ) -> None:
-    """Keeps the Hub answer for offline use; disk can't tell a quant's swapped table shard."""
+    """Keeps the Hub answer for offline use; disk can't tell a quant's swapped table shard.
+    ``external`` names the quants whose own table is a standalone file (None keeps the stored set)."""
     entry = {
         "tables": [
             {"precision": t.precision, "filename": t.filename, "size_bytes": t.size_bytes}
@@ -93,6 +96,10 @@ def remember_listing(
     key = repo_id.strip().lower()
     with _LISTING_LOCK:
         repos = _read_listings()
+        stored = repos.get(key) if isinstance(repos.get(key), dict) else {}
+        kept = stored.get("external") if external is None else sorted({q.lower() for q in external})
+        if isinstance(kept, list) and kept:
+            entry["external"] = kept
         if repos.get(key) == entry:
             return
         repos[key] = entry
@@ -112,6 +119,26 @@ def remember_listing(
                 pass
 
 
+def remember_plans(repo_id: str, plans: Mapping[str, object]) -> None:
+    """:func:`remember_listing` from a repo's GGUF variant plans, so a load whose repo was never
+    listed in the picker (a /v1 auto-download) still finds a quant's default table."""
+    present = {q: p for q, p in plans.items() if p is not None}
+    files = next((p.engram_tables for p in present.values() if p.engram_tables), ())
+    tables = engram_tables((f.path, int(f.size or 0)) for f in files)
+    if not tables:
+        return
+    remember_listing(
+        repo_id,
+        tables,
+        {q: p.engram_precision for q, p in present.items()},
+        external = [
+            q
+            for q, p in present.items()
+            if p.engram_shard and engram_table_precision(p.engram_shard.path)
+        ],
+    )
+
+
 def remembered_listing(repo_id: str) -> Optional[tuple[list[EngramTable], dict[str, str]]]:
     """The tables and per-quant own precisions :func:`remember_listing` kept for ``repo_id``."""
     entry = _read_listings().get(repo_id.strip().lower())
@@ -127,18 +154,38 @@ def remembered_listing(repo_id: str) -> Optional[tuple[list[EngramTable], dict[s
     return (tables, own) if tables else None
 
 
+def external_table_precision(repo_id: Optional[str], quant: Optional[str]) -> Optional[str]:
+    """The table precision a quant loads by default when the repo publishes no table shard for
+    it, so the table is a standalone file read with --ple; None for every other quant."""
+    if not repo_id or not quant:
+        return None
+    entry = _read_listings().get(repo_id.strip().lower())
+    if not isinstance(entry, dict):
+        return None
+    external = entry.get("external")
+    own = entry.get("own")
+    key = quant.strip().lower()
+    if not isinstance(external, list) or key not in external or not isinstance(own, dict):
+        return None
+    precision = own.get(key)
+    return str(precision) if precision else None
+
+
 def cached_engram_tables(snapshot: Path) -> list[Path]:
     """Standalone Engram tables in a local Hub snapshot."""
-    folder = snapshot / ENGRAM_FOLDER
-    try:
-        entries = list(folder.iterdir()) if folder.is_dir() else []
-    except OSError:
-        return []
-    return [
-        entry
-        for entry in entries
-        if engram_table_precision(f"{ENGRAM_FOLDER}/{entry.name}") and entry.is_file()
-    ]
+    tables: list[Path] = []
+    for name in ENGRAM_TABLE_FOLDERS:
+        folder = snapshot / name
+        try:
+            entries = sorted(folder.iterdir()) if folder.is_dir() else []
+        except OSError:
+            continue
+        tables += [
+            entry
+            for entry in entries
+            if engram_table_precision(f"{name}/{entry.name}") and entry.is_file()
+        ]
+    return tables
 
 
 def _gguf_counts(path: Path, *, split_total: bool) -> Optional[int]:
@@ -204,7 +251,7 @@ def cached_table_path(repo_id: str, table: EngramTable) -> Optional[str]:
 def _cached_shards(snapshots: Sequence[Path]) -> Iterable[tuple[str, int]]:
     for snapshot in snapshots:
         for folder, _dirs, names in sorted(os.walk(snapshot)):
-            if Path(folder).name == ENGRAM_FOLDER and Path(folder).parent == Path(snapshot):
+            if Path(folder).name in ENGRAM_TABLE_FOLDERS and Path(folder).parent == Path(snapshot):
                 continue
             for name in sorted(names):
                 if _SHARD_RE.match(name):
@@ -280,7 +327,10 @@ def cached_sizes(repo_id: str, split: Sequence[str]) -> dict[str, int]:
     sizes: dict[str, int] = {}
     snapshots = repo_snapshots(repo_id)
     for snapshot in snapshots:
-        names = [*split, *(f"{ENGRAM_FOLDER}/{t.name}" for t in cached_engram_tables(snapshot))]
+        names = [
+            *split,
+            *(t.relative_to(snapshot).as_posix() for t in cached_engram_tables(snapshot)),
+        ]
         for name in names:
             if name not in sizes:
                 try:

@@ -16,6 +16,7 @@ from hub.utils.gguf import (
     gguf_variant_family,
     gguf_variant_key,
     is_big_endian_gguf_path,
+    is_engram_table_path,
     is_gguf_filename,
     is_imatrix_filename,
     is_mmproj_filename,
@@ -35,10 +36,11 @@ class GgufVariantPlan:
     expected_files: tuple[ExpectedFile, ...]
     main_size_bytes: int
     download_size_bytes: int
-    # The repo's standalone Engram tables, and the split shard holding this quant's own one.
+    # The repo's standalone Engram tables, and the file holding this quant's own table: its split
+    # shard, or the standalone table when the repo publishes no such shard (read with --ple).
     engram_tables: tuple[ExpectedFile, ...] = ()
     engram_shard: Optional[ExpectedFile] = None
-    # Precision of the table this quant ships in ``engram_shard``.
+    # Precision of the table in ``engram_shard``.
     engram_precision: Optional[str] = None
 
     def engram_table(self, precision: Optional[str]) -> Optional[ExpectedFile]:
@@ -87,7 +89,7 @@ class GgufVariantPlan:
 
 
 def engram_table_files(siblings: Sequence) -> tuple[ExpectedFile, ...]:
-    """The repo's standalone Engram tables (``engram/*-engram-<PRECISION>.gguf_file``)."""
+    """The repo's standalone Engram tables (``engram/*-engram-<PRECISION>.gguf_file``, ``ngram/*-ngram-<PRECISION>.gguf``)."""
     from core.inference.engram_tables import engram_table_precision
     return tuple(
         file
@@ -95,6 +97,38 @@ def engram_table_files(siblings: Sequence) -> tuple[ExpectedFile, ...]:
         if engram_table_precision(getattr(sibling, "rfilename", "") or "")
         and (file := expected_file_from_sibling(sibling)) is not None
         and file.size
+    )
+
+
+def _one_shard_unpublished(main: Sequence[ExpectedFile]) -> bool:
+    """Whether ``main`` is a split set the repo publishes with exactly one shard missing."""
+    from hub.utils.gguf_lookup_tables import shard_names
+
+    if not main:
+        return False
+    published = {f.path for f in main}
+    expected = shard_names(min(published))
+    return (
+        len(expected) >= 2
+        and expected[0] in published
+        and published <= set(expected)
+        and len(expected) - len(published) == 1
+    )
+
+
+def _with_own_table(plan: GgufVariantPlan, table: ExpectedFile) -> GgufVariantPlan:
+    """Counts a standalone table among the quant's weights, as its table shard would be."""
+    size = max(0, int(table.size or 0))
+    hashes = frozenset({table.sha256} if table.sha256 else ())
+    return replace(
+        plan,
+        main_filenames = plan.main_filenames | {table.path},
+        target_filenames = (*plan.target_filenames, table.path),
+        main_hashes = plan.main_hashes | hashes,
+        required_hashes = plan.required_hashes | hashes,
+        expected_files = (*plan.expected_files, table),
+        main_size_bytes = plan.main_size_bytes + size,
+        download_size_bytes = plan.download_size_bytes + size,
     )
 
 
@@ -107,11 +141,17 @@ def _with_engram_tables(plan: GgufVariantPlan, tables: tuple[ExpectedFile, ...])
     main = [f for f in plan.expected_files if f.path in plan.main_filenames]
     bundled = bundled_table(((f.path, f.size) for f in main), known)
     shard = next((f for f in main if bundled and f.path == bundled[0]), None)
+    precision = bundled[1].precision if shard is not None else None
+    if shard is None and known and _one_shard_unpublished(main):
+        # The repo leaves out the quant's table shard (ISTA-DASLab's ngram/ layout): the most
+        # precise standalone table stands in for it, read with --ple.
+        shard = next(t for t in tables if t.path == known[0].filename)
+        plan, precision = _with_own_table(plan, shard), known[0].precision
     return replace(
         plan,
         engram_tables = tables,
         engram_shard = shard,
-        engram_precision = bundled[1].precision if shard is not None else None,
+        engram_precision = precision,
     )
 
 
@@ -158,6 +198,7 @@ def is_main_gguf_variant_path(path: str, variant: str) -> bool:
         and not is_mmproj_filename(path)
         and not is_mtp_drafter_path(path)
         and not is_imatrix_filename(path)
+        and not is_engram_table_path(path)
         # The endian predicate reads a quant TOKEN, so hand it the label: given the qualified key it cannot see a parent-only quant and drops the file, leaving the plan with no main files.
         and not is_big_endian_gguf_path(path, extract_quant_label(path))
         and gguf_variant_key(path).lower() == variant.lower()
@@ -503,7 +544,12 @@ def build_gguf_variant_plans(
         if name is None:
             continue
         # Keep companions out of the quant grouping so a drafter never lands in a variant's main files: the root mtp-*.gguf carries a quant label. An imatrix leaves entirely rather than joining companions_expected, since no variant needs llama-quantize's calibration data downloaded.
-        if is_mmproj_filename(name) or is_mtp_drafter_path(name) or is_imatrix_filename(name):
+        if (
+            is_mmproj_filename(name)
+            or is_mtp_drafter_path(name)
+            or is_imatrix_filename(name)
+            or is_engram_table_path(name)
+        ):
             continue
         quant = gguf_variant_key(name).lower()
         # The endian predicate reads a quant TOKEN, so a qualified key would make it misread the path and drop the file from every plan.
