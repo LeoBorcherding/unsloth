@@ -5,7 +5,7 @@ import type { CpuFallbackReason, MmprojFallbackReason } from "../types/api";
 
 /** Shared so both load paths describe a CPU fallback identically. */
 export const CPU_FALLBACK_MESSAGE =
-  "The auto-selected Vulkan backend crashed during startup, so GPU acceleration is disabled for this model session.";
+  "The auto-selected Vulkan backend crashed during startup, so GPU acceleration is disabled for this model session. Update your GPU driver and restart Unsloth to try Vulkan again. Settings > Logs has the crash details.";
 
 const CPU_FALLBACK_MESSAGES: Record<CpuFallbackReason, string> = {
   vulkan_startup_crash: CPU_FALLBACK_MESSAGE,
@@ -29,7 +29,7 @@ const MMPROJ_FALLBACK_MESSAGES: Record<MmprojFallbackReason, string> = {
   cpu_offload:
     "Unsloth is running the vision projector in system memory rather than on the GPU. Image input remains available, but image processing may be slower.",
   projector_incompatible:
-    "The vision projector is incompatible with the installed llama.cpp build, so Unsloth reloaded this model in text-only mode. Update Unsloth, then reload the model to restore image input.",
+    "The vision projector is incompatible with the installed Unsloth optimized llama.cpp build, so Unsloth reloaded this model in text-only mode. Update Unsloth, then reload the model to restore image input.",
   projector_startup_failure:
     "The vision projector could not start on the GPU or CPU, so Unsloth reloaded this model in text-only mode. Free memory or check the GPU logs, then reload the model to restore image input.",
 };

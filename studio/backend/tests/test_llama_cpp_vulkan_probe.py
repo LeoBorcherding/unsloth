@@ -338,3 +338,171 @@ def test_windows_probe_sets_the_real_process_error_mode(tmp_path):
 
 if __name__ == "__main__":
     raise SystemExit(pytest.main([__file__, "-v"]))
+
+
+_ACCESS_VIOLATION = 0xC0000005
+
+
+def _layer_retry_host(
+    monkeypatch,
+    *,
+    platform = "win32",
+    vulkan = True,
+    faulted = None,
+):
+    monkeypatch.setattr(sys, "platform", platform)
+    monkeypatch.setattr(LlamaCppBackend, "_vulkan_layers_faulted", faulted)
+    monkeypatch.setattr(LlamaCppBackend, "_is_vulkan_backend", staticmethod(lambda binary: vulkan))
+
+
+def test_layer_retry_runs_for_a_windows_vulkan_hard_crash(monkeypatch):
+    _layer_retry_host(monkeypatch)
+    assert LlamaCppBackend._should_retry_without_vulkan_layers("bin", {}, _ACCESS_VIOLATION)
+
+
+@pytest.mark.parametrize("disabled", ["*steam*", "VK_LAYER_foo,VK_LAYER_bar", ""])
+def test_layer_retry_runs_when_a_user_disable_list_leaves_implicit_layers_on(monkeypatch, disabled):
+    _layer_retry_host(monkeypatch)
+    env = {"VK_LOADER_LAYERS_DISABLE": disabled}
+    assert LlamaCppBackend._should_retry_without_vulkan_layers("bin", env, _ACCESS_VIOLATION)
+
+
+@pytest.mark.parametrize(
+    "host, env, returncode",
+    [
+        ({"platform": "linux"}, {}, _ACCESS_VIOLATION),
+        ({"vulkan": False}, {}, _ACCESS_VIOLATION),
+        ({"faulted": True}, {}, _ACCESS_VIOLATION),
+        ({"faulted": False}, {}, _ACCESS_VIOLATION),
+        ({}, {"VK_LOADER_LAYERS_DISABLE": "~implicit~"}, _ACCESS_VIOLATION),
+        ({}, {"VK_LOADER_LAYERS_DISABLE": "*steam*, ~ALL~"}, _ACCESS_VIOLATION),
+        ({}, {}, 1),
+        ({}, {}, None),
+    ],
+)
+def test_layer_retry_stays_off(monkeypatch, host, env, returncode):
+    _layer_retry_host(monkeypatch, **host)
+    assert not LlamaCppBackend._should_retry_without_vulkan_layers("bin", env, returncode)
+
+
+@pytest.mark.parametrize(
+    "cmd",
+    [
+        ["bin", "-m", "model.gguf", "--device", "none"],
+        ["bin", "-m", "model.gguf", "-dev", "None"],
+        ["cpu-bin", "-m", "model.gguf"],
+    ],
+)
+def test_layer_retry_stays_off_for_a_cpu_launch(monkeypatch, cmd):
+    _layer_retry_host(monkeypatch)
+    monkeypatch.setattr(
+        LlamaCppBackend, "_is_vulkan_backend", staticmethod(lambda binary: binary == "bin")
+    )
+    assert LlamaCppBackend._should_retry_without_vulkan_layers(
+        "bin", {}, _ACCESS_VIOLATION, ["bin", "-m", "model.gguf"]
+    )
+    assert not LlamaCppBackend._should_retry_without_vulkan_layers(
+        "bin", {}, _ACCESS_VIOLATION, cmd
+    )
+
+
+def test_layer_free_env_drops_user_enable_and_allow_globs():
+    from core.inference import windows_crash_log as wcl
+
+    user = {"VK_LOADER_LAYERS_ENABLE": "*rtss*", "VK_LOADER_LAYERS_ALLOW": "*", "A": "1"}
+    env = dict(user)
+    saved = LlamaCppBackend._disable_implicit_vulkan_layers(env)
+    assert env == {
+        "VK_LOADER_LAYERS_DISABLE": "~implicit~",
+        "VK_LOADER_LAYERS_ALLOW": "*AMD_switchable_graphics*",
+        "A": "1",
+    }
+    assert not wcl._layer_is_active({"name": "VK_LAYER_RTSS"}, env)
+    assert wcl._layer_is_active({"name": "VK_LAYER_AMD_switchable_graphics_64"}, env)
+    LlamaCppBackend._restore_env(env, saved)
+    assert env == user
+
+
+@pytest.mark.parametrize(
+    "user_disable, expected",
+    [
+        ("VK_LAYER_foo", "VK_LAYER_foo,~implicit~"),
+        ("~all~", "~all~"),
+        ("x, ~IMPLICIT~", "x, ~IMPLICIT~"),
+    ],
+)
+def test_layer_free_env_keeps_a_user_disable_list_and_adds_implicit(user_disable, expected):
+    from core.inference import windows_crash_log as wcl
+
+    env = {"VK_LOADER_LAYERS_DISABLE": user_disable}
+    saved = LlamaCppBackend._disable_implicit_vulkan_layers(env)
+    assert env["VK_LOADER_LAYERS_DISABLE"] == expected
+    assert not wcl._layer_is_active({"name": "VK_LAYER_RTSS"}, env)
+    LlamaCppBackend._restore_env(env, saved)
+    assert env == {"VK_LOADER_LAYERS_DISABLE": user_disable}
+
+
+def test_layer_retry_precedes_the_flash_attention_retry():
+    source = (Path(_BACKEND_DIR) / "core" / "inference" / "llama_cpp.py").read_text(
+        encoding = "utf-8"
+    )
+    assert source.index('label = "-nolayers"') < source.index('label = "-noflash"')
+
+
+def _windows_child_env(monkeypatch, tmp_path):
+    monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.delenv("HIP_PATH", raising = False)
+    monkeypatch.delenv("ROCM_PATH", raising = False)
+    monkeypatch.setattr(
+        LlamaCppBackend, "_build_windows_path_dirs", staticmethod(lambda *a: [str(tmp_path)])
+    )
+    monkeypatch.setattr(
+        LlamaCppBackend, "_warn_missing_windows_cuda_runtime", staticmethod(lambda *a: None)
+    )
+    binary = tmp_path / "llama-server.exe"
+    binary.write_text("")
+    return LlamaCppBackend._llama_server_env_for_binary(str(binary))
+
+
+def test_windows_launches_opt_out_of_known_overlay_layers(monkeypatch, tmp_path):
+    env = _windows_child_env(monkeypatch, tmp_path)
+    for name in LlamaCppBackend._VULKAN_OVERLAY_LAYER_OPT_OUTS:
+        assert env[name] == "1"
+    assert "VK_LOADER_LAYERS_DISABLE" not in env
+
+
+def test_a_user_value_for_an_overlay_opt_out_is_kept(monkeypatch, tmp_path):
+    monkeypatch.setenv("DISABLE_RTSS_LAYER", "0")
+    assert _windows_child_env(monkeypatch, tmp_path)["DISABLE_RTSS_LAYER"] == "0"
+
+
+def test_other_platforms_get_no_overlay_opt_outs(monkeypatch, tmp_path):
+    binary = tmp_path / "llama-server"
+    binary.write_text("")
+    monkeypatch.setattr(sys, "platform", "darwin")
+    env = LlamaCppBackend._llama_server_env_for_binary(str(binary))
+    assert not set(LlamaCppBackend._VULKAN_OVERLAY_LAYER_OPT_OUTS) & set(env)
+
+
+@pytest.mark.parametrize(
+    "healthy, returncode, cancelled, cleared",
+    [
+        (True, None, False, True),
+        (False, 1, False, True),  # KV write or another ordinary failure past startup
+        (False, None, False, True),  # still running when the wait gave up
+        (False, 0xC0000005, False, False),  # the retry crashed too
+        (False, -11, False, False),
+        (False, 1, True, False),  # cancelled: proves nothing
+    ],
+)
+def test_layer_retry_counts_any_failure_past_startup_as_cleared(
+    healthy, returncode, cancelled, cleared
+):
+    assert LlamaCppBackend._layer_retry_cleared(healthy, returncode, cancelled) is cleared
+
+
+def test_layer_retry_precedes_the_kv_write_stepdown():
+    source = (Path(_BACKEND_DIR) / "core" / "inference" / "llama_cpp.py").read_text(
+        encoding = "utf-8"
+    )
+    assert source.index('label = "-nolayers"') < source.index('label = "-kvwrite"')
