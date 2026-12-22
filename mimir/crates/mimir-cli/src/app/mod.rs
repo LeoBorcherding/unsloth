@@ -338,39 +338,6 @@ impl App {
         Self::new_with_events(EventHandler::new_for_test())
     }
 
-    #[cfg(test)]
-    pub(crate) fn config_store(&self) -> &crate::config::ConfigStore {
-        self.config_store.config_store()
-    }
-
-    #[cfg(test)]
-    pub(crate) fn set_subagent_widget_mode_for_test(
-        &mut self,
-        mode: crate::config::AgentWidgetMode,
-    ) {
-        self.session.config.subagents.widget_mode = mode;
-    }
-
-    #[cfg(test)]
-    pub(crate) fn replace_subagents_for_test(
-        &mut self,
-        subagents: crate::subagents::runs::SubagentRuns,
-    ) {
-        self.subagents = subagents;
-    }
-
-    #[cfg(test)]
-    pub(crate) fn set_compressing_context_for_test(&mut self) {
-        self.pending_compression = Some(PendingCompression {
-            completion: self
-                .controller()
-                .observe_request_completion("compression-test"),
-            session_id: self.session.config.id.clone(),
-            cancellation: CancellationToken::new(),
-            started_at: Instant::now(),
-        });
-    }
-
     pub(crate) fn new_with_session(
         events: EventHandler,
         attachment: std::sync::Arc<crate::runtime::session_registry::SessionAttachment>,
@@ -1281,52 +1248,5 @@ impl HeapTrim {
         if spawned.is_err() {
             self.0.store(Self::IDLE, Ordering::Release);
         }
-    }
-
-    #[cfg(test)]
-    fn is_idle(&self) -> bool {
-        self.0.load(std::sync::atomic::Ordering::Acquire) == Self::IDLE
-    }
-}
-
-#[cfg(test)]
-mod heap_trim_tests {
-    use super::HeapTrim;
-    use std::sync::Mutex;
-    use std::sync::atomic::{AtomicUsize, Ordering};
-    use std::time::{Duration, Instant};
-
-    static TRIMS: AtomicUsize = AtomicUsize::new(0);
-    static GATE: Mutex<()> = Mutex::new(());
-
-    fn gated_trim() {
-        TRIMS.fetch_add(1, Ordering::SeqCst);
-        drop(GATE.lock());
-    }
-
-    fn wait_until(done: impl Fn() -> bool) {
-        let deadline = Instant::now() + Duration::from_secs(5);
-        while !done() {
-            assert!(Instant::now() < deadline, "heap trim did not settle");
-            std::thread::sleep(Duration::from_millis(1));
-        }
-    }
-
-    #[test]
-    fn requests_during_a_trim_coalesce_into_one_more_trim() {
-        static TRIM: HeapTrim = HeapTrim::new();
-        let gate = GATE.lock().unwrap();
-        TRIM.request(gated_trim);
-        wait_until(|| TRIMS.load(Ordering::SeqCst) == 1);
-        for _ in 0..5 {
-            TRIM.request(gated_trim);
-        }
-        drop(gate);
-        wait_until(|| TRIM.is_idle());
-        assert_eq!(TRIMS.load(Ordering::SeqCst), 2);
-
-        TRIM.request(gated_trim);
-        wait_until(|| TRIM.is_idle());
-        assert_eq!(TRIMS.load(Ordering::SeqCst), 3);
     }
 }

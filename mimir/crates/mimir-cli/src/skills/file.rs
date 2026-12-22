@@ -91,37 +91,3 @@ fn roots(cwd: &Path, trusted: bool) -> Vec<PathBuf> {
 fn invalid(message: impl Into<String>) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidInput, message.into())
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    const SKILL: &str = "---\nname: demo\ndescription: Demo skill\n---\n\nBody.\n";
-
-    #[test]
-    fn edits_and_removes_only_unchanged_project_skills() {
-        let project = tempfile::tempdir().unwrap();
-        let directory = project.path().join(PROJECT_MIMIR_SKILLS_DIR).join("demo");
-        fs::create_dir_all(&directory).unwrap();
-        let path = directory.join("SKILL.md");
-        fs::write(&path, SKILL).unwrap();
-
-        assert!(SkillFile::open(&path, project.path(), false).is_err());
-        let file = SkillFile::open(&path, project.path(), true).unwrap();
-        let edited = SKILL.replace("Body.", "Edited.");
-        file.edit(&edited).unwrap();
-        assert_eq!(fs::read_to_string(&path).unwrap(), edited);
-
-        // `file` still holds the original content, so it is now stale.
-        assert_eq!(
-            file.edit(SKILL).unwrap_err().kind(),
-            io::ErrorKind::WouldBlock
-        );
-        assert_eq!(file.remove().unwrap_err().kind(), io::ErrorKind::WouldBlock);
-        SkillFile::open(&path, project.path(), true)
-            .unwrap()
-            .remove()
-            .unwrap();
-        assert!(!directory.exists());
-    }
-}

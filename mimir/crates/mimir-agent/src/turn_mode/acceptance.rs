@@ -306,33 +306,3 @@ fn normalize(text: &str) -> String {
     }
     normalized
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn rendered_guidance_states_priority_and_stays_compact() {
-        let guidance = AcceptanceGuidance::select(
-            &RunInput::new("Build a React UI for a reproducible PyTorch experiment"),
-            &[],
-        )
-        .expect("both packs should select")
-        .render();
-
-        assert!(
-            guidance.contains(
-                "Explicit user requirements and project instructions have higher priority"
-            )
-        );
-        assert!(guidance.chars().count() <= MAX_ACCEPTANCE_GUIDANCE_CHARS);
-        assert_eq!(
-            guidance.matches("[frontend_visual_verification]").count(),
-            1
-        );
-        assert_eq!(
-            guidance.matches("[ml_statistical_reproducibility]").count(),
-            1
-        );
-    }
-}

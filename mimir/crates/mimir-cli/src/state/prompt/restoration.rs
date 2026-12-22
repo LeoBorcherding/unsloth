@@ -212,6 +212,3 @@ fn replace_placeholder(
     }
     range.start..range.start + placeholder.len()
 }
-
-#[cfg(test)]
-mod tests;

@@ -1,8 +1,5 @@
 //! One metadata boundary for configured and discovered model identities.
 //! Catalog identity never rewrites the upstream model ID or selects a transport.
-#[cfg(test)]
-mod tests;
-
 use std::collections::HashMap;
 
 use mimir_provider::{

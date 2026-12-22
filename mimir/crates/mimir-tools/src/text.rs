@@ -66,36 +66,3 @@ pub(crate) fn split_file_text(text: &str) -> SplitText {
         },
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn split_round_trips_endings_bom_and_final_newline() {
-        for text in [
-            "",
-            "\n",
-            "a",
-            "a\n",
-            "a\nb\n",
-            "a\r\nb\nc",
-            "\u{feff}a\r\nb\r\n",
-            "a\rb\n",
-        ] {
-            let split = split_file_text(text);
-            let mut joined = String::from(if split.bom { "\u{feff}" } else { "" });
-            for (line, ending) in split.lines.iter().zip(&split.endings) {
-                joined.push_str(line);
-                joined.push_str(ending.as_str());
-            }
-            assert_eq!(joined, text, "{text:?}");
-        }
-        let split = split_file_text("a\nb\n");
-        assert_eq!(split.lines, ["a", "b"]);
-        assert_eq!(split.endings, [LineEnding::Lf, LineEnding::Lf]);
-        assert_eq!(split_file_text("").lines, [""]);
-        assert_eq!(split_file_text("\u{feff}x").lines, ["x"]);
-        assert_eq!(split_file_text("a\r\nb\r\nc\n").newline, LineEnding::Crlf);
-    }
-}

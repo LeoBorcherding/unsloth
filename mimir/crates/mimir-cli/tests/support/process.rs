@@ -26,7 +26,7 @@ pub const PROCESS_DEADLINE: Duration = Duration::from_secs(180);
 
 /// Isolated HOME, agent directory, and working project for a real Mimir process.
 pub struct ProcessSandbox {
-    root: tempfile::TempDir,
+    _root: tempfile::TempDir,
     project: PathBuf,
     agent: PathBuf,
     home: PathBuf,
@@ -44,7 +44,7 @@ impl ProcessSandbox {
             home: root_path,
             binary: std::env::var_os("MIMIR_TEST_BINARY")
                 .map_or_else(|| PathBuf::from(env!("CARGO_BIN_EXE_mimir")), PathBuf::from),
-            root,
+            _root: root,
             project,
             agent,
         }
@@ -103,14 +103,10 @@ impl ProcessSandbox {
             home: root_path,
             binary: std::env::var_os("MIMIR_TEST_BINARY")
                 .map_or_else(|| PathBuf::from(env!("CARGO_BIN_EXE_mimir")), PathBuf::from),
-            root,
+            _root: root,
             project,
             agent,
         }
-    }
-
-    pub fn root(&self) -> &Path {
-        self.root.path()
     }
 
     pub fn project(&self) -> &Path {
@@ -530,7 +526,6 @@ impl PtyProcess {
         for action in actions {
             match action {
                 PtyAction::WaitFor(text) => self.wait_for_screen(text),
-                PtyAction::Type(text) => self.type_text(text),
                 PtyAction::Key(bytes) => self.send(bytes),
                 PtyAction::AssertScreen(text) => {
                     let screen = self.screen();
@@ -593,7 +588,6 @@ impl Drop for PtyProcess {
 /// A deliberately small action vocabulary for bounded human PTY scripts.
 pub enum PtyAction<'a> {
     WaitFor(&'a str),
-    Type(&'a str),
     Key(&'a [u8]),
     AssertScreen(&'a str),
     Resize { rows: u16, cols: u16 },
@@ -601,8 +595,6 @@ pub enum PtyAction<'a> {
 
 pub const ENTER: &[u8] = b"\r";
 
-pub const DOWN: &[u8] = b"\x1b[B";
-pub const SHIFT_TAB: &[u8] = b"\x1b[Z";
 pub const CTRL_C: &[u8] = b"\x03";
 
 /// Check every canonical session written by a real frontend process.
@@ -790,16 +782,6 @@ fn collect_jsonl_files(root: &Path, files: &mut Vec<PathBuf>) {
             files.push(path);
         }
     }
-}
-
-pub fn jsonl_records(output: &[u8]) -> Vec<Value> {
-    String::from_utf8_lossy(output)
-        .lines()
-        .map(|line| {
-            serde_json::from_str(line)
-                .unwrap_or_else(|error| panic!("invalid JSONL {line:?}: {error}"))
-        })
-        .collect()
 }
 
 #[cfg(all(test, target_os = "linux"))]

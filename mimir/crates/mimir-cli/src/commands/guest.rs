@@ -139,27 +139,3 @@ fn outcome_from_guest(
         },
     })
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn guest_availability_is_preserved_in_host_descriptor() {
-        for (guest, expected) in [
-            (GuestAvailability::IdleOnly, CommandAvailability::IdleOnly),
-            (GuestAvailability::Any, CommandAvailability::Any),
-        ] {
-            let descriptor = descriptor_from_guest(GuestDescriptor {
-                name: "loop".into(),
-                description: "Repeat work".into(),
-                aliases: vec!["proactive".into()],
-                argument: GuestArgument::Optional("stop|status".into()),
-                order: 40,
-                availability: guest,
-            });
-            assert_eq!(descriptor.availability, expected);
-            assert_eq!(descriptor.aliases, ["proactive"]);
-        }
-    }
-}

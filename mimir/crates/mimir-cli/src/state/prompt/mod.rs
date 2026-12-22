@@ -370,14 +370,6 @@ impl PromptComposer {
         self.preferred_visual_column = Some(preferred_column);
     }
 
-    #[cfg(test)]
-    pub fn history(&self) -> Vec<&str> {
-        self.history
-            .iter()
-            .map(|draft| draft.text.as_str())
-            .collect()
-    }
-
     pub fn is_empty(&self) -> bool {
         self.editor.is_empty()
     }

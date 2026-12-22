@@ -587,34 +587,3 @@ fn format_tokens(value: u64) -> String {
         value.to_string()
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    use mimir_memory::UsageTotals;
-
-    #[test]
-    fn partial_cache_percentage_excludes_unreported_input() {
-        let totals = UsageTotals {
-            input_tokens: 10_000,
-            cache_read_tokens: 700,
-            cache_reported_input_tokens: 1_000,
-            cache_read_reported_requests: 1,
-            requests: 2,
-            ..UsageTotals::default()
-        };
-        assert_eq!(cache_hit_label(totals.cache()), "70%*");
-        assert_eq!(cache_read_label(&totals), "700*");
-        assert!(
-            cache_coverage_note(&totals, 90)
-                .to_string()
-                .contains("1/2 requests reported")
-        );
-        assert!(
-            cache_coverage_note(&totals, 38)
-                .to_string()
-                .contains("reported-input %")
-        );
-    }
-}

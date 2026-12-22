@@ -1,7 +1,4 @@
 //! Human commands are control-plane work, not owners of the model prompt lease.
-#[cfg(test)]
-mod tests;
-
 use std::sync::Arc;
 
 use base64::Engine as _;

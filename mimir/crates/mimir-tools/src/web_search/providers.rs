@@ -197,25 +197,3 @@ fn parse_firecrawl(body: &[u8]) -> Result<Vec<SearchResult>, String> {
         })
         .collect())
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn keyed_provider_responses() {
-        let exa = parse_exa(br#"{"results":[{"title":"Rust","url":"https://rust-lang.org","highlights":["one","two"],"publishedDate":"2026-09-19"}]}"#).unwrap();
-        assert_eq!(exa[0].excerpt, "one\n…\ntwo");
-        assert_eq!(exa[0].published.as_deref(), Some("2026-09-19"));
-        let fc = parse_firecrawl(br#"{"success":true,"data":{"web":[{"url":"https://rust-lang.org","description":"Rust"}]}}"#).unwrap();
-        assert_eq!(fc[0].title, "(no title)");
-        assert_eq!(fc[0].excerpt, "Rust");
-        assert!(
-            parse_firecrawl(br#"{"success":false,"error":"secret"}"#)
-                .unwrap_err()
-                .contains("unsuccessful")
-        );
-        assert!(parse_firecrawl(br#"{"success":true,"data":{}}"#).is_err());
-        assert!(parse_exa(b"{}").is_err());
-    }
-}

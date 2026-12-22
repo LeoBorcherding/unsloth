@@ -65,11 +65,6 @@ impl RunState {
         self.run.final_text()
     }
 
-    #[cfg(test)]
-    pub(in crate::headless) fn streamed_text(&self) -> &str {
-        self.run.streamed_text()
-    }
-
     pub(in crate::headless) fn output(&self) -> Option<&mimir_agent::AgentOutput> {
         self.run.output()
     }

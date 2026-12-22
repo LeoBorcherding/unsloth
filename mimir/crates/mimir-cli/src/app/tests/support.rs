@@ -1,6 +1,6 @@
 use super::super::*;
 pub(super) use crate::plan::PlanDocument;
-pub(super) use crate::session::{ActiveStreamKind, QueuedFollowUp};
+pub(super) use crate::session::ActiveStreamKind;
 
 pub(super) use crate::state::TurnPart;
 pub(super) use mimir_agent::events::{PlanEvent, RunEvent, SessionEvent, StreamEvent, ToolEvent};
@@ -8,31 +8,10 @@ pub(super) use mimir_tools::{ToolDisplayKind, ToolOutputProfile, ToolPresentatio
 pub(super) use mimir_types::{
     ImageSource, Message, PlanDeliveryStage, PlanProposal, PlanTab, StopReason, Usage,
 };
-pub(super) use ratatui::termina::{
-    Event as TerminalEvent, WindowSize,
-    event::{KeyCode, KeyEvent, Modifiers as KeyModifiers},
-};
+pub(super) use ratatui::termina::event::{KeyCode, KeyEvent, Modifiers as KeyModifiers};
 pub(super) use serde_json::json;
-pub(super) use std::path::PathBuf;
 pub(super) use std::sync::Arc;
 pub(super) use std::time::{Duration, Instant};
-
-pub(super) fn seed_openrouter_catalog(store: &crate::config::ConfigStore, model: &str) {
-    let cache_path = store.models_dev_cache_path();
-    std::fs::create_dir_all(
-        cache_path
-            .parent()
-            .expect("models.dev cache should have parent"),
-    )
-    .expect("cache dir should be created");
-    std::fs::write(
-        cache_path,
-        format!(
-            r#"{{"providers":{{"openrouter":{{"id":"openrouter","name":"OpenRouter","env":["OPENROUTER_API_KEY"],"api":"https://openrouter.ai/api/v1","models":{{"{model}":{{"name":"OpenRouter Test","reasoning":false,"tool_call":true,"modalities":{{"input":["text"],"output":["text"]}},"limit":{{"context":128000,"output":8192}}}}}}}}}},"models":{{}}}}"#
-        ),
-    )
-    .expect("openrouter catalog should be written");
-}
 
 pub(super) fn test_image_source(data: &str) -> ImageSource {
     ImageSource::base64("image/png", data, None)
@@ -155,19 +134,6 @@ impl mimir_provider::Provider for AskUserProvider {
     }
 }
 
-pub(super) fn cancelled_output() -> Box<mimir_agent::AgentOutput> {
-    Box::new(mimir_agent::AgentOutput {
-        message: Message::assistant(""),
-        usage: Usage::default(),
-        stop_reason: StopReason::Cancelled,
-        turns: 1,
-        tool_calls: Vec::new(),
-        execution: mimir_agent::ExecutionController::new(None)
-            .finish(mimir_agent::ExecutionTerminalCause::UserCancelled),
-        goal_completion: None,
-    })
-}
-
 pub(super) fn sample_plan(name: &str) -> PlanProposal {
     PlanProposal {
         name: name.to_string(),
@@ -215,33 +181,6 @@ pub(super) fn prompt_submission(text: &str) -> crate::state::SubmittedPrompt {
     crate::state::SubmittedPrompt::new(text.to_string(), Vec::new(), Vec::new())
 }
 
-pub(super) fn text_only_connection() -> crate::llm::connection::Connection {
-    let provider = mimir_provider::registry::ProviderSpec {
-        id: "text-only".to_string(),
-        name: "Text Only".to_string(),
-        base_url: "http://localhost".to_string(),
-        api_format: mimir_provider::registry::ApiFormat::OpenAiChatCompletions,
-        credential_kind: mimir_provider::registry::CredentialKind::ApiKey,
-        auth: mimir_provider::registry::AuthRequirement::None,
-        env_keys: Vec::new(),
-        headers: Vec::new(),
-        cache_hints: mimir_provider::ProviderCacheHintPolicy::disabled(),
-        cache_hints_configured: false,
-        default_model: "text-only-model".to_string(),
-        models: vec![mimir_provider::registry::ModelSpec {
-            context_window: Some(128_000),
-            ..mimir_provider::registry::ModelSpec::new("text-only-model")
-        }]
-        .into(),
-    };
-    crate::llm::connection::ConnectionDraft::new(
-        provider,
-        mimir_provider::registry::AuthStore::no_credentials(),
-    )
-    .with_model("text-only-model")
-    .expect("text-only test connection should resolve")
-}
-
 pub(super) fn empty_agent_output() -> mimir_agent::AgentOutput {
     mimir_agent::AgentOutput {
         message: Message::assistant(""),
@@ -280,15 +219,6 @@ pub(super) async fn handle_observed_agent_event(app: &mut App, event: SessionEve
         _ => None,
     };
     app.handle_agent_event_for_stream(Some(ActiveStreamKind::AgentTurn), Some(event), plan);
-}
-
-pub(super) async fn open_sessions_and_wait(app: &mut App) {
-    app.open_sessions();
-    let event = tokio::time::timeout(Duration::from_secs(1), app.events.next())
-        .await
-        .expect("sessions event should arrive")
-        .expect("event channel should stay open");
-    app.handle_event(event).await.unwrap();
 }
 
 pub(super) fn attach_noop_agent(app: &mut App) {
@@ -419,43 +349,6 @@ pub(super) fn attach_ask_user_agent(app: &mut App, calls: Arc<std::sync::atomic:
         .set_mode(app.session_mode());
 }
 
-pub(super) fn completed_subagent_snapshot(
-    id: &str,
-    description: &str,
-) -> crate::subagents::runs::SubagentSnapshot {
-    crate::subagents::runs::SubagentSnapshot {
-        attempt: 1,
-        id: id.to_string(),
-        agent: "explore".to_string(),
-        model: None,
-        description: description.to_string(),
-
-        continued: false,
-        status: crate::subagents::runs::SubagentRunStatus::Completed,
-        background: true,
-        parent_invocation_id: None,
-        turns: 3,
-        timeout: None,
-        remaining: None,
-        phase: "reserve".to_string(),
-        tool_uses: 2,
-        tokens: 1_024,
-        context_percent: 12.0,
-        compactions: 0,
-        elapsed: Duration::from_secs(2),
-        activity: "completed".to_string(),
-    }
-}
-
-pub(super) fn set_plan_lifecycle(app: &mut App, status: mimir_memory::PlanLifecycleStatus) {
-    let document = app
-        .state
-        .plan
-        .document()
-        .expect("plan document should exist before setting lifecycle");
-    app.state.plan.set_lifecycle(document.lifecycle(status));
-}
-
 pub(super) fn transcript_with_plan_lifecycle(
     document: &PlanDocument,
     status: mimir_memory::PlanLifecycleStatus,
@@ -494,22 +387,6 @@ pub(super) fn restore_plan_for_document(
     )?;
     app.restore_plan_for_session(projection.plan_lifecycle);
     Ok(())
-}
-
-pub(super) fn restore_without_plan_lifecycle(app: &mut App) {
-    app.restore_plan_for_session(None);
-}
-
-pub(super) fn open_plan_review(app: &mut App) {
-    app.state.set_input_mode(crate::state::InputMode::Plan);
-    app.session.mode = mimir_agent::SessionMode::Plan;
-    app.state.plan.start_session("session-a");
-    app.state
-        .plan
-        .review_sample_plan(crate::plan::tests::document(
-            ("ship-feature", "ship-feature", "ship-feature"),
-            sample_plan("ship-feature"),
-        ));
 }
 
 pub(super) async fn handle_next_session_event(app: &mut App, reason: &str) {
@@ -558,28 +435,6 @@ pub(super) async fn wait_for_active_session_entry(app: &mut App) {
     })
     .await
     .expect("session execution should start after prompt persistence");
-}
-
-pub(super) fn write_test_png(path: &std::path::Path) {
-    let image = image::DynamicImage::ImageRgba8(image::RgbaImage::from_pixel(
-        2,
-        2,
-        image::Rgba([0, 255, 0, 255]),
-    ));
-    image
-        .save_with_format(path, image::ImageFormat::Png)
-        .expect("test image should be written");
-}
-
-pub(super) async fn finish_loading(app: &mut App) {
-    tokio::time::timeout(Duration::from_secs(10), async {
-        while app.pending_transition.is_some() || app.pending_session_open.is_some() {
-            let event = app.events.next().await.unwrap();
-            app.handle_event(event).await.unwrap();
-        }
-    })
-    .await
-    .expect("loading task should finish");
 }
 
 // Drive the same durable acceptance event the TUI receives without blocking its input loop.

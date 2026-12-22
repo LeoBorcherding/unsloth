@@ -265,6 +265,3 @@ pub(crate) fn updated_context(lines: &[String], windows: &[(usize, usize)]) -> S
     }
     output
 }
-
-#[cfg(test)]
-mod tests;

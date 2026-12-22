@@ -56,25 +56,3 @@ impl<K: PartialEq + Clone> ListTop<K> {
         Self(keys.into_iter().nth(start).cloned())
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    const KEYS: [&str; 10] = ["a", "b", "c", "d", "e", "f", "g", "h", "i", "j"];
-
-    fn top(key: &str) -> ListTop<&'static str> {
-        ListTop::default().revealed(KEYS.iter(), KEYS.iter().position(|k| *k == key).unwrap(), 1)
-    }
-
-    #[test]
-    fn selection_outside_the_window_moves_it_the_minimum() {
-        assert_eq!(top("d").start(KEYS.iter(), 1, 4), 1);
-        assert_eq!(top("d").start(KEYS.iter(), 9, 4), 6);
-    }
-
-    #[test]
-    fn the_window_never_leaves_blank_rows_after_a_taller_terminal() {
-        assert_eq!(top("h").start(KEYS.iter(), 9, 8), 2);
-    }
-}

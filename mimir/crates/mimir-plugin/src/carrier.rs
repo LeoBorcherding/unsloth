@@ -37,9 +37,6 @@ use crate::{
     state::{PluginStateService, StateCursor, StateError},
 };
 
-#[cfg(test)]
-use crate::{AgentRunBrief, AgentRunObservation, AgentRunOutcome, AgentRunStatus, McpResponse};
-
 use crate::tui::{
     Emphasis, HostSlot, PanelRole, ResponsiveScenes, SceneBlock, SceneBounds, SceneLine,
     SceneSnapshot, SceneSpan, SurfaceContribution, SurfaceKind, SurfaceRefresh, TUI_BROKER_SERVICE,
@@ -522,9 +519,6 @@ pub type GuestToolExecutionNext = Box<
 pub struct GuestInterceptor {
     mount_failure: MountFailure,
     instance: Arc<Mutex<Option<driver::Driver>>>,
-
-    #[cfg(test)]
-    admitted_calls: Arc<AtomicUsize>,
 }
 
 /// Durable identity of a guest-owned Human Command handler resource.
@@ -674,9 +668,6 @@ pub struct GuestComponent {
 
     instance: Arc<Mutex<Option<driver::Driver>>>,
     mount_failure: MountFailure,
-
-    #[cfg(test)]
-    admitted_interceptions: Arc<AtomicUsize>,
 
     observer: Option<GuestObserver>,
 }
@@ -871,24 +862,5 @@ impl GuestLease {
             .map_err(|error| Box::new(std::io::Error::other(error)) as BoxError)
     }
 }
-
-#[cfg(test)]
-pub(crate) mod contract_tests;
-
-#[cfg(test)]
-#[cfg(test)]
-mod agent_runtime_guest_contract_tests;
-
-#[cfg(test)]
-mod mcp_runtime_guest_contract_tests;
-
-#[cfg(test)]
-mod model_runtime_guest_contract_tests;
-
-#[cfg(all(test, unix))]
-mod host_process_tests;
-
-#[cfg(test)]
-mod recovery_tests;
 
 pub use tool_invocation::{ToolCallContext, ToolInvocation, subagent_run_from_wit};

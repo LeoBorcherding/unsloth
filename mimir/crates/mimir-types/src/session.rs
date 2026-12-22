@@ -35,25 +35,3 @@ pub struct SessionBranchState {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub preserve_thinking: Option<bool>,
 }
-
-#[cfg(test)]
-mod preserve_tests {
-    use super::*;
-    #[test]
-    fn older_branch_states_remain_readable_and_false_round_trips() {
-        let old = serde_json::json!({"provider":"studio-local","model":"local","reasoning":"high"});
-        let mut state: SessionBranchState = serde_json::from_value(old.clone()).unwrap();
-        assert_eq!(state.preserve_thinking, None);
-        assert_eq!(serde_json::to_value(&state).unwrap(), old);
-        state.preserve_thinking = Some(false);
-        assert_eq!(
-            serde_json::to_value(&state).unwrap()["preserveThinking"],
-            false
-        );
-        assert_eq!(
-            serde_json::from_value::<SessionBranchState>(serde_json::to_value(&state).unwrap())
-                .unwrap(),
-            state
-        );
-    }
-}

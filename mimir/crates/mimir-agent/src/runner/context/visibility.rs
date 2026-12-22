@@ -41,13 +41,6 @@ pub(super) fn write_context_visibility(
     write_detail(details, CONTEXT_VISIBILITY_DETAILS_KEY, visibility);
 }
 
-#[cfg(test)]
-pub(in crate::runner) fn context_visibility_from_details(
-    details: &serde_json::Value,
-) -> Option<ContextVisibility> {
-    serde_json::from_value(details.get(CONTEXT_VISIBILITY_DETAILS_KEY)?.clone()).ok()
-}
-
 pub(in crate::runner) fn write_canonical_tool_metadata(
     details: &mut serde_json::Value,
     duration_ms: u64,

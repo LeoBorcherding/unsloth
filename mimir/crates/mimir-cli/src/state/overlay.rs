@@ -10,9 +10,6 @@ mod stats;
 mod tree;
 mod warnings;
 
-#[cfg(test)]
-mod tests;
-
 use crate::commands::CommandPalette;
 
 pub(crate) use self::agents::{

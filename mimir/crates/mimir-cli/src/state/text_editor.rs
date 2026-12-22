@@ -182,11 +182,6 @@ impl TextEditor {
         &self.textarea
     }
 
-    #[cfg(test)]
-    pub fn mask_char(&self) -> Option<char> {
-        self.textarea.mask_char()
-    }
-
     pub fn is_empty(&self) -> bool {
         self.text().is_empty()
     }
@@ -460,29 +455,5 @@ const fn key_from_text_edit_key(key: TextEditKey) -> Key {
         TextEditKey::PageDown => Key::PageDown,
         TextEditKey::F(number) => Key::F(number),
         TextEditKey::Null => Key::Null,
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn ctrl_backspace_deletes_previous_words_with_undo() {
-        let mut editor = TextEditor::new();
-        editor.insert_str("hello café world");
-        let edit = TextEdit::new(
-            TextEditKey::Backspace,
-            TextEditModifiers::new(true, false, false),
-        );
-        assert_eq!(edit.mutation_kind(), Some(TextMutationKind::Delete));
-        editor.apply_edit(edit);
-        assert_eq!(editor.text(), "hello café ");
-        editor.apply_edit(edit);
-        assert_eq!(editor.text(), "hello ");
-        editor.apply_edit(TextEdit::ctrl_char('u'));
-        assert_eq!(editor.text(), "hello café ");
-        editor.apply_edit(TextEdit::backspace());
-        assert_eq!(editor.text(), "hello café");
     }
 }

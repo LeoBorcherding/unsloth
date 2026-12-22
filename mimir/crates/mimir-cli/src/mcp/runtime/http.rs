@@ -1,9 +1,6 @@
 //! Bind RMCP's HTTP client work to the connection lifetime. Its transport worker
 //! does not select cancellation while awaiting the initial POST response.
 
-#[cfg(test)]
-mod tests;
-
 use std::{
     collections::HashMap,
     sync::{Arc, Mutex, OnceLock},

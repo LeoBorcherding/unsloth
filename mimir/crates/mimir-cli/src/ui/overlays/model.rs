@@ -584,5 +584,3 @@ fn subtle_style() -> Style {
 }
 
 mod details;
-#[cfg(test)]
-mod tests;

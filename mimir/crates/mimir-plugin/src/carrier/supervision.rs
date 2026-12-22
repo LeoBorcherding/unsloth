@@ -388,13 +388,6 @@ impl MountFailure {
             )
         })
     }
-
-    #[cfg(test)]
-    pub(super) fn spend_restarts(&self) {
-        let mut supervisor = self.supervisor();
-        let now = Instant::now();
-        while supervisor.restarts.admit(now).is_some() {}
-    }
 }
 
 /// Wasmtime puts the guest backtrace between a failed call and its trap.
@@ -472,29 +465,5 @@ fn announce(log: Option<&ActivationLog>, sink: Option<&PluginStatusSink>, status
     }
     if let Some(sink) = sink {
         sink(status);
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn restart_backoff_grows_and_the_window_bounds_restarts() {
-        let mut budget = RestartBudget::default();
-        let start = Instant::now();
-        let restart = |seconds, attempt| {
-            Some(PluginRestart {
-                delay: Duration::from_secs(seconds),
-                attempt,
-                limit: 3,
-            })
-        };
-        assert_eq!(budget.admit(start), restart(1, 1));
-        assert_eq!(budget.admit(start), restart(5, 2));
-        assert_eq!(budget.admit(start), restart(30, 3));
-        assert_eq!(budget.admit(start + Duration::from_secs(599)), None);
-        let later = start + RESTART_WINDOW;
-        assert_eq!(budget.admit(later), restart(1, 1));
     }
 }

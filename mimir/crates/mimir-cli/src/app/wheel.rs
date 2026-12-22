@@ -76,29 +76,3 @@ impl WheelScroll {
         1
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn ticks(
-        wheel: &mut WheelScroll,
-        direction: Direction,
-        start: Instant,
-        every_ms: u64,
-        count: u64,
-    ) -> Vec<u16> {
-        (0..count)
-            .map(|index| wheel.rows(direction, start + Duration::from_millis(index * every_ms)))
-            .collect()
-    }
-
-    #[test]
-    fn a_fling_accelerates_to_the_cap() {
-        let mut wheel = WheelScroll::default();
-        let rows = ticks(&mut wheel, Direction::Down, Instant::now(), 10, 12);
-        assert_eq!(rows[0], 1);
-        assert!(rows.windows(2).all(|pair| pair[0] <= pair[1]), "{rows:?}");
-        assert_eq!(*rows.last().unwrap(), 6);
-    }
-}

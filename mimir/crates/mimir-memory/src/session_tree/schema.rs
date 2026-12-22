@@ -249,21 +249,6 @@ impl<'de> Deserialize<'de> for SessionEntry {
 }
 
 impl SessionEntry {
-    #[cfg(test)]
-    pub(super) fn from_payload_for_test(
-        id: String,
-        parent_id: Option<String>,
-        timestamp: String,
-        payload: SessionEntryPayload,
-    ) -> Self {
-        Self {
-            id,
-            parent_id,
-            timestamp,
-            payload,
-        }
-    }
-
     #[must_use]
     pub fn new_tool_started(
         id: String,

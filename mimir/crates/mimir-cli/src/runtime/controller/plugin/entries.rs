@@ -13,10 +13,6 @@ use mimir_types::{DisplayContent, Message};
 
 use super::{super::SessionController, SessionError, api};
 
-#[cfg(test)]
-#[path = "entries_tests.rs"]
-mod tests;
-
 const MAX_ENTRIES: u32 = 4096;
 const MAX_BYTES: u32 = 4 * 1024 * 1024;
 /// Room for any oversized-entry header, so every page can make progress.

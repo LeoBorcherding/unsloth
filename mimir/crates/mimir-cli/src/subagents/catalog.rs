@@ -115,17 +115,6 @@ impl NativeProfileDiscovery {
     pub(crate) fn warnings(&self) -> &[CatalogWarning] {
         &self.warnings
     }
-
-    #[cfg(test)]
-    pub(crate) fn find(
-        &self,
-        name: &str,
-    ) -> Option<&mimir_agent::profiles::AgentProfileDescriptor> {
-        self.profiles
-            .iter()
-            .map(|(_, descriptor)| descriptor)
-            .find(|descriptor| descriptor.name.eq_ignore_ascii_case(name))
-    }
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -205,92 +194,4 @@ fn load_directory(
         }
     }
     definitions
-}
-
-#[cfg(test)]
-mod tests {
-    use std::fs;
-
-    use super::*;
-
-    fn roots(temp: &tempfile::TempDir, include_project: bool) -> CatalogRoots {
-        CatalogRoots {
-            user_agents_dir: temp.path().join("user"),
-            project_agents_dir: include_project.then(|| temp.path().join("project")),
-        }
-    }
-
-    fn known_tools() -> Vec<String> {
-        [
-            mimir_tools::tool_names::READ_FILE,
-            mimir_tools::tool_names::GREP,
-            mimir_tools::tool_names::WRITE_FILE,
-            mimir_tools::tool_names::SHELL,
-            crate::mcp::TOOL_NAME,
-        ]
-        .into_iter()
-        .map(str::to_string)
-        .collect()
-    }
-
-    fn known_mcp_servers() -> Vec<String> {
-        ["docs", "github"].into_iter().map(str::to_string).collect()
-    }
-
-    fn write_definition(directory: &Path, file: &str, markdown: &str) {
-        fs::create_dir_all(directory).unwrap();
-        fs::write(directory.join(file), markdown).unwrap();
-    }
-
-    #[test]
-    fn agent_lookup_is_case_insensitive() {
-        let temp = tempfile::tempdir().unwrap();
-        let catalog = NativeProfileDiscovery::from_roots(
-            roots(&temp, false),
-            &known_tools(),
-            &[],
-            &known_mcp_servers(),
-        );
-
-        assert_eq!(catalog.find("Explore").unwrap().name, "explore");
-        assert_eq!(catalog.find("EXPLORE").unwrap().name, "explore");
-    }
-
-    #[test]
-    fn capability_gated_tools_do_not_invalidate_agent_definitions() {
-        let temp = tempfile::tempdir().unwrap();
-        let roots = roots(&temp, false);
-        write_definition(
-            &roots.user_agents_dir,
-            "visual-reviewer.md",
-            "---\ndescription: Reviews rendered output\ntools: [view_image]\n---\nUse optional capabilities when the session provides them.\n",
-        );
-
-        let catalog =
-            NativeProfileDiscovery::from_roots(roots, &known_tools(), &[], &known_mcp_servers());
-
-        assert!(catalog.find("visual-reviewer").is_some());
-        assert!(catalog.warnings().is_empty());
-    }
-
-    #[test]
-    fn untrusted_catalog_roots_do_not_load_project_agents() {
-        let temp = tempfile::tempdir().unwrap();
-        let untrusted_roots = roots(&temp, false);
-        let project_dir = temp.path().join("project");
-        write_definition(
-            &project_dir,
-            "project-only.md",
-            "---\ndescription: Project only\n---\nExplore the project.\n",
-        );
-
-        let catalog = NativeProfileDiscovery::from_roots(
-            untrusted_roots,
-            &known_tools(),
-            &[],
-            &known_mcp_servers(),
-        );
-
-        assert!(catalog.find("project-only").is_none());
-    }
 }

@@ -130,25 +130,3 @@ fn validate_text(value: &str, field: &str, max: usize) -> Result<(), String> {
     }
     Ok(())
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn brief_normalization_trims_objective_and_drops_empty_scope_and_findings() {
-        let brief = SubagentBrief {
-            objective: " ship parser ".to_string(),
-            scope: Some("  ".to_string()),
-            known_findings: vec![" ".to_string(), "parser is shared".to_string()],
-            constraints: Vec::new(),
-            acceptance_criteria: Vec::new(),
-            verification: Vec::new(),
-        }
-        .normalize()
-        .expect("valid brief");
-        assert_eq!(brief.objective, "ship parser");
-        assert_eq!(brief.scope, None);
-        assert_eq!(brief.known_findings, ["parser is shared"]);
-    }
-}

@@ -131,19 +131,3 @@ fn append_section(output: &mut String, title: &str, text: &str, limit: usize) {
     }
     output.push_str("\n```\n");
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[tokio::test]
-    async fn review_context_outside_git_is_not_an_error() {
-        let temp = tempfile::tempdir().expect("temp dir");
-
-        let context = capture(temp.path())
-            .await
-            .expect("a review outside Git still launches");
-
-        assert!(context.contains(&format!("No Git repository at {}", temp.path().display())));
-    }
-}

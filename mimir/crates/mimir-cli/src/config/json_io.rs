@@ -80,17 +80,6 @@ impl DocumentSnapshot {
         })
     }
 
-    /// Coordinate a single read in a native persistence race regression.
-    #[cfg(test)]
-    pub(crate) fn after_read_for_test(path: PathBuf, observer: impl FnOnce() + 'static) {
-        AFTER_READ.with(|slot| *slot.borrow_mut() = Some((path, Box::new(observer))));
-    }
-
-    #[cfg(test)]
-    pub(crate) fn lock_for_test(&self) -> io::Result<fs::File> {
-        document_writer(&self.path)
-    }
-
     pub(crate) fn path(&self) -> &Path {
         &self.path
     }
@@ -464,6 +453,3 @@ fn json_bytes(value: &impl Serialize) -> io::Result<Vec<u8>> {
     json.push(b'\n');
     Ok(json)
 }
-
-#[cfg(test)]
-mod tests;

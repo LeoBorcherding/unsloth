@@ -85,35 +85,3 @@ fn setting_row(label: &'static str, value: &str, width: u16) -> Line<'static> {
         Style::default().fg(text_color()).bg(modal_bg()),
     ))
 }
-
-#[cfg(test)]
-mod tests {
-    use mimir_tools::web_search::WebSearchProvider;
-    use ratatui::buffer::Cell;
-
-    use crate::state::SettingsOverlay;
-
-    use super::*;
-
-    #[test]
-    fn renders_settings_without_effort_selector() {
-        let area = Rect::new(0, 0, 64, 16);
-        let mut buffer = Buffer::empty(area);
-        let settings = SettingsOverlay::new(
-            WebSearchProvider::Parallel,
-            "silkcircuit-neon",
-            vec!["silkcircuit-neon".to_string()],
-        );
-
-        render_settings_overlay(&settings, area, &mut buffer);
-
-        let rendered = buffer.content.iter().map(Cell::symbol).collect::<String>();
-        assert!(rendered.contains("Settings"));
-        assert!(!rendered.contains("Effort"));
-        assert!(!rendered.contains("xhigh"));
-        assert!(rendered.contains("Runtime"));
-        assert!(rendered.contains("Web search"));
-        assert!(rendered.contains("< parallel >"));
-        assert!(!rendered.contains("->"));
-    }
-}

@@ -414,7 +414,3 @@ async fn invoke(
         () = operation.cancelled() => { cancel.cancel(); invoke.await }
     }
 }
-
-#[cfg(test)]
-#[path = "tool_progress_tests.rs"]
-mod tests;

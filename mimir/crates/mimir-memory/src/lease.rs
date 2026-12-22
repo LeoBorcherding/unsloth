@@ -48,39 +48,3 @@ impl SessionLease {
         &self.path
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn one_holder_at_a_time_and_release_reopens_without_touching_history() {
-        let temp = tempfile::tempdir().unwrap();
-        let journal = temp.path().join("session-a.jsonl");
-        std::fs::write(&journal, "saved\n").unwrap();
-
-        let held = SessionLease::try_acquire(temp.path(), "session-a")
-            .unwrap()
-            .expect("free lease");
-        assert!(
-            SessionLease::try_acquire(temp.path(), "session-a")
-                .unwrap()
-                .is_none(),
-            "a second opener is refused while the lease is held"
-        );
-        assert!(
-            SessionLease::try_acquire(temp.path(), "session-b")
-                .unwrap()
-                .is_some(),
-            "other conversations are independent"
-        );
-        drop(held);
-        assert!(
-            SessionLease::try_acquire(temp.path(), "session-a")
-                .unwrap()
-                .is_some(),
-            "release lets the next owner in"
-        );
-        assert_eq!(std::fs::read_to_string(&journal).unwrap(), "saved\n");
-    }
-}

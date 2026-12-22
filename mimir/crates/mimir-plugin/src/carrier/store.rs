@@ -502,8 +502,6 @@ pub(super) struct GuestActivation {
     pub(super) instance: Arc<Mutex<Option<super::driver::Driver>>>,
 
     pub(super) next_operation: Arc<AtomicU64>,
-    #[cfg(test)]
-    pub(super) admitted_interceptions: Arc<super::AtomicUsize>,
     pub(super) recovery_ledger: Arc<Mutex<GuestRecoveryLedger>>,
     pub(super) registered_interception_handlers: Arc<Mutex<HashSet<GuestAgentInterceptorCallback>>>,
 
@@ -528,9 +526,6 @@ impl GuestActivation {
         GuestInterceptor {
             mount_failure: self.mount_failure.clone(),
             instance: Arc::clone(&self.instance),
-
-            #[cfg(test)]
-            admitted_calls: Arc::clone(&self.admitted_interceptions),
         }
     }
 }

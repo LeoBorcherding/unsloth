@@ -325,11 +325,6 @@ impl<I: Clone + PartialEq + Send + Sync> Reconciler<I> {
         self.entries.get(id).map(|entry| Arc::clone(&entry.mount))
     }
 
-    #[cfg(test)]
-    pub(crate) fn insert_mounted(&mut self, id: String, applied: I, mount: Arc<MountHandle>) {
-        self.entries.insert(id, Live { applied, mount });
-    }
-
     async fn retire(&mut self, id: &str) -> Retirement {
         let retirement = self.entries[id].mount.retire().await;
         if retirement != Retirement::Pending {

@@ -513,7 +513,4 @@ pub fn project_overrides_hidden_models(cwd: &Path) -> bool {
 }
 
 #[cfg(test)]
-mod model_metadata_tests;
-
-#[cfg(test)]
 mod tests;

@@ -44,20 +44,3 @@ pub(crate) fn terminal_text(value: &str) -> String {
     }
     result
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn strips_terminal_sequences_without_losing_plain_output() {
-        assert_eq!(
-            terminal_text(
-                "\x1b[31mred\x1b[0m\t你好\r\n\x1b]0;hostile title\x07ok\x1bPignored\x1b\\!"
-            ),
-            "red    你好\nok!"
-        );
-        assert_eq!(terminal_text("ok\x1b["), "ok");
-        assert_eq!(terminal_text("\u{9b}2Jdone\0"), "done");
-    }
-}

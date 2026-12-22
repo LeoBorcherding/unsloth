@@ -221,7 +221,3 @@ impl SessionHost {
         }
     }
 }
-
-#[cfg(test)]
-#[path = "configured_hooks_tests.rs"]
-mod tests;

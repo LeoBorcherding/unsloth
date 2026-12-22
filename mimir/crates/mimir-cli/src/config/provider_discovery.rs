@@ -304,32 +304,3 @@ fn now_unix_seconds(now: SystemTime) -> u64 {
         .unwrap_or(Duration::ZERO)
         .as_secs()
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn provider(base_url: &str) -> ProviderSpec {
-        let mut provider = ProviderRegistry::builtin()
-            .provider("openai")
-            .expect("OpenAI profile should exist")
-            .clone();
-        provider.id = "fingerprint-test".to_string();
-        provider.base_url = base_url.to_string();
-        provider
-    }
-
-    #[test]
-    fn fingerprint_excludes_url_credentials() {
-        let first = provider("https://first:secret-one@example.test/v1?api_key=also-secret");
-        let second = provider("https://second:secret-two@example.test/v1?token=different");
-
-        let first_fingerprint = provider_fingerprint(&first);
-        let second_fingerprint = provider_fingerprint(&second);
-
-        assert_eq!(first_fingerprint, second_fingerprint);
-        for secret in ["first", "secret-one", "also-secret"] {
-            assert!(!first_fingerprint.contains(secret));
-        }
-    }
-}

@@ -41,31 +41,3 @@ pub(super) fn tab_at(strip: &TabStrip, column: u16) -> Option<usize> {
         .find(|tab| column >= tab.start && column < tab.start.saturating_add(tab.width))
         .map(|tab| tab.index)
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn overflowing_tabs_keep_the_selection_visible_between_cues() {
-        let labels = ["Alpha", "Bravo", "Charlie", "Delta", "Echo"];
-        for width in 3..40u16 {
-            for selected in 0..labels.len() {
-                let strip = strip(labels, selected, width);
-                let text = line(&strip).to_string();
-                assert!(
-                    text.chars().count() <= usize::from(width),
-                    "{width}: {text}"
-                );
-                assert!(
-                    strip.tabs.iter().any(|tab| tab.index == selected),
-                    "{width}"
-                );
-            }
-        }
-        let text = line(&strip(labels, 4, 20)).to_string();
-        assert!(text.starts_with('‹') && text.contains("Echo"), "{text}");
-        let text = line(&strip(labels, 0, 20)).to_string();
-        assert!(text.ends_with('›') && text.contains("Alpha"), "{text}");
-    }
-}

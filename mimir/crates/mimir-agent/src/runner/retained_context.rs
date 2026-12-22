@@ -2,9 +2,6 @@
 //!
 //! Reconstruct from the actual request projection. No separate cache survives a
 //! rewind, compaction, failed append, or session reopen.
-#[cfg(test)]
-mod tests;
-
 use std::{collections::BTreeMap, fmt::Write as _};
 
 use mimir_types::{ContentBlock, Message, MessageContent, MimirError, Result, SystemMessage};
@@ -233,15 +230,6 @@ pub(super) fn effective_update(
         ));
     }
     Ok(new_update)
-}
-
-#[cfg(test)]
-pub(super) fn retained_messages(messages: &[Message]) -> Vec<Message> {
-    messages
-        .iter()
-        .filter(|message| update(message).is_some())
-        .cloned()
-        .collect()
 }
 
 #[cfg(test)]

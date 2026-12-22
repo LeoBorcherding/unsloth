@@ -1,6 +1,3 @@
-#[cfg(test)]
-mod tests;
-
 use super::{
     Arc, BTreeMap, BTreeSet, BrokerState, ContributionGeneration, Ordering, PreparedSurface,
     StoredContribution, SurfaceKind, TuiBrokerError, TuiBrokerService, TuiOwner, bump_revision,

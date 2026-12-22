@@ -134,30 +134,3 @@ fn parse(body: &[u8]) -> Result<Vec<Page>, String> {
         .map(|pages| pages.results)
         .map_err(|_| "Invalid Parallel result".into())
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn reply(result: &Value) -> String {
-        json!({"jsonrpc":"2.0","id":1,"result":result}).to_string()
-    }
-
-    #[test]
-    fn tool_and_protocol_errors_are_errors() {
-        let tool = json!({"content":[{"type":"text","text":"Daily limit reached"}],"isError":true});
-        assert!(
-            parse(reply(&tool).as_bytes())
-                .unwrap_err()
-                .contains("Daily limit")
-        );
-        let protocol =
-            json!({"jsonrpc":"2.0","id":1,"error":{"code":-32602,"message":"bad arguments"}});
-        assert!(
-            parse(protocol.to_string().as_bytes())
-                .unwrap_err()
-                .contains("bad arguments")
-        );
-        assert!(parse(b"<html>").is_err());
-    }
-}

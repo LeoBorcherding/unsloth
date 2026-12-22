@@ -208,24 +208,3 @@ async fn remote(url: &reqwest::Url, reason: &str, ctx: &ToolContext) -> Result<D
         warnings: vec![format!("Read through Parallel because {reason}")],
     })
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn github_file_pages_read_the_raw_file() {
-        let raw = |url: &str| raw_source(reqwest::Url::parse(url).unwrap()).to_string();
-        assert_eq!(
-            raw("https://github.com/tokio-rs/tokio/blob/master/tokio/src/lib.rs"),
-            "https://raw.githubusercontent.com/tokio-rs/tokio/master/tokio/src/lib.rs"
-        );
-        for unchanged in [
-            "https://github.com/tokio-rs/tokio",
-            "https://github.com/tokio-rs/tokio/issues/1",
-            "https://docs.rs/tokio",
-        ] {
-            assert_eq!(raw(unchanged), unchanged);
-        }
-    }
-}

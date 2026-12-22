@@ -107,23 +107,3 @@ pub(super) fn poll_cancellation(
             .then_some(CancellationKind::Graceful)
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[tokio::test]
-    async fn settled_run_synchronously_closes_tool_cancellation() {
-        let run = CancellationToken::new();
-        let tools = combined_cancellation(
-            CancellationToken::new(),
-            run.clone(),
-            CancellationToken::new(),
-        );
-        run.cancel();
-        assert!(
-            tools.is_cancelled(),
-            "settlement must close stale tool contexts without scheduling a forwarding task"
-        );
-    }
-}

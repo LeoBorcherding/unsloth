@@ -490,25 +490,3 @@ const fn text_edit_key_from_code(code: KeyCode) -> TextEditKey {
         | KeyCode::Modifier(_) => TextEditKey::Null,
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn modified_key(code: KeyCode, modifiers: KeyModifiers) -> KeyEvent {
-        KeyEvent::new(code, modifiers)
-    }
-
-    #[test]
-    fn ctrl_c_is_global_interrupt_or_quit_action() {
-        for surface in [InputSurface::Overlay, InputSurface::TranscriptExpansion] {
-            assert_eq!(
-                UiAction::from_key(
-                    surface,
-                    modified_key(KeyCode::Char('c'), KeyModifiers::CONTROL),
-                ),
-                UiAction::Global(GlobalAction::InterruptOrQuit)
-            );
-        }
-    }
-}

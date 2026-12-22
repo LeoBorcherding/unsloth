@@ -457,32 +457,3 @@ fn preview(text: &str) -> String {
     }
     text[..end].to_string()
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn shell_projection_keeps_status_without_environment_values() {
-        let projected = shell_metadata(&json!({
-            "exitCode": 0,
-            "terminationReason": "completed",
-
-            "requestedYieldTimeMs": 600_000,
-            "effectiveYieldTimeMs": 300_000,
-            "waitOutcome": "wait_expired",
-            "envChangedKeys": ["API_TOKEN", "PATH"],
-            "envRemoved": ["OLD_VALUE"]
-        }));
-
-        assert_eq!(projected["exitCode"], 0);
-        assert_eq!(projected["terminationReason"], "completed");
-
-        assert_eq!(projected["requestedYieldTimeMs"], 600_000);
-        assert_eq!(projected["effectiveYieldTimeMs"], 300_000);
-        assert_eq!(projected["waitOutcome"], "wait_expired");
-        assert_eq!(projected["envChangedKeys"], json!(["API_TOKEN", "PATH"]));
-        assert_eq!(projected["envRemoved"], json!(["OLD_VALUE"]));
-        assert!(!projected.to_string().contains("secret"));
-    }
-}

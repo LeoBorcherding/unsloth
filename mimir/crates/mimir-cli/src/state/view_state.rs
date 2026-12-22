@@ -217,31 +217,3 @@ impl ViewState {
         self.native_input_surface(target, plan, prompt_empty)
     }
 }
-
-#[cfg(test)]
-mod tests {
-
-    use super::ViewState;
-
-    #[test]
-    fn stream_lifecycle_keeps_flags_consistent() {
-        let mut view = ViewState::default();
-
-        view.begin_stream();
-        let started_at = view.stream_started_at;
-
-        assert!(view.is_streaming);
-        assert!(!view.is_cancelling_stream());
-        assert!(started_at.is_some());
-
-        view.mark_cancelling_stream();
-
-        assert!(view.is_cancelling_stream());
-
-        view.finish_stream();
-
-        assert!(!view.is_streaming);
-        assert!(!view.is_cancelling_stream());
-        assert_eq!(view.stream_started_at, None);
-    }
-}

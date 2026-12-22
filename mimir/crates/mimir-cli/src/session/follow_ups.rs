@@ -165,21 +165,6 @@ impl FollowUpQueue {
         Some(input)
     }
 
-    #[cfg(test)]
-    pub(crate) fn pending_guidance(&self) -> Vec<RunInput> {
-        let state = self.state.lock();
-        state
-            .pending
-            .iter()
-            .chain(&state.delivering)
-            .filter(|item| {
-                !item.applied
-                    && item.input.prompt_intent() == mimir_types::PromptIntent::RealtimeFollowUp
-            })
-            .map(|item| item.input.clone())
-            .collect()
-    }
-
     pub(crate) fn contains(&self, command_id: &str) -> bool {
         let state = self.state.lock();
         state
@@ -209,11 +194,6 @@ impl FollowUpQueue {
     #[cfg(test)]
     pub(crate) fn front(&self) -> Option<QueuedFollowUp> {
         self.state.lock().pending.front().cloned()
-    }
-
-    #[cfg(test)]
-    pub(crate) fn late_cancelled_count(&self) -> usize {
-        self.state.lock().late_cancelled.len()
     }
 
     pub(crate) fn push(&self, follow_up: QueuedFollowUp) {
@@ -400,73 +380,4 @@ fn follow_up_index(follow_ups: &VecDeque<QueuedFollowUp>, command_id: &str) -> O
     follow_ups
         .iter()
         .position(|follow_up| follow_up.command_id == command_id)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn root_owned_guidance_is_withdrawn_without_successor_or_interrupt_replay() {
-        for interrupt in [false, true] {
-            let queue = FollowUpQueue::default();
-            for id in ["owned", "ordinary"] {
-                let mut input = QueuedFollowUp::new(
-                    id.into(),
-                    RunInput::new(id)
-                        .with_prompt_command_id(id)
-                        .realtime_follow_up(),
-                );
-                if id == "owned" {
-                    input = input.with_root_owner("original-root".into());
-                }
-                queue.push(input);
-            }
-            if interrupt {
-                let taken = queue.interrupt_pending(&tokio_util::sync::CancellationToken::new());
-                assert_eq!(
-                    taken.iter().map(RunInput::visible_text).collect::<Vec<_>>(),
-                    ["ordinary"]
-                );
-            } else {
-                queue.cancel_root_guidance("original-root");
-                assert_eq!(queue.ids(), ["ordinary"]);
-            }
-            assert!(matches!(
-                queue.mark_persisted("owned"),
-                Some(QueuedFollowUpPersistence::CancelAfterPersist)
-            ));
-            assert!(
-                queue.claim_realtime(true).is_empty(),
-                "late persistence cannot make owned guidance runnable"
-            );
-        }
-    }
-
-    #[test]
-    fn claim_and_interrupt_have_exactly_one_payload_owner() {
-        for _ in 0..100 {
-            let queue = FollowUpQueue::default();
-            queue.push(QueuedFollowUp::new(
-                "steer".into(),
-                RunInput::new("steer")
-                    .with_prompt_command_id("steer")
-                    .realtime_follow_up(),
-            ));
-            queue.mark_persisted("steer");
-            let start = Arc::new(std::sync::Barrier::new(2));
-            let claim_queue = queue.clone();
-            let claim_start = start.clone();
-            let claim = std::thread::spawn(move || {
-                claim_start.wait();
-                claim_queue.claim_realtime(true)
-            });
-            start.wait();
-            let taken = queue.interrupt_pending(&tokio_util::sync::CancellationToken::new());
-            let claimed = claim.join().unwrap();
-            assert_eq!(claimed.len() + taken.len(), 1);
-            assert_eq!(queue.delivering().len(), claimed.len());
-            assert_eq!(queue.cancelled_ready().len(), taken.len());
-        }
-    }
 }

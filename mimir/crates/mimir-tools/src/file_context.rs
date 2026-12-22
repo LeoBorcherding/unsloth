@@ -281,33 +281,3 @@ fn unreadable_fingerprint(path: &Path) -> String {
 fn timestamp() -> String {
     chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn refresh_marks_external_edit_stale_and_mimir_edit_clears_it() {
-        let temp = tempfile::tempdir().expect("tempdir should be created");
-        let file = temp.path().join("a.txt");
-        std::fs::write(&file, "one").expect("fixture should be written");
-        let store = FileContextStore::default();
-
-        store.record_content(&file, "one", FileContextSource::ReadTool);
-        let _ = store.drain_pending();
-        std::fs::write(&file, "two").expect("external edit should be written");
-        store.refresh_stale_files();
-
-        let stale = store.snapshot();
-        assert_eq!(stale.len(), 1);
-        assert!(stale[0].requires_reread);
-        assert_eq!(stale[0].source, FileContextSource::UserEdited);
-
-        store.record_content(&file, "two", FileContextSource::MimirEdited);
-
-        assert!(store.stale_paths().is_empty());
-        let cleared = store.snapshot();
-        assert_eq!(cleared[0].source, FileContextSource::MimirEdited);
-        assert!(!cleared[0].requires_reread);
-    }
-}

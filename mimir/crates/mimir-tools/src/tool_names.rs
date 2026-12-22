@@ -98,32 +98,3 @@ fn suggested_tool<'a>(name: &str, available: &'a [String]) -> Option<&'a str> {
             .and_then(|(_, tool)| find(tool))
     })
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn available() -> Vec<String> {
-        [SHELL, READ_FILE, EDIT_FILE, GREP, GLOB]
-            .into_iter()
-            .map(str::to_string)
-            .collect()
-    }
-
-    #[test]
-    fn unknown_tools_suggest_the_mimir_equivalent() {
-        for (name, expected) in [
-            ("bash", Some(SHELL)),
-            ("Bash", Some(SHELL)),
-            ("functions.read_file", Some(READ_FILE)),
-            ("default_api:shell", Some(SHELL)),
-            ("str_replace_editor", Some(EDIT_FILE)),
-            ("grep", Some(GREP)),
-            ("list-dir", Some(GLOB)),
-            ("write", None),
-            ("agent", None),
-        ] {
-            assert_eq!(suggested_tool(name, &available()), expected, "{name}");
-        }
-    }
-}

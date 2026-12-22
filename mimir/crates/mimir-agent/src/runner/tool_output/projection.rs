@@ -502,17 +502,6 @@ pub(in crate::runner) fn clear_oldest_tool_output_for_pressure(
     None
 }
 
-#[cfg(test)]
-pub(in crate::runner) fn hydrate_artifact_recovery_paths(
-    messages: &mut [mimir_types::Message],
-    artifact_root: Option<&Path>,
-) {
-    let filesystem = artifact_root
-        .and_then(|path| ContainedDir::open(path, false).ok().flatten())
-        .map(|root| ArtifactFilesystem { root });
-    hydrate_artifact_recovery_paths_from_filesystem(messages, filesystem.as_ref());
-}
-
 pub(in crate::runner) fn hydrate_artifact_recovery_paths_from_filesystem(
     messages: &mut [mimir_types::Message],
     artifact_root: Option<&ArtifactFilesystem>,

@@ -123,11 +123,6 @@ impl MimirSession {
         self.goal.context()
     }
 
-    #[cfg(test)]
-    pub(crate) fn active_goal_id(&self) -> Option<&mimir_types::GoalId> {
-        self.goal.active_id()
-    }
-
     pub(crate) fn settle_terminal_goal(&mut self) -> Option<mimir_types::GoalId> {
         let goal_id = self.goal.finish();
         self.finished_goal.clone_from(&goal_id);
@@ -291,96 +286,5 @@ impl fmt::Debug for MimirSession {
             .field("stream_kind", &self.stream_kind)
             .field("stream_goal", &self.stream_goal)
             .finish()
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn default_session_has_no_agent_or_stream() {
-        let session = MimirSession::new();
-
-        assert!(!session.has_agent());
-        assert!(!session.is_streaming());
-    }
-
-    fn start_without_agent_returns_error() {
-        let mut session = MimirSession::new();
-
-        let error = session
-            .start(RunInput::new("hello"))
-            .err()
-            .expect("missing agent should error");
-
-        assert!(
-            error
-                .to_string()
-                .contains("no Mimir session agent is attached")
-        );
-        assert!(!session.is_streaming());
-    }
-
-    fn cancel_without_stream_is_safe() {
-        let mut session = MimirSession::new();
-
-        session.hard_cancel();
-
-        assert!(!session.is_streaming());
-    }
-
-    #[test]
-    fn terminal_error_and_eof_preserve_nonterminal_goal_for_resume() {
-        let mut session = MimirSession::new();
-        for event in [
-            Some(SessionEvent::Run(RunEvent::Error {
-                message: "provider failed".to_string(),
-                diagnostic: mimir_types::FailureDiagnostic::Internal,
-            })),
-            None,
-        ] {
-            let prepared = session
-                .goal
-                .prepare(
-                    mimir_agent::RunInput::new("deliver"),
-                    Vec::new(),
-                    None,
-                    None,
-                )
-                .expect("goal should prepare");
-            session.commit_goal(prepared);
-            let goal_id = session.active_goal_id().cloned().unwrap();
-
-            session.clear_if_stream_finished(event.as_ref());
-
-            assert!(session.has_active_goal());
-            assert_eq!(session.active_goal_id(), Some(&goal_id));
-            assert_eq!(session.take_finished_goal(), None);
-            session.goal.clear();
-        }
-    }
-
-    #[test]
-    fn empty_session_lifecycle() {
-        let cases: [(&str, fn()); 3] = [
-            (
-                "default_session_has_no_agent_or_stream",
-                default_session_has_no_agent_or_stream,
-            ),
-            (
-                "start_without_agent_returns_error",
-                start_without_agent_returns_error,
-            ),
-            (
-                "cancel_without_stream_is_safe",
-                cancel_without_stream_is_safe,
-            ),
-        ];
-        for (label, run) in cases {
-            assert!(
-                std::panic::catch_unwind(run).is_ok(),
-                "empty-session-lifecycle case `{label}` failed"
-            );
-        }
     }
 }

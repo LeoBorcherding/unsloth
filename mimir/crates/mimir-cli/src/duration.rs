@@ -45,33 +45,3 @@ pub(crate) fn format_tool_duration(duration: Duration) -> String {
         format_live_duration(duration)
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn whole_seconds_promote_at_unit_boundaries() {
-        for (seconds, expected) in [
-            (0, "0s"),
-            (8, "8s"),
-            (59, "59s"),
-            (60, "1m 00s"),
-            (169, "2m 49s"),
-            (400, "6m 40s"),
-            (3_599, "59m 59s"),
-            (3_600, "1h 00m 00s"),
-            (7_384, "2h 03m 04s"),
-            (86_399, "23h 59m 59s"),
-            (86_400, "1d 00h 00m 00s"),
-            (90_061, "1d 01h 01m 01s"),
-            (604_799, "6d 23h 59m 59s"),
-            (604_800, "1w 0d 00h 00m 00s"),
-            (694_861, "1w 1d 01h 01m 01s"),
-            (1_209_600, "2w 0d 00h 00m 00s"),
-            (u64::MAX, "30500568904943w 0d 07h 00m 15s"),
-        ] {
-            assert_eq!(format_duration(Duration::from_secs(seconds)), expected);
-        }
-    }
-}

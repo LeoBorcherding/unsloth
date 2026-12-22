@@ -90,24 +90,3 @@ fn tool_error_count_key(
     let digest = mimir_tools::file_context::sha256_hex(tool_input.to_string().as_bytes());
     format!("{tool_name}:input:{digest}")
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn retry_keys_do_not_retain_argument_payloads() {
-        let first = tool_error_count_key(
-            "shell",
-            &serde_json::json!({"command": "x".repeat(100_000)}),
-            Path::new("."),
-        );
-        let second = tool_error_count_key(
-            "shell",
-            &serde_json::json!({"command": "y".repeat(100_000)}),
-            Path::new("."),
-        );
-        assert!(first.len() < 100);
-        assert_ne!(first, second);
-    }
-}

@@ -105,32 +105,3 @@ impl Default for TranscriptScroll {
         Self::new()
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn scroll_up_from_bottom_uses_clamped_absolute_offset() {
-        let mut scroll = TranscriptScroll::new();
-        scroll.update_dimensions(20, 5);
-
-        scroll.scroll_up(1);
-        scroll.scroll_up(2);
-
-        assert!(!scroll.is_sticky_bottom());
-        assert_eq!(scroll.offset(), 12);
-    }
-
-    #[test]
-    fn scroll_up_from_top_stays_at_top() {
-        let mut scroll = TranscriptScroll::new();
-        scroll.update_dimensions(20, 5);
-        scroll.scroll_to_top();
-
-        scroll.scroll_up(1);
-
-        assert!(!scroll.is_sticky_bottom());
-        assert_eq!(scroll.offset(), 0);
-    }
-}

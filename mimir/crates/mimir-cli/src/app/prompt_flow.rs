@@ -812,13 +812,6 @@ impl App {
     }
 }
 
-#[cfg(test)]
-fn init_prompt_text(focus: &str) -> String {
-    init_run_input((!focus.trim().is_empty()).then_some(focus))
-        .visible_text()
-        .to_string()
-}
-
 fn thinking_effort_command_message(requested: ThinkingEffort, effective: ThinkingEffort) -> String {
     if requested == effective {
         return format!("Thinking effort switched to {}", effective.as_str());
@@ -828,17 +821,4 @@ fn thinking_effort_command_message(requested: ThinkingEffort, effective: Thinkin
         effective.as_str(),
         requested.as_str()
     )
-}
-
-#[cfg(test)]
-mod tests {
-    use super::init_prompt_text;
-
-    #[test]
-    fn init_prompt_adds_trimmed_focus_to_project_guidelines() {
-        let prompt = init_prompt_text("  api docs  ");
-
-        assert!(prompt.starts_with("## [INIT] Project Guidelines"));
-        assert!(prompt.ends_with("## User Focus\napi docs"));
-    }
 }

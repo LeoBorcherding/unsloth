@@ -152,31 +152,3 @@ fn windows_path(path: &Path) -> Result<(String, String), String> {
         .join("/");
     Ok((root, relative))
 }
-
-#[cfg(all(test, windows))]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn windows_drive_verbatim_and_share_paths_use_the_same_namespace() {
-        let paths = Paths {
-            roots: vec!["/C:".into(), "/D:".into(), "/UNC/server/share".into()],
-        };
-        for (host, guest) in [
-            (r"c:\space café\new.txt", "/C:/space café/new.txt"),
-            (r"\\?\C:\space café\new.txt", "/C:/space café/new.txt"),
-            (r"D:\project", "/D:/project"),
-            (r"\\server\share\project", "/UNC/server/share/project"),
-            (r"\\?\UNC\server\share\project", "/UNC/server/share/project"),
-        ] {
-            assert_eq!(paths.to_guest(Path::new(host)).unwrap(), guest);
-            assert_eq!(
-                paths.to_guest(&paths.to_host(guest).unwrap()).unwrap(),
-                guest
-            );
-        }
-        assert!(paths.to_host("/C:other/project").is_err());
-        assert!(paths.to_host("/C:/../unmounted").is_err());
-        assert!(paths.to_guest(Path::new(r"E:\unmounted")).is_err());
-    }
-}

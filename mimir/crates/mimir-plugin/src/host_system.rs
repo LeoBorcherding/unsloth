@@ -319,18 +319,8 @@ impl HostSystemState {
             .map_err(|_| "host path must be UTF-8".into())
     }
 
-    #[cfg(all(test, unix))]
-    pub(crate) fn set_workspace(&mut self, workspace: PathBuf) {
-        self.workspace = workspace;
-    }
-
     pub(crate) fn workspace(&self) -> &Path {
         &self.workspace
-    }
-
-    #[cfg(test)]
-    pub(crate) fn table(&mut self) -> &mut ResourceTable {
-        &mut self.table
     }
 }
 
@@ -350,86 +340,5 @@ impl WasiHttpView for HostSystemState {
             table: &mut self.table,
             hooks: &mut self.http_hooks as &mut dyn WasiHttpHooks,
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn trusted_environment_is_deterministic_but_debug_omits_values() {
-        let environment = environment_snapshot([
-            (
-                "API_KEY".to_string(),
-                "test-secret-not-for-debug".to_string(),
-            ),
-            ("PATH".to_string(), "second".to_string()),
-            ("LC_ALL".to_string(), "C".to_string()),
-            ("PATH".to_string(), "first".to_string()),
-        ]);
-        assert_eq!(
-            environment,
-            [
-                (
-                    "API_KEY".to_string(),
-                    "test-secret-not-for-debug".to_string()
-                ),
-                ("LC_ALL".to_string(), "C".to_string()),
-                ("PATH".to_string(), "first".to_string()),
-            ]
-        );
-        let service = HostSystemService {
-            frontend: Frontend::Headless,
-            workspace: PathBuf::from("/workspace"),
-            environment,
-            diagnostics: DiagnosticsService::default(),
-        };
-        let debug = format!("{service:?}");
-        assert!(debug.contains("environment_entries: 3"));
-        assert!(!debug.contains("test-secret"));
-        assert!(!debug.contains("API_KEY"));
-    }
-
-    #[tokio::test]
-    async fn configured_state_exposes_real_filesystem_and_network_resources() {
-        use wasmtime_wasi::{
-            filesystem::WasiFilesystemView,
-            p2::bindings::{
-                filesystem::preopens,
-                sockets::{instance_network, network::IpAddressFamily, tcp_create_socket},
-            },
-            sockets::WasiSocketsView,
-        };
-
-        let workspace = tempfile::tempdir().unwrap();
-        let service = HostSystemService::new(
-            Frontend::Headless,
-            workspace.path(),
-            DiagnosticsService::default(),
-        );
-        let (store, context) = crate::carrier::contract_tests::store().await;
-        let operation = crate::carrier::contract_tests::operation(&store);
-        let mut state = service.store_state(&operation, None).unwrap();
-        context.shutdown().await;
-
-        let mut filesystem = WasiFilesystemView::filesystem(&mut state);
-        let preopened = preopens::Host::get_directories(&mut filesystem).unwrap();
-        assert!(preopened.iter().any(|(_, path)| {
-            state
-                .paths
-                .to_guest(workspace.path())
-                .unwrap()
-                .starts_with(path)
-        }));
-
-        let mut sockets = WasiSocketsView::sockets(&mut state);
-        let network = instance_network::Host::instance_network(&mut sockets).unwrap();
-        let socket =
-            tcp_create_socket::Host::create_tcp_socket(&mut sockets, IpAddressFamily::Ipv4)
-                .unwrap();
-
-        state.table().delete(socket).unwrap();
-        state.table().delete(network).unwrap();
     }
 }

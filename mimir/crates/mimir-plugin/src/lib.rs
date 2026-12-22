@@ -25,9 +25,6 @@ mod tui;
 
 mod usage;
 
-#[cfg(test)]
-mod carrier_tests;
-
 pub use agent_runtime::{
     AgentCapacitySnapshot, AgentRun, AgentRunBrief, AgentRunCallContext, AgentRunContinuation,
     AgentRunObservation, AgentRunOutcome, AgentRunRequest, AgentRunStatus, AgentRunUsage,

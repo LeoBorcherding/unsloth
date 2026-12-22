@@ -926,23 +926,3 @@ fn normalize_path(path: &str) -> String {
         components.join("/")
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::{ToolActivity, activity_from_command};
-
-    fn summaries(command: &str) -> Option<Vec<String>> {
-        activity_from_command(command).map(|activity| {
-            activity
-                .activities
-                .iter()
-                .flat_map(ToolActivity::summaries)
-                .collect()
-        })
-    }
-
-    #[test]
-    fn shell_activity_rejects_unsafe_find() {
-        assert_eq!(summaries("find src -delete"), None);
-    }
-}

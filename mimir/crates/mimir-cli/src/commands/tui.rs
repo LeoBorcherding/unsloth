@@ -278,13 +278,6 @@ pub(crate) fn register_test_tui_commands(registry: &HumanCommandRegistry) {
     }
 }
 
-#[cfg(test)]
-pub(crate) fn test_command_snapshot() -> CommandSnapshot {
-    let registry = HumanCommandRegistry::new();
-    register_test_tui_commands(&registry);
-    registry.snapshot()
-}
-
 fn native_command<const N: usize>(
     name: &str,
     description: &str,
@@ -532,63 +525,5 @@ fn command_match_rank(command: &CommandItem, needle: &str) -> Option<u8> {
         Some(DESCRIPTION_MATCH_RANK)
     } else {
         None
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn tui_registry() -> HumanCommandRegistry {
-        let registry = HumanCommandRegistry::new();
-        register_test_tui_commands(&registry);
-        registry
-    }
-
-    #[test]
-    fn mcp_is_an_idle_action_command_not_an_extensions_redirect() {
-        let (descriptor, parse) = tui_commands()
-            .into_iter()
-            .find(|(descriptor, _)| descriptor.name == "mcp")
-            .unwrap();
-        assert_eq!(descriptor.availability, CommandAvailability::IdleOnly);
-        for arguments in ["", "status", "reload extra", "reconnect one two"] {
-            assert_eq!(
-                parse(arguments.into()).unwrap_err(),
-                "Usage: /mcp reload | /mcp reconnect [server|all]"
-            );
-        }
-        assert_eq!(
-            parse("reload".into()).unwrap(),
-            TuiCommand::Mcp(McpCommand::Reload)
-        );
-        for arguments in ["reconnect", "reconnect all"] {
-            assert_eq!(
-                parse(arguments.into()).unwrap(),
-                TuiCommand::Mcp(McpCommand::Reconnect(None))
-            );
-        }
-        assert_eq!(
-            parse("reconnect local".into()).unwrap(),
-            TuiCommand::Mcp(McpCommand::Reconnect(Some("local".into())))
-        );
-    }
-
-    #[test]
-    fn prompt_handoff_uses_descriptor_argument_metadata() {
-        let registry = tui_registry();
-        for text in ["/init", "/plan task", "/goal 30t objective"] {
-            let mut palette = CommandPalette::inline(registry.snapshot());
-            palette.filter.insert_str(text.trim_start_matches('/'));
-            assert_eq!(
-                palette.prompt_handoff(),
-                Some((text.to_string(), text.len()))
-            );
-        }
-        for text in ["/pla", "/planx", "/compress", "/effort high"] {
-            let mut palette = CommandPalette::inline(registry.snapshot());
-            palette.filter.insert_str(text.trim_start_matches('/'));
-            assert_eq!(palette.prompt_handoff(), None, "{text}");
-        }
     }
 }

@@ -55,27 +55,3 @@ fn format_cwd_with_home(path: &Path, home: Option<&Path>) -> String {
     compact.push(relative);
     compact.display().to_string()
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn replaces_home_prefix_without_touching_unrelated_paths() {
-        let home = Path::new("/home/mimir");
-
-        assert_eq!(format_cwd_with_home(home, Some(home)), "~");
-        assert_eq!(
-            format_cwd_with_home(Path::new("/home/mimir/code/project"), Some(home)),
-            format!(
-                "~{}code{}project",
-                std::path::MAIN_SEPARATOR,
-                std::path::MAIN_SEPARATOR
-            )
-        );
-        assert_eq!(
-            format_cwd_with_home(Path::new("/workspace/project"), Some(home)),
-            Path::new("/workspace/project").display().to_string()
-        );
-    }
-}

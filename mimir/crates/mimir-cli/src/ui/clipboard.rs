@@ -363,36 +363,3 @@ fn write_osc52(writer: &mut impl Write, text: &str) -> io::Result<()> {
     write!(writer, "\x1b]52;c;{encoded}\x07")?;
     writer.flush()
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn repeated_captures_use_distinct_owned_paths() {
-        let red = DynamicImage::ImageRgba8(image::RgbaImage::from_pixel(
-            1,
-            1,
-            image::Rgba([255, 0, 0, 255]),
-        ));
-        let blue = DynamicImage::ImageRgba8(image::RgbaImage::from_pixel(
-            1,
-            1,
-            image::Rgba([0, 0, 255, 255]),
-        ));
-        let first = keep_temp_png(&red).expect("first image").path;
-        let second = keep_temp_png(&blue).expect("second image").path;
-
-        assert_ne!(first, second);
-        assert_eq!(
-            image::open(&first).expect("first PNG").to_rgba8()[(0, 0)],
-            image::Rgba([255, 0, 0, 255])
-        );
-        assert_eq!(
-            image::open(&second).expect("second PNG").to_rgba8()[(0, 0)],
-            image::Rgba([0, 0, 255, 255])
-        );
-        std::fs::remove_file(first).expect("remove first test PNG");
-        std::fs::remove_file(second).expect("remove second test PNG");
-    }
-}

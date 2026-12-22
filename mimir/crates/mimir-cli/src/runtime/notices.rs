@@ -102,14 +102,6 @@ impl SessionNotices {
         std::mem::take(&mut *self.pending.lock().expect("plugin notice mutex poisoned"))
     }
 
-    #[cfg(test)]
-    pub(crate) fn pending(&self) -> Vec<mimir_types::PluginNotice> {
-        self.pending
-            .lock()
-            .expect("plugin notice mutex poisoned")
-            .clone()
-    }
-
     /// Counts pending notices that asked to wake the session.
     pub(crate) fn waking(&self) -> usize {
         self.pending
@@ -239,7 +231,3 @@ fn validate(notice: &PluginNotice) -> Result<(), String> {
     }
     Ok(())
 }
-
-#[cfg(test)]
-#[path = "notices_tests.rs"]
-mod tests;

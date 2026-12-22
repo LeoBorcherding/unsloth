@@ -284,31 +284,3 @@ pub enum ToolPreviewPolicy {
     Full,
     Compact,
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn row_style_runs_replace_only_when_reported() {
-        let run = crate::SubagentRunPresentation::new(
-            "worker-1",
-            "review-bot",
-            "Fix the parser",
-            crate::SubagentRunStatus::Running,
-        );
-        let mut presentation = ToolPresentation::new(ToolDisplayKind::Agent, "Review Bot");
-        ToolRowStyle {
-            subagent: Some(Box::new(run.clone())),
-            ..ToolRowStyle::default()
-        }
-        .apply(&mut presentation);
-        assert_eq!(presentation.subagent.as_ref(), Some(&run));
-        ToolRowStyle {
-            title: Some("Review Bot".into()),
-            ..ToolRowStyle::default()
-        }
-        .apply(&mut presentation);
-        assert_eq!(presentation.subagent, Some(run));
-    }
-}

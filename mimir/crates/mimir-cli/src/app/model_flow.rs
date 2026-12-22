@@ -74,11 +74,6 @@ impl ModelWork {
             let _ = handle.await;
         }
     }
-
-    #[cfg(test)]
-    pub(super) fn retained(&self) -> usize {
-        self.handles.len()
-    }
 }
 
 fn setup(overlay: &mut Overlay) -> Option<&mut LoginOverlay> {

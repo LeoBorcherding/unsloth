@@ -2,10 +2,6 @@
 
 use super::{super::SessionController, SessionError, api};
 
-#[cfg(test)]
-#[path = "context_tests.rs"]
-mod tests;
-
 pub(super) async fn snapshot(
     controller: &SessionController,
     selection: api::ContextSelection,

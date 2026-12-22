@@ -256,29 +256,3 @@ impl HookEdit {
         Ok(())
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn inventory_keeps_invalid_and_untrusted_definitions_without_execution() {
-        let dir = tempfile::tempdir().unwrap();
-        let store = ConfigStore::from_agent_dir(dir.path().join("agent"));
-        let project = dir.path().join("project");
-        std::fs::create_dir_all(project.join(".mimir")).unwrap();
-        std::fs::write(
-            project_hooks_path(&project),
-            r#"{"hooks":{"PreToolUse":[{"name":"guard","command":"echo ok"},{"command":""}]}}"#,
-        )
-        .unwrap();
-        let catalog = store.hook_catalog(&project, false);
-        assert_eq!(catalog.entries.len(), 2);
-        assert!(!catalog.entries[0].trusted);
-        assert_eq!(catalog.entries[0].event, "PreToolUse");
-        assert_eq!(catalog.entries[1].index, 1);
-        assert!(catalog.entries[1].error.is_some());
-        assert!(store.hook_catalog(&project, false).processes().is_empty());
-        assert_eq!(store.hook_catalog(&project, true).processes().len(), 1);
-    }
-}

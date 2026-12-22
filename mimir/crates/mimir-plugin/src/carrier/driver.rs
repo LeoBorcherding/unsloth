@@ -200,30 +200,7 @@ impl Driver {
     }
 }
 
-#[cfg(test)]
-impl Driver {
-    pub(super) fn panicking() -> Self {
-        let (sender, _) = mpsc::unbounded_channel();
-        let (_, terminal) = watch::channel(None);
-        Self {
-            endpoint: Endpoint {
-                sender,
-                admission: Arc::new(Semaphore::new(0)),
-                gate: None,
-                terminal,
-            },
-            stop: CancellationToken::new(),
-            task: tokio::spawn(async { panic!("injected guest execution panic") }),
-        }
-    }
-}
-
 impl Endpoint {
-    #[cfg(test)]
-    pub(super) fn capacity(&self) -> usize {
-        self.admission.available_permits()
-    }
-
     pub(super) async fn call<T, F>(
         &self,
         mut invocation: Invocation,
@@ -365,10 +342,6 @@ impl AccessorTask<GuestStore> for Task {
             )
         });
         let rep = context.rep();
-        #[cfg(test)]
-        activation
-            .admitted_interceptions
-            .fetch_add(1, Ordering::SeqCst);
         let completed = CancellationToken::new();
         let completion_guard = completed.clone().drop_guard();
         let watchdog_failure = failure.clone();

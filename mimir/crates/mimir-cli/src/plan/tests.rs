@@ -124,20 +124,3 @@ fn load_is_read_only_and_distinguishes_availability_and_ownership() {
     let error = PlanStore::load_artifact(&snapshot).unwrap_err();
     assert!(error.to_string().contains("could not read file"));
 }
-
-/// A document for session `session-a` at `plan.md` with an identity of
-/// (id, slug, title).
-pub(crate) fn document(
-    (id, slug, title): (&str, &str, &str),
-    proposal: PlanProposal,
-) -> super::PlanDocument {
-    super::PlanDocument::from_proposal(
-        "session-a".into(),
-        mimir_types::PlanArtifactIdentity::new(id, slug, title),
-        "plan.md".into(),
-        None,
-        String::new(),
-        proposal,
-    )
-    .unwrap()
-}

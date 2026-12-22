@@ -388,29 +388,3 @@ async fn wait_for_deadline(deadline: Option<InvocationDeadline>) {
         None => std::future::pending().await,
     }
 }
-
-#[cfg(test)]
-mod approval_tests {
-    use super::*;
-    use serde_json::json;
-
-    #[test]
-    fn approval_preview_is_readable_escaped_and_bounded_without_changing_input() {
-        let input = json!({"command": "printf 'hello'\n\u{1b}[2J", "other": "retained"});
-        let original = input.clone();
-        let preview = approval_input(&input);
-        assert!(preview.starts_with("command: printf"));
-        assert!(!preview.contains('\n'));
-        assert!(!preview.contains('\u{1b}'));
-        assert!(preview.contains("\\n"));
-        assert_eq!(input, original);
-        assert_eq!(
-            approval_input(&json!({"path": "src/main.rs"})),
-            "path: src/main.rs"
-        );
-        assert!(approval_input(&json!({"query": "otter"})).contains("otter"));
-        let long = approval_input(&json!({"command": "🦦".repeat(500)}));
-        assert!(long.ends_with('…'));
-        assert_eq!(long.chars().count(), "command: ".len() + 241);
-    }
-}

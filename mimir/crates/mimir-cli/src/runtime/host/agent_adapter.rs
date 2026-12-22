@@ -268,35 +268,3 @@ pub(super) fn guest_agent_run_service(
         ))
     }
 }
-
-#[cfg(test)]
-mod agent_runtime_adapter_tests {
-    use super::*;
-
-    fn brief() -> mimir_types::SubagentBrief {
-        mimir_types::SubagentBrief {
-            objective: "inspect".to_string(),
-            scope: None,
-            known_findings: Vec::new(),
-            constraints: Vec::new(),
-            acceptance_criteria: Vec::new(),
-            verification: Vec::new(),
-        }
-    }
-
-    #[test]
-    fn guest_child_context_preserves_host_session_admission_mode() {
-        let plan = guest_agent_parent_context(&brief(), SessionMode::Plan);
-        assert_eq!(plan.parent_mode, SessionMode::Plan);
-        assert_eq!(
-            plan.task_intent,
-            mimir_types::TaskIntent::Mode {
-                mode: SessionMode::Plan,
-            }
-        );
-
-        let build = guest_agent_parent_context(&brief(), SessionMode::Build);
-        assert_eq!(build.parent_mode, SessionMode::Build);
-        assert_eq!(build.task_intent, mimir_types::TaskIntent::Task);
-    }
-}

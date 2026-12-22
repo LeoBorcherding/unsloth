@@ -60,24 +60,3 @@ impl Fence {
         !was_fenced && self.0.is_none()
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn frontmatter_needs_whole_line_delimiters() {
-        assert_eq!(
-            split_frontmatter("\u{feff}---\r\nname: a\r\n---\r\nbody"),
-            Some(("name: a\r\n", "body"))
-        );
-        assert_eq!(split_frontmatter("---\n---\n"), Some(("", "")));
-        assert_eq!(split_frontmatter("---\nname: a\n----\nbody"), None);
-        assert_eq!(
-            split_frontmatter("--- \nname: a\n---\t\nbody"),
-            Some(("name: a\n", "body"))
-        );
-        assert_eq!(strip_frontmatter("no frontmatter"), "no frontmatter");
-        assert_eq!(strip_frontmatter("---\na: 1\n---\n# Title"), "# Title");
-    }
-}

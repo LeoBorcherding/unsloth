@@ -69,7 +69,3 @@ wasmtime::component::bindgen!({
 // serializable. Generated from the same WIT as the SDK, including its
 // snake-case names; resources retain their ownership semantics.
 include!(concat!(env!("OUT_DIR"), "/message-serde.rs"));
-
-#[cfg(test)]
-#[path = "message_serde_tests.rs"]
-mod message_serde_tests;

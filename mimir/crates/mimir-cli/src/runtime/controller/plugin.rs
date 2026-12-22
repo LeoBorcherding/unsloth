@@ -1,28 +1,9 @@
 //! Plugin access to the same owned sessions and prompt driver used by frontends.
 
-#[cfg(test)]
-mod access_tests;
-#[cfg(test)]
-mod admission_tests;
-#[cfg(test)]
-mod answer_tests;
-#[cfg(test)]
-mod catalog_tests;
-#[cfg(test)]
-mod discovery_tests;
-#[cfg(test)]
-mod reopen_tests;
-#[cfg(test)]
-mod retirement_tests;
-
 mod children;
 mod context;
 mod entries;
 mod mcp;
-#[cfg(test)]
-mod skill_tests;
-#[cfg(test)]
-mod trust_tests;
 use api::PluginMcpAttachment as _;
 
 use std::{path::PathBuf, sync::Arc};

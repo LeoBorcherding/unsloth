@@ -601,18 +601,6 @@ fn user_guidance(message: &str) -> String {
     )
 }
 
-#[cfg(test)]
-pub(crate) struct TestRunCommands(mpsc::UnboundedReceiver<RunCommand>);
-
-#[cfg(test)]
-impl TestRunCommands {
-    pub(crate) fn steering(&mut self) -> Vec<String> {
-        std::iter::from_fn(|| self.0.try_recv().ok())
-            .map(|RunCommand::Steer { message, .. }| message)
-            .collect()
-    }
-}
-
 struct RunExecution {
     session_id: String,
 
@@ -914,19 +902,6 @@ impl SubagentRuns {
     }
 
     #[cfg(test)]
-    fn catalog_runtime_probe(&self) -> Option<std::sync::Weak<super::runtime::CatalogRuntime>> {
-        match &*self
-            .inner
-            .catalog
-            .read()
-            .expect("subagent catalog lock poisoned")
-        {
-            CatalogBinding::Live(runtime) => Some(Arc::downgrade(runtime)),
-            CatalogBinding::Frozen { .. } => None,
-        }
-    }
-
-    #[cfg(test)]
     pub(crate) fn session_runtime_is_retired(&self) -> bool {
         self.inner
             .builder
@@ -957,46 +932,12 @@ impl SubagentRuns {
             }
     }
 
-    #[cfg(test)]
-    pub(crate) fn retained_agent_probe_for_memory_diagnostic(
-        &self,
-        run_id: &str,
-    ) -> Option<std::sync::Weak<Agent>> {
-        self.inner
-            .state
-            .lock()
-            .expect("subagent state lock poisoned")
-            .records
-            .get(run_id)?
-            .retained
-            .as_ref()?
-            .agent
-            .as_ref()
-            .map(Arc::downgrade)
-    }
-
     pub(super) fn bind_catalog(&self, runtime: Arc<super::runtime::CatalogRuntime>) {
         *self
             .inner
             .catalog
             .write()
             .expect("subagent catalog lock poisoned") = CatalogBinding::Live(runtime);
-    }
-
-    #[cfg(test)]
-    pub(crate) fn set_resolver(
-        &self,
-        resolver: impl Fn(SubagentRequest) -> Result<SubagentLaunch, String> + Send + Sync + 'static,
-    ) {
-        let mut catalog = self
-            .inner
-            .catalog
-            .write()
-            .expect("subagent catalog lock poisoned");
-        let CatalogBinding::Frozen { resolver: slot, .. } = &mut *catalog else {
-            panic!("test catalog injection cannot replace a production catalog runtime");
-        };
-        *slot = Some(Arc::new(resolver));
     }
 
     #[cfg(test)]
@@ -1599,16 +1540,6 @@ impl SubagentRuns {
             .snapshot(run_id)
     }
 
-    #[cfg(test)]
-    pub(crate) fn assignment(&self, run_id: &str) -> Option<super::assignment::AssignmentRecord> {
-        self.inner
-            .state
-            .lock()
-            .expect("subagent state lock poisoned")
-            .assignments
-            .assignment(run_id)
-    }
-
     pub(crate) fn steer(
         &self,
         run_id: &str,
@@ -2170,38 +2101,8 @@ impl SubagentRuns {
     }
 
     #[cfg(test)]
-    pub(crate) fn complete_snapshot_for_test(&self, snapshot: SubagentSnapshot) {
-        let run_id = snapshot.id.clone();
-        self.insert_snapshot_for_test(snapshot);
-        let session_id = self.inner.state.lock().unwrap().session_id.clone();
-        (self.inner.completion_sink)(SubagentCompletion { session_id, run_id });
-    }
-
-    #[cfg(test)]
     pub(crate) fn insert_snapshot_for_test(&self, snapshot: SubagentSnapshot) {
         self.insert_snapshot_with_commands_for_test(snapshot, mpsc::unbounded_channel().0);
-    }
-
-    /// Inserts a run whose steering channel stays open, so guidance is accepted.
-    #[cfg(test)]
-    pub(crate) fn insert_live_snapshot_for_test(
-        &self,
-        snapshot: SubagentSnapshot,
-    ) -> TestRunCommands {
-        let (commands, receiver) = mpsc::unbounded_channel();
-        self.insert_snapshot_with_commands_for_test(snapshot, commands);
-        TestRunCommands(receiver)
-    }
-
-    #[cfg(test)]
-    pub(crate) fn stop_requested_for_test(&self, run_id: &str) -> bool {
-        self.inner
-            .state
-            .lock()
-            .expect("subagent state lock poisoned")
-            .records
-            .get(run_id)
-            .is_some_and(|record| record.cancel.is_cancelled())
     }
 
     #[cfg(test)]
@@ -2296,26 +2197,6 @@ impl SubagentRuns {
         if pending_completion {
             state.pending_completions.insert(run_id);
         }
-    }
-
-    #[cfg(test)]
-    pub(crate) fn set_outcome_for_test(
-        &self,
-        run_id: &str,
-        result: Option<String>,
-        error: Option<String>,
-    ) {
-        let mut state = self
-            .inner
-            .state
-            .lock()
-            .expect("subagent state lock poisoned");
-        let attempt = state
-            .assignments
-            .current_attempt_mut(run_id)
-            .expect("test subagent attempt should exist");
-        attempt.result = result;
-        attempt.error = error;
     }
 
     #[expect(

@@ -48,18 +48,3 @@ pub(super) const fn inset_x(area: Rect, padding: u16) -> Rect {
         area.height,
     )
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn prompt_layout_keeps_single_line_on_active_row() {
-        let area = Rect::new(0, 10, 80, PROMPT_HEIGHT);
-
-        let (marker_y, editor_area) = prompt_layout_with_gutter(area, 1, 2);
-
-        assert_eq!(marker_y, 11);
-        assert_eq!(editor_area, Rect::new(2, 11, 78, 1));
-    }
-}

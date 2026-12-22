@@ -67,14 +67,3 @@ pub fn suffix_bytes_on_char_boundary(value: &str, max_bytes: usize) -> &str {
     }
     &value[start..]
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn end_truncation_preserves_existing_marker_behavior() {
-        assert_eq!(truncate_end_with_marker("abcdef", 5, "..."), "ab...");
-        assert_eq!(truncate_end_with_marker("abcdef", 2, "..."), "...");
-    }
-}

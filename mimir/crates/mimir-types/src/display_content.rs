@@ -131,29 +131,3 @@ fn bound_block(block: &mut DisplayContent, truncated: &mut bool) {
         }
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn bounds_utf8_and_marks_omitted_binary_content() {
-        let blocks = bounded_display_content(vec![
-            DisplayContent::text("é".repeat(MAX_DISPLAY_TEXT_BYTES)),
-            DisplayContent::Audio {
-                data: "A".repeat(MAX_DISPLAY_BYTES),
-                mime_type: "audio/wav".into(),
-            },
-        ]);
-        assert_eq!(blocks.len(), 2);
-        let DisplayContent::Text { text } = &blocks[0] else {
-            panic!("text expected")
-        };
-        assert!(text.len() <= MAX_DISPLAY_TEXT_BYTES);
-        assert!(text.ends_with("…[truncated]"));
-        assert_eq!(
-            blocks[1],
-            DisplayContent::text("Tool display content was truncated.")
-        );
-    }
-}

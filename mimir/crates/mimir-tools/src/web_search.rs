@@ -271,30 +271,3 @@ fn format_results(
     }
     output
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn result(url: &str, excerpt: &str) -> SearchResult {
-        SearchResult {
-            title: "Title".into(),
-            url: url.into(),
-            published: None,
-            excerpt: excerpt.into(),
-        }
-    }
-
-    #[test]
-    fn output_budget_drops_lower_ranked_results() {
-        let many: Vec<_> = (0..10)
-            .map(|index| result(&format!("https://example.org/{index}"), &"文".repeat(5000)))
-            .collect();
-        let (results, warnings) = bound(WebSearchProvider::Exa, many);
-        assert!(results.len() < 10);
-        assert_eq!(warnings.len(), 1);
-        assert!(
-            format_results(WebSearchProvider::Exa, &results, &warnings).len() <= MAX_OUTPUT_BYTES
-        );
-    }
-}

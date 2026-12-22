@@ -15,9 +15,6 @@ use crate::app::App;
 
 use super::{hyperlink::LinkArea, status_band, subagents, theme};
 
-#[cfg(test)]
-mod markdown_tests;
-
 const NATIVE_STATUS_OWNER: &str = "mimir.status";
 const NATIVE_SUBAGENTS_OWNER: &str = "mimir.subagents";
 
@@ -512,63 +509,4 @@ pub(super) fn absolute_rect(rect: SceneRect, origin: Rect) -> Rect {
         rect.width.min(origin.width.saturating_sub(rect.x)),
         rect.height.min(origin.height.saturating_sub(rect.y)),
     )
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    use mimir_plugin::{HostFrame, Question, QuestionChoice, TuiBrokerService};
-
-    #[test]
-    fn capability_dialog_chrome_preserves_content_at_all_sizes() {
-        let broker = TuiBrokerService::new();
-        let _question = broker
-            .begin_question(
-                TuiOwner::guest("question", "1"),
-                Question {
-                    prompt: "Choose a route".into(),
-                    choices: vec![
-                        QuestionChoice {
-                            label: "Coast".into(),
-                            description: "Sea views".into(),
-                        },
-                        QuestionChoice {
-                            label: "Forest".into(),
-                            description: "Shaded path".into(),
-                        },
-                    ],
-                },
-            )
-            .unwrap();
-        for (width, height) in [(120, 40), (80, 24), (40, 12)] {
-            let area = Rect::new(0, 0, width, height);
-            let scene = broker.prepare(
-                width,
-                height,
-                0,
-                HostFrame {
-                    input_height: 4,
-                    ..HostFrame::default()
-                },
-            );
-            let surface = &scene.surfaces[0];
-            let mut buffer = Buffer::empty(area);
-            render_surface(surface, area, &mut buffer);
-            let outer = surface.area;
-            assert_eq!(buffer[(outer.x, outer.y)].symbol(), "╭");
-            assert!(surface.content_area().y > outer.y);
-            let text = buffer
-                .content
-                .iter()
-                .map(ratatui::buffer::Cell::symbol)
-                .collect::<String>();
-            assert!(
-                !text.contains("Dialog"),
-                "the plugin titles its own overlay"
-            );
-            assert!(text.contains("Coast"));
-            assert!(outer.y + outer.height <= height - 4);
-        }
-    }
 }

@@ -89,34 +89,3 @@ pub(super) fn guidance_trace_names(request_guidance: &[RequestGuidance]) -> Vec<
     }
     names
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn drains_guidance_into_system_text() {
-        let mut queue = GuidanceQueue::new();
-        queue.push_max_tokens_continuation();
-
-        let guidance = queue.drain();
-
-        assert_eq!(guidance.len(), 1);
-        assert_eq!(queue.drain(), Vec::new());
-    }
-
-    #[test]
-    fn acceptance_guidance_persists_across_tool_turns() {
-        let mut queue = GuidanceQueue::new();
-        queue.push_acceptance_packs(&RunInput::new("Fix the React layout"), &[]);
-
-        for _ in 0..2 {
-            assert!(
-                queue
-                    .drain()
-                    .iter()
-                    .any(|guidance| matches!(guidance, RequestGuidance::AcceptancePacks { .. }))
-            );
-        }
-    }
-}

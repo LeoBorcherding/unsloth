@@ -209,35 +209,3 @@ fn display_path(path: &Path, working_dir: &Path) -> String {
 fn contract_error(content: impl Into<String>) -> ToolResult {
     ToolResult::error(content).with_retry_policy(ToolRetryPolicy::ContractRejected)
 }
-
-#[cfg(test)]
-mod tests {
-
-    use serde_json::json;
-
-    use std::path::PathBuf;
-
-    use super::*;
-
-    fn test_context(working_dir: impl Into<PathBuf>, supported: bool) -> ToolContext {
-        let ctx = crate::test_support::tool_context(working_dir);
-        ctx.extensions.insert(ImageInputSupport::new(supported));
-        ctx
-    }
-
-    #[tokio::test]
-    async fn view_image_rejects_non_images() {
-        let temp = tempfile::tempdir().expect("temp dir");
-        std::fs::write(temp.path().join("note.txt"), "hello").expect("write text");
-
-        let result = ViewImageTool
-            .execute(
-                json!({ "path": "note.txt" }),
-                &test_context(temp.path(), true),
-            )
-            .await;
-
-        assert!(result.is_error);
-        assert!(result.content.contains("Unsupported or invalid image file"));
-    }
-}

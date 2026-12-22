@@ -256,8 +256,6 @@ impl Component for GuestComponent {
             instance: Arc::clone(&self.instance),
 
             next_operation: Arc::new(AtomicU64::new(1)),
-            #[cfg(test)]
-            admitted_interceptions: Arc::clone(&self.admitted_interceptions),
             recovery_ledger: Arc::clone(&recovery_ledger),
             registered_interception_handlers,
 

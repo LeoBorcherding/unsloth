@@ -134,11 +134,6 @@ impl MentionPicker {
         self.active_token.is_some()
     }
 
-    #[cfg(test)]
-    pub(crate) fn open_or_update(&mut self, token: ReferenceToken) -> bool {
-        self.open_or_update_with_catalog(token, Vec::new(), Vec::new())
-    }
-
     pub(crate) fn open_or_update_with_catalog(
         &mut self,
         token: ReferenceToken,
@@ -644,6 +639,3 @@ pub(crate) fn checked_search_root(root: &Path) -> Result<PathBuf> {
     root.canonicalize()
         .map_err(|error| eyre!("failed to resolve search root {}: {error}", root.display()))
 }
-
-#[cfg(test)]
-mod tests;

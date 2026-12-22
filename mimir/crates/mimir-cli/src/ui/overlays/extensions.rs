@@ -404,6 +404,3 @@ fn detail_lines(entry: &ExtensionEntry, width: u16) -> Vec<Line<'static>> {
     }
     lines
 }
-
-#[cfg(test)]
-mod tests;

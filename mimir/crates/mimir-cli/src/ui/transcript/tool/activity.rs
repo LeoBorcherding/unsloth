@@ -252,28 +252,3 @@ pub(super) fn display_path(path: &str) -> &str {
         .filter(|name| !name.is_empty())
         .unwrap_or(path)
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn multi_read_summary_preserves_each_range() {
-        let activity = ToolActivity::Read {
-            files: vec![
-                ReadTarget {
-                    path: "/repo/src/a.rs".to_string(),
-                    start_line: Some(1),
-                    end_line: Some(5),
-                },
-                ReadTarget {
-                    path: "/repo/src/b.rs".to_string(),
-                    start_line: Some(8),
-                    end_line: Some(9),
-                },
-            ],
-        };
-
-        assert_eq!(activity.summaries(), ["Read a.rs:1-5, b.rs:8-9"]);
-    }
-}

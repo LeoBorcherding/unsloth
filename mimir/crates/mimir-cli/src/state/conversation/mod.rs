@@ -5,8 +5,6 @@ use std::{borrow::Cow, collections::HashMap, ops::Range};
 use mimir_agent::events::ToolResultCompaction;
 use mimir_agent::{FinishedTool, RestoredToolDisplaySource, ToolOutputProjection};
 use mimir_memory::{PlanLifecycleStatus, SessionDisplayItem, SessionPlanLifecycle};
-#[cfg(test)]
-use mimir_memory::{SessionLeafTarget, SessionProjectionSnapshot, SessionTranscript};
 use mimir_tools::ask_user::{AskUserQuestion, AskUserResponse};
 use mimir_tools::status_update::StatusItem;
 use mimir_tools::{ShellExecutionMetadata, ToolDisplayKind, ToolOutputProfile, ToolPresentation};
@@ -554,14 +552,6 @@ impl Turn {
         content
     }
 
-    #[cfg(test)]
-    pub fn tool_count(&self) -> usize {
-        self.parts
-            .iter()
-            .filter(|part| matches!(part, TurnPart::Tool(_)))
-            .count()
-    }
-
     pub(crate) fn text(role: TurnRole, content: impl Into<TextPart>) -> Self {
         Self {
             role,
@@ -926,55 +916,6 @@ fn turns_from_messages_with_artifact_root(
     }
     mark_interrupted_tools(&mut turns);
     turns
-}
-
-#[cfg(test)]
-pub(crate) fn turns_from_transcript(
-    transcript: &SessionTranscript,
-) -> mimir_types::Result<Vec<Turn>> {
-    turns_from_transcript_target(transcript, &SessionLeafTarget::Default)
-}
-
-#[cfg(test)]
-pub(crate) fn turns_from_transcript_target(
-    transcript: &SessionTranscript,
-    target: &SessionLeafTarget,
-) -> mimir_types::Result<Vec<Turn>> {
-    let session_id = transcript
-        .header
-        .as_ref()
-        .map_or_else(String::new, |header| header.id.clone());
-    let projection = SessionProjectionSnapshot::from_transcript(session_id, 0, transcript, target)?;
-    let artifact_root = transcript
-        .path
-        .as_deref()
-        .and_then(Path::parent)
-        .and_then(|session_dir| {
-            crate::session::tool_output_artifact_dir(session_dir, &projection.session_id).ok()
-        });
-    Ok(turns_from_display_items_with_artifact_root(
-        &projection.session_id,
-        &projection.display_items,
-        artifact_root.as_deref(),
-        None,
-    ))
-}
-
-#[cfg(test)]
-pub(crate) fn turns_from_display_items(
-    session_id: &str,
-    items: &[SessionDisplayItem],
-) -> Vec<Turn> {
-    let entries = items
-        .iter()
-        .enumerate()
-        .map(|(index, item)| mimir_memory::SessionDisplayEntry {
-            entry_id: index.to_string(),
-            at: String::new(),
-            item: item.clone(),
-        })
-        .collect::<Vec<_>>();
-    turns_from_display_items_with_artifact_root(session_id, &entries, None, None)
 }
 
 pub(crate) fn turns_from_display_items_with_artifact_root(
@@ -1699,6 +1640,3 @@ fn context_source_span_from_value(value: &Value) -> Option<ToolContextSourceSpan
         end_line: value.get("end_line").and_then(Value::as_u64),
     })
 }
-
-#[cfg(test)]
-mod tests;

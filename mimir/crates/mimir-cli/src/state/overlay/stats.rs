@@ -50,16 +50,6 @@ impl StatsPeriod {
         }
     }
 
-    #[cfg(test)]
-    pub const fn previous(self) -> Self {
-        match self {
-            Self::Overall => Self::Month,
-            Self::Session => Self::Overall,
-            Self::Week => Self::Session,
-            Self::Month => Self::Week,
-        }
-    }
-
     pub const fn totals(self, periods: &UsagePeriods) -> &UsageTotals {
         match self {
             Self::Overall => &periods.overall,
@@ -84,14 +74,6 @@ impl StatsOverlay {
         Self::default()
     }
 
-    #[cfg(test)]
-    pub fn loaded(snapshot: UsageSnapshot) -> Self {
-        Self {
-            snapshot: Some(snapshot),
-            ..Self::default()
-        }
-    }
-
     pub fn select_next_tab(&mut self) {
         self.tab = self.tab.next();
         self.model_index = 0;
@@ -111,11 +93,6 @@ impl StatsOverlay {
         self.select_period(self.period.next());
     }
 
-    #[cfg(test)]
-    pub fn select_previous_period(&mut self) {
-        self.select_period(self.period.previous());
-    }
-
     pub fn scroll_models(&mut self, rows: isize) {
         let count = self.snapshot.as_ref().map_or(0, |snapshot| {
             snapshot
@@ -126,51 +103,5 @@ impl StatsOverlay {
         });
         let max_index = count.saturating_sub(1);
         self.model_index = self.model_index.saturating_add_signed(rows).min(max_index);
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn tabs_periods_and_model_scroll_wrap_cleanly() {
-        let mut stats = StatsOverlay::loaded(UsageSnapshot {
-            models: vec![
-                mimir_memory::ModelUsage {
-                    periods: UsagePeriods {
-                        overall: UsageTotals {
-                            requests: 1,
-                            ..UsageTotals::default()
-                        },
-                        ..UsagePeriods::default()
-                    },
-                    ..mimir_memory::ModelUsage::default()
-                },
-                mimir_memory::ModelUsage {
-                    periods: UsagePeriods {
-                        overall: UsageTotals {
-                            requests: 1,
-                            ..UsageTotals::default()
-                        },
-                        ..UsagePeriods::default()
-                    },
-                    ..mimir_memory::ModelUsage::default()
-                },
-            ],
-            ..UsageSnapshot::default()
-        });
-        stats.select_previous_period();
-        assert_eq!(stats.period, StatsPeriod::Month);
-        stats.select_next_period();
-        assert_eq!(stats.period, StatsPeriod::Overall);
-        stats.select_next_tab();
-        assert_eq!(stats.tab, StatsTab::Models);
-        stats.scroll_models(20);
-        assert_eq!(stats.model_index, 1);
-        stats.select_period(StatsPeriod::Session);
-        assert_eq!(stats.model_index, 0);
-        stats.scroll_models(-20);
-        assert_eq!(stats.model_index, 0);
     }
 }

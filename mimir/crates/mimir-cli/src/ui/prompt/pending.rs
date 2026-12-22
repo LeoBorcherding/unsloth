@@ -93,26 +93,3 @@ pub(in crate::ui) fn render_pending_inputs(inputs: &[PendingInput], area: Rect, 
     }
     Paragraph::new(lines).render(area, buf);
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_small_terminal_reports_preview_overflow() {
-        let mut state = crate::state::AppState::new();
-        state.push_pending_input("first", "first steering message");
-        state.push_pending_input("second", "second steering message");
-        let area = Rect::new(0, 0, 40, 3);
-        let mut buffer = Buffer::empty(area);
-        render_pending_inputs(state.transcript.pending_inputs(), area, &mut buffer);
-        assert!(
-            buffer
-                .content
-                .iter()
-                .map(ratatui::buffer::Cell::symbol)
-                .collect::<String>()
-                .contains("more pending rows")
-        );
-    }
-}

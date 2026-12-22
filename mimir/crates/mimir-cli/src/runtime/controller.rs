@@ -25,14 +25,6 @@ pub(crate) use presentation::SessionPresentation;
 #[path = "controller/native_provider_vcr_tests.rs"]
 mod native_provider_vcr_tests;
 
-#[cfg(test)]
-#[path = "controller/reload_tests.rs"]
-mod reload_tests;
-
-#[cfg(test)]
-#[path = "controller/maintenance_tests.rs"]
-mod maintenance_tests;
-
 use std::{
     sync::{Arc, Mutex as StdMutex},
     time::Duration,

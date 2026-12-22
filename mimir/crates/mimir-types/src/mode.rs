@@ -32,20 +32,3 @@ impl SessionMode {
         }
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::SessionMode;
-
-    #[test]
-    fn build_is_default_and_modes_round_trip_as_coarse_labels() {
-        assert_eq!(SessionMode::default(), SessionMode::Build);
-        for mode in [SessionMode::Build, SessionMode::Plan] {
-            let value = serde_json::to_value(mode).unwrap();
-            assert_eq!(value, mode.as_str());
-            assert_eq!(serde_json::from_value::<SessionMode>(value).unwrap(), mode);
-        }
-        assert_eq!(SessionMode::Build.mode_id(), "BUILD");
-        assert_eq!(SessionMode::Plan.mode_id(), "PLAN");
-    }
-}

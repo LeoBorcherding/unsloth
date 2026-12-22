@@ -356,16 +356,6 @@ impl Drop for TemporaryArtifact {
     }
 }
 
-#[cfg(test)]
-pub(super) async fn write_content_addressed_artifact(
-    artifact_dir: &Path,
-    raw_output: &str,
-) -> std::io::Result<WrittenArtifact> {
-    let root = ContainedDir::open(artifact_dir, true)?
-        .ok_or_else(|| artifact_path_error("artifact root could not be created"))?;
-    write_content_addressed_artifact_at_root(&root, raw_output).await
-}
-
 async fn write_content_addressed_artifact_at_root(
     artifact_dir: &ContainedDir,
     raw_output: &str,
@@ -442,12 +432,6 @@ pub(super) fn checkpoint_artifacts_from_details(
         .cloned()
         .and_then(|value| serde_json::from_value(value).ok())
         .unwrap_or_default()
-}
-
-#[cfg(test)]
-pub(super) fn runtime_artifact_hint(root: &Path, artifact: &RawOutputArtifact) -> Option<String> {
-    let root = ContainedDir::open(root, false).ok().flatten()?;
-    runtime_artifact_hint_at_root(&root, artifact)
 }
 
 pub(super) fn runtime_artifact_hint_at_root(
@@ -939,20 +923,6 @@ pub(super) fn verified_artifact(
     }
     let path = root.display_path().join(relative);
     Some(VerifiedArtifact { path, bytes })
-}
-
-#[cfg(test)]
-pub(super) fn read_verified_artifact(root: &Path, artifact: &RawOutputArtifact) -> Option<String> {
-    let root = ContainedDir::open(root, false).ok().flatten()?;
-    read_verified_artifact_at_root(&root, artifact)
-}
-
-#[cfg(test)]
-fn read_verified_artifact_at_root(
-    root: &ContainedDir,
-    artifact: &RawOutputArtifact,
-) -> Option<String> {
-    String::from_utf8(verified_artifact(root, artifact)?.bytes).ok()
 }
 
 fn artifact_extension(bytes: &[u8]) -> &'static str {

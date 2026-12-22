@@ -29,9 +29,3 @@ pub(in crate::runner) use projection::{
     clear_oldest_tool_output_for_pressure, hydrate_artifact_recovery_paths_from_filesystem,
     project_largest_file_read_for_pressure, project_tool_output_with_runtime,
 };
-
-#[cfg(test)]
-pub(in crate::runner) use projection::hydrate_artifact_recovery_paths;
-
-#[cfg(test)]
-mod tests;

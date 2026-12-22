@@ -18,11 +18,6 @@ impl PlanSessionState {
         changed
     }
 
-    #[cfg(test)]
-    pub(crate) fn session_id(&self) -> Option<&str> {
-        self.session_id.as_deref()
-    }
-
     pub(crate) fn document(&self) -> Option<&PlanDocument> {
         self.document.as_ref()
     }

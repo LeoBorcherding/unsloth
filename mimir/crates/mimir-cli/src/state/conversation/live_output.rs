@@ -62,14 +62,6 @@ impl OutputState {
     pub(super) fn finish(&mut self, output: impl Into<String>) {
         *self = Self::Complete(output.into());
     }
-
-    #[cfg(test)]
-    pub(super) fn live_details(&self) -> Option<(usize, usize)> {
-        let Self::Live(output) = self else {
-            return None;
-        };
-        Some((output.retained_bytes(), output.omitted_bytes))
-    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]

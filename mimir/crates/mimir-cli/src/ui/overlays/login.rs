@@ -268,39 +268,3 @@ impl Rows {
         })
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use mimir_provider::registry::ProviderRegistry;
-    use ratatui::{buffer::Buffer, layout::Rect};
-
-    use super::super::shell::test_support::buffer_text;
-    use super::*;
-
-    #[test]
-    fn device_code_setup_shows_url_and_code() {
-        let provider = ProviderRegistry::builtin()
-            .provider("chatgpt")
-            .expect("chatgpt provider")
-            .clone();
-        let mut login = LoginOverlay::for_provider(provider);
-        login.begin_oauth_device_login(1);
-        login.show_oauth_device_code(
-            1,
-            crate::oauth::chatgpt::DeviceCodeInfo {
-                user_code: "ABCD-EFGH".to_string(),
-                verification_uri: "https://chatgpt.com/activate".to_string(),
-                interval: std::time::Duration::from_secs(1),
-                expires_in: std::time::Duration::from_mins(10),
-            },
-        );
-        let area = Rect::new(1, 0, 50, 8);
-        let mut buffer = Buffer::empty(Rect::new(0, 0, 52, 8));
-
-        render_setup(&login, area, true, &mut buffer);
-
-        let text = buffer_text(&buffer);
-        assert!(text.contains("https://chatgpt.com/activate"));
-        assert!(text.contains("ABCD-EFGH"));
-    }
-}

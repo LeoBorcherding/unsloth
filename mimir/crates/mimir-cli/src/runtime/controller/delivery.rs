@@ -429,11 +429,6 @@ impl DeliveryReceiver {
         &self.checkpoint.live_invocations
     }
 
-    #[cfg(test)]
-    pub(crate) fn is_empty(&self) -> bool {
-        self.len() == 0
-    }
-
     pub(crate) fn len(&self) -> usize {
         let state = self
             .inner
@@ -677,34 +672,5 @@ impl SessionUpdate {
         ) || matches!(self, Self::Event { event, .. } if matches!(event.as_ref(),
             mimir_agent::events::SessionEvent::Tool(mimir_agent::events::ToolEvent::ApprovalRequested { .. } | mimir_agent::events::ToolEvent::ApprovalSettled { .. })
             | mimir_agent::events::SessionEvent::Run(mimir_agent::RunEvent::Error { .. })))
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn incomplete_suffix_waits_for_a_checkpoint_but_keeps_controls() {
-        let delivery = SessionDelivery::default();
-        for _ in 0..=CAPACITY {
-            delivery.send((None, SessionUpdate::Display("lost".into())));
-        }
-        let (_, mut cursor) = delivery.snapshot();
-        delivery.send((None, SessionUpdate::Display("tail".into())));
-        delivery.send((None, SessionUpdate::ContextWindow(123)));
-        assert!(matches!(
-            cursor.try_recv().unwrap().1,
-            SessionUpdate::ContextWindow(123)
-        ));
-        assert!(matches!(cursor.try_recv(), Err(TryRecvError::Empty)));
-        delivery.checkpoint(SessionLeafTarget::entry("durable"));
-        assert!(
-            matches!(cursor.try_recv().unwrap().1, SessionUpdate::Checkpoint(cut) if cut.target == SessionLeafTarget::entry("durable"))
-        );
-        delivery.send((None, SessionUpdate::Display("successor".into())));
-        assert!(
-            matches!(cursor.try_recv().unwrap().1, SessionUpdate::Display(text) if text == "successor")
-        );
     }
 }

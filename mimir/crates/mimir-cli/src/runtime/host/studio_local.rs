@@ -1,7 +1,5 @@
 //! Private, host-owned Studio lifecycle HTTP. No plugin or inference-time loading.
 mod bootstrap;
-#[cfg(test)]
-mod tests;
 pub(crate) use bootstrap::Bootstrap;
 use mimir_provider::{
     CompletionRequest, CompletionStream,

@@ -201,21 +201,6 @@ impl AgentBuilder {
         self
     }
 
-    #[cfg(test)]
-    #[must_use]
-    pub(crate) fn tools(self, tools: Vec<Box<dyn Tool>>) -> Self {
-        for tool in tools {
-            self.tools
-                .catalog()
-                .add(
-                    mimir_tools::ToolOwner::new("mimir.agent.test"),
-                    Arc::from(tool),
-                )
-                .expect("test tool name must be unique");
-        }
-        self
-    }
-
     /// Uses the live prompt/context registry for all prompt sections and skills.
     #[must_use]
     pub fn prompt_context_registry(

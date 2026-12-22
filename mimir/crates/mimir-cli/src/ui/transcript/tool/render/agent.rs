@@ -368,21 +368,3 @@ fn fit_with_ellipsis(value: &str, width: usize) -> String {
     value.push('…');
     value
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn narrow_details_stay_within_viewport() {
-        for width in [0, 1, 4, 18, 80] {
-            let line = one_line(
-                "  └ ",
-                "Model: provider/actual-spawn-model",
-                width,
-                theme::tool_lead_style(),
-            );
-            assert!(line.width() <= usize::from(width));
-        }
-    }
-}

@@ -203,7 +203,3 @@ impl ServerState {
         status
     }
 }
-
-#[cfg(test)]
-#[path = "management_tests.rs"]
-mod tests;

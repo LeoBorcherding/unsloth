@@ -5,8 +5,6 @@ use mimir_agent::{TreeNavigationRequest, TreeNavigationTarget};
 use mimir_memory::SessionProjectionSnapshot;
 use mimir_tools::web_search::WebSearchProvider;
 
-#[cfg(test)]
-use crate::llm::connection::Connection;
 use crate::runtime::config::SessionConfigChange;
 use crate::session::{SessionListItem, SessionListResult, ThinkingEffort};
 use crate::subagents::runs::{AttemptDelivery, AttemptRefusal};
@@ -444,12 +442,6 @@ impl App {
         }
     }
 
-    #[cfg(test)]
-    pub(super) fn set_connected_provider(&mut self, connection: Connection) {
-        self.state.stats.context_window = connection.context_window();
-        self.session.connection = Some(connection);
-    }
-
     pub(super) fn reload_saved_connection_settings(&mut self) {
         let (settings, _) = self.config_store.config_store().load_settings_with_project(
             &self.session.config.cwd,
@@ -690,24 +682,6 @@ impl App {
                 Ok(())
             }
         }
-    }
-
-    #[cfg(test)]
-    pub(super) async fn fork_tree_session(
-        &mut self,
-        selection: TreeActionTarget,
-    ) -> color_eyre::Result<()> {
-        let cancellation = tokio_util::sync::CancellationToken::new();
-        let result = create_tree_fork(
-            &self.memory,
-            &self.plan_store,
-            &self.session.config.id,
-            &selection,
-            &cancellation,
-        )
-        .await?;
-        self.apply_tree_fork_result(result).await;
-        Ok(())
     }
 
     async fn apply_tree_fork_result(&mut self, result: TreeForkResult) {

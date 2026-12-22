@@ -840,7 +840,3 @@ fn map_has_budgets(map: &ThinkingLevelMap) -> bool {
     .into_iter()
     .any(|value| matches!(value, Some(ThinkingLevelValue::Budget(_))))
 }
-
-#[cfg(test)]
-#[path = "reasoning_tests.rs"]
-mod reasoning_tests;

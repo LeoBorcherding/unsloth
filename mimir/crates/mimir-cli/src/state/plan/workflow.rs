@@ -103,14 +103,6 @@ impl PlanWorkflow {
         };
     }
 
-    /// Returns the visible review action chooser when actionable.
-    /// Returns true when no transient plan workflow is active.
-    #[must_use]
-    #[cfg(test)]
-    pub const fn is_idle(&self) -> bool {
-        matches!(self.phase, PlanWorkflowPhase::Idle)
-    }
-
     #[must_use]
     pub const fn review_action(&self) -> Option<&PlanActionChooser> {
         match &self.phase {

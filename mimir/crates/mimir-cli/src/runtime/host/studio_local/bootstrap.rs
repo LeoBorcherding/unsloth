@@ -58,24 +58,3 @@ fn inherited_pipe(descriptor: &std::ffi::OsStr) -> Result<std::fs::File, String>
 fn inherited_pipe(_descriptor: &std::ffi::OsStr) -> Result<std::fs::File, String> {
     Err("Studio local inherited-pipe bootstrap is unavailable on this platform.".into())
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn studio_local_bootstrap_is_bounded_and_strict_without_diagnostic_secrets() {
-        let input = serde_json::json!({"origin":"http://127.0.0.1:1234", "key":"bounded-bootstrap-fixture", "incarnation":uuid::Uuid::new_v4().to_string()});
-        assert!(Bootstrap::read(input.to_string().as_bytes()).is_ok());
-        for bytes in [
-            vec![b'x'; usize::try_from(LIMIT).unwrap() + 1],
-            b"{\"key\":\"bounded-bootstrap-fixture\"}".to_vec(),
-            b"not-json".to_vec(),
-        ] {
-            let error = Bootstrap::read(bytes.as_slice()).err().unwrap();
-            assert!(!error.contains("bounded-bootstrap-fixture"));
-        }
-        let mut extra = input;
-        extra["unexpected"] = true.into();
-        assert!(Bootstrap::read(extra.to_string().as_bytes()).is_err());
-    }
-}

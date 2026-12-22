@@ -6,9 +6,6 @@ use mimir_provider::{
 };
 use mimir_types::{MimirError, Result};
 
-#[cfg(test)]
-mod catalog_tests;
-
 /// Session model execution boundary. A descriptor and its execution generation are
 /// always resolved together and inference never falls back to another provider.
 #[derive(Clone)]

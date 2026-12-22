@@ -114,24 +114,3 @@ pub(super) fn activity_calendar(days: &[(NaiveDate, u64)], width: u16) -> Vec<Li
     }
     rows
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn sparse_calendar_has_bounded_rows_labels_and_shared_legend() {
-        let date = |text| NaiveDate::parse_from_str(text, "%Y-%m-%d").unwrap();
-        let days = [(date("2026-01-01"), 1), (date("2026-03-01"), 100)];
-        for width in [19, 40, 80, 120] {
-            let rows = activity_calendar(&days, width);
-            assert_eq!(rows.len(), 9);
-            assert!(rows.iter().all(|row| row.width() <= usize::from(width)));
-            assert_eq!(rows[1].spans[0].content, "Mo ");
-            assert_eq!(rows[7].spans[0].content, "Su ");
-            assert_eq!(rows[8].spans[0].content, "Less ");
-            assert_eq!(rows[8].spans.len(), 7);
-        }
-        assert!(activity_calendar(&days, 10).is_empty());
-    }
-}

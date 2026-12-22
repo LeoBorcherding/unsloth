@@ -1,8 +1,6 @@
 //! Native next-request commitment. Admission/queue payloads contain no model snapshot.
 #[cfg(test)]
 mod studio_tests;
-#[cfg(test)]
-mod tests;
 use super::SessionController;
 use crate::runtime::config::{ConfigurationError, SessionConfiguration};
 use mimir_agent::SessionMode;

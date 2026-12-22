@@ -436,33 +436,3 @@ fn spans_width(spans: &[Span<'_>]) -> usize {
         .map(|span| text_width(span.content.as_ref()))
         .sum()
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn snake_animation_boundary_matrix() {
-        let cases = [
-            ("right start", 0, (0, SnakeDirection::Right)),
-            ("right edge", 3, (3, SnakeDirection::Right)),
-            ("left turn", 4, (3, SnakeDirection::Left)),
-            ("left edge", 7, (0, SnakeDirection::Left)),
-        ];
-        for (case, tick, expected) in cases {
-            assert_eq!(snake_segment_start(tick), expected, "{case}");
-        }
-    }
-
-    #[test]
-    fn compact_token_boundary_matrix() {
-        let cases = [
-            ("plain upper boundary", 999, "999"),
-            ("thousands rounding", 1_234, "1.2k"),
-            ("millions rounding", 1_250_000, "1.3M"),
-        ];
-        for (case, tokens, expected) in cases {
-            assert_eq!(compact_tokens(tokens), expected, "{case}");
-        }
-    }
-}

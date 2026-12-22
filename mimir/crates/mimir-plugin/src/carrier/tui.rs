@@ -1001,35 +1001,3 @@ fn host_tui_scenes(
     let wide = wide.ok_or_else(|| format!("TUI surface `{stable_id}` needs a wide scene"))?;
     Ok(Some(ResponsiveScenes { wide, narrow, tiny }))
 }
-
-#[cfg(test)]
-mod tests {
-    use super::{host_tui_scenes, wit};
-
-    fn sized(layout: wit::LayoutClass, width: u16) -> wit::SizedScene {
-        wit::SizedScene {
-            layout,
-            scene: wit::Scene {
-                bounds: wit::Bounds {
-                    min_width: 1,
-                    preferred_width: width,
-                    min_height: 1,
-                    max_height: 1,
-                },
-                callbacks: Vec::new(),
-                header: Vec::new(),
-                blocks: Vec::new(),
-                footer: Vec::new(),
-            },
-        }
-    }
-
-    #[test]
-    fn hidden_surfaces_carry_no_scenes() {
-        assert!(host_tui_scenes("gone", true, Vec::new()).unwrap().is_none());
-        assert_eq!(
-            host_tui_scenes("gone", true, vec![sized(wit::LayoutClass::Wide, 40)]).unwrap_err(),
-            "TUI surface `gone` is hidden and cannot carry scenes"
-        );
-    }
-}

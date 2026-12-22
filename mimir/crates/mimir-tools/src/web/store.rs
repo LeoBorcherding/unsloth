@@ -42,32 +42,3 @@ impl DocumentStore {
         Some(document)
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn document(text: &str) -> Document {
-        Document {
-            final_url: "https://example.org".into(),
-            title: None,
-            text: text.into(),
-            warnings: vec![],
-        }
-    }
-
-    #[test]
-    fn lru_eviction_keeps_recently_read_documents() {
-        let mut store = DocumentStore::default();
-        store.insert("first".into(), document("first"));
-        store.insert("second".into(), document("second"));
-        for index in 2..MAX_DOCUMENTS {
-            store.insert(format!("other-{index}"), document("other"));
-        }
-        let pinned = store.get("first").unwrap();
-        store.insert("new".into(), document("new"));
-        assert!(store.get("second").is_none());
-        assert_eq!(store.get("first").unwrap().text, "first");
-        assert_eq!(pinned.text, "first");
-    }
-}

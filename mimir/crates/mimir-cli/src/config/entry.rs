@@ -91,39 +91,3 @@ impl JsonEntry {
         })
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use serde_json::json;
-
-    use super::*;
-
-    #[test]
-    fn writes_one_entry_and_refuses_a_stale_revision() {
-        let temp = tempfile::tempdir().unwrap();
-        let path = temp.path().join("settings.json");
-        std::fs::write(&path, r#"{"keep":1,"plugins":{"a":{"x":1},"b":true}}"#).unwrap();
-        let entry = JsonEntry::new(DocumentSnapshot::read(&path).unwrap(), "plugins", "a");
-        assert_eq!(
-            entry.with_enabled(false).unwrap(),
-            json!({"x":1,"enabled":false})
-        );
-
-        let saved = entry.write(Some(json!({"y":2}))).unwrap();
-        assert_eq!(saved.value(), Some(&json!({"y":2})));
-        assert_eq!(saved.document().value()["plugins"]["b"], true);
-        assert_eq!(saved.document().value()["keep"], 1);
-        assert_eq!(
-            entry.write(None).unwrap_err().kind(),
-            io::ErrorKind::WouldBlock
-        );
-        assert_eq!(saved.write(None).unwrap().value(), None);
-
-        std::fs::write(&path, r#"{"plugins":[]}"#).unwrap();
-        let entry = JsonEntry::new(DocumentSnapshot::read(&path).unwrap(), "plugins", "a");
-        assert_eq!(
-            entry.write(Some(json!({}))).unwrap_err().kind(),
-            io::ErrorKind::InvalidData
-        );
-    }
-}

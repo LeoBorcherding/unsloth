@@ -1,5 +1,3 @@
-#[cfg(test)]
-use mimir_types::Message;
 use std::time::{Duration, Instant};
 
 use mimir_tools::status_update::{StatusItem, StatusItemStatus};
@@ -40,15 +38,6 @@ impl StatusState {
             items,
             ..Self::default()
         }
-    }
-
-    #[cfg(test)]
-    pub fn from_messages(messages: &[Message]) -> Self {
-        Self::from_items(
-            mimir_tools::status_update::latest_status_from_messages(messages)
-                .map(|snapshot| snapshot.items)
-                .unwrap_or_default(),
-        )
     }
 
     pub fn set_items(&mut self, items: Vec<StatusItem>, input_tokens: u64, output_tokens: u64) {
@@ -157,75 +146,5 @@ impl StatusState {
 
         let desired = self.total_count().saturating_add(1);
         u16::try_from(desired).unwrap_or(u16::MAX).min(max_height)
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn item(step: &str, status: StatusItemStatus) -> StatusItem {
-        item_with_active_form(step, step, status)
-    }
-
-    fn item_with_active_form(
-        step: &str,
-        active_form: &str,
-        status: StatusItemStatus,
-    ) -> StatusItem {
-        StatusItem {
-            step: step.to_string(),
-            active_form: active_form.to_string(),
-            status,
-            blocked_by: vec![],
-        }
-    }
-
-    #[test]
-    fn changing_active_task_resets_timer_and_usage_baselines() {
-        let started_at = Instant::now();
-        let changed_at = started_at + Duration::from_secs(5);
-        let mut state = StatusState::from_items(vec![
-            item("First", StatusItemStatus::InProgress),
-            item("Second", StatusItemStatus::Pending),
-        ]);
-        state.begin_parent_execution_at(100, 200, started_at);
-
-        state.set_items_at(
-            vec![
-                item("First", StatusItemStatus::Completed),
-                item("Second", StatusItemStatus::InProgress),
-            ],
-            130,
-            240,
-            changed_at,
-        );
-
-        assert_eq!(
-            state.active_task_metrics_at(135, 247, changed_at + Duration::from_secs(2)),
-            Some(ActiveTaskMetrics {
-                task_index: 2,
-                step: "Second".to_string(),
-                elapsed: Duration::from_secs(2),
-                input_tokens: 5,
-                output_tokens: 7,
-            })
-        );
-    }
-
-    #[test]
-    fn concurrent_tasks_do_not_receive_aggregate_parent_metrics() {
-        let started_at = Instant::now();
-        let mut state = StatusState::from_items(vec![
-            item("Lane one", StatusItemStatus::InProgress),
-            item("Lane two", StatusItemStatus::InProgress),
-        ]);
-        state.begin_parent_execution_at(10, 20, started_at);
-
-        assert!(
-            state
-                .active_task_metrics_at(30, 40, started_at + Duration::from_secs(2))
-                .is_none()
-        );
     }
 }

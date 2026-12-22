@@ -37,21 +37,6 @@ impl GuestInterceptor {
         self.mount_failure.plugin_id()
     }
 
-    #[cfg(test)]
-    pub(crate) fn spend_restarts(&self) {
-        self.mount_failure.spend_restarts();
-    }
-
-    #[cfg(test)]
-    pub(crate) fn admitted_call_count(&self) -> usize {
-        self.admitted_calls.load(super::Ordering::SeqCst)
-    }
-
-    #[cfg(test)]
-    pub(crate) fn available_actor_slots(&self) -> usize {
-        self.endpoint().map_or(0, |endpoint| endpoint.capacity())
-    }
-
     async fn invoke_agent_callback<T, F>(
         &self,
         invocation: Invocation,

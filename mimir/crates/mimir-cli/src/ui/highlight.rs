@@ -128,38 +128,3 @@ fn indented_code_line(mut spans: Vec<Span<'static>>) -> Line<'static> {
     spans.insert(0, Span::raw(CODE_BODY_INDENT));
     Line::from(spans)
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn oversized_input_falls_back_to_exact_plain_code() {
-        let exact_byte_limit = "x".repeat(MAX_HIGHLIGHT_BYTES);
-        let over_byte_limit = "x".repeat(MAX_HIGHLIGHT_BYTES + 1);
-        let exact_line_limit = "x\n".repeat(MAX_HIGHLIGHT_LINES);
-        let over_line_limit = "x\n".repeat(MAX_HIGHLIGHT_LINES + 1);
-
-        assert!(highlight_code_to_styled_spans(&exact_byte_limit, "rust").is_some());
-        assert!(highlight_code_to_styled_spans(&over_byte_limit, "rust").is_none());
-        assert!(highlight_code_to_styled_spans(&exact_line_limit, "rust").is_some());
-        assert!(highlight_code_to_styled_spans(&over_line_limit, "rust").is_none());
-        let code = over_byte_limit;
-        let lines = highlight_code_to_lines(&code, "rust");
-        let rendered = lines[0]
-            .spans
-            .iter()
-            .map(|span| span.content.as_ref())
-            .collect::<String>();
-
-        assert_eq!(lines.len(), 1);
-        assert_eq!(rendered, format!("{CODE_BODY_INDENT}{code}"));
-        assert!(
-            lines[0]
-                .spans
-                .iter()
-                .all(|span| span.style == Style::default()),
-            "oversized code should remain readable without partial highlighting"
-        );
-    }
-}

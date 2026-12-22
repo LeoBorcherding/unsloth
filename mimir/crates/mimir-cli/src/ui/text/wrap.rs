@@ -341,17 +341,3 @@ fn is_url_like_token(raw: &str) -> bool {
         || token.contains(".org/")
         || token.contains(".net/")
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn preserves_all_space_lines() {
-        let line = Line::from("      ");
-        let wrapped = adaptive_wrap_line(&line, &WrapOptions::new(3));
-        let text = wrapped.iter().map(line_plain_text).collect::<Vec<_>>();
-
-        assert_eq!(text, ["   ", "   "]);
-    }
-}

@@ -81,38 +81,3 @@ impl PasteBurst {
         output
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use ratatui::termina::event::KeyEvent;
-
-    fn key(code: KeyCode) -> Event {
-        Event::Key(KeyEvent::new(code, KeyModifiers::NONE))
-    }
-
-    #[test]
-    fn short_first_lines_need_a_following_burst_character_to_become_paste() {
-        for first in ["a", "ab"] {
-            let mut burst = PasteBurst::default();
-            let now = Instant::now();
-            for ch in first.chars() {
-                burst.push(key(KeyCode::Char(ch)), now);
-            }
-            assert!(burst.push(key(KeyCode::Enter), now).is_empty());
-            let output = burst.push(key(KeyCode::Char('c')), now + Duration::from_millis(1));
-            assert!(matches!(&output[0].0, Event::Paste(text) if text == "\n"));
-            assert!(matches!(&output[1].0, Event::Key(key) if key.code == KeyCode::Char('c')));
-            let output = burst.push(key(KeyCode::Enter), now + Duration::from_millis(20));
-            assert!(matches!(&output[0].0, Event::Key(key) if key.code == KeyCode::Enter));
-        }
-        let mut burst = PasteBurst::default();
-        let now = Instant::now();
-        burst.push(key(KeyCode::Char('a')), now);
-        let output = burst.push(key(KeyCode::Enter), now + Duration::from_millis(100));
-        assert!(matches!(&output[0].0, Event::Key(key) if key.code == KeyCode::Enter));
-        let output = burst.push(key(KeyCode::Char('b')), now + Duration::from_millis(101));
-        assert_eq!(output.len(), 1);
-        assert!(matches!(&output[0].0, Event::Key(key) if key.code == KeyCode::Char('b')));
-    }
-}

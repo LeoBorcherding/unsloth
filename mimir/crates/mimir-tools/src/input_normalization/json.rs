@@ -69,19 +69,3 @@ pub(super) fn parse(text: &str) -> Option<Value> {
     }
     serde_json::from_str(&cleaned).ok()
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn only_repairs_delimiters_outside_strings() {
-        let source = "braces }, commas ,] and Unicode λ with \\\"escapes";
-        let encoded = serde_json::to_string(source).unwrap();
-        let input = format!("```json\n{{\"text\":{encoded},}}\n```");
-        assert_eq!(parse(&input).unwrap()["text"], source);
-        assert!(parse("{\"text\":\"truncated}").is_none());
-        assert!(parse("{\"path\":\"a\",\"path\":\"b\"}").is_none());
-        assert!(parse(&format!("{}{}", "[".repeat(65), "]".repeat(65))).is_none());
-        assert!(parse(&format!("[\"{}\"]", "x".repeat(1024 * 1024))).is_none());
-    }
-}

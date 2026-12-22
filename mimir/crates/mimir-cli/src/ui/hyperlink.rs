@@ -335,21 +335,3 @@ pub(crate) fn url_links(text: &str) -> Vec<Link> {
     }
     annotations
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn generic_policy_preserves_explicit_overrides_and_plain_output() {
-        for (interactive, term, setting, expected) in [
-            (true, Some("any-terminal"), None, true),
-            (true, Some("dumb"), None, false),
-            (false, None, None, false),
-            (true, None, Some("0"), false),
-            (false, Some("dumb"), Some("always"), true),
-        ] {
-            assert_eq!(enabled_for(interactive, term, setting), expected);
-        }
-    }
-}

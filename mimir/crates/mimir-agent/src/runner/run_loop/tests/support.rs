@@ -13,41 +13,18 @@ use mimir_provider::{
     CompletionRequest, CompletionStream, Provider, ProviderCapabilities, StreamAccumulator,
 };
 use mimir_types::{
-    Message, MessageContent, MessageMetadata, MimirError, PlanDeliveryStage, PlanProposal, PlanTab,
-    ProviderFailure, Role, StreamEvent, ThinkingKind, Usage, classify_provider_stream_failure,
+    Message, MessageContent, MessageMetadata, MimirError, Role, StreamEvent, ThinkingKind, Usage,
+    classify_provider_stream_failure,
 };
 
-use crate::events::{ContextEvent, PlanEvent, ToolEvent, TurnEvent, UsageEvent};
+use crate::events::ToolEvent;
 
 use mimir_test_support::{CapturingProvider, PendingProvider, streaming_text_response_with_input};
 
-use super::super::context_events;
 use super::*;
 
 const TEST_CONTEXT_WINDOW: u64 = 128_000;
 const STREAM_EVENT_TIMEOUT: Duration = Duration::from_secs(1);
-
-pub(super) fn capture_observations(
-    agent: &Agent,
-    owner: &str,
-) -> (
-    Arc<Mutex<Vec<SessionEvent>>>,
-    crate::ObservationRegistration,
-) {
-    let events = Arc::new(Mutex::new(Vec::new()));
-    let sink = Arc::clone(&events);
-    let registration = agent.observation_broker().observe(
-        crate::ObservationOwner::native(owner),
-        move |observation| {
-            let sink = Arc::clone(&sink);
-            async move {
-                sink.lock().unwrap().push(observation.event);
-                Ok(())
-            }
-        },
-    );
-    (events, registration)
-}
 
 fn completed_subagent() -> crate::PromptCommandSubagentCompletion {
     crate::PromptCommandSubagentCompletion::new(
@@ -59,57 +36,6 @@ fn completed_subagent() -> crate::PromptCommandSubagentCompletion {
     )
 }
 
-async fn persist_test_mode(
-    memory: &mimir_memory::JsonlSessionStore,
-    session_id: &str,
-    mode: SessionMode,
-) {
-    memory
-        .append_entries(
-            session_id,
-            mimir_memory::SessionAppendParent::Active,
-            &[mimir_memory::SessionAppendItem::Mode(mode)],
-        )
-        .await
-        .expect("mode should persist");
-}
-
-fn test_run_lifecycle(
-    run_id: &str,
-    status: mimir_memory::RunLifecycleStatus,
-) -> mimir_memory::SessionRunLifecycle {
-    mimir_memory::SessionRunLifecycle {
-        run_id: run_id.to_string(),
-        status,
-        prompt_command_id: "prompt-test".to_string(),
-        budget_source: crate::ExecutionBudgetSource::InteractiveUnbounded,
-        budget_limit_ms: None,
-        started_at: "2026-07-10T00:00:00.000Z".to_string(),
-        deadline_at: None,
-        terminal_cause: match status {
-            mimir_memory::RunLifecycleStatus::Interrupted => {
-                Some(crate::ExecutionTerminalCause::ParentCancelled)
-            }
-            mimir_memory::RunLifecycleStatus::Cancelled => {
-                Some(crate::ExecutionTerminalCause::UserCancelled)
-            }
-            mimir_memory::RunLifecycleStatus::Deadline => {
-                Some(crate::ExecutionTerminalCause::Deadline)
-            }
-            mimir_memory::RunLifecycleStatus::Errored => Some(crate::ExecutionTerminalCause::Error),
-            mimir_memory::RunLifecycleStatus::Completed => {
-                Some(crate::ExecutionTerminalCause::Completed)
-            }
-            mimir_memory::RunLifecycleStatus::Started => None,
-        },
-        finished_at: (status != mimir_memory::RunLifecycleStatus::Started)
-            .then(|| "2026-07-10T00:00:01.000Z".to_string()),
-        consumed_ms: u64::from(status != mimir_memory::RunLifecycleStatus::Started) * 1_000,
-        model_calls: u32::from(status != mimir_memory::RunLifecycleStatus::Started),
-        tool_calls: 0,
-        auxiliary_usage: mimir_types::Usage::default(),
-    }
-}
 async fn next_stream_event(stream: &mut crate::AgentStream, context: &str) -> SessionEvent {
     tokio::time::timeout(STREAM_EVENT_TIMEOUT, stream.next())
         .await
@@ -169,21 +95,9 @@ struct OpenPendingStreamProvider {
 }
 
 #[derive(Clone, Default)]
-struct SilentThenSuccessProvider {
-    calls: Arc<AtomicUsize>,
-    open_streams: Arc<Mutex<Vec<mpsc::Sender<StreamEvent>>>>,
-}
-
-#[derive(Clone, Default)]
-struct BurstStreamProvider;
-
-#[derive(Clone, Default)]
 struct ControlledToolThenPendingProvider {
     calls: Arc<AtomicUsize>,
 }
-
-#[derive(Clone, Default)]
-struct DeadlineTextProvider;
 
 #[derive(Clone, Default)]
 struct ControlledToolThenCaptureProvider {
@@ -202,52 +116,6 @@ struct RetryableStreamErrorProvider {
     calls: Arc<AtomicUsize>,
 }
 
-#[derive(Clone, Default)]
-struct AlwaysRetryableStreamErrorProvider {
-    requests: Arc<Mutex<Vec<CompletionRequest>>>,
-}
-
-#[derive(Clone, Default)]
-struct ProgressThenRetryableStreamErrorProvider {
-    requests: Arc<Mutex<Vec<CompletionRequest>>>,
-    calls: Arc<AtomicUsize>,
-}
-#[derive(Clone)]
-struct ContextOverflowCheckpointProvider {
-    requests: Arc<Mutex<Vec<CompletionRequest>>>,
-    calls: Arc<AtomicUsize>,
-    always_overflow: bool,
-    stream_overflow_after_output: Option<bool>,
-}
-
-impl ContextOverflowCheckpointProvider {
-    fn new(always_overflow: bool) -> Self {
-        Self {
-            requests: Arc::new(Mutex::new(Vec::new())),
-            calls: Arc::new(AtomicUsize::new(0)),
-            always_overflow,
-            stream_overflow_after_output: None,
-        }
-    }
-
-    fn streaming(semantic_output: bool) -> Self {
-        Self {
-            stream_overflow_after_output: Some(semantic_output),
-            ..Self::new(false)
-        }
-    }
-
-    fn requests(&self) -> Vec<CompletionRequest> {
-        self.requests
-            .lock()
-            .expect("request capture mutex should not be poisoned")
-            .clone()
-    }
-}
-
-struct UnavailableReadTool;
-
-struct CatalogValueTool(&'static str);
 struct FastTool;
 struct SlowTool {
     started: Arc<tokio::sync::Notify>,
@@ -276,60 +144,6 @@ struct FastToolThenPendingProvider {
     calls: Arc<AtomicUsize>,
 }
 
-#[derive(Clone, Default)]
-struct FastToolThenEndProvider {
-    calls: Arc<AtomicUsize>,
-
-    requests: Arc<Mutex<Vec<CompletionRequest>>>,
-}
-
-#[derive(Clone, Default)]
-struct TwoFastToolsThenEndProvider {
-    requests: Arc<Mutex<Vec<CompletionRequest>>>,
-    calls: Arc<AtomicUsize>,
-}
-
-#[derive(Clone, Default)]
-struct CreateThenEndProvider {
-    requests: Arc<Mutex<Vec<CompletionRequest>>>,
-    calls: Arc<AtomicUsize>,
-}
-
-#[derive(Clone, Default)]
-struct CleanEofProvider;
-
-#[derive(Clone)]
-struct StaticTextProvider {
-    requests: Arc<Mutex<Vec<CompletionRequest>>>,
-    text: Arc<str>,
-}
-
-#[derive(Clone)]
-struct CatalogStreamingProvider {
-    requests: Arc<Mutex<Vec<CompletionRequest>>>,
-    calls: Arc<AtomicUsize>,
-    started: Arc<tokio::sync::Notify>,
-    release: Arc<tokio::sync::Notify>,
-}
-
-impl CatalogStreamingProvider {
-    fn new() -> Self {
-        Self {
-            requests: Arc::new(Mutex::new(Vec::new())),
-            calls: Arc::new(AtomicUsize::new(0)),
-            started: Arc::new(tokio::sync::Notify::new()),
-            release: Arc::new(tokio::sync::Notify::new()),
-        }
-    }
-
-    fn requests(&self) -> Vec<CompletionRequest> {
-        self.requests
-            .lock()
-            .expect("request capture mutex should not be poisoned")
-            .clone()
-    }
-}
-
 impl UsageThenPendingProvider {
     fn calls(&self) -> usize {
         self.calls.load(Ordering::SeqCst)
@@ -342,47 +156,9 @@ impl OpenPendingStreamProvider {
     }
 }
 
-impl SilentThenSuccessProvider {
-    fn calls(&self) -> usize {
-        self.calls.load(Ordering::SeqCst)
-    }
-}
-
 impl FastToolThenPendingProvider {
     fn calls(&self) -> usize {
         self.calls.load(Ordering::SeqCst)
-    }
-}
-
-impl FastToolThenEndProvider {
-    fn calls(&self) -> usize {
-        self.calls.load(Ordering::SeqCst)
-    }
-
-    fn requests(&self) -> Vec<CompletionRequest> {
-        self.requests.lock().expect("request capture mutex").clone()
-    }
-}
-
-impl TwoFastToolsThenEndProvider {
-    fn requests(&self) -> Vec<CompletionRequest> {
-        self.requests.lock().expect("request capture mutex").clone()
-    }
-}
-
-impl StaticTextProvider {
-    fn new(text: impl Into<Arc<str>>) -> Self {
-        Self {
-            requests: Arc::new(Mutex::new(Vec::new())),
-            text: text.into(),
-        }
-    }
-
-    fn requests(&self) -> Vec<CompletionRequest> {
-        self.requests
-            .lock()
-            .expect("request capture mutex should not be poisoned")
-            .clone()
     }
 }
 
@@ -392,55 +168,6 @@ impl RetryableStreamErrorProvider {
             .lock()
             .expect("request capture mutex should not be poisoned")
             .clone()
-    }
-}
-
-impl AlwaysRetryableStreamErrorProvider {
-    fn requests(&self) -> Vec<CompletionRequest> {
-        self.requests
-            .lock()
-            .expect("request capture mutex should not be poisoned")
-            .clone()
-    }
-}
-
-impl ProgressThenRetryableStreamErrorProvider {
-    fn requests(&self) -> Vec<CompletionRequest> {
-        self.requests
-            .lock()
-            .expect("request capture mutex should not be poisoned")
-            .clone()
-    }
-}
-
-#[async_trait]
-impl mimir_tools::Tool for UnavailableReadTool {
-    fn name(&self) -> &'static str {
-        "UnavailableRead"
-    }
-
-    fn presentation(&self, _input: &serde_json::Value) -> mimir_tools::ToolPresentation {
-        mimir_tools::ToolPresentation::new(mimir_tools::ToolDisplayKind::FileRead, "Read source")
-    }
-
-    fn input_schema(&self) -> serde_json::Value {
-        serde_json::json!({ "type": "object" })
-    }
-
-    fn permission_level(&self) -> mimir_tools::PermissionLevel {
-        mimir_tools::PermissionLevel::ReadOnly
-    }
-
-    fn is_available(&self) -> bool {
-        false
-    }
-
-    async fn execute(
-        &self,
-        _input: serde_json::Value,
-        _ctx: &mimir_tools::ToolContext,
-    ) -> mimir_tools::ToolResult {
-        mimir_tools::ToolResult::success("unused")
     }
 }
 
@@ -460,25 +187,6 @@ impl mimir_tools::Tool for FastTool {
         _ctx: &mimir_tools::ToolContext,
     ) -> mimir_tools::ToolResult {
         mimir_tools::ToolResult::success("fast tool complete")
-    }
-}
-
-#[async_trait]
-impl mimir_tools::Tool for CatalogValueTool {
-    fn name(&self) -> &'static str {
-        "CatalogTool"
-    }
-
-    fn input_schema(&self) -> serde_json::Value {
-        serde_json::json!({ "type": "object" })
-    }
-
-    async fn execute(
-        &self,
-        _input: serde_json::Value,
-        _ctx: &mimir_tools::ToolContext,
-    ) -> mimir_tools::ToolResult {
-        mimir_tools::ToolResult::success(self.0)
     }
 }
 
@@ -560,110 +268,6 @@ impl Provider for OpenPendingStreamProvider {
 }
 
 #[async_trait]
-impl Provider for CleanEofProvider {
-    fn name(&self) -> &'static str {
-        "clean-eof"
-    }
-
-    fn context_window(&self, _: &str) -> u64 {
-        TEST_CONTEXT_WINDOW
-    }
-
-    fn capabilities(&self, _: &str) -> ProviderCapabilities {
-        ProviderCapabilities::default()
-    }
-
-    async fn complete(&self, _request: CompletionRequest) -> Result<CompletionStream> {
-        let (_tx, rx) = mpsc::channel(1);
-        Ok(CompletionStream::new(rx))
-    }
-}
-
-#[async_trait]
-impl Provider for SilentThenSuccessProvider {
-    fn name(&self) -> &'static str {
-        "silent-then-success"
-    }
-
-    fn context_window(&self, _: &str) -> u64 {
-        TEST_CONTEXT_WINDOW
-    }
-
-    fn capabilities(&self, _: &str) -> ProviderCapabilities {
-        ProviderCapabilities {
-            streaming: true,
-            tool_use: true,
-            ..Default::default()
-        }
-    }
-
-    async fn complete(&self, _request: CompletionRequest) -> Result<CompletionStream> {
-        let call_index = self.calls.fetch_add(1, Ordering::SeqCst);
-        if call_index == 0 {
-            let (tx, rx) = mpsc::channel(16);
-            self.open_streams
-                .lock()
-                .expect("stream capture mutex should not be poisoned")
-                .push(tx);
-            Ok(CompletionStream::new(rx))
-        } else {
-            Ok(streaming_text_response(StopReason::EndTurn))
-        }
-    }
-}
-
-#[async_trait]
-impl Provider for BurstStreamProvider {
-    fn name(&self) -> &'static str {
-        "burst-stream"
-    }
-
-    fn context_window(&self, _: &str) -> u64 {
-        TEST_CONTEXT_WINDOW
-    }
-
-    fn capabilities(&self, _: &str) -> ProviderCapabilities {
-        ProviderCapabilities {
-            streaming: true,
-            tool_use: true,
-            ..Default::default()
-        }
-    }
-
-    async fn complete(&self, _request: CompletionRequest) -> Result<CompletionStream> {
-        let (tx, rx) = mpsc::channel(16);
-        tokio::spawn(async move {
-            let _ = tx
-                .send(StreamEvent::ContentBlockStart {
-                    index: 0,
-                    block_type: "text".to_string(),
-                    id: None,
-                    name: None,
-                    provider_data: serde_json::Value::Null,
-                })
-                .await;
-            for _ in 0..600 {
-                let _ = tx
-                    .send(StreamEvent::TextDelta {
-                        index: 0,
-                        text: "x".to_string(),
-                    })
-                    .await;
-            }
-            let _ = tx.send(StreamEvent::ContentBlockStop { index: 0 }).await;
-            let _ = tx
-                .send(StreamEvent::MessageDelta {
-                    stop_reason: Some(StopReason::EndTurn),
-                    usage: None,
-                })
-                .await;
-            let _ = tx.send(StreamEvent::MessageStop).await;
-        });
-        Ok(CompletionStream::new(rx))
-    }
-}
-
-#[async_trait]
 impl Provider for ControlledToolThenPendingProvider {
     fn name(&self) -> &'static str {
         "controlled-tool-then-pending"
@@ -691,48 +295,6 @@ impl Provider for ControlledToolThenPendingProvider {
         } else {
             pending().await
         }
-    }
-}
-
-#[async_trait]
-impl Provider for DeadlineTextProvider {
-    fn name(&self) -> &'static str {
-        "deadline-text"
-    }
-
-    fn context_window(&self, _: &str) -> u64 {
-        TEST_CONTEXT_WINDOW
-    }
-
-    fn capabilities(&self, _: &str) -> ProviderCapabilities {
-        ProviderCapabilities {
-            streaming: true,
-            ..Default::default()
-        }
-    }
-
-    async fn complete(&self, _request: CompletionRequest) -> Result<CompletionStream> {
-        let (tx, rx) = mpsc::channel(8);
-        tokio::spawn(async move {
-            for event in [
-                StreamEvent::ContentBlockStart {
-                    index: 0,
-                    block_type: "text".to_string(),
-                    id: None,
-                    name: None,
-                    provider_data: serde_json::Value::Null,
-                },
-                StreamEvent::TextDelta {
-                    index: 0,
-                    text: "complete prose before boundary check".to_string(),
-                },
-                StreamEvent::ContentBlockStop { index: 0 },
-            ] {
-                tx.send(event).await.expect("deadline fixture event sends");
-            }
-            tokio::time::sleep(Duration::from_secs(101)).await;
-        });
-        Ok(CompletionStream::new(rx))
     }
 }
 
@@ -929,187 +491,6 @@ impl Provider for FastToolThenPendingProvider {
 }
 
 #[async_trait]
-impl Provider for FastToolThenEndProvider {
-    fn name(&self) -> &'static str {
-        "fast-tool-then-end"
-    }
-
-    fn context_window(&self, _: &str) -> u64 {
-        TEST_CONTEXT_WINDOW
-    }
-
-    fn capabilities(&self, _: &str) -> ProviderCapabilities {
-        ProviderCapabilities {
-            streaming: true,
-            tool_use: true,
-            ..Default::default()
-        }
-    }
-
-    async fn complete(&self, request: CompletionRequest) -> Result<CompletionStream> {
-        self.requests
-            .lock()
-            .expect("request capture mutex")
-            .push(request);
-        let call_index = self.calls.fetch_add(1, Ordering::SeqCst);
-        if call_index == 0 {
-            Ok(streaming_tool_call_response(
-                "FastTool",
-                serde_json::json!({}),
-            ))
-        } else {
-            Ok(streaming_text_response(StopReason::EndTurn))
-        }
-    }
-}
-
-#[async_trait]
-impl Provider for TwoFastToolsThenEndProvider {
-    fn name(&self) -> &'static str {
-        "two-fast-tools-then-end"
-    }
-
-    fn context_window(&self, _: &str) -> u64 {
-        TEST_CONTEXT_WINDOW
-    }
-
-    fn capabilities(&self, _: &str) -> ProviderCapabilities {
-        ProviderCapabilities {
-            streaming: true,
-            tool_use: true,
-            ..Default::default()
-        }
-    }
-
-    async fn complete(&self, request: CompletionRequest) -> Result<CompletionStream> {
-        self.requests
-            .lock()
-            .expect("request capture mutex")
-            .push(request);
-        let call_index = self.calls.fetch_add(1, Ordering::SeqCst);
-        if call_index < 2 {
-            Ok(streaming_tool_call_response(
-                "FastTool",
-                serde_json::json!({}),
-            ))
-        } else {
-            Ok(streaming_text_response(StopReason::EndTurn))
-        }
-    }
-}
-
-impl CreateThenEndProvider {
-    fn requests(&self) -> Vec<CompletionRequest> {
-        self.requests.lock().unwrap().clone()
-    }
-}
-
-#[async_trait]
-impl Provider for CreateThenEndProvider {
-    fn name(&self) -> &'static str {
-        "create-then-end"
-    }
-
-    fn context_window(&self, _: &str) -> u64 {
-        TEST_CONTEXT_WINDOW
-    }
-
-    fn capabilities(&self, _: &str) -> ProviderCapabilities {
-        ProviderCapabilities {
-            streaming: true,
-            tool_use: true,
-            ..Default::default()
-        }
-    }
-
-    async fn complete(&self, request: CompletionRequest) -> Result<CompletionStream> {
-        self.requests.lock().unwrap().push(request);
-        let call_index = self.calls.fetch_add(1, Ordering::SeqCst);
-        if call_index == 0 {
-            Ok(streaming_tool_call_response(
-                mimir_tools::tool_names::WRITE_FILE,
-                serde_json::json!({"path": "forbidden.txt", "content": "must not exist"}),
-            ))
-        } else {
-            Ok(streaming_text_response(StopReason::EndTurn))
-        }
-    }
-}
-
-#[async_trait]
-impl Provider for StaticTextProvider {
-    fn name(&self) -> &'static str {
-        "static-text"
-    }
-
-    fn context_window(&self, _: &str) -> u64 {
-        TEST_CONTEXT_WINDOW
-    }
-
-    fn capabilities(&self, _: &str) -> ProviderCapabilities {
-        ProviderCapabilities {
-            streaming: true,
-            tool_use: true,
-            ..Default::default()
-        }
-    }
-
-    fn cache_hint_policy(&self) -> mimir_provider::ProviderCacheHintPolicy {
-        mimir_provider::ProviderCacheHintPolicy::openai_responses()
-    }
-
-    async fn complete(&self, request: CompletionRequest) -> Result<CompletionStream> {
-        self.requests
-            .lock()
-            .expect("request capture mutex should not be poisoned")
-            .push(request);
-        Ok(streaming_text_content_response(
-            &self.text,
-            StopReason::EndTurn,
-        ))
-    }
-}
-
-#[async_trait]
-impl Provider for CatalogStreamingProvider {
-    fn name(&self) -> &'static str {
-        "catalog-streaming"
-    }
-
-    fn context_window(&self, _: &str) -> u64 {
-        TEST_CONTEXT_WINDOW
-    }
-
-    fn capabilities(&self, _: &str) -> ProviderCapabilities {
-        ProviderCapabilities {
-            streaming: true,
-            tool_use: true,
-            ..Default::default()
-        }
-    }
-
-    async fn complete(&self, request: CompletionRequest) -> Result<CompletionStream> {
-        self.requests
-            .lock()
-            .expect("request capture mutex should not be poisoned")
-            .push(request);
-        if self.calls.fetch_add(1, Ordering::SeqCst) == 0 {
-            Ok(gated_streaming_tool_call_response(
-                "CatalogTool",
-                serde_json::json!({}),
-                Arc::clone(&self.started),
-                Arc::clone(&self.release),
-            ))
-        } else {
-            Ok(streaming_text_content_response(
-                "catalog generation complete",
-                StopReason::EndTurn,
-            ))
-        }
-    }
-}
-
-#[async_trait]
 impl Provider for RetryableStreamErrorProvider {
     fn name(&self) -> &'static str {
         "retryable-stream-error"
@@ -1137,114 +518,6 @@ impl Provider for RetryableStreamErrorProvider {
             Ok(streaming_start_then_error_response(
                 "HTTP 520: {\"error\":{\"message\":\"Provider returned error\"}}",
             ))
-        } else {
-            Ok(streaming_text_response(StopReason::EndTurn))
-        }
-    }
-}
-
-#[async_trait]
-impl Provider for AlwaysRetryableStreamErrorProvider {
-    fn name(&self) -> &'static str {
-        "always-retryable-stream-error"
-    }
-
-    fn context_window(&self, _: &str) -> u64 {
-        TEST_CONTEXT_WINDOW
-    }
-
-    fn capabilities(&self, _: &str) -> ProviderCapabilities {
-        ProviderCapabilities {
-            streaming: true,
-            tool_use: true,
-            ..Default::default()
-        }
-    }
-
-    async fn complete(&self, request: CompletionRequest) -> Result<CompletionStream> {
-        self.requests
-            .lock()
-            .expect("request capture mutex should not be poisoned")
-            .push(request);
-        Ok(streaming_error_response_with_retry_after(
-            "HTTP 503: transient provider outage",
-            Duration::ZERO,
-        ))
-    }
-}
-
-#[async_trait]
-impl Provider for ProgressThenRetryableStreamErrorProvider {
-    fn name(&self) -> &'static str {
-        "progress-then-retryable-stream-error"
-    }
-
-    fn context_window(&self, _: &str) -> u64 {
-        TEST_CONTEXT_WINDOW
-    }
-
-    fn capabilities(&self, _: &str) -> ProviderCapabilities {
-        ProviderCapabilities {
-            streaming: true,
-            tool_use: true,
-            ..Default::default()
-        }
-    }
-
-    async fn complete(&self, request: CompletionRequest) -> Result<CompletionStream> {
-        self.requests
-            .lock()
-            .expect("request capture mutex should not be poisoned")
-            .push(request);
-        let call_index = self.calls.fetch_add(1, Ordering::SeqCst);
-        if call_index == 0 {
-            Ok(streaming_text_then_error_response(
-                "OpenAI-compatible stream timed out after 180s without provider data",
-                true,
-            ))
-        } else {
-            Ok(streaming_text_response(StopReason::EndTurn))
-        }
-    }
-}
-#[async_trait]
-impl Provider for ContextOverflowCheckpointProvider {
-    fn name(&self) -> &'static str {
-        "context-overflow-checkpoint"
-    }
-
-    fn context_window(&self, _: &str) -> u64 {
-        1_000_000
-    }
-
-    fn capabilities(&self, _: &str) -> ProviderCapabilities {
-        ProviderCapabilities {
-            streaming: true,
-            tool_use: true,
-            ..Default::default()
-        }
-    }
-
-    async fn complete(&self, request: CompletionRequest) -> Result<CompletionStream> {
-        self.requests
-            .lock()
-            .expect("request capture mutex should not be poisoned")
-            .push(request);
-        let call_index = self.calls.fetch_add(1, Ordering::SeqCst);
-        if call_index == 0
-            && let Some(semantic_output) = self.stream_overflow_after_output
-        {
-            return Ok(if semantic_output {
-                streaming_text_then_error_response("maximum context length exceeded", false)
-            } else {
-                streaming_usage_then_error_response("maximum context length exceeded")
-            });
-        }
-        if call_index == 0 || self.always_overflow {
-            Err(MimirError::ProviderStatus {
-                status: 400,
-                message: "maximum context length exceeded".to_string(),
-            })
         } else {
             Ok(streaming_text_response(StopReason::EndTurn))
         }
@@ -1311,95 +584,6 @@ fn streaming_start_then_error_response(message: &'static str) -> CompletionStrea
         let _ = tx
             .send(StreamEvent::Error {
                 failure: classify_provider_stream_failure(message, true, None),
-            })
-            .await;
-    });
-    CompletionStream::new(rx)
-}
-
-fn streaming_usage_then_error_response(message: &'static str) -> CompletionStream {
-    let (tx, rx) = mpsc::channel(16);
-    tokio::spawn(async move {
-        let _ = tx
-            .send(StreamEvent::MessageStart {
-                id: "message-1".to_string(),
-                model: "capture".to_string(),
-            })
-            .await;
-        let _ = tx
-            .send(StreamEvent::MessageDelta {
-                stop_reason: None,
-                usage: Some(Usage {
-                    input_tokens: 3,
-                    total_tokens: 3,
-                    ..Usage::default()
-                }),
-            })
-            .await;
-        let _ = tx
-            .send(StreamEvent::Error {
-                failure: classify_provider_stream_failure(message, true, None),
-            })
-            .await;
-    });
-    CompletionStream::new(rx)
-}
-
-fn streaming_error_response_with_retry_after(
-    message: &'static str,
-    retry_after: Duration,
-) -> CompletionStream {
-    let (tx, rx) = mpsc::channel(16);
-    tokio::spawn(async move {
-        let _ = tx
-            .send(StreamEvent::Error {
-                failure: classify_provider_stream_failure(message, true, Some(retry_after)),
-            })
-            .await;
-    });
-    CompletionStream::new(rx)
-}
-
-fn streaming_text_then_error_response(message: &'static str, retryable: bool) -> CompletionStream {
-    let (tx, rx) = mpsc::channel(16);
-    tokio::spawn(async move {
-        let _ = tx
-            .send(StreamEvent::MessageStart {
-                id: "message-1".to_string(),
-                model: "capture".to_string(),
-            })
-            .await;
-        let _ = tx
-            .send(StreamEvent::ContentBlockStart {
-                index: 0,
-                block_type: "text".to_string(),
-                id: None,
-                name: None,
-                provider_data: serde_json::Value::Null,
-            })
-            .await;
-        let _ = tx
-            .send(StreamEvent::TextDelta {
-                index: 0,
-                text: "partial".to_string(),
-            })
-            .await;
-        let _ = tx
-            .send(StreamEvent::MessageDelta {
-                stop_reason: None,
-                usage: Some(Usage {
-                    input_tokens: 30,
-                    output_tokens: 7,
-                    cache_read_tokens: 20,
-                    total_tokens: 37,
-                    ..Usage::default()
-                }),
-            })
-            .await;
-
-        let _ = tx
-            .send(StreamEvent::Error {
-                failure: classify_provider_stream_failure(message, retryable, None),
             })
             .await;
     });
@@ -1509,242 +693,9 @@ fn streaming_tool_call_response_with_id(
     CompletionStream::new(rx)
 }
 
-fn gated_streaming_tool_call_response(
-    tool_name: &str,
-    arguments: serde_json::Value,
-    started: Arc<tokio::sync::Notify>,
-    release: Arc<tokio::sync::Notify>,
-) -> CompletionStream {
-    let (tx, rx) = mpsc::channel(16);
-    let tool_name = tool_name.to_string();
-    tokio::spawn(async move {
-        tx.send(StreamEvent::MessageStart {
-            id: "message-1".to_string(),
-            model: "capture".to_string(),
-        })
-        .await
-        .expect("catalog stream should remain open");
-        started.notify_one();
-        release.notified().await;
-        for event in [
-            StreamEvent::ContentBlockStart {
-                index: 0,
-                block_type: "tool_use".to_string(),
-                id: Some("catalog-tool-call".to_string()),
-                name: Some(tool_name),
-                provider_data: serde_json::Value::Null,
-            },
-            StreamEvent::InputJsonDelta {
-                index: 0,
-                partial_json: arguments.to_string(),
-            },
-            StreamEvent::ContentBlockStop { index: 0 },
-            StreamEvent::MessageDelta {
-                stop_reason: Some(StopReason::ToolUse),
-                usage: Some(Usage {
-                    input_tokens: 10,
-                    output_tokens: 5,
-                    ..Default::default()
-                }),
-            },
-            StreamEvent::MessageStop,
-        ] {
-            tx.send(event)
-                .await
-                .expect("catalog stream should remain open");
-        }
-    });
-    CompletionStream::new(rx)
-}
-
-const PROPOSED_PLAN_ANSWER: &str = "Grounded in the formatter module.\n<proposed_plan>\n# formatter-plan\n## Requirements\nAdd a configurable output formatter while preserving the current default behavior.\n## Technical Design\nUpdate `crates/example/src/format.rs`, the FormatOptions dispatch, and the output rendering path.\n## Delivery Plan\n### 1. Option selection\nIntroduce formatter selection and keep the current formatter as the default.\n### 2. Formatter execution\nApply the selected formatter and normalize the output.\n### 3. Verification\nRun focused formatter tests and cargo check.\n</proposed_plan>\n";
-
-fn expected_plan_proposal() -> PlanProposal {
-    PlanProposal {
-        name: "formatter-plan".to_string(),
-        tabs: vec![
-            PlanTab {
-                title: "Requirements".to_string(),
-                body: "Add a configurable output formatter while preserving the current default behavior.".to_string(),
-            },
-            PlanTab {
-                title: "Technical Design".to_string(),
-                body: "Update `crates/example/src/format.rs`, the FormatOptions dispatch, and the output rendering path.".to_string(),
-            },
-        ],
-        delivery_steps: vec![
-            PlanDeliveryStage {
-                title: "Option selection".to_string(),
-                body: "Introduce formatter selection and keep the current formatter as the default.".to_string(),
-            },
-            PlanDeliveryStage {
-                title: "Formatter execution".to_string(),
-                body: "Apply the selected formatter and normalize the output.".to_string(),
-            },
-            PlanDeliveryStage {
-                title: "Verification".to_string(),
-                body: "Run focused formatter tests and cargo check.".to_string(),
-            },
-        ],
-    }
-}
-
-async fn collect_stream_events(agent: Arc<Agent>, input: &str) -> Vec<SessionEvent> {
-    collect_stream_events_input(agent, RunInput::new(input)).await
-}
-
-async fn collect_stream_events_input(agent: Arc<Agent>, input: RunInput) -> Vec<SessionEvent> {
-    let mut stream = agent.run_stream(input);
-    let mut events = Vec::new();
-    while let Some(event) = stream.next().await {
-        let done = matches!(
-            event,
-            SessionEvent::Run(RunEvent::Complete(_) | RunEvent::Error { .. })
-        );
-        events.push(event);
-        if done {
-            break;
-        }
-    }
-    events
-}
-
 // Shared request/checkpoint/cancellation fixtures used across behavioral modules.
 fn empty_completion_request() -> CompletionRequest {
     CompletionRequest::new("capture")
-}
-
-fn checkpoint_tool_call(id: &str, name: &str) -> Message {
-    Message::assistant_blocks(vec![mimir_types::ContentBlock::ToolCall {
-        raw_arguments: None,
-        invocation: None,
-        id: id.to_string(),
-        name: name.to_string(),
-        arguments: serde_json::Value::Null,
-        provider_data: serde_json::Value::Null,
-        provider_metadata: mimir_types::ProviderMetadata::default(),
-    }])
-}
-
-fn active_checkpoint_history() -> Vec<Message> {
-    vec![
-        Message::user("preserve this active task exactly"),
-        checkpoint_tool_call("call-1", "read_file"),
-        Message::tool_result("call-1", "read_file", "old output ".repeat(20_000), false),
-        checkpoint_tool_call("call-2", "shell"),
-        Message::tool_result("call-2", "shell", "recent output ".repeat(20_000), false),
-    ]
-}
-
-async fn persist_active_checkpoint_history(
-    memory: &mimir_memory::JsonlSessionStore,
-    session_id: &str,
-    messages: &[Message],
-) {
-    let mut entries = vec![mimir_memory::SessionAppendItem::Message(
-        messages[0].clone(),
-    )];
-    entries.push(mimir_memory::SessionAppendItem::RunLifecycle(
-        test_run_lifecycle("active-run", mimir_memory::RunLifecycleStatus::Started),
-    ));
-    entries.extend(
-        messages[1..]
-            .iter()
-            .cloned()
-            .map(mimir_memory::SessionAppendItem::Message),
-    );
-    memory
-        .append_entries(
-            session_id,
-            mimir_memory::SessionAppendParent::Active,
-            &entries,
-        )
-        .await
-        .expect("active checkpoint history should persist");
-}
-
-fn assert_completed_automatic_checkpoint_events(events: &[SessionEvent]) {
-    assert!(matches!(
-        events.last(),
-        Some(SessionEvent::Run(RunEvent::Complete(_)))
-    ));
-    assert!(events.iter().any(|event| {
-        matches!(
-            event,
-            SessionEvent::Context(ContextEvent::Checkpoint(checkpoint))
-                if checkpoint.trigger == mimir_memory::SessionCompactionTrigger::Automatic
-                    && checkpoint.phase == crate::HistoryCheckpointPhase::Running
-        )
-    }));
-    assert!(events.iter().any(|event| {
-        matches!(
-            event,
-            SessionEvent::Context(ContextEvent::Checkpoint(checkpoint))
-                if checkpoint.trigger == mimir_memory::SessionCompactionTrigger::Automatic
-                    && checkpoint.phase == crate::HistoryCheckpointPhase::Applied
-        )
-    }));
-    assert!(events.iter().any(|event| {
-        matches!(
-            event,
-            SessionEvent::Context(ContextEvent::Projection {
-                usage,
-                ..
-            }) if usage.used_prompt_tokens > 0
-        )
-    }));
-}
-
-async fn run_stream_context_overflow(
-    semantic_output: bool,
-    session_id: &str,
-) -> (
-    Result<CompletionResponse>,
-    ContextOverflowCheckpointProvider,
-    mimir_memory::JsonlSessionStore,
-) {
-    let memory = mimir_memory::JsonlSessionStore::temporary();
-    let provider = ContextOverflowCheckpointProvider::streaming(semantic_output);
-    let messages = active_checkpoint_history();
-    persist_active_checkpoint_history(&memory, session_id, &messages).await;
-    let agent = Agent::builder()
-        .provider(provider.clone())
-        .memory(memory.clone())
-        .session_id(session_id)
-        .model("model")
-        .with_messages(messages)
-        .build()
-        .expect("agent should build");
-    let event_tx = agent.event_emitter();
-    let (_control_tx, mut control_rx) = mpsc::channel(1);
-    let run_cancel = CancellationToken::new();
-    let graceful_cancel = CancellationToken::new();
-
-    let result = stream_model_turn(
-        &agent,
-        &event_tx,
-        &mut control_rx,
-        &run_cancel,
-        1,
-        &mut GuidanceQueue::new(),
-        &mut ToolExecutionState::new(&agent, run_cancel.clone()),
-        &SessionMode::Build,
-        &ExecutionController::new(None),
-        &graceful_cancel,
-    )
-    .await;
-    (result, provider, memory)
-}
-
-async fn compaction_count(memory: &mimir_memory::JsonlSessionStore, session_id: &str) -> usize {
-    memory
-        .load_transcript(session_id)
-        .await
-        .expect("transcript should load")
-        .entries
-        .iter()
-        .filter(|entry| entry.compaction().is_some())
-        .count()
 }
 
 fn assert_cancelled_assistant(message: &Message, expected_text: &str) {

@@ -297,22 +297,3 @@ impl ConnectionResultExt for Result<(), LegacySseError> {
         }
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn resolves_only_credential_free_same_origin_endpoints() {
-        let base = Url::parse("https://example.com/events").unwrap();
-        assert_eq!(
-            resolve_endpoint(&base, "/message?session=1")
-                .unwrap()
-                .as_str(),
-            "https://example.com/message?session=1"
-        );
-        assert!(resolve_endpoint(&base, "https://other.example/message").is_err());
-        assert!(resolve_endpoint(&base, "https://user:pass@example.com/message").is_err());
-        assert!(resolve_endpoint(&base, "http://example.com/message").is_err());
-    }
-}

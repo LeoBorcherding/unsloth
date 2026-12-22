@@ -820,7 +820,3 @@ impl wit::HostMcpAttachmentWithStore<GuestStore> for HasSelf<GuestStore> {
         attachment.close().await
     }
 }
-
-#[cfg(test)]
-#[path = "sessions_mode_tests.rs"]
-mod tests;

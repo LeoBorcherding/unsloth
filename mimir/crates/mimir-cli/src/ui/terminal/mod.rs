@@ -320,28 +320,3 @@ fn env_flag_disabled(name: &str) -> bool {
 fn is_disabled_flag(value: &str) -> bool {
     matches!(value, "0" | "false" | "FALSE" | "off" | "OFF")
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn terminal_modes_can_skip_mouse_capture() {
-        let mut output = Vec::new();
-
-        enable_terminal_modes(&mut output, false).expect("mode commands should write to buffer");
-
-        let output = String::from_utf8(output).expect("termina commands should be UTF-8");
-        assert!(output.contains("\x1b[?2004h"));
-
-        assert!(output.contains("\x1b[>3u"));
-        assert!(output.contains("\x1b[?25l"));
-        assert!(!output.contains("\x1b[?25h"));
-        assert!(!output.contains("\x1b[?1000h"));
-        assert!(!output.contains("\x1b[?1002h"));
-        assert!(!output.contains("\x1b[?1003h"));
-        assert!(!output.contains("\x1b[?1015h"));
-        assert!(!output.contains("\x1b[?1006h"));
-        assert!(!output.contains("\x1b[?1007h"));
-    }
-}

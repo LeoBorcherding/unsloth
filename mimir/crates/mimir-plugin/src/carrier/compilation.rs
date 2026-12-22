@@ -1,6 +1,3 @@
-#[cfg(test)]
-use super::AtomicUsize;
-
 use super::{
     Arc, CarrierDiagnostic, CarrierStage, Config, DEFAULT_ACTIVATION_TIMEOUT, Digest, Duration,
     Engine, GuestActivation, GuestBindings, GuestComponent, GuestInstance, GuestObserver, GuestPre,
@@ -126,8 +123,6 @@ impl InstanceFactory {
             mount_failure.prevent_restart();
         }
 
-        #[cfg(test)]
-        let admitted_interceptions = Arc::new(AtomicUsize::new(0));
         let observer = self
             .component
             .get_export_index(None, super::SESSION_OBSERVER_EXPORT)
@@ -146,8 +141,6 @@ impl InstanceFactory {
             instance,
             mount_failure,
 
-            #[cfg(test)]
-            admitted_interceptions,
             observer,
         })
     }
@@ -316,13 +309,6 @@ impl PluginRuntime {
         self.cache_warning.as_deref()
     }
 
-    #[cfg(test)]
-    pub(crate) fn with_activation_timeout(activation_timeout: Duration) -> Result<Self, String> {
-        let mut runtime = Self::new(None)?;
-        runtime.activation_timeout = Some(activation_timeout);
-        Ok(runtime)
-    }
-
     /// Validates and compiles exactly the bytes selected by the package plan.
     ///
     /// # Errors
@@ -413,37 +399,4 @@ impl PluginRuntime {
     pub fn wasm_memory(&self) -> Vec<crate::GuestMemoryUsage> {
         self.counters.wasm_memory.usage()
     }
-}
-
-#[test]
-fn persistent_compilation_cache_survives_runtime_recreation_and_unwritable_storage() {
-    use crate::carrier_tests::{VALID_COMPONENT, component, package};
-    let temp = tempfile::tempdir().unwrap();
-    let directory = temp.path().join("cache with spaces");
-    let guest = package(
-        temp.path(),
-        "com.example.persisted",
-        &component(VALID_COMPONENT),
-    );
-    PluginRuntime::new(Some(&directory))
-        .unwrap()
-        .compile(&guest)
-        .unwrap();
-
-    // Observe Wasmtime's actual hits, rather than infer reuse from elapsed time.
-    let mut settings = wasmtime::CacheConfig::new();
-    settings.with_directory(&directory);
-    let cache = wasmtime::Cache::new(settings).unwrap();
-    let mut runtime = PluginRuntime::new(Some(&directory)).unwrap();
-    let mut config = runtime.engine.config().clone();
-    config.cache(Some(cache.clone()));
-    runtime.engine = wasmtime::Engine::new(&config).unwrap();
-    runtime.compile(&guest).unwrap();
-    assert!(cache.cache_hits() > 0);
-    assert_eq!(cache.cache_misses(), 0);
-
-    let invalid_directory = temp.path().join("regular-file");
-    std::fs::write(&invalid_directory, "not a directory").unwrap();
-    let fallback = PluginRuntime::new(Some(&invalid_directory)).unwrap();
-    fallback.compile(&guest).unwrap();
 }

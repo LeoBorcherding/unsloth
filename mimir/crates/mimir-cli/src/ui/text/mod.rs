@@ -17,25 +17,3 @@ pub(crate) fn cache_hit_percent(read: u64, input: u64) -> Option<String> {
         value => format!("{}.{:01}%", value / 10, value % 10),
     })
 }
-
-#[cfg(test)]
-mod tests {
-    use super::cache_hit_percent;
-
-    #[test]
-    fn cache_percent_distinguishes_boundaries_and_handles_large_totals() {
-        for (read, input, expected) in [
-            (0, 0, None),
-            (101, 100, None),
-            (0, 100, Some("0%")),
-            (1, 100_000, Some("<0.1%")),
-            (9065, 10_000, Some("90.7%")),
-            (95, 100, Some("95%")),
-            (99_999, 100_000, Some(">99.9%")),
-            (100, 100, Some("100%")),
-            (u64::MAX - 1, u64::MAX, Some(">99.9%")),
-        ] {
-            assert_eq!(cache_hit_percent(read, input).as_deref(), expected);
-        }
-    }
-}

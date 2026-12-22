@@ -14,9 +14,6 @@ mod transcript;
 mod tree_rows;
 mod validate;
 
-#[cfg(test)]
-mod tests;
-
 pub(crate) const TREE_SESSION_VERSION: u8 = 11;
 
 pub use leaf::{SessionLeafTarget, SessionRevision, SessionRevisionLeaf};

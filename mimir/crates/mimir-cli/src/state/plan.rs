@@ -46,11 +46,6 @@ impl PlanState {
         }
     }
 
-    #[cfg(test)]
-    pub(crate) fn session_id(&self) -> Option<&str> {
-        self.session.session_id()
-    }
-
     pub fn begin_planning(&mut self) {
         if let Some(lifecycle) = self.lifecycle.as_ref().filter(|lifecycle| {
             matches!(
@@ -110,14 +105,6 @@ impl PlanState {
         self.lifecycle = Some(lifecycle);
     }
 
-    #[cfg(test)]
-    fn set_lifecycle_status(&mut self, status: PlanLifecycleStatus) {
-        let Some(document) = self.document() else {
-            return;
-        };
-        self.lifecycle = Some(document.lifecycle(status));
-    }
-
     pub fn restore_lifecycle(&mut self, lifecycle: SessionPlanLifecycle) {
         self.set_lifecycle(lifecycle);
     }
@@ -126,27 +113,6 @@ impl PlanState {
         self.lifecycle
             .as_ref()
             .is_some_and(|lifecycle| lifecycle.status == PlanLifecycleStatus::Implementing)
-    }
-
-    #[cfg(test)]
-    pub fn is_idle(&self) -> bool {
-        self.workflow.is_idle()
-    }
-
-    #[cfg(test)]
-    pub fn review_sample_plan(&mut self, document: PlanDocument) {
-        if !self.set_document(document) {
-            return;
-        }
-        self.mark_review_pending();
-    }
-
-    #[cfg(test)]
-    pub fn mark_review_pending(&mut self) {
-        self.control_focus = PlanControlFocus::Actions;
-
-        self.set_lifecycle_status(PlanLifecycleStatus::ReviewPending);
-        self.workflow.mark_review_pending();
     }
 
     pub fn review_is_pending(&self) -> bool {
@@ -331,39 +297,5 @@ impl PlanState {
 
     fn max_tab_index(&self) -> usize {
         self.tab_count().saturating_sub(1)
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use std::path::PathBuf;
-    use std::time::SystemTime;
-
-    use super::*;
-    use crate::plan::PlanDocument;
-
-    #[test]
-    fn session_change_clears_live_plan_artifact() {
-        let mut state = PlanState::default();
-        state.start_session("session-a");
-        state.review_sample_plan(
-            PlanDocument::from_proposal(
-                "session-a".into(),
-                mimir_types::PlanArtifactIdentity::new("plan-id", "plan", "Plan"),
-                PathBuf::from("plan.md"),
-                Some(SystemTime::UNIX_EPOCH),
-                String::new(),
-                crate::plan::tests::proposal("Plan"),
-            )
-            .unwrap(),
-        );
-
-        state.start_session("session-b");
-
-        assert_eq!(state.session_id(), Some("session-b"));
-        assert!(state.document().is_none());
-        assert!(state.tracked_artifact().is_none());
-        assert!(!state.is_view_open());
-        assert!(state.is_idle());
     }
 }

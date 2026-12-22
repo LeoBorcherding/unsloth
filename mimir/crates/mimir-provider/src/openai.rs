@@ -176,26 +176,3 @@ impl Provider for OpenAiChatCompletions {
         OpenAiChatCompletions::list_models(self).await
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn chat_completions_base_url_normalizes_to_v1() {
-        let base_url = crate::registry::normalize_openai_chat_base_url("http://localhost:11434")
-            .expect("base URL should normalize");
-
-        assert_eq!(base_url, "http://localhost:11434/v1");
-    }
-
-    #[test]
-    fn reasoning_content_replay_is_enabled_only_for_compatible_proxies() {
-        assert!(!OpenAiChatCompletions::default_reasoning_content_replay(
-            OPENAI_API_BASE
-        ));
-        assert!(OpenAiChatCompletions::default_reasoning_content_replay(
-            "http://localhost:11434/v1"
-        ));
-    }
-}

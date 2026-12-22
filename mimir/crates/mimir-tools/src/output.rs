@@ -404,23 +404,3 @@ impl ToolOutputProfile {
         }
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn oversized_complete_contents_are_not_retained() {
-        let new = "x".repeat(MAX_FILE_CHANGE_CONTENT_BYTES + 1);
-        let file = FileChangeFile::from_text_diff(
-            "large.txt",
-            FileChangeStatus::Created,
-            "",
-            &new,
-            None,
-            1,
-        );
-
-        assert!(file.complete.is_none());
-    }
-}

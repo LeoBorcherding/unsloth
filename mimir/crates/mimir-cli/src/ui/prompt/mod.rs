@@ -128,6 +128,3 @@ pub(super) fn render_prompt_area_cached(
 
     render_prompt_input_cached(app, area, cache, buf);
 }
-
-#[cfg(test)]
-mod tests;

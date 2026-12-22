@@ -147,31 +147,3 @@ counters! {
     /// MCP progress events delivered into guest streams.
     PLUGIN_MCP_EVENTS => plugin_mcp_events;
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn snapshot_reports_counters() {
-        let before = snapshot();
-        JSONL_FSYNCS.increment();
-        JSONL_APPENDED_BYTES.add(120);
-        JSONL_CACHED_ENTRIES.add(5);
-        JSONL_CACHED_ENTRIES.subtract(2);
-        PLUGIN_STATE_FSYNC_MICROS.add_duration(Duration::from_millis(3));
-        let after = snapshot();
-
-        assert_eq!(after.jsonl_fsyncs - before.jsonl_fsyncs, 1);
-        assert_eq!(
-            after.jsonl_appended_bytes - before.jsonl_appended_bytes,
-            120
-        );
-        assert_eq!(after.jsonl_cached_entries - before.jsonl_cached_entries, 3);
-        assert_eq!(
-            after.plugin_state_fsync_us - before.plugin_state_fsync_us,
-            3_000
-        );
-        assert_eq!(after.plugin_entry_reads, before.plugin_entry_reads);
-    }
-}

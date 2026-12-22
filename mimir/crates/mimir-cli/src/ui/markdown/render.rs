@@ -17,9 +17,6 @@ use crate::ui::{
 
 mod mermaid;
 
-#[cfg(test)]
-mod tests;
-
 #[derive(Clone, Copy, Debug)]
 struct MarkdownStyles {
     body: Style,

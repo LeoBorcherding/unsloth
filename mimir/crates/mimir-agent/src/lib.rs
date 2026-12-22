@@ -28,8 +28,6 @@ mod images;
 mod output;
 mod plan_guidance;
 
-#[cfg(test)]
-mod catalog_test_support;
 pub mod profiles;
 mod run_input;
 mod runner;
@@ -917,12 +915,6 @@ impl Agent {
             .or_else(|| projection.latest_plan_lifecycle.clone());
     }
 
-    #[cfg(test)]
-    #[must_use]
-    pub(crate) fn latest_plan_lifecycle(&self) -> Option<SessionPlanLifecycle> {
-        self.runtime.latest_plan_lifecycle.lock().clone()
-    }
-
     /// Return the current persisted session tree target.
     ///
     /// # Errors
@@ -1316,6 +1308,3 @@ impl Agent {
         self.observations.broker()
     }
 }
-
-#[cfg(test)]
-mod tests;

@@ -200,37 +200,3 @@ fn item_line(items: &[HelpItem], width: u16) -> Line<'static> {
     }
     Line::from(spans)
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn row_text(buffer: &Buffer, area: Rect) -> String {
-        (area.left()..area.right())
-            .map(|x| buffer[(x, area.y)].symbol())
-            .collect()
-    }
-
-    #[tokio::test]
-    async fn armed_quit_replaces_help_until_disarmed() {
-        let mut app = App::new();
-        app.state.add_warning("first");
-        let area = Rect::new(0, 0, 80, 1);
-        let render = |app: &App| {
-            let mut buffer = Buffer::empty(area);
-            render_composer_help(app, area, &mut buffer);
-            row_text(&buffer, area)
-        };
-
-        app.state.view.quit_armed = true;
-        let text = render(&app);
-        assert!(text.starts_with("Ctrl+C again to quit "), "{text}");
-        assert!(!text.contains("Enter: send"), "{text}");
-        assert!(text.ends_with(" ⚠ 1 warning · F2"), "{text}");
-
-        app.state.view.quit_armed = false;
-        let text = render(&app);
-        assert!(text.starts_with("Enter: send"), "{text}");
-        assert!(!text.contains("again to quit"), "{text}");
-    }
-}

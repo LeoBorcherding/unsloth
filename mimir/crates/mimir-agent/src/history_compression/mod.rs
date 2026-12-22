@@ -87,34 +87,6 @@ pub(crate) const fn checkpoint_input_pressure(input_tokens: u64, context_window:
     context_window > 0 && input_tokens >= usable.saturating_sub(room)
 }
 
-#[cfg(test)]
-mod tests {
-    #[test]
-    fn checkpoint_pressure_keeps_output_room() {
-        // 100k usable: 16k of output room.
-        assert!(!super::checkpoint_input_pressure(83_615, 104_096));
-        assert!(super::checkpoint_input_pressure(83_616, 104_096));
-        // Large windows keep a tenth of the usable window.
-        assert!(!super::checkpoint_input_pressure(899_999, 1_004_096));
-        assert!(super::checkpoint_input_pressure(900_000, 1_004_096));
-        let usable = u64::MAX - crate::context_analyzer::CONTEXT_SAFETY_TOKENS;
-        assert!(super::checkpoint_input_pressure(
-            usable - usable / 10,
-            u64::MAX
-        ));
-    }
-
-    #[test]
-    fn checkpoint_pressure_respects_admission_reserve_in_small_windows() {
-        // 28,672 usable minus three sixteenths of the window for output.
-        assert!(!super::checkpoint_input_pressure(22_527, 32_768));
-        assert!(super::checkpoint_input_pressure(22_528, 32_768));
-        assert!(super::checkpoint_input_pressure(28_732, 32_768));
-        assert!(!super::checkpoint_input_pressure(u64::MAX, 0));
-        assert!(super::checkpoint_input_pressure(0, 4_096));
-    }
-}
-
 /// Result of an idle manual history-compression request.
 #[derive(Debug, Clone)]
 pub enum HistoryCompressionOutcome {

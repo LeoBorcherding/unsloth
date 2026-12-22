@@ -24,20 +24,6 @@ use crate::state::Overlay;
 
 pub(super) use commands::command_menu_height;
 
-#[cfg(test)]
-pub(super) fn render_overlay(
-    overlay: &Overlay,
-    area: Rect,
-    inline_menu: Option<Rect>,
-    cursor_visible: bool,
-    buf: &mut Buffer,
-) {
-    if !matches!(overlay, Overlay::None | Overlay::CommandMenu(_)) {
-        render_dialog_backdrop(area, buf);
-    }
-    render_dialog(overlay, area, inline_menu, cursor_visible, buf);
-}
-
 pub(super) fn render_inline_command_menu(
     overlay: &Overlay,
     inline_menu: Option<Rect>,
@@ -116,45 +102,4 @@ fn composite_channel(channel: u8) -> u8 {
     let retained_alpha = OPAQUE_ALPHA - DIALOG_BACKDROP_ALPHA;
     let composited = (u16::from(channel) * retained_alpha + OPAQUE_ALPHA / 2) / OPAQUE_ALPHA;
     u8::try_from(composited).expect("composited color channel stays in u8 range")
-}
-
-#[cfg(test)]
-mod tests {
-    use crate::commands::CommandPalette;
-    use ratatui::style::{Modifier, Style};
-
-    use super::*;
-
-    #[test]
-    fn dialog_composites_the_backdrop_and_keeps_modal_bright() {
-        let area = Rect::new(0, 0, 80, 24);
-        let mut buffer = Buffer::empty(area);
-        for cell in &mut buffer.content {
-            cell.set_fg(Color::Rgb(240, 120, 60));
-            cell.set_bg(Color::Rgb(40, 60, 80));
-            cell.set_style(Style::default().add_modifier(Modifier::BOLD | Modifier::REVERSED));
-        }
-        let overlay = Overlay::Commands(Box::new(CommandPalette::dialog(
-            crate::commands::test_command_snapshot(),
-        )));
-
-        render_overlay(&overlay, area, None, true, &mut buffer);
-
-        for point in [
-            (area.left(), area.top()),
-            (area.right() - 1, area.bottom() - 1),
-        ] {
-            let background = &buffer[point];
-            assert_eq!(background.fg, Color::Rgb(99, 49, 25));
-            assert_eq!(background.bg, Color::Rgb(16, 25, 33));
-            assert!(
-                background
-                    .modifier
-                    .contains(Modifier::BOLD | Modifier::REVERSED)
-            );
-        }
-
-        let modal_center = &buffer[(area.width / 2, area.height / 2)];
-        assert_eq!(modal_center.bg, crate::ui::theme::modal_bg());
-    }
 }

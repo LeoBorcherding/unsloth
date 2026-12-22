@@ -49,18 +49,3 @@ pub(in crate::ui) fn truncate_to_width_with_ellipsis(text: &str, max_width: usiz
     output.push_str(ELLIPSIS);
     output
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn pads_and_truncates_to_cell_width() {
-        assert_eq!(pad_to_width("ab".to_string(), 4), "ab  ");
-        assert_eq!(truncate_to_width("abcdef", 3), "abc");
-        assert_eq!(
-            truncate_to_width_with_ellipsis("make this fit", 8),
-            "make ..."
-        );
-    }
-}

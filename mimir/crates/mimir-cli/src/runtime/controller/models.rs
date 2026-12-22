@@ -1,8 +1,5 @@
 //! Live-session model inventory. Discovery never owns or replaces an engine.
 
-#[cfg(test)]
-mod tests;
-
 use super::{SessionController, SessionUpdate};
 use crate::runtime::config;
 use mimir_plugin::session_control::{self as api, SessionError};

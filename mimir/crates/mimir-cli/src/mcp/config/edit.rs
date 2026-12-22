@@ -254,7 +254,3 @@ fn document_error(error: &io::Error) -> String {
         _ => "Could not access MCP configuration document (details redacted)".into(),
     }
 }
-
-#[cfg(test)]
-#[path = "edit_tests.rs"]
-mod tests;

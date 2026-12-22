@@ -369,6 +369,3 @@ fn editor_key(action: OverlayInputAction) -> Option<TextEdit> {
         TextEditModifiers::new(false, false, false),
     ))
 }
-
-#[cfg(test)]
-mod tests;

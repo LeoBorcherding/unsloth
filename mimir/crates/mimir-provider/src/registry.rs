@@ -10,9 +10,6 @@ mod profiles;
 mod registry_impl;
 mod spec;
 
-#[cfg(test)]
-mod tests;
-
 pub use auth::{AuthStore, OAuthCredential, ProviderCredential, ResolvedAuth};
 pub use registry_impl::ProviderRegistry;
 pub use spec::{

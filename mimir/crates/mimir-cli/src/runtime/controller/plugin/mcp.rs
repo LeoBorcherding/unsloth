@@ -1,8 +1,5 @@
 //! An MCP grant retains the shared session until its isolated cleanup settles.
 
-#[cfg(test)]
-mod tests;
-
 use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;

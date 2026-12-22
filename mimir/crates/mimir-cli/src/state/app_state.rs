@@ -1,7 +1,5 @@
 #[cfg(test)]
 use crate::state::InputSurface;
-#[cfg(test)]
-use mimir_types::Message;
 use std::time::Duration;
 
 use mimir_agent::{
@@ -9,8 +7,6 @@ use mimir_agent::{
     events::{HistoryCheckpointEvent, StreamEvent, ToolResultCompaction},
 };
 use mimir_memory::SessionProjectionSnapshot;
-#[cfg(test)]
-use mimir_memory::{SessionLeafTarget, SessionTranscript};
 use mimir_types::ImageSource;
 
 use crate::file_reference::MentionPicker;
@@ -95,16 +91,6 @@ impl AppState {
             self.view.dirty = true;
         }
         changed
-    }
-
-    #[cfg(test)]
-    pub fn push_pending_input(
-        &mut self,
-        command_id: impl Into<String>,
-        content: impl Into<TextPart>,
-    ) {
-        self.transcript.push_pending_input(command_id, content);
-        self.view.dirty = true;
     }
 
     pub fn promote_pending_input(&mut self, command_id: &str) -> bool {
@@ -315,56 +301,6 @@ impl AppState {
         self.view.finish_stream();
     }
 
-    #[cfg(test)]
-    pub fn replace_history(&mut self, messages: &[Message]) {
-        self.transcript.replace_history(messages);
-        self.status = StatusState::from_messages(messages);
-        let usage = mimir_agent::persisted_usage_from_messages(messages);
-        self.stats.update_cumulative_usage_from_usage(&usage);
-        self.stats.replace_transcript_counts(
-            self.transcript.assistant_turn_count(),
-            self.transcript.tool_count(),
-        );
-        self.view.finish_stream();
-        self.scroll_to_bottom();
-    }
-
-    #[cfg(test)]
-    pub fn replace_history_transcript(
-        &mut self,
-        transcript: &SessionTranscript,
-    ) -> mimir_types::Result<Vec<Message>> {
-        self.replace_history_transcript_target(transcript, &SessionLeafTarget::Default)
-    }
-
-    #[cfg(test)]
-    pub fn replace_history_transcript_target(
-        &mut self,
-        transcript: &SessionTranscript,
-        target: &SessionLeafTarget,
-    ) -> mimir_types::Result<Vec<Message>> {
-        let messages = transcript.active_model_messages(target)?;
-        self.transcript
-            .replace_history_transcript_target(transcript, target)?;
-        self.status = StatusState::from_messages(&messages);
-        let usage = mimir_agent::persisted_usage_from_messages(&messages);
-        self.stats.update_cumulative_usage_from_usage(&usage);
-        self.stats.replace_transcript_counts(
-            self.transcript.assistant_turn_count(),
-            self.transcript.tool_count(),
-        );
-        self.view.finish_stream();
-        self.scroll_to_bottom();
-        Ok(messages)
-    }
-
-    #[cfg(test)]
-    pub fn replace_history_projection(&mut self, projection: &SessionProjectionSnapshot) {
-        self.transcript
-            .replace_history_display_items(&projection.session_id, &projection.display_items);
-        self.finish_projection_restore(projection);
-    }
-
     pub fn replace_history_projection_with_artifact_root(
         &mut self,
         projection: &SessionProjectionSnapshot,
@@ -519,11 +455,6 @@ impl AppState {
         self.transcript.transcript_expansion()
     }
 
-    #[cfg(test)]
-    pub const fn transcript_expansion_is_open(&self) -> bool {
-        self.transcript.transcript_expansion_is_open()
-    }
-
     pub fn stream_elapsed(&self) -> Option<Duration> {
         if !self.view.is_streaming {
             return None;
@@ -664,6 +595,3 @@ impl AppState {
         }
     }
 }
-
-#[cfg(test)]
-mod tests;

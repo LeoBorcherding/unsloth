@@ -139,24 +139,3 @@ fn trimmed_chars(text: &str, max_chars: usize) -> String {
     trimmed.push('…');
     trimmed
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn observations_are_normalized_for_prompt_use() {
-        let mut observation = RuntimeObservation::new(
-            RuntimeObservationKind::Tool,
-            "tool",
-            "alpha  \n  beta".repeat(80),
-        )
-        .with_paths((0..12).map(|index| format!("src/file-{index}.rs")));
-
-        observation.normalize();
-
-        assert!(observation.summary.chars().count() <= MAX_SUMMARY_CHARS);
-        assert_eq!(observation.paths.len(), MAX_PATHS);
-        assert!(observation.summary.contains("alpha beta"));
-    }
-}

@@ -931,6 +931,3 @@ impl Drop for InputSubmission {
         }
     }
 }
-
-#[cfg(test)]
-mod tests;

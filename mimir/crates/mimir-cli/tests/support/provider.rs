@@ -1,7 +1,6 @@
 //! Loopback OpenAI-compatible provider. Each chat completion request is handed
 //! to the test, which answers it; anything else (including local port probes)
 //! gets a 404.
-#![allow(dead_code, reason = "each test binary uses a different subset")]
 
 use std::{
     io::{Read, Write},
@@ -20,7 +19,6 @@ use serde_json::{Value, json};
 const IO_DEADLINE: Duration = Duration::from_secs(30);
 
 pub(crate) struct ProviderRequest {
-    pub(crate) path: String,
     pub(crate) body: Value,
     response: Sender<ProviderResponse>,
 }
@@ -63,10 +61,6 @@ impl ProviderRequest {
             })
             .expect("provider request is still active");
         send
-    }
-
-    pub(crate) fn fail(self, body: &str) {
-        self.reply("500 Internal Server Error", "text/plain", body);
     }
 
     pub(crate) fn text(self, text: &str) {
@@ -130,15 +124,9 @@ impl ProviderServer {
     }
 
     pub(crate) fn request(&self) -> ProviderRequest {
-        self.request_showing(String::new)
-    }
-
-    /// Like `request`, but a missed deadline also shows `context`, e.g. the
-    /// TUI screen the request was expected from.
-    pub(crate) fn request_showing(&self, context: impl FnOnce() -> String) -> ProviderRequest {
         self.requests
             .recv_timeout(IO_DEADLINE)
-            .unwrap_or_else(|error| panic!("provider request deadline: {error}\n{}", context()))
+            .expect("provider request deadline")
     }
 
     pub(crate) fn assert_no_request(&self) {
@@ -178,7 +166,6 @@ fn serve_provider_connection(mut stream: TcpStream, requests: &Sender<ProviderRe
     let (send, receive) = mpsc::channel();
     requests
         .send(ProviderRequest {
-            path,
             body,
             response: send,
         })

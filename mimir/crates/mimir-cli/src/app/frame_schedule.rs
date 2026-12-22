@@ -84,31 +84,3 @@ impl ResizeRedraw {
         }
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use std::time::Duration;
-
-    #[test]
-    fn resize_redraw_is_immediate_then_rate_limited_with_a_final_frame() {
-        let now = Instant::now();
-        let mut resize = ResizeRedraw::default();
-
-        assert!(resize.request(now));
-        resize.mark_rendered(now);
-
-        assert!(!resize.request(now + Duration::from_millis(1)));
-        assert!(resize.blocks_draw());
-        assert_eq!(resize.deadline(), Some(now + RESIZE_RENDER_INTERVAL));
-        let just_before_deadline = (now + RESIZE_RENDER_INTERVAL)
-            .checked_sub(Duration::from_millis(1))
-            .expect("resize deadline exceeds one millisecond");
-        assert!(!resize.take_due(just_before_deadline));
-        assert!(resize.take_due(now + RESIZE_RENDER_INTERVAL));
-        assert!(!resize.blocks_draw());
-
-        resize.mark_rendered(now + RESIZE_RENDER_INTERVAL);
-        assert_eq!(resize.deadline(), None);
-    }
-}

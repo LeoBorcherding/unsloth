@@ -11,13 +11,9 @@ use mimir_agent::{
     FinishedTool,
     events::{StreamEvent, ToolResultCompaction},
 };
-#[cfg(test)]
-use mimir_memory::SessionLeafTarget;
 use mimir_tools::{ToolDisplayKind, ToolPresentation, ask_user::AskUserResponse};
 use mimir_types::{SubagentRunPresentation, ThinkingKind};
 
-#[cfg(test)]
-use super::conversation::turns_from_transcript_target;
 use super::{
     ShellTranscript, ToolCall, ToolStatus, Turn, TurnPart, TurnRole,
     conversation::{
@@ -111,11 +107,6 @@ pub struct PendingInput {
 }
 
 impl PendingInput {
-    #[cfg(test)]
-    pub fn command_id(&self) -> &str {
-        &self.command_id
-    }
-
     pub fn text(&self) -> &str {
         self.text.content()
     }
@@ -357,19 +348,6 @@ impl TranscriptState {
             .is_some_and(ActiveRequest::all_answers_committed)
     }
 
-    #[cfg(test)]
-    pub fn assistant_turn_count(&self) -> usize {
-        self.turns
-            .iter()
-            .filter(|turn| turn.role == TurnRole::Assistant)
-            .count()
-    }
-
-    #[cfg(test)]
-    pub fn tool_count(&self) -> usize {
-        self.turns.iter().map(Turn::tool_count).sum()
-    }
-
     pub fn transcript_scroll_offset(&self) -> usize {
         self.active_scroll().offset()
     }
@@ -424,23 +402,6 @@ impl TranscriptState {
         self.mark_turn_render_changed(index);
         self.mark_transcript_changed();
         true
-    }
-
-    #[cfg(test)]
-    pub(crate) fn push_pending_input(
-        &mut self,
-        command_id: impl Into<String>,
-        content: impl Into<TextPart>,
-    ) {
-        let command_id = command_id.into();
-        if self.pending_input_index(&command_id).is_some() {
-            return;
-        }
-        self.pending_inputs.push(PendingInput {
-            command_id,
-            text: content.into(),
-            intent: mimir_types::PromptIntent::RealtimeFollowUp,
-        });
     }
 
     pub(crate) fn replace_pending_inputs(
@@ -1271,27 +1232,6 @@ impl TranscriptState {
         self.replace_history_turns(turns_from_messages(messages));
     }
 
-    #[cfg(test)]
-    pub(crate) fn replace_history_transcript_target(
-        &mut self,
-        transcript: &mimir_memory::SessionTranscript,
-        target: &SessionLeafTarget,
-    ) -> mimir_types::Result<()> {
-        self.replace_history_turns(turns_from_transcript_target(transcript, target)?);
-        Ok(())
-    }
-
-    #[cfg(test)]
-    pub(crate) fn replace_history_display_items(
-        &mut self,
-        session_id: &str,
-        items: &[mimir_memory::SessionDisplayEntry],
-    ) {
-        self.replace_history_turns(turns_from_display_items_with_artifact_root(
-            session_id, items, None, None,
-        ));
-    }
-
     pub(crate) fn replace_history_display_items_with_artifact_root(
         &mut self,
         session_id: &str,
@@ -1800,6 +1740,3 @@ impl ProgressingTranscript {
         self.clock_origin = None;
     }
 }
-
-#[cfg(test)]
-mod tests;

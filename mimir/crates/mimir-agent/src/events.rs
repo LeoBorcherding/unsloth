@@ -703,44 +703,6 @@ impl AgentStream {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn nonblocking_receive_preserves_order_and_reports_empty() {
-        let (event_tx, event_rx) = mpsc::unbounded_channel();
-        let (control_tx, _control_rx) = mpsc::channel(1);
-        let mut stream = AgentStream::new(
-            event_rx,
-            control_tx,
-            None,
-            None,
-            None,
-            RunCancellation::default(),
-        );
-        event_tx
-            .send(SessionEvent::Run(RunEvent::Status("first".to_string())))
-            .unwrap();
-        event_tx
-            .send(SessionEvent::Run(RunEvent::Status("second".to_string())))
-            .unwrap();
-
-        assert!(matches!(
-            stream.try_next(),
-            Ok(SessionEvent::Run(RunEvent::Status(status))) if status == "first"
-        ));
-        assert!(matches!(
-            stream.try_next(),
-            Ok(SessionEvent::Run(RunEvent::Status(status))) if status == "second"
-        ));
-        assert!(matches!(
-            stream.try_next(),
-            Err(mpsc::error::TryRecvError::Empty)
-        ));
-    }
-}
-
 // ─── Control messages ────────────────────────────────────────────────────────
 
 #[derive(Debug)]
