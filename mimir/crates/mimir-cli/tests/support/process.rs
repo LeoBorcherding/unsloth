@@ -51,28 +51,12 @@ impl ProcessSandbox {
     }
 
     pub fn offline(base_url: &str) -> Self {
-        Self::with_model(
-            base_url,
-            "process-test",
-            "offline",
-            "high",
-            "openai-chat-completions",
-        )
-    }
-
-    pub fn with_model(
-        base_url: &str,
-        provider: &str,
-        model: &str,
-        effort: &str,
-        api: &str,
-    ) -> Self {
-        let root = tempfile::tempdir().expect("create process sandbox");
-        let root_path = root.path().canonicalize().expect("canonicalize sandbox");
-        let project = root_path.join("project");
-        let agent = root_path.join("agent");
-        fs::create_dir_all(&project).expect("create sandbox project");
-        fs::create_dir_all(&agent).expect("create isolated agent directory");
+        let sandbox = Self::empty();
+        let agent = sandbox.agent_dir();
+        let provider = "process-test";
+        let model = "offline";
+        let effort = "high";
+        fs::create_dir_all(agent).expect("create isolated agent directory");
         fs::write(
             agent.join("settings.json"),
             json!({
@@ -88,7 +72,7 @@ impl ProcessSandbox {
             json!({
                 "providers": {provider: {
                     "name": "Recorded Process Provider", "baseUrl": base_url,
-                    "api": api, "auth": "none",
+                    "api": "openai-chat-completions", "auth": "none",
                     "models": {model: {
                         "name": model, "limit": {"context": 128_000},
                         "input": ["text"], "reasoning": true,
@@ -99,14 +83,7 @@ impl ProcessSandbox {
             .to_string(),
         )
         .expect("write isolated provider metadata");
-        Self {
-            home: root_path,
-            binary: std::env::var_os("MIMIR_TEST_BINARY")
-                .map_or_else(|| PathBuf::from(env!("CARGO_BIN_EXE_mimir")), PathBuf::from),
-            _root: root,
-            project,
-            agent,
-        }
+        sandbox
     }
 
     pub fn project(&self) -> &Path {
@@ -236,6 +213,16 @@ pub struct FrontendProcess {
     stderr: Arc<Mutex<String>>,
 }
 
+pub fn text_input(text: &str) -> Value {
+    json!({
+        "text": text,
+        "references": [],
+        "images": [],
+        "skills": [],
+        "subagent_mentions": [],
+    })
+}
+
 impl FrontendProcess {
     pub fn spawn(sandbox: &ProcessSandbox) -> Self {
         let mut child = sandbox
@@ -316,8 +303,14 @@ impl FrontendProcess {
     }
 
     pub fn prompt(&mut self, id: u64, handle: &str, text: &str, delivery: &str) -> String {
-        self.call(id, "prompt", json!({"handle":handle,"input":{"text":text,"references":[],"images":[],"skills":[],"subagent_mentions":[]},"delivery":delivery}))
-            .as_str().expect("accepted host request ID").to_string()
+        self.call(
+            id,
+            "prompt",
+            json!({"handle":handle,"input":text_input(text),"delivery":delivery}),
+        )
+        .as_str()
+        .expect("accepted host request ID")
+        .to_string()
     }
 
     pub fn completed(&mut self, request: &str) -> Value {

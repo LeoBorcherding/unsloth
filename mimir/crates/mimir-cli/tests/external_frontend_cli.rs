@@ -5,7 +5,8 @@ mod process;
 #[path = "support/provider.rs"]
 mod provider;
 
-use process::{FrontendProcess, ProcessSandbox};
+use mimir_agent::turn_mode::prompts::{BuildPromptContext, build_mode_contract};
+use process::{FrontendProcess, ProcessSandbox, text_input};
 use provider::ProviderServer;
 use serde_json::{Value, json};
 #[cfg(unix)]
@@ -39,6 +40,19 @@ fn active_mode_contract(request: &provider::ProviderRequest) -> &str {
         .filter_map(|message| message["content"].as_str())
         .find(|text| text.contains("### ACTIVE MODE"))
         .expect("retained active mode contract")
+}
+
+fn assert_build_mode(request: &provider::ProviderRequest) {
+    let tools = request.body["tools"].as_array().expect("advertised tools");
+    let has_tool = |name: &str| tools.iter().any(|tool| tool["function"]["name"] == name);
+    let expected = build_mode_contract(BuildPromptContext {
+        update_status_available: has_tool("update_status"),
+        subagents_available: has_tool("agent") && has_tool("get_subagent_result"),
+    });
+    assert!(
+        active_mode_contract(request).contains(&expected),
+        "the provider should receive the current Build workflow for its tools"
+    );
 }
 
 fn tool_result<'a>(request: &'a provider::ProviderRequest, id: &str) -> &'a str {
@@ -165,11 +179,7 @@ fn installed_frontend_runs_native_tools_and_restores_authoritative_history() {
         "start",
     );
     let implementation = agent_request(&provider);
-    assert!(active_mode_contract(&implementation).contains("[BUILD]"));
-    assert!(
-        active_mode_contract(&implementation)
-            .contains("implementation needs scoped changes and verification")
-    );
+    assert_build_mode(&implementation);
     implementation.tool(
         "write-evidence",
         "write_file",
@@ -247,11 +257,7 @@ fn build_explanation_reads_evidence_and_answers_without_unsolicited_writes() {
         "start",
     );
     let investigation = agent_request(&provider);
-    assert!(active_mode_contract(&investigation).contains("[BUILD]"));
-    assert!(
-        active_mode_contract(&investigation)
-            .contains("questions need evidence and an answer, not unsolicited edits")
-    );
+    assert_build_mode(&investigation);
     investigation.tool("read-retry", "read_file", &json!({"paths":["retry.rs"]}));
     let answer = agent_request(&provider);
     assert!(tool_result(&answer, "read-retry").contains("RETRY_LIMIT: usize = 3"));
@@ -289,11 +295,7 @@ fn build_run_only_reports_command_results_without_unrelated_edits() {
         "start",
     );
     let run = agent_request(&provider);
-    assert!(active_mode_contract(&run).contains("[BUILD]"));
-    assert!(
-        active_mode_contract(&run)
-            .contains("run-only requests need results without unrelated changes")
-    );
+    assert_build_mode(&run);
     run.tool(
         "run-only",
         "shell",
@@ -516,10 +518,16 @@ fn a_second_process_opens_a_conversation_only_after_its_owner_closes_it() {
     let history = second.call(4, "history", json!({"handle":"one"}));
     assert!(history["entries"].to_string().contains("remembered"));
     second.call(5, "view", json!({"handle":"one"}));
-    let repeated = second.call(6, "prompt", json!({"handle":"one","input":{"text":"once","images":[],"skills":[],"subagent_mentions":[]},"delivery":"start","key":"client-1"}));
+    let submission = json!({
+        "handle": "one",
+        "input": text_input("once"),
+        "delivery": "start",
+        "key": "client-1",
+    });
+    let repeated = second.call(6, "prompt", submission.clone());
     agent_request(&provider).text("ran once");
     second.completed(repeated.as_str().unwrap());
-    let again = second.call(7, "prompt", json!({"handle":"one","input":{"text":"once","images":[],"skills":[],"subagent_mentions":[]},"delivery":"start","key":"client-1"}));
+    let again = second.call(7, "prompt", submission);
     assert_eq!(
         again, repeated,
         "a repeated submission key never runs again"
@@ -552,7 +560,11 @@ fn exact_cancellation_preserves_queued_and_cross_session_work() {
     frontend.call(4, "view", json!({"handle":"two"}));
     let active = frontend.prompt(5, "one", "held first", "start");
     let held = agent_request(&provider);
-    frontend.send(6, "prompt", json!({"handle":"one","input":{"text":"must reject busy","images":[],"skills":[],"subagent_mentions":[]},"delivery":"start"}));
+    frontend.send(
+        6,
+        "prompt",
+        json!({"handle":"one","input":text_input("must reject busy"),"delivery":"start"}),
+    );
     assert!(
         frontend.response(6)["error"]
             .as_str()
@@ -646,7 +658,7 @@ fn sdk_commands_control_shared_sessions_and_native_tools_without_model_admission
     let active = probe(
         &mut frontend,
         6,
-        &json!({"action":"prompt","name":"work","input":{"text":"held SDK prompt","images":[],"skills":[],"subagent_mentions":[]},"delivery":"start","wait":false}),
+        &json!({"action":"prompt","name":"work","input":text_input("held SDK prompt"),"delivery":"start","wait":false}),
     );
     let held = agent_request(&provider);
     let written = probe(
