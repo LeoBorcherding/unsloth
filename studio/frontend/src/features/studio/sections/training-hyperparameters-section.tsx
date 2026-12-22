@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-import { NewBadge } from "@/components/new-badge";
 import { SegmentedTabsList } from "@/components/segmented-tabs";
 import {
   Collapsible,
@@ -26,7 +25,6 @@ import {
   OPTIMIZER_OPTIONS,
 } from "@/config/training";
 import {
-  effectiveTrainingObjective,
   trainerHooksSupported,
   trainsOnGguf,
   useTrainingConfigStore,
@@ -38,10 +36,9 @@ import { HugeiconsIcon } from "@hugeicons/react";
 import { type ReactElement, useId, useState } from "react";
 import { useShallow } from "zustand/react/shallow";
 import { ParamsRow, ParamsSliderRow } from "./params-section-controls";
-import { RlParamsSection } from "./rl/rl-params-section";
 import { TrainingMemoryParams } from "./training-memory-params";
 
-type HyperparameterTab = "optimization" | "schedule" | "memory" | "rl";
+type HyperparameterTab = "optimization" | "schedule" | "memory";
 type StudioT = ReturnType<typeof useT>;
 
 function formatOptimizerLabel(
@@ -117,7 +114,6 @@ export function TrainingHyperparametersSection({
     useShallow((state) => ({
       epochs: state.epochs,
       isDecision: state.modelType === "decision",
-      isEmbedding: state.isEmbeddingModel || state.modelType === "embeddings",
       optimizerType: state.optimizerType,
       lrSchedulerType: state.lrSchedulerType,
       batchSize: state.batchSize,
@@ -149,6 +145,7 @@ export function TrainingHyperparametersSection({
   );
   // Only mounted in advanced mode, so start expanded.
   const [open, setOpen] = useState(true);
+  const [tab, setTab] = useState<HyperparameterTab>("optimization");
   const [checkpointLimitDraft, setCheckpointLimitDraft] = useState<
     string | null
   >(null);
@@ -171,38 +168,11 @@ export function TrainingHyperparametersSection({
     !MLX_OPTIMIZER_OPTIONS.some((option) => option.value === store.optimizerType);
   const selectedOptimizer =
     isMac && isCudaAliasOptimizer ? "adamw" : store.optimizerType;
-  const objective = useTrainingConfigStore((s) =>
-    effectiveTrainingObjective(s),
-  );
-  // Picking an RL objective opens its settings; going back to SFT leaves a tab that no longer exists.
-  const [tab, setTab] = useState<HyperparameterTab>(
-    objective !== "sft" ? "rl" : "optimization",
-  );
-  const [tabObjective, setTabObjective] = useState(objective);
-  if (tabObjective !== objective) {
-    setTabObjective(objective);
-    setTab(objective !== "sft" ? "rl" : tab === "rl" ? "optimization" : tab);
-  }
-  const baseTabs = [
+  const tabs = [
     { value: "optimization", label: t("studio.params.optimization") },
     { value: "schedule", label: t("studio.params.schedule") },
     { value: "memory", label: t("studio.params.memory") },
   ] as const;
-  const tabs =
-    objective === "sft"
-      ? baseTabs
-      : ([
-          ...baseTabs,
-          {
-            value: "rl",
-            label: (
-              <span className="flex items-center justify-center gap-1.5">
-                {objective.toUpperCase()}
-                <NewBadge />
-              </span>
-            ),
-          },
-        ] as const);
 
   return (
     <Collapsible open={open} onOpenChange={setOpen}>
@@ -527,7 +497,7 @@ export function TrainingHyperparametersSection({
                 className="w-28 font-mono"
               />
             </ParamsRow>
-            {!store.isDecision && !store.isEmbedding && (
+            {!store.isDecision && (
               <ParamsRow
                 label={t("studio.params.earlyStoppingPatience")}
                 tooltip={t("studio.params.earlyStoppingPatienceTooltip")}
@@ -562,12 +532,6 @@ export function TrainingHyperparametersSection({
           </TabsContent>
 
           <TrainingMemoryParams />
-
-          {objective !== "sft" && (
-            <TabsContent value="rl" className="mt-3 flex flex-col gap-3">
-              <RlParamsSection objective={objective} inTab={true} />
-            </TabsContent>
-          )}
         </Tabs>
       </CollapsibleContent>
     </Collapsible>

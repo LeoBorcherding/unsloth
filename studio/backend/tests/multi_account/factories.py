@@ -134,25 +134,6 @@ def seed_skill(account) -> dict[str, str]:
     return {"name": SKILL_NAME}
 
 
-REWARD_NAME = "matrix-reward"
-
-
-@seeder("reward")
-def seed_reward(account) -> dict[str, str]:
-    # Library rewards live in each account's own workspace (the install root for the owner).
-    from core.training import rewards as rewards_module
-
-    root = run_as(account, rewards_module._user_root) / REWARD_NAME
-    root.mkdir(parents = True, exist_ok = True)
-    (root / "REWARD.md").write_text(
-        f"---\nname: {REWARD_NAME}\nkind: rule\n"
-        f"description: {json.dumps(SENTINEL, ensure_ascii = False)}\n"
-        "---\ntype: length\nmax_chars: 10\nscore: {over: -1.0, under: 0.0}\n",
-        encoding = "utf-8",
-    )
-    return {"name": REWARD_NAME}
-
-
 CORE_FACTORIES = {
     "routes.settings:DELETE:/translate-history/{entry_id}": Factory(
         "translate-history",
@@ -230,15 +211,11 @@ CORE_FACTORIES = {
         absent = SENTINEL,
     ),
     "routes.skills:DELETE:/{name}": Factory("skill", success = 204, absent = SENTINEL),
-    # The export re-renders the YAML, which single-quotes the sentinel and doubles its apostrophe.
-    "routes.rewards:GET:/{name}/export": Factory(
-        "reward", fragment = SENTINEL.replace("'", "''"), absent = SENTINEL
-    ),
-    "routes.rewards:DELETE:/{name}": Factory("reward", success = 204, absent = SENTINEL),
 }
 
 
 from . import (  # noqa: E402  domain tables import Factory and register their seeders first
+    factories_characters,
     factories_chat,
     factories_library,
     factories_media,
@@ -250,6 +227,7 @@ from . import (  # noqa: E402  domain tables import Factory and register their s
 )
 
 DOMAINS = (
+    factories_characters,
     factories_chat,
     factories_library,
     factories_media,
