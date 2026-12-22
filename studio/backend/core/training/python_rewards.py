@@ -241,6 +241,60 @@ def _reward_worker_preexec() -> None:
             pass
 
 
+def _tree_cpu(pids) -> float:
+    try:
+        import psutil
+    except ImportError:
+        return 0.0
+    total = 0.0
+    for pid in pids:
+        try:
+            t = psutil.Process(pid).cpu_times()
+            total += t.user + t.system
+        except Exception:  # noqa: BLE001 - a process that just exited
+            continue
+    return total
+
+
+_sandbox_check = None
+
+
+def _seatbelt_members(workdir: Optional[str]) -> list[int]:
+    """Every process in this worker's Seatbelt sandbox, including one a reward moved out of the worker's
+    group and tree (setsid, then fork). macOS has no pid namespace, so membership is read from the
+    sandbox itself: may write the worker's folder, may not write the temp folder holding it."""
+    global _sandbox_check
+    if sys.platform != "darwin" or not workdir:
+        return []
+    try:
+        import ctypes
+        import psutil
+
+        if _sandbox_check is None:
+            check = ctypes.CDLL(None).sandbox_check
+            # Variadic: the path goes as a fourth argument beyond these.
+            check.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int]
+            check.restype = ctypes.c_int
+            _sandbox_check = check
+        pids = psutil.pids()
+    except Exception:  # noqa: BLE001 - the tracked pids still apply
+        return []
+    own, parent = (ctypes.c_char_p(p.encode()) for p in (workdir, os.path.dirname(workdir)))
+
+    def writable(pid, path):
+        return _sandbox_check(pid, b"file-write-data", 1, path) == 0
+
+    me = os.getpid()
+    return [
+        p
+        for p in pids
+        if p != me
+        and _sandbox_check(p, None, 0) == 1
+        and writable(p, own)
+        and not writable(p, parent)
+    ]
+
+
 def _tree_rss(pid: int) -> int:
     # RLIMIT_AS is per process (and refused on macOS): the host sums the tree.
     try:
@@ -367,11 +421,19 @@ class RewardWorker:
         self._workdir: Optional[str] = None
         self._closed = threading.Event()
         self._over_quota: Optional[str] = None
+        self._ready = False
+        self._batches = 0
+        # Every process seen in the worker tree (pid -> start time), so one that later leaves it is still killed.
+        self._seen: dict[int, float] = {}
 
     def _heartbeat(self) -> None:
         # Without this a crashed trainer would leave the worker polling until its own timeout.
+        last = None
         while not self._closed.wait(HEARTBEAT_SECONDS):
             if self._check_quota():
+                return
+            last = self._check_idle_cpu(last)
+            if self._over_quota:
                 return
             try:
                 # Rewritten, not touched: touch() would follow a link the reward put there.
@@ -443,6 +505,7 @@ class RewardWorker:
                     f"{name}: {message}" for name, message in sorted(self.load_errors.items())
                 )
             )
+        self._ready = True
         atexit.register(self.close)
         logger.info("Python reward worker started (%s)", self.backend)
         return self
@@ -460,6 +523,77 @@ class RewardWorker:
             logger.warning("Python rewards: could not set the memory limit on Windows.")
         return job
 
+    def _live_pids(self, proc) -> list[int]:
+        """The worker and everything its rewards started, wherever it moved. Linux (bubblewrap's pid
+        namespace with --die-with-parent) and Windows (the job) already take these down with the worker;
+        on Seatbelt a setsid'd grandchild survives it, so it is found by sandbox membership."""
+        if os.name == "nt" or proc is None:
+            return []
+        try:
+            import psutil
+        except ImportError:
+            return []
+        try:
+            tree = [proc.pid] + [c.pid for c in psutil.Process(proc.pid).children(recursive = True)]
+        except Exception:  # noqa: BLE001 - the worker already exited
+            tree = []
+        for pid in tree:
+            if pid not in self._seen:
+                try:
+                    self._seen[pid] = psutil.Process(pid).create_time()
+                except Exception:  # noqa: BLE001
+                    continue
+        live = []
+        for pid, created in list(self._seen.items()):
+            try:
+                p = psutil.Process(pid)
+                alive = p.create_time() == created and p.status() != psutil.STATUS_ZOMBIE
+            except Exception:  # noqa: BLE001
+                alive = False
+            if alive:
+                live.append(pid)
+            else:
+                self._seen.pop(pid, None)
+        if self.backend == "macos-seatbelt":
+            live += _seatbelt_members(self._workdir)
+        return list(dict.fromkeys(live))
+
+    def _kill_all(self, proc, job = None) -> None:
+        _kill_tree(proc)
+        _kill_group(proc, job)
+        if os.name == "nt" or proc is None:
+            return
+        if self._workdir:
+            # Seatbelt matches by path: a reward that removed its folder must still be found.
+            os.makedirs(self._workdir, mode = 0o700, exist_ok = True)
+        # Repeated: an escaped process can fork again while the first ones die.
+        for _ in range(50):
+            pids = self._live_pids(proc)
+            if not pids:
+                return
+            for pid in pids:
+                try:
+                    os.kill(pid, signal.SIGKILL)
+                except OSError:
+                    pass
+            time.sleep(0.02)
+        logger.warning("Python rewards: processes a reward started were still running at close.")
+
+    def _check_idle_cpu(self, last):
+        """Stops the worker when its processes burned CPU across a heartbeat with no batch in it (a thread or
+        child a reward left running); returns this reading for the next call."""
+        proc = self._proc
+        if not self._ready or proc is None or self._lock.locked():
+            return None
+        now = (self._batches, _tree_cpu(self._live_pids(proc)))
+        if last is not None and last[0] == now[0] and now[1] - last[1] > HEARTBEAT_SECONDS / 2:
+            self._over_quota = "cpu"
+            logger.warning("Python rewards: the reward worker kept using CPU between batches.")
+            job, self._job = self._job, None
+            self._kill_all(proc, job)
+            return None
+        return now
+
     def _check_quota(self) -> bool:
         workdir, proc = self._workdir, self._proc
         if self._over_quota or not workdir:
@@ -474,11 +608,15 @@ class RewardWorker:
             )
             if proc is not None:
                 job, self._job = self._job, None
-                _kill_tree(proc)
-                _kill_group(proc, job)
+                self._kill_all(proc, job)
         return bool(self._over_quota)
 
     def _quota_error(self) -> PythonRewardError:
+        if self._over_quota == "cpu":
+            return PythonRewardError(
+                "A Python reward kept using CPU after it returned its scores (a thread or process it "
+                "started), so the reward worker was stopped."
+            )
         if self._over_quota == "memory":
             return PythonRewardError(
                 f"The Python rewards used more than {(_reward_as_bytes or 0) // (1024 * 1024)} MB "
@@ -558,13 +696,13 @@ class RewardWorker:
                 raise PythonRewardError("The reward worker is not running.")
             seq = self._seq
             self._seq += 1
+            self._batches += 1
             _worker_io.put(os.path.join(self._workdir, f"req-{seq}.json"), request)
             try:
                 result = self._wait_for(f"res-{seq}.json", self.batch_timeout)
             except PythonRewardError:
-                _kill_tree(self._proc)
-                _kill_group(self._proc, self._job)
-                self._job = None
+                job, self._job = self._job, None
+                self._kill_all(self._proc, job)
                 raise
         n = len(request["completions"]) if isinstance(request["completions"], list) else 0
         return _checked_result(result, names, n)
@@ -584,7 +722,7 @@ class RewardWorker:
                     proc.wait(timeout = 5)
                 except Exception:  # noqa: BLE001
                     _kill_tree(proc)
-            _kill_group(proc, job)
+            self._kill_all(proc, job)
         elif job is not None:
             job.close()
         if self._prepared is not None:

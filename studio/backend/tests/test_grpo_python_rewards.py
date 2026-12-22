@@ -470,3 +470,95 @@ def test_the_worker_runs_on_its_own_standard_library():
         for a in (n.names if isinstance(n, ast.Import) else [n])
     }
     assert imported <= set(sys.stdlib_module_names), imported - set(sys.stdlib_module_names)
+
+
+# ---------------------------------------------------------------- processes and threads a reward leaves behind
+
+
+def _gone_within(pid: int, seconds: float = 10.0) -> bool:
+    import psutil
+    import time
+
+    deadline = time.monotonic() + seconds
+    while time.monotonic() < deadline:
+        try:
+            if psutil.Process(pid).status() == psutil.STATUS_ZOMBIE:
+                return True
+        except psutil.NoSuchProcess:
+            return True
+        time.sleep(0.05)
+    return False
+
+
+# Double fork with setsid in between: the grandchild leaves the worker's process group and tree.
+_ESCAPE = (
+    "import os, time\n"
+    "def reward(completions, **kw):\n"
+    "    if os.fork() == 0:\n"
+    "        os.setsid()\n"
+    "        if os.fork() == 0:\n"
+    "            with open('escaped.pid', 'w') as f:\n"
+    "                f.write(str(os.getpid()))\n"
+    "            time.sleep(120)\n"
+    "        os._exit(0)\n"
+    "    time.sleep(0.5)\n"
+    "    return [1.0] * len(completions)\n"
+)
+
+
+@pytest.mark.skipif(
+    sys.platform != "darwin" or not _os_sandbox_available(),
+    reason = "Seatbelt only: bubblewrap's pid namespace and the Windows job end these with the worker",
+)
+def test_a_reward_that_leaves_its_session_does_not_outlive_close():
+    worker = RewardWorker([_spec("escape", _ESCAPE)]).start()
+    try:
+        assert worker.backend == "macos-seatbelt"
+        assert worker.score(["escape"], [], [[{"content": ""}]], {}) == {"escape": [1.0]}
+        pid = int(Path(worker._workdir, "escaped.pid").read_text())
+        assert not _gone_within(pid, 0.5), "the escaped process should still be running before close"
+    finally:
+        worker.close()
+    assert _gone_within(pid), f"pid {pid} outlived close()"
+
+
+_SPINNER = (
+    "import threading\n"
+    "def _spin():\n"
+    "    while True:\n"
+    "        pass\n"
+    "def reward(completions, **kw):\n"
+    "    threading.Thread(target=_spin, daemon=True).start()\n"
+    "    return [1.0] * len(completions)\n"
+)
+
+
+@pytest.mark.parametrize("mode", ["full", "required"])
+def test_a_reward_that_leaves_a_thread_spinning_stops_the_worker(monkeypatch, mode):
+    import time
+
+    if mode == "required" and not _os_sandbox_available():
+        pytest.skip("this host cannot start the OS sandbox")
+    monkeypatch.setattr(python_rewards, "HEARTBEAT_SECONDS", 0.5)
+    worker = RewardWorker([_spec("spin", _SPINNER)], mode = mode).start()
+    try:
+        assert worker.score(["spin"], [], [[{"content": ""}]], {}) == {"spin": [1.0]}
+        deadline = time.monotonic() + 15
+        while worker._over_quota is None and time.monotonic() < deadline:
+            time.sleep(0.1)
+        assert worker._over_quota == "cpu"
+        with pytest.raises(PythonRewardError, match = "kept using CPU after it returned its scores"):
+            worker.score(["spin"], [], [[{"content": ""}]], {})
+    finally:
+        worker.close()
+
+
+def test_an_idle_worker_is_not_stopped_for_cpu(monkeypatch, worker_factory):
+    import time
+
+    monkeypatch.setattr(python_rewards, "HEARTBEAT_SECONDS", 0.5)
+    worker = worker_factory([_spec("len", LEN_REWARD)])
+    for _ in range(3):
+        assert worker.score(["len"], [], [[{"content": "ab"}]], {}) == {"len": [2.0]}
+        time.sleep(1.5)
+    assert worker._over_quota is None
