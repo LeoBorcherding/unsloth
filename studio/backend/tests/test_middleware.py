@@ -398,16 +398,6 @@ class TestMaxBodyMiddleware:
                 f"/api/browser{path}".startswith(p) for p in main_module._BODY_PROTECTED_PREFIXES
             ), path
 
-    def test_reward_posts_are_capped_before_auth(self, main_module):
-        from routes.rewards import router
-
-        posts = [route.path for route in router.routes if "POST" in route.methods]
-        assert posts
-        for path in posts:
-            assert any(
-                f"/api/rewards{path}".startswith(p) for p in main_module._BODY_PROTECTED_PREFIXES
-            ), path
-
     def test_auth_posts_are_capped_before_auth(self, main_module):
         # login / refresh / desktop-login are reachable without a session.
         from routes.auth import router
@@ -1803,6 +1793,8 @@ def test_every_write_route_is_body_capped_or_an_explicit_upload(main_module, mon
             path.rstrip("/") in main_module._BODY_UPLOAD_PASSTHROUGH_EXACT_PATHS
             or path.startswith(main_module._BODY_UPLOAD_PASSTHROUGH_PREFIXES)
             or main_module._UPLOAD_PASSTHROUGH_RE.match(path) is not None
+            # Editor frames carry their own MAX_FRAME cap (test_preauth_body_cap.py).
+            or main_module.FRAME_UPLOAD_PATH.fullmatch(path.rstrip("/")) is not None
         )
 
     def body():
