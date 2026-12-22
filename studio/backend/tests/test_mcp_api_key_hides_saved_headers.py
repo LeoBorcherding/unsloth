@@ -74,3 +74,51 @@ def test_ui_session_still_reads_and_edits_saved_headers(tmp_path, monkeypatch):
     edited = {**_SAVED, "Authorization": "Bearer edited"}
     assert _update(McpServerUpdate(headers = edited)).headers == edited
     assert _saved() == edited
+
+
+_KEYED_URL = (
+    "https://u:pw-secret@mcp.example.com/s/Zk4Q9xLm2Pq7Rt5Vw8/mcp?tavilyApiKey=tvly-url-pat&x"
+)
+
+
+def test_api_key_list_masks_a_key_in_the_address(tmp_path, monkeypatch):
+    _seed(tmp_path, monkeypatch)
+    mcp_servers_db.update_server("srv", {"url": _KEYED_URL})
+    url = _listed(via_api_key = True).url
+    assert url == "https://***@mcp.example.com/s/***/mcp?tavilyApiKey=***&x"
+    assert _listed().url == _KEYED_URL
+
+
+def test_api_key_saving_the_masked_address_keeps_the_real_one(tmp_path, monkeypatch):
+    _seed(tmp_path, monkeypatch)
+    mcp_servers_db.update_server("srv", {"url": _KEYED_URL})
+    masked = _listed(via_api_key = True).url
+    response = _update(McpServerUpdate(url = masked, display_name = "renamed"), via_api_key = True)
+    assert response.url == masked
+    assert mcp_servers_db.get_server("srv")["url"] == _KEYED_URL
+    assert _saved() == _SAVED
+
+
+def test_api_key_import_cannot_test_a_token_guess(tmp_path, monkeypatch):
+    _seed(tmp_path, monkeypatch)
+
+    def run(token):
+        config = {
+            "mcpServers": {
+                "guess": {
+                    "type": "http",
+                    "url": "https://mcp.example.com/mcp",
+                    "headers": {"Authorization": token},
+                }
+            }
+        }
+        return asyncio.run(
+            routes_mcp.import_mcp_servers(
+                routes_mcp.McpServerImportRequest(config = config),
+                current_subject = "u",
+                via_api_key = True,
+            )
+        )
+
+    right, wrong = run(_SAVED["Authorization"]), run("Bearer wrong-guess")
+    assert len(right.created) == len(wrong.created) == 0
