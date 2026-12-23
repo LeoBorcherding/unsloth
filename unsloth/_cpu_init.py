@@ -109,6 +109,11 @@ except Exception:
     pass
 del fix_trl_fused_lm_head_backbone
 
+from .import_fixes import fix_transformers_trainer_removed_attributes
+
+fix_transformers_trainer_removed_attributes()
+del fix_transformers_trainer_removed_attributes
+
 # peft 0.19-0.21 reject torchao below their minimum in get_peft_model; CPU LoRA never uses torchao.
 from .import_fixes import fix_peft_stale_torchao_import_error
 
@@ -119,6 +124,11 @@ from .import_fixes import fix_peft_torchao_missing_tensor_subclass
 
 fix_peft_torchao_missing_tensor_subclass()
 del fix_peft_torchao_missing_tensor_subclass
+
+from .import_fixes import fix_transformers_torchao_buffer_init
+
+fix_transformers_torchao_buffer_init()
+del fix_transformers_torchao_buffer_init
 
 from .import_fixes import patch_peft_lora_only_bias
 
@@ -564,6 +574,30 @@ def _cpu_requested_float32(args, kwargs):
     return dtype is torch.float32
 
 
+def _register_cpu_glm5_next(name, adapter_base, where):
+    from transformers import PretrainedConfig
+
+    where = {k: v for k, v in where.items() if v is not None}
+    try:
+        from unsloth_zoo.cpu.loader import _adapter_base_model
+        from unsloth_zoo.vision_utils import _is_network_share
+
+        name = os.fspath(name)
+        if adapter_base is None and os.path.isdir(name):
+            adapter_base = _adapter_base_model(name, None, None, subfolder = where.get("subfolder"))
+        if adapter_base is not None:
+            name = adapter_base[0]
+            where.pop("subfolder", None)
+            where["revision"] = adapter_base[1]
+            if _is_network_share(str(name)):
+                return
+        config, _ = PretrainedConfig.get_config_dict(name, **where)
+    except Exception:
+        return  # the load itself reports it
+    if config.get("model_type") == "glm5_next_text":
+        _import_without_triton("models.gguf_packed_archs").glm5_next_causal_lm()
+
+
 def _cpu_from_pretrained(
     *args,
     unsloth_tiled_mlp = False,
@@ -616,6 +650,10 @@ def _cpu_from_pretrained(
             kwargs["rope_scaling"] = _load_by_file(
                 "_rope_scaling", "models", "_rope_scaling.py"
             )._fold_rope_parameters(kwargs.get("rope_scaling"), kwargs)
+    if not kwargs.get("gguf_file"):
+        _register_cpu_glm5_next(
+            kwargs.get("model_name", args[0] if args else None), adapter_base, where
+        )
     with packed_load or contextlib.nullcontext(), tokenizer_overrides, pissa_init:
         model, tokenizer = FastCPUModel.from_pretrained(*args, **kwargs)
     if _cpu_requested_float32(args, kwargs):
@@ -775,14 +813,28 @@ def _install_cpu_muon(config_cls = _SFTConfig):
         while hasattr(getattr(inner, "optimizer", None), "param_groups") and id(inner) not in seen:
             seen.add(id(inner))
             inner = inner.optimizer
-        if isinstance(inner, UnslothMuon):
+        if inner is not None and type(inner) not in (torch.optim.AdamW, torch.optim.Adam):
             try:
                 from unsloth.optimizers.bf16_stochastic_rounding import (
+                    _kind,
+                    _turned_off_in_optim_args,
+                    _unsloth_model,
                     enable_bf16_stochastic_rounding,
                 )
-                enable_bf16_stochastic_rounding(inner, seed = getattr(self.args, "seed", 3407))
+                kind = _kind(inner)
+                if (
+                    kind == "muon"
+                    or (
+                        kind in ("torchao", "bitsandbytes")
+                        and _unsloth_model(getattr(self, "model", None))
+                    )
+                ) and not _turned_off_in_optim_args(getattr(self, "args", None)):
+                    enable_bf16_stochastic_rounding(inner, seed = getattr(self.args, "seed", 3407))
             except Exception as exc:
-                print(f"Unsloth: bfloat16 stochastic rounding was not enabled for Muon ({exc}).")
+                print(
+                    f"Unsloth: bfloat16 stochastic rounding was not enabled for "
+                    f"{type(inner).__name__} ({exc})."
+                )
         return optimizer
 
     create_optimizer._unsloth_cpu_muon = True
@@ -1174,7 +1226,7 @@ class UnslothTrainer(_SFTTrainer):
             if row_ids or factor_ids:
                 previous_layouts[_MODULE_IDENTITY_SPLIT] = _group_layout(layout(module_groups))
             _install_legacy_resume(self.optimizer, previous_layouts = previous_layouts)
-        # The parent returns this optimizer and, for Muon, enables bf16 stochastic rounding on it.
+        # bf16 stochastic rounding is enabled by the parent call below, not here.
         return _parent_create_optimizer(self, *args, **kwargs)
 
     def create_scheduler(
@@ -1324,10 +1376,28 @@ def _install_cpu_repeat_sampler_resume(cls):
     cls.get_train_dataloader = get_train_dataloader
 
 
+def _install_cpu_single_bos_prompts(cls):
+    original = getattr(cls, "_tokenize_prompts", None)
+    if original is None or getattr(original, "_unsloth_single_bos", False):
+        return
+    tokenize_prompts = _load_by_file("_cpu_single_bos", "utils", "single_bos.py").tokenize_prompts
+
+    @functools.wraps(original)
+    def _tokenize_prompts(self, prompts):
+        if not prompts or not isinstance(prompts[0], str):
+            return original(self, prompts)
+        ids = tokenize_prompts(self.processing_class, prompts, return_tensors = None, padding = False)
+        return ids["input_ids"], None, {}
+
+    _tokenize_prompts._unsloth_single_bos = True
+    cls._tokenize_prompts = _tokenize_prompts
+
+
 # install_cpu_training_defaults already imported the available preference trainers.
 for _kind in ("GRPO", "RLOO"):
     _module = sys.modules.get(f"trl.trainer.{_kind.lower()}_trainer")
     _install_cpu_repeat_sampler_resume(getattr(_module, f"{_kind}Trainer", None))
+    _install_cpu_single_bos_prompts(getattr(_module, f"{_kind}Trainer", None))
 del _kind, _module
 
 
@@ -1366,10 +1436,8 @@ def _install_cpu_parallel_resume_guard():
             checkpoint is not None
             and getattr(self, "optimizer", None) is not None
             and not self.__dict__.get("_unsloth_portable_resume")
-            and not os.path.isdir(os.path.join(checkpoint, "unsloth_ep"))
         ):
-            # CPU twin of the GPU Trainer's install_portable_resume (models/_utils.py): name-keyed TP optimizer.pt
-            # and AdamW4bit codes into torch AdamW. Expert parallel checkpoints keep the stock positional load.
+            # EP optimizer.pt is keyed by name; read positionally, rank 0's expert moments go to the wrong parameters.
             try:
                 installed = _import_without_triton(
                     "models.portable_resume", stub_models = True

@@ -1536,6 +1536,37 @@ def _core_lora_precision_refusal(choice: str) -> Optional[str]:
     return (entry.get("reason") or "refused by Unsloth").rstrip(".")
 
 
+def _validate_regularizers(request: TrainingStartRequest) -> None:
+    """Label smoothing and NEFTune reach the supervised (SFT / CPT) trainers only; refuse them elsewhere."""
+    active = [
+        name
+        for name, value in (
+            ("label_smoothing_factor", request.label_smoothing_factor),
+            ("neftune_noise_alpha", request.neftune_noise_alpha),
+        )
+        if value
+    ]
+    if not active:
+        return
+    from core.training.training import should_use_mlx_training_backend
+
+    if should_use_mlx_training_backend():
+        where = "MLX training"
+    elif request.is_embedding:
+        where = "embedding model training"
+    elif request.is_decision:
+        where = "decision model training"
+    elif request.rl_method is not None:
+        where = f"{str(request.rl_method).upper()} training"
+    else:
+        return
+    raise HTTPException(
+        status_code = 400,
+        detail = f"{' and '.join(active)} applies to supervised text, vision and audio training; "
+        f"{where} does not use it. Leave it unset.",
+    )
+
+
 def _validate_lora_init_and_loraplus(request: TrainingStartRequest, training_kwargs: dict) -> None:
     if request.use_pissa:
         if request.is_embedding:
@@ -2566,10 +2597,6 @@ def _validate_preference_request(request: TrainingStartRequest) -> None:
         raise _grpo_refusal(
             f"Drafter training follows supervised fine-tuning; it is not available with {label}."
         )
-    if request.offload_layers:
-        raise _grpo_refusal(
-            f"Layer offloading is not planned for {label} yet; set offload_layers to 0."
-        )
     if request.lora_base_precision != "default" or request.qat_scheme is not None:
         raise _grpo_refusal(
             f"{label} trains on a 16-bit or 4-bit (QLoRA) base; lora_base_precision and qat_scheme are not "
@@ -2997,6 +3024,9 @@ async def _admit_training_request(
         "async_checkpoint": request.async_checkpoint,
         "nvtx_ranges": request.nvtx_ranges,
         "fp8_experts_keep_sm80": request.fp8_experts_keep_sm80,
+        "block_cuda_graphs": request.block_cuda_graphs,
+        "label_smoothing_factor": request.label_smoothing_factor,
+        "neftune_noise_alpha": request.neftune_noise_alpha,
         "use_rslora": request.use_rslora,
         "use_loftq": request.use_loftq,
         "use_dora": request.use_dora,
@@ -3099,6 +3129,7 @@ async def _admit_training_request(
     _validate_low_precision_platform(request, training_kwargs)
     _validate_gguf_int8_base(request, training_kwargs)
     _validate_lora_init_and_loraplus(request, training_kwargs)
+    _validate_regularizers(request)
     _validate_grpo_admitted(request, training_kwargs)
     _validate_preference_admitted(request, training_kwargs)
     refusal = _async_checkpoint_refusal(training_kwargs) if request.async_checkpoint else None

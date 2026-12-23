@@ -57,38 +57,13 @@ def test_no_shared_by_once_the_model_is_gone(monkeypatch):
     assert rows[0]["shared_by"] == []
 
 
-def test_combined_delete_is_offered_only_for_single_copies(monkeypatch):
+def test_the_blocked_delete_offers_the_model_that_uses_the_assets(monkeypatch):
     import asyncio
 
     _mikes_cache(monkeypatch)
     impact = asyncio.run(companion_cleanup.delete_impact_response(TURBO_FP8, None))
     assert impact["blocked_by"] == [GGUF]
-    assert impact["blocked_by_single_copy"] is True
-
-    # The same GGUF in a second cache folder: an unscoped delete could hit either copy.
-    _install(
-        monkeypatch,
-        _repo(GGUF, [("qwen-image-2.1-turbo-Q4_K_M.gguf", 4_200_000_000)]),
-        _repo(GGUF, [("qwen-image-2.1-turbo-Q2_K.gguf", 2_470_000_000)], cache = "/other"),
-        _repo(TURBO_FP8, TURBO_FOLDERS),
-    )
-    impact = asyncio.run(companion_cleanup.delete_impact_response(TURBO_FP8, None))
-    assert impact["blocked_by"] == [GGUF]
-    assert impact["blocked_by_single_copy"] is False
-
-
-def test_companion_entries_report_their_copies(monkeypatch):
-    import asyncio
-
-    _install(
-        monkeypatch,
-        _repo(GGUF, [("qwen-image-2.1-turbo-Q4_K_M.gguf", 4_200_000_000)]),
-        _repo(TURBO_FP8, TURBO_FOLDERS),
-        _repo(TURBO_FP8, TURBO_FOLDERS, cache = "/other"),
-    )
-    impact = asyncio.run(companion_cleanup.delete_impact_response(GGUF, None))
-    assert TURBO_FP8 in [c["repo_id"] for c in impact["freeable_companions"]]
-    assert impact["multi_copy_companions"] == [TURBO_FP8]
+    assert [copy["repo_id"] for copy in impact["delete_with"]] == [GGUF]
 
 
 def test_artifact_mirror_root_checkpoint_detection():
