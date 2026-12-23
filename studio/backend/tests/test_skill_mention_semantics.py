@@ -744,8 +744,15 @@ def test_a_block_rule_on_read_skill_also_stops_the_mention(mention_client, monke
 
     _, _, path = mention_client
     rules = tool_hooks.normalize_rules(
-        [{"tool": "read_skill", "field": "name", "pattern": "^skill-creator$", "action": "deny",
-          "name": "no skill-creator"}]
+        [
+            {
+                "tool": "read_skill",
+                "field": "name",
+                "pattern": "^skill-creator$",
+                "action": "deny",
+                "name": "no skill-creator",
+            }
+        ]
     )
     monkeypatch.setattr(tool_hooks, "get_tool_hooks", lambda: rules)
     tool_hooks.invalidate()

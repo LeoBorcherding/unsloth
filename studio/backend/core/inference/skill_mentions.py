@@ -254,7 +254,9 @@ def load_mentioned_skills(
             # A Block rule on read_skill covers the @mention route too, or a blocked skill still loads.
             rule = evaluate_tool_rules("read_skill", {"name": name}, session_id = session_id)
             if rule is not None and rule.action == "deny":
-                detail = f"Skill @{name} not loaded: " + TOOL_RULE_DENIED.format(name = rule.rule_name)
+                detail = f"Skill @{name} not loaded: " + TOOL_RULE_DENIED.format(
+                    name = rule.rule_name
+                )
                 _append_system(messages, detail)
                 reads[name] = SkillError(detail)
                 if is_latest:
