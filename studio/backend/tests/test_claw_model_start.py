@@ -321,3 +321,17 @@ async def test_a_failed_load_at_start_does_not_break_the_next_message(claw, monk
     # The next turn reads the start's load; before, unpacking its None raised TypeError.
     await keeper._check_load(CONFIGURED, notify = False)
     assert keeper.load_failures == 1 and keeper.loading_task is None
+
+
+async def test_the_first_message_after_a_plain_restart_reads_the_start_load(claw, monkeypatch):  # noqa: F811
+    service, _script, _fake = claw
+    studio = Studio()
+    monkeypatch.setattr(ModelKeeper, "model_state", lambda keeper: studio.state(keeper))
+    monkeypatch.setattr(ModelKeeper, "load_model", lambda keeper, m, *_args: studio.load(keeper, m))
+    monkeypatch.setattr(keepwarm, "get_last_unloaded_model", lambda: None)
+    keeper = service.models
+    keeper.loading_task = asyncio.create_task(keeper._preload(CONFIGURED))
+    assert await keeper.loading_task == (True, "")
+    # A load that went fine also ended in TypeError on the first turn (seen on Windows after a restart).
+    await keeper._check_load(CONFIGURED, notify = False)
+    assert keeper.load_failures == 0 and keeper.loading_task is None
