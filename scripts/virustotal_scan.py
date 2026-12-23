@@ -128,7 +128,15 @@ def select_scan_targets(paths: Iterable[Path]) -> list[Path]:
     targets = [
         path for path in paths if path.is_file() and not path.name.endswith(SKIPPED_SUFFIXES)
     ]
-    return sorted(targets, key = lambda path: path.name)
+    return sorted(targets, key = _scan_priority)
+
+
+def _scan_priority(path: Path) -> tuple[int, str]:
+    """Windows installers first, the arch-neutral default download ahead of the per-arch ones: they are what SmartScreen and Smart App Control score, and the deadline skips whatever comes last."""
+    name = path.name.lower()
+    if not name.endswith(".exe"):
+        return (2, path.name)
+    return (0 if name.endswith("-windows.exe") else 1, path.name)
 
 
 def sha256_of(path: Path) -> str:
@@ -164,8 +172,10 @@ def _md_text(text: str) -> str:
 SUMMARY_HEADING = "### VirusTotal release asset scan"
 
 
-def submission_packet_lines(detected: Sequence[FileReport]) -> list[str]:
-    """Build a false-positive submission packet for every flagged asset."""
+def submission_packet_lines(
+    detected: Sequence[FileReport], unscanned: Sequence[FileReport] = ()
+) -> list[str]:
+    """Build a false-positive submission packet for every flagged asset and every Windows installer the scan never reached."""
     lines = [
         "",
         "#### False-positive submission packet",
@@ -177,20 +187,30 @@ def submission_packet_lines(detected: Sequence[FileReport]) -> list[str]:
         "(50 MB cap; use <https://security.microsoft.com/reportsubmission> for larger bundles).",
         "- Any other flagging vendor: use that vendor's own false-positive form. "
         "Microsoft clearance does not carry across engines.",
-        "",
-        "| Asset | SHA-256 | Size |",
-        "| --- | --- | ---: |",
     ]
-    for report in detected:
-        lines.append(
-            f"| `{_md_code(report.name)}` | `{_md_code(report.sha256 or 'n/a')}` | "
-            f"{report.size} bytes |"
-        )
+    if detected:
+        lines += _packet_table(detected)
+    if unscanned:
+        lines += [
+            "",
+            "Not scanned before the deadline. Submit these too: a skipped installer is not a clean one.",
+        ]
+        lines += _packet_table(unscanned)
     lines += [
         "",
         "> Clearance is per hash. It fixes the release you submit and nothing after it, so this",
         "> is a complement to signing, not a substitute.",
     ]
+    return lines
+
+
+def _packet_table(reports: Sequence[FileReport]) -> list[str]:
+    lines = ["", "| Asset | SHA-256 | Size |", "| --- | --- | ---: |"]
+    for report in reports:
+        lines.append(
+            f"| `{_md_code(report.name)}` | `{_md_code(report.sha256 or 'n/a')}` | "
+            f"{report.size} bytes |"
+        )
     return lines
 
 
@@ -228,8 +248,13 @@ def render_markdown(reports: Sequence[FileReport], threshold: int) -> str:
             lines.append(f"- `{_md_code(report.name)}`: {_md_text(report.note)}")
 
     flagged = [report for report in reports if report.stats is not None and report.stats.flagged]
-    if flagged:
-        lines += submission_packet_lines(flagged)
+    unscanned = [
+        report
+        for report in reports
+        if report.stats is None and report.name.lower().endswith(".exe")
+    ]
+    if flagged or unscanned:
+        lines += submission_packet_lines(flagged, unscanned)
 
     lines += ["", "<details><summary>SHA-256</summary>", ""]
     for report in reports:
@@ -646,7 +671,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     reports: list[FileReport] = []
     for path in targets:
         if time.monotonic() >= deadline:
-            report = FileReport(name = path.name, size = path.stat().st_size)
+            # Hashed anyway: the submission packet is keyed by it.
+            report = FileReport(name = path.name, sha256 = sha256_of(path), size = path.stat().st_size)
             report.source = "skipped"
             report.note = "overall scan timeout reached before this asset was submitted"
             reports.append(report)
