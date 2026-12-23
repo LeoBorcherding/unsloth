@@ -305,6 +305,20 @@ def _texts(value: Any, *, yes_or_no: bool) -> Optional[list[str]]:
     return texts if walk(value, 0) else None
 
 
+def _readings(text: str, pattern: str) -> set[str]:
+    """What a shell and Windows make of it: a line that ends in a backslash goes on, and either slash will do.
+
+    Only the slash the pattern is written with: "all but /my/project/" matches every path in the other one.
+    """
+    joined = text.replace("\\\r\n", "").replace("\\\n", "")
+    slashes = joined.replace("\\\\", "\\").replace("\\", "/")
+    if "/" in pattern:
+        return {text, joined, slashes}
+    if "\\\\" in pattern:
+        return {text, joined, slashes.replace("/", "\\")}
+    return {text, joined}
+
+
 def _tool_matches(rule: _Rule, name: str) -> bool:
     lowered = name.lower()
     return any(fnmatch.fnmatchcase(lowered, glob.lower()) for glob in rule.tool)
@@ -325,7 +339,11 @@ def _arguments_match(rule: _Rule, name: str, arguments: Any) -> bool:
         # Allow widens what runs unasked, so a stray match must not carry a chained command with it.
         shell = name.lower() in _SHELL_TOOLS
         return bool(texts) and all(_allow_covers(rule.pattern, text, shell) for text in texts)
-    return texts is None or any(rule.pattern.search(text) for text in texts)
+    return texts is None or any(
+        rule.pattern.search(reading)
+        for text in texts
+        for reading in _readings(text, rule.pattern.pattern)
+    )
 
 
 # A shell allow may cover a command plus its arguments; any other tool's payload must match whole.
