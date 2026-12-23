@@ -85,3 +85,14 @@ def test_text_only_snapshot_stays_text_only(tmp_path):
     _gguf(snap / "unsloth" / "UD-Q4_K_XL" / "Qwen4-35B-A3B-UD-Q4_K_XL.gguf", _WEIGHT)
 
     assert is_vision_model(str(snap), gguf_variant = "UD-Q4_K_XL") is False
+
+
+def test_models_listing_reports_vision_for_the_sibling_projector(tmp_path):
+    from core.inference.model_capabilities import unloaded_gguf_capabilities
+
+    snap = _snapshot(tmp_path)
+    weight = _gguf(snap / "unsloth" / "UD-Q4_K_XL" / "Qwen4-35B-A3B-UD-Q4_K_XL.gguf", _WEIGHT)
+    _gguf(snap / "vendor" / "mmproj-Qwen4-35B-A3B-BF16.gguf", _PROJECTOR)
+
+    caps = unloaded_gguf_capabilities(str(weight), "org/repo", load_path = str(snap))
+    assert caps is not None and caps["vision"] is True
