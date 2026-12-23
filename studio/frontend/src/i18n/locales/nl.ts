@@ -8427,6 +8427,7 @@ export const nl = {
       droppedImagesFailed: "Kan neergezette afbeeldingen niet toevoegen",
       droppedDocumentFailed: "Kan neergezet document niet toevoegen",
       audioReadFailed: "Kan dat audiobestand niet lezen.",
+      loadChatFailed: "Kan deze chat niet laden",
       prepareAttachmentsFailed: "Kan bijlagen niet voorbereiden",
       removeOrRetryFile: "Verwijder het of probeer het opnieuw en verstuur dan je bericht.",
       sendWithoutFile: "Zonder bestand verzenden",
