@@ -41,7 +41,6 @@ class SuggestionStatus(BaseModel):
 def _suggestion(session_id: str, approval_id: str) -> Optional[str]:
     from core.inference.command_allowlist import suggest_entry
     from state.tool_approvals import pending_terminal_command
-
     return suggest_entry(pending_terminal_command(approval_id, session_id))
 
 
@@ -116,9 +115,13 @@ async def allow_from_approval(
 
     suggested = await asyncio.to_thread(_suggestion, payload.session_id, payload.approval_id)
     if suggested is None:
-        raise HTTPException(status_code = 404, detail = "This request is no longer waiting for an answer.")
+        raise HTTPException(
+            status_code = 404, detail = "This request is no longer waiting for an answer."
+        )
     if suggested.casefold() != " ".join(payload.command.split()).casefold():
-        raise HTTPException(status_code = 409, detail = "The command changed; review the request again.")
+        raise HTTPException(
+            status_code = 409, detail = "The command changed; review the request again."
+        )
     try:
         commands = await asyncio.to_thread(command_allowlist.add_command, suggested)
     except AllowlistStoreError as exc:
@@ -126,6 +129,8 @@ async def allow_from_approval(
     except ValueError as exc:
         raise HTTPException(status_code = 400, detail = str(exc)) from None
     logger.info(
-        "settings.terminal_command_allowed_from_card subject=%s command=%s", current_subject, suggested
+        "settings.terminal_command_allowed_from_card subject=%s command=%s",
+        current_subject,
+        suggested,
     )
     return CommandAllowlistStatus(commands = commands)

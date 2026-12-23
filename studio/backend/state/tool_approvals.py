@@ -222,7 +222,11 @@ def note_host_access(approval_id, tool_name, arguments) -> None:
         grants = approval_grants_host_access(tool_name, arguments)
     except Exception:  # noqa: BLE001 - unclassifiable counts as host access here
         grants = True
-    command = arguments.get("command") if tool_name == "terminal" and isinstance(arguments, dict) else None
+    command = (
+        arguments.get("command")
+        if tool_name == "terminal" and isinstance(arguments, dict)
+        else None
+    )
     with _lock:
         slot = _pending.get(approval_id)
         if slot is not None:

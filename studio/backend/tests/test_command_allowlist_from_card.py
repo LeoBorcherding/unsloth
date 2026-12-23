@@ -35,7 +35,10 @@ def stored_settings(monkeypatch):
         ("git status -s", "git status"),
         ("  git   log  --oneline ", "git log"),
         ("ls", "ls"),
-        ("python ~/.unsloth/skills/report/run.py --out x.md", "python ~/.unsloth/skills/report/run.py"),
+        (
+            "python ~/.unsloth/skills/report/run.py --out x.md",
+            "python ~/.unsloth/skills/report/run.py",
+        ),
         ("npm test 2>&1", "npm test"),
     ],
 )
@@ -59,11 +62,11 @@ def test_suggests_the_head_and_first_plain_argument(command, entry):
         "xargs rm",
         "eval ls",
         "$CMD status",
-        "git commit -m \"$(rm -rf /)\"",
+        'git commit -m "$(rm -rf /)"',
         "echo `whoami`",
         "(cd x && ls)",
         "cat > out.txt",
-        "python \"my dir/run.py\"",  # a spaced value would read as two words in the entry
+        'python "my dir/run.py"',  # a spaced value would read as two words in the entry
         "",
         "   ",
         "x" * 9000,
@@ -122,7 +125,9 @@ def test_card_routes_save_the_shown_entry_and_the_next_call_skips_the_prompt(cli
     suggestion = client.get("/api/command-allowlist/suggestion", params = ref)
     assert suggestion.status_code == 200 and suggestion.json() == {"command": "git status"}
 
-    saved = client.post("/api/command-allowlist/from-approval", json = {**ref, "command": "git status"})
+    saved = client.post(
+        "/api/command-allowlist/from-approval", json = {**ref, "command": "git status"}
+    )
     assert saved.status_code == 200 and saved.json()["commands"] == ["git status"]
     tool_approvals.abort_tool_decision(slot, approval_id)
 
@@ -188,6 +193,9 @@ def test_card_routes_are_owner_only(client, monkeypatch):
     monkeypatch.setattr(account_context, "current_account", lambda: NotOwner())
     ref = {"session_id": "s1", "approval_id": "x"}
     assert client.get("/api/command-allowlist/suggestion", params = ref).status_code == 403
-    assert client.post(
-        "/api/command-allowlist/from-approval", json = {**ref, "command": "ls"}
-    ).status_code == 403
+    assert (
+        client.post(
+            "/api/command-allowlist/from-approval", json = {**ref, "command": "ls"}
+        ).status_code
+        == 403
+    )
