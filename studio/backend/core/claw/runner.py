@@ -17,7 +17,7 @@ from core.claw.conversation import save_message
 from core.claw.engine import TRANSIENT_CODES, TurnFailed, answer_parts, chat_sampling
 from core.claw.lane import _file_view, final_text, reply_text
 from core.claw.live import RunMirror
-from core.claw.models import connection_vision, is_connection
+from core.claw.models import connection_vision, is_connection, model_label
 
 if TYPE_CHECKING:
     from core.claw.service import ClawService
@@ -227,8 +227,18 @@ class JobRunner:
                     save_message, thread_id, user_id, None, "user", user, brief, store.now_ms()
                 )
             state = await self.wait_model(job, cancel)
-            served = job.get("model") or claw.models.turn_model() or state.get("model")
+            picked = claw.models.turn_model()
+            served = job.get("model") or picked or state.get("model")
             await asyncio.to_thread(store.set_run_model, run["id"], served)
+            configured = claw.config.get("model")
+            if not job.get("model") and configured and picked is None and served:
+                # The Agent never unloads the owner's model for a job, so it says whose model ran it.
+                await claw.studio.clear("job_model")
+                await claw.studio.notice(
+                    f"Job {job['slug']} ran on {model_label(served)}, the model loaded in Unsloth, "
+                    f"not {model_label(configured)}.",
+                    kind = "job_model",
+                )
             system = await asyncio.to_thread(
                 claw.system_prompt,
                 "heartbeat" if kind == "heartbeat" else "job",

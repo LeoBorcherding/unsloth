@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import asyncio
+import threading
 import uuid
 from typing import TYPE_CHECKING, Any, Optional
 
@@ -64,16 +65,22 @@ class StudioChannel(Channel):
         return {}
 
 
+# Read-modify-write from worker threads: without it two notices at once keep only one.
+_NOTICES_LOCK = threading.Lock()
+
+
 def _keep_notice(entry: dict) -> None:
-    notices = store.get_state(NOTICES_KEY, [])
-    store.set_state(NOTICES_KEY, [*notices, entry][-NOTICES_KEEP:])
+    with _NOTICES_LOCK:
+        notices = store.get_state(NOTICES_KEY, [])
+        store.set_state(NOTICES_KEY, [*notices, entry][-NOTICES_KEEP:])
 
 
 def _drop_kind(kind: str) -> list[str]:
-    notices = store.get_state(NOTICES_KEY, [])
-    kept = [item for item in notices if item.get("kind") != kind]
-    if len(kept) != len(notices):
-        store.set_state(NOTICES_KEY, kept)
+    with _NOTICES_LOCK:
+        notices = store.get_state(NOTICES_KEY, [])
+        kept = [item for item in notices if item.get("kind") != kind]
+        if len(kept) != len(notices):
+            store.set_state(NOTICES_KEY, kept)
     return [item["id"] for item in notices if item.get("kind") == kind]
 
 
@@ -82,7 +89,8 @@ def recent_notices() -> list[dict]:
 
 
 def dismiss_notice(notice_id: str) -> bool:
-    notices = store.get_state(NOTICES_KEY, [])
-    kept = [item for item in notices if item.get("id") != notice_id]
-    store.set_state(NOTICES_KEY, kept)
+    with _NOTICES_LOCK:
+        notices = store.get_state(NOTICES_KEY, [])
+        kept = [item for item in notices if item.get("id") != notice_id]
+        store.set_state(NOTICES_KEY, kept)
     return len(kept) != len(notices)

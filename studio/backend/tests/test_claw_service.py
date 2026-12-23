@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import asyncio
+import threading
 import time
 import uuid
 from types import SimpleNamespace
@@ -392,6 +393,30 @@ async def test_a_message_with_no_model_waits_once_then_says_so(claw, monkeypatch
     )
     texts = _texts(_messages(fake, seq))
     assert sum("Could not answer (model_timeout)" in t for t in texts) == 1 and script.calls == []
+
+
+async def test_a_job_on_the_owners_model_says_so(claw, monkeypatch):
+    service, _script, _fake = claw
+    service.config["model"] = "org/agent-GGUF:Q4_K_M"
+    monkeypatch.setattr(ModelKeeper, "turn_model", lambda keeper, job_model = None: None)
+    _add_job("digest", "every 1h")
+    _run_job(service, "digest")
+    await _job_finished(service, "digest", 1)
+    [notice] = [n for n in service.status()["notices"] if n.get("kind") == "job_model"]
+    assert notice["text"] == (
+        "Job digest ran on fake-model, the model loaded in Unsloth, not agent."
+    )
+
+
+def test_notices_written_at_once_are_all_kept():
+    from core.claw.channels import studio
+
+    store.set_state(studio.NOTICES_KEY, [])
+    entries = [{"id": str(n), "kind": "info", "text": str(n)} for n in range(8)]
+    threads = [threading.Thread(target = studio._keep_notice, args = (e,)) for e in entries]
+    [thread.start() for thread in threads]
+    [thread.join() for thread in threads]
+    assert sorted(n["id"] for n in studio.recent_notices()) == sorted(e["id"] for e in entries)
 
 
 async def test_slash_commands(claw):
