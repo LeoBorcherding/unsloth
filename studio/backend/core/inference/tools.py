@@ -3394,6 +3394,7 @@ _STUDIO_CREDENTIAL_HINTS = (
     ".desktop_secret",
     "llama_api_key",
     "agent_api_key",
+    "secrets.json",
 )
 
 # Both reach the tool subprocess env, so `$STUDIO_HOME/auth` is the real path.
