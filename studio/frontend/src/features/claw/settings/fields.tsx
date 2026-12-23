@@ -41,7 +41,7 @@ export function NumberInput({
       if (value !== none) onSave(none);
       return;
     }
-    const parsed = Math.round(Number(draft));
+    const parsed = draft.trim() === "" ? Number.NaN : Math.round(Number(draft));
     if (!Number.isFinite(parsed)) {
       setDraft(text(value));
       return;
