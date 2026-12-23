@@ -25840,18 +25840,34 @@ class LlamaCppBackend:
         ggml-metal reports free as recommendedMaxWorkingSetSize minus this process's own
         allocations (ggml-metal-device.m, ggml_metal_device_get_memory), blind to the GPU
         memory WindowServer and other apps already hold, so --fit packs to within 1 GiB of
-        the static ceiling and over-commits the wired limit (#9279). 0 when either side is
-        unreadable, which leaves llama.cpp's own margin.
+        the static ceiling and over-commits the wired limit (#9279). That free figure is
+        blind to RAM other apps hold too, so the floor also keeps free whatever available
+        RAM cannot back, as the integrated-GPU floor does. 0 when nothing is readable,
+        which leaves llama.cpp's own margin.
         """
-        headroom = LlamaCppBackend._apple_metal_wired_ceiling_bytes()
-        if headroom <= 0:
-            return 0.0
         from utils.hardware.hardware import _metal_recommended_working_set_bytes
 
         seen = _metal_recommended_working_set_bytes()
         if seen <= 0:
             return 0.0
-        return max(0.0, (seen - headroom) / (1024 * 1024))
+        mib = 1024 * 1024
+        floor = 0.0
+        headroom = LlamaCppBackend._apple_metal_wired_ceiling_bytes()
+        if headroom > 0:
+            floor = (seen - headroom) / mib
+        backed = LlamaCppBackend._metal_ram_backed_mib()
+        if backed is not None:
+            floor = max(floor, seen / mib - backed)
+        return max(0.0, floor)
+
+    @staticmethod
+    def _metal_ram_backed_mib() -> Optional[float]:
+        """Unified memory available RAM can back now (host side held back); None if unreadable or off."""
+        try:
+            ram_now = LlamaCppBackend._available_system_memory_mib()
+        except Exception:  # noqa: BLE001
+            ram_now = None
+        return _unified_ram_cap_mib(True, ram_now)
 
     @staticmethod
     def _rocm_arch_gate_keep(

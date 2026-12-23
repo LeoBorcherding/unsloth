@@ -1054,6 +1054,7 @@ def _no_live_metal_wired_ceiling(monkeypatch):
     monkeypatch.setattr(
         LlamaCppBackend, "_apple_metal_wired_headroom_bytes", staticmethod(lambda: None)
     )
+    monkeypatch.setattr(LlamaCppBackend, "_metal_ram_backed_mib", staticmethod(lambda: None))
     # On a Mac the real budget is non-zero, which sends every GGUF load down the Metal
     # context-fit path and adds its "cannot size the KV cache" notice to loads that tests
     # written against a CPU or CUDA host expect to be silent. Tests of the budget itself,

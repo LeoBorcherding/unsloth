@@ -152,6 +152,7 @@ from utils.host_policy import _literal_ip_address
 from core.inference.providers import _metadata_host as _provider_metadata_host
 from utils import sandbox_file_size_limit, sandbox_memory_limit, tool_result_limit
 from utils.child_stdio import console_output_encoding
+from utils.process_tree import darwin_footprint_bytes as _darwin_footprint_bytes
 from core.inference import tool_facts
 from core.inference.tool_confinement import ToolConfinementUnavailable, account_confinement
 from integrations.blender import hosted as hosted_blender
@@ -10528,23 +10529,6 @@ def _refresh_sandbox_memory_limit() -> None:
 
 
 _MEMORY_WATCHDOG_POLL_S = 1.0
-
-
-_darwin_libproc = None
-
-
-def _darwin_footprint_bytes(pid: int) -> int:
-    """phys_footprint (what Activity Monitor shows): unlike RSS it still counts compressed and swapped pages."""
-    global _darwin_libproc
-    import ctypes
-
-    if _darwin_libproc is None:
-        _darwin_libproc = ctypes.CDLL("/usr/lib/libproc.dylib", use_errno = True)
-    # rusage_info_v0: a 16 byte uuid, then ten uint64 fields; phys_footprint is the eighth.
-    info = (ctypes.c_uint64 * 12)()
-    if _darwin_libproc.proc_pid_rusage(ctypes.c_int(pid), ctypes.c_int(0), ctypes.byref(info)) != 0:
-        return 0
-    return int(info[9])
 
 
 def _tree_processes(pid: int) -> list:
