@@ -286,7 +286,7 @@ def _active_rules() -> tuple[_Rule, ...]:
 
 
 def _texts(value: Any, *, yes_or_no: bool) -> Optional[list[str]]:
-    """Every string or number leaf, or None when the value is too long or too deep to check whole."""
+    """Every string or number, keys too, or None when the value is too long or too deep to check whole."""
     texts: list[str] = []
 
     def walk(item: Any, depth: int) -> bool:
@@ -302,7 +302,7 @@ def _texts(value: Any, *, yes_or_no: bool) -> Optional[list[str]]:
         elif isinstance(item, (int, float)):
             texts.append(str(item))
         elif isinstance(item, dict):
-            return all(walk(child, depth + 1) for child in item.values())
+            return all(walk(child, depth + 1) for pair in item.items() for child in pair)
         elif isinstance(item, (list, tuple)):
             return all(walk(child, depth + 1) for child in item)
         return True
@@ -360,7 +360,8 @@ def _arguments_match(rule: _Rule, name: str, arguments: Any) -> bool:
             return False
         subject = arguments[rule.field]
     else:
-        subject = arguments
+        # Without the names of the arguments themselves.
+        subject = list(arguments.values()) if isinstance(arguments, dict) else arguments
     if rule.pattern is None:
         return True
     # true and false count only in a field the rule names: elsewhere they would trip "all but this command".
