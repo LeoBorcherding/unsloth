@@ -8428,7 +8428,9 @@ class ExternalProviderClient:
             return None
         if not isinstance(body, dict):
             return None
-        if not (body.get("remote_host") or body.get("remote_model") or _is_ollama_cloud(self.base_url)):
+        if not (
+            body.get("remote_host") or body.get("remote_model") or _is_ollama_cloud(self.base_url)
+        ):
             return None
         info = body.get("model_info")
         windows = [
