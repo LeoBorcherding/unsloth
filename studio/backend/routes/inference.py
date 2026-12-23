@@ -20830,7 +20830,18 @@ def _raise_if_sidecar_swap_in_progress() -> None:
         )
 
 
+def _agent_is_answering(thread_ids) -> bool:
+    from storage.studio_db import thread_system_project
+
+    try:
+        return any(thread_system_project(str(thread_id)) for thread_id in thread_ids or ())
+    except Exception:
+        return False
+
+
 def _active_generations_conflict(action: str, running: int, thread_ids) -> HTTPException:
+    # The Agent's reply runs in a chat the owner never sees in the list, so name it.
+    agent = " (one is the Agent's reply)" if _agent_is_answering(thread_ids) else ""
     return HTTPException(
         status_code = 409,
         detail = {
@@ -20838,7 +20849,7 @@ def _active_generations_conflict(action: str, running: int, thread_ids) -> HTTPE
             "message": (
                 f"{action} would stop {running} chat"
                 f"{'s' if running != 1 else ''} that "
-                f"{'are' if running != 1 else 'is'} still generating. "
+                f"{'are' if running != 1 else 'is'} still generating{agent}. "
                 "Stop them first, or retry with force_cancel_active."
             ),
             "running": running,
