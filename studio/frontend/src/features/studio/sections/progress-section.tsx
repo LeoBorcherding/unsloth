@@ -32,6 +32,8 @@ import {
   useTrainingConfigStore,
   useTrainingRuntimeStore,
 } from "@/features/training";
+import { formatTemperature } from "@/components/monitor-details";
+import { useTemperatureUnit } from "@/lib/temperature-unit";
 import { useGpuUtilization } from "@/hooks";
 import type { RunParallelInfo } from "@/features/training/types/parallel";
 import type { GpuUtilization } from "@/hooks/use-gpu-utilization";
@@ -55,8 +57,8 @@ import { Link, useNavigate } from "@tanstack/react-router";
 import { type ReactElement, type ReactNode, useState } from "react";
 import { useShallow } from "zustand/react/shallow";
 import { ChartSettingsSheet } from "./charts/chart-settings-sheet";
-import { formatLoss } from "./charts/utils";
 import {
+  etaStepsPerSecond,
   formatDuration,
   formatNumber,
   phaseColors,
@@ -169,11 +171,9 @@ export function ProgressSection({
         : null;
   const eta = data.etaSeconds ?? derivedEta;
 
-  const stepsPerSecond = sessionStepsPerSecond(
-    data.currentStep,
-    sessionStartStep,
-    elapsed,
-  );
+  const stepsPerSecond =
+    etaStepsPerSecond(data.currentStep, data.totalSteps, data.etaSeconds) ??
+    sessionStepsPerSecond(data.currentStep, sessionStartStep, elapsed);
   const showHalfwayHint =
     data.phase === "training" && pct >= 50 && pct < 100;
   const showCompletedHint = data.phase === "completed" && !data.isDecision;
@@ -441,7 +441,7 @@ export function ProgressSection({
                   label={t("studio.progress.loss")}
                   valueClassName="text-2xl font-bold tracking-tight"
                 >
-                  {stoppedLoss != null ? formatLoss(stoppedLoss) : "--"}
+                  {stoppedLoss != null ? stoppedLoss.toFixed(4) : "--"}
                 </MetricStat>
                 <MetricStat label={t("studio.progress.lr")}>{stoppedLr != null ? stoppedLr.toExponential(2) : "--"}</MetricStat>
                 <MetricStat label={t("studio.progress.gradNorm")}>
@@ -503,6 +503,7 @@ function LiveGpuPanel({
   parallel: RunParallelInfo | null;
 }): ReactElement {
   const t = useT();
+  const temperatureUnit = useTemperatureUnit();
   // null: follow the run's first GPU until the user picks one.
   const [selectedGpu, setSelectedGpu] = useState<number | null>(null);
   const gpuData = useGpuUtilization(isTrainingRunning);
@@ -569,7 +570,9 @@ function LiveGpuPanel({
           label={t("studio.progress.temperature")}
           icon={<HugeiconsIcon icon={TemperatureIcon} className="size-3.5" />}
           value={
-            currentGpu.temperature_c != null ? `${currentGpu.temperature_c}°C` : "--"
+            currentGpu.temperature_c != null
+              ? formatTemperature(currentGpu.temperature_c, temperatureUnit)
+              : "--"
           }
           pct={currentGpu.temperature_c ?? 0}
           max={100}

@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Runs inside the sandbox and scores batches for Python rewards. Standard library only.
+"""Runs inside the OS sandbox and scores batches for Python GRPO rewards. Standard library only.
 
 The sandbox gives the process no stdin (MXC), so requests and replies are files in the workdir:
 ``req-<n>.json`` in, ``res-<n>.json`` out, each written to a temp name and renamed into place.
@@ -24,12 +24,14 @@ POLL_SECONDS = 0.002
 # Between batches (minutes of generation) the worker polls slower.
 IDLE_POLL_SECONDS = 0.05
 IDLE_AFTER_SECONDS = 1.0
-# The host touches "alive" every few seconds; a host that died without saying stop goes quiet.
+# The host rewrites "alive" every few seconds; a host that died without saying stop goes quiet.
 ALIVE_TIMEOUT_SECONDS = 60.0
 SETUP_TIMEOUT_SECONDS = 60.0
 WATCHDOG_GRACE_SECONDS = 5.0
-# rewards.MAX_SCORE: this file runs on its own in the worker, so it keeps a copy.
+# python_rewards.MAX_SCORE: this file runs on its own in the worker, so it keeps a copy.
 MAX_SCORE = 1_000_000.0
+ENTRY = "reward"
+LOG_LIMIT_CHARS = 1024 * 1024
 
 
 def _retry(action, seconds = 10.0):
@@ -53,8 +55,7 @@ def put(path, payload):
     data = json.dumps(payload).encode("utf-8")
 
     def write():
-        # A fresh, unguessable name created exclusively; the rename then replaces a planted link
-        # at ``path`` instead of following it.
+        # A fresh name created exclusively; the rename replaces a planted link instead of following it.
         tmp = f"{path}.{os.urandom(8).hex()}.tmp"
         fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | _NO_FOLLOW, 0o600)
         with os.fdopen(fd, "wb") as f:
@@ -78,7 +79,7 @@ def read_text(
             raise OSError(f"{os.path.basename(path)} is not a regular file.")
         if tail is not None:
             f.seek(max(0, info.st_size - tail))
-        # Read one past the limit, not st_size: the file can still grow after the fstat.
+        # One past the limit, not st_size: the file can still grow after the fstat.
         data = f.read() if limit is None else f.read(limit + 1)
         if limit is not None and len(data) > limit:
             raise OSError(f"{os.path.basename(path)} is over {limit} bytes.")
@@ -91,44 +92,25 @@ def take(path, limit = None):
     return data
 
 
-def _error_line(exc):
+def error_line(exc):
     lines = traceback.format_exception_only(type(exc), exc)
     return (lines[-1] if lines else repr(exc)).strip()[:2000]
-
-
-def _install_unsloth_helpers(path):
-    """Notebook rewards do ``from unsloth import execute_with_time_limit`` and friends. Importing
-    unsloth here would need a GPU the sandbox can't see, so load just those helpers from
-    unsloth_zoo/rl_environments.py and serve them as ``unsloth``."""
-    if not path or "unsloth" in sys.modules:
-        return
-    import importlib.util
-    import types
-
-    spec = importlib.util.spec_from_file_location("unsloth_rl_environments", path)
-    helpers = importlib.util.module_from_spec(spec)
-    sys.modules[spec.name] = helpers
-    spec.loader.exec_module(helpers)
-    shim = types.ModuleType("unsloth")
-    for name in getattr(helpers, "__all__", ()):
-        setattr(shim, name, getattr(helpers, name))
-    sys.modules["unsloth"] = shim
 
 
 def _load(specs):
     funcs, errors = {}, {}
     for spec in specs:
         name = spec["name"]
-        namespace = {"__name__": "reward_" + name.replace("-", "_"), "__builtins__": __builtins__}
+        namespace = {"__name__": "reward_" + name, "__builtins__": __builtins__}
         try:
             code = compile(spec["code"], "<reward " + name + ">", "exec")
             exec(code, namespace)
-            fn = namespace.get(spec["entry"])
+            fn = namespace.get(ENTRY)
             if not callable(fn):
-                raise NameError(spec["entry"] + " is not defined by the reward code")
+                raise NameError("the code defines no reward function")
             funcs[name] = fn
         except BaseException as exc:  # noqa: BLE001 - reported back, never kills the worker
-            errors[name] = _error_line(exc)
+            errors[name] = error_line(exc)
     return funcs, errors
 
 
@@ -140,60 +122,18 @@ def _takes(fn, name):
     return any(p.kind is p.VAR_KEYWORD or p.name == name for p in params)
 
 
-# How long a failed batch may spend re-running rows one at a time to find the one that raised.
-ROW_SEARCH_SECONDS = 10.0
-UNSCORED_HINT = "Return None for a row the reward cannot score."
-
-
-class RewardRaised(Exception):
-    pass
-
-
 def _call(fn, request):
     kwargs = dict(request.get("kwargs") or {})
     # answer_raw is added by the host, not the dataset; a reward that doesn't name it never sees it.
     if "answer_raw" in kwargs and not _takes(fn, "answer_raw"):
         del kwargs["answer_raw"]
-    return fn(
-        prompts = request.get("prompts"),
-        completions = request.get("completions"),
-        **kwargs,
-    )
+    return fn(prompts = request.get("prompts"), completions = request.get("completions"), **kwargs)
 
 
-def _row(request, i, n):
-    def cut(value):
-        return value[i : i + 1] if isinstance(value, list) and len(value) == n else value
-
-    return {
-        "prompts": cut(request.get("prompts")),
-        "completions": cut(request.get("completions")),
-        "kwargs": {k: cut(v) for k, v in (request.get("kwargs") or {}).items()},
-    }
-
-
-def _failing_row(fn, request, n):
-    """The first row that raises on its own, or None (the batch only fails as a whole, or the
-    search ran out of time)."""
-    deadline = time.monotonic() + ROW_SEARCH_SECONDS
-    for i in range(n if n > 1 else 0):
-        if time.monotonic() > deadline:
-            return None
-        try:
-            _call(fn, copy.deepcopy(_row(request, i, n)))
-        except BaseException:  # noqa: BLE001
-            return i
-    return None
-
-
-def _score(fn, request):
+def score(fn, request):
     n = len(request.get("completions") or [])
-    try:
-        out = _call(fn, copy.deepcopy(request))
-    except BaseException as exc:  # noqa: BLE001 - reported with the row that raised
-        row = _failing_row(fn, request, n)
-        where = "" if row is None else "row index %d of %d: " % (row, n)
-        raise RewardRaised("%s%s. %s" % (where, _error_line(exc).rstrip("."), UNSCORED_HINT))
+    # A copy per reward: one that edits its inputs in place must not change what the next one scores.
+    out = _call(fn, copy.deepcopy(request))
     out = list(out) if out is not None else []
     if len(out) != n:
         raise ValueError("returned %d scores for %d completions" % (len(out), n))
@@ -215,18 +155,14 @@ def _score(fn, request):
     return scores
 
 
-LOG_LIMIT_CHARS = 1024 * 1024
-
-
 class _BoundedLog:
-    """worker.log up to a cap, then output is dropped: a reward printing in a loop must not fill
-    the disk. Only the tail is ever read back."""
+    """worker.log up to a cap, then output is dropped: a reward printing in a loop must not fill the disk."""
 
-    def __init__(self, path: str, limit: int):
+    def __init__(self, path, limit):
         self._file = open(path, "a", encoding = "utf-8", buffering = 1)
         self._left = limit
 
-    def write(self, text: str) -> int:
+    def write(self, text):
         if self._left > 0:
             kept = text[: self._left]
             self._left -= len(kept)
@@ -245,8 +181,7 @@ _JOB_OBJECT_EXTENDED_LIMIT_INFORMATION = 9
 
 
 def _limit_job_memory(kernel32, handle, limit_bytes):
-    """RLIMIT_AS for the Windows reward job: a commit cap on every process in it and on the job
-    as a whole, so children can't add up past it. Windows has nothing like RLIMIT_FSIZE."""
+    """A commit cap on every process in a Windows job and on the job as a whole."""
     if not limit_bytes or not handle:
         return False
     import ctypes
@@ -265,23 +200,10 @@ def _limit_job_memory(kernel32, handle, limit_bytes):
             ("SchedulingClass", wintypes.DWORD),
         ]
 
-    class _Io(ctypes.Structure):
-        _fields_ = [
-            (n, ctypes.c_uint64)
-            for n in (
-                "ReadOperationCount",
-                "WriteOperationCount",
-                "OtherOperationCount",
-                "ReadTransferCount",
-                "WriteTransferCount",
-                "OtherTransferCount",
-            )
-        ]
-
     class _Extended(ctypes.Structure):
         _fields_ = [
             ("BasicLimitInformation", _Basic),
-            ("IoInfo", _Io),
+            ("IoInfo", ctypes.c_uint64 * 6),
             ("ProcessMemoryLimit", ctypes.c_size_t),
             ("JobMemoryLimit", ctypes.c_size_t),
             ("PeakProcessMemoryUsed", ctypes.c_size_t),
@@ -304,31 +226,27 @@ def _limit_job_memory(kernel32, handle, limit_bytes):
     )
 
 
-def _cap_own_memory(limit_bytes, kernel32 = None):
-    """Puts this worker in a job of its own with the memory cap, before any reward code runs.
-
-    The host also caps the job it puts the launched process in, but under MXC that process is the
-    launcher, which may start this worker before the host's job exists, and job membership is
-    fixed when a process is created."""
-    if not limit_bytes or (kernel32 is None and os.name != "nt"):
+def _cap_own_memory(limit_bytes):
+    """Windows: put this worker in a capped job of its own before any reward code runs. Under MXC the
+    host's job may hold only the launcher, and job membership is fixed when a process is created."""
+    if not limit_bytes or os.name != "nt":
         return False
     import ctypes
     from ctypes import wintypes
 
-    if kernel32 is None:
-        kernel32 = ctypes.WinDLL("kernel32", use_last_error = True)
-        kernel32.CreateJobObjectW.argtypes = [ctypes.c_void_p, ctypes.c_wchar_p]
-        kernel32.CreateJobObjectW.restype = wintypes.HANDLE
-        kernel32.SetInformationJobObject.argtypes = [
-            wintypes.HANDLE,
-            ctypes.c_int,
-            ctypes.c_void_p,
-            wintypes.DWORD,
-        ]
-        kernel32.SetInformationJobObject.restype = wintypes.BOOL
-        kernel32.AssignProcessToJobObject.argtypes = [wintypes.HANDLE, wintypes.HANDLE]
-        kernel32.AssignProcessToJobObject.restype = wintypes.BOOL
-        kernel32.GetCurrentProcess.restype = wintypes.HANDLE
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error = True)
+    kernel32.CreateJobObjectW.argtypes = [ctypes.c_void_p, ctypes.c_wchar_p]
+    kernel32.CreateJobObjectW.restype = wintypes.HANDLE
+    kernel32.SetInformationJobObject.argtypes = [
+        wintypes.HANDLE,
+        ctypes.c_int,
+        ctypes.c_void_p,
+        wintypes.DWORD,
+    ]
+    kernel32.SetInformationJobObject.restype = wintypes.BOOL
+    kernel32.AssignProcessToJobObject.argtypes = [wintypes.HANDLE, wintypes.HANDLE]
+    kernel32.AssignProcessToJobObject.restype = wintypes.BOOL
+    kernel32.GetCurrentProcess.restype = wintypes.HANDLE
     job = kernel32.CreateJobObjectW(None, None)
     if not job or not _limit_job_memory(kernel32, job, limit_bytes):
         return False
@@ -336,53 +254,12 @@ def _cap_own_memory(limit_bytes, kernel32 = None):
     return bool(kernel32.AssignProcessToJobObject(job, kernel32.GetCurrentProcess()))
 
 
-_SANDBOX = None
-
-
-def _kill_sandbox_members():
-    # A reward can leave the worker's group and tree (setsid, then fork), and with the host dead
-    # nobody else can find it. Seatbelt lets a sandboxed process signal only its own sandbox, and
-    # kill(-1) skips the caller, so this reaches exactly those processes.
-    if _SANDBOX != "macos-seatbelt" or sys.platform != "darwin":
-        return
-    try:
-        import ctypes
-
-        check = ctypes.CDLL(None).sandbox_check
-        check.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int]
-        check.restype = ctypes.c_int
-        if check(os.getpid(), None, 0) != 1:  # not actually sandboxed: never signal everything
-            return
-        os.kill(-1, signal.SIGKILL)
-    except Exception:  # noqa: BLE001
-        pass
-
-
-def _orphaned(workdir, log):
-    # Same cleanup as the idle loop's, from a thread, for a reward stuck mid-score when the
-    # host died: the process exits with whatever the reward started in its group.
-    try:
-        log.close()
-    except Exception:  # noqa: BLE001
-        pass
-    shutil.rmtree(workdir, ignore_errors = True)
-    _kill_sandbox_members()
-    if os.name != "nt" and os.getpgrp() == os.getpid():
-        try:
-            os.killpg(os.getpgrp(), signal.SIGKILL)
-        except OSError:
-            pass
-    os._exit(0)
-
-
-# POSIX reparents a worker whose host died, and no reward can fake that, unlike `alive`, which
-# a reward can keep fresh. Windows doesn't reparent; there the host's job holds the worker.
+# POSIX reparents a worker whose host died, and no reward can fake that, unlike `alive`.
 _HOST_PID = None
 
 
 def _host_quiet(alive_path):
-    # lstat and a regular file only: a link the reward put there could point at a file it keeps
-    # fresh itself.
+    # lstat and a regular file only: a link the reward put there could point at a file it keeps fresh.
     if _HOST_PID is not None and os.getppid() != _HOST_PID:
         return None
     try:
@@ -394,9 +271,23 @@ def _host_quiet(alive_path):
     return time.time() - st.st_mtime
 
 
+def _orphaned(workdir, log):
+    # A reward stuck mid-score when the host died: exit with whatever the reward started in the group.
+    try:
+        log.close()
+    except Exception:  # noqa: BLE001
+        pass
+    shutil.rmtree(workdir, ignore_errors = True)
+    if os.name != "nt" and os.getpgrp() == os.getpid():
+        try:
+            os.killpg(os.getpgrp(), signal.SIGKILL)
+        except OSError:
+            pass
+    os._exit(0)
+
+
 def _watch_host(workdir, log):
-    # Later than the idle loop's own check, so this only fires while a reward holds the main
-    # thread; an idle worker exits cleanly there first.
+    # Later than the idle loop's own check, so this only fires while a reward holds the main thread.
     alive_path = os.path.join(workdir, "alive")
     while True:
         time.sleep(1.0)
@@ -406,7 +297,7 @@ def _watch_host(workdir, log):
 
 
 def main(watch_host = False):
-    global _HOST_PID, _SANDBOX
+    global _HOST_PID
     if os.name != "nt":
         _HOST_PID = os.getppid()
     workdir = os.getcwd()
@@ -417,33 +308,27 @@ def main(watch_host = False):
         # Before any reward code runs: a reward stuck at import would never reach the idle loop.
         threading.Thread(target = _watch_host, args = (workdir, log), daemon = True).start()
     setup_path = os.path.join(workdir, "rewards.json")
-    # Written once the host has this worker in its Windows job, so no reward starts a child
-    # outside it.
+    # Written once the host has this worker in its Windows job, so no reward starts a child outside it.
     deadline = time.monotonic() + SETUP_TIMEOUT_SECONDS
     while not os.path.exists(setup_path):
         if os.path.exists(os.path.join(workdir, "stop")) or time.monotonic() > deadline:
             return 0
         time.sleep(POLL_SECONDS)
-    with open(setup_path, encoding = "utf-8") as f:
-        setup = json.load(f)
+    setup = take(setup_path)
     specs = setup["specs"]
-    _SANDBOX = setup.get("sandbox")
     limit = setup.get("memory_limit_bytes")
     try:
         capped = _cap_own_memory(limit)
     except Exception:  # noqa: BLE001 - refused below
         capped = False
+    refused = {}
     if os.name == "nt" and limit and not capped:
-        # Under MXC the host's job may hold only the launcher, so nothing else caps this worker:
-        # no reward code runs, and each reward reports why.
-        refusal = "could not apply the Sandbox memory limit to the reward worker"
-        specs, refused = [], {spec["name"]: refusal for spec in specs}
-    else:
-        refused = {}
-    try:
-        _install_unsloth_helpers(setup.get("unsloth_helpers"))
-    except Exception as exc:  # noqa: BLE001 - only rewards that use them will fail, by name
-        print("Could not load the unsloth notebook helpers:", _error_line(exc))
+        # Nothing else may cap this worker under MXC, so no reward code runs.
+        refused = {
+            s["name"]: "could not apply the Sandbox memory limit to the reward worker"
+            for s in specs
+        }
+        specs = []
     funcs, errors = _load(specs)
     errors.update(refused)
     put(os.path.join(workdir, "ready.json"), {"loaded": sorted(funcs), "errors": errors})
@@ -464,7 +349,6 @@ def main(watch_host = False):
                     # The host died without cleaning up (OOM kill, SIGTERM): nobody else will.
                     log.close()
                     shutil.rmtree(workdir, ignore_errors = True)
-                    _kill_sandbox_members()
                     return 0
             idle = now - last_request > IDLE_AFTER_SECONDS
             time.sleep(IDLE_POLL_SECONDS if idle else POLL_SECONDS)
@@ -478,13 +362,9 @@ def main(watch_host = False):
                 result["errors"][name] = errors.get(name, "reward is not loaded")
                 continue
             try:
-                # Each reward gets its own copy: one that edits its inputs in place must not
-                # change what the next one scores (training calls them one request each).
-                result["scores"][name] = _score(fn, request)
-            except RewardRaised as exc:
-                result["errors"][name] = str(exc)[:2000]
+                result["scores"][name] = score(fn, request)
             except BaseException as exc:  # noqa: BLE001 - one bad reward must not end the run's worker
-                result["errors"][name] = _error_line(exc)
+                result["errors"][name] = error_line(exc)
         put(os.path.join(workdir, "res-%d.json" % seq), result)
         seq += 1
 
