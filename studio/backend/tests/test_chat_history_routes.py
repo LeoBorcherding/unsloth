@@ -60,8 +60,8 @@ def test_message_removal_paths_sweep_chat_originals(monkeypatch):
     """Removal or rewrite can drop the last reference to a kept original, so all paths sweep."""
     for handler in (
         chat_history.clear_history,
-        chat_history.delete_project,
-        chat_history.delete_threads,
+        chat_history.remove_project,
+        chat_history.remove_threads,
     ):
         assert "chat_originals.sweep" in inspect.getsource(handler)
 

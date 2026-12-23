@@ -1283,7 +1283,14 @@ async def delete_threads(
     from starlette.concurrency import run_in_threadpool
 
     for thread_id in payload.ids:
-        _refuse_system_thread(thread_id)
+        await run_in_threadpool(_refuse_system_thread, thread_id)
+    return await remove_threads(payload, request)
+
+
+async def remove_threads(payload: ChatDeleteRequest, request: Request) -> dict:
+    """The delete itself, with no system-thread check: the Agent removes its own conversations here."""
+    from starlette.concurrency import run_in_threadpool
+
     # Before the rows go, so a thread id that comes back in the gap is cut here.
     cutoff = _archive_cutoff()
     deleted_research_run_ids, deleted_chat_run_ids = await run_in_threadpool(
@@ -2162,7 +2169,14 @@ async def delete_project(
 ):
     from starlette.concurrency import run_in_threadpool
 
-    _refuse_system_project(project_id)
+    await run_in_threadpool(_refuse_system_project, project_id)
+    return await remove_project(project_id, request, delete_files)
+
+
+async def remove_project(project_id: str, request: Request, delete_files: bool = False):
+    """The delete itself, with no system-project check: deleting the Agent removes its project here."""
+    from starlette.concurrency import run_in_threadpool
+
     # Rows first, files last: a member chat tool may still run there, and a vanished cwd kills the call or strands what it writes.
     cutoff = _archive_cutoff()
     try:

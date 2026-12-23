@@ -200,11 +200,11 @@ async def claw_restart(request: Request, subject: str = Depends(owner)):
 @router.delete("/agent")
 async def claw_erase(request: Request, subject: str = Depends(owner)):
     from core.claw.service import ClawConflict
-    from routes.chat_history import delete_project
+    from routes.chat_history import remove_project as remove_chat_project
 
     async def remove_project(project_id: str) -> None:
         try:
-            await delete_project(project_id, request, True, subject)
+            await remove_chat_project(project_id, request, True)
         except HTTPException as exc:
             if exc.status_code != 404:
                 raise
@@ -529,7 +529,7 @@ async def claw_delete_conversation(
     subject: str = Depends(owner),
 ):
     from core.claw import conversation, store
-    from routes.chat_history import ChatDeleteRequest, delete_threads
+    from routes.chat_history import ChatDeleteRequest, remove_threads
 
     binding = _service(request).telegram_binding()
 
@@ -547,7 +547,7 @@ async def claw_delete_conversation(
             )
 
     await asyncio.to_thread(check)
-    await delete_threads(ChatDeleteRequest(ids = [thread_id]), request, subject)
+    await remove_threads(ChatDeleteRequest(ids = [thread_id]), request)
 
     await asyncio.to_thread(store.delete_state, conversation.USAGE_PREFIX + thread_id)
     return {"deleted": True}
@@ -1139,15 +1139,16 @@ async def claw_workspace_file(path: str, subject: str = Depends(owner)):
 
     def read() -> Optional[bytes]:
         if not workspace.workspace_dir():
-            return None
+            raise HTTPException(status_code = 404, detail = "Not found.")
         try:
+            # None: there, but over the limit.
             return workspace.read_file(clean, MAX_FILE_BYTES)
         except OSError:
-            return None
+            raise HTTPException(status_code = 404, detail = "Not found.") from None
 
     data = await asyncio.to_thread(read)
     if data is None:
-        raise HTTPException(status_code = 404, detail = "Not found.")
+        raise HTTPException(status_code = 413, detail = f"Over {MAX_FILE_BYTES >> 20} MB.")
     return _bytes_response(data, Path(clean).name)
 
 

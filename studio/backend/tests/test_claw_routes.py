@@ -31,6 +31,20 @@ from ._fake_telegram_api import OWNER_ID
 from .test_claw_service import TOKEN, Script, fake, model_ready  # noqa: F401
 
 
+def _can_symlink() -> bool:
+    import tempfile
+    with tempfile.TemporaryDirectory() as folder:
+        try:
+            os.symlink(folder, os.path.join(folder, "link"))
+        except OSError:
+            return False
+    return True
+
+
+# Windows refuses links without Developer Mode or admin (WinError 1314).
+needs_symlinks = pytest.mark.skipif(not _can_symlink(), reason = "no symlink privilege")
+
+
 @pytest.fixture()
 def script(monkeypatch):
     script = Script()
@@ -168,6 +182,7 @@ def test_conversations_from_the_window(api, script):
     assert _answered(script, 2) and script.calls[-1]["thread_id"] == current
 
 
+@needs_symlinks
 def test_files_go_in_and_out_but_never_from_outside_the_workspace(api, client, script, tmp_path):
     api("POST", "start", {})
     root = workspace.workspace_dir()
@@ -343,6 +358,16 @@ def test_the_chat_routes_cannot_move_export_or_delete_the_agents_project(api, cl
     assert studio_db.get_chat_thread(thread_id)["projectId"] == project_id
     # The agent's own rename still goes through.
     assert client.patch(f"/api/chat/threads/{thread_id}", json = {"title": "Renamed"}).status_code == 200
+
+
+def test_a_workspace_file_over_the_limit_is_413_not_404(api, client, monkeypatch):
+    import routes.claw as claw_routes
+
+    api("POST", "start", {})
+    Path(workspace.workspace_dir(), "big.bin").write_bytes(b"x" * 64)
+    monkeypatch.setattr(claw_routes, "MAX_FILE_BYTES", 32)
+    assert client.get("/api/claw/attachments/workspace/big.bin").status_code == 413
+    assert client.get("/api/claw/attachments/workspace/nope.bin").status_code == 404
 
 
 def test_jobs_are_managed_from_the_window(api):
