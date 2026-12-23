@@ -40,6 +40,10 @@ def stored_settings(monkeypatch):
             "python ~/.unsloth/skills/report/run.py",
         ),
         ("npm test 2>&1", "npm test"),
+        ("uv run pytest -q tests", "uv run pytest"),
+        ("npm run build", "npm run build"),
+        ("docker exec web ls", "docker exec web"),
+        ("make lint", "make lint"),
     ],
 )
 def test_suggests_the_head_and_first_plain_argument(command, entry):
@@ -61,6 +65,16 @@ def test_suggests_the_head_and_first_plain_argument(command, entry):
         "env rm x",
         "xargs rm",
         "eval ls",
+        "timeout 10 rm -rf build",  # wrappers: the next word is the real command
+        "nice -n 5 make",
+        "nohup rm x",
+        "time rm x",
+        "ssh host rm -rf /",
+        "find . -delete",
+        "find src",
+        "uv run",  # a runner with nothing after it would trust every script
+        "npm exec -- rm x",
+        "docker run --rm img",
         "$CMD status",
         'git commit -m "$(rm -rf /)"',
         "echo `whoami`",

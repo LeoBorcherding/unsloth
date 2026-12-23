@@ -346,11 +346,64 @@ def command_is_allowed(command: Any, *, allowlist: Optional[list[str]] = None) -
         return False
 
 
-# Heads whose next word is code or another program to run: an entry built from them would trust
-# far more than the card shows, so the one-click path offers nothing for them.
+# Heads whose arguments name another program, code or a host to run on: an entry built from them
+# would not say what it trusts, so the one-click path offers nothing for them.
 _NO_SUGGESTION_HEADS = frozenset(
-    {"sudo", "doas", "su", "env", "eval", "exec", "xargs", "command", "builtin", "source", "."}
+    {
+        "sudo",
+        "doas",
+        "su",
+        "env",
+        "eval",
+        "exec",
+        "xargs",
+        "command",
+        "builtin",
+        "source",
+        ".",
+        "timeout",
+        "nice",
+        "nohup",
+        "time",
+        "stdbuf",
+        "ionice",
+        "chrt",
+        "taskset",
+        "watch",
+        "caffeinate",
+        "unbuffer",
+        "script",
+        "flock",
+        "setsid",
+        "strace",
+        "ltrace",
+        "gdb",
+        "valgrind",
+        "parallel",
+        "busybox",
+        "chroot",
+        "unshare",
+        "firejail",
+        "sandbox-exec",
+        "open",
+        "ssh",
+        "find",
+    }
 )
+# `<head> <runner>` runs whatever comes next, so the suggestion takes that third word too.
+_RUNNER_SUBCOMMANDS = {
+    "uv": {"run", "tool"},
+    "poetry": {"run"},
+    "pipenv": {"run"},
+    "conda": {"run"},
+    "npm": {"run", "exec", "x"},
+    "pnpm": {"run", "exec", "dlx"},
+    "yarn": {"run", "exec", "dlx"},
+    "bun": {"run", "x"},
+    "docker": {"run", "exec"},
+    "podman": {"run", "exec"},
+    "kubectl": {"run", "exec"},
+}
 
 
 def suggest_entry(command: Any) -> Optional[str]:
@@ -374,9 +427,16 @@ def suggest_entry(command: Any) -> Optional[str]:
             or any("`" in word or "$(" in word for word in words)
         ):
             return None
+        runner = (
+            head.casefold() in _RUNNER_SUBCOMMANDS
+            and len(words) > 1
+            and (words[1].casefold() in _RUNNER_SUBCOMMANDS[head.casefold()])
+        )
+        # `uv run` alone would trust every script; it needs the program after it.
+        if runner and len(words) < 3:
+            return None
         parts = [head]
-        if len(words) > 1:
-            arg = words[1]
+        for arg in words[1 : 3 if runner else 2]:
             # A flag or a redirection is never part of the prefix.
             if arg.startswith("-") or any(ch in arg for ch in "<>"):
                 return None
