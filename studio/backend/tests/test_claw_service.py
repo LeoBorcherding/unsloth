@@ -14,7 +14,7 @@ import pytest
 import pytest_asyncio
 
 from core.claw import config as claw_config
-from core.claw import conversation, delivery, engine, jobs, lane, runner
+from core.claw import conversation, delivery, engine, jobs, lane, models, runner
 from core.claw import service as claw_service
 from core.claw import store, tools, workspace
 from core.claw.channels.base import Inbound
@@ -373,6 +373,23 @@ async def test_a_cut_turn_is_not_retried_and_keeps_the_lane(claw, failure, notic
     assert text.startswith(notice) and len(script.calls) == 1
     assert await _say(fake, "are you there?") == ["alive"]
     assert script.calls[0]["cancel"] is not script.calls[1]["cancel"]
+
+
+async def test_a_message_with_no_model_waits_once_then_says_so(claw, monkeypatch):
+    _service, script, fake = claw
+
+    async def nothing_loaded(keeper):
+        return {"ready": False, "loading": False, "model": None, "context": None}
+
+    monkeypatch.setattr(ModelKeeper, "model_state", nothing_loaded)
+    monkeypatch.setattr(models, "MODEL_WAIT_S", 0.2)
+    monkeypatch.setattr(lane, "RETRY_DELAYS_S", (0.05,) * 7)
+    seq = len(fake.sent)
+    fake.inject_text("hello")
+    # Before, each of the 7 retries waited again: about 4 hours with the real wait.
+    assert await _until(lambda: any("Could not answer" in t for t in _texts(_messages(fake, seq))), 20)
+    texts = _texts(_messages(fake, seq))
+    assert sum("Could not answer (model_timeout)" in t for t in texts) == 1 and script.calls == []
 
 
 async def test_slash_commands(claw):

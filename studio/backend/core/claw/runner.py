@@ -364,7 +364,8 @@ class JobRunner:
     ) -> bool:
         """Goes on from the steps already taken, so nothing is done twice."""
         attempt = int(run.get("attempt") or 0)
-        if code not in (*TRANSIENT_CODES, "model_failed") or attempt >= len(RETRY_DELAYS_S):
+        # A job runs unattended, so a model that never came still gets its later tries.
+        if code not in (*TRANSIENT_CODES, "model_failed", "model_timeout") or attempt >= len(RETRY_DELAYS_S):
             return False
         fresh = await asyncio.to_thread(store.get_job_by_id, job["id"])
         if fresh is None or (not fresh["enabled"] and run["source"] == "schedule"):

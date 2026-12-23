@@ -108,12 +108,13 @@ class ModelKeeper:
         cancel: threading.Event,
         *,
         notify: bool = True,
-        wait_s: float = MODEL_WAIT_S,
+        wait_s: Optional[float] = None,
         origins: tuple[str, ...] = (),
     ) -> dict:
         from core.inference.llama_keepwarm import get_last_unloaded_model
 
         claw = self.claw
+        wait_s = MODEL_WAIT_S if wait_s is None else wait_s
         deadline = time.monotonic() + wait_s
         told_blocked = False
         while True:
@@ -179,8 +180,11 @@ class ModelKeeper:
                 await claw.studio.notice(_window_model_notice(waiting, model, wait_s), kind = "model")
                 claw.emit("notice", "Waiting for the model.", model_state = waiting)
             if time.monotonic() > deadline:
+                # Final: the wait already ran its course, so the lane says so instead of waiting again.
                 raise TurnFailed(
-                    "no_model", f"No model became available within {int(wait_s // 60)} minutes."
+                    "model_timeout",
+                    f"No model became available within {int(wait_s // 60)} minutes. "
+                    "Load one in Unsloth, or send /model ID",
                 )
             check_at = time.monotonic() + 5
             while time.monotonic() < check_at and not cancel.is_set():
