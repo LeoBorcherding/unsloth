@@ -11,8 +11,13 @@ export function setInAppLinkHandler(handler: InAppLinkHandler | null): void {
 // Other schemes (javascript:, data:, file:) are unsafe to open.
 const EXTERNAL_SCHEMES = /^(https?|mailto):/i;
 
-/** Rejects when nothing could open it. On Linux a failed xdg-open falls back to the desktop portal,
- * which reaches the host browser from distrobox and toolbox, where xdg-open finds no display. */
+function isLinuxDesktop(): boolean {
+  if (typeof navigator === "undefined") return false;
+  return `${navigator.platform} ${navigator.userAgent}`.toLowerCase().includes("linux");
+}
+
+/** Rejects when nothing could open it. Linux only: a failed xdg-open falls back to the desktop portal,
+ * which reaches the host browser from a distrobox, where xdg-open finds no display. */
 export async function openExternalUrl(url: string): Promise<void> {
   if (!EXTERNAL_SCHEMES.test(url.trim())) throw new Error(`Not a web link: ${url}`);
   if (!isTauri) {
@@ -23,6 +28,7 @@ export async function openExternalUrl(url: string): Promise<void> {
   try {
     await openUrl(url);
   } catch (launchError) {
+    if (!isLinuxDesktop()) throw new Error(String(launchError));
     const { invoke } = await import("@tauri-apps/api/core");
     try {
       await invoke("open_url_portal", { url });

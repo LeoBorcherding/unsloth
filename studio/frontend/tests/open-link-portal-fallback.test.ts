@@ -12,7 +12,15 @@ const XDG_OPEN_EXIT_3 = `Launcher "xdg-open" "${RELEASE}" failed with ExitStatus
 
 type Invoked = { command: string; args: unknown };
 
-function openLinkWith(opener: "opens" | "fails", portal: "opens" | "fails") {
+function setPlatform(platform: string): void {
+  Object.defineProperty(globalThis, "navigator", {
+    configurable: true,
+    value: { platform, userAgent: `Mozilla/5.0 (${platform}) AppleWebKit/605.1.15` },
+  });
+}
+
+function openLinkWith(opener: "opens" | "fails", portal: "opens" | "fails", platform = "Linux x86_64") {
+  setPlatform(platform);
   const opened: string[] = [];
   const invoked: Invoked[] = [];
   const mod = loadWithStubs<{
@@ -67,6 +75,14 @@ test("when both fail, the caller gets both reasons", async () => {
     assert.match(error.message, /Desktop portal/);
     return true;
   });
+});
+
+test("macOS and Windows never reach the Linux-only portal", async () => {
+  for (const platform of ["MacIntel", "Win32"]) {
+    const link = openLinkWith("fails", "opens", platform);
+    await assert.rejects(link.openExternalUrl(RELEASE), /unix_wait_status\(768\)/);
+    assert.deepEqual(link.invoked, [], platform);
+  }
 });
 
 test("non-web schemes are refused before any launcher runs", async () => {

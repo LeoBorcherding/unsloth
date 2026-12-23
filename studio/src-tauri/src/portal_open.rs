@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-//! Opens a web link through the XDG desktop portal, for when the opener plugin's launchers fail.
-//! In a distrobox or toolbox, `xdg-open` runs the host's copy through host-spawn without
+//! Linux only: opens a web link through the XDG desktop portal when the opener plugin's launchers fail.
+//! In a distrobox, `xdg-open` runs the host's copy through host-spawn without
 //! DISPLAY/WAYLAND_DISPLAY, so it only tries terminal browsers and exits 3. The portal is
-//! reached over the session bus those containers share with the host, and opens the host's browser.
+//! reached over the session bus the container shares with the host, and opens the host's browser.
 
 /// Same schemes the `opener:allow-open-url` capability allows.
 fn checked_web_url(url: &str) -> Result<String, String> {
@@ -17,7 +17,6 @@ fn checked_web_url(url: &str) -> Result<String, String> {
 
 /// Where the portal puts the request for `handle_token`, so its `Response` can be watched
 /// before the call returns.
-#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 fn request_path(unique_name: &str, token: &str) -> String {
     let sender = unique_name.trim_start_matches(':').replace('.', "_");
     format!("/org/freedesktop/portal/desktop/request/{sender}/{token}")
@@ -26,20 +25,11 @@ fn request_path(unique_name: &str, token: &str) -> String {
 #[tauri::command]
 pub async fn open_url_portal(url: String) -> Result<(), String> {
     let url = checked_web_url(&url)?;
-    #[cfg(target_os = "linux")]
-    {
-        tauri::async_runtime::spawn_blocking(move || platform::open_uri(&url))
-            .await
-            .map_err(|error| error.to_string())?
-    }
-    #[cfg(not(target_os = "linux"))]
-    {
-        let _ = url;
-        Err("The desktop portal is only available on Linux".to_string())
-    }
+    tauri::async_runtime::spawn_blocking(move || platform::open_uri(&url))
+        .await
+        .map_err(|error| error.to_string())?
 }
 
-#[cfg(target_os = "linux")]
 mod platform {
     use gio::prelude::*;
     use std::cell::Cell;
