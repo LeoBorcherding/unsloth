@@ -315,9 +315,7 @@ def _allow_covers(pattern: re.Pattern, text: str) -> bool:
         return False
     subject = text.strip()
     found = pattern.match(subject)
-    return found is not None and (
-        found.end() == len(subject) or subject[found.end()].isspace()
-    )
+    return found is not None and (found.end() == len(subject) or subject[found.end()].isspace())
 
 
 def _scope_matches(
