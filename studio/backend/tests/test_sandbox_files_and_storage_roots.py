@@ -2909,7 +2909,7 @@ def test_deleting_a_chat_stops_a_generation_that_would_recreate_it(monkeypatch):
 
     import inspect
 
-    for route in (chat_history.delete_threads, chat_history.clear_history):
+    for route in (chat_history.remove_threads, chat_history.clear_history):
         source = inspect.getsource(route)
         assert "_cancel_active_generations" in source, route.__name__
         assert source.index("_cancel_active_generations") < source.index("_remove_sandboxes")
