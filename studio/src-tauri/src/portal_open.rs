@@ -50,9 +50,9 @@ mod platform {
     const PORTAL: &str = "org.freedesktop.portal.Desktop";
     const PORTAL_PATH: &str = "/org/freedesktop/portal/desktop";
     const CALL_TIMEOUT_MS: i32 = 10_000;
-    /// The portal answers once the handler is launched; past this a chooser it showed is left
-    /// to the user, as the opener does with a launcher still running.
-    const RESPONSE_WAIT: Duration = Duration::from_secs(5);
+    /// The portal answers once the handler is launched, or once a chooser it showed is closed.
+    /// No answer by then is reported as not opened, so callers keep what they offered.
+    const RESPONSE_WAIT: Duration = Duration::from_secs(60);
 
     static NEXT_TOKEN: AtomicU32 = AtomicU32::new(0);
 
@@ -77,16 +77,7 @@ mod platform {
         let expected = super::request_path(&unique_name, &token);
 
         let response = Rc::new(Cell::new(None::<u32>));
-        let seen = response.clone();
-        let subscription = bus.signal_subscribe(
-            Some(PORTAL),
-            Some("org.freedesktop.portal.Request"),
-            Some("Response"),
-            Some(&expected),
-            None,
-            gio::DBusSignalFlags::NONE,
-            move |_, _, _, _, _, params| seen.set(params.child_value(0).get::<u32>()),
-        );
+        let subscription = watch_response(&bus, &expected, &response);
 
         let options = glib::VariantDict::new(None);
         options.insert("handle_token", token.as_str());
@@ -104,12 +95,37 @@ mod platform {
         );
         let outcome = match reply {
             Err(error) => Err(format!("Desktop portal: {error}")),
-            // Portals older than handle_token pick their own path, whose Response this misses.
-            Ok(reply) if reply.child_value(0).str() != Some(expected.as_str()) => Ok(()),
-            Ok(_) => wait_for_response(context, &response),
+            Ok(reply) => match reply.child_value(0).str().map(str::to_owned) {
+                Some(handle) if handle != expected => {
+                    // Portals older than handle_token pick their own path; an answer already sent there is
+                    // missed and times out as not opened.
+                    let late = watch_response(&bus, &handle, &response);
+                    let outcome = wait_for_response(context, &response);
+                    bus.signal_unsubscribe(late);
+                    outcome
+                }
+                _ => wait_for_response(context, &response),
+            },
         };
         bus.signal_unsubscribe(subscription);
         outcome
+    }
+
+    fn watch_response(
+        bus: &gio::DBusConnection,
+        handle: &str,
+        response: &Rc<Cell<Option<u32>>>,
+    ) -> gio::SignalSubscriptionId {
+        let seen = response.clone();
+        bus.signal_subscribe(
+            Some(PORTAL),
+            Some("org.freedesktop.portal.Request"),
+            Some("Response"),
+            Some(handle),
+            None,
+            gio::DBusSignalFlags::NONE,
+            move |_, _, _, _, _, params| seen.set(params.child_value(0).get::<u32>()),
+        )
     }
 
     fn wait_for_response(context: &glib::MainContext, response: &Cell<Option<u32>>) -> Result<(), String> {
@@ -117,7 +133,7 @@ mod platform {
         while response.get().is_none() {
             let left = deadline.saturating_duration_since(Instant::now());
             if left.is_zero() {
-                return Ok(());
+                return Err("Desktop portal did not confirm that the link opened".to_string());
             }
             let wake = glib::timeout_source_new(left, None, glib::Priority::DEFAULT, || glib::ControlFlow::Break);
             wake.attach(Some(context));
