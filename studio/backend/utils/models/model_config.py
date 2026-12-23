@@ -1418,7 +1418,8 @@ def local_gguf_projector(
         )
         if found:
             return found
-    return _detect_split_quant_root_mmproj(gguf_file, accept) if companion_roots is None else None
+    found = _detect_split_quant_root_mmproj(gguf_file, accept) if companion_roots is None else None
+    return found or _hf_snapshot_mmproj(gguf_file, accept)
 
 
 def _is_vision_model_or_none(
@@ -2408,8 +2409,10 @@ def detect_mmproj_file(
     search_root: Optional[str] = None,
     allow_disjoint_search_root: bool = False,
     accept: Optional[Callable[[str], bool]] = None,
+    scan_whole_root: bool = False,
 ) -> Optional[str]:
-    """Finds the mmproj GGUF; accept runs before projector metadata is read, so authorization comes first; allow_disjoint_search_root is trusted-cache only."""
+    """Finds the mmproj GGUF; accept runs before projector metadata is read, so authorization comes first; allow_disjoint_search_root is trusted-cache only.
+    scan_whole_root also searches sibling subdirs of a search_root that holds the weights; pairing still filters them."""
     p = Path(path)
     start_dir = p.parent if p.is_file() else p
     if not start_dir.is_dir():
@@ -2461,7 +2464,9 @@ def detect_mmproj_file(
             elif allow_disjoint_search_root:
                 _add(root_resolved)
             # Only for a root not holding the weights: rglob there would pick a sibling quant's projector.
-            if allow_disjoint_search_root and not root_contains_start:
+            if (allow_disjoint_search_root and not root_contains_start) or (
+                scan_whole_root and root_contains_start
+            ):
                 recursive_root = root_resolved
         except OSError:
             pass
@@ -3185,6 +3190,22 @@ def _hf_cached_local_mmproj(weight_path: str) -> Optional[str]:
     """A hand-added projector in *weight_path*'s snapshot, ``snapshots/`` or
     ``models--<repo>/``, or None (#9286). Metadata pairing decides between them."""
     return detect_mmproj_file(weight_path, search_root = _hf_cache_repo_dir(weight_path))
+
+
+def _hf_snapshot_mmproj(
+    weight_path: str, accept: Optional[Callable[[str], bool]] = None
+) -> Optional[str]:
+    """A paired projector anywhere in *weight_path*'s HF snapshot. The repo-id load reuses one from a
+    sibling vendor folder (``a/mmproj.gguf`` for ``b/Q4_K_M/x.gguf``), so probes and path loads must too."""
+    for directory in Path(weight_path).parents:
+        parent = directory.parent
+        if parent.name.casefold() == "snapshots" and parent.parent.name.casefold().startswith(
+            "models--"
+        ):
+            return detect_mmproj_file(
+                weight_path, search_root = str(directory), accept = accept, scan_whole_root = True
+            )
+    return None
 
 
 def _snapshot_selection_key(snapshot: Path) -> tuple[float, str]:
@@ -4922,6 +4943,15 @@ class ModelConfig:
                 # Not for a native grant: listing the parent opens files before its gate runs.
                 if mmproj_file is None and gguf_companion_roots is None and mmproj_accept is None:
                     mmproj_file = _detect_split_quant_root_mmproj(gguf_file)
+                if mmproj_file is None:
+                    mmproj_file = _hf_snapshot_mmproj(
+                        gguf_file,
+                        accept = (
+                            (lambda candidate: mmproj_accept(candidate, gguf_file))
+                            if mmproj_accept is not None
+                            else None
+                        ),
+                    )
                 if mmproj_file:
                     gguf_is_vision = True
                     logger.info(f"Detected mmproj for vision: {mmproj_file}")
