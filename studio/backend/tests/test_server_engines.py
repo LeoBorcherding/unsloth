@@ -2462,4 +2462,6 @@ def test_tabbyapi_device_package_follows_an_override_without_kfd(tabby_host, tmp
     monkeypatch.delenv("HSA_OVERRIDE_GFX_VERSION")
     monkeypatch.setenv("HSA_OVERRIDE_GFX_VERSION_1", "11.0.0")
     with pytest.raises(RuntimeError, match = "could not identify"):
-        engine_specs.SERVER_ENGINES["tabbyapi"].install(tmp_path / "env2", [].append, lambda *_: None)
+        engine_specs.SERVER_ENGINES["tabbyapi"].install(
+            tmp_path / "env2", [].append, lambda *_: None
+        )
