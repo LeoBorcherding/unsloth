@@ -280,7 +280,13 @@ def test_windows_without_ffmpeg_never_loads_the_codec(broken_torchcodec, monkeyp
     monkeypatch.setattr(import_fixes, "os", windows_os)
     monkeypatch.setattr(import_fixes, "_ffmpeg_on_loader_path", lambda: False)
     monkeypatch.setattr(import_fixes, "_torchcodec_version_mismatch_hint", lambda: None)
-    monkeypatch.setattr(import_fixes, "_torchcodec_provenance_hint", lambda: None)
+
+    def version_by_import():
+        # No metadata (a source checkout): the provenance hint imports the codec for its version.
+        import torchcodec
+        return getattr(torchcodec, "__version__", "")
+
+    monkeypatch.setattr(import_fixes, "_installed_torchcodec_version", version_by_import)
 
     # Run both in the order unsloth/_gpu_init.py runs them at import.
     gpu_init = ast.parse((_REPO / "unsloth" / "_gpu_init.py").read_text(encoding = "utf-8"))
