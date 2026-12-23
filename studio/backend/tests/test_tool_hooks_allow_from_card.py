@@ -115,6 +115,7 @@ def test_suggests_only_forms_extra_words_cannot_widen(command, entry):
         "npm exec cowsay",
         "npx cowsay",
         "cat notes.txt",
+        "pytest /tmp/x_test.py",  # runs whatever test file it is given
         "mv a b",
         "cp a b",
         "chmod 600 key",

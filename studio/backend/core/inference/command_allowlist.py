@@ -239,7 +239,7 @@ _READ_ONLY_SUBCOMMANDS = {
     "docker": {"ps", "images", "logs", "inspect", "version", "info"},
     "kubectl": {"get", "describe", "logs", "version"},
 }
-_READ_ONLY_HEADS = frozenset({"ls", "pwd", "whoami", "date", "uname", "which", "pytest"})
+_READ_ONLY_HEADS = frozenset({"ls", "pwd", "whoami", "date", "uname", "which"})
 # `<head> run <script>` runs one named project script; the entry includes that name.
 _RUNNER_SUBCOMMANDS = {
     "uv": {"run"},
