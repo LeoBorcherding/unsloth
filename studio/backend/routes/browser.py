@@ -213,9 +213,13 @@ _FRAME_CSP = (
     "treat-as-public-address"
 )
 
-# The shell also frames its page's loader, served by Studio at the page's path ('self' is the URL's origin).
-_SHELL_CSP = _FRAME_CSP.replace("frame-src https:", "frame-src 'self' https:", 1)
-assert _SHELL_CSP != _FRAME_CSP
+# The shell also frames its page's loader, served by Studio at the page's path ('self' is the URL's
+# origin). WebKit upgrades even a loopback frame to https, so the upgrade moves into the page's own
+# policy: the loader's header, or a <meta> in the srcdoc fallback.
+_SHELL_CSP = _FRAME_CSP.replace("frame-src https:", "frame-src 'self' https:", 1).replace(
+    "upgrade-insecure-requests; ", "", 1
+)
+assert "frame-src 'self'" in _SHELL_CSP and "upgrade-insecure-requests" not in _SHELL_CSP
 
 # Opaque origins throw on storage and cookies: these keep a site's data in the panel (page-storage.ts) for the session.
 _PAGE_STORAGE_JS = r"""
@@ -1173,6 +1177,8 @@ _FRAME_HTML = r"""<!doctype html>
           return here.origin + target.pathname + "?BROWSER_PAGE_QUERY";
         } catch { return null; }
       };
+      // The shell's header leaves it out (see _SHELL_CSP), so a srcdoc page carries its own.
+      const UPGRADE = '<meta http-equiv="Content-Security-Policy" content="upgrade-insecure-requests">';
       let pendingDoc = null;
       let page = null;
       let inputPort = null;
@@ -1219,7 +1225,7 @@ _FRAME_HTML = r"""<!doctype html>
         const doc = inject(data.html, base + script);
         const at = ownPath(cfg.url);
         if (at) { pendingDoc = doc; page.src = at; }
-        else page.srcdoc = doc;
+        else page.srcdoc = inject(data.html, UPGRADE + base + script);
         document.body.appendChild(page);
         // A script navigation the page's hooks missed (no Navigation API) hits the lock below; the
         // report only names the origin, so the panel can say what happened but not follow it.

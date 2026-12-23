@@ -23,8 +23,13 @@ def test_the_shell_is_isolated():
     csp = asyncio.run(browser_mod.browser_frame()).headers["content-security-policy"]
     assert "sandbox allow-scripts allow-forms;" in csp
     assert "allow-same-origin" not in csp
-    for directive in ("object-src 'none';", "form-action 'none';", "upgrade-insecure-requests;"):
+    for directive in ("object-src 'none';", "form-action 'none';"):
         assert directive in csp
+    # WebKit upgrades a loopback frame too, so pages carry the upgrade instead of the shell.
+    assert "upgrade-insecure-requests" not in csp
+    assert "upgrade-insecure-requests;" in browser_mod._PAGE_LOADER_CSP
+    assert 'content="upgrade-insecure-requests"' in browser_mod._FRAME_HTML
+    assert "page.srcdoc = inject(data.html, UPGRADE + base + script);" in browser_mod._FRAME_HTML
     assert "frame-ancestors 'self'" in csp
     assert csp.rstrip().endswith("treat-as-public-address")
     for part in csp.split(";"):
@@ -91,7 +96,7 @@ def test_the_shell_loads_a_page_from_its_own_path_and_frames_only_studio_for_it(
     import main
 
     shell = browser_mod._FRAME_HTML
-    assert "page.src = at;" in shell and "page.srcdoc = doc;" in shell
+    assert "page.src = at;" in shell
     assert f'here.pathname !== "{browser_mod.BROWSER_FRAME_PATH}"' in shell
     assert f'"?{browser_mod.BROWSER_PAGE_QUERY}"' in shell
     csp = asyncio.run(browser_mod.browser_frame()).headers["content-security-policy"]
