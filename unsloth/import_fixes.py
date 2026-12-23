@@ -10720,17 +10720,24 @@ def disable_torchcodec_if_broken():
             # Warnings promoted to errors must not abort the disable fallback below.
             pass
 
+    no_ffmpeg = False
     try:
         import importlib.util
+
         if importlib.util.find_spec("torchcodec") is None:
             _warn_mismatch()
             return  # absent or already disabled
+        # Windows without FFmpeg cannot load the codec, and trying maps its unsigned DLLs, which Smart App Control blocks with a dialog.
+        no_ffmpeg = os.name == "nt" and not _ffmpeg_on_loader_path()
+        if no_ffmpeg:
+            raise ImportError("libtorchcodec needs FFmpeg DLLs, none on PATH")
 
         # A broken wheel can raise anything; the package is present, so every shape is broken.
         from torchcodec.decoders import AudioDecoder
     except Exception as load_error:
         remedy_hint = mismatch_hint
-        if remedy_hint is None:
+        # The provenance probe can import the codec itself, and the cause is already known.
+        if remedy_hint is None and not no_ffmpeg:
             # Versions agree: only an accelerator mismatch is nameable; index pin repairs it.
             try:
                 remedy_hint = _torchcodec_provenance_hint()

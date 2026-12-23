@@ -253,6 +253,68 @@ def test_a_codec_whose_native_library_fails_to_load_does_not_stop_import(
     assert getattr(Audio, "_unsloth_audio_fallback", False) is True
 
 
+def test_windows_without_ffmpeg_never_loads_the_codec(broken_torchcodec, monkeypatch, tmp_path):
+    # Loading the codec maps unsigned DLLs that Smart App Control blocks with a dialog, on every import of unsloth.
+    import builtins
+    import os
+    import sys
+    import types
+
+    pkg = tmp_path / "torchcodec"
+    pkg.mkdir()
+    (pkg / "__init__.py").write_text(
+        "import builtins\nbuiltins._unsloth_torchcodec_loaded = True\n", encoding = "utf-8"
+    )
+    (pkg / "decoders.py").write_text("class AudioDecoder:\n    pass\n", encoding = "utf-8")
+    for name in [
+        n
+        for n in sys.modules
+        if n == "torchcodec" or n.startswith("torchcodec.") or n == "datasets.features._torchcodec"
+    ]:
+        monkeypatch.delitem(sys.modules, name)
+    monkeypatch.syspath_prepend(str(tmp_path))
+    monkeypatch.setattr(builtins, "_unsloth_torchcodec_loaded", False, raising = False)
+    windows_os = types.ModuleType("os")
+    windows_os.__dict__.update(vars(os))
+    windows_os.name = "nt"
+    monkeypatch.setattr(import_fixes, "os", windows_os)
+    monkeypatch.setattr(import_fixes, "_ffmpeg_on_loader_path", lambda: False)
+    monkeypatch.setattr(import_fixes, "_torchcodec_version_mismatch_hint", lambda: None)
+
+    def version_by_import():
+        # No metadata (a source checkout): the provenance hint imports the codec for its version.
+        import torchcodec
+        return getattr(torchcodec, "__version__", "")
+
+    monkeypatch.setattr(import_fixes, "_installed_torchcodec_version", version_by_import)
+
+    # Run both in the order unsloth/_gpu_init.py runs them at import.
+    gpu_init = ast.parse((_REPO / "unsloth" / "_gpu_init.py").read_text(encoding = "utf-8"))
+    wanted = {"patch_torchcodec_audio_decoder", "disable_torchcodec_if_broken"}
+    order = [
+        n.value.func.id
+        for n in gpu_init.body
+        if isinstance(n, ast.Expr)
+        and isinstance(n.value, ast.Call)
+        and isinstance(n.value.func, ast.Name)
+        and n.value.func.id in wanted
+    ]
+    assert sorted(order) == sorted(wanted)
+    import warnings
+
+    with warnings.catch_warnings(record = True) as caught:
+        warnings.simplefilter("always")
+        for name in order:
+            getattr(import_fixes, name)()
+    from datasets.features.audio import Audio
+
+    assert builtins._unsloth_torchcodec_loaded is False
+    assert sys.modules["torchcodec"] is None
+    assert getattr(Audio, "_unsloth_audio_fallback", False) is True
+    said = [str(w.message) for w in caught if "torchcodec is installed but" in str(w.message)]
+    assert said and "FFmpeg" in said[0]
+
+
 @pytest.mark.parametrize("hint_from", ["version", "provenance"])
 def test_a_broken_codec_with_a_remedy_is_reported_once(
     broken_torchcodec, monkeypatch, tmp_path, hint_from

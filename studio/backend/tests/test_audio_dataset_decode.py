@@ -402,3 +402,35 @@ def test_a_repo_absent_from_the_mapping_sends_no_credential():
     tokens = {"org/private": "token-private"}
     url = "hf://datasets/org/public@main/data/clip.wav"
     assert audio_decode._token_for_url(url, tokens) is None
+
+
+def test_windows_without_ffmpeg_skips_the_torchcodec_probe(broken_torchcodec, monkeypatch):
+    # The probe imports torchcodec, mapping unsigned DLLs that Smart App Control blocks with a dialog.
+    import builtins
+    import ctypes.util
+    import os
+    import sys
+    import types
+
+    from datasets import config
+
+    monkeypatch.setattr(config, "TORCHCODEC_AVAILABLE", True)
+    windows_os = types.ModuleType("os")
+    windows_os.__dict__.update(vars(os))
+    windows_os.name = "nt"
+    windows_os.environ = {"PATH": ""}
+    monkeypatch.setattr(audio_decode, "os", windows_os)
+    monkeypatch.setattr(ctypes.util, "find_library", lambda name: None)
+    real_import = builtins.__import__
+    probed = []
+
+    def recording_import(name, *args, **kwargs):
+        if "torchcodec" in name:
+            probed.append(name)
+        return real_import(name, *args, **kwargs)
+
+    monkeypatch.delitem(sys.modules, "datasets.features._torchcodec", raising = False)
+    monkeypatch.setattr(builtins, "__import__", recording_import)
+    assert audio_decode.ensure_audio_decoding() is True
+    assert probed == []
+    assert config.TORCHCODEC_AVAILABLE is False
