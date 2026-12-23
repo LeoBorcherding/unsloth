@@ -707,6 +707,8 @@ export const fr = {
     readOnly: "{path} (lecture seule)",
     writable: "{path} (modifiable)",
     askedByRule: "Votre règle d’outil « {name} » demande avant cet appel, même avec l’accès complet.",
+    alwaysAllowCommand: "Toujours autoriser {command}",
+    alwaysAllowCommandError: "Impossible de l'ajouter aux commandes toujours autorisées. Réessayez.",
   },
   askUser: {
     label: "Question",

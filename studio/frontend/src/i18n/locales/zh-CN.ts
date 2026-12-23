@@ -707,6 +707,8 @@ export const zhCN = {
     readOnly: "{path}（只读）",
     writable: "{path}（可写）",
     askedByRule: "你的工具规则“{name}”会在此调用前询问，即使开启了完全访问。",
+    alwaysAllowCommand: "始终允许 {command}",
+    alwaysAllowCommandError: "无法添加到始终允许的命令中。请重试。",
   },
   askUser: {
     label: "问题",

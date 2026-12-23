@@ -741,6 +741,8 @@ export const zhTW = {
     readOnly: "{path}（唯讀）",
     writable: "{path}（可寫入）",
     askedByRule: "你的工具規則「{name}」會在此呼叫前詢問，即使已開啟完整存取權。",
+    alwaysAllowCommand: "一律允許 {command}",
+    alwaysAllowCommandError: "無法加入一律允許的指令。請再試一次。",
   },
   askUser: {
     label: "問題",

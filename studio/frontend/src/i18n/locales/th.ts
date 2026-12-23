@@ -743,6 +743,8 @@ export const th = {
     readOnly: "{path} (อ่านอย่างเดียว)",
     writable: "{path} (เขียนได้)",
     askedByRule: "กฎของเครื่องมือ “{name}” ของคุณจะถามก่อนการเรียกนี้ แม้เปิดการเข้าถึงแบบเต็ม",
+    alwaysAllowCommand: "อนุญาต {command} เสมอ",
+    alwaysAllowCommandError: "เพิ่มลงในคำสั่งที่อนุญาตเสมอไม่ได้ ลองอีกครั้ง",
   },
   askUser: {
     label: "คำถาม",

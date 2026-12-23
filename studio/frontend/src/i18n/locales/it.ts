@@ -704,6 +704,8 @@ export const it = {
     readOnly: "{path} (sola lettura)",
     writable: "{path} (scrivibile)",
     askedByRule: "La tua regola “{name}” chiede prima di questa chiamata, anche con Accesso completo.",
+    alwaysAllowCommand: "Consenti sempre {command}",
+    alwaysAllowCommandError: "Impossibile aggiungerlo ai comandi sempre consentiti. Riprova.",
   },
   askUser: {
     label: "Domanda",

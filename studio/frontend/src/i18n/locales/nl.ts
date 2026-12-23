@@ -773,6 +773,8 @@ export const nl = {
     readOnly: "{path} (alleen lezen)",
     writable: "{path} (schrijfbaar)",
     askedByRule: "Je toolregel “{name}” vraagt vóór deze aanroep, ook met Volledige toegang.",
+    alwaysAllowCommand: "{command} altijd toestaan",
+    alwaysAllowCommandError: "Kon het niet toevoegen aan de altijd toegestane opdrachten. Probeer het opnieuw.",
   },
   askUser: {
     label: "Vraag",

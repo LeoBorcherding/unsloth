@@ -707,6 +707,8 @@ export const ko = {
     readOnly: "{path} (읽기 전용)",
     writable: "{path} (쓰기 가능)",
     askedByRule: "도구 규칙 “{name}”이(가) 전체 액세스에서도 이 호출 전에 확인을 요청합니다.",
+    alwaysAllowCommand: "{command} 항상 허용",
+    alwaysAllowCommandError: "항상 허용되는 명령에 추가하지 못했습니다. 다시 시도하세요.",
   },
   askUser: {
     label: "질문",

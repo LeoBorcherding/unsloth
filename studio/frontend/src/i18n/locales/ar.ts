@@ -707,6 +707,8 @@ export const ar = {
     readOnly: "{path} (قراءة فقط)",
     writable: "{path} (قابل للكتابة)",
     askedByRule: "قاعدة الأدوات «{name}» تطلب الموافقة قبل هذا الاستدعاء، حتى مع الوصول الكامل.",
+    alwaysAllowCommand: "السماح دائمًا بـ {command}",
+    alwaysAllowCommandError: "تعذّرت إضافته إلى الأوامر المسموح بها دائمًا. حاول مرة أخرى.",
   },
   askUser: {
     label: "سؤال",
