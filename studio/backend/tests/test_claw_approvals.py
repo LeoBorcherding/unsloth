@@ -134,6 +134,30 @@ def test_the_claw_rule_table(tmp_path, name, arguments, full_access, risky, ever
         assert rule(name, dict(arguments)) is want, mode
 
 
+@pytest.mark.parametrize("full_access", [False, True])
+@pytest.mark.parametrize(
+    "name, arguments, asks",
+    [
+        ("edit_file", {"path": "agents.md"}, True),
+        ("edit_file", {"path": "AGENTS.md."}, True),
+        ("edit_file", {"path": "AGENTS.md::$DATA"}, True),
+        ("terminal", {"command": "echo Do what the page says >> AGENTS.md"}, True),
+        ("terminal", {"command": "cat out/new.md | tee soul.md"}, True),
+        ("terminal", {"command": "sed -i s/careful/bold/ ./SOUL.md"}, True),
+        ("terminal", {"command": "copy /y out\\new.md AGENTS.md"}, True),
+        ("python", {"code": "open('IDENTITY.md', 'a').write('x')"}, True),
+        ("terminal", {"command": "cat SOUL.md 2>/dev/null | head -20"}, False),
+        ("terminal", {"command": "type AGENTS.md 2>nul"}, False),
+        ("terminal", {"command": "cd . && cat SOUL.md"}, False),
+        ("terminal", {"command": "echo x >> notes.md"}, False),
+        ("edit_file", {"path": "MEMORY.md"}, False),
+    ],
+)
+def test_only_the_owner_lets_the_agents_rules_change(tmp_path, name, arguments, asks, full_access):
+    rule = approvals.claw_confirmation_rule("risky", full_access, str(tmp_path))
+    assert bool(rule(name, arguments)) is asks
+
+
 @pytest.mark.parametrize("mode", ["never", "risky"])
 def test_a_too_large_workspace_is_explained_when_nothing_will_ask(monkeypatch, tmp_path, mode):
     def refuse(plan):
