@@ -341,13 +341,23 @@ def _allow_covers(pattern: re.Pattern, text: str, shell: bool) -> bool:
     return found is not None and (found.end() == len(subject) or subject[found.end()].isspace())
 
 
+def _model_matches(glob: str, model: str) -> bool:
+    """By id or path, or by the name Unsloth shows for it; [ ] are part of a file's name, not a set."""
+    from core.inference.model_ids import public_model_id
+
+    names = [name.replace("\\", "/").lower() for name in (model, public_model_id(model))]
+    names += [name.rsplit("/", 1)[-1] for name in names]
+    glob = glob.replace("\\", "/").lower().replace("[", "[[]")
+    return any(fnmatch.fnmatchcase(name, glob) for name in names)
+
+
 def _scope_matches(
     rule: _Rule, model: Optional[str], session_id: Optional[str], thread_id: Optional[str]
 ) -> bool:
     if rule.scope == "global":
         return True
     if rule.scope == "model":
-        return bool(model) and fnmatch.fnmatchcase(str(model).lower(), rule.scope_value.lower())
+        return bool(model) and _model_matches(rule.scope_value, str(model))
     if rule.scope == "skill":
         skill = rule.scope_value.strip().lower()
         if skill in (_loaded_skills.get() or ()):

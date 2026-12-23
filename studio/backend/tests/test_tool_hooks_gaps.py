@@ -129,3 +129,34 @@ class TestLastGuard:
         from core.inference.tools import execute_tool
         rules([{"tool": "update_todos", "action": "ask", "name": "ask me"}])
         assert '"ask me"' in execute_tool("update_todos", self.TODOS)
+
+
+@pytest.mark.parametrize(
+    "value, model",
+    [
+        (r"C:\Models\Qwen4-[35B].gguf", r"C:\Models\Qwen4-[35B].gguf"),
+        ("*Qwen4-[35B]*", r"C:\Models\Qwen4-[35B].gguf"),
+        ("C:/Models/Qwen4-35B.gguf", r"C:\Models\Qwen4-35B.gguf"),
+        (r"C:\Models\*", "C:/Models/Qwen4-35B.gguf"),
+        ("Qwen4-35B", r"C:\Models\Qwen4-35B.gguf"),
+        ("Qwen4-35B.gguf", "/models/Qwen4-35B.gguf"),
+        ("Qwen4-35B-A3B-GGUF", "unsloth/Qwen4-35B-A3B-GGUF"),
+        ("unsloth/Qwen4-GGUF", "/hf/models--unsloth--Qwen4-GGUF/snapshots/1a2b/Qwen4-Q4.gguf"),
+    ],
+)
+def test_a_model_rule_takes_every_name_the_model_has(rules, owner, value, model):
+    rules([{"tool": "*", "action": "deny", "scope": "model", "scope_value": value}])
+    assert hooks.evaluate("terminal", {}, model = model).action == "deny"
+    # Read as a set, [35B] would be one of these letters.
+    for other in ("unsloth/gemma-4-GGUF", "Qwen4-3", r"D:\Other\Qwen4-5.gguf"):
+        assert hooks.evaluate("terminal", {}, model = other) is None
+
+
+@every_loop
+def test_a_rule_for_a_local_model_file_holds(rules, owner, monkeypatch, loop):
+    block = {"tool": "terminal", "action": "deny", "scope": "model", "scope_value": "Qwen4-[35B]"}
+    rules([block])
+    command = {"command": "ls"}
+    for model, runs in ((r"C:\Models\Qwen4-[35B].gguf", False), (r"C:\Models\Qwen4-3.gguf", True)):
+        ran, _ = _call_in(loop, monkeypatch, "terminal", command, model = model)
+        assert bool(ran) is runs
