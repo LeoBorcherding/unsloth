@@ -4705,7 +4705,7 @@ class ToolHookRule(BaseModel):
     field: StrictStr = ""
     pattern: StrictStr = ""
     action: Literal["allow", "ask", "deny"] = "ask"
-    scope: Literal["global", "model", "project"] = "global"
+    scope: Literal["global", "model", "project", "skill"] = "global"
     scope_value: StrictStr = ""
 
 

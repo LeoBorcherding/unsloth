@@ -24,6 +24,7 @@ from state.tool_approvals import (
     new_approval_id,
     wait_tool_decision,
 )
+from state.tool_hooks import note_skill_loaded
 from state.tool_policy import normalize_tool_permissions
 
 _TOKEN = re.compile(r"(?<!\S)@([a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?)(?=$|\s|[.,;:!?)](?:$|\s))")
@@ -293,6 +294,7 @@ def load_mentioned_skills(
                 if is_latest:
                     yield {**event, "status": "unavailable", "detail": detail}
                 continue
+            note_skill_loaded(name)
             existing = next(
                 (
                     message

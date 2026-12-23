@@ -410,3 +410,103 @@ class TestRoute:
             get = client.get("/tool-hooks")
         assert put.status_code == 403 and get.status_code == 403
         assert state["rules"] == []
+
+
+class TestSkillScope:
+    SKILL_ASK = {"tool": "terminal", "action": "ask", "scope": "skill", "scope_value": "Deploy"}
+
+    def test_a_skill_rule_waits_for_the_skill_to_load(self, rules, owner):
+        rules([dict(self.SKILL_ASK)])
+        hooks.begin_request(False)
+        assert hooks.evaluate("terminal", {"command": "ls"}) is None
+        hooks.note_skill_loaded("deploy")
+        assert hooks.evaluate("terminal", {"command": "ls"}).action == "ask"
+
+    def test_a_skill_read_in_an_earlier_turn_still_counts(self, rules, owner):
+        rules([dict(self.SKILL_ASK)])
+        history = [
+            {"role": "user", "content": "ship it"},
+            {
+                "role": "assistant",
+                "tool_calls": [
+                    {"function": {"name": "read_skill", "arguments": '{"name": "deploy"}'}}
+                ],
+            },
+        ]
+        hooks.begin_request(False, history)
+        assert hooks.evaluate("terminal", {"command": "ls"}).action == "ask"
+        hooks.begin_request(False, [])
+        assert hooks.evaluate("terminal", {"command": "ls"}) is None
+
+    def test_read_skill_marks_the_skill_loaded(self, rules, owner, monkeypatch):
+        import core.inference.skills as skills
+        from core.inference.tools import execute_tool
+
+        monkeypatch.setattr(skills, "read_skill_resource", lambda *a, **k: "# Deploy\nsteps")
+        rules([dict(self.SKILL_ASK)])
+        hooks.begin_request(False)
+        execute_tool("read_skill", {"name": "deploy"}, session_id = "s")
+        assert hooks.evaluate("terminal", {"command": "ls"}).action == "ask"
+
+    def test_a_skill_rule_needs_its_skill_name(self):
+        with pytest.raises(ValueError, match = "scope value"):
+            hooks.normalize_rules([{"tool": "*", "scope": "skill"}])
+
+
+class TestAddRule:
+    @pytest.fixture
+    def store(self, monkeypatch):
+        state = {"rules": []}
+        monkeypatch.setattr(hooks, "get_tool_hooks", lambda: list(state["rules"]))
+
+        def _set(value):
+            state["rules"] = hooks.normalize_rules(value)
+            return state["rules"]
+
+        monkeypatch.setattr(hooks, "set_tool_hooks", _set)
+        return state
+
+    def test_adds_once(self, store):
+        rule = {"tool": "terminal", "pattern": "git status", "action": "allow"}
+        hooks.add_rule(rule)
+        hooks.add_rule(dict(rule, name = "again"))
+        assert len(store["rules"]) == 1
+
+    def test_keeps_the_cap(self, store):
+        store["rules"] = hooks.normalize_rules(
+            [{"tool": f"t{i}", "action": "deny"} for i in range(hooks.MAX_RULES)]
+        )
+        with pytest.raises(ValueError, match = "At most"):
+            hooks.add_rule({"tool": "terminal", "action": "allow"})
+
+
+def test_no_tool_can_write_tool_rules():
+    """Only the owner's settings route writes rules: nothing a model can call reaches the store."""
+    import pathlib
+
+    backend = pathlib.Path(hooks.__file__).resolve().parents[1]
+    writers = {"set_tool_hooks", "add_rule", "TOOL_HOOKS_SETTING_KEY"}
+    allowed = {backend / "state" / "tool_hooks.py", backend / "routes" / "settings.py"}
+    offenders = []
+    for path in backend.rglob("*.py"):
+        if "tests" in path.parts or path in allowed or "node_modules" in path.parts:
+            continue
+        text = path.read_text(encoding = "utf-8", errors = "ignore")
+        if "tool_hooks" in text and any(name in text for name in writers):
+            offenders.append(str(path.relative_to(backend)))
+    assert offenders == []
+
+
+def test_the_rules_route_refuses_a_call_without_the_owners_session():
+    """A fetch tool hitting the local server carries no session, so it can't read or change rules."""
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    import routes.settings as settings
+
+    app = FastAPI()
+    app.include_router(settings.router)
+    with TestClient(app, raise_server_exceptions = False) as client:
+        put = client.put("/tool-hooks", json = {"rules": [{"tool": "*", "action": "allow"}]})
+        get = client.get("/tool-hooks")
+    assert put.status_code in (401, 403) and get.status_code in (401, 403)

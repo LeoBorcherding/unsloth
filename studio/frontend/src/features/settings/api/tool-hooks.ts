@@ -9,7 +9,7 @@ import { SettingsRouteAbsentError } from "./settings-route-absent";
 const ROUTE = "/api/settings/tool-hooks";
 
 export type ToolHookAction = "allow" | "ask" | "deny";
-export type ToolHookScope = "global" | "model" | "project";
+export type ToolHookScope = "global" | "model" | "project" | "skill";
 
 export type ToolHookRule = {
   id?: string;

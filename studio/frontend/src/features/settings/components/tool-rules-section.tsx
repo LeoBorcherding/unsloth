@@ -33,7 +33,7 @@ import { SettingsSection } from "./settings-section";
 const ICON_BUTTON =
   "size-control shrink-0 rounded-full text-muted-foreground hover:text-foreground aria-expanded:bg-muted aria-expanded:text-foreground";
 const ACTIONS: ToolHookAction[] = ["ask", "deny", "allow"];
-const SCOPES: ToolHookScope[] = ["global", "model", "project"];
+const SCOPES: ToolHookScope[] = ["global", "model", "project", "skill"];
 
 function FieldLabel({ label, hint }: { label: string; hint?: string }) {
   return (
@@ -55,13 +55,19 @@ function ScopeValueField({
 }) {
   const t = useT();
   const { projects } = useChatProjects();
-  if (rule.scope === "model") {
+  if (rule.scope === "model" || rule.scope === "skill") {
     return (
       <Input
         value={rule.scope_value}
         disabled={disabled}
-        placeholder={t("settings.sandbox.toolRules.modelPlaceholder")}
-        aria-label={t("settings.sandbox.toolRules.scopeModel")}
+        placeholder={
+          rule.scope === "model" ? t("settings.sandbox.toolRules.modelPlaceholder") : undefined
+        }
+        aria-label={t(
+          rule.scope === "model"
+            ? "settings.sandbox.toolRules.scopeModel"
+            : "settings.sandbox.toolRules.scopeSkill",
+        )}
         onChange={(event) => onChange(event.target.value)}
         className="h-control font-mono text-xs md:text-xs"
       />
@@ -95,6 +101,7 @@ function RuleSummary({ rule }: { rule: ToolHookRule }) {
       ? t("settings.sandbox.toolRules.summaryModel", { model: rule.scope_value })
       : null,
     rule.scope === "project" ? t("settings.sandbox.toolRules.scopeProject") : null,
+    rule.scope === "skill" && rule.scope_value ? `@${rule.scope_value}` : null,
   ].filter(Boolean);
   return (
     <span className="px-4 text-xs text-muted-foreground empty:hidden">{parts.join(" · ")}</span>
@@ -306,7 +313,9 @@ export function ToolRulesSection() {
                       label={
                         rule.scope === "model"
                           ? t("settings.sandbox.toolRules.scopeModel")
-                          : t("settings.sandbox.toolRules.scopeProject")
+                          : rule.scope === "skill"
+                            ? t("settings.sandbox.toolRules.scopeSkill")
+                            : t("settings.sandbox.toolRules.scopeProject")
                       }
                     />
                     <ScopeValueField

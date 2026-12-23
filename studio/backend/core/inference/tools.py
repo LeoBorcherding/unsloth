@@ -16251,6 +16251,9 @@ def execute_tool(
                 )
                 fitted = _fit_result_to_room(result, name)
                 if fitted == result:
+                    from state.tool_hooks import note_skill_loaded
+
+                    note_skill_loaded(arguments.get("name"))
                     return result
                 # Below this the page is nothing but its own header and footer.
                 if page_chars < MIN_SKILL_PAGE_CHARS:

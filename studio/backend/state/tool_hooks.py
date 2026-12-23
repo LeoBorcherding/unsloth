@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import contextvars
 import fnmatch
+import json
 import re
 import threading
 import uuid
@@ -20,7 +21,7 @@ from typing import Any, Iterator, Optional
 TOOL_HOOKS_SETTING_KEY = "tool_hooks"
 EVENTS = ("pre_tool_use",)
 ACTIONS = ("allow", "ask", "deny")
-SCOPES = ("global", "model", "project")
+SCOPES = ("global", "model", "project", "skill")
 MAX_RULES = 200
 MAX_TEXT = 1000
 # Longer argument text is matched on its head; a deny pattern past it would not see the tail.
@@ -54,6 +55,7 @@ class _Rule:
 
 
 _lock = threading.Lock()
+_write_lock = threading.RLock()
 _cache: Optional[tuple[_Rule, ...]] = None
 # Whether this request's stream can show an approval card; Full access sends confirm_tool_calls=false.
 _card_channel: contextvars.ContextVar[bool] = contextvars.ContextVar(
@@ -64,6 +66,45 @@ _card_channel: contextvars.ContextVar[bool] = contextvars.ContextVar(
 def set_card_channel(available: bool) -> None:
     """Called by the chat routes once they know whether the client renders approval cards."""
     _card_channel.set(bool(available))
+
+
+# Skills loaded in this request (read_skill or an @mention); a "skill" rule applies only after its load.
+_loaded_skills: contextvars.ContextVar[Optional[set[str]]] = contextvars.ContextVar(
+    "tool_hooks_loaded_skills", default = None
+)
+
+
+def begin_request(card_channel: bool, messages: Any = None) -> None:
+    """Called once per chat request: whether cards can show, and the skills earlier turns loaded."""
+    set_card_channel(card_channel)
+    loaded: set[str] = set()
+    for message in messages if isinstance(messages, list) else ():
+        if not isinstance(message, dict) and hasattr(message, "model_dump"):
+            message = message.model_dump()
+        calls = message.get("tool_calls") if isinstance(message, dict) else None
+        for call in calls if isinstance(calls, list) else ():
+            function = call.get("function") if isinstance(call, dict) else None
+            if not isinstance(function, dict) or function.get("name") != "read_skill":
+                continue
+            arguments = function.get("arguments")
+            if isinstance(arguments, str):
+                try:
+                    arguments = json.loads(arguments)
+                except ValueError:
+                    continue
+            if isinstance(arguments, dict) and isinstance(arguments.get("name"), str):
+                loaded.add(arguments["name"].strip().lower())
+    _loaded_skills.set(loaded)
+
+
+def note_skill_loaded(name: Any) -> None:
+    if not isinstance(name, str) or not name.strip():
+        return
+    loaded = _loaded_skills.get()
+    if loaded is None:
+        loaded = set()
+        _loaded_skills.set(loaded)
+    loaded.add(name.strip().lower())
 
 
 def _text(
@@ -167,9 +208,24 @@ def set_tool_hooks(value: Any) -> list[dict[str, Any]]:
     from utils.account_context import OWNER, run_as
 
     rules = normalize_rules(value)
-    run_as(OWNER, upsert_app_settings, {TOOL_HOOKS_SETTING_KEY: rules})
-    invalidate()
+    with _write_lock:
+        run_as(OWNER, upsert_app_settings, {TOOL_HOOKS_SETTING_KEY: rules})
+        invalidate()
     return rules
+
+
+_RULE_KEY = ("tool", "field", "pattern", "action", "scope", "scope_value")
+
+
+def add_rule(rule: Any) -> list[dict[str, Any]]:
+    """Appends one rule under a lock, keeping the list as is when the same rule is already there."""
+    with _write_lock:
+        current = get_tool_hooks()
+        (candidate,) = normalize_rules([rule])
+        key = tuple(candidate[field] for field in _RULE_KEY)
+        if any(tuple(existing[field] for field in _RULE_KEY) == key for existing in current):
+            return current
+        return set_tool_hooks([*current, candidate])
 
 
 def invalidate() -> None:
@@ -271,6 +327,8 @@ def _scope_matches(
         return True
     if rule.scope == "model":
         return bool(model) and fnmatch.fnmatchcase(str(model).lower(), rule.scope_value.lower())
+    if rule.scope == "skill":
+        return rule.scope_value.strip().lower() in (_loaded_skills.get() or ())
     # A project's chats share session_id "project-<id>"; a lone chat's session is its thread.
     wanted = {rule.scope_value, f"project-{rule.scope_value}"}
     return bool(wanted & {session_id or "", thread_id or ""} - {""})

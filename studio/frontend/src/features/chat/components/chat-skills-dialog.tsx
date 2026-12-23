@@ -32,6 +32,8 @@ import { Input } from "@/components/ui/input";
 import { Spinner } from "@/components/ui/spinner";
 import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
+import { useIsAccountOwner } from "@/features/auth";
+import { SkillToolRules } from "@/features/settings/components/skill-tool-rules";
 import { isModEnter } from "@/features/settings/lib/keyboard-shortcuts";
 import { useT } from "@/i18n";
 import {
@@ -145,6 +147,7 @@ export function ChatSkillsDialog({
 }): ReactElement {
   const t = useT();
   const { skills, loading, error } = useSkillsCatalog();
+  const isOwner = useIsAccountOwner();
   const [searchQuery, setSearchQuery] = useState("");
   const [view, setView] = useState<View>(LIBRARY);
   const [newDraft, setNewDraft] = useState<SkillDraft>(EMPTY_DRAFT);
@@ -740,6 +743,9 @@ export function ChatSkillsDialog({
                     onSubmit={() => void save()}
                   />
                 )
+              ) : null}
+              {view.kind === "skill" && selected && isOwner ? (
+                <SkillToolRules skill={selected.name} />
               ) : null}
             </div>
 
