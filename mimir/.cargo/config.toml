@@ -1,0 +1,3 @@
+[alias]
+# Build the WebAssembly test guests that plugin tests load from target/.
+guests = "build --locked --profile guest --target wasm32-wasip2 -p guest-*"

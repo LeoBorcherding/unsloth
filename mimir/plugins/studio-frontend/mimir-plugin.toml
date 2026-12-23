@@ -1,0 +1,6 @@
+manifest_version = 1
+id = "studio.frontend"
+version = "0.1.0"
+artifact = "plugin.wasm"
+lifetime = "runtime"
+frontends = ["headless"]

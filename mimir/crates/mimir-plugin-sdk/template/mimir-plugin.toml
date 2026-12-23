@@ -1,0 +1,5 @@
+manifest_version = 1
+id = "example.counter"
+version = "0.1.0"
+artifact = "plugin.wasm"
+assets = []

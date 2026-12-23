@@ -1,0 +1,11 @@
+[package]
+name = "guest-session-mcp"
+version = "0.0.0"
+edition = "2024"
+publish = false
+[lib]
+crate-type = ["cdylib"]
+[dependencies]
+mimir-plugin-sdk = { path = "../../../mimir-plugin-sdk" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"

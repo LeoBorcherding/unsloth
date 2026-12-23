@@ -1,0 +1,19 @@
+//! Provider and model registry data.
+//!
+//! The registry owns provider metadata, resolves provider/model pairs, and
+//! centralizes adapter construction.
+
+mod auth;
+mod builder;
+mod profiles;
+
+mod registry_impl;
+mod spec;
+
+pub use auth::{AuthStore, OAuthCredential, ProviderCredential, ResolvedAuth};
+pub use registry_impl::ProviderRegistry;
+pub use spec::{
+    ApiFormat, AuthRequirement, CredentialKind, HeaderSpec, ModelRow, ModelSpec, ProviderSpec,
+    ReasoningEffort, ResolvedModel, ThinkingLevelMap, ThinkingLevelValue,
+    normalize_openai_chat_base_url,
+};

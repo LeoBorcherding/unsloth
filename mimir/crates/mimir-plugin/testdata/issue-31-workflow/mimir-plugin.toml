@@ -1,0 +1,4 @@
+manifest_version = 1
+id = "dev.mimir.workspace-scout"
+version = "1.0.0"
+artifact = "plugin.wasm"

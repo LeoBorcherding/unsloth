@@ -1,0 +1,16 @@
+[package]
+name = "mimir-runtime"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+description = "Policy-free runtime composition kernel for Mimir"
+keywords.workspace = true
+categories.workspace = true
+
+[dependencies]
+async-trait.workspace = true
+
+futures.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
