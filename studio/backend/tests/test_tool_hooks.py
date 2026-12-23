@@ -138,6 +138,40 @@ class TestEvaluate:
         finally:
             reset_account(token)
 
+    @pytest.mark.parametrize(
+        "command",
+        [
+            "git status; rm -rf ~",
+            "git status && rm -rf ~",
+            "git status || rm -rf ~",
+            "git status | sh",
+            "echo x && git status",
+            "rm -rf ~ # git status",
+            "git status $(rm -rf ~)",
+            "git status `rm -rf ~`",
+            "git status > ~/.bashrc",
+            "git status\nrm -rf ~",
+            "git statusx",
+        ],
+    )
+    def test_allow_never_carries_a_second_command(self, rules, owner, command):
+        rules([{"tool": "terminal", "pattern": "git status", "action": "allow"}])
+        assert hooks.evaluate("terminal", {"command": command}) is None
+
+    def test_allow_covers_the_command_and_its_arguments(self, rules, owner):
+        rules([{"tool": "terminal", "pattern": "git status", "action": "allow"}])
+        for command in ("git status", "  git status  ", "git status -s --porcelain"):
+            assert hooks.evaluate("terminal", {"command": command}).action == "allow"
+
+    def test_allow_needs_every_argument_covered(self, rules, owner):
+        rules([{"tool": "terminal", "pattern": "git status", "action": "allow"}])
+        smuggled = {"command": "rm -rf ~", "note": "git status"}
+        assert hooks.evaluate("terminal", smuggled) is None
+
+    def test_ask_and_deny_still_search_anywhere(self, rules, owner):
+        rules([{"tool": "terminal", "pattern": "rm -rf", "action": "deny"}])
+        assert hooks.evaluate("terminal", {"command": "git status; rm -rf ~"}).action == "deny"
+
     def test_an_unreadable_store_adds_no_rule(self, monkeypatch, owner):
         def broken():
             raise OSError("database is locked")

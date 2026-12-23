@@ -242,7 +242,26 @@ def _arguments_match(rule: _Rule, arguments: Any) -> bool:
         subject = arguments
     if rule.pattern is None:
         return True
+    if rule.action == "allow":
+        # Allow widens what runs unasked, so a stray match must not carry a chained command with it.
+        texts = list(_strings(subject))
+        return bool(texts) and all(_allow_covers(rule.pattern, text) for text in texts)
     return any(rule.pattern.search(text) for text in _strings(subject))
+
+
+# Anything that could chain, substitute or redirect a second command after the allowed one.
+_SHELL_CONTROL = re.compile(r"[;&|`$<>\n\r\x00]")
+
+
+def _allow_covers(pattern: re.Pattern, text: str) -> bool:
+    """Anchored at the start, ending on a word boundary, with no shell control characters anywhere."""
+    if _SHELL_CONTROL.search(text):
+        return False
+    subject = text.strip()
+    found = pattern.match(subject)
+    return found is not None and (
+        found.end() == len(subject) or subject[found.end()].isspace()
+    )
 
 
 def _scope_matches(
