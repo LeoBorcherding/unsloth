@@ -703,6 +703,8 @@ export const en = {
     sandboxedNoPaths: "Stays in the OS sandbox. The paths it names stay hidden from it.",
     readOnly: "{path} (read-only)",
     writable: "{path} (writable)",
+    alwaysAllowCommand: "Always allow {command}",
+    alwaysAllowCommandError: "Could not add it to the always-allowed commands. Try again.",
   },
   askUser: {
     label: "Question",

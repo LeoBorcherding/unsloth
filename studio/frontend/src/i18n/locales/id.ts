@@ -768,6 +768,8 @@ export const id = {
     sandboxedNoPaths: "Tetap di sandbox OS. Jalur yang disebut tetap tersembunyi.",
     readOnly: "{path} (hanya baca)",
     writable: "{path} (dapat ditulis)",
+    alwaysAllowCommand: "Selalu izinkan {command}",
+    alwaysAllowCommandError: "Tidak dapat menambahkannya ke perintah yang selalu diizinkan. Coba lagi.",
   },
   askUser: {
     label: "Pertanyaan",

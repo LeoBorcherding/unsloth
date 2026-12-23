@@ -769,6 +769,8 @@ export const uk = {
     sandboxedNoPaths: "Залишається в пісочниці ОС. Названі шляхи лишаються прихованими.",
     readOnly: "{path} (лише читання)",
     writable: "{path} (запис)",
+    alwaysAllowCommand: "Завжди дозволяти {command}",
+    alwaysAllowCommandError: "Не вдалося додати до завжди дозволених команд. Спробуйте ще раз.",
   },
   askUser: {
     label: "Питання",

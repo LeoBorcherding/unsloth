@@ -706,6 +706,8 @@ export const ar = {
     sandboxedNoPaths: "يبقى داخل بيئة نظام التشغيل المعزولة. تبقى المسارات المذكورة مخفية عنه.",
     readOnly: "{path} (قراءة فقط)",
     writable: "{path} (قابل للكتابة)",
+    alwaysAllowCommand: "السماح دائمًا بـ {command}",
+    alwaysAllowCommandError: "تعذّرت إضافته إلى الأوامر المسموح بها دائمًا. حاول مرة أخرى.",
   },
   askUser: {
     label: "سؤال",

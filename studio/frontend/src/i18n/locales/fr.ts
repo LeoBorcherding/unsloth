@@ -706,6 +706,8 @@ export const fr = {
     sandboxedNoPaths: "Reste dans le bac à sable du système. Les chemins cités lui restent cachés.",
     readOnly: "{path} (lecture seule)",
     writable: "{path} (modifiable)",
+    alwaysAllowCommand: "Toujours autoriser {command}",
+    alwaysAllowCommandError: "Impossible de l'ajouter aux commandes toujours autorisées. Réessayez.",
   },
   askUser: {
     label: "Question",

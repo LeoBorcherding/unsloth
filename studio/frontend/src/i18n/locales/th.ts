@@ -742,6 +742,8 @@ export const th = {
     sandboxedNoPaths: "ยังอยู่ใน sandbox ของระบบ เส้นทางที่ระบุจะยังถูกซ่อนไว้",
     readOnly: "{path} (อ่านอย่างเดียว)",
     writable: "{path} (เขียนได้)",
+    alwaysAllowCommand: "อนุญาต {command} เสมอ",
+    alwaysAllowCommandError: "เพิ่มลงในคำสั่งที่อนุญาตเสมอไม่ได้ ลองอีกครั้ง",
   },
   askUser: {
     label: "คำถาม",

@@ -706,6 +706,8 @@ export const ko = {
     sandboxedNoPaths: "OS 샌드박스 안에서 실행됩니다. 지정한 경로는 보이지 않습니다.",
     readOnly: "{path} (읽기 전용)",
     writable: "{path} (쓰기 가능)",
+    alwaysAllowCommand: "{command} 항상 허용",
+    alwaysAllowCommandError: "항상 허용되는 명령에 추가하지 못했습니다. 다시 시도하세요.",
   },
   askUser: {
     label: "질문",

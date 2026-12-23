@@ -768,6 +768,8 @@ export const cs = {
     sandboxedNoPaths: "Zůstává v sandboxu systému. Uvedené cesty zůstávají skryté.",
     readOnly: "{path} (jen čtení)",
     writable: "{path} (zápis)",
+    alwaysAllowCommand: "Vždy povolit {command}",
+    alwaysAllowCommandError: "Nepodařilo se ho přidat do vždy povolených příkazů. Zkuste to znovu.",
   },
   askUser: {
     label: "Otázka",

@@ -707,6 +707,8 @@ export const ja = {
     sandboxedNoPaths: "OS サンドボックス内で実行されます。指定されたパスは見えません。",
     readOnly: "{path} (読み取り専用)",
     writable: "{path} (書き込み可)",
+    alwaysAllowCommand: "{command} を常に許可",
+    alwaysAllowCommandError: "常に許可するコマンドに追加できませんでした。もう一度お試しください。",
   },
   askUser: {
     label: "質問",

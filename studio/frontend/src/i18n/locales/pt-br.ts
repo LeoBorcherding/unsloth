@@ -706,6 +706,8 @@ export const ptBR = {
     sandboxedNoPaths: "Fica na sandbox do sistema. Os caminhos citados ficam ocultos.",
     readOnly: "{path} (somente leitura)",
     writable: "{path} (gravável)",
+    alwaysAllowCommand: "Sempre permitir {command}",
+    alwaysAllowCommandError: "Não foi possível adicioná-lo aos comandos sempre permitidos. Tente novamente.",
   },
   askUser: {
     label: "Pergunta",

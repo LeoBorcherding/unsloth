@@ -706,6 +706,8 @@ export const zhCN = {
     sandboxedNoPaths: "仍在系统沙盒中运行。所列路径对其保持隐藏。",
     readOnly: "{path}（只读）",
     writable: "{path}（可写）",
+    alwaysAllowCommand: "始终允许 {command}",
+    alwaysAllowCommandError: "无法添加到始终允许的命令中。请重试。",
   },
   askUser: {
     label: "问题",

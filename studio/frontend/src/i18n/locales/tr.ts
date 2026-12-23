@@ -768,6 +768,8 @@ export const tr = {
     sandboxedNoPaths: "İşletim sistemi korumalı alanında kalır. Adı geçen yollar gizli kalır.",
     readOnly: "{path} (salt okunur)",
     writable: "{path} (yazılabilir)",
+    alwaysAllowCommand: "{command} komutuna her zaman izin ver",
+    alwaysAllowCommandError: "Her zaman izin verilen komutlara eklenemedi. Tekrar deneyin.",
   },
   askUser: {
     label: "Soru",

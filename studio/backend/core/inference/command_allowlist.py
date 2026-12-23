@@ -344,3 +344,118 @@ def command_is_allowed(command: Any, *, allowlist: Optional[list[str]] = None) -
             "command allowlist check errored on this command; asking instead", exc_info = True
         )
         return False
+
+
+# Heads whose arguments name another program, code or a host to run on: an entry built from them
+# would not say what it trusts, so the one-click path offers nothing for them.
+_NO_SUGGESTION_HEADS = frozenset(
+    {
+        "sudo",
+        "doas",
+        "su",
+        "env",
+        "eval",
+        "exec",
+        "xargs",
+        "command",
+        "builtin",
+        "source",
+        ".",
+        "timeout",
+        "nice",
+        "nohup",
+        "time",
+        "stdbuf",
+        "ionice",
+        "chrt",
+        "taskset",
+        "watch",
+        "caffeinate",
+        "unbuffer",
+        "script",
+        "flock",
+        "setsid",
+        "strace",
+        "ltrace",
+        "gdb",
+        "valgrind",
+        "parallel",
+        "busybox",
+        "chroot",
+        "unshare",
+        "firejail",
+        "sandbox-exec",
+        "open",
+        "ssh",
+        "find",
+    }
+)
+# `<head> <runner>` runs whatever comes next, so the suggestion takes that third word too.
+_RUNNER_SUBCOMMANDS = {
+    "uv": {"run"},
+    "poetry": {"run"},
+    "pipenv": {"run"},
+    "conda": {"run"},
+    "npm": {"run", "exec", "x"},
+    "pnpm": {"run", "exec", "dlx"},
+    "yarn": {"run", "exec", "dlx"},
+    "bun": {"run", "x"},
+}
+# Forms whose program sits past a target or a nested subcommand (`docker exec web ls`,
+# `uv tool run pytest`): no fixed-length prefix names it, so they get no suggestion.
+_NO_SUGGESTION_SUBCOMMANDS = {
+    "docker": {"run", "exec"},
+    "podman": {"run", "exec"},
+    "kubectl": {"run", "exec", "debug"},
+    "uv": {"tool"},
+}
+
+
+def suggest_entry(command: Any) -> Optional[str]:
+    """The entry the approval card offers to always allow for this call, or None.
+
+    One segment only, no env prefix, and at most the head plus its first plain argument
+    (`git status`, `python run.py`), so a flag or a value never becomes part of a trusted prefix.
+    The entry is returned only if it passes the store's validation and matches `command`."""
+    if not isinstance(command, str) or len(command) > _MAX_COMMAND_SCAN_CHARS:
+        return None
+    try:
+        segments = _segments(command.strip())
+        if not segments or len(segments) != 1:
+            return None
+        words = segments[0]
+        head = words[0]
+        if (
+            _ASSIGNMENT_RE.match(head)
+            or head.startswith("$")
+            or head.casefold() in _NO_SUGGESTION_HEADS
+            or any("`" in word or "$(" in word for word in words)
+        ):
+            return None
+        if len(words) > 1 and words[1].casefold() in _NO_SUGGESTION_SUBCOMMANDS.get(
+            head.casefold(), ()
+        ):
+            return None
+        runner = (
+            head.casefold() in _RUNNER_SUBCOMMANDS
+            and len(words) > 1
+            and (words[1].casefold() in _RUNNER_SUBCOMMANDS[head.casefold()])
+        )
+        # `uv run` alone would trust every script; it needs the program after it.
+        if runner and len(words) < 3:
+            return None
+        parts = [head]
+        for arg in words[1 : 3 if runner else 2]:
+            # A flag or a redirection is never part of the prefix.
+            if arg.startswith("-") or any(ch in arg for ch in "<>"):
+                return None
+            parts.append(arg)
+        if any(not word or any(ch.isspace() for ch in word) for word in parts):
+            return None
+        cleaned = normalize_entries([" ".join(parts)])
+        if not cleaned or not command_is_allowed(command, allowlist = cleaned):
+            return None
+        return cleaned[0]
+    except Exception:  # noqa: BLE001 - no suggestion is always safe
+        logger.warning("could not build an allowlist suggestion for this command", exc_info = True)
+        return None

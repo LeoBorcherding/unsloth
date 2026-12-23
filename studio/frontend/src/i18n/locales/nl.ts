@@ -772,6 +772,8 @@ export const nl = {
     sandboxedNoPaths: "Blijft in de OS-sandbox. De genoemde paden blijven verborgen.",
     readOnly: "{path} (alleen lezen)",
     writable: "{path} (schrijfbaar)",
+    alwaysAllowCommand: "{command} altijd toestaan",
+    alwaysAllowCommandError: "Kon het niet toevoegen aan de altijd toegestane opdrachten. Probeer het opnieuw.",
   },
   askUser: {
     label: "Vraag",
