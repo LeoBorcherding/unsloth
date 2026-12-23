@@ -27,6 +27,11 @@ STEPS = [
         "Install deps (shared shape with backend pytest job)",
     ),
     (
+        "core-repo-tests-ci.yml",
+        "core-repo-tests",
+        "Install deps (shared shape with backend pytest job)",
+    ),
+    (
         "distributed-cpu-ci.yml",
         "distributed-cpu-tests",
         "Install deps (shared shape with backend pytest job)",
@@ -40,7 +45,6 @@ PARITY_ENV = {
     # No uv.toml / user config can add an index or change resolution (pip reads none either here).
     "UV_NO_CONFIG": "1",
 }
-# The only pip calls left: pip upgrading itself and installing uv off PATH.
 PIP_ALLOWED = (["--upgrade", "pip"], ["--target", "$RUNNER_TEMP/uv-tool", "uv"])
 TORCH_INDEX = ["--index-url", "https://download.pytorch.org/whl/cpu"]
 PYPI_EXTRA = ["--extra-index-url", "https://pypi.org/simple"]

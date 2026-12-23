@@ -25,6 +25,7 @@ pytestmark = pytest.mark.timeout(300)
 @pytest.fixture(autouse = True)
 def _picture_one_at_its_own_size(monkeypatch):
     monkeypatch.setenv("UNSLOTH_H3_IMAGE_SOURCE_RESIZE", "0")
+    monkeypatch.setenv("UNSLOTH_H3_IMAGE_BATCHED", "0")
 
 
 @pytest.fixture(scope = "module")
@@ -535,3 +536,105 @@ def test_the_pinned_prefetch_streamer_serves_every_image_from_one_upload(h3i):
     for i in streamer.streamed_indices:
         assert all(p.device.type == "cpu" for p in stack.transformer_blocks[i].parameters())
     streamer.remove()
+
+
+@pytest.fixture
+def sequential(h3i, pipe, monkeypatch):
+    """The pipe as the sequential tier (one big component on the card at a time); counts the DiT's entries."""
+    saved_plan = pipe._unsloth_h3_plan
+    pipe._unsloth_h3_plan = h3i.H3ImagePlan(
+        placement = h3i.PLACE_SEQUENTIAL,
+        dit_gb = 1.0,
+        te_gb = 1.0,
+        vae_gb = 1.0,
+        vram_gb = 24.0,
+        host_gb = None,
+    )
+    entries = []
+    real_enter = type(pipe)._enter
+
+    def counting(self, name):
+        entries.append(name)
+        return real_enter(self, name)
+
+    monkeypatch.setattr(type(pipe), "_enter", counting)
+    yield entries
+    pipe._unsloth_h3_plan = saved_plan
+
+
+def test_the_sequential_tier_brings_the_dit_in_once_for_every_image(
+    h3i, pipe, sequential, monkeypatch
+):
+    import torch
+
+    entries = sequential
+    monkeypatch.setenv(h3i.LOCKSTEP_ENV, "0")
+    alone = _render(pipe, [21, 22, 23])
+    assert entries.count("transformer") == 3
+    assert "lockstep" not in pipe._unsloth_h3_last_stats
+    monkeypatch.delenv(h3i.LOCKSTEP_ENV)
+    entries.clear()
+    together = _render(pipe, [21, 22, 23])
+    assert entries.count("transformer") == 1
+    assert pipe._unsloth_h3_last_stats["lockstep"] == 3
+    assert all(a.dtype == b.dtype and torch.equal(a, b) for a, b in zip(alone, together))
+    assert not torch.equal(together[0], together[1])
+    assert pipe._sequential_refusal() is None
+    assert pipe._batch_cap([object(), object()], 100.0) == 1
+
+
+def test_the_sequential_tier_brings_the_vae_in_once_for_a_decode_group(
+    h3i, pipe, sequential, monkeypatch
+):
+    """A lockstep group of N images places the sequential-tier VAE once, not once per image."""
+    import torch
+
+    monkeypatch.delenv(h3i.GROUP_VAE_DECODE_ENV, raising = False)
+    moves = []
+    real_to = pipe.vae.to
+
+    def counted_to(*args, **kwargs):
+        if args:
+            moves.append(str(args[0]))
+        return real_to(*args, **kwargs)
+
+    monkeypatch.setattr(pipe.vae, "to", counted_to)
+
+    def render_out(seeds, output_type):
+        return pipe(
+            prompt = "a cat",
+            height = 256,
+            width = 256,
+            num_images_per_prompt = len(seeds),
+            generator = [torch.Generator().manual_seed(s) for s in seeds],
+            min_generation_area = 1024,
+            output_type = output_type,
+        ).images
+
+    monkeypatch.setenv(h3i.GROUP_VAE_DECODE_ENV, "0")
+    off_out = render_out([31, 32, 33], "pt")
+    assert len(moves) == 6
+
+    monkeypatch.delenv(h3i.GROUP_VAE_DECODE_ENV)
+    moves.clear()
+    on_out = render_out([31, 32, 33], "pt")
+    assert len(moves) == 2
+    assert len(on_out) == len(off_out) == 3
+    assert all(torch.equal(a, b) for a, b in zip(off_out, on_out))
+
+    moves.clear()
+    render_out([31, 32, 33], "latent")
+    assert moves == []
+
+    moves.clear()
+    real_decode = pipe._decode
+
+    def boom(*a, **k):
+        raise RuntimeError("decode boom")
+
+    monkeypatch.setattr(pipe, "_decode", boom)
+    with pytest.raises(RuntimeError, match = "decode boom"):
+        render_out([31, 32], "pt")
+    assert len(moves) == 2 and moves[-1] == "cpu"
+    assert pipe._unsloth_h3_enter_depth.get("vae", 0) == 0
+    monkeypatch.setattr(pipe, "_decode", real_decode)
