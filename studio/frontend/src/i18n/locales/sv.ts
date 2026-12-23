@@ -733,6 +733,8 @@ export const sv = {
     readOnly: "{path} (skrivskyddad)",
     writable: "{path} (skrivbar)",
     askedByRule: "Din verktygsregel ”{name}” frågar före det här anropet, även med Fullständig åtkomst.",
+    alwaysAllowCommand: "Tillåt alltid {command}",
+    alwaysAllowCommandError: "Det gick inte att lägga till bland de alltid tillåtna kommandona. Försök igen.",
   },
   askUser: {
     label: "Fråga",

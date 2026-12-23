@@ -770,6 +770,8 @@ export const uk = {
     readOnly: "{path} (лише читання)",
     writable: "{path} (запис)",
     askedByRule: "Ваше правило «{name}» запитує підтвердження перед цим викликом, навіть із повним доступом.",
+    alwaysAllowCommand: "Завжди дозволяти {command}",
+    alwaysAllowCommandError: "Не вдалося додати до завжди дозволених команд. Спробуйте ще раз.",
   },
   askUser: {
     label: "Питання",
