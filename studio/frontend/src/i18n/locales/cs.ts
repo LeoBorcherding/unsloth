@@ -7956,6 +7956,9 @@ export const cs = {
       inSharedMemory: "{amount} ve sdílené paměti",
       inVram: "{amount} ve VRAM",
       inRam: "{amount} v RAM",
+      inMapped: "{amount} namapováno z disku",
+      clickToCopy: "Kliknutím zkopírujete",
+      copied: "Umístění vah zkopírováno",
     },
   },
   onboarding: {

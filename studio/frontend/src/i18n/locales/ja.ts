@@ -7465,6 +7465,9 @@ export const ja = {
       inSharedMemory: "共有メモリに {amount}",
       inVram: "VRAM に {amount}",
       inRam: "RAM に {amount}",
+      inMapped: "ディスクからメモリマップ済み {amount}",
+      clickToCopy: "クリックしてコピー",
+      copied: "重みの配置をコピーしました",
     },
   },
   onboarding: {

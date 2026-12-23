@@ -7775,6 +7775,9 @@ export const sv = {
       inSharedMemory: "{amount} i delat minne",
       inVram: "{amount} i VRAM",
       inRam: "{amount} i RAM",
+      inMapped: "{amount} minnesmappat från disk",
+      clickToCopy: "Klicka för att kopiera",
+      copied: "Viktplacering kopierad",
     },
   },
   onboarding: {
