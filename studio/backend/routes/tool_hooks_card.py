@@ -35,8 +35,8 @@ class ToolHookFromApproval(BaseModel):
 
 
 def _exact_pattern(command: str) -> str:
-    # Case-sensitive (rules compile with IGNORECASE) and anchored at the end; spacing may vary.
-    return "(?-i:" + r"\s+".join(re.escape(word) for word in command.split()) + r")\Z"
+    # Byte for byte (spacing inside quotes can name a different file), case-sensitive, nothing after.
+    return "(?-i:" + re.escape(command) + r")\Z"
 
 
 def _suggestion(session_id: str, approval_id: str) -> Optional[str]:
@@ -46,7 +46,7 @@ def _suggestion(session_id: str, approval_id: str) -> Optional[str]:
     command = pending_terminal_command(approval_id, session_id)
     if not isinstance(command, str):
         return None
-    shown = " ".join(command.split())
+    shown = command.strip()
     if not shown or len(shown) > MAX_COMMAND_CHARS or not shown.isprintable():
         return None
     # The saved rule must let this very call through next time (no `;`, `|`, `$`, redirects...).
@@ -80,7 +80,7 @@ def allow_from_approval(
         raise HTTPException(
             status_code = 404, detail = "This request is no longer waiting for an answer."
         )
-    if suggested != " ".join(payload.command.split()):
+    if suggested != payload.command.strip():
         raise HTTPException(
             status_code = 409, detail = "The command changed; review the request again."
         )

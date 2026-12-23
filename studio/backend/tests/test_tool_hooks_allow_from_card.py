@@ -106,7 +106,7 @@ def make_client(stored):
 
 
 def test_card_saves_exactly_the_approved_command(make_client, stored, owner):
-    approval_id, slot = _waiting_terminal_call("python  run.py --out x.md")
+    approval_id, slot = _waiting_terminal_call("  python run.py --out x.md ")
     ref = {"session_id": "s1", "approval_id": approval_id}
     with make_client() as client:
         assert _suggest(client, approval_id) == "python run.py --out x.md"
@@ -123,7 +123,7 @@ def test_card_saves_exactly_the_approved_command(make_client, stored, owner):
         "global",
     )
     assert not _asks("python run.py --out x.md")
-    assert not _asks("  python run.py   --out x.md ")
+    assert not _asks("  python run.py --out x.md ")
     for command in (
         "python run.py --out x.md --delete-all",  # extra words change what runs
         "python run.py --out y.md",
@@ -133,6 +133,7 @@ def test_card_saves_exactly_the_approved_command(make_client, stored, owner):
         "python run.py --out x.md; rm -rf ~",
         "python run.py --out x.md && whoami",
         "python run.py --out x.md > ~/.bashrc",
+        "python  run.py --out x.md",  # spacing is part of the command
     ):
         assert _asks(command), command
 
@@ -157,6 +158,21 @@ def test_a_saved_command_never_covers_more_words(make_client, stored, owner, com
     tool_approvals.abort_tool_decision(slot, approval_id)
     assert not _asks(base)
     assert _asks(command)
+
+
+def test_spacing_inside_quotes_is_kept(make_client, stored, owner):
+    command = 'cat "public  report.txt"'
+    approval_id, slot = _waiting_terminal_call(command)
+    with make_client() as client:
+        assert _suggest(client, approval_id) == command
+        saved = client.post(
+            "/tool-hooks/from-approval",
+            json = {"session_id": "s1", "approval_id": approval_id, "command": command},
+        )
+    assert saved.status_code == 200, saved.text
+    tool_approvals.abort_tool_decision(slot, approval_id)
+    assert not _asks(command)
+    assert _asks('cat "public report.txt"')
 
 
 def test_card_refuses_an_entry_it_did_not_show(make_client, stored, owner):
