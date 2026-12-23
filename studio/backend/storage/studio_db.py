@@ -3345,7 +3345,8 @@ def list_chat_threads(
 ) -> list[dict]:
     clauses = []
     values: list[object] = []
-    if not include_system and project_id is None:
+    if not include_system:
+        # Also with a project id: naming the Agent's hidden project must not list its chats.
         clauses.append(f"COALESCE(project_id, '') NOT IN {_SYSTEM_PROJECT_IDS_SQL}")
     if model_type is not None:
         clauses.append("model_type = ?")

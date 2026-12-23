@@ -370,6 +370,8 @@ def test_the_chat_routes_cannot_move_export_or_delete_the_agents_project(api, cl
     )
     assert client.delete(project).status_code == 409
 
+    listed = client.get("/api/chat/threads", params = {"project_id": project_id}).json()["threads"]
+    assert listed == []
     exported = client.get("/api/chat/export").text
     assert project_id not in exported and thread_id not in exported and "user-chat" in exported
     assert studio_db.get_chat_project(project_id)["system"] == "claw"
@@ -485,3 +487,12 @@ def test_delete_leaves_nothing_of_the_agent(api, client, monkeypatch):
     assert again["running"] and again["thread_id"] != started["thread_id"]
     assert again["timezone"] == "UTC"
     assert "private" not in (Path(again["workspace"]) / "MEMORY.md").read_text(encoding = "utf-8")
+
+
+def test_a_model_switch_refused_for_the_agents_reply_names_the_agent(monkeypatch):
+    import routes.inference as inference
+
+    monkeypatch.setattr(studio_db, "thread_system_project", lambda tid: "claw" if tid == "a" else None)
+    agent = inference._active_generations_conflict("Loading", 1, ["a"]).detail["message"]
+    user = inference._active_generations_conflict("Loading", 1, ["u"]).detail["message"]
+    assert "the Agent's reply" in agent and "Agent" not in user
