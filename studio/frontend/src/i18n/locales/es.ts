@@ -8168,6 +8168,11 @@ export const es = {
       retrieval: "Recuperación",
       information: "Información",
     },
+    modelRow: {
+      edit: "Editar ajustes de ejecución",
+      editAndLoad: "Editar y cargar",
+      lastLoadFailed: "La última carga falló. Ajusta los ajustes y vuelve a cargar.",
+    },
     llama: {
       update: "Actualizar Unsloth optimized llama.cpp",
       updating: "Actualizando...",

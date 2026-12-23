@@ -8587,6 +8587,11 @@ export const es419 = {
       retrieval: "Recuperación",
       information: "Información",
     },
+    modelRow: {
+      edit: "Editar configuración de ejecución",
+      editAndLoad: "Editar y cargar",
+      lastLoadFailed: "La última carga falló. Ajusta la configuración y vuelve a cargar.",
+    },
     llama: {
       update: "Actualizar Unsloth optimized llama.cpp",
       updating: "Actualizando...",

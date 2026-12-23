@@ -8143,6 +8143,11 @@ export const en = {
       retrieval: "Retrieval",
       information: "Information",
     },
+    modelRow: {
+      edit: "Edit run settings",
+      editAndLoad: "Edit and load",
+      lastLoadFailed: "Last load failed. Adjust its settings and load again.",
+    },
     llama: {
       update: "Update Unsloth optimized llama.cpp",
       updating: "Updating...",

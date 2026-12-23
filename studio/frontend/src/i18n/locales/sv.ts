@@ -8331,6 +8331,11 @@ export const sv = {
       retrieval: "Dokumentsökning",
       information: "Information",
     },
+    modelRow: {
+      edit: "Redigera körningsinställningar",
+      editAndLoad: "Redigera och läs in",
+      lastLoadFailed: "Senaste inläsningen misslyckades. Justera inställningarna och läs in igen.",
+    },
     llama: {
       update: "Uppdatera Unsloth optimized llama.cpp",
       updating: "Uppdaterar...",

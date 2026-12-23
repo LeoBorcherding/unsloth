@@ -8489,6 +8489,11 @@ export const id = {
       retrieval: "Pengambilan",
       information: "Informasi",
     },
+    modelRow: {
+      edit: "Edit pengaturan jalankan",
+      editAndLoad: "Edit dan muat",
+      lastLoadFailed: "Pemuatan terakhir gagal. Sesuaikan pengaturannya lalu muat lagi.",
+    },
     llama: {
       update: "Perbarui Unsloth optimized llama.cpp",
       updating: "Memperbarui...",

@@ -8189,6 +8189,11 @@ export const fr = {
       retrieval: "Récupération",
       information: "Informations",
     },
+    modelRow: {
+      edit: "Modifier les paramètres d'exécution",
+      editAndLoad: "Modifier et charger",
+      lastLoadFailed: "Le dernier chargement a échoué. Ajustez les paramètres et rechargez.",
+    },
     llama: {
       update: "Mettre à jour Unsloth optimized llama.cpp",
       updating: "Mise à jour...",

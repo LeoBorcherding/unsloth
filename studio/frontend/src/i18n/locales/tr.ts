@@ -8484,6 +8484,11 @@ export const tr = {
       retrieval: "Bilgi getirme",
       information: "Bilgi",
     },
+    modelRow: {
+      edit: "Çalıştırma ayarlarını düzenle",
+      editAndLoad: "Düzenle ve yükle",
+      lastLoadFailed: "Son yükleme başarısız oldu. Ayarları düzenleyip yeniden yükleyin.",
+    },
     llama: {
       update: "Unsloth optimized llama.cpp'yi güncelle",
       updating: "Güncelleniyor...",

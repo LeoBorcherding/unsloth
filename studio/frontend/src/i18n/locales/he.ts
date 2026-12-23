@@ -8164,6 +8164,11 @@ export const he = {
       retrieval: "אחזור",
       information: "מידע",
     },
+    modelRow: {
+      edit: "עריכת הגדרות הרצה",
+      editAndLoad: "עריכה וטעינה",
+      lastLoadFailed: "הטעינה האחרונה נכשלה. שנו את ההגדרות וטענו שוב.",
+    },
     llama: {
       update: "עדכן את Unsloth optimized llama.cpp",
       updating: "מעדכן...",

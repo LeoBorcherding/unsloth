@@ -8507,6 +8507,11 @@ export const cs = {
       retrieval: "Vyhledávání v dokumentech",
       information: "Informace",
     },
+    modelRow: {
+      edit: "Upravit nastavení spuštění",
+      editAndLoad: "Upravit a načíst",
+      lastLoadFailed: "Poslední načtení selhalo. Upravte nastavení a načtěte znovu.",
+    },
     llama: {
       update: "Aktualizovat Unsloth optimized llama.cpp",
       updating: "Aktualizace...",

@@ -8531,6 +8531,11 @@ export const uk = {
       retrieval: "Пошук у документах",
       information: "Інформація",
     },
+    modelRow: {
+      edit: "Змінити параметри запуску",
+      editAndLoad: "Змінити й завантажити",
+      lastLoadFailed: "Останнє завантаження не вдалося. Змініть параметри й завантажте знову.",
+    },
     llama: {
       update: "Оновити Unsloth optimized llama.cpp",
       updating: "Оновлення...",

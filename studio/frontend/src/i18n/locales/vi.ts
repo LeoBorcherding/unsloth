@@ -8486,6 +8486,11 @@ export const vi = {
       retrieval: "Truy xuất",
       information: "Thông tin",
     },
+    modelRow: {
+      edit: "Chỉnh sửa cài đặt chạy",
+      editAndLoad: "Chỉnh sửa và tải",
+      lastLoadFailed: "Lần tải gần nhất thất bại. Hãy điều chỉnh cài đặt rồi tải lại.",
+    },
     llama: {
       update: "Cập nhật Unsloth optimized llama.cpp",
       updating: "Đang cập nhật...",
