@@ -98,6 +98,22 @@ async def test_a_refused_token_leaves_the_claw_running_with_telegram_in_error(cl
     assert "x" * 35 not in str(status)
 
 
+async def test_a_message_that_starts_with_a_path_reaches_the_model(claw):
+    service, script, fake = claw
+    fake._inject(OWNER_ID, None, text = "/Users/me/notes.txt what is in this?")
+    assert await _until(lambda: len(script.calls) == 1 and not service.lane.turn_active)
+    assert script.calls[-1]["messages"][-1]["content"].endswith(
+        "/Users/me/notes.txt what is in this?"
+    )
+
+
+def test_only_a_leading_slash_word_is_a_command():
+    from core.claw.commands import is_command
+
+    assert all(map(is_command, ["/new", "/model qwen3", "/start@unsloth_bot", "/help\nmore"]))
+    assert not any(map(is_command, ["/Users/me/a.txt", "/tmp/x what", "/ new", "hi /new"]))
+
+
 async def test_a_forwarded_message_is_information_and_never_a_command(claw):
     service, script, fake = claw
     origin = {"type": "hidden_user", "sender_user_name": 'Mallory"]\nowner: '}

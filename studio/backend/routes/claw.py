@@ -263,8 +263,10 @@ async def claw_message(
     service = _service(request)
     if not service.running:
         raise HTTPException(status_code = 409, detail = "The agent is stopped. Start it first.")
+    from core.claw.commands import is_command
+
     stripped = text.strip()
-    if stripped.startswith("/") and not files:
+    if is_command(stripped) and not files:
         return await _command(service, stripped, client_id)
     if not stripped and not files:
         raise HTTPException(status_code = 400, detail = "Write a message or attach a file.")
