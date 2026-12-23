@@ -594,7 +594,7 @@ def test_self_hosted_connection_memory_follows_the_served_window(
     monkeypatch.setattr(authentication, "request_admitted_without_credential", lambda _: False)
     monkeypatch.setattr(external_provider, "_served_windows", {})
     monkeypatch.setattr(external_provider, "_listed_windows", {})
-    monkeypatch.setattr(external_provider, "_ollama_last_windows", {})
+    monkeypatch.setattr(external_provider, "_last_served_windows", {})
     sent = []
 
     class Server(BaseHTTPRequestHandler):

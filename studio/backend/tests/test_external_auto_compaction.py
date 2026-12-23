@@ -417,7 +417,7 @@ class _ServedWindowHandler(_Handler):
 def _served(**attrs):
     ep_mod._served_windows.clear()
     ep_mod._served_templates.clear()
-    ep_mod._ollama_last_windows.clear()
+    ep_mod._last_served_windows.clear()
     return type("Served", (_ServedWindowHandler,), {"gets": [], **attrs})
 
 

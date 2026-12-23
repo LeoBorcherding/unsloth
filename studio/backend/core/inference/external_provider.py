@@ -138,8 +138,9 @@ _served_engines: dict[
 _served_versions: dict[tuple[str, str], tuple[float, bool]] = {}
 _served_vision: dict[tuple[str, str, str, str], tuple[float, Optional[bool]]] = {}
 _served_ollama: dict[tuple[str, str], tuple[float, bool]] = {}
-# outlives the TTL: Ollama unloads an idle model after keep_alive and reloads it at the same window.
-_ollama_last_windows: dict[tuple[str, str, str, str], int] = {}
+# Outlives the TTL: Ollama unloads an idle model after keep_alive and reloads it at the same window,
+# and a server that times out or refuses one read still runs the window it last reported.
+_last_served_windows: dict[tuple[str, str, str, str], int] = {}
 
 
 def _positive_int(value: Any) -> Optional[int]:
@@ -307,6 +308,11 @@ def parse_voice_listing(data: Any) -> list[dict[str, str]]:
         if len(voices) >= _MAX_LISTED_VOICES:
             break
     return list(voices.values())
+
+
+def _is_ollama_cloud(base_url: str) -> bool:
+    host = (urlsplit(base_url).hostname or "").lower()
+    return host == "ollama.com" or host.endswith(".ollama.com")
 
 
 def _native_server_path(base_url: str, endpoint: str) -> str:
@@ -8405,6 +8411,33 @@ class ExternalProviderClient:
                     )
         return None
 
+    async def _read_ollama_remote_window(self, model: str) -> Optional[int]:
+        """A cloud model's window from /api/show. Local models are skipped: their context_length
+        is the trained maximum, not the num_ctx Ollama loads them with."""
+        try:
+            response = await _client().post(
+                _native_server_path(self.base_url, "/api/show"),
+                json = {"model": model},
+                headers = self._auth_headers(),
+                timeout = _SERVED_WINDOW_TIMEOUT_S,
+            )
+            response.raise_for_status()
+            body = response.json()
+        except (httpx.HTTPStatusError, ValueError):
+            # An unloaded local model must stay uncached, as it was before this read.
+            return None
+        if not isinstance(body, dict):
+            return None
+        if not (body.get("remote_host") or body.get("remote_model") or _is_ollama_cloud(self.base_url)):
+            return None
+        info = body.get("model_info")
+        windows = [
+            _positive_int(value)
+            for key, value in (info.items() if isinstance(info, dict) else ())
+            if isinstance(key, str) and key.endswith(".context_length")
+        ]
+        return min(filter(None, windows), default = None)
+
     async def load_ollama_window(self, model: str) -> Optional[int]:
         response = await _client().post(
             _native_server_path(self.base_url, "/api/generate"),
@@ -8417,7 +8450,12 @@ class ExternalProviderClient:
 
     async def _read_served_window(self, model: str) -> Optional[int]:
         if self.provider_type == "ollama":
-            return await self._read_ollama_loaded_window(model)
+            # ollama.com has no /api/ps, and a local daemon never lists the cloud models it proxies.
+            if not _is_ollama_cloud(self.base_url):
+                loaded = await self._read_ollama_loaded_window(model)
+                if loaded is not None:
+                    return loaded
+            return await self._read_ollama_remote_window(model)
         _, entries = await self._models_payload(_SERVED_WINDOW_TIMEOUT_S)
         if self.provider_type == "unsloth_studio":
             return remote_unsloth_running_window(entries, model)
@@ -8441,6 +8479,9 @@ class ExternalProviderClient:
         if window is None and isinstance(parent, str) and parent in by_id:
             # vLLM and SGLang LoRA adapters use their base model's context window.
             window = _reported_window(by_id[parent])
+        if window is None and entry.get("owned_by") == "unsloth-studio":
+            # A remote Unsloth Studio saved as a Custom connection lists the window it runs per loaded row.
+            return remote_unsloth_running_window(entries, model)
         if window is None and entry.get("owned_by") == "organization_owner":
             return await self._read_lmstudio_loaded_window(model)
         if window is not None:
@@ -8534,16 +8575,18 @@ class ExternalProviderClient:
         except httpx.ConnectError as exc:
             # retry a down or restarting server next turn instead of caching the miss for a minute.
             logger.info("No served context window from %s: %s", self.provider_type, exc)
-            return _ollama_last_windows.get(key)
+            return _last_served_windows.get(key)
         except (httpx.HTTPError, ValueError, asyncio.TimeoutError) as exc:
             logger.info("No served context window from %s: %r", self.provider_type, exc)
             failed = True
-        if self.provider_type == "ollama":
-            if window is not None:
-                _ollama_last_windows[key] = window
-            elif key in _ollama_last_windows or not failed:
-                # /api/ps lists a model only while it is loaded.
-                return _ollama_last_windows.get(key)
+        if window is not None:
+            _last_served_windows[key] = window
+        elif self.provider_type == "ollama" and (key in _last_served_windows or not failed):
+            # /api/ps lists a model only while it is loaded.
+            return _last_served_windows.get(key)
+        elif failed and key in _last_served_windows:
+            # A slow /models (a remote Studio rescanning its catalogue) must not switch compaction off.
+            return _last_served_windows[key]
         for cache in (_served_windows, _listed_windows, _progress_servers, _served_owners):
             for stale in [k for k, (expiry, _) in cache.items() if expiry <= now]:
                 del cache[stale]

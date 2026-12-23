@@ -85,7 +85,7 @@ class _RemoteStudio(_ServedWindowHandler):
 def _remote(models: list[dict], window: int = 0):
     ep_mod._served_windows.clear()
     ep_mod._served_templates.clear()
-    ep_mod._ollama_last_windows.clear()
+    ep_mod._last_served_windows.clear()
     return type(
         "Remote",
         (_RemoteStudio,),

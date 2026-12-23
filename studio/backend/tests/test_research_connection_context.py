@@ -31,7 +31,7 @@ def research_home(tmp_path, monkeypatch):
     # Other test modules leave a mock transport on the shared client.
     monkeypatch.setattr(external_provider, "_http_client", httpx.AsyncClient(trust_env = False))
     external_provider._served_windows.clear()
-    external_provider._ollama_last_windows.clear()
+    external_provider._last_served_windows.clear()
     studio_db.upsert_chat_thread(
         {
             "id": "thread-1",
