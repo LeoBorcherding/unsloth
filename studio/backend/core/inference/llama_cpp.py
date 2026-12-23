@@ -10466,7 +10466,11 @@ _GGML_ABORT_LINE_RE = re.compile(r"\.(?:c|cc|cpp|cu|h|hpp):\d+: ", re.MULTILINE)
 
 
 def _halved_ctx_after_vulkan_warmup_crash(
-    cmd: Sequence[str], output: str, hard_crash: bool, is_memory_failure
+    cmd: Sequence[str],
+    output: str,
+    hard_crash: bool,
+    is_memory_failure,
+    floor: int = _CTX_HALVE_FLOOR,
 ) -> Optional[int]:
     """Half of the launched -c when a Vulkan child hard-crashed in the warmup run (#21380).
 
@@ -10487,7 +10491,7 @@ def _halved_ctx_after_vulkan_warmup_crash(
     except (IndexError, ValueError):
         return None
     half = (ctx // 2) // 256 * 256
-    return half if half >= _CTX_HALVE_FLOOR else None
+    return half if half >= floor else None
 
 
 def _extra_args_mmproj_offload_value(extra_args: Optional[Sequence[str]]) -> Optional[bool]:
@@ -58524,6 +58528,7 @@ class LlamaCppBackend:
                                 "\n".join(self._stdout_lines[-200:]),
                                 self._is_signal_crash(_crashed_proc.returncode),
                                 self._is_gpu_memory_start_failure,
+                                _ctx_halve_floor,
                             )
                             if (
                                 is_vulkan_backend

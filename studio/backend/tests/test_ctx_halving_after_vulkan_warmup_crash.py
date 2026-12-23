@@ -130,6 +130,16 @@ def test_no_halving_below_the_floor_or_without_a_context():
     )
 
 
+
+def test_a_lowered_per_load_floor_allows_the_smaller_half():
+    # The paged-fit path drops the load's floor to llama.cpp's own minimum; the OOM rung honors it.
+    cmd = ["llama-server", "-c", str(lc._CTX_HALVE_FLOOR * 2 - 4096)]
+    out = "\n".join(WARMUP_CRASH)
+    assert lc._halved_ctx_after_vulkan_warmup_crash(cmd, out, True, _memory_failure) is None
+    assert lc._halved_ctx_after_vulkan_warmup_crash(
+        cmd, out, True, _memory_failure, lc._LLAMA_FIT_MIN_CTX
+    ) == lc._CTX_HALVE_FLOOR - 2048
+
 def test_the_report_exit_code_is_a_hard_crash():
     assert lc.LlamaCppBackend._is_signal_crash(WIN_FAST_FAIL)
 
