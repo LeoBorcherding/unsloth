@@ -220,3 +220,12 @@ def test_stderr_tail_redacts_native_paths_before_folding_whitespace(monkeypatch)
         sink = mcp_client._STDIO_STDERR.get()
         sink.write(f"cannot read {secret}\n".encode())
     assert captured.tail == "cannot read <native_path>"
+
+
+@pytest.mark.parametrize("key", ["Mixed9Key4Value", "lowercasekeyvalue"])
+def test_stderr_that_quotes_the_key_reaches_neither_the_log_nor_the_tail(capsys, key):
+    captured = mcp_client.StdioStderr()
+    with mcp_client.capture_stdio_stderr(f"python server.py --api-key {key}", captured):
+        mcp_client._STDIO_STDERR.get().write(f"Invalid API key: {key}\n".encode())
+    assert captured.tail == "Invalid API key: ..."
+    assert key not in capsys.readouterr().err
