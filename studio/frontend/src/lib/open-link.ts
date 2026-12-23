@@ -11,15 +11,30 @@ export function setInAppLinkHandler(handler: InAppLinkHandler | null): void {
 // Other schemes (javascript:, data:, file:) are unsafe to open.
 const EXTERNAL_SCHEMES = /^(https?|mailto):/i;
 
+/** Rejects when nothing could open it. On Linux a failed xdg-open falls back to the desktop portal,
+ * which reaches the host browser from distrobox and toolbox, where xdg-open finds no display. */
+export async function openExternalUrl(url: string): Promise<void> {
+  if (!EXTERNAL_SCHEMES.test(url.trim())) throw new Error(`Not a web link: ${url}`);
+  if (!isTauri) {
+    window.open(url, "_blank", "noopener,noreferrer");
+    return;
+  }
+  const { openUrl } = await import("@tauri-apps/plugin-opener");
+  try {
+    await openUrl(url);
+  } catch (launchError) {
+    const { invoke } = await import("@tauri-apps/api/core");
+    try {
+      await invoke("open_url_portal", { url });
+    } catch (portalError) {
+      throw new Error(`${String(launchError)}; ${String(portalError)}`);
+    }
+  }
+}
+
 export function openExternalLink(url: string): void {
   if (!EXTERNAL_SCHEMES.test(url.trim())) return;
-  if (isTauri) {
-    import("@tauri-apps/plugin-opener").then(({ openUrl }) => {
-      openUrl(url).catch(console.error);
-    });
-  } else {
-    window.open(url, "_blank", "noopener,noreferrer");
-  }
+  openExternalUrl(url).catch(console.error);
 }
 
 /** True means the caller should preventDefault. */

@@ -53,6 +53,7 @@ mod native_intents;
 mod native_path_policy;
 mod native_vibrancy;
 mod nvidia_video_memory;
+mod portal_open;
 mod preflight;
 mod process;
 mod process_identity;
@@ -2737,6 +2738,7 @@ fn main() {
             }
             let handler: fn(tauri::ipc::Invoke<tauri::Wry>) -> bool = tauri::generate_handler![
             app_menu::set_app_menu_actions,
+            portal_open::open_url_portal,
             appimage_webkit::missing_media_codec_packages,
             #[cfg(target_os = "linux")]
             linux_speech::linux_system_voice_available,
