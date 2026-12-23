@@ -5225,7 +5225,6 @@ class ToolHookFromApproval(BaseModel):
 def _approval_suggestion(session_id: str, approval_id: str) -> Optional[str]:
     from core.inference.command_allowlist import suggest_entry
     from state.tool_approvals import pending_terminal_command
-
     return suggest_entry(pending_terminal_command(approval_id, session_id))
 
 

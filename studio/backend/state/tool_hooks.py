@@ -225,7 +225,10 @@ def _conversation_keys(session_id: Optional[str], thread_id: Optional[str]) -> l
 
 
 def note_skill_loaded(
-    name: Any, *, session_id: Optional[str] = None, thread_id: Optional[str] = None
+    name: Any,
+    *,
+    session_id: Optional[str] = None,
+    thread_id: Optional[str] = None,
 ) -> None:
     """Records that a skill's instructions entered this conversation, for skill-scoped rules."""
     if not isinstance(name, str) or not name.strip():

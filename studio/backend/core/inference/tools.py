@@ -16253,7 +16253,6 @@ def execute_tool(
                 if fitted == result:
                     if resource is None or resource == "SKILL.md":
                         from state.tool_hooks import note_skill_loaded
-
                         note_skill_loaded(
                             arguments.get("name"), session_id = session_id, thread_id = thread_id
                         )
