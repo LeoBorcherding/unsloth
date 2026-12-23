@@ -1,0 +1,1274 @@
+diff --git a/studio/backend/core/training/token_preview_worker.py b/studio/backend/core/training/token_preview_worker.py
+index 1771576e93068c33e980b95de1d730dbbf8c3e3f..1282c899396c8a0d071b366149082706a81c422b 100644
+--- a/studio/backend/core/training/token_preview_worker.py
++++ b/studio/backend/core/training/token_preview_worker.py
+@@ -30,12 +30,17 @@ _EXAMPLE_CONVERSATION = [
+ ]
+ 
+ 
+-def _load_gguf_tokenizer(gguf_file: str):
++def _load_gguf_tokenizer(gguf_file: str, token = None):
+     """As training's ``_load_gguf_tokenizer``: the folder's own tokenizer, else the GGUF's metadata."""
+     from transformers import AutoTokenizer
+-    from unsloth._gguf_load import _packed_config_scope, load_gguf_tokenizer_if_missing
++    from unsloth._gguf_load import (
++        _packed_config_scope,
++        cache_original_tokenizer,
++        load_gguf_tokenizer_if_missing,
++    )
+ 
+     folder, name = os.path.split(gguf_file)
++    cache_original_tokenizer(gguf_file, token)
+     # The packed loader training uses builds its tokenizer in this scope: same pre-tokenizer splits, whole specials.
+     with _packed_config_scope() or contextlib.nullcontext():
+         tokenizer = load_gguf_tokenizer_if_missing(folder, name, local_files_only = True)
+@@ -48,7 +53,7 @@ def _load_tokenizer(config: dict):
+     from transformers import AutoTokenizer
+ 
+     if config.get("gguf_file"):
+-        return _load_gguf_tokenizer(config["gguf_file"])
++        return _load_gguf_tokenizer(config["gguf_file"], config.get("hf_token"))
+     source = config.get("tokenizer_source") or config["model_name"]
+     token = config.get("hf_token")
+     try:
+diff --git a/studio/backend/core/training/trainer.py b/studio/backend/core/training/trainer.py
+index 4317f89c0e8b08124af47bd3de1d025c7fc9de72..4b11d8e293c303ea031483b48791929bd899a21f 100644
+--- a/studio/backend/core/training/trainer.py
++++ b/studio/backend/core/training/trainer.py
+@@ -807,12 +807,13 @@ class UnslothTrainer:
+     def _remember_model_source(self, load_name, revision, local_files_only) -> None:
+         self._model_source = (load_name, revision, bool(local_files_only))
+ 
+-    def _load_gguf_tokenizer(self) -> None:
++    def _load_gguf_tokenizer(self, hf_token = None) -> None:
+         """Tokenizer: the folder's own, else the GGUF's metadata (the rule Unsloth's loader applies)."""
+-        from unsloth._gguf_load import load_gguf_tokenizer_if_missing
++        from unsloth._gguf_load import cache_original_tokenizer, load_gguf_tokenizer_if_missing
+         from transformers import AutoTokenizer
+ 
+         folder, name = os.path.split(self.gguf_file)
++        cache_original_tokenizer(self.gguf_file, hf_token)
+         self._audio_type, self._audio_type_known = None, True
+         self.is_audio = self.is_audio_vlm = self.is_vlm = False
+         self._model_accepts_audio_input = False
+@@ -947,7 +948,7 @@ class UnslothTrainer:
+         self.max_seq_length = max_seq_length
+         self.trust_remote_code = trust_remote_code
+         if self.gguf_file:
+-            self._load_gguf_tokenizer()
++            self._load_gguf_tokenizer(hf_token)
+             return
+         lookup_name = _metadata_lookup_name(
+             model_name,
+diff --git a/tests/saving/test_full_finetune_shard_cast.py b/tests/saving/test_full_finetune_shard_cast.py
+index 4a54d094943febf3721e74f0fbef08eb977230cc..6c756a06e4001b4978975b206c4a34fafcec9d92 100644
+--- a/tests/saving/test_full_finetune_shard_cast.py
++++ b/tests/saving/test_full_finetune_shard_cast.py
+@@ -76,6 +76,7 @@ def _generic_save():
+         _refuse_mtp_variant = lambda m, v: None,
+         _attached_mtp_head = lambda m: None,
+         _internal_mtp_save = contextlib.nullcontext,
++        _gguf_dense_load_saveable = contextlib.nullcontext,
+         _stitch_mtp_head = lambda m, d: None,
+         _mtp_head_tensor_names = lambda m: [],
+         # A merged save moves an earlier adapter out of its destination (#23847).
+diff --git a/tests/saving/test_save_method_lora_routing.py b/tests/saving/test_save_method_lora_routing.py
+index 2503cde4a5f5cc222d78eae3b2527a2c62392e87..621b014562038bda8a35c36412fe632cd3789994 100644
+--- a/tests/saving/test_save_method_lora_routing.py
++++ b/tests/saving/test_save_method_lora_routing.py
+@@ -253,6 +253,7 @@ _GENERIC_SAVE_STUBBED_HELPERS = frozenset(
+         "_refuse_mtp_variant",
+         "_attached_mtp_head",
+         "_internal_mtp_save",
++        "_gguf_dense_load_saveable",
+         "_stitch_mtp_head",
+         "_mtp_head_tensor_names",
+         "_unmerge_flags_on_error",
+@@ -324,6 +325,7 @@ def _routing_environment(monkeypatch, model, **overrides):
+         _refuse_mtp_variant = lambda model, variant: None,
+         _attached_mtp_head = lambda model: None,
+         _internal_mtp_save = contextlib.nullcontext,
++        _gguf_dense_load_saveable = contextlib.nullcontext,
+         _stitch_mtp_head = lambda model, directory: None,
+         _mtp_head_tensor_names = lambda model: [],
+         _untied_trained_vocab = lambda model: None,
+@@ -731,6 +733,7 @@ def _adapter_save_environment(monkeypatch):
+         _refuse_mtp_variant = lambda model, variant: None,
+         _attached_mtp_head = lambda model: None,
+         _internal_mtp_save = contextlib.nullcontext,
++        _gguf_dense_load_saveable = contextlib.nullcontext,
+         _save_mtp_head_beside_saved_adapters = lambda model, directory, started: None,
+         time = types.SimpleNamespace(time = lambda: 0.0),
+         _stitch_mtp_head = lambda model, directory: None,
+diff --git a/tests/test_gguf_packed_expert_merge_export.py b/tests/test_gguf_packed_expert_merge_export.py
+index 36eb8d3ebd2acc5e77c106ebe0862e6a95373afd..40d4f94f50cef8f2789f3d6f44595b3393a60096 100644
+--- a/tests/test_gguf_packed_expert_merge_export.py
++++ b/tests/test_gguf_packed_expert_merge_export.py
+@@ -173,11 +173,19 @@ def test_merge_adapter_then_merged_export_adds_the_expert_delta_once(
+     saved = {}
+     for file in out.glob("*.safetensors"):
+         saved.update(load_file(str(file)))
++    # The save holds every expert on its own, as Qwen3-MoE is released: stack them back.
++    parts = {
++        leaf: torch.stack(
++            [saved[f"{_EXPERTS}.{e}.{leaf}.weight"].float() for e in range(_C["experts"])]
++        )
++        for leaf in ("gate_proj", "up_proj", "down_proj")
++    }
++    stacks = {
++        "gate_up_proj": torch.cat([parts["gate_proj"], parts["up_proj"]], dim = 1),
++        "down_proj": parts["down_proj"],
++    }
+     for n in ("gate_up_proj", "down_proj"):
+-        key = f"{_EXPERTS}.{n}"
+-        if key not in saved:
+-            pytest.fail(f"{key} not in export: {sorted(k for k in saved if 'experts' in k)[:8]}")
+-        got = saved[key].float()
++        got = stacks[n]
+         err = (got - want[n]).abs().max().item()
+         delta = (want[n] - bases[n]).abs().max().item()
+         print(f"{n}: max|export - (base + delta)| = {err:.6f}, max|delta| = {delta:.6f}")
+diff --git a/tests/test_gguf_packed_pre_tokenizer.py b/tests/test_gguf_packed_pre_tokenizer.py
+index fd239ca46a57807d1875f176249cc0b2f84b64b8..77ae3ec055d7334cf848b0a15d2d70f9f8b8eb27 100644
+--- a/tests/test_gguf_packed_pre_tokenizer.py
++++ b/tests/test_gguf_packed_pre_tokenizer.py
+@@ -138,3 +138,21 @@ def test_smollm_gguf_tokenizer_splits_digits_like_llama_cpp(tmp_path):
+     with gp._extra_gguf_config_archs():
+         assert pieces() == ["x", "1", "2", "3", " ab"]
+     assert pieces() == ["x", "123", " ab"]
++
++
++def test_lfm2_gguf_tokenizer_keeps_vocabulary_words_whole(tmp_path):
++    # LFM2's tokenizer.json sets ignore_merges, as llama.cpp does for `lfm2`: a word in the vocabulary is one token
++    # even when the merges stop short of it (" concatenated" became 3 tokens, and the GGUF export of a finetuned
++    # LFM2.5 stopped at "BPE pre-tokenizer was not recognized").
++    if gp.gguf_packed_supported() is not None:
++        pytest.skip("packed GGUF loading needs a newer transformers")
++    pytest.importorskip("transformers.integrations.gguf.gguf_tokenizer_mapping")
++    from transformers import PreTrainedTokenizerFast
++    from transformers.convert_slow_tokenizer import bytes_to_unicode
++
++    alphabet = list(bytes_to_unicode().values())
++    _write_tokenizer_gguf(tmp_path / "tok.gguf", "lfm2", alphabet + ["ab", "xyz"], ["a b"])
++    with gp._extra_gguf_config_archs():
++        tokenizer = PreTrainedTokenizerFast.from_pretrained(str(tmp_path), gguf_file = "tok.gguf")
++    assert tokenizer.tokenize("xyz") == ["xyz"]
++    assert tokenizer.tokenize("abx") == ["ab", "x"]
+diff --git a/tests/test_gguf_release_layout_export.py b/tests/test_gguf_release_layout_export.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..6deb45c54ea600a94fc7a2116d087d3d65278ff3
+--- /dev/null
++++ b/tests/test_gguf_release_layout_export.py
+@@ -0,0 +1,198 @@
++# SPDX-License-Identifier: AGPL-3.0-only
++# Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
++"""The 16-bit base written for a GGUF-loaded model uses the tensor names of the model's release: llama.cpp's
++converter and transformers 4 read one weight per routed expert, not transformers 5's in-memory expert stacks."""
++
++import json
++
++import pytest
++import torch
++
++from unsloth.models import gguf_packed as gp
++
++
++def _saved(folder):
++    from safetensors.torch import load_file
++
++    tensors = {}
++    for file in folder.glob("*.safetensors"):
++        tensors.update(load_file(str(file)))
++    return tensors
++
++
++def _tiny(model_type):
++    from transformers import AutoConfig, AutoModelForCausalLM
++
++    if model_type == "glm5_next_text":
++        glm = pytest.importorskip("tests.test_gguf_packed_glm5_next")
++        glm._skip_unless_supported()
++        from unsloth.models.gguf_packed_archs import glm5_next_causal_lm
++
++        return glm5_next_causal_lm()(glm._config())
++    if model_type == "lfm2_moe":
++        lfm = pytest.importorskip("tests.test_gguf_packed_lfm2moe")
++        lfm._skip_unless_supported()
++        return AutoModelForCausalLM.from_config(lfm._config())
++    config = AutoConfig.for_model(
++        model_type,
++        vocab_size = 64,
++        hidden_size = 32,
++        intermediate_size = 64,
++        moe_intermediate_size = 48,
++        num_hidden_layers = 2,
++        num_attention_heads = 4,
++        num_key_value_heads = 2,
++        num_experts_per_tok = 2,
++        tie_word_embeddings = False,
++        **{"num_local_experts" if model_type == "minimax_m2" else "num_experts": 3},
++    )
++    return AutoModelForCausalLM.from_config(config)
++
++
++@pytest.mark.parametrize(
++    "model_type", ["qwen2_moe", "qwen3_moe", "glm5_next_text", "lfm2_moe", "minimax_m2"]
++)
++def test_dense_base_has_the_tensors_transformers_releases(tmp_path, model_type):
++    pytest.importorskip("transformers.conversion_mapping")
++    torch.manual_seed(0)
++    model = _tiny(model_type).to(torch.bfloat16)
++    model.save_pretrained(tmp_path / "release")
++    gp.write_gguf_dense_base(model, str(tmp_path / "base"), dtype = torch.bfloat16)
++    want, got = _saved(tmp_path / "release"), _saved(tmp_path / "base")
++    assert any(".experts.2." in name for name in want)
++    assert got.keys() == want.keys()
++    for name, value in want.items():
++        assert torch.equal(got[name], value), name
++
++
++@pytest.mark.parametrize("stack", ["gate_up_proj", "down_proj"])
++def test_split_experts_share_the_stack(stack):
++    # Copies would double the host memory of the largest tensors of the model.
++    value = torch.randn(4, 6, 5)
++    pieces = gp._release_tensors(f"model.layers.0.mlp.experts.{stack}", value, "qwen3_moe")
++    assert len(pieces) == (8 if stack == "gate_up_proj" else 4)
++    base = value.untyped_storage().data_ptr()
++    assert all(p.untyped_storage().data_ptr() == base and p.is_contiguous() for _, p in pieces)
++
++
++@pytest.mark.parametrize("model_type", ["qwen3_5_moe_text", "qwen4_exp_text", "gpt_oss", None])
++def test_models_released_with_stacked_experts_are_written_as_held(model_type):
++    value = torch.randn(4, 6, 5)
++    name = "model.layers.0.mlp.experts.gate_up_proj"
++    pieces = gp._release_tensors(name, value, model_type)
++    assert len(pieces) == 1 and pieces[0][0] == name and pieces[0][1] is value
++
++
++def test_lfm2_moe_lora_merge_reloads(tmp_path, monkeypatch):
++    peft = pytest.importorskip("peft")
++    lfm = pytest.importorskip("tests.test_gguf_packed_lfm2moe")
++    lfm._skip_unless_supported()
++    from transformers import AutoModelForCausalLM
++
++    from unsloth.save import unsloth_generic_save
++
++    if not torch.cuda.is_available():
++        monkeypatch.setattr(torch.cuda, "get_device_name", lambda *args, **kwargs: "")
++    (tmp_path / "src").mkdir()
++    config, state, tensors = lfm._build()
++    packed = lfm._gguf_load(lfm._write(tmp_path / "src" / "tiny.gguf", config, tensors))
++    lora = peft.get_peft_model(
++        packed,
++        peft.LoraConfig(
++            r = 4,
++            lora_alpha = 16,
++            target_modules = ["q_proj", "v_proj"],
++            target_parameters = [
++                "feed_forward.experts.gate_up_proj",
++                "feed_forward.experts.down_proj",
++            ],
++        ),
++    )
++    torch.manual_seed(1)
++    with torch.no_grad():
++        for name, param in lora.named_parameters():
++            if "lora_" in name:
++                param.normal_(0, 0.05)
++    # The same adapter on the dense fp32 weights the GGUF holds.
++    dense = AutoModelForCausalLM.from_config(config).float()
++    dense.load_state_dict(state, strict = False)
++    oracle = peft.get_peft_model(dense, lora.peft_config["default"])
++    peft.set_peft_model_state_dict(oracle, peft.get_peft_model_state_dict(lora))
++    merged = oracle.merge_and_unload().state_dict()
++
++    out = tmp_path / "out"
++    unsloth_generic_save(lora, None, str(out), save_method = "merged_16bit", dtype = torch.float32)
++    saved = _saved(out)
++    # What llama.cpp's LFM2-MoE converter collects per layer: 3 weights of every expert.
++    for expert in range(config.num_experts):
++        for leaf in ("w1", "w2", "w3"):
++            assert f"model.layers.1.feed_forward.experts.{expert}.{leaf}.weight" in saved
++    assert not any(name.endswith(("gate_up_proj", ".down_proj")) for name in saved)
++    reloaded, info = AutoModelForCausalLM.from_pretrained(
++        out, dtype = torch.float32, output_loading_info = True
++    )
++    assert not info["missing_keys"] and not info["unexpected_keys"], info
++    got = reloaded.state_dict()
++    for name, want in merged.items():
++        torch.testing.assert_close(got[name], want, rtol = 1e-5, atol = 1e-5, msg = name)
++    stack = "model.layers.1.feed_forward.experts.gate_up_proj"
++    assert (merged[stack] - state[stack]).abs().max() > 1e-2
++
++
++def test_the_converter_reads_glm5_next_under_its_released_name(tmp_path):
++    from unsloth.save import _gguf_converter_glm5_next_config
++
++    glm = pytest.importorskip("tests.test_gguf_packed_glm5_next")
++    glm._skip_unless_supported()
++    config = {**glm._config().to_dict(), "architectures": ["Glm5NextForCausalLM"]}
++    path = tmp_path / "config.json"
++    path.write_text(json.dumps(config), encoding = "utf-8")
++    before = path.read_bytes()
++    with pytest.raises(RuntimeError, match = "converter"):
++        with _gguf_converter_glm5_next_config(tmp_path):
++            seen = json.loads(path.read_text(encoding = "utf-8"))
++            assert seen["architectures"] == ["Glm5NextForConditionalGeneration"]
++            assert seen["linear_attn_config"]["num_heads"] == config["linear_num_heads"]
++            raise RuntimeError("converter")
++    assert path.read_bytes() == before
++    # A deleted merge (tight disk) stays deleted, and other models' configs are not touched.
++    with _gguf_converter_glm5_next_config(tmp_path):
++        path.unlink()
++    assert not path.exists()
++    path.write_text('{"model_type": "llama"}', encoding = "utf-8")
++    with _gguf_converter_glm5_next_config(tmp_path):
++        assert path.read_text(encoding = "utf-8") == '{"model_type": "llama"}'
++
++
++def test_dense_moe_load_without_an_adapter_saves_the_release(tmp_path, monkeypatch):
++    # gguf_packed = False, finetuned in full or already merged: the save goes through save_pretrained.
++    pytest.importorskip("gguf")
++    qwen = pytest.importorskip("tests.test_gguf_packed_qwen3moe")
++    qwen._skip_unless_supported()
++    from transformers import AutoModelForCausalLM
++
++    from unsloth.save import unsloth_generic_save
++
++    # transformers' own reader ignores the GGUF's expert width: use its Qwen3MoeConfig default.
++    monkeypatch.setitem(qwen._C, "expert_ffn", 768)
++    (tmp_path / "src").mkdir()
++    qwen._write_gguf(qwen._hf_model(), tmp_path / "src" / "tiny.gguf")
++    model = AutoModelForCausalLM.from_pretrained(
++        tmp_path / "src", gguf_file = "tiny.gguf", dtype = torch.bfloat16
++    )
++    gp._remember_gguf_load(model, "tiny.gguf")
++    assert gp.is_gguf_dense_load(model)
++    held = {name: value.clone() for name, value in model.state_dict().items()}
++    before = model._weight_conversions
++    out = tmp_path / "out"
++    unsloth_generic_save(model, None, str(out), save_method = "merged_16bit")
++    assert model._weight_conversions == before and "quantization_config" in vars(model.config)
++    saved = _saved(out)
++    prefix = "model.layers.0.mlp.experts"
++    stack = held[f"{prefix}.gate_up_proj"]
++    for expert, want in enumerate(stack):
++        gate, up = want.chunk(2)
++        assert torch.equal(saved[f"{prefix}.{expert}.gate_proj.weight"], gate)
++        assert torch.equal(saved[f"{prefix}.{expert}.up_proj.weight"], up)
++    assert f"{prefix}.gate_up_proj" not in saved
++    assert "quantization_config" not in json.loads((out / "config.json").read_text())
+diff --git a/tests/test_gguf_tokenizer_matches_release.py b/tests/test_gguf_tokenizer_matches_release.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..60fe84f135dd20c3665171e088948f0b7bde3c4b
+--- /dev/null
++++ b/tests/test_gguf_tokenizer_matches_release.py
+@@ -0,0 +1,205 @@
++# SPDX-License-Identifier: AGPL-3.0-only
++# Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
++# This program is free software: you can redistribute it and/or modify
++# it under the terms of the GNU Affero General Public License as published by
++# the Free Software Foundation, either version 3 of the License, or
++# (at your option) any later version.
++# This program is distributed in the hope that it will be useful,
++# but WITHOUT ANY WARRANTY; without even the implied warranty of
++# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++# GNU Affero General Public License for more details.
++# You should have received a copy of the GNU Affero General Public License
++# along with this program.  If not, see <https://www.gnu.org/licenses/>.
++
++"""A tokenizer built from a GGUF cuts text like the model's own tokenizer.json, or says that it cannot."""
++
++import json
++import struct
++
++import pytest
++
++from unsloth import _gguf_load
++from unsloth.models import gguf_packed as gp
++
++pytest.importorskip("transformers.integrations.gguf.gguf_tokenizer_mapping")
++if gp.gguf_packed_supported() is not None:
++    pytest.skip("packed GGUF loading needs a newer transformers", allow_module_level = True)
++
++
++def _alphabet():
++    from transformers.convert_slow_tokenizer import bytes_to_unicode
++    return list(bytes_to_unicode().values())
++
++
++def _kv(value):
++    if isinstance(value, bool):
++        return 7, struct.pack("<?", value)
++    if isinstance(value, str):
++        data = value.encode()
++        return 8, struct.pack("<Q", len(data)) + data
++    if isinstance(value, int):
++        return 4, struct.pack("<I", value)
++    kinds = {_kv(v)[0] for v in value}
++    return 9, struct.pack("<IQ", kinds.pop(), len(value)) + b"".join(_kv(v)[1] for v in value)
++
++
++def _load(
++    folder,
++    pre,
++    words = (),
++    merges = (),
++    special = (),
++    arch = "llama",
++    **extra,
++):
++    """The tokenizer `from_pretrained(folder, gguf_file = ...)` gives the user."""
++    if not merges:  # a GGUF array needs an entry
++        words, merges = [*words, "~~"], ["~ ~"]
++    tokens = _alphabet() + list(words) + list(special)
++    kinds = [1] * (len(tokens) - len(special)) + [3] * len(special)
++    kv = {
++        "general.architecture": arch,
++        "general.name": "some-model",
++        f"{arch}.context_length": 64,
++        f"{arch}.embedding_length": 64,
++        f"{arch}.block_count": 1,
++        f"{arch}.feed_forward_length": 128,
++        f"{arch}.attention.head_count": 4,
++        "tokenizer.ggml.model": "gpt2",
++        "tokenizer.ggml.tokens": tokens,
++        "tokenizer.ggml.token_type": kinds,
++        "tokenizer.ggml.merges": list(merges),
++        "tokenizer.ggml.eos_token_id": 0,
++        **{k.replace("__", "."): v for k, v in extra.items()},
++    }
++    if pre is not None:
++        kv["tokenizer.ggml.pre"] = pre
++    blob = b"GGUF" + struct.pack("<IQQ", 3, 0, len(kv))
++    for key, value in kv.items():
++        kind, data = _kv(value)
++        blob += struct.pack("<Q", len(key)) + key.encode() + struct.pack("<I", kind) + data
++    (folder / "tok.gguf").write_bytes(blob + b"\0" * ((-len(blob)) % 32))
++    return _gguf_load.load_gguf_tokenizer_if_missing(str(folder), "tok.gguf")
++
++
++def _cut(tokenizer, text):
++    return [tokenizer.decode([i]) for i in tokenizer(text, add_special_tokens = False)["input_ids"]]
++
++
++@pytest.mark.parametrize("pre", ["llama-bpe", "glm4", "tekken", "qwen4"])
++def test_a_word_of_the_vocabulary_stays_whole(tmp_path, pre):
++    # Llama 3's " Việt" has no merge path to its own token: the GGUF tokenizer gave 3 tokens.
++    tokenizer = _load(tmp_path, pre, words = ["ab", "xyz"], merges = ["a b"])
++    assert _cut(tokenizer, "xyz") == ["xyz"]
++    assert _cut(tokenizer, "abx") == ["ab", "x"]
++
++
++@pytest.mark.parametrize(
++    "pre, extra, composed",
++    [
++        ("qwen2", {}, True),
++        ("qwen35", {}, True),
++        ("gpt-4o", {"tokenizer__ggml__normalizer__nfc": True}, True),
++        ("llama-bpe", {}, False),
++    ],
++)
++def test_separate_accents_are_composed_where_the_model_does(tmp_path, pre, extra, composed):
++    tokenizer = _load(tmp_path, pre, **extra)
++    ids = lambda text: tokenizer(text, add_special_tokens = False)["input_ids"]
++    assert (ids("cafe\u0301") == ids("caf\u00e9")) is composed
++
++
++def test_seed_coder_split(tmp_path):
++    # GPT-2's split has no merge across "." and a letter.
++    tokenizer = _load(tmp_path, "seed-coder", words = [".g"], merges = [". g"])
++    assert _cut(tokenizer, "e.g.") == ["e", ".g", "."]
++
++
++def test_the_name_of_the_gguf_is_saved_for_the_way_back(tmp_path):
++    tokenizer = _load(tmp_path, "minimax-m2")
++    tokenizer.save_pretrained(str(tmp_path / "saved"))
++    config = json.loads((tmp_path / "saved" / "tokenizer_config.json").read_text(encoding = "utf-8"))
++    assert config["unsloth_gguf_pre"] == "minimax-m2"
++
++
++def test_falcon3_split(tmp_path):
++    # transformers' table gives Falcon3 the Llama 3 split, which joins "'" with the letters after it.
++    tokenizer = _load(tmp_path, "falcon3", words = ["'t", "ti"], merges = ["' t", "t i"])
++    assert _cut(tokenizer, "'tis") == ["'", "ti", "s"]
++
++
++def test_phi_special_tokens_swallow_whitespace(tmp_path):
++    chat = ["<|user|>", "<|end|>", "<|endoftext|>"]
++    phi4_mini = _load(tmp_path, "gpt-4o", special = chat, arch = "phi3", phi3__rope__dimension_count = 16)
++    assert _cut(phi4_mini, "<|user|>\n a<|end|> b") == ["<|user|>", "a", "<|end|>", "b"]
++    assert _cut(phi4_mini, "<|endoftext|>\na") == ["<|endoftext|>", "\n", "a"]
++    # The same names in another model keep their whitespace.
++    assert _cut(_load(tmp_path, "gpt-4o", special = chat), "<|user|>\na") == ["<|user|>", "\n", "a"]
++    phi4 = _load(tmp_path, "dbrx", special = ["<|im_sep|>", "<|dummy_0|>"])
++    assert _cut(phi4, "a <|im_sep|>\nb") == ["a", "<|im_sep|>", "b"]
++
++
++def _original(path, tokens):
++    from tokenizers import Regex, Tokenizer, models, normalizers, pre_tokenizers
++
++    original = Tokenizer(models.BPE(vocab = {t: i for i, t in enumerate(tokens)}, merges = []))
++    original.normalizer = normalizers.Lowercase()
++    original.pre_tokenizer = pre_tokenizers.Sequence(
++        [
++            pre_tokenizers.Split(Regex(r"\d+|\D+"), behavior = "isolated"),
++            pre_tokenizers.ByteLevel(add_prefix_space = False, use_regex = False),
++        ]
++    )
++    state = json.loads(original.to_str())
++    state["model"]["ignore_merges"] = True
++    path.write_text(json.dumps(state), encoding = "utf-8")
++    return str(path)
++
++
++BASE = {"general__base_model__0__repo_url": "https://huggingface.co/some/Original"}
++
++
++def test_an_unknown_pre_tokenizer_takes_the_original_rules(tmp_path, monkeypatch, capsys):
++    path = _original(tmp_path / "tokenizer_original.json", _alphabet() + ["x-y", "~~"])
++    asked = []
++
++    def download(repo, filename, **kwargs):
++        asked.append((repo, filename))
++        return path
++
++    monkeypatch.setattr("huggingface_hub.hf_hub_download", download)
++    tokenizer = _load(tmp_path, "brand-new", words = ["x-y"], **BASE)
++    assert asked == [("some/Original", "tokenizer.json")]
++    assert _cut(tokenizer, "X-Y1") == ["x-y", "1"]
++    assert "read from tokenizer.json of some/Original" in capsys.readouterr().out
++
++
++@pytest.mark.parametrize("why", ["unreachable", "another vocabulary", "no repo named"])
++def test_an_unknown_pre_tokenizer_warns_once(tmp_path, monkeypatch, capsys, why):
++    path = _original(tmp_path / "tokenizer_original.json", list(reversed(_alphabet())))
++
++    def download(repo, filename, **kwargs):
++        if why == "another vocabulary":
++            return path
++        raise OSError("offline")
++
++    monkeypatch.setattr("huggingface_hub.hf_hub_download", download)
++    extra = {} if why == "no repo named" else BASE
++    tokenizer = _load(
++        tmp_path, None if why == "no repo named" else "brand-new", words = ["x-y"], **extra
++    )
++    assert _cut(tokenizer, "x-y") == ["x", "-", "y"]
++    assert capsys.readouterr().out.count("WARNING: some-model: ") == 1
++
++
++def test_the_rules_are_scoped(tmp_path):
++    from transformers.integrations import gguf
++    from transformers.integrations.gguf import gguf_tokenizer_mapping as mapping
++
++    before = gguf.convert_gguf_tokenizer, gguf.get_gguf_tokenizer, mapping.convert_gguf_tokenizer
++    _load(tmp_path, "qwen2")
++    assert before == (
++        gguf.convert_gguf_tokenizer,
++        gguf.get_gguf_tokenizer,
++        mapping.convert_gguf_tokenizer,
++    )
+diff --git a/tests/test_merged_hub_destination.py b/tests/test_merged_hub_destination.py
+index 26f4bffc2227959d2a35195d3593d6acc7841384..c6a277f31902319369e6e718c7f1ef7aa7f8aa94 100644
+--- a/tests/test_merged_hub_destination.py
++++ b/tests/test_merged_hub_destination.py
+@@ -180,6 +180,7 @@ def saving(monkeypatch, tmp_path):
+         _refuse_mtp_variant = lambda model, variant: None,
+         _attached_mtp_head = lambda model: None,
+         _internal_mtp_save = contextlib.nullcontext,
++        _gguf_dense_load_saveable = contextlib.nullcontext,
+         _stitch_mtp_head = lambda model, directory: None,
+         _mtp_head_tensor_names = lambda model: [],
+         # Separately trained lm_head: these fixtures train no vocab layers.
+diff --git a/unsloth/_cpu_init.py b/unsloth/_cpu_init.py
+index c4c26ac4d6204b68a1a2a8e68b8067cbf615dfa1..ccaa8bed18b4d4ed13f7f796e8242c3d6054203c 100644
+--- a/unsloth/_cpu_init.py
++++ b/unsloth/_cpu_init.py
+@@ -626,7 +626,14 @@ def _cpu_from_pretrained(
+             kwargs["rope_scaling"] = _load_by_file(
+                 "_rope_scaling", "models", "_rope_scaling.py"
+             )._fold_rope_parameters(kwargs.get("rope_scaling"), kwargs)
+-    with packed_load or contextlib.nullcontext(), tokenizer_overrides, pissa_init:
++    tokenizer_hub = contextlib.nullcontext()
++    if kwargs.get("gguf_file"):
++        tokenizer_hub = _gguf_packed_module()._gguf_tokenizer_hub(
++            kwargs.get("model_name", args[0] if args else None),
++            kwargs.get("token"),
++            kwargs.get("local_files_only"),
++        )
++    with packed_load or contextlib.nullcontext(), tokenizer_overrides, tokenizer_hub, pissa_init:
+         model, tokenizer = FastCPUModel.from_pretrained(*args, **kwargs)
+     if _cpu_requested_float32(args, kwargs):
+         # Keep an explicit float32 request in float32; generated RL/SFT trainers would pick fp16 autocast on CPU.
+diff --git a/unsloth/_gguf_load.py b/unsloth/_gguf_load.py
+index 443cddc15ee4b6b5ab850d7efa5e3084ff1be890..b6ef0c3bd6aded807dfb51510744f3cea5882c32 100644
+--- a/unsloth/_gguf_load.py
++++ b/unsloth/_gguf_load.py
+@@ -21,6 +21,7 @@ __all__ = [
+     "recorded_gguf_retry_kwargs",
+     "ADAPTER_GGUF_FILE_KEY",
+     "ADAPTER_GGUF_RECORD",
++    "cache_original_tokenizer",
+     "load_gguf_tokenizer_if_missing",
+ ]
+ 
+@@ -372,10 +373,12 @@ def load_gguf_tokenizer_if_missing(
+     hub_kwargs = {k: v for k, v in hub_kwargs.items() if v is not None}
+     if local_files_only:
+         hub_kwargs["local_files_only"] = True
++    text_rules = _gguf_text_rules(model_name, token, local_files_only)
+     try:
+-        tokenizer = AutoTokenizer.from_pretrained(
+-            model_name, gguf_file = gguf_file, **hub_kwargs, **tokenizer_kwargs
+-        )
++        with text_rules:
++            tokenizer = AutoTokenizer.from_pretrained(
++                model_name, gguf_file = gguf_file, **hub_kwargs, **tokenizer_kwargs
++            )
+     except Exception as error:
+         # Packed-only architectures (qwen4exp) read only inside the packed loader's config scope; Studio asks first.
+         # transformers' own reader also builds configs its model class refuses (Gemma 4 E2B: per-layer feed forward
+@@ -385,7 +388,7 @@ def load_gguf_tokenizer_if_missing(
+         if scope is None:
+             raise
+         try:
+-            with scope:
++            with scope, _gguf_text_rules(model_name, token, local_files_only):
+                 tokenizer = AutoTokenizer.from_pretrained(
+                     model_name, gguf_file = gguf_file, **hub_kwargs, **tokenizer_kwargs
+                 )
+@@ -399,6 +402,29 @@ def load_gguf_tokenizer_if_missing(
+     return _drop_tokens_outside_the_gguf(tokenizer)
+ 
+ 
++def cache_original_tokenizer(gguf_path, token = None):
++    """Call before a local-files-only load of `gguf_path`: a GGUF with a pre-tokenizer name nobody here knows needs the
++    tokenizer.json of the model it was made from. Offline, or nothing to fetch: does nothing."""
++    try:
++        _gguf_packed()._cache_original_tokenizer(gguf_path, token)
++    except Exception:
++        pass
++
++
++def _gguf_text_rules(repo, token, local_files_only):
++    """Scope in which transformers' GGUF tokenizer splits text like the original model's tokenizer."""
++    import contextlib
++
++    scope = contextlib.ExitStack()
++    try:
++        gguf_packed = _gguf_packed()
++        scope.enter_context(gguf_packed._gguf_tokenizer_hub(repo, token, local_files_only))
++        scope.enter_context(gguf_packed._extra_gguf_tokenizer_overrides())
++    except Exception:
++        pass
++    return scope
++
++
+ def _gguf_packed():
+     # The CPU backend imports it without Triton (unsloth.models' __init__ needs Triton).
+     import sys
+diff --git a/unsloth/models/gguf_packed.py b/unsloth/models/gguf_packed.py
+index 1c1106f9874f3f19c64ab68797455aa0d0b087ed..464c8d64e524cc1ac9a5951a1a5a8d3734a9a364 100644
+--- a/unsloth/models/gguf_packed.py
++++ b/unsloth/models/gguf_packed.py
+@@ -3343,6 +3343,7 @@ def _extra_gguf_tokenizer_overrides():
+         if original is not None and not hasattr(original, "_unsloth_split_regex"):
+             wrapped = original
+             tokenizer_module.set_split_regex = _with_extra_splits(original, splits)
++    restore_release = _install_gguf_release_text_rules(tokenizer_module)
+     wrapped_specials = None
+     original_specials = getattr(tokenizer_module, "add_gguf_special_tokens", None)
+     if original_specials is not None and not hasattr(original_specials, "_unsloth_raw_specials"):
+@@ -3357,6 +3358,264 @@ def _extra_gguf_tokenizer_overrides():
+             tokenizer_module.set_split_regex = wrapped
+         if wrapped_specials is not None:
+             tokenizer_module.add_gguf_special_tokens = wrapped_specials
++        restore_release()
++
++
++# What `load_gguf_tokenizer_if_missing` knows about the load: {"repo", "token", "local_files_only"}.
++_GGUF_TOKENIZER_HUB = contextvars.ContextVar("_unsloth_gguf_tokenizer_hub", default = None)
++
++
++@contextlib.contextmanager
++def _gguf_tokenizer_hub(
++    repo,
++    token = None,
++    local_files_only = False,
++):
++    reset = _GGUF_TOKENIZER_HUB.set(
++        {"repo": repo, "token": token, "local_files_only": bool(local_files_only)}
++    )
++    try:
++        yield
++    finally:
++        _GGUF_TOKENIZER_HUB.reset(reset)
++
++
++def _install_gguf_release_text_rules(tokenizer_module):
++    """transformers builds the GGUF tokenizer from its vocabulary, merges and split. Add the text rules the model's
++    own tokenizer.json has beside them, see `_apply_gguf_release_text_rules`. Returns the restore function."""
++    import sys
++
++    package = sys.modules.get(tokenizer_module.__name__.rpartition(".")[0])
++    read = getattr(tokenizer_module, "get_gguf_tokenizer", None)
++    convert = getattr(tokenizer_module, "convert_gguf_tokenizer", None)
++    if package is None or read is None or convert is None or hasattr(convert, "_unsloth_rules"):
++        return lambda: None
++
++    @functools.wraps(read)
++    def get_gguf_tokenizer(gguf_path, *args, **kwargs):
++        architecture, tokenizer_dict, config = read(gguf_path, *args, **kwargs)
++        tokenizer_dict["_unsloth_gguf_path"] = gguf_path
++        return architecture, tokenizer_dict, config
++
++    @functools.wraps(convert)
++    def convert_gguf_tokenizer(architecture, tokenizer_dict, *args, **kwargs):
++        backend, extra = convert(architecture, tokenizer_dict, *args, **kwargs)
++        _apply_gguf_release_text_rules(backend, architecture, tokenizer_dict, tokenizer_module)
++        pre = tokenizer_dict.get("pre_tokenizer_type")
++        if pre and tokenizer_dict.get("tokenizer_type") == "gpt2":
++            # Saved in tokenizer_config.json: a GGUF export writes this name when the converter cannot tell it.
++            extra = {**(extra or {}), "unsloth_gguf_pre": pre}
++        return backend, extra
++
++    convert_gguf_tokenizer._unsloth_rules = True
++    # transformers imports both names from the package at every load.
++    saved = [
++        (m, getattr(m, "get_gguf_tokenizer"), getattr(m, "convert_gguf_tokenizer"))
++        for m in (tokenizer_module, package)
++    ]
++    for module, _, _ in saved:
++        module.get_gguf_tokenizer = get_gguf_tokenizer
++        module.convert_gguf_tokenizer = convert_gguf_tokenizer
++
++    def restore():
++        for module, old_read, old_convert in saved:
++            module.get_gguf_tokenizer, module.convert_gguf_tokenizer = old_read, old_convert
++
++    return restore
++
++
++def _apply_gguf_release_text_rules(backend, architecture, tokenizer_dict, tokenizer_module):
++    """Give `backend` what the model's tokenizer.json has and transformers' GGUF rebuild lacks: accents composed first
++    (NFC), a corrected split, special tokens that swallow the whitespace beside them. For a pre-tokenizer name nobody
++    here knows, take the rules from the original repo's tokenizer.json, else warn once."""
++    from tokenizers import AddedToken, normalizers
++
++    from .gguf_packed_archs import (
++        EXTRA_GGUF_NFC,
++        GGUF_PRE_TOKENIZER_CORRECTIONS,
++        gguf_stripped_specials,
++    )
++
++    tokens = tokenizer_dict.get("tokens") or ()
++    stripped, both_sides = gguf_stripped_specials(architecture, tokens)
++    changed = [
++        AddedToken(
++            t.content, normalized = t.normalized, special = t.special, rstrip = True, lstrip = both_sides
++        )
++        for t in backend.get_added_tokens_decoder().values()
++        if t.content in stripped
++    ]
++    if changed:
++        backend.add_tokens(changed)
++    if tokenizer_dict.get("tokenizer_type") != "gpt2":
++        return
++    pre = tokenizer_dict.get("pre_tokenizer_type")
++    path = tokenizer_dict.get("_unsloth_gguf_path")
++    metadata = _gguf_scalar_metadata(path)
++    if not _knows_gguf_pre_tokenizer(pre, tokenizer_module):
++        _use_original_text_rules(backend, pre, tokens, metadata, path)
++        return
++    if pre in GGUF_PRE_TOKENIZER_CORRECTIONS:
++        backend.pre_tokenizer = _pre_tokenizer_from_json(GGUF_PRE_TOKENIZER_CORRECTIONS[pre])
++    if backend.normalizer is None and (
++        pre in EXTRA_GGUF_NFC or metadata.get("tokenizer.ggml.normalizer.nfc") is True
++    ):
++        backend.normalizer = normalizers.NFC()
++
++
++def _pre_tokenizer_from_json(steps):
++    import json
++    from tokenizers import Tokenizer
++
++    state = {
++        "version": "1.0",
++        "truncation": None,
++        "padding": None,
++        "added_tokens": [],
++        "normalizer": None,
++        "pre_tokenizer": {"type": "Sequence", "pretokenizers": list(steps)},
++        "post_processor": None,
++        "decoder": None,
++        "model": {"type": "BPE", "vocab": {}, "merges": []},
++    }
++    return Tokenizer.from_str(json.dumps(state)).pre_tokenizer
++
++
++def _gguf_scalar_metadata(path):
++    if not path:
++        return {}
++    try:
++        from transformers.integrations.gguf.reader import read_gguf_metadata
++        return read_gguf_metadata(path)[0]
++    except Exception:
++        return {}
++
++
++def _original_tokenizer_repos(
++    metadata,
++    repo,
++    path = None,
++):
++    """Repos that may hold the tokenizer.json a GGUF was made from: `X/Y` of `X/Y-GGUF`, then the one its header names."""
++    names = []
++    cached = re.search(r"models--([^/\\]+)--([^/\\]+)[/\\]snapshots[/\\]", str(path or ""))
++    if cached:
++        repo = "/".join(cached.groups())
++    if isinstance(repo, str) and repo.count("/") == 1 and not os.path.exists(repo):
++        if repo.lower().endswith("-gguf"):
++            names.append(repo[: -len("-gguf")])
++    match = re.fullmatch(
++        r"https://huggingface\.co/([\w.-]+/[\w.-]+?)/?",
++        str(metadata.get("general.base_model.0.repo_url") or ""),
++    )
++    if match and match.group(1) not in names:
++        names.append(match.group(1))
++    return names
++
++
++def _original_tokenizers(metadata, path):
++    """(repo, its tokenizer.json) for each candidate that is reachable or cached. No code of the repo runs."""
++    from huggingface_hub import hf_hub_download
++
++    hub = _GGUF_TOKENIZER_HUB.get() or {}
++    for repo in _original_tokenizer_repos(metadata, hub.get("repo"), path):
++        try:
++            yield (
++                repo,
++                hf_hub_download(
++                    repo,
++                    "tokenizer.json",
++                    token = hub.get("token"),
++                    local_files_only = hub.get("local_files_only", False),
++                ),
++            )
++        except Exception:
++            continue
++
++
++def _knows_gguf_pre_tokenizer(pre, tokenizer_module):
++    from .gguf_packed_archs import (
++        EXTRA_GGUF_PRE_TOKENIZER_SPLIT_SEQUENCES,
++        EXTRA_GGUF_PRE_TOKENIZER_SPLITS,
++        GPT2_SPLIT_GGUF_PRE_TOKENIZERS,
++    )
++    return any(
++        pre in names
++        for names in (
++            getattr(tokenizer_module, "GGUF_PRE_TOKENIZER_SPLITS", ()),
++            EXTRA_GGUF_PRE_TOKENIZER_SPLITS,
++            EXTRA_GGUF_PRE_TOKENIZER_SPLIT_SEQUENCES,
++            GPT2_SPLIT_GGUF_PRE_TOKENIZERS,
++        )
++    )
++
++
++def _cache_original_tokenizer(path, token = None):
++    """Put the original tokenizer.json in the Hub cache when the GGUF at `path` needs it, for loads that then read
++    local files only (Studio)."""
++    tokenizer_module = _gguf_tokenizer_mapping()
++    metadata = _gguf_scalar_metadata(path) if tokenizer_module is not None else {}
++    if metadata.get("tokenizer.ggml.model") != "gpt2" or _knows_gguf_pre_tokenizer(
++        metadata.get("tokenizer.ggml.pre"), tokenizer_module
++    ):
++        return
++    with _gguf_tokenizer_hub(None, token):
++        for _ in _original_tokenizers(metadata, path):
++            pass
++
++
++def _use_original_text_rules(backend, pre, tokens, metadata, path):
++    """Copy the normalizer, split and `ignore_merges` from the original model's tokenizer.json, after checking that it
++    has the vocabulary of this GGUF."""
++    from tokenizers import AddedToken, Tokenizer
++
++    model = metadata.get("general.name") or os.path.basename(str(path or "")) or "this GGUF"
++    problem = (
++        f"Unsloth does not know its pre-tokenizer `{pre}`"
++        if pre
++        else "its header names no pre-tokenizer"
++    )
++    for repo, file in _original_tokenizers(metadata, path):
++        try:
++            original = Tokenizer.from_file(file)
++        except Exception:
++            continue
++        if not _same_vocabulary(original, tokens):
++            continue
++        backend.normalizer = original.normalizer
++        backend.pre_tokenizer = original.pre_tokenizer
++        if hasattr(original.model, "ignore_merges") and hasattr(backend.model, "ignore_merges"):
++            backend.model.ignore_merges = original.model.ignore_merges
++        ours = {t.content: t for t in backend.get_added_tokens_decoder().values()}
++        flagged = [
++            AddedToken(
++                t.content,
++                normalized = ours[t.content].normalized,
++                special = ours[t.content].special,
++                lstrip = t.lstrip,
++                rstrip = t.rstrip,
++            )
++            for t in original.get_added_tokens_decoder().values()
++            if (t.lstrip or t.rstrip) and t.content in ours
++        ]
++        if flagged:
++            backend.add_tokens(flagged)
++        print(
++            f"Unsloth: {model}: {problem}, so the text split is read from tokenizer.json of {repo}."
++        )
++        return
++    print(
++        f"Unsloth: WARNING: {model}: {problem}, and the original model's tokenizer.json could not be read. Text is "
++        "split like GPT-2, so some words get other tokens than in the original model. Put the original tokenizer "
++        "files in the folder of the GGUF and load that folder."
++    )
++
++
++def _same_vocabulary(original, tokens):
++    vocab = original.get_vocab(with_added_tokens = False)
++    return 0 < len(vocab) <= len(tokens) and all(
++        tokens[i] == t for t, i in vocab.items() if i < len(tokens)
++    )
+ 
+ 
+ def _gguf_tokenizer_mapping():
+@@ -6518,6 +6777,44 @@ def _ngram_table_shards(name, value, parts):
+         yield f"{prefix}shard_{i}.weight", chunk.to("cpu", copy = True)
+ 
+ 
++# (gate, up, down) names of model types whose releases store every routed expert as its own weights. transformers
++# stacks them on load; llama.cpp and transformers 4 read only the released names. Types not listed here (Qwen3.5,
++# Qwen4, Gemma 4, gpt-oss) are released stacked, as they are held.
++_PER_EXPERT_RELEASES = {
++    "qwen2_moe": ("gate_proj", "up_proj", "down_proj"),
++    "qwen3_moe": ("gate_proj", "up_proj", "down_proj"),
++    "glm5_next_text": ("gate_proj", "up_proj", "down_proj"),
++    "lfm2_moe": ("w1", "w3", "w2"),
++    "minimax_m2": ("w1", "w3", "w2"),
++}
++
++
++def _release_tensors(name, value, model_type):
++    """(released name, tensor) pairs of a module weight. A split is views of `value`: no extra host memory."""
++    experts = _PER_EXPERT_RELEASES.get(model_type)
++    if experts is None:
++        return [(name, value)]
++    if model_type == "glm5_next_text":
++        name = re.sub(r"\.(attn|ffn)_hc\.(fn|base|scale)$", r".hc_\1_\2", name)
++        name = name.replace(".self_attn.forget_gate.", ".self_attn.")
++        if name.endswith(".self_attn.conv1d.weight"):
++            prefix = name[: -len("conv1d.weight")]
++            return [(f"{prefix}{p}_conv1d.weight", v) for p, v in zip("qkv", value.chunk(3))]
++    elif model_type == "minimax_m2":
++        name = name.replace(".mlp.", ".block_sparse_moe.")
++    prefix, _, stack = name.rpartition(".")
++    if not prefix.endswith(".experts") or stack not in ("gate_up_proj", "down_proj"):
++        return [(name, value)]
++    gate, up, down = experts
++    if stack == "down_proj":
++        return [(f"{prefix}.{e}.{down}.weight", v) for e, v in enumerate(value)]
++    return [
++        (f"{prefix}.{e}.{leaf}.weight", half)
++        for e, v in enumerate(value)
++        for leaf, half in zip((gate, up), v.chunk(2))
++    ]
++
++
+ def _set_ngram_parts(config, parts):
+     holders = [config]
+     if isinstance(config.get("text_config"), dict):
+@@ -6583,6 +6880,7 @@ def write_gguf_dense_base(
+     shards, shard, size, weight_map, total = [], {}, 0, {}, 0
+     ngram_parts = getattr(base.config.get_text_config(), "split_ngram_parts", None) or 1
+     ngram_written = None
++    model_type = getattr(base.config, "model_type", None)
+ 
+     def flush():
+         nonlocal shard, size
+@@ -6609,7 +6907,8 @@ def write_gguf_dense_base(
+             nbytes = value.numel() * value.element_size()
+             if size and size + nbytes > max_shard_bytes:
+                 flush()
+-            shard[piece] = value
++            # Together in one shard: a shard holding part of a stack would keep all of it in host memory.
++            shard.update(_release_tensors(piece, value, model_type))
+             size += nbytes
+             total += nbytes
+         del value
+diff --git a/unsloth/models/gguf_packed_archs.py b/unsloth/models/gguf_packed_archs.py
+index 3459da57056b22864bb8614fcc3f706839d94ed0..7ec49f07cd7f09aae5147f058beb7c3d5659e9e0 100644
+--- a/unsloth/models/gguf_packed_archs.py
++++ b/unsloth/models/gguf_packed_archs.py
+@@ -30,8 +30,12 @@ __all__ = [
+     "EXTRA_GGUF_ARCHS",
+     "EXTRA_GGUF_CONFIG_ARCHS",
+     "EXTRA_GGUF_IGNORE_MERGES",
++    "EXTRA_GGUF_NFC",
+     "EXTRA_GGUF_PRE_TOKENIZER_SPLITS",
+     "EXTRA_GGUF_PRE_TOKENIZER_SPLIT_SEQUENCES",
++    "GGUF_PRE_TOKENIZER_CORRECTIONS",
++    "GPT2_SPLIT_GGUF_PRE_TOKENIZERS",
++    "gguf_stripped_specials",
+     "GGUF_ARCH_LOAD_HOOKS",
+     "GGUF_ARCH_DROPPED_TENSORS",
+ ]
+@@ -1765,12 +1769,26 @@ _QWEN35_SPLIT = (
+     r"(?i:'s|'t|'re|'ve|'m|'ll|'d)|[^\r\n\p{L}\p{N}]?[\p{L}\p{M}]+|\p{N}| ?[^\s\p{L}\p{M}\p{N}]+[\r\n]*|\s*[\r\n]+"
+     r"|\s+(?!\S)|\s+"
+ )
++_QWEN2_SPLIT = (
++    r"(?i:'s|'t|'re|'ve|'m|'ll|'d)|[^\r\n\p{L}\p{N}]?\p{L}+|\p{N}| ?[^\s\p{L}\p{N}]+[\r\n]*|\s*[\r\n]+"
++    r"|\s+(?!\S)|\s+"
++)
++_TEKKEN_SPLIT = (
++    r"[^\r\n\p{L}\p{N}]?[\p{Lu}\p{Lt}\p{Lm}\p{Lo}\p{M}]*[\p{Ll}\p{Lm}\p{Lo}\p{M}]+"
++    r"|[^\r\n\p{L}\p{N}]?[\p{Lu}\p{Lt}\p{Lm}\p{Lo}\p{M}]+[\p{Ll}\p{Lm}\p{Lo}\p{M}]*"
++    r"|\p{N}| ?[^\s\p{L}\p{N}]+[\r\n/]*|\s*[\r\n]+|\s+(?!\S)|\s+"
++)
+ EXTRA_GGUF_PRE_TOKENIZER_SPLITS = {
+     "glm4": _LLAMA3_SPLIT,
+     "glm5": _LLAMA3_SPLIT,
+     "inkling2": _GPT4O_SPLIT,
+     "qwen35": _QWEN35_SPLIT,
+     "qwen4": _QWEN35_SPLIT,
++    "seed-coder": (
++        r"(?i:'s|'t|'re|'ve|'m|'ll|'d)|[^\r\n\p{L}\p{N}]?\p{L}+|\p{N}{1}| ?[^\s\p{L}\p{N}\r\n]+|\s*[\r\n]+"
++        r"|\s+(?!\S)|\s+"
++    ),
++    "stablelm2": _QWEN2_SPLIT,
+ }
+ # `tokenizer.ggml.pre` -> Split regexes applied in order, for a pre-tokenizer transformers' one-regex table cannot hold.
+ # `joyai-llm` (DeepSeek V4 / V4.1) = DeepSeek V3's split, verbatim from DeepSeek V4.1's tokenizer.json (llama.cpp
+@@ -1778,9 +1796,17 @@ EXTRA_GGUF_PRE_TOKENIZER_SPLITS = {
+ EXTRA_GGUF_PRE_TOKENIZER_SPLIT_SEQUENCES = {
+     # Single digits, then GPT-2's split (llama.cpp's SMOLLM pre-type; tokenizer.json is Digits + ByteLevel).
+     **dict.fromkeys(
+-        ("smollm", "codeshell", "exaone", "minerva-7b", "mellum2"),
++        ("smollm", "starcoder", "codeshell", "exaone", "minerva-7b", "mellum2"),
+         (r"\p{N}", r"'s|'t|'re|'ve|'m|'ll|'d| ?\p{L}+| ?\p{N}+| ?[^\s\p{L}\p{N}]+|\s+(?!\S)"),
+     ),
++    # DeepSeek Coder's tokenizer.json, verbatim.
++    "deepseek-coder": (
++        "[\r\n]",
++        r"\s?\p{L}+",
++        r"\s?\p{P}+",
++        "[\u4e00-\u9fa5\u0800-\u4e00\uac00-\ud7ff]+",
++        r"\p{N}",
++    ),
+     "joyai-llm": (
+         r"\p{N}{1,3}",
+         "[\u4e00-\u9fa5\u3040-\u309f\u30a0-\u30ff]+",
+@@ -1788,8 +1814,88 @@ EXTRA_GGUF_PRE_TOKENIZER_SPLIT_SEQUENCES = {
+         "| ?[\\p{P}\\p{S}]+[\r\n]*|\\s*[\r\n]+|\\s+(?!\\S)|\\s+",
+     ),
+ }
+-# `tokenizer.ggml.pre` names llama.cpp tokenizes with `ignore_merges` (as does the model's tokenizer.json).
+-EXTRA_GGUF_IGNORE_MERGES = frozenset({"inkling2"})
++# `tokenizer.ggml.pre` names whose tokenizer.json keeps a whole word that is in the vocabulary (`ignore_merges`).
++EXTRA_GGUF_IGNORE_MERGES = frozenset(
++    {
++        "glm4",
++        "glm5",
++        "inkling2",
++        "lfm2",
++        "llama-bpe",
++        "llama-v3",
++        "llama3",
++        "pixtral",
++        "qwen4",
++        "tekken",
++    }
++)
++# Names whose tokenizer.json composes accents first (NFC). Newer GGUFs also say so in `tokenizer.ggml.normalizer.nfc`.
++EXTRA_GGUF_NFC = frozenset({"deepseek-r1-qwen", "minimax-m2", "qwen2", "qwen35", "seed-coder"})
++# Names whose split in transformers' table differs from the model's tokenizer.json, as tokenizer.json spells it.
++GGUF_PRE_TOKENIZER_CORRECTIONS = {
++    # Punctuation runs, GPT-2's split, then single digits of the byte spelling.
++    "falcon3": (
++        {"type": "Punctuation", "behavior": "Contiguous"},
++        {"type": "ByteLevel", "add_prefix_space": False, "trim_offsets": True, "use_regex": True},
++        {"type": "Digits", "individual_digits": True},
++    ),
++    "pixtral": (
++        {
++            "type": "Split",
++            "pattern": {"Regex": _TEKKEN_SPLIT},
++            "behavior": "Isolated",
++            "invert": False,
++        },
++        {"type": "ByteLevel", "add_prefix_space": False, "trim_offsets": True, "use_regex": False},
++    ),
++}
++# Names that use GPT-2's own split, which the GGUF tokenizer starts from.
++GPT2_SPLIT_GGUF_PRE_TOKENIZERS = frozenset(
++    {
++        "a.x-4.0",
++        "exaone4",
++        "gigachat",
++        "gpt-2",
++        "granite-docling",
++        "jais",
++        "jina-de",
++        "jina-es",
++        "jina-v1-en",
++        "jina-v2-code",
++        "jina-v2-de",
++        "jina-v2-es",
++        "mellum",
++        "modern-bert",
++        "mpt",
++        "olmo",
++        "phi-2",
++        "roberta-bpe",
++        "trillion",
++    }
++)
++_PHI3_STRIPPED = frozenset(
++    {"</s>", "<|assistant|>", "<|end|>", "<|system|>", "<|user|>"}
++    | {f"<|placeholder{i}|>" for i in range(1, 7)}
++    | {"<|tool|>", "<|/tool|>", "<|tool_call|>", "<|/tool_call|>", "<|tool_response|>", "<|tag|>"}
++)
++
++
++def gguf_stripped_specials(architecture, tokens):
++    """Special tokens that swallow the whitespace beside them in the model's tokenizer.json, which a GGUF cannot say:
++    ({token}, strips the left side too). Phi-3 / 3.5 / Phi-4-mini: the right side; Phi-4: both."""
++    tokens = set(tokens)
++    if {"<|im_sep|>", "<|dummy_0|>"} <= tokens:
++        kept = {
++            t
++            for t in tokens
++            if t in ("<|endoftext|>", "<|im_start|>", "<|im_end|>", "<|im_sep|>")
++            or t.startswith(("<|dummy_", "<|fim_"))
++        }
++        return kept, True
++    if architecture == "phi3":
++        return tokens & _PHI3_STRIPPED, False
++    return set(), False
++
+ 
+ # gguf `general.architecture` -> builder taking the model config
+ EXTRA_GGUF_ARCHS = {
+diff --git a/unsloth/models/loader.py b/unsloth/models/loader.py
+index 7dc6c6f47812321a186fded033b0bef7be795dcd..5f78e8805526f9f871c90a98f0faf63180b07412 100644
+--- a/unsloth/models/loader.py
++++ b/unsloth/models/loader.py
+@@ -3810,6 +3810,10 @@ class FastModel(FastBaseModel):
+             trust_remote_code = trust_remote_code,
+         )
+         model_types_all = ",".join(model_types) + ","
++        if getattr(_model_type_config, "model_type", None) == "glm5_next_text":
++            # A merged save of a GLM-5.3-Flash GGUF is text only, and transformers has no causal LM class for it.
++            from .gguf_packed_archs import glm5_next_causal_lm
++            glm5_next_causal_lm()
+         _maybe_advise_fla_install(model_types)
+         _raise_if_modeling_ignores_config(model_config, model_types)
+         _vllm_unsupported = _vllm_unsupported_model_types(model_types) if fast_inference else []
+diff --git a/unsloth/save.py b/unsloth/save.py
+index 1a109ad541ab394666c081754702dd374591d282..d70c1659f9dbf73ccbc9161053d31fb4f6014aac 100644
+--- a/unsloth/save.py
++++ b/unsloth/save.py
+@@ -719,6 +719,33 @@ def _gguf_converter_remote_code(approved):
+             os.environ["HF_MODULES_CACHE"] = existing
+ 
+ 
++@contextmanager
++def _gguf_converter_glm5_next_config(directory):
++    """convert_hf_to_gguf.py only knows GLM-5.3-Flash as Glm5NextForConditionalGeneration: give the text-only model a
++    GGUF load builds that config while the converter runs. The folder's own config is what loads it again."""
++    path = os.path.join(str(directory), "config.json")
++    try:
++        with open(path, "rb") as f:
++            original = f.read()
++        config = json.loads(original)
++    except (OSError, ValueError):
++        config = {}
++    if config.get("model_type") != "glm5_next_text":
++        yield
++        return
++    from .models.gguf_packed_archs import glm5_next_lora_gguf_base_config
++
++    try:
++        with open(path, "w", encoding = "utf-8") as f:
++            json.dump(glm5_next_lora_gguf_base_config(config), f, indent = 2)
++        yield
++    finally:
++        # A tight disk may have deleted the merged folder by now.
++        if os.path.exists(path):
++            with open(path, "wb") as f:
++                f.write(original)
++
++
+ def _normalize_compressed_method(save_method):
+     """(scheme, needs_calibration, suffix) if `save_method` is an FP8/FP4 compressed export, else None. Near-miss unsupported FP8/FP4 names raise a precise error instead of falling through to the generic "unknown save_method"."""
+     if not isinstance(save_method, str):
+@@ -955,9 +982,15 @@ def _gguf_dense_load_saveable(model):
+     }.values():
+         if "quantization_config" in vars(cfg):
+             popped.append((cfg, vars(cfg).pop("quantization_config")))
++    # The load leaves [], "nothing to undo"; None lets save_pretrained write a MoE's experts as they are released.
++    no_conversions = vars(model).get("_weight_conversions") == []
++    if no_conversions:
++        model._weight_conversions = None
+     try:
+         yield
+     finally:
++        if no_conversions:
++            model._weight_conversions = []
+         for cfg, value in popped:
+             cfg.quantization_config = value
+         for owner, quantizer in detached:
+@@ -4599,6 +4632,11 @@ def _release_layout_for_merged_save(model, save_directory, save_method):
+     # A merged folder has no PEFT base to read the release config from later. 4-bit keeps its quantization_config.
+     if "16bit" not in str(save_method) or not os.path.isdir(str(save_directory)):
+         return False
++    try:
++        from unsloth_zoo.saving_utils import add_transformers_4_config_keys
++        add_transformers_4_config_keys(os.path.join(str(save_directory), "config.json"))
++    except ImportError:
++        pass  # an older unsloth_zoo
+     return _restore_lfm3_audio_release_config(model, save_directory)
+ 
+ 
+@@ -6080,7 +6118,10 @@ def unsloth_save_pretrained_gguf(
+         raise
+ 
+     try:
+-        with _gguf_converter_remote_code(remote_code_approved):
++        with (
++            _gguf_converter_remote_code(remote_code_approved),
++            _gguf_converter_glm5_next_config(save_directory),
++        ):
+             all_file_locations, want_full_precision, is_vlm_update = save_to_gguf(
+                 model_name = model_name,
+                 model_type = model_type,
+@@ -8958,6 +8999,7 @@ def unsloth_generic_save(
+                 dtype = torch.float32 if _requests_float32(dtype) else None,
+                 max_shard_bytes = _shard_bytes(max_shard_size),
+             )
++            _release_layout_for_merged_save(model, save_directory, save_method)
+             if getattr(model, "generation_config", None) is not None:
+                 model.generation_config.save_pretrained(save_directory)
+             if tokenizer is not None:
+@@ -9034,7 +9076,7 @@ def unsloth_generic_save(
+         _uncast_state_dict = dict(state_dict) if _cast_shards is not None else None
+ 
+         print(f"Unsloth: Saving full fine-tuned model to '{save_directory}' ...")
+-        with _internal_mtp_save():
++        with _internal_mtp_save(), _gguf_dense_load_saveable(model):
+             with _cast_shards if _cast_shards is not None else nullcontext():
+                 model.save_pretrained(save_directory, **_save_kwargs)
+             if _cast_shards is not None and not _cast_shards.engaged:
