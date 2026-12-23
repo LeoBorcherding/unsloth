@@ -135,6 +135,7 @@ import {
   PencilEdit02Icon,
   Refresh01Icon,
   LayoutAlignLeftIcon,
+  Notebook01Icon,
   Sun03Icon,
   UserCircleIcon,
   ViewIcon,
@@ -3641,6 +3642,19 @@ export function AppSidebar() {
         preloadSilently(router.preloadRoute({ to: "/studio" }));
       },
     },
+    notebooks: {
+      icon: Notebook01Icon,
+      label: t("shell.navigation.notebooks"),
+      active: pathname === "/notebooks",
+      onClick: () => {
+        navigateFromRow({ to: "/notebooks" });
+        closeMobileIfOpen();
+      },
+      onIntent: () => {
+        preloadSilently(router.preloadRoute({ to: "/notebooks" }));
+      },
+    },
+    // A host with no video device at all is disabled with a hint instead of bouncing off the root guard.
     video: {
       icon: FlimSlateIcon,
       label: t("shell.navigation.video"),
