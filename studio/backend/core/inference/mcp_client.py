@@ -570,7 +570,11 @@ def _rewrite_error(error: BaseException, rewrite) -> None:
 _NOT_A_KEY = re.compile(r"[a-z._-]+|--.*|.*[/\\@].*")
 
 
-def _hide_address(error: BaseException, url: str) -> None:
+# A flag or NAME=value that names a credential: its value is private whatever its letters.
+_CREDENTIAL_NAME = re.compile(r"-*[\w.-]*(?:key|token|secret|passw|auth)[\w.-]*", re.IGNORECASE)
+
+
+def _address_scrubber(url: str):
     """Hides what could be a key. A URL with a login or a query, or sharing a key-like piece with the app's address (a
     redirect can move one), keeps its host only, and the piece on its own is dropped. Other URLs stay: a
     docs link, or the address a redirect says to use instead."""
@@ -579,8 +583,12 @@ def _hide_address(error: BaseException, url: str) -> None:
         try:
             exe, *args = parse_stdio_command(url)
         except ValueError:
-            return
+            return None
         words, values = [word for arg in args for word in re.split(r"[=:\s]", arg)], []
+        for arg, following in zip(args, [*args[1:], ""]):
+            name, sep, value = arg.partition("=")
+            if _CREDENTIAL_NAME.fullmatch(name) and (sep or name.startswith("-")):
+                values.append(value if sep else following)
     else:
         parts = urlsplit(url)
         userinfo = parts.netloc.rpartition("@")[0]
@@ -602,7 +610,12 @@ def _hide_address(error: BaseException, url: str) -> None:
             text = text.replace(piece, "...")
         return text
 
-    _rewrite_error(error, rewrite)
+    return rewrite
+
+
+def _hide_address(error: BaseException, url: str) -> None:
+    if (rewrite := _address_scrubber(url)) is not None:
+        _rewrite_error(error, rewrite)
 
 
 class _HideAddresses(logging.Filter):
@@ -717,6 +730,9 @@ def capture_stdio_stderr(url: str, captured: StdioStderr):
             sink.seek(0)
             text = sink.read().decode("utf-8", "replace")
             sink.close()
+            # A server that fails often quotes the key it was given; this is replayed to the log.
+            if text and (scrub := _address_scrubber(url)) is not None:
+                text = scrub(text)
             if text and sys.stderr is not None:
                 sys.stderr.write(text)
         except (OSError, ValueError):

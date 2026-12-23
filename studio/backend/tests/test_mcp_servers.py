@@ -3768,3 +3768,22 @@ def test_restored_mcp_schemas_keep_the_newest_that_fit(tmp_path, monkeypatch):
         assert mcp_restored_names(messages, listed, both) == (specs["query2"]["function"]["name"],)
     finally:
         set_mcp_listing_context_tokens(None)
+
+
+@pytest.mark.parametrize(
+    "arguments", ["--api-key lowercasekey", "--token=lowercasekey", "API_KEY=lowercasekey"]
+)
+def test_a_lowercase_value_after_a_credential_flag_is_hidden(arguments):
+    from core.inference import mcp_client
+
+    error = RuntimeError("Invalid API key: lowercasekey (some-server, mcp-server)")
+    mcp_client._hide_address(error, f"npx -y some-server {arguments}")
+    assert str(error) == "Invalid API key: ... (some-server, mcp-server)"
+
+
+def test_a_lowercase_word_after_a_plain_argument_stays():
+    from core.inference import mcp_client
+
+    error = RuntimeError("cannot open workspace monkeybusiness")
+    mcp_client._hide_address(error, "npx -y some-server monkey workspace monkeybusiness")
+    assert str(error) == "cannot open workspace monkeybusiness"
