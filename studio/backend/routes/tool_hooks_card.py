@@ -50,7 +50,7 @@ def _suggestion(session_id: str, approval_id: str) -> Optional[str]:
     if not shown or len(shown) > MAX_COMMAND_CHARS or not shown.isprintable():
         return None
     # The saved rule must let this very call through next time (no `;`, `|`, `$`, redirects...).
-    if not _allow_covers(re.compile(_exact_pattern(shown), re.IGNORECASE), command):
+    if not _allow_covers(re.compile(_exact_pattern(shown), re.IGNORECASE), command, shell = True):
         return None
     return shown
 
