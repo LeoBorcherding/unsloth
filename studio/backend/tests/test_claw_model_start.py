@@ -301,3 +301,23 @@ async def test_a_pick_made_while_the_last_one_settles_is_kept(claw, monkeypatch)
     assert await _until(lambda: service.models.pick_task.done())
     assert studio.loads == [FIRST, SECOND, "owner/huge-GGUF", FIRST]
     assert studio.model == service.config["model"] == claw_config.load_config()["model"] == FIRST
+
+
+async def test_a_failed_load_at_start_does_not_break_the_next_message(claw, monkeypatch):  # noqa: F811
+    service, _script, _fake = claw
+
+    async def nothing_loaded(_keeper):
+        return {"ready": False, "loading": False, "model": None, "context": None}
+
+    async def missing(_keeper, _model, *_args):
+        return False, "Repository not found."
+
+    monkeypatch.setattr(ModelKeeper, "model_state", nothing_loaded)
+    monkeypatch.setattr(ModelKeeper, "load_model", missing)
+    monkeypatch.setattr(keepwarm, "get_last_unloaded_model", lambda: None)
+    keeper = service.models
+    keeper.loading_task = asyncio.create_task(keeper._preload(CONFIGURED))
+    assert await keeper.loading_task == (False, "Repository not found.")
+    # The next turn reads the start's load; before, unpacking its None raised TypeError.
+    await keeper._check_load(CONFIGURED, notify = False)
+    assert keeper.load_failures == 1 and keeper.loading_task is None
