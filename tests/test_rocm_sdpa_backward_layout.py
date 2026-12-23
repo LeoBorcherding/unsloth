@@ -5,6 +5,8 @@
 promises the query's layout, so a compiled backward fails Inductor's stride assert (#17548). The
 probe compares one real backward with the fake one; only backends that disagree are turned off."""
 
+import itertools
+
 import pytest
 
 torch = pytest.importorskip("torch")
@@ -90,11 +92,11 @@ def test_the_real_sdpa_backwards_here_match_their_fake_kernels():
     for name in reported:
         probe = fixes._SDPA_BACKWARD_PROBES[name]
         failed = False
-        for s, h, d in ((16, 2, 64), (93, 4, 256)):
-            q, k, v = (
-                torch.randn(1, s, h, d, device = DEVICE, dtype = dtype).transpose(1, 2)
-                for _ in range(3)
-            )
+        for (s, h, d), transposed in itertools.product(((16, 2, 64), (93, 4, 256)), (True, False)):
+            shape = (1, s, h, d) if transposed else (1, h, s, d)
+            q, k, v = (torch.randn(shape, device = DEVICE, dtype = dtype) for _ in range(3))
+            if transposed:
+                q, k, v = (t.transpose(1, 2) for t in (q, k, v))
             torch._dynamo.reset()
             try:
                 torch.compile(lambda q, k, v: [g * 2 for g in probe(q, k, v)])(q, k, v)
