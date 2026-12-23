@@ -629,8 +629,8 @@ function RootLayout() {
     standalone?: boolean;
   }) => {
     const chatRuntime = useChatRuntimeStore.getState();
-    // Off Chat, the hidden runtime project must not become the new chat's project.
-    const openProjectId = isChatRoute ? chatRuntime.activeProjectId : null;
+    // Only on /chat: elsewhere (the Agent window too) the runtime's project is hidden or the Agent's own.
+    const openProjectId = pathname === "/chat" ? chatRuntime.activeProjectId : null;
     const projectId = options?.standalone ? null : openProjectId;
     const incognito = options?.incognito ?? (!projectId && newChatsStartTemporary());
     chatRuntime.setActiveThreadId(null);
