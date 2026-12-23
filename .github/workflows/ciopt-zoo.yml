@@ -1,0 +1,56 @@
+name: ciopt-zoo-trace
+on:
+  push:
+    branches: ['ciopt-zoo-trace']
+permissions:
+  contents: read
+jobs:
+  trace:
+    strategy:
+      fail-fast: false
+      matrix:
+        combo:
+          - {id: pyproject, t: "__from_pyproject__", r: "__from_pyproject__"}
+          - {id: t4576, t: "transformers==4.57.6", r: "trl>=0.18.2,<1.0.0"}
+          - {id: tlatest, t: "transformers>=5,<=5.27.1", r: "trl>=1,<2"}
+        shard: [1, 2, 3]
+    name: trace ${{ matrix.combo.id }} ${{ matrix.shard }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    env:
+      PROTOCOL_BUFFERS_PYTHON_IMPLEMENTATION: python
+      PYTHONPATH: ${{ github.workspace }}/studio
+      UNSLOTH_COMPILE_DISABLE: '1'
+      UNSLOTH_IS_PRESENT: '1'
+      PYTEST_TIMEOUT: 300
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with: {persist-credentials: false}
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with: {python-version: '3.12'}
+      - uses: ./.github/actions/core-cpu-setup
+        with:
+          transformers-spec: ${{ matrix.combo.t }}
+          trl-spec: ${{ matrix.combo.r }}
+          unsloth-zoo-ref: 52708e36839fdcdca718e41d350972a3a46ecbd4
+      - run: sudo apt-get install -y strace || (sudo apt-get update && sudo apt-get install -y strace)
+      - name: traced pass without the conftest import
+        working-directory: ${{ runner.temp }}/unsloth-zoo
+        run: |
+          X=$GITHUB_WORKSPACE/.github/zooexp; O=$RUNNER_TEMP/o; mkdir -p $O; pip freeze > $O/freeze.txt
+          ls -la $(python -c 'import site;print(site.getsitepackages()[0])') | grep -i unsloth || true
+          python $X/patch_conftest.py
+          strace -f -y --seccomp-bpf -e trace=file,process -o "|grep -aE '$GITHUB_WORKSPACE|clone|fork|ZTMARK|unsloth-[0-9]' > $RUNNER_TEMP/tr.txt" python $X/fz.py $O ${{ matrix.shard }}/3
+          wc $RUNNER_TEMP/tr.txt
+          python $X/attrib.py $RUNNER_TEMP/tr.txt $GITHUB_WORKSPACE $O/ev.json
+          head -c 3000000 $RUNNER_TEMP/tr.txt | gzip > $O/tr_head.gz
+      - name: rerun what did not fully pass, with the conftest import
+        if: ${{ !cancelled() }}
+        working-directory: ${{ runner.temp }}/unsloth-zoo
+        run: python $GITHUB_WORKSPACE/.github/zooexp/fz.py $RUNNER_TEMP/o ${{ matrix.shard }}/3 --files $RUNNER_TEMP/o/redo.txt --normal
+      - if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
+        with:
+          name: tr-${{ matrix.combo.id }}-${{ matrix.shard }}
+          path: ${{ runner.temp }}/o
+          retention-days: 7
