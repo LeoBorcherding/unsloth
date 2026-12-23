@@ -45535,6 +45535,7 @@ def _servable_catalog_scan(catalog, catalog_at: Optional[float]):
 def _servable_catalog_rows(
     catalog, catalog_at: Optional[float] = None
 ) -> list[tuple[object, bool, tuple[str, ...], bool]]:
+    """Only the scan is cached; residency and the HF snapshot are read per request. Always call via asyncio.to_thread: it stats files and reads the singleton"""
     from core.inference.local_model_resolver import local_load_dir
     return [
         (
