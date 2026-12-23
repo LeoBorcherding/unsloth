@@ -239,6 +239,15 @@ def hf_dns_dead(timeout: float = 2.0) -> bool:
 _HF_REACHABILITY_TTL_S = 5.0
 _hf_reachability: Optional[tuple] = None
 _hf_reachability_lock = threading.Lock()
+# A dead route makes every probe run to its timeouts (~8s), so once a verdict says "unreachable" each later
+# check waits only this long for a fresh probe and keeps the old verdict while it finishes in the background.
+# A reachable Hub answers well inside the budget, so reconnecting still recovers on the next request.
+_HF_UNREACHABLE_RECHECK_BUDGET_S = 1.5
+_HF_UNREACHABLE_STALE_S = 600.0
+_hf_recheck: Optional[threading.Thread] = None
+_hf_recheck_lock = threading.Lock()
+# Bumped by reset_hf_reachability_cache so a recheck started before it cannot write its verdict after it.
+_hf_reachability_generation = 0
 
 
 def _reachability_fresh(entry) -> bool:
@@ -278,23 +287,72 @@ def _pin_reachability(verdict: bool) -> bool:
     return verdict
 
 
+def _probe_hf_endpoint_unreachable(timeout: int) -> bool:
+    try:
+        from utils.transformers_version import hf_endpoint_unreachable
+
+        # Both flags off for the same reason: an ambiguous answer must not force offline.
+        return hf_endpoint_unreachable(
+            timeout,
+            gateway_errors_offline = False,
+            proxy_timeouts_offline = False,
+        )
+    except Exception:
+        return False
+
+
+def _recheck_stale_unreachable(cached, timeout: int = 3) -> Optional[bool]:
+    """For an expired "unreachable" verdict: a fresh probe if it answers within the budget, else that verdict. None
+    when the memo holds no such verdict, so the caller probes as usual."""
+    if (
+        cached is None
+        or not cached[1]
+        or time.monotonic() - cached[0] >= _HF_UNREACHABLE_STALE_S
+        or hf_probe_disabled()
+    ):
+        return None
+    global _hf_recheck
+    with _hf_recheck_lock:
+        thread = _hf_recheck
+        if thread is None or not thread.is_alive():
+            generation = _hf_reachability_generation
+
+            def _run() -> None:
+                global _hf_reachability
+                unreachable = _probe_hf_endpoint_unreachable(timeout)
+                with _hf_reachability_lock:
+                    if generation == _hf_reachability_generation:
+                        _hf_reachability = (time.monotonic(), unreachable)
+
+            thread = threading.Thread(target = _run, name = "hf-reachability-recheck", daemon = True)
+            _hf_recheck = thread
+            thread.start()
+    thread.join(_HF_UNREACHABLE_RECHECK_BUDGET_S)
+    if thread.is_alive():
+        return True
+    latest = _hf_reachability
+    return True if latest is None else latest[1]
+
+
 def hf_reachability_memo() -> Optional[bool]:
-    """The pinned or memoised verdict while still usable, else None. Lets a caller skip a cheaper-but-still-slow shortcut it has already effectively run: one request opens several guards, and repeating a 2s DNS lookup per guard adds up. Lock-free like force_hf_offline_active: the tuple read is atomic."""
+    """The pinned or memoised verdict while still usable, else None. Lets a caller skip a cheaper-but-still-slow shortcut it has already effectively run: one request opens several guards, and repeating a 2s DNS lookup per guard adds up. An expired "unreachable" verdict is rechecked within _HF_UNREACHABLE_RECHECK_BUDGET_S instead of returning None."""
     pinned = _hf_reachability_pin.get()
     if pinned:
         return pinned[0]
     cached = _hf_reachability
     if not _reachability_fresh(cached):
-        return None
+        rechecked = _recheck_stale_unreachable(cached)
+        return None if rechecked is None else _pin_reachability(rechecked)
     # Answering from the memo produces a verdict, and a warm memo is the usual first one.
     return _pin_reachability(cached[1])
 
 
 def reset_hf_reachability_cache() -> None:
     """Drop the memoised verdict so the next call re-probes (tests, network changes)."""
-    global _hf_reachability
+    global _hf_reachability, _hf_reachability_generation
     with _hf_reachability_lock:
         _hf_reachability = None
+        _hf_reachability_generation += 1
 
 
 def hf_unreachable(timeout: int = 3) -> bool:
@@ -311,22 +369,15 @@ def hf_unreachable(timeout: int = 3) -> bool:
     cached = _hf_reachability
     if _reachability_fresh(cached):
         return _pin_reachability(cached[1])
+    rechecked = _recheck_stale_unreachable(cached, timeout)
+    if rechecked is not None:
+        return _pin_reachability(rechecked)
 
     with _hf_reachability_lock:
         cached = _hf_reachability
         if _reachability_fresh(cached):
             return _pin_reachability(cached[1])
-        try:
-            from utils.transformers_version import hf_endpoint_unreachable
-
-            # Both flags off for the same reason: an ambiguous answer must not force offline.
-            unreachable = hf_endpoint_unreachable(
-                timeout,
-                gateway_errors_offline = False,
-                proxy_timeouts_offline = False,
-            )
-        except Exception:
-            unreachable = False
+        unreachable = _probe_hf_endpoint_unreachable(timeout)
         _hf_reachability = (time.monotonic(), unreachable)
         return _pin_reachability(unreachable)
 
