@@ -152,6 +152,125 @@ export const LR_DEFAULT_LORA = 2e-4;
 export const LR_DEFAULT_FULL = 2e-5;
 export const LR_DEFAULT_CPT = 5e-5;
 export const LR_DEFAULT_DECISION_FULL = 2.5e-5;
+/** GRPO policy updates (Unsloth's GRPO notebooks); the SFT default is far too high for them. */
+export const LR_DEFAULT_GRPO = 5e-6;
+/** DPO / ORPO / KTO (Unsloth's preference notebooks train at 5e-6 to 8e-6). */
+export const LR_DEFAULT_PREFERENCE = 5e-6;
+
+export const PREFERENCE_METHODS = ["dpo", "orpo", "kto"] as const;
+export type PreferenceMethod = (typeof PREFERENCE_METHODS)[number];
+export type DpoLossType = "sigmoid" | "ipo" | "hinge";
+export type KtoLossType = "kto" | "apo_zero_unpaired";
+export type PreferenceLossType = DpoLossType | KtoLossType;
+
+/** Blank columns auto-detect; null numbers keep TRL's defaults. */
+export interface PreferenceConfig {
+  method: PreferenceMethod;
+  promptColumn: string;
+  chosenColumn: string;
+  rejectedColumn: string;
+  /** KTO only. */
+  completionColumn: string;
+  /** KTO only. */
+  labelColumn: string;
+  systemPrompt: string;
+  beta: number | null;
+  lossType: PreferenceLossType | null;
+  desirableWeight: number | null;
+  undesirableWeight: number | null;
+  maxPromptLength?: number;
+}
+
+export const DEFAULT_PREFERENCE_CONFIG: PreferenceConfig = {
+  method: "dpo",
+  promptColumn: "",
+  chosenColumn: "",
+  rejectedColumn: "",
+  completionColumn: "",
+  labelColumn: "",
+  systemPrompt: "",
+  beta: null,
+  lossType: null,
+  desirableWeight: null,
+  undesirableWeight: null,
+};
+
+export const GRPO_REWARD_TYPES = [
+  "numeric_match",
+  "exact_match",
+  "xml_format",
+  "regex_match",
+  "length_penalty",
+  "python",
+] as const;
+export type GrpoRewardType = (typeof GRPO_REWARD_TYPES)[number];
+
+/** Prefilled when a reward is switched to Custom Python. */
+export const GRPO_PYTHON_REWARD_TEMPLATE = `def reward(prompts, completions, answer=None, **kwargs):
+    """One float (or None to skip) per completion; dataset columns arrive as keyword arguments."""
+    return [0.0 for _ in completions]
+`;
+
+export interface GrpoReward {
+  type: GrpoRewardType;
+  weight: number;
+  /** regex_match only. */
+  pattern?: string;
+  /** numeric_match only: absolute tolerance. */
+  tolerance?: number;
+  /** length_penalty only. */
+  targetChars?: number;
+  /** python only: scored in the OS sandbox, never in the server. */
+  code?: string;
+  /** Request fields the UI has no control for (API runs, YAML), sent back unchanged. */
+  options?: GrpoRewardOptions;
+}
+
+export interface GrpoRewardOptions {
+  extract?: "auto" | "full" | "xml_answer" | "boxed" | "hash" | "last_line" | "last_number";
+  case_sensitive?: boolean;
+  full_match?: boolean;
+  think_tag?: string;
+  answer_tag?: string | null;
+}
+
+export type GrpoLossType = "grpo" | "bnpo" | "dr_grpo" | "dapo";
+
+/** Optional fields left null keep Unsloth's GRPO defaults. */
+export interface GrpoConfig {
+  promptColumn: string;
+  answerColumn: string;
+  systemPrompt: string;
+  numGenerations: number;
+  maxCompletionLength: number;
+  /** No UI control; kept so a restored run keeps its prompt budget. */
+  maxPromptLength?: number | null;
+  temperature: number;
+  beta: number | null;
+  lossType: GrpoLossType | null;
+  useVllm: boolean;
+  vllmGpuMemoryUtilization: number | null;
+  importanceSamplingCorrection: boolean | null;
+  rewards: GrpoReward[];
+}
+
+export const DEFAULT_GRPO_CONFIG: GrpoConfig = {
+  promptColumn: "",
+  answerColumn: "",
+  systemPrompt: "",
+  numGenerations: 4,
+  maxCompletionLength: 256,
+  temperature: 1,
+  beta: null,
+  lossType: null,
+  useVllm: false,
+  vllmGpuMemoryUtilization: null,
+  importanceSamplingCorrection: null,
+  rewards: [
+    { type: "numeric_match", weight: 2 },
+    { type: "xml_format", weight: 0.5 },
+  ],
+};
 
 // Also the advanced-settings summary's "unchanged" reference while CPT is selected.
 export const CPT_LORA_HYPERPARAMS = {
@@ -159,35 +278,6 @@ export const CPT_LORA_HYPERPARAMS = {
   loraAlpha: 32,
   loraVariant: "rslora",
 } as const;
-
-// The answer format every Unsloth GRPO notebook puts in the system prompt; the default rewards grade it.
-export const GRPO_DEFAULT_SYSTEM_PROMPT =
-  "Respond in the following format:\n<reasoning>\n...\n</reasoning>\n<answer>\n...\n</answer>";
-
-// Kept out of DEFAULT_HYPERPARAMS so the advanced-settings summary does not count them.
-export const DEFAULT_RL_SETTINGS = {
-  trainingObjective: "sft" as import("@/types/training").TrainingObjective,
-  rlBeta: null as number | null,
-  rlMaxPromptLength: null as number | null,
-  rlRoleMapping: {} as Record<string, string>,
-  grpoNumGenerations: 4,
-  grpoMaxCompletionLength: null as number | null,
-  grpoTemperature: 1.0,
-  grpoSystemPrompt: GRPO_DEFAULT_SYSTEM_PROMPT,
-  grpoEnableThinking: false,
-  grpoVariant: "dapo" as import("@/types/training").GrpoVariant,
-  grpoMaskTruncatedCompletions: false,
-  grpoEpsilonHigh: null as number | null,
-  grpoPythonRewardIsolation:
-    "required" as import("@/types/training").GrpoPythonRewardIsolation,
-  grpoRewards: [
-    { name: "strict-xml-format", weight: 1 },
-    { name: "exact-answer", weight: 1 },
-  ] as import("@/types/training").GrpoRewardSelection[],
-};
-
-// Learning rates the TRL notebooks use for each objective; SFT keeps the method default.
-export const RL_LEARNING_RATES = { dpo: 5e-6, orpo: 8e-6, grpo: 5e-6 } as const;
 
 export const DEFAULT_HYPERPARAMS = {
   epochs: 3,
@@ -200,8 +290,9 @@ export const DEFAULT_HYPERPARAMS = {
   lrSchedulerType: "linear",
   loraRank: 16,
   loraAlpha: 32,
-  loraDropout: 0.05,
+  loraDropout: 0,
   loraVariant: "lora" as const,
+  loraPlusRatio: null as number | null,
   batchSize: 4,
   gradientAccumulation: 8,
   weightDecay: 0.001,
@@ -224,6 +315,7 @@ export const DEFAULT_HYPERPARAMS = {
   ggufInt8Base: "auto" as GgufInt8Base,
   loraBasePrecision: "default" as LoraBasePrecision,
   qatScheme: "none" as QatScheme,
+  qatDistill: 0,
   fullFinetuningPrecision: "default" as FullFinetuningPrecision,
   offloadOptimizerState: false,
   asyncCheckpoint: false,
@@ -231,6 +323,7 @@ export const DEFAULT_HYPERPARAMS = {
   offloadLayers: "auto" as number | "auto",
   offloadVramGb: null as number | null,
   offloadVramGbPerDevice: {} as Record<string, number | null>,
+  offloadExpertLoraLowerRank: false,
   prefetchDepth: 2 as number | "auto",
   randomSeed: 3407,
   enableWandb: false,
