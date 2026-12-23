@@ -172,3 +172,12 @@ test("read-aloud preserves ordinary symbols and whitespace without emojis", () =
   assert.equal(markdownToSpeechText("Watch ⌚\uFE0E"), "Watch ⌚\uFE0E");
   assert.equal(markdownToSpeechText("©️ ®️ ™️ ℹ️"), "");
 });
+
+test("an inline audio player is not read aloud", () => {
+  const wav = `data:audio/wav;base64,${"UklGRiQAAABXQVZF".repeat(4096)}`;
+  assert.equal(markdownToSpeechText(`<audio-player src="${wav}" />`), "");
+  assert.equal(
+    markdownToSpeechText(`Paris.\n\n<audio-player src="${wav}" />`),
+    "Paris.",
+  );
+});

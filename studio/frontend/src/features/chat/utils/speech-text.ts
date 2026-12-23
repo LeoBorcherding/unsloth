@@ -151,6 +151,8 @@ function htmlText(html: string): string {
       /<\/?([a-z][^\s/<>]*)(?:[^<>"']|"[^"]*"|'[^']*')*>/gi,
       (tag, name: string) => {
         const lower = name.toLowerCase();
+        // The chat draws this as a player; its src is the whole WAV in base64.
+        if (lower === "audio-player") return "";
         if (!SCHEMA_TAGS.has(lower)) return tag;
         if (lower === "td" || lower === "th") return " ";
         return LINE_TAGS.has(lower) ? "\n" : "";
