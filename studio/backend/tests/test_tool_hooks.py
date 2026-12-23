@@ -629,3 +629,11 @@ def test_the_example_rules(rules, owner, tool, arguments, model, expected):
     rules([dict(rule) for rule in EXAMPLE_RULES])
     verdict = hooks.evaluate(tool, arguments, model = model)
     assert (verdict.action if verdict else None) == expected
+
+
+def test_the_anthropic_route_seeds_the_rules_request():
+    import inspect
+
+    from routes import inference
+
+    assert "begin_tool_hook_request(" in inspect.getsource(inference.anthropic_messages)

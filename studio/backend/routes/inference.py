@@ -54546,6 +54546,9 @@ async def anthropic_messages(
                     enabled_tool_names = _anthropic_history_gate,
                 ).strip()
 
+        # This route shows no approval card, so an ask rule here is refused under Full access.
+        begin_tool_hook_request(False, openai_messages)
+
         def _run_tool_gen():
             return llama_backend.generate_chat_completion_with_tools(
                 reasoning_provenance = _think_prov,
