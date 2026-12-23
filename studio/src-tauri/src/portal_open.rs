@@ -125,8 +125,9 @@ mod platform {
             wake.destroy();
         }
         match response.get() {
-            // 1: the user dismissed the portal's app chooser; nothing to report.
-            Some(0 | 1) => Ok(()),
+            Some(0) => Ok(()),
+            // Not opened either: callers keep what they offered (the update card) instead of dismissing it.
+            Some(1) => Err("Desktop portal: the app chooser was closed without opening the link".to_string()),
             _ => Err("Desktop portal could not open the link".to_string()),
         }
     }
