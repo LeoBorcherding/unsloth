@@ -136,7 +136,8 @@ async def test_a_failed_pick_goes_back_to_the_connection(claw, monkeypatch):
     monkeypatch.setattr(keeper, "turn_model", lambda: None)
     service.config["model"] = "unsloth/missing-GGUF:Q4_K_M"
     await keeper.pick(CLOUD)
-    assert await _until(lambda: service.config["model"] == CLOUD)
+    assert await _until(lambda: store.get_state("studio_notices"))
+    assert service.config["model"] == CLOUD
     (notice,) = store.get_state("studio_notices")
     assert (
         notice["text"] == "Couldn't load missing: Could not read the repo. Still using big-model."

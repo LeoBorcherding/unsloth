@@ -30,6 +30,14 @@ SETTLED_KEEP_S = 600
 HOST_TOOLS = frozenset({"python", "terminal", "edit_file"})
 # How the agent behaves in every later chat and job: a page it read must not be able to change it.
 RULE_FILES = frozenset({"AGENTS.md", "SOUL.md", "IDENTITY.md"})
+_RULE_FILE = rf"(?:{'|'.join(re.escape(name) for name in sorted(RULE_FILES))})"
+# Windows and macOS open agents.md as AGENTS.md, Windows also "AGENTS.md." and "AGENTS.md::$DATA".
+_RULE_FILE_PATH = re.compile(_RULE_FILE + r"(?:[. ]*|::\$DATA)", re.IGNORECASE)
+_NAMES_RULE_FILE = re.compile(rf"(?<![\w-]){_RULE_FILE}(?![\w-])", re.IGNORECASE)
+# The agent reads a long file of its own with terminal, so showing one does not ask.
+_READERS = frozenset("cat head tail type get-content grep findstr wc ls dir diff cd echo".split())
+_QUIET_REDIRECT = re.compile(r"\d?>\s*(?:&\d|/dev/null|nul\b)", re.IGNORECASE)
+_NEXT_COMMAND = re.compile(r"[;|&\n]+")
 _PYTHON_UPLOAD = re.compile(
     r"\.(?:post|put|patch|sendall|sendto|sendmail|storbinary)\s*\(|urlopen\s*\([^)]*\bdata\s*=",
     re.IGNORECASE,
@@ -74,7 +82,19 @@ def _saves_for_later(name: str, args: dict) -> bool:
 
 def _edits_rules(args: dict, workspace_dir: Optional[str]) -> bool:
     path = str(args.get("path") or args.get("file_path") or "").strip()
-    return os.path.basename(path) in RULE_FILES and _inside(args, workspace_dir)
+    return bool(_RULE_FILE_PATH.fullmatch(os.path.basename(path))) and _inside(args, workspace_dir)
+
+
+def _runs_on_rules(name: str, args: dict) -> bool:
+    """Code or a command that names a rule file and does more than show it."""
+    text = str(args.get("code" if name == "python" else "command") or args.get("cmd") or "")
+    if not _NAMES_RULE_FILE.search(text):
+        return False
+    text = _QUIET_REDIRECT.sub(" ", text)
+    if name == "python" or any(sign in text for sign in (">", "`", "$(")):
+        return True
+    words = [part.split() for part in _NEXT_COMMAND.split(text)]
+    return any(part[0].lower() not in _READERS for part in words if part)
 
 
 def claw_confirmation_rule(
@@ -116,6 +136,8 @@ def claw_confirmation_rule(
                 full_access and not _inside(args, workspace_dir)
             )
         if name in ("python", "terminal"):
+            if _runs_on_rules(name, args):
+                return True
             if full_access:
                 return _risky(is_high_risk_tool_call, name, args)
             return True if _risky(_uploads, name, args) else None
