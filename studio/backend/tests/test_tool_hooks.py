@@ -526,6 +526,12 @@ class TestAddRule:
         hooks.add_rule(dict(rule, name = "again"))
         assert len(store["rules"]) == 1
 
+    def test_turns_a_disabled_copy_back_on(self, store):
+        rule = {"tool": "terminal", "pattern": "git status", "action": "allow"}
+        store["rules"] = hooks.normalize_rules([dict(rule, enabled = False)])
+        hooks.add_rule(rule)
+        assert [r["enabled"] for r in store["rules"]] == [True]
+
     def test_keeps_the_cap(self, store):
         store["rules"] = hooks.normalize_rules(
             [{"tool": f"t{i}", "action": "deny"} for i in range(hooks.MAX_RULES)]

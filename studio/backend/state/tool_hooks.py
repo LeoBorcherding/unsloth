@@ -225,13 +225,18 @@ _RULE_KEY = ("tool", "field", "pattern", "action", "scope", "scope_value")
 
 
 def add_rule(rule: Any) -> list[dict[str, Any]]:
-    """Appends one rule under a lock, keeping the list as is when the same rule is already there."""
+    """Appends one rule under a lock; the same rule already there is turned back on instead."""
     with _write_lock:
         current = get_tool_hooks()
         (candidate,) = normalize_rules([rule])
         key = tuple(candidate[field] for field in _RULE_KEY)
-        if any(tuple(existing[field] for field in _RULE_KEY) == key for existing in current):
-            return current
+        for existing in current:
+            if tuple(existing[field] for field in _RULE_KEY) == key:
+                if existing["enabled"]:
+                    return current
+                return set_tool_hooks(
+                    [dict(r, enabled = True) if r is existing else r for r in current]
+                )
         return set_tool_hooks([*current, candidate])
 
 
