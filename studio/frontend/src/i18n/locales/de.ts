@@ -706,6 +706,8 @@ export const de = {
     sandboxedNoPaths: "Bleibt in der OS-Sandbox. Die genannten Pfade bleiben verborgen.",
     readOnly: "{path} (nur lesen)",
     writable: "{path} (beschreibbar)",
+    alwaysAllowCommand: "{command} immer erlauben",
+    alwaysAllowCommandError: "Konnte nicht zu den immer erlaubten Befehlen hinzugefügt werden. Versuche es erneut.",
   },
   askUser: {
     label: "Frage",

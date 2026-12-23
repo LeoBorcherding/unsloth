@@ -726,6 +726,8 @@ export const he = {
     sandboxedNoPaths: "נשאר בארגז החול של מערכת ההפעלה. הנתיבים שצוינו נשארים מוסתרים.",
     readOnly: "{path} (קריאה בלבד)",
     writable: "{path} (ניתן לכתיבה)",
+    alwaysAllowCommand: "לאפשר תמיד את {command}",
+    alwaysAllowCommandError: "לא ניתן היה להוסיף אותה לפקודות המותרות תמיד. נסו שוב.",
   },
   askUser: {
     label: "שאלה",

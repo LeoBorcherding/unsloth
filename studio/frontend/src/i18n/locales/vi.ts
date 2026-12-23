@@ -769,6 +769,8 @@ export const vi = {
     sandboxedNoPaths: "Vẫn chạy trong sandbox của hệ điều hành. Các đường dẫn được nêu vẫn bị ẩn.",
     readOnly: "{path} (chỉ đọc)",
     writable: "{path} (ghi được)",
+    alwaysAllowCommand: "Luôn cho phép {command}",
+    alwaysAllowCommandError: "Không thể thêm vào các lệnh luôn được cho phép. Hãy thử lại.",
   },
   askUser: {
     label: "Câu hỏi",

@@ -706,6 +706,8 @@ export const ru = {
     sandboxedNoPaths: "Остаётся в песочнице ОС. Указанные пути остаются скрытыми.",
     readOnly: "{path} (только чтение)",
     writable: "{path} (запись)",
+    alwaysAllowCommand: "Всегда разрешать {command}",
+    alwaysAllowCommandError: "Не удалось добавить в список всегда разрешённых команд. Попробуйте ещё раз.",
   },
   askUser: {
     label: "Вопрос",

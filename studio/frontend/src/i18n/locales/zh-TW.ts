@@ -740,6 +740,8 @@ export const zhTW = {
     sandboxedNoPaths: "仍在系統沙盒中執行。所列路徑對其保持隱藏。",
     readOnly: "{path}（唯讀）",
     writable: "{path}（可寫入）",
+    alwaysAllowCommand: "一律允許 {command}",
+    alwaysAllowCommandError: "無法加入一律允許的指令。請再試一次。",
   },
   askUser: {
     label: "問題",

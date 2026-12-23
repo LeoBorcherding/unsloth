@@ -732,6 +732,8 @@ export const sv = {
     sandboxedNoPaths: "Stannar i OS-sandlådan. Sökvägarna den nämner förblir dolda.",
     readOnly: "{path} (skrivskyddad)",
     writable: "{path} (skrivbar)",
+    alwaysAllowCommand: "Tillåt alltid {command}",
+    alwaysAllowCommandError: "Det gick inte att lägga till bland de alltid tillåtna kommandona. Försök igen.",
   },
   askUser: {
     label: "Fråga",

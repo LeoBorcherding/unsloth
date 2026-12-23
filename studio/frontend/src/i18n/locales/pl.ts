@@ -771,6 +771,8 @@ export const pl = {
     sandboxedNoPaths: "Pozostaje w piaskownicy systemu. Wymienione ścieżki pozostają ukryte.",
     readOnly: "{path} (tylko odczyt)",
     writable: "{path} (zapis)",
+    alwaysAllowCommand: "Zawsze zezwalaj na {command}",
+    alwaysAllowCommandError: "Nie udało się dodać do zawsze dozwolonych poleceń. Spróbuj ponownie.",
   },
   askUser: {
     label: "Pytanie",

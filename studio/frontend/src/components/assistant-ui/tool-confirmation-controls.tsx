@@ -23,6 +23,10 @@ import {
   ToolApprovalGoneError,
 } from "@/features/chat/api/chat-api";
 import { useChatRuntimeStore } from "@/features/chat/stores/chat-runtime-store";
+import {
+  allowCommandFromApproval,
+  loadApprovalAllowSuggestion,
+} from "@/features/settings/api/terminal-command-allowlist";
 import { alwaysAllowComputerUseApp } from "@/features/computer-use/store";
 import { COMPUTER_USE_TOOL, alwaysAllowableApp } from "@/features/computer-use/summary";
 import { useT } from "@/i18n";
@@ -88,7 +92,7 @@ export function ToolConfirmationControls({
   const [fullAccessOpen, setFullAccessOpen] = useState(false);
   const [decided, setDecided] = useState(false);
   const [manualPending, setPending] = useState<"allow" | "deny" | null>(null);
-  const [manualFailure, setFailure] = useState<"retry" | "gone" | null>(null);
+  const [manualFailure, setFailure] = useState<"retry" | "gone" | "save" | null>(null);
   const rememberedApproval = confirmation?.rememberedApproval;
   const pending = rememberedApproval === "pending" ? "allow" : manualPending;
   const failure = manualFailure ?? (
@@ -104,6 +108,27 @@ export function ToolConfirmationControls({
     result === undefined &&
     status?.type === "running";
   const showControls = awaiting && !decided;
+
+  // The server builds the entry from the call it holds; the browser never parses the command.
+  const [allowCommand, setAllowCommand] = useState<string | null>(null);
+  const terminalAsk = showControls && toolName === "terminal" && !disclosure &&
+    !!confirmation?.sessionId && !!confirmation?.approvalId;
+  const suggestionSession = terminalAsk ? confirmation.sessionId : "";
+  const suggestionApproval = terminalAsk ? confirmation.approvalId : "";
+  useEffect(() => {
+    setAllowCommand(null);
+    if (!suggestionSession || !suggestionApproval) return;
+    let live = true;
+    loadApprovalAllowSuggestion(suggestionSession, suggestionApproval)
+      .then((command) => {
+        if (live) setAllowCommand(command);
+      })
+      .catch(() => undefined);
+    return () => {
+      live = false;
+    };
+  }, [suggestionSession, suggestionApproval]);
+
 
   const resolve = useCallback(
     async (decision: "allow" | "deny", alsoAlways = false, fullAccess = false, alwaysApp = "") => {
@@ -157,6 +182,26 @@ export function ToolConfirmationControls({
       toolName,
     ],
   );
+
+  const allowAndRemember = async (command: string) => {
+    if (!confirmation) return;
+    setPending("allow");
+    setFailure(null);
+    try {
+      await allowCommandFromApproval(
+        confirmation.sessionId,
+        confirmation.approvalId,
+        command,
+        t("toolApproval.alwaysAllowCommandError"),
+      );
+    } catch {
+      // Not saved means not allowed: the user asked for both, so the card stays.
+      setPending(null);
+      setFailure("save");
+      return;
+    }
+    await resolve("allow");
+  };
 
   useEffect(() => {
     if (showControls && (autoAllowed || chatFullAccess) && pending === null && !failed) {
@@ -214,7 +259,7 @@ export function ToolConfirmationControls({
       ]
     : [];
 
-  const offerAlways = !disclosure && (!computer || !!alwaysApp);
+  const offerAlways = !disclosure && (!computer || !!alwaysApp || !!allowCommand);
   const offerFullAccess = !disclosure && fullAccessAllowed && permissionMode !== "full" &&
     !!confirmation?.sessionId && !!confirmation?.runId;
 
@@ -277,6 +322,15 @@ export function ToolConfirmationControls({
                   {t("computerUse.approval.alwaysAllowApp", { app: alwaysApp })}
                 </DropdownMenuItem>
               ) : null}
+              {allowCommand && !disclosure ? (
+                <DropdownMenuItem
+                  data-slot="always-allow-command"
+                  disabled={pending !== null || failure === "gone"}
+                  onClick={() => void allowAndRemember(allowCommand)}
+                >
+                  {t("toolApproval.alwaysAllowCommand", { command: allowCommand })}
+                </DropdownMenuItem>
+              ) : null}
               {disclosure || computer ? null : (
                 <DropdownMenuItem
                   disabled={pending !== null || failure === "gone"}
@@ -323,7 +377,9 @@ export function ToolConfirmationControls({
         <span className="text-xs text-destructive">
           {failure === "gone"
             ? "This request is no longer waiting for an answer."
-            : "Could not send your decision. Try again."}
+            : failure === "save"
+              ? t("toolApproval.alwaysAllowCommandError")
+              : "Could not send your decision. Try again."}
         </span>
       ) : null}
     </div>

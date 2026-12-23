@@ -767,6 +767,8 @@ export const fa = {
     sandboxedNoPaths: "در سندباکس سیستم‌عامل می‌ماند. مسیرهای نام‌برده از آن پنهان می‌مانند.",
     readOnly: "{path} (فقط خواندنی)",
     writable: "{path} (قابل نوشتن)",
+    alwaysAllowCommand: "همیشه {command} را مجاز کن",
+    alwaysAllowCommandError: "افزودن آن به فرمان\u200cهای همیشه مجاز ممکن نشد. دوباره امتحان کنید.",
   },
   askUser: {
     label: "پرسش",

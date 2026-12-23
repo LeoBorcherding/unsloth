@@ -74,8 +74,15 @@ test("every new UI string exists in English with matching placeholders", () => {
   // The visible button text carries no placeholder; only the aria-label interpolates.
   assert.equal(sandbox.commandListRemoveButton, "Remove");
   const approval = en.toolApproval as Record<string, unknown>;
-  // No new approval-card strings: the card is untouched by this feature.
-  assert.deepEqual(Object.keys(approval).sort(), ["readOnly", "sandboxed", "sandboxedNoPaths", "writable"]);
+  assert.deepEqual(Object.keys(approval).sort(), [
+    "alwaysAllowCommand",
+    "alwaysAllowCommandError",
+    "readOnly",
+    "sandboxed",
+    "sandboxedNoPaths",
+    "writable",
+  ]);
+  assert.match(String(approval.alwaysAllowCommand), /\{command\}/);
 });
 
 test("the settings tab manages the list and the approval card stays out of it", () => {
@@ -92,6 +99,45 @@ test("the settings tab manages the list and the approval card stays out of it", 
     new URL("../src/components/assistant-ui/tool-confirmation-controls.tsx", import.meta.url),
     "utf8",
   );
-  // Whitelisting is deliberate: only Settings writes the list, never a stray card click.
-  assert.doesNotMatch(card, /command-allowlist|addAllowedCommand/);
+  // The card never writes a free-form entry: only the server-built one for the waiting call.
+  assert.doesNotMatch(card, /addAllowedCommand/);
+  assert.match(card, /allowCommandFromApproval\(/);
+  assert.match(card, /loadApprovalAllowSuggestion\(/);
+  // A failed save keeps the card instead of allowing a call the user wanted remembered.
+  assert.match(card, /setFailure\("save"\);\s*return;/);
+});
+
+test("the card asks the server what to offer and sends back exactly that entry", async () => {
+  const { api, requests } = client(() => Response.json({ command: "git status" }));
+  assert.equal(await api.loadApprovalAllowSuggestion("s 1", "a/1"), "git status");
+  assert.equal(requests[0].path, "/api/command-allowlist/suggestion?session_id=s+1&approval_id=a%2F1");
+
+  const none = client(() => Response.json({ command: null }));
+  assert.equal(await none.api.loadApprovalAllowSuggestion("s", "a"), null);
+  // Non-owners (403) and older backends (404) see no offer rather than an error.
+  for (const status of [403, 404]) {
+    const refused = client(() => new Response("{}", { status }));
+    assert.equal(await refused.api.loadApprovalAllowSuggestion("s", "a"), null);
+  }
+
+  const saved = client(() => Response.json({ commands: ["git status"] }));
+  assert.deepEqual(
+    await saved.api.allowCommandFromApproval("s", "a", "git status", "fallback"),
+    ["git status"],
+  );
+  assert.equal(saved.requests[0].path, "/api/command-allowlist/from-approval");
+  assert.equal(saved.requests[0].init?.method, "POST");
+  assert.deepEqual(JSON.parse(String(saved.requests[0].init?.body)), {
+    session_id: "s",
+    approval_id: "a",
+    command: "git status",
+  });
+
+  const conflict = client(() =>
+    Response.json({ detail: "The command changed; review the request again." }, { status: 409 }),
+  );
+  await assert.rejects(
+    conflict.api.allowCommandFromApproval("s", "a", "git", "fallback"),
+    /command changed/,
+  );
 });

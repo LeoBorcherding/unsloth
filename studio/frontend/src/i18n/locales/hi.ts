@@ -706,6 +706,8 @@ export const hi = {
     sandboxedNoPaths: "OS सैंडबॉक्स में ही रहता है। बताए गए पाथ इससे छिपे रहते हैं।",
     readOnly: "{path} (केवल पढ़ने के लिए)",
     writable: "{path} (लिखने योग्य)",
+    alwaysAllowCommand: "{command} को हमेशा अनुमति दें",
+    alwaysAllowCommandError: "इसे हमेशा अनुमत कमांड में नहीं जोड़ा जा सका। फिर से कोशिश करें।",
   },
   askUser: {
     label: "प्रश्न",

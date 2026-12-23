@@ -344,3 +344,49 @@ def command_is_allowed(command: Any, *, allowlist: Optional[list[str]] = None) -
             "command allowlist check errored on this command; asking instead", exc_info = True
         )
         return False
+
+
+# Heads whose next word is code or another program to run: an entry built from them would trust
+# far more than the card shows, so the one-click path offers nothing for them.
+_NO_SUGGESTION_HEADS = frozenset(
+    {"sudo", "doas", "su", "env", "eval", "exec", "xargs", "command", "builtin", "source", "."}
+)
+
+
+def suggest_entry(command: Any) -> Optional[str]:
+    """The entry the approval card offers to always allow for this call, or None.
+
+    One segment only, no env prefix, and at most the head plus its first plain argument
+    (`git status`, `python run.py`), so a flag or a value never becomes part of a trusted prefix.
+    The entry is returned only if it passes the store's validation and matches `command`."""
+    if not isinstance(command, str) or len(command) > _MAX_COMMAND_SCAN_CHARS:
+        return None
+    try:
+        segments = _segments(command.strip())
+        if not segments or len(segments) != 1:
+            return None
+        words = segments[0]
+        head = words[0]
+        if (
+            _ASSIGNMENT_RE.match(head)
+            or head.startswith("$")
+            or head.casefold() in _NO_SUGGESTION_HEADS
+            or any("`" in word or "$(" in word for word in words)
+        ):
+            return None
+        parts = [head]
+        if len(words) > 1:
+            arg = words[1]
+            # A flag or a redirection is never part of the prefix.
+            if arg.startswith("-") or any(ch in arg for ch in "<>"):
+                return None
+            parts.append(arg)
+        if any(not word or any(ch.isspace() for ch in word) for word in parts):
+            return None
+        cleaned = normalize_entries([" ".join(parts)])
+        if not cleaned or not command_is_allowed(command, allowlist = cleaned):
+            return None
+        return cleaned[0]
+    except Exception:  # noqa: BLE001 - no suggestion is always safe
+        logger.warning("could not build an allowlist suggestion for this command", exc_info = True)
+        return None

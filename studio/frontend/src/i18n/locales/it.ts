@@ -703,6 +703,8 @@ export const it = {
     sandboxedNoPaths: "Resta nella sandbox del sistema. I percorsi indicati restano nascosti.",
     readOnly: "{path} (sola lettura)",
     writable: "{path} (scrivibile)",
+    alwaysAllowCommand: "Consenti sempre {command}",
+    alwaysAllowCommandError: "Impossibile aggiungerlo ai comandi sempre consentiti. Riprova.",
   },
   askUser: {
     label: "Domanda",
