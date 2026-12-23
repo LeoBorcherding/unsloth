@@ -50,6 +50,7 @@ import {
 } from "./catalog-states";
 import { useIsMobile } from "@/hooks/use-mobile";
 import { useUiSpaceScale } from "@/hooks/use-ui-space-scale";
+import { type NestableInventoryItem, splitPinnedWithSharedAssets } from "./shared-assets";
 import {
   CATALOG_COLUMN_GAP_PX,
   InventoryRow,
@@ -375,7 +376,10 @@ export function DownloadedList({
       }).length,
     [inventoryItems, pinnedIds, isDataset],
   );
-  const pinnedItems = inventoryItems.slice(0, pinnedCount);
+  const { pinned: pinnedItems, unpinned: unpinnedItems } = useMemo(
+    () => splitPinnedWithSharedAssets(inventoryItems, pinnedCount),
+    [inventoryItems, pinnedCount],
+  );
   // By cell: two formats of one repo share a pin key. No datasets: pin keys carry no repo type.
   const pinKeyByRow = new Map<string, string>();
   for (const item of pinnedItems) {
@@ -400,7 +404,6 @@ export function DownloadedList({
       store.endPinnedDrag(true);
     },
   });
-  const unpinnedItems = inventoryItems.slice(pinnedCount);
   const [virtualRowsWrapper, setVirtualRowsWrapper] =
     useState<HTMLDivElement | null>(null);
   const [scrollMargin, setScrollMargin] = useState(0);
@@ -431,8 +434,9 @@ export function DownloadedList({
   const pinnedRowHeightPx = Math.round(rowHeightPx * pinnedScale);
   const pinnedCellHeightPx = Math.round(cellHeightPx * pinnedScale);
   const pinnedColumnGapPx = Math.round(CATALOG_COLUMN_GAP_PX * pinnedScale);
-  const renderInventoryRow = (item: InventoryItem) => (
+  const renderInventoryRow = (item: NestableInventoryItem) => (
     <InventoryRow
+      nested={item.nested === true}
       row={item.row}
       selected={selectedId === item.row.id}
       isDataset={isDataset}

@@ -64,6 +64,7 @@ import type {
   LocalInventoryRow,
 } from "../types";
 import { DOWNLOADING_DOT_CLASS } from "./dot-tag";
+import { sharedAssetsLabel } from "./shared-assets";
 import { inventoryPinId } from "./inventory-pin";
 import { OwnerAvatar } from "./owner-avatar";
 import { AccessGlyphs } from "./shared";
@@ -604,11 +605,14 @@ export const InventoryRow = memo(function InventoryRow({
   onSelect,
   onChange,
   onConfigure,
+  nested = false,
 }: {
   row: CachedInventoryRow | LocalInventoryRow;
   selected: boolean;
   isDataset: boolean;
   dimmed: boolean;
+  /** Sits under the model that uses these shared assets. */
+  nested?: boolean;
   deviceType: string | null;
   compact?: boolean;
   showFormatDot?: boolean;
@@ -650,7 +654,9 @@ export const InventoryRow = memo(function InventoryRow({
   const handleClick = useCallback(() => onSelect(row.id), [onSelect, row.id]);
   const title = row.kind === "cache" ? row.repo : row.title;
 
-  const subLabel = row.owner;
+  const sharedBy = row.companionPrefetch ? (row.sharedBy ?? []) : [];
+  const subLabel =
+    sharedBy.length > 0 ? sharedAssetsLabel(sharedBy) : row.owner;
   const trailing =
     row.kind === "local" && row.updatedAt
       ? formatLocalUpdated(row.updatedAt)
@@ -686,16 +692,22 @@ export const InventoryRow = memo(function InventoryRow({
     unsupported,
     resourceLabel: isDataset ? "dataset" : "model",
   });
+  // Shared assets are parts of another model, not a format a user picks.
   const formatLabel =
-    row.modelFormat === "gguf"
+    sharedBy.length > 0
+      ? null
+      : row.modelFormat === "gguf"
       ? "GGUF"
       : row.modelFormat === "adapter"
         ? "Adapter"
         : row.modelFormat === "safetensors" || row.modelFormat === "checkpoint"
           ? "Safetensors"
           : null;
-  const paramLabel = useMemo(() => paramLabelFromId(title), [title]);
-  const quantLabel = row.formatVariant?.trim() || null;
+  const paramLabel = useMemo(
+    () => (sharedBy.length > 0 ? null : paramLabelFromId(title)),
+    [sharedBy.length, title],
+  );
+  const quantLabel = sharedBy.length > 0 ? null : row.formatVariant?.trim() || null;
 
   const metaChips =
     !isDataset && (formatLabel || paramLabel || quantLabel) ? (
@@ -823,7 +835,14 @@ export const InventoryRow = memo(function InventoryRow({
         del={deletableRepoId ? {
           title: isDataset ? "Delete cached dataset?" : "Delete cached model?",
           // Datasets have no companion base repo, so only models get a preview.
-          impact: isDataset ? undefined : { repoId: deletableRepoId },
+          impact: isDataset
+            ? undefined
+            : {
+                repoId: deletableRepoId,
+                // Same scope as onConfirm below, so the preview counts this copy only.
+                cachePath:
+                  row.kind === "cache" ? (row.cachePath ?? undefined) : undefined,
+              },
           description: (
             <>
               This will remove{" "}
@@ -932,9 +951,16 @@ export const InventoryRow = memo(function InventoryRow({
         <div
           className={cn(
             "flex w-full items-center gap-2.5 transition-opacity",
+            nested && "pl-6",
             dimmed && "opacity-25 group-hover/row:opacity-60",
           )}
         >
+          {nested && (
+            <span
+              aria-hidden="true"
+              className="absolute left-2 top-0 h-1/2 w-2.5 rounded-bl-md border-b border-l border-muted-foreground/30"
+            />
+          )}
           <OwnerAvatar
             owner={row.owner}
             repoName={title}
@@ -1001,9 +1027,16 @@ export const InventoryRow = memo(function InventoryRow({
       <div
         className={cn(
           "flex w-full items-center gap-3 transition-opacity",
+          nested && "pl-7",
           dimmed && "opacity-25 group-hover/row:opacity-60",
         )}
       >
+        {nested && (
+          <span
+            aria-hidden="true"
+            className="absolute left-2 top-0 h-1/2 w-2.5 rounded-bl-md border-b border-l border-muted-foreground/30"
+          />
+        )}
         <div className="flex min-w-0 flex-1 items-center gap-3">
           <OwnerAvatar
             owner={row.owner}
