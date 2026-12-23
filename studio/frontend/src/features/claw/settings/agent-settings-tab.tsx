@@ -4,7 +4,8 @@
 import "@/i18n/en/surfaces";
 import { type ReactElement, useEffect, useMemo, useRef, useState } from "react";
 import { Spinner } from "@/components/ui/spinner";
-import { ChatSkillsDialog } from "@/features/chat";
+import { ChatSkillsDialog } from "@/features/chat/components/chat-skills-dialog";
+import { openAppsPage } from "@/features/connectors";
 import { useSettingsDialogStore } from "@/features/settings";
 import { useT } from "@/i18n";
 import { LibraryFilesLink } from "../memory/made-files";
@@ -23,11 +24,11 @@ export function AgentSettingsTab(): ReactElement {
   const consumeScrollTarget = useSettingsDialogStore((state) => state.consumeScrollTarget);
   const loaded = settings !== null;
   const name = useClawStore((state) => state.status?.name) || t("claw.defaultName");
-  const [skills, setSkills] = useState<{ start: string | null } | null>(null);
+  const [skill, setSkill] = useState<string | null>(null);
   const host = useMemo((): LibraryHost => {
     const section = (id: string) => ref.current?.querySelector(id)?.scrollIntoView({ block: "start" });
     return {
-      openSkills: (skill) => setSkills({ start: skill ?? null }),
+      openSkills: (key) => (key ? setSkill(key) : openAppsPage({ tab: "skills" })),
       showTelegram: () => section('[data-claw-settings-section="telegram"]'),
       leave: () => useSettingsDialogStore.getState().closeDialog(),
     };
@@ -71,9 +72,7 @@ export function AgentSettingsTab(): ReactElement {
         )}
       </div>
       <SaveBadge state={saveState} />
-      {skills ? (
-        <ChatSkillsDialog open={true} startSkill={skills.start} onOpenChange={(open) => (open ? undefined : setSkills(null))} />
-      ) : null}
+      {skill ? <ChatSkillsDialog target={{ kind: "skill", key: skill }} onClose={() => setSkill(null)} /> : null}
     </div>
   );
 }

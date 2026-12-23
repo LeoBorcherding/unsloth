@@ -16,7 +16,8 @@ import { TraceExpandedContext } from "@/components/assistant-ui/trace-expanded";
 import { Spinner } from "@/components/ui/spinner";
 import { useIsAccountOwner } from "@/features/auth";
 import { useBrowserPanelAvailable } from "@/features/browser";
-import { ChatSkillsDialog, syncShownThreadScroll } from "@/features/chat";
+import { syncShownThreadScroll } from "@/features/chat";
+import { ChatSkillsDialog } from "@/features/chat/components/chat-skills-dialog";
 import { useT } from "@/i18n";
 import { cn } from "@/lib/utils";
 import { ClawBrowserHost } from "../browser/claw-browser-host";
@@ -121,11 +122,10 @@ export function ClawStage({
         </div>
       </div>
       {summaryShown && status !== null ? <ClawSidePanel /> : null}
-      {skillsOpen ? (
+      {skillsOpen && skillKey ? (
         <ChatSkillsDialog
-          open={true}
-          startSkill={skillKey}
-          onOpenChange={(open) => useClawStore.setState({ skillsOpen: open, skillKey: null })}
+          target={{ kind: "skill", key: skillKey }}
+          onClose={() => useClawStore.setState({ skillsOpen: false, skillKey: null })}
         />
       ) : null}
       </div>

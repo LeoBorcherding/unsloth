@@ -26,7 +26,6 @@ import {
   type SkillRecord,
   listMcpServers,
   setSkillEnabled,
-  useMcpServersDialogStore,
   useSkillsCatalog,
 } from "@/features/chat";
 import {
@@ -34,6 +33,7 @@ import {
   ConnectorLogo,
   listConnectorCatalog,
   menuConnectors,
+  openAppsPage,
   useConnectorsDeepLink,
 } from "@/features/connectors";
 import {
@@ -43,6 +43,7 @@ import {
 import { type TranslationKey, useT } from "@/i18n";
 import { toast } from "@/lib/toast";
 import { cn } from "@/lib/utils";
+import { openAgentSkills } from "../chat/agent-skills-menu";
 import { AppSuggestions } from "../chat/claw-greeting";
 import { MemoryList } from "../memory/memory-list";
 import { type ClawLibraryTab, useClawStore } from "../store";
@@ -59,6 +60,7 @@ const SOURCE_KEYS: Record<SkillRecord["source"], TranslationKey> = {
   agents: "skills.sourceAgents",
   claude: "skills.sourceClaude",
   bundled: "skills.sourceBundled",
+  project: "skills.sourceAgents",
 };
 
 function openApps(serverId?: string): void {
@@ -70,11 +72,10 @@ function useServers() {
   const [servers, setServers] = useState<McpServerConfig[] | null>(null);
   const [catalog, setCatalog] = useState<ConnectorEntry[]>([]);
   const [failed, setFailed] = useState(false);
-  const mcpOpen = useMcpServersDialogStore((state) => state.open);
   const inDialog = useLibraryHost() !== null;
   const settingsOpen = useSettingsDialogStore((state) => state.open) && !inDialog;
   useEffect(() => {
-    if (mcpOpen || settingsOpen) return;
+    if (settingsOpen) return;
     listMcpServers().then(
       (next) => {
         setServers(next);
@@ -82,7 +83,7 @@ function useServers() {
       },
       () => setFailed(true),
     );
-  }, [mcpOpen, settingsOpen]);
+  }, [settingsOpen]);
   useEffect(() => {
     listConnectorCatalog().then(setCatalog, () => setCatalog([]));
   }, []);
@@ -304,7 +305,7 @@ function SkillRow({
         onOpen={() => {
           const skillKey = `${skill.source}:${skill.name}`;
           if (host) host.openSkills(skillKey);
-          else useClawStore.setState({ skillsOpen: true, skillKey });
+          else openAgentSkills(skillKey);
         }}
       >
         <span className="shrink-0 text-xs text-muted-foreground max-sm:hidden">
@@ -364,11 +365,10 @@ export function LibrarySection({
     apps: apps.length,
     mcp: mcp.length,
   };
-  // The MCP dialog belongs to the chat page; the Settings dialog has its own page for servers.
-  const openMcp = () => (host ? openApps() : useMcpServersDialogStore.getState().setOpen(true));
+  const openMcp = () => openAppsPage({ add: true, tab: "servers" });
   const add: Record<ClawLibraryTab, (() => void) | null> = {
     memory: null,
-    skills: () => (host ? host.openSkills() : useClawStore.setState({ skillsOpen: true })),
+    skills: () => (host ? host.openSkills() : openAgentSkills()),
     apps: () => openApps(),
     mcp: openMcp,
   };
@@ -419,15 +419,7 @@ export function LibrarySection({
         {...row}
         settings={settings}
         save={save}
-        onManage={
-          tab === "apps" || host
-            ? () => openApps(row.server.id)
-            : () =>
-                useMcpServersDialogStore.setState({
-                  open: true,
-                  editId: row.server.id,
-                })
-        }
+        onManage={() => openApps(row.server.id)}
       />
     ));
   }

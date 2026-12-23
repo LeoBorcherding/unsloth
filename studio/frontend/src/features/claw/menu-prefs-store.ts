@@ -26,12 +26,13 @@ export type AgentMenuItemId =
       | "library"
       | "webSearch"
       | "chatWithFiles"
-      | "skills"
       | "browserUse"
       | "mcp"
       | "createImage"
       | "deepResearch"
     >
+  // Main folded Skills into the chat's Apps & Skills row; the Agent keeps its own switch.
+  | "skills"
   | "scheduleJob"
   | "commands";
 type Entry = AgentMenuItemId | PlusMenuHeadingId;

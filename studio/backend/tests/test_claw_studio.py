@@ -132,7 +132,7 @@ def _fixed_parts(service, kind: str, window: int) -> tuple[str, set[str], int]:
         own = tools.offered()
     finally:
         tools.deactivate(token)
-    specs = fit._specs(enabled, own, "read_skill" in enabled)
+    specs = fit._specs(enabled, own, bool(fit._skill_list()))
     names = {spec["function"]["name"] for spec in specs}
     return system, names, fit.tokens(system) + sum(fit.tokens(json.dumps(spec)) for spec in specs)
 

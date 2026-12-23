@@ -10,6 +10,7 @@ import { ClawApiError, sendClawMessage } from "./api";
 import { CLAW_MAX_FILES } from "./claw-attachments";
 import { isClawCommand, isHelpCommand, isSkillsCommand } from "./commands";
 import { useClawThread } from "./claw-thread-context";
+import { openAgentSkills } from "./chat/agent-skills-menu";
 import { withReplyQuote } from "./chat/claw-reply";
 import { useClawStore } from "./store";
 
@@ -47,7 +48,7 @@ export function useClawComposerSubmit(): (() => void) | null {
       return;
     }
     if (command && isSkillsCommand(text)) {
-      useClawStore.setState({ skillsOpen: true });
+      openAgentSkills();
       return;
     }
     if (!command) {

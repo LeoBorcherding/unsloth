@@ -5,7 +5,6 @@ import "@/i18n/en/surfaces";
 import {
   Clock01Icon,
   ImageIcon,
-  McpServerIcon,
   Scroll01Icon,
   Telescope02Icon,
 } from "@hugeicons/core-free-icons";
@@ -33,12 +32,10 @@ import {
 } from "@/components/ui/dropdown-menu";
 import {
   type McpServerConfig,
-  SkillsMenuBody,
   generatorRepo,
   listMcpServers,
   readyImageModel,
   useCreateImageStore,
-  useMcpServersDialogStore,
 } from "@/features/chat";
 import { ConnectorLogo } from "@/features/connectors";
 import { type KnowledgeBase, listKnowledgeBases } from "@/features/rag";
@@ -51,6 +48,7 @@ import { InternetGlyph } from "@/lib/internet-icon";
 import { ConnectorPlugIcon } from "@/lib/plug-icon";
 import { MenuTickIcon } from "@/lib/tick-icon";
 import { useClawSettings } from "../settings/use-claw-settings";
+import { AgentSkillsMenuBody, openAgentSkills } from "./agent-skills-menu";
 import { type AgentMenuItemId, useAgentMenuPrefsStore } from "../menu-prefs-store";
 import { useAgentMenuHeadings } from "../settings/menu-section";
 import { useClawStore } from "../store";
@@ -59,6 +57,7 @@ import { openClawImagePicker } from "./use-claw-image-pick";
 import { useClawView } from "./use-claw-view";
 
 const ON = "text-primary font-medium";
+const SKILLS_DESCRIPTION = "Load agent skills when relevant";
 const SUB_WIDTH = "w-[calc(232px*var(--ui-space-scale,1))]";
 
 function Glyph({ icon }: { icon: IconSvgElement }): ReactElement {
@@ -290,15 +289,13 @@ export function ClawMenuGroups({
         <DropdownMenuSub>
           <DropdownMenuSubTrigger className={settings.skills.enabled ? ON : undefined} data-claw-skills="">
             <Glyph icon={Scroll01Icon} />
-            <PlusItemText label={label.skills} description={PLUS_ITEM_DESCRIPTIONS.skills} />
+            <PlusItemText label={label.skills} description={SKILLS_DESCRIPTION} />
           </DropdownMenuSubTrigger>
           <PlusSubContent collisionPadding={16} className={SUB_WIDTH}>
-            <SkillsMenuBody
-              power={{ on: settings.skills.enabled, setOn: (enabled) => void save({ skills: { enabled } }) }}
-              onEnable={() => {
-                if (!settings.skills.enabled) void save({ skills: { enabled: true } });
-              }}
-              onManage={() => afterPlusPanelCloses(() => useClawStore.setState({ skillsOpen: true }))}
+            <AgentSkillsMenuBody
+              on={settings.skills.enabled}
+              setOn={(enabled) => void save({ skills: { enabled } })}
+              onManage={() => afterPlusPanelCloses(() => openAgentSkills())}
             />
           </PlusSubContent>
         </DropdownMenuSub>
@@ -343,12 +340,6 @@ export function ClawMenuGroups({
             >
               <Glyph icon={ConnectorPlugIcon} />
               {t("settings.connectors.manageApps")}
-            </DropdownMenuItem>
-            <DropdownMenuItem
-              onSelect={() => afterPlusPanelCloses(() => useMcpServersDialogStore.getState().setOpen(true))}
-            >
-              <Glyph icon={McpServerIcon} />
-              {t("shell.commandPalette.manageMcpServers")}
             </DropdownMenuItem>
           </PlusSubContent>
         </DropdownMenuSub>
