@@ -707,6 +707,8 @@ export const ru = {
     readOnly: "{path} (только чтение)",
     writable: "{path} (запись)",
     askedByRule: "Ваше правило «{name}» запрашивает подтверждение перед этим вызовом, даже при полном доступе.",
+    alwaysAllowCommand: "Всегда разрешать {command}",
+    alwaysAllowCommandError: "Не удалось добавить в список всегда разрешённых команд. Попробуйте ещё раз.",
   },
   askUser: {
     label: "Вопрос",

@@ -707,6 +707,8 @@ export const es = {
     readOnly: "{path} (solo lectura)",
     writable: "{path} (con escritura)",
     askedByRule: "Tu regla de herramientas «{name}» pregunta antes de esta llamada, incluso con Acceso total.",
+    alwaysAllowCommand: "Permitir siempre {command}",
+    alwaysAllowCommandError: "No se ha podido añadir a los comandos siempre permitidos. Inténtalo de nuevo.",
   },
   askUser: {
     label: "Pregunta",

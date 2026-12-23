@@ -727,6 +727,8 @@ export const he = {
     readOnly: "{path} (קריאה בלבד)",
     writable: "{path} (ניתן לכתיבה)",
     askedByRule: "כלל הכלים ״{name}״ שלך מבקש אישור לפני הקריאה הזו, גם עם גישה מלאה.",
+    alwaysAllowCommand: "לאפשר תמיד את {command}",
+    alwaysAllowCommandError: "לא ניתן היה להוסיף אותה לפקודות המותרות תמיד. נסו שוב.",
   },
   askUser: {
     label: "שאלה",

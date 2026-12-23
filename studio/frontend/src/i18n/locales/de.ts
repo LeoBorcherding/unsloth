@@ -707,6 +707,8 @@ export const de = {
     readOnly: "{path} (nur lesen)",
     writable: "{path} (beschreibbar)",
     askedByRule: "Deine Tool-Regel „{name}“ fragt vor diesem Aufruf nach, auch mit Vollzugriff.",
+    alwaysAllowCommand: "{command} immer erlauben",
+    alwaysAllowCommandError: "Konnte nicht zu den immer erlaubten Befehlen hinzugefügt werden. Versuche es erneut.",
   },
   askUser: {
     label: "Frage",

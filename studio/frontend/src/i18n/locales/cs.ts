@@ -769,6 +769,8 @@ export const cs = {
     readOnly: "{path} (jen čtení)",
     writable: "{path} (zápis)",
     askedByRule: "Vaše pravidlo nástrojů „{name}“ se před tímto voláním ptá, i s Úplným přístupem.",
+    alwaysAllowCommand: "Vždy povolit {command}",
+    alwaysAllowCommandError: "Nepodařilo se ho přidat do vždy povolených příkazů. Zkuste to znovu.",
   },
   askUser: {
     label: "Otázka",

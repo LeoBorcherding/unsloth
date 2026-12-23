@@ -707,6 +707,8 @@ export const ptBR = {
     readOnly: "{path} (somente leitura)",
     writable: "{path} (gravável)",
     askedByRule: "Sua regra de ferramenta “{name}” pergunta antes desta chamada, mesmo com Acesso total.",
+    alwaysAllowCommand: "Sempre permitir {command}",
+    alwaysAllowCommandError: "Não foi possível adicioná-lo aos comandos sempre permitidos. Tente novamente.",
   },
   askUser: {
     label: "Pergunta",

@@ -769,6 +769,8 @@ export const id = {
     readOnly: "{path} (hanya baca)",
     writable: "{path} (dapat ditulis)",
     askedByRule: "Aturan alat “{name}” Anda meminta persetujuan sebelum panggilan ini, bahkan dengan Akses penuh.",
+    alwaysAllowCommand: "Selalu izinkan {command}",
+    alwaysAllowCommandError: "Tidak dapat menambahkannya ke perintah yang selalu diizinkan. Coba lagi.",
   },
   askUser: {
     label: "Pertanyaan",

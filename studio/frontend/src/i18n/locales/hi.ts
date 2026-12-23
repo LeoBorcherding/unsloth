@@ -707,6 +707,8 @@ export const hi = {
     readOnly: "{path} (केवल पढ़ने के लिए)",
     writable: "{path} (लिखने योग्य)",
     askedByRule: "आपका टूल नियम “{name}” पूरी पहुंच में भी इस कॉल से पहले पूछता है।",
+    alwaysAllowCommand: "{command} को हमेशा अनुमति दें",
+    alwaysAllowCommandError: "इसे हमेशा अनुमत कमांड में नहीं जोड़ा जा सका। फिर से कोशिश करें।",
   },
   askUser: {
     label: "प्रश्न",

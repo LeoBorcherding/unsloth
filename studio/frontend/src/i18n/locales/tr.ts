@@ -769,6 +769,8 @@ export const tr = {
     readOnly: "{path} (salt okunur)",
     writable: "{path} (yazılabilir)",
     askedByRule: "“{name}” araç kuralınız bu çağrıdan önce, Tam erişim açıkken bile onay ister.",
+    alwaysAllowCommand: "{command} komutuna her zaman izin ver",
+    alwaysAllowCommandError: "Her zaman izin verilen komutlara eklenemedi. Tekrar deneyin.",
   },
   askUser: {
     label: "Soru",

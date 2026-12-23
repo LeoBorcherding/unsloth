@@ -770,6 +770,8 @@ export const vi = {
     readOnly: "{path} (chỉ đọc)",
     writable: "{path} (ghi được)",
     askedByRule: "Quy tắc công cụ “{name}” của bạn hỏi trước lệnh gọi này, ngay cả khi có Toàn quyền truy cập.",
+    alwaysAllowCommand: "Luôn cho phép {command}",
+    alwaysAllowCommandError: "Không thể thêm vào các lệnh luôn được cho phép. Hãy thử lại.",
   },
   askUser: {
     label: "Câu hỏi",

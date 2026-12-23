@@ -540,7 +540,12 @@ def test_no_tool_can_write_tool_rules():
 
     backend = pathlib.Path(hooks.__file__).resolve().parents[1]
     writers = {"set_tool_hooks", "add_rule", "TOOL_HOOKS_SETTING_KEY"}
-    allowed = {backend / "state" / "tool_hooks.py", backend / "routes" / "settings.py"}
+    allowed = {
+        backend / "state" / "tool_hooks.py",
+        backend / "routes" / "settings.py",
+        # The approval card's owner-console route: saves only the server-built rule for a waiting call.
+        backend / "routes" / "tool_hooks_card.py",
+    }
     offenders = []
     for path in backend.rglob("*.py"):
         if "tests" in path.parts or path in allowed or "node_modules" in path.parts:

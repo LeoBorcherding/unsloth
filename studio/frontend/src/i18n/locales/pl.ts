@@ -772,6 +772,8 @@ export const pl = {
     readOnly: "{path} (tylko odczyt)",
     writable: "{path} (zapis)",
     askedByRule: "Twoja reguła narzędzi „{name}” pyta przed tym wywołaniem, nawet przy Pełnym dostępie.",
+    alwaysAllowCommand: "Zawsze zezwalaj na {command}",
+    alwaysAllowCommandError: "Nie udało się dodać do zawsze dozwolonych poleceń. Spróbuj ponownie.",
   },
   askUser: {
     label: "Pytanie",
