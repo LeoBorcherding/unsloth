@@ -98,7 +98,9 @@ class BrowserHosts:
                 "thread_id": turn.thread_id,
                 "kind": turn.origin,
                 "user_text": turn.user_text,
-                "full_access": (self.claw.config.get("approvals") or {}).get("mode") == "never",
+                # Run automatically only skips the Agent's prompts; a sandboxed turn keeps the browser's own.
+                "full_access": turn.full_access
+                and (self.claw.config.get("approvals") or {}).get("mode") == "never",
             },
         )
 

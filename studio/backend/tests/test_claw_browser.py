@@ -109,12 +109,24 @@ async def test_actions_go_only_to_the_newest_host(claw):
     service.config["approvals"] = {**service.config["approvals"], "mode": "never"}
     _, second_slot = _open_page(on_event)
     assert [e["host_id"] for e in _forwarded(service)] == [HOST_B, HOST_A]
-    assert _forwarded(service)[-1]["turn"]["full_access"] is True
+    # Run automatically on a sandboxed turn keeps the browser's own ask rules.
+    assert _forwarded(service)[-1]["turn"]["full_access"] is False
     assert not second_slot["event"].is_set()
     service.hosts.unregister(HOST_A)
     assert second_slot["result"] == CLOSED
     _, third_slot = _open_page(on_event)
     assert third_slot["result"] == CLOSED and len(_forwarded(service)) == 2
+
+
+async def test_only_a_full_access_turn_lets_the_browser_skip_its_prompts(claw):
+    service, _script, _fake = claw
+    service.config["approvals"] = {**service.config["approvals"], "mode": "never"}
+    service.hosts.register(HOST_A)
+    for full_access in (False, True):
+        service.full_access = full_access
+        on_event = service.turn_events(None, "chat", f"t-{full_access}", ["studio"], [])
+        _open_page(on_event)
+        assert _forwarded(service)[-1]["turn"]["full_access"] is full_access
 
 
 async def test_a_lapsed_lease_ends_the_browser_tool_at_once(claw, monkeypatch):
