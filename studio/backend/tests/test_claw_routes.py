@@ -319,6 +319,32 @@ def test_the_claw_project_stays_out_of_the_users_chats(api, client):
     assert client.patch(url, json = {"title": "Renamed"}).status_code == 200
 
 
+def test_the_chat_routes_cannot_move_export_or_delete_the_agents_project(api, client):
+    status = api("POST", "start", {})
+    thread_id, project_id = status["thread_id"], status["project_id"]
+    now = store.now_ms()
+    chat = {"id": "user-chat", "title": "Mine", "modelType": "base", "modelId": "m"}
+    chat |= {"archived": False, "createdAt": now, "updatedAt": now}
+    assert client.post("/api/chat/threads", json = chat).status_code == 200
+    project = f"/api/chat/projects/{project_id}"
+
+    # Into the hidden project, by save or by move, and the agent's chat out of it.
+    assert client.post("/api/chat/threads", json = {**chat, "id": "new", "projectId": project_id}).status_code == 409
+    assert client.patch("/api/chat/threads/user-chat", json = {"projectId": project_id}).status_code == 409
+    assert client.patch(f"/api/chat/threads/{thread_id}", json = {"projectId": None}).status_code == 409
+    assert client.patch(project, json = {"name": "Mine now"}).status_code == 409
+    assert client.post("/api/chat/projects", json = {"id": project_id, "name": "x", "createdAt": now, "updatedAt": now}).status_code == 409
+    assert client.request("DELETE", "/api/chat/threads", json = {"ids": [thread_id]}).status_code == 409
+    assert client.delete(project).status_code == 409
+
+    exported = client.get("/api/chat/export").text
+    assert project_id not in exported and thread_id not in exported and "user-chat" in exported
+    assert studio_db.get_chat_project(project_id)["system"] == "claw"
+    assert studio_db.get_chat_thread(thread_id)["projectId"] == project_id
+    # The agent's own rename still goes through.
+    assert client.patch(f"/api/chat/threads/{thread_id}", json = {"title": "Renamed"}).status_code == 200
+
+
 def test_jobs_are_managed_from_the_window(api):
     api("PATCH", "settings", {"timezone": "Europe/Berlin"})
     body = {"name": "Morning news", "schedule": "every day at 9am", "goal": "List the news."}

@@ -1051,6 +1051,7 @@ def save_thread(
 ):
     if payload.projectId and get_chat_project(payload.projectId) is None:
         raise _missing_project_error(payload.projectId)
+    _refuse_system_move(payload.id, payload.projectId)
     try:
         with chat_revision_probe(payload.id) as probe:
             saved = upsert_chat_thread(
@@ -1106,6 +1107,27 @@ def _refuse_system_thread(thread_id: str) -> None:
         )
 
 
+def _is_system_project(project_id: Optional[str]) -> bool:
+    project = get_chat_project(project_id) if project_id else None
+    return bool(project and project.get("system"))
+
+
+def _refuse_system_project(project_id: Optional[str]) -> None:
+    if _is_system_project(project_id):
+        raise HTTPException(
+            status_code = 409, detail = "The agent owns this project; use the Agent window."
+        )
+
+
+def _refuse_system_move(thread_id: str, project_id: Optional[str]) -> None:
+    """A chat can neither move into the agent's hidden project nor out of it."""
+    if thread_system_project(thread_id):
+        if (get_chat_thread(thread_id) or {}).get("projectId") != project_id:
+            _refuse_system_thread(thread_id)
+    else:
+        _refuse_system_project(project_id)
+
+
 @router.patch("/threads/{thread_id}", response_model = ChatThread)
 def patch_thread(
     thread_id: str,
@@ -1122,6 +1144,8 @@ def patch_thread(
             raise HTTPException(status_code = 400, detail = f"{field} cannot be null")
     if patch.get("projectId") and get_chat_project(patch["projectId"]) is None:
         raise _missing_project_error(patch["projectId"])
+    if "projectId" in patch:
+        _refuse_system_move(thread_id, patch["projectId"])
     settings_write = _settings_write_from_patch(patch)
     if settings_write is not None:
         settings_write["check_settings"] = _api_check(_check_api_thread_settings)
@@ -1258,6 +1282,8 @@ async def delete_threads(
 ):
     from starlette.concurrency import run_in_threadpool
 
+    for thread_id in payload.ids:
+        _refuse_system_thread(thread_id)
     # Before the rows go, so a thread id that comes back in the gap is cut here.
     cutoff = _archive_cutoff()
     deleted_research_run_ids, deleted_chat_run_ids = await run_in_threadpool(
@@ -1655,6 +1681,7 @@ def _require_ui_for_project_skills() -> None:
 
 @router.post("/projects", response_model = ChatProject)
 def save_project(payload: ChatProjectCreate, current_subject: str = Depends(get_current_subject)):
+    _refuse_system_project(payload.id)
     lease = getattr(payload, "nativePathLease", None)
     if lease is not None and not is_owner_context():
         raise HTTPException(status_code = 403, detail = "Only the owner can use a local folder.")
@@ -1749,6 +1776,7 @@ def patch_project(
     payload: ChatProjectPatch,
     current_subject: str = Depends(get_current_subject),
 ):
+    _refuse_system_project(project_id)
     patch = payload.model_dump(exclude_unset = True)
     for field in (
         "name",
@@ -1898,6 +1926,7 @@ def set_project_working_folder(
         raise HTTPException(status_code = 403, detail = "Only the owner can use a local folder.")
     if get_chat_project(project_id) is None:
         raise HTTPException(status_code = 404, detail = f"Project {project_id} not found")
+    _refuse_system_project(project_id)
     try:
         path, identity = (
             _resolve_project_working_folder(payload.native_path_lease)
@@ -1925,6 +1954,7 @@ def set_project_working_folder(
 def clear_project_working_folder(
     project_id: str, current_subject: str = Depends(get_current_subject)
 ):
+    _refuse_system_project(project_id)
     # The user's folder is never touched.
     project = set_chat_project_working_folder(project_id, None)
     if project is None:
@@ -2132,6 +2162,7 @@ async def delete_project(
 ):
     from starlette.concurrency import run_in_threadpool
 
+    _refuse_system_project(project_id)
     # Rows first, files last: a member chat tool may still run there, and a vanished cwd kills the call or strands what it writes.
     cutoff = _archive_cutoff()
     try:
