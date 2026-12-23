@@ -3986,7 +3986,8 @@ def clear_chat_history_with_replay_status(
         kept_sql = f"SELECT id FROM chat_threads WHERE project_id IN {_SYSTEM_PROJECT_IDS_SQL}"
         kept = {str(row[0]) for row in conn.execute(kept_sql)}
         removed = sorted(
-            str(row[0]) for row in conn.execute(f"SELECT id FROM chat_threads WHERE id NOT IN ({kept_sql})")
+            str(row[0])
+            for row in conn.execute(f"SELECT id FROM chat_threads WHERE id NOT IN ({kept_sql})")
         )
         status_placeholders = ",".join("?" for _ in _ACTIVE_RESEARCH_RUN_STATUSES)
         active_runs = [
