@@ -652,13 +652,11 @@ def test_a_memory_edit_in_the_wrong_folder_lands_in_the_memory(ws, monkeypatch, 
 @pytest.mark.parametrize("value, seconds", [("0", 0), ("30", 1800), ("30min", 1800)])
 def test_a_job_time_limit_is_minutes_or_zero(value, seconds):
     from core.claw import jobs as claw_jobs
-
     assert claw_jobs._run_limit_s(value) == seconds
 
 
 @pytest.mark.parametrize("value", ["-5", "-0.5", "nan"])
 def test_a_negative_job_time_limit_is_refused_not_turned_off(value):
     from core.claw import jobs as claw_jobs
-
     with pytest.raises(claw_jobs.JobError):
         claw_jobs._run_limit_s(value)

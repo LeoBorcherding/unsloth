@@ -109,7 +109,6 @@ async def test_a_message_that_starts_with_a_path_reaches_the_model(claw):
 
 def test_only_a_leading_slash_word_is_a_command():
     from core.claw.commands import is_command
-
     assert all(map(is_command, ["/new", "/model qwen3", "/start@unsloth_bot", "/help\nmore"]))
     assert not any(map(is_command, ["/Users/me/a.txt", "/tmp/x what", "/ new", "hi /new"]))
 

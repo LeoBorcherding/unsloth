@@ -492,7 +492,9 @@ def test_delete_leaves_nothing_of_the_agent(api, client, monkeypatch):
 def test_a_model_switch_refused_for_the_agents_reply_names_the_agent(monkeypatch):
     import routes.inference as inference
 
-    monkeypatch.setattr(studio_db, "thread_system_project", lambda tid: "claw" if tid == "a" else None)
+    monkeypatch.setattr(
+        studio_db, "thread_system_project", lambda tid: "claw" if tid == "a" else None
+    )
     agent = inference._active_generations_conflict("Loading", 1, ["a"]).detail["message"]
     user = inference._active_generations_conflict("Loading", 1, ["u"]).detail["message"]
     assert "the Agent's reply" in agent and "Agent" not in user

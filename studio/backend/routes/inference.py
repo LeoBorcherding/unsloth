@@ -20832,7 +20832,6 @@ def _raise_if_sidecar_swap_in_progress() -> None:
 
 def _agent_is_answering(thread_ids) -> bool:
     from storage.studio_db import thread_system_project
-
     try:
         return any(thread_system_project(str(thread_id)) for thread_id in thread_ids or ())
     except Exception:
