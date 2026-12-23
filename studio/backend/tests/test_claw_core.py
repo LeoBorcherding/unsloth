@@ -42,6 +42,20 @@ BERLIN = "Europe/Berlin"
 HALF_HOURLY = {"kind": "interval", "minutes": 30}
 
 
+def _can_symlink() -> bool:
+    import tempfile
+    with tempfile.TemporaryDirectory() as folder:
+        try:
+            os.symlink(folder, os.path.join(folder, "link"))
+        except OSError:
+            return False
+    return True
+
+
+# Windows refuses links without Developer Mode or admin (WinError 1314).
+needs_symlinks = pytest.mark.skipif(not _can_symlink(), reason = "no symlink privilege")
+
+
 @pytest.fixture(autouse = True)
 def ws(tmp_path, monkeypatch):
     directory = tmp_path / "workspace"
@@ -211,6 +225,7 @@ def test_claw_tools_are_offered_by_kind_and_only_inside_a_claw_request(ws, kind,
             assert "not available" in tools.execute(name, {"action": "list"})
 
 
+@needs_symlinks
 def test_send_file_containment_and_flat_image_guard(ws, tmp_path):
     outside = tmp_path / "secret.txt"
     outside.write_text("TOKEN")
@@ -263,6 +278,7 @@ def test_a_queued_file_outlives_studios_staging_cache_until_it_is_sent(ws):
     assert waiting.read_text() == "waiting.txt" and not sent.exists()
 
 
+@needs_symlinks
 def test_a_link_in_place_of_a_persona_file_is_never_followed(ws):
     workspace.seed_templates()
     secret, elsewhere = ws.parent / "secret.txt", ws.parent / "elsewhere.md"
@@ -292,6 +308,7 @@ def test_uploads_never_replace_workspace_files(ws):
     assert "quarterly numbers" in (inbox / "report-1.pdf.txt").read_text()
 
 
+@needs_symlinks
 @pytest.mark.parametrize("nofollow", [True, False])
 def test_workspace_reads_and_writes_do_not_follow_links(ws, tmp_path, monkeypatch, nofollow):
     outside = tmp_path / "outside"
@@ -591,8 +608,9 @@ def test_an_edit_that_misses_a_memory_file_shows_what_it_says(ws, monkeypatch, o
     from core.inference import tools as studio_tools
 
     monkeypatch.setattr(studio_tools, "_get_workdir", lambda *_: str(ws))
-    (ws / workspace.MEMORY_FILE).write_text("# Memory\n\n## Inbox\n\n- Boat: Marigold\n")
-    (ws / "notes.txt").write_text("something else\n")
+    # newline: Windows text mode writes CRLF, and the shown lines must match byte for byte.
+    (ws / workspace.MEMORY_FILE).write_text("# Memory\n\n## Inbox\n\n- Boat: Marigold\n", newline = "\n")
+    (ws / "notes.txt").write_text("something else\n", newline = "\n")
 
     def edit(path):
         call = {"path": path, "edits": [{"old_string": old, "new_string": "- Code: 7719"}]}
