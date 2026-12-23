@@ -1,0 +1,86 @@
+name: Release smoke tests
+'on':
+  push:
+    branches:
+    - release-smoke-tests-1222202518
+permissions:
+  contents: read
+jobs:
+  studio:
+    runs-on: ubuntu-latest
+    timeout-minutes: 50
+    strategy:
+      fail-fast: false
+      matrix:
+        arm:
+        - head
+        - base
+    steps:
+    - uses: actions/checkout@v4
+      with:
+        path: p
+    - uses: actions/checkout@v4
+      with:
+        repository: unslothai/unsloth
+        ref: de9f71771edebff46c38e1defca7a2d4c93e420f
+        path: s
+    - uses: actions/setup-python@v5
+      with:
+        python-version: '3.12'
+    - name: install
+      working-directory: s
+      run: 'pip install -q uv
+
+        uv pip install --system -q torch --index-url https://download.pytorch.org/whl/cpu --extra-index-url https://pypi.org/simple
+
+        uv pip install --system -q -r studio/backend/requirements/studio.txt ''numpy<3'' ''pytest<9.2'' pytest-asyncio pytest-xdist pytest-timeout httpx requests pyyaml python-multipart aiofiles sqlalchemy cryptography psutil jinja2 mammoth unpdf peft ''transformers<=5.27.1'''
+    - name: patch
+      working-directory: s
+      run: git apply ../p/u_test.diff && if [ "${{ matrix.arm }}" = head ]; then git apply ../p/u_fix.diff; fi; git status --short
+    - name: tests
+      working-directory: s
+      shell: bash
+      run: 'set +e
+
+        ( cd . && python -m pytest -q -p no:cacheprovider --timeout=600 -n 4 tests/studio/install 2>&1 | tee o.log | tail -n 30; grep -E "^FAILED" o.log | sed "s/^/ROW ${{ matrix.arm }} /" | cut -c1-260; echo "ROW ${{ matrix.arm }} . $(tail -n 1 o.log)" )
+
+        ( cd studio/backend && python -m pytest -q -p no:cacheprovider --timeout=600 tests/test_export_adapter_format.py 2>&1 | tee o.log | tail -n 30; grep -E "^FAILED" o.log | sed "s/^/ROW ${{ matrix.arm }} /" | cut -c1-260; echo "ROW ${{ matrix.arm }} studio/backend $(tail -n 1 o.log)" )'
+  zoo:
+    runs-on: ubuntu-latest
+    timeout-minutes: 50
+    strategy:
+      fail-fast: false
+      matrix:
+        arm:
+        - head
+        - base
+    steps:
+    - uses: actions/checkout@v4
+      with:
+        path: p
+    - uses: actions/checkout@v4
+      with:
+        repository: unslothai/unsloth-zoo
+        ref: 52708e36839fdcdca718e41d350972a3a46ecbd4
+        path: s
+    - uses: actions/setup-python@v5
+      with:
+        python-version: '3.12'
+    - name: install
+      working-directory: s
+      run: 'pip install -q uv
+
+        uv pip install --system -q torch --index-url https://download.pytorch.org/whl/cpu --extra-index-url https://pypi.org/simple
+
+        uv pip install --system -q -e ''.[core]'' pytest==9.0.3 pytest-timeout pyyaml gguf
+
+        uv pip install --system -q --no-deps ''unsloth @ git+https://github.com/unslothai/unsloth@main'''
+    - name: patch
+      working-directory: s
+      run: git apply ../p/z_test.diff && if [ "${{ matrix.arm }}" = head ]; then git apply ../p/z_fix.diff; fi; git status --short
+    - name: tests
+      working-directory: s
+      shell: bash
+      run: 'set +e
+
+        ( cd . && python -m pytest -q -p no:cacheprovider --timeout=600 tests/test_llama_cpp_fork_only.py tests/test_converter_source_staging.py 2>&1 | tee o.log | tail -n 30; grep -E "^FAILED" o.log | sed "s/^/ROW ${{ matrix.arm }} /" | cut -c1-260; echo "ROW ${{ matrix.arm }} . $(tail -n 1 o.log)" )'
