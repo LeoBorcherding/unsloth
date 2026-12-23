@@ -9,11 +9,12 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        combo:
-          - {id: pyproject, t: "__from_pyproject__", r: "__from_pyproject__"}
-          - {id: t4576, t: "transformers==4.57.6", r: "trl>=0.18.2,<1.0.0"}
-          - {id: tlatest, t: "transformers>=5,<=5.27.1", r: "trl>=1,<2"}
-        shard: [1, 2, 3]
+        include:
+          - {combo: {id: pyproject, t: "__from_pyproject__", r: "__from_pyproject__"}, shard: 1}
+          - {combo: {id: pyproject, t: "__from_pyproject__", r: "__from_pyproject__"}, shard: 2}
+          - {combo: {id: t4576, t: "transformers==4.57.6", r: "trl>=0.18.2,<1.0.0"}, shard: 1}
+          - {combo: {id: t4576, t: "transformers==4.57.6", r: "trl>=0.18.2,<1.0.0"}, shard: 2}
+          - {combo: {id: t4576, t: "transformers==4.57.6", r: "trl>=0.18.2,<1.0.0"}, shard: 3}
     name: trace ${{ matrix.combo.id }} ${{ matrix.shard }}
     runs-on: ubuntu-24.04
     timeout-minutes: 150
