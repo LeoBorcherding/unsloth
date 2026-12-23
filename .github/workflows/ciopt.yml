@@ -1,0 +1,80 @@
+name: ciopt-zoo-guard
+'on':
+  push:
+    branches:
+    - ciopt-zoo-guard
+permissions:
+  contents: read
+jobs:
+  guard:
+    strategy:
+      fail-fast: false
+      matrix:
+        shard:
+        - 1
+        - 2
+        combo:
+        - id: t4576-trl0latest
+          label: HF=4.57.6 + TRL<1
+          transformers_spec: transformers==4.57.6
+          trl_spec: trl>=0.18.2,<1.0.0
+        - id: tlatest5-trl1latest
+          label: HF=latest + TRL=latest
+          transformers_spec: transformers>=5,<=5.27.1
+          trl_spec: trl>=1,<2
+        - id: pyproject
+          label: HF=default + TRL=default
+          transformers_spec: __from_pyproject__
+          trl_spec: __from_pyproject__
+    name: guard ${{ matrix.combo.id }} ${{ matrix.shard }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    env:
+      UNSLOTH_ZOO_REF: 52708e36839fdcdca718e41d350972a3a46ecbd4
+      PROTOCOL_BUFFERS_PYTHON_IMPLEMENTATION: python
+      UNSLOTH_COMPILE_DISABLE: '1'
+      UNSLOTH_IS_PRESENT: '1'
+      PYTEST_TIMEOUT: 300
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      with:
+        persist-credentials: false
+    - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+      with:
+        python-version: '3.12'
+    - name: Restore the pip cache
+      id: pip-cache
+      uses: ./.github/actions/pip-cache-restore
+      with:
+        name: consolidated
+        key-files: 'pyproject.toml
+
+          studio/backend/requirements/*.txt
+
+          '
+    - name: Core CPU setup
+      uses: ./.github/actions/core-cpu-setup
+      with:
+        transformers-spec: ${{ matrix.combo.transformers_spec }}
+        trl-spec: ${{ matrix.combo.trl_spec }}
+        unsloth-zoo-ref: ${{ env.UNSLOTH_ZOO_REF }}
+    - name: Run them without unsloth
+      env:
+        PYTEST_FILE_SHARD: ${{ matrix.shard }}/2
+        SCRIPTS: ${{ github.workspace }}/.github/scripts
+      working-directory: ${{ runner.temp }}/unsloth-zoo
+      run: ": > \"$RUNNER_TEMP/ignores.txt\"  # discovery: every file\nexport ZOO_UNSLOTH_LOOKUPS=\"$RUNNER_TEMP/lookups.txt\"\n: > \"$ZOO_UNSLOTH_LOOKUPS\"\npython -m pip uninstall -y unsloth\n# A test may fail here for its own reasons: the next step tells which ones need unsloth.\nPYTHONPATH=\"$SCRIPTS:$SCRIPTS/zoo_without_unsloth\" xargs -d '\\n' -a \"$RUNNER_TEMP/ignores.txt\" \\\n  python -m pytest -q -rfE --tb=line -n 4 --max-worker-restart=0 --dist loadfile tests/ -p pytest_file_shard \\\n  --ignore-glob='tests/test_mlx_*.py' \\\n  -o junit_family=xunit1 --junitxml=\"$RUNNER_TEMP/without.xml\" || echo \"pytest: $?\"\n"
+    - name: None of them needs it
+      env:
+        SCRIPTS: ${{ github.workspace }}/.github/scripts
+      run: "python -m pip install -e . --no-deps\ncd \"$RUNNER_TEMP/unsloth-zoo\"\npython \"$SCRIPTS/zoo_selection.py\" failed \"$RUNNER_TEMP/without.xml\" > \"$RUNNER_TEMP/failed.txt\"\ncat \"$RUNNER_TEMP/failed.txt\"\nprintf '<testsuites/>' > \"$RUNNER_TEMP/with.xml\"\nif [ -s \"$RUNNER_TEMP/failed.txt\" ]; then\n  xargs -d '\\n' -a \"$RUNNER_TEMP/failed.txt\" python -m pytest -q -rfE --tb=short -n 4 --dist loadfile \\\n    -o junit_family=xunit1 --junitxml=\"$RUNNER_TEMP/with.xml\" || echo \"pytest: $?\"\nfi\npython \"$SCRIPTS/zoo_selection.py\" check \\\n  \"$RUNNER_TEMP/lookups.txt\" \"$RUNNER_TEMP/without.xml\" \"$RUNNER_TEMP/with.xml\"\n"
+    - if: always()
+      uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+      with:
+        name: gd-${{ matrix.combo.id }}-${{ matrix.shard }}
+        path: '${{ runner.temp }}/*.xml
+
+          ${{ runner.temp }}/lookups.txt
+
+          '
+        retention-days: 7
