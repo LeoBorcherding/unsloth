@@ -424,7 +424,12 @@ def test_macos_tree_memory_counts_a_swapped_llama_server(monkeypatch):
     mib = 1024**2
 
     class Proc:
-        def __init__(self, pid, rss, children = ()):
+        def __init__(
+            self,
+            pid,
+            rss,
+            children = (),
+        ):
             self.pid, self._rss, self._children = pid, rss, list(children)
 
         def memory_info(self):
