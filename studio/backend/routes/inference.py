@@ -40174,6 +40174,7 @@ async def produce_openai_chat_completions(
                     bypass_permissions = bool(payload.bypass_permissions),
                     confirm_tool_calls = _effective_confirm,
                     session_id = payload.session_id,
+                    thread_id = payload.thread_id,
                     cancel_event = cancel_event,
                     context_length = llama_backend.context_length,
                     continue_final_message = _continue_final_message(payload, thought = True),

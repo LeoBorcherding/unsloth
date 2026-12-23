@@ -768,6 +768,8 @@ export const fa = {
     readOnly: "{path} (فقط خواندنی)",
     writable: "{path} (قابل نوشتن)",
     askedByRule: "قانون ابزار «{name}» پیش از این فراخوانی، حتی با دسترسی کامل، تأیید می‌خواهد.",
+    alwaysAllowCommand: "همیشه {command} را مجاز کن",
+    alwaysAllowCommandError: "افزودن آن به فرمان\u200cهای همیشه مجاز ممکن نشد. دوباره امتحان کنید.",
   },
   askUser: {
     label: "پرسش",

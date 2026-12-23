@@ -13,7 +13,7 @@ from contextvars import ContextVar
 from typing import Annotated, Any, Literal, Optional, Union, get_args
 from urllib.parse import unquote, urlsplit
 
-from fastapi import APIRouter, BackgroundTasks, Depends, Header, HTTPException, Request
+from fastapi import APIRouter, BackgroundTasks, Depends, Header, HTTPException, Query, Request
 from fastapi.responses import Response, StreamingResponse
 from starlette.background import BackgroundTask
 from pydantic import (
@@ -240,6 +240,7 @@ from state.tool_hooks import (
     MAX_RULES as MAX_TOOL_HOOK_RULES,
     get_tool_hooks,
     set_tool_hooks,
+    add_rule as add_tool_hook_rule,
 )
 from utils.trusted_tool_folders_settings import (
     MAX_TRUSTED_TOOL_FOLDERS,
@@ -4703,9 +4704,10 @@ class ToolHookRule(BaseModel):
     event: Literal["pre_tool_use"] = "pre_tool_use"
     tool: StrictStr = "*"
     field: StrictStr = ""
+    match: Literal["regex", "command"] = "regex"
     pattern: StrictStr = ""
     action: Literal["allow", "ask", "deny"] = "ask"
-    scope: Literal["global", "model", "project"] = "global"
+    scope: Literal["global", "model", "project", "skill"] = "global"
     scope_value: StrictStr = ""
 
 
@@ -5205,6 +5207,83 @@ def update_tool_hooks_setting(
             log = logger,
         ) from exc
     logger.info("settings.tool_hooks_updated subject=%s count=%s", current_subject, len(rules))
+    return ToolHooksResponse(rules = rules)
+
+
+class ToolHookSuggestion(BaseModel):
+    command: Optional[str] = None
+
+
+class ToolHookFromApproval(BaseModel):
+    model_config = ConfigDict(extra = "forbid")
+
+    session_id: StrictStr = Field(min_length = 1, max_length = 256)
+    approval_id: StrictStr = Field(min_length = 1, max_length = 256)
+    command: StrictStr = Field(min_length = 1, max_length = 240)
+
+
+def _approval_suggestion(session_id: str, approval_id: str) -> Optional[str]:
+    from core.inference.command_allowlist import suggest_entry
+    from state.tool_approvals import pending_terminal_command
+    return suggest_entry(pending_terminal_command(approval_id, session_id))
+
+
+@_owner_settings_router.get("/tool-hooks/suggestion", response_model = ToolHookSuggestion)
+def suggest_tool_hook_from_approval(
+    session_id: str = Query(min_length = 1, max_length = 256),
+    approval_id: str = Query(min_length = 1, max_length = 256),
+    _ui_session: None = Depends(_require_ui_session),
+) -> ToolHookSuggestion:
+    """The command a waiting terminal card may offer to always allow, built from the call the server holds."""
+    return ToolHookSuggestion(command = _approval_suggestion(session_id, approval_id))
+
+
+@_owner_settings_router.post("/tool-hooks/from-approval", response_model = ToolHooksResponse)
+def add_tool_hook_from_approval(
+    payload: ToolHookFromApproval,
+    current_subject: str = Depends(get_current_subject),
+    _ui_session: None = Depends(_require_ui_session),
+) -> ToolHooksResponse:
+    """Saves the allow rule a card showed; refused unless it is still what the waiting call suggests."""
+    suggested = _approval_suggestion(payload.session_id, payload.approval_id)
+    if suggested is None:
+        raise HTTPException(
+            status_code = 404, detail = "This request is no longer waiting for an answer."
+        )
+    if suggested.casefold() != " ".join(payload.command.split()).casefold():
+        raise HTTPException(
+            status_code = 409, detail = "The command changed; review the request again."
+        )
+    try:
+        rules = add_tool_hook_rule(
+            {
+                "name": f"Always allow {suggested}",
+                "tool": "terminal",
+                "match": "command",
+                "field": "command",
+                "pattern": suggested,
+                "action": "allow",
+            }
+        )
+    except ValueError as exc:
+        raise log_and_http_error(
+            exc,
+            400,
+            safe_curated_detail(exc, fallback = "Invalid tool rule."),
+            event = "settings.tool_hook_from_approval_failed",
+            log = logger,
+        ) from exc
+    except Exception as exc:
+        raise log_and_http_error(
+            exc,
+            503,
+            "Could not save the tool rule. Try again.",
+            event = "settings.tool_hook_from_approval_failed",
+            log = logger,
+        ) from exc
+    logger.info(
+        "settings.tool_hook_allowed_from_card subject=%s command=%s", current_subject, suggested
+    )
     return ToolHooksResponse(rules = rules)
 
 

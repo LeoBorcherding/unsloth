@@ -708,6 +708,8 @@ export const ja = {
     readOnly: "{path} (読み取り専用)",
     writable: "{path} (書き込み可)",
     askedByRule: "ツールルール「{name}」により、フルアクセスでもこの呼び出しの前に確認します。",
+    alwaysAllowCommand: "{command} を常に許可",
+    alwaysAllowCommandError: "常に許可するコマンドに追加できませんでした。もう一度お試しください。",
   },
   askUser: {
     label: "質問",

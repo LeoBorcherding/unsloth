@@ -704,6 +704,8 @@ export const en = {
     readOnly: "{path} (read-only)",
     writable: "{path} (writable)",
     askedByRule: "Your tool rule “{name}” asks before this call, even with Full access.",
+    alwaysAllowCommand: "Always allow {command}",
+    alwaysAllowCommandError: "Could not save it as an allow rule. Try again.",
   },
   askUser: {
     label: "Question",

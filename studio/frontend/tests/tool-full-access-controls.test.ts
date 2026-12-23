@@ -76,6 +76,10 @@ function harness({ owner = true, disclosure = false, grantedThread = "", scopedF
       "@/features/computer-use/store": {
         alwaysAllowComputerUseApp: async (app: string) => { alwaysApps.push(app); },
       },
+      "@/features/settings/api/tool-hooks": {
+        loadApprovalAllowSuggestion: async () => null,
+        allowCommandFromApproval: async () => [],
+      },
       "@/i18n": {
         useT: () => (key: string, values?: Record<string, string>) =>
           values ? `${key} ${Object.values(values).join(",")}` : key,

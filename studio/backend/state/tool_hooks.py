@@ -5,6 +5,9 @@
 
 Deny beats ask beats allow. Deny and ask hold under Full access and in every account; allow only lifts
 the approval prompt, never the OS sandbox, and only in the owner's own chats.
+
+An allow rule with ``match: "command"`` reads its pattern as a shell command entry, not a regex: a call
+runs unasked only when every segment of its command is one of those entries (see command_allowlist).
 """
 
 from __future__ import annotations
@@ -14,18 +17,22 @@ import fnmatch
 import re
 import threading
 import uuid
+from collections import OrderedDict
 from dataclasses import dataclass
 from typing import Any, Iterator, Optional
 
 TOOL_HOOKS_SETTING_KEY = "tool_hooks"
 EVENTS = ("pre_tool_use",)
 ACTIONS = ("allow", "ask", "deny")
-SCOPES = ("global", "model", "project")
+SCOPES = ("global", "model", "project", "skill")
+MATCHES = ("regex", "command")
 MAX_RULES = 200
 MAX_TEXT = 1000
 # Longer argument text is matched on its head; a deny pattern past it would not see the tail.
 MAX_SUBJECT_CHARS = 200_000
 _RANK = {"allow": 0, "ask": 1, "deny": 2}
+# Conversations whose loaded skills are remembered for skill-scoped rules; the oldest are forgotten.
+_MAX_SKILL_CONVERSATIONS = 512
 
 DENIED_MESSAGE = 'This tool call was blocked by the tool rule "{name}", so nothing ran.'
 UNANSWERABLE_MESSAGE = (
@@ -48,6 +55,7 @@ class _Rule:
     tool: tuple[str, ...]
     field: str
     pattern: Optional[re.Pattern]
+    command: str
     action: str
     scope: str
     scope_value: str
@@ -55,6 +63,11 @@ class _Rule:
 
 _lock = threading.Lock()
 _cache: Optional[tuple[_Rule, ...]] = None
+# Serializes read-modify-write saves (settings page and approval cards) so neither drops the other's rule.
+_write_lock = threading.Lock()
+# conversation key -> skill names loaded there (an @mention or read_skill). In memory only: after a
+# restart a skill-scoped rule matches nothing until the skill loads again, so the call asks.
+_loaded_skills: "OrderedDict[str, set[str]]" = OrderedDict()
 # Whether this request's stream can show an approval card; Full access sends confirm_tool_calls=false.
 _card_channel: contextvars.ContextVar[bool] = contextvars.ContextVar(
     "tool_hooks_card_channel", default = False
@@ -110,7 +123,24 @@ def normalize_rules(value: Any) -> list[dict[str, Any]]:
         seen.add(rule_id)
         tool = _text(item.get("tool"), "tool", number) or "*"
         pattern = _text(item.get("pattern"), "pattern", number)
-        if pattern:
+        action = _choice(item.get("action"), ACTIONS, "action", number, "ask")
+        match = _choice(item.get("match"), MATCHES, "match", number, "regex")
+        field = _text(item.get("field"), "field", number)
+        if match == "command":
+            from core.inference.command_allowlist import normalize_entries
+
+            # Segment matching proves a call is inside the list; it can't prove one is outside, so allow only.
+            if action != "allow":
+                raise ValueError(f'Rule {number}: match "command" is for allow rules.')
+            try:
+                entries = normalize_entries([pattern])
+            except ValueError as exc:
+                raise ValueError(f"Rule {number}: {exc}") from None
+            if not entries:
+                raise ValueError(f"Rule {number}: a command rule needs the command to allow.")
+            pattern = entries[0]
+            field = field or "command"
+        elif pattern:
             try:
                 re.compile(pattern, re.IGNORECASE)
             except re.error as exc:
@@ -131,9 +161,10 @@ def normalize_rules(value: Any) -> list[dict[str, Any]]:
                 "enabled": enabled,
                 "event": _choice(item.get("event"), EVENTS, "event", number, "pre_tool_use"),
                 "tool": tool,
-                "field": _text(item.get("field"), "field", number),
+                "field": field,
+                "match": match,
                 "pattern": pattern,
-                "action": _choice(item.get("action"), ACTIONS, "action", number, "ask"),
+                "action": action,
                 "scope": scope,
                 "scope_value": scope_value if scope != "global" else "",
             }
@@ -172,6 +203,52 @@ def set_tool_hooks(value: Any) -> list[dict[str, Any]]:
     return rules
 
 
+def add_rule(rule: dict[str, Any]) -> list[dict[str, Any]]:
+    """Appends one rule unless an enabled rule with the same action, tool, match and pattern is already there."""
+    with _write_lock:
+        rules = get_tool_hooks()
+        new = normalize_rules([rule])[0]
+        same = ("action", "tool", "match", "field", "pattern", "scope", "scope_value")
+        for existing in rules:
+            if existing["enabled"] and all(
+                str(existing[key]).casefold() == str(new[key]).casefold() for key in same
+            ):
+                return rules
+        return set_tool_hooks([*rules, new])
+
+
+def _conversation_keys(session_id: Optional[str], thread_id: Optional[str]) -> list[str]:
+    # A project's chats share session_id, so a chat with a thread is keyed by the thread alone.
+    if thread_id:
+        return [f"t:{thread_id}"]
+    return [f"s:{session_id}"] if session_id else []
+
+
+def note_skill_loaded(
+    name: Any,
+    *,
+    session_id: Optional[str] = None,
+    thread_id: Optional[str] = None,
+) -> None:
+    """Records that a skill's instructions entered this conversation, for skill-scoped rules."""
+    if not isinstance(name, str) or not name.strip():
+        return
+    with _lock:
+        for key in _conversation_keys(session_id, thread_id):
+            _loaded_skills.setdefault(key, set()).add(name.strip().lower())
+            _loaded_skills.move_to_end(key)
+            while len(_loaded_skills) > _MAX_SKILL_CONVERSATIONS:
+                _loaded_skills.popitem(last = False)
+
+
+def _skill_loaded(skill: str, session_id: Optional[str], thread_id: Optional[str]) -> bool:
+    with _lock:
+        return any(
+            skill.lower() in _loaded_skills.get(key, ())
+            for key in _conversation_keys(session_id, thread_id)
+        )
+
+
 def invalidate() -> None:
     global _cache
     with _lock:
@@ -190,7 +267,12 @@ def _compile(rules: list[dict[str, Any]]) -> tuple[_Rule, ...]:
                 tool = tuple(part.strip() for part in rule["tool"].split("|") if part.strip())
                 or ("*",),
                 field = rule["field"],
-                pattern = re.compile(rule["pattern"], re.IGNORECASE) if rule["pattern"] else None,
+                pattern = (
+                    re.compile(rule["pattern"], re.IGNORECASE)
+                    if rule["pattern"] and rule.get("match") != "command"
+                    else None
+                ),
+                command = rule["pattern"] if rule.get("match") == "command" else "",
                 action = rule["action"],
                 scope = rule["scope"],
                 scope_value = rule["scope_value"],
@@ -252,9 +334,39 @@ def _scope_matches(
         return True
     if rule.scope == "model":
         return bool(model) and fnmatch.fnmatchcase(str(model).lower(), rule.scope_value.lower())
+    if rule.scope == "skill":
+        return _skill_loaded(rule.scope_value, session_id, thread_id)
     # A project's chats share session_id "project-<id>"; a lone chat's session is its thread.
     wanted = {rule.scope_value, f"project-{rule.scope_value}"}
     return bool(wanted & {session_id or "", thread_id or ""} - {""})
+
+
+def _command_allow(
+    rules: list[_Rule],
+    name: str,
+    arguments: Any,
+    model: Optional[str],
+    session_id: Optional[str],
+    thread_id: Optional[str],
+) -> Optional[_Rule]:
+    """The command rule behind an allow, judged together: `git status && npm test` needs both entries."""
+    from core.inference.command_allowlist import command_is_allowed
+
+    if not isinstance(arguments, dict):
+        return None
+    by_command: dict[str, list[_Rule]] = {}
+    for rule in rules:
+        command = arguments.get(rule.field)
+        if (
+            isinstance(command, str)
+            and _tool_matches(rule, name)
+            and _scope_matches(rule, model, session_id, thread_id)
+        ):
+            by_command.setdefault(command, []).append(rule)
+    for command, matched in by_command.items():
+        if command_is_allowed(command, [rule.command for rule in matched]):
+            return matched[0]
+    return None
 
 
 def _owner_chat() -> bool:
@@ -280,7 +392,11 @@ def evaluate(
     if not rules:
         return None
     best: Optional[_Rule] = None
+    command_rules: list[_Rule] = []
     for rule in rules:
+        if rule.command:
+            command_rules.append(rule)
+            continue
         if best is not None and _RANK[rule.action] <= _RANK[best.action]:
             continue
         if (
@@ -291,6 +407,8 @@ def evaluate(
             best = rule
             if rule.action == "deny":
                 break
+    if best is None and command_rules:
+        best = _command_allow(command_rules, name, arguments, model, session_id, thread_id)
     if best is None:
         return None
     if best.action == "allow" and not _owner_chat():

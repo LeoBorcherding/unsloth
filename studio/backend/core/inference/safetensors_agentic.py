@@ -712,6 +712,7 @@ def run_safetensors_tool_loop(
         bypass_permissions = bypass_permissions,
         confirm_tool_calls = confirm_tool_calls,
         session_id = session_id,
+        thread_id = thread_id,
         cancel_event = cancel_event,
         permission_upgrade = live_permissions,
         context_length = context_length,
