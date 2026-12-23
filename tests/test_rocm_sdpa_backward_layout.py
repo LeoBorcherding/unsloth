@@ -82,10 +82,26 @@ def test_an_import_under_inference_mode_still_probes():
 
 @pytest.mark.skipif(not has_real_cuda(), reason = "needs a GPU for the real SDPA kernels")
 def test_the_real_sdpa_backwards_here_match_their_fake_kernels():
-    """The real flash / efficient aten ops. A healthy CUDA or ROCm build reports nothing, so nothing
-    is turned off; a backend this build lacks (flash on Windows CUDA wheels) is skipped."""
+    """The real flash / efficient aten ops. A healthy build reports nothing; a backend the probe does
+    report (gfx942 on torch 2.12+rocm7.14.1) must really fail a compiled backward here."""
     dtype = torch.bfloat16 if torch.cuda.is_bf16_supported() else torch.float16
-    assert fixes._sdpa_backward_layout_mismatches(DEVICE, dtype) == []
+    reported = fixes._sdpa_backward_layout_mismatches(DEVICE, dtype)
+    assert set(reported) <= set(fixes._SDPA_BACKWARD_PROBES)
+    for name in reported:
+        probe = fixes._SDPA_BACKWARD_PROBES[name]
+        failed = False
+        for s, h, d in ((16, 2, 64), (93, 4, 256)):
+            q, k, v = (
+                torch.randn(1, s, h, d, device = DEVICE, dtype = dtype).transpose(1, 2)
+                for _ in range(3)
+            )
+            torch._dynamo.reset()
+            try:
+                torch.compile(lambda q, k, v: [g * 2 for g in probe(q, k, v)])(q, k, v)
+            except Exception as e:
+                failed = failed or "stride" in str(e)
+        torch._dynamo.reset()
+        assert failed, f"{name} was reported but its compiled backward passed"
 
 
 @pytest.mark.skipif(not has_real_cuda(), reason = "Inductor's GPU path needs a GPU")
