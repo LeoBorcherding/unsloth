@@ -20,6 +20,7 @@ _MARKDOWN = MarkdownIt("commonmark", {"html": False}).enable(["table", "striketh
 _THINK_PAIR = re.compile(r"<think>.*?</think>", re.S | re.I)
 _THINK_CLOSE = re.compile(r"</think>", re.I)
 _THINK_OPEN = re.compile(r"<think>", re.I)
+_CODE = re.compile(r"```.*?(?:```|\Z)|~~~.*?(?:~~~|\Z)|`[^`\n]*`", re.S)
 _CONTROL = re.compile("[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
 _LANG = re.compile(r"^[A-Za-z0-9_+#.-]{1,32}$")
 _SAFE_URL = re.compile(r"^(?:https?://|tg://|mailto:)[^\s<>]*$", re.I)
@@ -38,15 +39,30 @@ def utf16_len(text: str) -> int:
     return _u16(text)
 
 
+def _code_masked(text: str) -> str:
+    """Same length, with fenced and inline code blanked: a tag the reply only mentions is not reasoning."""
+    return _CODE.sub(lambda m: " " * len(m.group(0)), text)
+
+
 def _strip_think(text: str) -> str:
-    text = _THINK_PAIR.sub("", text)
-    closes = list(_THINK_CLOSE.finditer(text))
-    if closes:
-        text = text[closes[-1].end() :]
-    opened = _THINK_OPEN.search(text)
-    if opened:
-        text = text[: opened.start()]
-    return text
+    masked = _code_masked(text)
+    cuts = [(m.start(), m.end()) for m in _THINK_PAIR.finditer(masked)]
+    first_open = _THINK_OPEN.search(masked)
+    # Reasoning whose opening tag the template sent: everything up to the first close.
+    lead = next((m for m in _THINK_CLOSE.finditer(masked) if not first_open or m.start() < first_open.start()), None)
+    if lead is not None:
+        cuts.append((0, lead.end()))
+    keep, at = [], 0
+    for start, end in sorted(cuts):
+        if end <= at:
+            continue
+        keep.append(text[at:max(at, start)])
+        at = end
+    rest = text[at:]
+    # Still open at the end: reasoning that never closed.
+    dangling = _THINK_OPEN.search(_code_masked(rest))
+    keep.append(rest[: dangling.start()] if dangling else rest)
+    return "".join(keep)
 
 
 def _clean(text: str) -> str:

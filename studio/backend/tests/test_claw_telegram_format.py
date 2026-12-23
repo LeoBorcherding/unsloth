@@ -151,3 +151,17 @@ def test_adversarial_inputs():
         "😀" * 2047 + "a" + "😀" * 2047,
     ):
         chunks_of(md)
+
+
+@pytest.mark.parametrize(
+    "md, shown",
+    [
+        ("Wrap it in `<think>` tags.", "Wrap it in <code>&lt;think&gt;</code> tags."),
+        ("Close with `</think>`, then answer.", "Close with <code>&lt;/think&gt;</code>, then answer."),
+        ("<think>plan it</think>\n\nThe answer.", "The answer."),
+        ("plan it</think>The answer.", "The answer."),
+        ("The answer. <think>still going", "The answer."),
+    ],
+)
+def test_reasoning_is_stripped_but_a_tag_in_code_stays(md, shown):
+    assert markdown_to_telegram_html(md) == shown
