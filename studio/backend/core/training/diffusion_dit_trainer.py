@@ -2980,24 +2980,27 @@ def _ltx25_te_quant(cfg):
 
 
 def _ltx25_conditioning_key(cfg) -> str:
-    """Encoder key: int8 and bf16 Gemma 4 captions differ; hosted int8 is not at-load quant."""
+    """Encoder key: int8 and bf16 Gemma 4 captions differ; hosted int8 is not at-load quant. Captions encoded with
+    a leading ``<bos>`` (the worker's default) never reuse entries cached without it."""
     from core.inference.video_ltx25 import (
         LTX25_TE_HOSTED_FILE,
         LTX25_TE_HOSTED_FORMAT,
         LTX25_TE_HOSTED_REPO,
         ltx25_te_prequant_sources,
     )
+    from core.inference.video_ltx25_te_worker import _bos_enabled
     from core.training.diffusion_train_extras import source_revision
 
+    bos = "-bos" if _bos_enabled() else ""
     te_quant = _ltx25_te_quant(cfg)
     if te_quant is None:
-        return "te-bf16-pack"
+        return f"te-bf16-pack{bos}"
     if ltx25_te_prequant_sources(te_quant, str(cfg.base_model)):
         return (
             f"te-{te_quant}-{LTX25_TE_HOSTED_REPO}-{LTX25_TE_HOSTED_FILE}-{LTX25_TE_HOSTED_FORMAT}-"
-            f"{source_revision(LTX25_TE_HOSTED_REPO)}"
+            f"{source_revision(LTX25_TE_HOSTED_REPO)}{bos}"
         )
-    return f"te-{te_quant}-at-load-pack"
+    return f"te-{te_quant}-at-load-pack{bos}"
 
 
 def _ltx25_start_encoder(cfg, device):
@@ -4772,6 +4775,7 @@ def _train_dit(
         cache_vram_handler,
         set_vram_request_handler,
         fast_lora_enabled,
+        fast_lora_lowp_layers,
         fast_lora_stats,
         install_fast_lora,
         mark_lora_updated,
@@ -4781,12 +4785,15 @@ def _train_dit(
     # Eager only: a compiled graph already fuses PEFT's casts. The dequant cache needs CUDA's free-memory probe.
     dequant_cache = None
     fast_lora_layers = 0
+    # LoRA linears on the fast path over a frozen W8A8 int8 / fp8 base (UNSLOTH_DIFFUSION_FAST_LORA_LOWP=0: none).
+    fast_lora_lowp = {}
     fast_lora_hooks = ()
     if not compiled and device in ("cuda", "xpu") and fast_lora_enabled():
         int8_cache = base_precision == "int8" and not w8a8_on
         if _dequant_cache_wanted(base_is_bnb, device, fp16_amp, int8_base = int8_cache):
             dequant_cache = Nf4DequantCache()
         fast_lora_layers = install_fast_lora(transformer, dequant_cache, int8 = int8_cache)
+        fast_lora_lowp = fast_lora_lowp_layers(transformer)
         if fast_lora_layers:
             # After each optimizer step: recast the bf16 masters; after step 1: size the dequant cache.
             fast_lora_hooks = attach_training_hooks(
@@ -4811,6 +4818,7 @@ def _train_dit(
         compiled = compiled,
         base_precision = base_precision,
         fast_lora_layers = fast_lora_layers,
+        fast_lora_lowp_layers = sum(fast_lora_lowp.values()),
         **(_fp16_load_fields(fp16_report) if fp16_amp else {}),
     )
     # Read the commit after the base is on disk: an earlier identity says unresolved, so resume cannot detect a moved repo. Record the repo actually fetched.
@@ -5307,6 +5315,9 @@ def _train_dit(
             _emit(on_event, "fp16_stats", **fp16_stats)
     if fast_lora_layers:
         stats = {**fast_lora_stats(), **fp16_stats}
+        if fast_lora_lowp:
+            stats["fast_lora_lowp_layers"] = sum(fast_lora_lowp.values())
+            stats["fast_lora_lowp_by_kind"] = dict(fast_lora_lowp)
         if dequant_cache is not None:
             stats["dequant"] = dequant_cache.stats()
             set_vram_request_handler(None)

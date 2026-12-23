@@ -42,6 +42,7 @@ import { KeylessApiAccessLink } from "../components/keyless-api-access-link";
 import { ModelAliasesSection } from "../components/model-aliases-section";
 import { ModelAutoSwitchSection } from "../components/model-auto-switch-section";
 import { ModelMemorySection } from "../components/model-memory-section";
+import { RemoteAccessSection } from "../components/remote-access-section";
 import { MonitorLink } from "../components/monitor-link";
 import { useSettingsDialogStore } from "../stores/settings-dialog-store";
 import { SettingsSection } from "../components/settings-section";
@@ -105,11 +106,12 @@ export function ApiKeysTab() {
     }
   }, []);
 
-  const changeRevealedAccess = async (access: ApiKeyAccess) => {
-    if (!revealedKey) return;
+  const changeAccess = async (key: ApiKey | null, access: ApiKeyAccess) => {
+    if (!key) return;
     setActionError(null);
     try {
-      setRevealedKey(await updateApiKeyAccess(revealedKey.id, access));
+      const updated = await updateApiKeyAccess(key.id, access);
+      setRevealedKey((shown) => (shown?.id === updated.id ? updated : shown));
       await load();
     } catch (cause) {
       setActionError(
@@ -232,7 +234,7 @@ export function ApiKeysTab() {
               <KeyRevealCard
                 rawKey={revealed}
                 access={revealedKey?.access ?? "full"}
-                onAccessChange={changeRevealedAccess}
+                onAccessChange={(access) => changeAccess(revealedKey, access)}
                 onDone={() => setRevealed(null)}
               />
             </motion.div>
@@ -287,6 +289,9 @@ export function ApiKeysTab() {
                   <ApiKeyRow
                     key={k.id}
                     apiKey={k}
+                    onAccessChange={(key, access) =>
+                      void changeAccess(key, access)
+                    }
                     onRename={(key) => {
                       setRenameName(key.name);
                       setRenameError(null);
@@ -327,6 +332,8 @@ export function ApiKeysTab() {
 
       {isOwner ? (
         <>
+          <RemoteAccessSection title="Global HTTPS" inline={true} />
+
           <ModelMemorySection variant="api" />
 
           <ModelAutoSwitchSection />

@@ -20,6 +20,7 @@ import hashlib as _hashlib
 import inspect
 import itertools
 import json
+import os
 import hmac as _hmac
 import re as _re
 import secrets as _secrets
@@ -27,6 +28,7 @@ import threading
 import time as _time
 import uuid
 import weakref
+from concurrent.futures import Future
 from dataclasses import asdict, dataclass
 from dataclasses import field as _dc_field
 from datetime import datetime, timezone
@@ -458,9 +460,11 @@ async def load_video_model_gated(
     from core.inference.video import (
         assert_video_precision_available,
         get_video_backend,
+        h3_gguf_host_shortfall,
         refuse_without_guardrail_access,
         resolve_video_model_kind,
     )
+    from core.inference.video_minimax_h3 import is_h3_native
     from utils.native_path_leases import redact_native_paths
 
     from core.inference import media_load_ids
@@ -533,6 +537,19 @@ async def load_video_model_gated(
             loras_active = _loras_active(request.loras),
             base_repo = request.base_repo,
         )
+        if is_h3_native(fam, kind):
+            # The loader refuses a host short of RAM too, but after the eviction, the sd-cli install and ~34 GB.
+            shortfall = await asyncio.to_thread(
+                h3_gguf_host_shortfall,
+                request.model_path,
+                request.gguf_filename,
+                memory_mode = request.memory_mode,
+                gpu_ordinal = gpu_ordinal,
+                hf_token = request.hf_token,
+                local_files_only = not user_initiated,
+            )
+            if shortfall:
+                raise RuntimeError(shortfall)
         # Speech GGUF check here, since the backend's runs after acquire_for evicts chat.
         from core.inference.diffusion_compat import assert_pick_is_not_speech
 
@@ -614,7 +631,6 @@ async def load_video_model_gated(
         # begin_load signals whatever generation is running, so guard on every device.
         require_no_foreign_generations()
         from core.inference.sd_cpp_args import forces_cpu_backend
-        from core.inference.video_minimax_h3 import is_h3_native
         from utils.multi_model_settings import get_multi_model_mode
 
         multi_model_mode = await asyncio.to_thread(get_multi_model_mode)
@@ -754,6 +770,18 @@ async def video_load_progress(
     current_subject: str = Depends(get_current_subject),
     via_api_key: bool = Depends(authenticated_via_api_key),
 ):
+    # Off the loop: load_progress() walks the Hub cache (a stat per blob) and the first call builds the
+    # backend; on a busy disk or under host-memory pressure either takes seconds and would stall every request.
+    answer = await asyncio.to_thread(_video_load_progress_answer)
+    if not isinstance(answer, dict):
+        return answer
+    from hub.utils.host_paths import redact_load_progress
+
+    return VideoLoadProgressResponse(**redact_load_progress(answer, via_api_key = via_api_key))
+
+
+def _video_load_progress_answer():
+    """A ready response (saving, preparing, hidden), or the engine's raw progress dict for the route to redact."""
     from core.inference.chat_swap_kv import saving_progress
 
     saving = saving_progress("video")
@@ -770,9 +798,7 @@ async def video_load_progress(
     progress = get_video_backend().load_progress()
     fraction = byte_fraction(progress.get("downloaded_bytes"), progress.get("expected_bytes"))
     log_media_load_progress("video", progress.get("phase"), fraction)
-    from hub.utils.host_paths import redact_load_progress
-
-    return VideoLoadProgressResponse(**redact_load_progress(progress, via_api_key = via_api_key))
+    return progress
 
 
 _generation_account: Optional[str] = None
@@ -997,6 +1023,24 @@ def _resident_identity(status: dict, state) -> tuple:
     )
 
 
+def _check_ltx25_switch_frame(
+    fam,
+    source: Optional[str],
+    match_source: bool,
+    decoded_images = None,
+) -> None:
+    """Apply the same start-frame limits as _resolve_ltx25_first_frame before replacing the resident."""
+    if fam.name != "ltx-2.5" or not source:
+        return
+    from core.inference.video_ltx25 import ltx25_canvas_for_aspect
+    from core.inference.video_minimax_h3 import take_decoded_image
+
+    pool = decoded_images.pool() if decoded_images is not None else None
+    first = take_decoded_image(pool, source, max_side = 4096, max_pixels = None)
+    if match_source:
+        ltx25_canvas_for_aspect(*first.size)
+
+
 async def _start_page_video(
     request: VideoGenerateRequest,
     current_subject: str,
@@ -1033,6 +1077,7 @@ async def _start_page_video(
         kind = resolve_video_model_kind(pick.gguf_filename, pick.model_kind)
         engine = "sd_cpp" if is_h3_native(fam, kind) else None
         _refuse_page_request_for(request, fam, expected_partition(pick), engine)
+        _check_ltx25_switch_frame(fam, request.first_frame, request.width is None)
 
     # Before the backend is resolved: the requested model may be the one this brings up.
     try:
@@ -1093,8 +1138,7 @@ async def _start_page_video(
         if account_access.managed_account():
             await asyncio.to_thread(account_access.require_media_generation_access, status, "video")
         try:
-            await asyncio.to_thread(
-                _begin_video_generate,
+            await _reserve_page_video(
                 backend,
                 queued_account,
                 {
@@ -1382,6 +1426,9 @@ async def list_gallery_videos(
 
     limit = max(1, min(limit, 200))
     offset = max(0, offset)
+    if not archived and offset == 0:  # the Video page opened
+        from utils.torch_warmup import warm_media_imports_on_page_open
+        warm_media_imports_on_page_open()
 
     # Validate inside the pager so offset / limit / has_more count over valid records.
     def _valid_gallery_video(record: dict) -> bool:
@@ -2616,7 +2663,40 @@ class _QueuedAccountDisabled(Exception):
     pass
 
 
-def _begin_video_generate(backend, queued_account: Optional[AccountContext], kwargs: dict):
+async def _reserve_page_video(backend, queued_account: Optional[AccountContext], kwargs: dict):
+    entry = None
+    if (
+        queued_account is not None
+        and kwargs.get("reference_videos")
+        and os.environ.get("UNSLOTH_H3_QUEUE_REF_STOP", "1") != "0"
+    ):
+        entry = _own_queued_video(kwargs["video_id"])
+    if entry is None:
+        return await asyncio.to_thread(_begin_video_generate, backend, queued_account, kwargs)
+
+    start = entry.reference_start = Future()
+    try:
+        return await asyncio.to_thread(
+            _begin_video_generate, backend, queued_account, kwargs, start
+        )
+    except Exception:
+        if start.cancelled():
+            raise _ReferenceStartCancelled() from None
+        raise
+    finally:
+        entry.reference_start = None
+
+
+class _ReferenceStartCancelled(Exception):
+    pass
+
+
+def _begin_video_generate(
+    backend,
+    queued_account: Optional[AccountContext],
+    kwargs: dict,
+    reference_start: Optional[Future] = None,
+):
     if queued_account is None:
         return backend.begin_generate(**kwargs)
 
@@ -2625,7 +2705,27 @@ def _begin_video_generate(backend, queued_account: Optional[AccountContext], kwa
             raise _QueuedAccountDisabled()
 
     _still_active()
-    return backend.begin_generate(**kwargs, before_commit = _still_active)
+    if reference_start is None:
+        return backend.begin_generate(**kwargs, before_commit = _still_active)
+
+    from core.inference.video_minimax_h3 import reference_start_check
+
+    def check() -> None:
+        if reference_start.cancelled():
+            raise _ReferenceStartCancelled()
+
+    def commit() -> None:
+        _still_active()
+        # Under the backend lock, so Cancel either already won or waits for the reservation.
+        if not reference_start.set_running_or_notify_cancel():
+            raise _ReferenceStartCancelled()
+
+    token = reference_start_check.set(check)
+    try:
+        check()
+        return backend.begin_generate(**kwargs, before_commit = commit)
+    finally:
+        reference_start_check.reset(token)
 
 
 async def _start_openai_video(
@@ -2664,12 +2764,14 @@ async def _start_openai_video(
         from core.inference.media_model_index import expected_partition
         from core.inference.video import _detect_load_family
 
-        # Release pixels before loading another model.
-        inputs.decoded_images = None
-        fam = _detect_load_family(pick.model_path, pick.gguf_filename, None)
-        if fam is None:
-            return
-        _refuse_family_inputs(fam, expected_partition(pick), body, reference, inputs)
+        try:
+            fam = _detect_load_family(pick.model_path, pick.gguf_filename, None)
+            if fam is None:
+                return
+            _refuse_family_inputs(fam, expected_partition(pick), body, reference, inputs)
+            _check_ltx25_switch_frame(fam, reference, size is None, inputs.decoded_images)
+        finally:
+            inputs.decoded_images = None
         # Decoded here, like the images above, so unreadable audio never costs a switch.
         decoded_audios[0] = _refuse_unreadable_audio(reference_audios)
         audio_checked[0] = True
@@ -2881,6 +2983,7 @@ class _QueuedVideo:
     batch_shifts: Optional[tuple] = None
     # Request bytes this entry holds (inline media included), for the queue's memory budget.
     payload_bytes: int = 0
+    reference_start: Optional[Future] = _dc_field(default = None, compare = False, repr = False)
 
     @property
     def shown_prompt(self) -> Optional[str]:
@@ -3177,11 +3280,13 @@ def _page_queue_display(request: VideoGenerateRequest) -> _PageQueueDisplay:
         )
     fam = None
     pinned = None
+    h3_task = None
     if resident_renders and status.get("loaded"):
         if account_access.managed_account():
             account_access.require_media_generation_access(status, "video")
         snapshot, state = backend.generation_snapshot()
         fam = getattr(state, "family", None)
+        h3_task = getattr(state, "h3_task", None)
         # Judged on this resident: the start refuses another one rather than render on it.
         pinned = _resident_identity(snapshot, state) if state is not None else None
         if fam is not None:
@@ -3197,6 +3302,16 @@ def _page_queue_display(request: VideoGenerateRequest) -> _PageQueueDisplay:
     resident = status.get("repo_id") if fam is not None else None
     model = public_model_id(str(resident or request.model or "video"))
     width, height = request.width, request.height
+    if fam is not None and request.first_frame and not (width and height):
+        # The canvas the start frame resolves to, as /v1/videos judges it (LTX-2.5 matches the source's aspect,
+        # an i2v pipeline the nearest preset), so the queue's size and batch key are the clip's own.
+        try:
+            canvas = _keyframe_canvas(
+                fam, h3_task, request.first_frame, request.last_frame, (width, height)
+            )
+            width, height = int(canvas[2]), int(canvas[3])
+        except Exception:  # noqa: BLE001 -- the start refuses an unreadable frame; here it keeps the preset
+            pass
     presets = defaults.get("resolution_presets") or []
     if not (width and height) and presets:
         width, height = int(presets[0][0]), int(presets[0][1])
@@ -3620,6 +3735,8 @@ async def _settle_failed_queued_video(entry: _QueuedVideo, exc: BaseException) -
 async def _await_queued_start(entry: _QueuedVideo) -> bool:
     deadline = _time.monotonic() + _DELETE_SETTLE_TIMEOUT_S
     while entry.starting and _time.monotonic() < deadline:
+        if entry.reference_start is not None and entry.reference_start.cancel():
+            return True
         await asyncio.sleep(0.05)
     return not entry.starting
 
@@ -3695,6 +3812,9 @@ async def _start_queued_video(entry: _QueuedVideo, batch: Optional[str] = None) 
                 )
             await arun_as(entry.account, start)
             started = True
+        except _ReferenceStartCancelled:
+            # Cancel / DELETE already dropped the entry and recorded its outcome.
+            return _QUEUE_MOVED
         except _QueuedAccountDisabled:
             logger.info("openai_videos.queued_account_disabled: %s", entry.id)
             _drop_queued_video(entry)
@@ -3750,7 +3870,7 @@ def _batch_shape(entry: _QueuedVideo) -> Optional[tuple]:
     family = entry.clip_key[0] if entry.clip_key else None
     if family not in video_batch.BATCH_FAMILIES:
         return None
-    first_frame_ok = family in video_batch.FIRST_FRAME_FAMILIES
+    first_frame_ok = video_batch.first_frame_batches(family)
     resolved = getattr(entry, "batch_guidance", None)
     resolved_fps = getattr(entry, "batch_fps", None)
     if entry.kind == "page":
