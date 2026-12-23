@@ -1167,7 +1167,7 @@ _FRAME_HTML = r"""<!doctype html>
       const sameOrigin = (a, b) => { try { return new URL(a).origin === new URL(b).origin; } catch { return false; } };
       // In about:srcdoc location.pathname is "srcdoc" and history can't change it, so path
       // routers find no route. Load the page from Studio at its own path instead (the loader
-      // writes it in, same sandbox and policy).
+      // writes it in, under the page sandbox).
       const ownPath = (url) => {
         try {
           const target = new URL(url), here = new URL(location.href);
@@ -1222,9 +1222,8 @@ _FRAME_HTML = r"""<!doctype html>
         page.setAttribute("sandbox", "allow-scripts allow-forms");
         page.setAttribute("allow", "clipboard-write");
         page.setAttribute("allowfullscreen", "");
-        const doc = inject(data.html, base + script);
         const at = ownPath(cfg.url);
-        if (at) { pendingDoc = doc; page.src = at; }
+        if (at) { pendingDoc = inject(data.html, base + script); page.src = at; }
         else page.srcdoc = inject(data.html, UPGRADE + base + script);
         document.body.appendChild(page);
         // A script navigation the page's hooks missed (no Navigation API) hits the lock below; the
@@ -1288,13 +1287,14 @@ _PAGE_LOADER_HTML = r"""<!doctype html>
 _PAGE_LOADER_HTML = _PAGE_LOADER_HTML.replace(
     '"ORIGINS"', json.dumps(_ancestor_pattern(_FRAME_ANCESTORS)), 1
 )
+_PAGE_LOADER_BYTES = _PAGE_LOADER_HTML.encode()
 
 
 class PageDocumentMiddleware:
     """Answer ``<any path>?__unsloth_page`` with the static page loader, before Studio's own routes.
 
-    Same sandbox and policy as the shell, so the page stays in an opaque origin; only its URL's path
-    is the page's, which path-based routers read. Added outside SecurityHeadersMiddleware, whose
+    Under the page sandbox (``_PAGE_LOADER_CSP``), so the page stays in an opaque origin; only its
+    URL's path is the page's, which path-based routers read. Added outside SecurityHeadersMiddleware, whose
     X-Frame-Options and CSP would refuse the framing."""
 
     _QUERY = BROWSER_PAGE_QUERY.encode()
@@ -1310,14 +1310,14 @@ class PageDocumentMiddleware:
         ):
             await self.app(scope, receive, send)
             return
-        body = b"" if scope["method"] == "HEAD" else _PAGE_LOADER_HTML.encode()
+        body = b"" if scope["method"] == "HEAD" else _PAGE_LOADER_BYTES
         await send(
             {
                 "type": "http.response.start",
                 "status": 200,
                 "headers": [
                     (b"content-type", b"text/html; charset=utf-8"),
-                    (b"content-length", str(len(_PAGE_LOADER_HTML.encode())).encode()),
+                    (b"content-length", str(len(_PAGE_LOADER_BYTES)).encode()),
                     (b"cache-control", b"no-store"),
                     (b"content-security-policy", _PAGE_LOADER_CSP.encode()),
                     (b"referrer-policy", b"no-referrer"),
