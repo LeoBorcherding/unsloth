@@ -5,11 +5,12 @@ import asyncio
 import hashlib
 import json
 import os
+import re
 import secrets
 import sys
 import uuid
 from typing import Annotated, Optional
-from urllib.parse import urlparse
+from urllib.parse import urlparse, urlsplit, urlunsplit
 
 import structlog
 from fastapi import APIRouter, Depends, HTTPException, Request
@@ -332,12 +333,36 @@ def _all_chat_tools_off(row: dict) -> bool:
     return bool(names & disabled) and not any(tool_enabled(row, name) for name in names)
 
 
+# A path piece this long that mixes letters and digits is a key, as in Zapier's /s/<key>/mcp.
+_PATH_KEY = re.compile(r"(?=[^/]*[A-Za-z])(?=[^/]*\d)[^/]{16,}")
+
+
+def _masked_url(url: str) -> str:
+    """An address can carry the app's key (?tavilyApiKey=, a login, a path key); callers without the UI get it masked."""
+    if is_stdio(url):
+        return url
+    parts = urlsplit(url)
+    netloc = parts.netloc
+    if "@" in netloc:
+        netloc = "***@" + netloc.rpartition("@")[2]
+    query = (
+        "&".join(
+            f"{name}=***" if sep else name
+            for name, sep, _ in (piece.partition("=") for piece in parts.query.split("&"))
+        )
+        if parts.query
+        else ""
+    )
+    path = "/".join("***" if _PATH_KEY.fullmatch(p) else p for p in parts.path.split("/"))
+    return urlunsplit((parts.scheme, netloc, path, query, parts.fragment))
+
+
 def _row_to_response(row: dict, *, include_headers: bool = True) -> McpServerResponse:
     return McpServerResponse(
         id = row["id"],
         builtin_id = row.get("builtin_id"),
         display_name = row["display_name"],
-        url = row["url"],
+        url = row["url"] if include_headers else _masked_url(row["url"]),
         headers = _visible_headers(row, include_headers) or {},
         is_enabled = bool(row["is_enabled"]),
         use_oauth = bool(row.get("use_oauth")),
@@ -669,7 +694,9 @@ def list_mcp_servers(
     if via_api_key or no_credential:
         # url/headers hold argv/env secrets; blanking url allows bogus commands on update.
         rows = [row for row in rows if not is_stdio(row["url"])]
-    return [_row_to_response(row, include_headers = not no_credential) for row in rows]
+    return [
+        _row_to_response(row, include_headers = not (via_api_key or no_credential)) for row in rows
+    ]
 
 
 @router.get("/research-tools")
@@ -852,6 +879,9 @@ def _validated_edits(
     old: dict, payload: McpServerUpdate, via_api_key: bool, no_credential: bool
 ) -> dict:
     changes = _changes_from_payload(payload)
+    # Clients that got the masked address echo it back on save.
+    if (via_api_key or no_credential) and changes.get("url") == _masked_url(old["url"]):
+        del changes["url"]
     if payload.disable_tools or payload.enable_tools:
         if "disabled_tools" in payload.model_fields_set:
             raise HTTPException(status_code = 400, detail = "Use either a tool list or tool changes.")
@@ -993,7 +1023,9 @@ async def _apply_server_update(old, payload, via_api_key, no_credential):
     if changed:
         # Narrowed by env: another row sharing the command with a different env keeps its sessions.
         await _close_server_sessions(old)
-    return _row_to_response(mcp_servers_db.get_server(server_id), include_headers = not no_credential)
+    return _row_to_response(
+        mcp_servers_db.get_server(server_id), include_headers = not (via_api_key or no_credential)
+    )
 
 
 @router.delete("/{server_id}", status_code = 204)
@@ -1185,7 +1217,8 @@ def _saved_identities(
     for row in rows if rows is not None else mcp_servers_db.list_servers():
         if row.get("pending_setup"):
             continue
-        visible = _visible_headers(row, include_headers = not no_credential)
+        # Hidden from API keys too, or a re-import would tell a right token guess from a wrong one.
+        visible = _visible_headers(row, include_headers = not (no_credential or via_api_key))
         if _masked_token(row):
             visible = None
             if not (no_credential or via_api_key) and is_owner_context():
@@ -2057,7 +2090,9 @@ async def sign_out_mcp_server(
     await _retire_oauth_grant(server)
     invalidate_tool_cache(server_id)
     await _close_server_sessions(server)
-    return _row_to_response(mcp_servers_db.get_server(server_id), include_headers = not no_credential)
+    return _row_to_response(
+        mcp_servers_db.get_server(server_id), include_headers = not (via_api_key or no_credential)
+    )
 
 
 @public_router.get("/oauth/callback", include_in_schema = False)
