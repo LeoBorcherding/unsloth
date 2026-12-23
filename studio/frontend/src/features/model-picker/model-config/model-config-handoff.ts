@@ -158,6 +158,19 @@ export function residentModelConfigTarget({
   };
 }
 
+/** A resident handoff's reload only applies while that model is still the one loaded. */
+export function handoffTargetStillResident(
+  handedOff: ModelPickTarget,
+  current: ModelPickTarget | null,
+): boolean {
+  return (
+    current != null &&
+    current.id === handedOff.id &&
+    (current.ggufVariant ?? null) === (handedOff.ggufVariant ?? null) &&
+    (current.configId ?? null) === (handedOff.configId ?? null)
+  );
+}
+
 export function modelConfigTargetMatchesSelection(
   target: ModelPickTarget,
   selectedId: string | null | undefined,

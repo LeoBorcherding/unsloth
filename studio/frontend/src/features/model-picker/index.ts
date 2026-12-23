@@ -77,6 +77,7 @@ export {
   modelConfigTargetMatchesSelection,
   requestModelConfigHandoff,
   residentModelConfigTarget,
+  handoffTargetStillResident,
   settingsKeyedPick,
   useModelConfigHandoffStore,
   type ModelConfigFocus,

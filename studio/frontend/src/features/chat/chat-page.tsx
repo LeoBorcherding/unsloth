@@ -28,6 +28,7 @@ import {
   createModelConfigHandoffRequestId,
   modelConfigTarget,
   residentModelConfigTarget,
+  handoffTargetStillResident,
   settingsKeyedPick,
   ModelInfo,
   hubRepoIdFor,
@@ -5102,16 +5103,35 @@ export function ChatPage({
     },
     [setSettingsOpen],
   );
+  // The picker keeps the handoff's callback while it stays open; read the resident model at Run time.
+  const residentTargetRef = useRef(residentRunSettingsTarget);
+  residentTargetRef.current = residentRunSettingsTarget;
+  const reloadActiveModelRef = useRef(handleReloadActiveModel);
+  reloadActiveModelRef.current = handleReloadActiveModel;
   const editResidentRunSettings = useCallback(() => {
-    if (residentRunSettingsTarget) {
-      handOffRunSettings(residentRunSettingsTarget, handleReloadActiveModel, {
-        isDiffusion: activeModelIsDiffusion,
-      });
-    }
+    const target = residentRunSettingsTarget;
+    if (!target) return;
+    handOffRunSettings(
+      target,
+      (config, isDiffusion) => {
+        if (handoffTargetStillResident(target, residentTargetRef.current)) {
+          reloadActiveModelRef.current(config);
+          return;
+        }
+        // Another model loaded meanwhile: its load id and native token belong to that one.
+        handleModelPickerChange(target.configId ?? target.id, {
+          ...target.meta,
+          config,
+          isDiffusion,
+          forceReload: true,
+        });
+      },
+      { isDiffusion: activeModelIsDiffusion },
+    );
   }, [
     handOffRunSettings,
     residentRunSettingsTarget,
-    handleReloadActiveModel,
+    handleModelPickerChange,
     activeModelIsDiffusion,
   ]);
   const editFailedRunSettings = useCallback(() => {
