@@ -58,6 +58,11 @@ try:
 except Exception:
     BlockMask = None
 
+# generate() calls .contiguous() on a static cache's masks, a BlockMask for any flex model, flex decode or not.
+# Class-level so it is not a BlockMask field in the graph key.
+if BlockMask is not None and not hasattr(BlockMask, "contiguous"):
+    BlockMask.contiguous = lambda self, *args, **kwargs: self
+
 
 def _unwrap(config):
     """The config behind a forwarding proxy (zoo's Gemma 4 _Gemma4KVSharedSafeProxy keeps it in `_real`)."""
@@ -138,9 +143,6 @@ def register():
             from transformers.modeling_utils import AttentionInterface
         except Exception:
             return False
-        # generate() calls .contiguous() on masks; class-level so it is not a BlockMask field in the graph key.
-        if not hasattr(BlockMask, "contiguous"):
-            BlockMask.contiguous = lambda self, *args, **kwargs: self
         try:
             # Accelerate moves a split model's layer arguments with BlockMask.to(), which leaves mask_mod's
             # offsets / padding on the first card; zoo's transfer rebuilds the mask on the target card.
