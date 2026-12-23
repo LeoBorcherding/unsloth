@@ -1,14 +1,11 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The terminal approval card's "Always allow <command>": a server-built entry saved as one allow rule."""
-
-import re
+"""The terminal approval card's "Always allow <command>": one allow rule for that exact command."""
 
 import pytest
 
 import state.tool_hooks as hooks
-from core.inference.command_allowlist import suggest_entry
 from state import tool_approvals
 from state.tool_policy import needs_tool_confirmation
 from utils.account_context import OWNER, AccountContext, bind_account, reset_account
@@ -50,107 +47,6 @@ def _asks(command, **kwargs):
     )
 
 
-@pytest.mark.parametrize(
-    "command, entry",
-    [
-        ("git status", "git status"),
-        ("git status -s", "git status"),
-        ("  git   log  --oneline ", "git log"),
-        ("ls", "ls"),
-        ("ls -la src", "ls"),
-        (
-            "python ~/.unsloth/skills/report/run.py --out x.md",
-            "python ~/.unsloth/skills/report/run.py",
-        ),
-        ("bash scripts/check.sh", "bash scripts/check.sh"),
-        ("npm test", "npm test"),
-        ("uv run pytest -q tests", "uv run pytest"),
-        ("npm run build", "npm run build"),
-        ("docker ps -a", "docker ps"),
-        ("kubectl get pods", "kubectl get"),
-        ("cargo test --release", "cargo test"),
-    ],
-)
-def test_suggests_only_forms_extra_words_cannot_widen(command, entry):
-    assert suggest_entry(command) == entry
-
-
-@pytest.mark.parametrize(
-    "command",
-    [
-        "rm -rf build",
-        "git status && rm -rf ~",  # compound
-        "git status; whoami",
-        "echo hi | sh",
-        "CI=1 npm test",  # env prefix
-        "GIT_PAGER=sh git log",
-        "sudo apt install x",  # the next word is another program
-        "env rm x",
-        "xargs rm",
-        "eval ls",
-        "timeout 10 rm -rf build",  # wrappers: the next word is the real command
-        "nice -n 5 make",
-        "nohup rm x",
-        "time rm x",
-        "ssh host rm -rf /",
-        "find . -delete",
-        "find src",
-        "uv run",  # a runner with nothing after it would trust every script
-        "npm exec -- rm x",
-        "docker run --rm img",
-        "docker exec web ls",  # the program sits past the container
-        "podman run img sh",
-        "kubectl exec pod -- ls",
-        "uv tool run pytest",  # nested subcommand
-        "uv tool install ruff",
-        "rm harmless.txt",  # trailing words would widen it: `rm harmless.txt -rf build`
-        "git fetch origin",  # `git fetch --prune` deletes refs
-        "git pull origin main",
-        "docker compose ps",  # `docker compose down -v` removes volumes
-        "kubectl rollout history deployment/foo",  # `kubectl rollout undo`
-        "make lint",  # `make clean`
-        "python -c 'print(1)'",
-        "python -m http.server",
-        "node",
-        "npm exec cowsay",
-        "npx cowsay",
-        "cat notes.txt",
-        "pytest /tmp/x_test.py",  # runs whatever test file it is given
-        "mv a b",
-        "cp a b",
-        "chmod 600 key",
-        "kill 1234",
-        "curl https://example.com",
-        "sed -i s/a/b/ f",
-        "pip install x",
-        "git push origin main",
-        "git reset --hard",
-        "git checkout main",
-        "git commit -m x",
-        "npm install left-pad",
-        "npm publish",
-        "docker rm web",
-        "kubectl delete pod x",
-        "$CMD status",
-        'git commit -m "$(rm -rf /)"',
-        "echo `whoami`",
-        "(cd x && ls)",
-        "cat > out.txt",
-        'python "my dir/run.py"',  # a spaced value would read as two words in the entry
-        "",
-        "   ",
-        "x" * 9000,
-    ],
-)
-def test_offers_nothing_it_cannot_show_honestly(command):
-    assert suggest_entry(command) is None
-
-
-def test_non_string_offers_nothing():
-    assert suggest_entry(None) is None
-    assert suggest_entry(["git", "status"]) is None
-
-
 def _waiting_terminal_call(command, session = "s1"):
     approval_id = tool_approvals.new_approval_id()
     slot = tool_approvals.begin_tool_decision(session, approval_id)
@@ -173,6 +69,14 @@ def test_a_non_terminal_call_stores_no_command(owner):
     tool_approvals.note_host_access(approval_id, "python", {"command": "git status"})
     assert tool_approvals.pending_terminal_command(approval_id, "s1") is None
     tool_approvals.abort_tool_decision(slot, approval_id)
+
+
+def _suggest(client, approval_id):
+    got = client.get(
+        "/tool-hooks/suggestion", params = {"session_id": "s1", "approval_id": approval_id}
+    )
+    assert got.status_code == 200, got.text
+    return got.json()["command"]
 
 
 @pytest.fixture
@@ -201,33 +105,66 @@ def make_client(stored):
     return make
 
 
-def test_card_saves_the_shown_entry_as_an_allow_rule(make_client, stored, owner):
-    approval_id, slot = _waiting_terminal_call("git status --short")
+def test_card_saves_exactly_the_approved_command(make_client, stored, owner):
+    approval_id, slot = _waiting_terminal_call("python  run.py --out x.md")
     ref = {"session_id": "s1", "approval_id": approval_id}
     with make_client() as client:
-        suggestion = client.get("/tool-hooks/suggestion", params = ref)
-        assert suggestion.status_code == 200 and suggestion.json() == {"command": "git status"}
-        saved = client.post("/tool-hooks/from-approval", json = {**ref, "command": "git status"})
+        assert _suggest(client, approval_id) == "python run.py --out x.md"
+        saved = client.post(
+            "/tool-hooks/from-approval", json = {**ref, "command": "python run.py --out x.md"}
+        )
     assert saved.status_code == 200, saved.text
     tool_approvals.abort_tool_decision(slot, approval_id)
     [rule] = stored["rules"]
-    assert (rule["tool"], rule["field"], rule["pattern"], rule["action"], rule["scope"]) == (
+    assert (rule["tool"], rule["field"], rule["action"], rule["scope"]) == (
         "terminal",
         "command",
-        re.escape("git status"),
         "allow",
         "global",
     )
-    assert not _asks("git status -s")
-    assert _asks("git status; rm -rf ~")
+    assert not _asks("python run.py --out x.md")
+    assert not _asks("  python run.py   --out x.md ")
+    for command in (
+        "python run.py --out x.md --delete-all",  # extra words change what runs
+        "python run.py --out y.md",
+        "python run.py",
+        "PYTHON run.py --out x.md",  # case-sensitive
+        "python runXpy --out x.md",  # the dot is literal
+        "python run.py --out x.md; rm -rf ~",
+        "python run.py --out x.md && whoami",
+        "python run.py --out x.md > ~/.bashrc",
+    ):
+        assert _asks(command), command
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "uv run python -c 'import attacker_module'",
+        "go build -toolexec ./evil",
+        "rm harmless.txt -rf build",
+    ],
+)
+def test_a_saved_command_never_covers_more_words(make_client, stored, owner, command):
+    base = command.rsplit(" ", 1)[0]
+    approval_id, slot = _waiting_terminal_call(base)
+    with make_client() as client:
+        saved = client.post(
+            "/tool-hooks/from-approval",
+            json = {"session_id": "s1", "approval_id": approval_id, "command": base},
+        )
+    assert saved.status_code == 200, saved.text
+    tool_approvals.abort_tool_decision(slot, approval_id)
+    assert not _asks(base)
+    assert _asks(command)
 
 
 def test_card_refuses_an_entry_it_did_not_show(make_client, stored, owner):
     approval_id, slot = _waiting_terminal_call("git status")
     ref = {"session_id": "s1", "approval_id": approval_id}
     with make_client() as client:
-        wider = client.post("/tool-hooks/from-approval", json = {**ref, "command": "git"})
-    assert wider.status_code == 409
+        other = client.post("/tool-hooks/from-approval", json = {**ref, "command": "git"})
+    assert other.status_code == 409
     assert stored["rules"] == []
     tool_approvals.abort_tool_decision(slot, approval_id)
 
@@ -252,7 +189,19 @@ def test_card_refuses_a_gone_or_foreign_request(make_client, stored, owner):
     assert stored["rules"] == []
 
 
-@pytest.mark.parametrize("command", ["npm test 2>&1", "git log > out.txt", "git status && whoami"])
+@pytest.mark.parametrize(
+    "command",
+    [
+        "npm test 2>&1",
+        "git log > out.txt",
+        "git status && whoami",
+        "echo $HOME",
+        "echo `whoami`",
+        "ls | wc -l",
+        "x" * 300,
+        "",
+    ],
+)
 def test_card_offers_nothing_the_saved_rule_would_not_cover(make_client, owner, command):
     approval_id, slot = _waiting_terminal_call(command)
     with make_client() as client:
@@ -261,18 +210,6 @@ def test_card_offers_nothing_the_saved_rule_would_not_cover(make_client, owner, 
         )
     assert got.json() == {"command": None}
     tool_approvals.abort_tool_decision(slot, approval_id)
-
-
-def test_a_dotted_entry_is_saved_literally(make_client, stored, owner):
-    approval_id, slot = _waiting_terminal_call("python run.py --out x")
-    ref = {"session_id": "s1", "approval_id": approval_id}
-    with make_client() as client:
-        saved = client.post("/tool-hooks/from-approval", json = {**ref, "command": "python run.py"})
-    assert saved.status_code == 200, saved.text
-    tool_approvals.abort_tool_decision(slot, approval_id)
-    assert not _asks("python run.py")
-    # The dot is not a wildcard in the saved rule.
-    assert _asks("python runXpy")
 
 
 def test_card_offers_nothing_for_a_risky_call(make_client, owner):

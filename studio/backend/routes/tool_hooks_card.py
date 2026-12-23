@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The terminal approval card's "Always allow <command>": one owner allow rule, built by the server."""
+"""The terminal approval card's "Always allow <command>": one owner allow rule for that exact command."""
 
 import re
 from typing import Optional
@@ -17,6 +17,10 @@ from utils.utils import log_and_http_error, safe_curated_detail
 router = APIRouter(dependencies = [Depends(_require_installation_owner)])
 logger = get_logger(__name__)
 
+# The rule saved for one card: this command and nothing else. A prefix would also trust later
+# words, and for most programs extra flags or operands change what runs.
+MAX_COMMAND_CHARS = 240
+
 
 class ToolHookSuggestion(BaseModel):
     command: Optional[str] = None
@@ -27,20 +31,28 @@ class ToolHookFromApproval(BaseModel):
 
     session_id: StrictStr = Field(min_length = 1, max_length = 256)
     approval_id: StrictStr = Field(min_length = 1, max_length = 256)
-    command: StrictStr = Field(min_length = 1, max_length = 240)
+    command: StrictStr = Field(min_length = 1, max_length = MAX_COMMAND_CHARS)
+
+
+def _exact_pattern(command: str) -> str:
+    # Case-sensitive (rules compile with IGNORECASE) and anchored at the end; spacing may vary.
+    return "(?-i:" + r"\s+".join(re.escape(word) for word in command.split()) + r")\Z"
 
 
 def _suggestion(session_id: str, approval_id: str) -> Optional[str]:
-    from core.inference.command_allowlist import suggest_entry
     from state.tool_approvals import pending_terminal_command
     from state.tool_hooks import _allow_covers
 
     command = pending_terminal_command(approval_id, session_id)
-    entry = suggest_entry(command)
-    # Offer only a rule that would let this very call through next time (`npm test 2>&1` would still ask).
-    if entry is None or not _allow_covers(re.compile(re.escape(entry), re.IGNORECASE), command):
+    if not isinstance(command, str):
         return None
-    return entry
+    shown = " ".join(command.split())
+    if not shown or len(shown) > MAX_COMMAND_CHARS or not shown.isprintable():
+        return None
+    # The saved rule must let this very call through next time (no `;`, `|`, `$`, redirects...).
+    if not _allow_covers(re.compile(_exact_pattern(shown), re.IGNORECASE), command):
+        return None
+    return shown
 
 
 @router.get("/tool-hooks/suggestion", response_model = ToolHookSuggestion)
@@ -68,7 +80,7 @@ def allow_from_approval(
         raise HTTPException(
             status_code = 404, detail = "This request is no longer waiting for an answer."
         )
-    if suggested.casefold() != " ".join(payload.command.split()).casefold():
+    if suggested != " ".join(payload.command.split()):
         raise HTTPException(
             status_code = 409, detail = "The command changed; review the request again."
         )
@@ -78,7 +90,7 @@ def allow_from_approval(
                 "name": f"Always allow {suggested}",
                 "tool": "terminal",
                 "field": "command",
-                "pattern": re.escape(suggested),
+                "pattern": _exact_pattern(suggested),
                 "action": "allow",
             }
         )
