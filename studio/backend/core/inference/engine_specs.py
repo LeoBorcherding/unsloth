@@ -55,12 +55,14 @@ class ServerEngine:
     fingerprint: tuple = ()
     # Request fields a strict server rejects.
     body_omit: tuple = ()
+    prompt_progress = False
     # The engine sets its own CUDA/HIP_VISIBLE_DEVICES from card numbers, so Studio sets no mask.
     sets_device_mask = False
     # gfx targets the engine ships AMD builds for; empty: no per-card check on ROCm.
     rocm_gfx: tuple = ()
     # Those targets in card names, for the refusal.
     rocm_cards = ""
+    picks_context = False
 
     def digest(self) -> str:
         return hashlib.sha256(f"{self.id}:{self.version}".encode()).hexdigest()
@@ -92,6 +94,9 @@ class ServerEngine:
 
     def ready(self, health: Any, get: Callable[[str], Any]) -> bool:
         return True
+
+    def served_context(self, health: Any, get: Callable[[str], Any]) -> int:
+        return 0
 
     def owns_listener(self, workdir: Path, port: int) -> bool:
         """True when this load's launcher recorded the process listening on port (it outlived the launcher)."""
