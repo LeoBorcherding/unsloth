@@ -7952,6 +7952,7 @@ export const ru = {
       droppedImagesFailed: "Не удалось прикрепить перетащенные изображения",
       droppedDocumentFailed: "Не удалось прикрепить перетащенный документ",
       audioReadFailed: "Не удалось прочитать этот аудиофайл.",
+      loadChatFailed: "Не удалось загрузить этот чат",
       prepareAttachmentsFailed: "Не удалось подготовить вложения",
       removeOrRetryFile: "Удалите его или попробуйте ещё раз, затем отправьте сообщение.",
       sendWithoutFile: "Отправить без него",
