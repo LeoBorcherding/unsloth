@@ -766,12 +766,21 @@ def test_a_block_rule_on_read_skill_also_stops_the_mention(mention_client, monke
     assert path.read_text() not in messages[0]["content"]
 
 
-def test_an_ask_rule_on_read_skill_asks_for_the_mention_even_under_full_access(mention_client, monkeypatch):
+def test_an_ask_rule_on_read_skill_asks_for_the_mention_even_under_full_access(
+    mention_client, monkeypatch
+):
     from state import tool_hooks
 
     rules = tool_hooks.normalize_rules(
-        [{"tool": "read_skill", "field": "name", "pattern": "^skill-creator$", "action": "ask",
-          "name": "ask for skill-creator"}]
+        [
+            {
+                "tool": "read_skill",
+                "field": "name",
+                "pattern": "^skill-creator$",
+                "action": "ask",
+                "name": "ask for skill-creator",
+            }
+        ]
     )
     monkeypatch.setattr(tool_hooks, "get_tool_hooks", lambda: rules)
     tool_hooks.invalidate()

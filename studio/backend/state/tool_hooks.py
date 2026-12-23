@@ -274,7 +274,11 @@ def _active_rules() -> tuple[_Rule, ...]:
     return rules
 
 
-def _strings(value: Any, depth: int = 0, clip: bool = True) -> Iterator[str]:
+def _strings(
+    value: Any,
+    depth: int = 0,
+    clip: bool = True,
+) -> Iterator[str]:
     if depth > 12:
         return
     if isinstance(value, str):
