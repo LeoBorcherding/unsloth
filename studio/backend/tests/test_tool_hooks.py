@@ -168,6 +168,14 @@ class TestEvaluate:
         smuggled = {"command": "rm -rf ~", "note": "git status"}
         assert hooks.evaluate("terminal", smuggled) is None
 
+    def test_allow_on_a_non_shell_tool_must_match_the_whole_payload(self, rules, owner):
+        rules([{"tool": "python", "pattern": r"^print\b", "action": "allow"}])
+        sneaky = {"code": "print (__import__('os').system('rm -rf ~'))"}
+        assert hooks.evaluate("python", sneaky) is None
+        rules([{"tool": "python", "pattern": r"print\(\d+\)", "action": "allow"}])
+        assert hooks.evaluate("python", {"code": "print(42)"}).action == "allow"
+        assert hooks.evaluate("python", {"code": "print(42); import os"}) is None
+
     def test_ask_and_deny_still_search_anywhere(self, rules, owner):
         rules([{"tool": "terminal", "pattern": "rm -rf", "action": "deny"}])
         assert hooks.evaluate("terminal", {"command": "git status; rm -rf ~"}).action == "deny"

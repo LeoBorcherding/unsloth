@@ -289,7 +289,7 @@ def _tool_matches(rule: _Rule, name: str) -> bool:
     return any(fnmatch.fnmatchcase(lowered, glob.lower()) for glob in rule.tool)
 
 
-def _arguments_match(rule: _Rule, arguments: Any) -> bool:
+def _arguments_match(rule: _Rule, name: str, arguments: Any) -> bool:
     if rule.field:
         if not isinstance(arguments, dict) or rule.field not in arguments:
             return False
@@ -301,16 +301,21 @@ def _arguments_match(rule: _Rule, arguments: Any) -> bool:
     if rule.action == "allow":
         # Allow widens what runs unasked, so a stray match must not carry a chained command with it.
         texts = list(_strings(subject))
-        return bool(texts) and all(_allow_covers(rule.pattern, text) for text in texts)
+        shell = name.lower() in _SHELL_TOOLS
+        return bool(texts) and all(_allow_covers(rule.pattern, text, shell) for text in texts)
     return any(rule.pattern.search(text) for text in _strings(subject))
 
 
+# A shell allow may cover a command plus its arguments; any other tool's payload must match whole.
+_SHELL_TOOLS = frozenset({"terminal"})
 # Anything that could chain, substitute or redirect a second command after the allowed one.
 _SHELL_CONTROL = re.compile(r"[;&|`$<>\n\r\x00]")
 
 
-def _allow_covers(pattern: re.Pattern, text: str) -> bool:
-    """Anchored at the start, ending on a word boundary, with no shell control characters anywhere."""
+def _allow_covers(pattern: re.Pattern, text: str, shell: bool) -> bool:
+    """Shell: the command and its arguments, with no control characters. Otherwise the whole text."""
+    if not shell:
+        return pattern.fullmatch(text.strip()) is not None
     if _SHELL_CONTROL.search(text):
         return False
     subject = text.strip()
@@ -361,7 +366,7 @@ def evaluate(
         if (
             _tool_matches(rule, name)
             and _scope_matches(rule, model, session_id, thread_id)
-            and _arguments_match(rule, arguments)
+            and _arguments_match(rule, name, arguments)
         ):
             best = rule
             if rule.action == "deny":
