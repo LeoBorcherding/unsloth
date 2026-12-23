@@ -208,6 +208,29 @@ def _encode_with_soundfile(self, value) -> dict:
     return _ORIGINAL_ENCODE(self, value)
 
 
+def _windows_without_ffmpeg() -> bool:
+    """Windows with no FFmpeg DLL set on PATH, where torchcodec cannot load. Mirrors import_fixes._ffmpeg_on_loader_path."""
+    if os.name != "nt":
+        return False
+    import ctypes.util
+    import glob
+
+    dirs = [d for d in os.environ.get("PATH", "").split(os.pathsep) if d]
+    return not all(
+        ctypes.util.find_library(name)
+        or any(glob.glob(os.path.join(d, name + "-*.dll")) for d in dirs)
+        for name in (
+            "avutil",
+            "avcodec",
+            "avformat",
+            "avdevice",
+            "avfilter",
+            "swscale",
+            "swresample",
+        )
+    )
+
+
 def ensure_audio_decoding() -> bool:
     """Install the soundfile decoder when torchcodec is unusable. Idempotent. False means neither backend is importable, and the caller should report that rather than let a decode raise deep inside `datasets`."""
     global _installed
@@ -219,6 +242,9 @@ def ensure_audio_decoding() -> bool:
     # `datasets` < 4 (pyproject still allows >=3.4.1) decodes through soundfile itself and defines no TORCHCODEC_AVAILABLE, so the read below raised AttributeError at the unguarded call site. Nothing to install there, so say so.
     if not hasattr(config, "TORCHCODEC_AVAILABLE"):
         return True
+    if config.TORCHCODEC_AVAILABLE and not _installed and _windows_without_ffmpeg():
+        # Probing would map torchcodec's unsigned DLLs, which Smart App Control blocks with a dialog.
+        config.TORCHCODEC_AVAILABLE = False
     if config.TORCHCODEC_AVAILABLE and not _installed:
         try:
             # config only ran find_spec, and an installed torchcodec whose native libraries cannot dlopen still passes that. The API process never imports unsloth, so disable_torchcodec_if_broken has not corrected the flag here.

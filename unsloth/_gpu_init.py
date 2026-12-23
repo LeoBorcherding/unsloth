@@ -660,8 +660,9 @@ fix_openenv_no_vllm()
 patch_openspiel_env_async()
 fix_executorch()
 patch_vllm_for_notebooks()
-patch_torchcodec_audio_decoder()
+# Disable first: a broken codec is then never imported by the AudioDecoder patch.
 disable_torchcodec_if_broken()
+patch_torchcodec_audio_decoder()
 disable_broken_wandb()
 # After unsloth_zoo, whose ROCm torchao loader must be in place before accelerate is imported.
 fix_accelerate_dtensor_check_without_torch_distributed()
