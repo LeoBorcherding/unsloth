@@ -737,3 +737,23 @@ def test_load_mentioned_skills_scans_each_history_text_once(mention_client, monk
     _load(messages = [dict(m) for m in history])
     _load(messages = [dict(m) for m in history])
     assert sorted(calls) == ["@skill-creator sum", "thanks @nobody"]
+
+
+def test_a_block_rule_on_read_skill_also_stops_the_mention(mention_client, monkeypatch):
+    from state import tool_hooks
+
+    _, _, path = mention_client
+    rules = tool_hooks.normalize_rules(
+        [{"tool": "read_skill", "field": "name", "pattern": "^skill-creator$", "action": "deny",
+          "name": "no skill-creator"}]
+    )
+    monkeypatch.setattr(tool_hooks, "get_tool_hooks", lambda: rules)
+    tool_hooks.invalidate()
+    monkeypatch.setattr(mentions, "begin_tool_decision", lambda *a: pytest.fail("no approval"))
+    try:
+        messages, events = _load(permission_mode = "full", bypass_permissions = True)
+    finally:
+        tool_hooks.invalidate()
+    assert events[-1]["status"] == "unavailable"
+    assert "no skill-creator" in events[-1]["detail"]
+    assert path.read_text() not in messages[0]["content"]

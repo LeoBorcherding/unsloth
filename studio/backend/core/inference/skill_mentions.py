@@ -24,6 +24,8 @@ from state.tool_approvals import (
     new_approval_id,
     wait_tool_decision,
 )
+from state.tool_hooks import DENIED_MESSAGE as TOOL_RULE_DENIED
+from state.tool_hooks import evaluate as evaluate_tool_rules
 from state.tool_hooks import note_skill_loaded
 from state.tool_policy import normalize_tool_permissions
 
@@ -249,6 +251,15 @@ def load_mentioned_skills(
                 "name": name,
                 "resource": "SKILL.md",
             }
+            # A Block rule on read_skill covers the @mention route too, or a blocked skill still loads.
+            rule = evaluate_tool_rules("read_skill", {"name": name}, session_id = session_id)
+            if rule is not None and rule.action == "deny":
+                detail = f"Skill @{name} not loaded: " + TOOL_RULE_DENIED.format(name = rule.rule_name)
+                _append_system(messages, detail)
+                reads[name] = SkillError(detail)
+                if is_latest:
+                    yield {**event, "status": "unavailable", "detail": detail}
+                continue
             if asks and name in loadable:
                 approval_id = new_approval_id()
                 slot = begin_tool_decision(session_id, approval_id)
