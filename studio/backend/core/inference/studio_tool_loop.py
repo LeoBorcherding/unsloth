@@ -1624,6 +1624,7 @@ async def _stream_with_studio_tools(
         bypass_permissions = bypass_permissions,
         confirm_tool_calls = confirm_tool_calls,
         session_id = session_id,
+        thread_id = thread_id,
         cancel_event = cancel_event,
         permission_upgrade = live_permissions,
         continue_final_message = run.continue_final_message,

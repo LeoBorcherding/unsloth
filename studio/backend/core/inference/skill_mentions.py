@@ -165,6 +165,7 @@ def load_mentioned_skills(
     bypass_permissions = False,
     confirm_tool_calls = False,
     session_id = None,
+    thread_id = None,
     cancel_event = None,
     context_length = None,
     continue_final_message = False,
@@ -293,6 +294,9 @@ def load_mentioned_skills(
                 if is_latest:
                     yield {**event, "status": "unavailable", "detail": detail}
                 continue
+            from state.tool_hooks import note_skill_loaded
+
+            note_skill_loaded(name, session_id = session_id, thread_id = thread_id)
             existing = next(
                 (
                     message
