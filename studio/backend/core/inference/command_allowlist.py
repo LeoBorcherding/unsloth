@@ -392,7 +392,7 @@ _NO_SUGGESTION_HEADS = frozenset(
 )
 # `<head> <runner>` runs whatever comes next, so the suggestion takes that third word too.
 _RUNNER_SUBCOMMANDS = {
-    "uv": {"run", "tool"},
+    "uv": {"run"},
     "poetry": {"run"},
     "pipenv": {"run"},
     "conda": {"run"},
@@ -400,9 +400,14 @@ _RUNNER_SUBCOMMANDS = {
     "pnpm": {"run", "exec", "dlx"},
     "yarn": {"run", "exec", "dlx"},
     "bun": {"run", "x"},
+}
+# Forms whose program sits past a target or a nested subcommand (`docker exec web ls`,
+# `uv tool run pytest`): no fixed-length prefix names it, so they get no suggestion.
+_NO_SUGGESTION_SUBCOMMANDS = {
     "docker": {"run", "exec"},
     "podman": {"run", "exec"},
-    "kubectl": {"run", "exec"},
+    "kubectl": {"run", "exec", "debug"},
+    "uv": {"tool"},
 }
 
 
@@ -425,6 +430,10 @@ def suggest_entry(command: Any) -> Optional[str]:
             or head.startswith("$")
             or head.casefold() in _NO_SUGGESTION_HEADS
             or any("`" in word or "$(" in word for word in words)
+        ):
+            return None
+        if len(words) > 1 and words[1].casefold() in _NO_SUGGESTION_SUBCOMMANDS.get(
+            head.casefold(), ()
         ):
             return None
         runner = (
