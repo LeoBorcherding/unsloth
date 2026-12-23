@@ -649,7 +649,13 @@ def test_a_memory_edit_in_the_wrong_folder_lands_in_the_memory(ws, monkeypatch, 
     assert not (ws / "out" / "MEMORY.md").exists()
 
 
-@pytest.mark.parametrize("value, seconds", [("0", 0), ("30", 1800), ("30min", 1800)])
+def claw_jobs_min():
+    from core.claw import jobs as claw_jobs
+
+    return claw_jobs.MIN_TIMEOUT_S
+
+
+@pytest.mark.parametrize("value, seconds", [("0", 0), ("-0", 0), ("30", 1800), ("30min", 1800), ("0.001", claw_jobs_min())])
 def test_a_job_time_limit_is_minutes_or_zero(value, seconds):
     from core.claw import jobs as claw_jobs
     assert claw_jobs._run_limit_s(value) == seconds

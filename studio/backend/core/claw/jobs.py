@@ -109,7 +109,8 @@ def _run_limit_s(value: Any) -> int:
         raise JobError(
             f"max_minutes must be {MIN_TIMEOUT_S // 60} to {MAX_TIMEOUT_S // 60}, or 0 for no limit."
         )
-    return _bounded(round(minutes * 60))
+    # A positive limit stays a limit, however small; _bounded lifts it to the minimum.
+    return _bounded(max(1, round(minutes * 60))) if minutes else 0
 
 
 def _bounded(seconds: int) -> int:
