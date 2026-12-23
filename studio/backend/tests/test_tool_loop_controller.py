@@ -6,6 +6,7 @@ from __future__ import annotations
 import json
 import sys
 import time
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -436,6 +437,25 @@ def test_a_clipped_result_still_counts_as_shown():
         assert controller.prepare_call(call).action == "duplicate"
     controller.messages_to_send([{**shown.tool_message(), "content": text[:300]}])
     assert controller.prepare_call(call).action == "execute"
+
+
+def test_a_dropped_result_can_be_fetched_again_each_time_the_run_got_further():
+    """A long run in a small window drops the same page many times over."""
+    controller = ToolLoopController(tools = [_tool("web_search")])
+    page = _call("web_search", {"url": "https://example.com/spec"}, "call_page")
+
+    def run(call):
+        decision = controller.prepare_call(call)
+        if decision.action == "execute":
+            controller.record_result(decision, "ok")
+        controller.messages_to_send([{"role": "user", "content": "go"}])
+        return decision.action
+
+    assert run(page) == "execute"
+    for step in range(5):
+        assert run(_call("web_search", {"query": f"part {step}"}, f"call_{step}")) == "execute"
+        assert run(page) == "execute"
+        assert run(page) == "duplicate"
 
 
 def test_a_failed_rerun_uses_up_the_one_rerun():
@@ -1439,3 +1459,60 @@ def test_unapproved_card_keeps_its_identity_and_reason(reason, expected):
     assert event["tool_call_id"] == "visible-id"
     assert event["provenance"] == {"mcp_server": "Server", "approval_outcome": expected}
     assert decision.provenance == {"mcp_server": "Server"}
+
+
+def _run_command(
+    controller,
+    call_id,
+    output,
+    *,
+    waited = False,
+    command = "tail -1 train.log",
+):
+    controller.begin_batch()
+    decision = controller.prepare_call(_call("terminal", {"command": command}, call_id))
+    if waited:
+        decision = replace(decision, made_at = decision.made_at - 60)
+    if decision.should_execute:
+        controller.record_result(decision, output)
+    else:
+        controller.record_noop(decision)
+    return decision.action
+
+
+def test_polling_with_the_same_command_keeps_running():
+    controller = ToolLoopController(tools = [_tool("terminal")])
+    actions = [_run_command(controller, f"c{i}", f"step {i}") for i in range(12)]
+    assert set(actions) == {"execute"}
+    assert not controller.force_final_answer
+
+
+def test_a_poll_that_waits_may_see_the_same_state_many_times():
+    controller = ToolLoopController(tools = [_tool("terminal")])
+    actions = [_run_command(controller, f"c{i}", "still running", waited = True) for i in range(12)]
+    assert set(actions) == {"execute"}
+    assert not controller.force_final_answer
+
+
+def test_a_command_stuck_on_one_output_still_ends():
+    controller = ToolLoopController(tools = [_tool("terminal")])
+    actions = [_run_command(controller, f"c{i}", "same") for i in range(5)]
+    assert actions == ["execute"] * 3 + ["duplicate"] * 2
+    assert controller.force_final_answer
+
+
+def test_the_loops_own_note_does_not_make_an_output_new():
+    controller = ToolLoopController(tools = [_tool("terminal")])
+    outputs = ["same", "same", "same\n\n[terminal returned exactly this 3 times]", "same"]
+    actions = [_run_command(controller, f"c{i}", output) for i, output in enumerate(outputs)]
+    assert actions == ["execute"] * 3 + ["duplicate"]
+
+
+def test_the_same_command_twice_in_one_batch_runs_once():
+    controller = ToolLoopController(tools = [_tool("terminal")])
+    controller.begin_batch()
+    first = controller.prepare_call(_call("terminal", {"command": "date"}, "a"))
+    controller.record_result(first, "Tue")
+    assert (
+        controller.prepare_call(_call("terminal", {"command": "date"}, "b")).action == "duplicate"
+    )
