@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+// Modified for Studio on 2026-12-23. The copyright above covers Unsloth's contributions only.
+
 //! `search_contents_by_grep` tool: search file contents with a regex.
 
 use std::{collections::BTreeMap, fmt::Write as _, path::Path};

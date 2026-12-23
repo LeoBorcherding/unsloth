@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+// Modified for Studio on 2026-12-23. The copyright above covers Unsloth's contributions only.
+
 //! Immediate interruption acknowledgment; accepted cleanup stays retained through
 //! frontend transitions and shutdown. The host owns root settlement and replay.
 use std::sync::{Arc, Weak};

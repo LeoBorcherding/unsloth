@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+// Modified for Studio on 2026-12-23. The copyright above covers Unsloth's contributions only.
+
 //! Lifecycle-owned catalog for native and component model-provider factories.
 //!
 //! One admitted inference is pinned to the exact provider generation it resolved.

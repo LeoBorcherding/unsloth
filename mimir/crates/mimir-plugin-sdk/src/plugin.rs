@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+// Modified for Studio on 2026-12-23. The copyright above covers Unsloth's contributions only.
+
 //! State belongs to one WebAssembly activation. Handlers borrow that state,
 //! allowing independent async calls to progress together.
 #![allow(async_fn_in_trait)]

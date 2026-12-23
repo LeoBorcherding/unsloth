@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+// Modified for Studio on 2026-12-23. The copyright above covers Unsloth's contributions only.
+
 //! Google GoogleGenerativeAi provider: native GoogleGenerativeAi API client with streaming support.
 //!
 //! Uses Google's `generateContent` API directly rather than the OpenAI Chat Completions

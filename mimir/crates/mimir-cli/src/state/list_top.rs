@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+// Modified for Studio on 2026-12-23. The copyright above covers Unsloth's contributions only.
+
 /// The first visible row of a scrolled list, remembered by that row's identity so the position
 /// survives filtering, reloads and resizes. A lost identity starts the list at its first row.
 #[derive(Debug, Clone, PartialEq, Eq)]

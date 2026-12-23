@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+// Modified for Studio on 2026-12-23. The copyright above covers Unsloth's contributions only.
+
 //! What models copy along from tool output into their strings: a code fence
 //! around the text, or the line-number gutters of read and grep rows. It is
 //! removed only when the strings as sent match nowhere.

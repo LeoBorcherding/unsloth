@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+// Modified for Studio on 2026-12-23. The copyright above covers Unsloth's contributions only.
+
 //! `mimir plugin new` scaffolds a plugin project; `mimir plugin dev` builds,
 //! installs and rebuilds it on every change. Running sessions reload installed
 //! plugins at their next idle moment, so an edit shows up between turns.
@@ -16,7 +20,6 @@ const TARGET: &str = "wasm32-wasip2";
 const TEMPLATE_CARGO: &str = include_str!("../../mimir-plugin-sdk/template/Cargo.toml");
 const TEMPLATE_MANIFEST: &str = include_str!("../../mimir-plugin-sdk/template/mimir-plugin.toml");
 const TEMPLATE_LIB: &str = include_str!("../../mimir-plugin-sdk/template/src/lib.rs");
-const TEMPLATE_README: &str = "# Mimir plugin\n\nRun `cargo generate-lockfile` before the first build. Use `mimir plugin check .` to validate the package.\n";
 
 pub(crate) fn new_project(directory: &Path, sdk: Option<&Path>) -> Result<()> {
     if directory.exists() {
@@ -63,7 +66,12 @@ pub(crate) fn new_project(directory: &Path, sdk: Option<&Path>) -> Result<()> {
     std::fs::write(directory.join("Cargo.toml"), cargo)?;
     std::fs::write(directory.join("mimir-plugin.toml"), manifest)?;
     std::fs::write(directory.join("src/lib.rs"), TEMPLATE_LIB)?;
-    std::fs::write(directory.join("README.md"), TEMPLATE_README)?;
+    std::fs::write(
+        directory.join("README.md"),
+        format!(
+            "# {slug}\n\nRun `cargo generate-lockfile` once. Use `mimir plugin dev . --locked` to install and watch changes.\n"
+        ),
+    )?;
     std::fs::write(directory.join(".gitignore"), "/target\n")?;
     println!(
         "Created plugin local.{slug} in {}.\nGenerate and retain Cargo.lock, then run: mimir plugin dev {} --locked",

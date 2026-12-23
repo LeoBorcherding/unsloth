@@ -1,5 +1,5 @@
-The syntax highlighter, Markdown renderer and text wrapping helpers under
-src/ui include adaptations of OpenAI's Rust terminal UI for Mimir.
+Mimir adapts parts of OpenAI's syntax highlighting, Markdown rendering,
+text wrapping, paste handling, file search and plan handoff instructions.
 See LICENSE-APACHE for the Apache License, Version 2.0.
 
 OpenAI Codex

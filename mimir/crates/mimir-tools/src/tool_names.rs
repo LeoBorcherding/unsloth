@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+// Modified for Studio on 2026-12-23. The copyright above covers Unsloth's contributions only.
+
 //! Built-in tool name constants.
 
 /// Built-in tool names used by Mimir toolsets and runtime policy.
@@ -25,7 +29,7 @@ pub const FINISH_GOAL: &str = "finish_goal";
 pub const ASK_USER: &str = "ask_user";
 
 /// Suggest the available tool when a model calls a common alias.
-const FOREIGN_NAMES: &[(&str, &str)] = &[
+const TOOL_ALIASES: &[(&str, &str)] = &[
     ("bash", SHELL),
     ("sh", SHELL),
     ("terminal", SHELL),
@@ -92,9 +96,9 @@ fn suggested_tool<'a>(name: &str, available: &'a [String]) -> Option<&'a str> {
             .map(String::as_str)
     };
     find(&normalized).or_else(|| {
-        FOREIGN_NAMES
+        TOOL_ALIASES
             .iter()
-            .find(|(foreign, _)| *foreign == normalized)
+            .find(|(alias, _)| *alias == normalized)
             .and_then(|(_, tool)| find(tool))
     })
 }

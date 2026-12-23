@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+// Modified for Studio on 2026-12-23. The copyright above covers Unsloth's contributions only.
+
 //! One keyed entry, `root[section][key]`, of a JSON configuration document,
 //! bound to the document revision it was read at. Plugin policy, skill policy
 //! and MCP server records are all edited through this.

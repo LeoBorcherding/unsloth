@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+// Modified for Studio on 2026-12-23. The copyright above covers Unsloth's contributions only.
+
 //! Test-only protocol-neutral consumer. No host-private APIs or ACP dependency.
 use futures::{
     FutureExt as _, StreamExt as _,
@@ -198,40 +202,80 @@ impl Fixture {
                     self.attach(
                         context,
                         handle,
-                        api::create(context, cwd, configuration, project_trust, api::SummaryDefault::Inherit).await?,
+                        api::create(
+                            context,
+                            cwd,
+                            configuration,
+                            project_trust,
+                            api::SummaryDefault::Inherit,
+                        )
+                        .await?,
                     )
                     .await?
                 }
-                Action::Open { handle, session, project_trust } => {
-                    self.attach(context, handle, api::open(context, session, project_trust, api::SummaryDefault::Inherit).await?)
-                        .await?
+                Action::Open {
+                    handle,
+                    session,
+                    project_trust,
+                } => {
+                    self.attach(
+                        context,
+                        handle,
+                        api::open(
+                            context,
+                            session,
+                            project_trust,
+                            api::SummaryDefault::Inherit,
+                        )
+                        .await?,
+                    )
+                    .await?
                 }
                 Action::List { cwd, cursor } => json!(api::list(context, cwd, cursor).await?),
-                Action::Catalog { cwd, project_trust } => json!(api::catalog(context, cwd, project_trust).await?),
+                Action::Catalog { cwd, project_trust } => {
+                    json!(api::catalog(context, cwd, project_trust).await?)
+                }
                 Action::Models { handle } => json!(self.session(&handle)?.models(context).await?),
-                Action::RefreshModels { handle } => json!(self.session(&handle)?.refresh_models(context).await?),
+                Action::RefreshModels { handle } => {
+                    json!(self.session(&handle)?.refresh_models(context).await?)
+                }
                 Action::History { handle } => self.history(context, &handle).await?,
                 Action::ProfileContract => {
                     use mimir_plugin_sdk::raw::{agent_types, presentation, session_observation};
-                    let profile = presentation::ToolOutputProfile::FileChange(presentation::FileChangeProfile {
-                        files: vec![presentation::FileChangeFile {
-                            path: "exact/asset.bin".into(), status: "updated".into(),
-                            additions: None, deletions: None, replacements: None,
-                            binary: true, partial: true, truncated: true, unavailable: true,
-                            complete: None, hunks: vec![],
-                        }],
-                    });
+                    let profile = presentation::ToolOutputProfile::FileChange(
+                        presentation::FileChangeProfile {
+                            files: vec![presentation::FileChangeFile {
+                                path: "exact/asset.bin".into(),
+                                status: "updated".into(),
+                                additions: None,
+                                deletions: None,
+                                replacements: None,
+                                binary: true,
+                                partial: true,
+                                truncated: true,
+                                unavailable: true,
+                                complete: None,
+                                hunks: vec![],
+                            }],
+                        },
+                    );
                     let live: session_observation::ToolOutputProfile = profile.clone();
                     let saved = agent_types::ToolResultMessage {
-                        invocation_id: Some("exact-invocation".into()), presentation: None, display_content: vec![],
-                        tool_call_id: "exact-call".into(), tool_name: "binary_writer".into(),
-                        content: agent_types::ToolResultContent::Text("actual public output".into()), is_error: false,
+                        invocation_id: Some("exact-invocation".into()),
+                        presentation: None,
+                        display_content: vec![],
+                        tool_call_id: "exact-call".into(),
+                        tool_name: "binary_writer".into(),
+                        content: agent_types::ToolResultContent::Text(
+                            "actual public output".into(),
+                        ),
+                        is_error: false,
                         details: mimir_plugin_sdk::json::to_wire(&json!({"generic":"kept"}))?,
                         output_profile: Some(profile),
                         outcome: None,
                     };
                     json!({"live":live,"saved":saved})
-                },
+                }
                 Action::State { handle } => json!(self.session(&handle)?.state(context).await?),
                 Action::Children { handle } => {
                     json!(self.session(&handle)?.children(context).await?)

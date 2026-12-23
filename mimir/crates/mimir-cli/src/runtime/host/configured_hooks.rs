@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+// Modified for Studio on 2026-12-23. The copyright above covers Unsloth's contributions only.
+
 //! Configured command hooks as one extension kind. The trusted hook set is a
 //! single Component: its effect registers every process in catalog order (so
 //! the `PreToolUse` chain keeps its order) and its inverse awaits retirement of

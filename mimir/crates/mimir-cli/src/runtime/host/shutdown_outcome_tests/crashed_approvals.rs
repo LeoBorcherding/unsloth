@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+// Modified for Studio on 2026-12-23. The copyright above covers Unsloth's contributions only.
+
 //! While a plugin that decides tool approvals is down, its calls go to the person.
 use super::shell_launch::{builder, parent, plugin_mount_until};
 use super::*;

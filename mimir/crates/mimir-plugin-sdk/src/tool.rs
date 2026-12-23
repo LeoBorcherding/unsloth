@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+// Modified for Studio on 2026-12-23. The copyright above covers Unsloth's contributions only.
+
 //! Typed tools. The input type is the tool: its JSON schema comes from
 //! `schemars`, and `export!(MyPlugin, tools: [Greet, ...])` publishes every
 //! tool when the plugin activates and routes calls to [`Tool::run`].

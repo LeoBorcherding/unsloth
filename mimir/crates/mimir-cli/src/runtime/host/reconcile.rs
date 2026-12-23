@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+// Modified for Studio on 2026-12-23. The copyright above covers Unsloth's contributions only.
+
 //! One declarative reconciler for every extension kind. Desired items are
 //! prepared into Components and mounted into a Context: unchanged healthy
 //! mounts are kept (before any preparation), changed ones are replaced, and

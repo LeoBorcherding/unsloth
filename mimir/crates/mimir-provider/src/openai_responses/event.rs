@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+// Modified for Studio on 2026-12-23. The copyright above covers Unsloth's contributions only.
+
 use super::slots::{
     OpenAiResponsesStreamState, ResponsesOutputSlot, ResponsesSlotKind, append_thinking_delta,
     event_slot_keys, final_text_delta, final_thinking_delta, finish_summary_part,

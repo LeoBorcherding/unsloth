@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+// Modified for Studio on 2026-12-23. The copyright above covers Unsloth's contributions only.
+
 //! Plugins follow their sources live: a change under `agent_dir/plugins`
 //! (`mimir plugin install`, `mimir plugin dev`) or to a global or project
 //! `settings.json` (plugin config and policy) reconciles this session at its

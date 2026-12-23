@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+// Modified for Studio on 2026-12-23. The copyright above covers Unsloth's contributions only.
+
 //! The lease is held by the operating system for another process, and released
 //! when that process dies. Runs in its own binary: a process spawned while a
 //! lease file is open shares the lock until it executes its program.

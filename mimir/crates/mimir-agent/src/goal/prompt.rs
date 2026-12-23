@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+// Modified for Studio on 2026-12-23. The copyright above covers Unsloth's contributions only.
+
 pub(crate) const GOAL_PROMPT: &str = "### ACTIVE GOAL
 You are working on a persistent goal: an objective the user expects you to finish without further input. The goal_state section holds the objective and its progress; execution_state/time holds the time remaining. Build mode's tools and workflow apply.
 

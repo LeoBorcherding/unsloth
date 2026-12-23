@@ -1,4 +1,8 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+# Modified for Studio on 2026-12-23. The copyright above covers Unsloth's contributions only.
+
 """Concurrent native tools, overlap admission, capacity and lease/cancel isolation.
 
 Uses the installed production component, real native owning handles/processes and

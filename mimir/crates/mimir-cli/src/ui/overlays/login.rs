@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+// Modified for Studio on 2026-12-23. The copyright above covers Unsloth's contributions only.
+
 //! Provider setup rendered inside the model dialog body. The stages and their input remain
 //! owned by `LoginOverlay`; this module only lays them out within the space the dialog gives.
 

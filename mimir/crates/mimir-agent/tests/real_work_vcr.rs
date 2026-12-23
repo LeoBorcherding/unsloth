@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+// Modified for Studio on 2026-12-23. The copyright above covers Unsloth's contributions only.
+
 //! Live-recorded coding work with the real file, search, edit and shell tools:
 //! the model finds and fixes a bug in a small Python package until its test
 //! suite passes. Each run spans several dependent requests, so the recorded

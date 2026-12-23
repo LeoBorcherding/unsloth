@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+// Modified for Studio on 2026-12-23. The copyright above covers Unsloth's contributions only.
+
 //! Compact status of one open conversation, composed from its lifecycle view.
 use mimir_plugin_sdk::public_rows::prefix;
 use mimir_plugin_sdk::raw::{presentation::SubagentRunStatus, session_control as api};

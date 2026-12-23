@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+// Modified for Studio on 2026-12-23. The copyright above covers Unsloth's contributions only.
+
 #[path = "support/process.rs"]
 mod process;
 
@@ -19,8 +23,8 @@ fn tui_renders_a_fresh_session_at_representative_sizes_and_settles_on_quit() {
         PtyAction::WaitFor("⚠ 2 warnings · F2"),
         PtyAction::Key(b"\x1bOQ"),
         // F2 shows them one at a time in place of the composer; → pages.
-        PtyAction::WaitFor("Warnings · 1 of 2"),
-        PtyAction::AssertScreen("com.example.first"),
+        PtyAction::WaitFor("com.example.first"),
+        PtyAction::AssertScreen("Warnings · 1 of 2"),
         PtyAction::Key(b"\x1b[C"),
         PtyAction::WaitFor("com.example.second"),
         PtyAction::Key(b"\x1b"),

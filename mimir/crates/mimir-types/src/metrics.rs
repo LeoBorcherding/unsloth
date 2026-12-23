@@ -1,8 +1,12 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+// Modified for Studio on 2026-12-23. The copyright above covers Unsloth's contributions only.
+
 //! Process-wide resource counters for attributing memory, IO and latency.
 //!
 //! Each counter is a relaxed atomic its owner bumps on its own path, without
 //! locks. The process host logs [`snapshot`] every minute at the
-//! `mimir::resources` debug target (docs/plugin-resources.md). Values are
+//! `mimir::resources` debug target. Values are
 //! totals since process start, except the `jsonl_cached_*` gauges, which report
 //! what is resident now. Readers diff two lines to get a rate.
 

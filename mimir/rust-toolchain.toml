@@ -1,5 +1,7 @@
-# Keep in sync with RUST_VERSION in .github/workflows/ci.yml. The studio.frontend
-# package hash pinned by Unsloth Studio changes with the compiler version.
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+# Modified for Studio on 2026-12-23. The copyright above covers Unsloth's contributions only.
+
 [toolchain]
 channel = "1.98.1"
 components = ["clippy", "rustfmt"]

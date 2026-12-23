@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+// Modified for Studio on 2026-12-23. The copyright above covers Unsloth's contributions only.
+
 /// Control of persistent conversations through the same session runtime used
 /// by Mimir's frontends. Open/create own a live attachment and hold the
 /// conversation's execution lease, which excludes every other Mimir process

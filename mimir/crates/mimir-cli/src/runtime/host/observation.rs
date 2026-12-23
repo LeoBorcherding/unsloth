@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+// Modified for Studio on 2026-12-23. The copyright above covers Unsloth's contributions only.
+
 use crate::agent::guest_interception_codec::{message_to_wit, tool_outcome_to_wit, usage_to_wit};
 
 pub(crate) fn guest_observation(

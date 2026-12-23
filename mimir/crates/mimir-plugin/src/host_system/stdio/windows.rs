@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+// Modified for Studio on 2026-12-23. The copyright above covers Unsloth's contributions only.
+
 //! Inherited anonymous pipes use synchronous I/O, not Tokio's overlapped named
 //! pipes. Each activation owns exactly two native workers; stream clones own only
 //! their shared bounded state, never a thread or an independent pipe reader.

@@ -1,4 +1,8 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+# Modified for Studio on 2026-12-23. The copyright above covers Unsloth's contributions only.
+
 """The person lists, tails and stops the conversation's background terminals.
 
 A gated loopback provider has the model, then a subagent, start a real
@@ -37,7 +41,7 @@ def main():
     env = {"HOME": str(home), "PATH": os.environ.get("PATH", ""), "MIMIR_CODING_AGENT_DIR": str(agent),
         "MIMIR_DISABLE_MODELS_FETCH": "1", "MIMIR_MODELS_PATH": str(agent / "cache/models.dev.catalog.json"),
         "TERM": "xterm-256color", "NO_COLOR": "1"}
-    (agent / "settings.json").write_text(json.dumps({"defaultProvider": "terminal-test", "defaultModel": "offline"}))
+    (agent / "settings.json").write_text(json.dumps({"defaultProvider": "terminal-test", "defaultModel": "offline", "subagents": {"enabled": True}}))
     (agent / "models.json").write_text(json.dumps({"providers": {"terminal-test": {
         "name": "Terminal fixture", "baseUrl": provider.url, "api": "openai-chat-completions", "auth": "none",
         "models": {"offline": {"name": "Offline", "limit": {"context": 128000}, "input": ["text"]}}}}}))

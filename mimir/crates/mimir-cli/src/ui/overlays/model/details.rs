@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+// Modified for Studio on 2026-12-23. The copyright above covers Unsloth's contributions only.
+
 //! F3 details for the highlighted provider or model. The view is offered only when it adds a
 //! fact the dialog cannot already show in full: a cut-off identity or error, an endpoint that
 //! differs from the built-in profile, or known model limits and capabilities.

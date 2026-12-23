@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+// Modified for Studio on 2026-12-23. The copyright above covers Unsloth's contributions only.
+
 //! Activation-owned provider registrations for the Studio account serving this process.
 use crate::protocol::Error;
 use mimir_plugin_sdk::raw::{model_runtime as model, provider_catalog as catalog};

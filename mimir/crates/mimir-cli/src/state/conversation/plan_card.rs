@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+// Modified for Studio on 2026-12-23. The copyright above covers Unsloth's contributions only.
+
 //! A `<proposed_plan>` block from an assistant answer. The transcript shows it
 //! as its own card, rendered from what the model wrote.
 use mimir_tools::status_update::{StatusItem, StatusItemStatus};

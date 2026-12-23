@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+// Modified for Studio on 2026-12-23. The copyright above covers Unsloth's contributions only.
+
 //! Parallel's hosted search and fetch, keyless on its free tier.
 //!
 //! One stateless JSON-RPC `tools/call` per request; no MCP session. Anonymous
