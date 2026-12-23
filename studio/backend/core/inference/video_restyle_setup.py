@@ -113,6 +113,21 @@ def _metal_working_set() -> Optional[int]:
     return working_set_bytes()
 
 
+def _rocm_gpu_totals() -> Optional[list[Optional[float]]]:
+    """Total GiB per visible AMD GPU (None where unread), [] when none could be listed; None off ROCm."""
+    try:
+        from utils.hardware import hardware as hw
+
+        hw.get_device()  # IS_ROCM is set by detection
+        if not hw.IS_ROCM:
+            return None
+        devices = hw.get_visible_gpu_utilization().get("devices") or []
+    except Exception as exc:  # noqa: BLE001 -- unknown is not a refusal
+        logger.info("restyle setup: AMD GPU probe failed: %s", exc)
+        return []
+    return [d.get("vram_total_gb") or None for d in devices]
+
+
 def _sized_plan(vram: float, short: str) -> dict[str, Any]:
     """``short``: the refusal's first sentence, with ``need`` and ``have`` (GB)."""
     if vram >= BF16_MIN_VRAM_GIB:
@@ -134,9 +149,11 @@ def hardware_plan(
     platform: Optional[str] = None,
     devices: Any = "probe",
     working_set: Any = "probe",
+    rocm: Any = "probe",
 ) -> dict[str, Any]:
     """Returns {weights: bf16 | q8_0 | None, refusal, vram_gib}; devices from get_cuda_device_info()
-    ([] no CUDA; None unknown, not refused); working_set is Metal's bytes, else None."""
+    ([] no CUDA; None unknown, not refused); working_set is Metal's bytes, else None; rocm is the
+    visible AMD GPUs' total GiB from _rocm_gpu_totals() when there is no CUDA device (None: not ROCm)."""
     platform = sys.platform if platform is None else platform
     if platform == "darwin":
         if working_set == "probe":
@@ -163,11 +180,22 @@ def hardware_plan(
     if devices is None:
         return {"weights": "bf16", "vram_gib": None, "refusal": None}
     if not devices:
-        return {
-            "weights": None,
-            "vram_gib": None,
-            "refusal": "Restyle needs an NVIDIA GPU with CUDA; none was found on this machine.",
-        }
+        # sd-server's install ladder already serves AMD (ROCm, else Vulkan); only the sizing was NVIDIA's.
+        if rocm == "probe":
+            rocm = _rocm_gpu_totals()
+        if rocm is None:
+            return {
+                "weights": None,
+                "vram_gib": None,
+                "refusal": "Restyle needs an NVIDIA (CUDA) or AMD (ROCm) GPU; none was found on this machine.",
+            }
+        if not rocm or rocm[0] is None:
+            return {"weights": "bf16", "vram_gib": None, "refusal": None}
+        # Unified-memory APUs report the GTT pool here (hardware.py widens their totals), not the carve-out.
+        return _sized_plan(
+            float(rocm[0]),
+            "Restyle needs a GPU with at least {need} GB of memory; this one has {have} GB.",
+        )
     first = devices[0]
     if first is None:
         return {"weights": "bf16", "vram_gib": None, "refusal": None}

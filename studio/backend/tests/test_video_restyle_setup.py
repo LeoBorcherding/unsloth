@@ -159,7 +159,7 @@ def _card(gib: float):
 @pytest.mark.parametrize(
     "platform, devices, weights, refused",
     [
-        ("linux", [], None, "NVIDIA GPU"),
+        ("linux", [], None, "NVIDIA (CUDA) or AMD (ROCm) GPU"),
         ("linux", [_card(22.0)], None, "at least 31 GB"),
         ("linux", [_card(39.4)], "q8_0", None),
         ("linux", [_card(44.5)], "bf16", None),
@@ -169,12 +169,57 @@ def _card(gib: float):
     ],
 )
 def test_hardware_plan(platform, devices, weights, refused):
-    plan = rs.hardware_plan(platform = platform, devices = devices)
+    plan = rs.hardware_plan(platform = platform, devices = devices, rocm = None)
     assert plan["weights"] == weights
     if refused is None:
         assert plan["refusal"] is None
     else:
         assert refused in plan["refusal"]
+
+
+@pytest.mark.parametrize(
+    "rocm, weights, refused",
+    [
+        ([16.0], None, "this one has 16.0 GB"),  # RX 9060 XT
+        ([31.86, 31.86], "q8_0", None),  # R9700: the first card is sized
+        ([100.0], "bf16", None),  # Strix Halo: the GTT pool, not the 512 MiB carve-out
+        ([None], "bf16", None),  # unread: never refused
+        ([], "bf16", None),
+    ],
+)
+def test_hardware_plan_sizes_an_amd_gpu_when_there_is_no_cuda_device(rocm, weights, refused):
+    plan = rs.hardware_plan(platform = "linux", devices = [], rocm = rocm)
+    assert plan["weights"] == weights
+    if refused is None:
+        assert plan["refusal"] is None
+    else:
+        assert refused in plan["refusal"]
+
+
+def test_a_cuda_device_wins_over_the_rocm_probe():
+    plan = rs.hardware_plan(platform = "linux", devices = [_card(44.5)], rocm = [16.0])
+    assert plan["weights"] == "bf16"
+
+
+def test_rocm_gpu_totals_reads_the_visible_amd_gpus(monkeypatch):
+    from utils.hardware import hardware as hw
+
+    monkeypatch.setattr(hw, "get_device", lambda: None)
+    monkeypatch.setattr(hw, "IS_ROCM", False)
+    assert rs._rocm_gpu_totals() is None
+    monkeypatch.setattr(hw, "IS_ROCM", True)
+    monkeypatch.setattr(
+        hw,
+        "get_visible_gpu_utilization",
+        lambda: {"devices": [{"vram_total_gb": 15.92}, {"vram_total_gb": None}]},
+    )
+    assert rs._rocm_gpu_totals() == [15.92, None]
+
+    def boom():
+        raise RuntimeError("amd-smi hung")
+
+    monkeypatch.setattr(hw, "get_visible_gpu_utilization", boom)
+    assert rs._rocm_gpu_totals() == []
 
 
 @pytest.mark.parametrize(
