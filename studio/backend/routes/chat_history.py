@@ -1281,7 +1281,6 @@ async def delete_threads(
     current_subject: str = Depends(get_current_subject),
 ):
     from starlette.concurrency import run_in_threadpool
-
     for thread_id in payload.ids:
         await run_in_threadpool(_refuse_system_thread, thread_id)
     return await remove_threads(payload, request)
@@ -2168,12 +2167,15 @@ async def delete_project(
     current_subject: str = Depends(get_current_subject),
 ):
     from starlette.concurrency import run_in_threadpool
-
     await run_in_threadpool(_refuse_system_project, project_id)
     return await remove_project(project_id, request, delete_files)
 
 
-async def remove_project(project_id: str, request: Request, delete_files: bool = False):
+async def remove_project(
+    project_id: str,
+    request: Request,
+    delete_files: bool = False,
+):
     """The delete itself, with no system-project check: deleting the Agent removes its project here."""
     from starlette.concurrency import run_in_threadpool
 

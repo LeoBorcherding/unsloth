@@ -387,7 +387,9 @@ async def test_a_message_with_no_model_waits_once_then_says_so(claw, monkeypatch
     seq = len(fake.sent)
     fake.inject_text("hello")
     # Before, each of the 7 retries waited again: about 4 hours with the real wait.
-    assert await _until(lambda: any("Could not answer" in t for t in _texts(_messages(fake, seq))), 20)
+    assert await _until(
+        lambda: any("Could not answer" in t for t in _texts(_messages(fake, seq))), 20
+    )
     texts = _texts(_messages(fake, seq))
     assert sum("Could not answer (model_timeout)" in t for t in texts) == 1 and script.calls == []
 

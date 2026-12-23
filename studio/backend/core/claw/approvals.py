@@ -85,7 +85,9 @@ def _edits_rules(args: dict, workspace_dir: Optional[str]) -> bool:
 
 def _names_rules(name: str, args: dict) -> bool:
     """A terminal or python call that names a rule file; it could rewrite one in place."""
-    text = str(args.get("code") if name == "python" else args.get("command") or args.get("cmd") or "")
+    text = str(
+        args.get("code") if name == "python" else args.get("command") or args.get("cmd") or ""
+    )
     folded = text.casefold()
     return any(rule in folded for rule in _RULE_NAMES)
 

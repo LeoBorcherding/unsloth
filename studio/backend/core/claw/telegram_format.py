@@ -49,14 +49,21 @@ def _strip_think(text: str) -> str:
     cuts = [(m.start(), m.end()) for m in _THINK_PAIR.finditer(masked)]
     first_open = _THINK_OPEN.search(masked)
     # Reasoning whose opening tag the template sent: everything up to the first close.
-    lead = next((m for m in _THINK_CLOSE.finditer(masked) if not first_open or m.start() < first_open.start()), None)
+    lead = next(
+        (
+            m
+            for m in _THINK_CLOSE.finditer(masked)
+            if not first_open or m.start() < first_open.start()
+        ),
+        None,
+    )
     if lead is not None:
         cuts.append((0, lead.end()))
     keep, at = [], 0
     for start, end in sorted(cuts):
         if end <= at:
             continue
-        keep.append(text[at:max(at, start)])
+        keep.append(text[at : max(at, start)])
         at = end
     rest = text[at:]
     # Still open at the end: reasoning that never closed.

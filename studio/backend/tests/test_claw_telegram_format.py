@@ -157,7 +157,10 @@ def test_adversarial_inputs():
     "md, shown",
     [
         ("Wrap it in `<think>` tags.", "Wrap it in <code>&lt;think&gt;</code> tags."),
-        ("Close with `</think>`, then answer.", "Close with <code>&lt;/think&gt;</code>, then answer."),
+        (
+            "Close with `</think>`, then answer.",
+            "Close with <code>&lt;/think&gt;</code>, then answer.",
+        ),
         ("<think>plan it</think>\n\nThe answer.", "The answer."),
         ("plan it</think>The answer.", "The answer."),
         ("The answer. <think>still going", "The answer."),

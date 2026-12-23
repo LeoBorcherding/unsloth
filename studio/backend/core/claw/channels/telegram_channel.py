@@ -316,7 +316,9 @@ class TelegramChannel(Channel):
             try:
                 text = await self._written_out(files[-1])
             except VoiceUnavailable as exc:
-                await self.claw.delivery.notify(f"[Agent] {exc}", origins = (self.name,), durable = True)
+                await self.claw.delivery.notify(
+                    f"[Agent] {exc}", origins = (self.name,), durable = True
+                )
                 return
         if not text.strip() and not files:
             if message.get("sticker"):

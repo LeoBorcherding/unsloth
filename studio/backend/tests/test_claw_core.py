@@ -609,7 +609,9 @@ def test_an_edit_that_misses_a_memory_file_shows_what_it_says(ws, monkeypatch, o
 
     monkeypatch.setattr(studio_tools, "_get_workdir", lambda *_: str(ws))
     # newline: Windows text mode writes CRLF, and the shown lines must match byte for byte.
-    (ws / workspace.MEMORY_FILE).write_text("# Memory\n\n## Inbox\n\n- Boat: Marigold\n", newline = "\n")
+    (ws / workspace.MEMORY_FILE).write_text(
+        "# Memory\n\n## Inbox\n\n- Boat: Marigold\n", newline = "\n"
+    )
     (ws / "notes.txt").write_text("something else\n", newline = "\n")
 
     def edit(path):

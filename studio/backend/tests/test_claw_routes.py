@@ -344,12 +344,30 @@ def test_the_chat_routes_cannot_move_export_or_delete_the_agents_project(api, cl
     project = f"/api/chat/projects/{project_id}"
 
     # Into the hidden project, by save or by move, and the agent's chat out of it.
-    assert client.post("/api/chat/threads", json = {**chat, "id": "new", "projectId": project_id}).status_code == 409
-    assert client.patch("/api/chat/threads/user-chat", json = {"projectId": project_id}).status_code == 409
-    assert client.patch(f"/api/chat/threads/{thread_id}", json = {"projectId": None}).status_code == 409
+    assert (
+        client.post(
+            "/api/chat/threads", json = {**chat, "id": "new", "projectId": project_id}
+        ).status_code
+        == 409
+    )
+    assert (
+        client.patch("/api/chat/threads/user-chat", json = {"projectId": project_id}).status_code
+        == 409
+    )
+    assert (
+        client.patch(f"/api/chat/threads/{thread_id}", json = {"projectId": None}).status_code == 409
+    )
     assert client.patch(project, json = {"name": "Mine now"}).status_code == 409
-    assert client.post("/api/chat/projects", json = {"id": project_id, "name": "x", "createdAt": now, "updatedAt": now}).status_code == 409
-    assert client.request("DELETE", "/api/chat/threads", json = {"ids": [thread_id]}).status_code == 409
+    assert (
+        client.post(
+            "/api/chat/projects",
+            json = {"id": project_id, "name": "x", "createdAt": now, "updatedAt": now},
+        ).status_code
+        == 409
+    )
+    assert (
+        client.request("DELETE", "/api/chat/threads", json = {"ids": [thread_id]}).status_code == 409
+    )
     assert client.delete(project).status_code == 409
 
     exported = client.get("/api/chat/export").text
@@ -357,7 +375,9 @@ def test_the_chat_routes_cannot_move_export_or_delete_the_agents_project(api, cl
     assert studio_db.get_chat_project(project_id)["system"] == "claw"
     assert studio_db.get_chat_thread(thread_id)["projectId"] == project_id
     # The agent's own rename still goes through.
-    assert client.patch(f"/api/chat/threads/{thread_id}", json = {"title": "Renamed"}).status_code == 200
+    assert (
+        client.patch(f"/api/chat/threads/{thread_id}", json = {"title": "Renamed"}).status_code == 200
+    )
 
 
 def test_a_workspace_file_over_the_limit_is_413_not_404(api, client, monkeypatch):
