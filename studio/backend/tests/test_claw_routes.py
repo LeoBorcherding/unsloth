@@ -382,6 +382,23 @@ def test_the_chat_routes_cannot_move_export_or_delete_the_agents_project(api, cl
     )
 
 
+@pytest.mark.parametrize("body", [None, "ids"])
+def test_clearing_all_chats_keeps_the_agents_conversation(api, client, body):
+    status = api("POST", "start", {})
+    thread_id = status["thread_id"]
+    now = store.now_ms()
+    chat = {"id": "user-chat", "title": "Mine", "modelType": "base", "modelId": "m"}
+    chat |= {"archived": False, "createdAt": now, "updatedAt": now}
+    assert client.post("/api/chat/threads", json = chat).status_code == 200
+    payload = None
+    if body:
+        payload = {"ids": ["user-chat", thread_id], "operationId": "clear-op-1"}
+    cleared = client.request("DELETE", "/api/chat", json = payload)
+    assert cleared.status_code == 200 and cleared.json()["deletedThreadIds"] == ["user-chat"]
+    assert studio_db.get_chat_thread("user-chat") is None
+    assert studio_db.get_chat_thread(thread_id)["projectId"] == status["project_id"]
+
+
 def test_a_workspace_file_over_the_limit_is_413_not_404(api, client, monkeypatch):
     import routes.claw as claw_routes
 

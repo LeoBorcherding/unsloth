@@ -3982,21 +3982,30 @@ def clear_chat_history_with_replay_status(
                 replay = (list(json.loads(completed["deleted_thread_ids_json"])), [])
                 return (*replay, [], True) if include_chat_generation_runs else (*replay, True)
         _ensure_chat_attachment_inventory_current(conn)
-        removed = sorted(str(row[0]) for row in conn.execute("SELECT id FROM chat_threads"))
+        # The Agent's conversation lives in a system project and outlives a clear-all.
+        kept_sql = f"SELECT id FROM chat_threads WHERE project_id IN {_SYSTEM_PROJECT_IDS_SQL}"
+        kept = {str(row[0]) for row in conn.execute(kept_sql)}
+        removed = sorted(
+            str(row[0]) for row in conn.execute(f"SELECT id FROM chat_threads WHERE id NOT IN ({kept_sql})")
+        )
         status_placeholders = ",".join("?" for _ in _ACTIVE_RESEARCH_RUN_STATUSES)
         active_runs = [
             row["id"]
             for row in conn.execute(
                 f"SELECT id FROM research_runs WHERE status IN ({status_placeholders}) "
-                "AND lease_owner IS NOT NULL ORDER BY created_at, id",
+                f"AND lease_owner IS NOT NULL AND thread_id NOT IN ({kept_sql}) "
+                "ORDER BY created_at, id",
                 _ACTIVE_RESEARCH_RUN_STATUSES,
             )
         ]
         active_chat_runs = _active_chat_generation_run_ids(conn)
+        if kept:
+            agent_runs = set(_active_chat_generation_run_ids(conn, kept))
+            active_chat_runs = [run for run in active_chat_runs if run not in agent_runs]
         # Fence pending frontend writes and legacy-only ids in the same transaction as the clear.
-        _tombstone_chat_threads(conn, sorted(set(additional_thread_ids) | set(removed)))
-        conn.execute("DELETE FROM chat_attachment_tombstones")
-        conn.execute("DELETE FROM chat_threads")
+        _tombstone_chat_threads(conn, sorted((set(additional_thread_ids) | set(removed)) - kept))
+        conn.execute(f"DELETE FROM chat_attachment_tombstones WHERE thread_id NOT IN ({kept_sql})")
+        conn.execute(f"DELETE FROM chat_threads WHERE id NOT IN ({kept_sql})")
         _load_chat_pins_in_conn(conn, repair = True, remember_removed = True)
         _mark_chat_attachment_inventory_clean(conn)
         if operation_id is not None:

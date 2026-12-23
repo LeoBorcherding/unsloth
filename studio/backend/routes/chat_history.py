@@ -2920,6 +2920,10 @@ async def clear_history(
         replayed,
         reapable_image_ids,
     ) = await run_in_threadpool(_clear_rows)
+    # A client can name the Agent's thread; the clear kept it, so nothing below may touch it.
+    thread_ids = await run_in_threadpool(
+        lambda: [thread_id for thread_id in thread_ids if not thread_system_project(thread_id)]
+    )
     # A chat started mid-clear was never cancelled and could rebuild the sandbox.
     listed = set(thread_ids)
     late = [thread_id for thread_id in cleared if thread_id not in listed]
