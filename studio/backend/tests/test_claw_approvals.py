@@ -328,7 +328,7 @@ async def test_stop_cancels_a_pending_approval(gated):
     fake.inject_text("/stop")
     assert (await _edited(fake, prompt)).startswith("Cancelled")
     assert service.broker.requests[key].outcome == "cancelled"
-    assert await _until(lambda: "[claw] Stopped." in _texts(fake.sent))
+    assert await _until(lambda: "[Agent] Stopped." in _texts(fake.sent))
     assert not tool_approvals.tool_decision_is_pending(gate.approval_id)
     assert gate.result == tool_approvals.TOOL_REJECTED_MESSAGE
     assert await _until(lambda: _inbound_statuses() == ["done"])

@@ -104,7 +104,7 @@ async def test_unreachable_servers_answer_without_them_once_with_a_notice(record
     service.config["mcp"] = {"chat": ["gh"]}
     failed = TurnFailed("mcp_unavailable", "No tools are available from the selected servers.")
     script.reply = lambda messages, context, thread: failed if context.mcp else "answer"
-    answered = ["[claw] MCP servers unreachable (GH): answered without them.", "answer"]
+    answered = ["[Agent] MCP servers unreachable (GH): answered without them.", "answer"]
     fake.inject_text("open issues?")
     assert _texts(await _sent(fake, 0, count = 2)) == answered
     assert len(calls) == 2 and _asked_for(calls[0], "gh") and _asked_for(calls[1])

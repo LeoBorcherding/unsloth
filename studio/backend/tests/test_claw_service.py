@@ -362,8 +362,8 @@ async def test_a_failed_turn_is_retried(claw, monkeypatch, code):
 @pytest.mark.parametrize(
     "failure, notice",
     [
-        (TurnFailed("timeout", "No answer within 1800 s."), "[claw] Could not answer (timeout)"),
-        (asyncio.CancelledError(), "[claw] The reply was interrupted"),
+        (TurnFailed("timeout", "No answer within 1800 s."), "[Agent] Could not answer (timeout)"),
+        (asyncio.CancelledError(), "[Agent] The reply was interrupted"),
     ],
 )
 async def test_a_cut_turn_is_not_retried_and_keeps_the_lane(claw, failure, notice):
@@ -401,7 +401,7 @@ async def test_slash_commands(claw):
     script.delay = 30
     fake.inject_text("write an essay")
     assert await _until(lambda: script.calls)
-    assert await _say(fake, "/stop") == ["[claw] Stopped."]
+    assert await _say(fake, "/stop") == ["[Agent] Stopped."]
 
 
 async def test_job_on_finding_policy_and_repeats(claw):
@@ -441,7 +441,7 @@ async def test_a_failing_job_alerts_once_then_runs_by_hand_while_paused(claw):
         _run_job(service, "digest")
         await _job_finished(service, "digest", count)
     (notice,) = _texts(await _sent(fake, 0))
-    assert notice.startswith("[claw] Job digest failed (timeout)")
+    assert notice.startswith("[Agent] Job digest failed (timeout)")
 
     jobs.manage({"action": "pause", "name": "digest"}, "UTC")
     with store.connect() as conn:
@@ -457,7 +457,7 @@ async def test_a_failing_job_alerts_once_then_runs_by_hand_while_paused(claw):
     script.reply = _reports("Here is the news.")
     out = await _say(fake, "/run digest", count = 3, timeout = 20)
     assert any("will run now" in t and "stays paused" in t for t in out)
-    assert "[claw] Job digest is working again." in out
+    assert "[Agent] Job digest is working again." in out
     assert "Here is the news." in out[-1]
     assert not store.get_job("digest")["enabled"]
 
@@ -476,7 +476,7 @@ async def test_a_job_that_hits_its_time_limit_says_how_to_raise_it(claw, monkeyp
     _run_job(service, "digest")
     (notice,) = _texts(await _sent(fake, 0))
     limit = "No answer within its 60-minute time limit."
-    assert notice.startswith(f"[claw] Job digest failed (timeout): {limit} To give it more time")
+    assert notice.startswith(f"[Agent] Job digest failed (timeout): {limit} To give it more time")
     beat = {"kind": "heartbeat", "timeoutS": 600}
     assert jobs.limit_reached(beat) == "No answer within its 10-minute time limit."
 
@@ -666,7 +666,7 @@ async def test_a_crash_in_a_turn_or_a_job_is_reported_and_retried(claw, monkeypa
     script.reply = _answers("the answer")
     _fail_once(monkeypatch, ChatLane, "answer", RuntimeError("disk full"))
     (text,) = await _say(fake, "make a plot")
-    assert text.startswith("[claw] Internal error: disk full")
+    assert text.startswith("[Agent] Internal error: disk full")
     await _settled("failed")
     await _say(fake, "/retry", timeout = 20, predicate = lambda o: "the answer" in _texts(o))
     roles = [m["role"] for m in studio_db.list_chat_messages(_thread())]
@@ -808,7 +808,7 @@ async def test_stop_leaves_the_reply_and_other_jobs_and_says_what_runs(claw):
     stopped = [_last_text(call["messages"]) for call in script.calls if call["cancel"].is_set()]
     assert len(stopped) == 1 and stopped[0].startswith('[Scheduled job "digest"')
     assert (await _say(fake, "/stop digest"))[0].startswith("Job 'digest' is not running now.")
-    assert await _say(fake, "/stop") == ["[claw] Stopped."]
+    assert await _say(fake, "/stop") == ["[Agent] Stopped."]
     (paused,) = await _say(fake, "/pause watch")
     assert paused.endswith("Its current run keeps going. /stop watch stops it.")
 

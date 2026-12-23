@@ -83,7 +83,7 @@ async def test_a_stopped_window_turn_keeps_what_it_streamed(claw):
     assert reply["metadata"]["incomplete"] == {"reason": "cancelled"}
     out = await _sent(fake, 0, count = 2)
     asked = "<b>You, in Unsloth:</b>\n<blockquote>write a long answer</blockquote>"
-    assert _texts(out) == [asked, "[claw] Stopped."]
+    assert _texts(out) == [asked, "[Agent] Stopped."]
     assert service.status()["notices"] == []
 
 

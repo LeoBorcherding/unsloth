@@ -113,7 +113,7 @@ async def test_a_cancel_of_the_live_run_stops_the_claw_turn(claw, monkeypatch):
     async with AsyncClient(transport = ASGITransport(app = app), base_url = "http://t") as api:
         answer = await api.post(f"/api/inference/chat-runs/{run_id}/cancel")
     assert answer.status_code == 200 and answer.json()["status"] == "cancelling"
-    assert _texts(await _sent(fake, 0)) == ["[claw] Stopped."]
+    assert _texts(await _sent(fake, 0)) == ["[Agent] Stopped."]
     await _settled("done")
     assert runs_db.get_run(run_id)["status"] == "cancelled"
     assert _branch()[-1]["metadata"]["generationRunId"] == run_id

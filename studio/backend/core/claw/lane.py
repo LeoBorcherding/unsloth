@@ -149,7 +149,7 @@ class ChatLane:
                     "The model sent an empty reply. Try again or rephrase.", kind = "turn"
                 )
             if (result.finish_reason or "") == "length":
-                reply += "\n\n[claw] The reply hit the length limit and was cut off."
+                reply += "\n\n[Agent] The reply hit the length limit and was cut off."
             # From here the answer is durable: a restart sends it instead of answering again.
             entries = claw.delivery.entries(
                 Outgoing("reply", reply, tuple(context.files), "reply"), reach
@@ -194,7 +194,7 @@ class ChatLane:
                 await claw.studio.clear("model")
                 claw.models.notice_state = None
                 await claw.delivery.notify(
-                    "[claw] Stopped.",
+                    "[Agent] Stopped.",
                     origins = reach,
                     kind = "turn",
                     window_text = "" if self.mirror is not None else "Reply stopped.",
@@ -205,7 +205,7 @@ class ChatLane:
                 steps = await self._settle_failed(failure.message, origins)
                 await asyncio.to_thread(store.mark_inbound, ids, "failed")
                 await claw.delivery.notify(
-                    f"[claw] Could not answer ({failure.code}): {failure.message[:300]}. "
+                    f"[Agent] Could not answer ({failure.code}): {failure.message[:300]}. "
                     + (
                         "What it did so far is kept. Send /retry to go on from there."
                         if steps
@@ -230,7 +230,7 @@ class ChatLane:
             await self._settle_failed("interrupted", origins)
             await asyncio.to_thread(store.mark_inbound, ids, "failed")
             await claw.delivery.notify(
-                "[claw] The reply was interrupted. Send /retry to try again.",
+                "[Agent] The reply was interrupted. Send /retry to try again.",
                 origins = reach,
                 durable = True,
                 kind = "turn",
@@ -243,7 +243,7 @@ class ChatLane:
             await self._settle_failed(str(exc)[:200], origins)
             await asyncio.to_thread(store.mark_inbound, ids, "failed")
             await claw.delivery.notify(
-                f"[claw] Internal error: {str(exc)[:200]}. Send /retry to try again.",
+                f"[Agent] Internal error: {str(exc)[:200]}. Send /retry to try again.",
                 origins = reach,
                 durable = True,
                 kind = "turn",
@@ -331,7 +331,7 @@ class ChatLane:
                     servers = ", ".join(unreachable) or "MCP"
                     context.mcp = ()
                     await claw.delivery.notify(
-                        f"[claw] MCP servers unreachable ({servers}): answered without them.",
+                        f"[Agent] MCP servers unreachable ({servers}): answered without them.",
                         origins = self.reach,
                         window_text = (
                             f"Couldn't reach the MCP server {servers}, so this reply doesn't use it."
