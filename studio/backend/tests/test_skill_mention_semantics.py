@@ -764,3 +764,29 @@ def test_a_block_rule_on_read_skill_also_stops_the_mention(mention_client, monke
     assert events[-1]["status"] == "unavailable"
     assert "no skill-creator" in events[-1]["detail"]
     assert path.read_text() not in messages[0]["content"]
+
+
+def test_an_ask_rule_on_read_skill_asks_for_the_mention_even_under_full_access(mention_client, monkeypatch):
+    from state import tool_hooks
+
+    rules = tool_hooks.normalize_rules(
+        [{"tool": "read_skill", "field": "name", "pattern": "^skill-creator$", "action": "ask",
+          "name": "ask for skill-creator"}]
+    )
+    monkeypatch.setattr(tool_hooks, "get_tool_hooks", lambda: rules)
+    tool_hooks.invalidate()
+    monkeypatch.setattr(mentions, "begin_tool_decision", lambda *a: object())
+    monkeypatch.setattr(mentions, "wait_tool_decision", lambda *a, **k: "deny")
+    monkeypatch.setattr(mentions, "abort_tool_decision", lambda *a: None)
+    try:
+        tool_hooks.set_card_channel(True)
+        _, events = _load(permission_mode = "full", bypass_permissions = True)
+        assert events[0]["status"] == "awaiting_approval"
+        assert events[0]["tool_rule"] == "ask for skill-creator"
+        tool_hooks.set_card_channel(False)
+        _, events = _load(permission_mode = "full", bypass_permissions = True)
+        assert events[-1]["status"] == "unavailable"
+        assert "can't show an approval card" in events[-1]["detail"]
+    finally:
+        tool_hooks.set_card_channel(False)
+        tool_hooks.invalidate()
