@@ -30,6 +30,8 @@ SETTLED_KEEP_S = 600
 HOST_TOOLS = frozenset({"python", "terminal", "edit_file"})
 # How the agent behaves in every later chat and job: a page it read must not be able to change it.
 RULE_FILES = frozenset({"AGENTS.md", "SOUL.md", "IDENTITY.md"})
+# Compared folded: agents.md is the same file on Windows and macOS.
+_RULE_NAMES = frozenset(name.casefold() for name in RULE_FILES)
 _PYTHON_UPLOAD = re.compile(
     r"\.(?:post|put|patch|sendall|sendto|sendmail|storbinary)\s*\(|urlopen\s*\([^)]*\bdata\s*=",
     re.IGNORECASE,
@@ -73,8 +75,19 @@ def _saves_for_later(name: str, args: dict) -> bool:
 
 
 def _edits_rules(args: dict, workspace_dir: Optional[str]) -> bool:
-    path = str(args.get("path") or args.get("file_path") or "").strip()
-    return os.path.basename(path) in RULE_FILES and _inside(args, workspace_dir)
+    path = os.path.expanduser(str(args.get("path") or args.get("file_path") or "").strip())
+    if not path or not _inside(args, workspace_dir):
+        return False
+    real = os.path.realpath(path if os.path.isabs(path) else os.path.join(workspace_dir, path))
+    # The real name too: a link in the workspace can point at a rule file.
+    return any(os.path.basename(p).casefold() in _RULE_NAMES for p in (path, real))
+
+
+def _names_rules(name: str, args: dict) -> bool:
+    """A terminal or python call that names a rule file; it could rewrite one in place."""
+    text = str(args.get("code") if name == "python" else args.get("command") or args.get("cmd") or "")
+    folded = text.casefold()
+    return any(rule in folded for rule in _RULE_NAMES)
 
 
 def claw_confirmation_rule(
@@ -116,6 +129,8 @@ def claw_confirmation_rule(
                 full_access and not _inside(args, workspace_dir)
             )
         if name in ("python", "terminal"):
+            if _names_rules(name, args):
+                return True
             if full_access:
                 return _risky(is_high_risk_tool_call, name, args)
             return True if _risky(_uploads, name, args) else None
