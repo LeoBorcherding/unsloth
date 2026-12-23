@@ -63643,7 +63643,7 @@ class LlamaCppBackend:
         from state.tool_hooks import asking_rule as asking_tool_rule, denial as tool_hook_denial
 
         # Model-scoped tool rules match on the loaded model's id.
-        hook_model = self._model_identifier
+        hook_model = getattr(self, "_model_identifier", None)
 
         permission_mode, bypass_permissions = normalize_tool_permissions(
             permission_mode, bypass_permissions
@@ -66523,9 +66523,9 @@ class LlamaCppBackend:
                         python_analyses = python_analyses,
                         model = hook_model,
                     )
-                    needs_confirm = (
-                        needs_confirm or image_share is not None
-                    ) and hook_refusal is None
+                    needs_confirm = needs_confirm or image_share is not None
+                    if hook_refusal is not None:
+                        needs_confirm = False
                     strict_isolation = requires_os_isolation(
                         confirm_tool_calls = bool(confirm_tool_calls),
                         bypass_permissions = bypass_permissions,
