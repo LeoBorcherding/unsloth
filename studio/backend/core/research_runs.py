@@ -453,6 +453,16 @@ def _run_inference_request(run: dict) -> dict[str, Any]:
     return (run.get("config") or {}).get("inferenceRequest") or {}
 
 
+def _rule_model(run: dict) -> str | None:
+    """The model a tool rule is checked against, as in the chat loops."""
+    inference = _run_inference_request(run)
+    return (
+        inference.get("externalModel")
+        or inference.get("model")
+        or (run.get("config") or {}).get("model")
+    )
+
+
 def _uses_local_marco(run: dict) -> bool:
     inference = _run_inference_request(run)
     return not _external_provider_run(inference) and is_marco_deepresearch(
@@ -1402,6 +1412,7 @@ class ResearchSupervisor:
                     execute_tool,
                     "web_search",
                     {"url": source["url"]},
+                    model = _rule_model(run),
                     cancel_event = cancel_event,
                     timeout = tool_timeout,
                     website_policy = website_policy,
@@ -1475,6 +1486,7 @@ class ResearchSupervisor:
                     execute_mcp_tool,
                     tool["name"],
                     arguments,
+                    model = _rule_model(run),
                     cancel_event = cancel_event,
                     timeout = tool_timeout,
                     session_id = session_id,
@@ -2917,6 +2929,7 @@ class ResearchSupervisor:
                     execute_tool,
                     "web_search",
                     {"url": argument},
+                    model = _rule_model(run),
                     cancel_event = self._cancel_event(run["id"]),
                     timeout = tool_timeout,
                     website_policy = website_policy,
@@ -2931,6 +2944,7 @@ class ResearchSupervisor:
                             execute_tool,
                             "search_knowledge_base",
                             {"query": argument},
+                            model = _rule_model(run),
                             cancel_event = self._cancel_event(run["id"]),
                             timeout = tool_timeout,
                             rag_scope = run["config"]["ragScope"],
@@ -2952,6 +2966,7 @@ class ResearchSupervisor:
                         execute_tool,
                         "web_search",
                         {"query": argument},
+                        model = _rule_model(run),
                         cancel_event = self._cancel_event(run["id"]),
                         timeout = tool_timeout,
                         website_policy = website_policy,

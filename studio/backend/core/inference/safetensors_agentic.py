@@ -1863,6 +1863,9 @@ def run_safetensors_tool_loop(
                     kwargs["conversation_branch"] = _extend_live_branch(conversation)
                 if _approved and _accepts_kwarg(execute_tool, "host_access_approved"):
                     kwargs["host_access_approved"] = True
+                # Its last look at the tool rules needs the model too.
+                if _accepts_kwarg(execute_tool, "model"):
+                    kwargs["model"] = model
                 # Without a budget the tool clamp is skipped and top_k=8 adds ~4K tokens.
                 if context_length and _accepts_kwarg(execute_tool, "conversation_budget_tokens"):
                     from core.inference.context_window import retrieval_budget

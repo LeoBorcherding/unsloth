@@ -16443,6 +16443,7 @@ def execute_tool(
     background_tasks: bool = False,
     edit_version = None,
     result_reader: str | None = None,
+    model: str | None = None,
 ) -> str:
     """Runs a tool by name; disable_sandbox skips python/terminal checks, blocklist and caps (secrets stay stripped); tool_execution_mode full is refused here."""
     from state.tool_policy import require_tool_access
@@ -16482,11 +16483,20 @@ def execute_tool(
             "out in full."
         )
     # Backstop for callers outside the tool loops; the loops refuse before showing a card.
-    from state.tool_hooks import DENIED_MESSAGE, evaluate as evaluate_tool_hooks
+    from state.tool_hooks import (
+        DENIED_MESSAGE,
+        UNANSWERABLE_MESSAGE,
+        evaluate as evaluate_tool_hooks,
+    )
 
-    hook = evaluate_tool_hooks(name, arguments, session_id = session_id, thread_id = thread_id)
+    hook = evaluate_tool_hooks(
+        name, arguments, model = model, session_id = session_id, thread_id = thread_id
+    )
+    # "Error:", or Deep Research cites the refusal as something it read.
     if hook is not None and hook.action == "deny":
-        return DENIED_MESSAGE.format(name = hook.rule_name)
+        return "Error: " + DENIED_MESSAGE.format(name = hook.rule_name)
+    if hook is not None and hook.action == "ask" and not host_access_approved:
+        return "Error: " + UNANSWERABLE_MESSAGE.format(name = hook.rule_name)
     # By type, not `is _TIMEOUT_UNSET`: see `_request_context_tokens`.
     effective_timeout = (
         timeout if timeout is None or isinstance(timeout, (int, float)) else _EXEC_TIMEOUT

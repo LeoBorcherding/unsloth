@@ -12,6 +12,8 @@ from storage import mcp_servers_db
 from storage import research_runs_db as research_db
 from storage import studio_db
 
+from .test_tool_hooks import rules  # noqa: F401
+
 PLAN = {"title": "Zephyr", "steps": [{"title": "Launch", "query": "zephyr beta launch"}]}
 
 
@@ -419,6 +421,44 @@ def test_research_ignores_mcp_sources_while_tools_are_disabled(notes_server):
 def test_research_mcp_calls_cannot_reach_built_in_tools():
     from core.inference.tools import execute_mcp_tool
     assert execute_mcp_tool("terminal", {"command": "id"}).startswith("Error:")
+
+
+@pytest.mark.parametrize(
+    "rule",
+    [
+        {"action": "deny"},
+        {"action": "deny", "scope": "model", "scope_value": "*qwen4*"},
+        {"action": "ask"},
+    ],
+    ids = ["block", "block-this-model", "ask"],
+)
+def test_tool_rules_hold_and_a_refusal_is_no_source(notes_server, rules, monkeypatch, rule):  # noqa: F811
+    from core import research_runs as worker
+    from core.inference import tools
+
+    called = []
+    monkeypatch.setattr(tools, "call_tool_sync", lambda **kw: called.append(kw) or "Evidence")
+    supervisor = worker.ResearchSupervisor(SimpleNamespace(state = SimpleNamespace(server_port = 1)))
+    config = {"inferenceRequest": {"model": "unsloth/Qwen4-35B-A3B-GGUF"}}
+    run = {"id": "r", "threadId": "thread-1", "config": config}
+    [notes, _papers] = asyncio.run(tools.mcp_search_tools())
+
+    def search():
+        return asyncio.run(supervisor._search_mcp_tools(run, [notes], "query", 0, 10))
+
+    assert [source["snippet"] for source in search()] == ["Evidence"]
+    called.clear()
+    rules([{"tool": "mcp__*", **rule}])
+    assert search() == [] and called == []
+
+
+def test_a_page_a_rule_refused_counts_as_not_read(rules):  # noqa: F811
+    from core import research_runs as worker
+    from core.inference.tools import execute_tool
+
+    rules([{"tool": "web_search", "action": "deny"}])
+    result = execute_tool("web_search", {"url": "https://example.com"})
+    assert worker._research_step_failed(result, [])
 
 
 def test_identically_named_mcp_sources_have_distinct_citations(monkeypatch):

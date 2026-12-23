@@ -1,0 +1,131 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+
+"""Calls that once got past a tool rule, each tried through the three tool loops."""
+
+import json
+from functools import partial
+
+import pytest
+
+import core.inference.safetensors_agentic as agentic
+import state.tool_hooks as hooks
+
+from . import test_tool_hooks as base
+
+rules, owner = base.rules, base.owner
+MODEL = "unsloth/Qwen4-35B-A3B-GGUF"
+every_loop = pytest.mark.parametrize("loop", ["gguf", "safetensors", "provider"])
+
+
+def _call_in(
+    loop,
+    monkeypatch,
+    name,
+    arguments,
+    *,
+    execute = None,
+    on_card = None,
+    model = MODEL,
+):
+    """One tool call through a real loop under Full access: what ran, and the tool's last event."""
+    import core.inference.llama_cpp as llama_cpp
+    import core.inference.studio_tool_loop as provider
+    import core.inference.tools as tools
+
+    ran = []
+    real = execute or (lambda *_args, **_kwargs: "RAN")
+
+    def run(tool, args, **kwargs):
+        ran.append(args)
+        return real(tool, args, **kwargs)
+
+    def wait(*_args, **_kwargs):
+        if on_card is not None:
+            on_card()
+        return "allow"
+
+    for module in (llama_cpp, agentic, provider):
+        monkeypatch.setattr(module, "wait_tool_decision", wait)
+    monkeypatch.setattr(tools, "execute_tool", run)
+    monkeypatch.setattr(provider, "execute_tool", run)
+    messages = [{"role": "user", "content": "go"}]
+    schema = [{"type": "function", "function": {"name": name, "parameters": {"type": "object"}}}]
+    options = dict(
+        max_tool_iterations = 1, session_id = "s", confirm_tool_calls = True, bypass_permissions = True
+    )
+    if loop == "gguf":
+        from .test_llama_cpp_tool_loop import _done, _make_backend, _sse, _structured_tool_call
+
+        backend = _make_backend(
+            monkeypatch,
+            [_structured_tool_call(name, arguments, "c1"), [_sse({"content": "ok"}), _done()]],
+            [],
+        )
+        backend._model_identifier = model
+        events = list(
+            backend.generate_chat_completion_with_tools(messages = messages, tools = schema, **options)
+        )
+    elif loop == "safetensors":
+        events = list(
+            agentic.run_safetensors_tool_loop(
+                single_turn = base._turns(base._tool_call(name, json.dumps(arguments)), "ok"),
+                messages = messages,
+                tools = schema,
+                execute_tool = run,
+                model = model,
+                **options,
+            )
+        )
+    else:
+        from . import test_studio_tool_loop as studio
+
+        call = {"index": 0, "id": "c1"}
+        call["function"] = {"name": name, "arguments": json.dumps(arguments)}
+        transport = studio.FakeTransport(
+            [
+                [studio._sse({"tool_calls": [call]}), studio._sse(finish = "tool_calls")],
+                [studio._sse({"content": "ok"}), studio._sse(finish = "stop"), studio._DONE],
+            ]
+        )
+        monkeypatch.setattr(studio, "ToolLoopRun", partial(studio.ToolLoopRun, model = model))
+        lines = studio._run(transport, tools = schema, confirm_calls = True, bypass_permissions = True)
+        events = studio._events(lines, "tool_end")
+    [end] = [event for event in events if event["type"] == "tool_end"]
+    return ran, end
+
+
+class TestLastGuard:
+    TODOS = {"todos": [{"step": "one", "status": "pending"}]}
+
+    @every_loop
+    def test_a_rule_for_this_model_saved_while_the_card_is_open_holds(
+        self, rules, owner, monkeypatch, loop
+    ):
+        from core.inference.tools import execute_tool
+
+        block = {"tool": "update_todos", "action": "deny", "name": "not with Qwen"}
+        block.update(scope = "model", scope_value = "*qwen4*")
+        rules([{"tool": "update_todos", "action": "ask"}])
+        _, end = _call_in(
+            loop,
+            monkeypatch,
+            "update_todos",
+            self.TODOS,
+            execute = execute_tool,
+            on_card = lambda: rules([block]),
+        )
+        assert '"not with Qwen"' in end["result"]
+
+    @every_loop
+    def test_an_approved_ask_rule_runs(self, rules, owner, monkeypatch, loop):
+        from core.inference.tools import execute_tool
+
+        rules([{"tool": "update_todos", "action": "ask"}])
+        _, end = _call_in(loop, monkeypatch, "update_todos", self.TODOS, execute = execute_tool)
+        assert end["result"].startswith("Task list updated")
+
+    def test_an_ask_rule_nobody_answered_is_refused(self, rules, owner):
+        from core.inference.tools import execute_tool
+        rules([{"tool": "update_todos", "action": "ask", "name": "ask me"}])
+        assert '"ask me"' in execute_tool("update_todos", self.TODOS)

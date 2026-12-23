@@ -2371,6 +2371,9 @@ async def _stream_with_studio_tools(
                     kwargs["conversation_branch"] = extend_live_branch()
                 if approved and accepts_kwarg(execute_tool, "host_access_approved"):
                     kwargs["host_access_approved"] = True
+                # Its last look at the tool rules needs the model too.
+                if accepts_kwarg(execute_tool, "model"):
+                    kwargs["model"] = run.model
                 # 0, not the served window: tools would count with a local GGUF loaded at that window.
                 if accepts_kwarg(execute_tool, "context_tokens"):
                     kwargs["context_tokens"] = 0

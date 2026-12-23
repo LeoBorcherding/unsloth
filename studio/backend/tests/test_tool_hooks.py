@@ -382,7 +382,7 @@ def test_execute_tool_refuses_a_denied_call(rules, owner):
 
     rules([{"tool": "terminal", "action": "deny", "name": "no shell"}])
     result = execute_tool("terminal", {"command": "echo should-not-run"}, session_id = "s")
-    assert result == hooks.DENIED_MESSAGE.format(name = "no shell")
+    assert result == "Error: " + hooks.DENIED_MESSAGE.format(name = "no shell")
 
 
 class TestRoute:

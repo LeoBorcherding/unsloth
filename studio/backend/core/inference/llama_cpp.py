@@ -67787,6 +67787,9 @@ class LlamaCppBackend:
                             kwargs["conversation_branch"] = _extend_live_branch(conversation)
                         if _approved and accepts_kwarg(execute_tool, "host_access_approved"):
                             kwargs["host_access_approved"] = True
+                        # Its last look at the tool rules needs the model too.
+                        if accepts_kwarg(execute_tool, "model"):
+                            kwargs["model"] = hook_model
                         # Exact count with the catalogue, recomputed on every search: a cached count misses the loop's new exchanges; the offset is only the fallback.
                         if self._effective_context_length:
                             _exact_prompt_tokens: Optional[int] = None
