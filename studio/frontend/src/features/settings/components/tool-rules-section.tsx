@@ -108,8 +108,12 @@ function RuleSummary({ rule }: { rule: ToolHookRule }) {
   );
 }
 
-/** Owner rules checked before every tool call; Ask and Block hold under Full access. */
-export function ToolRulesSection() {
+function forSkill(rule: ToolHookRule, skill: string): boolean {
+  return rule.scope === "skill" && rule.scope_value.trim().toLowerCase() === skill.toLowerCase();
+}
+
+/** Owner rules checked before every tool call; with `skill`, only that skill's rules (skill editor). */
+export function ToolRulesSection({ skill }: { skill?: string } = {}) {
   const t = useT();
   const [saved, setSaved] = useState<ToolHookRule[] | null>(null);
   const [draft, setDraft] = useState<ToolHookRule[]>([]);
@@ -131,8 +135,9 @@ export function ToolRulesSection() {
     loadToolHooks(t("settings.sandbox.toolRules.loadError"))
       .then((rules) => {
         if (!live) return;
-        setSaved(rules);
-        setDraft(rules);
+        const shown = skill ? rules.filter((rule) => forSkill(rule, skill)) : rules;
+        setSaved(shown);
+        setDraft(shown);
         setError(null);
       })
       .catch((loadError) => {
@@ -146,7 +151,7 @@ export function ToolRulesSection() {
     return () => {
       live = false;
     };
-  }, [t]);
+  }, [skill, t]);
 
   if (absent || (saved === null && error === null)) return null;
   // Not loaded means not known: saving then would replace the stored rules with the empty draft.
@@ -161,11 +166,22 @@ export function ToolRulesSection() {
   const save = () => {
     if (locked || !dirty) return;
     setSaving(true);
-    updateToolHooks(draft, t("settings.sandbox.toolRules.saveError"))
+    const saveError = t("settings.sandbox.toolRules.saveError");
+    // A skill's panel re-reads first, so rules edited elsewhere since it opened are kept.
+    const written = skill
+      ? loadToolHooks(t("settings.sandbox.toolRules.loadError")).then((current) =>
+          updateToolHooks(
+            [...current.filter((rule) => !forSkill(rule, skill)), ...draft],
+            saveError,
+          ),
+        )
+      : updateToolHooks(draft, saveError);
+    written
       .then((rules) => {
         if (!mounted.current) return;
-        setSaved(rules);
-        setDraft(rules);
+        const shown = skill ? rules.filter((rule) => forSkill(rule, skill)) : rules;
+        setSaved(shown);
+        setDraft(shown);
         setOpenRow(null);
         setError(null);
       })
@@ -178,114 +194,111 @@ export function ToolRulesSection() {
       });
   };
 
-  return (
-    <SettingsSection
-      title={t("settings.sandbox.toolRules.title")}
-      description={t("settings.sandbox.toolRules.description")}
-    >
-      <div className="flex flex-col gap-3 pt-3 pb-6" data-testid="tool-rules">
-        {draft.map((rule, index) => (
-          <div key={rule.id ?? `new-${index}`} className="flex flex-col gap-1.5">
-            <div className="flex items-center gap-2">
-              <Select
-                value={rule.action}
-                disabled={locked}
-                onValueChange={(action) => update(index, { action: action as ToolHookAction })}
+  const body = (
+    <div className="flex flex-col gap-3 pt-3 pb-6" data-testid="tool-rules">
+      {draft.map((rule, index) => (
+        <div key={rule.id ?? `new-${index}`} className="flex flex-col gap-1.5">
+          <div className="flex items-center gap-2">
+            <Select
+              value={rule.action}
+              disabled={locked}
+              onValueChange={(action) => update(index, { action: action as ToolHookAction })}
+            >
+              <SelectTrigger
+                size="sm"
+                className="w-24 shrink-0"
+                aria-label={t("settings.sandbox.toolRules.actionLabel")}
               >
-                <SelectTrigger
-                  size="sm"
-                  className="w-24 shrink-0"
-                  aria-label={t("settings.sandbox.toolRules.actionLabel")}
-                >
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  {ACTIONS.map((action) => (
-                    <SelectItem key={action} value={action}>
-                      {t(`settings.sandbox.toolRules.actions.${action}`)}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-              <Input
-                value={rule.tool}
-                disabled={locked}
-                placeholder={t("settings.sandbox.toolRules.toolPlaceholder")}
-                aria-label={t("settings.sandbox.toolRules.toolLabel")}
-                autoCapitalize="none"
-                spellCheck={false}
-                onChange={(event) => update(index, { tool: event.target.value })}
-                className="h-control w-28 shrink-0 font-mono text-xs sm:w-36 md:text-xs"
-              />
-              <Input
-                value={rule.pattern}
-                disabled={locked}
-                placeholder={t("settings.sandbox.toolRules.patternPlaceholder")}
-                aria-label={t("settings.sandbox.toolRules.patternLabel")}
-                autoCapitalize="none"
-                spellCheck={false}
-                onChange={(event) => update(index, { pattern: event.target.value })}
-                className="h-control min-w-0 flex-1 font-mono text-xs md:text-xs"
-              />
-              <Switch
-                checked={rule.enabled}
-                disabled={locked}
-                aria-label={t("settings.sandbox.toolRules.enabledLabel")}
-                onCheckedChange={(enabled) => update(index, { enabled })}
-              />
-              <Button
-                variant="ghost"
-                size="icon"
-                className={ICON_BUTTON}
-                aria-label={t("settings.sandbox.toolRules.moreLabel")}
-                title={t("settings.sandbox.toolRules.moreLabel")}
-                aria-expanded={openRow === index}
-                disabled={saved === null}
-                onClick={() => setOpenRow(openRow === index ? null : index)}
-              >
-                <HugeiconsIcon icon={Settings01Icon} className="size-4" />
-              </Button>
-              <Button
-                variant="ghost"
-                size="icon"
-                className={ICON_BUTTON}
-                aria-label={t("settings.sandbox.toolRules.removeLabel")}
-                disabled={locked}
-                onClick={() => {
-                  setOpenRow(null);
-                  setDraft((rows) => rows.filter((_, i) => i !== index));
-                }}
-              >
-                <HugeiconsIcon icon={TrashIcon} className="size-4" />
-              </Button>
-            </div>
-            {openRow === index ? (
-              <div className="grid grid-cols-1 gap-3 rounded-2xl bg-muted/40 p-4 text-xs font-medium text-muted-foreground sm:grid-cols-2">
-                <label className="flex min-w-0 flex-col gap-1.5">
-                  <FieldLabel label={t("settings.sandbox.toolRules.nameLabel")} />
-                  <Input
-                    value={rule.name}
-                    disabled={locked}
-                    placeholder={t("settings.sandbox.toolRules.namePlaceholder")}
-                    onChange={(event) => update(index, { name: event.target.value })}
-                    className="h-control"
-                  />
-                </label>
-                <label className="flex min-w-0 flex-col gap-1.5">
-                  <FieldLabel
-                    label={t("settings.sandbox.toolRules.fieldLabel")}
-                    hint={t("settings.sandbox.toolRules.fieldHint")}
-                  />
-                  <Input
-                    value={rule.field}
-                    disabled={locked}
-                    placeholder={t("settings.sandbox.toolRules.fieldPlaceholder")}
-                    autoCapitalize="none"
-                    spellCheck={false}
-                    onChange={(event) => update(index, { field: event.target.value })}
-                    className="h-control font-mono text-xs md:text-xs"
-                  />
-                </label>
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                {ACTIONS.map((action) => (
+                  <SelectItem key={action} value={action}>
+                    {t(`settings.sandbox.toolRules.actions.${action}`)}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+            <Input
+              value={rule.tool}
+              disabled={locked}
+              placeholder={t("settings.sandbox.toolRules.toolPlaceholder")}
+              aria-label={t("settings.sandbox.toolRules.toolLabel")}
+              autoCapitalize="none"
+              spellCheck={false}
+              onChange={(event) => update(index, { tool: event.target.value })}
+              className="h-control w-28 shrink-0 font-mono text-xs sm:w-36 md:text-xs"
+            />
+            <Input
+              value={rule.pattern}
+              disabled={locked}
+              placeholder={t("settings.sandbox.toolRules.patternPlaceholder")}
+              aria-label={t("settings.sandbox.toolRules.patternLabel")}
+              autoCapitalize="none"
+              spellCheck={false}
+              onChange={(event) => update(index, { pattern: event.target.value })}
+              className="h-control min-w-0 flex-1 font-mono text-xs md:text-xs"
+            />
+            <Switch
+              checked={rule.enabled}
+              disabled={locked}
+              aria-label={t("settings.sandbox.toolRules.enabledLabel")}
+              onCheckedChange={(enabled) => update(index, { enabled })}
+            />
+            <Button
+              variant="ghost"
+              size="icon"
+              className={ICON_BUTTON}
+              aria-label={t("settings.sandbox.toolRules.moreLabel")}
+              title={t("settings.sandbox.toolRules.moreLabel")}
+              aria-expanded={openRow === index}
+              disabled={saved === null}
+              onClick={() => setOpenRow(openRow === index ? null : index)}
+            >
+              <HugeiconsIcon icon={Settings01Icon} className="size-4" />
+            </Button>
+            <Button
+              variant="ghost"
+              size="icon"
+              className={ICON_BUTTON}
+              aria-label={t("settings.sandbox.toolRules.removeLabel")}
+              disabled={locked}
+              onClick={() => {
+                setOpenRow(null);
+                setDraft((rows) => rows.filter((_, i) => i !== index));
+              }}
+            >
+              <HugeiconsIcon icon={TrashIcon} className="size-4" />
+            </Button>
+          </div>
+          {openRow === index ? (
+            <div className="grid grid-cols-1 gap-3 rounded-2xl bg-muted/40 p-4 text-xs font-medium text-muted-foreground sm:grid-cols-2">
+              <label className="flex min-w-0 flex-col gap-1.5">
+                <FieldLabel label={t("settings.sandbox.toolRules.nameLabel")} />
+                <Input
+                  value={rule.name}
+                  disabled={locked}
+                  placeholder={t("settings.sandbox.toolRules.namePlaceholder")}
+                  onChange={(event) => update(index, { name: event.target.value })}
+                  className="h-control"
+                />
+              </label>
+              <label className="flex min-w-0 flex-col gap-1.5">
+                <FieldLabel
+                  label={t("settings.sandbox.toolRules.fieldLabel")}
+                  hint={t("settings.sandbox.toolRules.fieldHint")}
+                />
+                <Input
+                  value={rule.field}
+                  disabled={locked}
+                  placeholder={t("settings.sandbox.toolRules.fieldPlaceholder")}
+                  autoCapitalize="none"
+                  spellCheck={false}
+                  onChange={(event) => update(index, { field: event.target.value })}
+                  className="h-control font-mono text-xs md:text-xs"
+                />
+              </label>
+              {skill ? null : (
                 <div className="flex min-w-0 flex-col gap-1.5">
                   <FieldLabel label={t("settings.sandbox.toolRules.scopeLabel")} />
                   <Select
@@ -307,60 +320,85 @@ export function ToolRulesSection() {
                     </SelectContent>
                   </Select>
                 </div>
-                {rule.scope === "global" ? null : (
-                  <div className="flex min-w-0 flex-col gap-1.5">
-                    <FieldLabel
-                      label={
-                        rule.scope === "model"
-                          ? t("settings.sandbox.toolRules.scopeModel")
-                          : rule.scope === "skill"
-                            ? t("settings.sandbox.toolRules.scopeSkill")
-                            : t("settings.sandbox.toolRules.scopeProject")
-                      }
-                    />
-                    <ScopeValueField
-                      rule={rule}
-                      disabled={locked}
-                      onChange={(scope_value) => update(index, { scope_value })}
-                    />
-                  </div>
-                )}
-              </div>
-            ) : (
-              <RuleSummary rule={rule} />
-            )}
-          </div>
-        ))}
-        <div className="flex items-center justify-between gap-2">
-          <Button
-            variant="outline"
-            size="sm"
-            disabled={locked}
-            onClick={() => {
-              setDraft((rows) => [...rows, newToolHookRule()]);
-              setOpenRow(draft.length);
-            }}
-            data-testid="tool-rules-add"
-          >
-            <HugeiconsIcon icon={PlusSignIcon} className="mr-1.5 size-3.5" />
-            {t("settings.sandbox.toolRules.add")}
-          </Button>
-          <Button
-            variant="outline"
-            size="sm"
-            disabled={locked || !dirty}
-            onClick={save}
-            data-testid="tool-rules-save"
-          >
-            {saving ? t("common.saving") : t("common.save")}
-          </Button>
+              )}
+              {skill || rule.scope === "global" ? null : (
+                <div className="flex min-w-0 flex-col gap-1.5">
+                  <FieldLabel
+                    label={
+                      rule.scope === "model"
+                        ? t("settings.sandbox.toolRules.scopeModel")
+                        : rule.scope === "skill"
+                          ? t("settings.sandbox.toolRules.scopeSkill")
+                          : t("settings.sandbox.toolRules.scopeProject")
+                    }
+                  />
+                  <ScopeValueField
+                    rule={rule}
+                    disabled={locked}
+                    onChange={(scope_value) => update(index, { scope_value })}
+                  />
+                </div>
+              )}
+            </div>
+          ) : (
+            <RuleSummary rule={rule} />
+          )}
         </div>
-        {error ? (
-          <p role="alert" className="break-words text-xs text-destructive" data-testid="tool-rules-error">
-            {error}
-          </p>
-        ) : null}
+      ))}
+      <div className="flex items-center justify-between gap-2">
+        <Button
+          variant="outline"
+          size="sm"
+          disabled={locked}
+          onClick={() => {
+            setDraft((rows) => [
+              ...rows,
+              // In a skill's panel, Add then Save lets that skill's terminal commands run unasked.
+              skill
+                ? { ...newToolHookRule(), action: "allow", scope: "skill", scope_value: skill }
+                : newToolHookRule(),
+            ]);
+            setOpenRow(draft.length);
+          }}
+          data-testid="tool-rules-add"
+        >
+          <HugeiconsIcon icon={PlusSignIcon} className="mr-1.5 size-3.5" />
+          {t("settings.sandbox.toolRules.add")}
+        </Button>
+        <Button
+          variant="outline"
+          size="sm"
+          disabled={locked || !dirty}
+          onClick={save}
+          data-testid="tool-rules-save"
+        >
+          {saving ? t("common.saving") : t("common.save")}
+        </Button>
       </div>
+      {error ? (
+        <p role="alert" className="break-words text-xs text-destructive" data-testid="tool-rules-error">
+          {error}
+        </p>
+      ) : null}
+    </div>
+  );
+  if (skill) {
+    return (
+      <section className="mt-5 flex flex-col" data-testid="skill-tool-rules">
+        <h3 className="text-sm font-medium">{t("settings.sandbox.toolRules.title")}</h3>
+        <p className="text-xs text-muted-foreground">
+          {t("settings.sandbox.toolRules.skillDescription")}
+        </p>
+        {body}
+      </section>
+    );
+  }
+  return (
+    <SettingsSection
+      title={t("settings.sandbox.toolRules.title")}
+      description={t("settings.sandbox.toolRules.description")}
+    >
+      {body}
     </SettingsSection>
   );
 }

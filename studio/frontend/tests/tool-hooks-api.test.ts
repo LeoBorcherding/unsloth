@@ -63,3 +63,18 @@ test("a new rule asks before Terminal calls everywhere", () => {
   assert.equal(api.sameToolHookRules([rule], [{ ...rule }]), true);
   assert.equal(api.sameToolHookRules([rule], [{ ...rule, enabled: false }]), false);
 });
+
+test("a skill load a tool rule asks for carries the rule onto its card", async () => {
+  const { skillLoadCardEvent } = await import("../src/features/chat/api/skill-load-event.ts");
+  const card = skillLoadCardEvent({
+    type: "skill_load",
+    load_id: "l1",
+    name: "deploy",
+    status: "awaiting_approval",
+    approval_id: "a1",
+    tool_rule: "Ask before deploy",
+  });
+  assert.equal(card.tool_rule, "Ask before deploy");
+  assert.equal(card.awaiting_confirmation, true);
+  assert.equal(skillLoadCardEvent({ load_id: "l2", status: "awaiting_approval" }).tool_rule, undefined);
+});

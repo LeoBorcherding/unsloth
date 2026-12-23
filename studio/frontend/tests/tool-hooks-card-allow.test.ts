@@ -66,7 +66,7 @@ test("the card offers only the server-built entry, keeps itself on a failed save
   assert.match(card, /loadApprovalAllowSuggestion\(/);
   assert.match(card, /allowCommandFromApproval\(/);
   assert.match(card, /setFailure\("save"\);\s*return;/);
-  assert.match(card, /allowCommand && !disclosure && !toolRule \?/);
+  assert.match(card, /const offerCommand = !!allowCommand && !disclosure && !toolRule;/);
   assert.match(card, /toolName === "terminal" && !disclosure && !toolRule/);
 });
 

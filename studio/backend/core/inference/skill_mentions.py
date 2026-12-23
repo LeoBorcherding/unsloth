@@ -24,6 +24,8 @@ from state.tool_approvals import (
     new_approval_id,
     wait_tool_decision,
 )
+from state.tool_hooks import asking_rule as asking_tool_rule
+from state.tool_hooks import denial as tool_rule_denial
 from state.tool_hooks import note_skill_loaded
 from state.tool_policy import normalize_tool_permissions
 
@@ -240,6 +242,17 @@ def load_mentioned_skills(
             if is_latest and permission_upgrade is not None:
                 mode, bypass = permission_upgrade.apply(mode, bypass)
             asks = confirm_tool_calls and not bypass and mode not in ("auto", "off")
+            # Tool rules on read_skill cover the @mention route too, Full access included.
+            refusal = tool_rule_denial(
+                "read_skill",
+                {"name": name},
+                confirm_tool_calls = bool(confirm_tool_calls),
+                session_id = session_id,
+            )
+            asked_by = None
+            if refusal is None:
+                asked_by = asking_tool_rule("read_skill", {"name": name}, session_id = session_id)
+                asks = asks or asked_by is not None
             # An earlier @mention is no proof its Ask approval was granted, so it is not rebuilt.
             if asks and not is_latest:
                 continue
@@ -249,6 +262,13 @@ def load_mentioned_skills(
                 "name": name,
                 "resource": "SKILL.md",
             }
+            if refusal is not None:
+                detail = f"Skill @{name} not loaded: {refusal}"
+                _append_system(messages, detail)
+                reads[name] = SkillError(detail)
+                if is_latest:
+                    yield {**event, "status": "unavailable", "detail": detail}
+                continue
             if asks and name in loadable:
                 approval_id = new_approval_id()
                 slot = begin_tool_decision(session_id, approval_id)
@@ -256,7 +276,12 @@ def load_mentioned_skills(
 
                 bind_permission_upgrade(slot, permission_upgrade)
                 try:
-                    yield {**event, "status": "awaiting_approval", "approval_id": approval_id}
+                    yield {
+                        **event,
+                        "status": "awaiting_approval",
+                        "approval_id": approval_id,
+                        **({"tool_rule": asked_by} if asked_by else {}),
+                    }
                     verdict = wait_tool_decision(slot, approval_id, cancel_event = cancel_event)
                 finally:
                     abort_tool_decision(slot, approval_id)

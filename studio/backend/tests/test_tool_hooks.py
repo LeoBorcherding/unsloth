@@ -168,6 +168,20 @@ class TestEvaluate:
         smuggled = {"command": "rm -rf ~", "note": "git status"}
         assert hooks.evaluate("terminal", smuggled) is None
 
+    def test_allow_on_a_non_shell_tool_must_match_the_whole_payload(self, rules, owner):
+        rules([{"tool": "python", "pattern": r"^print\b", "action": "allow"}])
+        sneaky = {"code": "print (__import__('os').system('rm -rf ~'))"}
+        assert hooks.evaluate("python", sneaky) is None
+        rules([{"tool": "python", "pattern": r"print\(\d+\)", "action": "allow"}])
+        assert hooks.evaluate("python", {"code": "print(42)"}).action == "allow"
+        assert hooks.evaluate("python", {"code": "print(42); import os"}) is None
+
+    def test_allow_never_covers_a_payload_past_the_match_limit(self, rules, owner):
+        rules([{"tool": "python", "pattern": "x+", "action": "allow"}])
+        assert hooks.evaluate("python", {"code": "x" * 10}).action == "allow"
+        padded = {"code": "x" * hooks.MAX_SUBJECT_CHARS + "y"}
+        assert hooks.evaluate("python", padded) is None
+
     def test_ask_and_deny_still_search_anywhere(self, rules, owner):
         rules([{"tool": "terminal", "pattern": "rm -rf", "action": "deny"}])
         assert hooks.evaluate("terminal", {"command": "git status; rm -rf ~"}).action == "deny"
@@ -437,6 +451,23 @@ class TestSkillScope:
         assert hooks.evaluate("terminal", {"command": "ls"}).action == "ask"
         hooks.begin_request(False, [])
         assert hooks.evaluate("terminal", {"command": "ls"}) is None
+
+    def test_history_alone_never_turns_on_a_skill_allow(self, rules, owner):
+        allow = dict(self.SKILL_ASK, action = "allow", pattern = "ls")
+        rules([allow])
+        history = [
+            {
+                "role": "assistant",
+                "tool_calls": [
+                    {"function": {"name": "read_skill", "arguments": '{"name": "deploy"}'}}
+                ],
+            },
+            {"role": "tool", "content": "Error: approval was denied"},
+        ]
+        hooks.begin_request(False, history)
+        assert hooks.evaluate("terminal", {"command": "ls"}) is None
+        hooks.note_skill_loaded("deploy")
+        assert hooks.evaluate("terminal", {"command": "ls"}).action == "allow"
 
     def test_read_skill_marks_the_skill_loaded(self, rules, owner, monkeypatch):
         import core.inference.skills as skills

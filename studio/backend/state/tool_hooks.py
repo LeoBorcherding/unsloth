@@ -72,12 +72,16 @@ def set_card_channel(available: bool) -> None:
 _loaded_skills: contextvars.ContextVar[Optional[set[str]]] = contextvars.ContextVar(
     "tool_hooks_loaded_skills", default = None
 )
+# read_skill calls in the submitted history: unverified, so they widen ask and block, never allow.
+_history_skills: contextvars.ContextVar[frozenset[str]] = contextvars.ContextVar(
+    "tool_hooks_history_skills", default = frozenset()
+)
 
 
 def begin_request(card_channel: bool, messages: Any = None) -> None:
-    """Called once per chat request: whether cards can show, and the skills earlier turns loaded."""
+    """Called once per chat request: whether cards can show, and the skills earlier turns read."""
     set_card_channel(card_channel)
-    loaded: set[str] = set()
+    read: set[str] = set()
     for message in messages if isinstance(messages, list) else ():
         if not isinstance(message, dict) and hasattr(message, "model_dump"):
             message = message.model_dump()
@@ -93,8 +97,9 @@ def begin_request(card_channel: bool, messages: Any = None) -> None:
                 except ValueError:
                     continue
             if isinstance(arguments, dict) and isinstance(arguments.get("name"), str):
-                loaded.add(arguments["name"].strip().lower())
-    _loaded_skills.set(loaded)
+                read.add(arguments["name"].strip().lower())
+    _history_skills.set(frozenset(read))
+    _loaded_skills.set(set())
 
 
 def note_skill_loaded(name: Any) -> None:
@@ -269,19 +274,23 @@ def _active_rules() -> tuple[_Rule, ...]:
     return rules
 
 
-def _strings(value: Any, depth: int = 0) -> Iterator[str]:
+def _strings(
+    value: Any,
+    depth: int = 0,
+    clip: bool = True,
+) -> Iterator[str]:
     if depth > 12:
         return
     if isinstance(value, str):
-        yield value[:MAX_SUBJECT_CHARS]
+        yield value[:MAX_SUBJECT_CHARS] if clip else value
     elif isinstance(value, (int, float)) and not isinstance(value, bool):
         yield str(value)
     elif isinstance(value, dict):
         for item in value.values():
-            yield from _strings(item, depth + 1)
+            yield from _strings(item, depth + 1, clip)
     elif isinstance(value, (list, tuple)):
         for item in value:
-            yield from _strings(item, depth + 1)
+            yield from _strings(item, depth + 1, clip)
 
 
 def _tool_matches(rule: _Rule, name: str) -> bool:
@@ -289,7 +298,7 @@ def _tool_matches(rule: _Rule, name: str) -> bool:
     return any(fnmatch.fnmatchcase(lowered, glob.lower()) for glob in rule.tool)
 
 
-def _arguments_match(rule: _Rule, arguments: Any) -> bool:
+def _arguments_match(rule: _Rule, name: str, arguments: Any) -> bool:
     if rule.field:
         if not isinstance(arguments, dict) or rule.field not in arguments:
             return False
@@ -300,17 +309,24 @@ def _arguments_match(rule: _Rule, arguments: Any) -> bool:
         return True
     if rule.action == "allow":
         # Allow widens what runs unasked, so a stray match must not carry a chained command with it.
-        texts = list(_strings(subject))
-        return bool(texts) and all(_allow_covers(rule.pattern, text) for text in texts)
+        texts = list(_strings(subject, clip = False))
+        if any(len(text) > MAX_SUBJECT_CHARS for text in texts):
+            return False
+        shell = name.lower() in _SHELL_TOOLS
+        return bool(texts) and all(_allow_covers(rule.pattern, text, shell) for text in texts)
     return any(rule.pattern.search(text) for text in _strings(subject))
 
 
+# A shell allow may cover a command plus its arguments; any other tool's payload must match whole.
+_SHELL_TOOLS = frozenset({"terminal"})
 # Anything that could chain, substitute or redirect a second command after the allowed one.
 _SHELL_CONTROL = re.compile(r"[;&|`$<>\n\r\x00]")
 
 
-def _allow_covers(pattern: re.Pattern, text: str) -> bool:
-    """Anchored at the start, ending on a word boundary, with no shell control characters anywhere."""
+def _allow_covers(pattern: re.Pattern, text: str, shell: bool) -> bool:
+    """Shell: the command and its arguments, with no control characters. Otherwise the whole text."""
+    if not shell:
+        return pattern.fullmatch(text.strip()) is not None
     if _SHELL_CONTROL.search(text):
         return False
     subject = text.strip()
@@ -326,7 +342,10 @@ def _scope_matches(
     if rule.scope == "model":
         return bool(model) and fnmatch.fnmatchcase(str(model).lower(), rule.scope_value.lower())
     if rule.scope == "skill":
-        return rule.scope_value.strip().lower() in (_loaded_skills.get() or ())
+        skill = rule.scope_value.strip().lower()
+        if skill in (_loaded_skills.get() or ()):
+            return True
+        return rule.action != "allow" and skill in _history_skills.get()
     # A project's chats share session_id "project-<id>"; a lone chat's session is its thread.
     wanted = {rule.scope_value, f"project-{rule.scope_value}"}
     return bool(wanted & {session_id or "", thread_id or ""} - {""})
@@ -361,7 +380,7 @@ def evaluate(
         if (
             _tool_matches(rule, name)
             and _scope_matches(rule, model, session_id, thread_id)
-            and _arguments_match(rule, arguments)
+            and _arguments_match(rule, name, arguments)
         ):
             best = rule
             if rule.action == "deny":
