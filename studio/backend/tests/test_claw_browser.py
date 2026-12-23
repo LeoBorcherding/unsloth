@@ -127,6 +127,10 @@ async def test_only_a_full_access_turn_lets_the_browser_skip_its_prompts(claw):
         on_event = service.turn_events(None, "chat", f"t-{full_access}", ["studio"], [])
         _open_page(on_event)
         assert _forwarded(service)[-1]["turn"]["full_access"] is full_access
+    # Revoked mid-turn: the turn started with Full access, the next action must not keep it.
+    service.full_access = False
+    _open_page(on_event)
+    assert _forwarded(service)[-1]["turn"]["full_access"] is False
 
 
 async def test_a_lapsed_lease_ends_the_browser_tool_at_once(claw, monkeypatch):
