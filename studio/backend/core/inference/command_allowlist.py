@@ -268,6 +268,65 @@ _NO_SUGGESTION_HEADS = frozenset(
         "find",
     }
 )
+# A saved entry trusts any words after it. For these the words are what gets deleted, moved,
+# overwritten, signalled or sent (`rm a.txt` would cover `rm a.txt -rf build`), so no offer.
+_TARGET_HEADS = frozenset(
+    {
+        "rm",
+        "rmdir",
+        "unlink",
+        "shred",
+        "truncate",
+        "mv",
+        "cp",
+        "ln",
+        "install",
+        "dd",
+        "tee",
+        "chmod",
+        "chown",
+        "chgrp",
+        "chattr",
+        "touch",
+        "mkdir",
+        "kill",
+        "killall",
+        "pkill",
+        "mkfs",
+        "mount",
+        "umount",
+        "diskutil",
+        "launchctl",
+        "systemctl",
+        "crontab",
+        "curl",
+        "wget",
+        "scp",
+        "rsync",
+        "sftp",
+        "ftp",
+        "nc",
+        "ncat",
+        "socat",
+        "tar",
+        "zip",
+        "unzip",
+        "sed",
+        "perl",
+        "awk",
+        "osascript",
+        "defaults",
+        "security",
+        "pip",
+        "pip3",
+        "brew",
+        "apt",
+        "apt-get",
+        "dnf",
+        "yum",
+        "pacman",
+    }
+)
 # `<head> <runner>` runs whatever comes next, so the suggestion takes that third word too.
 _RUNNER_SUBCOMMANDS = {
     "uv": {"run"},
@@ -280,12 +339,57 @@ _RUNNER_SUBCOMMANDS = {
     "bun": {"run", "x"},
 }
 # Forms whose program sits past a target or a nested subcommand (`docker exec web ls`,
-# `uv tool run pytest`): no fixed-length prefix names it, so they get no suggestion.
+# `uv tool run pytest`), or whose operands are what they rewrite or delete (`git push`): no offer.
 _NO_SUGGESTION_SUBCOMMANDS = {
-    "docker": {"run", "exec"},
-    "podman": {"run", "exec"},
-    "kubectl": {"run", "exec", "debug"},
-    "uv": {"tool"},
+    "podman": {"run", "exec", "rm", "rmi", "kill", "stop", "push"},
+    "kubectl": {"run", "exec", "debug", "delete", "apply", "patch", "edit", "scale", "drain"},
+    # Subcommands whose operands are refs, paths or remotes they rewrite or delete.
+    "git": {
+        "push",
+        "reset",
+        "clean",
+        "rm",
+        "mv",
+        "checkout",
+        "switch",
+        "restore",
+        "rebase",
+        "branch",
+        "tag",
+        "config",
+        "filter-branch",
+        "gc",
+        "prune",
+        "stash",
+        "worktree",
+        "remote",
+        "update-ref",
+        "apply",
+        "am",
+        "cherry-pick",
+        "revert",
+        "merge",
+        "commit",
+    },
+    "npm": {"publish", "unpublish", "install", "i", "uninstall", "rm", "link", "config"},
+    "pnpm": {"publish", "add", "remove", "install", "i", "link", "config"},
+    "yarn": {"publish", "add", "remove", "install", "link", "config"},
+    "cargo": {"publish", "install", "uninstall", "yank"},
+    "uv": {"tool", "pip", "add", "remove"},
+    "conda": {"install", "remove", "uninstall", "create", "env"},
+    "docker": {
+        "run",
+        "exec",
+        "rm",
+        "rmi",
+        "kill",
+        "stop",
+        "push",
+        "volume",
+        "system",
+        "image",
+        "container",
+    },
 }
 
 
@@ -307,6 +411,7 @@ def suggest_entry(command: Any) -> Optional[str]:
             _ASSIGNMENT_RE.match(head)
             or head.startswith("$")
             or head.casefold() in _NO_SUGGESTION_HEADS
+            or head.casefold() in _TARGET_HEADS
             or any("`" in word or "$(" in word for word in words)
         ):
             return None
