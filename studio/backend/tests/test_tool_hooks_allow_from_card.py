@@ -57,25 +57,27 @@ def _asks(command, **kwargs):
         ("git status -s", "git status"),
         ("  git   log  --oneline ", "git log"),
         ("ls", "ls"),
+        ("ls -la src", "ls"),
         (
             "python ~/.unsloth/skills/report/run.py --out x.md",
             "python ~/.unsloth/skills/report/run.py",
         ),
-        ("npm test 2>&1", "npm test"),
+        ("bash scripts/check.sh", "bash scripts/check.sh"),
+        ("npm test", "npm test"),
         ("uv run pytest -q tests", "uv run pytest"),
         ("npm run build", "npm run build"),
         ("docker ps -a", "docker ps"),
-        ("make lint", "make lint"),
+        ("kubectl get pods", "kubectl get"),
+        ("cargo test --release", "cargo test"),
     ],
 )
-def test_suggests_the_head_and_first_plain_argument(command, entry):
+def test_suggests_only_forms_extra_words_cannot_widen(command, entry):
     assert suggest_entry(command) == entry
 
 
 @pytest.mark.parametrize(
     "command",
     [
-        "ls -la",  # a flag is never part of a trusted prefix
         "rm -rf build",
         "git status && rm -rf ~",  # compound
         "git status; whoami",
@@ -102,6 +104,17 @@ def test_suggests_the_head_and_first_plain_argument(command, entry):
         "uv tool run pytest",  # nested subcommand
         "uv tool install ruff",
         "rm harmless.txt",  # trailing words would widen it: `rm harmless.txt -rf build`
+        "git fetch origin",  # `git fetch --prune` deletes refs
+        "git pull origin main",
+        "docker compose ps",  # `docker compose down -v` removes volumes
+        "kubectl rollout history deployment/foo",  # `kubectl rollout undo`
+        "make lint",  # `make clean`
+        "python -c 'print(1)'",
+        "python -m http.server",
+        "node",
+        "npm exec cowsay",
+        "npx cowsay",
+        "cat notes.txt",
         "mv a b",
         "cp a b",
         "chmod 600 key",
@@ -238,7 +251,7 @@ def test_card_refuses_a_gone_or_foreign_request(make_client, stored, owner):
     assert stored["rules"] == []
 
 
-@pytest.mark.parametrize("command", ["npm test 2>&1", "ls -la", "git status && whoami"])
+@pytest.mark.parametrize("command", ["npm test 2>&1", "git log > out.txt", "git status && whoami"])
 def test_card_offers_nothing_the_saved_rule_would_not_cover(make_client, owner, command):
     approval_id, slot = _waiting_terminal_call(command)
     with make_client() as client:

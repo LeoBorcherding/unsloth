@@ -3,7 +3,7 @@
 
 """The approval card's "Always allow <command>" entry, built from the waiting terminal call.
 
-An entry is a command head plus at most its first plain argument (`git status`, `python run.py`).
+Only forms where extra words can't widen what runs are offered (see suggest_entry).
 The segment reader fails closed: subshells, substitutions, backticks, variables in command position
 and non-inert env prefixes give no entry. The saved allow rule is matched by state/tool_hooks.py."""
 
@@ -224,181 +224,42 @@ def command_is_allowed(command: Any, allowlist: list[str]) -> bool:
         return False
 
 
-# Heads whose arguments name another program, code or a host to run on: an entry built from them
-# would not say what it trusts, so the one-click path offers nothing for them.
-_NO_SUGGESTION_HEADS = frozenset(
-    {
-        "sudo",
-        "doas",
-        "su",
-        "env",
-        "eval",
-        "exec",
-        "xargs",
-        "command",
-        "builtin",
-        "source",
-        ".",
-        "timeout",
-        "nice",
-        "nohup",
-        "time",
-        "stdbuf",
-        "ionice",
-        "chrt",
-        "taskset",
-        "watch",
-        "caffeinate",
-        "unbuffer",
-        "script",
-        "flock",
-        "setsid",
-        "strace",
-        "ltrace",
-        "gdb",
-        "valgrind",
-        "parallel",
-        "busybox",
-        "chroot",
-        "unshare",
-        "firejail",
-        "sandbox-exec",
-        "open",
-        "ssh",
-        "find",
-    }
-)
-# A saved entry trusts any words after it. For these the words are what gets deleted, moved,
-# overwritten, signalled or sent (`rm a.txt` would cover `rm a.txt -rf build`), so no offer.
-_TARGET_HEADS = frozenset(
-    {
-        "rm",
-        "rmdir",
-        "unlink",
-        "shred",
-        "truncate",
-        "mv",
-        "cp",
-        "ln",
-        "install",
-        "dd",
-        "tee",
-        "chmod",
-        "chown",
-        "chgrp",
-        "chattr",
-        "touch",
-        "mkdir",
-        "kill",
-        "killall",
-        "pkill",
-        "mkfs",
-        "mount",
-        "umount",
-        "diskutil",
-        "launchctl",
-        "systemctl",
-        "crontab",
-        "curl",
-        "wget",
-        "scp",
-        "rsync",
-        "sftp",
-        "ftp",
-        "nc",
-        "ncat",
-        "socat",
-        "tar",
-        "zip",
-        "unzip",
-        "sed",
-        "perl",
-        "awk",
-        "osascript",
-        "defaults",
-        "security",
-        "pip",
-        "pip3",
-        "brew",
-        "apt",
-        "apt-get",
-        "dnf",
-        "yum",
-        "pacman",
-    }
-)
-# `<head> <runner>` runs whatever comes next, so the suggestion takes that third word too.
+# A saved entry trusts any words after it, so only forms where extra words can't widen what runs
+# are offered: read-only or build subcommands, and a script handed to an interpreter (its extra
+# words are the script's own arguments). Anything not listed gets no offer; the call still runs
+# once when allowed, it just isn't remembered.
+_READ_ONLY_SUBCOMMANDS = {
+    "git": {"status", "log", "diff", "show", "blame", "shortlog", "describe", "ls-files"},
+    "npm": {"test"},
+    "pnpm": {"test"},
+    "yarn": {"test"},
+    "bun": {"test"},
+    "cargo": {"build", "check", "test", "clippy", "doc"},
+    "go": {"build", "test", "vet"},
+    "docker": {"ps", "images", "logs", "inspect", "version", "info"},
+    "kubectl": {"get", "describe", "logs", "version"},
+}
+_READ_ONLY_HEADS = frozenset({"ls", "pwd", "whoami", "date", "uname", "which", "pytest"})
+# `<head> run <script>` runs one named project script; the entry includes that name.
 _RUNNER_SUBCOMMANDS = {
     "uv": {"run"},
     "poetry": {"run"},
     "pipenv": {"run"},
-    "conda": {"run"},
-    "npm": {"run", "exec", "x"},
-    "pnpm": {"run", "exec", "dlx"},
-    "yarn": {"run", "exec", "dlx"},
-    "bun": {"run", "x"},
+    "npm": {"run"},
+    "pnpm": {"run"},
+    "yarn": {"run"},
+    "bun": {"run"},
 }
-# Forms whose program sits past a target or a nested subcommand (`docker exec web ls`,
-# `uv tool run pytest`), or whose operands are what they rewrite or delete (`git push`): no offer.
-_NO_SUGGESTION_SUBCOMMANDS = {
-    "podman": {"run", "exec", "rm", "rmi", "kill", "stop", "push"},
-    "kubectl": {"run", "exec", "debug", "delete", "apply", "patch", "edit", "scale", "drain"},
-    # Subcommands whose operands are refs, paths or remotes they rewrite or delete.
-    "git": {
-        "push",
-        "reset",
-        "clean",
-        "rm",
-        "mv",
-        "checkout",
-        "switch",
-        "restore",
-        "rebase",
-        "branch",
-        "tag",
-        "config",
-        "filter-branch",
-        "gc",
-        "prune",
-        "stash",
-        "worktree",
-        "remote",
-        "update-ref",
-        "apply",
-        "am",
-        "cherry-pick",
-        "revert",
-        "merge",
-        "commit",
-    },
-    "npm": {"publish", "unpublish", "install", "i", "uninstall", "rm", "link", "config"},
-    "pnpm": {"publish", "add", "remove", "install", "i", "link", "config"},
-    "yarn": {"publish", "add", "remove", "install", "link", "config"},
-    "cargo": {"publish", "install", "uninstall", "yank"},
-    "uv": {"tool", "pip", "add", "remove"},
-    "conda": {"install", "remove", "uninstall", "create", "env"},
-    "docker": {
-        "run",
-        "exec",
-        "rm",
-        "rmi",
-        "kill",
-        "stop",
-        "push",
-        "volume",
-        "system",
-        "image",
-        "container",
-    },
-}
+_INTERPRETERS = frozenset({"python", "python3", "node", "bash", "sh", "zsh", "ruby", "deno", "bun"})
+_SCRIPT_RE = re.compile(r"[^\s]+\.(?:py|js|mjs|cjs|ts|sh|bash|zsh|rb)$", re.IGNORECASE)
 
 
 def suggest_entry(command: Any) -> Optional[str]:
     """The entry the approval card offers to always allow for this call, or None.
 
-    One segment only, no env prefix, and at most the head plus its first plain argument
-    (`git status`, `python run.py`), so a flag or a value never becomes part of a trusted prefix.
-    The entry is returned only if it passes the store's validation and matches `command`."""
+    One segment, no env prefix: a read-only head, a read-only subcommand (`git status`), a project
+    script (`npm run build`, `uv run pytest`) or a script file (`python run.py`). Flags and values
+    never become part of the entry. Returned only if it passes validation and matches `command`."""
     if not isinstance(command, str) or len(command) > _MAX_COMMAND_SCAN_CHARS:
         return None
     try:
@@ -406,34 +267,23 @@ def suggest_entry(command: Any) -> Optional[str]:
         if not segments or len(segments) != 1:
             return None
         words = segments[0]
-        head = words[0]
-        if (
-            _ASSIGNMENT_RE.match(head)
-            or head.startswith("$")
-            or head.casefold() in _NO_SUGGESTION_HEADS
-            or head.casefold() in _TARGET_HEADS
-            or any("`" in word or "$(" in word for word in words)
-        ):
+        if any("`" in word or "$(" in word for word in words):
             return None
-        if len(words) > 1 and words[1].casefold() in _NO_SUGGESTION_SUBCOMMANDS.get(
-            head.casefold(), ()
-        ):
-            return None
-        runner = (
-            head.casefold() in _RUNNER_SUBCOMMANDS
-            and len(words) > 1
-            and (words[1].casefold() in _RUNNER_SUBCOMMANDS[head.casefold()])
-        )
-        # `uv run` alone would trust every script; it needs the program after it.
-        if runner and len(words) < 3:
-            return None
-        parts = [head]
-        for arg in words[1 : 3 if runner else 2]:
-            # A flag or a redirection is never part of the prefix.
-            if arg.startswith("-") or any(ch in arg for ch in "<>"):
+        head = words[0].casefold()
+        second = words[1].casefold() if len(words) > 1 else ""
+        if head in _READ_ONLY_HEADS:
+            parts = [words[0]]
+        elif second in _RUNNER_SUBCOMMANDS.get(head, ()):
+            if len(words) < 3 or words[2].startswith("-"):
                 return None
-            parts.append(arg)
-        if any(not word or any(ch.isspace() for ch in word) for word in parts):
+            parts = words[:3]
+        elif second in _READ_ONLY_SUBCOMMANDS.get(head, ()):
+            parts = words[:2]
+        elif head in _INTERPRETERS and len(words) > 1 and _SCRIPT_RE.fullmatch(words[1]):
+            parts = words[:2]
+        else:
+            return None
+        if any(not word or any(ch.isspace() or ch in "<>" for ch in word) for word in parts):
             return None
         cleaned = normalize_entries([" ".join(parts)])
         if not cleaned or not command_is_allowed(command, cleaned):
