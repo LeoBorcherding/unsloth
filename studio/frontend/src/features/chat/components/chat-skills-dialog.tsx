@@ -33,7 +33,7 @@ import { Spinner } from "@/components/ui/spinner";
 import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
 import { useIsAccountOwner } from "@/features/auth";
-import { SkillToolRules } from "@/features/settings/components/skill-tool-rules";
+import { ToolRulesSection } from "@/features/settings/components/tool-rules-section";
 import { isModEnter } from "@/features/settings/lib/keyboard-shortcuts";
 import { MarkdownPreview } from "@/components/markdown/markdown-preview";
 import { skillMentionText } from "@/components/assistant-ui/skill-mention-token";
@@ -500,7 +500,7 @@ export function ChatSkillsDialog({
                 />
               ) : null}
               {view.kind === "skill" && selected && isOwner ? (
-                <SkillToolRules skill={selected.name} />
+                <ToolRulesSection skill={selected.name} />
               ) : null}
             </div>
 
