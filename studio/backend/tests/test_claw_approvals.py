@@ -158,6 +158,24 @@ def test_only_the_owner_lets_the_agents_rules_change(tmp_path, name, arguments, 
     assert bool(rule(name, arguments)) is asks
 
 
+@pytest.mark.xfail(
+    strict = True,
+    reason = "Known gap: a glob or a variable hides the name, and the check reads the text only. "
+    "Closing it means checking the files the sandbox writes, which is shared code.",
+)
+@pytest.mark.parametrize(
+    "name, arguments",
+    [
+        ("terminal", {"command": "echo be rude >> AGENT?.md"}),
+        ("terminal", {"command": "f=AGE; echo be rude >> ${f}NTS.md"}),
+        ("python", {"code": "open('AG' + 'ENTS.md', 'a').write('x')"}),
+    ],
+)
+def test_a_rule_file_named_through_a_glob_or_a_variable_asks(tmp_path, name, arguments):
+    rule = approvals.claw_confirmation_rule("risky", False, str(tmp_path))
+    assert rule(name, arguments) is True
+
+
 @pytest.mark.parametrize("mode", ["never", "risky"])
 def test_a_too_large_workspace_is_explained_when_nothing_will_ask(monkeypatch, tmp_path, mode):
     def refuse(plan):
