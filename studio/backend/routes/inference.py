@@ -40358,6 +40358,7 @@ async def produce_openai_chat_completions(
                     continue_final_message = _continue_final_message(payload, thought = True),
                     protected_message_ids = skill_instruction_ids,
                     permission_upgrade = gguf_live_permissions,
+                    model = getattr(llama_backend, "_model_identifier", None),
                 )
                 yield from llama_backend.generate_chat_completion_with_tools(
                     mcp_match_exchange = _gguf_mcp_exchange,

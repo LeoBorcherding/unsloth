@@ -24,8 +24,9 @@ ACTIONS = ("allow", "ask", "deny")
 SCOPES = ("global", "model", "project", "skill")
 MAX_RULES = 200
 MAX_TEXT = 1000
-# Longer argument text is matched on its head; a deny pattern past it would not see the tail.
+# Arguments longer or deeper than this can't be checked: Ask and Block then match, Allow never does.
 MAX_SUBJECT_CHARS = 200_000
+_MAX_DEPTH = 12
 _RANK = {"allow": 0, "ask": 1, "deny": 2}
 
 DENIED_MESSAGE = 'This tool call was blocked by the tool rule "{name}", so nothing ran.'
@@ -57,6 +58,7 @@ class _Rule:
 _lock = threading.Lock()
 _write_lock = threading.RLock()
 _cache: Optional[tuple[_Rule, ...]] = None
+_generation = 0
 # Whether this request's stream can show an approval card; Full access sends confirm_tool_calls=false.
 _card_channel: contextvars.ContextVar[bool] = contextvars.ContextVar(
     "tool_hooks_card_channel", default = False
@@ -234,9 +236,10 @@ def add_rule(rule: Any) -> list[dict[str, Any]]:
 
 
 def invalidate() -> None:
-    global _cache
+    global _cache, _generation
     with _lock:
         _cache = None
+        _generation += 1
 
 
 def _compile(rules: list[dict[str, Any]]) -> tuple[_Rule, ...]:
@@ -265,32 +268,38 @@ def _active_rules() -> tuple[_Rule, ...]:
     with _lock:
         if _cache is not None:
             return _cache
+        generation = _generation
     try:
         rules = _compile(get_tool_hooks())
     except Exception:  # noqa: BLE001 - an unreadable store adds no rule, as before this feature
         return ()
     with _lock:
-        _cache = rules
+        # A save that landed while this read ran must not be shadowed by the older snapshot.
+        if generation == _generation:
+            _cache = rules
     return rules
 
 
-def _strings(
-    value: Any,
-    depth: int = 0,
-    clip: bool = True,
-) -> Iterator[str]:
-    if depth > 12:
-        return
-    if isinstance(value, str):
-        yield value[:MAX_SUBJECT_CHARS] if clip else value
-    elif isinstance(value, (int, float)) and not isinstance(value, bool):
-        yield str(value)
-    elif isinstance(value, dict):
-        for item in value.values():
-            yield from _strings(item, depth + 1, clip)
-    elif isinstance(value, (list, tuple)):
-        for item in value:
-            yield from _strings(item, depth + 1, clip)
+def _texts(value: Any) -> Optional[list[str]]:
+    """Every string or number leaf, or None when the value is too long or too deep to check whole."""
+    texts: list[str] = []
+
+    def walk(item: Any, depth: int) -> bool:
+        if depth > _MAX_DEPTH:
+            return False
+        if isinstance(item, str):
+            if len(item) > MAX_SUBJECT_CHARS:
+                return False
+            texts.append(item)
+        elif isinstance(item, (int, float)) and not isinstance(item, bool):
+            texts.append(str(item))
+        elif isinstance(item, dict):
+            return all(walk(child, depth + 1) for child in item.values())
+        elif isinstance(item, (list, tuple)):
+            return all(walk(child, depth + 1) for child in item)
+        return True
+
+    return texts if walk(value, 0) else None
 
 
 def _tool_matches(rule: _Rule, name: str) -> bool:
@@ -307,14 +316,12 @@ def _arguments_match(rule: _Rule, name: str, arguments: Any) -> bool:
         subject = arguments
     if rule.pattern is None:
         return True
+    texts = _texts(subject)
     if rule.action == "allow":
         # Allow widens what runs unasked, so a stray match must not carry a chained command with it.
-        texts = list(_strings(subject, clip = False))
-        if any(len(text) > MAX_SUBJECT_CHARS for text in texts):
-            return False
         shell = name.lower() in _SHELL_TOOLS
         return bool(texts) and all(_allow_covers(rule.pattern, text, shell) for text in texts)
-    return any(rule.pattern.search(text) for text in _strings(subject))
+    return texts is None or any(rule.pattern.search(text) for text in texts)
 
 
 # A shell allow may cover a command plus its arguments; any other tool's payload must match whole.

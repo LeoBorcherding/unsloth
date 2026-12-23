@@ -799,3 +799,28 @@ def test_an_ask_rule_on_read_skill_asks_for_the_mention_even_under_full_access(
     finally:
         tool_hooks.set_card_channel(False)
         tool_hooks.invalidate()
+
+
+def test_a_model_scoped_read_skill_rule_follows_the_model(mention_client, monkeypatch):
+    from state import tool_hooks
+
+    rules = tool_hooks.normalize_rules(
+        [
+            {
+                "tool": "read_skill",
+                "pattern": "skill-creator",
+                "action": "deny",
+                "scope": "model",
+                "scope_value": "*qwen*",
+            }
+        ]
+    )
+    monkeypatch.setattr(tool_hooks, "get_tool_hooks", lambda: rules)
+    tool_hooks.invalidate()
+    try:
+        _, events = _load(model = "unsloth/Qwen3-4B-GGUF")
+        assert events[-1]["status"] == "unavailable"
+        _, events = _load(model = "unsloth/gemma-4-E2B")
+        assert events[-1]["status"] != "unavailable"
+    finally:
+        tool_hooks.invalidate()

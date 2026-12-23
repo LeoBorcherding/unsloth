@@ -173,6 +173,7 @@ def load_mentioned_skills(
     continue_final_message = False,
     protected_message_ids = None,
     permission_upgrade = None,
+    model = None,
 ):
     """Inject complete manifests before generation; never a partial one. Caller gates on read_skill.
 
@@ -247,11 +248,14 @@ def load_mentioned_skills(
                 "read_skill",
                 {"name": name},
                 confirm_tool_calls = bool(confirm_tool_calls),
+                model = model,
                 session_id = session_id,
             )
             asked_by = None
             if refusal is None:
-                asked_by = asking_tool_rule("read_skill", {"name": name}, session_id = session_id)
+                asked_by = asking_tool_rule(
+                    "read_skill", {"name": name}, model = model, session_id = session_id
+                )
                 asks = asks or asked_by is not None
             # An earlier @mention is no proof its Ask approval was granted, so it is not rebuilt.
             if asks and not is_latest:

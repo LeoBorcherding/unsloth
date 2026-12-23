@@ -1627,6 +1627,7 @@ async def _stream_with_studio_tools(
         cancel_event = cancel_event,
         permission_upgrade = live_permissions,
         continue_final_message = run.continue_final_message,
+        model = run.model,
     )
     load_task = None
     flush_approval = False

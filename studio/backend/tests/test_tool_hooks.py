@@ -186,6 +186,29 @@ class TestEvaluate:
         rules([{"tool": "terminal", "pattern": "rm -rf", "action": "deny"}])
         assert hooks.evaluate("terminal", {"command": "git status; rm -rf ~"}).action == "deny"
 
+    def test_ask_and_deny_hold_on_a_payload_too_big_or_deep_to_check(self, rules, owner):
+        rules([{"tool": "python", "pattern": "os\\.remove", "action": "deny"}])
+        hidden = {"code": "x" * hooks.MAX_SUBJECT_CHARS + "os.remove('a')"}
+        assert hooks.evaluate("python", hidden).action == "deny"
+        deep = "os.remove('a')"
+        for _ in range(hooks._MAX_DEPTH + 2):
+            deep = [deep]
+        assert hooks.evaluate("python", {"code": deep}).action == "deny"
+
+    def test_a_save_during_a_read_never_caches_the_old_rules(self, monkeypatch, owner):
+        old = hooks.normalize_rules([{"tool": "terminal", "pattern": "a", "action": "deny"}])
+
+        def read_then_save():
+            hooks.invalidate()
+            return old
+
+        monkeypatch.setattr(hooks, "get_tool_hooks", read_then_save)
+        hooks.invalidate()
+        hooks.evaluate("terminal", {"command": "a"})
+        monkeypatch.setattr(hooks, "get_tool_hooks", lambda: [])
+        assert hooks.evaluate("terminal", {"command": "a"}) is None
+        hooks.invalidate()
+
     def test_an_unreadable_store_adds_no_rule(self, monkeypatch, owner):
         def broken():
             raise OSError("database is locked")
@@ -541,3 +564,43 @@ def test_the_rules_route_refuses_a_call_without_the_owners_session():
         put = client.put("/tool-hooks", json = {"rules": [{"tool": "*", "action": "allow"}]})
         get = client.get("/tool-hooks")
     assert put.status_code in (401, 403) and get.status_code in (401, 403)
+
+
+# The example rules run live against Qwen3-4B and gemma-4-E2B in Unsloth Studio for #25229.
+EXAMPLE_RULES = [
+    {"name": "Never rm -rf", "tool": "terminal", "pattern": r"rm\s+-rf", "action": "deny"},
+    {"name": "Ask before git push", "tool": "terminal", "pattern": r"git\s+push", "action": "ask"},
+    {"name": "Read-only git", "tool": "terminal", "pattern": r"^git (status|log|diff)\b",
+     "action": "allow"},
+    {"name": "No os.remove", "tool": "python", "field": "code", "pattern": r"os\.remove",
+     "action": "deny"},
+    {"name": "Blocked skill", "tool": "read_skill", "field": "name", "pattern": "^release-notes$",
+     "action": "deny"},
+    {"name": "ls on Qwen", "tool": "terminal", "pattern": r"^ls\b", "action": "ask",
+     "scope": "model", "scope_value": "*qwen*"},
+    {"name": "Disabled", "tool": "terminal", "pattern": r"^pwd\b", "action": "deny",
+     "enabled": False},
+    {"name": "Allow date", "tool": "terminal", "pattern": r"^date\b", "action": "allow"},
+    {"name": "Block date", "tool": "terminal", "pattern": r"\bdate\b", "action": "deny"},
+]
+
+
+@pytest.mark.parametrize(
+    "tool, arguments, model, expected",
+    [
+        ("terminal", {"command": "rm -rf /tmp/x"}, None, "deny"),
+        ("terminal", {"command": "git push origin main"}, None, "ask"),
+        ("terminal", {"command": "git status"}, None, "allow"),
+        ("terminal", {"command": "git status; rm x"}, None, None),
+        ("python", {"code": "import os; os.remove('x')"}, None, "deny"),
+        ("read_skill", {"name": "release-notes"}, None, "deny"),
+        ("terminal", {"command": "ls"}, "unsloth/Qwen3-4B-Instruct-2507-GGUF", "ask"),
+        ("terminal", {"command": "ls"}, "unsloth/gemma-4-E2B-it-GGUF", None),
+        ("terminal", {"command": "pwd"}, None, None),
+        ("terminal", {"command": "date"}, None, "deny"),
+    ],
+)
+def test_the_example_rules(rules, owner, tool, arguments, model, expected):
+    rules([dict(rule) for rule in EXAMPLE_RULES])
+    verdict = hooks.evaluate(tool, arguments, model = model)
+    assert (verdict.action if verdict else None) == expected
