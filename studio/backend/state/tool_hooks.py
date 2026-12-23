@@ -280,7 +280,7 @@ def _active_rules() -> tuple[_Rule, ...]:
     return rules
 
 
-def _texts(value: Any) -> Optional[list[str]]:
+def _texts(value: Any, *, yes_or_no: bool) -> Optional[list[str]]:
     """Every string or number leaf, or None when the value is too long or too deep to check whole."""
     texts: list[str] = []
 
@@ -291,7 +291,10 @@ def _texts(value: Any) -> Optional[list[str]]:
             if len(item) > MAX_SUBJECT_CHARS:
                 return False
             texts.append(item)
-        elif isinstance(item, (int, float)) and not isinstance(item, bool):
+        elif isinstance(item, bool):
+            if yes_or_no:
+                texts.append("true" if item else "false")
+        elif isinstance(item, (int, float)):
             texts.append(str(item))
         elif isinstance(item, dict):
             return all(walk(child, depth + 1) for child in item.values())
@@ -316,7 +319,8 @@ def _arguments_match(rule: _Rule, name: str, arguments: Any) -> bool:
         subject = arguments
     if rule.pattern is None:
         return True
-    texts = _texts(subject)
+    # true and false count only in a field the rule names: elsewhere they would trip "all but this command".
+    texts = _texts(subject, yes_or_no = bool(rule.field))
     if rule.action == "allow":
         # Allow widens what runs unasked, so a stray match must not carry a chained command with it.
         shell = name.lower() in _SHELL_TOOLS

@@ -160,3 +160,30 @@ def test_a_rule_for_a_local_model_file_holds(rules, owner, monkeypatch, loop):
     for model, runs in ((r"C:\Models\Qwen4-[35B].gguf", False), (r"C:\Models\Qwen4-3.gguf", True)):
         ran, _ = _call_in(loop, monkeypatch, "terminal", command, model = model)
         assert bool(ran) is runs
+
+
+def test_a_yes_or_no_argument_reads_as_true_or_false(rules, owner):
+    rules([{"tool": "mcp__*", "field": "live", "pattern": "^true$", "action": "deny"}])
+    assert hooks.evaluate("mcp__s__order", {"live": True}).action == "deny"
+    assert hooks.evaluate("mcp__s__order", {"live": "true"}).action == "deny"
+    assert hooks.evaluate("mcp__s__order", {"live": False}) is None
+    assert hooks.evaluate("mcp__s__order", {"live": 1}) is None
+
+
+def test_a_yes_or_no_argument_does_not_trip_all_but_one_command(rules, owner):
+    rules([{"tool": "terminal", "pattern": "^(?!git status)", "action": "deny"}])
+    arguments = {"command": "git status", "background": False}
+    assert hooks.evaluate("terminal", arguments) is None
+    assert hooks.evaluate("terminal", {**arguments, "command": "git push"}).action == "deny"
+
+
+@every_loop
+def test_a_rule_on_a_yes_or_no_argument_holds(rules, owner, monkeypatch, loop):
+    # use_host_gh_config hands the terminal the owner's own GitHub login.
+    rules(
+        [{"tool": "terminal", "field": "use_host_gh_config", "pattern": "true", "action": "deny"}]
+    )
+    for value in (True, False):
+        arguments = {"command": "gh pr list", "use_host_gh_config": value}
+        ran, _ = _call_in(loop, monkeypatch, "terminal", arguments)
+        assert bool(ran) is not value
