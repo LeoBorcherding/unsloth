@@ -18,6 +18,7 @@ import copy
 import inspect
 import types
 import logging
+import math
 import os
 import sys
 import threading
@@ -363,6 +364,7 @@ def enable_sample_packing(
     _scope_flash_attention_impl(model, trainer, sequence_lengths_key)
     _install_packed_router_aux_mask(model)
     _install_packed_mask_position_ids(model)
+    _install_packed_forward_no_cache(model)
     if getattr(collator, "_unsloth_packing_wrapped", False):
         return
 
@@ -407,6 +409,7 @@ def enable_padding_free_metadata(model, trainer):
     _scope_flash_attention_impl(model, trainer)
     _install_packed_router_aux_mask(model)
     _install_packed_mask_position_ids(model)
+    _install_packed_forward_no_cache(model)
     if getattr(collator, "_unsloth_padding_free_lengths_wrapped", False):
         return
 
@@ -1680,6 +1683,99 @@ def _install_packed_mask_position_ids(model) -> None:
         logging.getLogger(__name__).info(f"Unsloth: packed mask position_ids not installed ({exc})")
 
 
+def _packed_forward_no_cache(module, args, kwargs):
+    # A packed forward that builds a DynamicCache makes transformers drop the per-document mask, so documents
+    # attend across boundaries. Trainers pass use_cache=False; direct calls (custom loops, eval) often do not.
+    if kwargs.get("packed_seq_lengths") is None:
+        return None
+    use_cache = kwargs.get("use_cache")
+    if use_cache is False or (use_cache is True and not module.training):
+        return None
+    kwargs["use_cache"] = False
+    return args, kwargs
+
+
+def _forward_takes_use_cache(module) -> bool:
+    try:
+        params = inspect.signature(module.forward).parameters
+    except (TypeError, ValueError):
+        return False
+    return "use_cache" in params or any(
+        p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values()
+    )
+
+
+def install_packed_forward_no_cache(model) -> int:
+    """Packed forwards (packed_seq_lengths given) run without a cache unless use_cache=True is asked for in eval.
+    Hooks the model and, for a PEFT wrapper, its base model; idempotent, returns the hooked count."""
+    if not isinstance(model, torch.nn.Module):
+        return 0
+    modules = [model]
+    get_base_model = getattr(model, "get_base_model", None)
+    if callable(get_base_model):
+        try:
+            base = get_base_model()
+        except Exception:
+            base = None
+        if isinstance(base, torch.nn.Module) and base is not model:
+            modules.append(base)
+    hooked = 0
+    for module in modules:
+        if not getattr(module, "_unsloth_packed_no_cache_hooked", False):
+            if not _forward_takes_use_cache(module):
+                continue
+            module.register_forward_pre_hook(_packed_forward_no_cache, with_kwargs = True)
+            module._unsloth_packed_no_cache_hooked = True
+        hooked += 1
+    return hooked
+
+
+def _install_packed_forward_no_cache(model) -> None:
+    try:
+        install_packed_forward_no_cache(model)
+    except Exception as exc:
+        logging.getLogger(__name__).info(
+            f"Unsloth: packed forward cache guard not installed ({exc})"
+        )
+
+
+def _raise_packed_neftune_alpha(module, args, kwargs):
+    # NEFTune scales noise by 1/sqrt(row length); packed rows are longer than the padded rows they replace.
+    lengths, input_ids = kwargs.get("packed_seq_lengths"), kwargs.get("input_ids")
+    if lengths is None or input_ids is None or not module.training or _is_compiling():
+        return
+    embeddings = module.get_input_embeddings()
+    alpha = getattr(embeddings, "neftune_noise_alpha", None)
+    # A PEFT wrapper around this module already raised alpha for this forward.
+    if alpha is None or hasattr(embeddings, "_unsloth_neftune_raised"):
+        return
+    lengths = _host_segment_lengths(lengths)
+    longest = max(lengths)
+    blocks = sys.modules.get("unsloth.models._block_compile")
+    if blocks is not None and lengths in blocks.ROWS_LONGEST_IS_PADDING:
+        longest = max(lengths[:-1])
+
+    def restore(*_):
+        for handle in handles:
+            handle.remove()
+        embeddings.neftune_noise_alpha = alpha
+        del embeddings._unsloth_neftune_raised
+
+    embeddings._unsloth_neftune_raised = True
+    embeddings.neftune_noise_alpha = alpha * math.sqrt(input_ids.shape[1] / longest)
+    # Registered last: runs after the noise, before the layers, where a layer-major window starts its next micro-batch.
+    # The module hook covers a forward that fails before the embeddings.
+    handles = [m.register_forward_hook(restore, always_call = True) for m in (embeddings, module)]
+
+
+def install_packed_neftune_alpha(model) -> None:
+    """Install on the model the trainer calls: PEFT can run its base model's forward directly, skipping its hooks."""
+    # vars, not getattr: on a PEFT wrapper, getattr finds the base model's mark.
+    if "_unsloth_packed_neftune" not in vars(model):
+        model._unsloth_packed_neftune = True
+        model.register_forward_pre_hook(_raise_packed_neftune_alpha, with_kwargs = True)
+
+
 def _wrap_qkv_conv_forward(conv, owner) -> None:
     # fla ShortConvolution resets at cu_seqlens; the owning mixer holds the packed boundaries.
     forward_orig = conv.forward
@@ -1734,7 +1830,10 @@ def _ple_input_with_gaps(tensor, varlen, gap, fill_value):
 @torch.compiler.disable
 def _ple_gapped_call(fn, tensor, varlen, gap, fill_value, past_key_values):
     expanded, positions = _ple_input_with_gaps(tensor, varlen, gap, fill_value)
-    return fn(expanded, past_key_values).index_select(1, positions)
+    output = fn(expanded, past_key_values).index_select(1, positions)
+    # Eager output: the caller's graph-break resume would otherwise compile its token length static.
+    torch._dynamo.maybe_mark_dynamic(output, 1)
+    return output
 
 
 def _wrap_ple_boundaries(module) -> None:
@@ -1840,6 +1939,13 @@ def _seq_idx_from_cu_seqlens(cu_seqlens, total):
         lengths.to(torch.int64),
     ).unsqueeze(0)
     return boundaries, seq_idx
+
+
+def _mark_varlen_dynamic(varlen):
+    # Compiled readers get this stash off the mixer, not as an argument, so it must be marked here.
+    cu_seqlens, seq_idx = varlen
+    torch._dynamo.maybe_mark_dynamic(cu_seqlens, 0)
+    torch._dynamo.maybe_mark_dynamic(seq_idx, seq_idx.dim() - 1)
 
 
 def _hybrid_varlen_metadata(kwargs):
@@ -2283,6 +2389,8 @@ def patch_hybrid_linear_attention_varlen(model) -> bool:
                 if forward_sig is not None and args:
                     bound.update(forward_sig.bind_partial(*args).arguments)
                 varlen = _hybrid_varlen_metadata(bound)
+                if varlen is not None and not _is_compiling():
+                    _mark_varlen_dynamic(varlen)
             except Exception:
                 varlen = None
             first_pack = varlen is not None and not getattr(
@@ -2694,6 +2802,28 @@ def cover_padded_cu_seqlens(
         "inference": _built_in_inference_mode(),
     }
     return result
+
+
+def cover_padded_cu_seqlens_qk(
+    seq_info: Tuple[torch.Tensor, torch.Tensor, int], total_tokens: int
+) -> Tuple[torch.Tensor, int]:
+    """[2, N] query / key offsets as separate tensors: Flash rejects one tensor passed as both under compile."""
+    cu_seqlens, max_seqlen = cover_padded_cu_seqlens(seq_info, total_tokens)
+    entry = (
+        None
+        if isinstance(seq_info, PackedVarlen)
+        else _PADDED_CU_SEQLENS_CACHE.get(seq_info[1].device)
+    )
+    if entry is None or entry["result"][0] is not cu_seqlens:
+        return torch.stack((cu_seqlens, cu_seqlens)), max_seqlen
+    pair = entry.get("qk")
+    if pair is None:
+        pair = torch.stack((cu_seqlens, cu_seqlens))
+        mode = _built_in_inference_mode()
+        # An inference-mode copy must not reach a later training step through a training entry.
+        if mode is False or (mode is True and entry["inference"] is True):
+            entry["qk"] = pair
+    return pair, max_seqlen
 
 
 def build_xformers_block_causal_mask(

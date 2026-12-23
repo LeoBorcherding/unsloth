@@ -25,7 +25,7 @@ if str(_BACKEND) not in sys.path:
 
 huggingface_hub = pytest.importorskip("huggingface_hub")
 if int(huggingface_hub.__version__.split(".")[0]) < 1:
-    pytest.skip("parallel Range downloads need huggingface_hub 1.x", allow_module_level = True)
+    pytest.skip("parallel Range downloads need huggingface_hub >= 1.0", allow_module_level = True)
 
 from huggingface_hub import file_download
 
@@ -49,11 +49,20 @@ class _Server:
         honour_range = True,
         slow_chunk_start = None,
         redirect_to = None,
+        connection_bps = None,
+        first_bps = None,
+        first_wait = 0,
+        first_sent = 0,
     ):
         self.payload = payload
         self.honour_range = honour_range
         self.slow_chunk_start = slow_chunk_start
         self.redirect_to = redirect_to
+        self.connection_bps = connection_bps
+        self.first_bps = first_bps or {}
+        self.first_wait = first_wait
+        self.first_sent = first_sent
+        self.events: list[tuple[str, int]] = []
         self.requests: list[tuple[str, str, object, bool]] = []
         self.lock = threading.Lock()
         outer = self
@@ -91,6 +100,27 @@ class _Server:
                     return
                 if outer.slow_chunk_start is not None and start == outer.slow_chunk_start:
                     time.sleep(1.5)
+                if outer.first_wait:
+                    first = ("start", start) not in outer.events
+                    outer.events.append(("start", start))
+                    if first:
+                        self.wfile.write(body[: outer.first_sent])
+                        body = body[outer.first_sent :]
+                        time.sleep(outer.first_wait)
+                        outer.events.append(("end", start))
+                if outer.connection_bps:
+                    bps = outer.connection_bps
+                    if ("start", start) not in outer.events:
+                        bps = outer.first_bps.get(start, bps)
+                    outer.events.append(("start", start))
+                    began = time.monotonic()
+                    for sent in range(0, len(body), 32 * 1024):
+                        if sent + 32 * 1024 >= len(body):  # before the client can react to it
+                            outer.events.append(("end", start))
+                        self.wfile.write(body[sent : sent + 32 * 1024])
+                        due = began + (sent + 32 * 1024) / bps
+                        time.sleep(max(0.0, due - time.monotonic()))
+                    return
                 self.wfile.write(body)
 
             def do_HEAD(self):
@@ -175,6 +205,69 @@ def test_a_slow_chunk_is_overtaken_and_order_is_kept(patched):
     assert sum(1 for start, _ in server.ranges() if start == 256 * 1024) >= 2
 
 
+@pytest.mark.parametrize("stuck", [None, 9 << 20])
+def test_evenly_slow_chunks_are_fetched_once_and_a_stuck_one_is_raced(patched, monkeypatch, stuck):
+    monkeypatch.setattr(parallel_http, "CHUNK", 1 << 20)
+    monkeypatch.setattr(parallel_http, "HEDGE_AFTER", 1.4)
+    payload = os.urandom(12 << 20)
+    server = _Server(payload, connection_bps = 512 * 1024, slow_chunk_start = stuck)
+    handle = io.BytesIO()
+    try:
+        patched(server.url, handle, headers = {}, expected_size = len(payload))
+    finally:
+        server.close()
+    assert handle.getvalue() == payload
+    starts = [start for start, _ in server.ranges()]
+    repeated = {start for start in starts if starts.count(start) > 1}
+    assert repeated == ({stuck} if stuck else set())
+
+
+@pytest.mark.parametrize("sent", [0, 256 * 1024])
+def test_the_first_chunk_is_raced_when_every_connection_stalls(patched, monkeypatch, sent):
+    monkeypatch.setattr(parallel_http, "CHUNK", 512 * 1024)
+    server = _Server(first_wait = 2, first_sent = sent)
+    try:
+        data = _download(patched, server.url)
+    finally:
+        server.close()
+    assert data == _PAYLOAD
+    before_any_answer = server.events[: [event for event, _ in server.events].index("end")]
+    assert before_any_answer.count(("start", 0)) > 1
+
+
+def test_a_tiny_last_chunk_does_not_hide_a_slow_first_one(patched, monkeypatch):
+    chunk = 2 << 20
+    monkeypatch.setattr(parallel_http, "CHUNK", chunk)
+    monkeypatch.setattr(parallel_http, "HEDGE_AFTER", 1.0)
+    payload = os.urandom(4 * chunk + 1)
+    server = _Server(payload, connection_bps = 1 << 20, first_bps = {0: 320 << 10})
+    handle = io.BytesIO()
+    try:
+        patched(server.url, handle, headers = {}, expected_size = len(payload))
+    finally:
+        server.close()
+    assert handle.getvalue() == payload
+    raced = server.events.index(("start", 0), server.events.index(("start", 0)) + 1)
+    assert ("end", chunk) not in server.events[:raced]
+
+
+@pytest.mark.parametrize("bps", [2 << 20, 8 << 20])
+def test_a_slow_chunk_is_raced_after_the_line_speeds_up(patched, monkeypatch, bps):
+    chunk = 3 << 20
+    monkeypatch.setattr(parallel_http, "CHUNK", chunk)
+    monkeypatch.setattr(parallel_http, "HEDGE_AFTER", 1.0)
+    payload = os.urandom(12 * chunk)
+    slow = {k * chunk: 1 << 20 for k in range(8)} | {8 * chunk: 800 << 10}
+    server = _Server(payload, connection_bps = bps, first_bps = slow)
+    handle = io.BytesIO()
+    try:
+        patched(server.url, handle, headers = {}, expected_size = len(payload))
+    finally:
+        server.close()
+    assert handle.getvalue() == payload
+    assert server.events.count(("start", 8 * chunk)) > 1
+
+
 def test_server_without_range_falls_back_to_the_stock_writer(patched):
     server = _Server(honour_range = False)
     try:
@@ -248,10 +341,22 @@ def test_opt_out_and_speed_limit_keep_the_stock_writer(monkeypatch):
     assert file_download.http_get is stock
 
 
-@pytest.mark.parametrize("version", ["0.36.2", "2.0.0"])
+@pytest.mark.parametrize("version", ["0.36.2", "3.0.0"])
 def test_other_hub_majors_keep_the_stock_writer(monkeypatch, version):
     monkeypatch.setattr(huggingface_hub, "__version__", version)
     assert parallel_http._hub_supported(file_download) is False
+
+
+def test_installed_hub_is_supported_with_its_own_http_client():
+    # 1.x sessions are httpx Clients, 2.x httpx2 Clients: the chunk fetcher must use the session's own module.
+    from huggingface_hub.utils import get_session
+
+    assert parallel_http._hub_supported(file_download) is True
+    module = parallel_http._http_module()
+    assert isinstance(get_session(), module.Client)
+    assert (
+        module.__name__ == {1: "httpx", 2: "httpx2"}[int(huggingface_hub.__version__.split(".")[0])]
+    )
 
 
 class _FakePsutil:
