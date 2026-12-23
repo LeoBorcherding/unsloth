@@ -209,12 +209,14 @@ class TestEvaluate:
         assert hooks.evaluate("terminal", {"command": "a"}) is None
         hooks.invalidate()
 
-    def test_an_unreadable_store_adds_no_rule(self, monkeypatch, owner):
+    def test_an_unreadable_store_blocks_until_it_can_be_read(self, monkeypatch, owner):
         def broken():
             raise OSError("database is locked")
 
         monkeypatch.setattr(hooks, "get_tool_hooks", broken)
         hooks.invalidate()
+        assert hooks.evaluate("terminal", {"command": "ls"}).action == "deny"
+        monkeypatch.setattr(hooks, "get_tool_hooks", lambda: [])
         assert hooks.evaluate("terminal", {"command": "ls"}) is None
         hooks.invalidate()
 

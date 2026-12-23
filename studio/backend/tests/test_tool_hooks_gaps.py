@@ -95,6 +95,26 @@ def _call_in(
     return ran, end
 
 
+@every_loop
+def test_nothing_runs_while_the_rules_cannot_be_read(rules, owner, monkeypatch, loop):
+    def broken():
+        raise OSError("database is locked")
+
+    rules([{"tool": "terminal", "pattern": "push", "action": "deny"}])
+    monkeypatch.setattr(hooks, "get_tool_hooks", broken)
+    ran, end = _call_in(loop, monkeypatch, "terminal", {"command": "git push"})
+    assert ran == []
+    assert "could not be read" in end["result"]
+
+
+def test_rules_once_read_need_no_store(rules, owner, monkeypatch):
+    rules([{"tool": "python", "action": "deny"}])
+    assert hooks.evaluate("python", {"code": "1"}).action == "deny"
+    monkeypatch.setattr(hooks, "get_tool_hooks", lambda: pytest.fail("read again"))
+    assert hooks.evaluate("python", {"code": "1"}).action == "deny"
+    assert hooks.evaluate("terminal", {"command": "ls"}) is None
+
+
 class TestLastGuard:
     TODOS = {"todos": [{"step": "one", "status": "pending"}]}
 

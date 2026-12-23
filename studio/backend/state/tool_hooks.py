@@ -60,6 +60,18 @@ class _Rule:
     scope_value: str
 
 
+# Stands in while the rules can't be read: what they would stop is not known, so nothing runs.
+_UNREADABLE = _Rule(
+    id = "",
+    name = "The tool rules could not be read",
+    tool = ("*",),
+    field = "",
+    pattern = None,
+    action = "deny",
+    scope = "global",
+    scope_value = "",
+)
+
 _lock = threading.Lock()
 _write_lock = threading.RLock()
 _cache: Optional[tuple[_Rule, ...]] = None
@@ -276,8 +288,9 @@ def _active_rules() -> tuple[_Rule, ...]:
         generation = _generation
     try:
         rules = _compile(get_tool_hooks())
-    except Exception:  # noqa: BLE001 - an unreadable store adds no rule, as before this feature
-        return ()
+    except Exception as exc:  # noqa: BLE001 - whatever the reason, the rules are not known
+        logger.warning("The tool rules could not be read: %s", exc)
+        return (_UNREADABLE,)
     with _lock:
         # A save that landed while this read ran must not be shadowed by the older snapshot.
         if generation == _generation:
