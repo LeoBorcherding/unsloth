@@ -635,5 +635,4 @@ def test_the_anthropic_route_seeds_the_rules_request():
     import inspect
 
     from routes import inference
-
     assert "begin_tool_hook_request(" in inspect.getsource(inference.anthropic_messages)
