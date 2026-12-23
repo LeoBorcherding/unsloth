@@ -15,12 +15,12 @@ test("the sidebar links to the picker's Run settings instead of embedding them",
   assert.match(page, /<SidebarRunSettingsRow[\s\S]*?onEdit=\{editResidentRunSettings\}/);
   assert.match(page, /<SidebarRunSettingsRow[\s\S]*?failed=\{true\}[\s\S]*?onEdit=\{editFailedRunSettings\}/);
   // Same target and reload path the embedded page used, so saved settings keep their keys.
-  // The resident reload re-checks the loaded model at Run time, since the picker outlives the click.
+  // The resident reload uses the model taken at click time, path lease included, since the picker outlives the click.
   assert.match(
     page,
-    /handoffTargetStillResident\(target, residentTargetRef\.current\)[\s\S]*?reloadActiveModelRef\.current\(config\)[\s\S]*?handleModelPickerChange\(target\.configId \?\? target\.id/,
+    /const snapshot = captureResidentReload\(\);[\s\S]*?\(config\) => reloadResident\(snapshot, config\),\s*\{ isDiffusion: snapshot\.isDiffusion \}/,
   );
-  assert.match(page, /\{ isDiffusion: activeModelIsDiffusion \}/);
+  assert.match(page, /handleCheckpointChange\(snapshot\.checkpoint, residentReloadMeta\(snapshot, config\)\)/);
   // A failed load keeps its diffusion flag and the legacy-keyed settings the embedded page seeded.
   assert.match(
     page,

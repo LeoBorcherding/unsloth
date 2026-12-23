@@ -158,17 +158,36 @@ export function residentModelConfigTarget({
   };
 }
 
-/** A resident handoff's reload only applies while that model is still the one loaded. */
-export function handoffTargetStillResident(
-  handedOff: ModelPickTarget,
-  current: ModelPickTarget | null,
-): boolean {
-  return (
-    current != null &&
-    current.id === handedOff.id &&
-    (current.ggufVariant ?? null) === (handedOff.ggufVariant ?? null) &&
-    (current.configId ?? null) === (handedOff.configId ?? null)
-  );
+/** The loaded model as Reload must load it again; native files are told apart by their path lease, not the label. */
+export interface ResidentReloadSnapshot {
+  checkpoint: string;
+  loadId: string | null;
+  nativePathToken: string | null;
+  nativePathExpiresAtMs: number | null;
+  ggufVariant: string | null;
+  isLora: boolean;
+  isGguf: boolean;
+  isDiffusion: boolean;
+}
+
+export function residentReloadMeta(
+  snapshot: ResidentReloadSnapshot,
+  config: PerModelConfig,
+): ModelSelectorChangeMeta {
+  return {
+    source: "local",
+    isLora: snapshot.isLora,
+    loadId: snapshot.loadId,
+    ggufVariant: snapshot.ggufVariant ?? undefined,
+    // Without the token the reload treats the display label as a repo id and fails.
+    nativePathToken: snapshot.nativePathToken ?? undefined,
+    nativePathExpiresAtMs: snapshot.nativePathExpiresAtMs,
+    isGguf: snapshot.isGguf,
+    isDiffusion: snapshot.isDiffusion,
+    isDownloaded: true,
+    config,
+    forceReload: true,
+  };
 }
 
 export function modelConfigTargetMatchesSelection(
