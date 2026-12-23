@@ -6,8 +6,10 @@
 import contextvars
 import functools
 import os
+from itertools import islice
+from numbers import Number
 
-from .cells import cell_text, content_text
+from .cells import _SHAREGPT_ROLES, cell_text, content_text, system_cells
 from .iterable import is_streaming_dataset
 from .remote_images import (
     fetch_opted_in_image_bytes,
@@ -232,7 +234,48 @@ def standardize_chat_format(
     return result
 
 
-_CHATML_ROLES = {"system", "user", "assistant", "tool"}
+# Chat templates only match these names, and drop a "human" or "gpt" turn without an error.
+_CHATML_ROLES = {role: role for role in ("system", "user", "assistant", "tool")} | _SHAREGPT_ROLES
+
+
+def _chatml_role(role):
+    return _CHATML_ROLES.get(_normalize_role_alias(role), role)
+
+
+_INPUT_OUTPUT_ROLES = {"input": "user", "output": "assistant"}
+
+
+def _may_rename_turns(dataset, chat_column) -> bool:
+    """False only when the column's role names show that every turn keeps its name."""
+    try:
+        import pyarrow.compute as pc
+        roles = pc.unique(
+            pc.struct_field(pc.list_flatten(dataset.data.column(chat_column)), "role")
+        ).to_pylist()
+    except Exception:
+        return True
+    return any(
+        _chatml_role(role) != role or _normalize_role_alias(role) in _INPUT_OUTPUT_ROLES
+        for role in roles
+    )
+
+
+def _rename_turns(convo):
+    """One conversation under the role names templates match. "input" beside a user turn and "output"
+    beside an assistant turn can be a tool's, so those keep their name."""
+    if not isinstance(convo, list):
+        return convo
+    roles = [_chatml_role(turn.get("role")) if isinstance(turn, dict) else None for turn in convo]
+
+    def _rename(turn, role):
+        other = _INPUT_OUTPUT_ROLES.get(_normalize_role_alias(role))
+        if other is not None and other not in roles:
+            role = other
+        if not isinstance(turn, dict) or turn.get("role") == role:
+            return turn
+        return {**turn, "role": role}
+
+    return [_rename(turn, role) for turn, role in zip(convo, roles)]
 
 
 def normalize_chatml_roles(
@@ -240,44 +283,87 @@ def normalize_chatml_roles(
     chat_column,
     batch_size = 1000,
 ):
-    def _fold_message(message):
-        if not isinstance(message, dict):
-            return message
-        role = _normalize_role_alias(message.get("role"))
-        if role in _CHATML_ROLES and message.get("role") != role:
-            return {**message, "role": role}
-        return message
-
-    try:
-        import pyarrow.compute as pc
-        roles = pc.unique(
-            pc.struct_field(pc.list_flatten(dataset.data.column(chat_column)), "role")
-        )
-        if not any(
-            _normalize_role_alias(r) in _CHATML_ROLES and _normalize_role_alias(r) != r
-            for r in roles.to_pylist()
-        ):
-            return dataset
-    except Exception:
-        pass
-
-    def _fold(examples):
-        return {
-            chat_column: [
-                [_fold_message(message) for message in convo] if isinstance(convo, list) else convo
-                for convo in examples[chat_column]
-            ]
-        }
-
+    if not _may_rename_turns(dataset, chat_column):
+        return dataset
     return dataset.map(
-        _fold,
+        lambda examples: {chat_column: [_rename_turns(convo) for convo in examples[chat_column]]},
         batched = True,
         batch_size = batch_size,
         features = getattr(dataset, "features", None),
     )
 
 
+_PAIR = ("prompt", "completion")
+
+
+def _rename_pair(*sides):
+    turns = iter(_rename_turns([t for side in sides if isinstance(side, list) for t in side]))
+    return [list(islice(turns, len(s))) if isinstance(s, list) else s for s in sides]
+
+
+def _rename_pair_batch(batch):
+    pairs = map(_rename_pair, *(batch[column] for column in _PAIR))
+    return dict(zip(_PAIR, map(list, zip(*pairs))))
+
+
+def _rename_pair_row(row):
+    # Without a schema, rows from another streamed file can lack either column.
+    columns = [column for column in _PAIR if column in row]
+    return dict(zip(columns, _rename_pair(*(row[column] for column in columns))))
+
+
+def normalize_pair_roles(dataset, batch_size = 1000):
+    """``normalize_chatml_roles`` for ``prompt`` and ``completion``, read together as one conversation."""
+    if not any(_may_rename_turns(dataset, column) for column in _PAIR):
+        return dataset
+    if dataset.features is None:
+        return dataset.map(_rename_pair_row)
+    return dataset.map(
+        _rename_pair_batch, batched = True, batch_size = batch_size, features = dataset.features
+    )
+
+
+def _rename_vision_batch(column, batch):
+    return {**batch, column: [_rename_turns(convo) for convo in batch[column]]}
+
+
+def name_vision_turns(rows):
+    """Vision rows, whatever their shape, with the role names chat templates know."""
+    first = next(iter(rows), None) or {}
+    # The vision collator reads the same two columns in this order.
+    column = next((name for name in ("messages", "conversations") if name in first), None)
+    if column is None or not _may_rename_turns(rows, column):
+        return rows
+    if isinstance(rows, list):
+        return [{**row, column: _rename_turns(row.get(column))} for row in rows]
+    if is_streaming_dataset(rows):
+        return rows.map(
+            lambda row: {column: _rename_turns(row.get(column))},
+            features = getattr(rows, "features", None),
+        )
+    # Renamed as rows are read: a list would hold every image, and map would encode them again.
+    # Only the columns already shown: a saved dataset can hide some.
+    rename = functools.partial(_rename_vision_batch, column)
+    return rows.with_transform(rename, columns = list(first))
+
+
 _SOURCE_COLUMN = "__unsloth_source_row"
+
+
+def _numbers(*values):
+    # NaN marks a missing cell, so it is not a number answer.
+    return [value for value in values if isinstance(value, Number) and value == value]
+
+
+def _chat_turn_text(msg):
+    content, value = msg.get("content"), msg.get("value")
+    text = content_text(content or value)
+    # Present content without text (e.g. image-only parts) stays blank; `value` is then metadata.
+    if text or (content and content == content):
+        return text
+    # 0 or False with no text beside it is the answer, not a blank turn.
+    numbers = _numbers(content, value)
+    return cell_text(numbers[0]) if numbers else ""
 
 
 def convert_chatml_to_alpaca(
@@ -303,7 +389,7 @@ def convert_chatml_to_alpaca(
         turns = []
         for msg in convo or []:
             role = roles.get(_normalize_role_alias(msg.get("role") or msg.get("from")))
-            content = content_text(msg.get("content") or msg.get("value"))
+            content = _chat_turn_text(msg)
             if role is None or not content:
                 continue
             if turns and turns[-1][0] == role:
@@ -353,7 +439,7 @@ def convert_chatml_to_alpaca(
         outputs = []
         inputs = []
         sources = []
-        column_systems = examples.get("system") or [None] * len(chatml_data)
+        column_systems = system_cells(examples, len(chatml_data))
 
         for index, convo, column_system in zip(
             indices or range(len(chatml_data)), chatml_data, column_systems
@@ -501,7 +587,7 @@ def _settle_in_order(rows, task, record, num_workers):
     from collections import deque
     from concurrent.futures import ThreadPoolExecutor
 
-    # Settling here keeps output, random caption picks and the first-failure log as serial; 2x workers bounds images held.
+    # Settling here keeps output and the first-failure log as serial; 2x workers bounds images held.
     pending = deque()
     with ThreadPoolExecutor(max_workers = num_workers) as executor:
         try:
@@ -547,6 +633,8 @@ def convert_to_vlm_format(
     image_column = "image",
     dataset_name = None,
     progress_callback = None,
+    dataset_revision = None,
+    seed = 3407,
 ):
     """Returns a list, not a Dataset, so PIL Images are preserved; URL datasets are probed first."""
     from PIL import Image
@@ -590,11 +678,16 @@ def convert_to_vlm_format(
             dataset_name,
             _image_lookup[name],
             repo_type = "dataset",
+            revision = dataset_revision,
             cache_dir = active_hf_hub_cache(),
         )
         return Image.open(local_path).convert("RGB")
 
-    def _convert_single_sample(sample, fetched = None):
+    def _convert_single_sample(
+        sample,
+        index,
+        fetched = None,
+    ):
         """Image may be a PIL Image, local path, URL, or bare filename; ``fetched`` = the URL's or repo file's already-downloaded image."""
         image_data = sample[image_column]
 
@@ -612,12 +705,17 @@ def convert_to_vlm_format(
         text_data = sample[text_column]
         if isinstance(text_data, list) and len(text_data) > 0:
             import random
-            text_data = random.choice(text_data)
+            text_data = random.Random(f"{seed}:{index}").choice(text_data)
 
         if uses_dynamic and instruction_column:
             current_instruction = sample[instruction_column]
             if not isinstance(current_instruction, str) or not current_instruction.strip():
                 current_instruction = "Describe this image in detail."
+            elif instruction_column == "question" and sample.get("question_type") == "multi_choice":
+                choices = sample.get("choices")
+                if isinstance(choices, list) and all(isinstance(c, str) for c in choices):
+                    if text_data in choices and "choices:" not in current_instruction.lower():
+                        current_instruction += "\nChoices:\n" + "\n".join(choices)
         else:
             current_instruction = instruction
 
@@ -670,7 +768,9 @@ def convert_to_vlm_format(
             logger.info(
                 f"🔍 Image column contains bare filenames (e.g. '{first_image}') — building repo lookup..."
             )
-            repo_files = HfApi().list_repo_files(dataset_name, repo_type = "dataset")
+            repo_files = HfApi().list_repo_files(
+                dataset_name, repo_type = "dataset", revision = dataset_revision
+            )
             _image_lookup = {
                 os.path.basename(f): f
                 for f in repo_files
@@ -719,7 +819,7 @@ def convert_to_vlm_format(
             if isinstance(url, str) and url.startswith(("http://", "https://")):
                 # A failed download is not kept, so the conversion retries it.
                 probe_images[index] = _fetch_row_image(url)
-            return _convert_single_sample(sample, probe_images.get(index))
+            return _convert_single_sample(sample, index, probe_images.get(index))
 
         with ThreadPoolExecutor(max_workers = num_workers) as executor:
             futures = {executor.submit(_probe_sample, i, s): s for i, s in enumerate(probe_samples)}
@@ -800,7 +900,10 @@ def convert_to_vlm_format(
             with ThreadPoolExecutor(max_workers = num_workers) as executor:
                 futures = {
                     executor.submit(
-                        _convert_single_sample, s, probe_images.pop(batch_start + i, None)
+                        _convert_single_sample,
+                        s,
+                        batch_start + i,
+                        probe_images.pop(batch_start + i, None),
                     ): i
                     for i, s in enumerate(batch_samples)
                 }
@@ -835,11 +938,12 @@ def convert_to_vlm_format(
             **_quiet_bar_kwargs(),
         )
 
-        def _record(sample, future = None):
+        def _record(row, future = None):
             nonlocal failed_count
+            index, sample = row
             try:
                 fetched = future.result() if future is not None else None
-                converted_list.append(_convert_single_sample(sample, fetched))
+                converted_list.append(_convert_single_sample(sample, index, fetched))
             except Exception as e:
                 failed_count += 1
                 if failed_count == 1:
@@ -852,14 +956,14 @@ def convert_to_vlm_format(
             min(safe_thread_num_proc(), _MAX_ROW_FETCH_WORKERS) if _image_lookup is not None else 1
         )
 
-        def _repo_fetch(sample):
-            name = sample[image_column]
+        def _repo_fetch(row):
+            name = row[1][image_column]
             if isinstance(name, str) and name in _image_lookup:
                 return functools.partial(_fetch_repo_image, name)
             return None
 
         try:
-            _settle_in_order(pbar, _repo_fetch, _record, num_workers)
+            _settle_in_order(enumerate(pbar), _repo_fetch, _record, num_workers)
         finally:
             pbar.close()
 
@@ -1210,12 +1314,25 @@ def convert_video_to_vlm_format(
     return converted
 
 
+def _sharegpt_turn_text(msg):
+    value, content = msg.get("value"), msg.get("content")
+    for text in (value, content):
+        if text and not isinstance(text, Number):
+            return text
+    # Without text, a number in the turn's own key (ShareGPT `value`, ChatML `content`) is the
+    # answer, 0 and False too; the other key's number is metadata unless the own key is missing.
+    own, other = (value, content) if msg.get("from") else (content, value)
+    numbers = _numbers(own) or (_numbers(other) if own is None or own != own else [])
+    return cell_text(numbers[0]) if numbers else ""
+
+
 def convert_sharegpt_with_images_to_vlm_format(
     dataset,
     image_column = "image",
     messages_column = "conversations",
     dataset_name = None,
     progress_callback = None,
+    dataset_revision = None,
 ):
     """Convert ShareGPT/ChatML datasets carrying a separate image column and ``<image>`` placeholders in the conversation text, e.g. {"image": "sam/images/sa_545504.jpg", "conversations": [{"from": "human", "value": "<image> What is this photo about?"}, ...]}. Image lists match placeholders in conversation order. Returns a list of dicts in standard VLM messages format, PIL Images inline."""
     from PIL import Image
@@ -1262,7 +1379,9 @@ def convert_sharegpt_with_images_to_vlm_format(
             logger.info(
                 f"🔍 Image column contains bare filenames (e.g. '{first_image}') — building repo lookup..."
             )
-            repo_files = HfApi().list_repo_files(dataset_name, repo_type = "dataset")
+            repo_files = HfApi().list_repo_files(
+                dataset_name, repo_type = "dataset", revision = dataset_revision
+            )
             _image_lookup = {
                 os.path.basename(f): f
                 for f in repo_files
@@ -1299,6 +1418,7 @@ def convert_sharegpt_with_images_to_vlm_format(
                     dataset_name,
                     _image_lookup[image_data],
                     repo_type = "dataset",
+                    revision = dataset_revision,
                     cache_dir = active_hf_hub_cache(),
                 )
                 return Image.open(local_path).convert("RGB")
@@ -1318,10 +1438,7 @@ def convert_sharegpt_with_images_to_vlm_format(
         conversation = sample[messages_column]
         is_image_list = isinstance(image_data, list)
         if is_image_list:
-            marker_count = sum(
-                (msg.get("value") or msg.get("content") or "").count("<image>")
-                for msg in conversation
-            )
+            marker_count = sum(_sharegpt_turn_text(msg).count("<image>") for msg in conversation)
             if not image_data or len(image_data) != marker_count:
                 raise ValueError(
                     f"Image list has {len(image_data)} images but conversation has "
@@ -1336,7 +1453,7 @@ def convert_sharegpt_with_images_to_vlm_format(
         for msg in conversation:
             role_raw = msg.get("from") or msg.get("role", "user")
             role = _ROLE_MAP.get(role_raw.lower(), role_raw.lower())
-            text = msg.get("value") or msg.get("content") or ""
+            text = _sharegpt_turn_text(msg)
 
             if "<image>" in text:
                 parts = text.split("<image>")

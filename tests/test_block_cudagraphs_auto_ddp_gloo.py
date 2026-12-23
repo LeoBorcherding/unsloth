@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Block CUDA graphs auto mode under DDP (gloo, world 2, CPU). By default a process group keeps graphs
-off and no collective is added. With UNSLOTH_BLOCK_CUDAGRAPHS_DDP=1 every rank probes alone, then the
+"""Block CUDA graphs auto mode under DDP (gloo, world 2, CPU). By default every rank probes alone, then the
 ranks agree with one all_reduce in a grad-synced DDP forward (the hook is attached when the DDP wrapper
 is built, so a rank-local first forward cannot shift it), so graphs go on in the same forward on every
 rank or on none. A veto on one rank (GPU-bound, a shape change, a block outside the DDP module,
@@ -67,8 +66,9 @@ class _Stack(torch.nn.Module):
         self.__dict__["extra"] = None  # a block outside the module tree, not a submodule
 
     def forward(self, h):
+        kwargs = self.__dict__.get("block_kwargs") or {}
         for layer in self.layers:
-            h = layer(h)
+            h = layer(h, **kwargs)
         if self.__dict__["extra"] is not None:
             h = self.__dict__["extra"](h)
         return h
@@ -90,9 +90,8 @@ def _scenario(
     prelude = None,
     windows = None,
 ):
-    """One fresh auto run; returns the block call tags per step and the final auto phase / why.
-    prelude(model, stack) runs once after the DDP wrapper is built; windows replaces the plain loop
-    with (context factory, steps) pairs and records votes and the session schedule around each."""
+    """Returns per-step block call tags and the final auto phase/why; prelude runs after the DDP
+    wrap; windows swaps the loop for (context factory, steps) pairs recording votes/schedule."""
     bc._CUDAGRAPH_STATE = bc._new_cudagraph_state()
     calls = []
     releases = []
@@ -231,8 +230,9 @@ def _stub(bc):
 
 
 def _run_default_off(rank, res):
-    # Without UNSLOTH_BLOCK_CUDAGRAPHS_DDP=1: main's behaviour, no hook and no collective of ours.
+    os.environ["UNSLOTH_BLOCK_CUDAGRAPHS_DDP"] = "0"
     bc = _stub(_load("_ublock_compile_cg_auto_ddp_default"))
+    os.environ.pop("UNSLOTH_BLOCK_CUDAGRAPHS_DDP")
     res["default_off"] = _scenario(bc, rank, "default_off")
     res["default_off"]["init_patched"] = bool(
         getattr(
@@ -255,7 +255,6 @@ def _run_eval_first(rank, res, bc):
 
 
 def _run_nosync_first(rank, res, bc):
-    # Rank 0 alone runs one extra no_sync() microbatch before training.
     def prelude(model, stack):
         if rank == 0:
             with model.no_sync():
@@ -265,8 +264,7 @@ def _run_nosync_first(rank, res, bc):
 
 
 def _run_join_active(rank, res, bc):
-    # Production cadence: graphs on, then an uneven DDP.join() window (rank 0: 3 inputs, rank 1: none),
-    # then synced training again with join off.
+    # Graphs on, uneven DDP.join() (rank 0: 3 inputs, rank 1: none), then synced, join off.
     bc._AUTO_DDP_RECHECK = 64
     res["join_active"] = _scenario(
         bc,
@@ -280,6 +278,14 @@ def _run_join_active(rank, res, bc):
         ],
     )
     bc._AUTO_DDP_RECHECK = 1
+
+
+class _UserLinear(torch.nn.Linear):
+    """torch 2.13.0 compiles no frame for .compile(fullgraph = True) on a torch.nn module itself and raises;
+    a module with its own forward compiles on every version."""
+
+    def forward(self, x):
+        return torch.nn.functional.linear(x, self.weight, self.bias)
 
 
 def _run_compiled(rank, res, bc):
@@ -311,7 +317,7 @@ def _run_compiled(rank, res, bc):
         torch._dynamo.reset()
         counters.clear()
         torch.manual_seed(0)
-        model = torch.nn.parallel.DistributedDataParallel(torch.nn.Linear(8, 8))
+        model = torch.nn.parallel.DistributedDataParallel(_UserLinear(8, 8))
         session = bc._AUTO_DDP_SESSIONS.get(model)
         if eager_first:
             train(model)
@@ -336,9 +342,7 @@ def _run_compiled(rank, res, bc):
 
 
 def _run_rank_local(rank, res, bc):
-    # The same DDP model and data on both ranks, with one rank-local difference each: rank 1 alone
-    # compiles ddp.module, or rank 0 alone cannot allocate a tensor while it builds its vote. Both
-    # ranks must still enter the same collectives, so DDP's gradient all_reduce stays in step.
+    # Rank 1 compiles ddp.module; rank 0 cannot allocate while voting; collectives must match.
     votes = [0]
 
     def all_reduce_spy(*args, **kwargs):
@@ -361,7 +365,7 @@ def _run_rank_local(rank, res, bc):
         for name in ("one_rank_compiled", "one_rank_vote_alloc_fails"):
             torch._dynamo.reset()
             votes[0] = 0
-            model = torch.nn.parallel.DistributedDataParallel(torch.nn.Linear(8, 8, bias = False))
+            model = torch.nn.parallel.DistributedDataParallel(_UserLinear(8, 8, bias = False))
             session = bc._AUTO_DDP_SESSIONS.get(model)
             if name == "one_rank_compiled" and rank == 1:
                 model.module.compile(backend = "eager", fullgraph = True)
@@ -398,8 +402,7 @@ def _worker(
     out,
     group = "main",
 ):
-    # A CI shard may run with UNSLOTH_COMPILE_DISABLE=1 or graphs forced on: every rank starts from
-    # the defaults this test is about, before the module reads them at import.
+    # CI may set UNSLOTH_COMPILE_DISABLE=1 or graphs on; UNSLOTH_ vars cleared before import.
     for key in [k for k in os.environ if k.startswith("UNSLOTH_")]:
         os.environ.pop(key)
     os.environ["UNSLOTH_BLOCK_CUDAGRAPHS"] = "auto"
@@ -414,8 +417,9 @@ def _worker(
         res = {}
         if group == "main":
             _run_default_off(rank, res)
-        os.environ["UNSLOTH_BLOCK_CUDAGRAPHS_DDP"] = "1"
+        assert "UNSLOTH_BLOCK_CUDAGRAPHS_DDP" not in os.environ
         bc = _stub(_load())
+        res["default_ddp"] = bool(bc._AUTO_DDP)
         if group == "eval_first":
             _run_eval_first(rank, res, bc)
         elif group == "nosync_first":
@@ -453,6 +457,9 @@ def _run_main(rank, res, bc):
         "one_shape_change",
         lengths = [16] * _STEPS if rank == 0 else [16, 16, 24] + [16] * 5,
     )
+    res["bucketed_switch"] = _scenario(
+        bc, rank, "bucketed_switch", steps = 12, lengths = [64] * 4 + [80, 64] * 4
+    )
 
     # Rank 1 is ready two forward passes later and runs behind inside each no_sync() window.
     def lag(i, stack, layer_cls):
@@ -475,6 +482,12 @@ def _run_main(rank, res, bc):
         lengths = [16] * 12 if rank == 0 else [16] * 6 + [24] * 6,
     )
     bc._CUDAGRAPH_MAX_SHAPES = cap
+
+    def packed(i, stack, layer_cls):
+        if rank == 1 and i == 6:
+            stack.__dict__["block_kwargs"] = {"packed_seq_lengths": torch.tensor([8, 8])}
+
+    res["late_packed"] = _scenario(bc, rank, "late_packed", steps = 12, before = packed)
 
     # After graphs are on, rank 1's forward also calls a block outside the DDP module.
     def outside(i, stack, layer_cls):
@@ -543,7 +556,12 @@ def _all_plain(s):
     return all("graphs" not in step for step in s["steps"])
 
 
-def test_default_ddp_keeps_graphs_off_without_any_collective():
+def test_ddp_agreement_is_on_by_default():
+    for r in _results().values():
+        assert r["default_ddp"] is True, r
+
+
+def test_opt_out_ddp_keeps_graphs_off_without_any_collective():
     for r in _results().values():
         s = r["default_off"]
         assert s["phase"] == "off" and s["why"] == "distributed", s
@@ -569,14 +587,11 @@ def test_uneven_join_window_keeps_the_vote_schedule_aligned():
         _, before, inside, after = s["marks"]  # start, join entered, join left, end
         assert _graphs_from(s) is not None and _graphs_from(s) < 6, s  # on before the window
         assert before["schedule"] is not None and not before["schedule"][2], s
-        # No vote and no count inside the window, on the rank with inputs and the one without.
         assert inside["schedule"] == before["schedule"], s
         assert inside["votes"] == before["votes"], s
-        # Synced training resumes on one schedule: a vote is taken and graphs end off everywhere.
         assert after["votes"] > inside["votes"], s
         assert s["off"] is not None, s
         assert all("graphs" not in step for step in s["steps"][-3:]), s
-    # Rank 0's join forwards ran plain.
     assert all("graphs" not in step for step in s0["steps"][6:9]), s0
     assert s0["marks"][2]["schedule"] == s1["marks"][2]["schedule"], (s0, s1)
     assert s0["marks"][3]["schedule"] == s1["marks"][3]["schedule"], (s0, s1)
@@ -631,7 +646,18 @@ def test_shape_change_on_one_rank_keeps_graphs_off_everywhere():
         assert _all_plain(s), s
 
 
-@pytest.mark.parametrize("name", ["late_veto", "late_outside_block", "late_context_parallel"])
+def test_bucketed_lengths_at_the_ddp_switch_keep_graphs_on():
+    r = _results()
+    s0, s1 = r[0]["bucketed_switch"], r[1]["bucketed_switch"]
+    for s in (s0, s1):
+        assert s["phase"] == "on" and s["why"] is None and s["off"] is None, s
+        assert _graphs_from(s) is not None, s
+    assert s0["steps"] == s1["steps"], (s0["steps"], s1["steps"])
+
+
+@pytest.mark.parametrize(
+    "name", ["late_veto", "late_outside_block", "late_context_parallel", "late_packed"]
+)
 def test_late_veto_on_one_rank_turns_graphs_off_everywhere(name):
     r = _results()
     s0, s1 = r[0][name], r[1][name]
@@ -693,3 +719,9 @@ def test_rank_local_compile_or_vote_failure_keeps_the_collectives_aligned(name):
         assert s["grads"] == [384.0] * 3, (s0, s1)
     assert s0["votes"] == s1["votes"] > 0, (s0, s1)
     assert s0["schedule"] == s1["schedule"], (s0, s1)
+
+
+def test_late_packed_rows_are_vetoed_as_packed():
+    r = _results()
+    s = r[1]["late_packed"]
+    assert s["why"] == "packed / padding-free rows under DDP", s["why"]
