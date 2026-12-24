@@ -135,6 +135,9 @@ test("the picker opens inline, greys other models and offers the export for a ru
   assert.match(manager, /to: "\/export",\s*search: option\.exportRun \? \{ run: option\.exportRun \} : \{\}/);
   // Escape closes the inline list without closing the model picker around it.
   assert.match(manager, /event\.key === "Escape"\) \{[^}]*event\.stopPropagation\(\);/);
+  // Radix hears Escape on the document before the list does, so the picker has to let it through.
+  const selector = readSrc("features/model-picker/components/model-selector.tsx");
+  assert.match(selector, /onEscapeKeyDown=\{\(event\) => \{[^}]*closest\?\.\("\[data-lora-picker\]"\)\) \{\s*event\.preventDefault\(\);/);
   assert.equal(enText("modelConfigPage.lora.trained"), "Trained in Unsloth");
   assert.equal(enText("modelConfigPage.lora.downloaded"), "Downloaded");
 });

@@ -525,6 +525,12 @@ function ModelSelectorContent({
           : undefined
       }
       onKeyDown={handlePickerEntryKeyDown}
+      onEscapeKeyDown={(event) => {
+        // Run settings' inline LoRA list closes itself first.
+        if ((event.target as Element | null)?.closest?.("[data-lora-picker]")) {
+          event.preventDefault();
+        }
+      }}
       onOpenAutoFocus={(event) => {
         if (openedByTouch?.current) {
           openedByTouch.current = false;
