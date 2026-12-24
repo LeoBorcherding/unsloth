@@ -7,6 +7,7 @@ The Coding route (`/coding`) runs agent conversations in a Mimir process that th
 - **Mimir.** `UNSLOTH_MIMIR_EXECUTABLE` names the executable. Without it, Studio runs `mimir` from `PATH`.
 - **`studio.frontend`.** Set `UNSLOTH_MIMIR_PLUGIN_PACKAGE` to the built package folder. Studio checks that its `mimir-plugin.toml` ID is `studio.frontend` and runs `mimir plugin install` before it starts Mimir. At backend startup it does this ahead of time for the owner's process. Without the setting, install the package yourself.
 - **`studio.sandbox-terminal` 0.4.0 or later.** This plugin runs the shell. Studio offers terminal permissions only when `mimir plugin list --json` reports the package as compatible, with `session` lifetime, enabled for the `headless` frontend. Studio also requires Linux, a single-owner installation and the owner's interactive sign-in.
+- **`studio.tool-rules`.** This plugin applies the owner's tool rules (Settings, the same Ask and Block rules Chat uses) to every Coding tool call. Set `UNSLOTH_MIMIR_TOOL_RULES_PACKAGE` to its built package folder and Studio installs it after `studio.frontend`, or Coding does not start. See [Tool rules](#tool-rules).
 - **`dev.mimir.git-workspace`.** This plugin provides Git status, Changes, commits and worktrees through its `git-workspace` command. Studio has no version check for it. The plugin set for this branch ships 0.3.0.
 
 Three more settings change how Studio runs Mimir:
@@ -244,6 +245,16 @@ Every other case runs the command in the OS sandbox with the checkout as its roo
 Both replies carry `notice`, a sentence for the person, only when the plugin could not read the conversation's saved permissions and is using the defaults, or could not save a change that is nonetheless in force. The plugin sends each notice once.
 
 Before a conversation exists, the composer reads `terminal_permissions` from `GET /runtime` to decide whether to show the picker. With `plugin_outdated` (the package is installed but older than 0.4.0 or not compatible with this Mimir), the picker's place reads "Terminal plugin needs updating", on the landing and in a chat.
+
+## Tool rules
+
+`CodingRuntime._environment` gives every Coding process `UNSLOTH_CODING_TOOL_RULES_PYTHON` (Studio's Python) and `UNSLOTH_CODING_TOOL_RULES_CHECK` (`studio/backend/coding_tool_rules.py`). Before each tool call, `studio.tool-rules` runs `python -I <check>` with `{"tool": <name>, "input": <arguments>}` on stdin and reads `state/tool_hooks.py`'s verdict from the exit code:
+
+- 0 runs the call.
+- 10 asks. The call waits as a tool approval whose reason names the rule.
+- 20 refuses it with the rule's name. Any other exit refuses it with `Studio could not check this tool call against its tool rules, so it did not run.`
+
+A `shell` run is checked as Chat's `terminal` with its `command`, so command patterns and the nested-command guard match the same commands as in Chat. `inspect` and `terminate` run nothing and are not checked. Every other tool is checked by its Mimir name (`write_file`, `edit_file`, `read_file`, MCP tools). Ask and block hold in every mode, Off and Full included. Rules limited to a chat project do not apply here. The plugin registers ahead of the terminal plugin, and Mimir hands an asked call to every later listener before it asks, so a later refusal still wins and the person sees one approval. The terminal check also reads the rules first: a deny refuses with exit 125 and an ask asks, even for a read-only command.
 
 ## Operator notes
 

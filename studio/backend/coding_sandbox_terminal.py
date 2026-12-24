@@ -41,6 +41,14 @@ def checkout(mode: str, path: str) -> str:
 
 
 def check(mode: str, command: str, cwd: str) -> int:
+    from state import tool_hooks
+
+    # The owner's rules come before the read-only shortcut, and a deny refuses instead of asking.
+    verdict = tool_hooks.evaluate("terminal", {"command": command})
+    if verdict is not None and verdict.action == "deny":
+        raise ValueError(tool_hooks.denied_message(verdict))
+    if verdict is not None and verdict.action == "ask":
+        return 10
     # The card tags such a command read-only, so a mode that may skip asking never asks.
     if mode != "ask" and command_policy.reads_only_inside(command, cwd):
         return 0

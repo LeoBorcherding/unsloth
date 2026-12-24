@@ -33,6 +33,7 @@ TERMINATE_TIMEOUT = 10
 # development build. This setup bound never extends execution-command deadlines.
 INSTALL_TIMEOUT = 600
 PLUGIN_ID = "studio.frontend"
+TOOL_RULES_PLUGIN_ID = "studio.tool-rules"
 SUMMARIES = "summaries"
 # Undelivered view items are bounded by the memory they retain, never by count:
 # a view opened mid-turn legitimately replays every native item since the last
@@ -118,6 +119,7 @@ class CodingRuntime:
         self.observation_epoch = uuid.uuid4().hex
         self.executable = executable or os.environ.get("UNSLOTH_MIMIR_EXECUTABLE", "mimir")
         self.package = os.environ.get("UNSLOTH_MIMIR_PLUGIN_PACKAGE")
+        self.tool_rules_package = os.environ.get("UNSLOTH_MIMIR_TOOL_RULES_PACKAGE")
         self.process: asyncio.subprocess.Process | None = None
         self._start_lock = asyncio.Lock()
         self._write_lock = asyncio.Lock()
@@ -202,6 +204,11 @@ class CodingRuntime:
         environment.pop("MIMIR_STUDIO_LOCAL_FD", None)
         for key in ("UNSLOTH_CODING_SANDBOX_PYTHON", "UNSLOTH_CODING_SANDBOX_RUNNER"):
             environment.pop(key, None)
+        # studio.tool-rules asks this checker about every tool call; ask and deny rules hold in every account.
+        environment["UNSLOTH_CODING_TOOL_RULES_PYTHON"] = sys.executable
+        environment["UNSLOTH_CODING_TOOL_RULES_CHECK"] = str(
+            Path(__file__).resolve().parents[1] / "coding_tool_rules.py"
+        )
         if self._terminal_runner_allowed():
             environment["UNSLOTH_CODING_SANDBOX_PYTHON"] = sys.executable
             environment["UNSLOTH_CODING_SANDBOX_RUNNER"] = str(
@@ -210,15 +217,20 @@ class CodingRuntime:
         return environment
 
     async def _install(self, environment: dict[str, str]) -> None:
+        await self._install_package(environment, self.package, PLUGIN_ID)
+        if self.tool_rules_package:
+            await self._install_package(environment, self.tool_rules_package, TOOL_RULES_PLUGIN_ID)
+
+    async def _install_package(self, environment: dict[str, str], package: str, plugin_id: str) -> None:
         import tomllib
         try:
-            manifest = tomllib.loads((Path(self.package) / "mimir-plugin.toml").read_text(encoding = "utf-8"))
-            if manifest.get("id") != PLUGIN_ID:
+            manifest = tomllib.loads((Path(package) / "mimir-plugin.toml").read_text(encoding = "utf-8"))
+            if manifest.get("id") != plugin_id:
                 raise ValueError("unexpected plugin ID")
         except (OSError, ValueError) as exc:
-            raise CodingRuntimeError("unavailable", "Coding couldn't start because its plugin package is invalid. Rebuild studio.frontend on the Studio host.") from exc
+            raise CodingRuntimeError("unavailable", f"Coding couldn't start because its plugin package is invalid. Rebuild {plugin_id} on the Studio host.") from exc
         installer = await asyncio.create_subprocess_exec(
-            self.executable, "plugin", "install", self.package,
+            self.executable, "plugin", "install", package,
             stdin = asyncio.subprocess.DEVNULL, stdout = asyncio.subprocess.DEVNULL,
             stderr = asyncio.subprocess.DEVNULL, env = environment,
         )
@@ -234,10 +246,10 @@ class CodingRuntime:
                         installer.kill()
                         await installer.wait()
             if isinstance(exc, TimeoutError):
-                raise CodingRuntimeError("unavailable", "Coding couldn't start because installing its plugin timed out. Check the studio.frontend package on the Studio host.") from exc
+                raise CodingRuntimeError("unavailable", f"Coding couldn't start because installing its plugin timed out. Check the {plugin_id} package on the Studio host.") from exc
             raise
         if installed != 0:
-            raise CodingRuntimeError("unavailable", "Coding couldn't start because its studio.frontend plugin didn't install. Rebuild the plugin for the coding agent on the Studio host.")
+            raise CodingRuntimeError("unavailable", f"Coding couldn't start because its {plugin_id} plugin didn't install. Rebuild the plugin for the coding agent on the Studio host.")
 
     def status(self) -> dict[str, Any]:
         state = "not_started"
