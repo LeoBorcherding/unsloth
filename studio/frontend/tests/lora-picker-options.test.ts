@@ -154,6 +154,8 @@ test("the picker opens inline, greys other models and offers the export for a ru
 
 test("the scale is a 0 to 2 slider in 0.05 steps that writes once per drag", () => {
   const manager = readSrc("features/model-picker/components/lora-manager.tsx");
+  // Exported for other LoRA pickers (Mimir's per-subagent stacks) to share.
+  assert.match(manager, /export function LoraScaleSlider\(\{/);
   assert.match(manager, /const MAX_SCALE = 2;/);
   assert.match(manager, /const SCALE_STEP = 0\.05;/);
   assert.match(manager, /<Slider[^>]*onValueChange=\{\(\[next\]\) => setDraft\(next\)\}[^>]*onValueCommit=/s);

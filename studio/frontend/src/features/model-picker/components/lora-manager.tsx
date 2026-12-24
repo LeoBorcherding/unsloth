@@ -63,7 +63,8 @@ function clampScale(value: number): number {
   return Math.round(Math.min(MAX_SCALE, Math.max(0, value)) * 100) / 100;
 }
 
-function ScaleSlider({
+/** A LoRA scale, 0 to 2 in 0.05 steps, with its value beside it; commits once per drag or key press. */
+export function LoraScaleSlider({
   value,
   dimmed,
   label,
@@ -483,7 +484,7 @@ export function LoraManager({
                   </button>
                 </div>
                 <div className="pl-[calc(34px*var(--ui-space-scale,1))] pr-2">
-                  <ScaleSlider
+                  <LoraScaleSlider
                     value={entry.scale}
                     dimmed={!entry.enabled}
                     label={t("modelConfigPage.lora.scaleAria", { name: label })}
