@@ -178,11 +178,8 @@ def connect(
         {
             "deploymentDisplayName": "Unsloth",
             "inferenceProvider": "gateway",
-            # Claude Desktop 19 stays on the signed-in Claude.ai account unless the
-            # applied profile forces third-party mode: a person who picked Claude.ai at
-            # the sign-in chooser has deploymentMode "1p" in claude_desktop_config.json,
-            # and that choice wins over appliedId. The profile-scoped key applies only
-            # while this profile is applied and reverts on disconnect.
+            # Otherwise a saved Claude.ai sign-in choice ("deploymentMode": "1p" in
+            # claude_desktop_config.json) wins over the applied profile.
             "deploymentMode": "3p",
             "inferenceGatewayBaseUrl": base,
             "inferenceGatewayApiKey": key,
