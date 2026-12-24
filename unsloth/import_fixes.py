@@ -35,6 +35,7 @@ import sys
 import sysconfig
 import threading
 import functools
+import gc
 import inspect
 import types
 
@@ -342,6 +343,16 @@ def fix_torch_check_is_size():
                 torch._check(i <= max, message)
 
         torch._check_is_size = _check_is_size
+    except Exception:
+        return
+
+
+def settle_mkl_vector_math():
+    """One element on one thread: several threads making the first vector math call can pick a low accuracy kernel (pytorch/pytorch#188792)."""
+    try:
+        import torch
+        if torch.backends.mkl.is_available():
+            torch.sqrt(torch.ones(1, dtype = torch.float32, device = "cpu"))
     except Exception:
         return
 
@@ -4699,6 +4710,28 @@ def fix_transformers_is_torch_fx_available():
     )
 
 
+def fix_torch_jit_script_removed():
+    """Restore ``torch.jit.script`` (removed in torch 2.16) as a no-op decorator: transformers < 5.23 and remote modeling
+    code apply it at import. Scripting a module still raises."""
+    try:
+        import torch
+    except Exception:
+        return
+    if hasattr(torch.jit, "script"):
+        return
+
+    def script(obj, *args, **kwargs):
+        if isinstance(obj, torch.nn.Module):
+            raise AttributeError("module 'torch.jit' has no attribute 'script'")
+        return obj
+
+    script._unsloth_restored = True
+    torch.jit.script = script
+    logger.info(
+        "Unsloth: Restored `torch.jit.script` as a decorator for modeling code that uses it at import."
+    )
+
+
 _no_own_ignore_keys = object()
 
 
@@ -7012,6 +7045,32 @@ def patch_trainer_resume_converted_weights():
 
         _load_best_model._unsloth_converted_resume = True
         Trainer._load_best_model = _load_best_model
+
+
+def patch_trainer_resume_without_grad_scaler():
+    """Resume a float16 checkpoint (scaler.pt) in a run without a loss scaler, e.g. bfloat16."""
+    if importlib.util.find_spec("transformers") is None:
+        return
+    try:
+        from transformers.trainer import Trainer
+    except Exception:
+        return
+    load_scaler = getattr(Trainer, "_load_scaler", None)
+    if load_scaler is None or getattr(load_scaler, "_unsloth_without_scaler", False):
+        return
+
+    @functools.wraps(load_scaler)
+    def _load_scaler(self, checkpoint, *args, **kwargs):
+        if getattr(getattr(self, "accelerator", None), "scaler", None) is not None:
+            return load_scaler(self, checkpoint, *args, **kwargs)
+        if checkpoint is not None and os.path.isfile(os.path.join(checkpoint, "scaler.pt")):
+            logger.warning(
+                "Unsloth: this checkpoint was trained in float16. This run does not need its loss scale (scaler.pt), "
+                "so it is left out. Weights, optimizer, learning rate and data position continue as saved."
+            )
+
+    _load_scaler._unsloth_without_scaler = True
+    Trainer._load_scaler = _load_scaler
 
 
 def patch_bitsandbytes_paged_optimizer_resume():
@@ -10793,15 +10852,76 @@ def disable_torchcodec_if_broken():
         _warn_mismatch()
 
 
+_AUDIO_HEAD_BYTES = 1 << 20  # FFmpeg grows its probe buffer past a few KB
+_AUDIO_PLAYLIST_MARKS = (b"#EXTM3U", b"ffconcat")
+
+
+def _audio_head(source):
+    import io
+
+    if isinstance(source, (bytes, bytearray, memoryview)):
+        return bytes(source[:_AUDIO_HEAD_BYTES])
+    if isinstance(source, (str, os.PathLike)):
+        try:
+            with open(source, "rb") as handle:
+                return handle.read(_AUDIO_HEAD_BYTES)
+        except OSError:
+            return b""
+    if isinstance(source, io.IOBase) and source.seekable():
+        at = source.tell()
+        try:
+            return source.read(_AUDIO_HEAD_BYTES) or b""
+        finally:
+            source.seek(at)
+    return b""
+
+
+def _audio_refuse_playlist(source):
+    # FFmpeg would open the files a playlist names. Keep identical to studio/backend/utils/media_playlist.py.
+    raw = _audio_head(source)
+    # FFmpeg skips leading ID3v2 tags before it probes the format.
+    while raw[:3] == b"ID3" and len(raw) >= 10:
+        size = 10 + (
+            (raw[6] & 0x7F) << 21 | (raw[7] & 0x7F) << 14 | (raw[8] & 0x7F) << 7 | (raw[9] & 0x7F)
+        )
+        raw = raw[size + (10 if raw[5] & 0x10 else 0) :]
+    head = raw.lstrip(b"\xef\xbb\xbf \t\r\n")
+    text = raw.split(b"\x00", 1)[0].lower()
+    dash = b"<mpd" in text and (b"dash:profile" in text or b"3gpp:pss:profile:dash1" in text)
+    if head.startswith(_AUDIO_PLAYLIST_MARKS) or dash:
+        raise ValueError("Playlists are not accepted as media uploads.")
+
+
 def _audio_av_open(av, source):
     """Open ``source`` for reading with undecodable metadata ignored. PyAV 19 removed ``metadata_errors`` from ``av.open``, so passing it there raises TypeError before anything is read; retry without it."""
+    # `file` stays allowed for a path, so a playlist that names local files is refused here.
+    _audio_refuse_playlist(source)
+    local = isinstance(source, (str, os.PathLike))
+    options = {"protocol_whitelist": "file" if local else "none"}
     try:
-        return av.open(source, mode = "r", metadata_errors = "ignore")
+        return av.open(source, mode = "r", metadata_errors = "ignore", container_options = options)
     except TypeError as exc:
         if "metadata_errors" not in str(exc):
             raise
         # format = None spelled out to distinguish this from Path.open for the encoding lint.
-        return av.open(source, mode = "r", format = None)
+        return av.open(source, mode = "r", format = None, container_options = options)
+
+
+class _AudioResampler:
+    """Copy of Studio's utils/audio_resampler.py: frees PyAV 18.1.1's graph cycle on drop. Keep in sync."""
+
+    def __init__(self, av, **options):
+        self._resampler = av.AudioResampler(**options)
+
+    def resample(self, frame):
+        return self._resampler.resample(frame)
+
+    def __del__(self):
+        for graph in gc.get_referents(self.__dict__.pop("_resampler", None)):
+            if type(graph).__name__ == "Graph":
+                for records in gc.get_referents(graph):
+                    if isinstance(records, (dict, list)):
+                        records.clear()
 
 
 def _audio_decode_with_av(source, stream_index = None):
@@ -10834,7 +10954,7 @@ def _audio_decode_with_av(source, stream_index = None):
                 rate = int(frame.sample_rate or 0)
                 if rate <= 0:
                     raise ValueError("decoded audio has an invalid sample rate")
-                resampler = av.AudioResampler(format = "flt", layout = "mono", rate = rate)
+                resampler = _AudioResampler(av, format = "flt", layout = "mono", rate = rate)
             for out in resampler.resample(frame):
                 chunks.append(out.to_ndarray().reshape(-1))
         if resampler is not None:
@@ -10889,7 +11009,7 @@ def _audio_resample(array, rate, target):
         np.ascontiguousarray(array, dtype = np.float32)[np.newaxis, :], format = "flt", layout = "mono"
     )
     frame.sample_rate = rate
-    resampler = av.AudioResampler(format = "flt", layout = "mono", rate = target)
+    resampler = _AudioResampler(av, format = "flt", layout = "mono", rate = target)
     chunks = [out.to_ndarray().reshape(-1) for out in resampler.resample(frame)]
     chunks += [out.to_ndarray().reshape(-1) for out in resampler.resample(None)]
     return np.concatenate(chunks)

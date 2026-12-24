@@ -34,6 +34,9 @@ class ToolHookFromApproval(BaseModel):
     command: StrictStr = Field(min_length = 1, max_length = MAX_COMMAND_CHARS)
 
 
+_SHELL_CONTROL = re.compile(r"[;&|`$<>\n\r\x00]")
+
+
 def _exact_pattern(command: str) -> str:
     # Byte for byte (spacing inside quotes can name a different file), case-sensitive, nothing after.
     return "(?-i:" + re.escape(command) + r")\Z"
@@ -41,7 +44,7 @@ def _exact_pattern(command: str) -> str:
 
 def _suggestion(session_id: str, approval_id: str) -> Optional[str]:
     from state.tool_approvals import pending_terminal_command
-    from state.tool_hooks import _allow_covers
+    from state.tool_hooks import allows_terminal_command
 
     command = pending_terminal_command(approval_id, session_id)
     if not isinstance(command, str):
@@ -49,8 +52,8 @@ def _suggestion(session_id: str, approval_id: str) -> Optional[str]:
     shown = command.strip()
     if not shown or len(shown) > MAX_COMMAND_CHARS or not shown.isprintable():
         return None
-    # The saved rule must let this very call through next time (no `;`, `|`, `$`, redirects...).
-    if not _allow_covers(re.compile(_exact_pattern(shown), re.IGNORECASE), command, shell = True):
+    # The saved rule must let this very call through next time, and no `$` or control character.
+    if _SHELL_CONTROL.search(command) or not allows_terminal_command(_exact_pattern(shown), command):
         return None
     return shown
 
