@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import contextvars
 import fnmatch
+import functools
 import json
 import logging
 import re
@@ -18,7 +19,7 @@ import threading
 import uuid
 from contextlib import contextmanager
 from dataclasses import dataclass
-from typing import Any, Iterator, Optional
+from typing import Any, Callable, Iterator, Optional
 from urllib.parse import unquote
 
 try:
@@ -341,14 +342,54 @@ def _strings(value: Any) -> Iterator[str]:
         elif isinstance(item, (int, float)):
             yield str(item)
         elif isinstance(item, dict):
+            pending.extend(item.keys())
             pending.extend(item.values())
         elif isinstance(item, (list, tuple)):
             pending.extend(item)
 
 
-def _tool_matches(rule: _Rule, name: str) -> bool:
+def _readings(text: str, pattern: str) -> set[str]:
+    """What a shell and Windows make of it: a line that ends in a backslash goes on, and either slash will do.
+
+    Only the slash the pattern is written with: "all but /my/project/" matches every path in the other one.
+    """
+    joined = text.replace("\\\r\n", "").replace("\\\n", "")
+    slashes = joined.replace("\\\\", "\\").replace("\\", "/")
+    if "/" in pattern:
+        return {text, joined, slashes}
+    if "\\\\" in pattern:
+        return {text, joined, slashes.replace("/", "\\")}
+    return {text, joined}
+
+
+def _named_after_server(name: str) -> Optional[str]:
+    """An MCP tool as mcp__github__..., where its real name has the server's random id; None if that can't be read."""
+    try:
+        from core.inference.tools import _mcp_raw_tool_name
+        from storage.mcp_servers_db import get_server_for_tool
+
+        server = get_server_for_tool(name.split("__", 2)[1]) or {}
+        tool = _mcp_raw_tool_name(name)
+    except Exception:  # noqa: BLE001 - whatever the reason, the server is not known
+        logger.warning("tool_hooks.server_unreadable tool=%s", name, exc_info = True)
+        return None
+    shown = re.sub(r"\W+", "_", str(server.get("display_name") or "").lower()).strip("_")
+    return f"mcp__{shown}__{tool.lower()}"
+
+
+def _tool_matches(rule: _Rule, name: str, by_server: Callable[[], Optional[str]]) -> bool:
     lowered = name.lower()
-    return any(fnmatch.fnmatchcase(lowered, glob.lower()) for glob in rule.tool)
+    globs = [glob.lower() for glob in rule.tool]
+    if any(fnmatch.fnmatchcase(lowered, glob) for glob in globs):
+        return True
+    globs = [glob for glob in globs if glob.startswith("mcp__")]
+    if not globs or not name.startswith("mcp__"):
+        return False
+    shown = by_server()
+    if shown is None:
+        # It may be the server in the rule: ask and deny hold, allow does not.
+        return rule.action != "allow"
+    return any(fnmatch.fnmatchcase(shown, glob) for glob in globs)
 
 
 def _run(rule: _Rule, method: str, text: str) -> Any:
@@ -400,7 +441,8 @@ def _arguments_match(rule: _Rule, name: str, arguments: Any) -> bool:
             return False
         subject = arguments[rule.field]
     else:
-        subject = arguments
+        # Without the names of the arguments themselves.
+        subject = list(arguments.values()) if isinstance(arguments, dict) else arguments
     if rule.pattern is None:
         return True
     if allow:
@@ -408,7 +450,21 @@ def _arguments_match(rule: _Rule, name: str, arguments: Any) -> bool:
         # Whole values: `print\(\d+\)` must not allow `print(1); import os`.
         texts = list(_strings(subject))
         return bool(texts) and all(_run(rule, "fullmatch", t.strip()) is not None for t in texts)
-    return any(_pattern_matches(rule, text) for text in _strings(subject))
+    return any(
+        _pattern_matches(rule, reading)
+        for text in _strings(subject)
+        for reading in _readings(text, rule.pattern.pattern)
+    )
+
+
+def _model_matches(glob: str, model: str) -> bool:
+    """By id or path, or by the name Unsloth shows for it; [ ] are part of a file's name, not a set."""
+    from core.inference.model_ids import public_model_id
+
+    names = [name.replace("\\", "/").lower() for name in (model, public_model_id(model))]
+    names += [name.rsplit("/", 1)[-1] for name in names]
+    glob = glob.replace("\\", "/").lower().replace("[", "[[]")
+    return any(fnmatch.fnmatchcase(name, glob) for name in names)
 
 
 def _scope_matches(
@@ -422,7 +478,7 @@ def _scope_matches(
             return True
         return rule.action != "allow" and skill in _history_skills.get()
     if rule.scope == "model":
-        return bool(model) and fnmatch.fnmatchcase(str(model).lower(), rule.scope_value.lower())
+        return bool(model) and _model_matches(rule.scope_value, str(model))
     # A project's chats share session_id "project-<id>"; a lone chat's session is its thread.
     wanted = {rule.scope_value, f"project-{rule.scope_value}"}
     return bool(wanted & {session_id or "", thread_id or ""} - {""})
@@ -463,6 +519,7 @@ def evaluate(
         return HookVerdict("deny", "", UNREADABLE_RULE_NAME)
     if not rules:
         return None
+    by_server = functools.cache(lambda: _named_after_server(name))
     best: Optional[_Rule] = None
     for rule in rules:
         if rule.action == "ask" and name in SELF_ASKING_TOOLS:
@@ -470,7 +527,7 @@ def evaluate(
         if best is not None and _RANK[rule.action] <= _RANK[best.action]:
             continue
         if (
-            _tool_matches(rule, name)
+            _tool_matches(rule, name, by_server)
             and _scope_matches(rule, model, session_id, thread_id)
             and _arguments_match(rule, name, arguments)
         ):
@@ -543,8 +600,9 @@ def may_gate(name: str) -> bool:
     if not isinstance(name, str) or not name:
         return False
     rules = _active_rules()
+    # Runs on every piece of a streamed call, so it takes the server as not known instead of reading its name.
     return rules is None or any(
-        rule.action != "allow" and _tool_matches(rule, name) for rule in rules
+        rule.action != "allow" and _tool_matches(rule, name, lambda: None) for rule in rules
     )
 
 
@@ -553,9 +611,10 @@ def held_without_card(
 ) -> bool:
     """``may_gate`` in one chat, for calls Unsloth cannot stop: automatic document search, provider-run tools."""
     rules = _active_rules()
+    by_server = functools.cache(lambda: _named_after_server(name))
     return rules is None or any(
         rule.action != "allow"
-        and _tool_matches(rule, name)
+        and _tool_matches(rule, name, by_server)
         and _scope_matches(rule, model, session_id, thread_id)
         for rule in rules
     )
