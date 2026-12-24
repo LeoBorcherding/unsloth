@@ -8,9 +8,10 @@ import {
   gpuTelemetryRows,
   selectedDetailMetrics,
 } from "@/components/monitor-details";
+import { useTemperatureUnit } from "@/lib/temperature-unit";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
-import { Progress } from "@/components/ui/progress";
+import { UsageProgress } from "@/components/ui/progress";
 import { Switch } from "@/components/ui/switch";
 import { formatBytes } from "@/features/hub";
 import { FolderBrowser } from "@/features/model-picker";
@@ -59,8 +60,14 @@ import {
 } from "../components/cache-storage-rows";
 import { DeveloperModeSection } from "../components/developer-mode-section";
 import { EngineVersionsSection } from "../components/engine-versions-section";
+import { IgpuCarveoutTipRow } from "../components/igpu-carveout-tip-row";
 import { LlamaBackendSection } from "../components/llama-backend-section";
 import { ModelMemorySection } from "../components/model-memory-section";
+import {
+  MonitorRefreshSetting,
+  MonitorWindowSetting,
+} from "../components/monitor-window-setting";
+import { ProjectsHomeSetting } from "../components/projects-home-setting";
 import { SettingsRow } from "../components/settings-row";
 import { SettingsSection } from "../components/settings-section";
 import {
@@ -76,8 +83,13 @@ import {
   monitorRefreshMs,
 } from "@/components/monitor-refresh";
 import { useMonitorOverlayStore } from "../stores/monitor-overlay-store";
+import {
+  backendLabel as torchBackendLabel,
+  type OtherVendorGpuDevice,
+  otherVendorGpuRows,
+} from "../lib/other-vendor-gpus";
 import { MemoryShareBar } from "@/components/monitor-memory";
-import { inferenceGpuDisjoint, poolSplit } from "@/components/monitor-share";
+import { displayedInferenceCards, poolSplit } from "@/components/monitor-share";
 import { useLoadedModels } from "@/features/loaded-models/use-loaded-models";
 import {
   holdsModelsInVram,
@@ -94,7 +106,9 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { useSettingsPanelPrefsStore } from "../stores/settings-panel-prefs-store";
-import { ArrowUpRight01Icon } from "@hugeicons/core-free-icons";
+import { ActivityIcon, ArrowUpRight01Icon } from "@hugeicons/core-free-icons";
+import { useNavigate } from "@tanstack/react-router";
+import { ArrowRightIcon } from "lucide-react";
 import { HugeiconsIcon } from "@hugeicons/react";
 
 const POLL_MS = 3000;
@@ -106,12 +120,6 @@ function isFiniteNumber(value: number | null | undefined): value is number {
 function clampPercent(value: number | null | undefined): number {
   if (!isFiniteNumber(value)) return 0;
   return Math.max(0, Math.min(100, value));
-}
-
-function usageIndicatorClass(percent: number): string {
-  if (percent >= 90) return "bg-[#df4530] dark:bg-[#ef5b40]";
-  if (percent >= 70) return "bg-amber-500";
-  return "bg-control-accent";
 }
 
 function usagePillClass(percent: number | null): string {
@@ -226,11 +234,10 @@ function MetricTile({
         ) : null}
       </div>
       {showUsage && (
-        <Progress
+        <UsageProgress
           value={percentKnown ? safePercent : 0}
           aria-label={label}
-          className="mt-auto h-1.5 rounded-full bg-muted dark:bg-[rgb(0_0_0_/_calc(0.4*var(--contrast-wash-gain,1)))]"
-          indicatorClassName={usageIndicatorClass(safePercent)}
+          className="mt-auto"
         />
       )}
       {children ? <div className="mt-auto">{children}</div> : null}
@@ -281,9 +288,7 @@ interface GpuTorchMismatch {
   reason?: string;
   torch_version?: string | null;
   physical_count?: number;
-  /** An AMD device node this account cannot open, and the command that opens it. */
   permission_hint?: string | null;
-  /** The closed node fully explains a ROCm wheel, so the reinstall advice is wrong. */
   permission_hint_only?: boolean;
 }
 
@@ -299,10 +304,13 @@ type GpuPhysicalInventory = SystemGpuInfo & {
   physical_devices?: PhysicalGpuDevice[];
   mismatch?: GpuTorchMismatch | null;
   driver_warning?: GpuDriverWarning | null;
+  other_vendor_devices?: OtherVendorGpuDevice[];
 };
 
 export function ResourcesTab() {
   const t = useT();
+  const temperatureUnit = useTemperatureUnit();
+  const navigate = useNavigate();
   const isOwner = useIsAccountOwner();
   const liveUpdates = useSettingsPanelPrefsStore((s) => s.resourcesLiveUpdates);
   const setLiveUpdates = useSettingsPanelPrefsStore(
@@ -683,10 +691,7 @@ export function ResourcesTab() {
     showShare: showUnslothShare,
     showBreakdown: showModelBreakdown,
     modelsInVram: discreteVram,
-    inferenceGpuElsewhere: inferenceGpuDisjoint(
-      systemInfo.gpu?.backend,
-      separateInferenceGpu?.backend,
-    ),
+    inferenceCards: displayedInferenceCards(systemInfo.gpu, systemInfo.inference_gpu),
     processGb: !hostUnread && processMb !== undefined ? processMb / 1024 : null,
     ramUsedGb: metrics.ramUsed,
     ramTotalGb: metrics.ramTotal,
@@ -709,6 +714,10 @@ export function ResourcesTab() {
   const physicalDevices = gpuMismatch
     ? (gpuInventory?.physical_devices ?? [])
     : [];
+  const otherVendorGpus = otherVendorGpuRows(
+    gpuInventory?.other_vendor_devices,
+    separateInferenceGpu?.available ? separateInferenceGpu : null,
+  );
   const rawDriverWarning = gpuInventory?.driver_warning ?? null;
   const driverWarning =
     rawDriverWarning?.driver_version &&
@@ -729,7 +738,7 @@ export function ResourcesTab() {
 
   return (
     <div className="settings-page">
-      <header className="flex flex-wrap items-start justify-between gap-3 pe-10">
+      <header className="flex flex-wrap items-start justify-between gap-3 pe-10 group-data-stacked/settings:pe-0">
         <div className="flex min-w-0 flex-col gap-1">
           <h1 className="text-xl font-semibold font-heading">
             {t("settings.resources.title")}
@@ -740,6 +749,20 @@ export function ResourcesTab() {
         </div>
         {/* Top edge on the h1's cap top (text-xl at leading 1.4; Hellix: 0.322em). */}
         <div className="mt-[calc(var(--text-xl)*0.322)] flex min-w-0 flex-wrap items-center gap-2">
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            className="shrink-0"
+            onClick={() => {
+              useSettingsDialogStore.getState().closeDialog();
+              void navigate({ to: "/monitor" });
+            }}
+          >
+            <HugeiconsIcon icon={ActivityIcon} data-icon="inline-start" strokeWidth={1.75} />
+            {t("shell.navigation.monitor")}
+            <ArrowRightIcon data-icon="inline-end" strokeWidth={1.75} />
+          </Button>
           <label className="flex h-9 shrink-0 items-center gap-4 rounded-full border border-border/60 px-3.5 text-xs font-medium text-foreground">
             <span>{t("settings.resources.liveUpdates")}</span>
             <Switch
@@ -1003,6 +1026,7 @@ export function ResourcesTab() {
             </Button>
           </div>
         ) : null}
+        <IgpuCarveoutTipRow />
         {/* Physically present, torch-unusable cards. Their own block, above the
             device rows and visually separate from them, because nothing here is
             selectable: the rows below are what a model can be loaded onto. */}
@@ -1032,6 +1056,42 @@ export function ResourcesTab() {
                       ? formatGiB(device.memory_total_gb)
                       : unknownLabel
                   } · ${t("settings.resources.gpu.unusableDevice")}`}
+                </span>
+              </div>
+            ))}
+          </div>
+        ) : null}
+        {otherVendorGpus.length > 0 ? (
+          <div className="flex flex-col gap-2 border-b border-border/60 py-3">
+            <p className="text-sm text-muted-foreground">
+              {t("settings.resources.gpu.otherVendorNote", {
+                backend: torchBackendLabel(gpuInventory?.backend),
+              })}
+            </p>
+            {otherVendorGpus.map((device) => (
+              <div
+                key={device.key}
+                className="flex min-w-0 items-center justify-between gap-4 text-xs text-muted-foreground opacity-70"
+              >
+                <span className="min-w-0 truncate">
+                  {device.name ??
+                    t("settings.resources.gpu.vendorDevice", {
+                      vendor: device.vendorLabel,
+                    })}
+                </span>
+                <span className="shrink-0 font-mono tabular-nums">
+                  {[
+                    device.qualifiedId,
+                    device.memoryTotalGb === null
+                      ? unknownLabel
+                      : formatGiB(device.memoryTotalGb),
+                    device.runsGguf
+                      ? t("settings.resources.gpu.runsGguf")
+                      : null,
+                    t("settings.resources.gpu.notTrainable"),
+                  ]
+                    .filter(Boolean)
+                    .join(" · ")}
                 </span>
               </div>
             ))}
@@ -1176,7 +1236,7 @@ export function ResourcesTab() {
                 ? `${t("settings.resources.liveMonitor.gpuLoad")} ${formatPercent(telemetry.loadPct)}`
                 : null,
               telemetry?.temperatureC != null
-                ? formatTemperature(telemetry.temperatureC)
+                ? formatTemperature(telemetry.temperatureC, temperatureUnit)
                 : null,
               telemetry?.powerDrawW != null
                 ? formatPower(telemetry.powerDrawW, telemetry.powerLimitW)
@@ -1443,6 +1503,7 @@ export function ResourcesTab() {
               {t("settings.resources.storage.changeAction")}
             </Button>
           </SettingsCardRow>
+          {isOwner ? <ProjectsHomeSetting /> : null}
           <CacheStorageRows cache={cache} />
         </SettingsCard>
       </SettingsSection>
@@ -1456,6 +1517,11 @@ export function ResourcesTab() {
         confirmLabel={t("settings.resources.storage.chooseAction")}
         showModelHints={false}
       />
+
+      <SettingsSection title={t("settings.resources.monitorPage")}>
+        <MonitorRefreshSetting />
+        <MonitorWindowSetting />
+      </SettingsSection>
 
       {isOwner ? <DeveloperModeSection /> : null}
 
