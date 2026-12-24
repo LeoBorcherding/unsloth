@@ -244,6 +244,7 @@ impl MimirAgentBuilder {
             observation_parent_agent_id: None,
             cache_scope_id: workspace_cache_scope(&self.session.cwd),
             child_attempt: None,
+            lora_adapters: None,
         })
     }
 
@@ -289,6 +290,7 @@ impl MimirAgentBuilder {
             observation_parent_agent_id: Some(self.session.id.clone()),
             cache_scope_id: workspace_cache_scope(&self.session.cwd),
             child_attempt: Some(attempt),
+            lora_adapters: launch.lora_adapters,
         })
     }
 
@@ -338,6 +340,7 @@ struct AgentBuild<'a> {
     observation_parent_agent_id: Option<String>,
     cache_scope_id: String,
     child_attempt: Option<Arc<dyn Fn() -> u32 + Send + Sync>>,
+    lora_adapters: Option<Vec<mimir_provider::LoraAdapter>>,
 }
 
 impl MimirAgentBuilder {
@@ -365,6 +368,7 @@ impl MimirAgentBuilder {
             observation_parent_agent_id,
             cache_scope_id,
             child_attempt,
+            lora_adapters,
         } = request;
         let session = &self.session;
         let summary_connection = self
@@ -491,6 +495,9 @@ impl MimirAgentBuilder {
 
         if let Some(role_prompt) = role_prompt {
             builder = builder.role_prompt(role_prompt);
+        }
+        if let Some(adapters) = lora_adapters {
+            builder = builder.lora_adapters(adapters);
         }
 
         if let Some(tokens) = connection.max_output_tokens() {

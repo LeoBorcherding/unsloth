@@ -1425,3 +1425,32 @@ async fn hard_cancel_returns_settled_partial_thinking_response() {
             )
     ));
 }
+
+#[tokio::test]
+async fn every_request_on_the_configured_model_carries_the_lora_set() {
+    let provider = CapturingProvider::new([StopReason::EndTurn]);
+    let adapters = vec![mimir_provider::LoraAdapter {
+        adapter: mimir_provider::LoraAdapterRef::Name("math-lora".into()),
+        scale: 0.75,
+    }];
+    let agent = Arc::new(
+        Agent::builder()
+            .provider(provider.clone())
+            .model("model")
+            .lora_adapters(adapters.clone())
+            .build()
+            .unwrap(),
+    );
+    agent
+        .run_stream(RunInput::new("integrate x^2"))
+        .collect()
+        .await
+        .unwrap();
+    let requests = provider.requests();
+    assert!(!requests.is_empty());
+    assert!(
+        requests
+            .iter()
+            .all(|request| request.options.lora_adapters.as_ref() == Some(&adapters))
+    );
+}

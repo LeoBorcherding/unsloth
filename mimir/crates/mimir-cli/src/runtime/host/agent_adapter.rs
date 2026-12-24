@@ -188,6 +188,7 @@ pub(super) fn guest_agent_run_service(
             launch_overrides: crate::subagents::runs::SubagentLaunchOverrides {
                 model: request.model,
                 reasoning_level,
+                adapters: None,
             },
             attempt: guest_agent_attempt(
                 brief,

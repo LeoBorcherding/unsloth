@@ -5,20 +5,22 @@
 //! Connects the catalog and model resolver to Mimir's agent builder.
 
 use mimir_agent::profiles::{
-    AgentBackgroundHint, AgentIsolation, AgentMcpScope, AgentProfileCatalog,
+    AgentAdapter, AgentBackgroundHint, AgentIsolation, AgentMcpScope, AgentProfileCatalog,
     AgentProfileDescriptor, AgentProfileOwner, AgentProfileRequirements, AgentToolFilter,
     PinnedAgentProfile,
 };
 use mimir_provider::registry::ProviderCredential;
 use mimir_tools::PermissionLevel;
 use mimir_types::SessionMode;
-use std::collections::{BTreeSet, HashMap};
+use std::borrow::Cow;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::num::NonZeroU64;
 use std::path::PathBuf;
 use std::sync::Arc;
 
 use crate::{
     agent::{self, tools::tool_view_for_agent},
+    config::SubagentProfileOverride,
     llm::connection::{Connection, connection_for_saved_model, selectable_model_rows},
     session::SessionConfig,
 };
@@ -167,6 +169,7 @@ fn configure_catalog(
             &policy,
             &resolver,
             parent_connection.provider_id(),
+            &session.subagents.profiles,
         )
         .1,
     );
@@ -191,16 +194,36 @@ fn configure_catalog(
     runs.bind_catalog(runtime);
     warnings
 }
+/// The descriptor with `subagents.profiles.<name>` from settings laid over it.
+pub(super) fn with_settings_override<'a>(
+    descriptor: &'a AgentProfileDescriptor,
+    profiles: &BTreeMap<String, SubagentProfileOverride>,
+) -> Cow<'a, AgentProfileDescriptor> {
+    let Some(entry) = profiles.get(&descriptor.name) else {
+        return Cow::Borrowed(descriptor);
+    };
+    let mut descriptor = descriptor.clone();
+    if let Some(model) = &entry.model {
+        descriptor.model_class = Some(model.clone());
+    }
+    if let Some(adapters) = &entry.adapters {
+        descriptor.adapters = Some(adapters.clone());
+    }
+    Cow::Owned(descriptor)
+}
+
 fn project_types(
     catalog: &AgentProfileCatalog,
     policy: &ProfilePolicy,
     resolver: &ModelResolver,
     parent_provider: &str,
+    profiles: &BTreeMap<String, SubagentProfileOverride>,
 ) -> (Vec<SubagentType>, Vec<String>) {
     let mut rows = Vec::new();
     let mut warnings = Vec::new();
     for profile in catalog.snapshot().profiles() {
-        let descriptor = profile.descriptor();
+        let descriptor = with_settings_override(profile.descriptor(), profiles);
+        let descriptor = descriptor.as_ref();
         if unavailable_reason(descriptor, policy).is_some() {
             continue;
         }
@@ -286,6 +309,7 @@ pub(crate) fn guest_profile_descriptor(
             AgentMcpScope::Named(profile.mcp_servers.into_iter().collect())
         },
         model_class: profile.model_class,
+        adapters: None,
         reasoning_level: profile.reasoning_level,
         timeout_seconds,
         skills: profile.skills,
@@ -506,6 +530,7 @@ impl CatalogRuntime {
             &self.policy,
             &self.resolver,
             self.parent_connection.provider_id(),
+            &self.session.subagents.profiles,
         )
         .0
     }
@@ -559,7 +584,9 @@ impl CatalogRuntime {
                 profile.name()
             ));
         }
-        let descriptor = profile.descriptor();
+        let descriptor =
+            with_settings_override(profile.descriptor(), &self.session.subagents.profiles);
+        let descriptor = descriptor.as_ref();
         let reasoning = descriptor
             .reasoning_level
             .as_deref()
@@ -585,6 +612,7 @@ impl CatalogRuntime {
             &self.session,
             &self.credentials,
         )?;
+        let lora_adapters = launch_adapters(&request.launch_overrides, descriptor);
         let definition_timeout = descriptor.timeout_seconds;
         let preloaded_skills = descriptor
             .skills
@@ -622,6 +650,7 @@ impl CatalogRuntime {
             mode,
             plan_eligible: eligible,
             connection,
+            lora_adapters,
             effective_tools,
             mcp_servers: descriptor.mcp_servers.clone(),
             preloaded_skills,
@@ -656,6 +685,132 @@ fn resolve_connection(
     let Some(target) = target else {
         return Ok(parent.clone());
     };
+    refuse_second_studio_model(
+        &descriptor.name,
+        parent.provider_id(),
+        parent.model(),
+        &target,
+    )?;
     connection_for_saved_model(&target.provider_id, &target.model_id, session, credentials)
         .map_err(|error| error.to_string())
+}
+
+/// Studio serves one local model per Coding chat and never evicts one in use, so a child
+/// on another local base could only fail mid-run. Say so before launch instead.
+fn refuse_second_studio_model(
+    agent: &str,
+    parent_provider: &str,
+    parent_model: &str,
+    target: &ModelTarget,
+) -> Result<(), String> {
+    let studio = crate::runtime::studio_local::PROVIDER;
+    if parent_provider == studio && target.provider_id == studio && target.model_id != parent_model
+    {
+        return Err(format!(
+            "Subagent '{agent}' asks for local model '{}', but this chat already runs '{parent_model}' and Studio loads one local model per chat. \
+             Give the subagent LoRA adapters on '{parent_model}' instead, or pick a hosted model for it.",
+            target.model_id,
+        ));
+    }
+    Ok(())
+}
+
+/// The task's own adapters, else the profile's (settings, then definition); `None` keeps the server's.
+fn launch_adapters(
+    overrides: &super::runs::SubagentLaunchOverrides,
+    descriptor: &AgentProfileDescriptor,
+) -> Option<Vec<mimir_provider::LoraAdapter>> {
+    overrides
+        .adapters
+        .as_ref()
+        .or(descriptor.adapters.as_ref())
+        .map(|adapters| adapters.iter().map(AgentAdapter::to_request).collect())
+}
+
+#[cfg(test)]
+mod adapter_tests {
+    use super::*;
+    use crate::subagents::runs::SubagentLaunchOverrides;
+
+    fn adapter(name: &str, scale: f32) -> AgentAdapter {
+        AgentAdapter::new(name, scale).unwrap()
+    }
+
+    fn descriptor(adapters: Option<Vec<AgentAdapter>>) -> AgentProfileDescriptor {
+        let (_, mut descriptor) = super::super::definition::builtins()[1].clone();
+        descriptor.adapters = adapters;
+        descriptor
+    }
+
+    #[test]
+    fn settings_override_any_agent_including_built_ins() {
+        let base = descriptor(None);
+        let profiles = BTreeMap::from([(
+            base.name.clone(),
+            SubagentProfileOverride {
+                model: Some("qwen3-4b".into()),
+                adapters: Some(vec![adapter("code-lora", 0.5)]),
+            },
+        )]);
+        let effective = with_settings_override(&base, &profiles);
+        assert_eq!(effective.model_class.as_deref(), Some("qwen3-4b"));
+        assert_eq!(effective.adapters, Some(vec![adapter("code-lora", 0.5)]));
+        assert!(matches!(
+            with_settings_override(&base, &BTreeMap::new()),
+            Cow::Borrowed(_)
+        ));
+    }
+
+    #[test]
+    fn the_task_overrides_the_profile_and_nothing_keeps_the_server_set() {
+        let profile = descriptor(Some(vec![adapter("math-lora", 1.0)]));
+        let none = SubagentLaunchOverrides::default();
+        let task = SubagentLaunchOverrides {
+            adapters: Some(vec![adapter("0", 0.25)]),
+            ..SubagentLaunchOverrides::default()
+        };
+        assert_eq!(
+            launch_adapters(&none, &profile),
+            Some(vec![mimir_provider::LoraAdapter {
+                adapter: mimir_provider::LoraAdapterRef::Name("math-lora".into()),
+                scale: 1.0,
+            }])
+        );
+        assert_eq!(
+            launch_adapters(&task, &profile),
+            Some(vec![mimir_provider::LoraAdapter {
+                adapter: mimir_provider::LoraAdapterRef::Id(0),
+                scale: 0.25,
+            }])
+        );
+        assert_eq!(launch_adapters(&none, &descriptor(None)), None);
+    }
+
+    #[test]
+    fn a_second_studio_base_is_refused_before_launch() {
+        let studio = crate::runtime::studio_local::PROVIDER;
+        let target = |provider: &str, model: &str| ModelTarget {
+            provider_id: provider.into(),
+            model_id: model.into(),
+        };
+        let error =
+            refuse_second_studio_model("blender", studio, "qwen3-4b", &target(studio, "llama-8b"))
+                .unwrap_err();
+        assert!(
+            error.contains("one local model per chat")
+                && error.contains("LoRA adapters on 'qwen3-4b'")
+        );
+        assert!(
+            refuse_second_studio_model("blender", studio, "qwen3-4b", &target(studio, "qwen3-4b"))
+                .is_ok()
+        );
+        assert!(
+            refuse_second_studio_model("blender", studio, "qwen3-4b", &target("openai", "gpt-5"))
+                .is_ok()
+        );
+        assert!(
+            refuse_second_studio_model("blender", "openai", "gpt-5", &target(studio, "llama-8b"))
+                .is_ok()
+        );
+    }
 }

@@ -76,7 +76,12 @@ pub(crate) fn apply_model_request(
     request.max_tokens = effective.max_tokens;
     request.temperature = effective.temperature;
     request.stop_sequences = effective.stop_sequences;
+    // Guests never see the adapter set; it stays bound to the model it was chosen for.
+    let lora_adapters = request.options.lora_adapters.take();
     request.options = provider_options_from_wit(effective.options);
+    if request.model == original_model {
+        request.options.lora_adapters = lora_adapters;
+    }
     Ok(request)
 }
 
@@ -1047,6 +1052,7 @@ fn provider_options_from_wit(options: wit::ProviderOptions) -> ProviderOptions {
             wit::ToolChoice::Required => ToolChoice::Required,
         },
         openai: openai_options_from_wit(options.openai),
+        lora_adapters: None,
     }
 }
 
@@ -1232,4 +1238,26 @@ fn host_index_to_wit(index: usize, label: &str) -> Result<u64, String> {
 
 fn wit_index_to_host(index: u64, label: &str) -> Result<usize, String> {
     usize::try_from(index).map_err(|_| format!("{label} exceeds host range"))
+}
+
+#[cfg(test)]
+mod lora_adapter_tests {
+    use super::*;
+
+    #[test]
+    fn a_guest_round_trip_keeps_the_adapter_set_only_on_the_same_model() {
+        let mut request = CompletionRequest::new("qwen3-4b");
+        request.options.lora_adapters = Some(vec![mimir_provider::LoraAdapter {
+            adapter: mimir_provider::LoraAdapterRef::Name("math-lora".into()),
+            scale: 1.0,
+        }]);
+        let unchanged = model_request_to_wit(&request).unwrap();
+        let kept = apply_model_request(request.clone(), unchanged).unwrap();
+        assert_eq!(kept.options.lora_adapters, request.options.lora_adapters);
+
+        let mut rerouted = model_request_to_wit(&request).unwrap();
+        rerouted.model = "other-model".into();
+        let dropped = apply_model_request(request, rerouted).unwrap();
+        assert_eq!(dropped.options.lora_adapters, None);
+    }
 }

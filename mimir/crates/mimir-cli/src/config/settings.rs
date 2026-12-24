@@ -95,6 +95,22 @@ fn apply_settings_json(settings: &mut MimirSettings, value: &Value, warnings: &m
                 .push("Ignoring subagents.maxConcurrent: expected a positive integer".to_string()),
         }
     }
+    if let Some(profiles) = value
+        .pointer("/subagents/profiles")
+        .and_then(Value::as_object)
+    {
+        for (name, entry) in profiles {
+            match parse_subagent_profile(entry) {
+                Ok(profile) => {
+                    settings
+                        .subagents
+                        .profiles
+                        .insert(name.trim().to_string(), profile);
+                }
+                Err(error) => warnings.push(format!("Ignoring subagents.profiles.{name}: {error}")),
+            }
+        }
+    }
 
     if let Some(provider) = value
         .pointer("/runtime/webSearchProvider")
@@ -109,6 +125,33 @@ fn apply_settings_json(settings: &mut MimirSettings, value: &Value, warnings: &m
             ));
         }
     }
+}
+
+fn parse_subagent_profile(value: &Value) -> Result<super::SubagentProfileOverride, String> {
+    let object = value
+        .as_object()
+        .ok_or_else(|| "expected an object with model and/or adapters".to_string())?;
+    if let Some(key) = object
+        .keys()
+        .find(|key| !matches!(key.as_str(), "model" | "adapters"))
+    {
+        return Err(format!("unknown field {key:?}"));
+    }
+    let model = match object.get("model") {
+        None | Some(Value::Null) => None,
+        Some(model) => Some(
+            non_empty_string(model)
+                .ok_or_else(|| "model must be a non-empty string".to_string())?,
+        ),
+    };
+    let adapters = match object.get("adapters") {
+        None | Some(Value::Null) => None,
+        Some(adapters) => Some(crate::subagents::parse_adapters(
+            serde_json::from_value(adapters.clone())
+                .map_err(|_| "adapters must be a list of names or {name, scale}".to_string())?,
+        )?),
+    };
+    Ok(super::SubagentProfileOverride { model, adapters })
 }
 
 fn non_empty_string(value: &Value) -> Option<String> {

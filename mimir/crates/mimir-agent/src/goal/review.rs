@@ -76,6 +76,7 @@ pub(crate) async fn review(
             local_cache_prompt: cache_policy.local_cache_prompt,
             tool_choice: mimir_provider::ToolChoice::Auto,
             openai: agent.model.openai.clone(),
+            lora_adapters: agent.model.lora_adapters.clone(),
         },
     };
 

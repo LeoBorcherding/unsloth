@@ -7,8 +7,8 @@
 use std::{collections::BTreeSet, num::NonZeroU64};
 
 use mimir_agent::profiles::{
-    AgentBackgroundHint, AgentIsolation, AgentMcpScope, AgentProfileDescriptor, AgentProfileOwner,
-    AgentProfileRequirements, AgentToolFilter,
+    AgentAdapter, AgentBackgroundHint, AgentIsolation, AgentMcpScope, AgentProfileDescriptor,
+    AgentProfileOwner, AgentProfileRequirements, AgentToolFilter,
 };
 use serde::Deserialize;
 
@@ -76,11 +76,52 @@ struct DiskFrontmatter {
     #[serde(default)]
     model: Option<String>,
     #[serde(default)]
+    adapters: Option<Vec<AdapterEntry>>,
+    #[serde(default)]
     reasoning_level: Option<String>,
     #[serde(default)]
     timeout_seconds: Option<u64>,
     #[serde(default)]
     skills: Vec<String>,
+}
+
+/// `math` (scale 1) or `{ name: math, scale: 0.8 }`.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(untagged)]
+pub(crate) enum AdapterEntry {
+    Name(String),
+    Scaled {
+        name: String,
+        #[serde(default = "default_adapter_scale")]
+        scale: f32,
+    },
+}
+
+const fn default_adapter_scale() -> f32 {
+    1.0
+}
+
+/// Most adapters one profile may stack; llama-server loads each one into VRAM.
+pub(crate) const MAX_ADAPTERS: usize = 16;
+
+pub(crate) fn parse_adapters(entries: Vec<AdapterEntry>) -> Result<Vec<AgentAdapter>, String> {
+    if entries.len() > MAX_ADAPTERS {
+        return Err(format!("adapters lists more than {MAX_ADAPTERS} entries"));
+    }
+    let mut seen = BTreeSet::new();
+    entries
+        .into_iter()
+        .map(|entry| {
+            let adapter = match entry {
+                AdapterEntry::Name(name) => AgentAdapter::new(&name, 1.0),
+                AdapterEntry::Scaled { name, scale } => AgentAdapter::new(&name, scale),
+            }?;
+            if !seen.insert(adapter.name.clone()) {
+                return Err(format!("adapter '{}' is listed twice", adapter.name));
+            }
+            Ok(adapter)
+        })
+        .collect()
 }
 
 pub(super) struct DefinitionValidation<'a> {
@@ -114,6 +155,7 @@ pub(super) fn parse_definition(
     let description = normalized_required(&frontmatter.description, "description")?;
     let instructions = normalized_required(body, "Markdown instruction body")?;
     let model = normalized_optional(frontmatter.model, "model")?;
+    let adapters = frontmatter.adapters.map(parse_adapters).transpose()?;
     let reasoning_level = frontmatter
         .reasoning_level
         .map(|value| {
@@ -188,6 +230,7 @@ pub(super) fn parse_definition(
             tools,
             mcp_servers,
             model_class: model,
+            adapters,
             reasoning_level: reasoning_level.map(|effort| effort.as_str().to_string()),
             timeout_seconds,
             skills: skills.into_iter().collect(),
@@ -251,6 +294,7 @@ fn builtin(role: mimir_types::SubagentRole) -> NativeProfile {
             tools,
             mcp_servers,
             model_class: None,
+            adapters: None,
             reasoning_level: None,
             timeout_seconds: None,
             skills: Vec::new(),
@@ -366,4 +410,78 @@ fn is_kebab_case(name: &str) -> bool {
         && name
             .bytes()
             .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
+}
+
+#[cfg(test)]
+mod adapter_tests {
+    use super::*;
+
+    fn parse(frontmatter: &str) -> Result<AgentProfileDescriptor, String> {
+        let empty = BTreeSet::new();
+        let validation = DefinitionValidation {
+            tools: &empty,
+            skills: &empty,
+            mcp_servers: &empty,
+        };
+        parse_definition(
+            std::path::Path::new("math.md"),
+            AgentProfileOwner::user_file("math.md"),
+            &format!("---\n{frontmatter}\n---\nSolve the math."),
+            &validation,
+        )
+        .map(|(_, descriptor)| descriptor)
+    }
+
+    #[test]
+    fn adapters_take_a_name_or_a_name_with_scale() {
+        let descriptor = parse(
+            "description: Math\nmodel: qwen3-4b\nadapters:\n  - math-lora\n  - { name: proofs-lora, scale: 0.5 }",
+        )
+        .unwrap();
+        assert_eq!(descriptor.model_class.as_deref(), Some("qwen3-4b"));
+        assert_eq!(
+            descriptor.adapters,
+            Some(vec![
+                AgentAdapter::new("math-lora", 1.0).unwrap(),
+                AgentAdapter::new("proofs-lora", 0.5).unwrap(),
+            ])
+        );
+    }
+
+    #[test]
+    fn no_adapters_key_keeps_the_servers_set_and_an_empty_list_turns_it_off() {
+        assert_eq!(parse("description: Math").unwrap().adapters, None);
+        assert_eq!(
+            parse("description: Math\nadapters: []").unwrap().adapters,
+            Some(Vec::new())
+        );
+    }
+
+    #[test]
+    fn bad_adapter_lists_are_refused() {
+        assert!(
+            parse("description: Math\nadapters: [math, math]")
+                .unwrap_err()
+                .contains("listed twice")
+        );
+        assert!(
+            parse("description: Math\nadapters: [\"  \"]")
+                .unwrap_err()
+                .contains("must not be empty")
+        );
+        assert!(
+            parse("description: Math\nadapters:\n  - { name: math, scale: .nan }")
+                .unwrap_err()
+                .contains("finite")
+        );
+        let many = (0..=MAX_ADAPTERS)
+            .map(|i| format!("a{i}"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        assert!(
+            parse(&format!("description: Math\nadapters: [{many}]"))
+                .unwrap_err()
+                .contains("more than")
+        );
+    }
 }

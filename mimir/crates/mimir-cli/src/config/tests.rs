@@ -651,3 +651,41 @@ fn auth_file_is_user_only_on_unix() {
         & 0o777;
     assert_eq!(mode, 0o600);
 }
+
+#[test]
+fn subagent_profiles_set_model_and_adapters_for_any_agent() {
+    let tempdir = tempfile::tempdir().expect("tempdir should be created");
+    let store = ConfigStore::from_agent_dir(tempdir.path().join("agent"));
+    fs::create_dir_all(store.agent_dir()).expect("agent config dir should be created");
+    fs::write(
+        store.settings_path(),
+        serde_json::json!({"subagents": {"profiles": {
+            "explore": {"adapters": ["code-lora", {"name": "docs-lora", "scale": 0.25}]},
+            "blender": {"model": "qwen3-4b", "adapters": []},
+            "broken": {"adapters": [{"name": "x", "scale": "high"}]},
+            "typo": {"adapter": ["x"]}
+        }}})
+        .to_string(),
+    )
+    .unwrap();
+    let (settings, warnings) = store.load_settings_with_project(tempdir.path(), false);
+    let profiles = &settings.subagents.profiles;
+    assert_eq!(
+        profiles["explore"].adapters,
+        Some(vec![
+            mimir_agent::profiles::AgentAdapter::new("code-lora", 1.0).unwrap(),
+            mimir_agent::profiles::AgentAdapter::new("docs-lora", 0.25).unwrap(),
+        ])
+    );
+    assert_eq!(profiles["explore"].model, None);
+    assert_eq!(profiles["blender"].model.as_deref(), Some("qwen3-4b"));
+    assert_eq!(profiles["blender"].adapters, Some(Vec::new()));
+    assert!(!profiles.contains_key("broken") && !profiles.contains_key("typo"));
+    assert_eq!(
+        warnings
+            .iter()
+            .filter(|w| w.starts_with("Ignoring subagents.profiles."))
+            .count(),
+        2
+    );
+}

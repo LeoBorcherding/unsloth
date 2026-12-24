@@ -278,6 +278,7 @@ struct ModelSettings {
     temperature: Option<f32>,
     reasoning: parking_lot::Mutex<ReasoningSettings>,
     openai: mimir_provider::OpenAiProviderOptions,
+    lora_adapters: Option<Vec<mimir_provider::LoraAdapter>>,
 }
 
 #[derive(Clone, Copy, Default)]

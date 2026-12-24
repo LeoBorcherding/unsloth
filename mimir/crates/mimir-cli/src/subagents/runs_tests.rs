@@ -83,6 +83,7 @@ pub(super) fn launch(description: &str, background: bool, timeout_seconds: u32) 
         plan_eligible: false,
         connection: test_connection(),
         effective_tools: Vec::new(),
+        lora_adapters: None,
         can_modify_workspace: false,
         mcp_servers: mimir_agent::profiles::AgentMcpScope::None,
         preloaded_skills: Vec::new(),
