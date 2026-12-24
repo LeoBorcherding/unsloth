@@ -150,7 +150,10 @@ fn resume_refuses_a_session_another_process_holds() {
     );
     // The fixed launch exits with an error; dropping settles either outcome.
     drop(tui);
-    assert!(screen.contains("Error: Session offline-restore"), "{screen}");
+    assert!(
+        screen.contains("Error: Session offline-restore"),
+        "{screen}"
+    );
     let sessions = canonical_session_files(&sandbox);
     assert_eq!(sessions.len(), 1, "left {sessions:?}\n{screen}");
 }

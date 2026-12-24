@@ -404,7 +404,10 @@ mod tests {
 
     #[test]
     fn display_path_leaves_posix_paths_alone() {
-        assert_eq!(display_path(Path::new("/home/u/project")), "/home/u/project");
+        assert_eq!(
+            display_path(Path::new("/home/u/project")),
+            "/home/u/project"
+        );
     }
 
     #[cfg(windows)]
