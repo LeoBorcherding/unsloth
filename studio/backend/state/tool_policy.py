@@ -159,11 +159,13 @@ def needs_tool_confirmation(
     session_id: Optional[str] = None,
     thread_id: Optional[str] = None,
     python_analyses = None,
+    apply_rules: bool = True,
 ) -> bool:
+    """``apply_rules=False`` when the caller has already applied the owner's tool rules."""
     from state.tool_hooks import evaluate as evaluate_tool_hooks
 
     # The owner's rules hold under Full access too; callers turn a deny into a refusal.
-    if evaluate_tool_hooks(name, arguments, session_id = session_id) is not None:
+    if apply_rules and evaluate_tool_hooks(name, arguments, session_id = session_id) is not None:
         return True
     if is_high_risk is None or never_needs is None:
         from core.inference import tools

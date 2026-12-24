@@ -94,12 +94,29 @@ def test_a_deny_rule_refuses_in_the_terminal_check_instead_of_asking(rules):
             check(mode, "rm -rf build", "/work/project")
 
 
-def test_an_ask_rule_asks_before_the_read_only_shortcut(rules):
+def test_an_ask_rule_is_not_asked_again_in_the_terminal_check(rules):
+    """studio.tool-rules asked at pre-execution; the terminal check only applies its mode."""
     from coding_sandbox_terminal import check
 
-    rules([{"name": "Deploy config", "tool": "terminal", "pattern": r"deploy\.yaml", "action": "ask"}])
-    assert check("auto", "cat config/deploy.yaml", "/work/project") == 10
-    assert check("auto", "cat config/other.yaml", "/work/project") == 0
+    rule = {"name": "Deploy", "tool": "terminal", "pattern": r"deploy", "action": "ask"}
+    commands = ("cat config/deploy.yaml", "./deploy.sh --prod")
+    without = [(mode, command, check(mode, command, "/work/project"))
+               for mode in ("ask", "auto") for command in commands]
+    rules([rule])
+    assert [(mode, command, check(mode, command, "/work/project"))
+            for mode in ("ask", "auto") for command in commands] == without
+    assert check("auto", "cat config/deploy.yaml", "/work/project") == 0
+    assert check("ask", "cat config/deploy.yaml", "/work/project") == 10
+
+
+def test_chat_still_asks_for_an_ask_rule(rules):
+    from state.tool_policy import needs_tool_confirmation
+
+    rules([{"name": "Deploy", "tool": "terminal", "pattern": r"deploy", "action": "ask"}])
+    kwargs = dict(confirm_tool_calls = False, bypass_permissions = True, permission_mode = "full",
+                  name = "terminal", arguments = {"command": "cat deploy.yaml"})
+    assert needs_tool_confirmation(**kwargs) is True
+    assert needs_tool_confirmation(**kwargs, apply_rules = False) is False
 
 
 @pytest.mark.parametrize("account", [
