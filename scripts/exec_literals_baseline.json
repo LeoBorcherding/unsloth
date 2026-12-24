@@ -63,7 +63,7 @@
       "sink": "exec",
       "digest": "8eda54117457df2d",
       "count": 1,
-      "reason": "REVIEW ME"
+      "reason": "Runs the user's own Python GRPO reward inside the OS-sandboxed reward worker (python_rewards.py launches it through os_sandbox in required mode, like the chat Python tool); running that code is the feature, the sandbox is the boundary, and the server process only ast-parses it."
     },
     {
       "file": "unsloth/models/_ga_window_sync.py",
