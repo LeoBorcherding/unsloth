@@ -95,6 +95,8 @@ def _resolve_pick(owner: str, name: str, task: str) -> Optional[MediaModelPick]:
     """The downloaded model *name* refers to. A retired FLUX.3 full copy that is not downloaded itself answers with
     what replaced it when that is downloaded: the base it copies, which Studio stages in that base's -FP8 mirror."""
     pick = resolve_local_media_model(name, task = task)
+    if pick is not None and owner == DIFFUSION:
+        return _prequant_base_as_repo(pick)
     if pick is not None or owner != DIFFUSION:
         return pick
     from core.inference.diffusion_families import mirror_repo, retired_full_copy_base
@@ -109,6 +111,25 @@ def _resolve_pick(owner: str, name: str, task: str) -> Optional[MediaModelPick]:
         # mirror), and a base the Images page already loaded answers the request without a reload.
         return MediaModelPick(base, base, None, "pipeline")
     return None
+
+
+def _prequant_base_as_repo(pick: MediaModelPick) -> MediaModelPick:
+    """A Fast FP8/INT8 base snapshot has no denoiser and fails a local-path load, so load it by repo id."""
+    if pick.gguf_filename or pick.model_kind not in (None, "pipeline"):
+        return pick
+    try:
+        from pathlib import Path
+
+        from core.inference.diffusion_prequant import cached_prequant_stands_in
+        from hub.utils.inventory_scan import snapshot_pipeline_missing_denoiser
+
+        if snapshot_pipeline_missing_denoiser(Path(pick.model_path)) and cached_prequant_stands_in(
+            pick.model_id
+        ):
+            return MediaModelPick(pick.model_id, pick.model_id, None, "pipeline")
+    except Exception as exc:  # noqa: BLE001 -- a failed probe keeps the pick as resolved
+        logger.debug("media auto-switch: prequant probe for %s failed: %s", pick.model_id, exc)
+    return pick
 
 
 def _retired_copy_as_base(pick: MediaModelPick) -> MediaModelPick:
@@ -221,23 +242,22 @@ async def _start_load(
 ) -> None:
     """Run the load its own route would run, as an API load rather than a user one."""
     partition = expected_partition(pick)
+    from core.inference.diffusion_families import retired_copy_loads_from_disk
+    from core.inference.media_locality import seeded_cache_repo, seeded_family_override
+
+    # By path the load would open dense shards a seeded snapshot never held; by repo id it plans the cached seed.
+    seeded_repo = None if pick.gguf_filename else seeded_cache_repo(pick.model_path)
+    # By id only the active cache is searched: a complete retired copy in an earlier Models folder keeps its path.
+    if seeded_repo and retired_copy_loads_from_disk(pick.model_path):
+        seeded_repo = None
+    model_path = seeded_repo or pick.model_path
     if owner == DIFFUSION:
-        from core.inference.diffusion_families import retired_copy_loads_from_disk
-        from core.inference.media_locality import flux3_seeded_cache_repo, seeded_family_override
         from models.inference import DiffusionLoadRequest
         from routes.inference import load_diffusion_model_gated
 
-        # A seeded FLUX.3 snapshot loads by its repo id (an API load is cache only), so the load plans the
-        # cached seed the locality check approved instead of opening dense shards the snapshot never held.
-        model_path = pick.model_path
         family_override = None
-        seeded_repo = None if pick.gguf_filename else flux3_seeded_cache_repo(pick.model_path)
-        # By id only the active cache is searched: a complete retired copy in an earlier Models folder keeps its path.
-        if seeded_repo and retired_copy_loads_from_disk(pick.model_path):
-            seeded_repo = None
         if seeded_repo:
-            model_path = seeded_repo
-            # The listing named the family from the snapshot's modular_model_index.json; an opaquely named repo id
+            # The listing named the family from the snapshot's manifest; an opaquely named repo id
             # carries no such evidence, so the load is told the family the manifest declared.
             family_override = seeded_family_override(pick.model_path, seeded_repo)
         await load_diffusion_model_gated(
@@ -257,7 +277,7 @@ async def _start_load(
         from routes.video import load_video_model_gated
         await load_video_model_gated(
             VideoLoadRequest(
-                model_path = pick.model_path,
+                model_path = model_path,
                 display_repo_id = pick.model_id,
                 gguf_filename = pick.gguf_filename,
                 model_kind = pick.model_kind,

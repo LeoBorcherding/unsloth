@@ -245,14 +245,18 @@ def _add_gguf_picks(
     return True
 
 
+def _is_pipeline_dir(path: Path | str) -> bool:
+    return any(
+        (Path(path) / name).is_file() for name in ("model_index.json", "modular_model_index.json")
+    )
+
+
 def _loadable_directory(load_dir: Path) -> bool:
     """Only a full pipeline or one checkpoint is loadable: several with no index is ambiguous."""
     from core.inference.diffusion_local_files import resolve_local_single_file
 
     try:
-        if any(
-            (load_dir / name).is_file() for name in ("model_index.json", "modular_model_index.json")
-        ):
+        if _is_pipeline_dir(load_dir):
             return True
     except OSError:
         return False
@@ -558,8 +562,39 @@ def resolve_local_media_model(name: str, *, task: str) -> Optional[MediaModelPic
     """The downloaded *task* model *name* refers to, or None."""
     if not isinstance(name, str) or not name.strip():
         return None
-    pick = _cached_index(task).get(name.strip().lower())
+    index = _cached_index(task)
+    pick = index.get(name.strip().lower())
+    if pick is None:
+        # Studio stores a mirrored vendor base under its unsloth mirror, which the listing shows
+        from core.inference.diffusion_families import mirror_repo
+
+        mirror = mirror_repo(name)
+        pick = index.get(mirror.lower()) if mirror else None
+        # Some mirrors are a -GGUF or -FP8 repo: a quantized file there is not the base that was named.
+        if pick is not None and (pick.gguf_filename or not _is_pipeline_dir(pick.model_path)):
+            return None
     return None if pick is _AMBIGUOUS else pick
+
+
+def picks_by_row(task: str) -> list[tuple[Any, list[MediaModelPick]]]:
+    """Per model, not one _task_picks call: that drops a name two models share."""
+    from utils.account_context import current_account_id
+    from utils.scan_memo import scan_memo
+
+    with scan_memo():
+        rows = [row for row in _cached_rows(current_account_id())[1] if not row.folded]
+        return [
+            (
+                row.info,
+                [
+                    p
+                    for p in dict.fromkeys(_task_picks([row], task).values())
+                    if p is not _AMBIGUOUS
+                ],
+            )
+            for row in rows
+            if row.task == task
+        ]
 
 
 def available_media_model_ids(task: str) -> list[str]:
@@ -606,15 +641,8 @@ def resident_is_pick(status: dict[str, Any], name: str, pick: MediaModelPick) ->
     """A modular MiniMax-H3 build is its own partition: a resident ref2va does not answer for it."""
     if not status.get("loaded"):
         return False
-    resident = str(status.get("repo_id") or "").strip().lower()
-    if not resident:
-        return False
-    aliases = {name.strip().lower(), pick.model_id.strip().lower()}
-    # not case-folded: /models/Foo and /models/foo are different models where the filesystem says so
-    same_path = os.path.normcase(str(status.get("repo_id") or "").strip()) == os.path.normcase(
-        pick.model_path.strip()
-    )
-    if resident not in aliases and not same_path:
+    resident = str(status.get("repo_id") or "")
+    if not any(same_identity(resident, alias) for alias in (name, pick.model_id, pick.model_path)):
         return False
     if not partition_matches(status, pick):
         return False
