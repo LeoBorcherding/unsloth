@@ -709,6 +709,11 @@ impl SessionHost {
         request
             .tool_extensions
             .insert(crate::session::FollowUpQueue::default());
+        if !request.interactive {
+            request
+                .tool_extensions
+                .insert(mimir_tools::ask_user::NoApprover);
+        }
         if request.session_config.approve_changes {
             request
                 .tool_extensions

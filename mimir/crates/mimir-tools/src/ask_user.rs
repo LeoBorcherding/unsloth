@@ -180,6 +180,12 @@ impl ChangeApproval {
     }
 }
 
+/// Tool-context extension marking a session where nobody answers user
+/// requests, such as a headless run. An approval asked there is refused rather
+/// than left waiting.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct NoApprover;
+
 /// The action captured at interception, before the exact answer waiter is published.
 #[derive(Debug, Clone)]
 pub struct ToolApprovalDetails {

@@ -115,6 +115,21 @@ pub(super) async fn run_tool_pre_execution(
             })
         }
         ToolPreExecutionOutcome::Ask(effective, reason) => {
+            if request
+                .tool_ctx
+                .extensions
+                .get::<mimir_tools::ask_user::NoApprover>()
+                .is_some()
+            {
+                let reason = format!("{}; nobody can approve in this session", reason.trim());
+                return Err(effective_pre_failure(
+                    effective,
+                    ToolResult::refused(
+                        format!("Tool execution denied: {reason}"),
+                        ToolOutcome::Refused { reason },
+                    ),
+                ));
+            }
             request_tool_approval(request, effective, reason).await
         }
         ToolPreExecutionOutcome::Deny(effective, reason) => Err(effective_pre_failure(

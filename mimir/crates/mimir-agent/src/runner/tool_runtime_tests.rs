@@ -2561,6 +2561,56 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn an_asked_approval_is_refused_when_nobody_can_answer() {
+        let executions = Arc::new(AtomicUsize::new(0));
+        let interception = crate::AgentInterception::default();
+        let _registration = interception.intercept_tool_pre_execution(
+            crate::InterceptionOwner::native("approval-test"),
+            crate::InterceptionPlacement::Normal,
+            |input| async move {
+                Ok(crate::ToolPreExecutionOutcome::Ask(
+                    input,
+                    "Plugin policy".into(),
+                ))
+            },
+        );
+        let agent = Agent::builder()
+            .provider(mimir_test_support::NoopProvider::new())
+            .tool(StrictSchemaTool(Arc::clone(&executions)))
+            .agent_interception(interception)
+            .build()
+            .expect("agent should build");
+        let state = tool_state(&agent);
+        state
+            .tool_ctx
+            .extensions
+            .insert(mimir_tools::ask_user::NoApprover);
+        let results = tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            run_tools_parallel(
+                &agent,
+                &state.tool_ctx,
+                &[(
+                    "call-0".to_string(),
+                    "StrictSchema".to_string(),
+                    json!({"value": "file-0.txt"}),
+                )],
+                tool_batch_metadata(&state, ToolInvocationOrigin::Model),
+            ),
+        )
+        .await
+        .expect("an approval nobody can answer settles at once");
+        assert_eq!(executions.load(Ordering::SeqCst), 0);
+        let result = &results[0].result;
+        assert!(result.is_error);
+        assert_eq!(
+            result.content,
+            "Tool execution denied: Plugin policy; nobody can approve in this session"
+        );
+        assert_eq!(result.retry_policy, ToolRetryPolicy::Refused);
+    }
+
+    #[tokio::test]
     async fn change_approval_asks_before_writes_and_commands() {
         let temp = tempfile::tempdir().expect("tempdir should be created");
         std::fs::write(temp.path().join("kept.txt"), "kept\n").expect("fixture should be written");
