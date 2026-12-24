@@ -160,6 +160,26 @@ impl Drop for AskUserWait {
     }
 }
 
+/// Tool-context extension that asks the person before a shell command, a file
+/// write or a file edit runs. Where nobody can answer, those calls are refused.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ChangeApproval {
+    /// Whether a frontend answers this session's user requests.
+    pub can_ask: bool,
+}
+
+impl ChangeApproval {
+    /// Whether a call of `tool` with `input` needs this approval.
+    #[must_use]
+    pub fn covers(tool: &str, input: &Value) -> bool {
+        match tool {
+            crate::tool_names::WRITE_FILE | crate::tool_names::EDIT_FILE => true,
+            crate::tool_names::SHELL => input.get("action").is_none_or(|action| action == "run"),
+            _ => false,
+        }
+    }
+}
+
 /// The action captured at interception, before the exact answer waiter is published.
 #[derive(Debug, Clone)]
 pub struct ToolApprovalDetails {

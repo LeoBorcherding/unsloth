@@ -82,12 +82,38 @@ pub(super) async fn run_tool_pre_execution(
         }
     };
     match outcome {
-        ToolPreExecutionOutcome::Continue(effective) => Ok(EffectiveToolPreExecution {
-            input: effective.input,
+        ToolPreExecutionOutcome::Continue(effective) => {
+            // Asked after every interceptor, so the person approves the input that runs.
+            if let Some(policy) = request
+                .tool_ctx
+                .extensions
+                .get::<mimir_tools::ask_user::ChangeApproval>()
+                && mimir_tools::ask_user::ChangeApproval::covers(
+                    effective.tool_name(),
+                    &effective.input,
+                )
+            {
+                let reason = "approval is on for commands and file changes".to_string();
+                if policy.can_ask {
+                    return request_tool_approval(request, effective, reason).await;
+                }
+                return Err(effective_pre_failure(
+                    effective,
+                    ToolResult::refused(
+                        format!(
+                            "Tool execution denied: {reason}, and nobody can approve in this session"
+                        ),
+                        ToolOutcome::Refused { reason },
+                    ),
+                ));
+            }
+            Ok(EffectiveToolPreExecution {
+                input: effective.input,
 
-            approved: false,
-            context: effective.context,
-        }),
+                approved: false,
+                context: effective.context,
+            })
+        }
         ToolPreExecutionOutcome::Ask(effective, reason) => {
             request_tool_approval(request, effective, reason).await
         }

@@ -101,6 +101,36 @@ fn configured_hooks_skip_untrusted_project_file() {
 }
 
 #[test]
+fn project_settings_can_turn_change_approval_on_but_not_off() {
+    let tempdir = tempfile::tempdir().expect("tempdir should be created");
+    let store = ConfigStore::from_agent_dir(tempdir.path().join("agent"));
+    let cwd = tempdir.path().join("repo");
+    fs::create_dir_all(cwd.join(".mimir")).expect("project config dir should be created");
+    fs::create_dir_all(store.agent_dir()).expect("agent config dir should be created");
+    let project = cwd.join(".mimir/settings.json");
+    let approval = |global: bool, project_value: bool| {
+        fs::write(
+            store.settings_path(),
+            serde_json::json!({"runtime": {"approveChanges": global}}).to_string(),
+        )
+        .unwrap();
+        fs::write(
+            &project,
+            serde_json::json!({"runtime": {"approveChanges": project_value}}).to_string(),
+        )
+        .unwrap();
+        store
+            .load_settings_with_project(&cwd, true)
+            .0
+            .approve_changes
+    };
+    assert!(!approval(false, false));
+    assert!(approval(true, false));
+    assert!(approval(false, true));
+    assert!(!MimirSettings::default().approve_changes);
+}
+
+#[test]
 fn missing_settings_and_auth_load_defaults() {
     let _lock = ENV_LOCK.lock().expect("env lock should not poison");
     let tempdir = tempfile::tempdir().expect("tempdir should be created");

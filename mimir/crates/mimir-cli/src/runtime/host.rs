@@ -709,6 +709,13 @@ impl SessionHost {
         request
             .tool_extensions
             .insert(crate::session::FollowUpQueue::default());
+        if request.session_config.approve_changes {
+            request
+                .tool_extensions
+                .insert(mimir_tools::ask_user::ChangeApproval {
+                    can_ask: request.interactive,
+                });
+        }
         let subagents = SubagentRuns::new(
             request.session_config.id.clone(),
             request.session_config.subagents.max_concurrent,

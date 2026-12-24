@@ -215,6 +215,7 @@ pub struct SessionConfig {
     pub default_project_trust: DefaultProjectTrust,
     pub web_search_provider: WebSearchProvider,
     pub web_tools: bool,
+    pub approve_changes: bool,
     pub(crate) subagents: crate::config::SubagentSettings,
 
     pub theme_name: String,
@@ -325,6 +326,7 @@ impl SessionConfig {
             default_project_trust: DefaultProjectTrust::default(),
             web_search_provider: WebSearchProvider::default(),
             web_tools: false,
+            approve_changes: false,
             subagents: crate::config::SubagentSettings::default(),
 
             theme_name: crate::ui::theme::DEFAULT_THEME_NAME.to_string(),
@@ -393,6 +395,7 @@ impl SessionConfig {
         self.default_project_trust = settings.default_project_trust;
         self.web_search_provider = settings.web_search_provider;
         self.web_tools = settings.web_tools;
+        self.approve_changes = settings.approve_changes;
         self.subagents = settings.subagents;
 
         self.theme_name = settings.theme_name;

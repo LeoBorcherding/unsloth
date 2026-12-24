@@ -2561,6 +2561,166 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn change_approval_asks_before_writes_and_commands() {
+        let temp = tempfile::tempdir().expect("tempdir should be created");
+        std::fs::write(temp.path().join("kept.txt"), "kept\n").expect("fixture should be written");
+        let agent = Agent::builder()
+            .provider(mimir_test_support::NoopProvider::new())
+            .tool(mimir_tools::file_write::WriteFileTool)
+            .tool(mimir_tools::file_read::ReadFileTool)
+            .tool(mimir_tools::shell::ShellTool)
+            .working_dir(temp.path())
+            .build()
+            .expect("agent should build");
+        let state = tool_state(&agent);
+        state
+            .tool_ctx
+            .extensions
+            .insert(mimir_tools::ask_user::ChangeApproval { can_ask: true });
+        let (events_tx, mut events_rx) = tokio::sync::mpsc::unbounded_channel();
+        let _observation = agent.observation_broker().observe_matching(
+            crate::ObservationOwner::native("change-approval-events"),
+            |_, event| {
+                matches!(
+                    event,
+                    crate::SessionEvent::Tool(crate::ToolEvent::ApprovalRequested { .. })
+                )
+            },
+            move |observation| {
+                let events_tx = events_tx.clone();
+                async move {
+                    events_tx
+                        .send(observation.event)
+                        .map_err(|error| error.to_string())
+                }
+            },
+        );
+        state.tool_ctx.extensions.insert(agent.event_emitter());
+        let blocks = [
+            (
+                "write".to_string(),
+                mimir_tools::tool_names::WRITE_FILE.to_string(),
+                json!({"path": "approved.txt", "content": "approved\n"}),
+            ),
+            (
+                "shell".to_string(),
+                mimir_tools::tool_names::SHELL.to_string(),
+                json!({"command": "echo denied > denied.txt"}),
+            ),
+            (
+                "read".to_string(),
+                mimir_tools::tool_names::READ_FILE.to_string(),
+                json!({"paths": ["kept.txt"]}),
+            ),
+        ];
+        let run = run_tools_parallel(
+            &agent,
+            &state.tool_ctx,
+            &blocks,
+            tool_batch_metadata(&state, ToolInvocationOrigin::Model),
+        );
+        let answer = async {
+            for _ in 0..2 {
+                let Some(crate::SessionEvent::Tool(crate::ToolEvent::ApprovalRequested {
+                    id,
+                    name,
+                    ..
+                })) = events_rx.recv().await
+                else {
+                    panic!("every approval is published");
+                };
+                let choice = if name == mimir_tools::tool_names::WRITE_FILE {
+                    "Approve"
+                } else {
+                    "Deny"
+                };
+                assert!(state.tool_ctx.tool_runtime.user_requests().answer(
+                    &id,
+                    None,
+                    mimir_tools::ask_user::AskUserResponse {
+                        answers: vec![approval_answer(Some(choice), None)],
+                    }
+                ));
+            }
+        };
+        let (results, ()) = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            tokio::join!(run, answer)
+        })
+        .await
+        .expect("both approvals are asked and settle");
+        assert!(!results[0].result.is_error, "{}", results[0].result.content);
+        assert_eq!(
+            std::fs::read_to_string(temp.path().join("approved.txt")).unwrap(),
+            "approved\n"
+        );
+        assert_eq!(results[1].result.content, "The user denied this tool call.");
+        assert!(!temp.path().join("denied.txt").exists());
+        assert!(!results[2].result.is_error, "{}", results[2].result.content);
+    }
+
+    #[tokio::test]
+    async fn change_approval_refuses_writes_and_commands_when_nobody_can_answer() {
+        let temp = tempfile::tempdir().expect("tempdir should be created");
+        std::fs::write(temp.path().join("kept.txt"), "kept\n").expect("fixture should be written");
+        let agent = Agent::builder()
+            .provider(mimir_test_support::NoopProvider::new())
+            .tool(mimir_tools::file_write::WriteFileTool)
+            .tool(mimir_tools::file_edit::EditFileTool)
+            .tool(mimir_tools::shell::ShellTool)
+            .working_dir(temp.path())
+            .build()
+            .expect("agent should build");
+        let state = tool_state(&agent);
+        state
+            .tool_ctx
+            .extensions
+            .insert(mimir_tools::ask_user::ChangeApproval { can_ask: false });
+        let blocks = [
+            (
+                "write".to_string(),
+                mimir_tools::tool_names::WRITE_FILE.to_string(),
+                json!({"path": "new.txt", "content": "new\n"}),
+            ),
+            (
+                "edit".to_string(),
+                mimir_tools::tool_names::EDIT_FILE.to_string(),
+                json!({"path": "kept.txt", "old_string": "kept", "new_string": "edited"}),
+            ),
+            (
+                "shell".to_string(),
+                mimir_tools::tool_names::SHELL.to_string(),
+                json!({"command": "echo ran > ran.txt"}),
+            ),
+        ];
+        let results = tokio::time::timeout(
+            std::time::Duration::from_secs(10),
+            run_tools_parallel(
+                &agent,
+                &state.tool_ctx,
+                &blocks,
+                tool_batch_metadata(&state, ToolInvocationOrigin::Model),
+            ),
+        )
+        .await
+        .expect("refusals never wait for an answer");
+        for result in &results {
+            assert!(result.result.is_error, "{}", result.result.content);
+            assert!(
+                result.result.content.contains("nobody can approve"),
+                "{}",
+                result.result.content
+            );
+            assert_eq!(result.result.retry_policy, ToolRetryPolicy::Refused);
+        }
+        assert!(!temp.path().join("new.txt").exists());
+        assert!(!temp.path().join("ran.txt").exists());
+        assert_eq!(
+            std::fs::read_to_string(temp.path().join("kept.txt")).unwrap(),
+            "kept\n"
+        );
+    }
+
+    #[tokio::test]
     async fn pre_tool_allow_preserves_execution() {
         let calls = Arc::new(AtomicUsize::new(0));
         let interception = crate::AgentInterception::default();
