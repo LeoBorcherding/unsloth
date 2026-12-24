@@ -140,7 +140,7 @@ test("the gone case gets its own copy and does not tell the user to retry", () =
 
 test("a decision that is gone disables the buttons instead of inviting another 404", () => {
   const disabled = CONTROLS.match(/disabled=\{pending !== null[^}]*\}/g) ?? [];
-  assert.equal(disabled.length, 5, "approval buttons, the Full Access menu and its item share the gone gate");
+  assert.equal(disabled.length, 6, "approval buttons, the allow menu and its items share the gone gate");
   for (const expr of disabled) {
     assert.match(
       expr,

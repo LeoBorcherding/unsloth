@@ -727,6 +727,8 @@ export const he = {
     readOnly: "{path} (קריאה בלבד)",
     writable: "{path} (ניתן לכתיבה)",
     askedByRule: "כלל הכלים ״{name}״ שלך מבקש אישור לפני הקריאה הזו, גם עם גישה מלאה.",
+    alwaysAllowCommand: "לאפשר תמיד את {command}",
+    alwaysAllowCommandError: "לא ניתן היה להוסיף אותה לפקודות המותרות תמיד. נסו שוב.",
   },
   askUser: {
     label: "שאלה",
@@ -2497,11 +2499,12 @@ export const he = {
       trustedFoldersInvalidPathError: "לא ניתן להוסיף תיקיות שהנתיב שלהן מכיל מעברי שורה או רווחים בתחילה או בסוף.",
       toolRules: {
         title: "כללי כלים",
-        description: "נבדקים לפני כל קריאה לכלי. ״לשאול״ ו״לחסום״ חלים גם עם גישה מלאה, ו״לחסום״ גובר על ״לשאול״.",
+        description: "נבדקים לפני כל קריאה לכלי. ״לשאול״ ו״לחסום״ חלים גם עם גישה מלאה; ״לאפשר״ מדלג על בקשת האישור אבל שומר על ארגז החול. ״לחסום״ גובר על ״לשאול״, ו״לשאול״ על ״לאפשר״.",
         actionLabel: "מה הכלל עושה",
         actions: {
           ask: "לשאול",
           deny: "לחסום",
+          allow: "לאפשר",
         },
         toolLabel: "כלי",
         toolPlaceholder: "terminal",

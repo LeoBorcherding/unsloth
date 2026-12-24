@@ -2081,9 +2081,10 @@ async def call_mcp_ui_tool(
     connection = connection_token(mcp_servers_db.approval_identity(server))
     approved = payload.approved and payload.connection in (None, connection)
     if hook is not None:
-        needs_approval = True
-        # A remembered approval names its connection, and an ask rule is answered by hand each time.
-        approved = payload.approved and payload.connection is None
+        needs_approval = hook.action == "ask"
+        if needs_approval:
+            # A remembered approval names its connection, and an ask rule is answered by hand each time.
+            approved = payload.approved and payload.connection is None
     if needs_approval and not approved:
         raise HTTPException(status_code = 409, detail = UI_TOOL_APPROVAL_REQUIRED)
     try:

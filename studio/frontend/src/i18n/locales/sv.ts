@@ -733,6 +733,8 @@ export const sv = {
     readOnly: "{path} (skrivskyddad)",
     writable: "{path} (skrivbar)",
     askedByRule: "Din verktygsregel ”{name}” frågar före det här anropet, även med Fullständig åtkomst.",
+    alwaysAllowCommand: "Tillåt alltid {command}",
+    alwaysAllowCommandError: "Det gick inte att lägga till bland de alltid tillåtna kommandona. Försök igen.",
   },
   askUser: {
     label: "Fråga",
@@ -2540,11 +2542,12 @@ export const sv = {
       trustedFoldersInvalidPathError: "Mappar vars sökväg innehåller radbrytningar eller inledande eller avslutande mellanslag kan inte läggas till.",
       toolRules: {
         title: "Verktygsregler",
-        description: "Kontrolleras före varje verktygsanrop. Fråga och Blockera gäller även med Fullständig åtkomst, och Blockera går före Fråga.",
+        description: "Kontrolleras före varje verktygsanrop. Fråga och Blockera gäller även med Fullständig åtkomst; Tillåt hoppar över godkännandefrågan men behåller sandlådan. Blockera går före Fråga, och Fråga före Tillåt.",
         actionLabel: "Vad regeln gör",
         actions: {
           ask: "Fråga",
           deny: "Blockera",
+          allow: "Tillåt",
         },
         toolLabel: "Verktyg",
         toolPlaceholder: "terminal",

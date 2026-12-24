@@ -4720,7 +4720,7 @@ class ToolHookRule(BaseModel):
     tool: StrictStr = "*"
     field: StrictStr = ""
     pattern: StrictStr = ""
-    action: Literal["ask", "deny"] = "ask"
+    action: Literal["ask", "deny", "allow"] = "ask"
     project_id: StrictStr = ""
 
 

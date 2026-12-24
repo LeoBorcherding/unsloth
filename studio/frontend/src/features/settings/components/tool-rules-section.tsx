@@ -31,7 +31,7 @@ import { SettingsSection } from "./settings-section";
 
 const ICON_BUTTON =
   "size-control shrink-0 rounded-full text-muted-foreground hover:text-foreground aria-expanded:bg-muted aria-expanded:text-foreground";
-const ACTIONS: ToolHookAction[] = ["ask", "deny"];
+const ACTIONS: ToolHookAction[] = ["ask", "deny", "allow"];
 // The select cannot hold an empty value.
 const ALL_CHATS = "*";
 

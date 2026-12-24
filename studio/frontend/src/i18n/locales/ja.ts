@@ -708,6 +708,8 @@ export const ja = {
     readOnly: "{path} (読み取り専用)",
     writable: "{path} (書き込み可)",
     askedByRule: "ツールルール「{name}」により、フルアクセスでもこの呼び出しの前に確認します。",
+    alwaysAllowCommand: "{command} を常に許可",
+    alwaysAllowCommandError: "常に許可するコマンドに追加できませんでした。もう一度お試しください。",
   },
   askUser: {
     label: "質問",
@@ -2426,11 +2428,12 @@ export const ja = {
       trustedFoldersInvalidPathError: "パスに改行や先頭・末尾の空白を含むフォルダーは追加できません。",
       toolRules: {
         title: "ツールルール",
-        description: "ツールを呼び出す前に毎回確認します。「確認」と「ブロック」はフルアクセスでも適用され、「ブロック」は「確認」より優先されます。",
+        description: "ツールを呼び出す前に毎回確認します。「確認」と「ブロック」はフルアクセスでも適用されます。「許可」は承認の確認を省きますが、サンドボックスはそのままです。「ブロック」は「確認」より、「確認」は「許可」より優先されます。",
         actionLabel: "ルールの動作",
         actions: {
           ask: "確認",
           deny: "ブロック",
+          allow: "許可",
         },
         toolLabel: "ツール",
         toolPlaceholder: "terminal",

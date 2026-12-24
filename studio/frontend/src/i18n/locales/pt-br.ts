@@ -707,6 +707,8 @@ export const ptBR = {
     readOnly: "{path} (somente leitura)",
     writable: "{path} (gravável)",
     askedByRule: "Sua regra de ferramenta “{name}” pergunta antes desta chamada, mesmo com Acesso total.",
+    alwaysAllowCommand: "Sempre permitir {command}",
+    alwaysAllowCommandError: "Não foi possível adicioná-lo aos comandos sempre permitidos. Tente novamente.",
   },
   askUser: {
     label: "Pergunta",
@@ -2445,11 +2447,12 @@ export const ptBR = {
       trustedFoldersInvalidPathError: "Não é possível adicionar pastas cujo caminho contenha quebras de linha ou espaços no início ou no fim.",
       toolRules: {
         title: "Regras de ferramentas",
-        description: "Verificadas antes de cada chamada de ferramenta. Perguntar e Bloquear valem mesmo com Acesso total, e Bloquear vence Perguntar.",
+        description: "Verificadas antes de cada chamada de ferramenta. Perguntar e Bloquear valem mesmo com Acesso total; Permitir pula o pedido de aprovação, mas mantém o sandbox. Bloquear vence Perguntar, e Perguntar vence Permitir.",
         actionLabel: "O que a regra faz",
         actions: {
           ask: "Perguntar",
           deny: "Bloquear",
+          allow: "Permitir",
         },
         toolLabel: "Ferramenta",
         toolPlaceholder: "terminal",

@@ -707,6 +707,8 @@ export const zhCN = {
     readOnly: "{path}（只读）",
     writable: "{path}（可写）",
     askedByRule: "你的工具规则“{name}”会在此调用前询问，即使开启了完全访问。",
+    alwaysAllowCommand: "始终允许 {command}",
+    alwaysAllowCommandError: "无法添加到始终允许的命令中。请重试。",
   },
   askUser: {
     label: "问题",
@@ -2420,11 +2422,12 @@ export const zhCN = {
       trustedFoldersInvalidPathError: "无法添加路径中包含换行符或首尾空格的文件夹。",
       toolRules: {
         title: "工具规则",
-        description: "每次调用工具前都会检查。“询问”和“阻止”在完全访问下同样生效，“阻止”优先于“询问”。",
+        description: "每次调用工具前都会检查。“询问”和“阻止”在完全访问下同样生效；“允许”会跳过审批提示，但仍保留沙盒。“阻止”优先于“询问”，“询问”优先于“允许”。",
         actionLabel: "规则的作用",
         actions: {
           ask: "询问",
           deny: "阻止",
+          allow: "允许",
         },
         toolLabel: "工具",
         toolPlaceholder: "terminal",

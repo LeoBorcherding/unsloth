@@ -704,6 +704,8 @@ export const en = {
     readOnly: "{path} (read-only)",
     writable: "{path} (writable)",
     askedByRule: "Your tool rule “{name}” asks before this call, even with Full access.",
+    alwaysAllowCommand: "Always allow {command}",
+    alwaysAllowCommandError: "Could not save it as an allow rule. Try again.",
   },
   askUser: {
     label: "Question",
@@ -2448,11 +2450,12 @@ export const en = {
       trustedFoldersInvalidPathError: "Folders whose paths contain line breaks or leading or trailing spaces cannot be added.",
       toolRules: {
         title: "Tool rules",
-        description: "Checked before every tool call. Ask and Block apply even with Full access, and Block wins over Ask.",
+        description: "Checked before every tool call. Ask and Block apply even with Full access; Allow skips the approval prompt but keeps the sandbox. Block wins over Ask, and Ask over Allow.",
         actionLabel: "What the rule does",
         actions: {
           ask: "Ask",
           deny: "Block",
+          allow: "Allow",
         },
         toolLabel: "Tool",
         toolPlaceholder: "terminal",

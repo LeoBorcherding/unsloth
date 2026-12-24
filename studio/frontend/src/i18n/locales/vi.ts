@@ -770,6 +770,8 @@ export const vi = {
     readOnly: "{path} (chỉ đọc)",
     writable: "{path} (ghi được)",
     askedByRule: "Quy tắc công cụ “{name}” của bạn hỏi trước lệnh gọi này, ngay cả khi có Toàn quyền truy cập.",
+    alwaysAllowCommand: "Luôn cho phép {command}",
+    alwaysAllowCommandError: "Không thể thêm vào các lệnh luôn được cho phép. Hãy thử lại.",
   },
   askUser: {
     label: "Câu hỏi",
@@ -2603,11 +2605,12 @@ export const vi = {
       trustedFoldersInvalidPathError: "Không thể thêm các thư mục có đường dẫn chứa ký tự xuống dòng hoặc khoảng trắng ở đầu hoặc cuối.",
       toolRules: {
         title: "Quy tắc công cụ",
-        description: "Được kiểm tra trước mỗi lệnh gọi công cụ. Hỏi và Chặn vẫn áp dụng ngay cả khi có Toàn quyền truy cập, và Chặn ưu tiên hơn Hỏi.",
+        description: "Được kiểm tra trước mỗi lệnh gọi công cụ. Hỏi và Chặn vẫn áp dụng ngay cả khi có Toàn quyền truy cập; Cho phép bỏ qua lời nhắc phê duyệt nhưng vẫn giữ sandbox. Chặn ưu tiên hơn Hỏi, và Hỏi ưu tiên hơn Cho phép.",
         actionLabel: "Quy tắc làm gì",
         actions: {
           ask: "Hỏi",
           deny: "Chặn",
+          allow: "Cho phép",
         },
         toolLabel: "Công cụ",
         toolPlaceholder: "terminal",

@@ -707,6 +707,8 @@ export const de = {
     readOnly: "{path} (nur lesen)",
     writable: "{path} (beschreibbar)",
     askedByRule: "Deine Tool-Regel „{name}“ fragt vor diesem Aufruf nach, auch mit Vollzugriff.",
+    alwaysAllowCommand: "{command} immer erlauben",
+    alwaysAllowCommandError: "Konnte nicht zu den immer erlaubten Befehlen hinzugefügt werden. Versuche es erneut.",
   },
   askUser: {
     label: "Frage",
@@ -2452,11 +2454,12 @@ export const de = {
       trustedFoldersInvalidPathError: "Ordner, deren Pfade Zeilenumbrüche oder führende bzw. nachgestellte Leerzeichen enthalten, können nicht hinzugefügt werden.",
       toolRules: {
         title: "Tool-Regeln",
-        description: "Wird vor jedem Tool-Aufruf geprüft. Fragen und Blockieren gelten auch mit Vollzugriff; Blockieren geht vor Fragen.",
+        description: "Wird vor jedem Tool-Aufruf geprüft. Fragen und Blockieren gelten auch mit Vollzugriff; Erlauben überspringt die Bestätigung, behält aber die Sandbox. Blockieren geht vor Fragen, Fragen vor Erlauben.",
         actionLabel: "Was die Regel tut",
         actions: {
           ask: "Fragen",
           deny: "Blockieren",
+          allow: "Erlauben",
         },
         toolLabel: "Tool",
         toolPlaceholder: "terminal",

@@ -741,6 +741,8 @@ export const zhTW = {
     readOnly: "{path}（唯讀）",
     writable: "{path}（可寫入）",
     askedByRule: "你的工具規則「{name}」會在此呼叫前詢問，即使已開啟完整存取權。",
+    alwaysAllowCommand: "一律允許 {command}",
+    alwaysAllowCommandError: "無法加入一律允許的指令。請再試一次。",
   },
   askUser: {
     label: "問題",
@@ -2496,11 +2498,12 @@ export const zhTW = {
       trustedFoldersInvalidPathError: "無法新增路徑中包含換行符號或首尾空白的資料夾。",
       toolRules: {
         title: "工具規則",
-        description: "每次呼叫工具前都會檢查。「詢問」和「封鎖」在完整存取權下同樣生效，「封鎖」優先於「詢問」。",
+        description: "每次呼叫工具前都會檢查。「詢問」和「封鎖」在完整存取權下同樣生效；「允許」會略過核准提示，但仍保留沙箱。「封鎖」優先於「詢問」，「詢問」優先於「允許」。",
         actionLabel: "規則的作用",
         actions: {
           ask: "詢問",
           deny: "封鎖",
+          allow: "允許",
         },
         toolLabel: "工具",
         toolPlaceholder: "terminal",

@@ -772,6 +772,8 @@ export const pl = {
     readOnly: "{path} (tylko odczyt)",
     writable: "{path} (zapis)",
     askedByRule: "Twoja reguła narzędzi „{name}” pyta przed tym wywołaniem, nawet przy Pełnym dostępie.",
+    alwaysAllowCommand: "Zawsze zezwalaj na {command}",
+    alwaysAllowCommandError: "Nie udało się dodać do zawsze dozwolonych poleceń. Spróbuj ponownie.",
   },
   askUser: {
     label: "Pytanie",
@@ -2615,11 +2617,12 @@ export const pl = {
       trustedFoldersInvalidPathError: "Nie można dodać folderów, których ścieżka zawiera znaki nowej linii lub spacje na początku albo na końcu.",
       toolRules: {
         title: "Reguły narzędzi",
-        description: "Sprawdzane przed każdym wywołaniem narzędzia. Pytaj i Blokuj działają nawet przy Pełnym dostępie, a Blokuj ma pierwszeństwo przed Pytaj.",
+        description: "Sprawdzane przed każdym wywołaniem narzędzia. Pytaj i Blokuj działają nawet przy Pełnym dostępie; Zezwól pomija prośbę o zgodę, ale zostawia piaskownicę. Blokuj ma pierwszeństwo przed Pytaj, a Pytaj przed Zezwól.",
         actionLabel: "Co robi reguła",
         actions: {
           ask: "Pytaj",
           deny: "Blokuj",
+          allow: "Zezwól",
         },
         toolLabel: "Narzędzie",
         toolPlaceholder: "terminal",

@@ -707,6 +707,8 @@ export const fr = {
     readOnly: "{path} (lecture seule)",
     writable: "{path} (modifiable)",
     askedByRule: "Votre règle d’outil « {name} » demande avant cet appel, même avec l’accès complet.",
+    alwaysAllowCommand: "Toujours autoriser {command}",
+    alwaysAllowCommandError: "Impossible de l'ajouter aux commandes toujours autorisées. Réessayez.",
   },
   askUser: {
     label: "Question",
@@ -2453,11 +2455,12 @@ export const fr = {
       trustedFoldersInvalidPathError: "Les dossiers dont le chemin contient des sauts de ligne ou des espaces au début ou à la fin ne peuvent pas être ajoutés.",
       toolRules: {
         title: "Règles d’outils",
-        description: "Vérifiées avant chaque appel d’outil. Demander et Bloquer s’appliquent même avec l’accès complet, et Bloquer l’emporte sur Demander.",
+        description: "Vérifiées avant chaque appel d’outil. Demander et Bloquer s’appliquent même avec l’accès complet ; Autoriser saute la demande d’approbation mais garde le bac à sable. Bloquer l’emporte sur Demander, et Demander sur Autoriser.",
         actionLabel: "Effet de la règle",
         actions: {
           ask: "Demander",
           deny: "Bloquer",
+          allow: "Autoriser",
         },
         toolLabel: "Outil",
         toolPlaceholder: "terminal",

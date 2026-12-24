@@ -1,10 +1,11 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Owner-written tool rules: ask before a call, or block it, matched on tool name and arguments.
+"""Owner-written tool rules: allow a call unasked, ask before it, or block it, matched on tool name and arguments.
 
-Rules only restrict: they hold under Full access and in every account, and an unreadable store or a pattern
-that runs too long restricts too. ``execute_tool`` enforces them; the tool loops check first to show a card.
+Block beats ask beats allow. Ask and block hold under Full access and in every account, and an unreadable store
+or a pattern that runs too long restricts too. Allow only lifts the approval card, only in the owner's own chats,
+and only for calls it matches whole. ``execute_tool`` enforces them; the tool loops check first to show a card.
 """
 
 from __future__ import annotations
@@ -26,11 +27,16 @@ except ImportError:
 logger = logging.getLogger(__name__)
 
 TOOL_HOOKS_SETTING_KEY = "tool_hooks"
-ACTIONS = ("ask", "deny")
+ACTIONS = ("ask", "deny", "allow")
 MAX_RULES = 200
 MAX_TEXT = 1000
-# A pattern that backtracks past this counts as matched.
+# A pattern that backtracks past this counts as matched for ask and block, and unmatched for allow.
 MATCH_TIMEOUT_S = 0.25
+# Redirects that write no file, dropped before an allow pattern reads a terminal command.
+_INERT_REDIRECT = re.compile(r"\s(?:[0-9]?>&[0-9]|[0-9&]?>{1,2}\s*/dev/null)(?=[\s;&|]|$)")
+_COMMAND_SEPARATOR = re.compile(r"[;&|\r\n]+")
+# These run more than the words an allow pattern reads; any `$` but $NAME counts, as `${p@P}` runs a substitution.
+_COMMAND_NESTING = re.compile(r"[`<>(){}]|\$[^\w\s]")
 
 DENIED_MESSAGE = 'This tool call was blocked by the tool rule "{name}", so nothing ran.'
 UNANSWERABLE_MESSAGE = (
@@ -61,6 +67,7 @@ class _Rule:
 
 
 _lock = threading.Lock()
+_write_lock = threading.RLock()
 _cache: Optional[tuple[_Rule, ...]] = None
 # Whether this request can show an approval card; None when no route said, so confirm_tool_calls decides.
 _card_channel: contextvars.ContextVar[Optional[bool]] = contextvars.ContextVar(
@@ -177,6 +184,25 @@ def set_tool_hooks(value: Any) -> list[dict[str, Any]]:
     return rules
 
 
+_RULE_KEY = ("tool", "field", "pattern", "action", "project_id")
+
+
+def add_rule(rule: Any) -> list[dict[str, Any]]:
+    """Appends one rule under a lock; the same rule already there is turned back on instead."""
+    with _write_lock:
+        current = get_tool_hooks()
+        (candidate,) = normalize_rules([rule])
+        key = tuple(candidate[field] for field in _RULE_KEY)
+        for existing in current:
+            if tuple(existing[field] for field in _RULE_KEY) == key:
+                if existing["enabled"]:
+                    return current
+                return set_tool_hooks(
+                    [dict(r, enabled = True) if r is existing else r for r in current]
+                )
+        return set_tool_hooks([*current, candidate])
+
+
 def invalidate() -> None:
     global _cache
     with _lock:
@@ -238,22 +264,77 @@ def _tool_matches(rule: _Rule, name: str) -> bool:
     return any(fnmatch.fnmatchcase(lowered, glob.lower()) for glob in rule.tool)
 
 
-def _pattern_matches(rule: _Rule, text: str) -> bool:
+def _run(rule: _Rule, method: str, text: str) -> Any:
+    """``search``, ``match`` or ``fullmatch``; a timeout matches for ask and block, never for allow."""
+    find = getattr(rule.pattern, method)
     if _engine is None:
-        return rule.pattern.search(text) is not None
+        return find(text)
     try:
-        return rule.pattern.search(text, timeout = MATCH_TIMEOUT_S, concurrent = True) is not None
+        return find(text, timeout = MATCH_TIMEOUT_S, concurrent = True)
     except TimeoutError:
         logger.warning("tool_hooks.pattern_timed_out rule=%s", rule.id)
+        return rule.action != "allow" or None
+
+
+def _pattern_matches(rule: _Rule, text: str) -> bool:
+    return _run(rule, "search", text) not in (None, False)
+
+
+def _command_covered(rule: _Rule, command: str) -> bool:
+    # From the start to a word boundary: an unanchored "git status" must not allow "rm -rf x git status".
+    found = _run(rule, "match", command)
+    return found is not None and (found.end() == len(command) or command[found.end()].isspace())
+
+
+def _allows_command(rule: _Rule, arguments: Any) -> bool:
+    """Every command in the line must match, or `^git status` would also allow `git status; rm -rf x`."""
+    command = arguments.get("command") if isinstance(arguments, dict) else None
+    if not isinstance(command, str):
+        return False
+    command = _INERT_REDIRECT.sub(" ", command)
+    if _COMMAND_NESTING.search(command):
+        return False
+    parts = [part.strip() for part in _COMMAND_SEPARATOR.split(command) if part.strip()]
+    return bool(parts) and all(_command_covered(rule, part) for part in parts)
+
+
+def allows_terminal_command(pattern: str, command: str) -> bool:
+    """Whether an allow rule with ``pattern`` would let this terminal command run unasked."""
+    rule = _Rule("", "", ("terminal",), "", _compile_pattern(pattern), "allow", "")
+    return _allows_command(rule, {"command": command})
+
+
+def _allow_matches(rule: _Rule, name: str, arguments: Any) -> bool:
+    if rule.pattern is not None and str(name).lower() == "terminal" and rule.field in ("", "command"):
+        return _allows_command(rule, arguments)
+    if rule.field:
+        if not isinstance(arguments, dict) or rule.field not in arguments:
+            return False
+        arguments = arguments[rule.field]
+    if rule.pattern is None:
         return True
+    # Every value whole: an extra argument could carry what the pattern never saw, and
+    # `print\(\d+\)` must not allow `print(1); import os`.
+    texts = list(_strings(arguments))
+    return bool(texts) and all(_run(rule, "fullmatch", t.strip()) is not None for t in texts)
 
 
-def _arguments_match(rule: _Rule, arguments: Any) -> bool:
+def _arguments_match(rule: _Rule, name: str, arguments: Any) -> bool:
+    if rule.action == "allow":
+        return _allow_matches(rule, name, arguments)
     if rule.field:
         if not isinstance(arguments, dict) or rule.field not in arguments:
             return False
         arguments = arguments[rule.field]
     return rule.pattern is None or any(_pattern_matches(rule, text) for text in _strings(arguments))
+
+
+def _owner_chat() -> bool:
+    from utils.account_context import is_owner_context, via_api_key_context
+    try:
+        return is_owner_context() and not via_api_key_context()
+    except Exception:  # noqa: BLE001 - no account context reads as not the owner
+        return False
 
 
 def _in_scope(rule: _Rule, session_id: Optional[str]) -> bool:
@@ -270,20 +351,28 @@ def evaluate(
     rules = _active_rules()
     if rules is None:
         return HookVerdict("deny", "", UNREADABLE_RULE_NAME)
-    asked = None
+    asked = allowed = None
     for rule in rules:
         if rule.action == "ask" and (asked or name in SELF_ASKING_TOOLS):
+            continue
+        if rule.action == "allow" and (asked or allowed):
             continue
         if (
             _in_scope(rule, session_id)
             and _tool_matches(rule, name)
-            and _arguments_match(rule, arguments)
+            and _arguments_match(rule, name, arguments)
         ):
             verdict = HookVerdict(rule.action, rule.id, rule.name)
             if rule.action == "deny":
                 return verdict
-            asked = verdict
-    return asked
+            if rule.action == "ask":
+                asked = verdict
+            else:
+                allowed = verdict
+    if asked is None and allowed is not None and not _owner_chat():
+        # Allow widens what runs unasked: the owner's console only, as with trusted folders.
+        return None
+    return asked or allowed
 
 
 def denial(
@@ -316,7 +405,7 @@ def execution_refusal(
 ) -> Optional[str]:
     """Why the call must not run. An ask rule stops it too unless the user ``approved`` this call."""
     verdict = evaluate(name, arguments, session_id = session_id)
-    if verdict is None:
+    if verdict is None or verdict.action == "allow":
         return None
     if verdict.action == "deny":
         return denied_message(verdict)
@@ -327,7 +416,9 @@ def may_restrict(name: Optional[str], *, session_id: Optional[str] = None) -> bo
     """Before the arguments are known: whether a rule could stop a call to ``name``, or to any tool when None."""
     rules = _active_rules()
     return rules is None or any(
-        _in_scope(rule, session_id) and (name is None or _tool_matches(rule, name))
+        rule.action != "allow"
+        and _in_scope(rule, session_id)
+        and (name is None or _tool_matches(rule, name))
         for rule in rules
     )
 

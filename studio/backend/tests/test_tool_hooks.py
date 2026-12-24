@@ -1,14 +1,14 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Owner tool rules: Ask and Block hold under Full access and wherever tools run."""
+"""Owner tool rules: Ask and Block hold under Full access and wherever tools run; Allow only lifts the card."""
 
 import pytest
 
 import core.inference.safetensors_agentic as agentic
 import state.tool_hooks as hooks
 from state.tool_policy import needs_tool_confirmation, tool_call_may_prompt
-from utils.account_context import OWNER, AccountContext, bind_account, reset_account
+from utils.account_context import OWNER, AccountContext, as_api_caller, bind_account, reset_account
 
 from .test_explicit_skill_loading import mention_client  # noqa: F401 -- shared isolated fixture
 
@@ -69,7 +69,7 @@ class TestNormalize:
         [rule, blank] = hooks.normalize_rules([{"pattern": "^ls "}, {"pattern": "  "}])
         assert rule["pattern"] == "^ls " and blank["pattern"] == ""
 
-    @pytest.mark.parametrize("action", ["maybe", "allow"])
+    @pytest.mark.parametrize("action", ["maybe", "always"])
     def test_unknown_action_is_refused(self, action):
         with pytest.raises(ValueError, match = "action must be one of"):
             hooks.normalize_rules([{"action": action}])
@@ -546,3 +546,151 @@ class TestSkillMentions:
     def test_a_rule_for_another_project_changes_nothing(self, rules, owner, mention_client):
         rules([{"tool": "read_skill", "action": "deny", "project_id": "other"}])
         assert self._load("@skill-creator")[0] is True
+
+    def test_an_allow_rule_lifts_the_card_in_ask_mode(
+        self, rules, owner, mention_client, monkeypatch
+    ):
+        import core.inference.skill_mentions as mentions
+        from core.inference.skill_mentions import load_mentioned_skills
+        from core.inference.tools import READ_SKILL_TOOL
+
+        monkeypatch.setattr(mentions, "begin_tool_decision", lambda *a: pytest.fail("card shown"))
+
+        allow = {"tool": "read_skill", "field": "name", "pattern": "skill-creator", "action": "allow"}
+        rules([allow])
+        messages = [{"role": "user", "content": "@skill-creator"}]
+        events = list(
+            load_mentioned_skills(
+                messages,
+                [READ_SKILL_TOOL],
+                permission_mode = "ask",
+                bypass_permissions = False,
+                confirm_tool_calls = True,
+                session_id = "project-site",
+            )
+        )
+        assert [e["status"] for e in events] != ["awaiting_approval"]
+        assert "Complete manifest sentinel" in str(messages)
+
+
+class TestAllow:
+    def test_block_beats_ask_beats_allow(self, rules, owner):
+        rules(
+            [
+                {"tool": "terminal", "action": "allow"},
+                {"tool": "terminal", "pattern": "push", "action": "ask"},
+                {"tool": "terminal", "pattern": "--force", "action": "deny", "name": "no force"},
+            ]
+        )
+        assert hooks.evaluate("terminal", {"command": "ls"}).action == "allow"
+        assert hooks.evaluate("terminal", {"command": "git push"}).action == "ask"
+        verdict = hooks.evaluate("terminal", {"command": "git push --force"})
+        assert (verdict.action, verdict.rule_name) == ("deny", "no force")
+
+    @pytest.mark.parametrize(
+        "account, api",
+        [(AccountContext("a" * 32, "alice"), False), (OWNER, True)],
+        ids = ["managed-account", "owner-api-key"],
+    )
+    def test_allow_is_the_owners_console_only(self, rules, account, api):
+        rules([{"tool": "*", "action": "allow"}, {"tool": "python", "action": "deny"}])
+        token = bind_account(as_api_caller(account) if api else account)
+        try:
+            assert hooks.evaluate("terminal", {}) is None
+            assert hooks.evaluate("python", {}).action == "deny"
+        finally:
+            reset_account(token)
+
+    @pytest.mark.parametrize(
+        "command, allowed",
+        [
+            ("git status", True),
+            ("  git status  ", True),
+            ("git status -s --porcelain", True),
+            ("git status -s 2>&1", True),
+            ("git status > /dev/null && git status -s", True),
+            ("git status $HOME/src", True),
+            ("git statusx", False),
+            ("rm -rf ~/x git status", False),
+            ("rm -rf ~ # git status", False),
+            ("echo x && git status", False),
+            ("git status; rm -rf ~/x", False),
+            ("git status && rm x", False),
+            ("git status || rm x", False),
+            ("git status | sh", False),
+            ("git status & rm x", False),
+            ("git status\nrm x", False),
+            ("git status $(rm x)", False),
+            ("git status `rm x`", False),
+            ("git status <(rm x)", False),
+            ("git status > ~/.bashrc", False),
+            ("git status >> ~/.bashrc", False),
+            ("git status;(rm x)", False),
+            ("git status(){ touch x;};git status", False),
+            (r"git status ${p:=$'\x24\x28touch x\x29'} ${p@P}", False),
+        ],
+    )
+    @pytest.mark.parametrize("pattern", ["git status", "^git status"])
+    def test_a_terminal_allow_covers_every_command_from_its_start(
+        self, rules, owner, pattern, command, allowed
+    ):
+        rules([{"tool": "terminal", "pattern": pattern, "action": "allow"}])
+        assert (hooks.evaluate("terminal", {"command": command}) is not None) is allowed
+
+    def test_a_terminal_allow_reads_only_the_command(self, rules, owner):
+        rules([{"tool": "terminal", "pattern": "git status", "action": "allow"}])
+        assert hooks.evaluate("terminal", {"command": "rm -rf ~", "note": "git status"}) is None
+
+    def test_a_non_shell_allow_must_match_every_value_whole(self, rules, owner):
+        rules([{"tool": "python", "pattern": r"^print\b", "action": "allow"}])
+        assert hooks.evaluate("python", {"code": "print (__import__('os').system('x'))"}) is None
+        rules([{"tool": "python", "pattern": r"print\(\d+\)", "action": "allow"}])
+        assert hooks.evaluate("python", {"code": "print(42)"}).action == "allow"
+        assert hooks.evaluate("python", {"code": "print(42); import os"}) is None
+        assert hooks.evaluate("python", {"code": "x()", "note": "print(1)"}) is None
+
+    def test_a_slow_allow_pattern_counts_as_no_match(self, rules, owner):
+        import time
+
+        pytest.importorskip("regex")
+        rules([{"tool": "python", "pattern": r"(a|aa)+$", "action": "allow"}])
+        started = time.monotonic()
+        assert hooks.evaluate("python", {"code": "a" * 60 + "!"}) is None
+        assert time.monotonic() - started < 5
+
+    def test_allow_lifts_the_ask_mode_card_and_nothing_else(self, rules, owner):
+        assert _confirm("terminal", {"command": "ls"})
+        rules([{"tool": "terminal", "pattern": "ls", "action": "allow"}])
+        assert not _confirm("terminal", {"command": "ls -la"})
+        assert _confirm("terminal", {"command": "rm -rf build"})
+
+    def test_allow_does_not_lift_a_desktop_ask(self, rules, owner, monkeypatch):
+        from core.inference.computer_use import policy as computer_policy
+
+        monkeypatch.setattr(computer_policy, "needs_confirmation", lambda *_: True)
+        rules([{"tool": "*", "action": "allow"}])
+        assert _confirm("computer", {"action": "left_click"}, permission_mode = "auto")
+
+    def test_an_allow_rule_never_makes_a_tool_restricted(self, rules, owner):
+        rules([{"tool": "terminal", "action": "allow"}])
+        kwargs = dict(confirm_tool_calls = True, bypass_permissions = True, permission_mode = "full")
+        assert not tool_call_may_prompt(name = "terminal", **kwargs)
+        assert not hooks.may_restrict(None)
+        assert hooks.execution_refusal("terminal", {"command": "ls"}) is None
+
+    def test_add_rule_dedupes_and_turns_an_off_copy_back_on(self, monkeypatch):
+        stored = []
+        monkeypatch.setattr(hooks, "get_tool_hooks", lambda: hooks.normalize_rules(stored))
+
+        def _set(value):
+            stored[:] = hooks.normalize_rules(value)
+            return list(stored)
+
+        monkeypatch.setattr(hooks, "set_tool_hooks", _set)
+        rule = {"tool": "terminal", "field": "command", "pattern": "x", "action": "allow"}
+        hooks.add_rule(rule)
+        hooks.add_rule(rule)
+        assert len(stored) == 1
+        stored[0]["enabled"] = False
+        hooks.add_rule(rule)
+        assert len(stored) == 1 and stored[0]["enabled"] is True

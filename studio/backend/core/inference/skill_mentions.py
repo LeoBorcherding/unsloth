@@ -24,7 +24,7 @@ from state.tool_approvals import (
     new_approval_id,
     wait_tool_decision,
 )
-from state.tool_hooks import asking_rule, denial
+from state.tool_hooks import denial, evaluate
 from state.tool_policy import normalize_tool_permissions
 
 _TOKEN = re.compile(r"(?<!\S)@([a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?)(?=$|\s|[.,;:!?)](?:$|\s))")
@@ -241,9 +241,11 @@ def load_mentioned_skills(
                 mode, bypass = permission_upgrade.apply(mode, bypass)
             # The preload stands in for this read_skill call, so its tool rules apply here too.
             call = ("read_skill", {"name": name, "resource": "SKILL.md"})
-            rule = asking_rule(*call, session_id = session_id)
+            hook = evaluate(*call, session_id = session_id)
+            rule = hook.rule_name if hook is not None and hook.action == "ask" else None
+            # An allow rule lifts the prompt here as it does for a read_skill call.
             asks = rule is not None or (
-                confirm_tool_calls and not bypass and mode not in ("auto", "off")
+                hook is None and confirm_tool_calls and not bypass and mode not in ("auto", "off")
             )
             # An earlier @mention is no proof its Ask approval was granted, so it is not rebuilt.
             if asks and not is_latest:

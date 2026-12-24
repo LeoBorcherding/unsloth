@@ -773,6 +773,8 @@ export const nl = {
     readOnly: "{path} (alleen lezen)",
     writable: "{path} (schrijfbaar)",
     askedByRule: "Je toolregel “{name}” vraagt vóór deze aanroep, ook met Volledige toegang.",
+    alwaysAllowCommand: "{command} altijd toestaan",
+    alwaysAllowCommandError: "Kon het niet toevoegen aan de altijd toegestane opdrachten. Probeer het opnieuw.",
   },
   askUser: {
     label: "Vraag",
@@ -2618,11 +2620,12 @@ export const nl = {
       trustedFoldersInvalidPathError: "Mappen waarvan het pad regeleinden of voorloop- of volgspaties bevat, kunnen niet worden toegevoegd.",
       toolRules: {
         title: "Toolregels",
-        description: "Gecontroleerd vóór elke toolaanroep. Vragen en Blokkeren gelden ook met Volledige toegang, en Blokkeren gaat boven Vragen.",
+        description: "Gecontroleerd vóór elke toolaanroep. Vragen en Blokkeren gelden ook met Volledige toegang; Toestaan slaat de goedkeuringsvraag over maar houdt de sandbox. Blokkeren gaat boven Vragen, en Vragen boven Toestaan.",
         actionLabel: "Wat de regel doet",
         actions: {
           ask: "Vragen",
           deny: "Blokkeren",
+          allow: "Toestaan",
         },
         toolLabel: "Tool",
         toolPlaceholder: "terminal",

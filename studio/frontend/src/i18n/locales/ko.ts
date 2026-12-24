@@ -707,6 +707,8 @@ export const ko = {
     readOnly: "{path} (읽기 전용)",
     writable: "{path} (쓰기 가능)",
     askedByRule: "도구 규칙 “{name}”이(가) 전체 액세스에서도 이 호출 전에 확인을 요청합니다.",
+    alwaysAllowCommand: "{command} 항상 허용",
+    alwaysAllowCommandError: "항상 허용되는 명령에 추가하지 못했습니다. 다시 시도하세요.",
   },
   askUser: {
     label: "질문",
@@ -2424,11 +2426,12 @@ export const ko = {
       trustedFoldersInvalidPathError: "경로에 줄바꿈이나 앞뒤 공백이 포함된 폴더는 추가할 수 없습니다.",
       toolRules: {
         title: "도구 규칙",
-        description: "도구를 호출하기 전마다 확인합니다. 묻기와 차단은 전체 액세스에서도 적용되며, 차단이 묻기보다 우선합니다.",
+        description: "도구를 호출하기 전마다 확인합니다. 묻기와 차단은 전체 액세스에서도 적용되고, 허용은 승인 요청을 건너뛰지만 샌드박스는 유지합니다. 차단이 묻기보다, 묻기가 허용보다 우선합니다.",
         actionLabel: "규칙 동작",
         actions: {
           ask: "묻기",
           deny: "차단",
+          allow: "허용",
         },
         toolLabel: "도구",
         toolPlaceholder: "terminal",

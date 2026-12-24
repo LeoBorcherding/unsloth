@@ -704,6 +704,8 @@ export const it = {
     readOnly: "{path} (sola lettura)",
     writable: "{path} (scrivibile)",
     askedByRule: "La tua regola “{name}” chiede prima di questa chiamata, anche con Accesso completo.",
+    alwaysAllowCommand: "Consenti sempre {command}",
+    alwaysAllowCommandError: "Impossibile aggiungerlo ai comandi sempre consentiti. Riprova.",
   },
   askUser: {
     label: "Domanda",
@@ -2193,11 +2195,12 @@ export const it = {
       trustedFoldersInvalidPathError: "Non è possibile aggiungere cartelle il cui percorso contiene interruzioni di riga o spazi iniziali o finali.",
       toolRules: {
         title: "Regole degli strumenti",
-        description: "Controllate prima di ogni chiamata a uno strumento. Chiedi e Blocca valgono anche con Accesso completo, e Blocca prevale su Chiedi.",
+        description: "Controllate prima di ogni chiamata a uno strumento. Chiedi e Blocca valgono anche con Accesso completo; Consenti salta la richiesta di approvazione ma mantiene la sandbox. Blocca prevale su Chiedi, e Chiedi su Consenti.",
         actionLabel: "Cosa fa la regola",
         actions: {
           ask: "Chiedi",
           deny: "Blocca",
+          allow: "Consenti",
         },
         toolLabel: "Strumento",
         toolPlaceholder: "terminal",

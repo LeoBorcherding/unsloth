@@ -773,6 +773,8 @@ export const es419 = {
     readOnly: "{path} (solo lectura)",
     writable: "{path} (con escritura)",
     askedByRule: "Tu regla de herramientas “{name}” pregunta antes de esta llamada, incluso con Acceso total.",
+    alwaysAllowCommand: "Permitir siempre {command}",
+    alwaysAllowCommandError: "No se pudo agregar a los comandos siempre permitidos. Inténtalo de nuevo.",
   },
   askUser: {
     label: "Pregunta",
@@ -2615,11 +2617,12 @@ export const es419 = {
       trustedFoldersInvalidPathError: "No se pueden agregar carpetas cuyas rutas contengan saltos de línea o espacios al principio o al final.",
       toolRules: {
         title: "Reglas de herramientas",
-        description: "Se revisan antes de cada llamada a una herramienta. Preguntar y Bloquear se aplican incluso con Acceso total, y Bloquear tiene prioridad sobre Preguntar.",
+        description: "Se revisan antes de cada llamada a una herramienta. Preguntar y Bloquear se aplican incluso con Acceso total; Permitir omite la solicitud de aprobación pero mantiene el sandbox. Bloquear tiene prioridad sobre Preguntar, y Preguntar sobre Permitir.",
         actionLabel: "Qué hace la regla",
         actions: {
           ask: "Preguntar",
           deny: "Bloquear",
+          allow: "Permitir",
         },
         toolLabel: "Herramienta",
         toolPlaceholder: "terminal",
