@@ -55,8 +55,8 @@ class ClawContext:
     turn: str = field(default_factory = lambda: uuid.uuid4().hex)
     memory_before: str = ""
     memory_shown: str = ""
-    # The steps of the turn going now, kept if it is cut off.
     live: Any = None
+    find_model: Optional[Callable[[str], Optional[str]]] = None
     seen: list[str] = field(default_factory = list)
     # Full access was taken back after this turn started with it.
     lowered: Callable[[], bool] = lambda: False
@@ -150,6 +150,10 @@ JOB = _fn(
             "description": "For add/update: how long one run may take before it is stopped, "
             "1 to 120 minutes, or 0 for no limit. Leave it out to use the owner's default; "
             "set it only when the owner asks.",
+        },
+        "model": {
+            "type": "string",
+            "description": "Only if the owner names one: the model for this job, or 'same'.",
         },
     },
     ["action"],
@@ -298,6 +302,7 @@ def execute(name: str, arguments: dict) -> Optional[str]:
                 default_timeout_s = context.default_timeout_s,
                 wake = context.wake,
                 stop = context.stop_job,
+                find_model = context.find_model,
             )
         if name == "job_done":
             return _job_done(context, args)
@@ -372,8 +377,7 @@ def after_edit(arguments: Any, result: str) -> str:
 
 
 def after_search(arguments: Any, result: str) -> str:
-    """A search of this conversation that finds nothing goes on in the earlier ones. A model that
-    is only told "nothing" tells the owner that they never said it."""
+    """Told only "nothing", a model tells the owner they never said it: look further back."""
     if not result.startswith("No earlier turns of this conversation"):
         return result
     query = str((arguments if isinstance(arguments, dict) else {}).get("query") or "").strip()
@@ -460,7 +464,6 @@ def _keep_copy(path: Path, root: Optional[Path]) -> Path:
 
 
 def stage_received(workspace: Optional[str], relative: str) -> Optional[Path]:
-    """Always confined to the workspace, which tools could have changed since the owner sent the file."""
     if not workspace:
         return None
     try:

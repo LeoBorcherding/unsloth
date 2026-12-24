@@ -71,15 +71,12 @@ def _classify_http_error(detail: Any) -> TurnFailed:
     return TurnFailed("failed", text)
 
 
-# What every connection takes; the provider client drops what a model refuses.
 _CONNECTION_SAMPLING = ("temperature", "top_p", "presence_penalty", "max_tokens")
 
 
 def chat_sampling(thread_id: str, model: Optional[str]) -> dict:
-    """The Run settings saved for this model, as Chat sends them."""
     from core.claw.models import is_connection
     from core.scheduled_tasks.scheduler import _chat_checkpoint, _chat_sampling, _chat_settings
-
     try:
         settings = _chat_settings({"threadId": thread_id}, model or _chat_checkpoint(None))
         fields = _chat_sampling(settings)
@@ -181,6 +178,7 @@ async def run_turn(
     on_event: Optional[Callable[[dict], None]] = None,
     confirmation_rule: Optional[Callable[[str, Any], Optional[bool]]] = None,
     private_attrs: Optional[dict] = None,
+    effort: Optional[str] = None,
 ) -> TurnResult:
     from fastapi import HTTPException
 
@@ -192,7 +190,12 @@ async def run_turn(
         end_in_process_request,
         unattended_activity,
     )
-    from core.scheduled_tasks.scheduler import _producer_request, _ToolSteps, produce_collected
+    from core.scheduled_tasks.scheduler import (
+        _producer_request,
+        _reasoning_fields,
+        _ToolSteps,
+        produce_collected,
+    )
     from models.inference import ChatCompletionRequest
     from state.tool_policy import confirmation_override
 
@@ -225,6 +228,7 @@ async def run_turn(
             **tool_fields,
             **fields,
             **(sampling or {}),
+            **(_reasoning_fields(effort, True) if provider is not None else {}),
             **(extra_fields or {}),
             **(
                 connection_compaction(provider, fields["external_model"])
@@ -233,6 +237,8 @@ async def run_turn(
             ),
         }
     )
+    if provider is None:
+        payload._scheduled_reasoning_effort = effort
     for name, value in (private_attrs or {}).items():
         setattr(payload, name, value)
 
@@ -268,7 +274,6 @@ async def run_turn(
                 if cancel_event.is_set():
                     raise TurnFailed("cancelled")
 
-                # The task copies this context: only this request offers and runs the claw's tools.
                 token = claw_tools.activate(claw_context)
                 rule = confirmation_override.set(confirmation_rule)
                 try:

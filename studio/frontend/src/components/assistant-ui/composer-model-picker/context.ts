@@ -38,6 +38,9 @@ export interface ComposerModelPickerSource {
   /** A panel opened to browse (Translate): the full list, never collapsed, opening on the models to download. */
   browseOnly?: boolean;
   downloadsDisabled?: boolean;
+  clearsTrigger?: boolean;
+  first?: { label: string; selected: boolean; onPick: () => void };
+  connectedSettings?: { id: string; open: () => void } | null;
   listsAudioChat?: boolean;
   hiddenIds?: ReadonlySet<string>;
   /** False where only local models run (the API page): no Connected or provider tabs. */
@@ -51,6 +54,7 @@ export interface ComposerModelPickerSource {
     ejectsAny?: boolean;
     loading?: boolean;
     placeholder?: string;
+    chevron?: boolean;
     /** The settings this selection runs with, seeding its Run settings. */
     config?: PerModelConfig | null;
   };

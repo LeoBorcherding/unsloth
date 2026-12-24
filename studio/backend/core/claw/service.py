@@ -31,7 +31,7 @@ from core.claw.events import ClawEvents
 from core.claw.files import FORWARDED
 from core.claw.lane import ChatLane
 from core.claw.live import RunMirror
-from core.claw.models import ModelKeeper, model_name
+from core.claw.models import ModelKeeper, find_model, model_name, model_problem
 from core.claw.runner import JobRunner
 from core.claw.tools import ClawContext, own_tools
 from core.claw.watch import StudioWatcher
@@ -298,7 +298,6 @@ class ClawService:
         model = previous if "model" not in patch else fresh.get("model")
         self.config = {**fresh, "model": model}
         if "access" in patch:
-            # The owner's choice here replaces the one the terminal started with.
             self._full_access_flag = False
         self.full_access = self._full_access_flag or fresh.get("access") == "full"
         if "model" in patch:
@@ -432,7 +431,7 @@ class ClawService:
             try:
                 (Path(directory) / sub).mkdir(parents = True, exist_ok = True)
             except OSError:
-                pass  # a convenience: tools can write the workspace, so it may not be a folder
+                pass
         self.runner.sync_heartbeat()
 
     def _set_enabled(self, enabled: bool) -> None:
@@ -488,7 +487,6 @@ class ClawService:
             return self.status()
 
     async def _end_work(self) -> None:
-        """Stop means stop: only a restart goes on with the reply and the runs it interrupts."""
         self.lane.request_stop()
         for slug in list(self.runner.slugs.values()):
             await self.runner.stop(slug)
@@ -650,6 +648,7 @@ class ClawService:
             web = self.web_offered(kind),
             research = start_research if loop is not None else None,
             loaded_model = loaded_model if loop is not None else None,
+            find_model = find_model,
         )
         context.lowered = lambda: context.full_access and not self.full_access
         return context
@@ -1025,7 +1024,7 @@ class ClawService:
             configured = self.config.get("model")
             view["model"] = {
                 "id": configured,
-                "problem": state.get("problem"),
+                "problem": state.get("problem") or await self._missing_model(state),
                 "state": self.models.state_label(state),
                 "name": self.models.picked or state.get("model") or self.models.pending_model(),
                 "context": state.get("context"),
@@ -1036,6 +1035,11 @@ class ClawService:
                 and self.models.turn_model() is None,
             }
         return view
+
+    async def _missing_model(self, state: dict) -> Optional[str]:
+        if state.get("ready") or state.get("loading") or self.models.picked:
+            return None
+        return await asyncio.to_thread(model_problem, self.config.get("model"))
 
     def status(self) -> dict:
         try:
@@ -1063,6 +1067,7 @@ class ClawService:
             else "sandbox",
             "timezone": config.get("timezone"),
             "model": {"id": config.get("model")},
+            "reasoning_effort": config.get("reasoning_effort"),
             "thread_id": thread_id,
             "context_tokens": _last_usage(thread_id),
             "project_id": project_id,

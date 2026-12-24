@@ -12,7 +12,7 @@ import {
   type ClawEffect,
   type ClawEventState,
   type CommandCard,
-  MAX_CARDS,
+  withCard,
   type PendingSend,
   resolvePendingSend,
 } from "./events";
@@ -33,14 +33,13 @@ export function keepPanelOpen(open: boolean): void {
   try {
     localStorage.setItem(CLAW_PANEL_KEY, open ? "1" : "0");
   } catch {
-    // Private mode: the agent still keeps it.
   }
 }
 
 export type ClawConnection = "idle" | "connecting" | "open" | "lost";
 
 export type ClawLibraryTab = "memory" | "skills" | "apps" | "mcp";
-export type ClawSettingsSection = "claw" | "approvals" | "telegram";
+export type ClawSettingsSection = "claw" | "approvals" | "telegram" | "model";
 
 interface ClawStore extends ClawEventState {
   connection: ClawConnection;
@@ -193,10 +192,10 @@ export const useClawStore = create<ClawStore>()((set, get) => ({
     set((state) => ({ pendingSends: state.pendingSends.filter((s) => s.clientId !== clientId) })),
   addCard: (card) =>
     set((state) => ({
-      commandCards: [
-        ...state.commandCards,
-        { ...card, id: card.id ?? `card-${Date.now()}-${Math.random().toString(36).slice(2)}` },
-      ].slice(-MAX_CARDS),
+      commandCards: withCard(state.commandCards, {
+        ...card,
+        id: card.id ?? `card-${Date.now()}-${Math.random().toString(36).slice(2)}`,
+      }),
     })),
   dismissCard: (id) =>
     set((state) => ({ commandCards: state.commandCards.filter((card) => card.id !== id) })),
@@ -237,7 +236,6 @@ function expectWindowThread(status: ClawStatus): void {
 const SILENCE_MS = 45_000;
 const BACKOFF_MS = [1000, 2000, 4000, 8000, 15000];
 
-/** Nothing happens in an agent that was never started, so it needs no stream. */
 export function usesClawEvents(status: ClawStatus | null): boolean {
   return Boolean(status && (status.configured || status.running || status.starting));
 }

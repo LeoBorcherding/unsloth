@@ -2746,6 +2746,7 @@ function useStudioRuntimeAdapters(
                 topology: { messages: backendMessages, confirmedAtRead },
               }),
               runningAtRead,
+              followNewest: isShownClawThread(remoteId),
             });
             if (applied) {
               try {
@@ -3159,7 +3160,7 @@ function useStudioRuntimeAdapters(
         }
 
         // select the persisted branch for import and context-usage restoration
-        const savedHeadId = savedBranchHead(remoteId, msgs);
+        const savedHeadId = isShownClawThread(remoteId) ? null : savedBranchHead(remoteId, msgs);
         // follow the newest stored row to a leaf before parent-first ordering moves the tail.
         const headId = resolveSavedBranchHead(
           msgs,

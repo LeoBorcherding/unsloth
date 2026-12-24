@@ -71,6 +71,7 @@ _ARG_ALIASES = {
     "deliver": ("deliver", "notify", "delivery", "report"),
     "enabled": ("enabled", "active"),
     "max_minutes": ("max_minutes", "timeout_minutes", "timeout"),
+    "model": ("model", "model_id", "llm"),
 }
 _DELIVER_ALIASES = {
     "on_finding": "on_finding",
@@ -285,6 +286,7 @@ def create(
     timeout_s: int = 0,
     model: Optional[str] = None,
     focus: Optional[str] = None,
+    reasoning_effort: Optional[str] = None,
 ) -> dict:
     slug = workspace.slugify(str(name or ""))
     if not slug:
@@ -309,7 +311,21 @@ def create(
         next_run,
         timeout_s = _bounded(int(timeout_s)),
         model = model,
+        reasoning_effort = reasoning_effort,
     )
+
+
+def _model(value: Any, find: Optional[Callable[[str], Optional[str]]]) -> Optional[str]:
+    text = str(value or "").strip()
+    if text.lower() in ("", "same", "default", "agent", "none"):
+        return None
+    found = find(text) if find else None
+    if not found:
+        raise JobError(
+            f"No model named '{text}' is downloaded or connected. Use its full name, or 'same' for "
+            "the model you use."
+        )
+    return found
 
 
 def confirmation(job: dict, verb: str) -> str:
@@ -318,13 +334,18 @@ def confirmation(job: dict, verb: str) -> str:
         f"Job '{job['slug']}' {verb}: {describe_schedule(job['schedule'])} ({job['timezone']}), "
         f"next run {_local(job['nextRunAt'], job['timezone'])}, delivers {job['deliver']}"
         + (f", up to {round(job['timeoutS'] / 60)} min a run" if job["timeoutS"] else "")
+        + (f", runs on {_model_name(job['model'])}" if job.get("model") else "")
         + ("" if job["enabled"] else ", paused")
         + "."
     )
 
 
+def _model_name(model: str) -> str:
+    from core.claw.models import model_name
+    return model_name(model)
+
+
 def limit_reached(job: dict) -> str:
-    """The Agent window recognizes a time limit by "No answer within"."""
     text = f"No answer within its {round(job['timeoutS'] / 60)}-minute time limit."
     if job["kind"] == "heartbeat":
         return text
@@ -338,6 +359,7 @@ def manage(
     default_timeout_s: int = 0,
     wake: Optional[Callable[[], None]] = None,
     stop: Optional[Callable[[str], str]] = None,
+    find_model: Optional[Callable[[str], Optional[str]]] = None,
 ) -> str:
     if not isinstance(args, dict):
         args = {}
@@ -358,6 +380,7 @@ def manage(
                     else default_timeout_s
                 ),
                 focus = _pick(args, "focus"),
+                model = _model(_pick(args, "model"), find_model),
             )
             if wake:
                 wake()
@@ -392,10 +415,13 @@ def manage(
             limit = _pick(args, "max_minutes")
             if limit is not None:
                 fields["timeoutS"] = _run_limit_s(limit)
+            model = _pick(args, "model")
+            if model is not None:
+                fields["model"] = _model(model, find_model)
             if not fields and goal is None and focus is None:
                 return (
-                    "Error: nothing to update. Give schedule, goal, focus, deliver, enabled or "
-                    "max_minutes."
+                    "Error: nothing to update. Give schedule, goal, focus, deliver, enabled, "
+                    "max_minutes or model."
                 )
             job = store.update_job(job["id"], **fields) if fields else store.get_job(job["slug"])
             if wake:

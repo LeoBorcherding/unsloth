@@ -477,6 +477,7 @@ interface ChatSettingsPanelProps {
   activeExternalProvider?: ExternalProviderConfig | null;
   onExternalProviderChange?: (provider: ExternalProviderConfig) => void;
   externalProviderType?: string | null;
+  agentModel?: { model: string; label: string } | null;
 }
 
 function specFallbackMessage({
@@ -538,12 +539,34 @@ export function ChatSettingsPanel({
   activeExternalProvider = null,
   onExternalProviderChange,
   externalProviderType = null,
+  agentModel = null,
 }: ChatSettingsPanelProps) {
   const asideRef = useRef<HTMLElement>(null);
   const t = useT();
   const inAgent = useChatSurface() === "claw";
-  const params = useChatRuntimeStore((s) => s.params);
+  const chatParams = useChatRuntimeStore((s) => s.params);
   const setParams = useChatRuntimeStore((s) => s.setParams);
+  const perModel = useChatRuntimeStore((s) => s.rememberParamsPerModel);
+  const setModelParams = useChatRuntimeStore((s) => s.setRememberedParamsForModel);
+  const agentParams = useChatRuntimeStore((s) => (agentModel ? s.paramsByModel[agentModel.model] : undefined));
+  const agentId = agentModel?.model;
+  const params = useMemo<InferenceParams>(
+    () =>
+      agentId === undefined
+        ? chatParams
+        : {
+            ...(perModel
+              ? {
+                  ...DEFAULT_INFERENCE_PARAMS,
+                  ...(isExternalModel ? { topP: 1 } : {}),
+                  maxTokens: Number.POSITIVE_INFINITY,
+                  ...agentParams,
+                }
+              : chatParams),
+            checkpoint: agentId,
+          },
+    [agentId, agentParams, chatParams, isExternalModel, perModel],
+  );
   const activeThreadId = useChatRuntimeStore((s) => s.activeThreadId);
   const characterChat = useIsCharacterChat(activeThreadId);
   const castReveal = useCastReveal((state) => state.pending);
@@ -1015,6 +1038,10 @@ export function ChatSettingsPanel({
 
   function set<K extends keyof InferenceParams>(key: K) {
     return (v: InferenceParams[K]) => {
+      if (agentId !== undefined && perModel) {
+        setModelParams(agentId, { [key]: v, ...(key === "minP" ? { minPMode: "custom" as const } : {}) });
+        return;
+      }
       const nextParams = {
         ...useChatRuntimeStore.getState().params,
         [key]: v,
@@ -1033,6 +1060,7 @@ export function ChatSettingsPanel({
   const setSeed = set("seed");
 
   useEffect(() => {
+    if (agentId !== undefined) return;
     const clampedMaxTokens = resolveExternalMaxTokensClamp({
       settingsHydrated,
       hasActiveExternalProvider: activeExternalProvider != null,
@@ -1058,6 +1086,7 @@ export function ChatSettingsPanel({
     setActivePresetSource(nextSource);
     setParams(nextParams);
   }, [
+    agentId,
     activeExternalProvider,
     activePreset,
     activePresetBaseline,
@@ -1333,6 +1362,11 @@ export function ChatSettingsPanel({
             "!pl-[calc(26px*var(--ui-space-scale,1))] !pr-[max(0px,calc(26px*var(--ui-space-scale,1)-var(--run-settings-scrollbar,0px)))] pb-4",
         )}
       >
+        {agentModel ? (
+          <p className="truncate pb-4 text-ui-13 font-medium text-nav-fg" title={agentModel.label} data-agent-model="">
+            {agentModel.label}
+          </p>
+        ) : null}
         {characterChat && activeThreadId ? (
           <CollapsibleSection label={t("characters.panel.title")} defaultOpen={true} first={true} reveal={castReveal} onRevealed={consumeCastReveal}>
             <Suspense fallback={null}>
@@ -1777,7 +1811,7 @@ export function ChatSettingsPanel({
             externalProviderType !== "claude_agent" ? (
               <ParamSlider
                 label={t("runSettings.sampling.maxTokens")}
-                value={params.maxTokens}
+                value={Math.min(params.maxTokens, maxTokensMax)}
                 min={
                   isExternalModel
                     ? getExternalMinOutputTokens(externalProviderType)
@@ -1835,7 +1869,7 @@ export function ChatSettingsPanel({
                 />
               </div>
             ) : null}
-            {!isExternalModel && currentCheckpoint ? (
+            {!isExternalModel && currentCheckpoint && !agentModel ? (
               <Suspense fallback={null}>
                 <SamplingFooter
                   store={useChatRuntimeStore}

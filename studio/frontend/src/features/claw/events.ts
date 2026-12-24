@@ -275,8 +275,13 @@ function dropSaved(state: ClawEventState): ClawEventState {
     : { ...state, pendingSends: state.pendingSends.filter(keep) };
 }
 
+export function withCard(cards: CommandCard[], card: CommandCard): CommandCard[] {
+  const kept = card.kind === "reply" ? cards.filter((shown) => shown.kind !== "reply") : cards;
+  return [...kept, card].slice(-MAX_CARDS);
+}
+
 function addCard(state: ClawEventState, card: CommandCard): ClawEventState {
-  return { ...state, commandCards: [...state.commandCards, card].slice(-MAX_CARDS) };
+  return { ...state, commandCards: withCard(state.commandCards, card) };
 }
 
 export function openApprovals(status: ClawStatus | null): ClawApproval[] {

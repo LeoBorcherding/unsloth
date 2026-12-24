@@ -7816,7 +7816,6 @@ def record_external_import_mark(
 
 
 def list_chat_message_links(thread_id: str) -> list[dict]:
-    """What decides the shown branch of a thread, without reading what its messages say."""
     with connection() as conn:
         return [
             {"id": row[0], "parentId": row[1], "role": row[2], "createdAt": row[3]}
@@ -7849,7 +7848,6 @@ def edge_chat_messages(
     count: int,
     newest: bool = True,
 ) -> dict[str, list[sqlite3.Row]]:
-    """The newest (or oldest) ``count`` messages of ``role`` in each thread, outermost first."""
     found: dict[str, list[sqlite3.Row]] = {thread_id: [] for thread_id in thread_ids}
     order = "created_at DESC, id DESC" if newest else "created_at, id"
     for start in range(0, len(thread_ids), _SQLITE_IN_CHUNK_SIZE):
@@ -7864,3 +7862,24 @@ def edge_chat_messages(
         for row in sorted(rows, key = lambda r: (r["created_at"], r["id"]), reverse = newest):
             found[row["thread_id"]].append(row)
     return found
+
+
+def search_project_threads_by_start(
+    project_id: str,
+    limit: int,
+    before: tuple[int, str] | None,
+    title_matches: Callable[[Any], bool],
+    content_matches: Callable[[Any], bool],
+) -> list[dict]:
+    with connection() as conn:
+        conn.create_function("title_matches", 1, title_matches)
+        conn.create_function("content_matches", 1, content_matches)
+        rows = conn.execute(
+            "SELECT * FROM chat_threads t WHERE project_id = ? AND archived = 0"
+            + (" AND (created_at, id) < (?, ?)" if before else "")
+            + " AND (title_matches(title) OR EXISTS (SELECT 1 FROM chat_messages m"
+            " WHERE m.thread_id = t.id AND m.role IN ('user', 'assistant')"
+            " AND content_matches(m.content_json))) ORDER BY created_at DESC, id DESC LIMIT ?",
+            [project_id, *(before or ()), limit],
+        ).fetchall()
+        return [_chat_thread_from_row(row, include_settings = False) for row in rows]
