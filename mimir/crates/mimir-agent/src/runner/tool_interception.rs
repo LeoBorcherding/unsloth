@@ -8,7 +8,7 @@ use mimir_tools::{
     InvocationDeadline, ToolResult, ToolRetryPolicy,
     ask_user::{AskUserOption, AskUserQuestion, AskUserResponse},
 };
-use mimir_types::ToolOutcome;
+use mimir_types::{SessionMode, ToolOutcome};
 use tokio_util::sync::CancellationToken;
 
 use crate::{
@@ -16,13 +16,40 @@ use crate::{
     interception::InterceptionFailure,
 };
 
-use super::tool_invocation::ToolRunRequest;
+use super::{tool_invocation::ToolRunRequest, tool_policy::ToolInvocationOrigin};
 
 pub(super) struct EffectiveToolPreExecution {
     pub(super) input: serde_json::Value,
 
     pub(super) approved: bool,
     pub(super) context: Vec<String>,
+}
+
+/// Plan mode cannot tell a read-only command from one that changes files, so
+/// every model command waits for the person, as `approveChanges` does.
+fn required_approval(
+    request: &ToolRunRequest,
+    effective: &ToolPreExecution,
+) -> Option<(String, bool)> {
+    use mimir_tools::ask_user::{ChangeApproval, NoApprover};
+
+    let extensions = &request.tool_ctx.extensions;
+    if request.mode == SessionMode::Plan
+        && request.origin != ToolInvocationOrigin::User
+        && ChangeApproval::covers_command(effective.tool_name(), &effective.input)
+    {
+        return Some((
+            "plan mode asks before every command".to_string(),
+            extensions.get::<NoApprover>().is_none(),
+        ));
+    }
+    let policy = extensions.get::<ChangeApproval>()?;
+    ChangeApproval::covers(effective.tool_name(), &effective.input).then(|| {
+        (
+            "approval is on for commands and file changes".to_string(),
+            policy.can_ask,
+        )
+    })
 }
 
 pub(super) struct FailedToolPreExecution {
@@ -84,17 +111,8 @@ pub(super) async fn run_tool_pre_execution(
     match outcome {
         ToolPreExecutionOutcome::Continue(effective) => {
             // Asked after every interceptor, so the person approves the input that runs.
-            if let Some(policy) = request
-                .tool_ctx
-                .extensions
-                .get::<mimir_tools::ask_user::ChangeApproval>()
-                && mimir_tools::ask_user::ChangeApproval::covers(
-                    effective.tool_name(),
-                    &effective.input,
-                )
-            {
-                let reason = "approval is on for commands and file changes".to_string();
-                if policy.can_ask {
+            if let Some((reason, can_ask)) = required_approval(request, &effective) {
+                if can_ask {
                     return request_tool_approval(request, effective, reason).await;
                 }
                 return Err(effective_pre_failure(
