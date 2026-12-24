@@ -15,20 +15,21 @@ import {
 } from "../src/features/coding/subagent-profiles.ts";
 import { readSrc } from "./helpers/kit.ts";
 
-test("choices are every model's remembered LoRA set plus Hub downloads, by file name", () => {
+test("choices are the adapters some model loads, with the models that load them", () => {
   assert.deepEqual(
-    subagentAdapterChoices(
-      {
-        "unsloth/qwen3-4b": [{ path: "/loras/math-lora-f16.gguf", scale: 1 }],
-        "unsloth/qwen3-8b": [
-          { path: "C:\\loras\\blender-lora.gguf", scale: 0.5 },
-          { path: "/other/math-lora-f16.gguf", scale: 1 },
-        ],
-      },
-      [{ path: "/hf/code-lora-q8_0.gguf" }],
-    ),
-    ["blender-lora", "code-lora-q8_0", "math-lora-f16"],
+    subagentAdapterChoices({
+      "unsloth/qwen3-4b": [{ path: "/loras/math-lora-f16.gguf", scale: 1 }],
+      "unsloth/qwen3-8b": [
+        { path: "C:\\loras\\blender-lora.gguf", scale: 0.5 },
+        { path: "/other/math-lora-f16.gguf", scale: 1 },
+      ],
+    }),
+    [
+      { name: "blender-lora", models: ["unsloth/qwen3-8b"] },
+      { name: "math-lora-f16", models: ["unsloth/qwen3-4b", "unsloth/qwen3-8b"] },
+    ],
   );
+  assert.deepEqual(subagentAdapterChoices({}), []);
 });
 
 test("modes: absent keeps the model's scales, [] is the base model, a list is custom", () => {
@@ -70,11 +71,11 @@ test("rows list the built-ins first, then saved custom subagents", () => {
   assert.ok(!isSubagentName("Blender") && !isSubagentName("a--b") && !isSubagentName(""));
 });
 
-test("the Coding models page shows the section and reuses Run settings' scale field", () => {
+test("the Coding models page shows the section and reuses Run settings' scale slider", () => {
   const tab = readSrc("features/settings/tabs/coding-models-tab.tsx");
   assert.match(tab, /<SubagentAdaptersSection \/>/);
   const section = readSrc("features/settings/tabs/subagent-adapters-section.tsx");
-  assert.match(section, /import \{ ScaleInput \} from "@\/features\/model-picker\/components\/lora-manager"/);
+  assert.match(section, /import \{ LoraScaleSlider \} from "@\/features\/model-picker\/components\/lora-manager"/);
   assert.match(section, /useModelLorasStore\(\(s\) => s\.byModel\)/);
   assert.match(section, /saveSubagentProfiles\(next\)/);
 });

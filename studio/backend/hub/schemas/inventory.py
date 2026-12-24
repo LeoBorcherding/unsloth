@@ -419,6 +419,9 @@ class CachedLoraAdapter(BaseModel):
     repo_id: str
     filename: str
     path: str
+    # From the adapter's GGUF header, so Run settings can match it to the loaded model.
+    base_model: Optional[str] = None
+    architecture: Optional[str] = None
 
 
 class CachedLoraAdaptersResponse(BaseModel):

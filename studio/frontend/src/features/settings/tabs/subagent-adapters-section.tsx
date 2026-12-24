@@ -24,20 +24,26 @@ import {
   type AdapterMode,
   type SubagentProfiles,
 } from "@/features/coding";
-import { useCachedLoraAdapters } from "@/features/hub";
-import { ScaleInput } from "@/features/model-picker/components/lora-manager";
+import { LoraScaleSlider } from "@/features/model-picker/components/lora-manager";
 import { useModelLorasStore } from "@/features/model-picker/model-config/model-loras-store";
 import { useT } from "@/i18n";
+import { cn } from "@/lib/utils";
 import { useEffect, useMemo, useState } from "react";
 import { SettingsRow } from "../components/settings-row";
 import { SettingsSection } from "../components/settings-section";
+
+function modelShortName(model: string): string {
+  return model.split("/").pop() || model;
+}
 
 /** One LoRA set per subagent on the chat's model, written to Mimir's settings for new chats. */
 export function SubagentAdaptersSection() {
   const t = useT();
   const byModel = useModelLorasStore((s) => s.byModel);
-  const downloaded = useCachedLoraAdapters();
-  const choices = useMemo(() => subagentAdapterChoices(byModel, downloaded), [byModel, downloaded]);
+  const choices = useMemo(
+    () => new Map(subagentAdapterChoices(byModel).map((choice) => [choice.name, choice.models])),
+    [byModel],
+  );
   const [profiles, setProfiles] = useState<SubagentProfiles>();
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
@@ -92,7 +98,7 @@ export function SubagentAdaptersSection() {
         const mode = shownAdapterMode(profile, editing.has(name));
         const active = new Map((profile?.adapters ?? []).map((a) => [a.name, a.scale]));
         // A saved adapter that no model lists any more still shows, so it can be turned off.
-        const listed = [...new Set([...choices, ...active.keys()])];
+        const listed = [...new Set([...choices.keys(), ...active.keys()])];
         return (
           <div key={name} data-subagent-row={name}>
             <SettingsRow
@@ -128,22 +134,44 @@ export function SubagentAdaptersSection() {
                   <p className="text-xs text-muted-foreground">{t("settings.codingAgent.subagents.noAdapters")}</p>
                 ) : (
                   listed.map((adapter) => (
-                    <div key={adapter} className="flex min-h-8 items-center justify-between gap-3">
-                      <label className="flex min-w-0 items-center gap-2 text-ui-13">
+                    <div key={adapter} className="space-y-1">
+                      <div className="flex min-h-8 min-w-0 items-center gap-2">
                         <Switch
+                          size="sm"
+                          className="shrink-0"
                           checked={active.has(adapter)}
                           disabled={saving}
                           aria-label={`${name}: ${adapter}`}
                           onCheckedChange={(on) => void save(withAdapterToggled(profiles ?? {}, name, adapter, on))}
                         />
-                        <span className="truncate" title={adapter}>{adapter}</span>
-                      </label>
+                        <span
+                          title={adapter}
+                          className={cn(
+                            "min-w-0 flex-1 truncate text-ui-13",
+                            active.has(adapter) ? "text-foreground" : "text-muted-foreground",
+                          )}
+                        >
+                          {adapter}
+                        </span>
+                        {/* Studio only finds it on a chat whose model loads it. */}
+                        <span className="max-w-[45%] shrink-0 truncate text-ui-12 text-muted-foreground">
+                          {choices.has(adapter)
+                            ? t("settings.codingAgent.subagents.loadedWith", {
+                                models: (choices.get(adapter) ?? []).map(modelShortName).join(", "),
+                              })
+                            : t("settings.codingAgent.subagents.notLoaded")}
+                        </span>
+                      </div>
                       {active.has(adapter) ? (
-                        <ScaleInput
-                          value={active.get(adapter) ?? 1}
-                          label={t("settings.codingAgent.subagents.scale", { adapter })}
-                          onCommit={(scale) => void save(withAdapterScale(profiles ?? {}, name, adapter, scale))}
-                        />
+                        <div className="pl-[calc(34px*var(--ui-space-scale,1))] pr-2">
+                          <LoraScaleSlider
+                            value={active.get(adapter) ?? 1}
+                            dimmed={false}
+                            label={t("settings.codingAgent.subagents.scale", { adapter })}
+                            title={t("settings.codingAgent.subagents.scaleHint")}
+                            onCommit={(scale) => void save(withAdapterScale(profiles ?? {}, name, adapter, scale))}
+                          />
+                        </div>
                       ) : null}
                     </div>
                   ))

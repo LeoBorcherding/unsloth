@@ -26,17 +26,31 @@ export function adapterMode(profile: SubagentProfile | undefined): AdapterMode {
   return profile.adapters.length === 0 ? "base" : "custom";
 }
 
-/** Adapters Studio can attach, by the file name llama-server reports: every model's LoRA set plus Hub downloads. */
+export interface SubagentAdapterChoice {
+  name: string;
+  /** Models whose Run settings LoRA set has it: a subagent can use it only on one of them. */
+  models: string[];
+}
+
+/**
+ * Adapters some model loads, by the file name llama-server reports. A Hub download in no model's set
+ * isn't loaded anywhere, so Studio would refuse it.
+ */
 export function subagentAdapterChoices(
   byModel: Record<string, readonly RememberedLora[]>,
-  downloaded: readonly { path: string }[],
-): string[] {
-  const names = new Set<string>();
-  for (const loras of Object.values(byModel)) {
-    for (const lora of loras) names.add(loraAdapterLabel(lora.path));
+): SubagentAdapterChoice[] {
+  const models = new Map<string, Set<string>>();
+  for (const [model, loras] of Object.entries(byModel)) {
+    for (const lora of loras) {
+      const name = loraAdapterLabel(lora.path);
+      const set = models.get(name) ?? new Set<string>();
+      set.add(model);
+      models.set(name, set);
+    }
   }
-  for (const adapter of downloaded) names.add(loraAdapterLabel(adapter.path));
-  return [...names].sort((a, b) => a.localeCompare(b));
+  return [...models]
+    .map(([name, set]) => ({ name, models: [...set].sort((a, b) => a.localeCompare(b)) }))
+    .sort((a, b) => a.name.localeCompare(b.name));
 }
 
 /** Rows to show: built-ins first, then every saved custom agent, in name order. */
