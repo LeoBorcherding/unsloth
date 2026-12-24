@@ -316,7 +316,10 @@ mod tests {
             assert!(made, "mklink /J needs no privilege");
             paths.push(format!("junction\\{name}"));
         }
-        paths.into_iter().map(|path| (path, target.clone())).collect()
+        paths
+            .into_iter()
+            .map(|path| (path, target.clone()))
+            .collect()
     }
 
     #[tokio::test]
@@ -327,7 +330,11 @@ mod tests {
                 .execute(json!({"path": path, "content": "escaped"}), &layout.ctx)
                 .await;
             assert_refused(&result, &format!("write_file {path}"));
-            assert!(!target.exists(), "write_file {path} wrote {}", target.display());
+            assert!(
+                !target.exists(),
+                "write_file {path} wrote {}",
+                target.display()
+            );
         }
         for (path, target) in escapes(&layout, "secret.txt") {
             let read = crate::file_read::ReadFileTool
@@ -341,7 +348,10 @@ mod tests {
                 )
                 .await;
             assert_refused(&edit, &format!("edit_file {path}"));
-            assert_eq!(std::fs::read_to_string(&target).unwrap(), "outside secret\n");
+            assert_eq!(
+                std::fs::read_to_string(&target).unwrap(),
+                "outside secret\n"
+            );
             let image = crate::view_image::ViewImageTool
                 .execute(json!({"path": path}), &layout.ctx)
                 .await;

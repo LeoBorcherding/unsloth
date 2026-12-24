@@ -105,14 +105,13 @@ impl Tool for GrepTool {
         // between the search and its rows.
         let _files = file_access::read_files(ctx).await;
         let requested_path = input.path.as_deref().unwrap_or(".");
-        let search_path =
-            match crate::path_guidance::contained_path(requested_path, "path", ctx) {
-                Ok(path) => path,
-                Err(message) => {
-                    return ToolResult::error(message)
-                        .with_retry_policy(crate::ToolRetryPolicy::Refused);
-                }
-            };
+        let search_path = match crate::path_guidance::contained_path(requested_path, "path", ctx) {
+            Ok(path) => path,
+            Err(message) => {
+                return ToolResult::error(message)
+                    .with_retry_policy(crate::ToolRetryPolicy::Refused);
+            }
+        };
         match tokio::fs::metadata(&search_path).await {
             Ok(metadata) if metadata.is_file() || metadata.is_dir() => {}
             Ok(_) => {
