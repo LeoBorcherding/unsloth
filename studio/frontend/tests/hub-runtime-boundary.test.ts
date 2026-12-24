@@ -191,7 +191,7 @@ test("the Hub routes Run to its owning workflow without owning runtime actions",
   assert.match(HUB_RENDER_SOURCES, />\s*Run\s*</);
   assert.match(
     hubPage,
-    /setActiveThreadId\(null\);[\s\S]*?setActiveProjectId\(null\);[\s\S]*?setIncognito\(false\);[\s\S]*?requestModelConfigHandoff\(request\)/,
+    /setActiveThreadId\(null\);[\s\S]*?setActiveProjectId\(null\);[\s\S]*?setIncognito\(newChatsStartTemporary\(\)\);[\s\S]*?requestModelConfigHandoff\(request\)/,
   );
   assert.match(hubPage, /requestModelConfigHandoff\(request\)/);
   assert.match(hubPage, /to: "\/chat", search: \{ new: requestId \}/);
@@ -336,7 +336,7 @@ test("the Run handoff opens configuration immediately and remains nonce-scoped",
   );
   assert.match(
     chatPage,
-    /<ChatComposerFocusableContext\.Provider\s*value=\{modelConfigRequest === null && !handoffOwnsPicker\}/,
+    /<ChatComposerFocusableContext\.Provider\s*value=\{modelConfigRequest === null && !handoffOwnsPicker && !editingRunSettings\}/,
   );
   // Released when the picker closes, or the composer would never autofocus again.
   assert.match(
