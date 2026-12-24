@@ -185,3 +185,10 @@ export function loraPickerGroups(
     hiddenOther: free.length - visible.length,
   };
 }
+
+/** Radix onEscapeKeyDown for a popover hosting Run settings: Escape in the inline LoRA list closes only the list. */
+export function keepOpenForLoraList(event: KeyboardEvent): void {
+  if ((event.target as Element | null)?.closest?.("[data-lora-picker]")) {
+    event.preventDefault();
+  }
+}

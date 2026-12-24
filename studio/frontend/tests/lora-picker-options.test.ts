@@ -7,7 +7,7 @@ import { enText } from "./helpers/en-text.ts";
 import { readSrc, registerBundlerResolver } from "./helpers/kit.ts";
 
 registerBundlerResolver();
-const { loraBaseLabel, loraFit, loraOptions, loraPickerGroups, searchLoraOptions, trainedRunLabel } = await import(
+const { keepOpenForLoraList, loraBaseLabel, loraFit, loraOptions, loraPickerGroups, searchLoraOptions, trainedRunLabel } = await import(
   "../src/features/model-picker/model-config/lora-picker-options.ts"
 );
 
@@ -145,9 +145,7 @@ test("the picker opens inline, greys other models and offers the export for a ru
   assert.match(manager, /to: "\/export",\s*search: option\.exportRun \? \{ run: option\.exportRun \} : \{\}/);
   // Escape closes the inline list without closing the model picker around it.
   assert.match(manager, /event\.key === "Escape"\) \{[^}]*event\.stopPropagation\(\);/);
-  // Radix hears Escape on the document before the list does, so the picker has to let it through.
-  const selector = readSrc("features/model-picker/components/model-selector.tsx");
-  assert.match(selector, /onEscapeKeyDown=\{\(event\) => \{[^}]*closest\?\.\("\[data-lora-picker\]"\)\) \{\s*event\.preventDefault\(\);/);
+  // The popovers around it step aside through keepOpenForLoraList (tested below).
   assert.equal(enText("modelConfigPage.lora.trained"), "Trained in Unsloth");
   assert.equal(enText("modelConfigPage.lora.downloaded"), "Downloaded");
 });
@@ -185,4 +183,22 @@ test("a stacked adapter keeps the name the list showed it under", () => {
   const src = readSrc("features/model-picker/components/lora-manager.tsx");
   assert.match(src, /const label = known\?\.name \?\? loraAdapterLabel\(entry\.path\);/);
   assert.match(src, /<SourceBadge source=\{known\?\.source \?\? "file"\} \/>/);
+});
+
+test("Escape in the inline LoRA list closes the list, not the picker around it", () => {
+  const escape = (inList: boolean) => {
+    let prevented = false;
+    const target = { closest: (sel: string) => (inList && sel === "[data-lora-picker]" ? {} : null) };
+    keepOpenForLoraList({ target, preventDefault: () => { prevented = true; } } as unknown as KeyboardEvent);
+    return prevented;
+  };
+  assert.equal(escape(true), true);
+  assert.equal(escape(false), false);
+  // Every popover that hosts Run settings steps aside for the list.
+  for (const host of [
+    "features/model-picker/components/model-selector.tsx",
+    "components/assistant-ui/composer-model-picker/composer-model-picker.tsx",
+  ]) {
+    assert.match(readSrc(host), /onEscapeKeyDown=\{keepOpenForLoraList\}/, host);
+  }
 });

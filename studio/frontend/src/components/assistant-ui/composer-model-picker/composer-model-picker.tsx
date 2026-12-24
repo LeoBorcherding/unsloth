@@ -164,6 +164,7 @@ import {
   loraAdapterLabel,
 } from "@/features/model-picker/model-config/lora-adapter-args";
 import { isCapableCheckpointQuant } from "@/features/model-picker/components/model-selector/recommended-fit";
+import { keepOpenForLoraList } from "@/features/model-picker/model-config/lora-picker-options";
 import {
   NPU_CATALOG_TAG,
   NPU_TAG_TEXT,
@@ -6419,6 +6420,7 @@ export function ComposerModelPicker({
         ref={setPanel}
         sideOffset={dropsDown ? dropOffset : PICKER_GAP}
         data-composer-model-picker=""
+        onEscapeKeyDown={keepOpenForLoraList}
         style={
           {
             "--picker-zoom-out": pickerZoomOutState,
