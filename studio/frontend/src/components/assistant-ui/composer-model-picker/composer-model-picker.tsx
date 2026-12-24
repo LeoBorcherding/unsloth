@@ -116,6 +116,7 @@ import {
   type ModelPickTarget,
   ModelRowMenu,
   type ModelSelectorChangeMeta,
+  type PerModelConfig,
   type PickerFitStatus,
   fitVerdict,
   artifactForRepoId,
@@ -2044,6 +2045,13 @@ export function ComposerModelPicker({
   );
   const [configFocus, setConfigFocus] = useState<ModelConfigFocus | null>(null);
   const [configStandalone, setConfigStandalone] = useState(false);
+  const [configRun, setConfigRun] = useState<
+    ((config: PerModelConfig, isDiffusion?: boolean) => void) | null
+  >(null);
+  const [configSeed, setConfigSeed] = useState<{
+    isDiffusion?: boolean;
+    initialConfig?: PerModelConfig | null;
+  } | null>(null);
   const [connectedSettings, setConnectedSettings] = useState<{
     row: Row;
     view: "settings" | "info";
@@ -2068,6 +2076,8 @@ export function ComposerModelPicker({
     setConfigTarget(target);
     setConfigFocus(null);
     setConfigStandalone(false);
+    setConfigRun(null);
+    setConfigSeed(null);
   };
   const [expanded, setExpandedState] = useState(readExpanded);
   // Phones skip the collapsed view: its toggle jumped under the thumb.
@@ -2147,8 +2157,14 @@ export function ComposerModelPicker({
   // State as well as the ref: the panel mounts after this render, and the glide must attach then.
   const [listEl, setListEl] = useState<HTMLDivElement | null>(null);
   const settingsRef = useRef<HTMLDivElement>(null);
+  // State too: a handoff opens the popover already on Run settings, and its content mounts a render later.
+  const [settingsEl, setSettingsEl] = useState<HTMLDivElement | null>(null);
+  const attachSettings = useCallback((node: HTMLDivElement | null) => {
+    settingsRef.current = node;
+    setSettingsEl(node);
+  }, []);
   useEffect(() => {
-    const el = settingsRef.current;
+    const el = settingsEl;
     if (!(configTarget && el)) {
       return;
     }
@@ -2180,7 +2196,7 @@ export function ComposerModelPicker({
       cancelAnimationFrame(frame);
       el.removeEventListener("scroll", schedule);
     };
-  }, [configTarget]);
+  }, [configTarget, settingsEl]);
   const [tabStrip, setTabStrip] = useState<HTMLDivElement | null>(null);
   useEffect(() => {
     if (!tabStrip) {
@@ -4280,6 +4296,8 @@ export function ComposerModelPicker({
   if (open !== seenOpen) {
     setSeenOpen(open);
     setConfigTarget(null);
+    setConfigRun(null);
+    setConfigSeed(null);
     if (open) {
       // Here, not in onOpenChange: the shortcut, tour and the Hub's Run open it from outside.
       const trigger = triggerRef.current;
@@ -4327,14 +4345,22 @@ export function ComposerModelPicker({
   if (configRequest && adoptedRequestId !== configRequest.requestId) {
     setAdoptedRequestId(configRequest.requestId);
     setConfigTarget(
-      modelConfigTarget(
-        configRequest.id,
-        configRequest.meta,
-        configRequest.displayName,
-      ),
+      configRequest.target ??
+        modelConfigTarget(
+          configRequest.id,
+          configRequest.meta,
+          configRequest.displayName,
+        ),
     );
     setConfigFocus(configRequest.focus ?? null);
     setConfigStandalone(configRequest.standalone === true);
+    // A function in state must be wrapped, or React calls it as an updater.
+    setConfigRun(() => configRequest.onRun ?? null);
+    setConfigSeed(
+      configRequest.onRun
+        ? { isDiffusion: configRequest.isDiffusion, initialConfig: configRequest.initialConfig }
+        : null,
+    );
   }
   const onConfigRequestAdopted = source?.onConfigRequestAdopted;
   useEffect(() => {
@@ -6468,7 +6494,7 @@ export function ComposerModelPicker({
         {configTarget ? (
           <>
             <div
-              ref={settingsRef}
+              ref={attachSettings}
               className="composer-run-settings min-h-0 overflow-x-hidden overflow-y-auto overscroll-none pr-[var(--run-settings-pad-r)] pl-[var(--run-settings-pad-l)] [--run-settings-pad-l:calc(22px*var(--ui-space-scale,1))] [--run-settings-pad-r:calc(22px*var(--ui-space-scale,1))]"
             >
               <ModelConfigPage
@@ -6484,6 +6510,11 @@ export function ComposerModelPicker({
                 focusField={configFocus ?? undefined}
                 onRun={(config, isDiffusion) => {
                   supersede();
+                  if (configRun) {
+                    configRun(config, isDiffusion);
+                    onOpenChange(false);
+                    return;
+                  }
                   source?.onPick(configTarget.configId ?? configTarget.id, {
                     ...configTarget.meta,
                     config,
@@ -6498,8 +6529,10 @@ export function ComposerModelPicker({
                 loadedContextLength={
                   configResident ? (source?.loadedContextLength ?? null) : null
                 }
+                isDiffusion={configSeed?.isDiffusion}
                 initialConfig={
-                  pane?.config &&
+                  configSeed?.initialConfig ??
+                  (pane?.config &&
                   modelConfigTargetIsResident({
                     target: configTarget,
                     selectedId: pane.id,
@@ -6507,7 +6540,7 @@ export function ComposerModelPicker({
                     loaded: true,
                   })
                     ? pane.config
-                    : null
+                    : null)
                 }
               />
             </div>

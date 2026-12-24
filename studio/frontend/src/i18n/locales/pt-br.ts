@@ -8122,6 +8122,11 @@ export const ptBR = {
       retrieval: "Recuperação",
       information: "Informações",
     },
+    modelRow: {
+      edit: "Editar configurações de execução",
+      editAndLoad: "Editar e carregar",
+      lastLoadFailed: "O último carregamento falhou. Ajuste as configurações e carregue novamente.",
+    },
     llama: {
       update: "Atualizar Unsloth optimized llama.cpp",
       updating: "Atualizando...",

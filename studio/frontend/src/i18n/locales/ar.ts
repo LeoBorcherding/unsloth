@@ -8078,6 +8078,11 @@ export const ar = {
       retrieval: "الاسترجاع",
       information: "معلومات",
     },
+    modelRow: {
+      edit: "تعديل إعدادات التشغيل",
+      editAndLoad: "تعديل وتحميل",
+      lastLoadFailed: "فشل التحميل الأخير. عدّل إعداداته وحمّله مرة أخرى.",
+    },
     llama: {
       update: "تحديث Unsloth optimized llama.cpp",
       updating: "جارٍ التحديث...",

@@ -22,8 +22,15 @@ import {
   resolveInitialConfig,
   resolvePickConfig,
   resolveResidentInitialConfig,
-  SidebarFailedLoadConfig,
-  SidebarModelConfig,
+  failedLoadInitialConfig,
+  SidebarRunSettingsRow,
+  type ModelPickTarget,
+  createModelConfigHandoffRequestId,
+  modelConfigTarget,
+  residentModelConfigTarget,
+  residentReloadMeta,
+  type ResidentReloadSnapshot,
+  settingsKeyedPick,
   ModelInfo,
   hubRepoIdFor,
   useActiveModelConfig,
@@ -4994,44 +5001,39 @@ export function ChatPage({
     handleCheckpointChange(chatModelRequest.checkpoint, { source: "external" });
   }, [active, chatModelRequest, handleCheckpointChange, search.new, settingsHydrated]);
 
-  const handleReloadActiveModel = useCallback(
-    (config: PerModelConfig) => {
-      const checkpoint = inferenceCheckpoint;
-      if (!checkpoint) return;
-      const runtime = useChatRuntimeStore.getState();
-      const activeLoadId = runtime.activeLoadId;
-      const nativeToken = runtime.activeNativePathToken;
-      const nativeExpiry = runtime.activeNativePathExpiresAtMs;
+  const captureResidentReload = useCallback((): ResidentReloadSnapshot | null => {
+    if (!inferenceCheckpoint) return null;
+    const runtime = useChatRuntimeStore.getState();
+    return {
+      checkpoint: inferenceCheckpoint,
+      loadId: runtime.activeLoadId,
+      nativePathToken: runtime.activeNativePathToken,
+      nativePathExpiresAtMs: runtime.activeNativePathExpiresAtMs,
+      ggufVariant: activeGgufVariant ?? null,
+      isLora: activeModelIsLora,
+      isGguf: activeModelIsGguf,
+      isDiffusion: activeModelIsDiffusion,
+    };
+  }, [
+    inferenceCheckpoint,
+    activeGgufVariant,
+    activeModelIsLora,
+    activeModelIsGguf,
+    activeModelIsDiffusion,
+  ]);
+  const reloadResident = useCallback(
+    (snapshot: ResidentReloadSnapshot, config: PerModelConfig) => {
+      const expiry = snapshot.nativePathExpiresAtMs;
       // Native path tokens expire on the desktop host; an expired one fails opaquely, so re-select.
-      if (nativeToken && nativeExpiry != null && Date.now() >= nativeExpiry) {
+      if (snapshot.nativePathToken && expiry != null && Date.now() >= expiry) {
         toast.error(translate("chatPage.toast.modelAccessExpired"), {
           description: translate("chatPage.toast.modelAccessExpiredDescription"),
         });
         return;
       }
-      handleCheckpointChange(checkpoint, {
-        source: "local",
-        isLora: activeModelIsLora,
-        loadId: activeLoadId,
-        ggufVariant: activeGgufVariant ?? undefined,
-        // Without the token the reload treats the display label as a repo id and fails.
-        nativePathToken: nativeToken ?? undefined,
-        nativePathExpiresAtMs: nativeExpiry,
-        isGguf: activeModelIsGguf,
-        isDiffusion: activeModelIsDiffusion,
-        isDownloaded: true,
-        config,
-        forceReload: true,
-      });
+      handleCheckpointChange(snapshot.checkpoint, residentReloadMeta(snapshot, config));
     },
-    [
-      inferenceCheckpoint,
-      activeGgufVariant,
-      activeModelIsLora,
-      activeModelIsGguf,
-      activeModelIsDiffusion,
-      handleCheckpointChange,
-    ],
+    [handleCheckpointChange],
   );
   const handleLoadFailedModel = useCallback(
     (config: PerModelConfig, isDiffusion?: boolean) => {
@@ -5046,6 +5048,90 @@ export function ChatPage({
     [failedModelLoad, handleModelPickerChange],
   );
   const runSettingsOpen = active && modelConfigRequest === null && settingsOpen;
+  const residentRunSettingsTarget = useMemo(
+    () =>
+      inferenceCheckpoint
+        ? residentModelConfigTarget({
+            modelId: inferenceCheckpoint,
+            ggufVariant: activeGgufVariant ?? null,
+            isGguf: activeModelIsGguf,
+            isLora: activeModelIsLora,
+            contextLength: nativeContextLength,
+          })
+        : null,
+    [
+      inferenceCheckpoint,
+      activeGgufVariant,
+      activeModelIsGguf,
+      activeModelIsLora,
+      nativeContextLength,
+    ],
+  );
+  const failedRunSettingsTarget = useMemo(() => {
+    if (!failedModelLoad) return null;
+    const keyed = settingsKeyedPick(failedModelLoad.id, failedModelLoad.meta);
+    return modelConfigTarget(
+      keyed.id,
+      keyed.meta,
+      failedModelLoad.displayName,
+    );
+  }, [failedModelLoad]);
+  // The sidebar hands off to the picker's Run settings with the same target and load path it used to embed.
+  const handOffRunSettings = useCallback(
+    (
+      target: ModelPickTarget,
+      onRun: (config: PerModelConfig, isDiffusion?: boolean) => void,
+      seed: { isDiffusion?: boolean; initialConfig?: PerModelConfig | null },
+    ) => {
+      setOwnedConfigRequest({
+        requestId: createModelConfigHandoffRequestId(),
+        id: target.configId ?? target.id,
+        displayName: target.displayName,
+        meta: target.meta,
+        standalone: true,
+        target,
+        onRun,
+        ...seed,
+      });
+      setSettingsOpen(false);
+      setModelSelectorLocked(false);
+      setModelSelectorOpen(true);
+    },
+    [setSettingsOpen],
+  );
+  // The picker keeps this callback while it stays open, so it reloads the model taken here, even if another loads meanwhile.
+  const editResidentRunSettings = useCallback(() => {
+    const snapshot = captureResidentReload();
+    if (!residentRunSettingsTarget || !snapshot) return;
+    handOffRunSettings(
+      residentRunSettingsTarget,
+      (config) => reloadResident(snapshot, config),
+      { isDiffusion: snapshot.isDiffusion },
+    );
+  }, [
+    handOffRunSettings,
+    residentRunSettingsTarget,
+    captureResidentReload,
+    reloadResident,
+  ]);
+  const editFailedRunSettings = useCallback(() => {
+    if (failedRunSettingsTarget) {
+      handOffRunSettings(failedRunSettingsTarget, handleLoadFailedModel, {
+        isDiffusion: failedModelLoad?.meta.isDiffusion,
+        initialConfig: failedModelLoad
+          ? failedLoadInitialConfig(
+              failedModelLoad.id,
+              failedModelLoad.meta.ggufVariant,
+            )
+          : null,
+      });
+    }
+  }, [
+    handOffRunSettings,
+    failedRunSettingsTarget,
+    handleLoadFailedModel,
+    failedModelLoad,
+  ]);
   const handleEject = useCallback(
     (modelId?: string) => {
       void ejectModel(modelId);
@@ -6154,27 +6240,19 @@ export function ChatPage({
         }}
         modelConfig={
           view.mode !== "compare" && activeModelConfig && !modelLoading ? (
-            <SidebarModelConfig
-              modelId={inferenceCheckpoint}
-              ggufVariant={activeGgufVariant ?? null}
-              isGguf={activeModelIsGguf}
-              isLora={activeModelIsLora}
-              isDiffusion={activeModelIsDiffusion}
-              nativeContextLength={nativeContextLength}
-              loadedContextLength={loadedContextLength}
-              loadedConfig={activeModelConfig}
-              onReload={handleReloadActiveModel}
+            <SidebarRunSettingsRow
+              displayName={residentRunSettingsTarget?.displayName ?? ""}
+              onEdit={editResidentRunSettings}
             />
           ) : view.mode !== "compare" &&
             runSettingsOpen &&
             failedModelLoad &&
             !modelLoading &&
             !isExternalModel ? (
-            <SidebarFailedLoadConfig
-              id={failedModelLoad.id}
-              displayName={failedModelLoad.displayName}
-              meta={failedModelLoad.meta}
-              onLoad={handleLoadFailedModel}
+            <SidebarRunSettingsRow
+              displayName={failedRunSettingsTarget?.displayName ?? ""}
+              failed={true}
+              onEdit={editFailedRunSettings}
             />
           ) : null
         }

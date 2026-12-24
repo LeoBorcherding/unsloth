@@ -8542,6 +8542,11 @@ export const pl = {
       retrieval: "Wyszukiwanie w dokumentach",
       information: "Informacje",
     },
+    modelRow: {
+      edit: "Edytuj ustawienia uruchamiania",
+      editAndLoad: "Edytuj i wczytaj",
+      lastLoadFailed: "Ostatnie wczytywanie nie powiodło się. Dostosuj ustawienia i wczytaj ponownie.",
+    },
     llama: {
       update: "Zaktualizuj Unsloth optimized llama.cpp",
       updating: "Aktualizowanie...",

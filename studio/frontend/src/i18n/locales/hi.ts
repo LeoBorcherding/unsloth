@@ -8096,6 +8096,11 @@ export const hi = {
       retrieval: "रिट्रीवल",
       information: "जानकारी",
     },
+    modelRow: {
+      edit: "रन सेटिंग्स संपादित करें",
+      editAndLoad: "संपादित करें और लोड करें",
+      lastLoadFailed: "पिछला लोड विफल रहा। सेटिंग्स बदलें और फिर से लोड करें।",
+    },
     llama: {
       update: "Unsloth optimized llama.cpp अपडेट करें",
       updating: "अपडेट हो रहा है...",

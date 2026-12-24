@@ -8458,6 +8458,11 @@ export const fa = {
       retrieval: "بازیابی",
       information: "اطلاعات",
     },
+    modelRow: {
+      edit: "ویرایش تنظیمات اجرا",
+      editAndLoad: "ویرایش و بارگذاری",
+      lastLoadFailed: "آخرین بارگذاری ناموفق بود. تنظیمات را تغییر دهید و دوباره بارگذاری کنید.",
+    },
     llama: {
       update: "به‌روزرسانی Unsloth optimized llama.cpp",
       updating: "در حال به‌روزرسانی...",

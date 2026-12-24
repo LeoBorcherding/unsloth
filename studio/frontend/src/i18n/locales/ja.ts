@@ -8005,6 +8005,11 @@ export const ja = {
       retrieval: "リトリーバル",
       information: "情報",
     },
+    modelRow: {
+      edit: "実行設定を編集",
+      editAndLoad: "編集して読み込む",
+      lastLoadFailed: "前回の読み込みに失敗しました。設定を調整して再度読み込んでください。",
+    },
     llama: {
       update: "Unsloth optimized llama.cpp を更新",
       updating: "更新中...",

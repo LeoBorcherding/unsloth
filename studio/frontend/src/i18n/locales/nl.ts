@@ -8556,6 +8556,11 @@ export const nl = {
       retrieval: "Ophalen",
       information: "Informatie",
     },
+    modelRow: {
+      edit: "Uitvoerinstellingen bewerken",
+      editAndLoad: "Bewerken en laden",
+      lastLoadFailed: "Laatste keer laden mislukt. Pas de instellingen aan en laad opnieuw.",
+    },
     llama: {
       update: "Unsloth optimized llama.cpp bijwerken",
       updating: "Bijwerken...",

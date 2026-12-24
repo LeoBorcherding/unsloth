@@ -8118,6 +8118,11 @@ export const ru = {
       retrieval: "Поиск по документам",
       information: "Информация",
     },
+    modelRow: {
+      edit: "Изменить настройки запуска",
+      editAndLoad: "Изменить и загрузить",
+      lastLoadFailed: "Последняя загрузка не удалась. Измените настройки и загрузите снова.",
+    },
     llama: {
       update: "Обновить Unsloth optimized llama.cpp",
       updating: "Обновление...",

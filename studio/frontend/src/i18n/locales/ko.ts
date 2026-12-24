@@ -8043,6 +8043,11 @@ export const ko = {
       retrieval: "검색 증강",
       information: "정보",
     },
+    modelRow: {
+      edit: "실행 설정 편집",
+      editAndLoad: "편집 후 불러오기",
+      lastLoadFailed: "마지막 불러오기에 실패했습니다. 설정을 조정한 뒤 다시 불러오세요.",
+    },
     llama: {
       update: "Unsloth optimized llama.cpp 업데이트",
       updating: "업데이트 중...",
