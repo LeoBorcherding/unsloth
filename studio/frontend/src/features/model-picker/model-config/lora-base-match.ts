@@ -3,7 +3,6 @@
 
 // eslint-disable-next-line no-restricted-imports -- Avoid the hub barrel's React and download-manager exports.
 import { hfCacheRepoId } from "@/features/hub/lib/model-identity";
-import type { LoraAdapterChoice } from "./lora-adapter-args";
 import { ggufQuantLabel } from "./model-identity";
 
 export function loraBaseKey(id: string | null | undefined): string | null {
@@ -32,21 +31,4 @@ export function loraBaseKey(id: string | null | undefined): string | null {
     .replace(/-(?:unsloth-)?bnb-4bit$/, "")
     .replace(/-unsloth$/, "");
   return key || null;
-}
-
-export function splitLoraChoicesByBase(
-  choices: readonly LoraAdapterChoice[],
-  targetId: string | null | undefined,
-): { matching: LoraAdapterChoice[]; other: LoraAdapterChoice[] } {
-  const base = loraBaseKey(targetId);
-  const matching: LoraAdapterChoice[] = [];
-  const other: LoraAdapterChoice[] = [];
-  for (const choice of choices) {
-    if (base && loraBaseKey(choice.baseModel) === base) {
-      matching.push(choice);
-    } else {
-      other.push(choice);
-    }
-  }
-  return { matching, other };
 }
