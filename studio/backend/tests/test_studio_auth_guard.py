@@ -97,6 +97,22 @@ def test_ordinary_commands_are_not_blocked(command):
     assert tools._STUDIO_CREDENTIAL_BLOCKED != command
 
 
+@pytest.mark.parametrize(
+    "command",
+    [
+        "cat /h/.unsloth/studio/claw/secrets.json",
+        "type C:\\Users\\u\\.unsloth\\studio\\claw\\secrets.json",
+    ],
+)
+def test_the_agents_telegram_token_counts_as_a_credential(command):
+    # The pattern was there, but no hint let the prefilter reach it.
+    assert tools._references_studio_credential(command)
+
+
+def test_another_secrets_json_is_not_a_studio_credential():
+    assert not tools._references_studio_credential("cat ./config/secrets.json")
+
+
 def test_a_custom_studio_home_is_covered(monkeypatch, tmp_path):
     auth_dir = tmp_path / "studio-home" / "auth"
     auth_dir.mkdir(parents = True)

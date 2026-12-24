@@ -657,7 +657,7 @@ export function usePlusMenuSearch(
     };
   }, [open, query]);
 
-  return { query, viaAt, pasting: viaAt && trigger.current === ":", highlightFirst, onKeyDown, reset, restoreDraft, contentRef, contentProps };
+  return { query, trigger: viaAt ? trigger.current : null, viaAt, pasting: viaAt && trigger.current === ":", highlightFirst, onKeyDown, reset, restoreDraft, contentRef, contentProps };
 }
 
 export { PLUS_MENU_SECTIONS, plusHeadingLabel, plusMenuGroups, plusRowSegments } from "@/features/chat/stores/plus-menu-prefs-store";
@@ -753,7 +753,7 @@ export function PlusMenuFooter() {
 }
 
 /** Goes in the panel's `outside` slot: inside the scrolling viewport, WebKitGTK's compositor stops drawing it once the list scrolls. */
-export function PlusMenuSettingsButton() {
+export function PlusMenuSettingsButton({ onOpen }: { onOpen?: () => void }) {
   const t = useT();
   const label = t("composerSettings.settings");
   return (
@@ -762,10 +762,12 @@ export function PlusMenuSettingsButton() {
       aria-label={label}
       title={label}
       onSelect={() =>
-        afterPlusPanelCloses(() =>
-          useSettingsDialogStore.getState().openDialog("chat", {
-            scrollTarget: "chat-menu",
-          }),
+        afterPlusPanelCloses(
+          onOpen ??
+            (() =>
+              useSettingsDialogStore.getState().openDialog("chat", {
+                scrollTarget: "chat-menu",
+              })),
         )
       }
     >

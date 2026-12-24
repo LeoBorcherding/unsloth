@@ -77,7 +77,15 @@ function closeWith(activeAfterClose: "body" | "composer", ring = false): string[
   try {
     const content = find(loadViewer().ImageViewer(), "Dialog.Content");
     assert.ok(content);
-    (content.onOpenAutoFocus as () => void)();
+    let autoFocusPrevented = false;
+    (content.onOpenAutoFocus as (event: object) => void)({
+      preventDefault: () => {
+        autoFocusPrevented = true;
+      },
+      currentTarget: { focus: () => undefined },
+    });
+    // The viewer takes focus itself: autofocus on Close would pop its tooltip open.
+    assert.equal(autoFocusPrevented, true);
     doc.activeElement = activeAfterClose === "body" ? body : el("composer");
     let prevented = false;
     (content.onCloseAutoFocus as (event: object) => void)({

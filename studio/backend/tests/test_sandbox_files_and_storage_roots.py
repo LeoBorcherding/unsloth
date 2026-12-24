@@ -104,7 +104,7 @@ def _shared_setup_9():
 
     from routes import chat_history
 
-    route = inspect.getsource(chat_history.delete_project)
+    route = inspect.getsource(chat_history.remove_project)
     return route
 
 
@@ -2909,7 +2909,7 @@ def test_deleting_a_chat_stops_a_generation_that_would_recreate_it(monkeypatch):
 
     import inspect
 
-    for route in (chat_history.delete_threads, chat_history.clear_history):
+    for route in (chat_history.remove_threads, chat_history.clear_history):
         source = inspect.getsource(route)
         assert "_cancel_active_generations" in source, route.__name__
         assert source.index("_cancel_active_generations") < source.index("_remove_sandboxes")
@@ -3393,7 +3393,7 @@ def test_deleting_a_project_takes_its_chats_sandboxes(tmp_path, monkeypatch):
 
     from routes import chat_history
 
-    source = inspect.getsource(chat_history.delete_project)
+    source = inspect.getsource(chat_history.remove_project)
     assert "_remove_sandboxes(member_ids" in source
     assert "_cancel_active_generations(member_ids)" in source
     assert source.index("delete_chat_project(") < source.index(
@@ -3729,7 +3729,7 @@ def test_a_project_delete_uses_the_membership_it_really_deleted():
     storage = inspect.getsource(studio_db.delete_chat_project)
     assert 'project["memberIds"] = sorted(thread_ids)' in storage
 
-    route = inspect.getsource(chat_history.delete_project)
+    route = inspect.getsource(chat_history.remove_project)
     assert 'member_ids = list(project.get("memberIds") or [])' in route
     assert "list_chat_threads(project_id" not in route
     assert route.index("_cancel_active_generations(member_ids)") < route.index("_remove_sandboxes(")
@@ -4364,7 +4364,7 @@ def test_a_project_delete_cancels_the_research_it_removed():
     assert 'project["activeResearchRunIds"] = active_runs' in storage
     assert storage.index("SELECT id FROM research_runs") < storage.index("DELETE FROM chat_threads")
 
-    route = inspect.getsource(chat_history.delete_project)
+    route = inspect.getsource(chat_history.remove_project)
     assert '_cancel_research_runs(request, list(project.get("activeResearchRunIds")' in route
     assert "_cancel_active_research(request, member_ids)" not in route
 

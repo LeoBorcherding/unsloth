@@ -5543,6 +5543,7 @@ SIDEBAR_NAV_ITEM_DEFAULTS = {
     "characters": False,
     "monitor": False,
     "assistants": False,
+    "claw": False,
 }
 
 MAX_SIDEBAR_NAV_INPUT_ITEMS = 4 * len(SIDEBAR_NAV_ITEM_DEFAULTS)
@@ -5590,6 +5591,7 @@ SidebarNavItemId = Literal[
     "characters",
     "monitor",
     "assistants",
+    "claw",
 ]
 
 
@@ -5943,6 +5945,7 @@ class ClientPreferencesPayload(BaseModel):
     browser: Optional[BrowserPrefsPayload] = None
     chat: Optional[ChatPrefsPayload] = None
     plusMenu: Optional[PlusMenuPrefsPayload] = None
+    agentMenu: Optional[PlusMenuPrefsPayload] = None
     material: Optional[MaterialPrefsPayload] = None
     timeFormat: Optional[Literal["system", "12h", "24h"]] = None
     spellcheck: Optional[bool] = None
