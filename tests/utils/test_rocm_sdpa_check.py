@@ -570,3 +570,137 @@ def test_child_out_of_memory_is_inconclusive(monkeypatch):
     monkeypatch.setattr(check, "_CHILD", starved + check._CHILD)
     results = check._run_children(0)
     assert all(ok is None for ok, _ in results.values()), results
+
+
+@pytest.mark.parametrize(
+    "q_len, k_len, case",
+    [(37, 37, "causal"), (19, 37, "causal"), (37, 37, "bool"), (37, 37, "float"), (37, 37, "gqa")],
+)
+def test_chunked_math_sdpa_matches_one_call(monkeypatch, q_len, k_len, case):
+    monkeypatch.setattr(ad, "_ROCM_MATH_SCORES_BUDGET", 4 * k_len * 4 * 5)  # 5 rows a chunk
+    gen = torch.Generator().manual_seed(0)
+    kv_heads = 2 if case == "gqa" else 4
+    q = torch.randn(1, 4, q_len, 8, generator = gen, dtype = torch.float64)
+    k, v = (torch.randn(1, kv_heads, k_len, 8, generator = gen, dtype = torch.float64) for _ in "kv")
+    kwargs = {"is_causal": True} if case in ("causal", "gqa") else {}
+    if case == "gqa":
+        kwargs["enable_gqa"] = True
+    if case == "bool":
+        kwargs["attn_mask"] = torch.rand(1, 1, q_len, k_len, generator = gen) > 0.3
+        kwargs["attn_mask"][..., 0] = True
+    if case == "float":
+        kwargs["attn_mask"] = torch.randn(1, 4, q_len, k_len, generator = gen, dtype = torch.float64)
+    grad = torch.randn(1, 4, q_len, 8, generator = gen, dtype = torch.float64)
+    results = []
+    for chunked in (False, True):
+        leaves = [t.clone().requires_grad_() for t in (q, k, v)]
+        if chunked:
+            out = ad._rocm_chunked_math_sdpa(
+                F.scaled_dot_product_attention, tuple(leaves), dict(kwargs)
+            )
+            assert out is not None
+        else:
+            out = F.scaled_dot_product_attention(*leaves, **kwargs)
+        results.append((out, *torch.autograd.grad(out, leaves, grad)))
+    for want, got in zip(*results):
+        torch.testing.assert_close(got, want)
+
+
+def test_chunked_math_sdpa_leaves_small_calls_alone():
+    q = torch.randn(1, 4, 12, 8)
+    assert (
+        ad._rocm_chunked_math_sdpa(F.scaled_dot_product_attention, (q, q, q), {"is_causal": True})
+        is None
+    )
+
+
+def test_chunked_math_sdpa_leaves_keyword_only_args_to_torch(monkeypatch):
+    # scale passed positionally is a TypeError in torch, so chunking must not accept it.
+    monkeypatch.setattr(ad, "_ROCM_MATH_SCORES_BUDGET", 4 * 12 * 4 * 3)
+    q = torch.randn(1, 4, 12, 8)
+    args = (q, q, q, None, 0.0, True, 0.3)
+    assert ad._rocm_chunked_math_sdpa(F.scaled_dot_product_attention, args, {}) is None
+    with pytest.raises(TypeError):
+        F.scaled_dot_product_attention(*args)
+
+
+@pytest.mark.parametrize("entry", ["unsloth", "hugging_face"])
+def test_refused_rocm_sdpa_runs_math_in_row_chunks(rocm, monkeypatch, entry):
+    verdict, seen = rocm
+    verdict.update(flash = False, efficient = False, source = "arch")
+    monkeypatch.setattr(ad, "_ROCM_MATH_SCORES_BUDGET", 4 * 12 * 4 * 3)  # 3 of 12 rows a chunk
+    rows = []
+    fake = F.scaled_dot_product_attention
+
+    def recording(q, k, v, *args, **kwargs):
+        rows.append(q.shape[-2])
+        return fake(q, k, v, *args, **kwargs)
+
+    monkeypatch.setattr(F, "scaled_dot_product_attention", recording)
+    Q, K, V = _qkv()
+    K, V = (x.repeat_interleave(2, 1) for x in (K, V))
+    if entry == "hugging_face":
+        ad._install_rocm_sdpa_guard()
+        out = F.scaled_dot_product_attention(Q, K, V, is_causal = True)
+    else:
+        out = ad.scaled_dot_product_attention(Q, K, V, is_causal = True)
+    assert rows == [3, 3, 3, 3], rows
+    assert set(seen) == {(False, False, True)}, seen
+    assert out.shape == Q.shape
+
+
+@pytest.mark.parametrize("entry", ["unsloth", "hugging_face"])
+def test_refused_rocm_sdpa_chunk_replay_stays_on_math(rocm, monkeypatch, entry):
+    # Backward recomputes each chunk outside the forward's sdpa_kernel scope; it must stay math only.
+    verdict, seen = rocm
+    verdict.update(flash = False, efficient = False, source = "arch")
+    monkeypatch.setattr(ad, "_ROCM_MATH_SCORES_BUDGET", 4 * 12 * 4 * 3)
+
+    def squaring(q, k, v, *args, **kwargs):
+        seen.append(_flags())
+        return q * q  # saves q, so backward replays the chunk
+
+    monkeypatch.setattr(F, "scaled_dot_product_attention", squaring)
+    Q, K, V = _qkv()
+    Q.requires_grad_(True)
+    if entry == "hugging_face":
+        ad._install_rocm_sdpa_guard()
+        out = F.scaled_dot_product_attention(Q, K, V, is_causal = True)
+    else:
+        out = ad.scaled_dot_product_attention(Q, K, V, is_causal = True)
+    seen.clear()
+    out.sum().backward()
+    assert len(seen) == 4, seen
+    assert set(seen) == {(False, False, True)}, seen
+
+
+@pytest.mark.parametrize("entry", ["unsloth", "hugging_face"])
+def test_math_only_policy_on_refused_arch_is_chunked(rocm, monkeypatch, entry):
+    # fix_rocm_windows_fused_sdpa turns flash and efficient off before the guard sees the call.
+    verdict, seen = rocm
+    verdict.update(flash = False, efficient = False, source = "arch")
+    monkeypatch.setattr(ad, "_ROCM_MATH_SCORES_BUDGET", 4 * 12 * 4 * 3)
+    call = ad if entry == "unsloth" else F
+    if entry == "hugging_face":
+        ad._install_rocm_sdpa_guard()
+    Q, _, _ = _qkv()
+    with torch.nn.attention.sdpa_kernel([torch.nn.attention.SDPBackend.MATH]):
+        call.scaled_dot_product_attention(Q, Q, Q, is_causal = True)
+    assert seen == [(False, False, True)] * 4, seen
+
+
+def test_chunk_recompute_bypasses_replaced_checkpoint(rocm, monkeypatch):
+    import torch.utils.checkpoint as torch_checkpoint
+
+    verdict, seen = rocm
+    verdict.update(flash = False, efficient = False, source = "arch")
+    monkeypatch.setattr(ad, "_ROCM_MATH_SCORES_BUDGET", 4 * 12 * 4 * 3)
+
+    def replaced(*args, **kwargs):
+        raise AssertionError("chunk went through the replaced checkpoint")
+
+    monkeypatch.setattr(torch_checkpoint, "checkpoint", replaced)
+    Q, _, _ = _qkv()
+    Q.requires_grad_(True)
+    ad.scaled_dot_product_attention(Q, Q, Q, is_causal = True)
+    assert len(seen) == 4, seen
