@@ -220,7 +220,9 @@ class CodingRuntime:
         if self.package:
             await self._install_package(environment, self.package, PLUGIN_ID)
         if self.tool_rules_package:
-            await self._install_package(environment, self.tool_rules_package, TOOL_RULES_PLUGIN_ID)
+            await self._install_package(
+                environment, self.tool_rules_package, TOOL_RULES_PLUGIN_ID, lifetime = "session",
+            )
 
     async def _require_tool_rules(self, environment: dict[str, str]) -> None:
         from state import tool_hooks
@@ -229,19 +231,25 @@ class CodingRuntime:
         # Installed by hand is fine; otherwise no rule reaches Coding's tool calls and a Block rule would not hold.
         packages = await self._installed_packages(environment)
         if packages is not None and any(
+            # The agent-interception service is per session, so a runtime plugin would enforce nothing.
             package.get("id") == TOOL_RULES_PLUGIN_ID and package.get("compatible") is True
+            and package.get("lifetime") == "session"
             and isinstance(package.get("enabled_frontends"), list) and "headless" in package["enabled_frontends"]
             for package in packages
         ):
             return
         raise CodingRuntimeError("unavailable", f"Coding didn't start because tool rules are set in Settings and the {TOOL_RULES_PLUGIN_ID} plugin isn't installed, so they wouldn't apply. Build it and set UNSLOTH_MIMIR_TOOL_RULES_PACKAGE on the Studio host.")
 
-    async def _install_package(self, environment: dict[str, str], package: str, plugin_id: str) -> None:
+    async def _install_package(
+        self, environment: dict[str, str], package: str, plugin_id: str, *, lifetime: str | None = None,
+    ) -> None:
         import tomllib
         try:
             manifest = tomllib.loads((Path(package) / "mimir-plugin.toml").read_text(encoding = "utf-8"))
             if manifest.get("id") != plugin_id:
                 raise ValueError("unexpected plugin ID")
+            if lifetime is not None and manifest.get("lifetime", "session") != lifetime:
+                raise ValueError("unexpected plugin lifetime")
         except (OSError, ValueError) as exc:
             raise CodingRuntimeError("unavailable", f"Coding couldn't start because its plugin package is invalid. Rebuild {plugin_id} on the Studio host.") from exc
         installer = await asyncio.create_subprocess_exec(

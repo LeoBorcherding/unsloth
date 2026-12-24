@@ -172,8 +172,9 @@ def plugin_list(monkeypatch, output, returncode = 0):
     return calls
 
 
-def installed(plugin_id = "studio.tool-rules", compatible = True, frontends = ("tui", "headless")):
-    return {"packages": [{"id": plugin_id, "version": "0.1.0", "lifetime": "session",
+def installed(plugin_id = "studio.tool-rules", compatible = True, frontends = ("tui", "headless"),
+              lifetime = "session"):
+    return {"packages": [{"id": plugin_id, "version": "0.1.0", "lifetime": lifetime,
                           "enabled_frontends": list(frontends), "compatible": compatible}], "diagnostics": []}
 
 
@@ -193,6 +194,8 @@ def no_packages(monkeypatch):
     (RULES[:1], installed("studio.frontend"), False),
     (RULES[:1], installed(compatible = False), False),
     (RULES[:1], installed(frontends = ("tui",)), False),
+    # Runtime plugins get no per-session interception service.
+    (RULES[:1], installed(lifetime = "runtime"), False),
     (RULES[:1], b"not json", False),
 ])
 def test_a_rule_needs_the_plugin_installed(monkeypatch, rules, no_packages, stored, listing, starts):
@@ -269,3 +272,25 @@ def test_the_rules_package_installs_with_a_hand_installed_frontend(monkeypatch, 
     calls = plugin_list(monkeypatch, {"packages": [], "diagnostics": []})
     asyncio.run(run_as(OWNER, CodingRuntime, "mimir")._install({}))
     assert calls == [("plugin", "install", str(package))]
+
+
+@pytest.mark.parametrize(("lifetime", "installs"), [(None, True), ("session", True), ("runtime", False)])
+def test_the_rules_package_must_be_a_session_plugin(monkeypatch, tmp_path, lifetime, installs):
+    import asyncio
+    from core import coding_runtime
+
+    package = tmp_path / "rules"
+    package.mkdir()
+    line = f'lifetime = "{lifetime}"\n' if lifetime else ""
+    (package / "mimir-plugin.toml").write_text('id = "studio.tool-rules"\n' + line)
+    monkeypatch.delenv("UNSLOTH_MIMIR_PLUGIN_PACKAGE", raising = False)
+    monkeypatch.setenv("UNSLOTH_MIMIR_TOOL_RULES_PACKAGE", str(package))
+    calls = plugin_list(monkeypatch, {"packages": [], "diagnostics": []})
+    runtime = run_as(OWNER, CodingRuntime, "mimir")
+    if installs:
+        asyncio.run(runtime._install({}))
+        assert calls == [("plugin", "install", str(package))]
+    else:
+        with pytest.raises(coding_runtime.CodingRuntimeError, match = "studio.tool-rules"):
+            asyncio.run(runtime._install({}))
+        assert calls == []
