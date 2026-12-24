@@ -181,12 +181,14 @@ impl McpRuntime {
         agent_dir: impl Into<std::path::PathBuf>,
         cwd: impl Into<std::path::PathBuf>,
         project_trusted: bool,
+        project_trust_fallback: Option<bool>,
         session_servers: Vec<SessionMcpServer>,
     ) -> Result<(Self, Vec<String>, Vec<String>), String> {
         let source = ConfigSource {
             agent_dir: agent_dir.into(),
             cwd: cwd.into(),
             project_trusted,
+            project_trust_fallback,
         };
         let loaded = config::load(&source);
         let mut servers = loaded.servers;
@@ -342,7 +344,7 @@ impl McpRuntime {
             .as_ref()
             .ok_or("This MCP runtime has no configuration source")?;
         let inventory =
-            config::inventory::load(&source.agent_dir, &source.cwd, source.project_trusted);
+            config::inventory::load(&source.agent_dir, &source.cwd, source.project_trusted_now());
         let installed_revision = self.desired_revision(&inventory);
         let mut loaded = inventory.into_loaded();
         let complete_definitions = loaded.warnings.is_empty();

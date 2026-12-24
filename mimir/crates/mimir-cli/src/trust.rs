@@ -178,7 +178,44 @@ pub fn resolve_project_trust(
     if !has_trust_requiring_project_resources(cwd) {
         return (true, Vec::new());
     }
+    resolve_needed_trust(cwd, store, default_project_trust, interaction)
+}
 
+/// The trust project resources get when they appear after a launch that found
+/// none and so trusted the folder without asking: what a headless launch would
+/// give them then. `None` when that launch trust was not granted that way.
+pub fn unneeded_trust_fallback(
+    cwd: &Path,
+    store: &ProjectTrustStore,
+    default_project_trust: DefaultProjectTrust,
+    trust_override: Option<bool>,
+) -> Option<bool> {
+    (trust_override.is_none() && !has_trust_requiring_project_resources(cwd)).then(|| {
+        resolve_needed_trust(
+            cwd,
+            store,
+            default_project_trust,
+            ProjectTrustInteraction::Headless,
+        )
+        .0
+    })
+}
+
+/// Launch trust, or the fallback once resources that need trust appear in a
+/// folder that was trusted only because it had none.
+pub(crate) fn trusted_now(cwd: &Path, trusted: bool, unneeded_fallback: Option<bool>) -> bool {
+    match unneeded_fallback {
+        Some(fallback) if has_trust_requiring_project_resources(cwd) => fallback,
+        _ => trusted,
+    }
+}
+
+fn resolve_needed_trust(
+    cwd: &Path,
+    store: &ProjectTrustStore,
+    default_project_trust: DefaultProjectTrust,
+    interaction: ProjectTrustInteraction,
+) -> (bool, Vec<String>) {
     let mut warnings = Vec::new();
     match store.get(cwd) {
         Ok(Some(entry)) => return (entry.trusted, warnings),

@@ -326,6 +326,7 @@ fn usage_query_service(
     config_store: ConfigStore,
     cwd: std::path::PathBuf,
     project_trusted: bool,
+    project_trust_fallback: Option<bool>,
     journal_path: std::path::PathBuf,
     root_session_id: String,
 ) -> mimir_plugin::UsageQueryService {
@@ -337,8 +338,8 @@ fn usage_query_service(
         let root_session_id = root_session_id.clone();
         async move {
             use super::plugins::{PluginUsageGrant, current_plugin_usage_grant};
-            let grant =
-                current_plugin_usage_grant(&config_store, &cwd, project_trusted, &plugin_id);
+            let trusted = crate::trust::trusted_now(&cwd, project_trusted, project_trust_fallback);
+            let grant = current_plugin_usage_grant(&config_store, &cwd, trusted, &plugin_id);
             let authorized = match (grant, request.scope) {
                 (PluginUsageGrant::Global, _)
                 | (PluginUsageGrant::CurrentSession, mimir_plugin::UsageScope::CurrentRoot) => true,
@@ -445,7 +446,7 @@ impl SessionHost {
         let selection = select_plugins(
             runtime.config_store(),
             &self.session_config.cwd,
-            self.session_config.project_trusted,
+            self.session_config.project_trusted_now(),
             self.frontend,
             mimir_plugin::PluginLifetime::Session,
         );
@@ -468,7 +469,7 @@ impl SessionHost {
     pub(crate) fn pending_skill_names(&self) -> std::collections::HashSet<String> {
         self.native_prompt_context.pending_skill_names(
             &self.session_config.cwd,
-            self.session_config.project_trusted,
+            self.session_config.project_trusted_now(),
         )
     }
 
@@ -577,6 +578,7 @@ impl SessionHost {
             config_store.agent_dir(),
             &request.session_config.cwd,
             request.session_config.project_trusted,
+            request.session_config.project_trust_fallback,
             request.mcp_servers,
         )
         .map_err(|error| eyre!(error))?;
@@ -865,7 +867,7 @@ impl SessionHost {
             &self.context,
             &config_store.hook_catalog(
                 &self.session_config.cwd,
-                self.session_config.project_trusted,
+                self.session_config.project_trusted_now(),
             ),
             &self.agent_interception,
             &self.observation_broker,
@@ -906,6 +908,7 @@ impl SessionHost {
                     config_store.clone(),
                     self.session_config.cwd.clone(),
                     self.session_config.project_trusted,
+                    self.session_config.project_trust_fallback,
                     config_store.usage_journal_path(),
                     self.session_config.id.clone(),
                 ),

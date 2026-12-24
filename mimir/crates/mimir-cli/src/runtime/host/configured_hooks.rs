@@ -194,7 +194,7 @@ impl SessionHost {
         let store = ConfigStore::from_agent_dir(&self.session_config.agent_dir);
         let catalog = store.hook_catalog(
             &self.session_config.cwd,
-            self.session_config.project_trusted,
+            self.session_config.project_trusted_now(),
         );
         if catalog.invalid {
             return Err(catalog.warnings.join("\n"));

@@ -158,7 +158,7 @@ fn configure_catalog(
         installed_tools: child_tools.clone(),
         skill_names: skill_names.into_iter().collect(),
         mcp_servers: configured_mcp_servers.into_iter().collect(),
-        project_trusted: session.project_trusted,
+        project_trusted: session.project_trusted_now(),
         permission_levels,
     };
     warnings.extend(

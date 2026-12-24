@@ -218,7 +218,11 @@ pub struct SessionConfig {
     pub(crate) subagents: crate::config::SubagentSettings,
 
     pub theme_name: String,
+    /// Trust resolved at launch; read it through [`Self::project_trusted_now`].
     pub project_trusted: bool,
+    /// Set when launch trusted the folder only because nothing in it needed
+    /// trust; resources added later get this instead.
+    pub(crate) project_trust_fallback: Option<bool>,
     pub trace: AgentTraceSettings,
 }
 
@@ -289,6 +293,12 @@ impl SessionConfig {
             ConfigStore::apply_project_settings(&cwd, &mut settings, &mut warnings);
         }
         config.project_trusted = project_trusted;
+        config.project_trust_fallback = crate::trust::unneeded_trust_fallback(
+            &cwd,
+            &trust_store,
+            settings.default_project_trust,
+            project_trust_override,
+        );
         config.apply_settings(settings);
         (config, warnings)
     }
@@ -319,6 +329,7 @@ impl SessionConfig {
 
             theme_name: crate::ui::theme::DEFAULT_THEME_NAME.to_string(),
             project_trusted: true,
+            project_trust_fallback: None,
             trace: AgentTraceSettings::from_env(),
         }
     }
@@ -353,6 +364,11 @@ impl SessionConfig {
             .join(format!("{}.trace.jsonl", self.id))
     }
 
+    /// Whether project resources may load now.
+    pub fn project_trusted_now(&self) -> bool {
+        crate::trust::trusted_now(&self.cwd, self.project_trusted, self.project_trust_fallback)
+    }
+
     pub(crate) fn load_settings(
         &self,
         store: &ConfigStore,
@@ -360,7 +376,7 @@ impl SessionConfig {
     ) -> (crate::config::MimirSettings, Vec<String>) {
         store.load_settings_with_catalog(
             &self.cwd,
-            self.project_trusted,
+            self.project_trusted_now(),
             snapshot,
             &self.summary_default,
         )

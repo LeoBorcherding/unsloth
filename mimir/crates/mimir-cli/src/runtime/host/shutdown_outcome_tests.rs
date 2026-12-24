@@ -4261,7 +4261,8 @@ fn session_mcp(servers: &[(&str, &str)]) -> Vec<crate::mcp::SessionMcpServer> {
 
 async fn connected_mcp(root: &std::path::Path, servers: &[(&str, &str)]) -> McpRuntime {
     let (mcp, _, required) =
-        McpRuntime::load_for_session(root.join("agent"), root, true, session_mcp(servers)).unwrap();
+        McpRuntime::load_for_session(root.join("agent"), root, true, None, session_mcp(servers))
+            .unwrap();
     mcp.connect_required(&required).await.unwrap();
     mcp
 }
