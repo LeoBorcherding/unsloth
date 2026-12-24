@@ -11,7 +11,6 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
-import { ArrowDown01Icon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { getAuthSessionEpoch } from "@/features/auth";
 import { useFullAccessAllowed } from "@/features/auth/account-session";
@@ -23,9 +22,17 @@ import {
   ToolApprovalGoneError,
 } from "@/features/chat/api/chat-api";
 import { useChatRuntimeStore } from "@/features/chat/stores/chat-runtime-store";
+import { mcpToolFromProvenance } from "@/features/chat/utils/mcp-tool-name";
+import { alwaysAllowMcpTool } from "@/features/chat/mcp-tool-permission";
+import {
+  allowCommandFromApproval,
+  loadApprovalAllowSuggestion,
+} from "@/features/settings/api/tool-hooks";
 import { alwaysAllowComputerUseApp } from "@/features/computer-use/store";
 import { COMPUTER_USE_TOOL, alwaysAllowableApp } from "@/features/computer-use/summary";
 import { useT } from "@/i18n";
+import { ChevronDownStandardIcon } from "@/lib/chevron-icons";
+import { ShieldAlertGlyph } from "@/lib/shield-alert-icon";
 import {
   COMPOSER_INPUT_SELECTOR,
   isSurfaceBackgrounded,
@@ -35,18 +42,20 @@ import type {
   ToolCallMessagePartComponent,
   ToolCallMessagePartStatus,
 } from "@assistant-ui/react";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useChatActive, useChatNavigationStore } from "@/features/chat";
+import { useChatShortcutClaims } from "@/features/chat/side-chat-focus";
 
-/** Shown only when the adapter registered a backend-gated pending call for this card. */
 export function ToolConfirmationControls({
   toolCallId,
   toolName,
+  mcpTool,
   result,
   status,
 }: {
   toolCallId?: string;
   toolName: string;
+  mcpTool?: string;
   result: unknown;
   status?: ToolCallMessagePartStatus;
 }) {
@@ -62,7 +71,7 @@ export function ToolConfirmationControls({
   );
   const grantChatFullAccess = useChatRuntimeStore((s) => s.grantChatFullAccess);
   const chatFullAccess = useChatRuntimeStore((s) =>
-    fullAccessAllowed && confirmation && !confirmation.imageDisclosure &&
+    fullAccessAllowed && confirmation && !confirmation.imageDisclosure && !confirmation.toolRule &&
     hasChatFullAccess(s.chatFullAccessGrants, confirmation.threadId, confirmation.runId),
   );
   const allowToolAlways = useChatRuntimeStore((s) => s.allowToolAlways);
@@ -70,8 +79,9 @@ export function ToolConfirmationControls({
     (s) => s.clearToolConfirmation,
   );
   const autoAllowKey = confirmation?.autoAllowKey ?? "";
-  // Sharing the user's image is asked every time: no Always allow, no keyboard chord.
   const disclosure = confirmation?.imageDisclosure;
+  // A tool rule asks under Full access too and is never answered from memory.
+  const toolRule = confirmation?.toolRule;
   // The server decides when a computer call asks, so only an app can be always allowed.
   const computer = toolName === COMPUTER_USE_TOOL;
   const computerAsk = computer ? confirmation?.computerUse : undefined;
@@ -80,14 +90,15 @@ export function ToolConfirmationControls({
     (s) =>
       !disclosure &&
       !computer &&
-      (s.alwaysAllowToolsBySession.get(autoAllowKey)?.has(toolName) ?? false),
+      !toolRule &&
+      s.alwaysAllowToolsBySession.get(autoAllowKey)?.get(toolName) === (confirmation?.mcpConnection ?? ""),
   );
   const t = useT();
 
   const [fullAccessOpen, setFullAccessOpen] = useState(false);
   const [decided, setDecided] = useState(false);
   const [manualPending, setPending] = useState<"allow" | "deny" | null>(null);
-  const [manualFailure, setFailure] = useState<"retry" | "gone" | null>(null);
+  const [manualFailure, setFailure] = useState<"retry" | "gone" | "save" | null>(null);
   const rememberedApproval = confirmation?.rememberedApproval;
   const pending = rememberedApproval === "pending" ? "allow" : manualPending;
   const failure = manualFailure ?? (
@@ -95,14 +106,33 @@ export function ToolConfirmationControls({
   );
   const failed = failure !== null;
 
-  // tool_start stores the approval before a reused card redraws: until the card names the approval's
-  // tool it neither asks nor answers, so another tool's "Always allow" cannot approve this call.
+  // A reused card can hold another tool's approval until it redraws; that tool's Always allow must not answer it.
   const awaiting =
     confirmation !== undefined &&
     confirmation.toolName === toolName &&
     result === undefined &&
     status?.type === "running";
   const showControls = awaiting && !decided;
+
+  // The server builds the entry from the call it holds; the browser never parses the command.
+  const [allowCommand, setAllowCommand] = useState<string | null>(null);
+  const terminalAsk = showControls && toolName === "terminal" && !disclosure && !toolRule &&
+    !!confirmation?.sessionId && !!confirmation?.approvalId;
+  const suggestionSession = terminalAsk ? confirmation.sessionId : "";
+  const suggestionApproval = terminalAsk ? confirmation.approvalId : "";
+  useEffect(() => {
+    setAllowCommand(null);
+    if (!suggestionSession || !suggestionApproval) return;
+    let live = true;
+    loadApprovalAllowSuggestion(suggestionSession, suggestionApproval)
+      .then((command) => {
+        if (live) setAllowCommand(command);
+      })
+      .catch(() => undefined);
+    return () => {
+      live = false;
+    };
+  }, [suggestionSession, suggestionApproval]);
 
   const resolve = useCallback(
     async (decision: "allow" | "deny", alsoAlways = false, fullAccess = false, alwaysApp = "") => {
@@ -130,11 +160,10 @@ export function ToolConfirmationControls({
               threadId: target.threadId,
             });
           }
-          // Record the session grant only after the backend accepted, or a failed press auto-approves.
-          if (alsoAlways && autoAllowKey) allowToolAlways(autoAllowKey, toolName);
-          // The call is allowed for this chat either way; a failed save only means it asks again.
+          // Only after the backend accepted, or a failed press auto-approves.
+          if (alsoAlways && autoAllowKey) allowToolAlways(autoAllowKey, toolName, confirmation.mcpConnection);
+          if (alsoAlways) void alwaysAllowMcpTool(toolName, mcpTool);
           if (alwaysApp) void alwaysAllowComputerUseApp(alwaysApp).catch(() => undefined);
-          // Hide only once the backend confirms, or the generation stays blocked with no retry.
           setDecided(true);
           clearToolConfirmation(toolCallId);
         } else {
@@ -154,23 +183,43 @@ export function ToolConfirmationControls({
       grantChatFullAccess,
       autoAllowKey,
       toolName,
+      mcpTool,
     ],
   );
 
+  const allowAndRemember = async (command: string) => {
+    if (!confirmation) return;
+    setPending("allow");
+    setFailure(null);
+    try {
+      await allowCommandFromApproval(
+        confirmation.sessionId,
+        confirmation.approvalId,
+        command,
+        t("toolApproval.alwaysAllowCommandError"),
+      );
+    } catch {
+      // Not saved means not allowed: the user asked for both, so the card stays.
+      setPending(null);
+      setFailure("save");
+      return;
+    }
+    await resolve("allow");
+  };
+
   useEffect(() => {
     if (showControls && (autoAllowed || chatFullAccess) && pending === null && !failed) {
-      // A sibling loop in this chat needs its own backend policy upgrade.
       void resolve("allow", false, !!chatFullAccess);
     }
   }, [showControls, autoAllowed, chatFullAccess, pending, failed, resolve]);
 
-  // Chords only while this card asks and the chat is visible; with a second request parked, both
-  // cards fall back to buttons.
   const chatActive = useChatActive();
+  const cardRef = useRef<HTMLDivElement>(null);
+  const claimsShortcut = useChatShortcutClaims(cardRef);
   const soleRequest = useChatRuntimeStore(
     (s) => Object.keys(s.toolConfirmations).length === 1,
   );
-  // A sidebar selection also handles Escape without consuming it; defer so dismissing it cannot deny.
+  // A sidebar selection handles Escape without consuming it; dismissing it must not deny.
   const selectionActive = useChatNavigationStore((s) => s.selectionActive);
   const keyboardReady =
     !disclosure &&
@@ -181,9 +230,9 @@ export function ToolConfirmationControls({
     showControls &&
     pending === null &&
     !((autoAllowed || chatFullAccess) && !failed);
-  // keyboardReady stays true under a dialog, so the chords claim only while chat is uncovered;
-  // answering a tool call the user cannot see must never happen by accident.
-  const chatUncovered = () => !isSurfaceBackgrounded(COMPOSER_INPUT_SELECTOR);
+  // Under a dialog the chords must not answer a call the user cannot see.
+  const chatUncovered = () =>
+    claimsShortcut() && !isSurfaceBackgrounded(COMPOSER_INPUT_SELECTOR);
   useShortcut("approveToolRequest", () => void resolve("allow"), {
     enabled: keyboardReady,
     claims: chatUncovered,
@@ -193,7 +242,7 @@ export function ToolConfirmationControls({
     enabled: keyboardReady,
     claims: chatUncovered,
     skipInTextFields: true,
-    // Escape passes the gate from the composer (it types nothing there); Enter does not: it sends.
+    // Escape types nothing in the composer; Enter would send.
     textFieldException: COMPOSER_INPUT_SELECTOR,
   });
 
@@ -201,7 +250,6 @@ export function ToolConfirmationControls({
     ...(computerAsk?.risks ?? []),
     ...(computerAsk?.apps ?? []).map((app) => t("computerUse.approval.newApp", { app })),
   ];
-  // Sent only on High; hidden for disclosure and computer-use cards.
   const sandboxPaths = disclosure || computer ? undefined : confirmation?.sandboxPaths;
   const sandboxGrants = sandboxPaths
     ? [
@@ -210,15 +258,61 @@ export function ToolConfirmationControls({
       ]
     : [];
 
-  const offerAlways = !disclosure && (!computer || !!alwaysApp);
+  const offerAlways = !disclosure && !toolRule && (!computer || !!alwaysApp);
+  // Remembers this exact command across chats, as an allow rule in Settings > Tool rules.
+  const offerCommand = !!allowCommand && !disclosure && !toolRule;
   const offerFullAccess = !disclosure && fullAccessAllowed && permissionMode !== "full" &&
     !!confirmation?.sessionId && !!confirmation?.runId;
 
   if (!showControls) return null;
   if (rememberedApproval === "pending" || ((autoAllowed || chatFullAccess) && !failed)) return null;
 
+  // Sits on Always allow, or on Allow when the call can't be always allowed.
+  const fullAccessMenu = offerFullAccess || offerCommand ? (
+    <DropdownMenu>
+      <DropdownMenuTrigger asChild>
+        <Button
+          size="xs"
+          variant={offerAlways ? "outline" : "dark"}
+          className="rounded-l-none px-1.5"
+          aria-label="More ways to allow"
+          disabled={pending !== null || failure === "gone"}
+        >
+          <HugeiconsIcon icon={ChevronDownStandardIcon} />
+        </Button>
+      </DropdownMenuTrigger>
+      {/* The menu style forces --radius-lg, so the pill sets that. */}
+      <DropdownMenuContent sideOffset={4} className="w-auto min-w-0 max-w-80 p-0.5 [--radius-lg:9999px]">
+        {offerCommand && allowCommand ? (
+          <DropdownMenuItem
+            data-slot="always-allow-command"
+            className="my-0 min-h-0 rounded-full px-2.5 py-1 text-xs"
+            title={allowCommand}
+            disabled={pending !== null || failure === "gone"}
+            onClick={() => void allowAndRemember(allowCommand)}
+          >
+            <span className="cap-centered truncate">
+              {t("toolApproval.alwaysAllowCommand", { command: allowCommand })}
+            </span>
+          </DropdownMenuItem>
+        ) : null}
+        {offerFullAccess ? (
+          <DropdownMenuItem
+            variant="destructive"
+            className="my-0 min-h-0 gap-1.5 rounded-full px-2.5 py-1 text-xs [&_svg:not([class*='size-'])]:size-3.5"
+            disabled={pending !== null || failure === "gone"}
+            onClick={() => setFullAccessOpen(true)}
+          >
+            <ShieldAlertGlyph />
+            <span className="cap-centered">Full Access</span>
+          </DropdownMenuItem>
+        ) : null}
+      </DropdownMenuContent>
+    </DropdownMenu>
+  ) : null;
+
   return (
-    <div className="flex flex-wrap items-center gap-2 pt-1">
+    <div ref={cardRef} className="flex flex-wrap items-center gap-2 pt-1">
       {disclosure ? (
         <p className="w-full text-xs text-muted-foreground">
           Send your attached image ({formatBytes(disclosure.size_bytes)}) to{" "}
@@ -233,6 +327,11 @@ export function ToolConfirmationControls({
             : t("computerUse.approval.note")}
         </p>
       ) : null}
+      {toolRule ? (
+        <p className="w-full text-xs text-muted-foreground" data-slot="tool-rule-ask">
+          {t("toolApproval.askedByRule", { name: toolRule })}
+        </p>
+      ) : null}
       {sandboxPaths ? (
         <p className="w-full text-xs text-muted-foreground" data-slot="sandbox-paths">
           {sandboxGrants.length > 0
@@ -244,56 +343,31 @@ export function ToolConfirmationControls({
         <Button
           size="xs"
           variant="dark"
-          className={offerFullAccess || offerAlways ? "rounded-r-none pr-2" : undefined}
+          className={fullAccessMenu && !offerAlways ? "rounded-r-none" : undefined}
           aria-keyshortcuts={disclosure ? undefined : "Enter"}
           disabled={pending !== null || failure === "gone"}
           onClick={() => void resolve("allow")}
         >
-          {disclosure ? "Share image once" : "Allow"}
+          <span className="cap-centered">{disclosure ? "Share image once" : "Allow"}</span>
         </Button>
-        {offerFullAccess || offerAlways ? (
-          <DropdownMenu>
-            <DropdownMenuTrigger asChild>
-              <Button
-                size="xs"
-                variant="dark"
-                className="rounded-l-none px-1.5"
-                aria-label="More ways to allow"
-                disabled={pending !== null || failure === "gone"}
-              >
-                <HugeiconsIcon icon={ArrowDown01Icon} />
-              </Button>
-            </DropdownMenuTrigger>
-            <DropdownMenuContent className="w-auto">
-              {alwaysApp && !disclosure ? (
-                <DropdownMenuItem
-                  disabled={pending !== null || failure === "gone"}
-                  onClick={() => void resolve("allow", false, false, alwaysApp)}
-                >
-                  {t("computerUse.approval.alwaysAllowApp", { app: alwaysApp })}
-                </DropdownMenuItem>
-              ) : null}
-              {disclosure || computer ? null : (
-                <DropdownMenuItem
-                  disabled={pending !== null || failure === "gone"}
-                  onClick={() => void resolve("allow", true)}
-                >
-                  Always allow
-                </DropdownMenuItem>
-              )}
-              {offerFullAccess ? (
-                <DropdownMenuItem
-                  variant="destructive"
-                  disabled={pending !== null || failure === "gone"}
-                  onClick={() => setFullAccessOpen(true)}
-                >
-                  Full Access
-                </DropdownMenuItem>
-              ) : null}
-            </DropdownMenuContent>
-          </DropdownMenu>
-        ) : null}
+        {offerAlways ? null : fullAccessMenu}
       </div>
+      {offerAlways ? (
+        <div className="inline-flex gap-px">
+          <Button
+            size="xs"
+            variant="outline"
+            className={fullAccessMenu ? "rounded-r-none" : undefined}
+            disabled={pending !== null || failure === "gone"}
+            onClick={() => void resolve("allow", !alwaysApp, false, alwaysApp ?? "")}
+          >
+            <span className="cap-centered">
+              {alwaysApp ? t("computerUse.approval.alwaysAllowApp", { app: alwaysApp }) : "Always allow"}
+            </span>
+          </Button>
+          {fullAccessMenu}
+        </div>
+      ) : null}
       <Button
         size="xs"
         variant="ghost"
@@ -302,7 +376,7 @@ export function ToolConfirmationControls({
         disabled={pending !== null || failure === "gone"}
         onClick={() => void resolve("deny")}
       >
-        Deny
+        <span className="cap-centered">Deny</span>
       </Button>
       {offerFullAccess ? (
         <AlertDialog open={fullAccessOpen} onOpenChange={setFullAccessOpen}>
@@ -319,7 +393,9 @@ export function ToolConfirmationControls({
         <span className="text-xs text-destructive">
           {failure === "gone"
             ? "This request is no longer waiting for an answer."
-            : "Could not send your decision. Try again."}
+            : failure === "save"
+              ? t("toolApproval.alwaysAllowCommandError")
+              : "Could not send your decision. Try again."}
         </span>
       ) : null}
     </div>
@@ -335,6 +411,7 @@ export function withToolConfirmation(
       <ToolConfirmationControls
         toolCallId={props.toolCallId}
         toolName={props.toolName}
+        mcpTool={mcpToolFromProvenance((props as { provenance?: unknown }).provenance)}
         result={props.result}
         status={props.status}
       />

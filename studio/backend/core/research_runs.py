@@ -45,6 +45,7 @@ from core.inference.tools import (
     execute_tool,
     is_high_risk_tool_call,
     mcp_search_tools,
+    mcp_thread_scope,
 )
 from core.inference.web_access_policy import check_url_access, website_policy_prompt
 from core.research.parsing import (
@@ -81,6 +82,7 @@ from core.research.prompts import (
     _system_prompt_with_instructions,
 )
 from loggers import get_logger
+from state.tool_hooks import cardless_run
 from state.tool_policy import get_tool_policy, tools_off_message
 from storage import credential_secrets, providers_db
 from storage import research_runs_db as db
@@ -450,6 +452,14 @@ def _external_provider_run(inference: dict[str, Any] | None) -> bool:
 
 def _run_inference_request(run: dict) -> dict[str, Any]:
     return (run.get("config") or {}).get("inferenceRequest") or {}
+
+
+def _run_model(run: dict) -> str | None:
+    """The model that answers the run, by the id chat's tool rules match on."""
+    inference = _run_inference_request(run)
+    if _external_provider_run(inference):
+        return inference.get("externalModel")
+    return inference.get("model") or run["config"].get("model")
 
 
 def _uses_local_marco(run: dict) -> bool:
@@ -1461,10 +1471,12 @@ class ResearchSupervisor:
             for name, label in labels.items()
         }
         cancel_event = self._cancel_event(run["id"])
+        session_id, allowed_servers = await asyncio.to_thread(mcp_thread_scope, run["threadId"])
         calls = [
             (tool, {tool["argument"]: query})
             for tool in tools
-            if not is_high_risk_tool_call(tool["name"], {tool["argument"]: query})
+            if (allowed_servers is None or tool["serverId"] in allowed_servers)
+            and not is_high_risk_tool_call(tool["name"], {tool["argument"]: query})
         ]
         results = await asyncio.gather(
             *(
@@ -1474,6 +1486,7 @@ class ResearchSupervisor:
                     arguments,
                     cancel_event = cancel_event,
                     timeout = tool_timeout,
+                    session_id = session_id,
                 )
                 for tool, arguments in calls
             ),
@@ -2377,7 +2390,13 @@ class ResearchSupervisor:
             if run["status"] == "planning":
                 await self._plan(run)
             else:
-                await self._research(run)
+                session_id, _servers = await asyncio.to_thread(mcp_thread_scope, run["threadId"])
+                with cardless_run(
+                    model = _run_model(run),
+                    session_id = session_id,
+                    thread_id = run["threadId"],
+                ):
+                    await self._research(run)
         except RunCancelled:
             actual_status = await asyncio.to_thread(
                 db.finish, run["id"], self.worker_id, "cancelled"
@@ -2585,6 +2604,10 @@ class ResearchSupervisor:
         selected_mcp = {
             (item["serverId"], item["tool"]) for item in run["config"].get("mcpSources") or ()
         }
+        if selected_mcp:
+            allowed_servers = (await asyncio.to_thread(mcp_thread_scope, run["threadId"]))[1]
+            if allowed_servers is not None:
+                selected_mcp = {item for item in selected_mcp if item[0] in allowed_servers}
         mcp_tools = (
             [
                 tool

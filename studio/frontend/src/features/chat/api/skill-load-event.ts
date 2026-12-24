@@ -17,7 +17,12 @@ export function skillLoadCardEvent(
       _studio_skill_load: true,
     },
     ...(event.status === "awaiting_approval"
-      ? { awaiting_confirmation: true, approval_id: event.approval_id }
+      ? {
+          awaiting_confirmation: true,
+          approval_id: event.approval_id,
+          // A tool rule's card shows even under Full access.
+          ...(typeof event.tool_rule === "string" ? { tool_rule: event.tool_rule } : {}),
+        }
       : {}),
     ...(pending
       ? {}

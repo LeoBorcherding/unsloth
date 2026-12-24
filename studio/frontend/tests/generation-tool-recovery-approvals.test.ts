@@ -3,8 +3,10 @@
 
 import assert from "node:assert/strict";
 import test from "node:test";
+import vm from "node:vm";
 
-import { registerBundlerResolver } from "./helpers/kit.ts";
+import ts from "./helpers/typescript.mjs";
+import { readSrc, registerBundlerResolver } from "./helpers/kit.ts";
 
 registerBundlerResolver();
 
@@ -121,6 +123,55 @@ test("a call that parked BEFORE the tab closed is re-raised from the seed", asyn
       sessionId: "sess-1",
     },
   ]);
+});
+
+test("a re-raised approval keeps the app connection it was asked on", async () => {
+  const connections: (string | undefined)[] = [];
+  const hooks = {
+    register: (_part: string, _approval: string, _session: string, _tool?: string, connection?: string) =>
+      void connections.push(connection),
+    resolve: () => {},
+  };
+  const carried: { at: number; part: unknown }[] = [];
+  const start = parkedStart("appr-1");
+  Object.assign(start._toolEvent, { tool_name: "mcp__srv__whoami", mcp_connection: "conn-a" });
+  createGenerationToolRecovery(carried, "run-1", 0, hooks).apply(start, 0, 1, "sess-1");
+
+  const saved = JSON.parse(JSON.stringify(carried));
+  await createGenerationToolRecovery(saved, "run-1", 1, hooks).armSeededApprovals("sess-1");
+
+  assert.deepEqual(connections, ["conn-a", "conn-a"]);
+});
+
+test("a reload keeps the ask rule on a card the live stream saved", async () => {
+  const adapter = readSrc("features/chat/api/chat-adapter.ts");
+  const start = adapter.indexOf("const mcpConnection =\n");
+  const end = adapter.indexOf("const idx = toolCallParts.findIndex(", start);
+  assert.ok(start >= 0 && end > start);
+  const identity = vm.runInNewContext(
+    ts.transpileModule(`(() => { ${adapter.slice(start, end)} return toolIdentity; })()`, {
+      compilerOptions: { target: ts.ScriptTarget.ES2022 },
+    }).outputText,
+    {
+      toolEvent: { tool_rule: "Ask before pushing" },
+      approvalId: "appr-1",
+      backendToolCallId: "call-1",
+      generationRunId: "run-1",
+      generationSeq: 1,
+    },
+  );
+  const rules: (string | undefined)[] = [];
+  const saved = JSON.parse(
+    JSON.stringify([
+      { at: 0, part: { type: "tool-call", toolCallId: "card-1", toolName: "terminal", ...identity } },
+    ]),
+  );
+  await createGenerationToolRecovery(saved, "run-1", 1, {
+    register: (_part, _approval, _session, _tool, _connection, toolRule) =>
+      void rules.push(toolRule),
+    resolve: () => {},
+  }).armSeededApprovals("sess-1");
+  assert.deepEqual(rules, ["Ask before pushing"]);
 });
 
 test("a finished card is never re-armed from the seed", async () => {

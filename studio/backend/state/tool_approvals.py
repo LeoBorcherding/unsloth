@@ -3,6 +3,8 @@
 
 """Per-call approval gate keyed by approval_id; begin_tool_decision registers before tool_start"""
 
+import hashlib
+import hmac
 import os
 import secrets
 import sqlite3
@@ -195,6 +197,14 @@ def bind_mcp_approval(slot, tool_name: str) -> Optional[bytes]:
     return identity
 
 
+def connection_token(identity: bytes) -> str:
+    """Keyed because it leaves the server (chat exports carry it): a bare hash would let a weak app credential be guessed offline."""
+    from auth.storage import get_or_create_identity_secret
+
+    message = b"mcp-connection:" + identity
+    return hmac.new(get_or_create_identity_secret(), message, hashlib.sha256).hexdigest()
+
+
 def _connection_changed(slot) -> bool:
     if not isinstance(slot, dict) or "mcp_connection" not in slot:
         return False
@@ -212,10 +222,37 @@ def note_host_access(approval_id, tool_name, arguments) -> None:
         grants = approval_grants_host_access(tool_name, arguments)
     except Exception:  # noqa: BLE001 - unclassifiable counts as host access here
         grants = True
+    command = (
+        arguments.get("command")
+        if tool_name == "terminal" and isinstance(arguments, dict)
+        else None
+    )
     with _lock:
         slot = _pending.get(approval_id)
         if slot is not None:
             slot["host_access"] = bool(grants)
+            if isinstance(command, str):
+                # Read back by the card's "Always allow <command>": the server, not the browser, says what the call runs.
+                slot["terminal_command"] = command
+
+
+def pending_terminal_command(approval_id, session_id) -> Optional[str]:
+    """The command of a still-waiting terminal call in this account and session, else None."""
+    if not approval_id:
+        return None
+    from utils.account_context import current_account_id
+
+    with _lock:
+        slot = _pending.get(approval_id)
+        if (
+            not slot
+            or slot.get("account_id") != current_account_id()
+            or slot["session"] != (session_id or "")
+            or slot["event"].is_set()
+            or slot.get("reason") is not None
+        ):
+            return None
+        return slot.get("terminal_command")
 
 
 def sandbox_paths_for_card(tool_name, arguments, session_id, sandbox_level) -> "dict | None":

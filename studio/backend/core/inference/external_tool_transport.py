@@ -47,6 +47,7 @@ class OAICompatTransport:
     heals_text_tool_calls = True
     # The client already sanitized upstream lines; what remains here is our own synthesized frames.
     sanitizes_provider_frames = True
+    grammar_tools: list[dict[str, Any]] | None = None
     before_send: Callable[[list[dict[str, Any]]], list[dict[str, Any]]] | None = None
 
     def __init__(
@@ -68,12 +69,14 @@ class OAICompatTransport:
         native_tool_format: Any = None,
         prompt_usage = None,
         thought_closers_for: Callable[[dict[str, Any]], tuple[str, ...]] | None = None,
+        hosted_tool_kwargs: Callable[[list[str] | None], dict[str, Any]] | None = None,
         **request_kwargs: Any,
     ) -> None:
         """message_fitter: coroutine or async generator yielding progress lines, then (messages,
         max_tokens, line); overflow_refitter: same shape, once per provider turn on too-long refusal
         before output; first_turn_overrides: replace kwargs on turn 1 only; reply_limit (only if
-        no max_tokens) sizes it from the fitted prompt's leftover window."""
+        no max_tokens) sizes it from the fitted prompt's leftover window; hosted_tool_kwargs:
+        from enabled_tools to the hosted-tool kwargs, called before every send."""
         self._client = client
         self.prompt_usage = prompt_usage
         self._model = model
@@ -86,6 +89,7 @@ class OAICompatTransport:
         self._first_turn_overrides = dict(first_turn_overrides or {})
         self._reply_limit = reply_limit
         self._request_kwargs = request_kwargs
+        self._hosted_tool_kwargs = hosted_tool_kwargs
         self.native_tool_format = native_tool_format
         self._thought_closers_for = thought_closers_for
         # Anthropic can leave a hosted call pending beside a client call; its continuation accepts only tool results.
@@ -193,6 +197,13 @@ class OAICompatTransport:
                         self.prefilled_thought_closers = self._thought_closers_for(body)
 
                 request_kwargs = {**request_kwargs, "on_prompt": on_prompt}
+            if tools and self.grammar_tools:
+                request_kwargs = {**request_kwargs, "grammar_tools": self.grammar_tools}
+            if self._hosted_tool_kwargs is not None:
+                request_kwargs = {
+                    **request_kwargs,
+                    **self._hosted_tool_kwargs(request_kwargs.get("enabled_tools")),
+                }
             lines = self._client.stream_chat_completion(
                 messages = messages,
                 model = self._model,

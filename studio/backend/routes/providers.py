@@ -268,6 +268,7 @@ def _provider_response(row: dict, *, hide_headers: bool = False) -> ProviderResp
         ),
         shared = bool(row.get("shared")),
         request_usage = bool(row.get("request_usage")),
+        remote_tools_only = bool(row.get("remote_tools_only")),
         shared_by_owner = bool(row.get("shared_by_owner")),
         created_at = row["created_at"],
         updated_at = row["updated_at"],
@@ -283,7 +284,7 @@ def _validate_share_request(
         return
     if account_access.managed_account():
         raise HTTPException(
-            status_code = 403, detail = "Only the installation owner can share connections."
+            status_code = 403, detail = "Only the installation owner can share providers."
         )
     if provider_type in ("openai_codex", "github_copilot"):
         raise HTTPException(
@@ -295,7 +296,7 @@ def _validate_share_request(
             ),
         )
     if provider_type == "claude_agent":
-        raise HTTPException(status_code = 400, detail = "A Claude Agent connection cannot be shared.")
+        raise HTTPException(status_code = 400, detail = "A Claude Agent provider cannot be shared.")
     if providers_db.base_url_carries_credential(base_url):
         # Other accounts are shown the base URL, so a credential inside it would be shared too.
         raise HTTPException(
@@ -578,6 +579,7 @@ async def create_provider_config(
             extra_headers = payload.extra_headers,
             shared = payload.shared,
             request_usage = payload.request_usage,
+            remote_tools_only = payload.remote_tools_only,
             auto_compact_tokens = payload.auto_compact_tokens,
             first_token_timeout_minutes = payload.first_token_timeout_minutes,
             compaction_mode = payload.compaction_mode,
@@ -707,6 +709,7 @@ async def update_provider_config(
         "extra_headers",
         "shared",
         "request_usage",
+        "remote_tools_only",
     }
     metadata_requested = bool(payload.model_fields_set & metadata_fields)
 
@@ -749,6 +752,7 @@ async def update_provider_config(
             api_type = payload.api_type,
             shared = payload.shared,
             request_usage = payload.request_usage,
+            remote_tools_only = payload.remote_tools_only,
         )
         if "context_windows" in payload.model_fields_set:
             windows = payload.context_windows or {}
@@ -803,11 +807,12 @@ async def update_provider_config(
         extra_headers = existing.get("extra_headers") or {},
         shared = bool(existing.get("shared")),
         request_usage = bool(existing.get("request_usage")),
+        remote_tools_only = bool(existing.get("remote_tools_only")),
     )
 
     def _current_matches(current: dict, field: str, written) -> bool:
         """Does the row still hold what this request wrote into that column?"""
-        if field in ("is_enabled", "shared", "request_usage"):
+        if field in ("is_enabled", "shared", "request_usage", "remote_tools_only"):
             return bool(current.get(field)) == bool(written)
         return current.get(field) == written
 
@@ -1409,7 +1414,7 @@ async def test_provider(
         except Exception:
             return ProviderTestResult(
                 success = False,
-                message = "Connection failed. Ask the owner to check this connection.",
+                message = "Connection failed. Ask the owner to check this provider.",
                 models_count = None,
             )
         finally:
@@ -1714,6 +1719,8 @@ async def _list_model_capabilities(payload: ProviderModelsRequest, via_api_key: 
         timeout = 15.0,
     )
     try:
+        if payload.provider_type == "llama_cpp":
+            return await client.served_model_capabilities()
         models = await client.list_models()
     except Exception as exc:
         raise log_and_http_error(

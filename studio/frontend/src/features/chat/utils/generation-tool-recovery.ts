@@ -139,6 +139,8 @@ export type RecoveredToolConfirmations = {
     approvalId: string,
     sessionId: string,
     toolName?: string,
+    mcpConnection?: string,
+    toolRule?: string,
   ) => void;
   resolve: (partId: string) => void;
 };
@@ -175,6 +177,8 @@ export function createGenerationToolRecovery(
         approvalId,
         sessionId,
         typeof part?.toolName === "string" ? part.toolName : undefined,
+        typeof part?.mcpConnection === "string" ? part.mcpConnection : undefined,
+        typeof part?.toolRule === "string" ? part.toolRule : undefined,
       );
     }
   };
@@ -502,8 +506,9 @@ export function createGenerationToolRecovery(
         backendToolCallId: backendId,
         generationToolCallId: `${runId}:${seq}`,
         ...(typeof event.approval_id === "string" && event.approval_id
-          ? { toolApprovalId: event.approval_id }
+          ? { toolApprovalId: event.approval_id, mcpConnection: event.mcp_connection }
           : {}),
+        ...(typeof event.tool_rule === "string" ? { toolRule: event.tool_rule } : {}),
         toolName,
         args,
         argsText: toolCallArgumentsText(event.arguments_text, args),

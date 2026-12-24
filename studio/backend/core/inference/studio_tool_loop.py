@@ -51,7 +51,7 @@ from collections.abc import AsyncIterator, Awaitable, Callable
 from typing import Any, Protocol
 
 from core.inference import tools as tools_module
-from core.inference.chat_template_helpers import append_assistant_turn
+from core.inference.chat_template_helpers import append_assistant_turn, forced_tool_name
 from core.inference.context_window import (
     _reply_floor,
     estimate_messages_tokens_conservative,
@@ -126,6 +126,7 @@ from state.tool_approvals import (
     decision_reason,
     new_approval_id,
     bind_mcp_approval,
+    connection_token,
     note_host_access,
     sandbox_paths_for_card,
     wait_tool_decision,
@@ -192,6 +193,8 @@ _TOOL_SKIPPED = {
     "duplicate": "Unsloth did not run this call because an identical one had already completed.",
     "disabled": _TOOL_DISABLED,
     "render_html_repeat": "Unsloth did not run this call because render_html already ran.",
+    "schema_needed": "Unsloth did not run this call because its text could not be read exactly. "
+    "The model was asked to make it again.",
 }
 
 _ASK_USER_SKIPPED = "Unsloth did not show this question because one was already asked."
@@ -456,6 +459,8 @@ class ToolLoopRun:
     served_window: Callable[[], Awaitable[int | None]] | None = None
     max_tokens: int | None = None
     loaded_mcp_tools: tuple = ()
+    # None declares deferred schemas on the wire. An empty exchange keeps the listing fixed.
+    mcp_match_exchange: dict | None = None
 
 
 @dataclass(frozen = True)
@@ -1587,6 +1592,11 @@ async def _stream_with_studio_tools(
     tool_choice = run.tool_choice if run.tool_choice is not None else "auto"
     allowed_tool_names = _tool_names(tools)
     tool_call_timeout = policy.timeout
+    from state.tool_hooks import (
+        asking_rule as asking_tool_rule,
+        denial as tool_hook_denial,
+        held_without_card,
+    )
     from state.tool_policy import (
         account_tool_stream,
         needs_tool_confirmation,
@@ -1621,6 +1631,7 @@ async def _stream_with_studio_tools(
         cancel_event = cancel_event,
         permission_upgrade = live_permissions,
         continue_final_message = run.continue_final_message,
+        model = run.model,
     )
     load_task = None
     flush_approval = False
@@ -1648,8 +1659,17 @@ async def _stream_with_studio_tools(
     )
     transport_sanitizes = bool(getattr(transport, "sanitizes_provider_frames", False))
 
-    skip_autoinject = run.continue_final_message or (
-        confirm_tool_calls and not bypass_permissions and permission_mode not in ("auto", "off")
+    skip_autoinject = (
+        run.continue_final_message
+        or (
+            confirm_tool_calls and not bypass_permissions and permission_mode not in ("auto", "off")
+        )
+        or held_without_card(
+            "search_knowledge_base",
+            model = run.model,
+            session_id = session_id,
+            thread_id = thread_id,
+        )
     )
     autoinject = (
         None
@@ -1660,6 +1680,21 @@ async def _stream_with_studio_tools(
         for event in autoinject["events"]:
             yield _sse(event)
         conversation.extend(autoinject["messages"])
+
+    exchange = run.mcp_match_exchange
+    if (
+        exchange
+        and exchange.get("messages")
+        and tool_choice != "none"
+        and not forced_tool_name(tool_choice)
+        and not run.continue_final_message
+        and (unlimited or remaining > 0)
+        # A knowledge-base search already ends the prompt in a tool result.
+        and (autoinject or not exchange.get("costs_thinking"))
+    ):
+        for event in exchange["events"]:
+            yield _sse(event)
+        conversation.extend(exchange["messages"])
 
     round_id = 0
     executed_any = False
@@ -1711,10 +1746,16 @@ async def _stream_with_studio_tools(
         provider_error_line: str | None = None
         provider_error: Any = None
 
-        # External APIs cannot separate decoding schemas from the prompt's tools.
-        active_tools = controller.active_tools(include_deferred = True)
+        # A model that searches again and finds nothing new is not using the found tools, so declare them.
+        held = exchange is not None and not controller.release_mcp_listing
+        controller.mcp_listing_held = held
+        # Text healing still needs the schemas delivered in search results.
+        active_tools = controller.active_tools(include_deferred = not held)
+        decoding_tools = controller.active_tools(include_deferred = True) if held else active_tools
+        if hasattr(transport, "grammar_tools"):
+            transport.grammar_tools = decoding_tools if decoding_tools != active_tools else None
         loaded = (
-            [t for t in active_tools if (t.get("function") or {}).get("name") not in heal_names]
+            [t for t in decoding_tools if (t.get("function") or {}).get("name") not in heal_names]
             if heal_names
             else []
         )
@@ -2178,6 +2219,14 @@ async def _stream_with_studio_tools(
                 permission_mode, bypass_permissions
             )
             python_analyses = PythonCallAnalyses() if name == "python" else None
+            hook_refusal = tool_hook_denial(
+                name,
+                arguments,
+                confirm_tool_calls = bool(confirm_tool_calls),
+                model = run.model,
+                session_id = session_id,
+                thread_id = thread_id,
+            )
             needs_confirmation = needs_tool_confirmation(
                 confirm_tool_calls = confirm_tool_calls,
                 bypass_permissions = bypass_permissions,
@@ -2190,9 +2239,12 @@ async def _stream_with_studio_tools(
                 session_id = session_id,
                 thread_id = thread_id,
                 python_analyses = python_analyses,
+                model = run.model,
             )
             # Sending the user's image always asks, whatever the permission mode.
-            needs_confirmation = needs_confirmation or image_share is not None
+            needs_confirmation = (
+                needs_confirmation or image_share is not None
+            ) and hook_refusal is None
             strict_isolation = requires_os_isolation(
                 confirm_tool_calls = confirm_tool_calls,
                 bypass_permissions = bypass_permissions,
@@ -2203,6 +2255,9 @@ async def _stream_with_studio_tools(
                 is_high_risk = is_high_risk_tool_call,
                 sandbox_level = sandbox_level,
                 python_analyses = python_analyses,
+                session_id = session_id,
+                thread_id = thread_id,
+                model = run.model,
             )
             approval_id = new_approval_id() if needs_confirmation else ""
             decision_slot = (
@@ -2216,9 +2271,16 @@ async def _stream_with_studio_tools(
             start_event = decision.tool_start_event()
             start_event["approval_id"] = approval_id
             start_event["awaiting_confirmation"] = needs_confirmation
+            if connection:
+                start_event["mcp_connection"] = connection_token(connection)
             if image_share is not None:
                 start_event["image_disclosure"] = image_share["disclosure"]
             if needs_confirmation:
+                rule = asking_tool_rule(
+                    name, arguments, model = run.model, session_id = session_id, thread_id = thread_id
+                )
+                if rule is not None:
+                    start_event["tool_rule"] = rule
                 sandbox_paths = sandbox_paths_for_card(name, arguments, session_id, sandbox_level)
                 if sandbox_paths is not None:
                     start_event["sandbox_paths"] = sandbox_paths
@@ -2256,7 +2318,9 @@ async def _stream_with_studio_tools(
                 )
                 if bypass_permissions:
                     strict_isolation = False
-                if verdict == "deny":
+                if hook_refusal is not None:
+                    denied = True
+                elif verdict == "deny":
                     # Read decision_slot before it is dropped: it tells a user's refusal from an unanswered approval.
                     denied_reason = decision_reason(decision_slot)
                     decision_slot = None
@@ -2271,7 +2335,7 @@ async def _stream_with_studio_tools(
                     abort_tool_decision(decision_slot, approval_id)
 
             if denied:
-                denial = decision.tool_denied_event(denied_reason)
+                denial = decision.tool_denied_event(denied_reason, hook_refusal)
                 yield _sse(denial)
                 denied_message: dict[str, Any] = {
                     "role": "tool",
@@ -2333,7 +2397,7 @@ async def _stream_with_studio_tools(
                         window,
                         run.max_tokens,
                         getattr(transport, "sent_messages", None) or conversation,
-                        controller.active_tools(include_deferred = True),
+                        controller.active_tools(include_deferred = not held),
                         turn,
                         calls,
                         tool_messages,
@@ -2361,6 +2425,9 @@ async def _stream_with_studio_tools(
                     execute_tool, "background_tasks"
                 ):
                     kwargs["background_tasks"] = True
+                # A Block saved while the approval card was open still stops the call.
+                if accepts_kwarg(execute_tool, "rules_model"):
+                    kwargs["rules_model"] = run.model
                 return execute_tool(call.tool_name, call.arguments, **kwargs)
 
             tool_stream: Any = started_fetches.pop(call_index, None)
@@ -2424,6 +2491,7 @@ async def _stream_with_studio_tools(
                         sandbox_level = sandbox_level,
                         session_id = session_id,
                         thread_id = thread_id,
+                        model = run.model,
                     ) or requires_os_isolation(
                         confirm_tool_calls = confirm_tool_calls,
                         bypass_permissions = follower_bypass,
@@ -2559,7 +2627,8 @@ async def _stream_with_studio_tools(
             max_reprompts = _MAX_POST_TOOL_REPROMPTS
             reprompts = 0
             fruitless_turns = 0
-        else:
+        # A listing released in this round still owes the model the declared tools.
+        elif not (held and controller.release_mcp_listing):
             fruitless_turns += 1
             if fruitless_turns >= _MAX_FRUITLESS_TURNS:
                 # Stop once tools were requested twice with none runnable; another pass would only repeat it.

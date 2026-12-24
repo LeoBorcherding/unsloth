@@ -68,6 +68,7 @@ import {
   toExternalBackendProviderType,
 } from "./external-providers";
 import { clearDeletedProviderSelection, useChatRuntimeStore } from "./stores/chat-runtime-store";
+import { refreshServedModelCatalog } from "./served-model-catalog";
 import { learnServedWindows } from "./served-windows";
 import {
   providerSavesInFlight,
@@ -412,6 +413,7 @@ export async function syncExternalProvidersFromBackend(
             : undefined,
         requestUsage:
           config.provider_type === "custom" ? config.request_usage === true : undefined,
+        remoteToolsOnly: config.remote_tools_only === true,
 
         hasApiKey: config.has_api_key,
         shared: config.shared === true,
@@ -718,6 +720,12 @@ export async function refreshProviderModelCatalogs(
 ): Promise<void> {
   if (providers.length > 0) await refreshModelsDevCatalog(isCurrent);
   if (isCurrent && !isCurrent()) return;
+  // Not in the loop below, where an unreachable server would hold up the rest until it times out.
+  const served = Promise.all(
+    providers
+      .filter((provider) => provider.providerType === "llama_cpp")
+      .map((provider) => refreshServedModelCatalog(provider, isCurrent)),
+  );
   for (const provider of providers) {
     const providerType = provider.providerType;
     if (providerType !== "openrouter") continue;
@@ -736,4 +744,5 @@ export async function refreshProviderModelCatalogs(
       // Offline or unauthorized: the built-in tables answer until the next sync.
     }
   }
+  await served;
 }
