@@ -2561,6 +2561,92 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn plan_mode_asks_before_every_model_command() {
+        let temp = tempfile::tempdir().expect("tempdir should be created");
+        std::fs::write(temp.path().join("kept.txt"), "kept\n").expect("fixture should be written");
+        let agent = Agent::builder()
+            .provider(mimir_test_support::NoopProvider::new())
+            .tool(mimir_tools::file_edit::EditFileTool)
+            .tool(mimir_tools::shell::ShellTool)
+            .working_dir(temp.path())
+            .build()
+            .expect("agent should build");
+        let state = tool_state(&agent);
+        let (events_tx, mut events_rx) = tokio::sync::mpsc::unbounded_channel();
+        let _observation = agent.observation_broker().observe_matching(
+            crate::ObservationOwner::native("plan-approval-events"),
+            |_, event| {
+                matches!(
+                    event,
+                    crate::SessionEvent::Tool(crate::ToolEvent::ApprovalRequested { .. })
+                )
+            },
+            move |observation| {
+                let events_tx = events_tx.clone();
+                async move {
+                    events_tx
+                        .send(observation.event)
+                        .map_err(|error| error.to_string())
+                }
+            },
+        );
+        state.tool_ctx.extensions.insert(agent.event_emitter());
+        let blocks = [
+            (
+                "edit".to_string(),
+                mimir_tools::tool_names::EDIT_FILE.to_string(),
+                json!({"path": "kept.txt", "old_string": "kept", "new_string": "edited"}),
+            ),
+            (
+                "shell".to_string(),
+                mimir_tools::tool_names::SHELL.to_string(),
+                json!({"command": "echo ran > ran.txt"}),
+            ),
+        ];
+        let run = run_tools_parallel(
+            &agent,
+            &state.tool_ctx,
+            &blocks,
+            ToolBatchMetadata {
+                mode: crate::SessionMode::Plan,
+                ..tool_batch_metadata(&state, ToolInvocationOrigin::Model)
+            },
+        );
+        let answer = async {
+            let Some(crate::SessionEvent::Tool(crate::ToolEvent::ApprovalRequested {
+                id, name, ..
+            })) = events_rx.recv().await
+            else {
+                panic!("the command's approval is published");
+            };
+            assert_eq!(name, mimir_tools::tool_names::SHELL);
+            assert!(state.tool_ctx.tool_runtime.user_requests().answer(
+                &id,
+                None,
+                mimir_tools::ask_user::AskUserResponse {
+                    answers: vec![approval_answer(Some("Deny"), None)],
+                }
+            ));
+        };
+        let (results, ()) = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            tokio::join!(run, answer)
+        })
+        .await
+        .expect("the command waits for the person");
+        assert!(
+            results[0].result.content.contains("Plan mode is read-only"),
+            "{}",
+            results[0].result.content
+        );
+        assert_eq!(results[1].result.content, "The user denied this tool call.");
+        assert!(!temp.path().join("ran.txt").exists());
+        assert_eq!(
+            std::fs::read_to_string(temp.path().join("kept.txt")).unwrap(),
+            "kept\n"
+        );
+    }
+
+    #[tokio::test]
     async fn pre_tool_allow_preserves_execution() {
         let calls = Arc::new(AtomicUsize::new(0));
         let interception = crate::AgentInterception::default();
