@@ -441,6 +441,8 @@ def test_delete_leaves_nothing_of_the_agent(api, client, monkeypatch):
     again = api("POST", "start", {})
     assert again["thread_id"] != started["thread_id"] and again["timezone"] == "UTC"
     assert "private" not in (Path(again["workspace"]) / "MEMORY.md").read_text(encoding = "utf-8")
+
+
 def test_a_model_switch_refused_for_the_agents_reply_names_the_agent(monkeypatch):
     import routes.inference as inference
 
@@ -450,5 +452,3 @@ def test_a_model_switch_refused_for_the_agents_reply_names_the_agent(monkeypatch
     agent = inference._active_generations_conflict("Loading", 1, ["a"]).detail["message"]
     user = inference._active_generations_conflict("Loading", 1, ["u"]).detail["message"]
     assert "the Agent's reply" in agent and "Agent" not in user
-
-

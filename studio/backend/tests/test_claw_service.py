@@ -305,6 +305,8 @@ async def test_a_failed_turn_is_retried_but_not_a_cut_one(claw, monkeypatch, fai
     assert text == "alive" if tries == 2 else text.startswith("[Agent] ")
     assert len(script.calls) == tries
     assert await _say(fake, "are you there?") == ["alive"]
+
+
 async def test_a_message_with_no_model_waits_once_then_says_so(claw, monkeypatch):
     _service, script, fake = claw
 
@@ -370,8 +372,6 @@ async def test_the_window_says_when_a_short_context_turns_the_browser_off(claw):
     assert await _until(lambda: len(kinds()) == 1 and "12,288-token" in kinds()[0])
     await asyncio.to_thread(service.system_prompt, "chat", service.context("chat"), None, 32768)
     assert await _until(lambda: kinds() == [])
-
-
 
 
 async def test_job_on_finding_policy_and_repeats(claw):

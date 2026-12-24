@@ -284,5 +284,3 @@ async def test_the_first_message_after_a_plain_restart_reads_the_start_load(claw
     # A load that went fine also ended in TypeError on the first turn (seen on Windows after a restart).
     await keeper._check_load(CONFIGURED, notify = False)
     assert keeper.load_failures == 0 and keeper.loading_task is None
-
-

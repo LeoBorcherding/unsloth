@@ -147,5 +147,3 @@ def test_adversarial_inputs(md):
 )
 def test_reasoning_is_stripped_but_a_tag_in_code_stays(md, shown):
     assert markdown_to_telegram_html(md) == shown
-
-

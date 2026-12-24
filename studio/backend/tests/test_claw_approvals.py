@@ -126,8 +126,6 @@ def test_the_claw_rule_table(tmp_path, name, arguments, full_access, risky, ever
         assert rule(name, dict(arguments)) is want, mode
 
 
-
-
 @pytest.mark.parametrize("full_access", [False, True])
 @pytest.mark.parametrize(
     "name, arguments, asks",
