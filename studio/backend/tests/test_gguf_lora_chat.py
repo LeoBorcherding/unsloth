@@ -504,6 +504,12 @@ def test_an_export_row_names_the_training_run_it_came_from(tmp_path, monkeypatch
     (exports / "lora-run-a" / "export_metadata.json").write_text(
         json.dumps({"base_model": "unsloth/Qwen3-0.6B", "source_checkpoint": str(run.resolve())})
     )
+    # An export of a numbered checkpoint records the nested path; it still belongs to the run.
+    (run / "checkpoint-100").mkdir()
+    nested = _write(exports / "lora-run-a-100" / "Qwen3-0.6B-lora-f16.gguf", "adapter")
+    (exports / "lora-run-a-100" / "export_metadata.json").write_text(
+        json.dumps({"source_checkpoint": str((run / "checkpoint-100").resolve())})
+    )
     plain = _write(exports / "no-meta" / "no-meta-lora-f16.gguf", "adapter")
     monkeypatch.setattr(model_config, "resolve_output_dir", lambda p: Path(p))
     monkeypatch.setattr(model_config, "resolve_export_dir", lambda p: Path(p))
@@ -519,6 +525,7 @@ def test_an_export_row_names_the_training_run_it_came_from(tmp_path, monkeypatch
     }
     run_row = str(linked / run.name)
     assert rows[str(exported)].source_checkpoint == run_row
+    assert rows[str(nested)].source_checkpoint == run_row
     assert rows[str(exported)].gguf_adapter is not None
     assert rows[str(plain)].source_checkpoint is None
     assert rows[run_row].source_checkpoint is None
