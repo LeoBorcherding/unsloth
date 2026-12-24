@@ -11,6 +11,7 @@ import errno
 import inspect
 import io
 import json
+import dataclasses
 import os
 import platform
 import shlex
@@ -667,6 +668,20 @@ def test_the_overflow_uid_counts_only_inside_a_namespace(monkeypatch, uid_map, e
 def test_the_workdir_is_the_only_writable_bind(prepared, tmp_path):
     workdir = os.path.realpath(tmp_path)
     assert _pairs(prepared.argv, "--bind") == [(workdir, workdir)]
+
+
+def test_a_launch_can_ask_for_a_read_only_model_cache(bwrap, tmp_path, monkeypatch):
+    cache = tmp_path / "hostcache"
+    (cache / "hub").mkdir(parents = True)
+    _share_cache(monkeypatch, cache)
+    plan = dataclasses.replace(_plan(tmp_path), model_cache_read_only = True)
+    launch = sandbox_linux.prepare(plan)
+    try:
+        hub = os.path.realpath(cache / "hub")
+        assert hub in [host for host, _ in _pairs(launch.argv, "--ro-bind-try")]
+        assert hub not in [host for host, _ in _pairs(launch.argv, "--bind-try")]
+    finally:
+        launch.cleanup()
 
 
 def test_the_model_cache_shares_its_data_subdirectories_and_nothing_else(

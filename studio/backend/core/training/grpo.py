@@ -549,6 +549,13 @@ def preview_rewards(
     return results
 
 
+# Names the trainer reads or the mapping writes; every other dataset column reaches a Python reward.
+_RESERVED_COLUMNS = frozenset(
+    "prompt prompts completion completions completion_ids answer answer_raw image images tools "
+    "chat_template_kwargs trainer_state log_extra log_metric environment environments".split()
+)
+
+
 def needs_answer_column(rewards: Iterable[dict]) -> bool:
     return any(spec.get("type") in ANSWER_REWARDS for spec in rewards or [])
 
@@ -678,7 +685,11 @@ def build_prompt_dataset(
             out["answer"] = _final_assistant(example[prompt_col]) or ""
         return out
 
-    mapped = dataset.map(_row, remove_columns = columns, desc = "Building GRPO prompts")
+    keep = set()
+    if any(spec.get("type") == "python" for spec in rewards):
+        keep = set(columns) - _RESERVED_COLUMNS
+    dropped = [c for c in columns if c not in keep]
+    mapped = dataset.map(_row, remove_columns = dropped, desc = "Building GRPO prompts")
     return mapped, prompt_col, answer_col or (prompt_col if answer_from_messages else None)
 
 
