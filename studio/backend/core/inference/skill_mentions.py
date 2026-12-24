@@ -24,6 +24,9 @@ from state.tool_approvals import (
     new_approval_id,
     wait_tool_decision,
 )
+from state.tool_hooks import denial as tool_rule_denial
+from state.tool_hooks import evaluate as evaluate_tool_rules
+from state.tool_hooks import note_skill_loaded
 from state.tool_policy import normalize_tool_permissions
 
 _TOKEN = re.compile(r"(?<!\S)@([a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?)(?=$|\s|[.,;:!?)](?:$|\s))")
@@ -170,6 +173,7 @@ def load_mentioned_skills(
     continue_final_message = False,
     protected_message_ids = None,
     permission_upgrade = None,
+    model = None,
 ):
     """Inject complete manifests before generation; never a partial one. Caller gates on read_skill.
 
@@ -239,6 +243,23 @@ def load_mentioned_skills(
             if is_latest and permission_upgrade is not None:
                 mode, bypass = permission_upgrade.apply(mode, bypass)
             asks = confirm_tool_calls and not bypass and mode not in ("auto", "off")
+            # Tool rules on read_skill cover the @mention route too, Full access included.
+            refusal = tool_rule_denial(
+                "read_skill",
+                {"name": name},
+                confirm_tool_calls = bool(confirm_tool_calls),
+                model = model,
+                session_id = session_id,
+            )
+            asked_by = None
+            if refusal is None:
+                verdict = evaluate_tool_rules(
+                    "read_skill", {"name": name}, model = model, session_id = session_id
+                )
+                if verdict is not None and verdict.action == "ask":
+                    asked_by = verdict.rule_name
+                # An allow rule lifts the prompt here as it does for a read_skill call.
+                asks = asked_by is not None or (asks and verdict is None)
             # An earlier @mention is no proof its Ask approval was granted, so it is not rebuilt.
             if asks and not is_latest:
                 continue
@@ -248,6 +269,13 @@ def load_mentioned_skills(
                 "name": name,
                 "resource": "SKILL.md",
             }
+            if refusal is not None:
+                detail = f"Skill @{name} not loaded: {refusal}"
+                _append_system(messages, detail)
+                reads[name] = SkillError(detail)
+                if is_latest:
+                    yield {**event, "status": "unavailable", "detail": detail}
+                continue
             if asks and name in loadable:
                 approval_id = new_approval_id()
                 slot = begin_tool_decision(session_id, approval_id)
@@ -255,7 +283,12 @@ def load_mentioned_skills(
 
                 bind_permission_upgrade(slot, permission_upgrade)
                 try:
-                    yield {**event, "status": "awaiting_approval", "approval_id": approval_id}
+                    yield {
+                        **event,
+                        "status": "awaiting_approval",
+                        "approval_id": approval_id,
+                        **({"tool_rule": asked_by} if asked_by else {}),
+                    }
                     verdict = wait_tool_decision(slot, approval_id, cancel_event = cancel_event)
                 finally:
                     abort_tool_decision(slot, approval_id)
@@ -293,6 +326,7 @@ def load_mentioned_skills(
                 if is_latest:
                     yield {**event, "status": "unavailable", "detail": detail}
                 continue
+            note_skill_loaded(name)
             existing = next(
                 (
                     message

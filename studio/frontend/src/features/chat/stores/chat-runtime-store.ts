@@ -3299,6 +3299,8 @@ type ChatRuntimeStore = {
       toolName?: string;
       sandboxPaths?: SandboxPaths;
       mcpConnection?: string;
+      /** The owner's tool rule that asked: answered by hand every time, never from memory. */
+      toolRule?: string;
       rememberedApproval?: "pending" | "retry" | "gone";
     }
   >;
@@ -3585,6 +3587,7 @@ type ChatRuntimeStore = {
     toolName?: string,
     sandboxPaths?: SandboxPaths,
     mcpConnection?: string,
+    toolRule?: string,
   ) => void;
   clearToolConfirmation: (toolCallId: string) => void;
   setWebFetchToolsEnabled: (enabled: boolean) => void;
@@ -7299,6 +7302,7 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
     toolName,
     sandboxPaths,
     mcpConnection,
+    toolRule,
   ) =>
     set((state) => ({
       toolConfirmations: {
@@ -7314,6 +7318,7 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
           toolName,
           sandboxPaths,
           mcpConnection,
+          ...(toolRule ? { toolRule } : {}),
         },
       },
     })),

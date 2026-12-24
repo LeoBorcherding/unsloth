@@ -32,6 +32,8 @@ import { Input } from "@/components/ui/input";
 import { Spinner } from "@/components/ui/spinner";
 import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
+import { useIsAccountOwner } from "@/features/auth";
+import { ToolRulesSection } from "@/features/settings/components/tool-rules-section";
 import { isModEnter } from "@/features/settings/lib/keyboard-shortcuts";
 import { MarkdownPreview } from "@/components/markdown/markdown-preview";
 import { skillMentionText } from "@/components/assistant-ui/skill-mention-token";
@@ -135,6 +137,7 @@ export function ChatSkillsDialog({
   const navigate = useNavigate();
   const open = target !== null;
   const { skills, loading } = useSkillsCatalog();
+  const isOwner = useIsAccountOwner();
   const [view, setView] = useState<SkillsDialogView>(target ?? { kind: "new" });
   const [newDraft, setNewDraft] = useState<SkillDraft>(EMPTY_DRAFT);
   const [draft, setDraft] = useState<EditDraft | null>(null);
@@ -495,6 +498,9 @@ export function ChatSkillsDialog({
                   onInstructions={(value) => editDraft({ instructions: value })}
                   onSubmit={() => void save()}
                 />
+              ) : null}
+              {view.kind === "skill" && selected && isOwner ? (
+                <ToolRulesSection skill={selected.name} />
               ) : null}
             </div>
 

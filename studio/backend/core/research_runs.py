@@ -82,6 +82,7 @@ from core.research.prompts import (
     _system_prompt_with_instructions,
 )
 from loggers import get_logger
+from state.tool_hooks import cardless_run
 from state.tool_policy import get_tool_policy, tools_off_message
 from storage import credential_secrets, providers_db
 from storage import research_runs_db as db
@@ -451,6 +452,14 @@ def _external_provider_run(inference: dict[str, Any] | None) -> bool:
 
 def _run_inference_request(run: dict) -> dict[str, Any]:
     return (run.get("config") or {}).get("inferenceRequest") or {}
+
+
+def _run_model(run: dict) -> str | None:
+    """The model that answers the run, by the id chat's tool rules match on."""
+    inference = _run_inference_request(run)
+    if _external_provider_run(inference):
+        return inference.get("externalModel")
+    return inference.get("model") or run["config"].get("model")
 
 
 def _uses_local_marco(run: dict) -> bool:
@@ -2381,7 +2390,13 @@ class ResearchSupervisor:
             if run["status"] == "planning":
                 await self._plan(run)
             else:
-                await self._research(run)
+                session_id, _servers = await asyncio.to_thread(mcp_thread_scope, run["threadId"])
+                with cardless_run(
+                    model = _run_model(run),
+                    session_id = session_id,
+                    thread_id = run["threadId"],
+                ):
+                    await self._research(run)
         except RunCancelled:
             actual_status = await asyncio.to_thread(
                 db.finish, run["id"], self.worker_id, "cancelled"
