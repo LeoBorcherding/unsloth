@@ -346,6 +346,20 @@ def _strings(value: Any) -> Iterator[str]:
             pending.extend(item)
 
 
+def _readings(text: str, pattern: str) -> set[str]:
+    """What a shell and Windows make of it: a line that ends in a backslash goes on, and either slash will do.
+
+    Only the slash the pattern is written with: "all but /my/project/" matches every path in the other one.
+    """
+    joined = text.replace("\\\r\n", "").replace("\\\n", "")
+    slashes = joined.replace("\\\\", "\\").replace("\\", "/")
+    if "/" in pattern:
+        return {text, joined, slashes}
+    if "\\\\" in pattern:
+        return {text, joined, slashes.replace("/", "\\")}
+    return {text, joined}
+
+
 def _tool_matches(rule: _Rule, name: str) -> bool:
     lowered = name.lower()
     return any(fnmatch.fnmatchcase(lowered, glob.lower()) for glob in rule.tool)
@@ -408,7 +422,11 @@ def _arguments_match(rule: _Rule, name: str, arguments: Any) -> bool:
         # Whole values: `print\(\d+\)` must not allow `print(1); import os`.
         texts = list(_strings(subject))
         return bool(texts) and all(_run(rule, "fullmatch", t.strip()) is not None for t in texts)
-    return any(_pattern_matches(rule, text) for text in _strings(subject))
+    return any(
+        _pattern_matches(rule, reading)
+        for text in _strings(subject)
+        for reading in _readings(text, rule.pattern.pattern)
+    )
 
 
 def _model_matches(glob: str, model: str) -> bool:

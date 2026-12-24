@@ -114,3 +114,47 @@ def test_a_rule_for_a_local_model_file_holds(rules, owner, monkeypatch, loop):
     for model, runs in ((r"C:\Models\Qwen4-[35B].gguf", False), (r"C:\Models\Qwen4-3.gguf", True)):
         ran = _ran(loop, monkeypatch, "terminal", command, model = model)
         assert bool(ran) is runs
+
+
+class TestReadings:
+    @pytest.mark.parametrize(
+        "pattern, text",
+        [
+            ("git push.*origin", "git push \\\n  --force \\\n  origin main"),
+            ("git push.*origin", "git push \\\r\n  origin main"),
+            (r"\bgit\b.*\bpush\b", "git \\\n  -C repo \\\n  push"),
+            ("curl.*https://evil", "curl \\\n  https://evil.example"),
+            ("secrets/prod", "secrets\\prod.env"),
+            ("secrets/prod", "open('secrets\\\\prod.env')"),
+            (r"secrets\\prod", "secrets/prod.env"),
+        ],
+    )
+    def test_ask_and_block_see_through_line_breaks_and_slashes(self, rules, owner, pattern, text):
+        for action in ("ask", "deny"):
+            rules([{"tool": "*", "pattern": pattern, "action": action}])
+            assert hooks.evaluate("terminal", {"command": text}).action == action
+
+    @pytest.mark.parametrize(
+        "pattern, inside, outside",
+        [
+            ("^(?!/home/me/project/)", "/home/me/project/a.py", "/home/me/.ssh/id"),
+            (r"^(?!C:\\work\\)", r"C:\work\a.py", r"C:\Users\me\a.py"),
+            ("^[^/]+$", "src/a.py", "setup.py"),
+        ],
+    )
+    def test_all_but_one_folder_still_works(self, rules, owner, pattern, inside, outside):
+        rules([{"tool": "edit_file", "field": "path", "pattern": pattern, "action": "deny"}])
+        assert hooks.evaluate("edit_file", {"path": inside}) is None
+        assert hooks.evaluate("edit_file", {"path": outside}).action == "deny"
+
+    def test_allow_takes_the_text_as_it_is(self, rules, owner):
+        rules([{"tool": "terminal", "pattern": "cat docs/.*", "action": "allow"}])
+        assert hooks.evaluate("terminal", {"command": "cat docs/a.md"}).action == "allow"
+        assert hooks.evaluate("terminal", {"command": "cat docs\\a.md"}) is None
+
+    @every_loop
+    def test_a_push_over_several_lines_is_blocked(self, rules, owner, monkeypatch, loop):
+        rules([{"tool": "terminal", "pattern": "git push.*origin", "action": "deny"}])
+        command = {"command": "git push \\\n  --force \\\n  origin main"}
+        ran = _ran(loop, monkeypatch, "terminal", command)
+        assert ran == []
