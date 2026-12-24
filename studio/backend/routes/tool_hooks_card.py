@@ -53,7 +53,9 @@ def _suggestion(session_id: str, approval_id: str) -> Optional[str]:
     if not shown or len(shown) > MAX_COMMAND_CHARS or not shown.isprintable():
         return None
     # The saved rule must let this very call through next time, and no `$` or control character.
-    if _SHELL_CONTROL.search(command) or not allows_terminal_command(_exact_pattern(shown), command):
+    if _SHELL_CONTROL.search(command) or not allows_terminal_command(
+        _exact_pattern(shown), command
+    ):
         return None
     return shown
 
