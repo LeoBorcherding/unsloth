@@ -29,6 +29,11 @@ export function isStackEngine(value: unknown): boolean {
   return typeof value === "string" && STACK_ENGINES.includes(value);
 }
 
+/** Strata loads GGUF files in its own server, so the backend reports `is_gguf: false` for them. */
+export function isGgufEngine(value: unknown): boolean {
+  return value === "strata";
+}
+
 type EngineNameRow = { engine: string; name?: string | null };
 let knownEngines: readonly EngineNameRow[] = [];
 
@@ -66,6 +71,19 @@ export function loadPathForEngine(
   return engine === "strata" && modelId.toLowerCase() === STRATA_CATALOG_REPO
     ? modelId
     : loadPath;
+}
+
+/** Longest context for a model Strata extends past its trained 256K. It adds YaRN there by itself, for Flash-Next only. */
+export function strataExtendedContext(
+  engine: unknown,
+  modelId: string,
+  nativeContext: number | null,
+): number | null {
+  return engine === "strata" &&
+    nativeContext === 262144 &&
+    /qwen3\.8-flash-next/i.test(modelId)
+    ? 524288
+    : null;
 }
 
 /** vLLM / SGLang never load GGUF, so a stale pick falls back to Default. */

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
+import { DisclosureSummary } from "@/components/context-summary";
 import { InformationCircleIcon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { Badge } from "@/components/ui/badge";
@@ -27,6 +28,7 @@ import {
 } from "@/hooks/use-gpu-info";
 import { useSystemInfo } from "@/hooks/use-system";
 import { formatGiB } from "@/lib/memory/format";
+import { UNSLOTH_LLAMA_CPP_NAME } from "@/lib/llama-cpp-name";
 import { useTimeFormat, withTimeFormat } from "@/lib/time-format";
 import { cn } from "@/lib/utils";
 import { type Ref, useEffect, useRef, useState } from "react";
@@ -61,6 +63,7 @@ const PRECISION_LABELS = [
 // Ceilings below Studio's measured budget; it never raises the engine past what is free.
 const GPU_MEMORY_LIMITS = [0.95, 0.9, 0.8, 0.7, 0.5, 0.3] as const;
 const STRATA_PARALLEL_CHOICES = [1, 2, 4, 8, 16, 32, 64] as const;
+const STRATA_VRAM_RESERVE_MAX = 131072;
 
 export function EngineInstall({
   engine,
@@ -284,7 +287,7 @@ export function EngineInstall({
       )}
       {failed && (
         <details>
-          <summary>{t("managedEngines.details")}</summary>
+          <DisclosureSummary className="w-fit">{t("managedEngines.details")}</DisclosureSummary>
           <pre className="max-h-48 overflow-auto whitespace-pre-wrap text-ui-11">
             {engine.job.message}
           </pre>
@@ -456,6 +459,8 @@ export function InferenceEnginePicker({
   onMtpChange,
   parallelRequests = null,
   onParallelRequestsChange,
+  vramReserveMib = null,
+  onVramReserveMibChange,
 }: {
   expanded: boolean;
   value: InferenceEngine;
@@ -482,6 +487,8 @@ export function InferenceEnginePicker({
   onMtpChange?: (mtp: "auto" | "on" | "off") => void;
   parallelRequests?: number | null;
   onParallelRequestsChange?: (count: number | null) => void;
+  vramReserveMib?: number | null;
+  onVramReserveMibChange?: (mib: number | null) => void;
 }) {
   const { engines: allEngines, error } = useEngines();
   const engines = enginesForModel(allEngines, { isGguf });
@@ -525,7 +532,7 @@ export function InferenceEnginePicker({
         <span>{t("managedEngines.picker")}</span>
         {showInstallNotice && allBlocked ? (
           <span className="pe-2 text-ui-13 text-muted-foreground">
-            {needsFallback && selected ? nameOf(selected) : "llama.cpp"}
+            {needsFallback && selected ? nameOf(selected) : UNSLOTH_LLAMA_CPP_NAME}
           </span>
         ) : (
           <Select
@@ -884,6 +891,37 @@ export function InferenceEnginePicker({
                 </div>
                 <p className="text-ui-12 text-muted-foreground">
                   {t("managedEngines.strataParallelHelp")}
+                </p>
+              </div>
+              <div className="space-y-2">
+                <div className="flex items-center justify-between gap-3 text-ui-13">
+                  <span>{t("managedEngines.strataVramReserve")}</span>
+                  <Input
+                    className="w-44"
+                    type="number"
+                    inputMode="numeric"
+                    min={0}
+                    max={STRATA_VRAM_RESERVE_MAX}
+                    step={256}
+                    aria-label={t("managedEngines.strataVramReserve")}
+                    placeholder={t("managedEngines.strataAuto")}
+                    value={vramReserveMib ?? ""}
+                    onChange={(event) => {
+                      const raw = event.target.value.trim();
+                      const next = Number(raw);
+                      onVramReserveMibChange?.(
+                        raw !== "" &&
+                          Number.isInteger(next) &&
+                          next >= 0 &&
+                          next <= STRATA_VRAM_RESERVE_MAX
+                          ? next
+                          : null,
+                      );
+                    }}
+                  />
+                </div>
+                <p className="text-ui-12 text-muted-foreground">
+                  {t("managedEngines.strataVramReserveHelp")}
                 </p>
               </div>
             </>
