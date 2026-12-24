@@ -237,7 +237,7 @@ async fn read_one_file(
     page: ReadPage,
     remaining_chars: &mut usize,
 ) -> Result<ReadFileOutput, String> {
-    let path = crate::tool_primitives::fs::resolve_path(requested_path, &ctx.working_dir);
+    let path = crate::path_guidance::contained_path(requested_path, "paths", ctx)?;
     validate_regular_file(requested_path, &path, ctx).await?;
 
     let raw = match tokio::fs::read_to_string(&path).await {

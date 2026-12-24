@@ -99,7 +99,12 @@ impl Tool for ViewImageTool {
             Ok(input) => input,
             Err(error) => return contract_error(format!("Invalid input: {error}")),
         };
-        let path = crate::tool_primitives::fs::resolve_path(&input.path, &ctx.working_dir);
+        let path = match crate::path_guidance::contained_path(&input.path, "path", ctx) {
+            Ok(path) => path,
+            Err(message) => {
+                return ToolResult::error(message).with_retry_policy(ToolRetryPolicy::Refused);
+            }
+        };
         let image = match read_local_image(&path).await {
             Ok(image) => image,
             Err(error) => return contract_error(error),

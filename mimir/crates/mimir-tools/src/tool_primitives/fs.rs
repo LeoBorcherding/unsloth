@@ -28,3 +28,26 @@ pub fn resolve_path(path: impl AsRef<Path>, working_dir: impl AsRef<Path>) -> Pa
     }
     resolved
 }
+
+/// Whether a path from [`resolve_path`] stays inside `root` once the links in
+/// its existing part are followed, so a symlink or junction under `root`
+/// cannot lead a file tool outside it.
+#[must_use]
+pub fn is_contained(path: &Path, root: &Path) -> bool {
+    let root = std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+    let mut existing = path;
+    let mut missing = Vec::new();
+    while std::fs::symlink_metadata(existing).is_err() {
+        let (Some(parent), Some(name)) = (existing.parent(), existing.file_name()) else {
+            return path.starts_with(&root);
+        };
+        missing.push(name);
+        existing = parent;
+    }
+    // A dangling link fails here, so a write cannot create its target elsewhere.
+    let Ok(mut resolved) = std::fs::canonicalize(existing) else {
+        return false;
+    };
+    resolved.extend(missing.iter().rev());
+    resolved.starts_with(&root)
+}
