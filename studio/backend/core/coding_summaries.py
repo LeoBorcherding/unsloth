@@ -111,6 +111,10 @@ class SummaryBoard:
             return
         self._send(event)
 
+    def busy(self) -> bool:
+        """Whether any conversation is running or waits on the person."""
+        return any(summary["running"] or summary["waiting"] for summary in self._summaries.values())
+
     def watch(self) -> asyncio.Queue:
         queue: asyncio.Queue = asyncio.Queue()
         queue.put_nowait(self._snapshot())

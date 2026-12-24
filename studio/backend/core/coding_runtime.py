@@ -36,6 +36,9 @@ PLUGIN_ID = "studio.frontend"
 TOOL_RULES_PLUGIN_ID = "studio.tool-rules"
 # Set for a Mimir process with studio.tool-rules live: its terminal check needn't ask again for an ask rule.
 TOOL_RULES_LIVE = "UNSLOTH_CODING_TOOL_RULES_LIVE"
+# Requests that start work or let a waiting tool call run; refused while a rules restart waits for idle.
+RULES_RESTART_REFUSES = frozenset({"prompt", "message_child", "decide_plan", "change_goal", "answer"})
+RULES_RESTART_RETRY = 30
 SUMMARIES = "summaries"
 # Undelivered view items are bounded by the memory they retain, never by count:
 # a view opened mid-turn legitimately replays every native item since the last
@@ -164,6 +167,8 @@ class CodingRuntime:
         self._preinstalled = False
         # Whether studio.tool-rules is live in the running process; a saved rule restarts it otherwise.
         self._rules_live = False
+        self._rules_restart_pending = False
+        self._rules_restart_task: asyncio.Task | None = None
         self._terminal_catalog: asyncio.Task[bool] | None = None
         self._terminal_catalog_generation: int | None = None
         account = current_account()
@@ -678,6 +683,8 @@ class CodingRuntime:
         if expected_generation is not None and expected_generation != self._generation:
             raise CodingRuntimeError("runtime_changed", "Coding was restarted. Reopen this conversation to continue.", requires_reopen = True)
         await self.start()
+        if self._rules_restart_pending and method in RULES_RESTART_REFUSES:
+            raise CodingRuntimeError("busy", "Studio's tool rules changed, so Coding restarts once the work already running finishes. Wait for it, or stop it, then try again.")
         if self._connection_origin and method in {"catalog", "models", "models.refresh", "create", "open", "configure"}:
             if expected_generation is None:
                 expected_generation = self._generation
@@ -1077,6 +1084,8 @@ class CodingRuntime:
             await asyncio.gather(self._terminal_catalog, return_exceptions = True)
         if self._prewarm_task is not None:
             self._prewarm_task.cancel()
+        if self._rules_restart_task is not None:
+            self._rules_restart_task.cancel()
         async with self._maintenance_lock:
             async with self._start_lock:
                 pass
@@ -1184,6 +1193,34 @@ async def close_account_coding_runtimes(app, account_id: str) -> None:
         raise CodingRuntimeError("cleanup_failed", "Coding could not confirm that this account’s work stopped. Check the Studio host before restarting it.")
 
 
+async def _restart_for_rules(runtime: CodingRuntime) -> None:
+    """Restart once no conversation is running or waiting; new work is refused until then.
+
+    The plugin's prepare_restart drains idle conversations only and refuses busy ones, so a
+    running tool call or shell command is never cut off.
+    """
+    from state import tool_hooks
+
+    queue = runtime.summaries.watch()
+    try:
+        while (runtime.process is not None and not runtime._rules_live and not runtime._closing
+               and tool_hooks.may_restrict(None)):
+            if not runtime.summaries.busy():
+                try:
+                    await runtime.restart()
+                    return
+                except CodingRuntimeError as exc:
+                    if exc.code != "busy":
+                        log.info("Coding restarted for tool rules and stopped: %s", exc.message)
+                        return
+            with contextlib.suppress(TimeoutError):
+                async with asyncio.timeout(RULES_RESTART_RETRY):
+                    await queue.get()
+    finally:
+        runtime.summaries.unwatch(queue)
+        runtime._rules_restart_pending = False
+
+
 async def apply_tool_rules(app) -> None:
     """After a rule save: restart each running Coding whose process has no studio.tool-rules.
 
@@ -1200,10 +1237,9 @@ async def apply_tool_rules(app) -> None:
             pass
         if runtime.process is None or runtime._rules_live or runtime._closing:
             continue
-        try:
-            await runtime.restart()
-        except CodingRuntimeError as exc:
-            log.info("Coding restarted for tool rules and stopped: %s", exc.message)
+        if runtime._rules_restart_task is None or runtime._rules_restart_task.done():
+            runtime._rules_restart_pending = True
+            runtime._rules_restart_task = asyncio.create_task(_restart_for_rules(runtime))
 
 
 async def close_coding_runtime(app) -> None:

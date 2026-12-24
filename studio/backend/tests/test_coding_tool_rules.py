@@ -2,6 +2,7 @@
 """Coding's tool calls follow the owner's tool rules: studio.tool-rules asks this checker per call."""
 
 from dataclasses import replace
+import asyncio
 import json
 from pathlib import Path
 import subprocess
@@ -309,47 +310,139 @@ def test_the_rules_package_must_be_a_session_plugin(monkeypatch, tmp_path, lifet
         assert calls == []
 
 
-class FakeRuntime:
-    def __init__(self, *, live = True, rules_live = False, fails = False):
-        import asyncio
+def summary(conversation_id = "c", running = False, waiting = ()):
+    return {"type": "summary", "summary": {"conversation_id": conversation_id, "running": running,
+                                           "waiting": list(waiting), "children": []}}
 
-        self._start_lock = asyncio.Lock()
-        self.process = object() if live else None
-        self._rules_live = rules_live
-        self._closing = False
-        self.fails = fails
-        self.restarts = 0
 
-    async def restart(self):
-        from core.coding_runtime import CodingRuntimeError
+def rules_runtime(monkeypatch, *, rules_live = False, live = True, busy_drains = 0, fails = False):
+    """A CodingRuntime whose process, requests and restart are stand-ins."""
+    from core.coding_runtime import CodingRuntimeError
 
-        self.restarts += 1
-        if self.fails:
+    runtime = run_as(OWNER, CodingRuntime, "mimir")
+    runtime.process = object() if live else None
+    runtime._rules_live = rules_live
+    runtime.restarts = 0
+    runtime.sent = []
+    drains = {"busy": busy_drains}
+
+    async def start(**_):
+        pass
+
+    async def request(method, params = None, **_):
+        runtime.sent.append(method)
+        return {}
+
+    async def restart():
+        runtime.restarts += 1
+        if drains["busy"]:
+            drains["busy"] -= 1
+            raise CodingRuntimeError("busy", "Whole-runtime restart refused: a hosted conversation has active work.")
+        if fails:
             raise CodingRuntimeError("unavailable", "no plugin")
+        runtime.process = object()
+        runtime._rules_live = True
+
+    monkeypatch.setattr(runtime, "start", start)
+    monkeypatch.setattr(runtime, "_request", request)
+    monkeypatch.setattr(runtime, "restart", restart)
+    return runtime
 
 
-def test_a_saved_rule_restarts_coding_running_without_the_plugin(rules):
-    import asyncio
+def app_with(*runtimes):
     from types import SimpleNamespace
+
+    primary, *others = runtimes
+    return SimpleNamespace(state = SimpleNamespace(
+        coding_runtime = primary,
+        coding_account_runtimes = {(str(n), False): runtime for n, runtime in enumerate(others)}))
+
+
+async def settle(*runtimes):
+    for runtime in runtimes:
+        task = getattr(runtime, "_rules_restart_task", None)
+        if task is not None:
+            await asyncio.wait_for(asyncio.shield(task), 5)
+
+
+def test_a_saved_rule_restarts_idle_coding_running_without_the_plugin(monkeypatch, rules):
     from core.coding_runtime import apply_tool_rules
 
-    bare, enforced, stopped, refusing = (
-        FakeRuntime(), FakeRuntime(rules_live = True), FakeRuntime(live = False), FakeRuntime(fails = True),
-    )
-    app = SimpleNamespace(state = SimpleNamespace(
-        coding_runtime = bare, coding_account_runtimes = {("a", False): enforced, ("b", False): stopped,
-                                                          ("c", True): refusing}))
-    asyncio.run(apply_tool_rules(app))
-    assert [r.restarts for r in (bare, enforced, stopped, refusing)] == [0, 0, 0, 0]
+    bare = rules_runtime(monkeypatch)
+    enforced = rules_runtime(monkeypatch, rules_live = True)
+    stopped = rules_runtime(monkeypatch, live = False)
+    refusing = rules_runtime(monkeypatch, fails = True)
+    every = (bare, enforced, stopped, refusing)
+    app = app_with(*every)
 
-    rules([dict(RULES[0], project_id = "p1")])
-    asyncio.run(apply_tool_rules(app))
-    assert bare.restarts == 0
+    async def scenario():
+        await apply_tool_rules(app)
+        await settle(*every)
+        assert [r.restarts for r in every] == [0, 0, 0, 0]
+        rules([dict(RULES[0], project_id = "p1")])
+        await apply_tool_rules(app)
+        await settle(*every)
+        assert bare.restarts == 0
+        rules(RULES[:1])
+        await apply_tool_rules(app)
+        await settle(*every)
 
-    rules(RULES[:1])
-    asyncio.run(apply_tool_rules(app))
+    asyncio.run(scenario())
     # The refusing runtime's restart error is its next start's message, not the save's.
-    assert [r.restarts for r in (bare, enforced, stopped, refusing)] == [1, 0, 0, 1]
+    assert [r.restarts for r in every] == [1, 0, 0, 1]
+    assert not any(getattr(r, "_rules_restart_pending", False) for r in every)
+
+
+def test_a_session_busy_mid_turn_restarts_at_its_turn_boundary(monkeypatch, rules):
+    from core import coding_runtime
+
+    monkeypatch.setattr(coding_runtime, "RULES_RESTART_RETRY", 0.05, raising = False)
+    runtime = rules_runtime(monkeypatch, busy_drains = 1)
+    runtime.summaries.apply(summary(running = True))
+    runtime.summaries.apply(summary("d", waiting = [{"kind": "approval", "source": {"kind": "main"}, "request_id": "r1"}]))
+
+    async def scenario():
+        rules(RULES[:1])
+        await coding_runtime.apply_tool_rules(app_with(runtime))
+        await asyncio.sleep(0.2)
+        # Busy: no restart is tried, so nothing running is cut off.
+        assert runtime.restarts == 0 and getattr(runtime, "_rules_restart_pending", False)
+        for method in ("prompt", "message_child", "decide_plan", "change_goal", "answer"):
+            with pytest.raises(coding_runtime.CodingRuntimeError, match = "tool rules changed"):
+                await runtime.command(method, {"conversation_id": "c"})
+        # Reading and stopping still work, so the person can end the turn.
+        for method in ("state", "cancel", "view"):
+            await runtime.command(method, {"conversation_id": "c"})
+        assert runtime.sent == ["state", "cancel", "view"]
+
+        runtime.summaries.apply(summary(running = False))
+        await asyncio.sleep(0.2)
+        assert runtime.restarts == 0  # the approval still waits
+        runtime.summaries.apply(summary("d"))
+        await settle(runtime)
+
+    asyncio.run(scenario())
+    # The first drain was refused as busy (work started between the summary and the drain); the retry restarted.
+    assert runtime.restarts == 2 and runtime._rules_live
+    assert not getattr(runtime, "_rules_restart_pending", False)
+
+
+def test_removing_the_rule_while_waiting_stops_the_restart(monkeypatch, rules):
+    from core import coding_runtime
+
+    monkeypatch.setattr(coding_runtime, "RULES_RESTART_RETRY", 0.05, raising = False)
+    runtime = rules_runtime(monkeypatch)
+    runtime.summaries.apply(summary(running = True))
+
+    async def scenario():
+        rules(RULES[:1])
+        await coding_runtime.apply_tool_rules(app_with(runtime))
+        await asyncio.sleep(0.1)
+        rules([])
+        await settle(runtime)
+
+    asyncio.run(scenario())
+    assert runtime.restarts == 0 and not getattr(runtime, "_rules_restart_pending", False)
 
 
 @pytest.mark.parametrize(("package", "stored", "listing", "live"), [
