@@ -95,6 +95,23 @@ def test_rendered_warmup_rows_score_full_marks():
         assert _scores(_assistant(text), answer) == [1.0, 1.0]
 
 
+def test_a_vision_models_processor_renders_and_counts_text():
+    class Processor(ChatMLTokenizer):
+        tokenizer = ChatMLTokenizer()
+
+        def __call__(
+            self,
+            images = None,
+            text = None,
+            **_kwargs,
+        ):
+            assert images is None, "the prompt was read as an image"
+
+    kwargs = {"rows": 10, "system_prompt": None, "dataset": ROWS, "max_completion_length": 1024}
+    seen = gw.build_warmup_dataset(Processor(), 2048, **kwargs)
+    assert seen["text"] == gw.build_warmup_dataset(ChatMLTokenizer(), 2048, **kwargs)["text"]
+
+
 def test_rows_are_capped_and_answers_fit_the_completion_cap():
     tok = ChatMLTokenizer()
     assert len(gw.build_warmup_dataset(tok, 2048, rows = 1, system_prompt = None, dataset = ROWS)) == 1

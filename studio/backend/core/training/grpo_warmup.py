@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from typing import Any, Callable, Iterable, Optional
 
-from .grpo import GRPOConfigError
+from .grpo import GRPOConfigError, text_token_count
 
 WARMUP_DATASET = "unsloth/OpenMathReasoning-mini"
 WARMUP_SPLIT = "cot"
@@ -97,10 +97,6 @@ def warmup_messages(problem: str, completion: str, system_prompt: Optional[str])
     return messages
 
 
-def _token_count(tokenizer, text: str) -> int:
-    return len(tokenizer(text, add_special_tokens = False)["input_ids"])
-
-
 def load_warmup_source():
     from datasets import load_dataset
     return load_dataset(WARMUP_DATASET, split = WARMUP_SPLIT)
@@ -132,12 +128,12 @@ def build_warmup_dataset(
         completion = warmup_completion(str(row.get("generated_solution") or ""), answer)
         if completion is None:
             continue
-        if max_completion_length and _token_count(tokenizer, completion) > max_completion_length:
+        if max_completion_length and text_token_count(tokenizer, completion) > max_completion_length:
             continue
         text = tokenizer.apply_chat_template(
             warmup_messages(problem, completion, system_prompt), tokenize = False
         )
-        if _token_count(tokenizer, text) <= limit:
+        if text_token_count(tokenizer, text) <= limit:
             texts.append(text)
     if not texts:
         raise GRPOConfigError(
@@ -214,6 +210,8 @@ def run_format_warmup(
         # GRPO restarts global_step at 0; warm-up logs in the same W&B run would be dropped as out of order.
         report_to = "none",
     )
+    # A vision model brings a processor; the rendered rows are text only.
+    tokenizer = getattr(tokenizer, "tokenizer", tokenizer)
     # SFT pads right; GRPO generation needs the side the tokenizer came with.
     padding_side = getattr(tokenizer, "padding_side", None)
     try:
