@@ -12,6 +12,9 @@ use super::transcript::SessionTranscript;
 use super::validate::validate_canonical_transcript;
 
 pub(crate) fn parse_tree(content: &str) -> Result<SessionTranscript> {
+    let torn_tail = (!content.ends_with('\n'))
+        .then(|| content.lines().next_back())
+        .flatten();
     let mut header: Option<SessionHeader> = None;
     let mut entries = Vec::new();
     let mut non_empty_line_count = 0usize;
@@ -31,7 +34,15 @@ pub(crate) fn parse_tree(content: &str) -> Result<SessionTranscript> {
                     line_number.saturating_add(1)
                 )));
             }
-            entries.push(parse_entry_line(line, line_number.saturating_add(1))?);
+            match parse_entry_line(line, line_number.saturating_add(1)) {
+                Ok(entry) => entries.push(entry),
+                Err(error)
+                    if torn_tail.is_some_and(|tail| std::ptr::eq(tail, line)) && is_torn(line) =>
+                {
+                    tracing::warn!(%error, "dropping a torn last session transcript line");
+                }
+                Err(error) => return Err(error),
+            }
         }
     }
 
@@ -52,6 +63,12 @@ pub(crate) fn parse_tree(content: &str) -> Result<SessionTranscript> {
     };
     validate_canonical_transcript(&transcript)?;
     Ok(transcript)
+}
+
+/// A crash mid-append leaves the last line cut short and without its newline;
+/// the entries before it are whole. A complete line that fails is not a tear.
+pub(crate) fn is_torn(line: &str) -> bool {
+    serde_json::from_str::<serde_json::Value>(line).is_err()
 }
 
 pub(crate) fn parse_entry_line(line: &str, line_number: usize) -> Result<SessionEntry> {
