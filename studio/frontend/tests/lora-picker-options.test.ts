@@ -63,6 +63,16 @@ test("merged and full exports are models, not adapters", () => {
   assert.ok(!loraOptions(trained, [], MODEL).some((o) => o.name === "qwen-merged"));
 });
 
+test("an exported LoRA with no GGUF is left out: the Export page cannot pick it, its training run can", () => {
+  const options = loraOptions(
+    [{ id: "/exports/qwen-lora-only", name: "qwen-lora-only", baseModel: "unsloth/Qwen3-0.6B", source: "exported", exportType: "lora", ggufAdapter: null }],
+    [],
+    MODEL,
+  );
+  assert.deepEqual(options, []);
+  assert.ok(loraOptions(trained, [], MODEL).every((o) => o.path !== null || o.exportRun !== null));
+});
+
 test("each adapter is matched to the model by the base its own metadata names", () => {
   const fit = Object.fromEntries(loraOptions(trained, downloaded, MODEL).map((o) => [o.name, o.fit]));
   assert.deepEqual(fit, {
@@ -78,7 +88,7 @@ test("each adapter is matched to the model by the base its own metadata names", 
 
 test("the scan's placeholder base counts as unknown, not as another model", () => {
   const [row] = loraOptions(
-    [{ id: "/outputs/run", name: "run", baseModel: "Unknown base model", exportType: "lora" }],
+    [{ id: "/outputs/run", name: "run", baseModel: "Unknown base model", source: "training", exportType: "lora" }],
     [],
     MODEL,
   );
