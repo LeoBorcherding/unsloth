@@ -616,7 +616,7 @@ impl CatalogRuntime {
         check_adapters_for_server(
             &descriptor.name,
             lora_adapters.as_deref(),
-            connection.lora_server(),
+            connection.lora_server(&self.session),
             &connection.display_label(),
         )?;
         let definition_timeout = descriptor.timeout_seconds;
@@ -837,18 +837,18 @@ mod adapter_tests {
         )
     }
 
-    fn connection_with(
+    fn spec(
         provider: &str,
         local_cache_prompt: bool,
         api_format: mimir_provider::registry::ApiFormat,
-    ) -> Connection {
+    ) -> mimir_provider::registry::ProviderSpec {
         let mut cache_hints = mimir_provider::ProviderCacheHintPolicy::disabled();
         cache_hints.enabled = local_cache_prompt;
         cache_hints.local_cache_prompt = local_cache_prompt;
-        let spec = mimir_provider::registry::ProviderSpec {
+        mimir_provider::registry::ProviderSpec {
             id: provider.to_string(),
             name: provider.to_string(),
-            base_url: "http://127.0.0.1:8080/v1".to_string(),
+            base_url: "http://127.0.0.1:9/v1".to_string(),
             api_format,
             credential_kind: mimir_provider::registry::CredentialKind::ApiKey,
             auth: mimir_provider::registry::AuthRequirement::None,
@@ -858,27 +858,85 @@ mod adapter_tests {
             cache_hints_configured: true,
             default_model: "qwen3-4b".to_string(),
             models: vec![mimir_provider::registry::ModelSpec::new("qwen3-4b")].into(),
-        };
+        }
+    }
+
+    fn connection_with(
+        provider: &str,
+        local_cache_prompt: bool,
+        api_format: mimir_provider::registry::ApiFormat,
+    ) -> Connection {
         crate::llm::connection::ConnectionDraft::new(
-            spec,
+            spec(provider, local_cache_prompt, api_format),
             mimir_provider::registry::AuthStore::no_credentials(),
         )
         .with_model("qwen3-4b")
         .unwrap()
     }
 
+    /// A configured provider reaches a subagent as a session-catalog registration, not a native
+    /// connection.
+    fn session_connection(
+        owner: &str,
+        local_cache_prompt: bool,
+        api_format: mimir_provider::registry::ApiFormat,
+    ) -> (Connection, SessionConfig) {
+        let provider = spec("lab", local_cache_prompt, api_format);
+        let mut session = SessionConfig::with_id(".", "subagent-lora-server");
+        let connection = Connection::contributed(mimir_provider::catalog::CatalogModel {
+            id: "lab/qwen3-4b".to_string(),
+            provider_id: "lab".to_string(),
+            provider_display_name: "lab".to_string(),
+            owner: owner.to_string(),
+            generation: 1,
+            revision: 1,
+            model: mimir_provider::catalog::ModelDescriptor {
+                id: "qwen3-4b".to_string(),
+                name: None,
+                context_window: None,
+                max_output_tokens: None,
+                capabilities: mimir_provider::ProviderCapabilities::default(),
+                thinking_level_map: None,
+                thinking_toggle: false,
+                cache_hints: provider.cache_hints,
+            },
+        });
+        session.custom_providers.insert("lab".to_string(), provider);
+        (connection, session)
+    }
+
+    #[test]
+    fn a_configured_llama_server_is_found_through_the_session_catalog() {
+        use crate::llm::connection::LoraServer;
+        use mimir_provider::registry::ApiFormat;
+        let native = "native-session:subagent-lora-server";
+        let (connection, session) =
+            session_connection(native, true, ApiFormat::OpenAiChatCompletions);
+        assert_eq!(connection.lora_server(&session), Some(LoraServer::Direct));
+        let (connection, session) = session_connection(native, true, ApiFormat::OpenAiResponses);
+        assert_eq!(connection.lora_server(&session), None);
+        let (connection, session) =
+            session_connection(native, false, ApiFormat::OpenAiChatCompletions);
+        assert_eq!(connection.lora_server(&session), None);
+        // A plugin's model is served by the plugin, which never sees the field.
+        let (connection, session) =
+            session_connection("plugin:lab", true, ApiFormat::OpenAiChatCompletions);
+        assert_eq!(connection.lora_server(&session), None);
+    }
+
     #[test]
     fn only_llama_server_connections_take_the_lora_field() {
         use crate::llm::connection::LoraServer;
+        let session = SessionConfig::with_id(".", "subagent-lora-server");
         assert_eq!(
-            connection(crate::runtime::studio_local::PROVIDER, false).lora_server(),
+            connection(crate::runtime::studio_local::PROVIDER, false).lora_server(&session),
             Some(LoraServer::Studio)
         );
         assert_eq!(
-            connection("lab", true).lora_server(),
+            connection("lab", true).lora_server(&session),
             Some(LoraServer::Direct)
         );
-        assert_eq!(connection("openai", false).lora_server(), None);
+        assert_eq!(connection("openai", false).lora_server(&session), None);
         // The Responses builder never writes the field.
         assert_eq!(
             connection_with(
@@ -886,7 +944,7 @@ mod adapter_tests {
                 true,
                 mimir_provider::registry::ApiFormat::OpenAiResponses
             )
-            .lora_server(),
+            .lora_server(&session),
             None
         );
     }

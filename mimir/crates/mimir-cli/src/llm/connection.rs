@@ -140,7 +140,7 @@ impl Connection {
         }
     }
 
-    fn contributed(descriptor: CatalogModel) -> Self {
+    pub(crate) fn contributed(descriptor: CatalogModel) -> Self {
         Self {
             model: ConnectionModel::Contributed {
                 descriptor: Box::new(descriptor),
@@ -212,20 +212,36 @@ impl Connection {
     }
 
     /// Which llama-server, if any, reads this connection's per-request `lora` field.
-    pub fn lora_server(&self) -> Option<LoraServer> {
+    pub fn lora_server(
+        &self,
+        session_config: &crate::session::SessionConfig,
+    ) -> Option<LoraServer> {
         if self.provider_id() == crate::runtime::studio_local::PROVIDER {
             return Some(LoraServer::Studio);
         }
         // Only the Chat Completions builder writes the field, and only llama.cpp-marked providers read it.
-        match &self.model {
-            ConnectionModel::Native { resolved, .. }
-                if resolved.api_format == ApiFormat::OpenAiChatCompletions
-                    && resolved.cache_hints.local_cache_prompt =>
-            {
-                Some(LoraServer::Direct)
+        let (api_format, local_cache_prompt) = match &self.model {
+            ConnectionModel::Native { resolved, .. } => {
+                (resolved.api_format, resolved.cache_hints.local_cache_prompt)
             }
-            _ => None,
-        }
+            // Configured providers reach a session as these registrations; plugin models never get the field.
+            ConnectionModel::Contributed { descriptor }
+                if descriptor.owner.starts_with("native-session:") =>
+            {
+                let registry = registry_for_session(session_config);
+                let provider = registry.provider(&descriptor.provider_id)?;
+                let api_format = provider
+                    .models
+                    .iter()
+                    .find(|model| model.id == descriptor.model.id)
+                    .and_then(|model| model.api_format)
+                    .unwrap_or(provider.api_format);
+                (api_format, descriptor.model.cache_hints.local_cache_prompt)
+            }
+            ConnectionModel::Contributed { .. } => return None,
+        };
+        (api_format == ApiFormat::OpenAiChatCompletions && local_cache_prompt)
+            .then_some(LoraServer::Direct)
     }
 
     pub fn display_label(&self) -> String {

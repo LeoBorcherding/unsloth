@@ -32,6 +32,20 @@ test("choices are the adapters some model loads, with the models that load them"
   assert.deepEqual(subagentAdapterChoices({}), []);
 });
 
+test("two adapters of one model with the same file name go by their full paths", () => {
+  assert.deepEqual(
+    subagentAdapterChoices({
+      "unsloth/qwen3-4b": [
+        { path: "/runs/a/adapter.gguf", scale: 1 },
+        { path: "/runs/b/adapter.gguf", scale: 1 },
+        { path: "/loras/math-lora.gguf", scale: 1 },
+      ],
+      "unsloth/qwen3-8b": [{ path: "/runs/c/adapter.gguf", scale: 1 }],
+    }).map((choice) => choice.name),
+    ["/runs/a/adapter.gguf", "/runs/b/adapter.gguf", "adapter", "math-lora"],
+  );
+});
+
 test("modes: absent keeps the model's scales, [] is the base model, a list is custom", () => {
   assert.equal(adapterMode(undefined), "inherit");
   assert.equal(adapterMode({ model: "x" }), "inherit");

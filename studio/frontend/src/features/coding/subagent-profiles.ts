@@ -34,18 +34,23 @@ export interface SubagentAdapterChoice {
 
 /**
  * Adapters some model loads, by the file name llama-server reports. A Hub download in no model's set
- * isn't loaded anywhere, so Studio would refuse it.
+ * isn't loaded anywhere, so Studio would refuse it. Two adapters of one model with the same file name
+ * go by their full paths, which Studio matches first.
  */
 export function subagentAdapterChoices(
   byModel: Record<string, readonly RememberedLora[]>,
 ): SubagentAdapterChoice[] {
   const models = new Map<string, Set<string>>();
   for (const [model, loras] of Object.entries(byModel)) {
+    const paths = new Map<string, Set<string>>();
     for (const lora of loras) {
-      const name = loraAdapterLabel(lora.path);
-      const set = models.get(name) ?? new Set<string>();
-      set.add(model);
-      models.set(name, set);
+      const label = loraAdapterLabel(lora.path);
+      paths.set(label, (paths.get(label) ?? new Set<string>()).add(lora.path));
+    }
+    for (const [label, set] of paths) {
+      for (const name of set.size > 1 ? set : [label]) {
+        models.set(name, (models.get(name) ?? new Set<string>()).add(model));
+      }
     }
   }
   return [...models]
