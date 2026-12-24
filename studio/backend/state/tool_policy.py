@@ -22,6 +22,12 @@ _direct_local: contextvars.ContextVar[bool] = contextvars.ContextVar(
 )
 
 
+# Set with _force_disabled for a key that may still search the web.
+_web_search_kept: contextvars.ContextVar[bool] = contextvars.ContextVar(
+    "tool_policy_web_search_kept", default = False
+)
+
+
 def require_tool_access(
     permission_mode: Optional[str] = None,
     *,
@@ -126,6 +132,10 @@ def tool_call_may_prompt(
     session_id: Optional[str] = None,
 ) -> bool:
     """Before the arguments are known: whether a call to ``name`` could stop and ask."""
+    from state.tool_hooks import may_restrict
+
+    if may_restrict(name, session_id = session_id):
+        return True
     if not confirm_tool_calls or bypass_permissions:
         return False
     if permission_mode == "off":
@@ -150,6 +160,11 @@ def needs_tool_confirmation(
     thread_id: Optional[str] = None,
     python_analyses = None,
 ) -> bool:
+    from state.tool_hooks import evaluate as evaluate_tool_hooks
+
+    # The owner's rules hold under Full access too; callers turn a deny into a refusal.
+    if evaluate_tool_hooks(name, arguments, session_id = session_id) is not None:
+        return True
     if is_high_risk is None or never_needs is None:
         from core.inference import tools
         is_high_risk = is_high_risk or tools.is_high_risk_tool_call
@@ -161,6 +176,14 @@ def needs_tool_confirmation(
 
         # Per conversation: a project's chats share session_id, and each asks for itself.
         return computer_policy.needs_confirmation(arguments, thread_id or session_id)
+    if name.startswith("mcp__"):
+        from core.inference.mcp_permissions import needs_approval
+        return needs_approval(
+            name,
+            arguments,
+            permission_mode,
+            lambda: _classify(is_high_risk, name, arguments, sandbox_level, python_analyses),
+        )
     if permission_mode == "off":
         return off_mode_still_gates(name, sandbox_level, session_id) and _classify(
             is_high_risk, name, arguments, sandbox_level, python_analyses
@@ -275,12 +298,19 @@ def get_tool_policy_default() -> Optional[bool]:
 
 def conversation_recall_allowed() -> bool:
     """Recall reads only this thread's archive: `--disable-tools` keeps it, `tools_force_disabled` does not."""
-    return not _force_disabled.get()
+    return not (_force_disabled.get() or _web_search_kept.get())
 
 
-def force_disable_tools_for_request() -> None:
+def force_disable_tools_for_request(*, keep_web_search: bool = False) -> None:
     """Hard-disable server-side tools for the rest of this request's context, as the account binding lasts."""
     _force_disabled.set(True)
+    _web_search_kept.set(keep_web_search)
+
+
+def allow_web_search_for_request() -> None:
+    """For a request that only searches the web. --disable-tools and the tunnel's pause still apply."""
+    if _web_search_kept.get():
+        _force_disabled.set(False)
 
 
 @contextmanager

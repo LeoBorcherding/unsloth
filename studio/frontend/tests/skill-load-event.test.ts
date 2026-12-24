@@ -37,6 +37,15 @@ test("Ask reuses the real scoped confirmation channel", () => {
   });
   assert.equal(approval.awaiting_confirmation, true);
   assert.equal(approval.approval_id, "approval-1");
+  assert.equal("tool_rule" in approval, false);
+  // The card needs the rule's name, or Full access would answer it.
+  const ruled = skillLoadCardEvent({
+    ...event,
+    status: "awaiting_approval",
+    approval_id: "approval-2",
+    tool_rule: "Ask first",
+  });
+  assert.equal(ruled.tool_rule, "Ask first");
 });
 
 test("legacy and durable streams normalize preload, and history omits UI evidence", () => {
@@ -56,7 +65,7 @@ test("legacy and durable streams normalize preload, and history omits UI evidenc
   const thread = readSrc("components/assistant-ui/thread.tsx");
   assert.match(thread, /studio_load_skill: ReadSkillToolUIConfirmable/);
   // read_skill remains available without Code, so @ matches depend only on tool support.
-  assert.match(thread, /usePlusSkillMatches\(\s*query,[\s\S]*?skillsSwitchOn && \(supportsTools \|\| !modelLoaded\),[\s\S]*?supportsTools \|\| !modelLoaded,?\s*\)/);
+  assert.match(thread, /usePlusSkillMatches\(\s*query,[\s\S]*?skillsSwitchOn && \(supportsTools \|\| !modelLoaded\),[\s\S]*?supportsTools \|\| !modelLoaded,\s*search\.pasting,\s*\)/);
   const ui = readSrc("components/assistant-ui/tool-ui-read-skill.tsx");
   assert.match(ui, /Skill not loaded/);
   assert.match(ui, /Loaded \$\{name\}/);

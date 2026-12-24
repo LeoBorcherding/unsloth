@@ -203,6 +203,10 @@ def _ensure_schema(conn: sqlite3.Connection) -> None:
         conn.execute(
             "ALTER TABLE llm_providers ADD COLUMN request_usage INTEGER NOT NULL DEFAULT 0"
         )
+    if "remote_tools_only" not in existing_cols:
+        conn.execute(
+            "ALTER TABLE llm_providers ADD COLUMN remote_tools_only INTEGER NOT NULL DEFAULT 0"
+        )
     # ALTER TABLE persists independently in SQLite, but its one-time data migration does not.
     conn.commit()
 
@@ -270,6 +274,7 @@ def create_provider(
     manual_models: Optional[list[str]] = None,
     request_usage: bool = False,
     first_token_timeout_minutes: Optional[int] = None,
+    remote_tools_only: bool = False,
     *,
     context_windows: dict[str, int] | None = None,
     connection: sqlite3.Connection | None = None,
@@ -288,9 +293,9 @@ def create_provider(
                 reasoning_config_json, extra_headers_json, shared, auto_compact_tokens,
                 compaction_mode, auto_compact_percent, auto_compact_percent_by_model_json,
                 context_windows_json, manual_models_json, request_usage, first_token_timeout_minutes,
-                created_at, updated_at
+                remote_tools_only, created_at, updated_at
             )
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 id,
@@ -312,6 +317,7 @@ def create_provider(
                 _encode_models_json(manual_models),
                 1 if request_usage else 0,
                 first_token_timeout_minutes,
+                1 if remote_tools_only else 0,
                 now,
                 now,
             ),
@@ -345,6 +351,7 @@ def update_provider(
     manual_models: Optional[list[str]] = None,
     request_usage: bool | None = None,
     first_token_timeout_minutes: int | None | object = _UNSET,
+    remote_tools_only: bool | None = None,
 ) -> bool:
     """Update fields on an existing provider. Returns True if a row was updated."""
     updates = []
@@ -403,6 +410,9 @@ def update_provider(
     if request_usage is not None:
         updates.append("request_usage = ?")
         params.append(1 if request_usage else 0)
+    if remote_tools_only is not None:
+        updates.append("remote_tools_only = ?")
+        params.append(1 if remote_tools_only else 0)
     if not updates:
         return False
     updates.append("updated_at = ?")
@@ -451,7 +461,14 @@ def _row_to_provider(row: sqlite3.Row) -> dict:
     data["manual_models"] = manual_models
     data["shared"] = bool(data.get("shared"))
     data["request_usage"] = bool(data.get("request_usage"))
+    data["remote_tools_only"] = bool(data.get("remote_tools_only"))
     return data
+
+
+def runs_tools_only_on_peer(row: Optional[dict]) -> bool:
+    return bool(
+        row and row.get("provider_type") == "unsloth_studio" and row.get("remote_tools_only")
+    )
 
 
 def _own_rows(where: str = "", params: tuple = ()) -> list[dict]:
