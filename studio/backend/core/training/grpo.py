@@ -3,8 +3,9 @@
 
 """GRPO in Studio: the built-in reward library, the prompt-only dataset mapping and the RL metrics.
 
-Phase 1 runs only these rewards; a request never carries Python. Importing this module needs no torch,
-so the route validates with the same code the worker runs.
+Built-in rewards run in-process. A ``python`` reward carries the user's code, which this module only
+parses; python_rewards scores it in the OS sandbox. Importing this module needs no torch, so the route
+validates with the same code the worker runs.
 """
 
 from __future__ import annotations
@@ -21,7 +22,14 @@ except ImportError:  # pragma: no cover - transformers always brings it
     import re as _re
     _HAS_TIMEOUT = False
 
-REWARD_TYPES = ("exact_match", "numeric_match", "regex_match", "length_penalty", "xml_format")
+REWARD_TYPES = (
+    "exact_match",
+    "numeric_match",
+    "regex_match",
+    "length_penalty",
+    "xml_format",
+    "python",
+)
 # Rewards that compare a completion with the dataset's answer column.
 ANSWER_REWARDS = frozenset({"exact_match", "numeric_match"})
 DEFAULT_TOLERANCE = 1e-6  # numeric_match, absolute; must match the request model's default
@@ -577,13 +585,13 @@ def validate_rewards(rewards: Iterable[dict]) -> list[dict]:
     if not rewards:
         raise GRPOConfigError(
             "GRPO needs at least one reward: choose from exact_match, numeric_match, regex_match, "
-            "length_penalty and xml_format."
+            "length_penalty, xml_format and python."
         )
     if len(rewards) > MAX_REWARDS:
         raise GRPOConfigError(f"GRPO takes at most {MAX_REWARDS} rewards; got {len(rewards)}.")
     for spec in rewards:
         kind = spec.get("type")
-        if kind not in _BUILDERS:
+        if kind not in REWARD_TYPES:
             raise GRPOConfigError(
                 f"Unknown GRPO reward type {kind!r}; choose from {', '.join(REWARD_TYPES)}."
             )
@@ -598,6 +606,9 @@ def validate_rewards(rewards: Iterable[dict]) -> list[dict]:
             if not (spec.get("pattern") or "").strip():
                 raise GRPOConfigError("The regex_match reward needs a pattern.")
             compile_pattern(spec["pattern"])
+        if kind == "python":
+            from core.training.python_rewards import validate_code
+            validate_code(spec.get("code"))
     if all(float(spec.get("weight", 1.0)) == 0.0 for spec in rewards):
         raise GRPOConfigError(
             "Every GRPO reward has weight 0, so no completion would ever be preferred."
@@ -616,15 +627,154 @@ def reward_names(rewards: Iterable[dict]) -> list[str]:
 
 
 def build_reward_functions(rewards: Iterable[dict]) -> tuple[list[Callable], list[float]]:
+    """Python rewards share one sandboxed worker, started here; close_reward_functions stops it."""
     rewards = validate_rewards(rewards)
+    names = reward_names(rewards)
+    python = [
+        {"name": name, "code": spec["code"]}
+        for spec, name in zip(rewards, names)
+        if spec["type"] == "python"
+    ]
+    by_name = {}
+    if python:
+        from core.training.python_rewards import (
+            PythonRewardError,
+            RewardWorker,
+            make_reward_funcs,
+        )
+        try:
+            worker = RewardWorker(python).start()
+        except PythonRewardError as exc:
+            raise GRPOConfigError(str(exc)) from None
+        by_name = dict(zip((s["name"] for s in python), make_reward_funcs(python, worker)))
     funcs, weights = [], []
-    for spec, name in zip(rewards, reward_names(rewards)):
-        func = _BUILDERS[spec["type"]](spec)
+    for spec, name in zip(rewards, names):
+        func = by_name.get(name) or _BUILDERS[spec["type"]](spec)
         func.__name__ = name
         func.__qualname__ = name
         funcs.append(func)
         weights.append(float(spec.get("weight", 1.0)))
     return funcs, weights
+
+
+def close_reward_functions(funcs: Iterable[Callable]) -> None:
+    for worker in {
+        id(w): w for w in (getattr(f, "reward_worker", None) for f in funcs) if w
+    }.values():
+        worker.close()
+
+
+def _short(value: Any, limit: int = 80) -> str:
+    text = " ".join(str(value).split())
+    return repr(text if len(text) <= limit else text[: limit - 3] + "...")
+
+
+def _explain_builtin(spec: dict, completion: str, answer: Optional[str], score: float) -> str:
+    """One line on why a built-in reward gave this score, for the Test rewards preview."""
+    kind = spec["type"]
+    mode = spec.get("extract") or "auto"
+    if kind in ANSWER_REWARDS and answer is None:
+        return "No reference answer was given, so it scores 0."
+    if kind == "exact_match":
+        got = extract_answer(completion, mode)
+        want = extract_answer(answer, "auto")
+        if not got:
+            return f"Found no answer in the completion ({mode} extraction)."
+        verdict = "matches" if score else "does not match"
+        return f"Extracted {_short(got)}, which {verdict} the reference {_short(want)}."
+    if kind == "numeric_match":
+        got = parse_number(extract_answer(completion, "full" if mode == "last_number" else mode))
+        want = parse_number(extract_answer(answer, "auto"))
+        if got is None:
+            return f"Found no number in the completion ({mode} extraction)."
+        if want is None:
+            return "Found no number in the reference answer."
+        verdict = "within" if score else "outside"
+        return f"Read {got:g} against the reference {want:g}, {verdict} the tolerance {float(spec.get('tolerance', 1e-6) or 0):g}."
+    if kind == "regex_match":
+        where = "the whole completion" if spec.get("full_match") else "the completion"
+        return f"The pattern {'matched' if score else 'did not match'} {where}."
+    if kind == "length_penalty":
+        target = max(1, int(spec.get("target_chars") or 1000))
+        return f"{len(completion):,} characters against a target of {target:,}."
+    if kind == "xml_format":
+        if score >= 1.0:
+            return "Every tag is present, once and in order."
+        return "Partial credit for the tags found; full credit needs each tag once, in order."
+    return ""
+
+
+def preview_rewards(
+    rewards: Iterable[dict],
+    prompt: str,
+    completion: str,
+    answer: Optional[str] = None,
+    system_prompt: Optional[str] = None,
+) -> list[dict]:
+    """Score one sample with each reward: [{name, type, weight, score, detail}]. A reward that is
+    invalid or fails gets score None and the reason as its detail; the others still score."""
+    rewards = [dict(r) for r in rewards or []]
+    system_prompt = (system_prompt or "").strip() or None
+    messages = (
+        prompt_messages(prompt, system_prompt)
+        if (prompt or "").strip()
+        else [{"role": "system", "content": system_prompt}] * bool(system_prompt)
+        + [{"role": "user", "content": ""}]
+    )
+    kwargs = {} if answer is None else {"answer": [answer]}
+    results, python = [], []
+    for spec, name in zip(rewards, reward_names(rewards)):
+        row = {
+            "name": name,
+            "type": spec["type"],
+            "weight": float(spec.get("weight", 1.0)),
+            "score": None,
+            "detail": "",
+        }
+        results.append(row)
+        try:
+            validate_rewards([{**spec, "weight": 1.0}])
+        except GRPOConfigError as exc:
+            row["detail"] = str(exc)
+            continue
+        if spec["type"] == "python":
+            python.append({"name": name, "code": spec["code"]})
+            continue
+        score = _BUILDERS[spec["type"]](spec)(
+            prompts = [messages], completions = [completion], **kwargs
+        )[0]
+        row["score"] = score
+        row["detail"] = _explain_builtin(spec, completion, answer, score)
+    if python:
+        from core.training import python_rewards
+
+        refusal = python_rewards.sandbox_refusal()
+        scores, errors = {}, {}
+        if refusal is None:
+            try:
+                scores, errors = python_rewards.score_sample(python, messages, completion, kwargs)
+            except python_rewards.PythonRewardError as exc:
+                errors = {s["name"]: str(exc) for s in python}
+        for row in results:
+            if row["type"] != "python" or row["detail"]:
+                continue
+            if refusal is not None:
+                row["detail"] = refusal
+            elif row["name"] in errors:
+                row["detail"] = errors[row["name"]]
+            elif scores.get(row["name"]) is None:
+                row["detail"] = "Returned None: this sample is not scored."
+            else:
+                row["score"] = scores[row["name"]]
+                row["detail"] = f"Returned {scores[row['name']]:g}."
+    return results
+
+
+# Names the trainer reads or the mapping writes; every other dataset column reaches a Python reward.
+_RESERVED_COLUMNS = frozenset(
+    "prompt prompts completion completions completion_ids answer answer_raw image images tools "
+    "chat_template_kwargs trainer_state log_extra log_metric environment environments".split()
+)
 
 
 def needs_answer_column(rewards: Iterable[dict]) -> bool:
@@ -1108,6 +1258,8 @@ def build_prompt_dataset(
             out["answer"] = _final_assistant(example[prompt_col]) or ""
         if keeps_tools:
             out["tools"] = tools_cell(example)
+        for name in extra:
+            out[name] = example[name]
         return out
 
     from datasets import Value
@@ -1120,6 +1272,10 @@ def build_prompt_dataset(
     keeps_tools = "tools" in columns and "tools" not in (prompt_col, answer_col, *(choice or ()))
     if keeps_tools:
         features["tools"] = text
+    extra = []
+    if any(spec.get("type") == "python" for spec in rewards):
+        extra = [c for c in columns if c not in _RESERVED_COLUMNS]
+    features.update({name: dataset.features[name] for name in extra})
     mapped = map_rows(
         dataset, lambda row: [_row(row)], features, EmptyPromptError, "Building GRPO prompts"
     )

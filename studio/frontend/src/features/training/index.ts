@@ -28,7 +28,12 @@ export {
   trainingTakesContextLength,
 } from "./lib/training-methods";
 export { readsOwnColumns } from "./lib/fresh-dataset-check";
-export { grpoRequestFrom, grpoValidationError } from "./lib/grpo-config";
+export {
+  grpoRequestFrom,
+  grpoRewardRequests,
+  grpoValidationError,
+} from "./lib/grpo-config";
+export { testGrpoRewards } from "./api/grpo-rewards-api";
 export { parseRlHistory } from "./lib/training-sse-stream";
 export {
   preferenceLossTypes,

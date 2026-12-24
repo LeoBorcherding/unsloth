@@ -12,7 +12,9 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
+import { Textarea } from "@/components/ui/textarea";
 import {
+  GRPO_PYTHON_REWARD_TEMPLATE,
   GRPO_REWARD_TYPES,
   type GrpoLossType,
   type GrpoReward,
@@ -24,6 +26,7 @@ import { Cancel01Icon, PlusSignIcon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import type { ReactElement } from "react";
 import { useShallow } from "zustand/react/shallow";
+import { GrpoRewardTest } from "./grpo-reward-test";
 import { ParamsRow } from "./params-section-controls";
 
 const REWARD_LABEL_KEYS: Record<GrpoRewardType, TranslationKey> = {
@@ -32,6 +35,7 @@ const REWARD_LABEL_KEYS: Record<GrpoRewardType, TranslationKey> = {
   xml_format: "studio.params.grpoRewardXmlFormat",
   regex_match: "studio.params.grpoRewardRegexMatch",
   length_penalty: "studio.params.grpoRewardLengthPenalty",
+  python: "studio.params.grpoRewardPython",
 };
 
 const LOSS_TYPES: readonly GrpoLossType[] = ["dapo", "grpo", "bnpo", "dr_grpo"];
@@ -54,10 +58,13 @@ function newReward(type: GrpoRewardType): GrpoReward {
   if (type === "length_penalty") {
     return { type, weight: 0.2, targetChars: 1000 };
   }
+  if (type === "python") {
+    return { type, weight: 1, code: GRPO_PYTHON_REWARD_TEMPLATE };
+  }
   return { type, weight: 1 };
 }
 
-/** GRPO settings and the built-in reward picker; shown while the GRPO method is selected. */
+/** GRPO settings and the reward picker; shown while the GRPO method is selected. */
 export function GrpoSection(): ReactElement | null {
   const t = useT();
   const { isGrpo, grpo, setGrpo } = useTrainingConfigStore(
@@ -81,7 +88,10 @@ export function GrpoSection(): ReactElement | null {
     setGrpo({ rewards: grpo.rewards.filter((_, i) => i !== index) });
   const addReward = () => {
     const used = new Set(grpo.rewards.map((reward) => reward.type));
-    const next = GRPO_REWARD_TYPES.find((type) => !used.has(type)) ?? "regex_match";
+    // Custom Python is only ever picked by hand.
+    const next =
+      GRPO_REWARD_TYPES.find((type) => type !== "python" && !used.has(type)) ??
+      "regex_match";
     setGrpo({ rewards: [...grpo.rewards, newReward(next)] });
   };
 
@@ -367,6 +377,20 @@ export function GrpoSection(): ReactElement | null {
             >
               <HugeiconsIcon icon={Cancel01Icon} />
             </Button>
+            {reward.type === "python" && (
+              <Textarea
+                aria-label={t("studio.params.grpoPythonCode")}
+                value={reward.code ?? ""}
+                onChange={(event) =>
+                  setReward(index, { code: event.target.value })
+                }
+                maxLength={20000}
+                spellCheck={false}
+                rows={6}
+                className="w-full font-mono text-xs"
+                data-testid="grpo-python-code"
+              />
+            )}
           </div>
         ))}
         {grpo.rewards.length < 8 && (
@@ -382,6 +406,7 @@ export function GrpoSection(): ReactElement | null {
             {t("studio.params.grpoAddReward")}
           </Button>
         )}
+        <GrpoRewardTest grpo={grpo} />
       </div>
     </div>
   );

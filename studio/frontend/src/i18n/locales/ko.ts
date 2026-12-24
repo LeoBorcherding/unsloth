@@ -5443,7 +5443,7 @@ export const ko = {
       grpoOn: "켜기",
       grpoOff: "끄기",
       grpoRewards: "보상",
-      grpoRewardsHint: "내장 보상만 지원합니다. 사용자 정의 보상 코드는 아직 지원되지 않습니다.",
+      grpoRewardsHint: "내장 보상은 Unsloth Studio에서 실행됩니다. 사용자 정의 Python 보상은 OS 샌드박스 안에서만 실행됩니다.",
       grpoAddReward: "보상 추가",
       grpoRemoveReward: "보상 제거",
       grpoWeight: "가중치",
@@ -5455,6 +5455,13 @@ export const ko = {
       grpoPattern: "패턴",
       grpoTolerance: "허용 오차",
       grpoTargetChars: "목표 문자 수",
+      grpoRewardPython: "사용자 정의 Python",
+      grpoPythonCode: "보상 코드",
+      grpoTestRewards: "보상 테스트",
+      grpoTestCompletion: "샘플 응답",
+      grpoTestAnswer: "참조 답변(선택)",
+      grpoTestRun: "테스트",
+      grpoTestNoScore: "점수 없음",
       preferenceSettings: "선호 학습",
       preferenceMethod: "방법",
       preferenceDpoHint: "DPO: 어댑터를 끈 기본 모델을 기준으로 선택 / 거절 쌍에서 학습합니다.",
@@ -5685,6 +5692,7 @@ export const ko = {
         grpoRewardsRequired: "가중치가 0이 아닌 GRPO 보상을 하나 이상 추가하세요.",
         grpoGroupSize: "배치 크기 × 그래디언트 누적은 GRPO 프롬프트당 생성 수의 배수여야 합니다.",
         grpoPatternRequired: "모든 정규식 보상에는 유효한 패턴이 필요합니다.",
+        grpoCodeRequired: "모든 사용자 정의 Python 보상에는 코드가 필요합니다.",
         grpoCompletionLength: "GRPO 최대 답변 길이는 컨텍스트 길이보다 짧아야 합니다.",
         grpoTextOnly: "GRPO는 텍스트 데이터셋으로 GPU에서 텍스트 모델을 학습합니다. 텍스트 모델을 선택하세요 (Mac 제외).",
         preferenceTextOnly: "DPO, ORPO, KTO는 텍스트 데이터셋으로 GPU에서 텍스트 모델을 학습합니다. 텍스트 모델을 선택하세요 (Mac 제외).",
@@ -7425,9 +7433,9 @@ export const ko = {
       "{model}에는 Hugging Face 보안 검사에서 안전하지 않은 것으로 표시된 파일(예: 모델을 불러올 때 코드를 실행하는 악성 pickle)이 포함되어 있습니다. 이 모델은 불러올 수 없습니다. 표시된 파일은 다운로드되지 않았습니다.",
     unsafeBodyFromProvider:
       "{provider}의 {model}에는 Hugging Face 보안 검사에서 안전하지 않은 것으로 표시된 파일(예: 모델을 불러올 때 코드를 실행하는 악성 pickle)이 포함되어 있습니다. 이 모델은 불러올 수 없습니다. 표시된 파일은 다운로드되지 않았습니다.",
-    customCode: "{model}은(는) 저장소에 사용자 지정 Python 코드를 선언합니다. {note}",
+    customCode: "{model}은(는) 저장소에 사용자 정의 Python 코드를 선언합니다. {note}",
     customCodeFromProvider:
-      "{provider}의 {model}은(는) 저장소에 사용자 지정 Python 코드를 선언합니다. {note}",
+      "{provider}의 {model}은(는) 저장소에 사용자 정의 Python 코드를 선언합니다. {note}",
     blockedNote:
       "보안 검사에서 CRITICAL 문제가 발견되어 사용하도록 설정할 수 없습니다.",
     reviewNote:

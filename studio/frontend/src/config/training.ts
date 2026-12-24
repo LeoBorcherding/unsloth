@@ -201,8 +201,15 @@ export const GRPO_REWARD_TYPES = [
   "xml_format",
   "regex_match",
   "length_penalty",
+  "python",
 ] as const;
 export type GrpoRewardType = (typeof GRPO_REWARD_TYPES)[number];
+
+/** Prefilled when a reward is switched to Custom Python. */
+export const GRPO_PYTHON_REWARD_TEMPLATE = `def reward(prompts, completions, answer=None, **kwargs):
+    """One float (or None to skip) per completion; dataset columns arrive as keyword arguments."""
+    return [0.0 for _ in completions]
+`;
 
 export interface GrpoReward {
   type: GrpoRewardType;
@@ -213,6 +220,8 @@ export interface GrpoReward {
   tolerance?: number;
   /** length_penalty only. */
   targetChars?: number;
+  /** python only: scored in the OS sandbox, never in the server. */
+  code?: string;
   /** Request fields the UI has no control for (API runs, YAML), sent back unchanged. */
   options?: GrpoRewardOptions;
 }

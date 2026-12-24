@@ -130,6 +130,7 @@ from .grpo import (
     build_prompt_dataset,
     drop_overlong_prompts,
     build_reward_functions,
+    close_reward_functions,
     grpo_config_kwargs,
     merged_rl_metrics,
     GRPO_EVAL_MAX_PROMPTS,
@@ -6120,7 +6121,8 @@ class UnslothTrainer:
         )
 
     def _train_grpo(self, dataset: Dataset | dict, grpo: dict, **training_args):
-        """GRPO on the prepared LoRA model with Unsloth's patched TRL GRPOTrainer and the built-in rewards."""
+        """GRPO on the prepared LoRA model with Unsloth's patched TRL GRPOTrainer and its rewards."""
+        reward_funcs = []
         try:
             from trl import GRPOConfig, GRPOTrainer
             from unsloth.optimizers.muon import build_training_args
@@ -6273,6 +6275,8 @@ class UnslothTrainer:
             logger.error(f"Full traceback:\n{traceback.format_exc()}")
             self._update_progress(is_training = False, error = str(e))
         finally:
+            # Stops the sandboxed Python reward worker; built-ins hold nothing.
+            close_reward_functions(reward_funcs)
             self.is_training = False
 
     def _prepare_preference_dataset(self, dataset, preference: dict) -> Optional[tuple]:

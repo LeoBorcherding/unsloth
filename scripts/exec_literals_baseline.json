@@ -52,6 +52,20 @@
       "reason": "Builds setuptools' editable-install finder inside the chat sandbox from the _FINDER_TEMPLATE of the setuptools in Studio's own site-packages; the chat file's MAPPING / NAMESPACES are read with ast.literal_eval, checked to be str to str, and only reach the code through the template's own repr formatting."
     },
     {
+      "file": "studio/backend/core/training/reward_worker_main.py",
+      "sink": "compile",
+      "digest": "bff4be78ca0e31c0",
+      "count": 1,
+      "reason": "Compiles the user's own Python GRPO reward inside the OS-sandboxed reward worker (python_rewards.py launches it through os_sandbox in required mode, like the chat Python tool); running that code is the feature, the sandbox is the boundary, and the server process only ast-parses it."
+    },
+    {
+      "file": "studio/backend/core/training/reward_worker_main.py",
+      "sink": "exec",
+      "digest": "8eda54117457df2d",
+      "count": 1,
+      "reason": "Runs the user's own Python GRPO reward inside the OS-sandboxed reward worker (python_rewards.py launches it through os_sandbox in required mode, like the chat Python tool); running that code is the feature, the sandbox is the boundary, and the server process only ast-parses it."
+    },
+    {
       "file": "unsloth/models/_ga_window_sync.py",
       "sink": "compile",
       "digest": "4c5e903bd1348b2a",

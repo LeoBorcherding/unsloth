@@ -5,6 +5,7 @@ import type { ParallelModeChoice } from "./parallel";
 import type { ModelInventoryFormat } from "@/features/hub";
 import type {
   GrpoRewardOptions,
+  GrpoRewardType,
   PreferenceLossType,
 } from "@/config/training";
 import type {
@@ -134,11 +135,30 @@ export interface PreferenceTrainingRequest {
 }
 
 export interface GrpoRewardRequest extends GrpoRewardOptions {
-  type: "exact_match" | "numeric_match" | "regex_match" | "length_penalty" | "xml_format";
+  type: GrpoRewardType;
   weight: number;
   pattern?: string;
   tolerance?: number;
   target_chars?: number;
+  code?: string;
+}
+
+/** POST /api/train/grpo/test-rewards: one sample scored by each reward. */
+export interface GrpoRewardTestRequest {
+  rewards: GrpoRewardRequest[];
+  prompt: string;
+  completion: string;
+  answer: string | null;
+  system_prompt: string | null;
+}
+
+export interface GrpoRewardTestResult {
+  name: string;
+  type: string;
+  weight: number;
+  /** Unweighted; null when the reward failed or could not run. */
+  score: number | null;
+  detail: string;
 }
 
 /** Unset (null) optional fields keep Unsloth's GRPO defaults. */

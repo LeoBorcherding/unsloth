@@ -157,6 +157,8 @@ from models.training import (
     DiffusionTrainingStartResponse,
     DiffusionTrainingStatusResponse,
     DiffusionTrainingStopRequest,
+    GRPORewardTestRequest,
+    GRPORewardTestResponse,
     TRAINING_REQUEST_ID_PATTERN,
     TokenPreviewRequest,
 )
@@ -2374,6 +2376,50 @@ async def token_preview(
         raise HTTPException(status_code = 422, detail = detail) from exc
 
 
+# Python rewards start a sandboxed worker per test: bounded host-wide, and one at a time per account.
+_reward_test_pool = ThreadPoolExecutor(max_workers = 2, thread_name_prefix = "grpo-reward-test")
+_reward_tests_running: set = set()
+_reward_tests_lock = threading.Lock()
+
+
+@router.post("/grpo/test-rewards", response_model = GRPORewardTestResponse)
+async def test_grpo_rewards(
+    request: GRPORewardTestRequest, current_subject: str = Depends(get_current_subject)
+):
+    """Score one sample with each reward and say why. Built-ins run here; Python rewards run in the OS sandbox."""
+    from core.training import grpo as _grpo
+    from utils.account_context import current_account_id
+
+    if not request.completion.strip():
+        raise HTTPException(status_code = 400, detail = "Type a completion to score.")
+    key = current_account_id() or current_subject
+    with _reward_tests_lock:
+        if key in _reward_tests_running:
+            raise HTTPException(
+                status_code = 429,
+                detail = "A reward test is still running; try again when it finishes.",
+            )
+        _reward_tests_running.add(key)
+    try:
+        results = await asyncio.get_running_loop().run_in_executor(
+            _reward_test_pool,
+            contextvars.copy_context().run,
+            lambda: _grpo.preview_rewards(
+                [r.model_dump() for r in request.rewards],
+                request.prompt,
+                request.completion,
+                request.answer,
+                request.system_prompt,
+            ),
+        )
+    except _grpo.GRPOConfigError as exc:
+        raise HTTPException(status_code = 400, detail = str(exc)) from None
+    finally:
+        with _reward_tests_lock:
+            _reward_tests_running.discard(key)
+    return {"results": results}
+
+
 @router.get("/start-requests/{start_request_id}", response_model = TrainingStartRequestStatus)
 async def get_training_start_request(
     start_request_id: str = ApiPath(
@@ -2463,6 +2509,7 @@ def _background_video_generation_active() -> bool:
 async def _prepare_training_request(request: TrainingStartRequest, via_api_key: bool) -> None:
     await asyncio.to_thread(_validate_decision_request, request, via_api_key)
     _validate_grpo_request(request)
+    await asyncio.to_thread(_refuse_python_rewards_without_sandbox, request)
     _validate_preference_request(request)
     if request.drafter is not None and request.drafter.enabled:
         from core.training.training import should_use_mlx_training_backend
@@ -2491,7 +2538,7 @@ def _grpo_refusal(detail: str) -> HTTPException:
 
 
 def _validate_grpo_request(request: TrainingStartRequest) -> None:
-    """GRPO phase 1: text LoRA on one GPU process with built-in rewards; everything else is a clear 400."""
+    """GRPO: text LoRA on one GPU process with built-in or sandboxed Python rewards; everything else is a clear 400."""
     if request.rl_method != "grpo":
         return
     from core.training import grpo as _grpo
@@ -2583,6 +2630,17 @@ def _validate_grpo_request(request: TrainingStartRequest) -> None:
         raise _grpo_refusal(
             "grpo.importance_sampling_correction corrects for vLLM sampling and applies only with use_vllm on."
         )
+
+
+def _refuse_python_rewards_without_sandbox(request: TrainingStartRequest) -> None:
+    """Python rewards run only in the OS sandbox: a host that cannot start it is refused before the model loads."""
+    if request.rl_method != "grpo" or not any(r.type == "python" for r in request.grpo.rewards):
+        return
+    from core.training.python_rewards import sandbox_refusal
+
+    refusal = sandbox_refusal()
+    if refusal is not None:
+        raise _grpo_refusal(refusal)
 
 
 def _validate_grpo_admitted(request: TrainingStartRequest, training_kwargs: dict) -> None:

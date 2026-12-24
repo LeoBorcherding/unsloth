@@ -173,16 +173,18 @@ GRPO_DEFAULT_LEARNING_RATE = "5e-6"
 
 
 class GRPORewardSpec(BaseModel):
-    """One built-in GRPO reward; the request never carries code. Unused parameters are ignored."""
+    """One GRPO reward: a built-in, or ``python`` with the user's code, which the server only parses and
+    scores in the OS sandbox. Unused parameters are ignored."""
 
     model_config = ConfigDict(extra = "forbid")
 
-    type: Literal["exact_match", "numeric_match", "regex_match", "length_penalty", "xml_format"] = (
-        Field(
-            ...,
-            description = "exact_match / numeric_match compare with the answer column; regex_match checks a "
-            "pattern; length_penalty penalizes long completions; xml_format rewards <think>...</think><answer>...</answer>",
-        )
+    type: Literal[
+        "exact_match", "numeric_match", "regex_match", "length_penalty", "xml_format", "python"
+    ] = Field(
+        ...,
+        description = "exact_match / numeric_match compare with the answer column; regex_match checks a "
+        "pattern; length_penalty penalizes long completions; xml_format rewards <think>...</think><answer>...</answer>; "
+        "python runs code defining reward(prompts, completions, **kwargs) in the OS sandbox",
     )
     weight: float = Field(
         1.0, ge = -100, le = 100, allow_inf_nan = False, description = "Weight in the summed reward"
@@ -216,6 +218,13 @@ class GRPORewardSpec(BaseModel):
         pattern = _XML_TAG_PATTERN,
         description = "xml_format: answer tag; null checks the reasoning tag only",
     )
+    code: Optional[str] = Field(
+        None,
+        max_length = 20_000,
+        description = "python: source defining reward(prompts, completions, **kwargs) that returns one float "
+        "(or None) per completion. Dataset columns such as answer arrive as keyword arguments. Runs only "
+        "inside the OS sandbox; a host without it refuses the run",
+    )
 
     @field_validator("weight", "tolerance", mode = "before")
     @classmethod
@@ -223,6 +232,22 @@ class GRPORewardSpec(BaseModel):
         if isinstance(value, bool):
             raise ValueError("must be a number, not a boolean")
         return value
+
+    @model_validator(mode = "after")
+    def _python_code(self) -> "GRPORewardSpec":
+        if self.type != "python":
+            if self.code is not None:
+                raise ValueError("code applies only to a python reward")
+            return self
+        # Parsed only, never run here: the code runs in the OS sandbox.
+        from core.training.grpo import GRPOConfigError
+        from core.training.python_rewards import validate_code
+
+        try:
+            validate_code(self.code)
+        except GRPOConfigError as exc:
+            raise ValueError(str(exc)) from None
+        return self
 
 
 class GRPOSettings(BaseModel):
@@ -293,7 +318,7 @@ class GRPOSettings(BaseModel):
         "past the cap by its tangent, none keeps TRL's. Unset keeps the environment's or Unsloth's default (clamp)",
     )
     rewards: List[GRPORewardSpec] = Field(
-        ..., min_length = 1, max_length = 8, description = "Built-in rewards, summed with their weights"
+        ..., min_length = 1, max_length = 8, description = "Rewards, summed with their weights"
     )
 
     @field_validator("prompt_column", "answer_column", "system_prompt", mode = "before")
@@ -316,6 +341,34 @@ class GRPOSettings(BaseModel):
 
 PREFERENCE_METHODS = ("dpo", "orpo", "kto")
 PREFERENCE_TRAINING_TYPES = {"DPO": "dpo", "ORPO": "orpo", "KTO": "kto"}
+
+
+class GRPORewardTestRequest(BaseModel):
+    """One sample scored by each reward, as training would score it."""
+
+    model_config = ConfigDict(extra = "forbid")
+
+    rewards: List[GRPORewardSpec] = Field(..., min_length = 1, max_length = 8)
+    prompt: str = Field("", max_length = 20_000, description = "The prompt the completion answers")
+    completion: str = Field(..., max_length = 50_000, description = "The completion to score")
+    answer: Optional[str] = Field(
+        None, max_length = 20_000, description = "Reference answer, as the answer column would give it"
+    )
+    system_prompt: Optional[str] = Field(None, max_length = 8000)
+
+
+class GRPORewardTestResult(BaseModel):
+    name: str
+    type: str
+    weight: float
+    score: Optional[float] = Field(
+        None, description = "Unweighted score; null when the reward failed or skipped"
+    )
+    detail: str = Field("", description = "One line on why it scored this, or why it could not")
+
+
+class GRPORewardTestResponse(BaseModel):
+    results: List[GRPORewardTestResult]
 
 
 class PreferenceSettings(BaseModel):
