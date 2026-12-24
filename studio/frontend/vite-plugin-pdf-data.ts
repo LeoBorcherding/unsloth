@@ -21,7 +21,10 @@ export function pdfDataFiles(): Map<string, string> {
   return files;
 }
 
-export function pdfData(): Plugin {
+export function pdfData(env: NodeJS.ProcessEnv = process.env): Plugin {
+  // Tauri sets TAURI_ENV_* for its before-build command. A desktop build embeds dist in the exe, and
+  // Microsoft Defender's ML flags the Windows installer as Wacatac when this data is inside it.
+  const ships = !env.TAURI_ENV_PLATFORM;
   return {
     name: "pdf-data",
     buildStart() {
@@ -31,11 +34,13 @@ export function pdfData(): Plugin {
       }
     },
     generateBundle() {
+      if (!ships) return;
       for (const [name, file] of pdfDataFiles()) {
         this.emitFile({ type: "asset", fileName: `${PDF_DATA_DIR}/${name}`, source: readFileSync(file) });
       }
     },
     configureServer(server) {
+      if (!ships) return;
       const files = pdfDataFiles();
       server.middlewares.use(`/${PDF_DATA_DIR}/`, (request, response, next) => {
         const file = files.get((request.url ?? "").replace(/^\/|\?.*$/g, ""));
