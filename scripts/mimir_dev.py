@@ -2,7 +2,7 @@
 """Run Studio against a local Mimir checkout, for fast Coding iteration.
 
 Unlike ``python3 -m scripts.mimir_ticket_runner launch``, this builds the Mimir
-binary and studio.frontend plugin incrementally from a working tree (uncommitted
+binary, the studio.frontend plugin and (when the checkout has it) studio.tool-rules incrementally from a working tree (uncommitted
 changes included), skips the lock's revision and artifact hashes, and serves this
 Studio checkout as it is. Shared Mimir settings, auth and history are used as-is.
 
@@ -30,7 +30,7 @@ STUDIO = Path(__file__).resolve().parents[1]
 LOCK = STUDIO / "studio/mimir-runtime.lock.json"
 FRONTEND = STUDIO / "studio/frontend"
 STUDIO_PYTHON = Path.home() / ".unsloth/studio/unsloth_studio/bin/python"
-WATCHED = ("Cargo.toml", "Cargo.lock", "crates", "plugins/studio-frontend")
+WATCHED = ("Cargo.toml", "Cargo.lock", "crates", "plugins/studio-frontend", "plugins/studio-tool-rules")
 WATCHED_SUFFIXES = {".rs", ".toml", ".wit", ".json", ".lock"}
 
 
@@ -54,16 +54,22 @@ def sha256(path):
 
 
 def build(mimir, release):
-    """Incremental binary + plugin build; returns (binary, package)."""
+    """Incremental binary + plugin builds; returns (binary, package, tool-rules package or None)."""
     profile = ["--release"] if release else []
     run(["cargo", "build", "--locked", *profile, "-p", "mimir-cli", "--bin", "mimir"], mimir)
     package = mimir / "target/studio-frontend-package"
     # build.py keeps its own target dir: its reproducible-rustc wrapper would
     # otherwise invalidate every host artifact above.
-    run([sys.executable, "plugins/studio-frontend/build.py", "--output", str(package)], mimir,
-        env={k: v for k, v in os.environ.items() if k != "CARGO_TARGET_DIR"})
+    plugin_env = {k: v for k, v in os.environ.items() if k != "CARGO_TARGET_DIR"}
+    run([sys.executable, "plugins/studio-frontend/build.py", "--output", str(package)], mimir, env=plugin_env)
+    rules = None
+    if (mimir / "plugins/studio-tool-rules/build.py").exists():
+        rules = mimir / "target/studio-tool-rules-package"
+        run([sys.executable, "plugins/studio-tool-rules/build.py", "--output", str(rules)], mimir, env=plugin_env)
+    else:
+        print("No plugins/studio-tool-rules in this Mimir checkout: Coding won't start while tool rules are set.", flush=True)
     target = Path(os.environ.get("CARGO_TARGET_DIR", mimir / "target"))
-    return target / ("release" if release else "debug") / "mimir", package
+    return target / ("release" if release else "debug") / "mimir", package, rules
 
 
 def build_frontend(force):
@@ -82,7 +88,7 @@ def pin(mimir):
     revision = output(["git", "rev-parse", "HEAD"], mimir)
     if not output(["git", "branch", "-r", "--contains", revision], mimir):
         raise DevError(f"Push Mimir {revision[:12]} first; launchers fetch the pinned commit from GitHub.")
-    _, package = build(mimir, release=False)
+    _, package, _ = build(mimir, release=False)
     lock = json.loads(LOCK.read_text())
     lock["mimir"]["revision"] = revision
     lock["frontend"]["artifacts"] = {path.name: sha256(path) for path in sorted(package.iterdir()) if path.is_file()}
@@ -165,11 +171,13 @@ def main():
             raise DevError(f"{mimir} is not a Mimir checkout with plugins/studio-frontend")
         if args.pin:
             return pin(mimir)
-        binary, package = build(mimir, args.release)
+        binary, package, rules = build(mimir, args.release)
         build_frontend(args.frontend_build)
     except (DevError, subprocess.CalledProcessError) as error:
         sys.exit(f"mimir_dev: {error}")
     env = dict(os.environ, UNSLOTH_MIMIR_EXECUTABLE=str(binary), UNSLOTH_MIMIR_PLUGIN_PACKAGE=str(package))
+    if rules:
+        env["UNSLOTH_MIMIR_TOOL_RULES_PACKAGE"] = str(rules)
     argv = [str(args.python), str(STUDIO / "studio/backend/run.py"),
             "--host", "127.0.0.1", "--port", str(args.port), "--no-cloudflare"]
     print("+ " + " ".join(argv), flush=True)

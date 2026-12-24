@@ -33,6 +33,12 @@ TERMINATE_TIMEOUT = 10
 # development build. This setup bound never extends execution-command deadlines.
 INSTALL_TIMEOUT = 600
 PLUGIN_ID = "studio.frontend"
+TOOL_RULES_PLUGIN_ID = "studio.tool-rules"
+# Set for a Mimir process with studio.tool-rules live: its terminal check needn't ask again for an ask rule.
+TOOL_RULES_LIVE = "UNSLOTH_CODING_TOOL_RULES_LIVE"
+# Requests that start work or let a waiting tool call run; refused while a rules restart waits for idle.
+RULES_RESTART_REFUSES = frozenset({"prompt", "message_child", "decide_plan", "change_goal", "answer"})
+RULES_RESTART_RETRY = 30
 SUMMARIES = "summaries"
 # Undelivered view items are bounded by the memory they retain, never by count:
 # a view opened mid-turn legitimately replays every native item since the last
@@ -118,6 +124,7 @@ class CodingRuntime:
         self.observation_epoch = uuid.uuid4().hex
         self.executable = executable or os.environ.get("UNSLOTH_MIMIR_EXECUTABLE", "mimir")
         self.package = os.environ.get("UNSLOTH_MIMIR_PLUGIN_PACKAGE")
+        self.tool_rules_package = os.environ.get("UNSLOTH_MIMIR_TOOL_RULES_PACKAGE")
         self.process: asyncio.subprocess.Process | None = None
         self._start_lock = asyncio.Lock()
         self._write_lock = asyncio.Lock()
@@ -158,6 +165,10 @@ class CodingRuntime:
         self._restart_prepared = False
         self._prewarm_task: asyncio.Task | None = None
         self._preinstalled = False
+        # Whether studio.tool-rules is live in the running process; a saved rule restarts it otherwise.
+        self._rules_live = False
+        self._rules_restart_pending = False
+        self._rules_restart_task: asyncio.Task | None = None
         self._terminal_catalog: asyncio.Task[bool] | None = None
         self._terminal_catalog_generation: int | None = None
         account = current_account()
@@ -200,8 +211,13 @@ class CodingRuntime:
         environment.pop("MIMIR_HOST_CONFIG", None)
         # Neither installer nor native guests inherit an old incarnation's descriptor.
         environment.pop("MIMIR_STUDIO_LOCAL_FD", None)
-        for key in ("UNSLOTH_CODING_SANDBOX_PYTHON", "UNSLOTH_CODING_SANDBOX_RUNNER"):
+        for key in ("UNSLOTH_CODING_SANDBOX_PYTHON", "UNSLOTH_CODING_SANDBOX_RUNNER", TOOL_RULES_LIVE):
             environment.pop(key, None)
+        # studio.tool-rules asks this checker about every tool call; ask and deny rules hold in every account.
+        environment["UNSLOTH_CODING_TOOL_RULES_PYTHON"] = sys.executable
+        environment["UNSLOTH_CODING_TOOL_RULES_CHECK"] = str(
+            Path(__file__).resolve().parents[1] / "coding_tool_rules.py"
+        )
         if self._terminal_runner_allowed():
             environment["UNSLOTH_CODING_SANDBOX_PYTHON"] = sys.executable
             environment["UNSLOTH_CODING_SANDBOX_RUNNER"] = str(
@@ -210,15 +226,45 @@ class CodingRuntime:
         return environment
 
     async def _install(self, environment: dict[str, str]) -> None:
+        if self.package:
+            await self._install_package(environment, self.package, PLUGIN_ID)
+        if self.tool_rules_package:
+            await self._install_package(
+                environment, self.tool_rules_package, TOOL_RULES_PLUGIN_ID, lifetime = "session",
+            )
+
+    async def _require_tool_rules(self, environment: dict[str, str]) -> None:
+        from state import tool_hooks
+        self._rules_live = bool(self.tool_rules_package)
+        if self._rules_live or not tool_hooks.may_restrict(None):
+            return
+        # Installed by hand is fine; otherwise no rule reaches Coding's tool calls and a Block rule would not hold.
+        packages = await self._installed_packages(environment)
+        if packages is not None and any(
+            # The agent-interception service is per session, so a runtime plugin would enforce nothing.
+            package.get("id") == TOOL_RULES_PLUGIN_ID and package.get("compatible") is True
+            and package.get("lifetime") == "session"
+            and isinstance(package.get("enabled_frontends"), list) and "headless" in package["enabled_frontends"]
+            for package in packages
+        ):
+            self._rules_live = True
+            return
+        raise CodingRuntimeError("unavailable", f"Coding didn't start because tool rules are set in Settings and the {TOOL_RULES_PLUGIN_ID} plugin isn't installed, so they wouldn't apply. Build it and set UNSLOTH_MIMIR_TOOL_RULES_PACKAGE on the Studio host.")
+
+    async def _install_package(
+        self, environment: dict[str, str], package: str, plugin_id: str, *, lifetime: str | None = None,
+    ) -> None:
         import tomllib
         try:
-            manifest = tomllib.loads((Path(self.package) / "mimir-plugin.toml").read_text(encoding = "utf-8"))
-            if manifest.get("id") != PLUGIN_ID:
+            manifest = tomllib.loads((Path(package) / "mimir-plugin.toml").read_text(encoding = "utf-8"))
+            if manifest.get("id") != plugin_id:
                 raise ValueError("unexpected plugin ID")
+            if lifetime is not None and manifest.get("lifetime", "session") != lifetime:
+                raise ValueError("unexpected plugin lifetime")
         except (OSError, ValueError) as exc:
-            raise CodingRuntimeError("unavailable", "Coding couldn't start because its plugin package is invalid. Rebuild studio.frontend on the Studio host.") from exc
+            raise CodingRuntimeError("unavailable", f"Coding couldn't start because its plugin package is invalid. Rebuild {plugin_id} on the Studio host.") from exc
         installer = await asyncio.create_subprocess_exec(
-            self.executable, "plugin", "install", self.package,
+            self.executable, "plugin", "install", package,
             stdin = asyncio.subprocess.DEVNULL, stdout = asyncio.subprocess.DEVNULL,
             stderr = asyncio.subprocess.DEVNULL, env = environment,
         )
@@ -234,10 +280,10 @@ class CodingRuntime:
                         installer.kill()
                         await installer.wait()
             if isinstance(exc, TimeoutError):
-                raise CodingRuntimeError("unavailable", "Coding couldn't start because installing its plugin timed out. Check the studio.frontend package on the Studio host.") from exc
+                raise CodingRuntimeError("unavailable", f"Coding couldn't start because installing its plugin timed out. Check the {plugin_id} package on the Studio host.") from exc
             raise
         if installed != 0:
-            raise CodingRuntimeError("unavailable", "Coding couldn't start because its studio.frontend plugin didn't install. Rebuild the plugin for the coding agent on the Studio host.")
+            raise CodingRuntimeError("unavailable", f"Coding couldn't start because its {plugin_id} plugin didn't install. Rebuild the plugin for the coding agent on the Studio host.")
 
     def status(self) -> dict[str, Any]:
         state = "not_started"
@@ -257,19 +303,35 @@ class CodingRuntime:
             state = "running"
         return {"state": state, "generation": self._generation, "cleanup": self._cleanup}
 
-    async def _inspect_terminal_package(self) -> TerminalPermissions:
-        from packaging.version import Version
+    async def _installed_packages(self, environment: dict[str, str]) -> list[dict[str, Any]] | None:
+        """``mimir plugin list``'s packages, or None when it can't be read."""
         proc = None
         try:
             proc = await asyncio.create_subprocess_exec(
                 self.executable, "plugin", "list", "--json",
                 stdin = asyncio.subprocess.DEVNULL, stdout = asyncio.subprocess.PIPE,
-                stderr = asyncio.subprocess.DEVNULL, env = self._environment(),
+                stderr = asyncio.subprocess.DEVNULL, env = environment,
             )
             stdout, _ = await asyncio.wait_for(proc.communicate(), timeout = 60)
             if proc.returncode != 0:
-                return "unavailable"
-            for package in json.loads(stdout)["packages"]:
+                return None
+            packages = json.loads(stdout)["packages"]
+            return packages if isinstance(packages, list) and all(isinstance(p, dict) for p in packages) else None
+        except (OSError, TimeoutError, ValueError, TypeError, KeyError):
+            return None
+        finally:
+            if proc is not None and proc.returncode is None:
+                with contextlib.suppress(ProcessLookupError):
+                    proc.kill()
+                await proc.communicate()
+
+    async def _inspect_terminal_package(self) -> TerminalPermissions:
+        from packaging.version import Version
+        packages = await self._installed_packages(self._environment())
+        if packages is None:
+            return "unavailable"
+        try:
+            for package in packages:
                 if package["id"] != "studio.sandbox-terminal":
                     continue
                 if package["compatible"] is not True or Version(package["version"]) < Version("0.4.0"):
@@ -277,13 +339,8 @@ class CodingRuntime:
                 if package["lifetime"] == "session" and "headless" in package["enabled_frontends"]:
                     return "available"
             return "unavailable"
-        except (OSError, TimeoutError, ValueError, TypeError, KeyError):
+        except (ValueError, TypeError, KeyError):
             return "unavailable"
-        finally:
-            if proc is not None and proc.returncode is None:
-                with contextlib.suppress(ProcessLookupError):
-                    proc.kill()
-                await proc.communicate()
 
     def _terminal_permissions_hint(self) -> TerminalPermissions | None:
         if self._closing or self._failure or self._maintaining or not self._terminal_runner_allowed():
@@ -429,8 +486,11 @@ class CodingRuntime:
                 environment = self._environment()
                 if self._preinstalled:
                     self._preinstalled = False
-                elif self.package:
+                elif self.package or self.tool_rules_package:
                     await self._install(environment)
+                await self._require_tool_rules(environment)
+                if self._rules_live:
+                    environment[TOOL_RULES_LIVE] = "1"
                 if self._owner_session:
                     self._capability_directory = tempfile.TemporaryDirectory(prefix = "studio-coding-")
                     catalog = Path(self._capability_directory.name) / "capabilities.json"
@@ -623,6 +683,8 @@ class CodingRuntime:
         if expected_generation is not None and expected_generation != self._generation:
             raise CodingRuntimeError("runtime_changed", "Coding was restarted. Reopen this conversation to continue.", requires_reopen = True)
         await self.start()
+        if self._rules_restart_pending and method in RULES_RESTART_REFUSES:
+            raise CodingRuntimeError("busy", "Studio's tool rules changed, so Coding restarts once the work already running finishes. Wait for it, or stop it, then try again.")
         if self._connection_origin and method in {"catalog", "models", "models.refresh", "create", "open", "configure"}:
             if expected_generation is None:
                 expected_generation = self._generation
@@ -1022,6 +1084,8 @@ class CodingRuntime:
             await asyncio.gather(self._terminal_catalog, return_exceptions = True)
         if self._prewarm_task is not None:
             self._prewarm_task.cancel()
+        if self._rules_restart_task is not None:
+            self._rules_restart_task.cancel()
         async with self._maintenance_lock:
             async with self._start_lock:
                 pass
@@ -1127,6 +1191,68 @@ async def close_account_coding_runtimes(app, account_id: str) -> None:
             runtimes.pop(scope, None)
     if unconfirmed:
         raise CodingRuntimeError("cleanup_failed", "Coding could not confirm that this account’s work stopped. Check the Studio host before restarting it.")
+
+
+async def _restart_for_rules(runtime: CodingRuntime) -> None:
+    """Restart once no conversation is running or waiting; new work is refused until then.
+
+    The plugin's prepare_restart drains idle conversations only and refuses busy ones, so a
+    running tool call or shell command is never cut off.
+    """
+    from state import tool_hooks
+
+    queue = runtime.summaries.watch()
+    try:
+        while (runtime.process is not None and not runtime._rules_live and not runtime._closing
+               and tool_hooks.may_restrict(None)):
+            if not runtime.summaries.busy():
+                try:
+                    await runtime.restart()
+                    return
+                except CodingRuntimeError as exc:
+                    if exc.code != "busy":
+                        log.info("Coding restarted for tool rules and stopped: %s", exc.message)
+                        return
+            with contextlib.suppress(TimeoutError):
+                async with asyncio.timeout(RULES_RESTART_RETRY):
+                    await queue.get()
+    finally:
+        runtime.summaries.unwatch(queue)
+        runtime._rules_restart_pending = False
+
+
+def hold_new_work_for_rules(app) -> None:
+    """Before a rule save is acknowledged: Coding without studio.tool-rules refuses new work at once."""
+    from state import tool_hooks
+
+    if not tool_hooks.may_restrict(None):
+        return
+    for runtime in active_runtimes(app):
+        if runtime.process is not None and not runtime._rules_live and not runtime._closing:
+            runtime._rules_restart_pending = True
+
+
+async def apply_tool_rules(app) -> None:
+    """After a rule save: restart each running Coding whose process has no studio.tool-rules.
+
+    Its restart either finds the plugin installed by hand or refuses to start, so a new rule
+    never goes unenforced in a session that started before it existed.
+    """
+    from state import tool_hooks
+
+    restrict = tool_hooks.may_restrict(None)
+    for runtime in list(active_runtimes(app)):
+        # A start in flight decides its plugin first; wait for it.
+        async with runtime._start_lock:
+            pass
+        task = runtime._rules_restart_task
+        if task is not None and not task.done():
+            continue
+        if not restrict or runtime.process is None or runtime._rules_live or runtime._closing:
+            runtime._rules_restart_pending = False
+            continue
+        runtime._rules_restart_pending = True
+        runtime._rules_restart_task = asyncio.create_task(_restart_for_rules(runtime))
 
 
 async def close_coding_runtime(app) -> None:

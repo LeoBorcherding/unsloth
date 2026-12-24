@@ -1,0 +1,8 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+
+manifest_version = 1
+id = "studio.tool-rules"
+version = "0.1.0"
+artifact = "plugin.wasm"
+# Session: it needs the per-session agent-interception service.
+lifetime = "session"
