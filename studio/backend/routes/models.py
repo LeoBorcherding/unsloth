@@ -2596,17 +2596,18 @@ def _scan_loras_sync(
             )
         )
 
-    # Point source_checkpoint at the training row's own adapter_path (the metadata stores it resolved).
+    # Point source_checkpoint at its training row's adapter_path: the metadata stores it resolved, and an
+    # export of run/checkpoint-100 belongs to the run.
     runs_by_real = {
-        os.path.realpath(row.adapter_path): row.adapter_path
+        Path(os.path.realpath(row.adapter_path)): row.adapter_path
         for row in lora_list
         if row.source == "training"
     }
     for row in lora_list:
         if row.source_checkpoint:
-            row.source_checkpoint = runs_by_real.get(
-                os.path.realpath(row.source_checkpoint), row.source_checkpoint
-            )
+            source = Path(os.path.realpath(row.source_checkpoint))
+            run = next((runs_by_real[p] for p in (source, *source.parents) if p in runs_by_real), None)
+            row.source_checkpoint = run or row.source_checkpoint
 
     return lora_list
 
