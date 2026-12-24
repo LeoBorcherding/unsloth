@@ -151,7 +151,7 @@ class ClawService:
         self._full_access_flag = False
         self._home_lock = None
         self._loop: Optional[asyncio.AbstractEventLoop] = None
-        self._tools_off: tuple[str, ...] = ()
+        self._tools_off: tuple[tuple[str, ...], Optional[int]] = ((), None)
         self._tasks: list[asyncio.Task] = []
         self._telegram_tasks: list[asyncio.Task] = []
         self._background: set[asyncio.Task] = set()
@@ -715,9 +715,11 @@ class ClawService:
     def _note_tools_off(self, missing: tuple[str, ...], window: Optional[int]) -> None:
         # The prompt asks the model to mention it, and small models don't, so the window says it too.
         loop = self._loop
-        if missing == self._tools_off or loop is None or loop.is_closed():
+        # The notice names the window, so a new window with the same tools off still reposts it.
+        key = (missing, window if missing else None)
+        if key == self._tools_off or loop is None or loop.is_closed():
             return
-        self._tools_off = missing
+        self._tools_off = key
 
         async def post() -> None:
             await self.studio.clear("tools_off")

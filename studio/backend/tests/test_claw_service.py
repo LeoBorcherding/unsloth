@@ -429,8 +429,12 @@ async def test_the_window_says_when_a_short_context_turns_the_browser_off(claw):
     await asyncio.to_thread(service.system_prompt, "chat", service.context("chat"), None, 8192)
     assert await _until(lambda: len(kinds()) == 1)
     assert "8,192-token context: the browser" in kinds()[0]
-    # The same window again does not post it twice; a long one clears it.
+    # The same window again does not post it twice; another short one renames it; a long one clears it.
     await asyncio.to_thread(service.system_prompt, "chat", service.context("chat"), None, 8192)
+    await asyncio.to_thread(service.system_prompt, "chat", service.context("chat"), None, 12288)
+    assert await _until(lambda: len(kinds()) == 1 and "12,288-token" in kinds()[0])
+    await asyncio.to_thread(service.system_prompt, "chat", service.context("chat"), None, 16384)
+    assert await _until(lambda: len(kinds()) == 1 and "16,384-token" in kinds()[0])
     await asyncio.to_thread(service.system_prompt, "chat", service.context("chat"), None, 32768)
     assert await _until(lambda: kinds() == [])
 
