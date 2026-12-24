@@ -20,7 +20,7 @@ def main() -> None:
     repo = source.parent.parent
     target = (args.target_dir or Path(os.environ.get("CARGO_TARGET_DIR", repo / "target/studio-tool-rules-build"))).resolve()
     subprocess.run([
-        "cargo", "build", "--locked", "--release", "--target", "wasm32-wasip2",
+        "cargo", "rustc", "--locked", "--release", "--target", "wasm32-wasip2", "--lib", "--crate-type", "cdylib",
         "--manifest-path", str(source / "Cargo.toml"), "--target-dir", str(target),
     ], cwd = repo, check = True, timeout = 900)
     output = args.output.resolve()

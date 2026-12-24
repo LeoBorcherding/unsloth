@@ -11,7 +11,9 @@ license = "AGPL-3.0-only"
 [workspace]
 
 [lib]
-crate-type = ["cdylib", "rlib"]
+# cdylib only for the wasm build (build.py): a host cdylib fails to link on Linux, whose linker
+# rejects the `:` in async export names.
+crate-type = ["rlib"]
 
 [dependencies]
 mimir-plugin-sdk = { version = "=0.18.0", path = "../../crates/mimir-plugin-sdk" }
