@@ -21,9 +21,7 @@ def _guard():
         n for n in _TREE.body if isinstance(n, ast.FunctionDef) and n.name == "_left_padding_side"
     )
     node.decorator_list = []
-    from transformers import ProcessorMixin
-
-    namespace = {"ProcessorMixin": ProcessorMixin}
+    namespace = {}
     exec(compile(ast.Module([node], []), str(_SAVE_PY), "exec"), namespace)
     return contextlib.contextmanager(namespace["_left_padding_side"])
 
@@ -33,18 +31,7 @@ def _guard():
 @pytest.mark.parametrize("fail", [False, True])
 def test_left_padding_side_restores(padding_side, processor, fail):
     source = types.SimpleNamespace(padding_side = padding_side)
-    if processor:
-        from transformers import ProcessorMixin
-        class _Processor(ProcessorMixin):
-            attributes = ["tokenizer"]
-            tokenizer_class = "PreTrainedTokenizerFast"
-
-            def __init__(self, tokenizer):
-                self.tokenizer = tokenizer
-
-        tokenizer = _Processor(source)
-    else:
-        tokenizer = source
+    tokenizer = types.SimpleNamespace(tokenizer = source) if processor else source
     seen = []
 
     def write():
@@ -59,14 +46,18 @@ def test_left_padding_side_restores(padding_side, processor, fail):
     assert source.padding_side == padding_side
 
 
-def test_mistral_common_backend_keeps_its_own_padding_side():
-    class Raw:
-        pass
-
-    backend = types.SimpleNamespace(tokenizer = Raw(), padding_side = "right")
-    with _guard()(backend):
-        assert backend.padding_side == "left"
+@pytest.mark.parametrize("fail", [False, True])
+def test_raw_inner_tokenizer_is_not_flipped(fail):
+    # MistralCommonBackend's shape: the wrapper owns padding_side, its raw .tokenizer has none.
+    raw = types.SimpleNamespace()
+    backend = types.SimpleNamespace(tokenizer = raw, padding_side = "right")
+    with pytest.raises(OSError) if fail else contextlib.nullcontext():
+        with _guard()(backend):
+            assert backend.padding_side == "left"
+            if fail:
+                raise OSError("No space left on device")
     assert backend.padding_side == "right"
+    assert not hasattr(raw, "padding_side")
 
 
 def test_every_left_flip_goes_through_the_guard():
