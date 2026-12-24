@@ -342,6 +342,7 @@ def _strings(value: Any) -> Iterator[str]:
         elif isinstance(item, (int, float)):
             yield str(item)
         elif isinstance(item, dict):
+            pending.extend(item.keys())
             pending.extend(item.values())
         elif isinstance(item, (list, tuple)):
             pending.extend(item)
@@ -440,7 +441,8 @@ def _arguments_match(rule: _Rule, name: str, arguments: Any) -> bool:
             return False
         subject = arguments[rule.field]
     else:
-        subject = arguments
+        # Without the names of the arguments themselves.
+        subject = list(arguments.values()) if isinstance(arguments, dict) else arguments
     if rule.pattern is None:
         return True
     if allow:

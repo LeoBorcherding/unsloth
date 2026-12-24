@@ -220,3 +220,25 @@ class TestServerNames:
         rules([{"tool": "mcp__github_work__*", "action": "deny"}])
         ran = _ran(loop, monkeypatch, self.TOOL, {"title": "t"})
         assert ran == []
+
+
+def test_a_path_used_as_a_key_is_checked(rules, owner):
+    call = {"files": {"secrets/prod.env": "x"}}
+    for field in ("", "files"):
+        for action in ("ask", "deny"):
+            rules([{"tool": "*", "field": field, "pattern": "secrets/prod", "action": action}])
+            assert hooks.evaluate("mcp__s__write", call).action == action
+        # Allow has to cover the key as well.
+        rules([{"tool": "*", "field": field, "pattern": "x", "action": "allow"}])
+        assert hooks.evaluate("mcp__s__write", call) is None
+    # The name of an argument is no text of the call.
+    rules([{"tool": "*", "pattern": "files", "action": "deny"}])
+    assert hooks.evaluate("mcp__s__write", call) is None
+
+
+@every_loop
+def test_a_rule_on_a_path_used_as_a_key_holds(rules, owner, monkeypatch, loop):
+    rules([{"tool": "mcp__*", "pattern": "secrets/prod", "action": "deny"}])
+    for path, runs in (("secrets/prod.env", False), ("notes.txt", True)):
+        ran = _ran(loop, monkeypatch, "mcp__s__write", {"files": {path: "x"}})
+        assert bool(ran) is runs
