@@ -74,8 +74,9 @@ export function loraOptions(
   const seen = new Set<string>();
   const options: LoraOption[] = [];
   for (const row of trained) {
-    // Merged and full exports are whole models, not adapters.
-    if (!row.ggufAdapter && row.exportType !== "lora") {
+    // Merged and full exports are whole models, not adapters. An exported LoRA with no GGUF beside it
+    // can't be converted from the Export page (it lists training outputs); its training run is listed instead.
+    if (!row.ggufAdapter && (row.exportType !== "lora" || row.source !== "training")) {
       continue;
     }
     const key = row.ggufAdapter ?? row.id;
@@ -93,10 +94,7 @@ export function loraOptions(
       baseModel,
       architecture: null,
       fit: loraFit(baseModel, modelKey),
-      exportRun:
-        !row.ggufAdapter && row.source === "training"
-          ? (row.id.split(/[\\/]/).filter(Boolean).at(-1) ?? null)
-          : null,
+      exportRun: row.ggufAdapter ? null : (row.id.split(/[\\/]/).filter(Boolean).at(-1) ?? null),
       updatedAt: row.updatedAt ?? 0,
     });
   }
