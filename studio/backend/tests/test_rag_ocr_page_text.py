@@ -36,6 +36,9 @@ def test_typed_text_ocr_did_read_is_not_repeated():
         ("Name:", "Name:Smith"),
         ("(copy)", "Invoice(copy)"),
         ("cat", "category of cat"),
+        ("12.50", "Total $12.50"),
+        ("12", "It was 12.\n50 more"),
+        ("3", "1, 2, 3, 4"),
     ):
         assert rag_routes._page_text(_page(typed), {1: ocr}) == ocr
 
@@ -45,6 +48,9 @@ def test_typed_text_inside_a_longer_word_is_kept():
     for typed, ocr in (
         ("cat", "concat"),
         ("3", "34"),
+        ("12", "Total 12.50"),
+        ("50", "Total 12,50"),
+        ("1", "Total 1,250"),
         ("कर", "करीब"),
         ("사과", "사과나무 아래"),
     ):

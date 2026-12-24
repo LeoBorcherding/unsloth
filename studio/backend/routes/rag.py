@@ -1192,6 +1192,8 @@ def _image_text(
 _KANA_OR_HAN = re.compile(
     "[\u3005-\u30ff\u31f0-\u31ff\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\uff66-\uff9f\U00020000-\U0003347f]"
 )
+# "12" is not the amount in "12.50" or "12,500".
+_SEPARATED_DIGITS = re.compile(r"\d[.,]\d")
 
 
 def _in_spaced_word(char: str) -> bool:
@@ -1201,17 +1203,22 @@ def _in_spaced_word(char: str) -> bool:
     )
 
 
+def _splits_word(text: str, at: int) -> bool:
+    """True when a word or number in *text* runs across *at*."""
+    if not 0 < at < len(text):
+        return False
+    return (_in_spaced_word(text[at - 1]) and _in_spaced_word(text[at])) or bool(
+        _SEPARATED_DIGITS.search(text[max(0, at - 2) : at + 2])
+    )
+
+
 def _ocr_covers_original(original: str, scanned: str) -> bool:
     """True when OCR has the typed text without cutting a longer word at either end."""
     if not original:
         return True
     at = scanned.find(original)
     while at >= 0:
-        end = at + len(original)
-        cut = (at > 0 and _in_spaced_word(scanned[at - 1]) and _in_spaced_word(original[0])) or (
-            end < len(scanned) and _in_spaced_word(original[-1]) and _in_spaced_word(scanned[end])
-        )
-        if not cut:
+        if not (_splits_word(scanned, at) or _splits_word(scanned, at + len(original))):
             return True
         at = scanned.find(original, at + 1)
     return False
