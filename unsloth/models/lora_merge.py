@@ -108,7 +108,11 @@ def _is_dora(layer, name):
     return bool((getattr(layer, "use_dora", None) or {}).get(name))
 
 
-def _is_plain_lora(layer, adapters, or_dora = False):
+def _is_plain_lora(
+    layer,
+    adapters,
+    or_dora = False,
+):
     variants, biases = getattr(layer, "lora_variant", {}), getattr(layer, "lora_bias", {})
     if not adapters or getattr(layer, "fan_in_fan_out", False):
         return False
@@ -162,6 +166,7 @@ def _unpack_for_cpu(base):
     weight = base.weight
     if getattr(getattr(weight, "quant_state", None), "packing_format_for_cpu", False):
         from bitsandbytes.functional import _convert_weight_packed_for_cpu_inverse as unpack
+
         weight.data, state = unpack(weight.data, weight.quant_state)
         if state.absmax.dim() == 2:
             # bitsandbytes leaves scales that are not nested transposed.
