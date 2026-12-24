@@ -116,3 +116,41 @@ fn continue_and_resume_leave_only_the_saved_session_on_disk() {
         assert_eq!(sessions.len(), 1, "{args:?} left {sessions:?}\n{output}");
     }
 }
+
+#[test]
+fn resume_refuses_a_session_another_process_holds() {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let sandbox = ProcessSandbox::offline("http://127.0.0.1:1/v1");
+    let session_dir = sandbox
+        .agent_dir()
+        .join("sessions")
+        .join(mimir_memory::sanitize_session_cwd(sandbox.project()));
+    let memory = mimir_memory::JsonlSessionStore::with_cwd(&session_dir, sandbox.project());
+    runtime
+        .block_on(memory.append_entries(
+            "offline-restore",
+            mimir_memory::SessionAppendParent::Active,
+            &[mimir_memory::SessionAppendItem::Message(
+                mimir_types::Message::user("Saved offline request"),
+            )],
+        ))
+        .unwrap();
+    let _held = mimir_memory::SessionLease::try_acquire(&session_dir, "offline-restore")
+        .unwrap()
+        .unwrap();
+
+    let args = ["--no-approve", "--resume", "offline-restore"];
+    let tui = PtyProcess::spawn(&sandbox, &args, 30, 100);
+    let screen = tui.wait_until(
+        |screen| screen.contains("open in another Mimir process"),
+        "held session refused",
+    );
+    // The fixed launch exits with an error; dropping settles either outcome.
+    drop(tui);
+    assert!(screen.contains("Error: Session offline-restore"), "{screen}");
+    let sessions = canonical_session_files(&sandbox);
+    assert_eq!(sessions.len(), 1, "left {sessions:?}\n{screen}");
+}
