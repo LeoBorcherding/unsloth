@@ -42,6 +42,14 @@ pub struct FetchedModels {
     pub live: bool,
 }
 
+/// Studio maps adapter names to ids and turns `[]` into "every adapter at 0";
+/// a llama-server reached directly takes ids only and reads `[]` as its launch scales.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LoraServer {
+    Studio,
+    Direct,
+}
+
 #[derive(Clone)]
 pub struct Connection {
     model: ConnectionModel,
@@ -203,16 +211,21 @@ impl Connection {
         }
     }
 
-    /// Whether requests reach a llama-server that reads its own fields, such as `lora`:
-    /// Studio's local serving, or a provider configured with llama.cpp's `localCachePrompt` hint.
-    pub fn takes_llama_server_fields(&self) -> bool {
-        self.provider_id() == crate::runtime::studio_local::PROVIDER
-            || match &self.model {
-                ConnectionModel::Native { resolved, .. } => resolved.cache_hints.local_cache_prompt,
-                ConnectionModel::Contributed { descriptor, .. } => {
-                    descriptor.model.cache_hints.local_cache_prompt
-                }
+    /// Which llama-server, if any, reads this connection's per-request `lora` field.
+    pub fn lora_server(&self) -> Option<LoraServer> {
+        if self.provider_id() == crate::runtime::studio_local::PROVIDER {
+            return Some(LoraServer::Studio);
+        }
+        // Only the Chat Completions builder writes the field, and only llama.cpp-marked providers read it.
+        match &self.model {
+            ConnectionModel::Native { resolved, .. }
+                if resolved.api_format == ApiFormat::OpenAiChatCompletions
+                    && resolved.cache_hints.local_cache_prompt =>
+            {
+                Some(LoraServer::Direct)
             }
+            _ => None,
+        }
     }
 
     pub fn display_label(&self) -> String {

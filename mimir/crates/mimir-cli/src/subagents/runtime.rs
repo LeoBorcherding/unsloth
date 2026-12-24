@@ -613,10 +613,10 @@ impl CatalogRuntime {
             &self.credentials,
         )?;
         let lora_adapters = launch_adapters(&request.launch_overrides, descriptor);
-        refuse_adapters_off_llama_server(
+        check_adapters_for_server(
             &descriptor.name,
-            lora_adapters.is_some(),
-            connection.takes_llama_server_fields(),
+            lora_adapters.as_deref(),
+            connection.lora_server(),
             &connection.display_label(),
         )?;
         let definition_timeout = descriptor.timeout_seconds;
@@ -721,21 +721,41 @@ fn refuse_second_studio_model(
     Ok(())
 }
 
-/// A hosted API would reject (or ignore) llama-server's `lora` field, and running the
-/// child without its adapters would silently drop the specialization.
-fn refuse_adapters_off_llama_server(
+/// A hosted API would reject (or ignore) llama-server's `lora` field, and running the child
+/// without its adapters would silently drop the specialization. A llama-server reached
+/// directly knows adapters only by id and reads `[]` as its launch scales, so names and
+/// "base model only" need Studio.
+fn check_adapters_for_server(
     agent: &str,
-    has_adapters: bool,
-    takes_llama_server_fields: bool,
+    adapters: Option<&[mimir_provider::LoraAdapter]>,
+    server: Option<crate::llm::connection::LoraServer>,
     model: &str,
 ) -> Result<(), String> {
-    if has_adapters && !takes_llama_server_fields {
-        return Err(format!(
+    use crate::llm::connection::LoraServer;
+    let Some(adapters) = adapters else {
+        return Ok(());
+    };
+    match server {
+        None => Err(format!(
             "Subagent '{agent}' has LoRA adapters, but its model {model} isn't served by llama-server. \
              Run it on a Studio local model (or a llama-server provider with cacheHints.localCachePrompt), or drop its adapters."
-        ));
+        )),
+        Some(LoraServer::Direct) if adapters.is_empty() => Err(format!(
+            "Subagent '{agent}' asks for the base model with no adapters, which {model} can't do per request: \
+             list each adapter id with scale 0 instead."
+        )),
+        Some(LoraServer::Direct)
+            if adapters
+                .iter()
+                .any(|a| matches!(a.adapter, mimir_provider::LoraAdapterRef::Name(_))) =>
+        {
+            Err(format!(
+                "Subagent '{agent}' names its LoRA adapters, but {model} is a llama-server reached directly, which knows them only by id \
+                 (0, 1, ... in the order they were loaded). Use ids, or run it through Studio."
+            ))
+        }
+        Some(_) => Ok(()),
     }
-    Ok(())
 }
 
 /// The task's own adapters, else the profile's (settings, then definition); `None` keeps the server's.
@@ -810,6 +830,18 @@ mod adapter_tests {
     }
 
     fn connection(provider: &str, local_cache_prompt: bool) -> Connection {
+        connection_with(
+            provider,
+            local_cache_prompt,
+            mimir_provider::registry::ApiFormat::OpenAiChatCompletions,
+        )
+    }
+
+    fn connection_with(
+        provider: &str,
+        local_cache_prompt: bool,
+        api_format: mimir_provider::registry::ApiFormat,
+    ) -> Connection {
         let mut cache_hints = mimir_provider::ProviderCacheHintPolicy::disabled();
         cache_hints.enabled = local_cache_prompt;
         cache_hints.local_cache_prompt = local_cache_prompt;
@@ -817,7 +849,7 @@ mod adapter_tests {
             id: provider.to_string(),
             name: provider.to_string(),
             base_url: "http://127.0.0.1:8080/v1".to_string(),
-            api_format: mimir_provider::registry::ApiFormat::OpenAiChatCompletions,
+            api_format,
             credential_kind: mimir_provider::registry::CredentialKind::ApiKey,
             auth: mimir_provider::registry::AuthRequirement::None,
             env_keys: Vec::new(),
@@ -837,20 +869,55 @@ mod adapter_tests {
 
     #[test]
     fn only_llama_server_connections_take_the_lora_field() {
-        assert!(
-            connection(crate::runtime::studio_local::PROVIDER, false).takes_llama_server_fields()
+        use crate::llm::connection::LoraServer;
+        assert_eq!(
+            connection(crate::runtime::studio_local::PROVIDER, false).lora_server(),
+            Some(LoraServer::Studio)
         );
-        assert!(connection("lab", true).takes_llama_server_fields());
-        assert!(!connection("openai", false).takes_llama_server_fields());
+        assert_eq!(
+            connection("lab", true).lora_server(),
+            Some(LoraServer::Direct)
+        );
+        assert_eq!(connection("openai", false).lora_server(), None);
+        // The Responses builder never writes the field.
+        assert_eq!(
+            connection_with(
+                "lab",
+                true,
+                mimir_provider::registry::ApiFormat::OpenAiResponses
+            )
+            .lora_server(),
+            None
+        );
     }
 
     #[test]
-    fn adapters_are_refused_on_a_model_llama_server_does_not_serve() {
-        let error =
-            refuse_adapters_off_llama_server("math", true, false, "openai/gpt-5").unwrap_err();
-        assert!(error.contains("isn't served by llama-server") && error.contains("openai/gpt-5"));
-        assert!(refuse_adapters_off_llama_server("math", true, true, "studio-local/q").is_ok());
-        assert!(refuse_adapters_off_llama_server("math", false, false, "openai/gpt-5").is_ok());
+    fn adapters_are_checked_against_the_server_that_reads_them() {
+        use crate::llm::connection::LoraServer;
+        let named = [adapter("math-lora", 1.0).to_request()];
+        let by_id = [adapter("0", 1.0).to_request()];
+        let check = |adapters: Option<&[mimir_provider::LoraAdapter]>, server| {
+            check_adapters_for_server("math", adapters, server, "lab/qwen3-4b")
+        };
+        assert!(
+            check(Some(&named), None)
+                .unwrap_err()
+                .contains("isn't served by llama-server")
+        );
+        assert!(
+            check(Some(&named), Some(LoraServer::Direct))
+                .unwrap_err()
+                .contains("only by id")
+        );
+        assert!(
+            check(Some(&[]), Some(LoraServer::Direct))
+                .unwrap_err()
+                .contains("scale 0")
+        );
+        assert!(check(Some(&by_id), Some(LoraServer::Direct)).is_ok());
+        assert!(check(Some(&named), Some(LoraServer::Studio)).is_ok());
+        assert!(check(Some(&[]), Some(LoraServer::Studio)).is_ok());
+        assert!(check(None, None).is_ok());
     }
 
     #[test]
