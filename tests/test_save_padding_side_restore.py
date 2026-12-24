@@ -47,8 +47,7 @@ def test_left_padding_side_restores(padding_side, processor, fail):
 
 
 @pytest.mark.parametrize("fail", [False, True])
-def test_raw_inner_tokenizer_is_not_flipped(fail):
-    # MistralCommonBackend's shape: the wrapper owns padding_side, its raw .tokenizer has none.
+def test_mistral_common_raw_inner_tokenizer_is_not_flipped(fail):
     raw = types.SimpleNamespace()
     backend = types.SimpleNamespace(tokenizer = raw, padding_side = "right")
     with pytest.raises(OSError) if fail else contextlib.nullcontext():

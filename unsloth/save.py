@@ -1195,7 +1195,7 @@ def _never_generates(model):
 @contextmanager
 def _left_padding_side(tokenizer, model = None):
     # Restore even when the write raises: a caught save error must not leave training left-padded.
-    # MistralCommonBackend is an HF tokenizer whose .tokenizer is a raw mistral_common object with no padding_side.
+    # MistralCommonBackend's .tokenizer is a raw object with no padding_side.
     inner = getattr(tokenizer, "tokenizer", None)
     source_tokenizer = inner if hasattr(inner, "padding_side") else tokenizer
     # Left padding is for generate(). A BERT classifier reads the first token, and BART positions are absolute.
