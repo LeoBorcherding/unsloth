@@ -411,6 +411,16 @@ def _arguments_match(rule: _Rule, name: str, arguments: Any) -> bool:
     return any(_pattern_matches(rule, text) for text in _strings(subject))
 
 
+def _model_matches(glob: str, model: str) -> bool:
+    """By id or path, or by the name Unsloth shows for it; [ ] are part of a file's name, not a set."""
+    from core.inference.model_ids import public_model_id
+
+    names = [name.replace("\\", "/").lower() for name in (model, public_model_id(model))]
+    names += [name.rsplit("/", 1)[-1] for name in names]
+    glob = glob.replace("\\", "/").lower().replace("[", "[[]")
+    return any(fnmatch.fnmatchcase(name, glob) for name in names)
+
+
 def _scope_matches(
     rule: _Rule, model: Optional[str], session_id: Optional[str], thread_id: Optional[str]
 ) -> bool:
@@ -422,7 +432,7 @@ def _scope_matches(
             return True
         return rule.action != "allow" and skill in _history_skills.get()
     if rule.scope == "model":
-        return bool(model) and fnmatch.fnmatchcase(str(model).lower(), rule.scope_value.lower())
+        return bool(model) and _model_matches(rule.scope_value, str(model))
     # A project's chats share session_id "project-<id>"; a lone chat's session is its thread.
     wanted = {rule.scope_value, f"project-{rule.scope_value}"}
     return bool(wanted & {session_id or "", thread_id or ""} - {""})

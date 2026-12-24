@@ -1,0 +1,116 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+
+"""Calls that once got past a tool rule, each tried through the three tool loops."""
+
+import json
+from functools import partial
+
+import pytest
+
+import core.inference.safetensors_agentic as agentic
+import state.tool_hooks as hooks
+
+from . import test_tool_hooks as base
+
+rules, owner = base.rules, base.owner
+MODEL = "unsloth/Qwen4-35B-A3B-GGUF"
+every_loop = pytest.mark.parametrize("loop", ["gguf", "safetensors", "provider"])
+
+
+def _ran(
+    loop,
+    monkeypatch,
+    name,
+    arguments,
+    *,
+    model = MODEL,
+):
+    """One tool call through a real loop under Full access: the arguments that reached the tool."""
+    import core.inference.studio_tool_loop as provider
+    import core.inference.tools as tools
+
+    ran = []
+
+    def run(_tool, args, **_kwargs):
+        ran.append(args)
+        return "RAN"
+
+    monkeypatch.setattr(tools, "execute_tool", run)
+    monkeypatch.setattr(provider, "execute_tool", run)
+    messages = [{"role": "user", "content": "go"}]
+    schema = [{"type": "function", "function": {"name": name, "parameters": {"type": "object"}}}]
+    options = dict(
+        max_tool_iterations = 1, session_id = "s", confirm_tool_calls = True, bypass_permissions = True
+    )
+    if loop == "gguf":
+        from .test_llama_cpp_tool_loop import _done, _make_backend, _sse, _structured_tool_call
+
+        backend = _make_backend(
+            monkeypatch,
+            [_structured_tool_call(name, arguments, "c1"), [_sse({"content": "ok"}), _done()]],
+            [],
+        )
+        backend._model_identifier = model
+        events = list(
+            backend.generate_chat_completion_with_tools(messages = messages, tools = schema, **options)
+        )
+    elif loop == "safetensors":
+        events = list(
+            agentic.run_safetensors_tool_loop(
+                single_turn = base._turns(base._tool_call(name, json.dumps(arguments)), "ok"),
+                messages = messages,
+                tools = schema,
+                execute_tool = run,
+                model = model,
+                **options,
+            )
+        )
+    else:
+        from . import test_studio_tool_loop as studio
+
+        call = {"index": 0, "id": "c1"}
+        call["function"] = {"name": name, "arguments": json.dumps(arguments)}
+        transport = studio.FakeTransport(
+            [
+                [studio._sse({"tool_calls": [call]}), studio._sse(finish = "tool_calls")],
+                [studio._sse({"content": "ok"}), studio._sse(finish = "stop"), studio._DONE],
+            ]
+        )
+        monkeypatch.setattr(studio, "ToolLoopRun", partial(studio.ToolLoopRun, model = model))
+        lines = studio._run(transport, tools = schema, confirm_calls = True, bypass_permissions = True)
+        events = studio._events(lines, "tool_end")
+    # The loop did get to the call, whether it ran or not.
+    assert [event for event in events if event["type"] == "tool_end"]
+    return ran
+
+
+@pytest.mark.parametrize(
+    "value, model",
+    [
+        (r"C:\Models\Qwen4-[35B].gguf", r"C:\Models\Qwen4-[35B].gguf"),
+        ("*Qwen4-[35B]*", r"C:\Models\Qwen4-[35B].gguf"),
+        ("C:/Models/Qwen4-35B.gguf", r"C:\Models\Qwen4-35B.gguf"),
+        (r"C:\Models\*", "C:/Models/Qwen4-35B.gguf"),
+        ("Qwen4-35B", r"C:\Models\Qwen4-35B.gguf"),
+        ("Qwen4-35B.gguf", "/models/Qwen4-35B.gguf"),
+        ("Qwen4-35B-A3B-GGUF", "unsloth/Qwen4-35B-A3B-GGUF"),
+        ("unsloth/Qwen4-GGUF", "/hf/models--unsloth--Qwen4-GGUF/snapshots/1a2b/Qwen4-Q4.gguf"),
+    ],
+)
+def test_a_model_rule_takes_every_name_the_model_has(rules, owner, value, model):
+    rules([{"tool": "*", "action": "deny", "scope": "model", "scope_value": value}])
+    assert hooks.evaluate("terminal", {}, model = model).action == "deny"
+    # Read as a set, [35B] would be one of these letters.
+    for other in ("unsloth/gemma-4-GGUF", "Qwen4-3", r"D:\Other\Qwen4-5.gguf"):
+        assert hooks.evaluate("terminal", {}, model = other) is None
+
+
+@every_loop
+def test_a_rule_for_a_local_model_file_holds(rules, owner, monkeypatch, loop):
+    block = {"tool": "terminal", "action": "deny", "scope": "model", "scope_value": "Qwen4-[35B]"}
+    rules([block])
+    command = {"command": "ls"}
+    for model, runs in ((r"C:\Models\Qwen4-[35B].gguf", False), (r"C:\Models\Qwen4-3.gguf", True)):
+        ran = _ran(loop, monkeypatch, "terminal", command, model = model)
+        assert bool(ran) is runs
