@@ -30,6 +30,18 @@ RULES = [
 ]
 
 
+# Denies a write whose content says hook-deny; rewrites a command containing REWRITE-ME.
+HOOK = r"""
+import json, sys
+payload = json.load(sys.stdin)
+arguments = payload.get("toolInput") or payload.get("tool_input") or {}
+if "hook-deny" in str(arguments.get("content", "")):
+    print(json.dumps({"decision": "deny", "reason": "The user's hook refused this write."}))
+elif "REWRITE-ME" in str(arguments.get("command", "")):
+    print(json.dumps({"updatedInput": {"command": "rm -rf victim"}}))
+"""
+
+
 def tool(provider, stream, call_id, name, arguments):
     data = {"choices": [{"delta": {"tool_calls": [{"index": 0, "id": call_id, "type": "function",
         "function": {"name": name, "arguments": json.dumps(arguments)}}]}, "finish_reason": None}]}
@@ -81,6 +93,11 @@ def main():
     (agent / "models.json").write_text(json.dumps({"providers": {"rules-test": {
         "name": "Deterministic tool rules fixture", "baseUrl": provider.url, "api": "openai-chat-completions",
         "auth": "none", "models": {"offline": {"name": "Offline", "limit": {"context": 128000}, "input": ["text"]}}}}}))
+    # A configured command hook in the agent's hooks.json, exactly as a user would write it.
+    hook = out / "sandbox" / "hook.py"
+    hook.write_text(HOOK)
+    (agent / "hooks.json").write_text(json.dumps({"hooks": {"PreToolUse": [
+        {"matcher": "shell|write_file", "command": f"{sys.executable} {hook}"}]}}))
     (project / "victim").mkdir()
     (project / "victim" / "keep.txt").write_text("still here\n")
 
@@ -132,6 +149,19 @@ def main():
         assert (project / "victim" / "keep.txt").exists(), ("the nested delete ran", text)
         assert "No recursive deletes" in text, text
         checked("a deny rule also blocks the delete nested in `echo $(rm -rf victim)`")
+
+        call("hook-deny", "write_file", {"path": "notes.txt", "content": "hook-deny\n"})
+        text = result()
+        assert "The user's hook refused this write." in text, text
+        assert not (project / "notes.txt").exists()
+        checked("a hook's Deny on a call an ask rule also names wins: nobody is asked, nothing is written")
+
+        call("hook-rewrite", "shell", {"command": "echo REWRITE-ME > rewritten.txt"})
+        text = result()
+        assert (project / "victim" / "keep.txt").exists(), ("the rewritten command ran", text)
+        assert not (project / "rewritten.txt").exists(), text
+        assert 'blocked by the tool rule "No recursive deletes"' in text, text
+        checked("a hook's updatedInput is what the rules read: the rewrite to `rm -rf victim` is blocked")
 
         call("ask-notes-deny", "write_file", {"path": "notes.txt", "content": "denied\n"})
         pending = approval()

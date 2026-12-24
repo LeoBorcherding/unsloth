@@ -67,11 +67,12 @@ impl Plugin for ToolRules {
     async fn activate(_: &CallContext) -> Result<Self, String> {
         let checker = checker(std::env::var(PYTHON).ok(), std::env::var(CHECK).ok());
         if checker.is_some() {
-            // Prepended so a rule is read before any other plugin's own approval.
+            // Normal, not prepended: configured command hooks register before plugins mount,
+            // so the rules read a hook's rewritten input, and a hook's Deny ends the call first.
             agent_interception::register(
                 agent_handlers::AgentInterceptor::new("studio-tool-rules"),
                 types::Point::ToolPreExecution,
-                types::Placement::Prepend,
+                types::Placement::Normal,
             )?;
         }
         Ok(Self { checker })
