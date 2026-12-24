@@ -222,12 +222,15 @@ pub(crate) fn tui_commands() -> Vec<NativeCommand> {
             [],
             |tail| Ok(TuiCommand::Effort((!tail.is_empty()).then_some(tail))),
         ),
-        native_command(
-            "ps",
-            "Show running terminals and recent output",
-            CommandArgument::None,
-            14,
-            [],
+        (
+            // A read-only listing, most useful while a turn is running them.
+            CommandDescriptor::new(
+                "ps",
+                "Show running terminals and recent output",
+                CommandArgument::None,
+                14,
+            )
+            .availability(CommandAvailability::Any),
             |_| Ok(TuiCommand::Ps),
         ),
         (
@@ -529,5 +532,18 @@ fn command_match_rank(command: &CommandItem, needle: &str) -> Option<u8> {
         Some(DESCRIPTION_MATCH_RANK)
     } else {
         None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ps_stays_available_while_a_turn_runs() {
+        let registry = HumanCommandRegistry::new();
+        register_test_tui_commands(&registry);
+        let ps = registry.snapshot().accept("/ps").unwrap().unwrap();
+        assert!(ps.is_available(true));
     }
 }
