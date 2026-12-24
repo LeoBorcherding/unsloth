@@ -248,12 +248,21 @@ test("the Run settings and model picker sliders drag on a draft", () => {
   }
 });
 
+test("Glass strength drags on a draft and commits once on release", () => {
+  const source = readSrc("features/chat-background/controls.tsx");
+  const row = source.slice(source.indexOf("function MaterialStrengthRow"), source.indexOf("</SettingsRow>", source.indexOf("function MaterialStrengthRow")));
+  assert.match(row, /= useSliderDraft\(strength, \(value\) => setStrength\(value, resolved\)\)/);
+  assert.match(row, /\{\.\.\.sliderProps\}/);
+  assert.match(row, /\{draft \?\? strength\}%/, "the percent beside the slider stopped following the drag");
+  assert.doesNotMatch(row, /onValueChange=\{\(\[\w+\]\) => setStrength\(/, "every move re-blurred every glass surface, so the thumb trailed the cursor");
+});
+
 test("what an owner shows beside its slider follows the drag", () => {
   const budget = readSrc("features/settings/components/vram-budget-control.tsx");
   assert.match(budget, /onDraft=\{setDraftPercent\}/);
   assert.match(budget, /\{shownPercent !== defaultPercent && \(/, "the VRAM advice contradicted the dragged percent");
   const picker = readSrc("features/model-picker/components/model-config-page.tsx");
-  assert.match(picker, /displayValue=\{isMlx && windowUnknown && !dragging \? unknownLabel : undefined\}/, "an unknown MLX window showed a dash for the whole drag");
+  assert.match(picker, /displayValue=\{isMlx && windowUnknown && !dragging \? unknownLabel : undefined\}\s*formatValue=\{formatCount\}/, "an unknown MLX window showed a dash for the whole drag");
   assert.match(picker, /\{renderWarning\(shown\)\}/);
   const music = readSrc("features/audio/components/music-edit-inputs.tsx");
   assert.match(music, /onDraft=\{setDraggedExtendS\}/);

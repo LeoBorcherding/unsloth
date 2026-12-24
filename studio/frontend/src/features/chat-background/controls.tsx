@@ -2,7 +2,6 @@
 import { useRef, useState } from "react";
 import { Upload01Icon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
-import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import {
@@ -14,6 +13,7 @@ import {
 } from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
 import { Slider } from "@/components/ui/slider";
+import { useSliderDraft } from "@/hooks/use-slider-draft";
 import { useT, type TranslationKey } from "@/i18n";
 import { ChevronDownStandardIcon } from "@/lib/chevron-icons";
 import { MenuTickIcon } from "@/lib/tick-icon";
@@ -120,11 +120,6 @@ export function GlassControls() {
 	return (
 		<SettingsSection
 			title={t("chatBackground.glassTheme")}
-			badge={
-				<Badge variant="accent" className="pt-px pb-0 leading-none">
-					{t("shell.beta")}
-				</Badge>
-			}
 			action={
 				<Switch
 					aria-label={t("chatBackground.glassTheme")}
@@ -192,6 +187,8 @@ function MaterialStrengthRow() {
 	const { material, setStrength } = useMaterialStore();
 	const strength = useGlassStrength();
 	const { resolved } = useTheme();
+	// Every strength change re-blurs every glass surface, so a drag commits once on release.
+	const { draft, sliderProps } = useSliderDraft(strength, (value) => setStrength(value, resolved));
 	const off =
 		material === "solid" || (material === "macos" && !nativeMaterialAvailable());
 	return (
@@ -200,14 +197,13 @@ function MaterialStrengthRow() {
 				<Slider
 					disabled={off}
 					aria-label={t("chatBackground.materialStrength")}
+					{...sliderProps}
 					min={0}
 					max={100}
 					step={1}
-					value={[strength]}
-					onValueChange={([v]) => setStrength(v, resolved)}
 				/>
 				<span className="w-12 shrink-0 text-right text-xs tabular-nums text-muted-foreground">
-					{strength}%
+					{draft ?? strength}%
 				</span>
 			</div>
 		</SettingsRow>
@@ -276,11 +272,6 @@ export function ChatBackgroundControls() {
 	return (
 		<SettingsSection
 			title={t("chatBackground.title")}
-			badge={
-				<Badge variant="accent" className="pt-px pb-0 leading-none">
-					{t("shell.navigation.newBadge")}
-				</Badge>
-			}
 			action={
 				// With an image: one-word, icon-free actions; empty keeps the icon Upload.
 				<div className="flex max-w-full flex-wrap items-center justify-end gap-2">
