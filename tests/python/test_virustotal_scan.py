@@ -131,13 +131,52 @@ class TestSelectScanTargets:
             (tmp_path / name).write_bytes(b"x")
         names = [path.name for path in vt.collect_paths([tmp_path])]
         assert names == [
-            "Unsloth-Desktop-0_1_1-Linux.AppImage",
             "Unsloth-Desktop-0_1_1-Windows.exe",
+            "Unsloth-Desktop-0_1_1-Linux.AppImage",
+        ]
+
+    def test_the_default_windows_download_is_scanned_first(self, tmp_path):
+        # Name order put it last, behind a ~180 MB AppImage, and the deadline skipped it.
+        for name in (
+            "Unsloth-Desktop-ARM64.app.tar.gz",
+            "Unsloth-Desktop-Linux.AppImage",
+            "Unsloth-Desktop-MacOS.dmg",
+            "Unsloth-Desktop-Ubuntu.deb",
+            "Unsloth-Desktop-Windows-ARM64.exe",
+            "Unsloth-Desktop-Windows-x64.exe",
+            "Unsloth-Desktop-Windows.exe",
+        ):
+            (tmp_path / name).write_bytes(b"x")
+        names = [path.name for path in vt.collect_paths([tmp_path])]
+        assert names == [
+            "Unsloth-Desktop-Windows.exe",
+            "Unsloth-Desktop-Windows-ARM64.exe",
+            "Unsloth-Desktop-Windows-x64.exe",
+            "Unsloth-Desktop-ARM64.app.tar.gz",
+            "Unsloth-Desktop-Linux.AppImage",
+            "Unsloth-Desktop-MacOS.dmg",
+            "Unsloth-Desktop-Ubuntu.deb",
         ]
 
     def test_directories_are_expanded_and_files_passed_through(self, tmp_path):
         (tmp_path / "a.dmg").write_bytes(b"x")
         assert [p.name for p in vt.collect_paths([tmp_path / "a.dmg"])] == ["a.dmg"]
+
+
+class TestDeadlineSkippedAssets:
+    def test_a_skipped_installer_is_hashed_and_put_in_the_packet(self, tmp_path, monkeypatch):
+        bundle = tmp_path / "assets" / "Unsloth-Desktop-Windows.exe"
+        bundle.parent.mkdir()
+        bundle.write_bytes(b"universal installer")
+        out = tmp_path / "summary.md"
+        monkeypatch.setenv(vt.API_KEY_ENV, "test-key")
+        assert (
+            vt.main([str(bundle.parent), "--timeout-seconds", "0", "--output-markdown", str(out)])
+            == 0
+        )
+        text = out.read_text(encoding = "utf-8")
+        assert "overall scan timeout reached" in text
+        assert f"`{vt.sha256_of(bundle)}`" in text.split("Not scanned before the deadline", 1)[1]
 
 
 class TestMissingKey:
@@ -490,6 +529,35 @@ class TestRenderMarkdown:
         )
         assert "False-positive submission packet" in text
         assert "Flagging engines" not in text
+
+    def test_an_unscanned_windows_installer_still_gets_a_packet(self):
+        text = vt.render_markdown(
+            [
+                vt.FileReport(name = "Unsloth-Desktop-Windows.exe", sha256 = "1540", size = 51396408),
+                vt.FileReport(name = "Unsloth-Desktop-Linux.AppImage", sha256 = "037a", size = 9),
+            ],
+            0,
+        )
+        packet = text.split("False-positive submission packet", 1)[1].split("<details>", 1)[0]
+        assert "Not scanned before the deadline" in packet
+        assert "| `Unsloth-Desktop-Windows.exe` | `1540` | 51396408 bytes |" in packet
+        assert "AppImage" not in packet
+
+    def test_a_flagged_and_an_unscanned_asset_share_one_packet(self):
+        text = vt.render_markdown(
+            [
+                vt.FileReport(
+                    name = "Unsloth-Desktop-Windows-ARM64.exe",
+                    sha256 = "585b",
+                    stats = vt.ScanStats(malicious = 7, undetected = 62),
+                ),
+                vt.FileReport(name = "Unsloth-Desktop-Windows.exe", sha256 = "1540"),
+            ],
+            0,
+        )
+        assert text.count("False-positive submission packet") == 1
+        packet = text.split("False-positive submission packet", 1)[1]
+        assert packet.index("`585b`") < packet.index("Not scanned") < packet.index("`1540`")
 
     def test_a_clean_run_gets_no_submission_packet(self):
         text = vt.render_markdown(
