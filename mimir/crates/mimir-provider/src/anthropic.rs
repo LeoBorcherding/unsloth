@@ -44,7 +44,7 @@ impl AnthropicMessages {
             thinking_level_map: resolved.model.thinking_level_map.clone(),
             thinking_toggle: resolved.model.thinking_toggle,
             body_params: resolved.model.body_params.clone(),
-            client: reqwest::Client::new(),
+            client: crate::provider_http::client_for(&resolved.base_url),
         }
     }
 }
