@@ -158,6 +158,29 @@ def test_the_passthrough_body_carries_the_set_as_ids(monkeypatch):
     assert len(reads) == 2
 
 
+def test_the_adapter_lookup_runs_off_the_event_loop(monkeypatch):
+    import asyncio
+    import threading
+
+    from routes.inference import _build_openai_passthrough_body_async
+
+    backend = _backend(monkeypatch, [], [])
+    loop_thread: list = []
+    lookups: list = []
+    real = backend.loaded_lora_adapters
+    monkeypatch.setattr(backend, "loaded_lora_adapters", lambda: lookups.append(threading.get_ident()) or real())
+
+    async def build():
+        loop_thread.append(threading.get_ident())
+        return await _build_openai_passthrough_body_async(
+            _payload(tools = [_TOOL], lora = [{"name": "code-lora-f16"}]), llama_backend = backend,
+        )
+
+    body = asyncio.run(build())
+    assert body["lora"][0] == {"id": 0, "scale": 1.0}
+    assert lookups and lookups[0] != loop_thread[0]
+
+
 def test_a_request_without_a_set_keeps_the_launch_scales(monkeypatch):
     from routes.inference import _build_openai_passthrough_body
 

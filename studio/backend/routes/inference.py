@@ -56464,6 +56464,8 @@ async def _build_openai_passthrough_body_async(
 ) -> dict:
     if (
         _request_has_image(payload)
+        # The first LoRA set after a (re)load reads /lora-adapters over HTTP.
+        or _requested_lora(payload) is not None
         or _preserve_probe_pending(llama_backend)
         or _has_late_system_turn(payload.messages)
         or is_ollama_manifest_ref(getattr(llama_backend, "model_identifier", None) or "")

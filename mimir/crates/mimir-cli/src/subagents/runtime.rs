@@ -613,6 +613,12 @@ impl CatalogRuntime {
             &self.credentials,
         )?;
         let lora_adapters = launch_adapters(&request.launch_overrides, descriptor);
+        refuse_adapters_off_llama_server(
+            &descriptor.name,
+            lora_adapters.is_some(),
+            connection.takes_llama_server_fields(),
+            &connection.display_label(),
+        )?;
         let definition_timeout = descriptor.timeout_seconds;
         let preloaded_skills = descriptor
             .skills
@@ -715,6 +721,23 @@ fn refuse_second_studio_model(
     Ok(())
 }
 
+/// A hosted API would reject (or ignore) llama-server's `lora` field, and running the
+/// child without its adapters would silently drop the specialization.
+fn refuse_adapters_off_llama_server(
+    agent: &str,
+    has_adapters: bool,
+    takes_llama_server_fields: bool,
+    model: &str,
+) -> Result<(), String> {
+    if has_adapters && !takes_llama_server_fields {
+        return Err(format!(
+            "Subagent '{agent}' has LoRA adapters, but its model {model} isn't served by llama-server. \
+             Run it on a Studio local model (or a llama-server provider with cacheHints.localCachePrompt), or drop its adapters."
+        ));
+    }
+    Ok(())
+}
+
 /// The task's own adapters, else the profile's (settings, then definition); `None` keeps the server's.
 fn launch_adapters(
     overrides: &super::runs::SubagentLaunchOverrides,
@@ -784,6 +807,50 @@ mod adapter_tests {
             }])
         );
         assert_eq!(launch_adapters(&none, &descriptor(None)), None);
+    }
+
+    fn connection(provider: &str, local_cache_prompt: bool) -> Connection {
+        let mut cache_hints = mimir_provider::ProviderCacheHintPolicy::disabled();
+        cache_hints.enabled = local_cache_prompt;
+        cache_hints.local_cache_prompt = local_cache_prompt;
+        let spec = mimir_provider::registry::ProviderSpec {
+            id: provider.to_string(),
+            name: provider.to_string(),
+            base_url: "http://127.0.0.1:8080/v1".to_string(),
+            api_format: mimir_provider::registry::ApiFormat::OpenAiChatCompletions,
+            credential_kind: mimir_provider::registry::CredentialKind::ApiKey,
+            auth: mimir_provider::registry::AuthRequirement::None,
+            env_keys: Vec::new(),
+            headers: Vec::new(),
+            cache_hints,
+            cache_hints_configured: true,
+            default_model: "qwen3-4b".to_string(),
+            models: vec![mimir_provider::registry::ModelSpec::new("qwen3-4b")].into(),
+        };
+        crate::llm::connection::ConnectionDraft::new(
+            spec,
+            mimir_provider::registry::AuthStore::no_credentials(),
+        )
+        .with_model("qwen3-4b")
+        .unwrap()
+    }
+
+    #[test]
+    fn only_llama_server_connections_take_the_lora_field() {
+        assert!(
+            connection(crate::runtime::studio_local::PROVIDER, false).takes_llama_server_fields()
+        );
+        assert!(connection("lab", true).takes_llama_server_fields());
+        assert!(!connection("openai", false).takes_llama_server_fields());
+    }
+
+    #[test]
+    fn adapters_are_refused_on_a_model_llama_server_does_not_serve() {
+        let error =
+            refuse_adapters_off_llama_server("math", true, false, "openai/gpt-5").unwrap_err();
+        assert!(error.contains("isn't served by llama-server") && error.contains("openai/gpt-5"));
+        assert!(refuse_adapters_off_llama_server("math", true, true, "studio-local/q").is_ok());
+        assert!(refuse_adapters_off_llama_server("math", false, false, "openai/gpt-5").is_ok());
     }
 
     #[test]
