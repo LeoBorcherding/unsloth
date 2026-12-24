@@ -128,7 +128,10 @@ def build_warmup_dataset(
         completion = warmup_completion(str(row.get("generated_solution") or ""), answer)
         if completion is None:
             continue
-        if max_completion_length and text_token_count(tokenizer, completion) > max_completion_length:
+        if (
+            max_completion_length
+            and text_token_count(tokenizer, completion) > max_completion_length
+        ):
             continue
         text = tokenizer.apply_chat_template(
             warmup_messages(problem, completion, system_prompt), tokenize = False
