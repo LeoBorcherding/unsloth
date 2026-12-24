@@ -2447,16 +2447,25 @@ except Exception:
     pass
 
 
+_GENERATE_CALLS = 0
+
+
+def _count_generate_call():
+    global _GENERATE_CALLS
+    _GENERATE_CALLS += 1
+
+
 def _fast_lora_weights(lora_A, lora_B, dtype):
     if lora_A.dtype == dtype and lora_B.dtype == dtype:
         return lora_A, lora_B
-    # Keyed on _version: adapters keep training between decodes (GRPO). Inference tensors have no
-    # version counter (and cannot change outside inference mode), so they key on storage alone.
+    # Keyed on _version: adapters keep training between decodes (GRPO). hotswap_adapter writes through
+    # `.data` (no _version bump) and inference tensors have no version: keyed on generate() calls too.
     if lora_A.is_inference() or lora_B.is_inference():
-        key = (None, None, lora_A.data_ptr(), lora_B.data_ptr(), dtype)
+        key = (None, _GENERATE_CALLS, lora_A.data_ptr(), lora_B.data_ptr(), dtype)
     else:
         key = (
             _OPTIMIZER_STEPS,
+            _GENERATE_CALLS,
             lora_A._version,
             lora_B._version,
             lora_A.data_ptr(),
