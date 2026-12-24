@@ -2149,8 +2149,14 @@ export function ComposerModelPicker({
   // State as well as the ref: the panel mounts after this render, and the glide must attach then.
   const [listEl, setListEl] = useState<HTMLDivElement | null>(null);
   const settingsRef = useRef<HTMLDivElement>(null);
+  // State too: a handoff opens the popover already on Run settings, and its content mounts a render later.
+  const [settingsEl, setSettingsEl] = useState<HTMLDivElement | null>(null);
+  const attachSettings = useCallback((node: HTMLDivElement | null) => {
+    settingsRef.current = node;
+    setSettingsEl(node);
+  }, []);
   useEffect(() => {
-    const el = settingsRef.current;
+    const el = settingsEl;
     if (!(configTarget && el)) {
       return;
     }
@@ -2182,7 +2188,7 @@ export function ComposerModelPicker({
       cancelAnimationFrame(frame);
       el.removeEventListener("scroll", schedule);
     };
-  }, [configTarget]);
+  }, [configTarget, settingsEl]);
   const [tabStrip, setTabStrip] = useState<HTMLDivElement | null>(null);
   useEffect(() => {
     if (!tabStrip) {
@@ -6470,7 +6476,7 @@ export function ComposerModelPicker({
         {configTarget ? (
           <>
             <div
-              ref={settingsRef}
+              ref={attachSettings}
               className="composer-run-settings min-h-0 overflow-x-hidden overflow-y-auto overscroll-none pr-[var(--run-settings-pad-r)] pl-[var(--run-settings-pad-l)] [--run-settings-pad-l:calc(22px*var(--ui-space-scale,1))] [--run-settings-pad-r:calc(22px*var(--ui-space-scale,1))]"
             >
               {runSettings ? (
