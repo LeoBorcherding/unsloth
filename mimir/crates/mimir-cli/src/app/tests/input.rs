@@ -452,6 +452,37 @@ async fn goal_edit_steers_and_pause_cancels_the_matching_root() {
 }
 
 #[tokio::test]
+async fn ctrl_c_arms_quit_after_an_answered_user_request() {
+    let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let mut app = App::new_with_events(EventHandler::new_for_test());
+    attach_ask_user_agent(&mut app, calls.clone());
+    app.submit_prompt(prompt_submission("ask me")).await;
+    for _ in 0..32 {
+        if app.state.transcript.active_user_request().is_some() {
+            break;
+        }
+        handle_next_session_event(&mut app, "ask_user should emit a start event").await;
+    }
+    app.handle_key_events(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE))
+        .await
+        .unwrap();
+    app.state.insert_str("note");
+    app.handle_key_events(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE))
+        .await
+        .unwrap();
+    assert!(app.state.transcript.active_user_request().is_none());
+    app.handle_app_event(AppEvent::Cancel).await.unwrap();
+    drain_until_stream_cancelled(&mut app).await;
+    assert!(!app.state.view.is_streaming);
+
+    app.handle_key_events(KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL))
+        .await
+        .unwrap();
+
+    assert!(app.state.view.quit_armed);
+}
+
+#[tokio::test]
 async fn blocked_submission_does_not_overwrite_newer_draft() {
     let mut app = App::new_with_events(EventHandler::new_for_test());
     app.state.insert_image(test_image_source("abc123"));

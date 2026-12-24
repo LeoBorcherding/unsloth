@@ -57,6 +57,9 @@ impl App {
             if self.copy_active_selection() {
                 return Ok(());
             }
+            // Other keys sync this in route_tui_input; without it an answered
+            // question keeps Ctrl+C on the question surface, which cannot quit.
+            self.sync_tui_input();
             let target = self.tui_broker().host_focus();
             let input_surface = self.state.view.native_input_surface(
                 target,
