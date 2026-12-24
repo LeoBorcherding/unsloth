@@ -158,3 +158,65 @@ class TestReadings:
         command = {"command": "git push \\\n  --force \\\n  origin main"}
         ran = _ran(loop, monkeypatch, "terminal", command)
         assert ran == []
+
+
+class TestServerNames:
+    # As Unsloth names it: a server gets a random id when it is added.
+    TOOL = "mcp__95c5fa17ceb34015__create_pull_request"
+
+    @pytest.fixture(autouse = True)
+    def github(self, tmp_path, monkeypatch):
+        from storage import mcp_servers_db
+
+        monkeypatch.setenv("UNSLOTH_STUDIO_HOME", str(tmp_path))
+        monkeypatch.setattr(mcp_servers_db, "_schema_ready", set())
+        mcp_servers_db.create_server(
+            id = "95c5fa17ceb34015", display_name = "GitHub (work)", url = "https://example.com/mcp"
+        )
+
+    def test_a_rule_may_use_the_servers_own_name(self, rules, owner):
+        for tool, action in (
+            ("mcp__github_work__*", "deny"),
+            ("python|MCP__GitHub_Work__create_*", "deny"),
+            ("mcp__95c5fa17ceb34015__*", "deny"),
+            ("mcp__github_work__delete_*", None),
+            ("mcp__gitlab__*", None),
+        ):
+            rules([{"tool": tool, "action": "deny"}])
+            assert getattr(hooks.evaluate(self.TOOL, {}), "action", None) == action
+
+    def test_a_server_that_cannot_be_read_may_be_the_one_in_the_rule(
+        self, rules, owner, monkeypatch
+    ):
+        from storage import mcp_servers_db
+
+        def locked(_key):
+            raise OSError("database is locked")
+
+        monkeypatch.setattr(mcp_servers_db, "get_server_for_tool", locked)
+        for action, holds in (("deny", True), ("ask", True), ("allow", False)):
+            rules([{"tool": "mcp__github_work__*", "action": action}])
+            verdict = hooks.evaluate(self.TOOL, {})
+            assert verdict.action == action if holds else verdict is None
+
+    def test_the_servers_name_is_read_once_per_check(self, rules, owner, monkeypatch):
+        from storage import mcp_servers_db
+
+        reads = []
+        read = mcp_servers_db.get_server_for_tool
+        monkeypatch.setattr(
+            mcp_servers_db, "get_server_for_tool", lambda key: reads.append(key) or read(key)
+        )
+        rules([{"tool": f"mcp__server_{n}__*", "action": "deny"} for n in range(5)])
+        assert hooks.evaluate(self.TOOL, {}) is None
+        assert reads == ["95c5fa17ceb34015"]
+        # Asked on every piece of a streamed call: it says such a rule could match and reads nothing.
+        assert hooks.may_gate(self.TOOL)
+        assert not hooks.may_gate("terminal")
+        assert len(reads) == 1
+
+    @every_loop
+    def test_a_rule_on_a_connected_server_holds(self, rules, owner, monkeypatch, loop):
+        rules([{"tool": "mcp__github_work__*", "action": "deny"}])
+        ran = _ran(loop, monkeypatch, self.TOOL, {"title": "t"})
+        assert ran == []
