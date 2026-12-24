@@ -419,6 +419,22 @@ def test_notices_written_at_once_are_all_kept():
     assert sorted(n["id"] for n in studio.recent_notices()) == sorted(e["id"] for e in entries)
 
 
+async def test_the_window_says_when_a_short_context_turns_the_browser_off(claw):
+    service, _script, _fake = claw
+    service.config["browser"] = {**(service.config.get("browser") or {}), "chat": True}
+
+    def kinds():
+        return [n["text"] for n in service.status()["notices"] if n.get("kind") == "tools_off"]
+
+    await asyncio.to_thread(service.system_prompt, "chat", service.context("chat"), None, 8192)
+    assert await _until(lambda: len(kinds()) == 1)
+    assert "8,192-token context: the browser" in kinds()[0]
+    # The same window again does not post it twice; a long one clears it.
+    await asyncio.to_thread(service.system_prompt, "chat", service.context("chat"), None, 8192)
+    await asyncio.to_thread(service.system_prompt, "chat", service.context("chat"), None, 32768)
+    assert await _until(lambda: kinds() == [])
+
+
 async def test_slash_commands(claw):
     _service, script, fake = claw
     assert await _say(fake, "/jobs") == ["No jobs yet."]

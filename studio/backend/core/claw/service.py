@@ -151,6 +151,7 @@ class ClawService:
         self._full_access_flag = False
         self._home_lock = None
         self._loop: Optional[asyncio.AbstractEventLoop] = None
+        self._tools_off: tuple[str, ...] = ()
         self._tasks: list[asyncio.Task] = []
         self._telegram_tasks: list[asyncio.Task] = []
         self._background: set[asyncio.Task] = set()
@@ -707,7 +708,27 @@ class ClawService:
             tool_tokens = tool_tokens,
         )
         context.saw(text)
+        if kind == "chat":
+            self._note_tools_off(tuple(missing), window)
         return text
+
+    def _note_tools_off(self, missing: tuple[str, ...], window: Optional[int]) -> None:
+        # The prompt asks the model to mention it, and small models don't, so the window says it too.
+        loop = self._loop
+        if missing == self._tools_off or loop is None or loop.is_closed():
+            return
+        self._tools_off = missing
+
+        async def post() -> None:
+            await self.studio.clear("tools_off")
+            if missing:
+                await self.studio.notice(
+                    f"Off at the model's {window or 0:,}-token context: {', '.join(missing)}. "
+                    "Load the model with a longer context to turn it back on.",
+                    kind = "tools_off",
+                )
+
+        asyncio.run_coroutine_threadsafe(post(), loop)
 
     def enabled_tools(self, kind: str, vision: bool, context: Optional[ClawContext]) -> list[str]:
         names = CHAT_TOOLS if kind == "chat" else JOB_TOOLS
