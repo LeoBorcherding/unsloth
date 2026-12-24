@@ -520,8 +520,53 @@ NVIDIA_SMI_ABSENT = object()
 _inventory_exit = threading.local()
 
 
+_CM_GETIDLIST_FILTER_ENUMERATOR = 0x1
+_CM_GETIDLIST_FILTER_PRESENT = 0x100
+_CR_BUFFER_SMALL = 0x1A
+
+
+def _windows_present_pci_ids() -> Optional[list[str]]:
+    """Instance ids of the PCI devices present right now, or None if Windows would not say. cfgmgr32 rather than WMI (denied to some logons) or the Enum registry key (keeps cards that were removed)."""
+    try:
+        import ctypes
+        cfgmgr = ctypes.WinDLL("cfgmgr32")
+        for _ in range(3):
+            size = ctypes.c_ulong(0)
+            flags = _CM_GETIDLIST_FILTER_ENUMERATOR | _CM_GETIDLIST_FILTER_PRESENT
+            if cfgmgr.CM_Get_Device_ID_List_SizeW(ctypes.byref(size), "PCI", flags) != 0:
+                return None
+            buf = ctypes.create_unicode_buffer(size.value)
+            rc = cfgmgr.CM_Get_Device_ID_ListW("PCI", buf, size.value, flags)
+            if rc == _CR_BUFFER_SMALL:
+                continue
+            if rc != 0:
+                return None
+            return [i for i in buf[: size.value].split("\0") if i]
+    except Exception as e:
+        logger.debug("PCI device listing failed: %s", e)
+    return None
+
+
+# NVIDIA's vendor id, and the Hyper-V GPU partition adapter a guest sees in place of the host's card.
+_PCI_IDS_THAT_MAY_BE_NVIDIA = ("VEN_10DE", "VEN_1414&DEV_008E")
+
+
+def _windows_has_no_nvidia_pci_device() -> bool:
+    """True only when Windows listed its PCI devices and none can be an NVIDIA GPU. Covers TCC and driverless cards that are not display adapters; any doubt answers False so nvidia-smi still runs."""
+    if platform.system() != "Windows":
+        return False
+    ids = _windows_present_pci_ids()
+    if not ids:
+        return False
+    return not any(known in i.upper() for i in ids for known in _PCI_IDS_THAT_MAY_BE_NVIDIA)
+
+
 def _query_gpu_inventory(caller: str) -> Any:
     """None when nvidia-smi could not answer at all, not the empty list of a working driver with no cards; never raises, and needs no DeviceType.CUDA precondition."""
+    if _windows_has_no_nvidia_pci_device():
+        # An nvidia-smi.exe left in System32 by an old driver fails or hangs on every poll of an AMD-only host.
+        logger.debug("No NVIDIA PCI device present, skipping nvidia-smi (%s)", caller)
+        return NVIDIA_SMI_ABSENT
     try:
         result = gpu_query.run_nvidia_smi(
             [
@@ -854,8 +899,34 @@ for ordinal in range(count.value):
 """
 
 
+# Attributes only: no context, so it costs no VRAM.
+_CUDA_CARD_SPEED_SCRIPT = r"""
+import ctypes, sys
+try:
+    lib = ctypes.WinDLL("nvcuda.dll") if sys.platform == "win32" else ctypes.CDLL("libcuda.so.1")
+except OSError:
+    sys.exit(2)
+count = ctypes.c_int(0)
+if lib.cuInit(0) != 0 or lib.cuDeviceGetCount(ctypes.byref(count)) != 0:
+    sys.exit(3)
+for ordinal in range(count.value):
+    dev = ctypes.c_int(0)
+    bus = ctypes.create_string_buffer(64)
+    if lib.cuDeviceGet(ctypes.byref(dev), ordinal) != 0 or lib.cuDeviceGetPCIBusId(bus, 64, dev) != 0:
+        continue
+    values = []
+    # CU_DEVICE_ATTRIBUTE_ GLOBAL_MEMORY_BUS_WIDTH (bits), MEMORY_CLOCK_RATE (kHz), MULTIPROCESSOR_COUNT, CLOCK_RATE (kHz)
+    for attribute in (37, 36, 16, 13):
+        value = ctypes.c_int(0)
+        if lib.cuDeviceGetAttribute(ctypes.byref(value), attribute, dev) != 0:
+            value.value = 0
+        values.append(value.value)
+    print(bus.value.decode(), *values)
+"""
+
+
 # Read in a child: this process must never hold a CUDA context.
-_CUDA_FREE_MIB_SCRIPT = r"""
+_CUDA_MEMORY_SCRIPT = r"""
 import ctypes, sys
 try:
     lib = ctypes.WinDLL("nvcuda.dll") if sys.platform == "win32" else ctypes.CDLL("libcuda.so.1")
@@ -879,20 +950,19 @@ for ordinal in range(count.value):
         continue
     ok = lib.cuCtxSetCurrent(ctx) == 0 and mem_info(ctypes.byref(free), ctypes.byref(total)) == 0
     lib.cuDevicePrimaryCtxRelease(dev)
-    print(free.value // (1024 * 1024) if ok else "ERR")
+    print(*((free.value, total.value) if ok else ("ERR",)))
 """
 
 
-def get_cuda_free_mib() -> Optional[list[Optional[int]]]:
-    """CUDA's own free MiB per ordinal (None: no answer), read now in a driver-API child; None if unread.
-    Uncached: free memory moves, so only call it where one launch needs the live figure."""
+def get_cuda_memory() -> Optional[list[Optional[tuple[int, int]]]]:
+    """(free, total) bytes per ordinal from a driver-API child, so torch's ~600 MiB context per card stays out; None if unread. Uncached: free memory moves."""
     import sys
 
     from utils.child_stdio import utf8_child_env
 
     try:
         child = subprocess.run(
-            [sys.executable, "-c", _CUDA_FREE_MIB_SCRIPT],
+            [sys.executable, "-c", _CUDA_MEMORY_SCRIPT],
             capture_output = True,
             text = True,
             encoding = "utf-8",
@@ -905,10 +975,35 @@ def get_cuda_free_mib() -> Optional[list[Optional[int]]]:
         return None
     if child.returncode != 0:
         return None
-    lines = [line.strip() for line in child.stdout.strip().splitlines()]
-    if not all(line == "ERR" or line.isdigit() for line in lines):
+    memory: list[Optional[tuple[int, int]]] = []
+    for line in child.stdout.strip().splitlines():
+        parts = line.split()
+        if parts == ["ERR"]:
+            memory.append(None)
+        elif len(parts) == 2 and parts[0].isdigit() and parts[1].isdigit():
+            memory.append((int(parts[0]), int(parts[1])))
+        else:
+            return None
+    return memory
+
+
+def cuda_memory_by_ordinal(count: int) -> dict[int, tuple[int, int]]:
+    """get_cuda_memory() for torch's ``count`` cards; {} when unread or for other cards. Ordinals missing here go to torch."""
+    try:
+        memory = get_cuda_memory()
+    except Exception as e:  # noqa: BLE001 - torch can still answer
+        logger.debug("CUDA memory child failed: %s", e)
+        return {}
+    if memory is None or len(memory) != count:
+        return {}
+    return {o: card for o, card in enumerate(memory) if card is not None and card[1] > 0}
+
+
+def get_cuda_free_mib() -> Optional[list[Optional[int]]]:
+    memory = get_cuda_memory()
+    if memory is None:
         return None
-    return [None if line == "ERR" else int(line) for line in lines]
+    return [None if card is None else card[0] // (1024 * 1024) for card in memory]
 
 
 _CUDA_DEVICE_INFO_RETRY_S = 60.0
@@ -1032,6 +1127,47 @@ def get_pci_bus_ids() -> dict[int, tuple[int, str]]:
         if index.isdigit() and key is not None:
             bus_ids[int(index)] = key
     return bus_ids
+
+
+_CUDA_CARD_SPEED_CACHE: dict[int, dict[tuple[int, str], tuple[float, float]]] = {}
+
+
+def get_cuda_card_speeds() -> dict[int, tuple[float, float]]:
+    """nvidia-smi index -> (memory GB/s, SM x GHz), only good for comparing cards; a card without an answer is left out."""
+    import sys
+
+    from utils.child_stdio import utf8_child_env
+
+    generation = gpu_query.static_generation()
+    speeds = _CUDA_CARD_SPEED_CACHE.get(generation)
+    if speeds is None:
+        try:
+            child = subprocess.run(
+                [sys.executable, "-c", _CUDA_CARD_SPEED_SCRIPT],
+                capture_output = True,
+                text = True,
+                encoding = "utf-8",
+                errors = "replace",
+                timeout = 15,
+                env = utf8_child_env(child_env_without_native_path_secret()),
+                **_windows_hidden_subprocess_kwargs(),
+            )
+        except (OSError, subprocess.TimeoutExpired):
+            return {}
+        if child.returncode != 0:
+            return {}
+        speeds = {}
+        for line in child.stdout.splitlines():
+            parts = line.split()
+            key = _normalize_bus_id(parts[0]) if len(parts) == 5 else None
+            if key is None or not all(p.isdigit() for p in parts[1:]):
+                continue
+            bits, mem_khz, units, khz = map(int, parts[1:])
+            if min(bits, mem_khz, units, khz) > 0:
+                speeds[key] = (bits / 8 * mem_khz * 2 / 1e6, units * khz / 1e6)
+        _CUDA_CARD_SPEED_CACHE.clear()
+        _CUDA_CARD_SPEED_CACHE[generation] = speeds
+    return {i: speeds[key] for i, key in get_pci_bus_ids().items() if key in speeds}
 
 
 _REMAP_FIELDS = (
