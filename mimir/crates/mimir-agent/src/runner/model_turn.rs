@@ -210,6 +210,23 @@ async fn activate_request_frame(
     Ok(())
 }
 
+/// With no known context window the output budget cannot be refit, so only a
+/// smaller input can make a request that overflowed fit; resending one that did
+/// not shrink fails the same way.
+fn overflow_repeats_unreduced(before_tokens: u64, after_tokens: u64, context_window: u64) -> bool {
+    context_window == 0 && after_tokens >= before_tokens
+}
+
+fn unreduced_context_overflow(
+    error: &MimirError,
+    before_tokens: u64,
+    after_tokens: u64,
+) -> MimirError {
+    MimirError::Provider(format!(
+        "Provider context overflow; compression left the request at {after_tokens} tokens (was {before_tokens}), so it was not sent again: {error}"
+    ))
+}
+
 fn context_overflow_without_checkpoint(error: &MimirError) -> MimirError {
     MimirError::Provider(format!(
         "Provider context overflow; no legal reducing active-run checkpoint is available: {error}"
@@ -316,6 +333,12 @@ async fn checkpoint_and_rebuild_after_overflow(
             Some(execution),
         )
         .await?;
+    }
+    if overflow_repeats_unreduced(before_request_tokens, input_tokens, context_window) {
+        let error = unreduced_context_overflow(error, before_request_tokens, input_tokens);
+        let failed_response = request::provider_error_response(&request_bundle.model, &error);
+        record_completed_model_turn(agent, event_tx, turn, &failed_response).await?;
+        return Err(error);
     }
     if !fit_request_output_budget(&mut request_bundle, input_tokens, context_window) {
         let error = context_overflow_without_checkpoint(error);
@@ -1179,4 +1202,27 @@ fn acceptance_pack_ids(guidance_names: &[String]) -> Vec<String> {
         .filter_map(|name| name.strip_prefix("acceptance_pack:"))
         .map(ToString::to_string)
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_overflow_is_not_resent_when_compression_did_not_shrink_it() {
+        // Unknown window: a request that grew or stayed put overflows again.
+        assert!(overflow_repeats_unreduced(17_477, 18_029, 0));
+        assert!(overflow_repeats_unreduced(17_477, 17_477, 0));
+        assert!(!overflow_repeats_unreduced(17_477, 9_000, 0));
+        // Known window: the output budget refit decides instead.
+        assert!(!overflow_repeats_unreduced(17_477, 18_029, 16_384));
+        let error = unreduced_context_overflow(
+            &MimirError::Provider("HTTP 400: exceed_context_size".into()),
+            17_477,
+            18_029,
+        );
+        let message = error.to_string();
+        assert!(message.contains("18029 tokens (was 17477)"), "{message}");
+        assert!(message.contains("exceed_context_size"), "{message}");
+    }
 }
